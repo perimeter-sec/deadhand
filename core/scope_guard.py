@@ -48,6 +48,53 @@ class ScopeGuard:
     _VALID_HOST_RE = re.compile(
         r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9\-_]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9\-]{2,59})$"
     )
+    _SINGLE_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?$")
+    _INTERNAL_TLD_SUFFIXES = (".local", ".internal", ".corp", ".lan", ".htb", ".intranet", ".home", ".localdomain")
+
+    @classmethod
+    def extract_port(cls, target: str) -> int | None:
+        raw = (target or "").strip()
+        if not raw or "/" in raw and "://" not in raw and not raw.startswith("//"):
+            try:
+                ipaddress.ip_network(raw, strict=False)
+                return None
+            except ValueError:
+                pass
+        if raw.startswith("//"):
+            raw = "http:" + raw
+        if "://" in raw:
+            try:
+                parsed = urlparse(raw)
+                if parsed.port and 1 <= int(parsed.port) <= 65535:
+                    return int(parsed.port)
+            except Exception:
+                return None
+            return None
+        path_stripped = raw.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+        if path_stripped.startswith("[") and "]" in path_stripped:
+            rest = path_stripped[path_stripped.index("]") + 1 :]
+            if rest.startswith(":") and rest[1:].isdigit():
+                p = int(rest[1:])
+                return p if 1 <= p <= 65535 else None
+            return None
+        if path_stripped.count(":") == 1:
+            _, port_s = path_stripped.rsplit(":", 1)
+            if port_s.isdigit():
+                p = int(port_s)
+                return p if 1 <= p <= 65535 else None
+        return None
+
+    @classmethod
+    def _extract_cidr_network(cls, target: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+        raw = (target or "").strip().lower()
+        if not raw or "/" not in raw or "://" in raw or raw.startswith("//"):
+            return None
+        candidate = raw.split("?", 1)[0].split("#", 1)[0].strip()
+        try:
+            net = ipaddress.ip_network(candidate, strict=False)
+            return net
+        except ValueError:
+            return None
 
     @classmethod
     def extract_host(cls, target: str, _allow_wildcard_rule: bool = False) -> str:
@@ -154,18 +201,30 @@ class ScopeGuard:
         if not raw_rule:
             return False
 
-        if "/" in raw_rule and "://" not in raw_rule and not raw_rule.startswith("//"):
+        rule_net = self._extract_cidr_network(raw_rule)
+        host_net = self._extract_cidr_network(host)
+        if rule_net is not None:
+            if host_net is not None:
+                if rule_net.version != host_net.version:
+                    return False
+                return host_net.subnet_of(rule_net)
             try:
-                net = ipaddress.ip_network(raw_rule, strict=False)
                 ip_obj = ipaddress.ip_address(host)
-                return ip_obj in net
+                return ip_obj in rule_net
             except ValueError:
-                pass
+                return False
 
         is_wildcard = raw_rule.startswith("*.") or "://*." in raw_rule or raw_rule.startswith("//*.")
         rule_host = self.extract_host(raw_rule, _allow_wildcard_rule=True)
         if not rule_host or self._is_multi_label_psl(rule_host):
             return False
+
+        if host_net is not None:
+            try:
+                ip_rule = ipaddress.ip_address(rule_host)
+                return host_net.num_addresses == 1 and ip_rule in host_net
+            except ValueError:
+                return False
 
         try:
             ip_rule = ipaddress.ip_address(rule_host)
@@ -183,14 +242,19 @@ class ScopeGuard:
         return host == rule_host
 
     def is_in_scope(self, target: str) -> tuple[bool, str]:
-        host = self.extract_host(target)
-        if not host:
-            return False, "Bo'sh yoki noto'g'ri host"
-        try:
-            ipaddress.ip_address(host)
-        except ValueError:
-            if not self._VALID_HOST_RE.match(host):
-                return False, f"Noto'g'ri hostname formati ({host})"
+        target_net = self._extract_cidr_network(target)
+        if target_net is not None:
+            host = str(target_net)
+        else:
+            host = self.extract_host(target)
+            if not host:
+                return False, "Bo'sh yoki noto'g'ri host"
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                if not self._VALID_HOST_RE.match(host):
+                    if not (self._SINGLE_LABEL_RE.match(host) and any(self.extract_host(r) == host for r in self.in_scope)):
+                        return False, f"Noto'g'ri hostname formati ({host})"
 
         for cdn in self.CDN_SIGNATURES:
             cdn_l = cdn.lower()
@@ -206,6 +270,149 @@ class ScopeGuard:
 
         for in_rule in self.in_scope:
             if self._matches_rule(host, in_rule, is_out_of_scope=False):
+                if target_net is not None and target_net.num_addresses > 1 and self.out_of_scope:
+                    rem = [
+                        ip_s for ip_s in self.expand_cidr_hosts(str(target_net), max_hosts=256)
+                        if self.is_in_scope(ip_s)[0]
+                    ]
+                    if not rem:
+                        return False, "CIDR tarmog'idagi barcha hostlar Out-of-Scope qoidasiga tushdi"
                 return True, f"In-Scope ({in_rule})"
 
         return False, f"'{host}' In-Scope ro'yxatiga mos kelmadi"
+
+    @staticmethod
+    def format_url_host(host: str) -> str:
+        h_clean = (host or "").strip()
+        if ":" in h_clean and not h_clean.startswith("["):
+            return f"[{h_clean}]"
+        return h_clean
+
+    @classmethod
+    def classify_target(cls, target: str) -> dict[str, object]:
+        raw = (target or "").strip()
+        scheme = ""
+        if "://" in raw:
+            scheme = raw.split("://", 1)[0].strip().lower()
+        net = cls._extract_cidr_network(raw)
+        if net is not None:
+            cidr_s = str(net)
+            return {
+                "kind": "cidr",
+                "host": cidr_s,
+                "apex": cidr_s,
+                "explicit_port": None,
+                "scheme": "",
+                "is_private": bool(net.is_private or net.is_loopback or net.is_link_local),
+                "cidr": cidr_s,
+                "num_addresses": int(net.num_addresses),
+            }
+        host = cls.extract_host(raw, _allow_wildcard_rule=True)
+        port = cls.extract_port(raw)
+        if not host:
+            return {
+                "kind": "invalid",
+                "host": "",
+                "apex": "",
+                "explicit_port": None,
+                "scheme": scheme,
+                "is_private": False,
+                "cidr": "",
+                "num_addresses": 0,
+            }
+        try:
+            ip_obj = ipaddress.ip_address(host)
+            ip_s = str(ip_obj)
+            return {
+                "kind": "ip",
+                "host": ip_s,
+                "apex": ip_s,
+                "explicit_port": port,
+                "scheme": scheme,
+                "is_private": bool(ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local),
+                "cidr": "",
+                "num_addresses": 1,
+            }
+        except ValueError:
+            pass
+        apex = cls.extract_apex_domain(host)
+        is_priv_dom = (
+            host == "localhost"
+            or host.endswith(cls._INTERNAL_TLD_SUFFIXES)
+            or ("." not in host and bool(cls._SINGLE_LABEL_RE.match(host)))
+        )
+        return {
+            "kind": "domain",
+            "host": host,
+            "apex": apex or host,
+            "explicit_port": port,
+            "scheme": scheme,
+            "is_private": is_priv_dom,
+            "cidr": "",
+            "num_addresses": 1,
+        }
+
+    @classmethod
+    def expand_cidr_hosts(cls, cidr_or_target: str, max_hosts: int = 1024) -> list[str]:
+        net = cls._extract_cidr_network(cidr_or_target)
+        if net is None:
+            info = cls.classify_target(cidr_or_target)
+            return [str(info["host"])] if info["kind"] in ("ip", "domain") and info["host"] else []
+        cap = max(1, min(int(max_hosts), 4096))
+        if net.num_addresses <= 2:
+            return [str(ip) for ip in net][:cap]
+        out: list[str] = []
+        for idx, ip in enumerate(net.hosts()):
+            if idx >= cap:
+                break
+            out.append(str(ip))
+        return out
+
+    def expand_in_scope_targets(self, raw_targets: str | Iterable[str], max_cidr_hosts: int = 1024) -> list[str]:
+        rules = self._parse_rules(raw_targets)
+        out: list[str] = []
+        seen: set[str] = set()
+        for item in rules:
+            net = self._extract_cidr_network(item)
+            if net is not None:
+                for ip_s in self.expand_cidr_hosts(str(net), max_hosts=max_cidr_hosts):
+                    if ip_s not in seen and self.is_in_scope(ip_s)[0]:
+                        seen.add(ip_s)
+                        out.append(ip_s)
+            else:
+                host = self.extract_host(item, _allow_wildcard_rule=True)
+                if host and host not in seen and self.is_in_scope(host)[0]:
+                    seen.add(host)
+                    out.append(host)
+        return out
+
+    @classmethod
+    def normalize_project_target(cls, raw_target: str) -> tuple[str, str]:
+        info = cls.classify_target(raw_target)
+        kind = str(info.get("kind") or "invalid")
+        if kind == "invalid":
+            return "", ""
+        if kind == "cidr":
+            cidr_s = str(info.get("cidr") or "")
+            return cidr_s, cidr_s
+        host = str(info.get("host") or "")
+        port = info.get("explicit_port")
+        scheme = str(info.get("scheme") or "")
+        url_host = cls.format_url_host(host)
+        keep_scheme = bool(
+            port
+            and scheme in ("http", "https")
+            and (
+                (scheme == "https" and port not in (443, 8443, 9443))
+                or (scheme == "http" and port in (443, 8443, 9443))
+            )
+        )
+        if kind == "ip":
+            base_p = f"{url_host}:{port}" if port else host
+            primary = f"{scheme}://{base_p}" if keep_scheme else base_p
+            return primary, host
+        apex = str(info.get("apex") or host)
+        base_p = f"{host}:{port}" if port else host
+        primary = f"{scheme}://{base_p}" if keep_scheme else base_p
+        scope_items = [host, apex, f"*.{apex}"] if "." in apex else [host, apex]
+        return primary, "\n".join(dict.fromkeys(scope_items))

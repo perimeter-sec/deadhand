@@ -143,6 +143,9 @@ VHOST_PREFIXES = ["admin", "internal", "dev", "stage", "test", "api", "backend",
 
 
 def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
+    from core.scope_guard import ScopeGuard
+    if ScopeGuard.classify_target(apex_domain).get("kind") != "domain":
+        return
     domains = db.get_project_bundle(project_id).get("domains", [])
     existing_hosts = {d["domain"] for d in domains}
     cdn_tokens = ("cloudflare", "akamai", "fastly", "cloudfront", "incapsula", "imperva", "sucuri", "ddos-guard")
@@ -233,6 +236,8 @@ def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
                         return
                     if main_len > 0 and title == main_title and abs(len(b_c) - main_len) <= max(500, int(main_len * 0.15)):
                         return
+                    from agents.recon_agent import register_virtual_host_ip
+                    register_virtual_host_ip(cand_vhost, ip)
                     db.upsert_domain(project_id, cand_vhost, ip=ip, source="vhost_fuzz")
                     db.upsert_finding(
                         project_id, "SPECTRE-Agent1 (VHost)", f"Hidden VirtualHost Discovered ({cand_vhost} on {ip})",

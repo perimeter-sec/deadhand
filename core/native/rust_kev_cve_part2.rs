@@ -4646,7 +4646,7 @@ pub static KEV_CVE_PART2: &[KevCveRecord] = &[
         summary: concat!(
             "WebRTC, an open-source project providing web browsers with real-ti",
             "me communication, contains a heap buffer overflow vulnerability th",
-            "at allows an attacker to perform shellcode execution. This vulnera",
+            "at allows an attacker to perform arbitrary code execution. This vulnera",
             "bility impacts web browsers using WebRTC including but not limited",
             " to Google Chrome."
         ),

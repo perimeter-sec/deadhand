@@ -235,13 +235,12 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
         return 0
 
-    target = ScopeGuard.extract_host(args.target)
+    target, default_in_sc = ScopeGuard.normalize_project_target(args.target)
     if not target:
         print("[ERR] Invalid --target specified.", file=sys.stderr)
         return 1
 
-    apex = ScopeGuard.extract_apex_domain(target)
-    in_sc = args.in_scope.strip() or "\n".join(dict.fromkeys([target, apex, f"*.{apex}"]))
+    in_sc = args.in_scope.strip() or default_in_sc
     pid = db.create_project(args.name or target, target, in_sc, args.out_of_scope, args.source_path)
 
     reg_pf = RUNTIME_DIR / "config" / "tools_registry.yaml"

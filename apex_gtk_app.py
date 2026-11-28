@@ -1153,11 +1153,12 @@ class ApexNativeWindow(Gtk.Window):
         if not raw_target:
             self.log_msg("[ERR] Asosiy nishon (Domain / IP) kiritilishi shart!")
             return
-        target = ScopeGuard.extract_host(raw_target)
-        apex_dom = ScopeGuard.extract_apex_domain(target)
+        target, default_in_sc = ScopeGuard.normalize_project_target(raw_target)
+        if not target:
+            self.log_msg("[ERR] Noto'g'ri nishon formati (Domain / IP / IP:Port / CIDR kiriting)!")
+            return
         name = self.ent_pname.get_text().strip() or target
-        default_scope_items = list(dict.fromkeys([target, apex_dom, f"*.{apex_dom}"]))
-        in_sc = self.ent_pinscope.get_text().strip() or "\n".join(default_scope_items)
+        in_sc = self.ent_pinscope.get_text().strip() or default_in_sc
         out_sc = self.ent_poutscope.get_text().strip()
         code_p = self.ent_pcode.get_text().strip()
         pid = self.db.create_project(name, target, in_sc, out_sc, code_p)

@@ -40,6 +40,45 @@ urllib3_disable = getattr(requests.packages, "urllib3", None)
 if urllib3_disable:
     urllib3_disable.disable_warnings()
 
+_ORIG_SOCKET_GETADDRINFO = getattr(socket, "_spectre_orig_getaddrinfo", socket.getaddrinfo)
+_VIRTUAL_HOST_IP_MAP: dict[str, str] = {}
+_VHOST_MAP_LOCK = threading.RLock()
+
+
+def register_virtual_host_ip(host: str, ip_addr: str) -> None:
+    h_clean = (host or "").strip().lower().strip("[]")
+    ip_clean = (ip_addr or "").strip().strip("[]")
+    if h_clean and ip_clean and h_clean != ip_clean:
+        with _VHOST_MAP_LOCK:
+            _VIRTUAL_HOST_IP_MAP[h_clean] = ip_clean
+
+
+def _spectre_vhost_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    h_key = (host.decode("utf-8", errors="ignore") if isinstance(host, bytes) else str(host or "")).strip().lower().strip("[]")
+    if h_key:
+        with _VHOST_MAP_LOCK:
+            mapped_ip = _VIRTUAL_HOST_IP_MAP.get(h_key, "")
+        if mapped_ip and mapped_ip != h_key:
+            is_v6 = ":" in mapped_ip
+            if family == 0 or (family == socket.AF_INET and not is_v6) or (family == socket.AF_INET6 and is_v6):
+                try:
+                    return _ORIG_SOCKET_GETADDRINFO(mapped_ip, port, family, type, proto, flags)
+                except socket.gaierror:
+                    pass
+    try:
+        return _ORIG_SOCKET_GETADDRINFO(host, port, family, type, proto, flags)
+    except socket.gaierror:
+        with _VHOST_MAP_LOCK:
+            fallback_ip = _VIRTUAL_HOST_IP_MAP.get(h_key, "")
+        if fallback_ip and fallback_ip != h_key:
+            return _ORIG_SOCKET_GETADDRINFO(fallback_ip, port, 0, type, proto, flags)
+        raise
+
+
+if not hasattr(socket, "_spectre_orig_getaddrinfo"):
+    socket._spectre_orig_getaddrinfo = _ORIG_SOCKET_GETADDRINFO
+    socket.getaddrinfo = _spectre_vhost_getaddrinfo
+
 
 class ReconSuperAgent:
     """
@@ -576,7 +615,8 @@ class ReconSuperAgent:
             sys_ns = [ns for ns in dns.resolver.Resolver().nameservers if ns not in ("8.8.8.8", "1.1.1.1", "9.9.9.9", "8.8.4.4", "1.0.0.1")]
         except Exception:
             sys_ns = []
-        ns_list = ["8.8.8.8", "1.1.1.1", "9.9.9.9", "8.8.4.4", "1.0.0.1"] + sys_ns
+        ns_list = list(dict.fromkeys(sys_ns + ["8.8.8.8", "1.1.1.1", "9.9.9.9", "8.8.4.4", "1.0.0.1"]))
+        is_priv_zone = bool(ScopeGuard.classify_target(apex_domain).get("is_private"))
         tls_local = threading.local()
 
         def _get_resolver() -> dns.resolver.Resolver:
@@ -654,9 +694,24 @@ class ReconSuperAgent:
                 except Exception:
                     pass
 
+            if not ip_val and (is_root or is_priv_zone):
+                try:
+                    infos = _ORIG_SOCKET_GETADDRINFO(cand, None)
+                    v4_sys = sorted({it[4][0] for it in infos if it[0] == socket.AF_INET and it[4]})
+                    v6_sys = sorted({it[4][0] for it in infos if it[0] == socket.AF_INET6 and it[4]})
+                    if v4_sys:
+                        ip_val = v4_sys[0]
+                        records["A"] = v4_sys
+                    if v6_sys:
+                        if not ip_val:
+                            ip_val = v6_sys[0]
+                        records["AAAA"] = v6_sys
+                except Exception:
+                    pass
+
             if cand not in (base_domain, apex_domain) and ip_val and ip_val in wildcard_ips:
                 return
-            if ip_val.startswith("127.") or ip_val in ("0.0.0.0", "::1"):
+            if (ip_val.startswith("127.") or ip_val in ("0.0.0.0", "::1")) and not is_priv_zone:
                 self.db.upsert_finding(
                     project_id, "SPECTRE-Agent1 (DNS-Loopback)", f"DNS Subdomain Pointing to Loopback ({cand} -> {ip_val})",
                     "SSRF / DNS Rebinding Gadget", "Low", 3.7, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
@@ -667,21 +722,9 @@ class ReconSuperAgent:
                 )
                 self.db.upsert_domain(project_id, cand, ip="", cname=f"loopback:{ip_val}", records=records, source="dns_enum")
                 return
-            if cname_val and not ip_val:
-                takeover_sigs = ("github.io", "herokuapp.com", "s3.amazonaws.com", "azurewebsites.net", "vercel.app", "netlify.app", "digitaloceanspaces.com", "trafficmanager.net")
-                if any(sig in cname_val.lower() for sig in takeover_sigs):
-                    self.db.upsert_finding(
-                        project_id, "SPECTRE-Agent1 (Takeover)", f"Potential Subdomain Takeover (Dangling CNAME: {cand})",
-                        "Subdomain Takeover", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:N",
-                        "CWE-350", "A05:2021 - Security Misconfiguration", cand,
-                        f"Subdomain: {cand} -> CNAME: {cname_val} (No A Record / NXDOMAIN)",
-                        "Subdomen CNAME yozuvi tashqi bulutli servisga yo'naltirilgan, ammo u yerda resurs o'chirilgan.",
-                        "DNS zonasidan eskirgan CNAME yozuvini o'chiring yoki tashqi servisda nomni band qiling.",
-                    )
-                    log_fn(f"  [TAKEOVER] Dangling CNAME aniqlandi: {cand} -> {cname_val}")
             if records:
-                cf_ip_prefs = ("104.16.", "104.17.", "104.18.", "104.19.", "104.20.", "104.21.", "172.64.", "172.67.", "188.114.")
-                cdn = "Cloudflare" if ("cloudflare" in cname_val.lower() or (ip_val and ip_val.startswith(cf_ip_prefs))) else ""
+                from agents import recon_stage12_native
+                cdn = recon_stage12_native.classify_ip_cdn_offline(ip_val, cname_val)
                 self.db.upsert_domain(project_id, cand, ip=ip_val, cname=cname_val, records=records, cdn_waf=cdn, source="dns_enum")
                 if ip_val or cname_val:
                     log_fn(f"  [+] DNS Active: {cand} -> {ip_val or cname_val} {f'(Records: {list(records.keys())})' if len(records)>1 else ''}")
@@ -690,19 +733,19 @@ class ReconSuperAgent:
         dnsx_bin = self._find_binary("dnsx")
 
         def _prefilter_with_dnsx(cand_set: set[str]) -> list[str]:
-            if not dnsx_bin or len(cand_set) < 40:
+            if is_priv_zone or not dnsx_bin or len(cand_set) < 40:
                 return sorted(cand_set)
-            with tempfile.TemporaryDirectory(prefix=f"spectre_s1_dnsx_{project_id}_") as tmp_dx:
-                res_file = str(Path(tmp_dx) / "resolvers.txt")
-                c_file = str(Path(tmp_dx) / "candidates.txt")
-                Path(res_file).write_text("8.8.8.8\n1.1.1.1\n9.9.9.9\n8.8.4.4\n1.0.0.1\n", encoding="utf-8")
-                Path(c_file).write_text("\n".join(sorted(cand_set)) + "\n", encoding="utf-8")
-                dx_out = self._run_cli(
-                    [dnsx_bin, "-l", c_file, "-r", res_file, "-a", "-cname", "-rcode", "noerror,nxdomain", "-resp", "-silent"],
-                    log_fn,
-                    timeout=22,
-                    project_id=project_id,
-                )
+            tmp_root = Path(tempfile.gettempdir())
+            res_file = str(tmp_root / f"spectre_s1_resolvers_{project_id}.txt")
+            c_file = str(tmp_root / f"spectre_s1_candidates_{project_id}.txt")
+            Path(res_file).write_text("\n".join(ns_list) + "\n", encoding="utf-8")
+            Path(c_file).write_text("\n".join(sorted(cand_set)) + "\n", encoding="utf-8")
+            dx_out = self._run_cli(
+                [dnsx_bin, "-l", c_file, "-r", res_file, "-a", "-cname", "-rcode", "noerror,nxdomain", "-resp", "-silent"],
+                log_fn,
+                timeout=22,
+                project_id=project_id,
+            )
             alive = {base_domain, apex_domain} & cand_set
             for ln in dx_out.splitlines():
                 clean_ln = re.sub(r"\x1b\[[0-9;]*m", "", ln).strip()
@@ -718,10 +761,19 @@ class ReconSuperAgent:
         concurrent.futures.wait(futs_c1, timeout=28)
         ex_c1.shutdown(wait=False, cancel_futures=True)
 
-        # Prune 100% dead NXDOMAIN passive OSINT noise (no IP, no CNAME, no DNS records)
+        from agents import recon_stage12_native
+        recon_stage12_native.run_native_go_stage1_dns(
+            self, project_id, base_domain, scope, log_fn,
+            max_wordlist_items=120 if only_unresolved else 350,
+        )
+
+        # Prune 100% dead NXDOMAIN passive OSINT noise while preserving TLS SAN / VHost / PTR discoveries
         with self.db._lock, self.db._get_conn() as conn:
             conn.execute(
-                "DELETE FROM domains WHERE project_id = ? AND ip = '' AND cname = '' AND (records_json = '{}' OR records_json = '') AND domain NOT IN (?, ?)",
+                "DELETE FROM domains WHERE project_id = ? AND ip = '' AND cname = '' "
+                "AND (records_json = '{}' OR records_json = '') "
+                "AND source NOT IN ('go_vhost_sni', 'go_tls_san', 'go_ptr', 'tls_san', 'vhost_fuzz', 'seed') "
+                "AND domain NOT IN (?, ?)",
                 (project_id, base_domain, apex_domain),
             )
 
@@ -843,13 +895,24 @@ class ReconSuperAgent:
         ex_sh.shutdown(wait=False, cancel_futures=True)
 
     # --- STAGE 2: NETWORK, PORT & TLS ---
-    def _stage2_tls_inspect(self, project_id: int, host: str, scope: ScopeGuard, log_fn) -> dict:
+    def _stage2_tls_inspect(self, project_id: int, host: str, scope: ScopeGuard, log_fn, tls_port: int | None = None) -> dict:
         tls_info = {}
         sans = []
+        port_num = int(tls_port) if tls_port else 443
+        host_kind = str(ScopeGuard.classify_target(host).get("kind") or "domain")
+        sni_val = host if host_kind == "domain" else None
+        with _VHOST_MAP_LOCK:
+            mapped_ip = _VIRTUAL_HOST_IP_MAP.get(host.lower(), "")
+        if not mapped_ip:
+            with self._cache_lock:
+                mapped_ip = self._host_to_ip.get(host.lower(), "")
+        origin_ip_hint = host if host_kind == "ip" else mapped_ip
         try:
             ctx = ssl.create_default_context()
-            with socket.create_connection((host, 443), timeout=5) as sock:
-                with ctx.wrap_socket(sock, server_hostname=host) as ssock:
+            if not sni_val:
+                ctx.check_hostname = False
+            with socket.create_connection((host, port_num), timeout=5) as sock:
+                with ctx.wrap_socket(sock, server_hostname=sni_val) as ssock:
                     cert = ssock.getpeercert()
                     tls_info["version"] = ssock.version()
                     tls_info["cipher"] = ssock.cipher()[0] if ssock.cipher() else ""
@@ -858,20 +921,37 @@ class ReconSuperAgent:
                     tls_info["issuer"] = issuer_dict.get("organizationName") or issuer_dict.get("commonName") or ""
                     sans = [v for k, v in cert.get("subjectAltName", []) if k == "DNS"]
         except ssl.SSLCertVerificationError:
-            # Self-signed or expired certificate fallback: extract SANs via unverified DER cert
+            try:
+                from core.native_bridge import fast_go_recon_dns
+                go_dial = f"{ScopeGuard.format_url_host(mapped_ip or host)}:{port_num}"
+                go_tls = fast_go_recon_dns(
+                    {
+                        "apex_domain": "",
+                        "known_ips": [go_dial],
+                        "sni_host": sni_val or "",
+                        "enable_tls_inspect": True,
+                        "timeout_ms": 1800,
+                    },
+                    timeout_s=5.0,
+                )
+                for nd_t in go_tls.get("resolved_domains") or []:
+                    tc = nd_t.get("tls_cert") or {}
+                    if tc:
+                        tls_info["version"] = tls_info.get("version") or "TLS (Self-Signed/Unverified)"
+                        tls_info["issuer"] = tc.get("issuer_cn", "")
+                        tls_info["notAfter"] = tc.get("not_after", "")
+                        sans = list(tc.get("sans") or [])
+                        break
+            except Exception:
+                pass
             try:
                 ctx_u = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
                 ctx_u.check_hostname = False
                 ctx_u.verify_mode = ssl.CERT_NONE
-                with socket.create_connection((host, 443), timeout=5) as sock:
-                    with ctx_u.wrap_socket(sock, server_hostname=host) as ssock:
-                        tls_info["version"] = ssock.version()
+                with socket.create_connection((host, port_num), timeout=5) as sock:
+                    with ctx_u.wrap_socket(sock, server_hostname=sni_val) as ssock:
+                        tls_info["version"] = ssock.version() or tls_info.get("version", "")
                         tls_info["cipher"] = ssock.cipher()[0] if ssock.cipher() else ""
-                        der_bytes = ssock.getpeercert(binary_form=True)
-                        if der_bytes:
-                            pem_str = ssl.DER_cert_to_PEM_cert(der_bytes)
-                            p_ossl = subprocess.run(["openssl", "x509", "-noout", "-text"], input=pem_str, text=True, capture_output=True, timeout=3)
-                            sans = re.findall(r"DNS:([a-zA-Z0-9.*\-_]+)", p_ossl.stdout)
             except Exception:
                 pass
         except Exception:
@@ -879,16 +959,29 @@ class ReconSuperAgent:
 
         if tls_info.get("version"):
             tls_info["san_count"] = len(sans)
+            from agents import recon_stage12_native
+            can_bind_ip = bool(origin_ip_hint and not recon_stage12_native.classify_ip_cdn_offline(origin_ip_hint, ""))
             for san in sans:
                 clean_san = san.lower().lstrip("*.")
-                if scope.is_in_scope(clean_san)[0]:
-                    self.db.upsert_domain(project_id, clean_san, source="tls_san")
-            self.db.upsert_port(project_id, host, 443, "tcp", service="https", version=tls_info.get("version", ""), source="tls_inspector")
-            log_fn(f"  [+] TLS {host}: {tls_info.get('version')} | Cipher: {tls_info.get('cipher')} | SANs: {len(sans)}")
+                if clean_san and scope.is_in_scope(clean_san)[0]:
+                    if can_bind_ip:
+                        register_virtual_host_ip(clean_san, origin_ip_hint)
+                        with self._cache_lock:
+                            self._host_to_ip.setdefault(clean_san, origin_ip_hint)
+                    self.db.upsert_domain(
+                        project_id,
+                        clean_san,
+                        ip=origin_ip_hint if can_bind_ip else "",
+                        records={"tls_san_origin": origin_ip_hint or host},
+                        source="tls_san",
+                    )
+            self.db.upsert_port(project_id, host, port_num, "tcp", service="https", version=tls_info.get("version", ""), source="tls_inspector")
+            log_fn(f"  [+] TLS {host}:{port_num}: {tls_info.get('version')} | Cipher: {tls_info.get('cipher')} | SANs: {len(sans)}")
 
         # Multi-Host Parallel TLS X.509 SAN Sweep across top discovered subdomains
         dom_rows = self.db.get_project_bundle(project_id).get("domains", [])
         known_dom_set = {d["domain"] for d in dom_rows}
+        sub_ip_lookup = {d["domain"]: (d.get("ip") or "") for d in dom_rows}
         extra_tls_hosts = [
             d["domain"] for d in dom_rows
             if d.get("ip") and d["domain"] != host and not d["domain"].startswith(("ns1.", "ns2.", "mail."))
@@ -901,17 +994,19 @@ class ReconSuperAgent:
         def _inspect_sub_tls(sub_h: str):
             nonlocal new_san_found
             sub_sans = []
+            sub_ip = sub_ip_lookup.get(sub_h, "")
             try:
-                ctx_s = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-                ctx_s.check_hostname = False
-                ctx_s.verify_mode = ssl.CERT_NONE
-                with socket.create_connection((sub_h, 443), timeout=3.5) as s_sock:
-                    with ctx_s.wrap_socket(s_sock, server_hostname=sub_h) as s_ssock:
-                        der_b = s_ssock.getpeercert(binary_form=True)
-                        if der_b:
-                            pem_s = ssl.DER_cert_to_PEM_cert(der_b)
-                            p_o = subprocess.run(["openssl", "x509", "-noout", "-text"], input=pem_s, text=True, capture_output=True, timeout=3)
-                            sub_sans = re.findall(r"DNS:([a-zA-Z0-9.*\-_]+)", p_o.stdout)
+                from core.native_bridge import fast_go_recon_dns
+                dial_s = f"{ScopeGuard.format_url_host(sub_ip or sub_h)}:443"
+                go_sub = fast_go_recon_dns(
+                    {"apex_domain": "", "known_ips": [dial_s], "sni_host": sub_h, "enable_tls_inspect": True, "timeout_ms": 1400},
+                    timeout_s=4.5,
+                )
+                for nd_s in go_sub.get("resolved_domains") or []:
+                    tc_s = nd_s.get("tls_cert") or {}
+                    if tc_s.get("sans"):
+                        sub_sans = list(tc_s["sans"])
+                        break
             except Exception:
                 pass
             for s_san in sub_sans:
@@ -919,7 +1014,9 @@ class ReconSuperAgent:
                 if c_san and scope.is_in_scope(c_san)[0]:
                     if c_san not in known_dom_set:
                         new_san_found = True
-                    self.db.upsert_domain(project_id, c_san, source="tls_san")
+                    self.db.upsert_domain(
+                        project_id, c_san, records={"tls_san_origin": sub_ip or sub_h}, source="tls_san",
+                    )
 
         if extra_tls_hosts:
             ex_tls = concurrent.futures.ThreadPoolExecutor(max_workers=6)
@@ -927,7 +1024,7 @@ class ReconSuperAgent:
             concurrent.futures.wait(futs_tls, timeout=9)
             ex_tls.shutdown(wait=False, cancel_futures=True)
 
-        if new_san_found:
+        if new_san_found and host_kind == "domain":
             self._stage1_dns_enum(project_id, host, scope, log_fn, only_unresolved=True)
 
         return tls_info
@@ -1785,49 +1882,94 @@ class ReconSuperAgent:
         self._active_scope = scope
         if getattr(self.session, "proxies", None):
             self.osint_session.proxies = dict(self.session.proxies)
-        primary_host = ScopeGuard.extract_host(proj["primary_target"])
-        ok, reason = scope.is_in_scope(primary_host)
+        raw_primary = (proj.get("primary_target") or "").strip()
+        target_info = ScopeGuard.classify_target(raw_primary)
+        target_kind = str(target_info.get("kind") or "domain")
+        primary_host = str(target_info.get("host") or ScopeGuard.extract_host(raw_primary))
+        ok, reason = scope.is_in_scope(raw_primary if target_kind == "cidr" else primary_host)
         if not ok:
-            log_fn(f"[SCOPE BLOCK] Asosiy nishon '{primary_host}' ruxsat berilgan scope ichida emas: {reason}")
+            log_fn(f"[SCOPE BLOCK] Asosiy nishon '{raw_primary}' ruxsat berilgan scope ichida emas: {reason}")
             self.db.update_project_status(project_id, "SCOPE_BLOCKED")
             _prog(0.0, "Scope Blocked")
             return
 
+        explicit_port = target_info.get("explicit_port")
+        explicit_scheme = str(target_info.get("scheme") or "")
+        is_private_target = bool(target_info.get("is_private"))
+        self._active_cidr_ips = (
+            scope.expand_in_scope_targets(raw_primary, max_cidr_hosts=256)
+            if target_kind == "cidr"
+            else ([primary_host] if target_kind == "ip" else [])
+        )
+        if target_kind == "cidr":
+            if not self._active_cidr_ips:
+                log_fn(f"[SCOPE BLOCK] CIDR '{raw_primary}' ichida ruxsat etilgan in-scope host qolmadi.")
+                self.db.update_project_status(project_id, "SCOPE_BLOCKED")
+                _prog(0.0, "Scope Blocked")
+                return
+            primary_host = self._active_cidr_ips[0]
+
         tools = self.get_tools_status()
-        active_ids = set(selected_tools) if selected_tools else {t["id"] for t in tools if t.get("enabled") and t.get("installed")}
+        if selected_tools is not None:
+            active_ids = set(selected_tools) | {
+                t["id"] for t in tools if t.get("binary") == "builtin" and t.get("enabled", True)
+            }
+        else:
+            active_ids = {t["id"] for t in tools if t.get("enabled") and t.get("installed")}
 
         self.abort_flags.discard(project_id)
         active_web_auditor.clear_project_dedup_state(project_id)
+        seed_doms = self.db.get_project_bundle(project_id).get("domains", [])
         with self._cache_lock:
             self._http_get_cache.clear()
             self._host_fail_counts.clear()
             self._dead_hosts.clear()
             self._host_to_ip.clear()
+            for sd in seed_doms:
+                s_nm = (sd.get("domain") or "").strip().lower()
+                s_ip = (sd.get("ip") or "").strip()
+                if s_nm and s_ip:
+                    self._host_to_ip[s_nm] = s_ip
+        with _VHOST_MAP_LOCK:
+            _VIRTUAL_HOST_IP_MAP.clear()
+        for sd in seed_doms:
+            s_nm = (sd.get("domain") or "").strip().lower()
+            s_ip = (sd.get("ip") or "").strip()
+            if s_nm and s_ip:
+                register_virtual_host_ip(s_nm, s_ip)
         if hasattr(self, "_ran_apex_suites"):
             self._ran_apex_suites.pop(project_id, None)
         get_project_js_cache_dir(project_id).mkdir(parents=True, exist_ok=True)
         before_snap = surface_prober.take_recon_snapshot(self.db, project_id)
         collected_html: list[str] = []
-        apex_domain = ScopeGuard.extract_apex_domain(primary_host)
+        apex_domain = primary_host if target_kind in ("cidr", "ip") else ScopeGuard.extract_apex_domain(primary_host)
         safe_host = shlex.quote(primary_host)
         safe_apex = shlex.quote(apex_domain)
 
-        # Pre-Flight DNS Existence & Typo Guard (System /etc/hosts & IPv4/IPv6 aware)
-        is_ip_target = False
-        try:
-            ipaddress.ip_address(primary_host)
-            is_ip_target = True
-        except ValueError:
-            pass
+        # Pre-Flight DNS Existence & Typo Guard (System /etc/hosts, Private TLDs & IPv4/IPv6/CIDR aware)
+        is_ip_target = target_kind in ("ip", "cidr")
         if not is_ip_target:
-            sys_resolved = False
             try:
-                sys_resolved = bool(socket.getaddrinfo(primary_host, None))
-            except Exception:
-                sys_resolved = False
+                ipaddress.ip_address(primary_host)
+                is_ip_target = True
+            except ValueError:
+                pass
+        if not is_ip_target and not is_private_target:
+            sys_resolved = False
+            for h_chk in dict.fromkeys([primary_host, apex_domain]):
+                try:
+                    if socket.getaddrinfo(h_chk, None):
+                        sys_resolved = True
+                        break
+                except Exception:
+                    pass
             if not sys_resolved:
+                try:
+                    sys_ns_pf = list(dns.resolver.Resolver().nameservers)
+                except Exception:
+                    sys_ns_pf = []
                 pf_res = dns.resolver.Resolver(configure=False)
-                pf_res.nameservers = ["8.8.8.8", "1.1.1.1", "9.9.9.9"]
+                pf_res.nameservers = list(dict.fromkeys(sys_ns_pf + ["8.8.8.8", "1.1.1.1", "9.9.9.9"]))
                 pf_res.timeout = 1.5
                 pf_res.lifetime = 2.5
                 apex_exists = False
@@ -1847,38 +1989,60 @@ class ReconSuperAgent:
                     _prog(0.0, f"NXDOMAIN: {apex_domain} topilmadi")
                     return
 
-        log_fn(f"--- [PHASE 1] SPECTRE v10.0.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {primary_host} | Apex: {apex_domain}) ---")
-        self.db.upsert_domain(project_id, primary_host, source="primary_target")
-        if apex_domain != primary_host and scope.is_in_scope(apex_domain)[0]:
-            self.db.upsert_domain(project_id, apex_domain, source="apex_domain")
+        log_fn(f"--- [PHASE 1] SPECTRE v10.0.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
+        if target_kind == "ip":
+            self.db.upsert_domain(project_id, primary_host, ip=primary_host, source="primary_target")
+        elif target_kind == "domain":
+            self.db.upsert_domain(project_id, primary_host, source="primary_target")
+            if apex_domain != primary_host and scope.is_in_scope(apex_domain)[0]:
+                self.db.upsert_domain(project_id, apex_domain, source="apex_domain")
 
-        # Stage 1: Subdomains & OSINT
+        # Stage 1: Subdomains & OSINT (or IP/CIDR Native Preparation)
         if recon_mode in ("full", "subdomains"):
-            _prog(0.15, "Stage 1/6: 8-OSINT Mesh, Subfinder, Sublist3r, Amass, Dig AXFR...")
-            if "crtsh_builtin" in active_ids:
-                self._stage1_crtsh(project_id, apex_domain, scope, log_fn)
-            cli_orchestrator.run_deep_subdomain_tools(self, project_id, apex_domain, scope, active_ids, log_fn)
-            _prog(0.30, "Stage 1/6: SecLists DNS Enum & Smart Permutations...")
-            if "dns_enum_builtin" in active_ids:
-                self._stage1_dns_enum(project_id, primary_host, scope, log_fn)
+            if target_kind in ("ip", "cidr"):
+                from agents import recon_stage12_native
+                recon_stage12_native.run_native_go_stage1_dns(self, project_id, raw_primary, scope, log_fn)
+            else:
+                _prog(0.15, "Stage 1/6: 8-OSINT Mesh, Subfinder, Sublist3r, Amass, Dig AXFR...")
+                if "crtsh_builtin" in active_ids:
+                    self._stage1_crtsh(project_id, apex_domain, scope, log_fn)
+                cli_orchestrator.run_deep_subdomain_tools(self, project_id, apex_domain, scope, active_ids, log_fn)
+                _prog(0.30, "Stage 1/6: SecLists DNS Enum, Go Native Recon & Smart Permutations...")
+                if "dns_enum_builtin" in active_ids:
+                    self._stage1_dns_enum(project_id, primary_host, scope, log_fn)
 
         # Stage 2: Ports, Shodan, Nmap Deep NSE & NetExec
         tls_info = {}
         if recon_mode in ("full", "ports"):
-            _prog(0.45, "Stage 2/6: TLS SAN, Shodan InternetDB & ASN/ISP...")
-            if "tls_inspector_builtin" in active_ids:
-                tls_info = self._stage2_tls_inspect(project_id, primary_host, scope, log_fn)
-                self._stage2_shodan_internetdb(project_id, scope, log_fn)
-                cli_orchestrator.enrich_asn_and_isp_intel(self.db, project_id, log_fn)
-                self.db.log_task(project_id, "SPECTRE-Agent1", "tls_inspector_builtin", "COMPLETED", f"tls_shodan_asn {primary_host}", f"TLS SAN + Shodan InternetDB + ASN/ISP completed")
-            _prog(0.55, f"Stage 2/6: Nmap Deep NSE, C++17 Epoll & Network Suite ({primary_host})...")
             from core.plugin_runner import ScanPhase, run_plugin_safely
-            cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, primary_host, active_ids, log_fn)
+            tls_port_hint = (
+                int(explicit_port)
+                if explicit_port and (explicit_port in (443, 8443, 9443) or explicit_scheme == "https")
+                else 443
+            )
+            if target_kind == "cidr":
+                _prog(0.45, f"Stage 2/6: C++17 Epoll CIDR Sweep & Network Suite ({raw_primary})...")
+                cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, primary_host, active_ids, log_fn)
+                if "tls_inspector_builtin" in active_ids:
+                    self._stage2_shodan_internetdb(project_id, scope, log_fn)
+                    cli_orchestrator.enrich_asn_and_isp_intel(self.db, project_id, log_fn)
+            else:
+                _prog(0.45, "Stage 2/6: TLS SAN, Shodan InternetDB & ASN/ISP...")
+                if "tls_inspector_builtin" in active_ids:
+                    tls_info = self._stage2_tls_inspect(project_id, primary_host, scope, log_fn, tls_port=tls_port_hint)
+                    self._stage2_shodan_internetdb(project_id, scope, log_fn)
+                    cli_orchestrator.enrich_asn_and_isp_intel(self.db, project_id, log_fn)
+                    self.db.log_task(project_id, "SPECTRE-Agent1", "tls_inspector_builtin", "COMPLETED", f"tls_shodan_asn {primary_host}", "TLS SAN + Shodan InternetDB + ASN/ISP completed")
+                _prog(0.55, f"Stage 2/6: Nmap Deep NSE, C++17 Epoll & Network Suite ({primary_host})...")
+                cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, primary_host, active_ids, log_fn)
             run_plugin_safely(self.db, project_id, "r1_subnet_ptr", origin_and_spa.sweep_subnet_neighbors_and_ptr, self.db, project_id, apex_domain, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_custom_web_ports", surface_prober.probe_nonstandard_web_ports, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
-            run_plugin_safely(self.db, project_id, "r1_vhost_hunter", surface_prober.hunt_virtual_hosts, self.db, self.session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
-            run_plugin_safely(self.db, project_id, "r1_ipv6_dual_stack", runtime_and_network.resolve_and_probe_ipv6_dual_stack, self.db, self.session, project_id, apex_domain, primary_host, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-            run_plugin_safely(self.db, project_id, "r1_udp_prober", runtime_and_network.probe_udp_services_safe, self.db, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
+            if target_kind == "domain":
+                run_plugin_safely(self.db, project_id, "r1_vhost_hunter", surface_prober.hunt_virtual_hosts, self.db, self.session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
+                run_plugin_safely(self.db, project_id, "r1_ipv6_dual_stack", runtime_and_network.resolve_and_probe_ipv6_dual_stack, self.db, self.session, project_id, apex_domain, primary_host, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+            has_cpp_udp = any(pt.get("source") == "cpp_udp_v10" for pt in self.db.get_project_bundle(project_id).get("ports", []))
+            if not has_cpp_udp:
+                run_plugin_safely(self.db, project_id, "r1_udp_prober", runtime_and_network.probe_udp_services_safe, self.db, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
 
 
 
@@ -1903,7 +2067,7 @@ class ReconSuperAgent:
             tarpitted_ips: set[str] = set()
             ip_clone_tracker: dict[tuple[str, str], int] = {}
             for pass_num in (1, 2):
-                if pass_num == 2 and recon_mode == "full":
+                if pass_num == 2 and recon_mode == "full" and target_kind == "domain":
                     self._stage1_dns_enum(project_id, primary_host, scope, log_fn, only_unresolved=True)
                     self._stage2_shodan_internetdb(project_id, scope, log_fn)
                     cli_orchestrator.enrich_asn_and_isp_intel(self.db, project_id, log_fn)
@@ -1912,7 +2076,9 @@ class ReconSuperAgent:
                     if (d.get("ip") or (d.get("cname") and not str(d.get("cname", "")).startswith("loopback:")) or d["domain"] == primary_host)
                     and not d["domain"].startswith("localhost.")
                 ]
-                if primary_host not in raw_domains:
+                if target_kind == "cidr" and raw_domains and primary_host not in raw_domains:
+                    primary_host = raw_domains[0]
+                elif primary_host not in raw_domains and target_kind != "cidr":
                     raw_domains.insert(0, primary_host)
                 domains = sorted(set(raw_domains), key=lambda x: (-_dom_priority(x), x))
                 unprobed = [d for d in domains if d not in probed_domains]
@@ -1927,6 +2093,7 @@ class ReconSuperAgent:
                     for dm_k, dm_ip in dom_ip_map.items():
                         if dm_ip:
                             self._host_to_ip[dm_k.lower()] = dm_ip
+                            register_virtual_host_ip(dm_k, dm_ip)
                 open_ports_by_ip: dict[str, set[int]] = {}
                 for pt in b_cur.get("ports", []):
                     pip = pt.get("ip") or pt.get("host") or ""
@@ -1937,11 +2104,32 @@ class ReconSuperAgent:
                     if project_id in self.abort_flags:
                         return
                     dip = dom_ip_map.get(dom_item, "")
+                    url_host = ScopeGuard.format_url_host(dom_item)
                     is_hv_dom = _dom_priority(dom_item) >= 90
                     known_pts = open_ports_by_ip.get(dip, set()) | open_ports_by_ip.get(dom_item, set())
-                    schemes = ("http", "https") if (80 in known_pts and 443 not in known_pts) else ("https", "http")
-                    for sch in schemes:
-                        u_cand = f"{sch}://{dom_item}"
+                    cand_urls: list[tuple[str, str, int]] = []
+                    if dom_item == primary_host and explicit_port:
+                        exp_schemes = (
+                            (explicit_scheme,)
+                            if explicit_scheme in ("http", "https")
+                            else (("https", "http") if explicit_port in (443, 8443, 9443) else ("http", "https"))
+                        )
+                        for sch_e in exp_schemes:
+                            cand_urls.append((sch_e, f"{sch_e}://{url_host}:{explicit_port}", int(explicit_port)))
+                    std_schemes = ("http", "https") if (80 in known_pts and 443 not in known_pts) else ("https", "http")
+                    for sch in std_schemes:
+                        std_p = 443 if sch == "https" else 80
+                        if not (dom_item == primary_host and explicit_port == std_p):
+                            cand_urls.append((sch, f"{sch}://{url_host}", std_p))
+                    for p_alt in sorted(known_pts & {3000, 5000, 8000, 8008, 8080, 8443, 8888, 9000, 9443, 10000})[:2]:
+                        if p_alt != explicit_port:
+                            alt_sch = "https" if p_alt in (8443, 9443) else "http"
+                            cand_urls.append((alt_sch, f"{alt_sch}://{url_host}:{p_alt}", int(p_alt)))
+
+                    responded_ports: set[int] = set()
+                    for sch, u_cand, p_cand in cand_urls:
+                        if p_cand in responded_ports:
+                            continue
                         h_body = self._stage3_http_probe(
                             project_id,
                             u_cand,
@@ -1953,10 +2141,13 @@ class ReconSuperAgent:
                             domain_ip=dip,
                             is_hv_host=is_hv_dom,
                         )
+                        last_st = int(getattr(self._probe_tls, "last_status", 0) or 0)
+                        if last_st > 0:
+                            responded_ports.add(p_cand)
                         if h_body:
                             probe_results[dom_item] = (u_cand, h_body)
                             break
-                        if sch == "https" and getattr(self._probe_tls, "last_status", 0) > 0:
+                        if sch == "https" and p_cand == 443 and last_st > 0:
                             break
 
                 # Prioritize IP diversity so 500 wildcard subdomains on 1 IP never starve distinct hosts
@@ -2003,18 +2194,19 @@ class ReconSuperAgent:
                     if dom != primary_host and first_lbl in ("cpcalendars", "cpcontacts", "webdisk", "autodiscover", "ftp", "smtp", "pop", "pop3", "imap", "relay"):
                         log_fn(f"  [Infra-Stub-Skip] {dom} ({url}) -> pochta/fayl servis stabi, og'ir veb-fuzzerlar o'tkazib yuborildi.")
                         continue
-                    if dip and dip in tarpitted_ips:
-                        log_fn(f"  [Firewall-Circuit-Breaker] {dom} ({dip}) IP avvalgi bosqichda tarpit/ban qilingan — ortiqcha kutish o'tkazib yuborildi.")
+                    p_cb = urllib.parse.urlparse(url)
+                    cb_origin = f"{p_cb.scheme}://{p_cb.netloc}".lower() if p_cb.netloc else url.lower()
+                    cb_ip_origin = f"{p_cb.scheme}://{dip}:{p_cb.port or (443 if p_cb.scheme == 'https' else 80)}".lower() if dip else ""
+                    if cb_ip_origin and cb_ip_origin in tarpitted_ips:
+                        log_fn(f"  [Firewall-Circuit-Breaker] {dom} ({cb_ip_origin}) origin avvalgi bosqichda tarpit/ban qilingan — ortiqcha kutish o'tkazib yuborildi.")
                         continue
                     try:
                         self._raw_session_get(url, timeout=(2.5, 3.5), verify=False, allow_redirects=False)
                     except requests.exceptions.RequestException:
                         with self._cache_lock:
-                            self._dead_hosts.add(dom.lower())
-                            if dip:
-                                self._dead_hosts.add(dip)
-                        if dip:
-                            tarpitted_ips.add(dip)
+                            self._dead_hosts.add(cb_origin)
+                        if cb_ip_origin:
+                            tarpitted_ips.add(cb_ip_origin)
                         log_fn(f"  [Firewall-Circuit-Breaker] {dom} ({url}) ulanishni uzdi yoki javob bermayapti (WAF/CSF IP-ban) — sekin modullar o'tkazib yuborildi.")
                         continue
                     m_title = re.search(r"<title[^>]*>(.*?)</title>", html[:80000], re.I | re.S)
@@ -2118,28 +2310,48 @@ class ReconSuperAgent:
         if not proj:
             return
         scope = ScopeGuard(proj["in_scope"], proj["out_of_scope"])
-        target_host = ScopeGuard.extract_host(target_host)
+        t_info = ScopeGuard.classify_target(target_host)
+        target_host = t_info.get("host") or ScopeGuard.extract_host(target_host)
+        explicit_port = t_info.get("port")
+        explicit_scheme = t_info.get("scheme") or ""
         ok, reason = scope.is_in_scope(target_host)
         if not ok:
             log_fn(f"[SCOPE BLOCK] '{target_host}' ruxsat etilgan scope ichida emas: {reason}")
             return
 
         self.abort_flags.discard(project_id)
+        dom_bundle = self.db.get_project_bundle(project_id).get("domains", [])
         with self._cache_lock:
-            self._host_fail_counts.pop(target_host.lower(), None)
-            self._dead_hosts.discard(target_host.lower())
+            for k_dead in [k for k in self._dead_hosts if target_host.lower() in k]:
+                self._dead_hosts.discard(k_dead)
+            for k_fc in [k for k in self._host_fail_counts if target_host.lower() in k]:
+                self._host_fail_counts.pop(k_fc, None)
+            for sd in dom_bundle:
+                if sd.get("domain") and sd.get("ip"):
+                    self._host_to_ip[sd["domain"].lower()] = sd["ip"]
+        for sd in dom_bundle:
+            if sd.get("domain") and sd.get("ip"):
+                register_virtual_host_ip(sd["domain"], sd["ip"])
         active_ids = {t["id"] for t in self.get_tools_status() if t.get("enabled") and t.get("installed")}
         apex_domain = ScopeGuard.extract_apex_domain(target_host)
+        url_host = ScopeGuard.format_url_host(target_host)
         log_fn(f"--- [SINGLE-HOST DEEP RECON] {target_host} ---")
 
         _prog(0.20, f"Single-Host DNS, TLS & Nmap Deep NSE: {target_host}...")
-        tls_info = self._stage2_tls_inspect(project_id, target_host, scope, log_fn)
+        tls_p = int(explicit_port) if explicit_port and (explicit_port in (443, 8443, 9443) or explicit_scheme == "https") else 443
+        tls_info = self._stage2_tls_inspect(project_id, target_host, scope, log_fn, tls_port=tls_p)
         cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, target_host, active_ids, log_fn)
         surface_prober.probe_nonstandard_web_ports(self.db, self.session, project_id, log_fn)
 
         _prog(0.55, f"Single-Host Deep Web, FFUF, Katana, Arjun & JS: {target_host}...")
-        for scheme in ("https", "http"):
-            url = f"{scheme}://{target_host}"
+        cand_single_urls: list[str] = []
+        if explicit_port:
+            sch_list = (explicit_scheme,) if explicit_scheme in ("http", "https") else (("https", "http") if explicit_port in (443, 8443, 9443) else ("http", "https"))
+            for s_c in sch_list:
+                cand_single_urls.append(f"{s_c}://{url_host}:{explicit_port}")
+        for s_std in ("https", "http"):
+            cand_single_urls.append(f"{s_std}://{url_host}")
+        for url in dict.fromkeys(cand_single_urls):
             html = self._stage3_http_probe(project_id, url, tls_info, scope, log_fn)
             if html:
                 from core.plugin_runner import ScanPhase, run_plugin_safely

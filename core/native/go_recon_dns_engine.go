@@ -1,0 +1,1261 @@
+// SPECTRE v10.0 Native Go Standalone DNS, Wildcard, AXFR, X.509, Offline CDN/WAF CIDR & VirtualHost Engine (ABI=1000)
+// Operates 100% standalone with zero external CLI tools (no subfinder/dnsx/dig/openssl required).
+package main
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+type ReconDnsRequestGo struct {
+	ApexDomain          string   `json:"apex_domain"`
+	CandidateSubdomains []string `json:"candidate_subdomains"`
+	WordlistPath        string   `json:"wordlist_path"`
+	MaxWordlistItems    int      `json:"max_wordlist_items"`
+	KnownIPs            []string `json:"known_ips"`
+	SniHost             string   `json:"sni_host,omitempty"`
+	Resolvers           []string `json:"resolvers"`
+	QpsLimit            int      `json:"qps_limit"`
+	TimeoutMs           int      `json:"timeout_ms"`
+	EnableTlsInspect    bool     `json:"enable_tls_inspect"`
+	EnableVhostFuzz     bool     `json:"enable_vhost_fuzz"`
+	EnableAxfr          bool     `json:"enable_axfr"`
+	EnablePtrSweep      bool     `json:"enable_ptr_sweep"`
+}
+
+type WildcardProfileGo struct {
+	Detected            bool     `json:"detected"`
+	IspSinkholeDetected bool     `json:"isp_sinkhole_detected"`
+	WildcardIPs         []string `json:"wildcard_ips"`
+	WildcardCNAMEs      []string `json:"wildcard_cnames"`
+}
+
+type TlsCertMetaGo struct {
+	SubjectCN    string   `json:"subject_cn"`
+	IssuerCN     string   `json:"issuer_cn"`
+	SerialHex    string   `json:"serial_hex"`
+	Sha256Hex    string   `json:"sha256_hex"`
+	SANs         []string `json:"sans"`
+	NotAfter     string   `json:"not_after"`
+	IsExpired    bool     `json:"is_expired"`
+	IsSelfSigned bool     `json:"is_self_signed"`
+}
+
+type ResolvedDomainNodeGo struct {
+	Domain         string         `json:"domain"`
+	IPv4           []string       `json:"ipv4"`
+	IPv6           []string       `json:"ipv6"`
+	CNAME          string         `json:"cname"`
+	CdnWaf         string         `json:"cdn_waf"`
+	IsDirectOrigin bool           `json:"is_direct_origin"`
+	PtrHost        string         `json:"ptr_host"`
+	Source         string         `json:"source"`
+	TlsCert        *TlsCertMetaGo `json:"tls_cert,omitempty"`
+	dialAddr       string
+}
+
+type DiscoveredVhostGo struct {
+	Vhost        string `json:"vhost"`
+	OriginIP     string `json:"origin_ip"`
+	Scheme       string `json:"scheme"`
+	Port         int    `json:"port"`
+	StatusCode   int    `json:"status_code"`
+	BodyLength   int    `json:"body_length"`
+	BaseLength   int    `json:"base_length"`
+	Title        string `json:"title"`
+	EvidenceNote string `json:"evidence_note"`
+}
+
+type CnameTakeoverHitGo struct {
+	Subdomain   string `json:"subdomain"`
+	CnameTarget string `json:"cname_target"`
+	Provider    string `json:"provider"`
+	Evidence    string `json:"evidence"`
+	Nxdomain    bool   `json:"nxdomain"`
+}
+
+type ReconDnsReportGo struct {
+	ABI                 int                    `json:"abi"`
+	ApexDomain          string                 `json:"apex_domain"`
+	Wildcard            WildcardProfileGo      `json:"wildcard"`
+	AuthoritativeNS     []string               `json:"authoritative_ns"`
+	MxRecords           []string               `json:"mx_records"`
+	TxtRecords          []string               `json:"txt_records"`
+	AxfrSucceeded       bool                   `json:"axfr_succeeded"`
+	AxfrServer          string                 `json:"axfr_server"`
+	AxfrDiscovered      []string               `json:"axfr_discovered"`
+	ResolvedDomains     []ResolvedDomainNodeGo `json:"resolved_domains"`
+	DirectOriginIPs     []string               `json:"direct_origin_ips"`
+	DiscoveredVhosts    []DiscoveredVhostGo    `json:"discovered_vhosts"`
+	TakeoverHits        []CnameTakeoverHitGo   `json:"takeover_hits"`
+	SanDiscoveredCount  int                    `json:"san_discovered_count"`
+}
+var builtinSubdomainPrefixesGo = []string{
+	"www", "api", "dev", "stage", "staging", "prod", "admin", "portal", "auth", "sso",
+	"vpn", "mail", "webmail", "git", "gitlab", "jenkins", "ci", "grafana", "kibana", "prometheus",
+	"argocd", "harbor", "vault", "consul", "minio", "s3", "cdn", "static", "assets", "media",
+	"ws", "graphql", "grpc", "internal", "corp", "intranet", "dc01", "ad", "ldap", "kdc",
+	"exchange", "autodiscover", "owa", "mfa", "idp", "oauth", "dashboard", "monitor", "status", "docs",
+	"beta", "test", "uat", "sandbox", "gateway", "proxy", "edge", "origin", "backup", "db",
+}
+
+type cdnCidrEntryGo struct {
+	Provider string
+	Cidr     string
+}
+
+var compiledCdnCidrsGo = []cdnCidrEntryGo{
+	{"Cloudflare", "173.245.48.0/20"}, {"Cloudflare", "103.21.244.0/22"}, {"Cloudflare", "103.22.200.0/22"},
+	{"Cloudflare", "103.31.4.0/22"}, {"Cloudflare", "141.101.64.0/18"}, {"Cloudflare", "108.162.192.0/18"},
+	{"Cloudflare", "190.93.240.0/20"}, {"Cloudflare", "188.114.96.0/20"}, {"Cloudflare", "197.234.240.0/22"},
+	{"Cloudflare", "198.41.128.0/17"}, {"Cloudflare", "162.158.0.0/15"}, {"Cloudflare", "104.16.0.0/13"},
+	{"Cloudflare", "104.24.0.0/14"}, {"Cloudflare", "172.64.0.0/13"}, {"Cloudflare", "131.0.72.0/22"},
+	{"Cloudflare", "2400:cb00::/32"}, {"Cloudflare", "2606:4700::/32"},
+	{"AWS CloudFront", "13.32.0.0/15"}, {"AWS CloudFront", "13.35.0.0/16"}, {"AWS CloudFront", "13.224.0.0/14"},
+	{"AWS CloudFront", "18.64.0.0/14"}, {"AWS CloudFront", "52.84.0.0/15"}, {"AWS CloudFront", "54.182.0.0/16"},
+	{"AWS CloudFront", "54.192.0.0/16"}, {"AWS CloudFront", "54.230.0.0/16"}, {"AWS CloudFront", "65.8.0.0/16"},
+	{"AWS CloudFront", "99.84.0.0/16"}, {"AWS CloudFront", "108.156.0.0/14"}, {"AWS CloudFront", "143.204.0.0/16"},
+	{"AWS CloudFront", "205.251.192.0/19"},
+	{"Fastly", "23.235.32.0/20"}, {"Fastly", "43.249.72.0/22"}, {"Fastly", "104.156.80.0/20"},
+	{"Fastly", "146.75.0.0/16"}, {"Fastly", "151.101.0.0/16"}, {"Fastly", "199.232.0.0/16"},
+	{"Imperva", "199.83.128.0/21"}, {"Imperva", "198.143.32.0/19"}, {"Imperva", "149.126.72.0/21"},
+	{"Imperva", "107.154.0.0/16"}, {"Imperva", "45.60.0.0/16"}, {"Imperva", "45.223.0.0/16"},
+	{"Akamai", "23.32.0.0/11"}, {"Akamai", "23.64.0.0/14"}, {"Akamai", "23.192.0.0/11"},
+	{"Akamai", "104.64.0.0/10"}, {"Akamai", "184.24.0.0/13"}, {"Akamai", "184.84.0.0/14"},
+	{"DDoS-Guard", "185.178.208.0/22"}, {"DDoS-Guard", "186.2.160.0/20"}, {"DDoS-Guard", "190.115.16.0/20"},
+	{"DDoS-Guard", "77.220.207.0/24"},
+	{"Qrator", "178.248.232.0/21"}, {"Qrator", "95.213.255.0/24"}, {"Qrator", "185.88.180.0/22"},
+}
+
+type parsedCdnNetGo struct {
+	Provider string
+	Net      *net.IPNet
+}
+
+var (
+	cdnNetsOnceGo sync.Once
+	parsedCdnsGo  []parsedCdnNetGo
+)
+
+func initCdnNetsGo() {
+	cdnNetsOnceGo.Do(func() {
+		for _, item := range compiledCdnCidrsGo {
+			_, ipNet, err := net.ParseCIDR(item.Cidr)
+			if err == nil && ipNet != nil {
+				parsedCdnsGo = append(parsedCdnsGo, parsedCdnNetGo{Provider: item.Provider, Net: ipNet})
+			}
+		}
+	})
+}
+
+func ClassifyIpAndCnameCdnWafGo(ipStr string, cnameStr string) string {
+	initCdnNetsGo()
+	cn := strings.ToLower(strings.TrimSpace(cnameStr))
+	switch {
+	case strings.Contains(cn, "cloudflare"):
+		return "Cloudflare"
+	case strings.Contains(cn, "cloudfront.net"):
+		return "AWS CloudFront"
+	case strings.Contains(cn, "akamai") || strings.Contains(cn, "edgekey.net") || strings.Contains(cn, "edgesuite.net"):
+		return "Akamai"
+	case strings.Contains(cn, "fastly.net"):
+		return "Fastly"
+	case strings.Contains(cn, "incapdns.net") || strings.Contains(cn, "imperva"):
+		return "Imperva"
+	case strings.Contains(cn, "ddos-guard"):
+		return "DDoS-Guard"
+	case strings.Contains(cn, "qrator"):
+		return "Qrator"
+	}
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return ""
+	}
+	for _, entry := range parsedCdnsGo {
+		if entry.Net.Contains(ip) {
+			return entry.Provider
+		}
+	}
+	return ""
+}
+
+
+func isPrivateDomainSuffixGo(domain string) bool {
+	d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(domain), "."))
+	for _, suf := range []string{".local", ".internal", ".corp", ".lan", ".htb", ".intranet", ".home", ".localdomain"} {
+		if strings.HasSuffix(d, suf) || d == "localhost" {
+			return true
+		}
+	}
+	return false
+}
+
+func isIspSinkholeIpGo(ipStr string, apexDomain string) bool {
+	if isPrivateDomainSuffixGo(apexDomain) {
+		return false
+	}
+	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	if ip == nil {
+		return true
+	}
+	if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() {
+		return true
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
+			return true
+		}
+		if ip4[0] == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeDnsServerAddrGo(raw string) string {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return ""
+	}
+	if h, p, err := net.SplitHostPort(t); err == nil && h != "" && p != "" {
+		return net.JoinHostPort(strings.Trim(h, "[]"), p)
+	}
+	clean := strings.Trim(t, "[]")
+	if net.ParseIP(clean) != nil {
+		return net.JoinHostPort(clean, "53")
+	}
+	if !strings.Contains(clean, ":") {
+		return clean + ":53"
+	}
+	return ""
+}
+
+func readSystemResolvConfGo() []string {
+	f, err := os.Open("/etc/resolv.conf")
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var out []string
+	sc := bufio.NewScanner(io.LimitReader(f, 65536))
+	for sc.Scan() {
+		ln := strings.TrimSpace(sc.Text())
+		if ln == "" || strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, ";") {
+			continue
+		}
+		fields := strings.Fields(ln)
+		if len(fields) >= 2 && strings.EqualFold(fields[0], "nameserver") {
+			ip := strings.Trim(fields[1], "[]")
+			if net.ParseIP(ip) != nil {
+				out = append(out, net.JoinHostPort(ip, "53"))
+			}
+		}
+	}
+	return out
+}
+
+func buildResolverPoolGo(custom []string, timeoutMs int) []*net.Resolver {
+	var addrs []string
+	seen := make(map[string]struct{})
+	addAddr := func(cand string) {
+		norm := normalizeDnsServerAddrGo(cand)
+		if norm == "" {
+			return
+		}
+		if _, ok := seen[norm]; !ok {
+			seen[norm] = struct{}{}
+			addrs = append(addrs, norm)
+		}
+	}
+	for _, r := range custom {
+		addAddr(r)
+	}
+	for _, sysNs := range readSystemResolvConfGo() {
+		addAddr(sysNs)
+	}
+	for _, pubNs := range []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"} {
+		addAddr(pubNs)
+	}
+	var pool []*net.Resolver
+	pool = append(pool, net.DefaultResolver)
+	to := time.Duration(timeoutMs) * time.Millisecond
+	if to < 400*time.Millisecond {
+		to = 400 * time.Millisecond
+	}
+	for _, addr := range addrs {
+		targetAddr := addr
+		pool = append(pool, &net.Resolver{
+			PreferGo: true,
+			Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				d := net.Dialer{Timeout: to}
+				return d.DialContext(ctx, "udp", targetAddr)
+			},
+		})
+	}
+	return pool
+}
+
+func lookupHostWithRetryGo(pool []*net.Resolver, fqdn string, timeoutMs int) ([]string, []string, string) {
+	if len(pool) == 0 {
+		pool = []*net.Resolver{net.DefaultResolver}
+	}
+	to := time.Duration(timeoutMs) * time.Millisecond
+	if to < 500*time.Millisecond {
+		to = 500 * time.Millisecond
+	}
+	var v4s, v6s []string
+	seenIP := make(map[string]struct{})
+	var cname string
+	for attempt := 0; attempt < 3 && attempt < len(pool); attempt++ {
+		res := pool[attempt%len(pool)]
+		ctx, cancel := context.WithTimeout(context.Background(), to)
+		cn, errCn := res.LookupCNAME(ctx, fqdn)
+		cancel()
+		if errCn == nil && cn != "" {
+			cleanCn := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cn)), ".")
+			if cleanCn != "" && cleanCn != strings.ToLower(fqdn) {
+				cname = cleanCn
+			}
+		}
+		ctx2, cancel2 := context.WithTimeout(context.Background(), to)
+		ips, errIp := res.LookupIPAddr(ctx2, fqdn)
+		cancel2()
+		if errIp == nil && len(ips) > 0 {
+			for _, ipAddr := range ips {
+				s := ipAddr.IP.String()
+				if _, ok := seenIP[s]; ok {
+					continue
+				}
+				seenIP[s] = struct{}{}
+				if ipAddr.IP.To4() != nil {
+					v4s = append(v4s, s)
+				} else {
+					v6s = append(v6s, s)
+				}
+			}
+			break
+		}
+	}
+	sort.Strings(v4s)
+	sort.Strings(v6s)
+	return v4s, v6s, cname
+}
+
+func CalibrateWildcardProfileGo(pool []*net.Resolver, apex string, timeoutMs int) (WildcardProfileGo, map[string]struct{}, map[string]struct{}) {
+	wcIPs := make(map[string]struct{})
+	wcCnames := make(map[string]struct{})
+	prof := WildcardProfileGo{}
+	if apex == "" || net.ParseIP(apex) != nil {
+		return prof, wcIPs, wcCnames
+	}
+	probes := []string{
+		"sp-wc-9f81c2b4." + apex,
+		"sp-wc-73d04e5a." + apex,
+		"sp-wc-c41e92f0." + apex,
+		"sp-wc-sub1.api." + apex,
+		"sp-wc-sub2.dev." + apex,
+	}
+	for _, pr := range probes {
+		v4, v6, cn := lookupHostWithRetryGo(pool, pr, timeoutMs)
+		if len(v4) > 0 || len(v6) > 0 || cn != "" {
+			prof.Detected = true
+		}
+		for _, ip := range append(v4, v6...) {
+			wcIPs[ip] = struct{}{}
+			if isIspSinkholeIpGo(ip, apex) {
+				prof.IspSinkholeDetected = true
+			}
+		}
+		if cn != "" {
+			wcCnames[cn] = struct{}{}
+		}
+	}
+	for ip := range wcIPs {
+		prof.WildcardIPs = append(prof.WildcardIPs, ip)
+	}
+	for cn := range wcCnames {
+		prof.WildcardCNAMEs = append(prof.WildcardCNAMEs, cn)
+	}
+	sort.Strings(prof.WildcardIPs)
+	sort.Strings(prof.WildcardCNAMEs)
+	return prof, wcIPs, wcCnames
+}
+
+func encodeDnsQnameGo(domain string) []byte {
+	var out []byte
+	for _, label := range strings.Split(strings.TrimSuffix(domain, "."), ".") {
+		if len(label) == 0 || len(label) > 63 {
+			continue
+		}
+		out = append(out, byte(len(label)))
+		out = append(out, []byte(label)...)
+	}
+	out = append(out, 0x00)
+	return out
+}
+
+func TryTcpAxfrGo(apex string, nsHosts []string, timeoutMs int) (bool, string, []string) {
+	if apex == "" || len(nsHosts) == 0 {
+		return false, "", nil
+	}
+	to := time.Duration(timeoutMs) * time.Millisecond
+	if to < 800*time.Millisecond {
+		to = 800 * time.Millisecond
+	}
+	qname := encodeDnsQnameGo(apex)
+	var pkt []byte
+	hdr := []byte{0x53, 0x50, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
+	pkt = append(pkt, hdr...)
+	pkt = append(pkt, qname...)
+	pkt = append(pkt, 0x00, 0xfc, 0x00, 0x01)
+	tcpFrame := make([]byte, 2+len(pkt))
+	binary.BigEndian.PutUint16(tcpFrame[0:2], uint16(len(pkt)))
+	copy(tcpFrame[2:], pkt)
+
+	labelRe := regexp.MustCompile(`[a-z0-9][a-z0-9\-_]{0,61}`)
+	for idx, ns := range nsHosts {
+		if idx >= 4 {
+			break
+		}
+		nsClean := strings.TrimSuffix(strings.TrimSpace(ns), ".")
+		if nsClean == "" {
+			continue
+		}
+		addr := nsClean
+		if !strings.Contains(addr, ":") {
+			addr += ":53"
+		}
+		conn, err := net.DialTimeout("tcp", addr, to)
+		if err != nil {
+			continue
+		}
+		_ = conn.SetDeadline(time.Now().Add(to))
+		_, err = conn.Write(tcpFrame)
+		if err != nil {
+			_ = conn.Close()
+			continue
+		}
+		lenBuf := make([]byte, 2)
+		_, err = io.ReadFull(conn, lenBuf)
+		if err != nil {
+			_ = conn.Close()
+			continue
+		}
+		msgLen := int(binary.BigEndian.Uint16(lenBuf))
+		if msgLen < 12 || msgLen > 65535 {
+			_ = conn.Close()
+			continue
+		}
+		msg := make([]byte, msgLen)
+		_, err = io.ReadFull(conn, msg)
+		_ = conn.Close()
+		if err != nil {
+			continue
+		}
+		rcode := msg[3] & 0x0F
+		ancount := int(binary.BigEndian.Uint16(msg[6:8]))
+		if rcode == 0 && ancount > 0 {
+			seen := make(map[string]struct{})
+			var discovered []string
+			for _, m := range labelRe.FindAllString(strings.ToLower(string(msg[12:])), -1) {
+				if len(m) >= 2 && isValidDNSLabel(m) {
+					sub := m + "." + apex
+					if _, ok := seen[sub]; !ok {
+						seen[sub] = struct{}{}
+						discovered = append(discovered, sub)
+					}
+				}
+			}
+			sort.Strings(discovered)
+			return true, nsClean, discovered
+		}
+	}
+	return false, "", nil
+}
+
+func InspectHostTlsCertGo(targetAddr string, sniHost string, timeoutMs int) *TlsCertMetaGo {
+	to := time.Duration(timeoutMs) * time.Millisecond
+	if to < 700*time.Millisecond {
+		to = 700 * time.Millisecond
+	}
+	rawTarget := strings.TrimSpace(targetAddr)
+	if rawTarget == "" {
+		return nil
+	}
+	dialHost := rawTarget
+	dialPort := "443"
+	if h, p, err := net.SplitHostPort(rawTarget); err == nil && h != "" && p != "" {
+		dialHost = strings.Trim(h, "[]")
+		dialPort = p
+	} else {
+		dialHost = strings.Trim(rawTarget, "[]")
+	}
+	addr := net.JoinHostPort(dialHost, dialPort)
+	cleanSni := strings.TrimSpace(sniHost)
+	if hSni, _, errSni := net.SplitHostPort(cleanSni); errSni == nil && hSni != "" {
+		cleanSni = hSni
+	}
+	cleanSni = strings.Trim(cleanSni, "[]")
+	dialer := &net.Dialer{Timeout: to}
+	cfg := &tls.Config{
+		InsecureSkipVerify: true,
+	}
+	if cleanSni != "" && net.ParseIP(cleanSni) == nil {
+		cfg.ServerName = cleanSni
+	}
+	conn, err := tls.DialWithDialer(dialer, "tcp", addr, cfg)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	st := conn.ConnectionState()
+	if len(st.PeerCertificates) == 0 {
+		return nil
+	}
+	leaf := st.PeerCertificates[0]
+	sum := sha256.Sum256(leaf.Raw)
+	var sans []string
+	seenSan := make(map[string]struct{})
+	for _, dnsName := range leaf.DNSNames {
+		cl := strings.ToLower(strings.TrimSpace(dnsName))
+		if cl != "" {
+			if _, ok := seenSan[cl]; !ok {
+				seenSan[cl] = struct{}{}
+				sans = append(sans, cl)
+			}
+		}
+	}
+	cnCand := strings.ToLower(strings.TrimSpace(leaf.Subject.CommonName))
+	if cnCand != "" && strings.Contains(cnCand, ".") && !strings.ContainsAny(cnCand, " /\t") && net.ParseIP(strings.TrimPrefix(cnCand, "*.")) == nil {
+		if _, ok := seenSan[cnCand]; !ok {
+			seenSan[cnCand] = struct{}{}
+			sans = append(sans, cnCand)
+		}
+	}
+	sort.Strings(sans)
+	serialHex := ""
+	if leaf.SerialNumber != nil {
+		serialHex = strings.ToLower(hex.EncodeToString(leaf.SerialNumber.Bytes()))
+	}
+	return &TlsCertMetaGo{
+		SubjectCN:    leaf.Subject.CommonName,
+		IssuerCN:     leaf.Issuer.CommonName,
+		SerialHex:    serialHex,
+		Sha256Hex:    hex.EncodeToString(sum[:]),
+		SANs:         sans,
+		NotAfter:     leaf.NotAfter.UTC().Format(time.RFC3339),
+		IsExpired:    time.Now().After(leaf.NotAfter),
+		IsSelfSigned: leaf.Subject.String() == leaf.Issuer.String(),
+	}
+}
+
+type takeoverProviderRuleGo struct {
+	Provider       string
+	CnameSuffixes  []string
+	BodySignatures []string
+	AllowNxdomain  bool
+}
+
+var takeoverRulesGo = []takeoverProviderRuleGo{
+	{"GitHub Pages", []string{".github.io"}, []string{"There isn't a GitHub Pages site here."}, false},
+	{"AWS S3", []string{".s3.amazonaws.com", ".s3-website"}, []string{"NoSuchBucket", "The specified bucket does not exist"}, false},
+	{"Heroku", []string{".herokuapp.com", ".herokussl.com"}, []string{"No such app", "herokucdn.com/error-pages/no-such-app.html"}, false},
+	{"Microsoft Azure", []string{".azurewebsites.net", ".cloudapp.azure.com", ".trafficmanager.net"}, []string{"404 Web Site not found"}, true},
+	{"Fastly", []string{".fastly.net"}, []string{"Fastly error: unknown domain"}, false},
+	{"Pantheon", []string{".pantheonsite.io"}, []string{"404 error unknown site!"}, false},
+	{"Ghost", []string{".ghost.io"}, []string{"The thing you were looking for is no longer here"}, false},
+	{"Surge.sh", []string{".surge.sh"}, []string{"project not found"}, false},
+	{"Shopify", []string{".myshopify.com"}, []string{"Sorry, this shop is currently unavailable."}, false},
+}
+
+func MatchTakeoverSignatureGo(sub string, cname string, isNxdomain bool, httpBody string) *CnameTakeoverHitGo {
+	cn := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cname), "."))
+	if cn == "" {
+		return nil
+	}
+	for _, rule := range takeoverRulesGo {
+		matchedSuf := false
+		for _, suf := range rule.CnameSuffixes {
+			if strings.HasSuffix(cn, suf) || cn == strings.TrimPrefix(suf, ".") {
+				matchedSuf = true
+				break
+			}
+		}
+		if !matchedSuf {
+			continue
+		}
+		if isNxdomain && rule.AllowNxdomain {
+			return &CnameTakeoverHitGo{
+				Subdomain:   sub,
+				CnameTarget: cn,
+				Provider:    rule.Provider,
+				Evidence:    fmt.Sprintf("Dangling CNAME %s -> %s returned NXDOMAIN on unclaimed %s resource", sub, cn, rule.Provider),
+				Nxdomain:    true,
+			}
+		}
+		for _, sig := range rule.BodySignatures {
+			if strings.Contains(httpBody, sig) {
+				return &CnameTakeoverHitGo{
+					Subdomain:   sub,
+					CnameTarget: cn,
+					Provider:    rule.Provider,
+					Evidence:    fmt.Sprintf("CNAME %s -> %s matched unclaimed %s signature %q", sub, cn, rule.Provider, sig),
+					Nxdomain:    isNxdomain,
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func VerifyDanglingCnameTakeoverGo(sub string, cname string, isNxdomain bool, timeoutMs int) *CnameTakeoverHitGo {
+	if hit := MatchTakeoverSignatureGo(sub, cname, isNxdomain, ""); hit != nil {
+		return hit
+	}
+	cn := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cname), "."))
+	if cn == "" {
+		return nil
+	}
+	isCandidateProvider := false
+	for _, rule := range takeoverRulesGo {
+		for _, suf := range rule.CnameSuffixes {
+			if strings.HasSuffix(cn, suf) {
+				isCandidateProvider = true
+				break
+			}
+		}
+	}
+	if !isCandidateProvider {
+		return nil
+	}
+	to := time.Duration(timeoutMs) * time.Millisecond
+	if to < 800*time.Millisecond {
+		to = 800 * time.Millisecond
+	}
+	client := &http.Client{
+		Timeout: to,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	for _, scheme := range []string{"http", "https"} {
+		req, err := http.NewRequest("GET", scheme+"://"+sub+"/", nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 SPECTRE-Recon/10.0")
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 16384))
+		_ = resp.Body.Close()
+		if hit := MatchTakeoverSignatureGo(sub, cname, isNxdomain, string(bodyBytes)); hit != nil {
+			return hit
+		}
+	}
+	return nil
+}
+
+var reconHtmlTitleReGo = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
+
+func extractReconHtmlTitleGo(body string) string {
+	m := reconHtmlTitleReGo.FindStringSubmatch(body)
+	if len(m) > 1 {
+		t := strings.Join(strings.Fields(strings.TrimSpace(m[1])), " ")
+		if len(t) > 120 {
+			return t[:120]
+		}
+		return t
+	}
+	return ""
+}
+
+func fetchOriginWithHostAndSniGo(originIP string, port int, scheme string, hostHeader string, timeoutMs int) (int, int, string, string) {
+	to := time.Duration(timeoutMs) * time.Millisecond
+	if to < 700*time.Millisecond {
+		to = 700 * time.Millisecond
+	}
+	addr := net.JoinHostPort(originIP, fmt.Sprintf("%d", port))
+	tr := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			d := net.Dialer{Timeout: to}
+			return d.DialContext(ctx, "tcp", addr)
+		},
+		TLSClientConfig: &tls.Config{
+			InsecureSkipVerify: true,
+			ServerName:         hostHeader,
+		},
+	}
+	client := &http.Client{
+		Timeout:   to,
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	req, err := http.NewRequest("GET", fmt.Sprintf("%s://%s/", scheme, addr), nil)
+	if err != nil {
+		return 0, 0, "", ""
+	}
+	req.Host = hostHeader
+	req.Header.Set("User-Agent", "Mozilla/5.0 SPECTRE-Recon/10.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, 0, "", ""
+	}
+	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
+	_ = resp.Body.Close()
+	bodyStr := string(bodyBytes)
+	loc := strings.ToLower(strings.TrimSpace(resp.Header.Get("Location")))
+	return resp.StatusCode, len(bodyBytes), extractReconHtmlTitleGo(bodyStr), loc
+}
+
+func VerifyVirtualHostsOnOriginsGo(apex string, originIPs []string, candidateHosts []string, timeoutMs int) []DiscoveredVhostGo {
+	if apex == "" || len(originIPs) == 0 || len(candidateHosts) == 0 {
+		return nil
+	}
+	var discovered []DiscoveredVhostGo
+	seen := make(map[string]struct{})
+	for ipIdx, ipStr := range originIPs {
+		if ipIdx >= 6 {
+			break
+		}
+		for _, targetSpec := range []struct {
+			Scheme string
+			Port   int
+		}{{"https", 443}, {"http", 80}} {
+			bHost1 := "sp-vh-b1-9f81c2." + apex
+			bHost2 := "sp-vh-b2-73d04e." + apex
+			st1, len1, title1, _ := fetchOriginWithHostAndSniGo(ipStr, targetSpec.Port, targetSpec.Scheme, bHost1, timeoutMs)
+			if st1 == 0 {
+				continue
+			}
+			_, len2, _, _ := fetchOriginWithHostAndSniGo(ipStr, targetSpec.Port, targetSpec.Scheme, bHost2, timeoutMs)
+			baseLen := len1
+			baseJitter := absIntGo(len1 - len2)
+			thr := 500
+			if baseJitter*4 > thr {
+				thr = baseJitter * 4
+			}
+			if int(float64(baseLen)*0.12) > thr {
+				thr = int(float64(baseLen) * 0.12)
+			}
+			for hIdx, cand := range candidateHosts {
+				if hIdx >= 32 {
+					break
+				}
+				candHost := strings.ToLower(strings.TrimSpace(cand))
+				if candHost == "" {
+					continue
+				}
+				stC, lenC, titleC, locC := fetchOriginWithHostAndSniGo(ipStr, targetSpec.Port, targetSpec.Scheme, candHost, timeoutMs)
+				if stC == 0 || stC == 400 || stC == 421 || stC >= 500 || lenC < 64 {
+					continue
+				}
+				if (stC == 301 || stC == 302 || stC == 307 || stC == 308) && locC != "" && !strings.Contains(locC, candHost) {
+					continue
+				}
+				diff := absIntGo(lenC - baseLen)
+				titleChanged := titleC != "" && titleC != title1
+				statusChanged := stC != st1 && (stC == 200 || stC == 401 || stC == 403)
+				if (diff > thr && (titleChanged || stC == 200)) || (statusChanged && diff > 128) {
+					key := candHost + "|" + ipStr
+					if _, exists := seen[key]; exists {
+						continue
+					}
+					seen[key] = struct{}{}
+					discovered = append(discovered, DiscoveredVhostGo{
+						Vhost:        candHost,
+						OriginIP:     ipStr,
+						Scheme:       targetSpec.Scheme,
+						Port:         targetSpec.Port,
+						StatusCode:   stC,
+						BodyLength:   lenC,
+						BaseLength:   baseLen,
+						Title:        titleC,
+						EvidenceNote: fmt.Sprintf("Dual-baseline VHost hit on %s:%d (status=%d vs %d, len=%d vs %d, title=%q)", ipStr, targetSpec.Port, stC, st1, lenC, baseLen, titleC),
+					})
+				}
+			}
+		}
+	}
+	return discovered
+}
+
+func collectCandidateSubdomainsGo(req ReconDnsRequestGo) []string {
+	apex := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(req.ApexDomain), "."))
+	seen := make(map[string]struct{})
+	var list []string
+	addHost := func(h string) {
+		cl := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), "."))
+		cl = strings.TrimPrefix(cl, "*.")
+		if cl == "" {
+			return
+		}
+		if apex != "" && cl != apex && !strings.HasSuffix(cl, "."+apex) {
+			if isValidDNSLabel(cl) {
+				cl = cl + "." + apex
+			} else {
+				return
+			}
+		}
+		if _, ok := seen[cl]; !ok {
+			seen[cl] = struct{}{}
+			list = append(list, cl)
+		}
+	}
+	if apex != "" && net.ParseIP(apex) == nil {
+		addHost(apex)
+		for _, pfx := range builtinSubdomainPrefixesGo {
+			addHost(pfx + "." + apex)
+		}
+	}
+	for _, c := range req.CandidateSubdomains {
+		addHost(c)
+	}
+	maxWl := req.MaxWordlistItems
+	if maxWl <= 0 {
+		maxWl = 300
+	}
+	if req.WordlistPath != "" && apex != "" && net.ParseIP(apex) == nil {
+		if f, err := os.Open(req.WordlistPath); err == nil {
+			sc := bufio.NewScanner(f)
+			cnt := 0
+			for sc.Scan() && cnt < maxWl {
+				lbl := strings.ToLower(strings.TrimSpace(sc.Text()))
+				if lbl != "" && !strings.HasPrefix(lbl, "#") && isValidDNSLabel(lbl) {
+					addHost(lbl + "." + apex)
+					cnt++
+				}
+			}
+			_ = f.Close()
+		}
+	}
+	return list
+}
+
+func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
+	apex := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(req.ApexDomain), "."))
+	timeoutMs := req.TimeoutMs
+	if timeoutMs <= 0 {
+		timeoutMs = 1500
+	}
+	qps := req.QpsLimit
+	if qps < 20 {
+		qps = 100
+	}
+	if qps > 500 {
+		qps = 500
+	}
+	rep := ReconDnsReportGo{
+		ABI:        1000,
+		ApexDomain: apex,
+	}
+	pool := buildResolverPoolGo(req.Resolvers, timeoutMs)
+
+	var wcIPs, wcCnames map[string]struct{}
+	if apex != "" && net.ParseIP(apex) == nil {
+		rep.Wildcard, wcIPs, wcCnames = CalibrateWildcardProfileGo(pool, apex, timeoutMs)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
+		if nsList, err := net.DefaultResolver.LookupNS(ctx, apex); err == nil {
+			for _, ns := range nsList {
+				h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(ns.Host)), ".")
+				if h != "" {
+					rep.AuthoritativeNS = append(rep.AuthoritativeNS, h)
+				}
+			}
+			sort.Strings(rep.AuthoritativeNS)
+		}
+		cancel()
+
+		ctxMx, cancelMx := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
+		if mxList, err := net.DefaultResolver.LookupMX(ctxMx, apex); err == nil {
+			for _, mx := range mxList {
+				h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(mx.Host)), ".")
+				if h != "" {
+					rep.MxRecords = append(rep.MxRecords, fmt.Sprintf("%d %s", mx.Pref, h))
+				}
+			}
+			sort.Strings(rep.MxRecords)
+		}
+		cancelMx()
+
+		ctxTxt, cancelTxt := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
+		if txtList, err := net.DefaultResolver.LookupTXT(ctxTxt, apex); err == nil {
+			for _, tx := range txtList {
+				if len(tx) > 0 && len(rep.TxtRecords) < 24 {
+					rep.TxtRecords = append(rep.TxtRecords, tx)
+				}
+			}
+		}
+		cancelTxt()
+
+		if req.EnableAxfr && len(rep.AuthoritativeNS) > 0 {
+			okAxfr, srvAxfr, recsAxfr := TryTcpAxfrGo(apex, rep.AuthoritativeNS, timeoutMs)
+			rep.AxfrSucceeded = okAxfr
+			rep.AxfrServer = srvAxfr
+			rep.AxfrDiscovered = recsAxfr
+			req.CandidateSubdomains = append(req.CandidateSubdomains, recsAxfr...)
+		}
+	} else {
+		wcIPs = make(map[string]struct{})
+		wcCnames = make(map[string]struct{})
+	}
+
+	candidates := collectCandidateSubdomainsGo(req)
+	type jobRes struct {
+		node       *ResolvedDomainNodeGo
+		takeover   *CnameTakeoverHitGo
+		unresolved string
+	}
+	jobs := make(chan string, len(candidates)+1)
+	results := make(chan jobRes, len(candidates)+1)
+	workers := 48
+	if len(candidates) < workers {
+		workers = len(candidates)
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	interval := time.Second / time.Duration(qps)
+	var rateMu sync.Mutex
+	nextSlot := time.Now()
+	paceWait := func() {
+		rateMu.Lock()
+		now := time.Now()
+		if now.Before(nextSlot) {
+			waitDur := nextSlot.Sub(now)
+			nextSlot = nextSlot.Add(interval)
+			rateMu.Unlock()
+			time.Sleep(waitDur)
+			return
+		}
+		nextSlot = now.Add(interval)
+		rateMu.Unlock()
+	}
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for sub := range jobs {
+				paceWait()
+				v4, v6, cn := lookupHostWithRetryGo(pool, sub, timeoutMs)
+				if cn != "" {
+					if _, isWcCn := wcCnames[cn]; isWcCn && sub != apex {
+						results <- jobRes{node: nil, takeover: nil, unresolved: sub}
+						continue
+					}
+				}
+				var cleanV4, cleanV6 []string
+				for _, ip := range v4 {
+					if _, isWc := wcIPs[ip]; !isWc || sub == apex {
+						if !isIspSinkholeIpGo(ip, apex) {
+							cleanV4 = append(cleanV4, ip)
+						}
+					}
+				}
+				for _, ip := range v6 {
+					if _, isWc := wcIPs[ip]; !isWc || sub == apex {
+						cleanV6 = append(cleanV6, ip)
+					}
+				}
+				if len(cleanV4) == 0 && len(cleanV6) == 0 {
+					var tk *CnameTakeoverHitGo
+					if cn != "" {
+						tk = VerifyDanglingCnameTakeoverGo(sub, cn, true, timeoutMs)
+					}
+					results <- jobRes{node: nil, takeover: tk, unresolved: sub}
+					continue
+				}
+				cdn := ClassifyIpAndCnameCdnWafGo(firstOrEmptyGo(cleanV4, cleanV6), cn)
+				var tk *CnameTakeoverHitGo
+				if cn != "" {
+					tk = VerifyDanglingCnameTakeoverGo(sub, cn, false, timeoutMs)
+				}
+				node := &ResolvedDomainNodeGo{
+					Domain:         sub,
+					IPv4:           cleanV4,
+					IPv6:           cleanV6,
+					CNAME:          cn,
+					CdnWaf:         cdn,
+					IsDirectOrigin: cdn == "",
+					Source:         "SPECTRE-Go-DNS",
+				}
+				results <- jobRes{node: node, takeover: tk}
+			}
+		}()
+	}
+	for _, c := range candidates {
+		jobs <- c
+	}
+	close(jobs)
+	wg.Wait()
+	close(results)
+
+	var unresolvedList []string
+	originSet := make(map[string]struct{})
+	domainMap := make(map[string]*ResolvedDomainNodeGo)
+	for r := range results {
+		if r.takeover != nil {
+			rep.TakeoverHits = append(rep.TakeoverHits, *r.takeover)
+		}
+		if r.unresolved != "" {
+			unresolvedList = append(unresolvedList, r.unresolved)
+		}
+		if r.node != nil {
+			domainMap[r.node.Domain] = r.node
+			if r.node.IsDirectOrigin {
+				for _, ip := range r.node.IPv4 {
+					originSet[ip] = struct{}{}
+				}
+			}
+		}
+	}
+	for _, rawIP := range req.KnownIPs {
+		rawClean := strings.TrimSpace(rawIP)
+		if rawClean == "" {
+			continue
+		}
+		entryHost := rawClean
+		entryPort := ""
+		if hSplit, pSplit, errSplit := net.SplitHostPort(rawClean); errSplit == nil && hSplit != "" && pSplit != "" {
+			entryHost = strings.Trim(hSplit, "[]")
+			entryPort = pSplit
+		} else {
+			entryHost = strings.Trim(rawClean, "[]")
+		}
+		if parsedIP := net.ParseIP(entryHost); parsedIP != nil {
+			ipCanon := parsedIP.String()
+			cdn := ClassifyIpAndCnameCdnWafGo(ipCanon, "")
+			if cdn == "" && parsedIP.To4() != nil {
+				originSet[ipCanon] = struct{}{}
+			}
+			dialSpec := ipCanon
+			if entryPort != "" {
+				dialSpec = net.JoinHostPort(ipCanon, entryPort)
+			}
+			var v4List, v6List []string
+			if parsedIP.To4() != nil {
+				v4List = []string{ipCanon}
+			} else {
+				v6List = []string{ipCanon}
+			}
+			if _, exists := domainMap[ipCanon]; !exists {
+				domainMap[ipCanon] = &ResolvedDomainNodeGo{
+					Domain:         ipCanon,
+					IPv4:           v4List,
+					IPv6:           v6List,
+					CdnWaf:         cdn,
+					IsDirectOrigin: cdn == "",
+					Source:         "SPECTRE-Go-IP",
+					dialAddr:       dialSpec,
+				}
+			}
+			continue
+		}
+		hostLow := strings.ToLower(strings.TrimSuffix(entryHost, "."))
+		if hostLow == "" {
+			continue
+		}
+		if existing, exists := domainMap[hostLow]; exists {
+			if entryPort != "" && existing.dialAddr == "" {
+				baseDial := firstOrEmptyGo(existing.IPv4, existing.IPv6)
+				if baseDial == "" {
+					baseDial = hostLow
+				}
+				existing.dialAddr = net.JoinHostPort(baseDial, entryPort)
+			}
+			continue
+		}
+		v4H, v6H, cnH := lookupHostWithRetryGo(pool, hostLow, timeoutMs)
+		cdnH := ClassifyIpAndCnameCdnWafGo(firstOrEmptyGo(v4H, v6H), cnH)
+		baseDial := firstOrEmptyGo(v4H, v6H)
+		if baseDial == "" {
+			baseDial = hostLow
+		}
+		dialSpec := baseDial
+		if entryPort != "" {
+			dialSpec = net.JoinHostPort(baseDial, entryPort)
+		}
+		domainMap[hostLow] = &ResolvedDomainNodeGo{
+			Domain:         hostLow,
+			IPv4:           v4H,
+			IPv6:           v6H,
+			CNAME:          cnH,
+			CdnWaf:         cdnH,
+			IsDirectOrigin: cdnH == "" && (len(v4H) > 0 || len(v6H) > 0),
+			Source:         "SPECTRE-Go-Target",
+			dialAddr:       dialSpec,
+		}
+	}
+
+	if req.EnableTlsInspect {
+		var tlsTargets []*ResolvedDomainNodeGo
+		for _, nd := range domainMap {
+			if len(tlsTargets) < 24 {
+				tlsTargets = append(tlsTargets, nd)
+			}
+		}
+		var tlsMu sync.Mutex
+		var sanToAdd []string
+		var tlsWg sync.WaitGroup
+		sem := make(chan struct{}, 12)
+		reqSni := strings.TrimSpace(req.SniHost)
+		for _, nd := range tlsTargets {
+			tlsWg.Add(1)
+			go func(node *ResolvedDomainNodeGo) {
+				defer tlsWg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				dialTarget := node.dialAddr
+				if dialTarget == "" {
+					dialTarget = firstOrEmptyGo(node.IPv4, node.IPv6)
+					if dialTarget == "" {
+						dialTarget = node.Domain
+					}
+				}
+				sniName := node.Domain
+				if net.ParseIP(sniName) != nil && reqSni != "" {
+					sniName = reqSni
+				}
+				meta := InspectHostTlsCertGo(dialTarget, sniName, timeoutMs)
+				if meta != nil {
+					node.TlsCert = meta
+					if apex != "" {
+						tlsMu.Lock()
+						for _, san := range meta.SANs {
+							cleanSan := strings.TrimPrefix(strings.ToLower(san), "*.")
+							if (cleanSan == apex || strings.HasSuffix(cleanSan, "."+apex)) && domainMap[cleanSan] == nil {
+								sanToAdd = append(sanToAdd, cleanSan)
+							}
+						}
+						tlsMu.Unlock()
+					}
+				}
+			}(nd)
+		}
+		tlsWg.Wait()
+		for _, sanSub := range sanToAdd {
+			if _, exists := domainMap[sanSub]; exists {
+				continue
+			}
+			v4, v6, cn := lookupHostWithRetryGo(pool, sanSub, timeoutMs)
+			if len(v4) > 0 || len(v6) > 0 {
+				cdn := ClassifyIpAndCnameCdnWafGo(firstOrEmptyGo(v4, v6), cn)
+				domainMap[sanSub] = &ResolvedDomainNodeGo{
+					Domain:         sanSub,
+					IPv4:           v4,
+					IPv6:           v6,
+					CNAME:          cn,
+					CdnWaf:         cdn,
+					IsDirectOrigin: cdn == "",
+					Source:         "SPECTRE-Go-TLS-SAN",
+				}
+				rep.SanDiscoveredCount++
+			}
+		}
+	}
+
+	if req.EnablePtrSweep {
+		for _, nd := range domainMap {
+			if len(nd.IPv4) > 0 {
+				ctxPtr, cancelPtr := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
+				if names, err := net.DefaultResolver.LookupAddr(ctxPtr, nd.IPv4[0]); err == nil && len(names) > 0 {
+					nd.PtrHost = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(names[0])), ".")
+				}
+				cancelPtr()
+			}
+		}
+	}
+
+	for ip := range originSet {
+		rep.DirectOriginIPs = append(rep.DirectOriginIPs, ip)
+	}
+	sort.Strings(rep.DirectOriginIPs)
+
+	for _, nd := range domainMap {
+		rep.ResolvedDomains = append(rep.ResolvedDomains, *nd)
+	}
+	sort.Slice(rep.ResolvedDomains, func(i, j int) bool {
+		return rep.ResolvedDomains[i].Domain < rep.ResolvedDomains[j].Domain
+	})
+
+	if req.EnableVhostFuzz && apex != "" && len(rep.DirectOriginIPs) > 0 && len(unresolvedList) > 0 {
+		userCandSet := make(map[string]struct{}, len(req.CandidateSubdomains))
+		for _, uc := range req.CandidateSubdomains {
+			cl := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(uc), "."))
+			if cl != "" {
+				userCandSet[cl] = struct{}{}
+			}
+		}
+		hvPrefixes := map[string]struct{}{
+			"admin": {}, "internal": {}, "intranet": {}, "corp": {}, "vault": {},
+			"git": {}, "gitlab": {}, "jenkins": {}, "portal": {}, "auth": {},
+			"sso": {}, "dev": {}, "stage": {}, "staging": {}, "api": {},
+			"argocd": {}, "harbor": {}, "grafana": {}, "kibana": {}, "consul": {},
+		}
+		rankVhostCand := func(h string) int {
+			if _, isUser := userCandSet[h]; isUser {
+				return 0
+			}
+			firstLbl := strings.Split(h, ".")[0]
+			if _, isHv := hvPrefixes[firstLbl]; isHv {
+				return 1
+			}
+			return 2
+		}
+		sort.Slice(unresolvedList, func(i, j int) bool {
+			ri, rj := rankVhostCand(unresolvedList[i]), rankVhostCand(unresolvedList[j])
+			if ri != rj {
+				return ri < rj
+			}
+			return unresolvedList[i] < unresolvedList[j]
+		})
+		rep.DiscoveredVhosts = VerifyVirtualHostsOnOriginsGo(apex, rep.DirectOriginIPs, unresolvedList, timeoutMs)
+	}
+	return rep
+}
+
+func firstOrEmptyGo(v4 []string, v6 []string) string {
+	if len(v4) > 0 {
+		return v4[0]
+	}
+	if len(v6) > 0 {
+		return v6[0]
+	}
+	return ""
+}
+
+func RunStandaloneReconDnsFromFileGo(jsonPath string) (ReconDnsReportGo, error) {
+	raw, err := os.ReadFile(jsonPath)
+	if err != nil {
+		return ReconDnsReportGo{}, err
+	}
+	var req ReconDnsRequestGo
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return ReconDnsReportGo{}, err
+	}
+	return RunStandaloneReconDnsGo(req), nil
+}

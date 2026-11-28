@@ -15,61 +15,10 @@ import requests
 
 # --- , ISP, SUBNET (/24) & GEOLOCATION MAPPER ---
 def enrich_asn_and_isp_intel(db, project_id: int, log_fn, session: requests.Session | None = None):
-    import ipaddress
+    from agents import recon_stage12_native
 
-    bundle = db.get_project_bundle(project_id)
-    domains = bundle.get("domains", [])
-    unique_ips = []
-    for d in domains:
-        ip_s = (d.get("ip") or "").strip()
-        if ip_s and ip_s not in unique_ips:
-            try:
-                ip_obj = ipaddress.ip_address(ip_s)
-                if not ip_obj.is_private and not ip_obj.is_loopback:
-                    unique_ips.append(ip_s)
-            except ValueError:
-                pass
-    unique_ips.sort()
-    if not unique_ips:
-        return
-
-    log_fn(f"[SPECTRE ASN/ISP Mapper] {len(unique_ips)} ta server IP manzili bo'yicha ASN, Provayder va /24 Subnet aniqlanmoqda...")
-    ip_info_map = {}
-    http_c = session or requests
-    try:
-        r = http_c.post("http://ip-api.com/batch?fields=status,query,country,city,isp,org,as", json=unique_ips[:90], timeout=8)
-        if r.status_code == 200:
-            for item in r.json():
-                if item.get("status") == "success":
-                    q_ip = item.get("query", "")
-                    asn_str = item.get("as", "").split()[0] if item.get("as") else ""
-                    isp_str = item.get("isp") or item.get("org") or ""
-                    city = item.get("city", "")
-                    subnet = ".".join(q_ip.split(".")[:3]) + ".0/24" if q_ip.count(".") == 3 else ""
-                    ip_info_map[q_ip] = {
-                        "asn": asn_str,
-                        "isp": isp_str,
-                        "location": f"{item.get('country', '')}/{city}".strip("/"),
-                        "subnet": subnet,
-                        "label": f"{asn_str} ({isp_str[:22]})" if asn_str else isp_str[:25],
-                    }
-                    log_fn(f"  [ASN] {q_ip} ({subnet}) -> {asn_str} | ISP: {isp_str} | {city}")
-    except Exception as e:
-        log_fn(f"  [!] ASN lookup ogohlantirish: {e}")
-
-    cdn_isp_keywords = (
-        "cloudflare", "akamai", "fastly", "cloudfront", "incapsula", "imperva",
-        "ddos-guard", "servicepipe", "stormwall", "variti", "gcore", "sucuri", "qrator",
-    )
-    for d in domains:
-        ip = d.get("ip", "")
-        if ip and ip in ip_info_map:
-            info = ip_info_map[ip]
-            recs = json.loads(d.get("records_json") or "{}")
-            recs["asn_intel"] = info
-            isp_low = str(info.get("isp", "")).lower()
-            cdn_label = d.get("cdn_waf") or (info["label"] if any(ck in isp_low for ck in cdn_isp_keywords) else "")
-            db.upsert_domain(project_id, d["domain"], ip=ip, cname=d.get("cname", ""), records=recs, cdn_waf=cdn_label, source=d.get("source", ""))
+    _ = session
+    recon_stage12_native.enrich_asn_and_isp_intel_offline(db, project_id, log_fn)
 
 
 # --- /TLS DEEP CERTIFICATE & EXPIRY AUDITOR ---
@@ -620,19 +569,23 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
 
     non_cdn_ips = sorted(ip_to_primary_host.keys(), key=lambda ip_k: (0 if ip_to_primary_host[ip_k] == primary_host else 1, ip_k))
 
-    # 3.0 Native C++17 Linux epoll Multi-Port & Greeting Sweep (< 0.8s per Origin IP)
-    if non_cdn_ips:
-        from core.native_bridge import fast_epoll_tcp_probe
-        core_ports = [21, 22, 23, 25, 53, 80, 81, 389, 443, 445, 587, 873, 1500, 2083, 2375, 3000, 3306, 5432, 6379, 6443, 8000, 8080, 8443, 9000, 9001, 9100, 9200, 10250, 11211, 27017]
-        for ep_ip in non_cdn_ips[:5]:
-            ep_res = fast_epoll_tcp_probe(ep_ip, core_ports, timeout_ms=750)
-            if ep_res:
-                canon_h = ip_to_primary_host.get(ep_ip, ep_ip)
-                for p_open, b_bytes in ep_res.items():
-                    svc_lbl = agent.STANDARD_PORT_SERVICES.get(p_open, "tcp-open")
-                    b_txt = b_bytes.decode("utf-8", errors="ignore").strip()[:120]
-                    agent.db.upsert_port(project_id, canon_h, p_open, "tcp", ip=ep_ip, service=svc_lbl, banner=b_txt, source="cpp_epoll")
-                log_fn(f"[C++ epoll Engine] {ep_ip} -> {len(ep_res)} ta ochiq port millisekundlarda aniqlandi: {sorted(ep_res.keys())}")
+    # 3.0 Native C++17 Linux epoll Multi-Host/CIDR Top-150 TCP + UDP + Go 50-Port/AD Sweep
+    from agents import recon_stage12_native
+    from core.scope_guard import ScopeGuard
+    active_scope = getattr(agent, "_active_scope", None) or ScopeGuard(primary_host, "")
+    cidr_hosts = getattr(agent, "_active_cidr_ips", None)
+    proj_target_raw = str((bundle.get("project") or {}).get("primary_target") or primary_host)
+    recon_stage12_native.run_native_cpp_and_go_stage2_ports(
+        agent, project_id, proj_target_raw, active_scope, log_fn, cidr_ips=cidr_hosts,
+    )
+    if cidr_hosts and not non_cdn_ips:
+        domains = agent.db.get_project_bundle(project_id).get("domains", [])
+        for d in domains:
+            ip = (d.get("ip") or "").strip()
+            if ip and not ip.startswith(cf_prefixes):
+                ip_to_hosts.setdefault(ip, []).append(d["domain"])
+                ip_to_primary_host.setdefault(ip, d["domain"])
+        non_cdn_ips = sorted(ip_to_primary_host.keys())
 
     # 3.1 Naabu Fast Top-1000 Port Scanner FIRST (Unique Non-CDN Origin IPs -> Feeds Nmap Deep NSE!)
     alg_false_ports = {2000, 5060}

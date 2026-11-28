@@ -365,6 +365,473 @@ int spectre_epoll_tcp_probe(
     return open_cnt;
 }
 
+struct MultiHostSpec {
+    std::string ip_str;
+    struct in_addr addr4{};
+    struct in6_addr addr6{};
+    bool is_v6{false};
+    int canary_hits{0};
+    int total_connected{0};
+    bool syn_proxy{false};
+};
+
+struct MultiProbeResult {
+    size_t host_idx;
+    int port;
+    bool is_canary;
+    std::string hex_banner;
+};
+
+int spectre_epoll_multi_host_probe(
+    const char* ips_nl,
+    const int* ports,
+    size_t num_ports,
+    int timeout_ms,
+    int max_concurrency,
+    char* out_buf,
+    size_t out_cap
+) {
+    if (!ips_nl || !ports || num_ports == 0 || !out_buf || out_cap < 32) return 0;
+    out_buf[0] = '\0';
+    if (timeout_ms < 40) timeout_ms = 40;
+    if (timeout_ms > 15000) timeout_ms = 15000;
+    int win_cap = (max_concurrency >= 16 && max_concurrency <= 512) ? max_concurrency : 256;
+
+    std::vector<MultiHostSpec> hosts;
+    const char* p = ips_nl;
+    while (*p && hosts.size() < 1024) {
+        const char* nl = std::strchr(p, '\n');
+        size_t len = nl ? static_cast<size_t>(nl - p) : std::strlen(p);
+        while (len > 0 && (p[len - 1] == '\r' || p[len - 1] == ' ' || p[len - 1] == '\t')) len--;
+        if (len > 0 && len < 64) {
+            MultiHostSpec hs{};
+            hs.ip_str.assign(p, len);
+            if (inet_pton(AF_INET, hs.ip_str.c_str(), &hs.addr4) == 1) {
+                hs.is_v6 = false;
+                hosts.push_back(hs);
+            } else if (inet_pton(AF_INET6, hs.ip_str.c_str(), &hs.addr6) == 1) {
+                hs.is_v6 = true;
+                hosts.push_back(hs);
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    if (hosts.empty()) return 0;
+
+    static const int CANARY_A = 54329;
+    static const int CANARY_B = 61983;
+    bool caller_has_a = false;
+    bool caller_has_b = false;
+    std::vector<int> clean_ports;
+    clean_ports.reserve(num_ports + 2);
+    for (size_t i = 0; i < num_ports && clean_ports.size() < 1024; ++i) {
+        int pt = ports[i];
+        if (pt < 1 || pt > 65535) continue;
+        if (pt == CANARY_A) caller_has_a = true;
+        if (pt == CANARY_B) caller_has_b = true;
+        clean_ports.push_back(pt);
+    }
+    if (clean_ports.empty()) return 0;
+
+    struct TaskItem {
+        size_t host_idx;
+        int port;
+        bool is_canary;
+    };
+    std::vector<TaskItem> tasks;
+    tasks.reserve(hosts.size() * (clean_ports.size() + 2));
+    for (size_t h = 0; h < hosts.size(); ++h) {
+        if (!caller_has_a) tasks.push_back({h, CANARY_A, true});
+        if (!caller_has_b) tasks.push_back({h, CANARY_B, true});
+        for (int pt : clean_ports) {
+            tasks.push_back({h, pt, false});
+        }
+    }
+
+    int epfd = epoll_create1(EPOLL_CLOEXEC);
+    if (epfd < 0) return 0;
+
+    using SteadyClock = std::chrono::steady_clock;
+    struct ActiveSlot {
+        int fd{-1};
+        size_t host_idx{0};
+        int port{0};
+        bool is_canary{false};
+        bool connected{false};
+        bool active{false};
+        SteadyClock::time_point start_tp;
+        SteadyClock::time_point conn_tp;
+        std::string hex_banner;
+    };
+    std::vector<ActiveSlot> slots(static_cast<size_t>(win_cap));
+    std::vector<MultiProbeResult> raw_hits;
+    size_t next_task = 0;
+    size_t active_cnt = 0;
+    const int banner_grace_ms = timeout_ms < 110 ? timeout_ms : 90;
+
+    auto launch_into_slot = [&](size_t s_idx, SteadyClock::time_point now_tp) -> bool {
+        while (next_task < tasks.size()) {
+            TaskItem tk = tasks[next_task++];
+            MultiHostSpec& hs = hosts[tk.host_idx];
+            int domain = hs.is_v6 ? AF_INET6 : AF_INET;
+            int fd = socket(domain, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+            if (fd < 0) continue;
+            int rc = -1;
+            if (hs.is_v6) {
+                struct sockaddr_in6 sa6{};
+                sa6.sin6_family = AF_INET6;
+                sa6.sin6_port = htons(static_cast<uint16_t>(tk.port));
+                sa6.sin6_addr = hs.addr6;
+                rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa6), sizeof(sa6));
+            } else {
+                struct sockaddr_in sa{};
+                sa.sin_family = AF_INET;
+                sa.sin_port = htons(static_cast<uint16_t>(tk.port));
+                sa.sin_addr = hs.addr4;
+                rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa), sizeof(sa));
+            }
+            if (rc < 0 && errno != EINPROGRESS) {
+                close(fd);
+                continue;
+            }
+            ActiveSlot& sl = slots[s_idx];
+            sl.fd = fd;
+            sl.host_idx = tk.host_idx;
+            sl.port = tk.port;
+            sl.is_canary = tk.is_canary;
+            sl.connected = (rc == 0);
+            sl.active = true;
+            sl.start_tp = now_tp;
+            sl.conn_tp = now_tp;
+            sl.hex_banner.clear();
+            struct epoll_event ev{};
+            ev.events = EPOLLOUT | EPOLLIN | EPOLLET;
+            ev.data.u32 = static_cast<uint32_t>(s_idx);
+            epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev);
+            active_cnt++;
+            return true;
+        }
+        return false;
+    };
+
+    auto finish_slot = [&](size_t s_idx) {
+        ActiveSlot& sl = slots[s_idx];
+        if (!sl.active) return;
+        if (sl.connected && sl.hex_banner.empty()) {
+            uint8_t buf[128];
+            ssize_t r = recv(sl.fd, buf, sizeof(buf), MSG_DONTWAIT);
+            if (r > 0) {
+                static const char* hx = "0123456789abcdef";
+                for (ssize_t k = 0; k < r && sl.hex_banner.size() < 256; ++k) {
+                    sl.hex_banner.push_back(hx[(buf[k] >> 4) & 0xF]);
+                    sl.hex_banner.push_back(hx[buf[k] & 0xF]);
+                }
+            }
+        }
+        epoll_ctl(epfd, EPOLL_CTL_DEL, sl.fd, nullptr);
+        close(sl.fd);
+        sl.fd = -1;
+        sl.active = false;
+        active_cnt--;
+        if (sl.connected) {
+            MultiHostSpec& hs = hosts[sl.host_idx];
+            if (sl.is_canary) {
+                if (sl.hex_banner.empty()) hs.canary_hits++;
+                if (hs.canary_hits >= 2) hs.syn_proxy = true;
+            } else {
+                hs.total_connected++;
+                raw_hits.push_back({sl.host_idx, sl.port, false, sl.hex_banner});
+            }
+        }
+    };
+
+    auto t0 = SteadyClock::now();
+    for (int i = 0; i < win_cap && next_task < tasks.size(); ++i) {
+        launch_into_slot(static_cast<size_t>(i), t0);
+    }
+
+    std::vector<struct epoll_event> events(128);
+    while (active_cnt > 0) {
+        int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), 25);
+        auto post_tp = SteadyClock::now();
+        for (int i = 0; i < n; ++i) {
+            size_t s_idx = static_cast<size_t>(events[i].data.u32);
+            if (s_idx >= slots.size()) continue;
+            ActiveSlot& sl = slots[s_idx];
+            if (!sl.active) continue;
+            uint32_t ev = events[i].events;
+            if (ev & (EPOLLERR | EPOLLHUP)) {
+                int err = 0;
+                socklen_t elen = sizeof(err);
+                getsockopt(sl.fd, SOL_SOCKET, SO_ERROR, &err, &elen);
+                if (err != 0) {
+                    finish_slot(s_idx);
+                    launch_into_slot(s_idx, post_tp);
+                    continue;
+                }
+            }
+            if (!sl.connected && (ev & EPOLLOUT)) {
+                int err = 0;
+                socklen_t elen = sizeof(err);
+                if (getsockopt(sl.fd, SOL_SOCKET, SO_ERROR, &err, &elen) == 0 && err == 0) {
+                    sl.connected = true;
+                    sl.conn_tp = post_tp;
+                } else {
+                    finish_slot(s_idx);
+                    launch_into_slot(s_idx, post_tp);
+                    continue;
+                }
+            }
+            if (sl.connected && (ev & (EPOLLIN | EPOLLHUP))) {
+                uint8_t buf[256];
+                static const char* hx = "0123456789abcdef";
+                while (sl.hex_banner.size() < 256) {
+                    ssize_t r = recv(sl.fd, buf, sizeof(buf), MSG_DONTWAIT);
+                    if (r > 0) {
+                        for (ssize_t k = 0; k < r && sl.hex_banner.size() < 256; ++k) {
+                            sl.hex_banner.push_back(hx[(buf[k] >> 4) & 0xF]);
+                            sl.hex_banner.push_back(hx[buf[k] & 0xF]);
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if (!sl.hex_banner.empty()) {
+                    finish_slot(s_idx);
+                    launch_into_slot(s_idx, post_tp);
+                }
+            }
+        }
+        for (size_t s_idx = 0; s_idx < slots.size(); ++s_idx) {
+            ActiveSlot& sl = slots[s_idx];
+            if (!sl.active) continue;
+            if (sl.connected) {
+                auto c_ms = std::chrono::duration_cast<std::chrono::milliseconds>(post_tp - sl.conn_tp).count();
+                if (c_ms >= banner_grace_ms) {
+                    finish_slot(s_idx);
+                    launch_into_slot(s_idx, post_tp);
+                }
+            } else {
+                auto el_ms = std::chrono::duration_cast<std::chrono::milliseconds>(post_tp - sl.start_tp).count();
+                if (el_ms >= timeout_ms) {
+                    finish_slot(s_idx);
+                    launch_into_slot(s_idx, post_tp);
+                }
+            }
+        }
+    }
+    close(epfd);
+
+    std::string res;
+    int open_cnt = 0;
+    for (const auto& hit : raw_hits) {
+        const MultiHostSpec& hs = hosts[hit.host_idx];
+        if (hs.syn_proxy && hit.hex_banner.empty()) {
+            continue;
+        }
+        open_cnt++;
+        res += hs.ip_str + ":" + std::to_string(hit.port) + ":" + hit.hex_banner + "\n";
+    }
+    size_t cn = res.size() < (out_cap - 1) ? res.size() : (out_cap - 1);
+    std::memcpy(out_buf, res.data(), cn);
+    out_buf[cn] = '\0';
+    return open_cnt;
+}
+
+static size_t build_udp_probe_payload(int port, uint8_t* dst) {
+    if (port == 53 || port == 5353) {
+        static const uint8_t dns_q[] = {
+            0x53, 0x50, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x07, 'v', 'e', 'r', 's', 'i', 'o', 'n', 0x04, 'b', 'i', 'n', 'd', 0x00,
+            0x00, 0x10, 0x00, 0x03
+        };
+        std::memcpy(dst, dns_q, sizeof(dns_q));
+        return sizeof(dns_q);
+    }
+    if (port == 123) {
+        std::memset(dst, 0, 48);
+        dst[0] = 0x1b;
+        return 48;
+    }
+    if (port == 137) {
+        static const uint8_t nb_q[] = {
+            0x80, 0xf0, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20,
+            'C', 'K', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A',
+            'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A', 'A',
+            0x00, 0x00, 0x21, 0x00, 0x01
+        };
+        std::memcpy(dst, nb_q, sizeof(nb_q));
+        return sizeof(nb_q);
+    }
+    if (port == 161) {
+        static const uint8_t snmp_q[] = {
+            0x30, 0x26, 0x02, 0x01, 0x01, 0x04, 0x06, 'p', 'u', 'b', 'l', 'i', 'c',
+            0xa0, 0x19, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00,
+            0x30, 0x0e, 0x30, 0x0c, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x02, 0x01, 0x01, 0x01, 0x00,
+            0x05, 0x00
+        };
+        std::memcpy(dst, snmp_q, sizeof(snmp_q));
+        return sizeof(snmp_q);
+    }
+    if (port == 500) {
+        static const uint8_t ike_q[] = {
+            0x53, 0x50, 0x45, 0x43, 0x54, 0x52, 0x45, 0x31,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x20, 0x22, 0x08, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x1c
+        };
+        std::memcpy(dst, ike_q, sizeof(ike_q));
+        return sizeof(ike_q);
+    }
+    if (port == 1900) {
+        static const char ssdp_q[] =
+            "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"
+            "MAN: \"ssdp:discover\"\r\nMX: 1\r\nST: ssdp:all\r\n\r\n";
+        std::memcpy(dst, ssdp_q, sizeof(ssdp_q) - 1);
+        return sizeof(ssdp_q) - 1;
+    }
+    if (port == 11211) {
+        static const uint8_t mc_q[] = {
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00,
+            'v', 'e', 'r', 's', 'i', 'o', 'n', '\r', '\n'
+        };
+        std::memcpy(dst, mc_q, sizeof(mc_q));
+        return sizeof(mc_q);
+    }
+    static const uint8_t def_q[] = {'P', 'I', 'N', 'G'};
+    std::memcpy(dst, def_q, sizeof(def_q));
+    return sizeof(def_q);
+}
+
+int spectre_udp_service_probe(
+    const char* ip_str,
+    const int* ports,
+    size_t num_ports,
+    int timeout_ms,
+    char* out_buf,
+    size_t out_cap
+) {
+    if (!ip_str || !ports || num_ports == 0 || !out_buf || out_cap < 32) return 0;
+    out_buf[0] = '\0';
+    if (timeout_ms < 40) timeout_ms = 40;
+    if (timeout_ms > 5000) timeout_ms = 5000;
+
+    struct in_addr addr4{};
+    struct in6_addr addr6{};
+    bool is_v6 = false;
+    if (inet_pton(AF_INET, ip_str, &addr4) != 1) {
+        if (inet_pton(AF_INET6, ip_str, &addr6) == 1) {
+            is_v6 = true;
+        } else {
+            return 0;
+        }
+    }
+
+    int epfd = epoll_create1(EPOLL_CLOEXEC);
+    if (epfd < 0) return 0;
+
+    struct UdpSlot {
+        int fd;
+        int port;
+        bool done;
+        std::string hex_resp;
+    };
+    std::vector<UdpSlot> slots;
+    slots.reserve(num_ports < 64 ? num_ports : 64);
+
+    for (size_t i = 0; i < num_ports && slots.size() < 64; ++i) {
+        int pt = ports[i];
+        if (pt < 1 || pt > 65535) continue;
+        int domain = is_v6 ? AF_INET6 : AF_INET;
+        int fd = socket(domain, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        if (fd < 0) continue;
+        int rc = -1;
+        if (is_v6) {
+            struct sockaddr_in6 sa6{};
+            sa6.sin6_family = AF_INET6;
+            sa6.sin6_port = htons(static_cast<uint16_t>(pt));
+            sa6.sin6_addr = addr6;
+            rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa6), sizeof(sa6));
+        } else {
+            struct sockaddr_in sa{};
+            sa.sin_family = AF_INET;
+            sa.sin_port = htons(static_cast<uint16_t>(pt));
+            sa.sin_addr = addr4;
+            rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa), sizeof(sa));
+        }
+        if (rc < 0) {
+            close(fd);
+            continue;
+        }
+        uint8_t pkt[128];
+        size_t pkt_len = build_udp_probe_payload(pt, pkt);
+        ssize_t s_rc = send(fd, pkt, pkt_len, MSG_DONTWAIT);
+        if (s_rc < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            close(fd);
+            continue;
+        }
+        uint32_t idx = static_cast<uint32_t>(slots.size());
+        slots.push_back({fd, pt, false, ""});
+        struct epoll_event ev{};
+        ev.events = EPOLLIN | EPOLLERR | EPOLLET;
+        ev.data.u32 = idx;
+        epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev);
+    }
+
+    using SteadyClock = std::chrono::steady_clock;
+    auto t_start = SteadyClock::now();
+    size_t remaining = slots.size();
+    std::vector<struct epoll_event> events(32);
+
+    while (remaining > 0) {
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now() - t_start).count();
+        int left_ms = timeout_ms - static_cast<int>(elapsed);
+        if (left_ms <= 0) break;
+        int wait_slice = left_ms > 30 ? 30 : left_ms;
+        int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), wait_slice);
+        for (int i = 0; i < n; ++i) {
+            size_t idx = static_cast<size_t>(events[i].data.u32);
+            if (idx >= slots.size()) continue;
+            UdpSlot& s = slots[idx];
+            if (s.done) continue;
+            if (events[i].events & EPOLLERR) {
+                s.done = true;
+                remaining--;
+                continue;
+            }
+            if (events[i].events & EPOLLIN) {
+                uint8_t buf[256];
+                ssize_t r = recv(s.fd, buf, sizeof(buf), MSG_DONTWAIT);
+                if (r > 0) {
+                    static const char* hx = "0123456789abcdef";
+                    for (ssize_t k = 0; k < r && s.hex_resp.size() < 256; ++k) {
+                        s.hex_resp.push_back(hx[(buf[k] >> 4) & 0xF]);
+                        s.hex_resp.push_back(hx[buf[k] & 0xF]);
+                    }
+                }
+                s.done = true;
+                remaining--;
+            }
+        }
+    }
+
+    std::string res;
+    int open_cnt = 0;
+    for (auto& s : slots) {
+        close(s.fd);
+        if (!s.hex_resp.empty()) {
+            open_cnt++;
+            res += std::to_string(s.port) + ":" + s.hex_resp + "\n";
+        }
+    }
+    close(epfd);
+    size_t cn = res.size() < (out_cap - 1) ? res.size() : (out_cap - 1);
+    std::memcpy(out_buf, res.data(), cn);
+    out_buf[cn] = '\0';
+    return open_cnt;
+}
+
 static inline bool match_ci(const uint8_t* p, size_t rem, const char* lit, size_t n) {
     if (rem < n) return false;
     for (size_t k = 0; k < n; ++k) {

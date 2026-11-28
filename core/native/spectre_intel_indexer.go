@@ -150,7 +150,18 @@ func main() {
 	accessMatrix := flag.String("verify-access-matrix", "", "JSON input path for Cross-Role Access Matrix verifier")
 	cloudPosture := flag.String("audit-cloud-posture", "", "JSON input path for Cloud IAM/Storage/IMDS posture auditor")
 	httpFraming := flag.String("audit-http-framing", "", "JSON input path for RFC 9112 HTTP/1.1 framing auditor")
+	reconDns := flag.String("recon-dns", "", "JSON input path for Standalone Go DNS/Wildcard/AXFR/TLS/CDN/VHost Recon Engine")
 	flag.Parse()
+
+	if *reconDns != "" {
+		res, err := RunStandaloneReconDnsFromFileGo(*reconDns)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
 
 	if *selfTestSockets {
 		rep := RunAllGoProtocolSelfTests()

@@ -159,6 +159,18 @@ def get_native_lib() -> ctypes.CDLL | None:
                     ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t,
                 ]
                 lib.spectre_epoll_tcp_probe.restype = ctypes.c_int
+                if hasattr(lib, "spectre_epoll_multi_host_probe"):
+                    lib.spectre_epoll_multi_host_probe.argtypes = [
+                        ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_size_t,
+                        ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t,
+                    ]
+                    lib.spectre_epoll_multi_host_probe.restype = ctypes.c_int
+                if hasattr(lib, "spectre_udp_service_probe"):
+                    lib.spectre_udp_service_probe.argtypes = [
+                        ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_size_t,
+                        ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t,
+                    ]
+                    lib.spectre_udp_service_probe.restype = ctypes.c_int
                 if hasattr(lib, "spectre_js_token_mask"):
                     lib.spectre_js_token_mask.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
                     lib.spectre_js_token_mask.restype = ctypes.c_uint32
@@ -490,6 +502,87 @@ def fast_epoll_tcp_probe(ip_addr: str, ports: list[int], timeout_ms: int = 900) 
                         discovered[int(p_s)] = bytes.fromhex(hx_s.strip()) if hx_s.strip() else b""
                     except Exception:
                         discovered[int(p_s)] = b""
+    return discovered
+
+
+def fast_epoll_multi_host_probe(
+    ip_list: list[str],
+    ports: list[int],
+    timeout_ms: int = 750,
+    max_concurrency: int = 256,
+) -> dict[str, dict[int, bytes]]:
+    clean_ips = [str(ip).strip() for ip in (ip_list or []) if str(ip).strip()]
+    valid_ports = [
+        int(p) for p in (ports or [])
+        if isinstance(p, (int, str)) and str(p).lstrip("-").isdigit() and 1 <= int(p) <= 65535
+    ]
+    if not clean_ips or not valid_ports:
+        return {}
+    lib = get_native_lib()
+    if lib is None or not hasattr(lib, "spectre_epoll_multi_host_probe"):
+        out_fallback: dict[str, dict[int, bytes]] = {}
+        for ip_s in clean_ips:
+            res = fast_epoll_tcp_probe(ip_s, valid_ports, timeout_ms=timeout_ms)
+            if res:
+                out_fallback[ip_s] = res
+        return out_fallback
+    discovered: dict[str, dict[int, bytes]] = {}
+    arr_t = ctypes.c_int * len(valid_ports)
+    c_ports = arr_t(*valid_ports)
+    for idx in range(0, len(clean_ips), 64):
+        ip_chunk = clean_ips[idx : idx + 64]
+        ips_b = ("\n".join(ip_chunk) + "\n").encode("ascii", errors="ignore")
+        out_cap = max(16384, len(ip_chunk) * len(valid_ports) * 80)
+        out_buf = ctypes.create_string_buffer(out_cap)
+        lib.spectre_epoll_multi_host_probe(
+            ips_b, c_ports, len(valid_ports), int(timeout_ms), int(max_concurrency), out_buf, out_cap,
+        )
+        for ln in out_buf.value.decode("ascii", errors="ignore").splitlines():
+            parts = ln.rsplit(":", 2)
+            if len(parts) == 3:
+                ip_s, p_s, hx_s = parts
+                if p_s.isdigit():
+                    try:
+                        banner_b = bytes.fromhex(hx_s.strip()) if hx_s.strip() else b""
+                    except Exception:
+                        banner_b = b""
+                    discovered.setdefault(ip_s, {})[int(p_s)] = banner_b
+    return discovered
+
+
+def fast_udp_service_probe(
+    ip_addr: str,
+    ports: list[int] | None = None,
+    timeout_ms: int = 450,
+) -> dict[int, bytes]:
+    if not ip_addr:
+        return {}
+    udp_ports = ports or [53, 123, 137, 161, 500, 1900, 5353, 11211]
+    valid_ports = [
+        int(p) for p in udp_ports
+        if isinstance(p, (int, str)) and str(p).lstrip("-").isdigit() and 1 <= int(p) <= 65535
+    ]
+    if not valid_ports:
+        return {}
+    lib = get_native_lib()
+    if lib is None or not hasattr(lib, "spectre_udp_service_probe"):
+        return {}
+    arr_t = ctypes.c_int * len(valid_ports)
+    c_ports = arr_t(*valid_ports)
+    out_cap = max(4096, len(valid_ports) * 300)
+    out_buf = ctypes.create_string_buffer(out_cap)
+    lib.spectre_udp_service_probe(
+        ip_addr.encode("ascii", errors="ignore"), c_ports, len(valid_ports), int(timeout_ms), out_buf, out_cap,
+    )
+    discovered: dict[int, bytes] = {}
+    for ln in out_buf.value.decode("ascii", errors="ignore").splitlines():
+        if ":" in ln:
+            p_s, hx_s = ln.split(":", 1)
+            if p_s.isdigit():
+                try:
+                    discovered[int(p_s)] = bytes.fromhex(hx_s.strip()) if hx_s.strip() else b""
+                except Exception:
+                    discovered[int(p_s)] = b""
     return discovered
 
 
@@ -1045,24 +1138,22 @@ def fast_rust_audit_k8s_posture(yaml_text: str) -> list[dict]:
     return res if isinstance(res, list) else []
 
 
-def _call_go_json_mode(flag_name: str, payload_obj: object, timeout_s: int = 15) -> list | dict | None:
+def _call_go_json_mode(flag_name: str, payload_obj: object, timeout_s: float = 15.0) -> list | dict | None:
     import json as _json
-    import tempfile as _tf
     gobin = get_go_indexer_bin()
     if gobin is None:
         return None
-    with _tf.TemporaryDirectory(prefix="spectre_go_ipc_") as tdir:
-        in_pf = Path(tdir) / "in.json"
+    in_pf = Path(f"/tmp/spectre_go_ipc_{os.getpid()}_{threading.get_ident()}.json")
+    try:
         in_pf.write_text(_json.dumps(payload_obj, ensure_ascii=False), encoding="utf-8")
-        try:
-            proc = subprocess.run(
-                [str(gobin), flag_name, str(in_pf)],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout_s,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
-                return _json.loads(proc.stdout.strip())
-        except Exception:
-            return None
+        proc = subprocess.run(
+            [str(gobin), flag_name, str(in_pf)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout_s,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return _json.loads(proc.stdout.strip())
+    except Exception:
+        return None
     return None
 
 
@@ -1084,4 +1175,9 @@ def fast_go_audit_cloud_posture(items: list[dict]) -> list[dict]:
 def fast_go_audit_http_framing(items: list[dict]) -> list[dict]:
     res = _call_go_json_mode("-audit-http-framing", items)
     return res if isinstance(res, list) else []
+
+
+def fast_go_recon_dns(req_payload: dict, timeout_s: float = 35.0) -> dict:
+    res = _call_go_json_mode("-recon-dns", req_payload, timeout_s=timeout_s)
+    return res if isinstance(res, dict) else {}
 

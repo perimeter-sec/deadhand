@@ -224,10 +224,16 @@ def sweep_subnet_neighbors_and_ptr(db, project_id: int, apex_domain: str, scope,
 
     log_fn(f"[SPECTRE /24 Subnet PTR Sweeper] {len(neighbor_candidates)} ta qo'shni IP manzilda Reverse-DNS (PTR) tekshirilmoqda...")
     ptr_map = {}
+    try:
+        sys_ptr_ns = list(dns.resolver.Resolver().nameservers)
+    except Exception:
+        sys_ptr_ns = []
     ptr_resolver = dns.resolver.Resolver(configure=False)
-    ptr_resolver.nameservers = ["8.8.8.8", "1.1.1.1", "9.9.9.9"]
+    ptr_resolver.nameservers = list(dict.fromkeys(sys_ptr_ns + ["8.8.8.8", "1.1.1.1", "9.9.9.9"]))
     ptr_resolver.timeout = 1.0
     ptr_resolver.lifetime = 1.4
+    from core.scope_guard import ScopeGuard
+    apex_is_domain = ScopeGuard.classify_target(apex_domain).get("kind") == "domain"
 
     ptr_lock = threading.Lock()
 
@@ -240,9 +246,11 @@ def sweep_subnet_neighbors_and_ptr(db, project_id: int, apex_domain: str, scope,
                 if ptr_host:
                     with ptr_lock:
                         ptr_map[n_ip] = ptr_host
-                    is_apex_sub = (ptr_host == apex_domain or ptr_host.endswith("." + apex_domain))
+                    is_apex_sub = (not apex_is_domain) or (ptr_host == apex_domain or ptr_host.endswith("." + apex_domain))
                     if is_apex_sub and scope.is_in_scope(ptr_host)[0]:
-                        db.upsert_domain(project_id, ptr_host, ip=n_ip, source="subnet_ptr_sweep")
+                        from agents.recon_agent import register_virtual_host_ip
+                        register_virtual_host_ip(ptr_host, n_ip)
+                        db.upsert_domain(project_id, ptr_host, ip=n_ip, records={"PTR": [ptr_host]}, source="subnet_ptr_sweep")
                         log_fn(f"  [PTR-Hit] {n_ip} -> {ptr_host}")
         except Exception:
             pass
