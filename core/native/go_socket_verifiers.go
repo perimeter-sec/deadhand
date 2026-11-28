@@ -122,6 +122,13 @@ func tcpExchangeMultiGo(host string, port int, payloads [][]byte, timeoutMs int,
 	return bytes.Join(chunks, []byte("\n")), nil
 }
 
+func normalizeHttpHostHeaderGo(sni string, scheme string, port int) string {
+	if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
+		return sni
+	}
+	return net.JoinHostPort(sni, strconv.Itoa(port))
+}
+
 func httpSocketProbeGo(scheme string, host string, port int, method string, path string, timeoutMs int) (int, http.Header, string, error) {
 	dur := time.Duration(timeoutMs) * time.Millisecond
 	sni := resolveTlsServerNameGo(host)
@@ -136,13 +143,17 @@ func httpSocketProbeGo(scheme string, host string, port int, method string, path
 			return http.ErrUseLastResponse
 		},
 	}
-	urlStr := fmt.Sprintf("%s://%s%s", scheme, net.JoinHostPort(host, strconv.Itoa(port)), path)
+	hostPort := net.JoinHostPort(host, strconv.Itoa(port))
+	if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
+		hostPort = host
+	}
+	urlStr := fmt.Sprintf("%s://%s%s", scheme, hostPort, path)
 	req, err := http.NewRequest(method, urlStr, nil)
 	if err != nil {
 		return 0, nil, "", err
 	}
 	if sni != "" && sni != host {
-		req.Host = net.JoinHostPort(sni, strconv.Itoa(port))
+		req.Host = normalizeHttpHostHeaderGo(sni, scheme, port)
 	}
 	req.Header.Set("User-Agent", "SPECTRE-Audit/9.5")
 	resp, err := cli.Do(req)

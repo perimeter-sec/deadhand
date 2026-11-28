@@ -65,7 +65,27 @@ func auditIamJsonGo(asset string, content string) []CloudPostureFinding {
 	}
 	stmts, ok := doc["Statement"].([]any)
 	if !ok {
-		return nil
+		if bindings, bok := doc["bindings"].([]any); bok {
+			for _, rawB := range bindings {
+				bm, mok := rawB.(map[string]any)
+				if !mok {
+					continue
+				}
+				role, _ := bm["role"].(string)
+				members := bm["members"]
+				if stringOrSliceContainsGo(members, "allUsers") || stringOrSliceContainsGo(members, "allAuthenticatedUsers") {
+					res = append(res, CloudPostureFinding{
+						Asset:         asset,
+						RuleID:        "CLOUD_GCP_IAM_PUBLIC_BINDING",
+						CWE:           "CWE-284",
+						Severity:      "High",
+						ConfidenceQoD: 95,
+						Detail:        "GCP IAM binding grants role " + role + " to allUsers / allAuthenticatedUsers",
+					})
+				}
+			}
+		}
+		return res
 	}
 	for _, rawSt := range stmts {
 		st, ok := rawSt.(map[string]any)
@@ -122,7 +142,7 @@ func AuditCloudPostureGo(items []CloudPostureInput) []CloudPostureFinding {
 		case "iam_json":
 			out = append(out, auditIamJsonGo(it.Asset, it.Content)...)
 		case "bucket_xml":
-			if strings.Contains(low, "<code") && strings.Contains(low, "accessdenied") {
+			if strings.Contains(low, "<code") && (strings.Contains(low, "accessdenied") || strings.Contains(low, "resourcenotfound") || strings.Contains(low, "publicaccessnotpermitted") || strings.Contains(low, "authenticationfailed")) {
 				continue
 			}
 			if strings.Contains(low, "<listbucketresult") && strings.Contains(low, "<contents>") {
@@ -134,6 +154,37 @@ func AuditCloudPostureGo(items []CloudPostureInput) []CloudPostureFinding {
 					ConfidenceQoD: 96,
 					Detail:        "Unauthenticated S3/GCS/MinIO ListBucketResult exposes bucket objects",
 				})
+			}
+			if strings.Contains(low, "<enumerationresults") && strings.Contains(low, "<blobs>") && strings.Contains(low, "<blob>") {
+				out = append(out, CloudPostureFinding{
+					Asset:         it.Asset,
+					RuleID:        "CLOUD_AZURE_BLOB_PUBLIC_CONTAINER",
+					CWE:           "CWE-284",
+					Severity:      "High",
+					ConfidenceQoD: 96,
+					Detail:        "Unauthenticated Azure Blob Storage EnumerationResults exposes container blobs",
+				})
+			}
+			if strings.Contains(low, "<accesscontrolpolicy") && (strings.Contains(low, "groups/global/allusers") || strings.Contains(low, "groups/global/authenticatedusers")) {
+				if strings.Contains(low, "<permission>write</permission>") || strings.Contains(low, "<permission>full_control</permission>") || strings.Contains(low, "<permission>write_acp</permission>") {
+					out = append(out, CloudPostureFinding{
+						Asset:         it.Asset,
+						RuleID:        "CLOUD_BUCKET_PUBLIC_WRITE_ACL",
+						CWE:           "CWE-732",
+						Severity:      "Critical",
+						ConfidenceQoD: 98,
+						Detail:        "S3 AccessControlPolicy grants AllUsers/AuthenticatedUsers WRITE or FULL_CONTROL permission",
+					})
+				} else if strings.Contains(low, "<permission>read</permission>") || strings.Contains(low, "<permission>read_acp</permission>") {
+					out = append(out, CloudPostureFinding{
+						Asset:         it.Asset,
+						RuleID:        "CLOUD_BUCKET_PUBLIC_READ_ACL",
+						CWE:           "CWE-284",
+						Severity:      "High",
+						ConfidenceQoD: 95,
+						Detail:        "S3 AccessControlPolicy grants AllUsers/AuthenticatedUsers READ/READ_ACP permission",
+					})
+				}
 			}
 		default:
 			if strings.Contains(low, `acl = "public-read`) || strings.Contains(low, "allusers") || strings.Contains(low, "allauthenticatedusers") {

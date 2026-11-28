@@ -1,0 +1,1326 @@
+// SPECTRE v10.0 Memory-Safe JS & SourceMap Lexical/AST Surface Extractor (ABI v1000)
+// SPDX-License-Identifier: Apache-2.0
+// Comment-immune JS/TS lexical scanner, template-route normalizer, dynamic DOM sink
+// verifier, high-entropy credential detector, and CWE-22-safe SourceMap parser.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+#[inline]
+fn is_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b == b'$'
+}
+
+#[inline]
+fn is_ident_continue(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+pub fn escape_json_str(s: &str, out: &mut String) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let v = c as u32;
+                let hx = b"0123456789abcdef";
+                out.push_str("\\u00");
+                out.push(hx[((v >> 4) & 0xF) as usize] as char);
+                out.push(hx[(v & 0xF) as usize] as char);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn write_json_str_array(items: &BTreeSet<String>, out: &mut String) {
+    out.push('[');
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        escape_json_str(item, out);
+    }
+    out.push(']');
+}
+
+pub fn shannon_entropy_bytes(data: &[u8]) -> f64 {
+    if data.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0u32; 256];
+    for &b in data {
+        counts[b as usize] += 1;
+    }
+    let n = data.len() as f64;
+    let mut ent = 0.0f64;
+    for &c in &counts {
+        if c > 0 {
+            let p = (c as f64) / n;
+            ent -= p * p.log2();
+        }
+    }
+    ent
+}
+
+pub fn is_vendor_js_asset(js_url: &str) -> bool {
+    let low = js_url.to_ascii_lowercase();
+    let path_part = low.split('?').next().unwrap_or(&low);
+    let fname = path_part.rsplit('/').next().unwrap_or(path_part);
+    if path_part.contains("/_next/static/chunks/") {
+        for pref in ["framework-", "framework.", "main-", "main.", "webpack-", "webpack.", "polyfills-", "polyfills."] {
+            if fname.starts_with(pref) {
+                return true;
+            }
+        }
+    }
+    const VENDOR_MARKERS: &[&str] = &[
+        "jquery", "bootstrap", "popper", "modernizr", "lodash", "swiper",
+        "polyfill", "require.min", "uwnd.min", "/.s/src/", "video.min",
+        "videojs", "hls.min", "playerjs", "moment.min", "chart.min",
+        "fontawesome", "owl.carousel", "select2", "fancybox", "gsap",
+    ];
+    for vk in VENDOR_MARKERS {
+        if fname.contains(vk) || path_part.contains(&format!("/{}", vk)) {
+            return true;
+        }
+    }
+    false
+}
+
+
+fn is_static_asset_url(u: &str) -> bool {
+    let low = u.to_ascii_lowercase();
+    let path_only = low.split('?').next().unwrap_or(&low).split('#').next().unwrap_or(&low);
+    const EXTS: &[&str] = &[
+        ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".ico", ".css",
+        ".woff", ".woff2", ".ttf", ".eot", ".mp4", ".mp3", ".webm", ".m3u8",
+        ".mpd", ".m4s", ".aac", ".avi", ".pdf",
+    ];
+    EXTS.iter().any(|ext| path_only.ends_with(ext)) || path_only.ends_with("/api/player.js")
+}
+
+fn is_ignored_external_url(u: &str) -> bool {
+    let low = u.to_ascii_lowercase();
+    const IGNORED: &[&str] = &[
+        "w3.org/", "schema.org", "reactjs.org", "vuejs.org", "mozilla.org",
+        "npmjs.com", "googletagmanager.com", "google-analytics.com",
+        "mc.yandex.ru", "connect.facebook.net", "doubleclick.net",
+        "cloudflareinsights.com", "hotjar.com", "example.com", "localhost",
+        "127.0.0.1", "0.0.0.0",
+    ];
+    IGNORED.iter().any(|ig| low.contains(ig))
+}
+
+fn is_valid_param_ident(s: &str) -> bool {
+    if s.len() < 2 || s.len() > 36 {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    if !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+        return false;
+    }
+    if !bytes[1..].iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-') {
+        return false;
+    }
+    let low = s.to_ascii_lowercase();
+    !matches!(
+        low.as_str(),
+        "null" | "undefined" | "true" | "false" | "http" | "https" | "window"
+            | "document" | "this" | "self" | "origin" | "location" | "href"
+            | "pathname" | "host" | "hostname" | "protocol" | "process" | "env"
+            | "string" | "number" | "boolean" | "object" | "function" | "return"
+            | "headers" | "method" | "signal" | "credentials" | "mode" | "cache"
+            | "baseurl" | "base_url" | "apiurl" | "api_url" | "encodeuricomponent"
+    )
+}
+
+fn extract_query_params(route_s: &str, params_out: &mut BTreeSet<String>) {
+    if let Some((_, qs)) = route_s.split_once('?') {
+        let qs_clean = qs.split('#').next().unwrap_or(qs);
+        for pair in qs_clean.split('&') {
+            let key = pair.split('=').next().unwrap_or("").trim();
+            if is_valid_param_ident(key) {
+                params_out.insert(key.to_string());
+            }
+        }
+    }
+}
+
+fn classify_chunk_or_route(
+    raw_lit: &str,
+    call_hint: &str,
+    routes: &mut BTreeSet<String>,
+    methods: &mut BTreeMap<String, String>,
+    chunks: &mut BTreeSet<String>,
+    params: &mut BTreeSet<String>,
+) {
+    let trimmed = raw_lit
+        .trim()
+        .trim_end_matches(|c: char| matches!(c, ',' | ';' | ')' | '\'' | '"' | '`'));
+    if trimmed.len() < 3 || trimmed.len() > 260 || trimmed.chars().any(|c| c.is_whitespace()) {
+        return;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    let is_chunk = (low.starts_with("assets/")
+        || low.starts_with("/assets/")
+        || low.starts_with("static/js/")
+        || low.starts_with("/static/js/")
+        || low.starts_with("_next/static/chunks/")
+        || low.starts_with("/_next/static/chunks/")
+        || low.starts_with("_nuxt/")
+        || low.starts_with("/_nuxt/"))
+        && low.split('?').next().unwrap_or("").ends_with(".js");
+    if is_chunk {
+        chunks.insert(trimmed.to_string());
+        return;
+    }
+    if is_static_asset_url(trimmed) {
+        return;
+    }
+    let is_full_url = low.starts_with("https://")
+        || low.starts_with("http://")
+        || low.starts_with("wss://")
+        || low.starts_with("ws://");
+    if is_full_url {
+        if !is_ignored_external_url(trimmed) {
+            extract_query_params(trimmed, params);
+            routes.insert(trimmed.to_string());
+            if !call_hint.is_empty() && call_hint != "FETCH" {
+                methods.insert(trimmed.to_string(), call_hint.to_string());
+            }
+        }
+        return;
+    }
+    if !trimmed.starts_with('/') || trimmed.starts_with("//") {
+        return;
+    }
+    const ROUTE_PREFIXES: &[&str] = &[
+        "/api/", "/v1/", "/v2/", "/v3/", "/v4/", "/graphql", "/gql", "/auth/",
+        "/oauth/", "/sso/", "/admin/", "/internal/", "/actuator", "/swagger",
+        "/openapi", "/ws/", "/live/", "/stream/", "/rpc/", "/trpc/", "/_next/data/",
+    ];
+    let has_route_pref = ROUTE_PREFIXES.iter().any(|p| low.starts_with(p));
+    let has_call_ctx = !call_hint.is_empty();
+    if (has_route_pref || has_call_ctx) && trimmed.len() >= 4 {
+        if !trimmed.contains('<') && !trimmed.contains('>') && !low.starts_with("/text/") && !low.starts_with("/application/") && !low.starts_with("/image/") {
+            extract_query_params(trimmed, params);
+            routes.insert(trimmed.to_string());
+            if has_call_ctx && call_hint != "FETCH" {
+                methods.insert(trimmed.to_string(), call_hint.to_string());
+            }
+        }
+    }
+}
+
+fn is_secret_key_hint(k: &str) -> bool {
+    let low = k.to_ascii_lowercase();
+    if low.starts_with("vite_") || low.starts_with("next_public_") {
+        return low.contains("key") || low.contains("secret") || low.contains("token");
+    }
+    matches!(
+        low.as_str(),
+        "api_key" | "apikey" | "api-key" | "secret_key" | "secretkey" | "secret-key"
+            | "access_token" | "accesstoken" | "access-token" | "client_secret"
+            | "private_key" | "auth_token" | "authorization" | "payme_key"
+            | "paycom_key" | "payme_secret" | "click_secret_key" | "uzum_secret"
+            | "uzum_api_key" | "supabase_service_role_key" | "service_role_key"
+    )
+}
+
+fn check_secret_candidate(key_hint: &str, raw_val: &str, secrets: &mut BTreeSet<String>) {
+    let v = raw_val.trim();
+    if v.len() < 12 || v.len() > 180 {
+        return;
+    }
+    let low = v.to_ascii_lowercase();
+    const PLACEHOLDERS: &[&str] = &[
+        "no_base_url", "undefined", "null", "localhost", "127.0.0.1", "example.com",
+        "custom-authorized", "changeme", "placeholder", "dummy", "your_", "xxxx",
+        "sample", "test_key", "test-key", "replace_me",
+    ];
+    if PLACEHOLDERS.iter().any(|p| low.contains(p)) {
+        return;
+    }
+    if low.starts_with("http://")
+        || low.starts_with("https://")
+        || low.starts_with('/')
+        || low.starts_with("mailto:")
+        || low.starts_with("tg://")
+        || low.starts_with("viber://")
+    {
+        return;
+    }
+
+    let vb = v.as_bytes();
+    let is_aws = (v.starts_with("AKIA") || v.starts_with("ASIA") || v.starts_with("ABIA") || v.starts_with("ACCA"))
+        && v.len() == 20
+        && vb[4..].iter().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    let is_gcp = v.starts_with("AIza")
+        && v.len() == 39
+        && vb[4..].iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_');
+    let is_gh = (v.starts_with("ghp_") || v.starts_with("gho_") || v.starts_with("ghs_") || v.starts_with("ghr_"))
+        && v.len() >= 36
+        && vb[4..].iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    let is_stripe = (v.starts_with("sk_live_") || v.starts_with("rk_live_"))
+        && v.len() >= 32
+        && vb[8..].iter().all(|b| b.is_ascii_alphanumeric());
+    let is_slack = (v.starts_with("xoxb-") || v.starts_with("xoxp-") || v.starts_with("xoxa-"))
+        && v.len() >= 20;
+    let is_tg = if let Some((bot_id, tok_part)) = v.split_once(":AA") {
+        bot_id.len() >= 8
+            && bot_id.len() <= 10
+            && bot_id.bytes().all(|b| b.is_ascii_digit())
+            && tok_part.len() == 33
+            && tok_part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    } else {
+        false
+    };
+    let is_bearer = low.starts_with("bearer ") && v.len() >= 27 && !v[7..].contains(' ') && shannon_entropy_bytes(&vb[7..]) >= 3.4;
+
+    if is_aws || is_gcp || is_gh || is_stripe || is_slack || is_tg || is_bearer {
+        let label = if key_hint.is_empty() {
+            v.chars().take(120).collect::<String>()
+        } else {
+            format!("{}=\"{}\"", key_hint, v.chars().take(100).collect::<String>())
+        };
+        secrets.insert(label);
+        return;
+    }
+
+    if !key_hint.is_empty() && is_secret_key_hint(key_hint) && !v.contains(' ') {
+        let ent = shannon_entropy_bytes(vb);
+        if ent >= 3.25 {
+            secrets.insert(format!("{}=\"{}\"", key_hint, v.chars().take(100).collect::<String>()));
+        }
+    }
+}
+
+fn is_static_rhs_expr(src: &[u8], mut pos: usize) -> bool {
+    let n = src.len();
+    while pos < n && src[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    if pos >= n {
+        return true;
+    }
+    let q = src[pos];
+    if q != b'"' && q != b'\'' && q != b'`' {
+        return false;
+    }
+    pos += 1;
+    while pos < n {
+        let c = src[pos];
+        if c == b'\\' {
+            pos += 2;
+            continue;
+        }
+        if q == b'`' && c == b'$' && pos + 1 < n && src[pos + 1] == b'{' {
+            return false;
+        }
+        if c == q {
+            pos += 1;
+            while pos < n && src[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if pos >= n {
+                return true;
+            }
+            return matches!(src[pos], b';' | b',' | b')' | b'}' | b']' | b'\n');
+        }
+        pos += 1;
+    }
+    false
+}
+
+#[derive(Default)]
+pub struct JsSurfaceAcc {
+    pub routes: BTreeSet<String>,
+    pub methods: BTreeMap<String, String>,
+    pub params: BTreeSet<String>,
+    pub chunks: BTreeSet<String>,
+    pub sinks: BTreeSet<String>,
+    pub secrets: BTreeSet<String>,
+    pub sourcemaps: BTreeSet<String>,
+}
+
+fn can_start_regex_js(prev_non_ws: u8, last_ident: &str) -> bool {
+    if matches!(
+        prev_non_ws,
+        0 | b'(' | b',' | b'=' | b':' | b'[' | b'!' | b'&' | b'|' | b'?'
+            | b'{' | b'}' | b';' | b'\n' | b'+' | b'-' | b'*' | b'%' | b'~' | b'^' | b'<' | b'>'
+    ) {
+        return true;
+    }
+    matches!(
+        last_ident,
+        "return" | "case" | "throw" | "typeof" | "delete" | "void"
+            | "in" | "of" | "instanceof" | "new" | "await" | "yield" | "else" | "do"
+    )
+}
+
+fn extract_sourcemap_directive(comment_bytes: &[u8], out: &mut BTreeSet<String>) {
+    let Ok(s) = std::str::from_utf8(comment_bytes) else {
+        return;
+    };
+    let low = s.to_ascii_lowercase();
+    if let Some(idx) = low.find("sourcemappingurl=") {
+        let rest = s[idx + 17..].trim();
+        let val = rest
+            .split(|c: char| c.is_whitespace() || c == '*' || c == '\'' || c == '"' || c == '`')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !val.is_empty() && !val.to_ascii_lowercase().starts_with("data:") && val.len() <= 240 {
+            out.insert(val.to_string());
+        }
+    }
+}
+
+fn skip_js_regex_literal(src: &[u8], mut i: usize) -> usize {
+    let n = src.len();
+    i += 1; // skip opening '/'
+    let mut in_class = false;
+    while i < n {
+        let c = src[i];
+        if c == b'\n' || c == b'\r' {
+            break;
+        }
+        if c == b'\\' {
+            i += 2;
+            continue;
+        }
+        if c == b'[' {
+            in_class = true;
+        } else if c == b']' {
+            in_class = false;
+        } else if c == b'/' && !in_class {
+            i += 1;
+            while i < n && src[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+fn sniff_fetch_options_method(src: &[u8], mut pos: usize) -> Option<&'static str> {
+    let end = (pos + 220).min(src.len());
+    while pos < end && src[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    if pos >= end || src[pos] != b',' {
+        return None;
+    }
+    let slice_s = std::str::from_utf8(&src[pos..end]).unwrap_or("");
+    let low = slice_s.to_ascii_lowercase();
+    if let Some(m_idx) = low.find("method") {
+        let after = low[m_idx + 6..].trim_start();
+        if let Some(after_colon) = after.strip_prefix(':') {
+            let v = after_colon.trim_start().trim_start_matches(|c| c == '"' || c == '\'' || c == '`');
+            for (kw, verb) in [
+                ("post", "POST"),
+                ("put", "PUT"),
+                ("delete", "DELETE"),
+                ("patch", "PATCH"),
+                ("get", "GET"),
+            ] {
+                if v.starts_with(kw) {
+                    return Some(verb);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_object_keys_into_params(src: &[u8], brace_pos: usize, out: &mut BTreeSet<String>) {
+    let n = src.len();
+    if brace_pos >= n || src[brace_pos] != b'{' {
+        return;
+    }
+    let end = (brace_pos + 320).min(n);
+    let mut i = brace_pos + 1;
+    let mut depth = 1i32;
+    let mut expect_key = true;
+    while i < end && depth > 0 {
+        let c = src[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == b'/' && i + 1 < end && src[i + 1] == b'/' {
+            while i < end && src[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == b'/' && i + 1 < end && src[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < end && !(src[i] == b'*' && src[i + 1] == b'/') {
+                i += 1;
+            }
+            i += 2;
+            continue;
+        }
+        if c == b'{' {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if c == b'}' {
+            depth -= 1;
+            i += 1;
+            continue;
+        }
+        if depth == 1 && c == b',' {
+            expect_key = true;
+            i += 1;
+            continue;
+        }
+        if c == b'"' || c == b'\'' {
+            let q = c;
+            let ks = i + 1;
+            i += 1;
+            while i < end && src[i] != q {
+                if src[i] == b'\\' {
+                    i += 1;
+                }
+                i += 1;
+            }
+            let ke = i.min(end);
+            i += 1;
+            if depth == 1 && expect_key {
+                let mut k_after = i;
+                while k_after < end && src[k_after].is_ascii_whitespace() {
+                    k_after += 1;
+                }
+                if k_after < end && src[k_after] == b':' {
+                    if let Ok(ks_str) = std::str::from_utf8(&src[ks..ke]) {
+                        if is_valid_param_ident(ks_str) {
+                            out.insert(ks_str.to_string());
+                        }
+                    }
+                }
+                expect_key = false;
+            }
+            continue;
+        }
+        if depth == 1 && expect_key && is_ident_start(c) {
+            let ks = i;
+            while i < end && is_ident_continue(src[i]) {
+                i += 1;
+            }
+            let mut k_after = i;
+            while k_after < end && src[k_after].is_ascii_whitespace() {
+                k_after += 1;
+            }
+            if k_after < end && (src[k_after] == b':' || src[k_after] == b',' || src[k_after] == b'}') {
+                if let Ok(ks_str) = std::str::from_utf8(&src[ks..i]) {
+                    if is_valid_param_ident(ks_str) {
+                        out.insert(ks_str.to_string());
+                    }
+                }
+            }
+            expect_key = false;
+            continue;
+        }
+        expect_key = false;
+        i += 1;
+    }
+}
+
+fn read_template_literal(src: &[u8], start_bt: usize) -> (usize, String, Vec<String>) {
+    let n = src.len();
+    let mut i = start_bt + 1;
+    let mut norm_bytes: Vec<u8> = Vec::with_capacity(64);
+    let mut tpl_params = Vec::new();
+    while i < n {
+        let c = src[i];
+        if c == b'\\' {
+            if i + 1 < n {
+                if norm_bytes.len() < 320 {
+                    norm_bytes.push(src[i + 1]);
+                }
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if c == b'`' {
+            let norm = String::from_utf8_lossy(&norm_bytes).into_owned();
+            return (i + 1, norm, tpl_params);
+        }
+        if c == b'$' && i + 1 < n && src[i + 1] == b'{' {
+            i += 2;
+            let expr_start = i;
+            let mut depth = 1i32;
+            while i < n && depth > 0 {
+                let ec = src[i];
+                if ec == b'\'' || ec == b'"' || ec == b'`' {
+                    let eq = ec;
+                    i += 1;
+                    while i < n && src[i] != eq {
+                        if src[i] == b'\\' {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                } else if ec == b'{' {
+                    depth += 1;
+                } else if ec == b'}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                i += 1;
+            }
+            let expr_end = i.min(n);
+            if i < n && src[i] == b'}' {
+                i += 1;
+            }
+            if norm_bytes.is_empty() && i < n && src[i] == b'/' {
+                // Leading `${API_BASE}/api/...` -> normalize directly to `/api/...`
+            } else {
+                norm_bytes.extend_from_slice(b"{param}");
+                let expr_bytes = &src[expr_start..expr_end];
+                let mut k = 0usize;
+                let mut last_tok = "";
+                while k < expr_bytes.len() {
+                    if is_ident_start(expr_bytes[k]) {
+                        let ts = k;
+                        while k < expr_bytes.len() && is_ident_continue(expr_bytes[k]) {
+                            k += 1;
+                        }
+                        if let Ok(ts_str) = std::str::from_utf8(&expr_bytes[ts..k]) {
+                            last_tok = ts_str;
+                        }
+                    } else {
+                        k += 1;
+                    }
+                }
+                if is_valid_param_ident(last_tok) {
+                    tpl_params.push(last_tok.to_string());
+                }
+            }
+            continue;
+        }
+        if norm_bytes.len() < 320 {
+            norm_bytes.push(c);
+        }
+        i += 1;
+    }
+    (i, String::from_utf8_lossy(&norm_bytes).into_owned(), tpl_params)
+}
+
+pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceAcc) {
+    let n = src.len();
+    let mut i = 0usize;
+    let mut prev_non_ws = 0u8;
+    let mut prev_was_dot = false;
+    let mut prev_obj_ident = String::new();
+    let mut last_ident = String::new();
+    let mut assign_key = String::new();
+    let mut call_verb = String::new();
+    let mut obj_method_hint = String::new();
+
+    while i < n {
+        let c = src[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == b'/' && i + 1 < n && src[i + 1] == b'/' {
+            let cs = i;
+            i += 2;
+            while i < n && src[i] != b'\n' {
+                i += 1;
+            }
+            extract_sourcemap_directive(&src[cs..i], &mut acc.sourcemaps);
+            continue;
+        }
+        if c == b'/' && i + 1 < n && src[i + 1] == b'*' {
+            let cs = i;
+            i += 2;
+            while i + 1 < n && !(src[i] == b'*' && src[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(n);
+            extract_sourcemap_directive(&src[cs..i], &mut acc.sourcemaps);
+            continue;
+        }
+        if c == b'/' && can_start_regex_js(prev_non_ws, &last_ident) {
+            i = skip_js_regex_literal(src, i);
+            prev_non_ws = b'/';
+            prev_was_dot = false;
+            last_ident.clear();
+            continue;
+        }
+        if c == b'\'' || c == b'"' {
+            let q = c;
+            i += 1;
+            let mut lit_bytes: Vec<u8> = Vec::with_capacity(48);
+            while i < n && src[i] != q {
+                if src[i] == b'\\' && i + 1 < n {
+                    let esc_c = src[i + 1];
+                    if lit_bytes.len() < 320 {
+                        match esc_c {
+                            b'n' => lit_bytes.push(b'\n'),
+                            b'r' => lit_bytes.push(b'\r'),
+                            b't' => lit_bytes.push(b'\t'),
+                            b'/' | b'"' | b'\'' | b'\\' => lit_bytes.push(esc_c),
+                            _ => {
+                                lit_bytes.push(b'\\');
+                                lit_bytes.push(esc_c);
+                            }
+                        }
+                    }
+                    i += 2;
+                    continue;
+                }
+                if src[i] == b'\n' || src[i] == b'\r' {
+                    break;
+                }
+                if lit_bytes.len() < 320 {
+                    lit_bytes.push(src[i]);
+                }
+                i += 1;
+            }
+            if i < n && src[i] == q {
+                i += 1;
+            }
+            let lit = String::from_utf8_lossy(&lit_bytes).into_owned();
+            let mut k = i;
+            while k < n && src[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < n && src[k] == b':' {
+                assign_key = lit.clone();
+                if matches!(lit.to_ascii_lowercase().as_str(), "url" | "endpoint" | "path" | "uri") {
+                    call_verb = if !obj_method_hint.is_empty() {
+                        obj_method_hint.clone()
+                    } else {
+                        "FETCH".to_string()
+                    };
+                }
+                prev_non_ws = q;
+                prev_was_dot = false;
+                last_ident.clear();
+                continue;
+            }
+            if matches!(assign_key.to_ascii_lowercase().as_str(), "method" | "type") {
+                let up_m = lit.trim().to_ascii_uppercase();
+                if matches!(up_m.as_str(), "GET" | "POST" | "PUT" | "DELETE" | "PATCH") {
+                    obj_method_hint = up_m;
+                }
+            }
+            if call_verb == "XHR_OPEN" && k < n && src[k] == b',' {
+                let up_v = lit.trim().to_ascii_uppercase();
+                if matches!(up_v.as_str(), "GET" | "POST" | "PUT" | "DELETE" | "PATCH") {
+                    call_verb = up_v;
+                    prev_non_ws = q;
+                    prev_was_dot = false;
+                    last_ident.clear();
+                    continue;
+                }
+            }
+            let eff_verb = if call_verb == "FETCH" {
+                sniff_fetch_options_method(src, i)
+                    .or(if !obj_method_hint.is_empty() { Some(obj_method_hint.as_str()) } else { None })
+                    .unwrap_or("FETCH")
+            } else {
+                call_verb.as_str()
+            };
+            classify_chunk_or_route(&lit, eff_verb, &mut acc.routes, &mut acc.methods, &mut acc.chunks, &mut acc.params);
+            if !is_vendor {
+                check_secret_candidate(&assign_key, &lit, &mut acc.secrets);
+            }
+            assign_key.clear();
+            if k >= n || src[k] != b',' {
+                call_verb.clear();
+            }
+            prev_non_ws = q;
+            prev_was_dot = false;
+            last_ident.clear();
+            continue;
+        }
+        if c == b'`' {
+            let (next_i, norm_tpl, tpl_params) = read_template_literal(src, i);
+            i = next_i;
+            let eff_verb = if call_verb == "FETCH" {
+                sniff_fetch_options_method(src, i)
+                    .or(if !obj_method_hint.is_empty() { Some(obj_method_hint.as_str()) } else { None })
+                    .unwrap_or("FETCH")
+            } else {
+                call_verb.as_str()
+            };
+            classify_chunk_or_route(&norm_tpl, eff_verb, &mut acc.routes, &mut acc.methods, &mut acc.chunks, &mut acc.params);
+            if acc.routes.contains(&norm_tpl) || norm_tpl.starts_with('/') {
+                for tp in &tpl_params {
+                    acc.params.insert(tp.clone());
+                }
+            }
+            if !is_vendor && tpl_params.is_empty() {
+                check_secret_candidate(&assign_key, &norm_tpl, &mut acc.secrets);
+            }
+            assign_key.clear();
+            call_verb.clear();
+            prev_non_ws = b'`';
+            prev_was_dot = false;
+            last_ident.clear();
+            continue;
+        }
+        if is_ident_start(c) {
+            let s_idx = i;
+            while i < n && is_ident_continue(src[i]) {
+                i += 1;
+            }
+            let ident = std::str::from_utf8(&src[s_idx..i]).unwrap_or("");
+            let ident_low = ident.to_ascii_lowercase();
+            let mut k = i;
+            while k < n && src[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            let next_b = if k < n { src[k] } else { 0 };
+
+            if prev_was_dot && next_b == b'(' {
+                if matches!(ident_low.as_str(), "get" | "post" | "put" | "delete" | "patch") {
+                    call_verb = ident.to_ascii_uppercase();
+                } else if ident_low == "open" {
+                    call_verb = "XHR_OPEN".to_string();
+                }
+            } else if !prev_was_dot && next_b == b'(' {
+                if matches!(ident_low.as_str(), "fetch" | "axios" | "eventsource" | "websocket") {
+                    call_verb = "FETCH".to_string();
+                }
+            }
+
+            if next_b == b':' || (next_b == b'=' && (k + 1 >= n || src[k + 1] != b'=')) {
+                assign_key = ident.to_string();
+                if matches!(ident_low.as_str(), "url" | "endpoint" | "path" | "uri") {
+                    call_verb = if !obj_method_hint.is_empty() {
+                        obj_method_hint.clone()
+                    } else {
+                        "FETCH".to_string()
+                    };
+                }
+                if matches!(ident_low.as_str(), "params" | "query" | "body" | "data" | "variables" | "payload") {
+                    let mut kb = k + 1;
+                    while kb < n && src[kb].is_ascii_whitespace() {
+                        kb += 1;
+                    }
+                    if kb < n && src[kb] == b'{' {
+                        extract_object_keys_into_params(src, kb, &mut acc.params);
+                    }
+                }
+            }
+
+            if !is_vendor {
+                if prev_was_dot && (ident == "innerHTML" || ident == "outerHTML") {
+                    if next_b == b'=' && (k + 1 >= n || src[k + 1] != b'=') {
+                        if !is_static_rhs_expr(src, k + 1) {
+                            acc.sinks.insert(ident.to_string());
+                        }
+                    } else if next_b == b'+' && k + 1 < n && src[k + 1] == b'=' {
+                        if !is_static_rhs_expr(src, k + 2) {
+                            acc.sinks.insert(ident.to_string());
+                        }
+                    }
+                } else if prev_was_dot
+                    && prev_obj_ident == "document"
+                    && (ident == "write" || ident == "writeln")
+                    && next_b == b'('
+                {
+                    if !is_static_rhs_expr(src, k + 1) {
+                        acc.sinks.insert("document.write".to_string());
+                    }
+                } else if !prev_was_dot && ident == "eval" && next_b == b'(' {
+                    if !is_static_rhs_expr(src, k + 1) {
+                        acc.sinks.insert("eval".to_string());
+                    }
+                } else if ident == "dangerouslySetInnerHTML" {
+                    let win_end = (i + 100).min(n);
+                    if let Ok(win_s) = std::str::from_utf8(&src[i..win_end]) {
+                        if let Some(h_pos) = win_s.find("__html") {
+                            let mut hc = i + h_pos + 6;
+                            while hc < win_end && src[hc].is_ascii_whitespace() {
+                                hc += 1;
+                            }
+                            if hc < win_end && src[hc] == b':' && !is_static_rhs_expr(src, hc + 1) {
+                                acc.sinks.insert("dangerouslySetInnerHTML".to_string());
+                            }
+                        }
+                    }
+                } else if (ident == "setTimeout" || ident == "setInterval") && next_b == b'(' {
+                    let mut qa = k + 1;
+                    while qa < n && src[qa].is_ascii_whitespace() {
+                        qa += 1;
+                    }
+                    if qa < n && (src[qa] == b'"' || src[qa] == b'\'') {
+                        acc.sinks.insert("setTimeout".to_string());
+                    }
+                } else if ident == "postMessage" && next_b == b'(' {
+                    acc.sinks.insert("postMessage(".to_string());
+                }
+            }
+
+            prev_obj_ident = ident.to_string();
+            if prev_was_dot {
+                last_ident.clear();
+            } else {
+                last_ident = ident.to_string();
+            }
+            prev_was_dot = false;
+            prev_non_ws = b'a';
+            continue;
+        }
+        if c == b'.' {
+            prev_was_dot = true;
+            prev_non_ws = b'.';
+            last_ident.clear();
+            i += 1;
+            continue;
+        }
+        prev_was_dot = false;
+        last_ident.clear();
+        if c == b'}' || c == b';' {
+            obj_method_hint.clear();
+        }
+        if c != b'(' && matches!(c, b';' | b')' | b'}') {
+            call_verb.clear();
+            assign_key.clear();
+        }
+        prev_non_ws = c;
+        i += 1;
+    }
+}
+
+pub fn serialize_js_surface_acc(acc: &JsSurfaceAcc, is_vendor: bool) -> String {
+    let mut out = String::with_capacity(512);
+    out.push_str("{\"is_vendor\":");
+    out.push_str(if is_vendor { "true" } else { "false" });
+    out.push_str(",\"routes\":");
+    write_json_str_array(&acc.routes, &mut out);
+    out.push_str(",\"methods\":{");
+    for (idx, (rk, mv)) in acc.methods.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        escape_json_str(rk, &mut out);
+        out.push(':');
+        escape_json_str(mv, &mut out);
+    }
+    out.push_str("},\"params\":");
+    write_json_str_array(&acc.params, &mut out);
+    out.push_str(",\"chunks\":");
+    write_json_str_array(&acc.chunks, &mut out);
+    out.push_str(",\"sinks\":");
+    write_json_str_array(&acc.sinks, &mut out);
+    out.push_str(",\"secrets\":");
+    write_json_str_array(&acc.secrets, &mut out);
+    out.push_str(",\"sourcemaps\":");
+    write_json_str_array(&acc.sourcemaps, &mut out);
+    out.push('}');
+    out
+}
+
+pub fn extract_js_surface_json(src: &[u8], js_url: &str) -> String {
+    let is_vendor = is_vendor_js_asset(js_url);
+    let mut acc = JsSurfaceAcc::default();
+    extract_js_surface_into(src, is_vendor, &mut acc);
+    serialize_js_surface_acc(&acc, is_vendor)
+}
+
+pub fn sanitize_sourcemap_rel_path(raw: &str, fallback_idx: usize) -> String {
+    let mut s = raw.trim();
+    for pref in [
+        "webpack-internal:///", "webpack:///", "webpack://",
+        "turbopack:///", "turbopack://", "vite://", "ng://", "file://",
+    ] {
+        if let Some(rest) = s.strip_prefix(pref) {
+            s = rest;
+            break;
+        }
+    }
+    let mut segs: Vec<String> = Vec::new();
+    for part in s.split(|c| c == '/' || c == '\\') {
+        let pt = part.trim();
+        if pt.is_empty() || pt == "." || pt == ".." || pt.bytes().all(|b| b == b'.') {
+            continue;
+        }
+        let mut clean = String::with_capacity(pt.len().min(72));
+        for ch in pt.chars().take(72) {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.' {
+                clean.push(ch);
+            } else {
+                clean.push('_');
+            }
+        }
+        let trimmed = clean.trim_matches('.');
+        if !trimmed.is_empty() && trimmed != "." && trimmed != ".." {
+            segs.push(trimmed.to_string());
+            if segs.len() >= 10 {
+                break;
+            }
+        }
+    }
+    if segs.is_empty() {
+        format!("unpacked_{}.ts", fallback_idx)
+    } else {
+        segs.join("/")
+    }
+}
+
+fn extract_pnpm_packages_from_path(raw_path: &str, pkgs: &mut BTreeSet<(String, String)>) {
+    let norm = raw_path.replace('\\', "/").replace('+', "/");
+    for marker in [".pnpm/", "node_modules/"] {
+        let mut rest = norm.as_str();
+        while let Some(pos) = rest.find(marker) {
+            rest = &rest[pos + marker.len()..];
+            if let Some(at_idx) = rest[1..].find('@').map(|x| x + 1) {
+                let pkg_part = rest[..at_idx].trim_matches('/');
+                let after_at = &rest[at_idx + 1..];
+                let ver_end = after_at
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_'))
+                    .unwrap_or(after_at.len());
+                let ver_part = &after_at[..ver_end];
+                let valid_ver = ver_part.len() >= 5
+                    && ver_part.as_bytes()[0].is_ascii_digit()
+                    && ver_part.contains('.');
+                let valid_pkg = !pkg_part.is_empty()
+                    && pkg_part.len() <= 80
+                    && pkg_part.split('/').count() <= 2
+                    && pkg_part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'/' | b'.' | b'_' | b'-'));
+                if valid_pkg && valid_ver {
+                    pkgs.insert((pkg_part.to_ascii_lowercase(), ver_part.to_string()));
+                }
+            }
+        }
+    }
+}
+
+fn read_json_str_at(src: &[u8], start_q: usize, max_chars: usize) -> Option<(usize, String)> {
+    let n = src.len();
+    if start_q >= n || src[start_q] != b'"' {
+        return None;
+    }
+    let mut i = start_q + 1;
+    let mut out = String::new();
+    while i < n {
+        let c = src[i];
+        if c == b'"' {
+            return Some((i + 1, out));
+        }
+        if c == b'\\' && i + 1 < n {
+            let esc = src[i + 1];
+            match esc {
+                b'"' | b'\\' | b'/' => {
+                    if out.len() < max_chars {
+                        out.push(esc as char);
+                    }
+                    i += 2;
+                }
+                b'n' => {
+                    if out.len() < max_chars {
+                        out.push('\n');
+                    }
+                    i += 2;
+                }
+                b'r' => {
+                    if out.len() < max_chars {
+                        out.push('\r');
+                    }
+                    i += 2;
+                }
+                b't' => {
+                    if out.len() < max_chars {
+                        out.push('\t');
+                    }
+                    i += 2;
+                }
+                b'u' if i + 5 < n => {
+                    if let Ok(hex_s) = std::str::from_utf8(&src[i + 2..i + 6]) {
+                        if let Ok(code) = u16::from_str_radix(hex_s, 16) {
+                            if let Some(ch) = char::from_u32(code as u32) {
+                                if out.len() < max_chars {
+                                    out.push(ch);
+                                }
+                            }
+                        }
+                    }
+                    i += 6;
+                }
+                _ => {
+                    i += 2;
+                }
+            }
+            continue;
+        }
+        if out.len() < max_chars {
+            if c.is_ascii() {
+                out.push(c as char);
+                i += 1;
+            } else {
+                let rem = &src[i..];
+                let s_chunk = match std::str::from_utf8(rem) {
+                    Ok(valid) => valid.chars().next(),
+                    Err(e) => {
+                        let vp = e.valid_up_to();
+                        if vp > 0 {
+                            std::str::from_utf8(&rem[..vp]).ok().and_then(|v| v.chars().next())
+                        } else {
+                            None
+                        }
+                    }
+                };
+                if let Some(ch) = s_chunk {
+                    out.push(ch);
+                    i += ch.len_utf8();
+                } else {
+                    i += 1;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn skip_json_val_at(src: &[u8], mut i: usize) -> usize {
+    let n = src.len();
+    while i < n && src[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= n {
+        return n;
+    }
+    match src[i] {
+        b'"' => {
+            i += 1;
+            while i < n {
+                if src[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if src[i] == b'"' {
+                    return i + 1;
+                }
+                i += 1;
+            }
+            n
+        }
+        b'{' | b'[' => {
+            let open_b = src[i];
+            let close_b = if open_b == b'{' { b'}' } else { b']' };
+            let mut depth = 1i32;
+            i += 1;
+            while i < n && depth > 0 {
+                if src[i] == b'"' {
+                    i = skip_json_val_at(src, i);
+                    continue;
+                }
+                if src[i] == open_b {
+                    depth += 1;
+                } else if src[i] == close_b {
+                    depth -= 1;
+                }
+                i += 1;
+            }
+            i
+        }
+        _ => {
+            while i < n && !matches!(src[i], b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n') {
+                i += 1;
+            }
+            i
+        }
+    }
+}
+
+fn read_json_opt_str_array(src: &[u8], mut i: usize, max_items: usize, max_chars: usize) -> (usize, Vec<Option<String>>) {
+    let n = src.len();
+    let mut items = Vec::new();
+    while i < n && src[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= n || src[i] != b'[' {
+        return (skip_json_val_at(src, i), items);
+    }
+    i += 1;
+    while i < n {
+        while i < n && src[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        if src[i] == b']' {
+            return (i + 1, items);
+        }
+        if src[i] == b',' {
+            i += 1;
+            continue;
+        }
+        if src[i] == b'"' {
+            if items.len() < max_items {
+                if let Some((nxt, val)) = read_json_str_at(src, i, max_chars) {
+                    items.push(Some(val));
+                    i = nxt;
+                    continue;
+                }
+            }
+            i = skip_json_val_at(src, i);
+            continue;
+        }
+        i = skip_json_val_at(src, i);
+        if items.len() < max_items {
+            items.push(None);
+        }
+    }
+    (i, items)
+}
+
+pub fn parse_sourcemap_bundle_json(map_bytes: &[u8]) -> String {
+    let n = map_bytes.len();
+    let mut i = 0usize;
+    while i < n && map_bytes[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= n || map_bytes[i] != b'{' {
+        return "{\"valid\":false}".to_string();
+    }
+    i += 1;
+    let mut has_version = false;
+    let mut raw_sources: Vec<Option<String>> = Vec::new();
+    let mut raw_contents: Vec<Option<String>> = Vec::new();
+
+    while i < n {
+        while i < n && map_bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= n || map_bytes[i] == b'}' {
+            break;
+        }
+        if map_bytes[i] == b',' {
+            i += 1;
+            continue;
+        }
+        if map_bytes[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        let Some((after_k, key_name)) = read_json_str_at(map_bytes, i, 64) else {
+            break;
+        };
+        i = after_k;
+        while i < n && map_bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= n || map_bytes[i] != b':' {
+            continue;
+        }
+        i += 1;
+        match key_name.as_str() {
+            "version" => {
+                has_version = true;
+                i = skip_json_val_at(map_bytes, i);
+            }
+            "sources" => {
+                let (nxt, arr) = read_json_opt_str_array(map_bytes, i, 400, 320);
+                raw_sources = arr;
+                i = nxt;
+            }
+            "sourcesContent" => {
+                let (nxt, arr) = read_json_opt_str_array(map_bytes, i, 80, 320_000);
+                raw_contents = arr;
+                i = nxt;
+            }
+            _ => {
+                i = skip_json_val_at(map_bytes, i);
+            }
+        }
+    }
+
+    if !has_version && raw_sources.is_empty() {
+        return "{\"valid\":false}".to_string();
+    }
+
+    let mut safe_sources: Vec<String> = Vec::new();
+    let mut pnpm_pkgs: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut acc = JsSurfaceAcc::default();
+
+    for (idx, opt_s) in raw_sources.iter().enumerate() {
+        let raw_s = opt_s.as_deref().unwrap_or("");
+        if !raw_s.is_empty() {
+            extract_pnpm_packages_from_path(raw_s, &mut pnpm_pkgs);
+        }
+        let safe_p = sanitize_sourcemap_rel_path(raw_s, idx);
+        safe_sources.push(safe_p);
+        if idx < 60 && !raw_s.contains("node_modules") && !raw_s.contains(".pnpm") {
+            if let Some(Some(code_s)) = raw_contents.get(idx) {
+                if !code_s.is_empty() {
+                    extract_js_surface_into(code_s.as_bytes(), false, &mut acc);
+                }
+            }
+        }
+    }
+
+    let mut out = String::with_capacity(1024);
+    out.push_str("{\"valid\":true,\"sources_count\":");
+    out.push_str(&raw_sources.len().to_string());
+    out.push_str(",\"safe_sources\":[");
+    for (idx, sp) in safe_sources.iter().take(120).enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        escape_json_str(sp, &mut out);
+    }
+    out.push_str("],\"pnpm_packages\":[");
+    for (idx, (pkg, ver)) in pnpm_pkgs.iter().take(120).enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        escape_json_str(pkg, &mut out);
+        out.push(',');
+        escape_json_str(ver, &mut out);
+        out.push(']');
+    }
+    out.push_str("],\"routes\":");
+    write_json_str_array(&acc.routes, &mut out);
+    out.push_str(",\"methods\":{");
+    for (idx, (rk, mv)) in acc.methods.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        escape_json_str(rk, &mut out);
+        out.push(':');
+        escape_json_str(mv, &mut out);
+    }
+    out.push_str("},\"params\":");
+    write_json_str_array(&acc.params, &mut out);
+    out.push_str(",\"sinks\":");
+    write_json_str_array(&acc.sinks, &mut out);
+    out.push_str(",\"secrets\":");
+    write_json_str_array(&acc.secrets, &mut out);
+    out.push('}');
+    out
+}
+
+
+
+
+
+
+
+
+

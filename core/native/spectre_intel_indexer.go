@@ -151,7 +151,18 @@ func main() {
 	cloudPosture := flag.String("audit-cloud-posture", "", "JSON input path for Cloud IAM/Storage/IMDS posture auditor")
 	httpFraming := flag.String("audit-http-framing", "", "JSON input path for RFC 9112 HTTP/1.1 framing auditor")
 	reconDns := flag.String("recon-dns", "", "JSON input path for Standalone Go DNS/Wildcard/AXFR/TLS/CDN/VHost Recon Engine")
+	crawlBfs := flag.String("crawl-bfs", "", "JSON input path for Standalone Go HTTP/2 Smart BFS Web/OpenAPI/GraphQL Crawler")
 	flag.Parse()
+
+	if *crawlBfs != "" {
+		res, err := RunStandaloneWebBfsCrawlerFromFileGo(*crawlBfs)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
 
 	if *reconDns != "" {
 		res, err := RunStandaloneReconDnsFromFileGo(*reconDns)

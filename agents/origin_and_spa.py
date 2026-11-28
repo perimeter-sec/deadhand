@@ -370,6 +370,8 @@ def hunt_deep_secrets_and_uz_ecosystem(db, session: requests.Session, project_id
         ("Uzbekistan Fintech / Payment Merchant Key (Payme/Click/Uzum)", "Medium", 5.8, r"(?i)\b((?:payme_(?:id|key|merchant|secret|token)|paycom_(?:id|key|secret)|click_(?:merchant|service|secret)_?(?:id|key)?|uzum_(?:merchant|secret|api)_?(?:id|key)?)\s*[:=]\s*['\"][a-zA-Z0-9_\-]{6,64}['\"])"),
     ]
 
+    from core.native_bridge import fast_is_authentic_secret
+
     targets_to_scan = [j["js_url"] for j in js_assets[:25]] + [s["url"] for s in services[:8]]
     seen_hits = set()
 
@@ -381,6 +383,8 @@ def hunt_deep_secrets_and_uz_ecosystem(db, session: requests.Session, project_id
             for label, sev, cvss, rgx in patterns:
                 for m in re.findall(rgx, body)[:4]:
                     val = m if isinstance(m, str) else m[0]
+                    if not fast_is_authentic_secret(val):
+                        continue
                     hit_key = f"{label}:{val}"
                     if hit_key in seen_hits:
                         continue

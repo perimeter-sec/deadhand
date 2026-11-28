@@ -1027,9 +1027,31 @@ uint64_t spectre_structural_hash(const uint8_t* data, size_t len) {
         return h;
     }
 
-    for (size_t i = pos; i < len; ++i) {
+    bool line_start = true;
+    size_t w_len = 0;
+    size_t pt_lim = (len - pos) > 4096 ? (pos + 4096) : len;
+    for (size_t i = pos; i < pt_lim; ++i) {
         uint8_t c = data[i];
-        if (c == '\n' || c == ':' || c == '=' || c == '[' || c == ']') mix(c);
+        if (c == '\n') {
+            mix('\n');
+            line_start = true;
+            w_len = 0;
+            continue;
+        }
+        if (c <= 0x20) {
+            if (w_len > 0) line_start = false;
+            continue;
+        }
+        if (c == ':' || c == '=' || c == '[' || c == ']') {
+            mix(c);
+            line_start = false;
+            continue;
+        }
+        if (line_start && w_len < 16) {
+            if (c >= 'A' && c <= 'Z') c += 32;
+            mix(c);
+            w_len++;
+        }
     }
     return h;
 }
@@ -1170,6 +1192,38 @@ uint32_t spectre_nvt_body_sig_mask(const uint8_t* data, size_t len) {
         if (mask == 0x1FU) break;
     }
     return mask;
+}
+
+int spectre_soft200_is_clone(
+    int base_len,
+    int base_jitter,
+    uint64_t base_struct_hash,
+    uint64_t base_simhash,
+    const uint8_t* cand_data,
+    size_t cand_len,
+    int max_hamming
+) {
+    if (!cand_data || cand_len == 0 || base_len <= 0) return 0;
+    int h_lim = (max_hamming >= 0 && max_hamming <= 16) ? max_hamming : 4;
+    int thr = spectre_dual_baseline_threshold(base_len, base_jitter);
+    size_t u_base = static_cast<size_t>(base_len);
+    size_t u_diff = cand_len >= u_base ? (cand_len - u_base) : (u_base - cand_len);
+
+    uint64_t c_struct = spectre_structural_hash(cand_data, cand_len);
+    if (base_struct_hash != 0ULL && c_struct == base_struct_hash) {
+        size_t struct_tol = static_cast<size_t>(thr);
+        size_t pct20 = static_cast<size_t>(static_cast<double>(base_len) * 0.20);
+        if (pct20 > struct_tol) struct_tol = pct20;
+        if (u_diff <= struct_tol) return 1;
+    }
+
+    if (base_simhash != 0ULL && u_diff <= static_cast<size_t>(thr)) {
+        uint64_t c_sim = spectre_simhash64(cand_data, cand_len);
+        if (c_sim != 0ULL && spectre_hamming64(base_simhash, c_sim) <= h_lim) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 } // extern "C"

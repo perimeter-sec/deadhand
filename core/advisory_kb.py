@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 from core.native_bridge import (
     fast_compare_distro_versions,
+    fast_distro_pkg_comparable,
     fast_rust_consolidate_cpe,
     fast_rust_lookup_cve,
 )
@@ -133,21 +134,46 @@ def extract_cpe_inventory(raw_text: str) -> list[str]:
     return list(dict.fromkeys(cpes))
 
 
-def match_version_advisories(raw_text: str) -> list[dict[str, Any]]:
+_LINUX_ONLY_PRODUCTS = frozenset({"exim", "dovecot", "vsftpd", "proftpd"})
+_WINDOWS_ONLY_PRODUCTS = frozenset({"iis"})
+
+
+def _infer_os_family_from_hint(hint: str) -> str:
+    low = (hint or "").lower()
+    if not low:
+        return ""
+    if any(k in low for k in ("windows", "microsoft-iis", "win32", "win64", "asp.net")):
+        if not any(lx in low for lx in ("ubuntu", "debian", "rhel", "centos", "alpine", "linux")):
+            return "windows"
+    if any(lx in low for lx in ("ubuntu", "debian", "rhel", "centos", "rocky", "almalinux", "alpine", "linux", "freebsd")):
+        return "linux"
+    return ""
+
+
+def match_version_advisories(raw_text: str, host_os_hint: str = "") -> list[dict[str, Any]]:
     """
     Matches `(product, version)` pairs extracted from `raw_text` against `CURATED_CVE_ADVISORIES`.
-    Evaluates OS distro backport markers strictly within each product's local segment/window
-    (eliminating cross-header bleed) and attaches canonical NIST `cpe23` identifiers.
+    Evaluates OS distro backport markers strictly within each product's local segment/window,
+    applies GVMD-style OS-family Boolean AND gating when `host_os_hint` is known,
+    and attaches canonical NIST `cpe23` identifiers.
     """
     extracted = _extract_with_local_context(raw_text)
     if not extracted:
         return []
 
+    os_family = _infer_os_family_from_hint(host_os_hint)
     by_product: dict[str, list[tuple[str, str, dict[str, Any]]]] = {}
     for prod, ver, local_win in extracted:
+        if os_family == "linux" and prod in _WINDOWS_ONLY_PRODUCTS:
+            continue
+        if os_family == "windows" and prod in _LINUX_ONLY_PRODUCTS:
+            continue
         ssh_bp = is_openssh_cve_2024_6387_backported(local_win)
         for adv in CURATED_CVE_ADVISORIES:
             if adv["product"] != prod:
+                continue
+            req_os = str(adv.get("os_family") or "").lower()
+            if req_os and os_family and req_os != os_family:
                 continue
             if prod == "openssh" and adv["cve"] == "CVE-2024-6387" and ssh_bp:
                 continue
@@ -282,6 +308,10 @@ def detect_distro_family(os_release_text: str) -> str:
                 return "ubuntu:20.04"
             return ""
         if os_id == "debian":
+            if ver_id == "15" or ver_id.startswith("15.") or codename == "duke":
+                return "debian:15"
+            if ver_id == "14" or ver_id.startswith("14.") or codename == "forky":
+                return "debian:14"
             if ver_id == "13" or ver_id.startswith("13.") or " 13" in ver_id or codename == "trixie":
                 return "debian:13"
             if ver_id == "12" or ver_id.startswith("12.") or " 12" in ver_id or codename == "bookworm":
@@ -289,7 +319,7 @@ def detect_distro_family(os_release_text: str) -> str:
             if ver_id == "11" or ver_id.startswith("11.") or " 11" in ver_id or codename == "bullseye":
                 return "debian:11"
             return ""
-        if os_id in ("rhel", "rocky", "almalinux", "centos"):
+        if os_id in ("rhel", "rocky", "almalinux", "centos", "ol"):
             if ver_id == "9" or ver_id.startswith("9.") or re.search(r"\b9(?:\.\d+|\b)", ver_id):
                 return "rhel:9"
             if ver_id == "8" or ver_id.startswith("8.") or re.search(r"\b8(?:\.\d+|\b)", ver_id):
@@ -350,6 +380,8 @@ def evaluate_distro_lsc_inventory(
         if not inst_ver:
             continue
         covered_products.add(str(row["product"]))
+        if not fast_distro_pkg_comparable(inst_ver, str(row["fixed"])):
+            continue
         if compare_distro_versions(inst_ver, str(row["fixed"])) < 0:
             item = dict(row)
             item["installed_version"] = inst_ver

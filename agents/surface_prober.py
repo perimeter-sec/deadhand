@@ -259,32 +259,75 @@ def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
 
 # --- , UPLOAD & OPEN DIRECTORY HUNTER ---
 def hunt_cloud_and_storage_buckets(db, session, project_id: int, apex_domain: str, log_fn):
+    from core.native_bridge import fast_go_audit_cloud_posture
+    from core.plugin_runner import QoD
+
     bundle = db.get_project_bundle(project_id)
     domains = bundle.get("domains", [])
+    endpoints = bundle.get("endpoints", [])
     storage_hosts = [
         d["domain"] for d in domains
-        if any(k in d["domain"] for k in ("upload", "media", "static", "files", "s3", "minio", "vod", "content", "album", "cdn", "storage"))
+        if any(k in d["domain"] for k in ("upload", "media", "static", "files", "s3", "minio", "vod", "content", "album", "cdn", "storage", "blob", "bucket"))
     ][:8]
 
-    tasks = [(shost, path) for shost in storage_hosts for path in ("/", "/uploads/", "/files/", "/media/")]
+    cloud_urls: list[str] = []
+    cloud_sfx = ("s3.amazonaws.com", "storage.googleapis.com", "blob.core.windows.net", "digitaloceanspaces.com", "r2.cloudflarestorage.com")
+    for d in domains:
+        cn = str(d.get("cname") or "").strip().lower().rstrip(".")
+        if cn and any(cn.endswith(sf) or ("." + sf) in cn for sf in cloud_sfx):
+            cloud_urls.append(f"https://{cn}/")
+    for ep in endpoints:
+        eu = str(ep.get("url") or "").strip()
+        eh = (urllib.parse.urlparse(eu).hostname or "").lower()
+        if eh and any(eh.endswith(sf) for sf in cloud_sfx):
+            p_base = f"https://{eh}/"
+            if p_base not in cloud_urls:
+                cloud_urls.append(p_base)
+
+    tasks = [(f"https://{shost}{path}", False) for shost in storage_hosts for path in ("/", "/uploads/", "/files/", "/media/")]
+    for cu in cloud_urls[:8]:
+        if "blob.core.windows.net" in cu:
+            tasks.append((cu.rstrip("/") + "?restype=container&comp=list", True))
+        else:
+            tasks.append((cu, True))
+            tasks.append((cu.rstrip("/") + "/?acl", True))
     if not tasks:
         return
 
+    cloud_xml_Payloads: list[dict] = []
+    xml_lock = concurrent.futures.ThreadPoolExecutor  # type-hint safe marker
+    del xml_lock
+    import threading as _th
+    c_lock = _th.Lock()
+
     def check_storage(item):
-        shost, path = item
-        url = f"https://{shost}{path}"
+        url, is_cloud_api = item
         try:
             with session.get(url, timeout=(2.5, 3.0), verify=False, stream=True) as r:
-                chunk = next(r.iter_content(chunk_size=16384), b"").decode("utf-8", errors="ignore")
+                chunk = next(r.iter_content(chunk_size=24576), b"").decode("utf-8", errors="ignore")
                 status_c = r.status_code
-            if status_c == 200 and any(sig in chunk for sig in ("Index of /", "<ListBucketResult", "Directory listing for", "<EnumerationResults")):
+            if status_c == 200 and ("<ListBucketResult" in chunk or "<EnumerationResults" in chunk or "<AccessControlPolicy" in chunk):
+                with c_lock:
+                    cloud_xml_Payloads.append({"asset": url, "kind": "bucket_xml", "content": chunk})
+                if not is_cloud_api and ("<Contents>" in chunk or "<Blob>" in chunk):
+                    db.upsert_finding(
+                        project_id, "SPECTRE-Agent1 (StorageHunter)", f"[CONFIRMED] Open Cloud Bucket Object Listing ({url})",
+                        "Storage / Bucket Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                        "CWE-284", "A05:2021 - Security Misconfiguration", url,
+                        "Response contains verified S3/MinIO/Azure XML object listing (<Contents>/<Blob>).",
+                        "Bulutli fayl omborida (S3/MinIO/Azure Blob) obyektlar ro'yxati anonim o'qish uchun ochiq qolgan.",
+                        "S3 Block Public Access yoqing yoki bucket/container Public List ruxsatini o'chiring.",
+                        confidence=QoD.ACTIVE_VERIFIED,
+                    )
+                return
+            if status_c == 200 and any(sig in chunk for sig in ("Index of /", "Directory listing for")):
                 db.upsert_finding(
                     project_id, "SPECTRE-Agent1 (StorageHunter)", f"Open Directory / Bucket Listing ({url})",
                     "Storage / Bucket Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                     "CWE-548", "A05:2021 - Security Misconfiguration", url,
-                    "Response contains open directory or S3/MinIO XML bucket listing.",
-                    "Fayl yoki media serverda kataloglar ro'yxati (autoindex / public bucket list) ochiq qolgan.",
-                    "Nginx da 'autoindex off;' qiling yoki S3/MinIO bucket Public List ruxsatini yoping.",
+                    "Response contains open directory autoindex listing.",
+                    "Fayl yoki media serverda kataloglar ro'yxati (autoindex) ochiq qolgan.",
+                    "Nginx da 'autoindex off;' yoki Apache da 'Options -Indexes' o'rnating.",
                 )
                 log_fn(f"  [BUCKET-DIR] Ochiq katalog aniqlandi: {url}")
         except Exception:
@@ -292,8 +335,31 @@ def hunt_cloud_and_storage_buckets(db, session, project_id: int, apex_domain: st
 
     ex = concurrent.futures.ThreadPoolExecutor(max_workers=10)
     futs = [ex.submit(check_storage, t) for t in tasks]
-    concurrent.futures.wait(futs, timeout=7.0)
+    concurrent.futures.wait(futs, timeout=7.5)
     ex.shutdown(wait=False, cancel_futures=True)
+
+    if cloud_xml_Payloads:
+        for cf in fast_go_audit_cloud_posture(cloud_xml_Payloads):
+            rid = str(cf.get("rule_id") or "")
+            sev = str(cf.get("severity") or "High")
+            cvss = 9.1 if sev == "Critical" else 7.8
+            cwe = str(cf.get("cwe") or "CWE-284")
+            db.upsert_finding(
+                project_id,
+                "SPECTRE-Agent1 (StorageHunter)",
+                f"[CONFIRMED] {rid.replace('_', ' ').title()} ({cf.get('asset', '')})",
+                "Cloud Storage / ACL Misconfiguration",
+                sev,
+                cvss,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N" if sev == "Critical" else "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                cwe,
+                "A05:2021 - Security Misconfiguration",
+                str(cf.get("asset") or ""),
+                str(cf.get("detail") or ""),
+                "Bulutli storage ACL yoki container siyosati tashqi foydalanuvchilarga ruxsatsiz o'qish/yozish imkonini bermoqda.",
+                "AWS S3 BlockPublicAcls/BlockPublicPolicy yoki Azure `allowBlobPublicAccess: false` sozlamasini yoqing.",
+                confidence=QoD.ACTIVE_VERIFIED,
+            )
 
 
 

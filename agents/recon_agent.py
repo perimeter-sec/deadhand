@@ -1435,7 +1435,7 @@ class ReconSuperAgent:
             if interesting_comments:
                 seen_comment_hosts.add(domain)
                 self.db.upsert_finding(
-                    project_id, "SPECTRE-Agent1 (HTML-Miner)", f"Developer Comments / Hints in HTML Source ({domain})",
+                    project_id, "SPECTRE-Web (HTML-Miner)", f"Developer Comments / Hints in HTML Source ({domain})",
                     "Information Disclosure", "Low", 3.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
                     "CWE-615", "A05:2021 - Security Misconfiguration", page_url,
                     f"Comments: {' | '.join(interesting_comments[:4])}",
@@ -1512,10 +1512,19 @@ class ReconSuperAgent:
 
 
         cal_len = -1
+        cal_jitter = 0
+        cal_struct = 0
+        cal_sim = 0
         try:
-            rc = self.session.get(urllib.parse.urljoin(base_url, "/spectre-bfs-nonexistent-99182"), timeout=3.0, verify=False, allow_redirects=False)
-            if rc.status_code == 200:
-                cal_len = len(rc.text)
+            from core.native_bridge import fast_simhash64, fast_structural_hash
+            rc1 = self.session.get(urllib.parse.urljoin(base_url, "/spectre-bfs-nonexistent-99182"), timeout=3.0, verify=False, allow_redirects=False)
+            if rc1.status_code == 200 and rc1.text:
+                cal_len = len(rc1.content)
+                cal_struct = fast_structural_hash(rc1.content)
+                cal_sim = fast_simhash64(rc1.content)
+                rc2 = self.session.get(urllib.parse.urljoin(base_url, "/spectre-bfs-nonexistent-44821"), timeout=3.0, verify=False, allow_redirects=False)
+                if rc2.status_code == 200:
+                    cal_jitter = abs(len(rc1.content) - len(rc2.content))
         except Exception:
             pass
 
@@ -1560,8 +1569,10 @@ class ReconSuperAgent:
                         return (u_target, "", "")
                     ctype = rp.headers.get("Content-Type", "").lower()
                     if rp.status_code == 200 and len(rp.text) >= 64 and ("html" in ctype or "<html" in rp.text[:400].lower()):
-                        if cal_len > 0 and abs(len(rp.text) - cal_len) < max(80, int(cal_len * 0.06)):
-                            return (u_target, "", "")
+                        if cal_len > 0:
+                            from core.native_bridge import fast_soft200_is_clone
+                            if fast_soft200_is_clone(cal_len, cal_jitter, cal_struct, cal_sim, rp.content):
+                                return (u_target, "", "")
                         return (u_target, rp.text[:80000], "")
                 except Exception:
                     pass
@@ -1596,13 +1607,32 @@ class ReconSuperAgent:
         return crawled_pages
 
     def _stage4_html_and_wayback(self, project_id: int, base_url: str, html_body: str, domain: str, scope: ScopeGuard, log_fn) -> list[str]:
+        from agents import recon_stage36_native
         js_urls: set[str] = set()
         live_js_list: list[str] = []
         seen_comment_hosts: set[str] = set()
+        seed_links: list[str] = []
         if html_body:
             seed_links = self._extract_html_surface(project_id, base_url, html_body, domain, scope, live_js_list, seen_comment_hosts)
-            if seed_links:
-                self._crawl_same_host_bfs(project_id, base_url, seed_links, domain, scope, live_js_list, seen_comment_hosts, log_fn)
+
+        go_js, go_ran = recon_stage36_native.run_native_go_stage45_crawler(
+            self,
+            project_id,
+            base_url,
+            html_body,
+            domain,
+            scope,
+            log_fn,
+            seen_comment_hosts=seen_comment_hosts,
+            probe_openapi=True,
+            probe_diff_params=True,
+        )
+        for gju in go_js:
+            if gju not in live_js_list:
+                live_js_list.append(gju)
+
+        if seed_links and not go_ran:
+            self._crawl_same_host_bfs(project_id, base_url, seed_links, domain, scope, live_js_list, seen_comment_hosts, log_fn)
 
         if domain not in ("127.0.0.1", "localhost") and not domain.endswith(".local"):
             wb_url = f"https://web.archive.org/cdx/search/cdx?url={urllib.parse.quote(domain, safe='')}/*&output=json&fl=original&collapse=urlkey&limit=60"
@@ -1621,11 +1651,20 @@ class ReconSuperAgent:
         return live_js_list + sorted(js_urls)
 
     def _stage5_openapi_discovery(self, project_id: int, base_url: str, scope: ScopeGuard, log_fn):
+        from core.native_bridge import fast_simhash64, fast_soft200_is_clone, fast_structural_hash
         baseline_len = -1
+        baseline_jitter = 0
+        baseline_struct = 0
+        baseline_sim = 0
         try:
             b_resp = self.session.get(urllib.parse.urljoin(base_url, "/apex-nonexistent-404-check-99182"), timeout=5, verify=False, allow_redirects=False)
-            if b_resp.status_code == 200:
-                baseline_len = len(b_resp.text)
+            if b_resp.status_code == 200 and b_resp.content:
+                baseline_len = len(b_resp.content)
+                baseline_struct = fast_structural_hash(b_resp.content)
+                baseline_sim = fast_simhash64(b_resp.content)
+                b_resp2 = self.session.get(urllib.parse.urljoin(base_url, "/apex-nonexistent-404-check-44821"), timeout=4, verify=False, allow_redirects=False)
+                if b_resp2.status_code == 200:
+                    baseline_jitter = abs(len(b_resp.content) - len(b_resp2.content))
         except Exception:
             pass
 
@@ -1637,7 +1676,7 @@ class ReconSuperAgent:
                     return
                 ctype = r.headers.get("Content-Type", "").lower()
                 body = r.text
-                if baseline_len > 0 and abs(len(body) - baseline_len) < 60:
+                if baseline_len > 0 and fast_soft200_is_clone(baseline_len, baseline_jitter, baseline_struct, baseline_sim, r.content):
                     return
                 if path not in ("/swagger-ui.html", "/admin", "/wp-login.php", "/_debugbar", "/telescope") and "text/html" in ctype and "<html" in body[:300].lower():
                     return
@@ -1656,9 +1695,9 @@ class ReconSuperAgent:
                     for loc in re.findall(r"<loc>(.*?)</loc>", body)[:80]:
                         self._record_discovered_url(project_id, loc.strip(), base_url, scope, "sitemap_xml")
                 elif path == "/.git/HEAD" and "ref:" in body:
-                    self.db.upsert_finding(project_id, "Agent-1 (Stage5)", "Exposed Git Repository (/.git/HEAD)", "Information Disclosure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-538", "A05:2021 - Security Misconfiguration", target, body[:120].strip(), "/.git katalogi veb-server orqali ochiq qoldirilgan.", "Nginx/Apache da /.git yo'liga kirishni taqiqlang (deny all).")
+                    self.db.upsert_finding(project_id, "SPECTRE-Web (VCS-Audit)", "Exposed Git Repository (/.git/HEAD)", "Information Disclosure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-538", "A05:2021 - Security Misconfiguration", target, body[:120].strip(), "/.git katalogi veb-server orqali ochiq qoldirilgan.", "Nginx/Apache da /.git yo'liga kirishni taqiqlang (deny all).")
                 elif path == "/.env" and "=" in body and not body.lstrip().startswith("<"):
-                    self.db.upsert_finding(project_id, "Agent-1 (Stage5)", "Exposed Environment File (/.env)", "Critical Secret Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-200", "A05:2021 - Security Misconfiguration", target, body[:120].strip(), ".env konfiguratsiya fayli ochiq qolgan.", ".env faylini public_html tashqarisiga chiqaring.")
+                    self.db.upsert_finding(project_id, "SPECTRE-Web (Env-Audit)", "Exposed Environment File (/.env)", "Critical Secret Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-200", "A05:2021 - Security Misconfiguration", target, body[:120].strip(), ".env konfiguratsiya fayli ochiq qolgan.", ".env faylini public_html tashqarisiga chiqaring.")
                 elif "paths" in body and ("swagger" in body or "openapi" in body):
                     spec = r.json()
                     for api_path, methods in spec.get("paths", {}).items():
@@ -1670,20 +1709,31 @@ class ReconSuperAgent:
             except Exception:
                 pass
 
+        go_already_probed = False
+        with self._cache_lock:
+            gp_origins = getattr(self, "_go_probed_origins", None) or set()
+            go_already_probed = (project_id, base_url.rstrip("/")) in gp_origins
+
+        go_covered_paths = {
+            "/robots.txt", "/sitemap.xml", "/.well-known/openid-configuration",
+            "/.well-known/security.txt", "/swagger.json", "/openapi.json",
+            "/v2/api-docs", "/v3/api-docs", "/api/swagger.json", "/.git/HEAD", "/.env",
+        }
+        paths_to_probe = [p for p in self.API_DOC_PATHS if not (go_already_probed and p in go_covered_paths)]
         ex = concurrent.futures.ThreadPoolExecutor(max_workers=10)
-        futs = [ex.submit(probe_path, p) for p in self.API_DOC_PATHS]
+        futs = [ex.submit(probe_path, p) for p in paths_to_probe]
         concurrent.futures.wait(futs, timeout=14.0)
         ex.shutdown(wait=False, cancel_futures=True)
 
-        # Safe GraphQL Introspection Check
-        for gql_path in ("/graphql", "/api/graphql"):
+        # Safe GraphQL Introspection Check (skip if Go BFS crawler already audited this origin)
+        for gql_path in (() if go_already_probed else ("/graphql", "/api/graphql")):
             gql_url = urllib.parse.urljoin(base_url, gql_path)
             try:
                 rg = self.session.post(gql_url, json={"query": "{__schema{types{name}}}"}, timeout=5, verify=False)
                 if rg.status_code == 200 and '"__schema"' in rg.text:
                     types_list = [t.get("name", "") for t in rg.json().get("data", {}).get("__schema", {}).get("types", []) if not str(t.get("name", "")).startswith("__")]
                     self.db.upsert_finding(
-                        project_id, "SPECTRE-Agent1 (GraphQL)", f"GraphQL Introspection Enabled ({gql_url})",
+                        project_id, "SPECTRE-Schema (GraphQL)", f"GraphQL Introspection Enabled ({gql_url})",
                         "API Schema Exposure", "Medium", 5.3, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
                         "CWE-200", "A05:2021 - Security Misconfiguration", gql_url,
                         f"Discovered {len(types_list)} GraphQL types: {', '.join(types_list[:10])}",
@@ -1748,6 +1798,22 @@ class ReconSuperAgent:
                     (js_cache_dir / f"{url_h}_{safe_jname}").write_text(content, encoding="utf-8", errors="ignore")
                 except Exception:
                     pass
+                from agents import recon_stage36_native
+                rust_chunks, rust_maps, handled_rs = recon_stage36_native.analyze_js_bundle_with_rust(
+                    self, project_id, js_url, content, base_url, scope, log_fn,
+                )
+                if handled_rs:
+                    with self._cache_lock:
+                        for rc_u in rust_chunks:
+                            if rc_u not in clean_js_urls:
+                                discovered_chunks.add(rc_u)
+                        if rust_maps:
+                            sm_store = getattr(self, "_rust_sourcemaps_by_proj", None)
+                            if sm_store is None:
+                                self._rust_sourcemaps_by_proj = {}
+                                sm_store = self._rust_sourcemaps_by_proj
+                            sm_store.setdefault(project_id, set()).update(rust_maps)
+                    return
                 from core.native_bridge import JS_TOK_CHUNK, JS_TOK_ROUTE, JS_TOK_SECRET, JS_TOK_SINK, fast_js_token_mask
                 tok_mask = fast_js_token_mask(content)
 
@@ -1851,6 +1917,7 @@ class ReconSuperAgent:
         concurrent.futures.wait(futs, timeout=18.0)
         ex.shutdown(wait=False, cancel_futures=True)
 
+        all_analyzed_js = list(clean_js_urls[:40])
         if discovered_chunks:
             new_chunks = sorted(discovered_chunks - set(clean_js_urls))[:20]
             if new_chunks:
@@ -1859,6 +1926,8 @@ class ReconSuperAgent:
                 futs2 = [ex2.submit(analyze_one_js, u) for u in new_chunks]
                 concurrent.futures.wait(futs2, timeout=12.0)
                 ex2.shutdown(wait=False, cancel_futures=True)
+                all_analyzed_js.extend(new_chunks)
+        return all_analyzed_js
 
 
 
@@ -2246,7 +2315,14 @@ class ReconSuperAgent:
                     cli_orchestrator.run_deep_web_and_fuzz_tools(
                         self, project_id, url, dom, primary_host, is_high_val, scope, active_ids, js_list, log_fn, phase="crawl_only"
                     )
-                    run_plugin_safely(self.db, project_id, "r1_stage6_js_deconstruct", self._stage6_js_analyzer, project_id, js_list[:35], url, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+                    js_list = (
+                        run_plugin_safely(
+                            self.db, project_id, "r1_stage6_js_deconstruct",
+                            self._stage6_js_analyzer, project_id, js_list[:35], url, scope, log_fn,
+                            log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO,
+                        )
+                        or js_list
+                    )
                     if is_high_val:
                         _prog(base_frac + step_span * 0.35, f"Host {deep_scanned_count}/{total_deep_cap} ({dom}): OpenAPI, ActiveWeb & Protocol Suites...")
                         run_plugin_safely(self.db, project_id, "r1_stage5_openapi", self._stage5_openapi_discovery, project_id, url, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
@@ -2359,7 +2435,14 @@ class ReconSuperAgent:
                 cli_orchestrator.run_deep_web_and_fuzz_tools(
                     self, project_id, url, target_host, target_host, True, scope, active_ids, js_list, log_fn, phase="crawl_only"
                 )
-                run_plugin_safely(self.db, project_id, "r1_single_stage6_js", self._stage6_js_analyzer, project_id, js_list, url, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+                js_list = (
+                    run_plugin_safely(
+                        self.db, project_id, "r1_single_stage6_js",
+                        self._stage6_js_analyzer, project_id, js_list, url, scope, log_fn,
+                        log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO,
+                    )
+                    or js_list
+                )
                 run_plugin_safely(self.db, project_id, "r1_single_openapi", self._stage5_openapi_discovery, project_id, url, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
                 run_plugin_safely(self.db, project_id, "r1_single_active_web", active_web_auditor.run_active_web_suite, self, project_id, apex_domain, url, js_list, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
                 run_plugin_safely(self.db, project_id, "r1_single_protocol", protocol_and_client.run_protocol_client_suite, self, project_id, apex_domain, url, js_list, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)

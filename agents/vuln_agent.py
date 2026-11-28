@@ -682,8 +682,9 @@ class VulnAssessmentSuperAgent:
                 if not d.get("cdn_waf"):
                     non_cdn_dom_ip[dom] = dip
 
-        distro_re = re.compile(r"\b(?:ubuntu|debian|deb1[0-3]|rhel|centos|rocky|almalinux|el[7-9])\b", re.I)
+        distro_re = re.compile(r"\b(?:ubuntu|debian|deb1[0-5]|rhel|centos|rocky|almalinux|el[7-9])\b", re.I)
         distro_hosts: set[str] = set()
+        host_os_map: dict[str, str] = {}
         for pt in ports:
             raw_h = str(pt.get("host") or pt.get("ip") or "").lower()
             pt_ip = str(pt.get("ip") or "").strip()
@@ -691,6 +692,9 @@ class VulnAssessmentSuperAgent:
             blob_p = f"{pt.get('version', '')} {pt.get('banner', '')}"
             if dh and distro_re.search(blob_p):
                 distro_hosts.add(dh)
+                host_os_map.setdefault(dh, "linux")
+            elif dh and any(wk in blob_p.lower() for wk in ("windows", "microsoft-iis", "win32")):
+                host_os_map.setdefault(dh, "windows")
 
         grouped: dict[tuple[str, str], dict] = {}
 
@@ -712,7 +716,7 @@ class VulnAssessmentSuperAgent:
             if kb is not None:
                 for cpe_item in extract_cpe_inventory(combined):
                     kb.add_fact("CPE/inventory", cpe_item)
-            for adv in match_version_advisories(combined):
+            for adv in match_version_advisories(combined, host_os_hint=host_os_map.get(dedup_host, "")):
                 sig = (dedup_host, adv["cve"])
                 if sig not in grouped:
                     grouped[sig] = {"adv": adv, "primary_asset": url, "vhosts": [raw_h], "banner": combined.replace("\n", " | ")[:120], "is_port": False}
@@ -732,7 +736,7 @@ class VulnAssessmentSuperAgent:
                 for rs_row in fast_rust_consolidate_cpe(combined):
                     if isinstance(rs_row, dict) and rs_row.get("cpe23"):
                         kb.add_fact("CPE/inventory", str(rs_row["cpe23"]))
-            for adv in match_version_advisories(combined):
+            for adv in match_version_advisories(combined, host_os_hint=host_os_map.get(dedup_host, "")):
                 sig = (dedup_host, adv["cve"])
                 if sig not in grouped:
                     grouped[sig] = {"adv": adv, "primary_asset": f"{disp_host}:{pnum}", "vhosts": [disp_host], "banner": combined.replace("\n", " | ")[:120], "is_port": True}

@@ -137,7 +137,7 @@ def run_credentialed_ssh_audit(
             return 0
         cmd.extend(["-i", str(key_pf)])
     remote_probe = (
-        "uname -sr; echo '===OS==='; cat /etc/os-release 2>/dev/null | head -n 12; "
+        "uname -sr; echo '===OS==='; (cat /etc/os-release 2>/dev/null || cat /usr/lib/os-release 2>/dev/null) | head -n 14; "
         "echo '===SSHD==='; grep -hEv '^[[:space:]]*(#|$)' /etc/ssh/sshd_config.d/*.conf /etc/ssh/sshd_config 2>/dev/null; "
         "echo '===PKGS==='; dpkg-query -W -f='${Package} ${Version}\\n' 2>/dev/null | "
         "grep -Ei '^(openssh-server|sudo|libc6|nginx|apache2|mysql-server|mariadb-server|postgresql|redis-server|php|exim4|postfix|squid|bind9|dnsmasq|curl|openssl)' || "

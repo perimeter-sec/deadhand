@@ -45,3 +45,14 @@ core/native/spectre-intel-indexer
 *.so
 .DS_Store
 
+# Local untracked R&D reference repositories (never staged or pushed)
+artex/
+cloudquery/
+dirsearch/
+gvmd/
+osmedeus/
+pytenable/
+sn1per/
+tenable-poc/
+
+

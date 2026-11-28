@@ -180,6 +180,12 @@ def get_native_lib() -> ctypes.CDLL | None:
                 if hasattr(lib, "spectre_structural_hash"):
                     lib.spectre_structural_hash.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
                     lib.spectre_structural_hash.restype = ctypes.c_uint64
+                if hasattr(lib, "spectre_soft200_is_clone"):
+                    lib.spectre_soft200_is_clone.argtypes = [
+                        ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_uint64,
+                        ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int,
+                    ]
+                    lib.spectre_soft200_is_clone.restype = ctypes.c_int
                 if hasattr(lib, "spectre_secret_prefilter_mask"):
                     lib.spectre_secret_prefilter_mask.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
                     lib.spectre_secret_prefilter_mask.restype = ctypes.c_uint32
@@ -330,10 +336,26 @@ def get_rust_lib() -> ctypes.CDLL | None:
                 if hasattr(rlib, "spectre_rust_kernel_selftest"):
                     rlib.spectre_rust_kernel_selftest.argtypes = []
                     rlib.spectre_rust_kernel_selftest.restype = ctypes.c_int32
+                if hasattr(rlib, "spectre_rust_distro_pkg_comparable"):
+                    rlib.spectre_rust_distro_pkg_comparable.argtypes = [
+                        ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                    ]
+                    rlib.spectre_rust_distro_pkg_comparable.restype = ctypes.c_int32
+                if hasattr(rlib, "spectre_rust_threat_bt_score"):
+                    rlib.spectre_rust_threat_bt_score.argtypes = [
+                        ctypes.c_double, ctypes.c_int32, ctypes.c_double, ctypes.c_int32, ctypes.c_int32,
+                    ]
+                    rlib.spectre_rust_threat_bt_score.restype = ctypes.c_double
+                if hasattr(rlib, "spectre_rust_is_authentic_secret"):
+                    rlib.spectre_rust_is_authentic_secret.argtypes = [
+                        ctypes.c_char_p, ctypes.c_size_t,
+                    ]
+                    rlib.spectre_rust_is_authentic_secret.restype = ctypes.c_int32
                 for r_json_sym in (
                     "spectre_rust_score_attack_graph",
                     "spectre_rust_refute_triage_7gate",
                     "spectre_rust_audit_k8s_posture",
+                    "spectre_rust_parse_sourcemap_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -341,12 +363,17 @@ def get_rust_lib() -> ctypes.CDLL | None:
                             ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
                         ]
                         fn_obj.restype = ctypes.c_int32
-                if hasattr(rlib, "spectre_rust_taint_flow_v2"):
-                    rlib.spectre_rust_taint_flow_v2.argtypes = [
-                        ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
-                        ctypes.c_char_p, ctypes.c_size_t,
-                    ]
-                    rlib.spectre_rust_taint_flow_v2.restype = ctypes.c_int32
+                for r_dual_sym in (
+                    "spectre_rust_taint_flow_v2",
+                    "spectre_rust_extract_js_surface_json",
+                ):
+                    if hasattr(rlib, r_dual_sym):
+                        fn_dual = getattr(rlib, r_dual_sym)
+                        fn_dual.argtypes = [
+                            ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
+                            ctypes.c_char_p, ctypes.c_size_t,
+                        ]
+                        fn_dual.restype = ctypes.c_int32
                 _RUST_LIB = rlib
         except Exception:
             _RUST_LIB = None
@@ -1140,10 +1167,11 @@ def fast_rust_audit_k8s_posture(yaml_text: str) -> list[dict]:
 
 def _call_go_json_mode(flag_name: str, payload_obj: object, timeout_s: float = 15.0) -> list | dict | None:
     import json as _json
+    import tempfile as _tempfile
     gobin = get_go_indexer_bin()
     if gobin is None:
         return None
-    in_pf = Path(f"/tmp/spectre_go_ipc_{os.getpid()}_{threading.get_ident()}.json")
+    in_pf = Path(_tempfile.gettempdir()) / f"spectre_go_ipc_{os.getpid()}_{threading.get_ident()}.json"
     try:
         in_pf.write_text(_json.dumps(payload_obj, ensure_ascii=False), encoding="utf-8")
         proc = subprocess.run(
@@ -1180,4 +1208,145 @@ def fast_go_audit_http_framing(items: list[dict]) -> list[dict]:
 def fast_go_recon_dns(req_payload: dict, timeout_s: float = 35.0) -> dict:
     res = _call_go_json_mode("-recon-dns", req_payload, timeout_s=timeout_s)
     return res if isinstance(res, dict) else {}
+
+
+def fast_go_crawl_bfs(req_payload: dict, timeout_s: float = 26.0) -> dict:
+    res = _call_go_json_mode("-crawl-bfs", req_payload, timeout_s=timeout_s)
+    return res if isinstance(res, dict) else {}
+
+
+def fast_soft200_is_clone(
+    base_len: int,
+    base_jitter: int,
+    base_struct_hash: int,
+    base_simhash: int,
+    cand_body: str | bytes | bytearray | memoryview,
+    max_hamming: int = 4,
+) -> bool:
+    b = _as_bytes(cand_body)
+    if not b or base_len <= 0:
+        return False
+    lib = get_native_lib()
+    if lib is not None and hasattr(lib, "spectre_soft200_is_clone"):
+        return int(
+            lib.spectre_soft200_is_clone(
+                int(base_len),
+                int(base_jitter),
+                int(base_struct_hash) & 0xFFFFFFFFFFFFFFFF,
+                int(base_simhash) & 0xFFFFFFFFFFFFFFFF,
+                b,
+                len(b),
+                int(max_hamming),
+            )
+        ) == 1
+    thr = fast_dual_baseline_threshold(base_len, base_jitter)
+    diff = abs(len(b) - int(base_len))
+    c_struct = fast_structural_hash(b)
+    if base_struct_hash and c_struct == (int(base_struct_hash) & 0xFFFFFFFFFFFFFFFF):
+        if diff <= max(thr, int(base_len * 0.20)):
+            return True
+    if base_simhash and diff <= thr:
+        c_sim = fast_simhash64(b)
+        if c_sim and fast_hamming64(base_simhash, c_sim) <= int(max_hamming):
+            return True
+    return False
+
+
+def fast_rust_extract_js_surface(
+    code_or_bytes: str | bytes | bytearray | memoryview,
+    js_url: str = "",
+) -> dict | None:
+    import json as _json
+    b = _as_bytes(code_or_bytes)
+    if not b:
+        return {
+            "is_vendor": False, "routes": [], "methods": {}, "params": [],
+            "chunks": [], "sinks": [], "secrets": [], "sourcemaps": [],
+        }
+    rlib = get_rust_lib()
+    if rlib is None or not hasattr(rlib, "spectre_rust_extract_js_surface_json"):
+        return None
+    ub = (js_url or "").encode("utf-8", errors="ignore")
+    for cap in (max(16384, min(len(b), 131072)), 262144, 1048576):
+        buf = ctypes.create_string_buffer(cap)
+        rc = int(rlib.spectre_rust_extract_js_surface_json(b, len(b), ub, len(ub), buf, cap))
+        if rc >= 0:
+            try:
+                parsed = _json.loads(buf.value.decode("utf-8", errors="ignore") or "{}")
+                return parsed if isinstance(parsed, dict) else None
+            except Exception:
+                return None
+        if rc != -2:
+            break
+    return None
+
+
+def fast_rust_parse_sourcemap(
+    map_or_bytes: str | bytes | bytearray | memoryview,
+) -> dict | None:
+    res = _call_rust_json_fn("spectre_rust_parse_sourcemap_json", _as_bytes(map_or_bytes))
+    return res if isinstance(res, dict) else None
+
+
+def fast_distro_pkg_comparable(installed_ver: str, fixed_ver: str) -> bool:
+    """Notus-grade guard rejecting mismatched `.fips`, `.ksplice`, `@module:stream`, or arch suffixes."""
+    inst_b = _as_bytes(installed_ver)
+    fix_b = _as_bytes(fixed_ver)
+    if not inst_b or not fix_b:
+        return False
+    rlib = get_rust_lib()
+    if rlib is not None and hasattr(rlib, "spectre_rust_distro_pkg_comparable"):
+        return int(rlib.spectre_rust_distro_pkg_comparable(inst_b, len(inst_b), fix_b, len(fix_b))) == 1
+    il = installed_ver.strip().lower()
+    fl = fixed_ver.strip().lower()
+    if ("@" in il or "@" in fl) and il.partition("@")[2] != fl.partition("@")[2]:
+        return False
+    for exc in (".ksplice", ".fips", "+ksplice", ".klp"):
+        if (exc in il) != (exc in fl):
+            return False
+    return True
+
+
+def fast_threat_bt_score(
+    base_cvss: float,
+    is_kev: bool = False,
+    epss_prob: float = 0.0,
+    qod: int = 85,
+    acr: int = 5,
+) -> float:
+    """Computes Threat-Adjusted CVSS-BT / VPR Priority Score (`0.0..10.0`) via Rust FFI."""
+    if base_cvss <= 0.0:
+        return 0.0
+    rlib = get_rust_lib()
+    if rlib is not None and hasattr(rlib, "spectre_rust_threat_bt_score"):
+        return float(
+            rlib.spectre_rust_threat_bt_score(
+                float(base_cvss), 1 if is_kev else 0, float(epss_prob), int(qod), int(acr)
+            )
+        )
+    epss_c = min(1.0, max(0.0, epss_prob / 100.0 if epss_prob > 1.0 else epss_prob))
+    acr_c = max(1, min(10, int(acr) if acr > 0 else 5))
+    raw = (
+        min(10.0, max(0.1, float(base_cvss)))
+        + (1.15 if is_kev else 0.0)
+        + epss_c * 0.95
+        + (acr_c - 5) * 0.14
+    ) * (0.86 if qod < 70 else (1.04 if qod >= 95 else 1.0))
+    return round(min(10.0, max(0.1, raw)), 1)
+
+
+def fast_is_authentic_secret(raw_secret: str | bytes) -> bool:
+    """Heuristic Shannon entropy + placeholder/UUID suppressor for candidate secrets via Rust FFI."""
+    b = _as_bytes(raw_secret)
+    if len(b) < 8:
+        return False
+    rlib = get_rust_lib()
+    if rlib is not None and hasattr(rlib, "spectre_rust_is_authentic_secret"):
+        return int(rlib.spectre_rust_is_authentic_secret(b, len(b))) == 1
+    s = b.decode("utf-8", errors="ignore").strip().strip("\"'`")
+    low = s.lower()
+    if any(p in low for p in ("example", "changeme", "your_", "placeholder", "dummy", "sample", "xxxx", "000000", "123456", "test_key", "undefined", "null")):
+        return False
+    return fast_shannon_entropy(s) >= 3.0
+
 

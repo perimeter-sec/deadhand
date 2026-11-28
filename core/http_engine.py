@@ -115,6 +115,9 @@ class RateLimitedHttpEngine:
         self._lock = threading.Lock()
         self._last_req_ts: dict[str, float] = {}
         self._backoff_until: dict[str, float] = {}
+        self._origin_interval: dict[str, float] = {}
+        self._ok_streak: dict[str, int] = {}
+        self._rtt_stats: dict[str, tuple[int, float, float]] = {}
         self._fail_counts: dict[str, int] = {}
         self._dead_origins: set[str] = set()
         self._dead_hosts: set[str] = set()
@@ -123,9 +126,27 @@ class RateLimitedHttpEngine:
         with self._lock:
             self._last_req_ts.clear()
             self._backoff_until.clear()
+            self._origin_interval.clear()
+            self._ok_streak.clear()
+            self._rtt_stats.clear()
             self._fail_counts.clear()
             self._dead_origins.clear()
             self._dead_hosts.clear()
+
+    def get_adaptive_timeout(self, url_or_host: str, default_read: float = 4.5) -> tuple[float, float]:
+        """Returns `(connect_s, read_s)` calibrated via OpenVAS-style `mean + 3 * std_dev` RTT stats."""
+        _, orig = self._parse_keys(url_or_host)
+        with self._lock:
+            st = self._rtt_stats.get(orig)
+        if not st or st[0] < 3:
+            return (3.0, default_read)
+        cnt, sum_s, sum_sq = st
+        mean = sum_s / cnt
+        var = max(0.0, (sum_sq / cnt) - (mean * mean))
+        sd = var ** 0.5
+        est_read = min(default_read, max(1.8, mean + 3.0 * sd + 0.85))
+        est_conn = min(3.0, max(1.2, mean + 2.5 * sd + 0.55))
+        return (round(est_conn, 2), round(est_read, 2))
 
     @staticmethod
     def _parse_keys(url_or_host: str) -> tuple[str, str]:
@@ -151,8 +172,9 @@ class RateLimitedHttpEngine:
             if host in self._dead_hosts or orig in self._dead_origins:
                 raise requests.exceptions.ConnectTimeout(f"Circuit-Breaker: {orig} unreachable")
             now = time.monotonic()
+            eff_iv = self._origin_interval.get(orig, self.min_interval)
             base_start = max(now, self._backoff_until.get(orig, 0.0))
-            nxt = max(base_start, self._last_req_ts.get(orig, 0.0) + self.min_interval)
+            nxt = max(base_start, self._last_req_ts.get(orig, 0.0) + eff_iv)
             if nxt > now:
                 sleep_needed = nxt - now
                 self._last_req_ts[orig] = nxt
@@ -189,8 +211,10 @@ class RateLimitedHttpEngine:
                 hop_kw["headers"] = merged_h
             if not caller_stream:
                 hop_kw["stream"] = True
+            t_req0 = time.monotonic()
             try:
                 resp = self.session.request(cur_method, cur_url, **hop_kw)
+                req_rtt = max(0.001, time.monotonic() - t_req0)
                 is_redir = resp.status_code in (301, 302, 303, 307, 308) and bool(resp.headers.get("Location"))
                 if not caller_stream:
                     if resp.status_code in (204, 301, 302, 303, 304, 307, 308):
@@ -214,9 +238,27 @@ class RateLimitedHttpEngine:
                 if orig:
                     with self._lock:
                         self._fail_counts[orig] = 0
+                        if req_rtt < 4.0:
+                            c_n, c_s, c_sq = self._rtt_stats.get(orig, (0, 0.0, 0.0))
+                            if c_n < 64:
+                                self._rtt_stats[orig] = (c_n + 1, c_s + req_rtt, c_sq + req_rtt * req_rtt)
                         if resp.status_code in (429, 503):
-                            ra = resp.headers.get("Retry-After", "")
-                            self._backoff_until[orig] = time.monotonic() + min(float(ra) if ra.isdigit() else 1.5, 4.0)
+                            ra = resp.headers.get("Retry-After", "").strip()
+                            wait_s = min(float(ra) if ra.isdigit() else 1.5, 4.0)
+                            self._backoff_until[orig] = time.monotonic() + wait_s
+                            cur_iv = self._origin_interval.get(orig, self.min_interval)
+                            self._origin_interval[orig] = min(1.0, max(self.min_interval * 2.0, cur_iv * 2.0))
+                            self._ok_streak[orig] = 0
+                        elif 200 <= resp.status_code < 500:
+                            st_k = self._ok_streak.get(orig, 0) + 1
+                            self._ok_streak[orig] = st_k
+                            if st_k >= 6 and orig in self._origin_interval:
+                                relaxed = self._origin_interval[orig] * 0.85
+                                if relaxed <= self.min_interval * 1.05:
+                                    self._origin_interval.pop(orig, None)
+                                else:
+                                    self._origin_interval[orig] = relaxed
+                                self._ok_streak[orig] = 0
                 if want_redirects and is_redir and hop < max_hops:
                     nxt_url = urllib.parse.urljoin(cur_url, resp.headers["Location"])
                     if is_unsafe_redirect_target(nxt_url, self.scope):

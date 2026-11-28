@@ -32,6 +32,8 @@ type YamlPluginRule struct {
 	MinBytes       int               `json:"min_bytes"`
 	Headers        map[string]string `json:"headers,omitempty"`
 	MandatoryKeys  []string          `json:"mandatory_keys"`
+	ExcludedKeys   []string          `json:"excluded_keys,omitempty"`
+	RequiredPorts  []int             `json:"required_ports,omitempty"`
 	ContentTypeAny []string          `json:"content_type_any"`
 	HeaderMatchAny []string          `json:"header_match_any,omitempty"`
 	MatchAll       []string          `json:"match_all"`
@@ -205,6 +207,12 @@ func assignYamlListItem(r *YamlPluginRule, listKey string, item string) {
 	switch listKey {
 	case "mandatory_keys":
 		r.MandatoryKeys = append(r.MandatoryKeys, item)
+	case "excluded_keys":
+		r.ExcludedKeys = append(r.ExcludedKeys, item)
+	case "required_ports":
+		if p, err := strconv.Atoi(strings.TrimSpace(item)); err == nil && p > 0 {
+			r.RequiredPorts = append(r.RequiredPorts, p)
+		}
 	case "content_type_any":
 		r.ContentTypeAny = append(r.ContentTypeAny, item)
 	case "header_match_any":
@@ -397,23 +405,54 @@ func structuralHashGo(body string) uint64 {
 	return 0
 }
 
+func kbExprMatchesSingleGo(expr string, kb map[string]string) bool {
+	eq := strings.IndexByte(expr, '=')
+	if eq <= 0 {
+		val, ok := kb[strings.TrimSpace(expr)]
+		return ok && strings.TrimSpace(val) != ""
+	}
+	k := strings.TrimSpace(expr[:eq])
+	pat := strings.TrimSpace(expr[eq+1:])
+	val, ok := kb[k]
+	if !ok || strings.TrimSpace(val) == "" {
+		return false
+	}
+	re, err := regexp.Compile("(?i)" + pat)
+	if err != nil {
+		return strings.Contains(strings.ToLower(val), strings.ToLower(pat))
+	}
+	return re.MatchString(val)
+}
+
 func kbRuleMatchesGo(rule *YamlPluginRule, kb map[string]string) bool {
-	for _, expr := range rule.MandatoryKeys {
-		eq := strings.IndexByte(expr, '=')
-		if eq <= 0 {
-			if _, ok := kb[expr]; !ok {
+	if len(rule.RequiredPorts) > 0 {
+		portsStr := kb["ports/tcp"]
+		if portsStr != "" {
+			portHit := false
+			openSet := make(map[int]bool)
+			for _, tok := range strings.FieldsFunc(portsStr, func(r rune) bool { return r == ',' || r == ' ' }) {
+				if p, err := strconv.Atoi(strings.TrimSpace(tok)); err == nil && p > 0 {
+					openSet[p] = true
+				}
+			}
+			for _, rp := range rule.RequiredPorts {
+				if openSet[rp] {
+					portHit = true
+					break
+				}
+			}
+			if !portHit {
 				return false
 			}
-			continue
 		}
-		k := strings.TrimSpace(expr[:eq])
-		pat := strings.TrimSpace(expr[eq+1:])
-		val, ok := kb[k]
-		if !ok {
+	}
+	for _, ex := range rule.ExcludedKeys {
+		if kbExprMatchesSingleGo(ex, kb) {
 			return false
 		}
-		re, err := regexp.Compile("(?i)" + pat)
-		if err != nil || !re.MatchString(val) {
+	}
+	for _, expr := range rule.MandatoryKeys {
+		if !kbExprMatchesSingleGo(expr, kb) {
 			return false
 		}
 	}

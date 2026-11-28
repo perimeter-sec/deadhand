@@ -5,7 +5,8 @@
 // Multi-Hop Attack Graph Scorer, 7-Gate Refuting Triage, Taint v2, and K8s/eBPF Posture Auditor.
 
 use crate::rust_attack_graph_scorer::{
-    analyze_taint_flow_v2_json, refute_triage_seven_gates_json, score_attack_graph_json,
+    analyze_taint_flow_v2_json, compute_threat_bt_score, is_authentic_secret_token,
+    is_distro_pkg_comparable_notus, refute_triage_seven_gates_json, score_attack_graph_json,
 };
 use crate::rust_cpe_consolidator::{consolidate_cpe_and_audit_json, evaluate_seven_triage_brocards};
 use crate::rust_k8s_posture_auditor::audit_k8s_posture_json;
@@ -66,7 +67,10 @@ fn verify_distro_lsc_comparators() -> bool {
             return false;
         }
     }
-    true
+    is_distro_pkg_comparable_notus(b"8.7p1-38.el9_4", b"8.7p1-38.el9_4.1")
+        && !is_distro_pkg_comparable_notus(b"5.15.0-200.ksplice1.el9", b"5.15.0-205.el9")
+        && !is_distro_pkg_comparable_notus(b"3.0.7-27.el9.fips", b"3.0.7-28.el9")
+        && !is_distro_pkg_comparable_notus(b"18.19.0-1.el9@nodejs:18", b"20.11.0-1.el9@nodejs:20")
 }
 
 fn verify_cvss31_strict_vectors() -> bool {
@@ -233,13 +237,24 @@ fn verify_wave_dag_and_dns_validators() -> bool {
 
 fn verify_attack_graph_scorer() -> bool {
     let tsv = concat!(
-        "api.example.org\t9.8\t1\t92.5\t1\t1\t0\t1\t0\t1\t1\n",
+        "auth.example.org\t9.8\t1\t92.5\t1\t1\t0\t1\t0\t1\t1\n",
         "static.example.org\t0.0\t0\t0.0\t0\t1\t0\t0\t0\t0\t0\n",
     );
     let out = score_attack_graph_json(tsv);
-    out.contains("\"host\":\"api.example.org\"")
+    let bt_hi = compute_threat_bt_score(8.8, true, 0.90, 96, 9);
+    let bt_lo = compute_threat_bt_score(5.3, false, 0.01, 60, 4);
+    let sec_tp = is_authentic_secret_token(b"ghp_A9kLmN2pQrS7tUvW4xYz8BcEXAMPLEXXXXXX");
+    let sec_fp1 = is_authentic_secret_token(b"your_placeholder_secret_key_example");
+    let sec_fp2 = is_authentic_secret_token(b"550e8400-e29b-41d4-a716-446655440000");
+    out.contains("\"host\":\"auth.example.org\"")
         && out.contains("\"severity\":\"Critical\"")
+        && out.contains("\"is_crown_jewel\":true")
         && out.contains("KEV-Exploited-Surface -> Cross-Role-BOLA")
+        && bt_hi >= 9.5
+        && bt_lo < 5.3
+        && sec_tp
+        && !sec_fp1
+        && !sec_fp2
 }
 
 fn verify_refuting_triage_7gate() -> bool {

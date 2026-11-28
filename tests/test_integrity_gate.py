@@ -28,6 +28,8 @@ from agents import (
     cli_orchestrator,
     origin_and_spa,
     protocol_and_client,
+    recon_stage12_native,
+    recon_stage36_native,
     runtime_and_network,
     schema_and_iam,
     surface_prober,
@@ -39,6 +41,8 @@ MODULE_MAP = {
     "origin_and_spa": origin_and_spa,
     "active_web_auditor": active_web_auditor,
     "protocol_and_client": protocol_and_client,
+    "recon_stage12_native": recon_stage12_native,
+    "recon_stage36_native": recon_stage36_native,
     "schema_and_iam": schema_and_iam,
     "runtime_and_network": runtime_and_network,
 }
@@ -46,7 +50,11 @@ MODULE_MAP = {
 
 def run_integrity_gate() -> list[str]:
     errors: list[str] = []
-    py_files = sorted(ROOT_DIR.rglob("*.py"))
+    py_files = sorted(
+        list((ROOT_DIR / "core").rglob("*.py"))
+        + list((ROOT_DIR / "agents").rglob("*.py"))
+        + [p for p in (ROOT_DIR / "apex_gtk_app.py", ROOT_DIR / "spectre_cli.py") if p.is_file()]
+    )
 
     for pf in py_files:
         if "tests" in pf.relative_to(ROOT_DIR).parts:
@@ -462,13 +470,37 @@ def run_integrity_gate() -> list[str]:
         _ssh_issues = parse_sshd_posture("PermitRootLogin yes\nPermitEmptyPasswords yes\n")
         if len(_ssh_issues) < 2 or spectre_cli.build_parser() is None:
             errors.append(f"[CREDENTIALED SSH OR HEADLESS CLI BROKEN] {_ssh_issues}")
-        from core.native_bridge import fast_rust_score_attack_graph, get_rust_lib
+        from core.native_bridge import (
+            fast_distro_pkg_comparable,
+            fast_go_audit_cloud_posture,
+            fast_is_authentic_secret,
+            fast_rust_score_attack_graph,
+            fast_threat_bt_score,
+            get_rust_lib,
+        )
+        from core.advisory_kb import detect_distro_family
         _rlib_v10 = get_rust_lib()
         if _rlib_v10 is None or int(_rlib_v10.spectre_rust_abi_version()) != 1000 or int(_rlib_v10.spectre_rust_kernel_selftest()) != 10:
             errors.append("[RUST ABI=1000 OR 10/10 KERNEL SELFTEST BROKEN]")
-        _ag_sc = fast_rust_score_attack_graph("api.example.org\t9.8\t1\t90.0\t1\t1\t0\t1\t0\t1\t1\n")
-        if not _ag_sc or int(_ag_sc[0].get("score", 0)) < 90:
+        _ag_sc = fast_rust_score_attack_graph("auth.example.org\t9.8\t1\t90.0\t1\t1\t0\t1\t0\t1\t1\n")
+        if not _ag_sc or int(_ag_sc[0].get("score", 0)) < 90 or not _ag_sc[0].get("is_crown_jewel"):
             errors.append(f"[RUST MULTI-HOP ATTACK GRAPH SCORER BROKEN] {_ag_sc}")
+        if fast_distro_pkg_comparable("5.15.0-200.ksplice1.el9", "5.15.0-205.el9") or not fast_distro_pkg_comparable("8.7p1-38.el9_4", "8.7p1-38.el9_4.1"):
+            errors.append("[NOTUS KSPLICE/FIPS GUARD BROKEN]")
+        if detect_distro_family("ID=debian\nVERSION_CODENAME=forky") != "debian:14":
+            errors.append("[DEBIAN CODENAME FALLBACK BROKEN]")
+        if match_version_advisories("Server: Microsoft-IIS/7.5", host_os_hint="linux") or not match_version_advisories("Server: Microsoft-IIS/7.5", host_os_hint="windows"):
+            errors.append("[GVMD OS-AND CPE CONTEXT GATE BROKEN]")
+        if fast_is_authentic_secret("AKIAIOSFODNN7EXAMPLE") or not fast_is_authentic_secret("ghp_A9kLmN2pQrS7tUvW4xYz8BcEXAMPLEXXXXXX"):
+            errors.append("[RUST SECRET ENTROPY/PLACEHOLDER FILTER BROKEN]")
+        if fast_threat_bt_score(8.8, is_kev=True, epss_prob=90.0, qod=96, acr=9) < 9.5:
+            errors.append("[RUST THREAT-BT VPR SCORER BROKEN]")
+        _cld_hits = fast_go_audit_cloud_posture([
+            {"asset": "https://corp.blob.core.windows.net/docs?restype=container&comp=list", "kind": "bucket_xml", "content": "<EnumerationResults><Blobs><Blob><Name>secret.pdf</Name></Blob></Blobs></EnumerationResults>"},
+            {"asset": "https://safe.blob.core.windows.net/docs", "kind": "bucket_xml", "content": "<Error><Code>PublicAccessNotPermitted</Code></Error>"},
+        ])
+        if len(_cld_hits) != 1 or _cld_hits[0].get("rule_id") != "CLOUD_AZURE_BLOB_PUBLIC_CONTAINER":
+            errors.append(f"[GO MULTI-CLOUD AZURE/S3 AUDITOR BROKEN] {_cld_hits}")
 
     return errors
 

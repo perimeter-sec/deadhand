@@ -24,9 +24,207 @@ fn json_escape_rs(raw: &str) -> String {
     out
 }
 
+fn infer_crown_jewel_acr(
+    host: &str,
+    explicit_acr: i32,
+    has_bola: bool,
+    has_cloud: bool,
+    has_k8s: bool,
+    has_db: bool,
+) -> (bool, i32) {
+    if explicit_acr > 0 {
+        let clamped = explicit_acr.clamp(1, 10);
+        return (clamped >= 8, clamped);
+    }
+    let hl = host.to_ascii_lowercase();
+    let is_crit_host = hl.starts_with("auth.")
+        || hl.starts_with("sso.")
+        || hl.starts_with("id.")
+        || hl.starts_with("iam.")
+        || hl.starts_with("login.")
+        || hl.starts_with("pay.")
+        || hl.starts_with("payment.")
+        || hl.starts_with("billing.")
+        || hl.starts_with("vault.")
+        || hl.starts_with("admin.")
+        || hl.starts_with("core.")
+        || hl.starts_with("db.")
+        || hl.contains(".auth.")
+        || hl.contains("-prod");
+    let mut acr = if is_crit_host { 9 } else { 5 };
+    if has_db || has_cloud || has_k8s {
+        acr = acr.max(9);
+    } else if has_bola {
+        acr = acr.max(8);
+    }
+    let clamped = acr.clamp(1, 10);
+    (clamped >= 8, clamped)
+}
+
+pub fn compute_threat_bt_score(
+    base_cvss: f64,
+    is_kev: bool,
+    epss_prob: f64,
+    qod: i32,
+    acr: i32,
+) -> f64 {
+    if base_cvss <= 0.0 {
+        return 0.0;
+    }
+    let base_c = base_cvss.clamp(0.1, 10.0);
+    let epss_c = if epss_prob > 1.0 {
+        (epss_prob / 100.0).clamp(0.0, 1.0)
+    } else {
+        epss_prob.clamp(0.0, 1.0)
+    };
+    let kev_delta = if is_kev { 1.15 } else { 0.0 };
+    let epss_delta = epss_c * 0.95;
+    let acr_c = if acr <= 0 { 5 } else { acr.clamp(1, 10) };
+    let acr_delta = ((acr_c - 5) as f64) * 0.14;
+    let qod_factor = if qod < 70 {
+        0.86
+    } else if qod >= 95 {
+        1.04
+    } else {
+        1.0
+    };
+    let raw = ((base_c + kev_delta + epss_delta + acr_delta) * qod_factor).clamp(0.1, 10.0);
+    (raw * 10.0).round() / 10.0
+}
+
+pub fn is_distro_pkg_comparable_notus(installed: &[u8], fixed: &[u8]) -> bool {
+    let Ok(inst_raw) = std::str::from_utf8(installed) else {
+        return false;
+    };
+    let Ok(fix_raw) = std::str::from_utf8(fixed) else {
+        return false;
+    };
+    let inst_s = inst_raw.trim().to_ascii_lowercase();
+    let fix_s = fix_raw.trim().to_ascii_lowercase();
+    if inst_s.is_empty() || fix_s.is_empty() {
+        return false;
+    }
+    // Modular RPM stream check (`pkg@nodejs:18` vs `pkg@nodejs:20`)
+    let inst_mod = inst_s.split_once('@').map(|(_, m)| m);
+    let fix_mod = fix_s.split_once('@').map(|(_, m)| m);
+    if let (Some(im), Some(fm)) = (inst_mod, fix_mod) {
+        if im != fm {
+            return false;
+        }
+    } else if inst_mod.is_some() != fix_mod.is_some() {
+        return false;
+    }
+    // Enterprise livepatch/FIPS backport streams (`.ksplice`, `.fips`, `klp`) must only match matching stream advisories
+    for exc in &[".ksplice", ".fips", "+ksplice", ".klp"] {
+        if inst_s.contains(exc) != fix_s.contains(exc) {
+            return false;
+        }
+    }
+    // Optional explicit architecture suffix guard (`.x86_64`, `.aarch64`, `.noarch`, `.s390x`)
+    let arches = [".x86_64", ".aarch64", ".s390x", ".ppc64le", ".i686"];
+    let mut inst_arch = "";
+    let mut fix_arch = "";
+    for &ar in &arches {
+        if inst_s.ends_with(ar) {
+            inst_arch = ar;
+        }
+        if fix_s.ends_with(ar) {
+            fix_arch = ar;
+        }
+    }
+    if !inst_arch.is_empty() && !fix_arch.is_empty() && inst_arch != fix_arch {
+        return false;
+    }
+    true
+}
+
+pub fn is_authentic_secret_token(raw_val: &[u8]) -> bool {
+    let Ok(s_raw) = std::str::from_utf8(raw_val) else {
+        return false;
+    };
+    let mut s = s_raw.trim();
+    if let Some((lhs, rhs)) = s.split_once('=') {
+        let r_trim = rhs.trim().trim_matches(|c| c == '\'' || c == '"' || c == '`');
+        if !lhs.is_empty() && r_trim.len() >= 6 {
+            s = r_trim;
+        }
+    } else if let Some((lhs, rhs)) = s.split_once(':') {
+        if !lhs.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with("http://") && !s.starts_with("https://") {
+            let r_trim = rhs.trim().trim_matches(|c| c == '\'' || c == '"' || c == '`');
+            if r_trim.len() >= 6 {
+                s = r_trim;
+            }
+        }
+    }
+    s = s.trim_matches(|c| c == '\'' || c == '"' || c == '`');
+    let n = s.len();
+    if n < 8 || n > 512 || s.bytes().any(|b| b.is_ascii_whitespace()) {
+        return false;
+    }
+    let low = s.to_ascii_lowercase();
+    for bad in &[
+        "example", "changeme", "your_", "your-", "placeholder", "dummy", "sample",
+        "xxxx", "000000", "123456", "abcdef", "replace_me", "insert_", "test_key",
+        "test_secret", "mock_", "fake_", "todo", "undefined", "null", "<your",
+    ] {
+        if low.contains(bad) {
+            return false;
+        }
+    }
+    // Reject standard RFC-4122 UUIDs (`8-4-4-4-12` hex) when matched as generic tokens
+    if n == 36 {
+        let b = low.as_bytes();
+        if b[8] == b'-' && b[13] == b'-' && b[18] == b'-' && b[23] == b'-'
+            && b.iter().enumerate().all(|(idx, &ch)| matches!(idx, 8 | 13 | 18 | 23) || ch.is_ascii_hexdigit())
+        {
+            return false;
+        }
+    }
+    // Known structured prefixes (`AKIA`, `AIza`, `ghp_`, `sk_live_`, `:AA`, `.ingest.sentry.io`)
+    let has_strict_prefix = s.starts_with("AKIA")
+        || s.starts_with("ASIA")
+        || s.starts_with("AIza")
+        || s.starts_with("ghp_")
+        || s.starts_with("gho_")
+        || s.starts_with("ghs_")
+        || s.starts_with("github_pat_")
+        || s.starts_with("sk_live_")
+        || s.starts_with("rk_live_")
+        || s.starts_with("xoxb-")
+        || s.starts_with("xoxp-")
+        || s.contains(":AA")
+        || low.contains(".ingest.sentry.io/");
+
+    let mut counts = [0u32; 256];
+    let (mut has_up, mut has_lo, mut has_dg) = (false, false, false);
+    for &b in s.as_bytes() {
+        counts[b as usize] += 1;
+        if b.is_ascii_uppercase() { has_up = true; }
+        if b.is_ascii_lowercase() { has_lo = true; }
+        if b.is_ascii_digit() { has_dg = true; }
+    }
+    let unique_chars = counts.iter().filter(|&&c| c > 0).count();
+    if unique_chars < 5 {
+        return false;
+    }
+    let len_f = n as f64;
+    let mut entropy = 0.0f64;
+    for &c in &counts {
+        if c > 0 {
+            let p = (c as f64) / len_f;
+            entropy -= p * p.log2();
+        }
+    }
+    if has_strict_prefix {
+        return entropy >= 2.8;
+    }
+    let class_count = (has_up as u8) + (has_lo as u8) + (has_dg as u8);
+    entropy >= 3.25 && class_count >= 2
+}
+
 pub fn score_attack_graph_json(tsv_nodes: &str) -> String {
     // Format per line:
-    // host \t max_cvss \t kev \t epss_pct \t bola \t cors_cookie \t xss \t cloud_iam \t k8s_priv \t sast_taint \t db_ports
+    // host \t max_cvss \t kev \t epss_pct \t bola \t cors_cookie \t xss \t cloud_iam \t k8s_priv \t sast_taint \t db_ports [\t acr]
     let mut items: Vec<(i32, String)> = Vec::new();
     for raw_line in tsv_nodes.lines() {
         let ln = raw_line.trim();
@@ -51,6 +249,11 @@ pub fn score_attack_graph_json(tsv_nodes: &str) -> String {
         let has_k8s = cols[8].trim() == "1";
         let has_sast = cols[9].trim() == "1";
         let has_db = cols[10].trim() == "1";
+        let explicit_acr: i32 = if cols.len() >= 12 {
+            cols[11].trim().parse().unwrap_or(0)
+        } else {
+            0
+        };
 
         let mut p_not = 1.0f64;
         let mut hops: Vec<&str> = Vec::new();
@@ -96,11 +299,27 @@ pub fn score_attack_graph_json(tsv_nodes: &str) -> String {
         if hops.is_empty() {
             continue;
         }
+        let (is_crown_jewel, acr) = infer_crown_jewel_acr(
+            host,
+            explicit_acr,
+            has_bola,
+            has_cloud,
+            has_k8s,
+            has_db,
+        );
         let compound_prob = 1.0 - p_not;
         let epss_boost = (epss_pct / 100.0).clamp(0.0, 1.0) * 8.0;
         let hop_bonus = if hops.len() >= 3 { 9.0 } else if hops.len() == 2 { 5.0 } else { 0.0 };
-        let raw_score = (compound_prob * 85.0 + epss_boost + hop_bonus).round() as i32;
+        let acr_bonus = if is_crown_jewel { ((acr - 7) as f64) * 2.0 } else { 0.0 };
+        let raw_score = (compound_prob * 85.0 + epss_boost + hop_bonus + acr_bonus).round() as i32;
         let final_score = raw_score.clamp(15, 100);
+        let vpr_score = compute_threat_bt_score(
+            max_cvss.max(if hops.len() >= 2 { 7.8 } else { 6.2 }),
+            is_kev,
+            epss_pct,
+            92,
+            acr,
+        );
         let sev = if final_score >= 88 {
             "Critical"
         } else if final_score >= 70 {
@@ -111,11 +330,14 @@ pub fn score_attack_graph_json(tsv_nodes: &str) -> String {
         let chain_str = hops.join(" -> ");
         let mitre_str = mitre.join(",");
         let entry = format!(
-            "{{\"host\":\"{}\",\"score\":{},\"severity\":\"{}\",\"hop_count\":{},\"chain\":\"{}\",\"mitre\":\"{}\"}}",
+            "{{\"host\":\"{}\",\"score\":{},\"severity\":\"{}\",\"hop_count\":{},\"is_crown_jewel\":{},\"acr\":{},\"vpr_score\":{:.1},\"chain\":\"{}\",\"mitre\":\"{}\"}}",
             json_escape_rs(host),
             final_score,
             sev,
             hops.len(),
+            if is_crown_jewel { "true" } else { "false" },
+            acr,
+            vpr_score,
             json_escape_rs(&chain_str),
             json_escape_rs(&mitre_str),
         );

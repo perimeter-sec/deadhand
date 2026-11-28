@@ -123,6 +123,12 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "# Strict DTO Schema Validation (Reject Unknown Fields & Bound Arrays):\n"
             "{\"type\": \"object\", \"additionalProperties\": false, \"properties\": {\"items\": {\"type\": \"array\", \"maxItems\": 100}}}"
         )
+    if cwe == "CWE-732" or "bucket" in title or "cloud storage" in cat:
+        return (
+            "# Enforce S3 / Cloud Bucket Block-Public-Access & Private ACLs:\n"
+            "aws s3api put-public-access-block --bucket <bucket> "
+            "--public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"
+        )
     if cwe in ("CWE-1188", "CWE-636") or "fail-open" in title:
         return (
             "# Fail-Secure Configuration (Refuse Startup on Missing Secret & Enforce Strict Default):\n"

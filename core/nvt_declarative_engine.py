@@ -219,6 +219,12 @@ def build_host_kb_facts(
     waf = str(svc.get("waf") or svc.get("cdn_waf") or domain_waf or "").strip()
     hdr_blob = str(svc.get("headers_json") or "")[:2048]
     nvt_sig = fast_nvt_body_sig_mask(f"{title}\n{srv}\n{hdr_blob}")
+    os_blob = f"{srv} {tech_str} {hdr_blob}".lower()
+    os_fam = ""
+    if any(k in os_blob for k in ("ubuntu", "debian", "rhel", "centos", "alpine", "unix", "freebsd")):
+        os_fam = "linux"
+    elif any(k in os_blob for k in ("microsoft-iis", "win32", "win64", "asp.net")):
+        os_fam = "windows"
     return {
         "url": raw_url,
         "http/status": str(svc.get("status_code") or ""),
@@ -226,6 +232,7 @@ def build_host_kb_facts(
         "http/title": title,
         "http/nvt_sig_mask": str(nvt_sig),
         "tech/stack": f"{srv} {tech_str}".strip(),
+        "os/family": os_fam,
         "cdn/waf": waf,
         "tls/enabled": "true" if scheme == "https" else "false",
         "ports/tcp": ports_set,
@@ -366,7 +373,11 @@ def run_declarative_nvt_catalog(
         local_hits: list[tuple[dict[str, Any], str, int]] = []
         go_handled_ids: set[str] = set()
         if not has_proxy and PLUGINS_DIR.is_dir():
-            kb_s = ";".join(f"{k}={v}" for k, v in host_kb.items() if isinstance(v, str) and v and ";" not in v)
+            kb_parts = [f"{k}={v}" for k, v in host_kb.items() if isinstance(v, str) and v and ";" not in v]
+            tcp_pts = host_kb.get("ports/tcp")
+            if isinstance(tcp_pts, (set, list, tuple)) and tcp_pts:
+                kb_parts.append("ports/tcp=" + ",".join(str(p) for p in sorted(tcp_pts)))
+            kb_s = ";".join(kb_parts)
             go_rep = fast_go_run_yaml_plugins(base_u, str(PLUGINS_DIR), kb_hints=kb_s, timeout_ms=2600)
             if isinstance(go_rep, dict):
                 go_handled_ids = {str(r.get("id") or "") for r in active_rules if str(r.get("id") or "").startswith("YAML-NVT-")}

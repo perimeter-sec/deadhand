@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 )
 
 func probeBrokersAndRpcGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
@@ -293,10 +294,79 @@ func ProbeSingleSocketPortEx(host string, dispHost string, logicalPort int, conn
 	return probeDbMailSshLdapGo(host, dispHost, logicalPort, connectPort, timeoutMs)
 }
 
+func isNonSimultPortGo(port int) bool {
+	switch port {
+	case 21, 22, 25, 110, 143, 389, 445, 587, 636, 1022, 1433, 1521, 3306, 3389, 5432, 5900, 5985:
+		return true
+	}
+	return false
+}
+
+type rttTrackerGo struct {
+	mu         sync.Mutex
+	count      int
+	sumMs      float64
+	sumSqMs    float64
+	consecFail int
+	anyOpen    bool
+}
+
+func (rt *rttTrackerGo) record(elapsedMs float64, gotResp bool) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if gotResp {
+		rt.anyOpen = true
+		rt.consecFail = 0
+		if elapsedMs > 0 && elapsedMs < 2500 {
+			rt.count++
+			rt.sumMs += elapsedMs
+			rt.sumSqMs += elapsedMs * elapsedMs
+		}
+	} else {
+		rt.consecFail++
+	}
+}
+
+func (rt *rttTrackerGo) adaptiveTimeoutMs(defaultMs int) (int, bool) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if !rt.anyOpen && rt.consecFail >= 8 {
+		return 0, true
+	}
+	if rt.count >= 2 {
+		mean := rt.sumMs / float64(rt.count)
+		variance := (rt.sumSqMs/float64(rt.count) - mean*mean)
+		if variance < 0 {
+			variance = 0
+		}
+		est := int(mean*2.2 + 450.0)
+		if variance > 1.0 {
+			// Approximate 3*std_dev without math import overhead via Newton step
+			sd := variance / 2.0
+			for i := 0; i < 6; i++ {
+				sd = 0.5 * (sd + variance/sd)
+			}
+			est = int(mean + 3.0*sd + 350.0)
+		}
+		if est < 650 {
+			est = 650
+		}
+		if est < defaultMs {
+			return est, false
+		}
+	}
+	return defaultMs, false
+}
+
 func ProbePortsConcurrentGo(host string, dispHost string, specs []SocketProbeSpec, timeoutMs int) []SocketProbeResult {
+	if timeoutMs <= 0 {
+		timeoutMs = 2400
+	}
 	var out []SocketProbeResult
 	var mu sync.Mutex
+	var nonSimultMu sync.Mutex
 	var wg sync.WaitGroup
+	var rtt rttTrackerGo
 	sem := make(chan struct{}, 16)
 	for _, sp := range specs {
 		wg.Add(1)
@@ -304,7 +374,21 @@ func ProbePortsConcurrentGo(host string, dispHost string, specs []SocketProbeSpe
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			if r := ProbeSingleSocketPortEx(host, dispHost, s.LogicalPort, s.ConnectPort, timeoutMs); r != nil {
+			effTms, deadAbort := rtt.adaptiveTimeoutMs(timeoutMs)
+			if deadAbort {
+				return
+			}
+			if isNonSimultPortGo(s.LogicalPort) {
+				nonSimultMu.Lock()
+			}
+			t0 := time.Now()
+			r := ProbeSingleSocketPortEx(host, dispHost, s.LogicalPort, s.ConnectPort, effTms)
+			elapsed := float64(time.Since(t0).Milliseconds())
+			if isNonSimultPortGo(s.LogicalPort) {
+				nonSimultMu.Unlock()
+			}
+			rtt.record(elapsed, r != nil)
+			if r != nil {
 				mu.Lock()
 				out = append(out, *r)
 				mu.Unlock()

@@ -18,6 +18,7 @@ pub mod rust_kev_cve_part1;
 pub mod rust_kev_cve_part2;
 pub mod rust_kev_cve_part3;
 pub mod rust_sast_lexer_engine;
+pub mod rust_js_sourcemap_extractor;
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -964,6 +965,119 @@ pub extern "C" fn spectre_rust_audit_k8s_posture(
         -2
     }))
     .unwrap_or(-2)
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_extract_js_surface_json(
+    src_ptr: *const u8,
+    src_len: usize,
+    url_ptr: *const u8,
+    url_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if out_ptr.is_null() || out_cap < 4 {
+        return -2;
+    }
+    unsafe { *out_ptr = 0; }
+    if src_ptr.is_null() || src_len == 0 {
+        return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let src_raw = unsafe { slice::from_raw_parts(src_ptr, src_len) };
+        let url_s = if url_ptr.is_null() || url_len == 0 {
+            ""
+        } else {
+            let u_raw = unsafe { slice::from_raw_parts(url_ptr, url_len) };
+            std::str::from_utf8(u_raw).unwrap_or("")
+        };
+        let json_s = rust_js_sourcemap_extractor::extract_js_surface_json(src_raw, url_s);
+        if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
+            return 1;
+        }
+        -2
+    }))
+    .unwrap_or(-2)
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_parse_sourcemap_json(
+    map_ptr: *const u8,
+    map_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if out_ptr.is_null() || out_cap < 4 {
+        return -2;
+    }
+    unsafe { *out_ptr = 0; }
+    if map_ptr.is_null() || map_len == 0 {
+        return if write_c_buf(b"{\"valid\":false}", out_ptr, out_cap) { 0 } else { -2 };
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let map_raw = unsafe { slice::from_raw_parts(map_ptr, map_len) };
+        let json_s = rust_js_sourcemap_extractor::parse_sourcemap_bundle_json(map_raw);
+        if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
+            return 1;
+        }
+        -2
+    }))
+    .unwrap_or(-2)
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_distro_pkg_comparable(
+    inst_ptr: *const u8,
+    inst_len: usize,
+    fix_ptr: *const u8,
+    fix_len: usize,
+) -> i32 {
+    if inst_ptr.is_null() || fix_ptr.is_null() || inst_len == 0 || fix_len == 0 {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let inst_b = unsafe { slice::from_raw_parts(inst_ptr, inst_len) };
+        let fix_b = unsafe { slice::from_raw_parts(fix_ptr, fix_len) };
+        if rust_attack_graph_scorer::is_distro_pkg_comparable_notus(inst_b, fix_b) {
+            1
+        } else {
+            0
+        }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_threat_bt_score(
+    base_cvss: f64,
+    is_kev: i32,
+    epss_prob: f64,
+    qod: i32,
+    acr: i32,
+) -> f64 {
+    catch_unwind(AssertUnwindSafe(|| {
+        rust_attack_graph_scorer::compute_threat_bt_score(base_cvss, is_kev != 0, epss_prob, qod, acr)
+    }))
+    .unwrap_or(0.0)
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_is_authentic_secret(
+    val_ptr: *const u8,
+    val_len: usize,
+) -> i32 {
+    if val_ptr.is_null() || val_len == 0 {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let val_b = unsafe { slice::from_raw_parts(val_ptr, val_len) };
+        if rust_attack_graph_scorer::is_authentic_secret_token(val_b) {
+            1
+        } else {
+            0
+        }
+    }))
+    .unwrap_or(0)
 }
 
 #[no_mangle]

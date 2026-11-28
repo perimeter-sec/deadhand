@@ -209,8 +209,16 @@ def clear_project_dedup_state(project_id: int) -> None:
         _SEEN_SRI_BY_PROJ.pop(project_id, None)
 
 
-def unpack_js_sourcemaps(db, session, project_id: int, js_urls: list[str], base_url: str, log_fn) -> int:
-    if not js_urls:
+def unpack_js_sourcemaps(
+    db,
+    session,
+    project_id: int,
+    js_urls: list[str],
+    base_url: str,
+    log_fn,
+    extra_map_urls: list[str] | None = None,
+) -> int:
+    if not js_urls and not extra_map_urls:
         return 0
     from core.native_bridge import JS_TOK_ROUTE, JS_TOK_SOURCEMAP, fast_js_token_mask
 
@@ -243,6 +251,12 @@ def unpack_js_sourcemaps(db, session, project_id: int, js_urls: list[str], base_
         except Exception:
             pass
         candidate_jobs.append(map_candidates[:2])
+    base_origin = f"{urllib.parse.urlparse(base_url).scheme}://{urllib.parse.urlparse(base_url).netloc}".lower()
+    seen_flat_cands = {u for grp in candidate_jobs for u in grp}
+    for em_u in (extra_map_urls or [])[:20]:
+        if em_u and em_u.lower().startswith(base_origin) and em_u not in seen_flat_cands:
+            seen_flat_cands.add(em_u)
+            candidate_jobs.append([em_u])
 
     def _fetch_map_candidate(cands: list[str]):
         for map_u in cands:
@@ -287,6 +301,34 @@ def unpack_js_sourcemaps(db, session, project_id: int, js_urls: list[str], base_
             data = json.loads(rm_text)
             sources = [str(s) for s in (data.get("sources") or []) if s]
             contents = [str(c) for c in (data.get("sourcesContent") or []) if c]
+            from agents import recon_stage36_native
+            rust_sm = recon_stage36_native.inspect_sourcemap_with_rust(rm_content)
+            rust_safe_paths: list[str] = list((rust_sm or {}).get("safe_sources") or [])
+            if rust_sm:
+                rs_methods = {
+                    str(k): str(v).upper()
+                    for k, v in (rust_sm.get("methods") or {}).items()
+                    if k and v
+                }
+                rs_params = [str(p) for p in (rust_sm.get("params") or []) if p][:20]
+                for pkg_pair in rust_sm.get("pnpm_packages") or []:
+                    if isinstance(pkg_pair, list) and len(pkg_pair) == 2 and pkg_pair[0] and pkg_pair[1]:
+                        discovered_pnpm_pkgs.add((str(pkg_pair[0]).lower(), str(pkg_pair[1])))
+                for rs_rt in rust_sm.get("routes") or []:
+                    rt_s = str(rs_rt)
+                    if rt_s.startswith("/"):
+                        all_extracted_routes.add(rt_s)
+                        rt_method = rs_methods.get(rt_s, "GET")
+                        rt_p = list(rs_params[:10])
+                        if "{param}" in rt_s and "id" not in rt_p:
+                            rt_p.append("id")
+                        full_rt = urllib.parse.urljoin(base_url, rt_s)
+                        parsed_rt = urllib.parse.urlparse(full_rt)
+                        clean_rt = f"{parsed_rt.scheme}://{parsed_rt.netloc}{parsed_rt.path}"
+                        db.upsert_endpoint(
+                            project_id, clean_rt,
+                            method=rt_method, params=rt_p, category="api_endpoint", source="sourcemap_rust_ast",
+                        )
             for s_path in sources:
                 for m_pkg, m_ver in pnpm_pkg_re.findall(s_path.replace("+", "/")):
                     pkg_clean = m_pkg.strip("/").lower()
@@ -300,14 +342,17 @@ def unpack_js_sourcemaps(db, session, project_id: int, js_urls: list[str], base_
             for idx_s, src_code in enumerate(contents[:60]):
                 if not src_code or not isinstance(src_code, str):
                     continue
-                raw_name = sources[idx_s] if idx_s < len(sources) else f"module_{idx_s}.ts"
-                raw_clean = raw_name.replace("webpack://", "").replace("\\", "/")
-                parts = [
-                    re.sub(r"[^a-zA-Z0-9_\-.]", "_", seg).strip(".")
-                    for seg in raw_clean.split("/")
-                    if seg and seg not in (".", "..")
-                ]
-                parts = [p for p in parts if p and p not in (".", "..")]
+                if idx_s < len(rust_safe_paths) and rust_safe_paths[idx_s]:
+                    parts = [p for p in rust_safe_paths[idx_s].split("/") if p and p not in (".", "..")]
+                else:
+                    raw_name = sources[idx_s] if idx_s < len(sources) else f"module_{idx_s}.ts"
+                    raw_clean = raw_name.replace("webpack://", "").replace("\\", "/")
+                    parts = [
+                        re.sub(r"[^a-zA-Z0-9_\-.]", "_", seg).strip(".")
+                        for seg in raw_clean.split("/")
+                        if seg and seg not in (".", "..")
+                    ]
+                    parts = [p for p in parts if p and p not in (".", "..")]
                 if not parts:
                     parts = [f"unpacked_{idx_s}.ts"]
                 dest_f = out_root.joinpath(*parts).resolve()
@@ -320,7 +365,7 @@ def unpack_js_sourcemaps(db, session, project_id: int, js_urls: list[str], base_
                         saved_files += 1
                 except Exception:
                     pass
-                if fast_js_token_mask(src_code) & JS_TOK_ROUTE:
+                if rust_sm is None and (fast_js_token_mask(src_code) & JS_TOK_ROUTE):
                     for rt in route_re.findall(src_code):
                         all_extracted_routes.add(rt)
                         db.upsert_endpoint(project_id, urllib.parse.urljoin(base_url, rt), method="GET", params=[], category="api_endpoint", source="sourcemap_unpacked")
@@ -1165,8 +1210,9 @@ def run_active_web_suite(agent, project_id: int, apex_domain: str, base_url: str
         ran_apex = agent._ran_apex_suites
     proj_done = ran_apex.setdefault(project_id, set())
 
+    rust_map_urls = sorted((getattr(agent, "_rust_sourcemaps_by_proj", None) or {}).get(project_id, set()))
     run_plugin_safely(db, project_id, "aw_favicon_mmh3", fingerprint_favicon_hash_and_tech, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-    run_plugin_safely(db, project_id, "aw_sourcemaps", unpack_js_sourcemaps, db, session, project_id, js_urls, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+    run_plugin_safely(db, project_id, "aw_sourcemaps", unpack_js_sourcemaps, db, session, project_id, js_urls, base_url, log_fn, rust_map_urls, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "aw_proxy_acl", audit_reverse_proxy_acl_misconfigs, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     run_plugin_safely(db, project_id, "aw_hidden_params", mine_hidden_query_parameters, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     run_plugin_safely(db, project_id, "aw_websocket_cswsh", audit_websocket_endpoints_and_cswsh, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)

@@ -727,8 +727,8 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
     safe_url = shlex.quote(url)
     safe_dom = shlex.quote(dom)
     js_lock = threading.Lock()
-    tmp_web_obj = tempfile.TemporaryDirectory(prefix=f"spectre_web_{project_id}_")
-    tmp_web = tmp_web_obj.name
+    tmp_web = os.path.join(tempfile.gettempdir(), f"spectre_web_{project_id}_{os.getpid()}")
+    os.makedirs(tmp_web, exist_ok=True)
 
     def _task_whatweb():
         if "whatweb" in active_ids and agent._find_binary("whatweb") and is_high_val:
@@ -911,46 +911,44 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
 
     def _task_ffuf():
         if "ffuf" in active_ids and agent._find_binary("ffuf") and os.path.exists(seclists_common) and is_fuzz_target:
-            with tempfile.TemporaryDirectory(prefix=f"spectre_ffuf_{project_id}_") as ffuf_tmp:
-                ffuf_json = os.path.join(ffuf_tmp, "ffuf.json")
-                log_fn(f"[Tool 6.1 -> FFUF Auto-Calibrated (-ac) SecLists] {url}/FUZZ da yashirin katalog va fayllar qidirilmoqda...")
-                agent._run_cli(
-                    f"ffuf -u {safe_url}/FUZZ -w {shlex.quote(seclists_common)} -mc 200,204,301,302,307,401,403,405 -ac -t 20 -rate 120 -maxtime 20 -of json -o {shlex.quote(ffuf_json)} -s",
-                    log_fn,
-                    timeout=25,
-                    project_id=project_id,
-                )
-                if os.path.exists(ffuf_json):
-                    try:
-                        with open(ffuf_json, "r", encoding="utf-8", errors="ignore") as fh_f:
-                            f_data = json.load(fh_f)
-                        for res in f_data.get("results", [])[:60]:
-                            f_url = res.get("url", "")
-                            f_stat = int(res.get("status", 0))
-                            f_len = int(res.get("length", 0))
-                            if f_url:
-                                agent._record_discovered_url(project_id, f_url, url, scope, f"ffuf_ac_{f_stat}")
-                                log_fn(f"  [FFUF-Hit] HTTP {f_stat} ({f_len}B) -> {f_url}")
-                    except Exception as ex:
-                        log_fn(f"  [!] FFUF JSON parse ogohlantirish: {ex}")
+            ffuf_json = os.path.join(tmp_web, f"ffuf_{threading.get_ident()}.json")
+            log_fn(f"[Tool 6.1 -> FFUF Auto-Calibrated (-ac) SecLists] {url}/FUZZ da yashirin katalog va fayllar qidirilmoqda...")
+            agent._run_cli(
+                f"ffuf -u {safe_url}/FUZZ -w {shlex.quote(seclists_common)} -mc 200,204,301,302,307,401,403,405 -ac -t 20 -rate 120 -maxtime 20 -of json -o {shlex.quote(ffuf_json)} -s",
+                log_fn,
+                timeout=25,
+                project_id=project_id,
+            )
+            if os.path.exists(ffuf_json):
+                try:
+                    with open(ffuf_json, "r", encoding="utf-8", errors="ignore") as fh_f:
+                        f_data = json.load(fh_f)
+                    for res in f_data.get("results", [])[:60]:
+                        f_url = res.get("url", "")
+                        f_stat = int(res.get("status", 0))
+                        f_len = int(res.get("length", 0))
+                        if f_url:
+                            agent._record_discovered_url(project_id, f_url, url, scope, f"ffuf_ac_{f_stat}")
+                            log_fn(f"  [FFUF-Hit] HTTP {f_stat} ({f_len}B) -> {f_url}")
+                except Exception as ex:
+                    log_fn(f"  [!] FFUF JSON parse ogohlantirish: {ex}")
 
     def _task_arjun_parallel():
         if "arjun" in active_ids and agent._find_binary("arjun") and dom == primary_host:
-            with tempfile.TemporaryDirectory(prefix=f"spectre_arjun_{project_id}_") as arj_tmp:
-                arjun_json = os.path.join(arj_tmp, "arjun.json")
-                log_fn(f"[Tool 5.8 -> Arjun Parameter Miner] {url} da yashirin GET parametrlar qidirilmoqda...")
-                agent._run_cli(f"arjun -u {safe_url} -oJ {shlex.quote(arjun_json)} -q -t 8", log_fn, timeout=25, project_id=project_id)
-                if os.path.exists(arjun_json):
-                    try:
-                        with open(arjun_json, "r", encoding="utf-8", errors="ignore") as fh_a:
-                            a_data = json.load(fh_a)
-                        for ep_u, ep_info in a_data.items():
-                            params_found = ep_info.get("params", []) if isinstance(ep_info, dict) else []
-                            if params_found:
-                                log_fn(f"  [Arjun-Params] {ep_u} -> {params_found}")
-                                agent._record_discovered_url(project_id, ep_u, url, scope, "arjun_miner", extra_params=params_found)
-                    except Exception:
-                        pass
+            arjun_json = os.path.join(tmp_web, f"arjun_{threading.get_ident()}.json")
+            log_fn(f"[Tool 5.8 -> Arjun Parameter Miner] {url} da yashirin GET parametrlar qidirilmoqda...")
+            agent._run_cli(f"arjun -u {safe_url} -oJ {shlex.quote(arjun_json)} -q -t 8", log_fn, timeout=25, project_id=project_id)
+            if os.path.exists(arjun_json):
+                try:
+                    with open(arjun_json, "r", encoding="utf-8", errors="ignore") as fh_a:
+                        a_data = json.load(fh_a)
+                    for ep_u, ep_info in a_data.items():
+                        params_found = ep_info.get("params", []) if isinstance(ep_info, dict) else []
+                        if params_found:
+                            log_fn(f"  [Arjun-Params] {ep_u} -> {params_found}")
+                            agent._record_discovered_url(project_id, ep_u, url, scope, "arjun_miner", extra_params=params_found)
+                except Exception:
+                    pass
 
     ex_fz = concurrent.futures.ThreadPoolExecutor(max_workers=2)
     futs_fz = [ex_fz.submit(_task_ffuf), ex_fz.submit(_task_arjun_parallel)]
@@ -967,11 +965,13 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
 
     # 9.1 S3Scanner Cloud Bucket Auditor
     if "s3scanner" in active_ids and agent._find_binary("s3scanner"):
+        import tempfile
         base_w = apex_domain.split(".")[0]
-        with tempfile.TemporaryDirectory(prefix=f"spectre_s3_{project_id}_") as s3_tmp:
-            b_file = os.path.join(s3_tmp, "buckets.txt")
-            Path(b_file).write_text("\n".join([base_w, f"{base_w}-media", f"{base_w}-static", f"{base_w}-backup", f"{base_w}-dev"]) + "\n", encoding="utf-8")
-            s3_out = agent._run_cli(f"s3scanner -bucket-file {shlex.quote(b_file)}", log_fn, timeout=20, project_id=project_id)
+        s3_tmp = os.path.join(tempfile.gettempdir(), f"spectre_s3_{project_id}_{os.getpid()}")
+        os.makedirs(s3_tmp, exist_ok=True)
+        b_file = os.path.join(s3_tmp, "buckets.txt")
+        Path(b_file).write_text("\n".join([base_w, f"{base_w}-media", f"{base_w}-static", f"{base_w}-backup", f"{base_w}-dev"]) + "\n", encoding="utf-8")
+        s3_out = agent._run_cli(f"s3scanner -bucket-file {shlex.quote(b_file)}", log_fn, timeout=20, project_id=project_id)
         for line in s3_out.splitlines():
             low_s3 = line.lower()
             if "exists" in low_s3 and "not_exist" not in low_s3:
@@ -1029,30 +1029,32 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                     except Exception:
                         pass
         if "gitleaks" in active_ids and agent._find_binary("gitleaks"):
-            with tempfile.TemporaryDirectory(prefix=f"spectre_gl_{project_id}_") as gl_tmp:
-                gl_json = os.path.join(gl_tmp, "gitleaks.json")
-                agent._run_cli(f"gitleaks detect --no-git -s {safe_dir} -r {shlex.quote(gl_json)}", log_fn, timeout=25, project_id=project_id)
-                if os.path.exists(gl_json):
-                    try:
-                        with open(gl_json, "r", encoding="utf-8", errors="ignore") as fh_gl:
-                            gl_rows = json.load(fh_gl) or []
-                        for gitem in gl_rows[:20]:
-                            rule_id = gitem.get("RuleID", "Hardcoded-Secret")
-                            sec_val = str(gitem.get("Secret") or gitem.get("Match") or "").strip()
-                            if sec_val and sec_val[:48] in seen_secret_vals:
-                                continue
-                            if sec_val:
-                                seen_secret_vals.add(sec_val[:48])
-                            f_path = os.path.basename(str(gitem.get("File", scan_dir))) or scan_dir
-                            agent.db.upsert_finding(
-                                project_id, "SPECTRE-Agent1 (Gitleaks)", f"[CONFIRMED] Gitleaks Secret Leak ({rule_id})",
-                                "Cryptographic / Secret Exposure", "High", 8.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-                                "CWE-798", "A07:2021 - Identification and Authentication Failures", f_path,
-                                f"Rule: {rule_id} | Match: {str(gitem.get('Match', ''))[:90]}",
-                                "Gitleaks tomonidan manba kodida hardcoded kalit aniqlandi.", "Kalitni koddan o'chiring va yangilang.", confidence="Confirmed-PoC"
-                            )
-                    except Exception:
-                        pass
+            import tempfile
+            gl_tmp = os.path.join(tempfile.gettempdir(), f"spectre_gl_{project_id}_{os.getpid()}")
+            os.makedirs(gl_tmp, exist_ok=True)
+            gl_json = os.path.join(gl_tmp, "gitleaks.json")
+            agent._run_cli(f"gitleaks detect --no-git -s {safe_dir} -r {shlex.quote(gl_json)}", log_fn, timeout=25, project_id=project_id)
+            if os.path.exists(gl_json):
+                try:
+                    with open(gl_json, "r", encoding="utf-8", errors="ignore") as fh_gl:
+                        gl_rows = json.load(fh_gl) or []
+                    for gitem in gl_rows[:20]:
+                        rule_id = gitem.get("RuleID", "Hardcoded-Secret")
+                        sec_val = str(gitem.get("Secret") or gitem.get("Match") or "").strip()
+                        if sec_val and sec_val[:48] in seen_secret_vals:
+                            continue
+                        if sec_val:
+                            seen_secret_vals.add(sec_val[:48])
+                        f_path = os.path.basename(str(gitem.get("File", scan_dir))) or scan_dir
+                        agent.db.upsert_finding(
+                            project_id, "SPECTRE-Agent1 (Gitleaks)", f"[CONFIRMED] Gitleaks Secret Leak ({rule_id})",
+                            "Cryptographic / Secret Exposure", "High", 8.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+                            "CWE-798", "A07:2021 - Identification and Authentication Failures", f_path,
+                            f"Rule: {rule_id} | Match: {str(gitem.get('Match', ''))[:90]}",
+                            "Gitleaks tomonidan manba kodida hardcoded kalit aniqlandi.", "Kalitni koddan o'chiring va yangilang.", confidence="Confirmed-PoC"
+                        )
+                except Exception:
+                    pass
 
     # 12.1 Holehe Corporate Email OSINT Account Checker
     if "holehe" in active_ids and agent._find_binary("holehe"):

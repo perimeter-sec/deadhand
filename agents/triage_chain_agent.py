@@ -296,22 +296,38 @@ class TriageAndChainSuperAgent:
                 from core.native_bridge import fast_rust_score_attack_graph
                 max_cv = max([float(c.get("cvss_score") or 0.0) for c in g["cves"]] + [0.0])
                 has_kev = 1 if any("[CISA-KEV" in str(c.get("evidence") or "") for c in g["cves"]) else 0
+                has_cloud_h = 1 if any(
+                    "cloud" in str(f.get("category") or "").lower() or "bucket" in str(f.get("title") or "").lower()
+                    for f in findings
+                    if self._extract_asset_host(f.get("asset", ""), known_hosts, ip_to_host) == host
+                ) else 0
+                has_k8s_h = 1 if any(
+                    "kubernetes" in str(f.get("title") or "").lower() or "k8s" in str(f.get("title") or "").lower()
+                    for f in findings
+                ) else 0
+                hl_cj = host.lower()
+                acr_val = 9 if (
+                    hl_cj.startswith(("auth.", "sso.", "id.", "iam.", "pay.", "payment.", "billing.", "vault.", "admin.", "db."))
+                    or g["data_stores"]
+                    or has_cloud_h
+                ) else (8 if g["bola_authz"] else 5)
                 tsv_row = (
                     f"{host}\t{max_cv:.1f}\t{has_kev}\t50.0\t"
                     f"{1 if g['bola_authz'] else 0}\t{1 if (g['cors'] or g['weak_cookies']) else 0}\t"
-                    f"{1 if g['xss_sinks'] else 0}\t0\t0\t{1 if sast_sinks else 0}\t{1 if g['data_stores'] else 0}\n"
+                    f"{1 if g['xss_sinks'] else 0}\t{has_cloud_h}\t{has_k8s_h}\t{1 if sast_sinks else 0}\t{1 if g['data_stores'] else 0}\t{acr_val}\n"
                 )
                 scored = fast_rust_score_attack_graph(tsv_row)
                 if scored and int(scored[0].get("hop_count") or 0) >= 3 and int(scored[0].get("score") or 0) >= 88:
                     top_c = scored[0]
+                    cj_tag = f" [Crown-Jewel ACR={top_c.get('acr', acr_val)} | VPR={top_c.get('vpr_score', 9.0)}]" if top_c.get("is_crown_jewel") else ""
                     self.db.upsert_bug_chain(
                         project_id,
-                        f"[{host}] Multi-Hop Compound Attack Path ({top_c['chain']})",
+                        f"[{host}] Multi-Hop Compound Attack Path ({top_c['chain']}){cj_tag}",
                         str(top_c.get("severity") or "Critical"),
-                        round(min(9.9, float(top_c["score"]) / 10.0), 1),
-                        [f"Host: {host}", f"Path: {top_c['chain']}", f"MITRE v15: {top_c.get('mitre', '')}"],
-                        f"Rust Multi-Hop Attack Graph Scorer '{host}' xostida {top_c['hop_count']}-bosqichli zanjirni tasdiqladi (Score={top_c['score']}/100).",
-                        "Bir nechta zaifliklarning ketma-ket ulanishi orqali tizim xavfsizligining to'liq buzilishi.",
+                        round(min(9.9, max(float(top_c.get("vpr_score") or 0.0), float(top_c["score"]) / 10.0)), 1),
+                        [f"Host: {host}{cj_tag}", f"Path: {top_c['chain']}", f"MITRE v15: {top_c.get('mitre', '')}"],
+                        f"Rust Multi-Hop Attack Graph Scorer '{host}' xostida {top_c['hop_count']}-bosqichli zanjirni tasdiqladi (Score={top_c['score']}/100, ACR={top_c.get('acr', acr_val)}, VPR={top_c.get('vpr_score', 9.0)}).",
+                        "Bir nechta zaifliklarning ketma-ket ulanishi orqali muhim aktiv (Crown-Jewel) xavfsizligining to'liq buzilishi.",
                         "Zanjirdagi har bir bo'g'inni (Edge/Auth/Backend) mustaqil himoya qatlami bilan yoping.",
                     )
             except Exception:

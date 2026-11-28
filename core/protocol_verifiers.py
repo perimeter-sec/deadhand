@@ -1055,9 +1055,24 @@ def run_active_protocol_verifiers(
                 total_hits += 1
 
     if not go_handled:
+        import threading as _threading
+        non_simult_ports = frozenset({21, 22, 25, 110, 143, 389, 445, 587, 636, 1022, 1433, 1521, 3306, 3389, 5432, 5900, 5985})
+        host_locks: dict[str, _threading.Lock] = {}
+
+        def _guarded_py_probe(tip_v: str, dh_v: str, pn_v: int, ev_v: str) -> int:
+            hk = tip_v or dh_v
+            if pn_v in non_simult_ports:
+                lk = host_locks.setdefault(hk, _threading.Lock())
+                with lk:
+                    return _probe_single_port(db, http_engine, project_id, tip_v, dh_v, pn_v, ev_v, log_fn)
+            return _probe_single_port(db, http_engine, project_id, tip_v, dh_v, pn_v, ev_v, log_fn)
+
+        for tip_i, dh_i, pn_i, _ in tasks[:24]:
+            if pn_i in non_simult_ports:
+                host_locks.setdefault(tip_i or dh_i, _threading.Lock())
         ex = concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(tasks)))
         futs = [
-            ex.submit(_probe_single_port, db, http_engine, project_id, tip, dh, pn, ev, log_fn)
+            ex.submit(_guarded_py_probe, tip, dh, pn, ev)
             for tip, dh, pn, ev in tasks[:24]
         ]
         done, _ = concurrent.futures.wait(futs, timeout=12.0)
