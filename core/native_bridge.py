@@ -261,7 +261,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     tmp_rs = NATIVE_DIR / f".libspectre_rust_core.so.tmp.{os.getpid()}.{threading.get_ident()}"
                     try:
                         subprocess.run(
-                            [rustc_bin, "-C", "opt-level=3", "-C", "strip=debuginfo", "--crate-type", "cdylib", str(RUST_SRC), "-o", str(tmp_rs)],
+                            [rustc_bin, "--edition=2021", "-C", "opt-level=3", "-C", "strip=debuginfo", "--crate-type", "cdylib", str(RUST_SRC), "-o", str(tmp_rs)],
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=True,
                         )
                         os.replace(tmp_rs, RUST_SO_PATH)
@@ -356,6 +356,8 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_refute_triage_7gate",
                     "spectre_rust_audit_k8s_posture",
                     "spectre_rust_parse_sourcemap_json",
+                    "spectre_rust_verify_authz_ownership_json",
+                    "spectre_rust_audit_jwt_and_oidc_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -1459,5 +1461,193 @@ def fast_is_authentic_secret(raw_secret: str | bytes) -> bool:
     if any(p in low for p in ("example", "changeme", "your_", "placeholder", "dummy", "sample", "xxxx", "000000", "123456", "test_key", "undefined", "null")):
         return False
     return fast_shannon_entropy(s) >= 3.0
+
+
+def _b64u_col(val: object) -> str:
+    import base64 as _b64
+    s = str(val or "")
+    if not s:
+        return "-"
+    return _b64.urlsafe_b64encode(s.encode("utf-8", errors="ignore")).decode("ascii").rstrip("=")
+
+
+def fast_rust_verify_authz_ownership(candidates: list[dict]) -> list[dict]:
+    if not candidates:
+        return []
+    lines: list[str] = []
+    for c in candidates:
+        if not isinstance(c, dict):
+            continue
+        ep = str(c.get("endpoint") or c.get("url") or "").replace("\t", " ").replace("\n", "")
+        if not ep:
+            continue
+        m = str(c.get("method") or "GET").upper().strip() or "GET"
+        lines.append(
+            "\t".join([
+                m,
+                ep,
+                str(int(c.get("admin_status") or 0)),
+                str(int(c.get("user_a_status") or 0)),
+                str(int(c.get("user_b_status") or 0)),
+                str(int(c.get("anon_status") or 0)),
+                str(int(c.get("base_jitter") or 0)),
+                _b64u_col(c.get("admin_body")),
+                _b64u_col(c.get("user_a_body")),
+                _b64u_col(c.get("user_b_body")),
+                _b64u_col(c.get("anon_body")),
+            ])
+        )
+    if not lines:
+        return []
+    res = _call_rust_json_fn("spectre_rust_verify_authz_ownership_json", ("\n".join(lines) + "\n").encode("utf-8"))
+    return res if isinstance(res, list) else []
+
+
+def fast_rust_audit_jwt_and_oidc(items: list[dict]) -> list[dict]:
+    if not items:
+        return []
+    lines: list[str] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        kind = str(it.get("kind") or "").strip().upper()
+        asset = str(it.get("asset") or "").replace("\t", " ").replace("\n", "")
+        val = str(it.get("value") or "").strip()
+        if not kind or not val:
+            continue
+        enc_v = val if kind == "JWT" else _b64u_col(val)
+        lines.append(f"{kind}\t{asset}\t{enc_v}")
+    if not lines:
+        return []
+    res = _call_rust_json_fn("spectre_rust_audit_jwt_and_oidc_json", ("\n".join(lines) + "\n").encode("utf-8"))
+    return res if isinstance(res, list) else []
+
+
+def _format_rust_authz_hit(hit: dict, full_url: str) -> dict | None:
+    cls = str(hit.get("class") or "")
+    det = str(hit.get("detail") or "")
+    qod = int(hit.get("qod") or 95)
+    if cls == "HORIZONTAL_BOLA":
+        return {
+            "agent": "Agent-2 (BOLA-Matrix)",
+            "title": f"[CONFIRMED] Cross-Role BOLA / IDOR Data Exposure ({full_url})",
+            "category": "Broken Object Level Authorization (BOLA)",
+            "severity": "High", "cvss": 8.6,
+            "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:N/A:N",
+            "cwe": "CWE-639", "owasp": "A01:2021 - Broken Access Control",
+            "asset": full_url, "evidence": det,
+            "root_cause": "Ikkinchi foydalanuvchi (Role-B) sessiyasi boshqa foydalanuvchi (Role-A) obyekt yozuviga to'g'ridan-to'g'ri ruxsat oldi.",
+            "remediation": "Backendda obyekt egasini joriy foydalanuvchi identifikatori bilan qat'iy solishtiring.",
+            "qod": qod,
+        }
+    if cls == "VERTICAL_BFLA":
+        return {
+            "agent": "Agent-2 (Authz-Matrix)",
+            "title": f"[CONFIRMED] Vertical Privilege Escalation / BFLA ({full_url})",
+            "category": "Broken Function Level Authorization (BFLA)",
+            "severity": "High", "cvss": 8.5,
+            "vector": "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N",
+            "cwe": "CWE-285", "owasp": "A01:2021 - Broken Access Control",
+            "asset": full_url, "evidence": det,
+            "root_cause": "Past huquqli sessiya faqat Admin roli uchun mo'ljallangan endpointga muvaffaqiyatli ruxsat oldi.",
+            "remediation": "Ma'muriy route ustiga qat'iy rol tekshiruvi (RBAC middleware) o'rnating.",
+            "qod": qod,
+        }
+    if cls == "UNAUTHENTICATED_PRIVILEGED_BYPASS":
+        sev = str(hit.get("severity") or "High")
+        return {
+            "agent": "Agent-2 (Authz-Matrix)",
+            "title": f"[CONFIRMED] Unauthenticated Access to Sensitive API Route ({full_url})",
+            "category": "Missing Function-Level Access Control",
+            "severity": sev, "cvss": 9.1 if sev == "Critical" else 8.2,
+            "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+            "cwe": "CWE-306", "owasp": "A01:2021 - Broken Access Control",
+            "asset": full_url, "evidence": det,
+            "root_cause": "Ichki/ma'muriy API yo'li autentifikatsiyasiz (Guest) to'g'ridan-to'g'ri JSON ma'lumot qaytarmoqda.",
+            "remediation": "Ushbu route ustiga autentifikatsiya va RBAC tekshiruvini o'rnating.",
+            "qod": qod,
+        }
+    return None
+
+
+def _format_rust_jwt_oidc_hit(hit: dict) -> dict | None:
+    rule = str(hit.get("rule") or "")
+    asset = str(hit.get("asset") or "")
+    sev = str(hit.get("severity") or "Medium")
+    cwe = str(hit.get("cwe") or "CWE-347")
+    det = str(hit.get("detail") or "")
+    qod = int(hit.get("qod") or 90)
+    cvss_map = {"Critical": 9.3, "High": 7.8, "Medium": 5.8, "Low": 3.7}
+    vec = (
+        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"
+        if sev == "Critical"
+        else "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
+    )
+    if rule.startswith("OIDC_"):
+        return {
+            "agent": "SPECTRE-Schema (IAM-Mapper)",
+            "title": f"[CONFIRMED] OIDC / OAuth2 Discovery Posture Weakness ({rule})",
+            "category": "IAM & SSO Architecture",
+            "severity": sev, "cvss": cvss_map.get(sev, 5.8),
+            "vector": vec, "cwe": cwe,
+            "owasp": "A07:2021 - Identification and Authentication Failures",
+            "asset": asset, "evidence": det,
+            "root_cause": "OIDC provayder konfiguratsiyasida PKCE S256, shifrlangan endpoint yoki grant siyosati zaifligi aniqlandi.",
+            "remediation": "OIDC provayderda HTTPS transport, PKCE S256 va qat'iy grant_types ro'yxatini majburiy qiling.",
+            "qod": qod,
+        }
+    if rule:
+        return {
+            "agent": "Agent-2 (JWT-Crypto)",
+            "title": f"[CONFIRMED] JWT Cryptographic / Header Posture Issue ({rule})",
+            "category": "JWT & Token Security",
+            "severity": sev, "cvss": cvss_map.get(sev, 7.8),
+            "vector": vec, "cwe": cwe,
+            "owasp": "A02:2021 - Cryptographic Failures",
+            "asset": asset, "evidence": det,
+            "root_cause": "JWT token sarlavhasi yoki da'volarida (claims) kriptografik / validatsiya kamchiligi aniqlandi.",
+            "remediation": "JWT imzosini qat'iy algoritm oq ro'yxati (RS256/EdDSA), trusted JWKS va exp tekshiruvi bilan himoyalang.",
+            "qod": qod,
+        }
+    return None
+
+
+def fast_go_run_stateful_authz(req_payload: dict, timeout_s: float = 28.0) -> dict:
+    res = _call_go_json_mode("-authz-verify", req_payload, timeout_s=timeout_s)
+    if not isinstance(res, dict):
+        return {}
+    findings = list(res.get("findings") or [])
+    cands = [c for c in (res.get("ownership_candidates") or []) if isinstance(c, dict)]
+    url_by_ep = {
+        (str(c.get("method") or "GET").upper(), str(c.get("endpoint") or "")): str(c.get("url") or c.get("endpoint") or "")
+        for c in cands
+    }
+    seen_hits: set[tuple[str, str]] = set()
+    for rh in fast_rust_verify_authz_ownership(cands):
+        m = str(rh.get("method") or "GET").upper()
+        ep = str(rh.get("endpoint") or "")
+        full_u = url_by_ep.get((m, ep), ep)
+        cls = str(rh.get("class") or "")
+        if (cls, full_u) in seen_hits:
+            continue
+        seen_hits.add((cls, full_u))
+        f_obj = _format_rust_authz_hit(rh, full_u)
+        if f_obj is not None:
+            findings.append(f_obj)
+    for jh in fast_rust_audit_jwt_and_oidc(res.get("observed_auth_items") or []):
+        rk = (str(jh.get("rule") or ""), str(jh.get("asset") or ""))
+        if rk in seen_hits:
+            continue
+        seen_hits.add(rk)
+        f_jwt = _format_rust_jwt_oidc_hit(jh)
+        if f_jwt is not None:
+            findings.append(f_jwt)
+    lats = [int(x) for x in (res.get("latency_samples_us") or []) if int(x) > 0]
+    res["mad_latency_us"] = fast_cpp_mad_latency_us(lats) if len(lats) >= 2 else 0.0
+    res["findings"] = findings
+    return res
+
+
+
 
 

@@ -192,6 +192,24 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "# Enforce Object Ownership & Role Guard on Every Resource Query:\n"
             "record = db.query(Order).filter_by(id=order_id, owner_id=current_user.id).first_or_404()"
         )
+    if cwe in ("CWE-306", "CWE-287") or "unauthenticated" in title or "oidc" in title:
+        return (
+            "# Enforce Authentication Middleware & OAuth 2.1 PKCE S256:\n"
+            "@require_authenticated_role('member')\n"
+            "def protected_handler(request): ...\n"
+            "# OIDC: code_challenge_methods_supported = ['S256']"
+        )
+    if cwe in ("CWE-347", "CWE-613", "CWE-312") or "jwt" in title:
+        return (
+            "# Verify JWT with Strict Algorithm Allowlist, Trusted JWKS & Mandatory Expiration:\n"
+            "jwt.decode(token, public_key, algorithms=['RS256', 'EdDSA'], options={'require': ['exp', 'iss', 'sub']})"
+        )
+    if cwe == "CWE-601" or "redirect_uri" in title or "open redirect" in title:
+        return (
+            "# Enforce Exact-Match Redirect URI Allowlist:\n"
+            "if redirect_uri not in client.registered_redirect_uris:\n"
+            "    return Response('invalid_redirect_uri', status=400)"
+        )
     if "iam" in title and cwe == "CWE-269":
         return (
             "# Replace Wildcard IAM Policy with Least-Privilege Scoped Actions & ExternalId:\n"

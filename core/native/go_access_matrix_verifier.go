@@ -15,15 +15,21 @@ type AccessMatrixProbe struct {
 	AdminStatus   int    `json:"admin_status"`
 	AdminLen      int    `json:"admin_len"`
 	AdminHash     uint64 `json:"admin_hash"`
+	AdminBody     string `json:"admin_body,omitempty"`
 	UserAStatus   int    `json:"user_a_status"`
 	UserALen      int    `json:"user_a_len"`
 	UserAHash     uint64 `json:"user_a_hash"`
+	UserABody     string `json:"user_a_body,omitempty"`
 	UserBStatus   int    `json:"user_b_status"`
 	UserBLen      int    `json:"user_b_len"`
 	UserBHash     uint64 `json:"user_b_hash"`
+	UserBBody     string `json:"user_b_body,omitempty"`
+	UserStatus    int    `json:"user_status,omitempty"`
+	UserBody      string `json:"user_body,omitempty"`
 	AnonStatus    int    `json:"anon_status"`
 	AnonLen       int    `json:"anon_len"`
 	AnonHash      uint64 `json:"anon_hash"`
+	AnonBody      string `json:"anon_body,omitempty"`
 	BaseJitter    int    `json:"base_jitter"`
 	BodySnippet   string `json:"body_snippet"`
 	HasOwnerMatch bool   `json:"has_owner_match"`
@@ -77,7 +83,7 @@ func isPrivilegedAdminRouteGo(endpoint string, method string) bool {
 		}
 	}
 	m := strings.ToUpper(strings.TrimSpace(method))
-	return (m == "DELETE" || m == "PUT") && strings.Contains(low, "/api/")
+	return (m == "DELETE" || m == "PUT" || m == "PATCH") && strings.Contains(low, "/api/")
 }
 
 func routeHasObjectIdentifierGo(endpoint string) bool {
@@ -120,12 +126,152 @@ func absIntGo(x int) int {
 	return x
 }
 
+func isAuthzErrorEnvelopeGo(body string) bool {
+	trimmed := strings.TrimSpace(body)
+	if trimmed == "" || trimmed == "{}" || trimmed == "[]" {
+		return true
+	}
+	low := strings.ToLower(trimmed)
+	for _, m := range []string{
+		`"unauthorized"`, `"unauthenticated"`, `"forbidden"`, `"access denied"`,
+		`"permission denied"`, `"login required"`, `"invalid token"`, `"not found"`,
+		`"status":401`, `"status":403`, `"status":404`, `"error":true`, `"success":false`,
+	} {
+		if strings.Contains(low, m) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPublicCatalogRouteGo(endpoint string) bool {
+	low := strings.ToLower(strings.SplitN(endpoint, "?", 2)[0])
+	for _, p := range []string{
+		"/health", "/ping", "/version", "/public", "/openapi", "/swagger",
+		"/i18n", "/locale", "/products", "/catalog", "/categories",
+		"/articles", "/posts", "/news", "/countries", "/currencies", "/plans",
+	} {
+		if strings.Contains(low, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSharedOwnerFieldGo(bodyA string, bodyB string) bool {
+	var mapA, mapB map[string]any
+	if json.Unmarshal([]byte(bodyA), &mapA) != nil || json.Unmarshal([]byte(bodyB), &mapB) != nil {
+		return false
+	}
+	ownerKeys := []string{
+		"owner_id", "ownerId", "user_id", "userId", "account_id", "accountId",
+		"customer_id", "customerId", "tenant_id", "tenantId", "order_id", "orderId",
+		"invoice_id", "invoiceId", "wallet_id", "walletId", "email", "id", "uuid", "_id",
+	}
+	explicitKeys := map[string]bool{
+		"owner_id": true, "ownerId": true, "user_id": true, "userId": true,
+		"account_id": true, "accountId": true, "customer_id": true, "customerId": true,
+		"tenant_id": true, "tenantId": true, "email": true,
+	}
+	matchedAny := false
+	for _, k := range ownerKeys {
+		va, okA := mapA[k]
+		vb, okB := mapB[k]
+		if !okA || !okB || va == nil || vb == nil {
+			continue
+		}
+		sa := strings.TrimSpace(toScalarStringAuthzGo(va))
+		sb := strings.TrimSpace(toScalarStringAuthzGo(vb))
+		if sa == "" || sa == "0" || sa == "false" {
+			continue
+		}
+		if sa != sb {
+			if explicitKeys[k] || k == "id" || k == "uuid" {
+				return false
+			}
+			continue
+		}
+		matchedAny = true
+	}
+	return matchedAny
+}
+
+func toScalarStringAuthzGo(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return strings.Trim(string(b), `"`)
+}
+
+func hydrateAccessMatrixProbeGo(p *AccessMatrixProbe, method string) {
+	isPriv := isPrivilegedAdminRouteGo(p.Endpoint, method)
+	if p.UserAStatus == 0 && p.UserBStatus == 0 && p.UserStatus != 0 {
+		if isPriv {
+			p.UserAStatus = p.UserStatus
+			p.UserABody = p.UserBody
+		} else if p.AdminStatus != 0 && p.AdminBody != "" {
+			p.UserAStatus = p.AdminStatus
+			p.UserABody = p.AdminBody
+			p.UserBStatus = p.UserStatus
+			p.UserBBody = p.UserBody
+			p.AdminStatus = 0
+			p.AdminBody = ""
+		}
+	}
+	if p.AdminBody != "" && !isAuthzErrorEnvelopeGo(p.AdminBody) {
+		if p.AdminLen == 0 {
+			p.AdminLen = len(p.AdminBody)
+		}
+		if p.AdminHash == 0 {
+			p.AdminHash = structuralHashWebBfsGo([]byte(p.AdminBody))
+		}
+		if p.BodySnippet == "" {
+			p.BodySnippet = p.AdminBody
+		}
+	}
+	if p.UserABody != "" && !isAuthzErrorEnvelopeGo(p.UserABody) {
+		if p.UserALen == 0 {
+			p.UserALen = len(p.UserABody)
+		}
+		if p.UserAHash == 0 {
+			p.UserAHash = structuralHashWebBfsGo([]byte(p.UserABody))
+		}
+		if p.BodySnippet == "" {
+			p.BodySnippet = p.UserABody
+		}
+	}
+	if p.UserBBody != "" && !isAuthzErrorEnvelopeGo(p.UserBBody) {
+		if p.UserBLen == 0 {
+			p.UserBLen = len(p.UserBBody)
+		}
+		if p.UserBHash == 0 {
+			p.UserBHash = structuralHashWebBfsGo([]byte(p.UserBBody))
+		}
+	}
+	if p.AnonBody != "" && !isAuthzErrorEnvelopeGo(p.AnonBody) {
+		if p.AnonLen == 0 {
+			p.AnonLen = len(p.AnonBody)
+		}
+		if p.AnonHash == 0 {
+			p.AnonHash = structuralHashWebBfsGo([]byte(p.AnonBody))
+		}
+	}
+	if !p.HasOwnerMatch && p.UserABody != "" && p.UserBBody != "" && !isPublicCatalogRouteGo(p.Endpoint) {
+		p.HasOwnerMatch = hasSharedOwnerFieldGo(p.UserABody, p.UserBBody)
+	}
+}
+
 func EvaluateAccessMatrixGo(probes []AccessMatrixProbe) []AccessMatrixFinding {
 	var findings []AccessMatrixFinding
 	for _, p := range probes {
 		method := strings.ToUpper(strings.TrimSpace(p.Method))
 		if method == "" {
 			method = "GET"
+		}
+		hydrateAccessMatrixProbeGo(&p, method)
+		if isPublicCatalogRouteGo(p.Endpoint) && !isPrivilegedAdminRouteGo(p.Endpoint, method) {
+			continue
 		}
 		if p.AdminStatus == 200 && p.AnonStatus == 200 && isPrivilegedAdminRouteGo(p.Endpoint, method) {
 			if !isDecoyOrStubSnippetGo(p.BodySnippet, p.AnonLen) {

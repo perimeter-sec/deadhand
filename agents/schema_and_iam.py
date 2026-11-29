@@ -53,7 +53,10 @@ def map_iam_and_keycloak_realms(db, session, project_id: int, base_url: str, log
                 has_direct_grant = "password" in grants
                 pkce_methods = data.get("code_challenge_methods_supported") or []
                 missing_pkce = ("authorization_code" in grants) and ("S256" not in pkce_methods)
-                if has_reg or has_direct_grant or missing_pkce:
+                from core.native_bridge import fast_rust_audit_jwt_and_oidc
+                rs_oidc = fast_rust_audit_jwt_and_oidc([{"kind": "OIDC", "asset": oidc_url, "value": r.text}])
+                has_cleartext_oidc = any(h.get("rule") == "OIDC_CLEARTEXT_ENDPOINT" for h in rs_oidc)
+                if has_reg or has_direct_grant or missing_pkce or has_cleartext_oidc:
                     db.upsert_finding(
                         project_id, "SPECTRE-Schema (IAM-Mapper)",
                         f"Keycloak / OIDC Realm Configuration Weakness ({realm_name})",

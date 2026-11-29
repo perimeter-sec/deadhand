@@ -9,6 +9,7 @@ use crate::rust_attack_graph_scorer::{
     is_distro_pkg_comparable_notus, refute_triage_seven_gates_json, score_attack_graph_json,
 };
 use crate::rust_cpe_consolidator::{consolidate_cpe_and_audit_json, evaluate_seven_triage_brocards};
+use crate::rust_authz_jwt_analyzer::{audit_jwt_and_oidc_tsv_json, verify_authz_ownership_tsv_json};
 use crate::rust_dast_context_analyzer::analyze_reflection_context_json;
 use crate::rust_k8s_posture_auditor::audit_k8s_posture_json;
 use crate::rust_sast_lexer_engine::{lexical_scope_metrics, strip_comments_for_lang, SourceLang};
@@ -383,8 +384,40 @@ fn verify_dast_context_analyzer() -> bool {
         && tp_sc_close.contains("SCRIPT_CLOSE_TAG_BREAKOUT")
 }
 
+fn verify_authz_ownership_and_jwt_oidc() -> bool {
+    let bola_tp = verify_authz_ownership_tsv_json(
+        "GET\t/api/v1/orders/1042\t0\t200\t200\t401\t20\t-\t{\"id\":1042,\"owner_id\":101,\"total\":500}\t{\"id\":1042,\"owner_id\":101,\"total\":500}\t{\"error\":\"unauthorized\"}\n",
+    );
+    let bola_fp_pub = verify_authz_ownership_tsv_json(
+        "GET\t/api/v1/products/42\t0\t200\t200\t200\t20\t-\t{\"id\":42,\"name\":\"Keyboard\"}\t{\"id\":42,\"name\":\"Keyboard\"}\t{\"id\":42,\"name\":\"Keyboard\"}\n",
+    );
+    let bola_fp_self = verify_authz_ownership_tsv_json(
+        "GET\t/api/v1/users/me\t0\t200\t200\t401\t20\t-\t{\"id\":101,\"email\":\"a@corp.test\"}\t{\"id\":202,\"email\":\"b@corp.test\"}\t-\n",
+    );
+    let bfla_tp = verify_authz_ownership_tsv_json(
+        "DELETE\t/api/v1/admin/users/9\t200\t200\t403\t401\t20\t{\"deleted\":true,\"target_id\":9}\t{\"deleted\":true,\"target_id\":9}\t-\t-\n",
+    );
+    let jwt_tp = audit_jwt_and_oidc_tsv_json("JWT\thttps://auth.corp.test\teyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.\n");
+    let jwt_fp_anon = audit_jwt_and_oidc_tsv_json(
+        "JWT\thttps://supa.corp.test\teyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYW5vbiJ9.sig123\n",
+    );
+    let oidc_tp = audit_jwt_and_oidc_tsv_json(
+        "OIDC\thttps://sso.corp.test/.well-known/openid-configuration\t{\"issuer\":\"https://sso.corp.test\",\"grant_types_supported\":[\"authorization_code\",\"password\"],\"code_challenge_methods_supported\":[\"plain\"]}\n",
+    );
+    bola_tp.contains("HORIZONTAL_BOLA")
+        && bola_fp_pub == "[]"
+        && bola_fp_self == "[]"
+        && bfla_tp.contains("VERTICAL_BFLA")
+        && jwt_tp.contains("JWT_ALG_NONE_OR_UNSIGNED")
+        && jwt_fp_anon == "[]"
+        && oidc_tp.contains("OIDC_WEAK_GRANT_OR_PKCE")
+}
+
 pub fn run_all_rust_kernel_selftests() -> i32 {
     let mut passed = 0i32;
+    if verify_authz_ownership_and_jwt_oidc() {
+        passed += 1;
+    }
     if verify_dast_context_analyzer() {
         passed += 1;
     }
@@ -418,7 +451,7 @@ pub fn run_all_rust_kernel_selftests() -> i32 {
     if verify_k8s_posture_auditor() {
         passed += 1;
     }
-    if passed == 11 { 11 } else { -passed }
+    if passed == 12 { 12 } else { -passed }
 }
 
 

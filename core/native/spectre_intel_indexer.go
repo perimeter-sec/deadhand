@@ -153,7 +153,18 @@ func main() {
 	reconDns := flag.String("recon-dns", "", "JSON input path for Standalone Go DNS/Wildcard/AXFR/TLS/CDN/VHost Recon Engine")
 	crawlBfs := flag.String("crawl-bfs", "", "JSON input path for Standalone Go HTTP/2 Smart BFS Web/OpenAPI/GraphQL Crawler")
 	dastVerify := flag.String("dast-verify", "", "JSON input path for Standalone Go Dual-Baseline Active DAST & RFC 6455 Engine")
+	authzVerify := flag.String("authz-verify", "", "JSON input path for Standalone Go Stateful Auth, Multi-Role BOLA & Barrier Engine")
 	flag.Parse()
+
+	if *authzVerify != "" {
+		res, err := RunStandaloneAuthzEngineFromFileGo(*authzVerify)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
 
 	if *dastVerify != "" {
 		res, err := RunStandaloneActiveDastFromFileGo(*dastVerify)

@@ -142,7 +142,11 @@ class ScanContextKB:
             self.add_fact("Endpoints/all", u)
             if json.loads(ep.get("params_json") or "[]"):
                 self.add_fact("Endpoints/parameterized", u)
-            if str(ep.get("category") or "") in ("api_endpoint", "high_value_endpoint") or "IDOR_Candidate" in str(ep.get("risk_tags_json") or ""):
+            rt_raw = str(ep.get("risk_tags_json") or "")
+            if (
+                str(ep.get("category") or "") in ("api_endpoint", "high_value_endpoint")
+                or any(tk in rt_raw for tk in ("IDOR_Candidate", "oidc_iam", "race_candidate", "idempotency_check"))
+            ):
                 self.add_fact("Endpoints/api", u)
         for js in bundle.get("js_assets", []):
             if js.get("js_url"):

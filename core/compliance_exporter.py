@@ -258,7 +258,7 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.AA-05 (Access Permissions & Authorization)"
         soc2 = "SOC 2 CC6.1 & CC6.3 (Logical Access Authorization)"
         mitre = "MITRE ATT&CK v15 T1078 / T1190 (Privilege & Access Abuse)"
-    elif cwe in ("CWE-287", "CWE-306", "CWE-347", "CWE-614", "CWE-798") or "jwt" in cat or "session" in cat or "cookie" in cat or re.search(r"\b(?:ai|llm|mcp|rag)\b", cat):
+    elif cwe in ("CWE-287", "CWE-306", "CWE-312", "CWE-347", "CWE-613", "CWE-614", "CWE-798") or "jwt" in cat or "session" in cat or "cookie" in cat or re.search(r"\b(?:ai|llm|mcp|rag)\b", cat):
         api_ctrl = "API2:2023 - Broken Authentication"
         pci = "PCI-DSS v4.0 Req 8.3 & Req 6.2.4 (Authentication & Credentials)"
         iso = "ISO/IEC 27001:2022 A.8.5 (Secure Authentication)"

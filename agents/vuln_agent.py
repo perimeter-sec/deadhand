@@ -25,6 +25,8 @@ from core.models import resolve_writable_runtime_dir, walk_safe_repo_files
 from core.native_bridge import (
     fast_cpp_mad_latency_us,
     fast_go_run_active_dast,
+    fast_go_run_stateful_authz,
+    fast_rust_audit_jwt_and_oidc,
     fast_rust_consolidate_cpe,
     fast_rust_verify_access_diff,
     fast_rust_verify_reflection_context,
@@ -189,8 +191,13 @@ class VulnAssessmentSuperAgent:
         if shared_session is None:
             self.session.headers.update({"User-Agent": "SPECTRE-VulnAgent/3.3"})
         self.http_engine = RateLimitedHttpEngine(self.session, max_rps_per_host=10.0, fail_threshold=4)
+        self.admin_headers: dict[str, str] = {}
         self.role_a_headers: dict[str, str] = {}
         self.role_b_headers: dict[str, str] = {}
+        self.admin_login_spec: dict | None = None
+        self.role_a_login_spec: dict | None = None
+        self.role_b_login_spec: dict | None = None
+        self.race_candidates: list[dict] = []
         self.abort_flags: set[int] = set()
         self.cancel_events: dict[int, threading.Event] = {}
 
@@ -218,7 +225,14 @@ class VulnAssessmentSuperAgent:
             return {k.strip(): v.strip()}
         return {"Cookie": s}
 
-    def configure_context(self, primary_auth: str = "", secondary_auth: str = "", proxy_url: str = "") -> None:
+    def configure_context(
+        self,
+        primary_auth: str = "",
+        secondary_auth: str = "",
+        proxy_url: str = "",
+        admin_auth: str = "",
+    ) -> None:
+        self.admin_headers = self._parse_auth_header(admin_auth)
         self.role_a_headers = self._parse_auth_header(primary_auth)
         self.role_b_headers = self._parse_auth_header(secondary_auth)
         self.session.proxies.clear()
@@ -259,6 +273,11 @@ class VulnAssessmentSuperAgent:
                 issues.append("CRITICAL [QoD: 90%]: JWT headerda tashqi/ichki kalit ('jwk'/'jku'/'x5u') ko'rsatilgan — Key Injection xavfi.")
             elif "kid" in header:
                 issues.append("MEDIUM: Headerda 'kid' mavjud — kalit identifikatori validatsiyasini tekshiring.")
+            for r_hit in fast_rust_audit_jwt_and_oidc([{"kind": "JWT", "asset": "jwt-token", "value": token}]):
+                sev_u = str(r_hit.get("severity") or "MEDIUM").upper()
+                rule_s = str(r_hit.get("rule") or "")
+                if sev_u in ("CRITICAL", "HIGH") and rule_s not in ("JWT_ALG_NONE_OR_UNSIGNED",):
+                    issues.insert(0, f"{sev_u} [QoD: {r_hit.get('qod', 93)}%]: {rule_s} — {r_hit.get('detail', '')}")
             return {"valid": True, "header": header, "payload": payload, "issues": issues}
         except Exception as e:
             return {"valid": False, "error": str(e)}
@@ -1511,11 +1530,49 @@ class VulnAssessmentSuperAgent:
     def _audit_multi_role_access_control(self, project_id: int, endpoints: list[dict], log_fn):
         api_cands = [
             e for e in endpoints
-            if e.get("method", "GET") == "GET"
-            and (e.get("category") in ("api_endpoint", "high_value_endpoint") or "IDOR_Candidate" in (e.get("risk_tags_json") or ""))
-        ][:20]
-        if not api_cands:
+            if str(e.get("method") or "GET").upper() in ("GET", "DELETE", "PUT", "PATCH", "POST")
+            and (
+                e.get("category") in ("api_endpoint", "high_value_endpoint")
+                or "IDOR_Candidate" in (e.get("risk_tags_json") or "")
+                or "race_candidate" in (e.get("risk_tags_json") or "").lower()
+            )
+        ][:32]
+        if not api_cands and not self.race_candidates:
             return
+        if not self.session.proxies:
+            ctx_base = self._build_native_dast_context(project_id)
+            b_cur = self.db.get_project_bundle(project_id)
+            svc_urls = [str(s.get("url") or "") for s in b_cur.get("http_services", [])[:8] if s.get("url")]
+            ep_inputs = [
+                {
+                    "url": str(e.get("url") or ""),
+                    "method": str(e.get("method") or "GET").upper(),
+                    "category": str(e.get("category") or "API"),
+                    "risk_tags": json.loads(e.get("risk_tags_json") or "[]"),
+                }
+                for e in api_cands
+                if e.get("url")
+            ]
+            rep_az = fast_go_run_stateful_authz({
+                "vhost_ip_map": ctx_base["vhost_ip_map"],
+                "in_scope_hosts": ctx_base["in_scope_hosts"],
+                "out_of_scope": ctx_base["out_of_scope"],
+                "admin_auth": dict(self.admin_headers or {}),
+                "role_a_auth": dict(self.role_a_headers or {}),
+                "role_b_auth": dict(self.role_b_headers or {}),
+                "admin_login": self.admin_login_spec,
+                "role_a_login": self.role_a_login_spec,
+                "role_b_login": self.role_b_login_spec,
+                "race_candidates": list(self.race_candidates or []),
+                "http_services": svc_urls,
+                "endpoints": ep_inputs,
+            })
+            if rep_az.get("ABI") == 1000:
+                self._store_native_dast_findings(project_id, rep_az.get("findings") or [], log_fn)
+                mad_v = float(rep_az.get("mad_latency_us") or 0.0)
+                if mad_v > 0.0:
+                    log_fn(f"  [CPP-TELEMETRY] Authz Matrix MAD Latency Spread: {mad_v:.1f} us")
+                return
         err_markers = ('"unauthorized"', '"unauthenticated"', '"forbidden"', '"access denied"', '"error":true', '"status":401', '"status":403', '"login required"')
         public_ignore = ("/health", "/ping", "/version", "/config", "/public", "/openapi", "/swagger", "/i18n", "/locale")
         priv_keywords = ("/admin", "/internal", "/users", "/account", "/orders", "/profile", "/me", "/settings", "/logs", "/baza/", "/sites", "/jobs", "/export", "/backup")
@@ -1625,10 +1682,10 @@ class VulnAssessmentSuperAgent:
                         go_mat = fast_go_verify_access_matrix([{
                             "endpoint": raw_path or u,
                             "method": "GET",
-                            "admin_status": r_a.status_code,
-                            "admin_body": r_a.text[:4096],
-                            "user_status": r_b.status_code,
-                            "user_body": r_b.text[:4096],
+                            "user_a_status": r_a.status_code,
+                            "user_a_body": r_a.text[:4096],
+                            "user_b_status": r_b.status_code,
+                            "user_b_body": r_b.text[:4096],
                             "anon_status": r_guest.status_code,
                             "anon_body": r_guest.text[:2048],
                         }])
