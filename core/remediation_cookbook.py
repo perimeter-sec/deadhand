@@ -28,6 +28,14 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             "'uname -sr && (dpkg-query -W openssh-server sudo libc6 2>/dev/null || rpm -q openssh-server sudo glibc)'"
         )
 
+    if asset.startswith(("ws://", "wss://")):
+        http_u = ("https://" + asset[6:]) if asset.startswith("wss://") else ("http://" + asset[5:])
+        return (
+            "curl -i -s -k -m 8 --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' "
+            "-H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "
+            f"-H 'Origin: https://audit-check.example.org' -- {shlex.quote(http_u)}"
+        )
+
     if asset.startswith(("http://", "https://")):
         q_url = shlex.quote(asset)
         if "mcp" in title and "tool server" in title:
@@ -160,7 +168,19 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "ssl_protocols TLSv1.2 TLSv1.3;\n"
             "add_header Strict-Transport-Security \"max-age=63072000; includeSubDomains; preload\" always;"
         )
-    if cwe == "CWE-444" or "framing" in title or "transfer-encoding" in title:
+    if cwe == "CWE-1336" or "template expression" in title or "ssti" in title:
+        return (
+            "# Pass Untrusted Input as Bound Template Context, Never Template Source:\n"
+            "render_template('profile.html', display_name=untrusted_input)"
+        )
+    if cwe in ("CWE-1385", "CWE-346") or "websocket" in title or "x-forwarded-host" in title:
+        return (
+            "# Enforce Strict Origin & Host Allowlist on Handshake / Proxy Layer:\n"
+            "if request.headers.get('Origin') not in ALLOWED_ORIGINS:\n"
+            "    return Response(status=403)\n"
+            "USE_X_FORWARDED_HOST = False"
+        )
+    if cwe == "CWE-444" or "framing" in title or "transfer-encoding" in title or "cache poisoning" in title:
         return (
             "# Enforce Strict RFC 9112 HTTP/1.1 Framing & Reject Ambiguous CL+TE:\n"
             "ignore_invalid_headers on;\n"

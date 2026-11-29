@@ -9,6 +9,7 @@ use crate::rust_attack_graph_scorer::{
     is_distro_pkg_comparable_notus, refute_triage_seven_gates_json, score_attack_graph_json,
 };
 use crate::rust_cpe_consolidator::{consolidate_cpe_and_audit_json, evaluate_seven_triage_brocards};
+use crate::rust_dast_context_analyzer::analyze_reflection_context_json;
 use crate::rust_k8s_posture_auditor::audit_k8s_posture_json;
 use crate::rust_sast_lexer_engine::{lexical_scope_metrics, strip_comments_for_lang, SourceLang};
 use crate::{
@@ -343,8 +344,50 @@ fn verify_k8s_posture_auditor() -> bool {
         && good_out == "[]"
 }
 
+fn verify_dast_context_analyzer() -> bool {
+    let fp_comment = analyze_reflection_context_json(
+        b"<html><body><!-- debug: sp7x\"'`</> --></body></html>",
+        b"text/html; charset=utf-8",
+        b"sp7x",
+    );
+    let fp_next = analyze_reflection_context_json(
+        b"<html><script id=\"__NEXT_DATA__\" type=\"application/json\">{\"q\":\"sp7x\\\"'\\u003c/\\u003e\" }</script></html>",
+        b"text/html",
+        b"sp7x",
+    );
+    let fp_json_mime = analyze_reflection_context_json(
+        b"{\"echo\":\"sp7x\\\"'`</>\"}",
+        b"application/json",
+        b"sp7x",
+    );
+    let tp_sq = analyze_reflection_context_json(
+        b"<html><body><input value='sp7x\"'`&lt;/&gt;'></body></html>",
+        b"text/html",
+        b"sp7x",
+    );
+    let tp_js_tpl = analyze_reflection_context_json(
+        b"<html><script>const msg = `hello sp7x\"'`\\u003c/\\u003e`;</script></html>",
+        b"text/html",
+        b"sp7x",
+    );
+    let tp_sc_close = analyze_reflection_context_json(
+        b"<html><script>const msg = 'hello sp7x\"'`</>';</script></html>",
+        b"text/html",
+        b"sp7x",
+    );
+    fp_comment.contains("\"executable\":false")
+        && fp_next.contains("\"executable\":false")
+        && fp_json_mime.contains("\"executable\":false")
+        && tp_sq.contains("HTML_ATTR_SQ_BREAKOUT")
+        && tp_js_tpl.contains("JS_TEMPLATE_LITERAL_BREAKOUT")
+        && tp_sc_close.contains("SCRIPT_CLOSE_TAG_BREAKOUT")
+}
+
 pub fn run_all_rust_kernel_selftests() -> i32 {
     let mut passed = 0i32;
+    if verify_dast_context_analyzer() {
+        passed += 1;
+    }
     if verify_multibranch_cve_invariants() {
         passed += 1;
     }
@@ -375,7 +418,7 @@ pub fn run_all_rust_kernel_selftests() -> i32 {
     if verify_k8s_posture_auditor() {
         passed += 1;
     }
-    if passed == 10 { 10 } else { -passed }
+    if passed == 11 { 11 } else { -passed }
 }
 
 

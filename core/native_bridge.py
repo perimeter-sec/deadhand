@@ -374,6 +374,14 @@ def get_rust_lib() -> ctypes.CDLL | None:
                             ctypes.c_char_p, ctypes.c_size_t,
                         ]
                         fn_dual.restype = ctypes.c_int32
+                if hasattr(rlib, "spectre_rust_verify_reflection_context_json"):
+                    rlib.spectre_rust_verify_reflection_context_json.argtypes = [
+                        ctypes.c_char_p, ctypes.c_size_t,
+                        ctypes.c_char_p, ctypes.c_size_t,
+                        ctypes.c_char_p, ctypes.c_size_t,
+                        ctypes.c_char_p, ctypes.c_size_t,
+                    ]
+                    rlib.spectre_rust_verify_reflection_context_json.restype = ctypes.c_int32
                 _RUST_LIB = rlib
         except Exception:
             _RUST_LIB = None
@@ -1286,6 +1294,109 @@ def fast_rust_parse_sourcemap(
 ) -> dict | None:
     res = _call_rust_json_fn("spectre_rust_parse_sourcemap_json", _as_bytes(map_or_bytes))
     return res if isinstance(res, dict) else None
+
+
+def fast_rust_verify_reflection_context(
+    body_or_bytes: str | bytes | bytearray | memoryview,
+    content_type: str = "text/html",
+    marker: str = "sp7x",
+) -> dict:
+    import json as _json
+    b = _as_bytes(body_or_bytes)
+    mb = _as_bytes(marker or "sp7x")
+    cb = _as_bytes(content_type or "text/html")
+    if not b or not mb:
+        return {"executable": False, "in_exec_script": False, "verdict": "NONE", "qod": 0, "detail": ""}
+    rlib = get_rust_lib()
+    if rlib is not None and hasattr(rlib, "spectre_rust_verify_reflection_context_json"):
+        for cap in (8192, 32768):
+            buf = ctypes.create_string_buffer(cap)
+            rc = int(
+                rlib.spectre_rust_verify_reflection_context_json(
+                    b, len(b), cb, len(cb), mb, len(mb), buf, cap
+                )
+            )
+            if rc >= 0:
+                try:
+                    obj = _json.loads(buf.value.decode("utf-8", errors="ignore") or "{}")
+                    if isinstance(obj, dict):
+                        return obj
+                except Exception:
+                    break
+            if rc != -2:
+                break
+    return {"executable": False, "in_exec_script": False, "verdict": "NONE", "qod": 0, "detail": ""}
+
+
+def fast_go_run_active_dast(req_payload: dict, timeout_s: float = 28.0) -> dict:
+    res = _call_go_json_mode("-dast-verify", req_payload, timeout_s=timeout_s)
+    if not isinstance(res, dict):
+        return {}
+    findings = list(res.get("findings") or [])
+    seen_ref: set[tuple[str, str, str, str]] = set()
+    for cand in res.get("reflections") or []:
+        if not isinstance(cand, dict):
+            continue
+        ctx = fast_rust_verify_reflection_context(
+            str(cand.get("body_snippet") or ""),
+            str(cand.get("content_type") or "text/html"),
+            str(cand.get("marker") or "sp7x"),
+        )
+        if not ctx.get("executable"):
+            continue
+        verdict = str(ctx.get("verdict") or "")
+        p_name = str(cand.get("param") or "param")
+        method = str(cand.get("method") or "GET").upper()
+        host_k = str(cand.get("host") or "").removeprefix("www.")
+        dedup_k = (host_k, method, p_name, "js" if verdict.startswith("JS_") else "html")
+        if dedup_k in seen_ref:
+            continue
+        seen_ref.add(dedup_k)
+        ev_det = f"Rust HTML5/JS Context={verdict} ({ctx.get('context', '')}) | {ctx.get('detail', '')} on {cand.get('url', '')}"
+        if method != "GET":
+            findings.append({
+                "agent": "Agent-2 (Differential-Verifier)",
+                "title": f"[CONFIRMED] Unencoded HTML Output Reflection via {method} '{p_name}' Parameter",
+                "category": "Output Encoding / XSS Verification",
+                "severity": "High", "cvss": 7.2,
+                "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+                "cwe": "CWE-79", "owasp": "A03:2021 - Injection",
+                "asset": str(cand.get("url") or ""),
+                "evidence": ev_det,
+                "root_cause": f"{method} '{p_name}' parametri HTML/JS ajratuvchilarni ekranlashtirmasdan aks ettirmoqda ({verdict}).",
+                "remediation": "Barcha chiqish nuqtalarida kontekstli HTML/JS encoding qo'llang va qat'iy CSP o'rnating.",
+                "qod": int(ctx.get("qod") or 98),
+            })
+        elif verdict.startswith("JS_"):
+            findings.append({
+                "agent": "Agent-2 (Differential-Verifier)",
+                "title": f"[CONFIRMED] Parameter Reflection Inside Inline Script ({host_k}: '{p_name}')",
+                "category": "Script Context Reflection",
+                "severity": "Medium", "cvss": 6.1,
+                "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+                "cwe": "CWE-79", "owasp": "A03:2021 - Injection",
+                "asset": str(cand.get("host_origin") or cand.get("url") or ""),
+                "evidence": ev_det,
+                "root_cause": f"'{p_name}' parametri inline <script> ichida JS string/kod kontekstidan chiqishga imkon bermoqda ({verdict}).",
+                "remediation": "Foydalanuvchi kiritmasini inline <script> ichiga joylashtirmang; JSON.stringify yoki data-* atributlaridan foydalaning.",
+                "qod": int(ctx.get("qod") or 97),
+            })
+        else:
+            findings.append({
+                "agent": "Agent-2 (Differential-Verifier)",
+                "title": f"[CONFIRMED] Unencoded HTML Output Reflection via '{p_name}' Parameter ({host_k})",
+                "category": "Output Encoding / XSS Verification",
+                "severity": "High", "cvss": 7.2,
+                "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+                "cwe": "CWE-79", "owasp": "A03:2021 - Injection",
+                "asset": str(cand.get("host_origin") or cand.get("url") or ""),
+                "evidence": ev_det,
+                "root_cause": f"'{p_name}' parametri HTML DOM kontekstida ({verdict}) entity-encoding qilinmasdan qaytarilmoqda.",
+                "remediation": "Barcha chiqish nuqtalarida kontekstli HTML/JS encoding qo'llang va qat'iy CSP o'rnating.",
+                "qod": int(ctx.get("qod") or 99),
+            })
+    res["findings"] = findings
+    return res
 
 
 def fast_distro_pkg_comparable(installed_ver: str, fixed_ver: str) -> bool:

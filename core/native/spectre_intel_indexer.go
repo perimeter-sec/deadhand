@@ -152,7 +152,18 @@ func main() {
 	httpFraming := flag.String("audit-http-framing", "", "JSON input path for RFC 9112 HTTP/1.1 framing auditor")
 	reconDns := flag.String("recon-dns", "", "JSON input path for Standalone Go DNS/Wildcard/AXFR/TLS/CDN/VHost Recon Engine")
 	crawlBfs := flag.String("crawl-bfs", "", "JSON input path for Standalone Go HTTP/2 Smart BFS Web/OpenAPI/GraphQL Crawler")
+	dastVerify := flag.String("dast-verify", "", "JSON input path for Standalone Go Dual-Baseline Active DAST & RFC 6455 Engine")
 	flag.Parse()
+
+	if *dastVerify != "" {
+		res, err := RunStandaloneActiveDastFromFileGo(*dastVerify)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
 
 	if *crawlBfs != "" {
 		res, err := RunStandaloneWebBfsCrawlerFromFileGo(*crawlBfs)

@@ -19,6 +19,7 @@ pub mod rust_kev_cve_part2;
 pub mod rust_kev_cve_part3;
 pub mod rust_sast_lexer_engine;
 pub mod rust_js_sourcemap_extractor;
+pub mod rust_dast_context_analyzer;
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -1084,6 +1085,49 @@ pub extern "C" fn spectre_rust_is_authentic_secret(
 pub extern "C" fn spectre_rust_kernel_selftest() -> i32 {
     catch_unwind(AssertUnwindSafe(|| rust_kernel_selftest::run_all_rust_kernel_selftests())).unwrap_or(-99)
 }
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_verify_reflection_context_json(
+    body_ptr: *const u8,
+    body_len: usize,
+    ctype_ptr: *const u8,
+    ctype_len: usize,
+    marker_ptr: *const u8,
+    marker_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if out_ptr.is_null() || out_cap < 4 {
+        return -2;
+    }
+    unsafe {
+        *out_ptr = 0;
+    }
+    if body_ptr.is_null() || body_len == 0 || marker_ptr.is_null() || marker_len == 0 {
+        return if write_c_buf(b"{\"executable\":false,\"verdict\":\"SAFE_EMPTY\"}", out_ptr, out_cap) {
+            0
+        } else {
+            -2
+        };
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let body_b = unsafe { slice::from_raw_parts(body_ptr, body_len) };
+        let ctype_b = if ctype_ptr.is_null() || ctype_len == 0 {
+            &b"text/html"[..]
+        } else {
+            unsafe { slice::from_raw_parts(ctype_ptr, ctype_len) }
+        };
+        let marker_b = unsafe { slice::from_raw_parts(marker_ptr, marker_len) };
+        let json_s = rust_dast_context_analyzer::analyze_reflection_context_json(body_b, ctype_b, marker_b);
+        if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
+            1
+        } else {
+            -2
+        }
+    }))
+    .unwrap_or(-2)
+}
+
 
 
 

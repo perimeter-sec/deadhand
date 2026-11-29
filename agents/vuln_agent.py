@@ -24,8 +24,10 @@ from core.http_engine import RateLimitedHttpEngine
 from core.models import resolve_writable_runtime_dir, walk_safe_repo_files
 from core.native_bridge import (
     fast_cpp_mad_latency_us,
+    fast_go_run_active_dast,
     fast_rust_consolidate_cpe,
     fast_rust_verify_access_diff,
+    fast_rust_verify_reflection_context,
     fast_sast_prefilter_mask,
 )
 from core.nvt_declarative_engine import run_declarative_nvt_catalog
@@ -1136,7 +1138,55 @@ class VulnAssessmentSuperAgent:
                 )
                 log_fn(f"  [CONFIRMED DEBUG TRACE] {url} -> {label}")
 
+    def _build_native_dast_context(self, project_id: int) -> dict:
+        b_cur = self.db.get_project_bundle(project_id)
+        vh_map: dict[str, str] = {}
+        for d in b_cur.get("domains", []):
+            dom_s = str(d.get("domain") or "").strip().lower()
+            ip_s = str(d.get("ip") or "").strip()
+            if dom_s and ip_s and not d.get("cdn_waf"):
+                vh_map[dom_s] = ip_s.split(",")[0].strip()
+        sg = getattr(self.http_engine, "scope", None)
+        in_sc = list(getattr(sg, "in_scope_rules", None) or getattr(sg, "in_scope", None) or [])
+        out_sc = list(getattr(sg, "out_of_scope_rules", None) or getattr(sg, "out_of_scope", None) or [])
+        return {
+            "vhost_ip_map": vh_map,
+            "auth_headers": dict(self.role_a_headers or {}),
+            "in_scope_hosts": [str(x) for x in in_sc if str(x).strip()],
+            "out_of_scope": [str(x) for x in out_sc if str(x).strip()],
+        }
+
+    def _store_native_dast_findings(self, project_id: int, findings: list[dict], log_fn) -> None:
+        for f in findings:
+            if not isinstance(f, dict) or not f.get("title"):
+                continue
+            qod_v = max(50, min(99, int(f.get("qod") or 95)))
+            self.db.upsert_finding(
+                project_id,
+                str(f.get("agent") or "Agent-2 (Differential-Verifier)"),
+                str(f["title"]),
+                str(f.get("category") or "Active DAST Verification"),
+                str(f.get("severity") or "Medium"),
+                float(f.get("cvss") or 6.1),
+                str(f.get("vector") or "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N"),
+                str(f.get("cwe") or "CWE-20"),
+                str(f.get("owasp") or "A03:2021 - Injection"),
+                str(f.get("asset") or ""),
+                str(f.get("evidence") or ""),
+                str(f.get("root_cause") or ""),
+                str(f.get("remediation") or ""),
+                confidence=f"Confirmed (QoD: {qod_v}%)",
+            )
+            log_fn(f"  [NATIVE-DAST] {f['title']} (QoD: {qod_v}%)")
+
     def _audit_http_methods_and_overrides(self, project_id: int, http_services: list[dict], log_fn):
+        svc_urls = [str(s["url"]) for s in http_services[:12] if s.get("url")]
+        if svc_urls:
+            ctx_base = self._build_native_dast_context(project_id)
+            rep_go = fast_go_run_active_dast({**ctx_base, "endpoints": [], "http_services": svc_urls})
+            if rep_go.get("services_probed", 0) >= 1:
+                self._store_native_dast_findings(project_id, rep_go.get("findings") or [], log_fn)
+                return
         seen_xfh_hosts: set[str] = set()
         xfh_probe = "diag-host.spectre.invalid"
         xfh_attr_re = re.compile(r'(?i)(?:href|src|action|content)\s*=\s*["\'][^"\']*' + re.escape(xfh_probe))
@@ -1216,7 +1266,11 @@ class VulnAssessmentSuperAgent:
         cand_eps = sorted(
             [
                 e for e in endpoints
-                if (json.loads(e.get("params_json") or "[]") or "{param}" in str(e.get("url") or ""))
+                if (
+                    json.loads(e.get("params_json") or "[]")
+                    or "{param}" in str(e.get("url") or "")
+                    or "=" in urllib.parse.urlparse(str(e.get("url") or "")).query
+                )
                 and not any(
                     seg in str(e.get("url") or "").lower()
                     for seg in (".m3u8", ".mp4", ".mp3", ".jpg", ".png", ".gif", ".svg", ".woff", "/thumbnail/", "key-pair-id")
@@ -1224,6 +1278,36 @@ class VulnAssessmentSuperAgent:
             ],
             key=_ep_prio,
         )
+
+        native_ep_inputs: list[dict] = []
+        per_h_nat: dict[str, int] = {}
+        for ep in cand_eps[:45]:
+            raw_u = str(ep.get("url") or "")
+            u_norm = raw_u.replace("{param}", "1")
+            p_norm = urllib.parse.urlparse(u_norm)
+            hk_n = (p_norm.hostname or "").lower()
+            if per_h_nat.get(hk_n, 0) >= 10:
+                continue
+            p_list = json.loads(ep.get("params_json") or "[]")
+            if not p_list and p_norm.query:
+                p_list = list(urllib.parse.parse_qs(p_norm.query, keep_blank_values=True).keys())
+            if not p_list and "{param}" in raw_u:
+                p_list = ["id"]
+            if not p_list:
+                continue
+            per_h_nat[hk_n] = per_h_nat.get(hk_n, 0) + 1
+            native_ep_inputs.append({
+                "url": u_norm,
+                "method": str(ep.get("method") or "GET").upper(),
+                "category": "API" if str(ep.get("category") or "") == "api_endpoint" else "WEB",
+                "params": [str(x) for x in p_list[:6]],
+            })
+        if native_ep_inputs:
+            ctx_base = self._build_native_dast_context(project_id)
+            rep_dast = fast_go_run_active_dast({**ctx_base, "endpoints": native_ep_inputs, "http_services": []})
+            if rep_dast.get("endpoints_probed", 0) >= 1:
+                self._store_native_dast_findings(project_id, rep_dast.get("findings") or [], log_fn)
+                return
 
         form_defaults_by_host: dict[str, dict[str, str]] = {}
         per_host_counts: dict[str, int] = {}
@@ -1360,30 +1444,16 @@ class VulnAssessmentSuperAgent:
 
     @staticmethod
     def _has_exec_script_canary(html_txt: str, canary: str) -> bool:
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup((html_txt or "")[:120000], "html.parser")
-        for sc in soup.find_all("script"):
-            sc_type = str(sc.get("type") or "").strip().lower()
-            sc_id = str(sc.get("id") or "").strip().lower()
-            if sc_id == "__next_data__" or "json" in sc_type:
-                continue
-            if canary in (sc.string or sc.get_text() or ""):
-                return True
-        return False
+        ctx = fast_rust_verify_reflection_context(html_txt or "", "text/html", canary)
+        return bool(ctx.get("in_exec_script"))
 
     @staticmethod
     def _has_unescaped_script_quote(html_txt: str, marker_prefix: str = "sp7x") -> bool:
-        from bs4 import BeautifulSoup
-        soup = BeautifulSoup((html_txt or "")[:120000], "html.parser")
-        pat = re.compile(r'(?<!\\)' + re.escape(marker_prefix) + r'["\'<>]')
-        for sc in soup.find_all("script"):
-            sc_type = str(sc.get("type") or "").strip().lower()
-            sc_id = str(sc.get("id") or "").strip().lower()
-            if sc_id == "__next_data__" or "json" in sc_type:
-                continue
-            if pat.search(sc.string or sc.get_text() or ""):
-                return True
-        return False
+        ctx = fast_rust_verify_reflection_context(html_txt or "", "text/html", marker_prefix)
+        return bool(
+            ctx.get("executable")
+            and str(ctx.get("verdict") or "").startswith(("JS_", "SCRIPT_CLOSE_TAG"))
+        )
 
     def _verify_param_output_encoding(self, project_id: int, u: str, p_parsed, qs: dict, p_name: str, base_text: str, seen_tracker: set, log_fn):
         canary = "spectrecheck9182"

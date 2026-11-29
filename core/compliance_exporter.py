@@ -251,7 +251,7 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.DS-01 & PR.AA-05 (Cloud Data-at-Rest & ACL Protection)"
         soc2 = "SOC 2 CC6.1 & CC6.7 (Object Storage Confidentiality)"
         mitre = "MITRE ATT&CK v15 T1530 (Data from Cloud Storage)"
-    elif cwe in ("CWE-639", "CWE-284", "CWE-285", "CWE-269") or "bola" in cat or "access control" in cat:
+    elif cwe in ("CWE-639", "CWE-284", "CWE-285", "CWE-269", "CWE-1385", "CWE-346") or "bola" in cat or "access control" in cat or "websocket" in cat:
         api_ctrl = "API1:2023 - Broken Object Level Authorization" if "bola" in cat or cwe == "CWE-639" else "API5:2023 - Broken Function Level Authorization"
         pci = "PCI-DSS v4.0 Req 6.2.4 & Req 7.2.2 (Access Control)"
         iso = "ISO/IEC 27001:2022 A.8.3 (Information Access Restriction)"
@@ -279,7 +279,7 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.PS-01 (Secure Default Configuration Baseline)"
         soc2 = "SOC 2 CC6.1 & CC7.1 (Fail-Closed Access & Configuration Integrity)"
         mitre = "MITRE ATT&CK v15 T1552.001 / T1078.001 (Fallback Secrets & Default Initialization)"
-    elif cwe in ("CWE-79", "CWE-89", "CWE-78", "CWE-77", "CWE-74", "CWE-94", "CWE-502", "CWE-601", "CWE-22", "CWE-362", "CWE-915", "CWE-770") or "injection" in cat or "xss" in cat or "redirect" in cat or "prompt" in cat:
+    elif cwe in ("CWE-79", "CWE-89", "CWE-78", "CWE-77", "CWE-74", "CWE-94", "CWE-1336", "CWE-502", "CWE-601", "CWE-22", "CWE-362", "CWE-915", "CWE-770") or "injection" in cat or "xss" in cat or "redirect" in cat or "prompt" in cat:
         api_ctrl = "API3:2023 - Broken Object Property Level Authorization" if cwe == "CWE-915" else ("API4:2023 - Unrestricted Resource Consumption" if cwe == "CWE-770" else "API8:2023 - Security Misconfiguration / Input Validation")
         pci = "PCI-DSS v4.0 Req 6.2.4 (Injection, Concurrency & Schema Integrity)"
         iso = "ISO/IEC 27001:2022 A.8.28 (Secure Coding)"

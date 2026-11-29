@@ -480,8 +480,8 @@ def run_integrity_gate() -> list[str]:
         )
         from core.advisory_kb import detect_distro_family
         _rlib_v10 = get_rust_lib()
-        if _rlib_v10 is None or int(_rlib_v10.spectre_rust_abi_version()) != 1000 or int(_rlib_v10.spectre_rust_kernel_selftest()) != 10:
-            errors.append("[RUST ABI=1000 OR 10/10 KERNEL SELFTEST BROKEN]")
+        if _rlib_v10 is None or int(_rlib_v10.spectre_rust_abi_version()) != 1000 or int(_rlib_v10.spectre_rust_kernel_selftest()) < 11:
+            errors.append("[RUST ABI=1000 OR 11/11 KERNEL SELFTEST BROKEN]")
         _ag_sc = fast_rust_score_attack_graph("auth.example.org\t9.8\t1\t90.0\t1\t1\t0\t1\t0\t1\t1\n")
         if not _ag_sc or int(_ag_sc[0].get("score", 0)) < 90 or not _ag_sc[0].get("is_crown_jewel"):
             errors.append(f"[RUST MULTI-HOP ATTACK GRAPH SCORER BROKEN] {_ag_sc}")
