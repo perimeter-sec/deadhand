@@ -231,10 +231,18 @@ class VulnAssessmentSuperAgent:
         secondary_auth: str = "",
         proxy_url: str = "",
         admin_auth: str = "",
+        admin_login: dict | None = None,
+        role_a_login: dict | None = None,
+        role_b_login: dict | None = None,
+        race_candidates: list[dict] | None = None,
     ) -> None:
         self.admin_headers = self._parse_auth_header(admin_auth)
         self.role_a_headers = self._parse_auth_header(primary_auth)
         self.role_b_headers = self._parse_auth_header(secondary_auth)
+        self.admin_login_spec = dict(admin_login) if isinstance(admin_login, dict) else None
+        self.role_a_login_spec = dict(role_a_login) if isinstance(role_a_login, dict) else None
+        self.role_b_login_spec = dict(role_b_login) if isinstance(role_b_login, dict) else None
+        self.race_candidates = list(race_candidates) if isinstance(race_candidates, list) else []
         self.session.proxies.clear()
         if proxy_url.strip():
             self.session.proxies.update({"http": proxy_url.strip(), "https": proxy_url.strip()})
@@ -1553,6 +1561,20 @@ class VulnAssessmentSuperAgent:
                 for e in api_cands
                 if e.get("url")
             ]
+            auto_races = list(self.race_candidates or [])
+            has_auth_ctx = bool(self.role_a_headers or self.role_a_login_spec or self.admin_headers or self.admin_login_spec)
+            if has_auth_ctx and len(auto_races) < 6:
+                seen_rc = {str(r.get("url") or "") for r in auto_races if isinstance(r, dict)}
+                for e_rc in endpoints:
+                    u_rc = str(e_rc.get("url") or "")
+                    m_rc = str(e_rc.get("method") or "GET").upper()
+                    if m_rc == "POST" and u_rc and u_rc not in seen_rc and "{" not in u_rc:
+                        ul_rc = u_rc.lower()
+                        if any(k in ul_rc for k in ("/redeem", "/claim", "/coupon", "/voucher", "/gift", "/withdraw")):
+                            seen_rc.add(u_rc)
+                            auto_races.append({"url": u_rc, "method": "POST", "workers": 6})
+                            if len(auto_races) >= 6:
+                                break
             rep_az = fast_go_run_stateful_authz({
                 "vhost_ip_map": ctx_base["vhost_ip_map"],
                 "in_scope_hosts": ctx_base["in_scope_hosts"],
@@ -1563,7 +1585,7 @@ class VulnAssessmentSuperAgent:
                 "admin_login": self.admin_login_spec,
                 "role_a_login": self.role_a_login_spec,
                 "role_b_login": self.role_b_login_spec,
-                "race_candidates": list(self.race_candidates or []),
+                "race_candidates": auto_races,
                 "http_services": svc_urls,
                 "endpoints": ep_inputs,
             })

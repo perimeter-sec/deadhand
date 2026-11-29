@@ -1478,7 +1478,7 @@ def fast_rust_verify_authz_ownership(candidates: list[dict]) -> list[dict]:
     for c in candidates:
         if not isinstance(c, dict):
             continue
-        ep = str(c.get("endpoint") or c.get("url") or "").replace("\t", " ").replace("\n", "")
+        ep = str(c.get("url") or c.get("endpoint") or "").replace("\t", " ").replace("\n", "")
         if not ep:
             continue
         m = str(c.get("method") or "GET").upper().strip() or "GET"

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type AuthzSessionLoginSpec struct {
@@ -788,8 +789,11 @@ func trimRespForCandidateGo(cal dastSoft200Cal, resp *dastHttpResp) (int, string
 		return 200, ""
 	}
 	b := resp.Body
-	if len(b) > 4096 {
-		b = b[:4096]
+	if len(b) > 16384 {
+		b = b[:16384]
+		for len(b) > 0 && !utf8.Valid(b) {
+			b = b[:len(b)-1]
+		}
 	}
 	return resp.Status, string(b)
 }
@@ -894,22 +898,36 @@ func (r *statefulAuthzRunner) verifyOidcAndAuthorizeSurface(baseURL string) {
 	for _, ep := range r.req.Endpoints {
 		ul := strings.ToLower(ep.URL)
 		if strings.Contains(ul, "/oauth/authorize") || strings.Contains(ul, "/oauth2/authorize") || strings.Contains(ul, "/openid-connect/auth") {
-			authzEndpoints = append(authzEndpoints, strings.SplitN(ep.URL, "?", 2)[0])
+			authzEndpoints = append(authzEndpoints, strings.TrimSpace(ep.URL))
 		}
 	}
 	activeSess := r.roleASess
 	if !activeSess.active && r.adminSess.active {
 		activeSess = r.adminSess
 	}
-	for _, ae := range authzEndpoints {
-		if !r.markSeen("oauth_redir:" + ae) {
+	for _, aeRaw := range authzEndpoints {
+		aeParsed, errAE := url.Parse(aeRaw)
+		if errAE != nil || aeParsed.Scheme == "" || aeParsed.Host == "" {
 			continue
 		}
-		sep := "?"
-		if strings.Contains(ae, "?") {
-			sep = "&"
+		aeBase := aeParsed.Scheme + "://" + aeParsed.Host + aeParsed.Path
+		if !r.markSeen("oauth_redir:" + aeBase) {
+			continue
 		}
-		diagU := ae + sep + "response_type=code&client_id=web&redirect_uri=https%3A%2F%2Foauth-diag.spectre.invalid%2Fcb&state=spdiag1"
+		origQ := aeParsed.Query()
+		clientID := strings.TrimSpace(origQ.Get("client_id"))
+		if clientID == "" {
+			clientID = "web"
+		}
+		diagQ := url.Values{}
+		diagQ.Set("response_type", "code")
+		diagQ.Set("client_id", clientID)
+		if sc := strings.TrimSpace(origQ.Get("scope")); sc != "" {
+			diagQ.Set("scope", sc)
+		}
+		diagQ.Set("redirect_uri", "https://oauth-diag.spectre.invalid/cb")
+		diagQ.Set("state", "spdiag1")
+		diagU := aeBase + "?" + diagQ.Encode()
 		resp, err := r.doRoleRequest("GET", diagU, "", nil, activeSess, nil, false)
 		if err != nil || resp.Status < 301 || resp.Status > 308 || resp.Location == "" {
 			continue
@@ -918,18 +936,22 @@ func (r *statefulAuthzRunner) verifyOidcAndAuthorizeSurface(baseURL string) {
 		if errL != nil || !strings.EqualFold(locU.Hostname(), "oauth-diag.spectre.invalid") {
 			continue
 		}
-		locRaw := strings.ToLower(resp.Location)
-		if !strings.Contains(locRaw, "error=") && (strings.Contains(locRaw, "code=") || strings.Contains(locRaw, "access_token=")) {
+		qParams, _ := url.ParseQuery(locU.RawQuery)
+		fParams, _ := url.ParseQuery(locU.Fragment)
+		hasErr := qParams.Get("error") != "" || fParams.Get("error") != ""
+		hasGrant := qParams.Get("code") != "" || qParams.Get("access_token") != "" || qParams.Get("id_token") != "" ||
+			fParams.Get("code") != "" || fParams.Get("access_token") != "" || fParams.Get("id_token") != ""
+		if !hasErr && hasGrant {
 			r.emitFinding(ActiveDastFinding{
 				Agent:       "Agent-2 (OAuth-Verifier)",
-				Title:       fmt.Sprintf("[CONFIRMED] Unvalidated OAuth2 redirect_uri Code Issuance (%s)", ae),
+				Title:       fmt.Sprintf("[CONFIRMED] Unvalidated OAuth2 redirect_uri Code Issuance (%s)", aeBase),
 				Category:    "OAuth2 / OIDC Redirect Validation",
 				Severity:    "High",
 				CVSS:        8.1,
 				Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:L/A:N",
 				CWE:         "CWE-601",
 				OWASP:       "A07:2021 - Identification and Authentication Failures",
-				Asset:       ae,
+				Asset:       aeBase,
 				Evidence:    fmt.Sprintf("HTTP %d Location: %s", resp.Status, resp.Location),
 				RootCause:   "OAuth2 avtorizatsiya serveri tasdiqlanmagan tashqi redirect_uri ga code/token qaytarmoqda.",
 				Remediation: "OAuth2 client uchun qat'iy exact-match redirect_uri ro'yxatini va PKCE S256 tekshiruvini yoqing.",

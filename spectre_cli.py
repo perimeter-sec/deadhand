@@ -49,6 +49,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--source-path", default="", help="Optional local source directory for White-Box SAST & SCA")
     p.add_argument("--auth-a", default="", help="Primary Role-A header or Cookie")
     p.add_argument("--auth-b", default="", help="Secondary Role-B header for Multi-Role BOLA matrix")
+    p.add_argument("--auth-admin", default="", help="Optional Admin header or Cookie for 4-Role Vertical BFLA matrix")
+    p.add_argument("--auth-config", default="", help="Optional JSON file path for stateful login & barrier specs")
     p.add_argument("--proxy", default="", help="Outbound HTTP/SOCKS proxy URL")
     p.add_argument("--ssh-audit", default="", help="Optional user@host[:port] for read-only SSH CIS/package audit")
     p.add_argument("--ssh-key", default="", help="Optional SSH private key path for --ssh-audit")
@@ -259,8 +261,25 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(recon, "osint_session"):
             recon.osint_session.proxies.update({"http": args.proxy.strip(), "https": args.proxy.strip()})
 
+    auth_cfg_obj: dict = {}
+    if args.auth_config.strip():
+        cfg_pf = Path(args.auth_config.strip()).expanduser()
+        if cfg_pf.is_file():
+            try:
+                auth_cfg_obj = json.loads(cfg_pf.read_text(encoding="utf-8"))
+            except Exception:
+                auth_cfg_obj = {}
     vuln = VulnAssessmentSuperAgent(db, shared_session=recon.session)
-    vuln.configure_context(primary_auth=args.auth_a, secondary_auth=args.auth_b, proxy_url=args.proxy)
+    vuln.configure_context(
+        primary_auth=args.auth_a,
+        secondary_auth=args.auth_b,
+        proxy_url=args.proxy,
+        admin_auth=args.auth_admin,
+        admin_login=auth_cfg_obj.get("admin_login") if isinstance(auth_cfg_obj, dict) else None,
+        role_a_login=auth_cfg_obj.get("role_a_login") if isinstance(auth_cfg_obj, dict) else None,
+        role_b_login=auth_cfg_obj.get("role_b_login") if isinstance(auth_cfg_obj, dict) else None,
+        race_candidates=auth_cfg_obj.get("race_candidates") if isinstance(auth_cfg_obj, dict) else None,
+    )
 
     try:
         active_override = [] if args.no_cli else None

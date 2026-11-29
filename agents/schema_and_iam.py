@@ -55,17 +55,22 @@ def map_iam_and_keycloak_realms(db, session, project_id: int, base_url: str, log
                 missing_pkce = ("authorization_code" in grants) and ("S256" not in pkce_methods)
                 from core.native_bridge import fast_rust_audit_jwt_and_oidc
                 rs_oidc = fast_rust_audit_jwt_and_oidc([{"kind": "OIDC", "asset": oidc_url, "value": r.text}])
-                has_cleartext_oidc = any(h.get("rule") == "OIDC_CLEARTEXT_ENDPOINT" for h in rs_oidc)
+                cleartext_hits = [h for h in rs_oidc if h.get("rule") == "OIDC_CLEARTEXT_ENDPOINT"]
+                has_cleartext_oidc = bool(cleartext_hits)
                 if has_reg or has_direct_grant or missing_pkce or has_cleartext_oidc:
+                    sev_o = "High" if has_cleartext_oidc else "Medium"
+                    cvss_o = 7.4 if has_cleartext_oidc else 5.3
+                    cwe_o = "CWE-319" if has_cleartext_oidc else "CWE-200"
+                    ct_det = f" | {cleartext_hits[0].get('detail', '')}" if cleartext_hits else ""
                     db.upsert_finding(
                         project_id, "SPECTRE-Schema (IAM-Mapper)",
                         f"Keycloak / OIDC Realm Configuration Weakness ({realm_name})",
-                        "IAM & SSO Architecture", "Medium", 5.3,
-                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-200", "A07:2021 - Identification and Authentication Failures",
+                        "IAM & SSO Architecture", sev_o, cvss_o,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", cwe_o, "A07:2021 - Identification and Authentication Failures",
                         oidc_url,
-                        f"Realm: {realm_name} | Grants: {', '.join(grants[:6])} | PKCE S256: {'No' if missing_pkce else 'Yes'} | Registration: {'Yes' if has_reg else 'No'}",
-                        "OIDC realm konfiguratsiyasida ochiq ro'yxatdan o'tish, Direct Access Grants ('password') yoki OAuth 2.1 PKCE ('S256') yo'qligi aniqlandi.",
-                        "Production OIDC provayderda PKCE (`S256`) ni majburiy qiling va `password` grant turini o'chiring.",
+                        f"Realm: {realm_name} | Grants: {', '.join(grants[:6])} | PKCE S256: {'No' if missing_pkce else 'Yes'} | Registration: {'Yes' if has_reg else 'No'}{ct_det}",
+                        "OIDC realm konfiguratsiyasida ochiq ro'yxatdan o'tish, Direct Access Grants ('password'), shifrlanmagan HTTP endpoint yoki PKCE ('S256') yo'qligi aniqlandi.",
+                        "Production OIDC provayderda HTTPS transport va PKCE (`S256`) ni majburiy qiling hamda `password` grant turini o'chiring.",
                     )
                 else:
                     db.log_task(
@@ -549,28 +554,20 @@ def discover_related_sister_domains(db, project_id: int, apex_domain: str, log_f
     return sorted(sister_apexes)
 
 
-def audit_jwt_header_posture(token: str) -> list[tuple[str, str, float, str]]:
-    """Checks JWT Jose Header for untrusted remote key URLs (`jku`, `x5u`) or path traversal `kid`."""
-    import base64
+def audit_jwt_header_posture(token: str, asset_url: str = "") -> list[tuple[str, str, float, str]]:
+    """Checks JWT Jose Header via Rust FFI (`fast_rust_audit_jwt_and_oidc`) with first-party domain awareness."""
+    from core.native_bridge import fast_rust_audit_jwt_and_oidc
+
     issues: list[tuple[str, str, float, str]] = []
-    parts = (token or "").strip().split(".")
-    if len(parts) < 2:
-        return issues
-    pad = parts[0] + "=" * (-len(parts[0]) % 4)
-    try:
-        hdr = json.loads(base64.urlsafe_b64decode(pad.encode("ascii")).decode("utf-8", errors="ignore"))
-    except Exception:
-        return issues
-    if not isinstance(hdr, dict):
-        return issues
-    for uk in ("jku", "x5u"):
-        if str(hdr.get(uk) or "").startswith(("http://", "https://")):
-            issues.append((f"JWT Header Embeds Dynamic Remote Key URL ({uk})", "High", 8.2, "CWE-347"))
-    kid = str(hdr.get("kid") or "")
-    if "../" in kid or "..\\" in kid or "'" in kid or ";" in kid:
-        issues.append(("JWT Header 'kid' Contains Path Traversal or SQL Metacharacters", "Critical", 9.1, "CWE-22"))
-    if isinstance(hdr.get("jwk"), dict):
-        issues.append(("JWT Header Embeds Self-Signed Inline JWK Key", "Critical", 9.4, "CWE-347"))
+    hdr_rules = {
+        "JWT_UNTRUSTED_KEY_URL": ("JWT Header Embeds Untrusted Remote Key URL (jku/x5u)", "High", 8.2, "CWE-347"),
+        "JWT_KID_INJECTION_RISK": ("JWT Header 'kid' Contains Path Traversal or SQL Metacharacters", "Critical", 9.1, "CWE-22"),
+        "JWT_EMBEDDED_JWK_HEADER": ("JWT Header Embeds Self-Signed Inline JWK Key", "Critical", 9.4, "CWE-347"),
+    }
+    for hit in fast_rust_audit_jwt_and_oidc([{"kind": "JWT", "asset": asset_url or "jwt-header", "value": token}]):
+        rule_k = str(hit.get("rule") or "")
+        if rule_k in hdr_rules:
+            issues.append(hdr_rules[rule_k])
     return issues
 
 
@@ -617,7 +614,7 @@ def audit_discovered_jwt_headers_in_bundle(db, project_id: int, base_url: str) -
     for j_row in db.get_project_bundle(project_id).get("js_assets", [])[:20]:
         blob = str(j_row.get("secrets_hints_json") or "")
         for tok in tok_re.findall(blob)[:4]:
-            for title, sev, cvss, cwe in audit_jwt_header_posture(tok):
+            for title, sev, cvss, cwe in audit_jwt_header_posture(tok, asset_url=base_url):
                 db.upsert_finding(
                     project_id, "SPECTRE-Schema (JWT-Header)", title,
                     "JWT Header Posture", sev, cvss,

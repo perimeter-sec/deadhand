@@ -154,44 +154,50 @@ fn extract_json_array_strings(body: &str, target_key: &str) -> Vec<String> {
     let bytes = body.as_bytes();
     let mut out: Vec<String> = Vec::new();
     let needle = format!("\"{}\"", target_key);
-    let Some(pos) = body.find(&needle) else {
-        return out;
-    };
-    let mut i = pos + needle.len();
-    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    if i >= bytes.len() || bytes[i] != b':' {
-        return out;
-    }
-    i += 1;
-    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    if i >= bytes.len() || bytes[i] != b'[' {
-        return out;
-    }
-    i += 1;
-    while i < bytes.len() && bytes[i] != b']' {
-        if bytes[i] == b'"' {
-            let vs = i + 1;
-            let mut ve = vs;
-            while ve < bytes.len() && bytes[ve] != b'"' {
-                if bytes[ve] == b'\\' {
-                    ve += 1;
-                }
-                ve += 1;
-            }
-            if ve < bytes.len() {
-                if let Ok(s) = std::str::from_utf8(&bytes[vs..ve]) {
-                    out.push(s.to_string());
-                }
-                i = ve + 1;
-                continue;
-            }
+    let mut search_from = 0usize;
+    while search_from < body.len() {
+        let Some(rel_pos) = body[search_from..].find(&needle) else {
             break;
+        };
+        let pos = search_from + rel_pos;
+        let mut i = pos + needle.len();
+        search_from = i;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b':' {
+            continue;
         }
         i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'[' {
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i] != b']' {
+            if bytes[i] == b'"' {
+                let vs = i + 1;
+                let mut ve = vs;
+                while ve < bytes.len() && bytes[ve] != b'"' {
+                    if bytes[ve] == b'\\' {
+                        ve += 1;
+                    }
+                    ve += 1;
+                }
+                if ve < bytes.len() {
+                    if let Ok(s) = std::str::from_utf8(&bytes[vs..ve]) {
+                        out.push(s.to_string());
+                    }
+                    i = ve + 1;
+                    continue;
+                }
+                break;
+            }
+            i += 1;
+        }
+        return out;
     }
     out
 }
@@ -244,8 +250,20 @@ fn is_valid_non_error_json_body(body: &str) -> bool {
     true
 }
 
+fn extract_path_and_query_rs(route: &str) -> &str {
+    let trimmed = route.trim();
+    if let Some((_, after_scheme)) = trimmed.split_once("://") {
+        if let Some(slash_idx) = after_scheme.find('/') {
+            return &after_scheme[slash_idx..];
+        }
+        return "/";
+    }
+    trimmed
+}
+
 fn is_public_or_catalog_route(route: &str) -> bool {
-    let low = route.split('?').next().unwrap_or("").to_ascii_lowercase();
+    let pq = extract_path_and_query_rs(route);
+    let low = pq.split('?').next().unwrap_or("").to_ascii_lowercase();
     for p in &[
         "/health",
         "/ping",
@@ -277,7 +295,8 @@ fn is_public_or_catalog_route(route: &str) -> bool {
 }
 
 fn is_privileged_admin_route(route: &str, method: &str) -> bool {
-    let low = route.split('?').next().unwrap_or("").to_ascii_lowercase();
+    let pq = extract_path_and_query_rs(route);
+    let low = pq.split('?').next().unwrap_or("").to_ascii_lowercase();
     for p in &[
         "/admin",
         "/internal",
@@ -307,7 +326,8 @@ fn is_privileged_admin_route(route: &str, method: &str) -> bool {
 }
 
 fn is_private_resource_route(route: &str) -> bool {
-    let low = route.split('?').next().unwrap_or("").to_ascii_lowercase();
+    let pq = extract_path_and_query_rs(route);
+    let low = pq.split('?').next().unwrap_or("").to_ascii_lowercase();
     for p in &[
         "/orders",
         "/invoices",
@@ -337,13 +357,25 @@ fn is_private_resource_route(route: &str) -> bool {
 }
 
 fn route_has_object_identifier(route: &str) -> bool {
-    let (path_part, query_part) = match route.split_once('?') {
+    let pq = extract_path_and_query_rs(route);
+    let (path_part, query_part) = match pq.split_once('?') {
         Some((p, q)) => (p, q),
-        None => (route, ""),
+        None => (pq, ""),
     };
     for seg in path_part.split('/') {
         let st = seg.trim();
         if st.is_empty() {
+            continue;
+        }
+        let low_seg = st.to_ascii_lowercase();
+        if matches!(
+            low_seg.as_str(),
+            "oauth2" | "oauth1" | "web-v1" | "web-v2" | "api-v1" | "api-v2" | "api-v3" | "s3" | "k8s" | "utf-8" | "http2"
+        ) || low_seg.ends_with("-v1")
+            || low_seg.ends_with("-v2")
+            || low_seg.ends_with("-v3")
+            || low_seg.starts_with("oauth2-")
+        {
             continue;
         }
         if st == "{param}" || st == "{id}" || st.starts_with(':') {
@@ -365,7 +397,11 @@ fn route_has_object_identifier(route: &str) -> bool {
         {
             return true;
         }
-        if sb.len() >= 4 && (st.contains('_') || st.contains('-')) && sb.iter().any(|c| c.is_ascii_digit()) {
+        if sb.len() >= 4
+            && (st.contains('_') || st.contains('-'))
+            && sb[sb.len() - 1].is_ascii_digit()
+            && sb.iter().filter(|c| c.is_ascii_digit()).count() >= 2
+        {
             return true;
         }
     }
@@ -507,8 +543,6 @@ fn matching_owner_identity(body_a: &str, body_b: &str, private_route: bool) -> O
         "accountId",
         "customer_id",
         "customerId",
-        "tenant_id",
-        "tenantId",
         "created_by",
         "createdBy",
         "order_id",
@@ -531,6 +565,23 @@ fn matching_owner_identity(body_a: &str, body_b: &str, private_route: bool) -> O
         return None;
     }
 
+    let top_a = extract_top_generic_ids(body_a);
+    let top_b = extract_top_generic_ids(body_b);
+    let mut matched_top: Option<String> = None;
+    for (ka, va) in &top_a {
+        if va.is_empty() || va == "null" || va == "0" {
+            continue;
+        }
+        if let Some((_, vb)) = top_b.iter().find(|(kb, _)| kb == ka) {
+            if vb != va {
+                return None;
+            }
+            if matched_top.is_none() {
+                matched_top = Some(format!("{}={}", ka, va));
+            }
+        }
+    }
+
     let mut matched_explicit: Option<String> = None;
     for (ka, va) in &pairs_a {
         if va.is_empty() || va == "null" || va == "0" || va == "false" {
@@ -550,22 +601,8 @@ fn matching_owner_identity(body_a: &str, body_b: &str, private_route: bool) -> O
     if matched_explicit.is_some() {
         return matched_explicit;
     }
-
-    if !private_route {
-        return None;
-    }
-    let top_a = extract_top_generic_ids(body_a);
-    let top_b = extract_top_generic_ids(body_b);
-    for (ka, va) in &top_a {
-        if va.is_empty() || va == "null" || va == "0" {
-            continue;
-        }
-        if let Some((_, vb)) = top_b.iter().find(|(kb, _)| kb == ka) {
-            if vb == va {
-                return Some(format!("{}={}", ka, va));
-            }
-            return None;
-        }
+    if private_route {
+        return matched_top;
     }
     None
 }
@@ -790,12 +827,56 @@ fn eval_single_authz_row(
 }
 
 fn extract_host_from_url_rs(u: &str) -> &str {
-    let after_scheme = match u.split_once("://") {
+    let trimmed = u.trim();
+    let after_scheme = match trimmed.split_once("://") {
         Some((_, rest)) => rest,
-        None => u,
+        None => {
+            if trimmed.contains('/') || trimmed.contains('.') {
+                trimmed
+            } else {
+                ""
+            }
+        }
     };
     let authority = after_scheme.split('/').next().unwrap_or("");
+    if authority.starts_with('[') {
+        if let Some(end_b) = authority.find(']') {
+            return &authority[..=end_b];
+        }
+    }
     authority.split(':').next().unwrap_or("")
+}
+
+fn is_trusted_same_org_host_rs(cand_host: &str, ref_host: &str) -> bool {
+    let c = cand_host.trim().trim_matches('.').to_ascii_lowercase();
+    let r = ref_host.trim().trim_matches('.').to_ascii_lowercase();
+    if c.is_empty() || r.is_empty() {
+        return false;
+    }
+    if c == r {
+        return true;
+    }
+    if c.bytes().all(|b| b.is_ascii_digit() || b == b'.') || c.contains(':') {
+        return false;
+    }
+    let cl: Vec<&str> = c.split('.').collect();
+    let rl: Vec<&str> = r.split('.').collect();
+    if cl.len() < 2 || rl.len() < 2 {
+        return false;
+    }
+    let min_labels = if matches!(
+        cl[cl.len() - 2],
+        "co" | "com" | "org" | "net" | "gov" | "edu" | "ac"
+    ) && cl[cl.len() - 1].len() == 2
+    {
+        3usize
+    } else {
+        2usize
+    };
+    if cl.len() < min_labels || rl.len() < min_labels {
+        return false;
+    }
+    cl[cl.len() - min_labels..] == rl[rl.len() - min_labels..]
 }
 
 fn audit_jwt_token_posture(asset: &str, token: &str) -> Vec<String> {
@@ -848,6 +929,7 @@ fn audit_jwt_token_posture(asset: &str, token: &str) -> Vec<String> {
         ));
     }
 
+    let asset_host = extract_host_from_url_rs(asset);
     let iss_host = pay_pairs
         .iter()
         .find(|(k, _)| k == "iss")
@@ -863,8 +945,10 @@ fn audit_jwt_token_posture(asset: &str, token: &str) -> Vec<String> {
         if hk.eq_ignore_ascii_case("jku") || hk.eq_ignore_ascii_case("x5u") {
             let h_low = hv.to_ascii_lowercase();
             let u_host = extract_host_from_url_rs(hv);
-            if h_low.starts_with("http://") || iss_host.is_empty() || !u_host.eq_ignore_ascii_case(iss_host) {
-                let det = format!("{}='{}' (issuer_host='{}')", hk, hv, iss_host);
+            let trusted_iss = !iss_host.is_empty() && is_trusted_same_org_host_rs(u_host, iss_host);
+            let trusted_asset = !asset_host.is_empty() && is_trusted_same_org_host_rs(u_host, asset_host);
+            if !h_low.starts_with("https://") || (!trusted_iss && !trusted_asset) {
+                let det = format!("{}='{}' (issuer_host='{}', asset_host='{}')", hk, hv, iss_host, asset_host);
                 out.push(format!(
                     "{{\"asset\":\"{}\",\"rule\":\"JWT_UNTRUSTED_KEY_URL\",\"cwe\":\"CWE-347\",\"severity\":\"Critical\",\"qod\":95,\"detail\":\"{}\"}}",
                     asset_esc,
