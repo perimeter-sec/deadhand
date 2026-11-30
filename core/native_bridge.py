@@ -361,6 +361,9 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_verify_sca_reachability_json",
                     "spectre_rust_verify_token_checksum_json",
                     "spectre_rust_compute_chokepoint_remediations_json",
+                    "spectre_rust_audit_http_posture_json",
+                    "spectre_rust_audit_open_ports_json",
+                    "spectre_rust_consolidate_js_surface_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -1798,6 +1801,123 @@ def fast_rust_compute_chokepoints(
         "spectre_rust_compute_chokepoint_remediations_json",
         ("\n".join(lines) + "\n").encode("utf-8"),
     )
+    return res if isinstance(res, list) else []
+
+
+def fast_rust_audit_http_posture(http_services: list[dict], mode: str = "HTTP") -> dict:
+    import time as _time
+    if not http_services:
+        return {"findings": [], "jwt_cookies": []}
+    now_ep = str(int(_time.time()))
+    m_up = "TLS" if str(mode or "").upper() == "TLS" else "HTTP"
+    lines: list[str] = []
+    for svc in http_services:
+        if not isinstance(svc, dict):
+            continue
+        url = str(svc.get("url") or "").replace("\t", "").replace("\n", "").strip()
+        if not url:
+            continue
+        sc = str(int(svc.get("status_code") or 0))
+        lines.append(
+            "\t".join([
+                m_up,
+                url,
+                sc,
+                _b64u_col(svc.get("server") or ""),
+                _b64u_col(svc.get("security_headers_json") or "{}"),
+                _b64u_col(svc.get("headers_json") or "{}"),
+                _b64u_col(svc.get("cookies_json") or "[]"),
+                _b64u_col(svc.get("tls_json") or "{}"),
+                now_ep,
+            ])
+        )
+    if not lines:
+        return {"findings": [], "jwt_cookies": []}
+    res = _call_rust_json_fn("spectre_rust_audit_http_posture_json", ("\n".join(lines) + "\n").encode("utf-8"))
+    return res if isinstance(res, dict) else {"findings": [], "jwt_cookies": []}
+
+
+def fast_rust_audit_open_ports(
+    ports: list[dict],
+    domains: list[dict] | None = None,
+    existing_findings: list[dict] | None = None,
+) -> list[dict]:
+    import urllib.parse as _up
+    if not ports:
+        return []
+    lines: list[str] = []
+    for d in domains or []:
+        if isinstance(d, dict):
+            dom = str(d.get("domain") or "").replace("\t", "").replace("\n", "").strip().lower()
+            dip = str(d.get("ip") or "").replace("\t", "").replace("\n", "").strip()
+            if dom and dip:
+                lines.append(f"DOM\t{dom}\t{dip}\t{_b64u_col(d.get('cdn_waf') or '')}")
+    for ex_f in existing_findings or []:
+        if isinstance(ex_f, dict) and str(ex_f.get("agent") or "") == "Agent-2 (Socket-NVT)":
+            a_raw = str(ex_f.get("asset") or "").strip()
+            if a_raw.startswith(("http://", "https://")):
+                pu = _up.urlparse(a_raw)
+                if pu.hostname and pu.port:
+                    lines.append(f"SNVT\t{pu.hostname.lower()}\t{int(pu.port)}")
+            else:
+                cl_a = a_raw[:-4] if a_raw.endswith("/udp") else a_raw
+                if ":" in cl_a:
+                    ah, ap = cl_a.rsplit(":", 1)
+                    if ap.isdigit():
+                        lines.append(f"SNVT\t{ah.strip().lower()}\t{int(ap)}")
+    for pt in ports:
+        if not isinstance(pt, dict):
+            continue
+        pnum = int(pt.get("port") or 0)
+        raw_h = str(pt.get("host") or pt.get("ip") or "").replace("\t", "").replace("\n", "").strip().lower()
+        if not raw_h or pnum <= 0:
+            continue
+        pt_ip = str(pt.get("ip") or "").replace("\t", "").replace("\n", "").strip()
+        proto = str(pt.get("protocol") or "tcp").replace("\t", "").replace("\n", "").strip().lower()
+        lines.append(
+            "\t".join([
+                "PORT",
+                raw_h,
+                pt_ip,
+                str(pnum),
+                proto,
+                _b64u_col(pt.get("service") or ""),
+                _b64u_col(pt.get("version") or ""),
+                _b64u_col(pt.get("banner") or ""),
+            ])
+        )
+    res = _call_rust_json_fn("spectre_rust_audit_open_ports_json", ("\n".join(lines) + "\n").encode("utf-8"))
+    return res if isinstance(res, list) else []
+
+
+def fast_rust_consolidate_js_surface(
+    js_assets: list[dict],
+    existing_findings: list[dict] | None = None,
+) -> list[dict]:
+    import re as _re
+    if not js_assets:
+        return []
+    lines: list[str] = []
+    for ex_f in existing_findings or []:
+        if isinstance(ex_f, dict):
+            cat_l = str(ex_f.get("category") or "").lower()
+            tit_l = str(ex_f.get("title") or "").lower()
+            if "secret" in cat_l or "api key" in tit_l:
+                for tok in _re.findall(r"[A-Za-z0-9_\-]{20,}", str(ex_f.get("evidence") or "")):
+                    lines.append(f"EXSEC\t{tok[:48]}")
+    for js in js_assets:
+        if isinstance(js, dict) and js.get("js_url"):
+            lines.append(
+                "\t".join([
+                    "JS",
+                    _b64u_col(js.get("js_url") or ""),
+                    _b64u_col(js.get("sinks_json") or "[]"),
+                    _b64u_col(js.get("secrets_hints_json") or "[]"),
+                ])
+            )
+    if not lines:
+        return []
+    res = _call_rust_json_fn("spectre_rust_consolidate_js_surface_json", ("\n".join(lines) + "\n").encode("utf-8"))
     return res if isinstance(res, list) else []
 
 

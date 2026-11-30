@@ -1,0 +1,1204 @@
+// SPECTRE v10.0 Rust Native Vulnerability Posture, Port/Data-Store & JS Consolidator Engine (ABI v1000)
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::{HashMap, HashSet};
+use crate::rust_js_sourcemap_extractor::is_vendor_js_asset;
+
+const QOD_ACTIVE: &str = "Confirmed-PoC (QoD: 99%)";
+const QOD_PROTO: &str = "Confirmed-PoC (QoD: 95%)";
+const QOD_HEADER: &str = "High (QoD: 90%)";
+const QOD_SAST: &str = "Static-SAST (QoD: 70%)";
+
+fn json_esc(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn b64u_dec(input: &str) -> String {
+    let s = input.trim();
+    if s.is_empty() || s == "-" {
+        return String::new();
+    }
+    let mut clean = Vec::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b == b'=' || b.is_ascii_whitespace() {
+            continue;
+        }
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            _ => return String::new(),
+        };
+        clean.push(v);
+    }
+    if clean.len() % 4 == 1 {
+        return String::new();
+    }
+    let mut out = Vec::with_capacity((clean.len() * 3) / 4 + 2);
+    let mut i = 0usize;
+    while i + 4 <= clean.len() {
+        let n = ((clean[i] as u32) << 18)
+            | ((clean[i + 1] as u32) << 12)
+            | ((clean[i + 2] as u32) << 6)
+            | (clean[i + 3] as u32);
+        out.push(((n >> 16) & 0xFF) as u8);
+        out.push(((n >> 8) & 0xFF) as u8);
+        out.push((n & 0xFF) as u8);
+        i += 4;
+    }
+    let rem = clean.len() - i;
+    if rem == 2 {
+        let n = ((clean[i] as u32) << 18) | ((clean[i + 1] as u32) << 12);
+        out.push(((n >> 16) & 0xFF) as u8);
+    } else if rem == 3 {
+        let n = ((clean[i] as u32) << 18)
+            | ((clean[i + 1] as u32) << 12)
+            | ((clean[i + 2] as u32) << 6);
+        out.push(((n >> 16) & 0xFF) as u8);
+        out.push(((n >> 8) & 0xFF) as u8);
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+fn read_json_str(bytes: &[u8], start: usize) -> Option<(String, usize)> {
+    if start >= bytes.len() || bytes[start] != b'"' {
+        return None;
+    }
+    let mut i = start + 1;
+    let mut raw = Vec::new();
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'"' {
+            return Some((String::from_utf8_lossy(&raw).into_owned(), i + 1));
+        }
+        if b == b'\\' && i + 1 < bytes.len() {
+            i += 1;
+            match bytes[i] {
+                b'"' => raw.push(b'"'),
+                b'\\' => raw.push(b'\\'),
+                b'/' => raw.push(b'/'),
+                b'n' => raw.push(b'\n'),
+                b'r' => raw.push(b'\r'),
+                b't' => raw.push(b'\t'),
+                other => raw.push(other),
+            }
+            i += 1;
+            continue;
+        }
+        raw.push(b);
+        i += 1;
+    }
+    None
+}
+
+fn parse_flat_json_map(src: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let bytes = src.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            if let Some((key, next_i)) = read_json_str(bytes, i) {
+                i = next_i;
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < bytes.len() && bytes[i] == b':' {
+                    i += 1;
+                    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    if i < bytes.len() {
+                        if bytes[i] == b'"' {
+                            if let Some((val, after_v)) = read_json_str(bytes, i) {
+                                map.insert(key, val);
+                                i = after_v;
+                                continue;
+                            }
+                        } else if bytes[i] == b'{' || bytes[i] == b'[' {
+                            let (open_b, close_b) = if bytes[i] == b'{' { (b'{', b'}') } else { (b'[', b']') };
+                            let mut depth = 1i32;
+                            i += 1;
+                            while i < bytes.len() && depth > 0 {
+                                if bytes[i] == b'"' {
+                                    if let Some((_, sk)) = read_json_str(bytes, i) {
+                                        i = sk;
+                                        continue;
+                                    }
+                                } else if bytes[i] == open_b {
+                                    depth += 1;
+                                } else if bytes[i] == close_b {
+                                    depth -= 1;
+                                }
+                                i += 1;
+                            }
+                            continue;
+                        } else {
+                            let v_start = i;
+                            while i < bytes.len() && !matches!(bytes[i], b',' | b'}' | b']') {
+                                i += 1;
+                            }
+                            let lit = String::from_utf8_lossy(&bytes[v_start..i]).trim().to_string();
+                            if lit != "null" {
+                                map.insert(key, lit);
+                            }
+                            continue;
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        i += 1;
+    }
+    map
+}
+
+fn parse_json_obj_list(src: &str) -> Vec<HashMap<String, String>> {
+    let mut out = Vec::new();
+    let bytes = src.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'{' {
+            let start = i;
+            let mut depth = 1i32;
+            i += 1;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'"' {
+                    if let Some((_, sk)) = read_json_str(bytes, i) {
+                        i = sk;
+                        continue;
+                    }
+                } else if bytes[i] == b'{' {
+                    depth += 1;
+                } else if bytes[i] == b'}' {
+                    depth -= 1;
+                }
+                i += 1;
+            }
+            if depth == 0 {
+                let slice_s = String::from_utf8_lossy(&bytes[start..i]);
+                out.push(parse_flat_json_map(&slice_s));
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn parse_json_str_list(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = src.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            if let Some((s, next_i)) = read_json_str(bytes, i) {
+                if !s.is_empty() {
+                    out.push(s);
+                }
+                i = next_i;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+fn extract_netloc_and_host(url: &str) -> (String, String) {
+    let trimmed = url.trim();
+    let after_scheme = if let Some(idx) = trimmed.find("://") {
+        &trimmed[idx + 3..]
+    } else {
+        trimmed
+    };
+    let netloc = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or(after_scheme)
+        .trim();
+    let host_raw = if netloc.starts_with('[') {
+        netloc.split(']').next().unwrap_or(netloc).trim_start_matches('[')
+    } else {
+        netloc.split(':').next().unwrap_or(netloc)
+    };
+    (netloc.to_string(), host_raw.to_ascii_lowercase())
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let yr = y - if m <= 2 { 1 } else { 0 };
+    let era = if yr >= 0 { yr } else { yr - 399 } / 400;
+    let yoe = yr - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+fn parse_asn1_gmt_epoch(s: &str) -> Option<i64> {
+    let parts: Vec<&str> = s.split_whitespace().collect();
+    if parts.len() < 4 {
+        return None;
+    }
+    let mon = match parts[0] {
+        "Jan" => 1, "Feb" => 2, "Mar" => 3, "Apr" => 4,
+        "May" => 5, "Jun" => 6, "Jul" => 7, "Aug" => 8,
+        "Sep" => 9, "Oct" => 10, "Nov" => 11, "Dec" => 12,
+        _ => return None,
+    };
+    let day = parts[1].parse::<i64>().ok()?;
+    let mut hms = parts[2].split(':');
+    let hh = hms.next()?.parse::<i64>().ok()?;
+    let mm = hms.next()?.parse::<i64>().ok()?;
+    let ss = hms.next()?.parse::<i64>().ok()?;
+    let year = parts[3].parse::<i64>().ok()?;
+    if !(1..=31).contains(&day) || !(0..=23).contains(&hh) || !(0..=59).contains(&mm) || !(0..=60).contains(&ss) {
+        return None;
+    }
+    Some(days_from_civil(year, mon, day) * 86400 + hh * 3600 + mm * 60 + ss)
+}
+
+fn make_finding_json(
+    agent: &str,
+    title: &str,
+    category: &str,
+    severity: &str,
+    cvss: f64,
+    vector: &str,
+    cwe: &str,
+    owasp: &str,
+    asset: &str,
+    evidence: &str,
+    root_cause: &str,
+    remediation: &str,
+    confidence: &str,
+) -> String {
+    format!(
+        concat!(
+            "{{\"agent\":\"{}\",\"title\":\"{}\",\"category\":\"{}\",\"severity\":\"{}\",",
+            "\"cvss\":{:.1},\"vector\":\"{}\",\"cwe\":\"{}\",\"owasp\":\"{}\",\"asset\":\"{}\",",
+            "\"evidence\":\"{}\",\"root_cause\":\"{}\",\"remediation\":\"{}\",\"confidence\":\"{}\"}}"
+        ),
+        json_esc(agent),
+        json_esc(title),
+        json_esc(category),
+        json_esc(severity),
+        cvss,
+        json_esc(vector),
+        json_esc(cwe),
+        json_esc(owasp),
+        json_esc(asset),
+        json_esc(evidence),
+        json_esc(root_cause),
+        json_esc(remediation),
+        json_esc(confidence),
+    )
+}
+
+fn has_major_minor_digits(s: &str) -> bool {
+    let b = s.as_bytes();
+    for i in 1..b.len().saturating_sub(1) {
+        if b[i] == b'.' && b[i - 1].is_ascii_digit() && b[i + 1].is_ascii_digit() {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_b64url_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
+}
+
+fn extract_jwt_token_str(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while i + 20 < bytes.len() {
+        if bytes[i..].starts_with(b"eyJ") && (i == 0 || !is_b64url_char(bytes[i - 1])) {
+            let mut p1 = i + 3;
+            while p1 < bytes.len() && is_b64url_char(bytes[p1]) {
+                p1 += 1;
+            }
+            if p1 - i >= 11 && p1 + 12 <= bytes.len() && bytes[p1] == b'.' && bytes[p1 + 1..].starts_with(b"eyJ") {
+                let mut p2 = p1 + 4;
+                while p2 < bytes.len() && is_b64url_char(bytes[p2]) {
+                    p2 += 1;
+                }
+                if p2 - (p1 + 1) >= 11 && p2 < bytes.len() && bytes[p2] == b'.' {
+                    let mut p3 = p2 + 1;
+                    while p3 < bytes.len() && is_b64url_char(bytes[p3]) {
+                        p3 += 1;
+                    }
+                    return Some(String::from_utf8_lossy(&bytes[i..p3]).into_owned());
+                }
+            }
+            i = p1 + 1;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+struct HttpSvcRow {
+    mode: String,
+    url: String,
+    scode: i32,
+    server: String,
+    sec_json: String,
+    hdr_json: String,
+    cookies_json: String,
+    tls_json: String,
+    now_epoch: i64,
+}
+
+const ANALYTICS_CK_PREFIXES: &[&str] = &[
+    "_ym_", "_ga", "_gid", "_gat", "_fbp", "_fbc", "_gcl_", "__utm", "_pk_",
+    "mp_", "amplitude_", "cf_clearance", "__cf_bm", "intercom-", "_hj", "_clck", "_clsk",
+    "__ddg", "qrator_", "incap_ses_", "visid_incap_", "ak_bmsc", "bm_sz",
+    "cachestatus", "x-cache", "lang", "locale", "theme", "currency", "timezone",
+    "cookie_consent", "cookieconsent",
+];
+
+const CSRF_CK_TOKENS: &[&str] = &[
+    "xsrf-token", "csrftoken", "_csrf", "csrf_token", "csrf-token", "antiforgery",
+];
+
+pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
+    let mut rows: Vec<HttpSvcRow> = Vec::new();
+    for line in tsv.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split('\t').collect();
+        if cols.len() < 9 {
+            continue;
+        }
+        rows.push(HttpSvcRow {
+            mode: cols[0].trim().to_ascii_uppercase(),
+            url: cols[1].trim().to_string(),
+            scode: cols[2].trim().parse::<i32>().unwrap_or(0),
+            server: b64u_dec(cols[3]),
+            sec_json: b64u_dec(cols[4]),
+            hdr_json: b64u_dec(cols[5]),
+            cookies_json: b64u_dec(cols[6]),
+            tls_json: b64u_dec(cols[7]),
+            now_epoch: cols[8].trim().parse::<i64>().unwrap_or(1_764_547_200),
+        });
+    }
+    let mut findings: Vec<String> = Vec::new();
+    let mut jwt_cookies: Vec<String> = Vec::new();
+    if rows.is_empty() {
+        return "{\"findings\":[],\"jwt_cookies\":[]}".to_string();
+    }
+
+    if rows[0].mode == "HTTP" {
+        rows.sort_by_key(|r| {
+            let (_, h) = extract_netloc_and_host(&r.url);
+            if h.starts_with("www.") { 1u8 } else { 0u8 }
+        });
+        let mut seen_hdr_sigs: HashSet<(String, String)> = HashSet::new();
+        let mut missing_items: Vec<(String, Vec<String>)> = Vec::new();
+        let mut srv_disc_items: Vec<(String, String)> = Vec::new();
+        let mut seen_ck: HashSet<String> = HashSet::new();
+
+        for svc in &rows {
+            let sec = parse_flat_json_map(&svc.sec_json);
+            let acao = sec.get("Access-Control-Allow-Origin").cloned().unwrap_or_default();
+            let acac = sec.get("Access-Control-Allow-Credentials").cloned().unwrap_or_default().to_ascii_lowercase();
+            if acao == "*" && acac == "true" {
+                findings.push(make_finding_json(
+                    "Agent-2 (VulnAudit)",
+                    "Critical CORS Misconfiguration (Wildcard + Credentials)",
+                    "CORS / Access Control", "High", 8.1,
+                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+                    "CWE-942", "A05:2021 - Security Misconfiguration", &svc.url,
+                    &format!("Access-Control-Allow-Origin: {} | Allow-Credentials: {}", acao, acac),
+                    "Server barcha tashqi domenlarga autentifikatsiya ma'lumotlari bilan so'rov yuborishga ruxsat bermoqda.",
+                    "Access-Control-Allow-Origin qiymatini faqat ishonchli domenlar oq ro'yxati bilan cheklang.",
+                    QOD_HEADER,
+                ));
+            } else if acao == "*" && seen_hdr_sigs.insert(("cors_star".to_string(), svc.server.clone())) {
+                findings.push(make_finding_json(
+                    "Agent-2 (VulnAudit)",
+                    "Permissive CORS Policy (Access-Control-Allow-Origin: *)",
+                    "Security Misconfiguration", "Low", 3.7,
+                    "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+                    "CWE-942", "A05:2021 - Security Misconfiguration", &svc.url,
+                    "Header: Access-Control-Allow-Origin: *",
+                    "Barcha tashqi originlar uchun javoblarni o'qish ruxsat etilgan.",
+                    "Agar API ommaviy bo'lmasa, ruxsat berilgan originlarni qat'iy belgilang.",
+                    QOD_HEADER,
+                ));
+            }
+            if matches!(svc.scode, 301 | 302 | 303 | 307 | 308) {
+                continue;
+            }
+
+            let mut mh_vec: Vec<String> = Vec::new();
+            for h_req in [
+                "Strict-Transport-Security",
+                "Content-Security-Policy",
+                "X-Frame-Options",
+                "X-Content-Type-Options",
+            ] {
+                if sec.get(h_req).map(|v| v.is_empty()).unwrap_or(true) {
+                    mh_vec.push(h_req.to_string());
+                }
+            }
+            if !mh_vec.is_empty() && seen_hdr_sigs.insert((svc.server.clone(), mh_vec.join(","))) {
+                missing_items.push((svc.url.clone(), mh_vec));
+            }
+
+            let is_https = svc.url.to_ascii_lowercase().starts_with("https://");
+            for ck in parse_json_obj_list(&svc.cookies_json) {
+                let ck_name = ck.get("name").cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "session".to_string());
+                let ck_raw = ck.get("raw").cloned().unwrap_or_default();
+                if let Some(jwt_tok) = extract_jwt_token_str(&ck_raw) {
+                    if seen_ck.insert(format!("jwt:{}", ck_name)) {
+                        jwt_cookies.push(format!(
+                            "{{\"url\":\"{}\",\"name\":\"{}\",\"jwt\":\"{}\"}}",
+                            json_esc(&svc.url), json_esc(&ck_name), json_esc(&jwt_tok)
+                        ));
+                    }
+                }
+                let ck_low = ck_name.to_ascii_lowercase();
+                if ANALYTICS_CK_PREFIXES.iter().any(|pref| ck_low.starts_with(pref)) {
+                    continue;
+                }
+                let is_csrf = CSRF_CK_TOKENS.iter().any(|ct| ck_low.contains(ct));
+                let httponly = ck.get("httponly").map(|v| v.eq_ignore_ascii_case("true") || v == "1").unwrap_or(false);
+                let secure = ck.get("secure").map(|v| v.eq_ignore_ascii_case("true") || v == "1").unwrap_or(false);
+                let needs_flag = if is_csrf {
+                    is_https && !secure
+                } else {
+                    !httponly || (is_https && !secure)
+                };
+                if needs_flag && seen_ck.insert(ck_name.clone()) {
+                    findings.push(make_finding_json(
+                        "Agent-2 (VulnAudit)",
+                        &format!("Insecure Cookie Flags ({})", ck_name),
+                        "Session Management", "Medium", 5.3,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N",
+                        "CWE-614", "A07:2021 - Identification and Authentication Failures", &svc.url,
+                        &format!("Cookie: {}", ck_raw),
+                        "Session cookie'da HttpOnly yoki Secure bayrog'i o'rnatilmagan.",
+                        "Set-Cookie headeriga 'HttpOnly; Secure; SameSite=Strict' atributlarini qo'shing.",
+                        QOD_HEADER,
+                    ));
+                }
+            }
+
+            let srv = svc.server.trim();
+            let srv_low = srv.to_ascii_lowercase();
+            let is_family_only = srv_low == "microsoft-iis/10.0" || srv_low == "microsoft-iis/8.5";
+            if !srv.is_empty() && !is_family_only && has_major_minor_digits(srv)
+                && seen_hdr_sigs.insert(("srv_disc".to_string(), srv.to_string()))
+            {
+                srv_disc_items.push((svc.url.clone(), srv.to_string()));
+            }
+        }
+
+        if !srv_disc_items.is_empty() {
+            let (first_u, first_sv) = &srv_disc_items[0];
+            let (sv_title, sv_ev) = if srv_disc_items.len() == 1 {
+                (
+                    format!("Web Server Version Information Disclosure ({})", first_sv),
+                    format!("Server Header: {}", first_sv),
+                )
+            } else {
+                let parts: Vec<String> = srv_disc_items.iter().take(8).map(|(u_s, s_v)| {
+                    let (nl, _) = extract_netloc_and_host(u_s);
+                    format!("{}: {}", if nl.is_empty() { u_s.as_str() } else { nl.as_str() }, s_v)
+                }).collect();
+                (
+                    format!("Web Server Version Information Disclosure ({} Server Profiles)", srv_disc_items.len()),
+                    parts.join(" | "),
+                )
+            };
+            findings.push(make_finding_json(
+                "Agent-2 (VulnAudit)", &sv_title, "Information Disclosure", "Low", 3.1,
+                "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-200",
+                "A05:2021 - Security Misconfiguration", first_u, &sv_ev,
+                "Veb-server o'zining aniq versiyasini HTTP javob headerida oshkor qilmoqda.",
+                "Nginx da 'server_tokens off;' yoki Apache da 'ServerTokens Prod' sozlamasini yoqing.",
+                QOD_HEADER,
+            ));
+        }
+
+        if !missing_items.is_empty() {
+            let (first_u, first_mh) = &missing_items[0];
+            let (mh_title, mh_ev) = if missing_items.len() == 1 {
+                (
+                    "Missing HTTP Security Hardening Headers".to_string(),
+                    format!("Yetishmayotgan headerlar: {}", first_mh.join(", ")),
+                )
+            } else {
+                let parts: Vec<String> = missing_items.iter().take(6).map(|(u_i, mh_i)| {
+                    let (nl, _) = extract_netloc_and_host(u_i);
+                    format!("{}: {}", if nl.is_empty() { u_i.as_str() } else { nl.as_str() }, mh_i.join(", "))
+                }).collect();
+                (
+                    format!("Missing HTTP Security Hardening Headers ({} Service Profiles)", missing_items.len()),
+                    parts.join(" | "),
+                )
+            };
+            findings.push(make_finding_json(
+                "Agent-2 (VulnAudit)", &mh_title, "Security Misconfiguration", "Low", 3.1,
+                "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:L/A:N", "CWE-693",
+                "A05:2021 - Security Misconfiguration", first_u, &mh_ev,
+                "Veb-server javobida himoya headerlari (CSP, HSTS, XFO, XCTO) sozlanmagan.",
+                "Nginx/Apache yoki ilova darajasida HSTS, CSP, X-Frame-Options: DENY va X-Content-Type-Options: nosniff qo'shing.",
+                QOD_HEADER,
+            ));
+        }
+    } else {
+        audit_tls_mode_rows(&rows, &mut findings);
+    }
+
+    format!(
+        "{{\"findings\":[{}],\"jwt_cookies\":[{}]}}",
+        findings.join(","),
+        jwt_cookies.join(",")
+    )
+}
+
+fn audit_tls_mode_rows(rows: &[HttpSvcRow], findings: &mut Vec<String>) {
+    let mut seen_tls: HashSet<String> = HashSet::new();
+    for svc in rows {
+        let (_, host_k) = extract_netloc_and_host(&svc.url);
+        let host_lbl = if host_k.is_empty() { svc.url.to_ascii_lowercase() } else { host_k };
+        let tls = parse_flat_json_map(&svc.tls_json);
+        let raw_hdrs = parse_flat_json_map(&svc.hdr_json);
+        let mut hdrs: HashMap<String, String> = HashMap::new();
+        for (k, v) in raw_hdrs {
+            hdrs.insert(k.to_ascii_lowercase(), v);
+        }
+        let proto_ver = tls
+            .get("protocol")
+            .or_else(|| tls.get("version"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let cipher_s = tls.get("cipher").map(|s| s.trim().to_string()).unwrap_or_default();
+        let proto_up = proto_ver.to_ascii_uppercase();
+        if matches!(proto_up.as_str(), "SSLV2" | "SSLV3" | "TLSV1" | "TLSV1.0" | "TLSV1.1")
+            && seen_tls.insert(host_lbl.clone())
+        {
+            findings.push(make_finding_json(
+                "Agent-2 (TLS-Audit)",
+                &format!("[CONFIRMED] Deprecated TLS Protocol Negotiated ({})", proto_ver),
+                "Cryptographic Failure", "Medium", 6.5,
+                "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:L/A:N", "CWE-326",
+                "A02:2021 - Cryptographic Failures", &svc.url,
+                &format!("Negotiated TLS Version: {}", proto_ver),
+                "Server eskirgan TLSv1.0/TLSv1.1 yoki SSL protokolini qo'llab-quvvatlamoqda.",
+                "Faqat TLSv1.2 va TLSv1.3 protokollarini qoldiring (`ssl_protocols TLSv1.2 TLSv1.3;`).",
+                QOD_PROTO,
+            ));
+        }
+        let cip_up = cipher_s.to_ascii_uppercase();
+        if !cipher_s.is_empty()
+            && ["RC4", "3DES", "DES-CBC3", "NULL", "EXPORT"].iter().any(|w| cip_up.contains(w))
+            && seen_tls.insert(format!("cip:{}", host_lbl))
+        {
+            findings.push(make_finding_json(
+                "Agent-2 (TLS-Audit)",
+                &format!("[CONFIRMED] Weak TLS Cipher Suite Negotiated ({})", cipher_s),
+                "Cryptographic Failure", "Medium", 5.9,
+                "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-327",
+                "A02:2021 - Cryptographic Failures", &svc.url,
+                &format!("Negotiated Cipher: {} ({})", cipher_s, proto_ver),
+                "TLS seansida kriptografik jihatdan eskirgan RC4/3DES/NULL shifr oilasi tanlandi.",
+                "Serverda faqat AEAD (AES-GCM, ChaCha20-Poly1305) shifrlar to'plamini qoldiring.",
+                QOD_PROTO,
+            ));
+        }
+
+        let acao = hdrs.get("access-control-allow-origin").cloned().unwrap_or_default();
+        let vary = hdrs.get("vary").cloned().unwrap_or_default();
+        if !acao.is_empty() && acao != "*" && !vary.to_ascii_lowercase().contains("origin") {
+            let vary_ev = if vary.is_empty() { "(missing)" } else { vary.as_str() };
+            findings.push(make_finding_json(
+                "Agent-2 (Cache-Audit)",
+                "Dynamic CORS Header Without 'Vary: Origin' Cache Isolation",
+                "Cache & CORS Misconfiguration", "Medium", 5.3,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:L/A:N", "CWE-525",
+                "A05:2021 - Security Misconfiguration", &svc.url,
+                &format!("Access-Control-Allow-Origin: {} | Vary: {}", acao, vary_ev),
+                "Dinamik ACAO sarlavhasi qaytarilganda 'Vary: Origin' ko'rsatilmagan — kesh noto'g'ri Origin javobini saqlab qolishi mumkin.",
+                "Dinamik CORS javoblariga har doim 'Vary: Origin' sarlavhasini qo'shing.",
+                QOD_HEADER,
+            ));
+        }
+        let pna = hdrs.get("access-control-allow-private-network").cloned().unwrap_or_default().to_ascii_lowercase();
+        if pna == "true" && (acao == "*" || acao == "null") && seen_tls.insert(format!("pna:{}", host_lbl)) {
+            findings.push(make_finding_json(
+                "Agent-2 (CORS-PNA)",
+                &format!("Permissive Private Network Access CORS Header ({})", host_lbl),
+                "CORS / Private Network Exposure", "High", 7.1,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", "CWE-942",
+                "A05:2021 - Security Misconfiguration", &svc.url,
+                &format!("Access-Control-Allow-Private-Network: true with ACAO: {}", acao),
+                "Tashqi veb-sahifalarga foydalanuvchi brauzeri orqali lokal/ichki tarmoq resursiga murojaat qilishga ruxsat berilgan.",
+                "`Access-Control-Allow-Private-Network` sarlavhasini faqat aniq ichki korporativ Origin bilan cheklang.",
+                QOD_HEADER,
+            ));
+        }
+        let xfo = hdrs.get("x-frame-options").cloned().unwrap_or_default().to_ascii_uppercase();
+        if xfo.contains("ALLOWALL") && seen_tls.insert(format!("xfo:{}", host_lbl)) {
+            findings.push(make_finding_json(
+                "Agent-2 (Header-Audit)",
+                &format!("Explicitly Disabled Clickjacking Protection (X-Frame-Options: ALLOWALL on {})", host_lbl),
+                "UI Redressing / Clickjacking", "Medium", 4.7,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N", "CWE-1021",
+                "A05:2021 - Security Misconfiguration", &svc.url,
+                &format!("X-Frame-Options: {}", xfo),
+                "Ilova `X-Frame-Options: ALLOWALL` orqali har qanday uchinchi tomon iframe ichida ochilishga ochiq ruxsat bermoqda.",
+                "`X-Frame-Options: SAMEORIGIN` yoki `CSP: frame-ancestors 'self'` o'rnating.",
+                QOD_HEADER,
+            ));
+        }
+        let not_after = tls.get("notAfter").map(|s| s.trim().to_string()).unwrap_or_default();
+        if !not_after.is_empty() && !seen_tls.contains(&format!("exp:{}", host_lbl)) {
+            if let Some(exp_epoch) = parse_asn1_gmt_epoch(&not_after) {
+                let days_rem = (exp_epoch - svc.now_epoch).div_euclid(86400);
+                if days_rem < 0 {
+                    seen_tls.insert(format!("exp:{}", host_lbl));
+                    findings.push(make_finding_json(
+                        "Agent-2 (TLS-Audit)",
+                        &format!("[CONFIRMED] Expired X.509 TLS Certificate ({})", host_lbl),
+                        "Cryptographic / Certificate Misconfiguration", "Medium", 5.3,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N", "CWE-298",
+                        "A02:2021 - Cryptographic Failures", &svc.url,
+                        &format!("Certificate notAfter: {} (expired {} days ago)", not_after, -days_rem),
+                        "Xizmatning X.509 TLS sertifikati amal qilish muddati tugagan.",
+                        "ACME/Certbot avtomatik yangilash xizmatini sozlang va sertifikatni yangilang.",
+                        QOD_PROTO,
+                    ));
+                }
+            }
+        }
+    }
+}
+
+fn trunc_chars(s: &str, max_c: usize) -> String {
+    s.chars().take(max_c).collect()
+}
+
+struct PortInputRow {
+    raw_h: String,
+    pt_ip: String,
+    pnum: i32,
+    proto: String,
+    b_full: String,
+}
+
+pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
+    let mut doms: Vec<(String, String, String)> = Vec::new();
+    let mut socket_nvt_hp: HashSet<(String, i32)> = HashSet::new();
+    let mut ports: Vec<PortInputRow> = Vec::new();
+
+    for line in tsv.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split('\t').collect();
+        match cols[0] {
+            "DOM" if cols.len() >= 4 => {
+                let d = cols[1].trim().to_ascii_lowercase();
+                let ip = cols[2].trim().to_string();
+                let cdn = b64u_dec(cols[3]);
+                if !d.is_empty() && !ip.is_empty() {
+                    doms.push((d, ip, cdn));
+                }
+            }
+            "SNVT" if cols.len() >= 3 => {
+                let h = cols[1].trim().to_ascii_lowercase();
+                let p = cols[2].trim().parse::<i32>().unwrap_or(0);
+                if !h.is_empty() && p > 0 {
+                    socket_nvt_hp.insert((h, p));
+                }
+            }
+            "PORT" if cols.len() >= 8 => {
+                let pnum = cols[3].trim().parse::<i32>().unwrap_or(0);
+                let raw_h = cols[1].trim().to_ascii_lowercase();
+                if raw_h.is_empty() || pnum <= 0 {
+                    continue;
+                }
+                let svc_s = b64u_dec(cols[5]);
+                let ver_s = b64u_dec(cols[6]);
+                let ban_s = b64u_dec(cols[7]);
+                let mut parts: Vec<&str> = Vec::new();
+                if !svc_s.is_empty() { parts.push(&svc_s); }
+                if !ver_s.is_empty() { parts.push(&ver_s); }
+                if !ban_s.is_empty() { parts.push(&ban_s); }
+                ports.push(PortInputRow {
+                    raw_h,
+                    pt_ip: cols[2].trim().to_string(),
+                    pnum,
+                    proto: cols[4].trim().to_ascii_lowercase(),
+                    b_full: parts.join(" ").trim().to_string(),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    doms.sort_by(|a, b| {
+        let wa = if a.0.starts_with("www.") { 1u8 } else { 0u8 };
+        let wb = if b.0.starts_with("www.") { 1u8 } else { 0u8 };
+        (wa, a.0.len(), &a.0).cmp(&(wb, b.0.len(), &b.0))
+    });
+    let mut non_cdn_dom_ip: HashMap<String, String> = HashMap::new();
+    let mut ip_to_primary_dom: HashMap<String, String> = HashMap::new();
+    for (dom, dip, cdn) in doms {
+        ip_to_primary_dom.entry(dip.clone()).or_insert_with(|| dom.clone());
+        if cdn.trim().is_empty() {
+            non_cdn_dom_ip.insert(dom, dip);
+        }
+    }
+
+    let mut findings: Vec<String> = Vec::new();
+    let mut seen_checks: HashSet<(String, String, i32, String)> = HashSet::new();
+    let mut ssh_items: Vec<(String, i32, String, String)> = Vec::new();
+    let mut cleartext_order: Vec<String> = Vec::new();
+    let mut cleartext_by_proto: HashMap<String, Vec<(String, i32, String, String)>> = HashMap::new();
+
+    for pt in &ports {
+        let disp_host = ip_to_primary_dom.get(&pt.raw_h).cloned().unwrap_or_else(|| pt.raw_h.clone());
+        let dedup_k = non_cdn_dom_ip
+            .get(&pt.raw_h)
+            .cloned()
+            .filter(|s| !s.is_empty())
+            .or_else(|| if !pt.pt_ip.is_empty() { Some(pt.pt_ip.clone()) } else { None })
+            .unwrap_or_else(|| disp_host.clone());
+        let b_low = pt.b_full.to_ascii_lowercase();
+        let pnum = pt.pnum;
+        let proto = if pt.proto.is_empty() { "tcp" } else { pt.proto.as_str() };
+
+        if proto == "udp" && pnum == 161 {
+            if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "udp_snmp".to_string())) {
+                findings.push(make_finding_json(
+                    "Agent-2 (ProtocolAudit)",
+                    &format!("Exposed UDP SNMP Management Service ({}:161/udp)", disp_host),
+                    "Network Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                    "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:161/udp", disp_host),
+                    &format!("Port 161/udp open | Info: {}", trunc_chars(&pt.b_full, 160)),
+                    "UDP 161 (SNMP) monitoring xizmati tashqi tarmoq uchun ochiq qoldirilgan.",
+                    "SNMP portini tashqi interfeysdan Firewall orqali yoping va SNMPv3 autentifikatsiyasiga o'ting.",
+                    QOD_PROTO,
+                ));
+            }
+            continue;
+        }
+
+        if pnum == 22 || pnum == 1022 {
+            if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ssh_exposed".to_string())) {
+                ssh_items.push((disp_host.clone(), pnum, proto.to_string(), trunc_chars(&pt.b_full, 120)));
+            }
+            let weak_ssh = [
+                "ssh-1.99", "ssh-1.5", "arcfour", "diffie-hellman-group1-sha1",
+                "diffie-hellman-group14-sha1", "ssh-dss", "3des-cbc", "hmac-md5",
+            ];
+            if weak_ssh.iter().any(|wk| b_low.contains(wk))
+                && seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ssh_weak_algo".to_string()))
+            {
+                findings.push(make_finding_json(
+                    "Agent-2 (ProtocolAudit)",
+                    &format!("[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm ({}:{})", disp_host, pnum),
+                    "Cryptographic Failure", "Medium", 5.9, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                    "CWE-327", "A02:2021 - Cryptographic Failures", &format!("{}:{}", disp_host, pnum),
+                    &format!("SSH Banner / Negotiated Info: {}", trunc_chars(&pt.b_full, 160)),
+                    "SSH xizmatida eskirgan protokol yoki zaif shifrlash algoritmi yoqilgan.",
+                    "sshd_config ichida zamonaviy Curve25519 KEX va ChaCha20-Poly1305 / AES-GCM shifrlarini qoldiring.",
+                    QOD_PROTO,
+                ));
+            }
+            continue;
+        }
+
+        let ds_opt = match pnum {
+            3306 => Some("MySQL"),
+            5432 => Some("PostgreSQL"),
+            6379 => Some("Redis"),
+            11211 => Some("Memcached"),
+            27017 => Some("MongoDB"),
+            9200 => Some("Elasticsearch"),
+            _ => None,
+        };
+        if let Some(ds_name) = ds_opt {
+            if socket_nvt_hp.contains(&(disp_host.clone(), pnum)) || socket_nvt_hp.contains(&(pt.raw_h.clone(), pnum)) {
+                continue;
+            }
+            let unauth_markers = [
+                "redis_version:", "\"cluster_name\"", "stat pid",
+                "mongodb server information", "authentication: disabled",
+            ];
+            if unauth_markers.iter().any(|um| b_low.contains(um)) {
+                if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ds_unauth".to_string())) {
+                    findings.push(make_finding_json(
+                        "Agent-2 (ProtocolAudit)",
+                        &format!("[CONFIRMED] Unauthenticated Backend Data Store Access ({} on {}:{})", ds_name, disp_host, pnum),
+                        "Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+                        "CWE-306", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, pnum),
+                        &format!("Port {}/{} ({}) unauthenticated metadata: {}", pnum, proto, ds_name, trunc_chars(&pt.b_full, 160)),
+                        &format!("{} ma'lumotlar ombori autentifikatsiyasiz tizim ma'lumotlarini qaytarmoqda.", ds_name),
+                        &format!("{} xizmatida kuchli parol/ACL yoqing va portni faqat `127.0.0.1` / ichki VPC ga bog'lang.", ds_name),
+                        QOD_ACTIVE,
+                    ));
+                }
+            } else if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ds_exposed".to_string())) {
+                findings.push(make_finding_json(
+                    "Agent-2 (ProtocolAudit)",
+                    &format!("Exposed Backend Data Store Port ({} on {}:{})", ds_name, disp_host, pnum),
+                    "Database / Cache Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+                    "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, pnum),
+                    &format!("Port {}/{} ({}) open | Banner: {}", pnum, proto, ds_name, trunc_chars(&pt.b_full, 160)),
+                    &format!("{} ma'lumotlar ombori porti tashqi tarmoq interfeysida ochiq qoldirilgan.", ds_name),
+                    &format!("{} xizmatini `127.0.0.1` / ichki VPC ga bog'lang, kuchli autentifikatsiya va TLS yoqing.", ds_name),
+                    QOD_PROTO,
+                ));
+            }
+            continue;
+        }
+
+        if (pnum == 139 || pnum == 445)
+            && (socket_nvt_hp.contains(&(disp_host.clone(), pnum)) || socket_nvt_hp.contains(&(pt.raw_h.clone(), pnum)))
+        {
+            if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "mgmt_smb_exposed".to_string())) {
+                findings.push(make_finding_json(
+                    "Agent-2 (NetworkAudit)",
+                    &format!("Exposed Critical Management / SMB Port ({}:{})", disp_host, pnum),
+                    "Network Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                    "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, pnum),
+                    &format!("Port {}/{} open | Service: {}", pnum, proto, trunc_chars(&pt.b_full, 160)),
+                    "SMB/RDP/VNC boshqaruv porti tashqi internet uchun ochiq qoldirilgan.",
+                    "Ushbu portni tashqi interfeysdan Firewall orqali yoping (faqat VPN orqali ruxsat bering).",
+                    QOD_HEADER,
+                ));
+            }
+            continue;
+        }
+
+        let legacy_proto = match pnum {
+            21 => Some("FTP"),
+            23 => Some("Telnet"),
+            873 => Some("Rsync"),
+            _ => None,
+        };
+        if let Some(pr_name) = legacy_proto {
+            if pnum == 21
+                && (b_low.contains("anonymous ftp login allowed")
+                    || (b_low.contains("ftp-anon") && b_low.contains("allowed"))
+                    || b_low.contains("230 anonymous"))
+                && seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ftp_anon".to_string()))
+            {
+                findings.push(make_finding_json(
+                    "Agent-2 (ProtocolAudit)",
+                    &format!("[CONFIRMED] Anonymous FTP Access Enabled ({}:21)", disp_host),
+                    "Authentication Bypass", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+                    "CWE-287", "A07:2021 - Identification and Authentication Failures", &format!("{}:21", disp_host),
+                    &format!("FTP Banner / NSE: {}", trunc_chars(&pt.b_full, 160)),
+                    "FTP serverda parolsiz anonim kirish (Anonymous Login) yoqib qo'yilgan.",
+                    "FTP konfiguratsiyasida `anonymous_enable=NO` o'rnating va SFTP ga o'ting.",
+                    QOD_ACTIVE,
+                ));
+            }
+            if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "cleartext_legacy".to_string())) {
+                if !cleartext_by_proto.contains_key(pr_name) {
+                    cleartext_order.push(pr_name.to_string());
+                }
+                cleartext_by_proto
+                    .entry(pr_name.to_string())
+                    .or_default()
+                    .push((disp_host.clone(), pnum, proto.to_string(), trunc_chars(&pt.b_full, 140)));
+            }
+        } else if matches!(pnum, 25 | 465 | 587) {
+            if (pnum == 25 || pnum == 587)
+                && (b_low.contains("open relay") || (b_low.contains("vrfy") && b_low.contains("250 ")))
+                && seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "smtp_relay_vrfy".to_string()))
+            {
+                findings.push(make_finding_json(
+                    "Agent-2 (ProtocolAudit)",
+                    &format!("[CONFIRMED] Permissive SMTP VRFY / Relay Configuration ({}:{})", disp_host, pnum),
+                    "SMTP Misconfiguration", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:N",
+                    "CWE-200", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, pnum),
+                    &format!("SMTP Info: {}", trunc_chars(&pt.b_full, 160)),
+                    "Pochta serverida VRFY foydalanuvchi tekshiruvi yoki ochiq relay konfiguratsiyasi aniqlandi.",
+                    "Postfix/Exim da `disable_vrfy_command = yes` va qat'iy `mynetworks` cheklovini o'rnating.",
+                    QOD_PROTO,
+                ));
+            }
+            if (pnum == 25 || pnum == 587)
+                && (b_low.contains("auth plain") || b_low.contains("auth login"))
+                && !b_low.contains("starttls")
+                && seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "smtp_no_starttls".to_string()))
+            {
+                findings.push(make_finding_json(
+                    "Agent-2 (ProtocolAudit)",
+                    &format!("[CONFIRMED] SMTP Cleartext Auth Advertised Without STARTTLS ({}:{})", disp_host, pnum),
+                    "Cleartext Transmission", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                    "CWE-319", "A02:2021 - Cryptographic Failures", &format!("{}:{}", disp_host, pnum),
+                    &format!("SMTP Capabilities: {}", trunc_chars(&pt.b_full, 160)),
+                    "SMTP serveri STARTTLS shifrlashsiz ochiq matnda AUTH PLAIN/LOGIN e'lon qilmoqda.",
+                    "`smtpd_tls_auth_only = yes` sozlamasini yoqing.",
+                    QOD_PROTO,
+                ));
+            }
+        } else if pnum == 53
+            && (b_low.contains("axfr") || b_low.contains("recursion enabled") || b_low.contains("open resolver"))
+            && seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "dns_posture".to_string()))
+        {
+            findings.push(make_finding_json(
+                "Agent-2 (ProtocolAudit)",
+                &format!("[CONFIRMED] Permissive DNS Zone Transfer / Open Recursion ({}:53/{})", disp_host, proto),
+                "DNS Misconfiguration", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                "CWE-200", "A05:2021 - Security Misconfiguration", &format!("{}:53/{}", disp_host, proto),
+                &format!("DNS Service Info: {}", trunc_chars(&pt.b_full, 160)),
+                "DNS xizmatida ochiq rekursiya yoki ruxsatsiz zona uzatish (AXFR) belgisi aniqlandi.",
+                "`allow-recursion` va `allow-transfer` ro'yxatlarini faqat ichki/ikkilamchi serverlar bilan cheklang.",
+                QOD_PROTO,
+            ));
+        } else if matches!(pnum, 137 | 139 | 445 | 3389 | 5900) {
+            if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "mgmt_smb_exposed".to_string())) {
+                findings.push(make_finding_json(
+                    "Agent-2 (NetworkAudit)",
+                    &format!("Exposed Critical Management / SMB Port ({}:{})", disp_host, pnum),
+                    "Network Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                    "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, pnum),
+                    &format!("Port {}/{} open | Service: {}", pnum, proto, trunc_chars(&pt.b_full, 160)),
+                    "SMB/RDP/VNC boshqaruv porti tashqi internet uchun ochiq qoldirilgan.",
+                    "Ushbu portni tashqi interfeysdan Firewall orqali yoping (faqat VPN orqali ruxsat bering).",
+                    QOD_HEADER,
+                ));
+            }
+            let weak_smb = [
+                "signing:false", "message signing enabled but not required", "smbv1", "nt lm 0.12",
+            ];
+            if (pnum == 139 || pnum == 445)
+                && weak_smb.iter().any(|sk| b_low.contains(sk))
+                && seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "smb_signing_weak".to_string()))
+            {
+                findings.push(make_finding_json(
+                    "Agent-2 (ProtocolAudit)",
+                    &format!("[CONFIRMED] SMB Signing Not Required or Legacy SMBv1 ({}:{})", disp_host, pnum),
+                    "Network Protocol Misconfiguration", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+                    "CWE-300", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, pnum),
+                    &format!("SMB Protocol Info: {}", trunc_chars(&pt.b_full, 160)),
+                    "SMB xizmatida raqamli imzo (Signing) majburiy emas yoki eskirgan SMBv1 yoqilgan.",
+                    "`server signing = mandatory` o'rnating va SMBv1 protokolini o'chiring.",
+                    QOD_PROTO,
+                ));
+            }
+        }
+    }
+
+    if ssh_items.len() == 1 {
+        let (dh, pn, pr, bf) = &ssh_items[0];
+        findings.push(make_finding_json(
+            "Agent-2 (NetworkAudit)",
+            &format!("Publicly Exposed SSH Service ({}:{})", dh, pn),
+            "Network Exposure", "Low", 3.7, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+            "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:{}", dh, pn),
+            &format!("Port {}/{} open | Service: {}", pn, pr, bf),
+            "SSH boshqaruv porti tashqi internet uchun ochiq qoldirilgan.",
+            "SSH portini faqat VPN yoki Firewall allowlist uchun oching va PasswordAuthentication ni o'chiring.",
+            QOD_HEADER,
+        ));
+    } else if ssh_items.len() > 1 {
+        let (dh0, pn0, _, bf0) = &ssh_items[0];
+        let hosts_s: Vec<String> = ssh_items.iter().take(10).map(|(dh, pn, _, _)| format!("{}:{}", dh, pn)).collect();
+        findings.push(make_finding_json(
+            "Agent-2 (NetworkAudit)",
+            &format!("Publicly Exposed SSH Service ({} Cluster Hosts)", ssh_items.len()),
+            "Network Exposure", "Low", 3.7, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+            "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:{}", dh0, pn0),
+            &format!("Exposed SSH Hosts ({}): {} | Sample: {}", ssh_items.len(), hosts_s.join(", "), bf0),
+            "Bir nechta serverlarda SSH boshqaruv porti tashqi internet uchun ochiq qoldirilgan.",
+            "SSH portini faqat VPN yoki Bastion Firewall allowlist uchun oching va PasswordAuthentication ni o'chiring.",
+            QOD_HEADER,
+        ));
+    }
+
+    for pr_name in cleartext_order {
+        if let Some(c_items) = cleartext_by_proto.get(&pr_name) {
+            if c_items.is_empty() {
+                continue;
+            }
+            let (dh0, pn0, pr0, bf0) = &c_items[0];
+            let (c_title, c_ev) = if c_items.len() == 1 {
+                (
+                    format!("Cleartext Legacy Service Exposed ({} on {}:{})", pr_name, dh0, pn0),
+                    format!("Port {}/{} ({}) open | Banner: {}", pn0, pr0, pr_name, bf0),
+                )
+            } else {
+                let hosts_s: Vec<String> = c_items.iter().take(10).map(|(dh, pn, _, _)| format!("{}:{}", dh, pn)).collect();
+                (
+                    format!("Cleartext Legacy Service Exposed ({} Across {} Hosts)", pr_name, c_items.len()),
+                    format!("Affected Hosts ({}): {} | Sample Banner: {}", c_items.len(), hosts_s.join(", "), bf0),
+                )
+            };
+            findings.push(make_finding_json(
+                "Agent-2 (ProtocolAudit)", &c_title,
+                "Cleartext Transmission / Network Exposure", "High", 7.5,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-319",
+                "A02:2021 - Cryptographic Failures", &format!("{}:{}", dh0, pn0),
+                &c_ev,
+                &format!("Shifrlanmagan {} protokoli tashqi tarmoq uchun ochiq qoldirilgan.", pr_name),
+                &format!("{} o'rniga SFTP/SSH ishlating va portni tashqi interfeysdan Firewall orqali yoping.", pr_name),
+                QOD_PROTO,
+            ));
+        }
+    }
+
+    format!("[{}]", findings.join(","))
+}
+
+fn extract_long_tokens_48(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-') {
+                i += 1;
+            }
+            if i - start >= 20 {
+                let end = (start + 48).min(i);
+                out.push(String::from_utf8_lossy(&bytes[start..end]).into_owned());
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+pub fn consolidate_js_surface_tsv_json(tsv: &str) -> String {
+    let mut existing_sec: HashSet<String> = HashSet::new();
+    let mut seen_fnames: HashSet<String> = HashSet::new();
+    let mut sink_bundles: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut secret_bundles: Vec<(String, String, Vec<String>)> = Vec::new();
+
+    for line in tsv.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let cols: Vec<&str> = trimmed.split('\t').collect();
+        match cols[0] {
+            "EXSEC" if cols.len() >= 2 => {
+                let t = cols[1].trim();
+                if !t.is_empty() {
+                    existing_sec.insert(t.chars().take(48).collect());
+                }
+            }
+            "JS" if cols.len() >= 4 => {
+                let js_u = b64u_dec(cols[1]);
+                if js_u.is_empty() || is_vendor_js_asset(&js_u) {
+                    continue;
+                }
+                let path_no_q = js_u.split('?').next().unwrap_or(&js_u);
+                let fname = path_no_q.rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(&js_u).to_string();
+                if !seen_fnames.insert(fname.clone()) {
+                    continue;
+                }
+                let sinks = parse_json_str_list(&b64u_dec(cols[2]));
+                let secrets = parse_json_str_list(&b64u_dec(cols[3]));
+                if !sinks.is_empty() {
+                    sink_bundles.push((fname.clone(), js_u.clone(), sinks));
+                }
+                if !secrets.is_empty() {
+                    let novel: Vec<String> = secrets
+                        .into_iter()
+                        .filter(|sc| !extract_long_tokens_48(sc).iter().any(|tk| existing_sec.contains(tk)))
+                        .collect();
+                    if !novel.is_empty() {
+                        secret_bundles.push((fname, js_u, novel));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut findings: Vec<String> = Vec::new();
+    if sink_bundles.len() == 1 {
+        let (fname, js_u, sinks) = &sink_bundles[0];
+        findings.push(make_finding_json(
+            "Agent-2 (JS-Auditor)",
+            &format!("DOM XSS Sink in {}", fname),
+            "Cross-Site Scripting (DOM Review)", "Medium", 6.1,
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", "CWE-79", "A03:2021 - Injection",
+            js_u, &format!("Topilgan xavfli DOM sinklar: {}", sinks.join(", ")),
+            "JavaScript faylda ma'lumotlarni DOM ga xavfsiz tozalashsiz yozishi mumkin bo'lgan metodlar ishlatilgan.",
+            "innerHTML/document.write o'rniga textContent ishlating yoki DOMPurify orqali sanitizatsiya qiling.",
+            QOD_SAST,
+        ));
+    } else if sink_bundles.len() > 1 {
+        let ev_parts: Vec<String> = sink_bundles.iter().take(10).map(|(fn_s, _, sk)| {
+            let sk_top: Vec<&str> = sk.iter().take(4).map(|x| x.as_str()).collect();
+            format!("{} ({})", fn_s, sk_top.join(", "))
+        }).collect();
+        findings.push(make_finding_json(
+            "Agent-2 (JS-Auditor)",
+            &format!("DOM XSS Sinks Identified Across {} JS Bundles", sink_bundles.len()),
+            "Cross-Site Scripting (DOM Review)", "Medium", 6.1,
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", "CWE-79", "A03:2021 - Injection",
+            &sink_bundles[0].1,
+            &format!("Topilgan JS paketlar ({}): {}", sink_bundles.len(), ev_parts.join(" | ")),
+            "Bir nechta JavaScript paketlarda ma'lumotlarni DOM ga xavfsiz tozalashsiz yozishi mumkin bo'lgan metodlar aniqlandi.",
+            "innerHTML/document.write/dangerouslySetInnerHTML o'rniga textContent ishlating yoki DOMPurify orqali sanitizatsiya qiling.",
+            QOD_SAST,
+        ));
+    }
+
+    if secret_bundles.len() == 1 {
+        let (fname, js_u, secrets) = &secret_bundles[0];
+        let sc_top: Vec<&str> = secrets.iter().take(5).map(|x| x.as_str()).collect();
+        findings.push(make_finding_json(
+            "Agent-2 (JS-Auditor)",
+            &format!("Sensitive Config / API Key Pattern in {}", fname),
+            "Sensitive Data Exposure in JS", "Medium", 5.8,
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N", "CWE-312", "A02:2021 - Cryptographic Failures",
+            js_u, &format!("Topilgan kalit/konfiguratsiya satrlari: {}", sc_top.join(", ")),
+            "Mijozga yuklanadigan JS bundle ichida API baseURL, token yoki konfiguratsiya kalitlari aniqlandi.",
+            "JS bundle ichida maxfiy tokenlar yo'qligini tekshiring va ularni backend proksi orqali yashiring.",
+            QOD_SAST,
+        ));
+    } else if secret_bundles.len() > 1 {
+        let ev_parts: Vec<String> = secret_bundles.iter().take(8).map(|(fn_s, _, sc)| {
+            let sc_top: Vec<&str> = sc.iter().take(3).map(|x| x.as_str()).collect();
+            format!("{} ({})", fn_s, sc_top.join(", "))
+        }).collect();
+        findings.push(make_finding_json(
+            "Agent-2 (JS-Auditor)",
+            &format!("Sensitive Config / API Key Patterns Across {} JS Bundles", secret_bundles.len()),
+            "Sensitive Data Exposure in JS", "Medium", 5.8,
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N", "CWE-312", "A02:2021 - Cryptographic Failures",
+            &secret_bundles[0].1,
+            &format!("Topilgan JS paketlar ({}): {}", secret_bundles.len(), ev_parts.join(" | ")),
+            "Mijozga yuklanadigan bir nechta JS bundle ichida API baseURL, token yoki konfiguratsiya kalitlari aniqlandi.",
+            "JS bundle ichida maxfiy tokenlar yo'qligini tekshiring va ularni backend proksi orqali yashiring.",
+            QOD_SAST,
+        ));
+    }
+
+    format!("[{}]", findings.join(","))
+}
+
+
