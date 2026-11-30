@@ -684,6 +684,14 @@ static size_t build_udp_probe_payload(int port, uint8_t* dst) {
         std::memcpy(dst, ike_q, sizeof(ike_q));
         return sizeof(ike_q);
     }
+    if (port == 623) {
+        static const uint8_t ipmi_q[] = {
+            0x06, 0x00, 0xff, 0x06, 0x00, 0x00, 0x11, 0xbe,
+            0x80, 0x00, 0x00, 0x00
+        };
+        std::memcpy(dst, ipmi_q, sizeof(ipmi_q));
+        return sizeof(ipmi_q);
+    }
     if (port == 1900) {
         static const char ssdp_q[] =
             "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\n"

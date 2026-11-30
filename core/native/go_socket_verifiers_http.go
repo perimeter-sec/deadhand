@@ -1,4 +1,5 @@
-// SPECTRE Native Go 50-Port Verifier (Part 3: HTTP/HTTPS Cluster, DB & Registry Endpoints)
+// SPECTRE Native Go 64-Port Verifier (Part 3: HTTP/HTTPS Cluster, DB & Registry Endpoints)
+// SPDX-License-Identifier: Apache-2.0
 package main
 
 import (
@@ -15,7 +16,7 @@ func probeHttpClusterEndpointsGo(host string, disp string, port int, cp int, tms
 	switch port {
 	case 9200:
 		for _, sch := range []string{"http", "https"} {
-			code, _, body, err := httpSocketProbeGo(sch, host, cp, "GET", "/", tms)
+			code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/", tms)
 			if err == nil && code == 200 && strings.Contains(body, `"cluster_name"`) && strings.Contains(body, `"version"`) {
 				var obj map[string]any
 				_ = json.Unmarshal([]byte(body), &obj)
@@ -35,7 +36,7 @@ func probeHttpClusterEndpointsGo(host string, disp string, port int, cp int, tms
 			}
 		}
 	case 9100:
-		code, _, body, err := httpSocketProbeGo("http", host, cp, "GET", "/metrics", tms)
+		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/metrics", tms)
 		if err == nil && code == 200 && (strings.Contains(body, "node_uname_info") || strings.Contains(body, "process_cpu_seconds_total") || strings.Contains(body, "go_goroutines")) {
 			return makeFindingGo(disp, 9100, "prometheus-node-exporter", "Node Exporter", "Prometheus /metrics 200",
 				fmt.Sprintf("[CONFIRMED] Exposed Prometheus Node Exporter Metrics (%s)", ap),
@@ -49,7 +50,7 @@ func probeHttpClusterEndpointsGo(host string, disp string, port int, cp int, tms
 		if port == 2376 {
 			sch = "https"
 		}
-		code, _, body, err := httpSocketProbeGo(sch, host, cp, "GET", "/version", tms)
+		code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/version", tms)
 		if err == nil && code == 200 && strings.Contains(body, `"ApiVersion"`) && strings.Contains(body, `"Version"`) {
 			return makeFindingGo(disp, port, "docker", "Docker Engine", truncStrGo(body, 160),
 				fmt.Sprintf("[CONFIRMED] Unauthenticated Docker Daemon API Exposure (%s)", ap),
@@ -64,7 +65,7 @@ func probeHttpClusterEndpointsGo(host string, disp string, port int, cp int, tms
 		if port == 10250 {
 			ep = "/pods"
 		}
-		code, _, body, err := httpSocketProbeGo("https", host, cp, "GET", ep, tms)
+		code, _, body, err := httpSocketProbeSniGo("https", host, disp, cp, "GET", ep, tms)
 		if err == nil && port == 10250 && code == 200 && strings.Contains(body, `"items"`) && strings.Contains(body, `"metadata"`) {
 			return makeFindingGo(disp, 10250, "kubelet", "Kubernetes Kubelet", "Kubelet /pods 200",
 				fmt.Sprintf("[CONFIRMED] Unauthenticated Kubernetes Kubelet API (%s)", ap),
@@ -77,7 +78,7 @@ func probeHttpClusterEndpointsGo(host string, disp string, port int, cp int, tms
 			return &SocketProbeResult{Host: disp, Port: 6443, Service: "kubernetes-api", Version: "Kubernetes API", Banner: truncStrGo(body, 140)}
 		}
 	case 2379:
-		code, _, body, err := httpSocketProbeGo("http", host, cp, "GET", "/version", tms)
+		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/version", tms)
 		if err == nil && code == 200 && strings.Contains(body, `"etcdserver"`) {
 			return makeFindingGo(disp, 2379, "etcd", "etcd", truncStrGo(body, 140),
 				fmt.Sprintf("[CONFIRMED] Unauthenticated etcd Cluster Endpoint (%s)", ap),
@@ -87,7 +88,7 @@ func probeHttpClusterEndpointsGo(host string, disp string, port int, cp int, tms
 				"`--client-cert-auth=true` yoqing va 2379-portni control-plane tugunlariga cheklang.", 99)
 		}
 	case 8500:
-		code, _, body, err := httpSocketProbeGo("http", host, cp, "GET", "/v1/agent/self", tms)
+		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/v1/agent/self", tms)
 		if err == nil && code == 200 && strings.Contains(body, `"Config"`) && strings.Contains(body, `"Datacenter"`) {
 			return makeFindingGo(disp, 8500, "consul", "HashiCorp Consul", "Consul /v1/agent/self 200",
 				fmt.Sprintf("[CONFIRMED] Unauthenticated HashiCorp Consul Agent API (%s)", ap),
@@ -104,7 +105,7 @@ func probeHttpTsdbAndMgmtGo(host string, disp string, port int, cp int, tms int)
 	ap := fmt.Sprintf("%s:%d", disp, port)
 	switch port {
 	case 15672:
-		code, _, body, err := httpSocketProbeGo("http", host, cp, "GET", "/api/overview", tms)
+		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/api/overview", tms)
 		if err == nil && code == 200 && strings.Contains(body, `"rabbitmq_version"`) {
 			return makeFindingGo(disp, 15672, "rabbitmq-mgmt", "RabbitMQ", truncStrGo(body, 140),
 				fmt.Sprintf("[CONFIRMED] Unauthenticated RabbitMQ Management API (%s)", ap),
@@ -114,7 +115,7 @@ func probeHttpTsdbAndMgmtGo(host string, disp string, port int, cp int, tms int)
 				"15672-portni ichki tarmoqqa cheklang va guest kirishini o'chiring.", 99)
 		}
 	case 8086:
-		code, hdr, body, err := httpSocketProbeGo("http", host, cp, "GET", "/query?q=SHOW+DATABASES", tms)
+		code, hdr, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/query?q=SHOW+DATABASES", tms)
 		if err == nil {
 			iv := hdr.Get("X-Influxdb-Version")
 			if code == 200 && strings.Contains(body, `"results"`) && strings.Contains(body, `"databases"`) {
@@ -130,7 +131,7 @@ func probeHttpTsdbAndMgmtGo(host string, disp string, port int, cp int, tms int)
 			}
 		}
 	case 8123:
-		code, hdr, body, err := httpSocketProbeGo("http", host, cp, "GET", "/?query=SELECT%20version()", tms)
+		code, hdr, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/?query=SELECT%20version()", tms)
 		if err == nil && code == 200 && hdr.Get("X-Clickhouse-Summary") != "" && reChVer.MatchString(strings.TrimSpace(body)) {
 			cv := truncStrGo(body, 24)
 			return makeFindingGo(disp, 8123, "clickhouse", "ClickHouse "+cv, "ClickHouse "+cv,
@@ -141,7 +142,7 @@ func probeHttpTsdbAndMgmtGo(host string, disp string, port int, cp int, tms int)
 				"`users.xml` da `default` foydalanuvchiga parol va IP cheklovi o'rnating.", 99)
 		}
 	case 5000:
-		code, _, body, err := httpSocketProbeGo("http", host, cp, "GET", "/v2/_catalog", tms)
+		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/v2/_catalog", tms)
 		if err == nil && code == 200 && strings.Contains(body, `"repositories"`) {
 			return makeFindingGo(disp, 5000, "docker-registry", "Docker Distribution v2", "Registry /v2/_catalog 200",
 				fmt.Sprintf("[CONFIRMED] Unauthenticated Private Docker Registry v2 Catalog (%s)", ap),
@@ -150,21 +151,39 @@ func probeHttpTsdbAndMgmtGo(host string, disp string, port int, cp int, tms int)
 				"Shaxsiy Docker obrazlar reestri autentifikatsiyasiz `/v2/_catalog` ro'yxatini ochiq bermoqda.",
 				"Docker Registry uchun token/htpasswd autentifikatsiya va TLS yoqing.", 99)
 		}
-	case 5985:
-		code, hdr, body, err := httpSocketProbeGo("http", host, cp, "POST", "/wsman", tms)
+	case 5985, 5986:
+		sch := "http"
+		svcLbl := "WinRM HTTP"
+		if port == 5986 {
+			sch = "https"
+			svcLbl = "WinRM HTTPS"
+		}
+		code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "POST", "/wsman", tms)
 		if err == nil {
 			wa := hdr.Get("WWW-Authenticate")
-			if (code == 401 && strings.Contains(strings.ToLower(wa), "basic")) || (code == 200 && strings.Contains(strings.ToLower(body), "wsman")) {
-				return makeFindingGo(disp, 5985, "wsman", "WinRM HTTP", "WinRM /wsman",
+			waLow := strings.ToLower(wa)
+			if port == 5985 && ((code == 401 && strings.Contains(waLow, "basic")) || (code == 200 && strings.Contains(strings.ToLower(body), "wsman"))) {
+				return makeFindingGo(disp, 5985, "wsman", svcLbl, "WinRM /wsman",
 					fmt.Sprintf("[CONFIRMED] Cleartext WinRM Management Service Exposure (%s)", ap),
 					"Remote Management Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
 					"CWE-319", "A02:2021 - Cryptographic Failures", ap, fmt.Sprintf("HTTP %d /wsman | Auth: %s", code, truncStrGo(wa, 60)),
 					"WinRM (`:5985`) shifrlanmagan HTTP orqali Basic autentifikatsiya yoki ochiq kirishga ruxsat bermoqda.",
 					"WinRM HTTPS (`:5986`) ga o'ting va `AllowUnencrypted=false` o'rnating.", 95)
 			}
+			if port == 5986 && code == 401 && strings.Contains(waLow, "basic") {
+				return makeFindingGo(disp, 5986, "wsmans", svcLbl, "WinRM HTTPS Basic",
+					fmt.Sprintf("[CONFIRMED] WinRM HTTPS Advertises Weak Basic Authentication (%s)", ap),
+					"Remote Management Posture", "Medium", 5.9, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+					"CWE-522", "A07:2021 - Identification and Authentication Failures", ap, "WWW-Authenticate: "+truncStrGo(wa, 80),
+					"WinRM HTTPS xizmatida Kerberos/Negotiate o'rniga oddiy parolli Basic autentifikatsiya yoqilgan.",
+					"WinRM service Auth Basic=false qilib o'chiring va Kerberos/Certificate autentifikatsiyasini qoldiring.", 92)
+			}
+			if code == 401 || code == 405 || (code == 200 && strings.Contains(strings.ToLower(body), "wsman")) {
+				return &SocketProbeResult{Host: disp, Port: port, Service: "wsman", Version: svcLbl, Banner: truncStrGo(wa, 80)}
+			}
 		}
 	case 50070:
-		code, _, body, err := httpSocketProbeGo("http", host, cp, "GET", "/jmx?qry=Hadoop:service=NameNode,name=NameNodeInfo", tms)
+		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/jmx?qry=Hadoop:service=NameNode,name=NameNodeInfo", tms)
 		if err == nil && code == 200 && (strings.Contains(body, "NameNodeInfo") || strings.Contains(body, "ClusterId")) {
 			return makeFindingGo(disp, 50070, "hadoop-namenode", "Apache Hadoop NameNode", "NameNode /jmx 200",
 				fmt.Sprintf("[CONFIRMED] Unauthenticated Apache Hadoop NameNode JMX Console (%s)", ap),
@@ -174,5 +193,5 @@ func probeHttpTsdbAndMgmtGo(host string, disp string, port int, cp int, tms int)
 				"`hadoop.security.authentication=kerberos` sozlamasini yoqing.", 99)
 		}
 	}
-	return nil
+	return probeAdAndCloudNativeSocketsGo(host, disp, port, cp, tms)
 }

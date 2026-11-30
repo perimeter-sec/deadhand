@@ -80,12 +80,22 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             return f"openssl s_client -connect {shlex.quote(hp)} -servername {shlex.quote(safe_h)} </dev/null"
         return f"curl -i -s -k -m 8 -- {q_url}"
 
-    if ":" in asset and not asset.startswith("/") and "/" not in asset:
-        host_p, port_p = asset.rsplit(":", 1)
+    if ":" in asset and not asset.startswith("/") and (asset.endswith("/udp") or "/" not in asset):
+        clean_a = asset[:-4] if asset.endswith("/udp") else asset
+        is_udp_a = asset.endswith("/udp")
+        host_p, port_p = clean_a.rsplit(":", 1)
         if port_p.isdigit() and " " not in host_p:
             qh = shlex.quote(host_p.lstrip("-") or "target")
+            if is_udp_a and port_p == "161":
+                return f"snmpget -v2c -c public -t 2 -r 1 {qh} 1.3.6.1.2.1.1.1.0"
+            if is_udp_a:
+                return f"nc -u -vz -w 2 -- {qh} {port_p}"
             if port_p == "6379":
                 return f"printf 'INFO server\\r\\nQUIT\\r\\n' | nc -w 3 -- {qh} 6379"
+            if port_p in ("445", "139"):
+                return f"smbclient -N -L //{qh} -p {port_p}"
+            if port_p in ("389", "3268"):
+                return f"ldapsearch -x -H ldap://{qh}:{port_p} -b '' -s base namingContexts"
             if port_p in ("22", "1022"):
                 return f"ssh -vvv -o BatchMode=yes -o ConnectTimeout=4 -p {port_p} -- {qh} 2>&1 | grep -i kex"
             return f"nc -vz -w 3 -- {qh} {port_p}"
@@ -180,7 +190,19 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "  allowPrivilegeEscalation: false\n"
             "  capabilities: { drop: [\"ALL\"] }"
         )
-    if cwe in ("CWE-319", "CWE-326", "CWE-327", "CWE-295") or "tls" in title:
+    if cwe == "CWE-300" or "smb signing" in title:
+        return (
+            "# Enforce Mandatory SMBv3 Signing & Disable Legacy SMBv1:\n"
+            "Set-SmbServerConfiguration -RequireSecuritySignature $true -EnableSMB1Protocol $false -Force\n"
+            "# Samba smb.conf: server signing = mandatory | server min protocol = SMB2_10"
+        )
+    if cwe == "CWE-406" or "monlist" in title or "memcached" in title and "udp" in title:
+        return (
+            "# Disable Unauthenticated UDP Reflection / Amplification Listeners:\n"
+            "# Memcached: -U 0 -l 127.0.0.1\n"
+            "# NTP ntp.conf: disable monitor\nrestrict default kod nomodify notrap nopeer noquery"
+        )
+    if cwe in ("CWE-319", "CWE-326", "CWE-327", "CWE-295", "CWE-522") or "tls" in title:
         return (
             "ssl_protocols TLSv1.2 TLSv1.3;\n"
             "add_header Strict-Transport-Security \"max-age=63072000; includeSubDomains; preload\" always;"

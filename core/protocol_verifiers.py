@@ -19,11 +19,15 @@ from typing import Any
 from core.plugin_runner import QoD
 
 SUPPORTED_ACTIVE_PORTS = {
-    21, 22, 25, 110, 143, 389, 587, 636, 873, 1022, 1080, 1099, 1433, 1521, 1883,
-    2049, 2181, 2375, 2376, 2379, 3306, 3389, 4222, 5000, 5005, 5060, 5432, 5672,
-    5900, 5985, 6379, 6380, 6443, 7001, 8086, 8123, 8500, 8883, 9000, 9042, 9092,
-    9100, 9200, 10050, 10250, 11211, 15672, 27017, 50070, 61616,
+    21, 22, 25, 88, 110, 135, 139, 143, 389, 445, 502, 587, 636, 873, 1022,
+    1080, 1099, 1433, 1521, 1883, 2049, 2181, 2375, 2376, 2379, 3268, 3269,
+    3306, 3389, 4222, 5000, 5005, 5060, 5432, 5672, 5900, 5984, 5985, 5986,
+    6379, 6380, 6443, 7001, 7687, 8081, 8086, 8123, 8200, 8500, 8883, 9000,
+    9042, 9092, 9100, 9200, 10050, 10250, 11211, 15672, 19530, 27017, 50051,
+    50070, 61616,
 }
+
+SUPPORTED_UDP_PORTS = {53, 123, 161, 623, 1900, 11211}
 
 
 def parse_ssh_kexinit_packet(raw_stream: bytes) -> dict[str, list[str]]:
@@ -557,8 +561,12 @@ def _probe_kafka_amqp_tsdb(
 def _probe_enterprise_rpc_and_mgmt(
     db: Any, http_engine: Any, project_id: int, connect_target: str, target_ip: str, disp_host: str, port: int, connect_port: int | None = None
 ) -> int:
-    hits = 0
+    from core.native_bridge import fast_go_probe_sockets
     cp = connect_port or port
+    go_res = fast_go_probe_sockets(connect_target, disp_host, [(port, cp)], timeout_ms=2200)
+    if go_res is not None:
+        return _store_go_socket_items(db, project_id, disp_host, target_ip, "tcp", go_res, {})
+    hits = 0
     if port == 110:
         out = _tcp_exchange(connect_target, cp, [b"CAPA\r\n", b"QUIT\r\n"], timeout=2.5, read_initial=True)
         up = out.upper()
@@ -692,8 +700,12 @@ def _probe_enterprise_rpc_and_mgmt(
 def _probe_middleware_and_infra_v7(
     db: Any, http_engine: Any, project_id: int, connect_target: str, target_ip: str, disp_host: str, port: int, connect_port: int | None = None
 ) -> int:
-    hits = 0
+    from core.native_bridge import fast_go_probe_sockets
     cp = connect_port or port
+    go_res = fast_go_probe_sockets(connect_target, disp_host, [(port, cp)], timeout_ms=2200)
+    if go_res is not None:
+        return _store_go_socket_items(db, project_id, disp_host, target_ip, "tcp", go_res, {})
+    hits = 0
     if port == 1080:
         with socket.create_connection((connect_target, cp), timeout=2.5) as s_sk:
             s_sk.settimeout(2.2)
@@ -958,6 +970,49 @@ def _probe_single_port(
     return hits
 
 
+def _store_go_socket_items(
+    db: Any,
+    project_id: int,
+    disp_host: str,
+    target_ip: str,
+    proto: str,
+    items: list[dict[str, Any]],
+    ev_map: dict[int, str],
+) -> int:
+    hits = 0
+    for item in items:
+        p_num = int(item.get("port") or 0)
+        svc = str(item.get("service") or "")
+        ver = str(item.get("version") or "")
+        bnr = str(item.get("banner") or "")
+        if svc and (ver or bnr) and not ev_map.get(p_num):
+            db.upsert_port(project_id, disp_host, p_num, proto, ip=target_ip, service=svc, version=ver, banner=bnr, source="socket_nvt")
+        if item.get("has_finding"):
+            sfx = "/udp" if proto == "udp" else ""
+            db.upsert_finding(
+                project_id,
+                "Agent-2 (Socket-NVT)",
+                str(item.get("title") or f"[CONFIRMED] Socket Service Exposure ({disp_host}:{p_num}{sfx})"),
+                str(item.get("category") or "Protocol Exposure"),
+                str(item.get("severity") or "High"),
+                float(item.get("cvss") or 7.5),
+                str(item.get("vector") or ""),
+                str(item.get("cwe") or "CWE-306"),
+                str(item.get("owasp") or "A05:2021 - Security Misconfiguration"),
+                str(item.get("asset") or f"{disp_host}:{p_num}{sfx}"),
+                str(item.get("evidence") or bnr),
+                str(item.get("description") or ""),
+                str(item.get("remediation") or ""),
+                confidence=(
+                    QoD.ACTIVE_VERIFIED
+                    if int(item.get("confidence") or 99) >= 99
+                    else QoD.PROTOCOL_VERIFIED
+                ),
+            )
+            hits += 1
+    return hits
+
+
 def run_active_protocol_verifiers(
     db: Any,
     http_engine: Any,
@@ -983,78 +1038,69 @@ def run_active_protocol_verifiers(
                 ip_to_primary_dom.setdefault(dip, dom)
                 non_cdn_dom_ip[dom] = dip
 
-    tasks: list[tuple[str, str, int, str]] = []
-    seen_targets: set[tuple[str, int]] = set()
+    tcp_tasks: list[tuple[str, str, int, str]] = []
+    udp_tasks: list[tuple[str, str, int, str]] = []
+    seen_targets: set[tuple[str, str, int]] = set()
     for pt in (ports or []):
-        if str(pt.get("protocol") or "tcp").lower() != "tcp":
-            continue
+        proto = str(pt.get("protocol") or "tcp").lower()
         pnum = int(pt.get("port") or 0)
-        if pnum not in SUPPORTED_ACTIVE_PORTS:
+        if proto == "tcp":
+            if pnum not in SUPPORTED_ACTIVE_PORTS:
+                continue
+        elif proto == "udp":
+            if pnum not in SUPPORTED_UDP_PORTS:
+                continue
+        else:
             continue
         raw_h = str(pt.get("host") or pt.get("ip") or "").strip().lower()
         pt_ip = str(pt.get("ip") or "").strip() or non_cdn_dom_ip.get(raw_h, "")
         if pt_ip and pt_ip in cdn_ips and pt_ip not in ip_to_primary_dom:
             continue
         dedup_k = pt_ip or raw_h
-        if not dedup_k or (dedup_k, pnum) in seen_targets:
+        if not dedup_k or (proto, dedup_k, pnum) in seen_targets:
             continue
-        seen_targets.add((dedup_k, pnum))
+        seen_targets.add((proto, dedup_k, pnum))
         if raw_h and raw_h in non_cdn_dom_ip and not raw_h.startswith("www."):
             disp_h = raw_h
         else:
             disp_h = ip_to_primary_dom.get(dedup_k, raw_h or dedup_k)
-        tasks.append((pt_ip, disp_h, pnum, str(pt.get("version") or "").strip()))
+        row_t = (pt_ip, disp_h, pnum, str(pt.get("version") or "").strip())
+        if proto == "udp":
+            udp_tasks.append(row_t)
+        else:
+            tcp_tasks.append(row_t)
 
-    if not tasks:
+    if not tcp_tasks and not udp_tasks:
         return 0
 
-    from core.native_bridge import fast_go_probe_sockets
-
-    by_host: dict[tuple[str, str], list[tuple[int, str]]] = {}
-    for tip, dh, pn, ev in tasks[:32]:
-        conn_h = tip or dh
-        by_host.setdefault((conn_h, dh), []).append((pn, ev))
+    from core.native_bridge import fast_go_probe_sockets, fast_go_probe_udp_sockets
 
     total_hits = 0
     go_handled = True
-    for (conn_h, dh), p_list in by_host.items():
+    by_tcp_host: dict[tuple[str, str], list[tuple[int, str]]] = {}
+    for tip, dh, pn, ev in tcp_tasks[:48]:
+        by_tcp_host.setdefault((tip or dh, dh), []).append((pn, ev))
+
+    for (conn_h, dh), p_list in by_tcp_host.items():
         go_res = fast_go_probe_sockets(conn_h, dh, [(pn, pn) for pn, _ in p_list], timeout_ms=2500)
         if go_res is None:
             go_handled = False
             break
         ev_map = {pn: ev for pn, ev in p_list}
-        tip_val = conn_h if conn_h != dh else ""
-        for item in go_res:
-            p_num = int(item.get("port") or 0)
-            svc = str(item.get("service") or "")
-            ver = str(item.get("version") or "")
-            bnr = str(item.get("banner") or "")
-            if svc and (ver or bnr) and not ev_map.get(p_num):
-                db.upsert_port(project_id, dh, p_num, "tcp", ip=tip_val, service=svc, version=ver, banner=bnr, source="socket_nvt")
-            if item.get("has_finding"):
-                db.upsert_finding(
-                    project_id,
-                    "Agent-2 (Socket-NVT)",
-                    str(item.get("title") or f"[CONFIRMED] Socket Service Exposure ({dh}:{p_num})"),
-                    str(item.get("category") or "Protocol Exposure"),
-                    str(item.get("severity") or "High"),
-                    float(item.get("cvss") or 7.5),
-                    str(item.get("vector") or ""),
-                    str(item.get("cwe") or "CWE-306"),
-                    str(item.get("owasp") or "A05:2021 - Security Misconfiguration"),
-                    str(item.get("asset") or f"{dh}:{p_num}"),
-                    str(item.get("evidence") or bnr),
-                    str(item.get("description") or ""),
-                    str(item.get("remediation") or ""),
-                    confidence=(
-                        QoD.ACTIVE_VERIFIED
-                        if int(item.get("confidence") or 99) >= 99
-                        else QoD.PROTOCOL_VERIFIED
-                    ),
-                )
-                total_hits += 1
+        total_hits += _store_go_socket_items(db, project_id, dh, conn_h if conn_h != dh else "", "tcp", go_res, ev_map)
 
-    if not go_handled:
+    by_udp_host: dict[tuple[str, str], list[tuple[int, str]]] = {}
+    for tip, dh, pn, ev in udp_tasks[:24]:
+        by_udp_host.setdefault((tip or dh, dh), []).append((pn, ev))
+
+    for (conn_h, dh), u_list in by_udp_host.items():
+        u_res = fast_go_probe_udp_sockets(conn_h, dh, [(pn, pn) for pn, _ in u_list], timeout_ms=1600)
+        if u_res:
+            ev_map = {pn: ev for pn, ev in u_list}
+            total_hits += _store_go_socket_items(db, project_id, dh, conn_h if conn_h != dh else "", "udp", u_res, ev_map)
+
+    tasks = tcp_tasks
+    if not go_handled and tasks:
         import threading as _threading
         non_simult_ports = frozenset({21, 22, 25, 110, 143, 389, 445, 587, 636, 1022, 1433, 1521, 3306, 3389, 5432, 5900, 5985})
         host_locks: dict[str, _threading.Lock] = {}

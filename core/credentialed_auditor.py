@@ -106,6 +106,135 @@ def parse_sshd_posture(config_text: str) -> list[tuple[str, str, float, str, str
     return issues
 
 
+def _resolve_ssh_binary() -> str | None:
+    found = shutil.which("ssh")
+    if found:
+        return found
+    for cand in ("/usr/bin/ssh", "/bin/ssh", "/usr/local/bin/ssh"):
+        if Path(cand).is_file():
+            return cand
+    return None
+
+
+def _is_kernel_pkg_name(pkg_or_prod: str) -> bool:
+    low = (pkg_or_prod or "").strip().lower()
+    return low.startswith(("linux-image", "linux-headers", "linux-modules", "kernel", "linux_kernel"))
+
+
+def _store_cis_fs_findings(
+    db: Any,
+    project_id: int,
+    host_label: str,
+    asset_uri: str,
+    shadow_world_read: bool,
+    passwd_world_write: bool,
+    docker_sock_open: bool,
+    risky_suid_bins: list[str] | None,
+) -> int:
+    cnt = 0
+    if shadow_world_read:
+        db.upsert_finding(
+            project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] World-Readable /etc/shadow Password Hash File ({host_label})",
+            "CIS File Permission Audit", "Critical", 9.3, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:H/I:L/A:N",
+            "CWE-732", "A05:2021 - Security Misconfiguration", asset_uri,
+            "File mode on /etc/shadow grants o+r world read access",
+            "`/etc/shadow` parol xeshlari fayli oddiy tizim foydalanuvchilari uchun o'qishga ochiq qoldirilgan.",
+            "`chmod 0640 /etc/shadow && chown root:shadow /etc/shadow` buyrug'ini bajaring.",
+            confidence=QoD.ACTIVE_VERIFIED,
+        )
+        cnt += 1
+    if passwd_world_write:
+        db.upsert_finding(
+            project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] World-Writable /etc/passwd System Account File ({host_label})",
+            "CIS File Permission Audit", "Critical", 9.8, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H",
+            "CWE-732", "A05:2021 - Security Misconfiguration", asset_uri,
+            "File mode on /etc/passwd grants o+w world write access",
+            "`/etc/passwd` tizim hisoblari fayli barcha foydalanuvchilar tomonidan o'zgartirilishi mumkin.",
+            "`chmod 0644 /etc/passwd && chown root:root /etc/passwd` buyrug'ini bajaring.",
+            confidence=QoD.ACTIVE_VERIFIED,
+        )
+        cnt += 1
+    if docker_sock_open:
+        db.upsert_finding(
+            project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] World-Accessible /var/run/docker.sock Root Escalation Socket ({host_label})",
+            "Container / Local Privilege Escalation", "Critical", 9.6, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H",
+            "CWE-250", "A05:2021 - Security Misconfiguration", asset_uri,
+            "/var/run/docker.sock has world read/write permissions",
+            "Docker UNIX soketiga barcha lokal foydalanuvchilar uchun ruxsat berilgan (root huquqini olish xavfi).",
+            "`chmod 0660 /var/run/docker.sock && chown root:docker /var/run/docker.sock` o'rnating.",
+            confidence=QoD.ACTIVE_VERIFIED,
+        )
+        cnt += 1
+    if risky_suid_bins:
+        db.upsert_finding(
+            project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] Non-Standard SUID Bit on Interpreter / Utility ({host_label})",
+            "CIS SUID Privilege Escalation Audit", "High", 8.4, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
+            "CWE-250", "A05:2021 - Security Misconfiguration", asset_uri,
+            f"SUID binaries: {', '.join(risky_suid_bins[:8])}",
+            "Interpretator yoki tizim utilitasida SUID biti yoqilgan bo'lib, imtiyozlarni root darajasigacha oshirishga imkon beradi.",
+            "`chmod u-s <binary>` orqali keraksiz SUID bitlarini olib tashlang.",
+            confidence=QoD.ACTIVE_VERIFIED,
+        )
+        cnt += 1
+    return cnt
+
+
+def run_local_or_rootfs_lsc_audit(
+    db: Any,
+    project_id: int,
+    root_prefix: str = "/",
+    host_label: str = "localhost",
+    log_fn: Any = None,
+) -> int:
+    from core.native_bridge import fast_go_collect_local_lsc
+    snap = fast_go_collect_local_lsc(root_prefix)
+    if not snap or int(snap.get("abi") or 0) < 1000:
+        return 0
+    asset_uri = f"ssh://{host_label}:22"
+    uname_s = str(snap.get("kernel_version") or "")[:80]
+    os_rel = str(snap.get("os_release") or "")
+    sshd_txt = str(snap.get("sshd_config") or "")
+    pkgs_txt = str(snap.get("packages_text") or "")
+    livepatch_on = bool(snap.get("livepatch_active"))
+    pretty_m = re.search(r'PRETTY_NAME="?([^"\n]+)"?', os_rel)
+    os_name = pretty_m.group(1) if pretty_m else (uname_s or "Linux")
+    db.log_task(project_id, "SPECTRE-Intel", "ssh_lsc_baseline", "COMPLETED", host_label, f"OS: {os_name} | Kernel: {uname_s}")
+    written = _store_cis_fs_findings(
+        db, project_id, host_label, asset_uri,
+        bool(snap.get("shadow_world_read")),
+        bool(snap.get("passwd_world_write")),
+        bool(snap.get("docker_sock_open")),
+        list(snap.get("risky_suid_bins") or []),
+    )
+    for title, sev, cvss, cwe, rem in parse_sshd_posture(sshd_txt):
+        db.upsert_finding(
+            project_id, "Agent-2 (Credentialed-SSH)", f"{title} ({host_label})",
+            "CIS Benchmark / Local Security Check", sev, cvss,
+            "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", cwe,
+            "A05:2021 - Security Misconfiguration", asset_uri,
+            f"Native Go CIS sshd_config audit on {host_label} ({os_name})",
+            "Lokal sshd_config tekshiruvi xavfsizlik me'yorlariga zid sozlamani aniqladi.",
+            rem, confidence=QoD.ACTIVE_VERIFIED,
+        )
+        written += 1
+    distro_hits, covered_prods = evaluate_distro_lsc_inventory(f"{os_name}\n{os_rel}", pkgs_txt, include_intel_db=True)
+    for d_adv in distro_hits:
+        if livepatch_on and (_is_kernel_pkg_name(str(d_adv.get("pkg") or "")) or _is_kernel_pkg_name(str(d_adv.get("product") or ""))):
+            continue
+        db.upsert_finding(
+            project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] {d_adv['title']} ({host_label}) [{d_adv['cve']}]",
+            "Authenticated Package Audit (LSC)", d_adv["severity"], float(d_adv["cvss"]), d_adv["vector"],
+            d_adv["cwe"], d_adv["owasp"], asset_uri,
+            f"Distro LSC revision check: {d_adv['pkg']} {d_adv['installed_version']} < {d_adv['fixed']} | {d_adv.get('cpe23', '')}",
+            "Distro paket reviziyasi xavfsizlik yangilanishidan eski ekanligi aniq tasdiqlandi.",
+            d_adv["remediation"], confidence=QoD.ACTIVE_VERIFIED,
+        )
+        written += 1
+    if log_fn:
+        log_fn(f"  [CREDENTIALED-LSC] {host_label} ({os_name}) Pure-Go tekshirildi -> {written} ta CIS/paket topilmasi.")
+    return written
+
+
 def run_credentialed_ssh_audit(
     db: Any,
     project_id: int,
@@ -113,8 +242,17 @@ def run_credentialed_ssh_audit(
     log_fn: Any,
     ssh_key: str = "",
 ) -> int:
-    ssh_bin = shutil.which("ssh")
-    if not ssh_bin or not ssh_target:
+    raw_tgt = (ssh_target or "").strip()
+    if not raw_tgt:
+        return 0
+    if raw_tgt.lower() in ("local", "localhost:local"):
+        return run_local_or_rootfs_lsc_audit(db, project_id, "/", "localhost", log_fn=log_fn)
+    if raw_tgt.startswith("rootfs://"):
+        rf_path = raw_tgt[len("rootfs://") :].strip() or "/"
+        return run_local_or_rootfs_lsc_audit(db, project_id, rf_path, "rootfs-audit", log_fn=log_fn)
+
+    ssh_bin = _resolve_ssh_binary()
+    if not ssh_bin:
         return 0
 
     parsed_t = _parse_ssh_target_strict(ssh_target)
@@ -138,18 +276,17 @@ def run_credentialed_ssh_audit(
         cmd.extend(["-i", str(key_pf)])
     remote_probe = (
         "uname -sr; echo '===OS==='; (cat /etc/os-release 2>/dev/null || cat /usr/lib/os-release 2>/dev/null) | head -n 14; "
+        "echo '===LP==='; (ls -A /sys/kernel/livepatch 2>/dev/null; canonical-livepatch status 2>/dev/null | head -n 4; kpatch list 2>/dev/null | head -n 4); "
+        "echo '===PERM==='; stat -c '%n:%a' /etc/shadow /etc/passwd /var/run/docker.sock 2>/dev/null; "
         "echo '===SSHD==='; grep -hEv '^[[:space:]]*(#|$)' /etc/ssh/sshd_config.d/*.conf /etc/ssh/sshd_config 2>/dev/null; "
-        "echo '===PKGS==='; dpkg-query -W -f='${Package} ${Version}\\n' 2>/dev/null | "
-        "grep -Ei '^(openssh-server|sudo|libc6|nginx|apache2|mysql-server|mariadb-server|postgresql|redis-server|php|exim4|postfix|squid|bind9|dnsmasq|curl|openssl)' || "
-        "rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\\n' 2>/dev/null | "
-        "grep -Ei '^(openssh-server|sudo|glibc|nginx|httpd|mariadb-server|postgresql-server|redis|php|postfix|squid|bind|dnsmasq|curl|openssl)' || "
-        "apk info -v 2>/dev/null | sed -E 's/-([0-9]+\\.[0-9]+.*)/ \\1/' | "
-        "grep -Ei '^(openssh|sudo|musl|nginx|apache2|mariadb|postgresql|redis|php|postfix|squid|bind|dnsmasq|curl|openssl)'"
+        "echo '===PKGS==='; (dpkg-query -W -f='${Package} ${Version}\\n' 2>/dev/null || "
+        "rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\\n' 2>/dev/null || "
+        "apk info -v 2>/dev/null | sed -E 's/-([0-9]+\\.[0-9]+.*)/ \\1/') | head -n 4500"
     )
     cmd.extend(["--", dest_arg, remote_probe])
 
     try:
-        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=12)
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=14)
     except Exception:
         return 0
     if proc.returncode != 0 or not proc.stdout:
@@ -160,12 +297,20 @@ def run_credentialed_ssh_audit(
     parts_os = out.split("===OS===")
     uname_s = parts_os[0].strip()[:80]
     rest1 = parts_os[1] if len(parts_os) > 1 else ""
-    os_rel, rest2 = (rest1.split("===SSHD===", 1) + [""])[:2]
+    os_rel, rest_lp = (rest1.split("===LP===", 1) + [""])[:2]
+    lp_txt, rest_perm = (rest_lp.split("===PERM===", 1) + [""])[:2]
+    perm_txt, rest2 = (rest_perm.split("===SSHD===", 1) + [""])[:2]
     sshd_txt, pkgs_txt = (rest2.split("===PKGS===", 1) + [""])[:2]
+
+    livepatch_on = bool(lp_txt.strip()) or any(k in uname_s.lower() for k in ("kpatch", "ksplice", "livepatch"))
+    sh_read = any(ln.startswith("/etc/shadow:") and int(ln.rsplit(":", 1)[1][-1:], 8) >= 4 for ln in perm_txt.splitlines() if ":" in ln and ln.rsplit(":", 1)[1].isdigit())
+    pw_write = any(ln.startswith("/etc/passwd:") and (int(ln.rsplit(":", 1)[1][-1:], 8) & 2) != 0 for ln in perm_txt.splitlines() if ":" in ln and ln.rsplit(":", 1)[1].isdigit())
+    dk_open = any(ln.startswith("/var/run/docker.sock:") and (int(ln.rsplit(":", 1)[1][-1:], 8) & 6) != 0 for ln in perm_txt.splitlines() if ":" in ln and ln.rsplit(":", 1)[1].isdigit())
 
     pretty_m = re.search(r'PRETTY_NAME="?([^"\n]+)"?', os_rel)
     os_name = pretty_m.group(1) if pretty_m else uname_s
     db.log_task(project_id, "SPECTRE-Intel", "ssh_lsc_baseline", "COMPLETED", host_part, f"OS: {os_name} | Kernel: {uname_s}")
+    written += _store_cis_fs_findings(db, project_id, host_part, f"ssh://{host_part}:{port_num}", sh_read, pw_write, dk_open, None)
 
     for title, sev, cvss, cwe, rem in parse_sshd_posture(sshd_txt):
         db.upsert_finding(
@@ -181,6 +326,8 @@ def run_credentialed_ssh_audit(
 
     distro_hits, covered_prods = evaluate_distro_lsc_inventory(f"{os_name}\n{os_rel}", pkgs_txt, include_intel_db=True)
     for d_adv in distro_hits:
+        if livepatch_on and (_is_kernel_pkg_name(str(d_adv.get("pkg") or "")) or _is_kernel_pkg_name(str(d_adv.get("product") or ""))):
+            continue
         db.upsert_finding(
             project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] {d_adv['title']} ({host_part}) [{d_adv['cve']}]",
             "Authenticated Package Audit (LSC)", d_adv["severity"], float(d_adv["cvss"]), d_adv["vector"],

@@ -939,6 +939,62 @@ def fast_go_probe_sockets(
     return None
 
 
+def fast_go_probe_udp_sockets(
+    host: str,
+    disp_host: str,
+    port_specs: list[tuple[int, int]],
+    timeout_ms: int = 1600,
+) -> list[dict] | None:
+    import json as _json
+    gobin = get_go_indexer_bin()
+    if gobin is None or not host or not port_specs:
+        return None
+    spec_str = ",".join(f"{lp}:{cp}" if lp != cp else str(lp) for lp, cp in port_specs)
+    try:
+        proc = subprocess.run(
+            [
+                str(gobin),
+                "-probe-host", str(host),
+                "-disp-host", str(disp_host or host),
+                "-probe-udp", spec_str,
+                "-timeout-ms", str(int(timeout_ms)),
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=max(6, int(timeout_ms / 1000) * 4),
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            parsed = _json.loads(proc.stdout.strip())
+            return parsed if isinstance(parsed, list) else []
+        if proc.returncode == 0:
+            return []
+    except Exception:
+        return None
+    return None
+
+
+def fast_go_collect_local_lsc(root_prefix: str = "/") -> dict:
+    import json as _json
+    gobin = get_go_indexer_bin()
+    if gobin is None:
+        return {}
+    try:
+        proc = subprocess.run(
+            [str(gobin), "-collect-local-lsc", str(root_prefix or "/")],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            parsed = _json.loads(proc.stdout.strip())
+            return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+    return {}
+
+
 def fast_go_run_yaml_plugins(
     base_url: str,
     plugins_dir: str,

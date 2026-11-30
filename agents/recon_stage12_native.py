@@ -393,12 +393,12 @@ def run_native_cpp_and_go_stage2_ports(
 
     for ip_s in (live_ips or target_ips)[:16]:
         host_lbl = ip_to_host.get(ip_s, ip_s)
-        udp_hits = fast_udp_service_probe(ip_s, [53, 123, 137, 161, 500, 1900, 5353, 11211], timeout_ms=420)
+        udp_hits = fast_udp_service_probe(ip_s, [53, 123, 137, 161, 500, 623, 1900, 5353, 11211], timeout_ms=420)
         if udp_hits and host_lbl == ip_s:
             agent.db.upsert_domain(project_id, ip_s, ip=ip_s, source="cpp_cidr_live")
         for u_port, u_bytes in sorted(udp_hits.items()):
             total_open += 1
-            u_svc = {53: "dns", 123: "ntp", 137: "netbios-ns", 161: "snmp", 500: "isakmp-ikev2", 1900: "ssdp", 5353: "mdns", 11211: "memcached-udp"}.get(u_port, "udp-open")
+            u_svc = {53: "dns", 123: "ntp", 137: "netbios-ns", 161: "snmp", 500: "isakmp-ikev2", 623: "asf-rmcp", 1900: "ssdp", 5353: "mdns", 11211: "memcached-udp"}.get(u_port, "udp-open")
             u_txt = "".join(chr(b) if 32 <= b < 127 else " " for b in u_bytes[:120]).strip()
             agent.db.upsert_port(project_id, host_lbl, u_port, "udp", ip=ip_s, service=u_svc, banner=u_txt[:100], source="cpp_udp_v10")
             if u_port == 161 and len(u_bytes) > 28 and b"public" in u_bytes and b"\xa2" in u_bytes and not any(t in u_bytes for t in (b"\x80\x00", b"\x81\x00", b"\x82\x00")):
@@ -419,14 +419,14 @@ def run_native_cpp_and_go_stage2_ports(
         non_web_specs = [(p, p) for p in sorted(tcp_open_set) if p not in (80, 443)]
         if non_web_specs:
             go_sock_finds = fast_go_probe_sockets(ip_s, host_lbl, non_web_specs[:32], timeout_ms=1500)
-            for gf in go_sock_finds:
+            for gf in (go_sock_finds or []):
                 p_val = int(gf.get("port") or 0)
                 if p_val > 0:
                     agent.db.upsert_port(
                         project_id, host_lbl, p_val, "tcp", ip=ip_s,
-                        service=str(gf.get("category") or "socket-verified")[:40],
-                        version=str(gf.get("title") or "")[:80],
-                        banner=str(gf.get("evidence") or "")[:140],
+                        service=str(gf.get("service") or gf.get("category") or "socket-verified")[:40],
+                        version=str(gf.get("version") or gf.get("title") or "")[:80],
+                        banner=str(gf.get("banner") or gf.get("evidence") or "")[:140],
                         source="go_socket_v10",
                     )
     return total_open

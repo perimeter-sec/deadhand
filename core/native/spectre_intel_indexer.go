@@ -136,6 +136,8 @@ func main() {
 	dispHost := flag.String("disp-host", "", "Optional display hostname for socket findings")
 	probePort := flag.Int("probe-port", 0, "Optional single port for Go socket verifier")
 	probePorts := flag.String("probe-ports", "", "Comma-separated port or logical:connect specs")
+	probeUdpPorts := flag.String("probe-udp", "", "Comma-separated UDP port or logical:connect specs")
+	collectLocalLsc := flag.String("collect-local-lsc", "", "Root prefix (e.g. '/') for standalone pure-Go Linux CIS & dpkg/apk LSC collector")
 	timeoutMs := flag.Int("timeout-ms", 2400, "Socket/HTTP timeout in milliseconds")
 	syncFeeds := flag.String("sync-feeds", "", "Stream OSV + Clean-Room advisories into TSV path")
 	syncEcos := flag.String("ecosystems", "npm,PyPI,Go,Maven,Packagist,RubyGems,crates.io,NuGet,Pub,Hex,Debian,Ubuntu,Alpine,AlmaLinux,Rocky Linux,Wolfi,Bitnami,Linux,GitHub Actions", "OSV ecosystems to sync")
@@ -291,6 +293,19 @@ func main() {
 	}
 	if *lookupPsl != "" {
 		fmt.Println(LookupPslBinaryGo(*lookupPsl))
+		return
+	}
+	if *collectLocalLsc != "" {
+		snap := CollectLocalLscSnapshotGo(*collectLocalLsc)
+		b, _ := json.Marshal(snap)
+		fmt.Println(string(b))
+		return
+	}
+	if *probeHost != "" && *probeUdpPorts != "" {
+		uSpecs := parseSocketSpecsFlagGo(*probeUdpPorts, 0)
+		uRes := ProbeUdpPortsConcurrentGo(*probeHost, *dispHost, uSpecs, *timeoutMs)
+		b, _ := json.Marshal(uRes)
+		fmt.Println(string(b))
 		return
 	}
 	if *probeHost != "" && (*probePort > 0 || *probePorts != "") {

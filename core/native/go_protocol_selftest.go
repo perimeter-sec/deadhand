@@ -369,6 +369,79 @@ func runOsvCveNormalizerCheckGo() (bool, string) {
 	return false, fmt.Sprintf("osv normalizer mismatch cid=%s rows=%d", cid, len(rows))
 }
 
+func runSmb2SigningLoopbackCheckGo() (bool, string) {
+	serveSmb := func(secMode uint16) int {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return 0
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		go func() {
+			defer ln.Close()
+			for i := 0; i < 2; i++ {
+				conn, aerr := ln.Accept()
+				if aerr != nil {
+					return
+				}
+				_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+				buf := make([]byte, 256)
+				n, _ := conn.Read(buf)
+				if n >= 8 && bytes.Contains(buf[:n], []byte{0xfe, 'S', 'M', 'B'}) {
+					smb := make([]byte, 72)
+					copy(smb[0:4], []byte{0xfe, 'S', 'M', 'B'})
+					binary.LittleEndian.PutUint16(smb[4:6], 64)
+					binary.LittleEndian.PutUint16(smb[64:66], 65)
+					binary.LittleEndian.PutUint16(smb[66:68], secMode)
+					binary.LittleEndian.PutUint16(smb[68:70], 0x0311)
+					nbt := make([]byte, 4+len(smb))
+					binary.BigEndian.PutUint32(nbt[0:4], uint32(len(smb)))
+					copy(nbt[4:], smb)
+					_, _ = conn.Write(nbt)
+				}
+				_ = conn.Close()
+			}
+		}()
+		return port
+	}
+	pWeak := serveSmb(0x0001) // Signing enabled, NOT required
+	pHard := serveSmb(0x0003) // Signing enabled AND required
+	rWeak := ProbeSingleSocketPortEx("127.0.0.1", "dc01.corp.local", 445, pWeak, 1200)
+	rHard := ProbeSingleSocketPortEx("127.0.0.1", "dc02.corp.local", 445, pHard, 1200)
+	if rWeak != nil && rWeak.HasFinding && rWeak.CWE == "CWE-300" && rHard != nil && !rHard.HasFinding {
+		return true, "SMBv3.1.1 SigningNotRequired->CWE-300 + SigningRequired->0FP"
+	}
+	return false, "smb2 signing check mismatch"
+}
+
+func runUdpSnmpAndSniRaceCheckGo() (bool, string) {
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer pc.Close()
+	uPort := pc.LocalAddr().(*net.UDPAddr).Port
+	go func() {
+		_ = pc.SetDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, 256)
+		n, addr, rerr := pc.ReadFrom(buf)
+		if rerr == nil && n > 10 && bytes.Contains(buf[:n], []byte("public")) {
+			resp := []byte{
+				0x30, 0x22, 0x02, 0x01, 0x01, 0x04, 0x06, 'p', 'u', 'b', 'l', 'i', 'c',
+				0xa2, 0x15, 0x02, 0x04, 0x53, 0x50, 0x01, 0x61, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00,
+				0x30, 0x07, 0x04, 0x05, 'L', 'i', 'n', 'u', 'x',
+			}
+			_, _ = pc.WriteTo(resp, addr)
+		}
+	}()
+	uHits := ProbeUdpPortsConcurrentGo("127.0.0.1", "sw01.corp.local", []SocketProbeSpec{{LogicalPort: 161, ConnectPort: uPort}}, 1200)
+	sniA := resolveTlsServerNameForProbeGo("127.0.0.1", "alpha.corp.local")
+	sniB := resolveTlsServerNameForProbeGo("127.0.0.1", "beta.corp.local")
+	if len(uHits) == 1 && uHits[0].HasFinding && uHits[0].CWE == "CWE-798" && sniA == "alpha.corp.local" && sniB == "beta.corp.local" {
+		return true, "UDP SNMPv2c public + stateless per-call SNI OK"
+	}
+	return false, "udp snmp or sni isolation mismatch"
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -386,6 +459,8 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"cloud_iam_posture", runCloudPostureCheckGo},
 		{"rfc9112_http_framing", runHttpFramingCheckGo},
 		{"osv_cve_cvss31_normalizer", runOsvCveNormalizerCheckGo},
+		{"smb2_signing_posture", runSmb2SigningLoopbackCheckGo},
+		{"udp_snmp_and_sni_isolation", runUdpSnmpAndSniRaceCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

@@ -1,4 +1,5 @@
-// SPECTRE Native Go 50-Port Verifier (Part 4: Brokers, Middleware, RPC & Concurrent Dispatcher)
+// SPECTRE Native Go 64-Port Verifier (Part 4: Brokers, Middleware, RPC & Concurrent Dispatcher)
+// SPDX-License-Identifier: Apache-2.0
 package main
 
 import (
@@ -15,7 +16,7 @@ func probeBrokersAndRpcGo(host string, disp string, port int, cp int, tms int) *
 	ap := fmt.Sprintf("%s:%d", disp, port)
 	switch port {
 	case 1883, 8883:
-		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{[]byte("\x10\x10\x00\x04MQTT\x04\x02\x00\x1e\x00\x04spct")}, tms, false, port == 8883)
+		raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("\x10\x10\x00\x04MQTT\x04\x02\x00\x1e\x00\x04spct")}, tms, false, port == 8883)
 		if err == nil && len(raw) >= 4 && raw[0] == 0x20 && raw[1] == 0x02 {
 			svc := "mqtt"
 			if port == 8883 {
@@ -287,7 +288,6 @@ func ProbeSingleSocketPortEx(host string, dispHost string, logicalPort int, conn
 	if dispHost == "" {
 		dispHost = host
 	}
-	setDefaultSniHostGo(dispHost)
 	if timeoutMs <= 0 {
 		timeoutMs = 2400
 	}
@@ -296,7 +296,7 @@ func ProbeSingleSocketPortEx(host string, dispHost string, logicalPort int, conn
 
 func isNonSimultPortGo(port int) bool {
 	switch port {
-	case 21, 22, 25, 110, 143, 389, 445, 587, 636, 1022, 1433, 1521, 3306, 3389, 5432, 5900, 5985:
+	case 21, 22, 25, 88, 110, 135, 139, 143, 389, 445, 587, 636, 1022, 1433, 1521, 3268, 3269, 3306, 3389, 5432, 5900, 5985, 5986:
 		return true
 	}
 	return false

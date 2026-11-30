@@ -1,4 +1,5 @@
-// SPECTRE Native Go 50-Port Concurrent Active Socket Protocol Verifier (Part 1: Core + DB/Mail/SSH/LDAP/VNC)
+// SPECTRE Native Go 64-Port Concurrent Active Socket Protocol Verifier (Part 1: Core + DB/Mail/SSH/LDAP/VNC)
+// SPDX-License-Identifier: Apache-2.0
 package main
 
 import (
@@ -12,7 +13,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -44,37 +44,36 @@ type SocketProbeResult struct {
 }
 
 var SupportedSocketPorts = []int{
-	21, 22, 25, 110, 143, 389, 587, 636, 873, 1022, 1080, 1099, 1433, 1521, 1883,
-	2049, 2181, 2375, 2376, 2379, 3306, 3389, 4222, 5000, 5005, 5060, 5432, 5672,
-	5900, 5985, 6379, 6380, 6443, 7001, 8086, 8123, 8500, 8883, 9000, 9042, 9092,
-	9100, 9200, 10050, 10250, 11211, 15672, 27017, 50070, 61616,
+	21, 22, 25, 88, 110, 135, 139, 143, 389, 445, 502, 587, 636, 873, 1022,
+	1080, 1099, 1433, 1521, 1883, 2049, 2181, 2375, 2376, 2379, 3268, 3269,
+	3306, 3389, 4222, 5000, 5005, 5060, 5432, 5672, 5900, 5984, 5985, 5986,
+	6379, 6380, 6443, 7001, 7687, 8081, 8086, 8123, 8200, 8500, 8883, 9000,
+	9042, 9092, 9100, 9200, 10050, 10250, 11211, 15672, 19530, 27017, 50051,
+	50070, 61616,
 }
 
-var defaultSniHostGo atomic.Value
+var SupportedUdpPorts = []int{
+	53, 123, 161, 623, 1900, 11211,
+}
 
-func setDefaultSniHostGo(disp string) {
-	d := strings.TrimSpace(disp)
+func resolveTlsServerNameForProbeGo(host string, dispHost string) string {
+	d := strings.TrimSpace(dispHost)
 	if d != "" && net.ParseIP(d) == nil {
-		defaultSniHostGo.Store(d)
+		return d
 	}
-}
-
-func resolveTlsServerNameGo(host string) string {
-	if host != "" && net.ParseIP(host) == nil {
-		return host
-	}
-	if v, ok := defaultSniHostGo.Load().(string); ok && v != "" && net.ParseIP(v) == nil {
-		return v
+	h := strings.TrimSpace(host)
+	if h != "" && net.ParseIP(h) == nil {
+		return h
 	}
 	return ""
 }
 
-func dialSocketGo(host string, port int, timeoutMs int, useTLS bool) (net.Conn, error) {
+func dialSocketSniGo(host string, dispHost string, port int, timeoutMs int, useTLS bool) (net.Conn, error) {
 	dur := time.Duration(timeoutMs) * time.Millisecond
 	d := net.Dialer{Timeout: dur}
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	if useTLS {
-		cfg := &tls.Config{InsecureSkipVerify: true, ServerName: resolveTlsServerNameGo(host)}
+		cfg := &tls.Config{InsecureSkipVerify: true, ServerName: resolveTlsServerNameForProbeGo(host, dispHost)}
 		conn, err := tls.DialWithDialer(&d, "tcp", addr, cfg)
 		if err != nil {
 			return nil, err
@@ -90,8 +89,12 @@ func dialSocketGo(host string, port int, timeoutMs int, useTLS bool) (net.Conn, 
 	return conn, nil
 }
 
-func tcpExchangeMultiGo(host string, port int, payloads [][]byte, timeoutMs int, readInit bool, useTLS bool) ([]byte, error) {
-	conn, err := dialSocketGo(host, port, timeoutMs, useTLS)
+func dialSocketGo(host string, port int, timeoutMs int, useTLS bool) (net.Conn, error) {
+	return dialSocketSniGo(host, host, port, timeoutMs, useTLS)
+}
+
+func tcpExchangeMultiSniGo(host string, dispHost string, port int, payloads [][]byte, timeoutMs int, readInit bool, useTLS bool) ([]byte, error) {
+	conn, err := dialSocketSniGo(host, dispHost, port, timeoutMs, useTLS)
 	if err != nil {
 		return nil, err
 	}
@@ -122,6 +125,10 @@ func tcpExchangeMultiGo(host string, port int, payloads [][]byte, timeoutMs int,
 	return bytes.Join(chunks, []byte("\n")), nil
 }
 
+func tcpExchangeMultiGo(host string, port int, payloads [][]byte, timeoutMs int, readInit bool, useTLS bool) ([]byte, error) {
+	return tcpExchangeMultiSniGo(host, host, port, payloads, timeoutMs, readInit, useTLS)
+}
+
 func normalizeHttpHostHeaderGo(sni string, scheme string, port int) string {
 	if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
 		return sni
@@ -129,9 +136,9 @@ func normalizeHttpHostHeaderGo(sni string, scheme string, port int) string {
 	return net.JoinHostPort(sni, strconv.Itoa(port))
 }
 
-func httpSocketProbeGo(scheme string, host string, port int, method string, path string, timeoutMs int) (int, http.Header, string, error) {
+func httpSocketProbeSniGo(scheme string, host string, dispHost string, port int, method string, path string, timeoutMs int) (int, http.Header, string, error) {
 	dur := time.Duration(timeoutMs) * time.Millisecond
-	sni := resolveTlsServerNameGo(host)
+	sni := resolveTlsServerNameForProbeGo(host, dispHost)
 	tr := &http.Transport{
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, ServerName: sni},
 		DisableKeepAlives: true,
@@ -155,7 +162,7 @@ func httpSocketProbeGo(scheme string, host string, port int, method string, path
 	if sni != "" && sni != host {
 		req.Host = normalizeHttpHostHeaderGo(sni, scheme, port)
 	}
-	req.Header.Set("User-Agent", "SPECTRE-Audit/9.5")
+	req.Header.Set("User-Agent", "SPECTRE-Audit/10.0")
 	resp, err := cli.Do(req)
 	if err != nil {
 		return 0, nil, "", err
@@ -259,7 +266,7 @@ func probeDbMailSshLdapGo(host string, disp string, port int, cp int, tms int) *
 	ap := fmt.Sprintf("%s:%d", disp, port)
 	switch port {
 	case 6379, 6380:
-		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{[]byte("PING\r\n"), []byte("INFO server\r\n")}, tms, false, port == 6380)
+		raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("PING\r\n"), []byte("INFO server\r\n")}, tms, false, port == 6380)
 		if err == nil && (bytes.Contains(raw, []byte("+PONG")) || bytes.Contains(raw, []byte("redis_version:"))) {
 			ver := "Redis"
 			if m := reRedisVer.FindStringSubmatch(string(raw)); len(m) > 1 {

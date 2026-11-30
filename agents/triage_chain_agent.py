@@ -117,7 +117,7 @@ class TriageAndChainSuperAgent:
                 "cors": [], "weak_cookies": [], "xss_sinks": [], "bola_authz": [],
                 "redirects": [], "cves": [], "open_ports": [], "api_routes": [],
                 "state_routes": [], "data_stores": [], "xfh_poison": [], "proto_debug": [],
-                "has_web": False,
+                "smb_relay": [], "ad_surface": [], "has_web": False,
             }
 
         graph: dict[str, dict] = {}
@@ -152,7 +152,10 @@ class TriageAndChainSuperAgent:
                 continue
             h = ip_to_host.get(raw_pt_h) or ip_to_host.get(pt_ip) or raw_pt_h
             if h and h not in parking_hosts:
-                graph.setdefault(h, _node())["open_ports"].append(f"{pt['port']}/{pt['protocol']} ({pt.get('service', '')})")
+                nd = graph.setdefault(h, _node())
+                nd["open_ports"].append(f"{pt['port']}/{pt['protocol']} ({pt.get('service', '')})")
+                if int(pt.get("port") or 0) in (88, 135, 389, 636, 3268, 3269, 3389, 5985, 5986):
+                    nd["ad_surface"].append(f"{pt['port']}/{pt.get('service', 'ad')}")
 
         for ep in endpoints:
             h = self._extract_asset_host(ep.get("url", ""), known_hosts, ip_to_host)
@@ -191,6 +194,10 @@ class TriageAndChainSuperAgent:
                 g["xfh_poison"].append(f)
             if "anonymous ftp" in tl or "smb signing" in tl or "verbose " in tl:
                 g["proto_debug"].append(f)
+            if "smb signing" in tl or str(f.get("cwe") or f.get("cwe_id") or "") == "CWE-300":
+                g["smb_relay"].append(f)
+            if any(k in tl for k in ("ldap anonymous", "winrm", "rdp exposed", "kerberos")):
+                g["ad_surface"].append(f["title"])
             if (
                 cat_l != "hidden attack surface"
                 and "manualtestguide" not in str(f.get("agent") or "").lower()
@@ -353,6 +360,20 @@ class TriageAndChainSuperAgent:
                     "Reverse-proxy da X-Forwarded-Host sarlavhasini tozalang va ALLOWED_HOSTS oq ro'yxatini yoqing.",
                 )
                 log_fn(f"  [CHAIN] {host}: X-Forwarded-Host + Web Surface zanjiri tuzildi!")
+
+            if g["smb_relay"] and g["ad_surface"]:
+                sf = g["smb_relay"][0]
+                ad_ev = g["ad_surface"][0]
+                self.db.upsert_bug_chain(
+                    project_id,
+                    f"[{host}] [AD/SMB Exposure Chain] SMB Signing Disabled + Directory/RPC Surface -> NTLM Relay Escalation",
+                    "High", 8.8,
+                    [f"Host: {host}", sf["title"], f"AD/Mgmt Surface: {ad_ev}"],
+                    f"'{host}' xostida SMB imzolash majburiy emasligi (`CWE-300`) va ochiq Directory/RPC/WinRM xizmati (`{ad_ev}`) NTLM Relay zanjirini hosil qiladi.",
+                    "Ichki tarmoqda autentifikatsiya sessiyalarini relay qilish orqali domen/server ustidan imtiyoz olish xavfi.",
+                    "SMB Signing (`RequireSecuritySignature=True`), LDAP Signing va Channel Binding (EPA) siyosatlarini majburiy yoqing.",
+                )
+                log_fn(f"  [CHAIN] {host}: [AD/SMB Exposure Chain] SMB Signing + {ad_ev} zanjiri tuzildi!")
 
             if g["proto_debug"] and g["has_web"]:
                 pf = g["proto_debug"][0]

@@ -265,13 +265,24 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.AA-01 (Identity & Credential Management)"
         soc2 = "SOC 2 CC6.1 (Authentication & Secret Protection)"
         mitre = "MITRE ATT&CK v15 T1552 / T1190 (Unsecured Credentials & Exposed Service)"
-    elif cwe in ("CWE-208", "CWE-295", "CWE-319", "CWE-326", "CWE-327") or "tls" in cat or "ssl" in cat or "crypt" in cat:
+    elif cwe in ("CWE-208", "CWE-295", "CWE-300", "CWE-319", "CWE-326", "CWE-327", "CWE-522") or "tls" in cat or "ssl" in cat or "crypt" in cat:
         api_ctrl = "API8:2023 - Security Misconfiguration (Cryptography & Transport)"
         pci = "PCI-DSS v4.0 Req 4.2.1 & Req 6.2.4 (Strong Cryptography & Side-Channel Resistance)"
         iso = "ISO/IEC 27001:2022 A.8.24 (Use of Cryptography)"
         nist = "NIST CSF 2.0 PR.DS-02 (Data-in-Transit & Cryptographic Verification)"
         soc2 = "SOC 2 CC6.7 (Transmission & Cryptographic Integrity)"
-        mitre = "MITRE ATT&CK v15 T1557 / T1600 (Adversary-in-the-Middle & Weaken Encryption)"
+        mitre = (
+            "MITRE ATT&CK v15 T1557.001 (LLMNR/NBT-NS/SMB Relay)"
+            if cwe == "CWE-300"
+            else "MITRE ATT&CK v15 T1557 / T1600 (Adversary-in-the-Middle & Weaken Encryption)"
+        )
+    elif cwe == "CWE-406" or "amplification" in cat:
+        api_ctrl = "API4:2023 - Unrestricted Resource Consumption (UDP Amplification)"
+        pci = "PCI-DSS v4.0 Req 1.3.1 & Req 2.2.4 (Disable Unnecessary UDP Services)"
+        iso = "ISO/IEC 27001:2022 A.8.20 (Networks Security)"
+        nist = "NIST CSF 2.0 PR.IR-01 (Network Boundary & Amplification Filtering)"
+        soc2 = "SOC 2 CC6.6 (External Network Boundary Controls)"
+        mitre = "MITRE ATT&CK v15 T1498.002 (Reflection Amplification)"
     elif cwe in ("CWE-1188", "CWE-636", "CWE-732") or "insecure default" in cat:
         api_ctrl = "API8:2023 - Security Misconfiguration (Insecure Defaults)"
         pci = "PCI-DSS v4.0 Req 2.2.2 & Req 6.2.4 (Fail-Secure Defaults & Vendor Parameters)"

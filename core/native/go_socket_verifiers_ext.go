@@ -1,14 +1,23 @@
-// SPECTRE Native Go 50-Port Verifier (Part 2: Binary DBs, Mail, LDAP, VNC, RPC & Brokers)
+// SPECTRE Native Go 64-Port Verifier (Part 2: Binary DBs, Mail, LDAP, VNC, RPC & Brokers)
+// SPDX-License-Identifier: Apache-2.0
 package main
 
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/hex"
 	"fmt"
 	"regexp"
 	"strings"
 )
+
+func buildMongoOpMsgGo(reqID uint32, bsonBody []byte) []byte {
+	msg := make([]byte, 21+len(bsonBody))
+	binary.LittleEndian.PutUint32(msg[0:4], uint32(len(msg)))
+	binary.LittleEndian.PutUint32(msg[4:8], reqID)
+	binary.LittleEndian.PutUint32(msg[12:16], 2013)
+	copy(msg[21:], bsonBody)
+	return msg
+}
 
 var (
 	reZkVer  = regexp.MustCompile(`zookeeper\.version=([0-9]+\.[0-9]+\.[0-9]+)`)
@@ -147,11 +156,7 @@ func probeBinaryDbAndRpcGo(host string, disp string, port int, cp int, tms int) 
 	case 27017:
 		helloBson := []byte("\x1f\x00\x00\x00\x10hello\x00\x01\x00\x00\x00\x02$db\x00\x06\x00\x00\x00admin\x00\x00")
 		binary.LittleEndian.PutUint32(helloBson[0:4], uint32(len(helloBson)))
-		opMsg := make([]byte, 16+5+len(helloBson))
-		binary.LittleEndian.PutUint32(opMsg[0:4], uint32(len(opMsg)))
-		binary.LittleEndian.PutUint32(opMsg[4:8], 1)
-		binary.LittleEndian.PutUint32(opMsg[12:16], 2013)
-		copy(opMsg[21:], helloBson)
+		opMsg := buildMongoOpMsgGo(1, helloBson)
 		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{opMsg}, tms, false, false)
 		if err != nil || (!bytes.Contains(raw, []byte("maxWireVersion")) && !bytes.Contains(raw, []byte("isWritablePrimary")) && !bytes.Contains(raw, []byte("ismaster"))) {
 			legBson := []byte("\x13\x00\x00\x00\x10ismaster\x00\x01\x00\x00\x00\x00")
@@ -165,23 +170,22 @@ func probeBinaryDbAndRpcGo(host string, disp string, port int, cp int, tms int) 
 			raw, err = tcpExchangeMultiGo(host, cp, [][]byte{wire}, tms, false, false)
 		}
 		if err == nil && (bytes.Contains(raw, []byte("maxWireVersion")) || bytes.Contains(raw, []byte("isWritablePrimary")) || bytes.Contains(raw, []byte("ismaster"))) {
+			listBson := []byte("\x2f\x00\x00\x00\x10listDatabases\x00\x01\x00\x00\x00\x08nameOnly\x00\x01\x02$db\x00\x06\x00\x00\x00admin\x00\x00")
+			binary.LittleEndian.PutUint32(listBson[0:4], uint32(len(listBson)))
+			ldRaw, ldErr := tcpExchangeMultiGo(host, cp, [][]byte{buildMongoOpMsgGo(3, listBson)}, tms, false, false)
+			if ldErr == nil && bytes.Contains(ldRaw, []byte("databases")) && bytes.Contains(ldRaw, []byte("totalSize")) &&
+				!bytes.Contains(bytes.ToLower(ldRaw), []byte("unauthorized")) && !bytes.Contains(bytes.ToLower(ldRaw), []byte("requires authentication")) {
+				return makeFindingGo(disp, 27017, "mongodb", "MongoDB", "MongoDB listDatabases OK",
+					fmt.Sprintf("[CONFIRMED] Unauthenticated Backend Data Store Access (MongoDB on %s)", ap),
+					"Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+					"CWE-306", "A05:2021 - Security Misconfiguration", ap, "OP_MSG listDatabases succeeded without authentication",
+					"MongoDB serveri avtorizatsiyasiz (`security.authorization: disabled`) ma'lumotlar bazalari ro'yxatini qaytarmoqda.",
+					"`mongod.conf` da `security.authorization: enabled` yoqing va `bindIp: 127.0.0.1` o'rnating.", 99)
+			}
 			return &SocketProbeResult{Host: disp, Port: 27017, Service: "mongodb", Version: "MongoDB", Banner: "MongoDB OP_MSG Handshake OK"}
 		}
-	case 389, 636:
-		lb, _ := hex.DecodeString("300c020101600702010304008000")
-		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{lb}, tms, false, port == 636)
-		if err == nil && len(raw) >= 7 && bytes.IndexByte(raw[:6], 0x61) >= 0 && bytes.Contains(raw[:minIntGo(len(raw), 14)], []byte{0x0a, 0x01, 0x00}) {
-			svc := "ldap"
-			if port == 636 {
-				svc = "ldaps"
-			}
-			return makeFindingGo(disp, port, svc, "LDAPv3", "Anonymous Bind Allowed",
-				fmt.Sprintf("[CONFIRMED] LDAP Anonymous Bind Permitted (%s)", ap),
-				"Directory Service Misconfiguration", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
-				"CWE-284", "A01:2021 - Broken Access Control", ap, "LDAPv3 Simple BindRequest returned resultCode=0",
-				"LDAP serveri parolsiz (Anonymous Bind) ulanishga ruxsat bermoqda.",
-				"OpenLDAP (`disallow bind_anon`) yoki AD da anonim LDAP so'rovlarini o'chiring.", 99)
-		}
+	case 389, 636, 3268, 3269:
+		return probeLdapAndRootDseGo(host, disp, port, cp, tms)
 	case 5900:
 		conn, err := dialSocketGo(host, cp, tms, false)
 		if err == nil {
