@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+id: YAML-NVT-009
+title: Unauthenticated Kibana System Diagnostics & Plugin Telemetry
+category: Observability & SIEM Exposure
+severity: Medium
+cvss: 6.5
+cwe: CWE-200
+method: GET
+path: /api/status
+status: 200
+min_bytes: 96
+mandatory_keys:
+  - tech/stack=(?:kibana|elastic|node)
+excluded_keys:
+  - cdn/waf=cloudflare
+content_type_any:
+  - application/json
+match_all:
+  - '"status"'
+  - '"overall"'
+  - '"metrics"'
+exclude_any:
+  - Welcome to nginx!
+remediation: Enforce Elastic Stack xpack.security.enabled = true and require authenticated SSO/SAML access before serving Kibana API routes.

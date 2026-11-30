@@ -24,7 +24,7 @@ from agents.triage_chain_agent import TriageAndChainSuperAgent
 from agents.vuln_agent import VulnAssessmentSuperAgent
 from core.credentialed_auditor import run_credentialed_ssh_audit
 from core.database import DatabaseManager
-from core.models import resolve_writable_runtime_dir
+from core.models import SCAN_PROFILES, get_scan_profile, resolve_writable_runtime_dir
 from core.scope_guard import ScopeGuard
 
 RUNTIME_DIR = resolve_writable_runtime_dir(BASE_DIR)
@@ -54,6 +54,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--proxy", default="", help="Outbound HTTP/SOCKS proxy URL")
     p.add_argument("--ssh-audit", default="", help="Optional user@host[:port] for read-only SSH CIS/package audit")
     p.add_argument("--ssh-key", default="", help="Optional SSH private key path for --ssh-audit")
+    p.add_argument("--profile", choices=("", *SCAN_PROFILES.keys()), default="", help="Enterprise scan profile preset")
+    p.add_argument("--resume-project", type=int, default=0, help="Resume a PAUSED/interrupted project ID from SQLite WAL checkpoint")
     p.add_argument("--mode", choices=("full", "subdomains", "ports", "web_js"), default="full")
     p.add_argument("--no-cli", action="store_true", help="Disable external CLI binaries (100%% built-in C++/Python mode)")
     p.add_argument("--db", default=str(RUNTIME_DIR / "workspaces" / "apex_state.db"), help="SQLite state DB path")
@@ -237,13 +239,29 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
         return 0
 
-    target, default_in_sc = ScopeGuard.normalize_project_target(args.target)
-    if not target:
-        print("[ERR] Invalid --target specified.", file=sys.stderr)
-        return 1
-
-    in_sc = args.in_scope.strip() or default_in_sc
-    pid = db.create_project(args.name or target, target, in_sc, args.out_of_scope, args.source_path)
+    completed_phases: list[str] = []
+    if args.resume_project > 0:
+        pid = int(args.resume_project)
+        proj_res = db.get_project(pid)
+        if not proj_res:
+            print(f"[ERR] Project ID {pid} not found for --resume-project.", file=sys.stderr)
+            return 1
+        ckpt = db.get_scan_checkpoint(pid)
+        completed_phases = list(ckpt.get("completed_phases") or [])
+        prof_id = args.profile.strip() or str(ckpt.get("scan_profile") or proj_res.get("scan_profile") or "external_easm")
+        prof_spec = get_scan_profile(prof_id)
+        eff_mode = str(prof_spec["recon_mode"]) if args.profile.strip() else (args.mode if args.mode != "full" else str(prof_spec["recon_mode"]))
+        _log(f"[RESUME] Resuming Project #{pid} ({proj_res['name']}) | Profile={prof_spec['id']} | Completed={completed_phases}")
+    else:
+        target, default_in_sc = ScopeGuard.normalize_project_target(args.target)
+        if not target:
+            print("[ERR] Invalid --target specified.", file=sys.stderr)
+            return 1
+        prof_id = args.profile.strip() or "external_easm"
+        prof_spec = get_scan_profile(prof_id)
+        eff_mode = str(prof_spec["recon_mode"]) if args.profile.strip() else args.mode
+        in_sc = args.in_scope.strip() or default_in_sc
+        pid = db.create_project(args.name or target, target, in_sc, args.out_of_scope, args.source_path, scan_profile=str(prof_spec["id"]))
 
     reg_pf = RUNTIME_DIR / "config" / "tools_registry.yaml"
     if not reg_pf.is_file():
@@ -281,18 +299,37 @@ def main(argv: list[str] | None = None) -> int:
         race_candidates=auth_cfg_obj.get("race_candidates") if isinstance(auth_cfg_obj, dict) else None,
     )
 
+    cur_phase = "init"
     try:
         active_override = [] if args.no_cli else None
-        recon.run_full_recon(pid, active_override, _log, recon_mode=args.mode)
-        if args.ssh_audit.strip():
+        if bool(prof_spec.get("run_recon", True)) and "recon" not in completed_phases:
+            cur_phase = "recon"
+            db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="RUNNING_RECON")
+            recon.run_full_recon(pid, active_override, _log, recon_mode=eff_mode)
+            completed_phases.append("recon")
+            db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="RECON_COMPLETED")
+        if args.ssh_audit.strip() and "ssh_lsc" not in completed_phases:
+            cur_phase = "ssh_lsc"
             run_credentialed_ssh_audit(db, pid, args.ssh_audit.strip(), _log, ssh_key=args.ssh_key.strip())
-        vuln.run_assessment(
-            pid,
-            _log,
-            enable_cli=not args.no_cli,
-            progress_fn=lambda f, m: _log(f"[PROGRESS {int(f * 100)}%] {m}"),
-        )
+            completed_phases.append("ssh_lsc")
+            db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="LSC_COMPLETED")
+        if bool(prof_spec.get("run_vuln", True)) and "vuln" not in completed_phases:
+            cur_phase = "vuln"
+            db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="RUNNING_VULN_AUDIT")
+            vuln.run_assessment(
+                pid,
+                _log,
+                enable_cli=not args.no_cli,
+                progress_fn=lambda f, m: _log(f"[PROGRESS {int(f * 100)}%] {m}"),
+                active_dast=bool(prof_spec.get("active_dast", True)),
+                socket_audit=bool(prof_spec.get("socket_audit", True)),
+            )
+            completed_phases.append("vuln")
+            db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="VULN_AUDIT_COMPLETED")
+        cur_phase = "triage"
         triage.run_triage_and_chaining(pid, _log)
+        completed_phases.append("triage")
+        db.save_scan_checkpoint(pid, "completed", completed_phases, scan_profile=str(prof_spec["id"]), status="AUDIT_READY_FOR_REPORT")
         rep = triage.generate_reports(pid)
         art = cli_orchestrator.export_project_artifacts(db, pid, reports_dir=args.reports_dir)
         _log(
@@ -312,7 +349,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         recon.abort_project(pid, _log)
         vuln.abort_project(pid)
-        db.update_project_status(pid, "ABORTED")
+        db.pause_project_scan(pid, current_phase=cur_phase, completed_phases=completed_phases, scan_profile=str(prof_spec["id"]))
         return 130
 
     if args.fail_on != "none":

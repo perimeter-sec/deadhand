@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+id: YAML-NVT-010
+title: Spring Boot Actuator ThreadDump Stack Trace Disclosure
+category: Framework Management Exposure
+severity: High
+cvss: 7.5
+cwe: CWE-200
+method: GET
+path: /actuator/threaddump
+status: 200
+min_bytes: 96
+mandatory_keys:
+  - tech/stack=(?:spring|java|tomcat|netty)
+excluded_keys:
+  - cdn/waf=cloudflare
+content_type_any:
+  - application/json
+  - actuator
+match_all:
+  - '"threads"'
+  - '"threadName"'
+  - '"stackTrace"'
+exclude_any:
+  - Welcome to nginx!
+  - Attention Required!
+remediation: Restrict Spring Boot Actuator exposure to health/info and require Spring Security authentication on management endpoints.

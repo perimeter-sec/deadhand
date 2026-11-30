@@ -510,6 +510,19 @@ class TriageAndChainSuperAgent:
                 sf.get("remediation", "Parametrlangan so'rovlar va xavfsiz API chaqiruvlaridan foydalaning."),
             )
 
+        try:
+            from core.native_bridge import fast_rust_compute_chokepoints
+            cur_chains = self.db.get_project_bundle(project_id).get("bug_chains") or []
+            if len(cur_chains) >= 2:
+                chokepoints = fast_rust_compute_chokepoints(cur_chains)
+                for cp_row in chokepoints[:3]:
+                    log_fn(
+                        f"  [CHOKEPOINT #{cp_row.get('rank')}] Fix '{cp_row.get('chokepoint')}' -> breaks "
+                        f"{cp_row.get('chains_broken')} attack chain(s) (risk -{cp_row.get('risk_weight_reduced')})"
+                    )
+        except Exception:
+            pass
+
         self.db.update_project_status(project_id, "AUDIT_READY_FOR_REPORT")
         log_fn("--- [PHASE 3] ASSET-BOUND GRAPH CHAINING YAKUNLANDI ---")
 
@@ -596,6 +609,16 @@ class TriageAndChainSuperAgent:
         comp_mat = build_compliance_matrix(bundle)
         posture_score = comp_mat.get("posture_score", 100)
         fw_map = comp_mat.get("frameworks", {})
+        chokepoints = comp_mat.get("chokepoint_remediations") or []
+        if chokepoints:
+            md_lines.extend(["---", "## 4B. Prioritet Chokepoint Yechimlar (Minimum Hitting-Set Remediation)"])
+            for cp_it in chokepoints:
+                md_lines.append(
+                    f"- **#{cp_it.get('rank')} `{cp_it.get('chokepoint')}`**: "
+                    f"**{cp_it.get('chains_broken')}** ta zanjirni uzadi "
+                    f"(Risk kamayishi: `-{cp_it.get('risk_weight_reduced')}`)"
+                )
+            md_lines.append("")
         md_lines.extend([
             "---",
             f"## 5. Xalqaro Standartlar Muvofiqlik Matritsasi (Security Posture Score: {posture_score}/100)",
@@ -704,7 +727,7 @@ class TriageAndChainSuperAgent:
             f"</div>"
         )
         html_content = f"""<!DOCTYPE html>
-<html lang="uz"><head><meta charset="utf-8"><title>SPECTRE v9.5.0 Audit Report - {_html.escape(str(proj.get('name', '')))}</title>
+<html lang="uz"><head><meta charset="utf-8"><title>SPECTRE v10.0.0 Audit Report - {_html.escape(str(proj.get('name', '')))}</title>
 <style>
 body {{ font-family: "Inter", system-ui, sans-serif; background: #090c0a; color: #e2e8f0; padding: 32px; }}
 h1, h2 {{ color: #4ade80; border-bottom: 1px solid #1b2a21; padding-bottom: 8px; }}
@@ -718,7 +741,7 @@ code {{ color: #86efac; background: #080b09; padding: 2px 6px; border-radius: 4p
 .flt-inp {{ background: #090c0a; color: #f1f5f9; border: 1px solid #24362b; border-radius: 6px; padding: 6px 12px; min-width: 280px; font-size: 12.5px; }}
 @media print {{ body {{ background: #ffffff; color: #111827; padding: 12px; }} table, th, td {{ border-color: #d1d5db; background: #ffffff; color: #111827; }} code {{ background: #f3f4f6; color: #065f46; }} .flt-bar {{ display: none; }} }}
 </style></head><body>
-<h1>SPECTRE v9.5.0 — Enterprise Security &amp; Attack Surface Report: {_html.escape(str(proj.get('name', '')))}</h1>
+<h1>SPECTRE v10.0.0 — Enterprise Security &amp; Attack Surface Report: {_html.escape(str(proj.get('name', '')))}</h1>
 <p><b>Primary Target:</b> <code>{_html.escape(str(proj.get('primary_target', '')))}</code> | <b>In-Scope:</b> <code>{_html.escape(str(proj.get('in_scope', '')))}</code></p>
 {kpi_bar}
 <h2>Zaifliklar Zanjiri va Kill-Chain Grafikasi (Bug Chaining Scenarios — {len(chains)})</h2>

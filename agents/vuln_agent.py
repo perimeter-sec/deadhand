@@ -1903,6 +1903,8 @@ class VulnAssessmentSuperAgent:
         enable_cli: bool = True,
         progress_fn=None,
         cancel_event: threading.Event | None = None,
+        active_dast: bool = True,
+        socket_audit: bool = True,
     ):
         bundle = self.db.get_project_bundle(project_id)
         proj = bundle.get("project", {})
@@ -1923,7 +1925,7 @@ class VulnAssessmentSuperAgent:
         kb = ScanContextKB(project_id, str(proj.get("primary_target", "")))
         kb.hydrate_from_bundle(bundle, has_auth_a=bool(self.role_a_headers), has_auth_b=bool(self.role_b_headers))
 
-        log_fn(f"--- [PHASE 2] SPECTRE v9.5.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
+        log_fn(f"--- [PHASE 2] SPECTRE v10.0.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
         has_scope_rules = bool(str(proj.get("in_scope") or "").strip())
         http_svcs = [
             s for s in bundle.get("http_services", [])
@@ -1937,16 +1939,19 @@ class VulnAssessmentSuperAgent:
         js_list = bundle.get("js_assets", [])
 
         orch = PhaseOrchestrator(self.db, project_id, kb, log_fn=log_fn)
-        orch.register(
-            "nvt_active_socket_verifiers",
-            ScanPhase.ACT_GATHER_INFO,
-            self._audit_active_socket_protocols,
-            project_id,
-            log_fn,
-            require_any_keys=["Ports/tcp", "Ports/udp"],
-        )
+        sock_deps = ["nvt_active_socket_verifiers"] if socket_audit else []
+        if socket_audit:
+            orch.register(
+                "nvt_active_socket_verifiers",
+                ScanPhase.ACT_GATHER_INFO,
+                self._audit_active_socket_protocols,
+                project_id,
+                log_fn,
+                require_any_keys=["Ports/tcp", "Ports/udp"],
+            )
         orch.register("nvt_http_headers_cors", ScanPhase.ACT_GATHER_INFO, self._audit_http_services, project_id, http_svcs, log_fn, require_keys=["Services/www"])
-        orch.register("nvt_cms_enterprise_suite", ScanPhase.ACT_GATHER_INFO, self._audit_cms_and_enterprise_apps, project_id, log_fn, require_keys=["Services/www"])
+        if active_dast:
+            orch.register("nvt_cms_enterprise_suite", ScanPhase.ACT_GATHER_INFO, self._audit_cms_and_enterprise_apps, project_id, log_fn, require_keys=["Services/www"])
         orch.register("nvt_tls_cache_posture", ScanPhase.ACT_GATHER_INFO, self._audit_tls_and_cache_posture, project_id, http_svcs, log_fn, require_keys=["Services/www"])
         orch.register(
             "nvt_network_ports",
@@ -1957,7 +1962,7 @@ class VulnAssessmentSuperAgent:
             log_fn,
             bundle.get("domains", []),
             require_any_keys=["Ports/tcp", "Ports/udp"],
-            depends_on=["nvt_active_socket_verifiers"],
+            depends_on=sock_deps,
         )
         orch.register(
             "nvt_semantic_cve_engine",
@@ -1970,17 +1975,17 @@ class VulnAssessmentSuperAgent:
             bundle.get("domains", []),
             kb,
             require_any_keys=["Services/www", "Ports/tcp", "Ports/udp", "Tech/detected"],
-            depends_on=["nvt_active_socket_verifiers"],
+            depends_on=sock_deps,
         )
         orch.register("nvt_endpoints_js_sinks", ScanPhase.ACT_GATHER_INFO, self._audit_endpoints_and_js, project_id, eps, js_list, log_fn, require_any_keys=["Endpoints/all", "JS/assets"])
         if proj.get("source_code_path"):
             orch.register("nvt_whitebox_sast", ScanPhase.ACT_GATHER_INFO, self._run_sast_scan, project_id, proj["source_code_path"], log_fn, require_keys=["Source/local_path"])
 
-        # Phase ACT_VERIFY runs strictly AFTER all ACT_GATHER_INFO plugins finish populating KB!
-        orch.register("nvt_http_methods", ScanPhase.ACT_VERIFY, self._audit_http_methods_and_overrides, project_id, http_svcs, log_fn, require_keys=["Services/www"])
-        orch.register("nvt_multi_role_bola", ScanPhase.ACT_VERIFY, self._audit_multi_role_access_control, project_id, eps, log_fn, require_keys=["Endpoints/api"])
-        orch.register("nvt_differential_verifier", ScanPhase.ACT_VERIFY, self._audit_safe_differential_verifiers, project_id, eps, log_fn, require_keys=["Endpoints/parameterized"])
-        orch.register("nvt_cli_scanners", ScanPhase.ACT_VERIFY, self._run_cli_vuln_scanners, project_id, bundle, log_fn, enable_cli=enable_cli, require_keys=["Services/www"])
+        if active_dast:
+            orch.register("nvt_http_methods", ScanPhase.ACT_VERIFY, self._audit_http_methods_and_overrides, project_id, http_svcs, log_fn, require_keys=["Services/www"])
+            orch.register("nvt_multi_role_bola", ScanPhase.ACT_VERIFY, self._audit_multi_role_access_control, project_id, eps, log_fn, require_keys=["Endpoints/api"])
+            orch.register("nvt_differential_verifier", ScanPhase.ACT_VERIFY, self._audit_safe_differential_verifiers, project_id, eps, log_fn, require_keys=["Endpoints/parameterized"])
+            orch.register("nvt_cli_scanners", ScanPhase.ACT_VERIFY, self._run_cli_vuln_scanners, project_id, bundle, log_fn, enable_cli=enable_cli, require_keys=["Services/www"])
         orch.execute_all(progress_fn=progress_fn, start_frac=0.89, end_frac=0.95)
         if self._is_aborted(project_id):
             self.db.update_project_status(project_id, "ABORTED")

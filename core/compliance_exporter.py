@@ -16,7 +16,11 @@ from pathlib import Path
 from typing import Any
 
 from core.advisory_kb import extract_cpe_inventory
-from core.native_bridge import fast_cvss31_score, fast_rust_triage_brocards_score
+from core.native_bridge import (
+    fast_cvss31_score,
+    fast_rust_compute_chokepoints,
+    fast_rust_triage_brocards_score,
+)
 
 _XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
@@ -215,12 +219,29 @@ def build_cyclonedx_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
             vid_u = vid.upper()
             if (vid_u, target_ref) not in seen_vulns:
                 seen_vulns.add((vid_u, target_ref))
-                vulnerabilities.append({
+                v_entry: dict[str, Any] = {
                     "id": vid_u,
                     "ratings": [{"score": cvss, "severity": sev, "method": "CVSSv31"}],
                     "affects": [{"ref": target_ref}],
                     "description": title,
-                })
+                }
+                seg_ev = ev
+                for seg in ev.split(" | "):
+                    if vid_u in seg.upper():
+                        seg_ev = seg
+                        break
+                if "[REACHABLE IN CODE" in seg_ev or "VEX: affected" in seg_ev:
+                    v_entry["analysis"] = {
+                        "state": "exploitable",
+                        "detail": "Verified import-reachable in source code via SPECTRE Rust VEX engine.",
+                    }
+                elif "VEX: not_affected" in seg_ev or "code_not_in_execute_path" in seg_ev:
+                    v_entry["analysis"] = {
+                        "state": "not_affected",
+                        "justification": "code_not_in_execute_path",
+                        "detail": "Declared dependency is not imported in inspected source files.",
+                    }
+                vulnerabilities.append(v_entry)
 
     root_app_lbl = str(proj.get("primary_target") or proj.get("name") or "target")
     return {
@@ -387,11 +408,13 @@ def build_compliance_matrix(bundle: dict[str, Any]) -> dict[str, Any]:
             by_framework[fw_key].setdefault(ctrl_name, []).append(entry)
 
     posture_score = max(0, int(round(100.0 - min(95.0, penalty))))
+    chokepoints = fast_rust_compute_chokepoints(bundle.get("bug_chains") or [])
     return {
         "posture_score": posture_score,
         "total_verified_findings": len(findings),
         "kev_findings_count": kev_cnt,
         "high_epss_count": high_epss_cnt,
+        "chokepoint_remediations": chokepoints,
         "frameworks": {
             fw: {ctrl: len(items) for ctrl, items in sorted(ctrls.items())}
             for fw, ctrls in by_framework.items()

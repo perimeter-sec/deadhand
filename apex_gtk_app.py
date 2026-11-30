@@ -33,11 +33,12 @@ from agents.triage_chain_agent import TriageAndChainSuperAgent
 from agents.vuln_agent import VulnAssessmentSuperAgent
 from agents import active_web_auditor, cli_orchestrator, surface_prober
 from core.database import DatabaseManager
-from core.models import resolve_writable_runtime_dir
+from core.models import SCAN_PROFILES, get_scan_profile, resolve_writable_runtime_dir
 from core.scope_guard import ScopeGuard
 
 RUNTIME_DIR = resolve_writable_runtime_dir(BASE_DIR)
 DARK_CSS = (BASE_DIR / "ui" / "gtk_dark.css").read_bytes()
+VIRTUAL_ROW_CAP = 500
 
 
 
@@ -75,6 +76,7 @@ class ApexNativeWindow(Gtk.Window):
         self.current_project_id = None
 
         self.is_running_job = False
+        self._pause_requested = False
         self._last_data_sig = None
         self._build_ui()
         self.connect("key-press-event", self._on_window_key_press)
@@ -321,6 +323,20 @@ class ApexNativeWindow(Gtk.Window):
         self.search_entry.connect("search-changed", lambda _: self.load_bundle())
         cmd_bar.pack_start(self.search_entry, True, True, 0)
 
+        self.profile_combo = Gtk.ComboBoxText()
+        for prof_k, prof_lbl in (
+            ("external_easm", "Profil: External EASM"),
+            ("passive_light", "Profil: Safe Passive"),
+            ("internal_lan", "Profil: Internal LAN"),
+            ("deep_web_dast", "Profil: Deep Web/API"),
+            ("credentialed_compliance", "Profil: Compliance/LSC"),
+        ):
+            if prof_k in SCAN_PROFILES:
+                self.profile_combo.append(prof_k, prof_lbl)
+        self.profile_combo.set_active_id("external_easm")
+        self.profile_combo.connect("changed", self.on_profile_changed)
+        cmd_bar.pack_start(self.profile_combo, False, False, 0)
+
         self.mode_combo = Gtk.ComboBoxText()
         self.mode_combo.append("full", "Rejim: To‘liq")
         self.mode_combo.append("subdomains", "Rejim: DNS")
@@ -330,6 +346,7 @@ class ApexNativeWindow(Gtk.Window):
         cmd_bar.pack_start(self.mode_combo, False, False, 0)
 
         cmd_bar.pack_end(self._make_btn("Stop", "btn-red", lambda _: self.on_abort(), "process-stop-symbolic"), False, False, 0)
+        cmd_bar.pack_end(self._make_btn("Pause/Resume", "btn-amber", lambda _: self.on_pause_resume(), "media-playback-pause-symbolic"), False, False, 0)
         cmd_bar.pack_end(self._make_btn("To‘liq Skaner", "btn-purple", lambda _: self.on_run_agent("all"), "media-playback-start-symbolic"), False, False, 0)
         cmd_bar.pack_end(self._make_btn("3-Zanjir", "act-btn", lambda _: self.on_run_agent("triage")), False, False, 0)
         cmd_bar.pack_end(self._make_btn("2-Audit", "act-btn", lambda _: self.on_run_agent("vuln")), False, False, 0)
@@ -857,7 +874,9 @@ class ApexNativeWindow(Gtk.Window):
                 if idx_b in badge_counts:
                     self.nav_label_widgets[idx_b].set_text(f"{base_lbl}  ({badge_counts[idx_b]})")
 
+        self.tree_http.set_model(None)
         self.store_http.clear()
+        http_rendered = 0
         for s in https:
             tech = ", ".join(json.loads(s.get("tech_stack") or "[]"))
             sec = json.loads(s.get("security_headers_json") or "{}")
@@ -874,6 +893,10 @@ class ApexNativeWindow(Gtk.Window):
                     self._esc(s["waf"] or "-"),
                     self._esc(miss or "OK"),
                 ])
+                http_rendered += 1
+                if http_rendered >= VIRTUAL_ROW_CAP:
+                    break
+        self.tree_http.set_model(self.store_http)
 
         ports_by_host = {}
         ports_by_ip = {}
@@ -883,8 +906,10 @@ class ApexNativeWindow(Gtk.Window):
                 ports_by_host.setdefault(pt["host"], set()).add(p_tag)
             if pt.get("ip"):
                 ports_by_ip.setdefault(pt["ip"], set()).add(p_tag)
+        self.tree_dom.set_model(None)
         self.store_dom.clear()
         sorted_doms = sorted(doms, key=lambda d: (0 if d.get("source") in ("primary_target", "apex_domain") else (1 if d.get("ip") else 2), d.get("id", 0)))
+        dom_rendered = 0
         for d in sorted_doms:
             combined_ports = sorted(ports_by_host.get(d["domain"], set()) | ports_by_ip.get(d.get("ip", ""), set()), key=lambda x: int(x.split("/")[0]))
             p_str = ", ".join(combined_ports)
@@ -897,10 +922,16 @@ class ApexNativeWindow(Gtk.Window):
                     f"<span foreground='#34d399'>{self._esc(d['source'])}</span>",
                     self._esc(p_str or "-"),
                 ])
+                dom_rendered += 1
+                if dom_rendered >= VIRTUAL_ROW_CAP:
+                    break
+        self.tree_dom.set_model(self.store_dom)
 
 
 
+        self.tree_ep.set_model(None)
         self.store_ep.clear()
+        ep_rendered = 0
         for e in eps:
             prm = ", ".join(json.loads(e.get("params_json") or "[]"))
             rsk = ", ".join(json.loads(e.get("risk_tags_json") or "[]"))
@@ -915,8 +946,14 @@ class ApexNativeWindow(Gtk.Window):
                     self._esc(f"{e['category']} ({e['source']})"),
                     rsk_markup,
                 ])
+                ep_rendered += 1
+                if ep_rendered >= VIRTUAL_ROW_CAP:
+                    break
+        self.tree_ep.set_model(self.store_ep)
 
+        self.tree_js.set_model(None)
         self.store_js.clear()
+        js_rendered = 0
         for j in js_list:
             jeps = ", ".join(json.loads(j.get("endpoints_json") or "[]")[:10])
             jprm = ", ".join(json.loads(j.get("params_json") or "[]")[:12])
@@ -929,10 +966,16 @@ class ApexNativeWindow(Gtk.Window):
                     self._esc(jprm or "-"),
                     f"<span foreground='#f87171'>{self._esc(jsnk)}</span>" if jsnk else "-",
                 ])
+                js_rendered += 1
+                if js_rendered >= VIRTUAL_ROW_CAP:
+                    break
+        self.tree_js.set_model(self.store_js)
 
+        self.tree_find.set_model(None)
         self.store_find.clear()
         f_mode = self.finding_filter_combo.get_active_id() if hasattr(self, "finding_filter_combo") else "all"
         sorted_finds = sorted(finds, key=lambda x: float(x.get("cvss_score") or 0.0), reverse=True)
+        find_rendered = 0
         for f in sorted_finds:
             sev = str(f.get("severity") or "")
             title_str = str(f.get("title") or "")
@@ -964,6 +1007,10 @@ class ApexNativeWindow(Gtk.Window):
                     self._esc(f["remediation"]),
                     f"<span foreground='{t_col}' weight='bold'>{self._esc(triage_str)}</span>",
                 ])
+                find_rendered += 1
+                if find_rendered >= VIRTUAL_ROW_CAP:
+                    break
+        self.tree_find.set_model(self.store_find)
 
         self.store_chain.clear()
         for c in chains:
@@ -1148,6 +1195,29 @@ class ApexNativeWindow(Gtk.Window):
         return False
 
 
+    def on_profile_changed(self, combo):
+        prof_id = combo.get_active_id() or "external_easm"
+        prof = get_scan_profile(prof_id)
+        if hasattr(self, "mode_combo"):
+            self.mode_combo.set_active_id(str(prof.get("recon_mode") or "full"))
+
+    def on_pause_resume(self):
+        if not self.current_project_id:
+            self.log_msg("[!] Avval loyiha tanlang!")
+            return
+        if self.is_running_job:
+            self._pause_requested = True
+            ev = getattr(self, "_active_cancel_event", None)
+            if ev is not None:
+                ev.set()
+            self.recon_agent.abort_project(self.current_project_id, self.log_msg)
+            self.vuln_agent.abort_project(self.current_project_id)
+            self.db.pause_project_scan(self.current_project_id)
+            self.refresh_projects()
+            self.log_msg(f"[PAUSE] Loyiha #{self.current_project_id} SQLite WAL checkpoint holatida vaqtincha to'xtatildi.")
+        else:
+            self.on_run_agent("all", resume=True)
+
     def on_create_project(self, _btn, auto_start: bool = False, auto_mode: str = ""):
         raw_target = self.ent_ptarget.get_text().strip()
         if not raw_target:
@@ -1161,18 +1231,19 @@ class ApexNativeWindow(Gtk.Window):
         in_sc = self.ent_pinscope.get_text().strip() or default_in_sc
         out_sc = self.ent_poutscope.get_text().strip()
         code_p = self.ent_pcode.get_text().strip()
-        pid = self.db.create_project(name, target, in_sc, out_sc, code_p)
+        prof_id = self.profile_combo.get_active_id() if hasattr(self, "profile_combo") else "external_easm"
+        pid = self.db.create_project(name, target, in_sc, out_sc, code_p, scan_profile=prof_id or "external_easm")
         self.current_project_id = pid
         self._last_data_sig = None
         self.refresh_projects()
         self.load_bundle()
         self._switch_page("p_recon", self.nav_buttons[1])
-        self.log_msg(f"[INIT] Yangi loyiha #{pid} yaratildi va faollashtirildi: {name} ({target})")
+        self.log_msg(f"[INIT] Yangi loyiha #{pid} yaratildi va faollashtirildi: {name} ({target}) | Profil={prof_id}")
         launch_mode = auto_mode or ("recon" if auto_start else "")
         if launch_mode:
             self.on_run_agent(launch_mode)
 
-    def on_run_agent(self, agent_type: str):
+    def on_run_agent(self, agent_type: str, resume: bool = False):
         if not self.current_project_id:
             self.log_msg("[ERR] Avval loyiha yarating yoki tanlang!")
             return
@@ -1181,6 +1252,7 @@ class ApexNativeWindow(Gtk.Window):
             return
         pid = self.current_project_id
         self.is_running_job = True
+        self._pause_requested = False
         cancel_event = threading.Event()
         self._active_cancel_event = cancel_event
         self.recon_agent.cancel_events[pid] = cancel_event
@@ -1213,7 +1285,13 @@ class ApexNativeWindow(Gtk.Window):
         self.vuln_agent.configure_context(primary_auth=auth, secondary_auth=auth_b, proxy_url=proxy_val)
 
 
-        rec_mode = self.mode_combo.get_active_id() if hasattr(self, "mode_combo") else "full"
+        prof_id = self.profile_combo.get_active_id() if hasattr(self, "profile_combo") else "external_easm"
+        prof_spec = get_scan_profile(prof_id)
+        rec_mode = self.mode_combo.get_active_id() if hasattr(self, "mode_combo") else str(prof_spec.get("recon_mode") or "full")
+        ckpt = self.db.get_scan_checkpoint(pid) if resume else {}
+        done_phases = list(ckpt.get("completed_phases") or []) if resume else []
+        if resume:
+            self.log_msg(f"[RESUME] Loyiha #{pid} davom ettirilmoqda (bajarilgan bosqichlar: {done_phases})")
 
         def update_prog(frac: float, text: str):
             def _u():
@@ -1223,15 +1301,36 @@ class ApexNativeWindow(Gtk.Window):
             GLib.idle_add(_u)
 
         def worker():
+            cur_phase = "init"
             try:
-                if agent_type in ("recon", "all") and not cancel_event.is_set():
+                if agent_type in ("recon", "all") and not cancel_event.is_set() and "recon" not in done_phases:
+                    cur_phase = "recon"
+                    self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="RUNNING_RECON")
                     self.recon_agent.run_full_recon(pid, None, self.log_msg, recon_mode=rec_mode or "full", progress_fn=update_prog)
-                if agent_type in ("vuln", "all") and not cancel_event.is_set():
+                    if not cancel_event.is_set():
+                        done_phases.append("recon")
+                        self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="RECON_COMPLETED")
+                if agent_type in ("vuln", "all") and not cancel_event.is_set() and "vuln" not in done_phases:
+                    cur_phase = "vuln"
+                    self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="RUNNING_VULN_AUDIT")
                     update_prog(0.89, "Phase 2: Vulnerability, NVT, AI/MCP, SCA & SAST Audit...")
-                    self.vuln_agent.run_assessment(pid, self.log_msg, progress_fn=update_prog, cancel_event=cancel_event)
+                    self.vuln_agent.run_assessment(
+                        pid,
+                        self.log_msg,
+                        progress_fn=update_prog,
+                        cancel_event=cancel_event,
+                        active_dast=bool(prof_spec.get("active_dast", True)),
+                        socket_audit=bool(prof_spec.get("socket_audit", True)),
+                    )
+                    if not cancel_event.is_set():
+                        done_phases.append("vuln")
+                        self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="VULN_AUDIT_COMPLETED")
                 if agent_type in ("triage", "all") and not cancel_event.is_set():
+                    cur_phase = "triage"
                     update_prog(0.96, "Phase 3: Triage, Attack-Graph Chaining & Report Generation...")
                     self.triage_agent.run_triage_and_chaining(pid, self.log_msg)
+                    done_phases.append("triage")
+                    self.db.save_scan_checkpoint(pid, "completed", done_phases, scan_profile=str(prof_spec["id"]), status="AUDIT_READY_FOR_REPORT")
                     rep_res = self.triage_agent.generate_reports(pid)
                     rep_txt = (
                         f"Hisobot fayllari avtomatik saqlandi:\n- {rep_res['markdown_path']}\n- {rep_res['html_path']}\n\n"
@@ -1240,8 +1339,12 @@ class ApexNativeWindow(Gtk.Window):
                     GLib.idle_add(lambda t=rep_txt: self.rep_view.get_buffer().set_text(t) or False)
                     self.log_msg(f"[REPORT] Avtomatik hisobot yaratildi: {rep_res['html_path']}")
                 if cancel_event.is_set():
-                    self.db.update_project_status(pid, "ABORTED")
-                    update_prog(0.0, "Jarayon foydalanuvchi tomonidan to'xtatildi.")
+                    if self._pause_requested:
+                        self.db.pause_project_scan(pid, current_phase=cur_phase, completed_phases=done_phases, scan_profile=str(prof_spec["id"]))
+                        update_prog(0.0, "Jarayon vaqtincha to'xtatildi (PAUSED — Resume tayyor).")
+                    else:
+                        self.db.update_project_status(pid, "ABORTED")
+                        update_prog(0.0, "Jarayon foydalanuvchi tomonidan to'xtatildi.")
                 else:
                     update_prog(1.0, "Barcha tanlangan jarayonlar yakunlandi.")
             finally:
@@ -1338,7 +1441,7 @@ class ApexNativeWindow(Gtk.Window):
             return
         res = cli_orchestrator.export_project_artifacts(self.db, self.current_project_id)
         msg = (
-            "--- SPECTRE v9.5.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
+            "--- SPECTRE v10.0.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
             f"- OASIS SARIF 2.1.0 (GitHub/DefectDojo): {res['sarif_json']}\n"
             f"- CycloneDX 1.5 VEX SBOM (CPE + purl): {res['cyclonedx_sbom_json']}\n"
             f"- CI/CD JUnit XML Gate: {res['junit_xml']}\n"

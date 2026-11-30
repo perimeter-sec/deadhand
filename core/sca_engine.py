@@ -18,7 +18,7 @@ import requests
 from core.advisory_kb import version_in_range
 from core.http_engine import get_project_js_cache_dir
 from core.models import walk_safe_repo_files
-from core.native_bridge import fast_rust_lookup_cve
+from core.native_bridge import fast_rust_lookup_cve, fast_rust_verify_sca_reachability
 from core.plugin_runner import QoD
 from core.threat_intel_pack import query_offline_sca_advisories
 
@@ -328,6 +328,29 @@ def match_dependencies_advisories(
     return list(hits_map.values())
 
 
+_VEX_SOURCE_EXTS = {
+    ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
+    ".go", ".java", ".kt", ".rs", ".php", ".rb", ".cs",
+}
+
+
+def _collect_repo_source_samples(root: Path) -> list[tuple[str, str]]:
+    samples: list[tuple[str, str]] = []
+    for sf in walk_safe_repo_files(root, max_files=260, max_bytes=262144):
+        ext = sf.suffix.lower()
+        if ext not in _VEX_SOURCE_EXTS:
+            continue
+        try:
+            txt = sf.read_text(encoding="utf-8", errors="ignore")[:32768]
+        except Exception:
+            continue
+        if txt.strip():
+            samples.append((ext.lstrip("."), txt))
+        if len(samples) >= 80:
+            break
+    return samples
+
+
 def run_sca_dependency_audit(
     db: Any,
     project_id: int,
@@ -336,7 +359,6 @@ def run_sca_dependency_audit(
     allow_online_osv: bool = True,
 ) -> int:
     manifest_names = SUPPORTED_MANIFEST_NAMES
-    skip_parts = ("node_modules", ".git", "__pycache__", "/tests/", "/test/", ".venv", "venv")
     total_written = 0
 
     for cp in code_paths:
@@ -345,6 +367,7 @@ def run_sca_dependency_audit(
         root = Path(cp)
         if not root.is_dir() or root.is_symlink():
             continue
+        repo_sources = _collect_repo_source_samples(root)
         for mf in walk_safe_repo_files(root, max_files=400, max_bytes=1048576):
             fn_low = mf.name.lower()
             if fn_low not in manifest_names and not fn_low.endswith(".csproj"):
@@ -375,16 +398,31 @@ def run_sca_dependency_audit(
             vuln_deps = match_dependencies_advisories(deps, allow_online_osv=allow_online_osv)
             if not vuln_deps:
                 continue
+            vex_map: dict[tuple[str, str], dict[str, Any]] = {}
+            if repo_sources:
+                for vr in fast_rust_verify_sca_reachability([(x["eco"], x["pkg"]) for x in vuln_deps], repo_sources):
+                    vk = (str(vr.get("ecosystem") or "").lower(), str(vr.get("package") or "").lower())
+                    vex_map[vk] = vr
+            has_reachable = False
+            ev_items: list[str] = []
+            for x in vuln_deps[:8]:
+                base_ev = f"{build_purl(x['eco'], x['pkg'], x['ver'])} ({', '.join(x['cves'][:2])})"
+                vr_hit = vex_map.get((str(x["eco"]).lower(), str(x["pkg"]).lower()))
+                if vr_hit is not None:
+                    if vr_hit.get("reachable"):
+                        has_reachable = True
+                        base_ev += f" [REACHABLE IN CODE: import {vr_hit.get('matched_import', '')} | VEX: affected | QoD: 99%]"
+                    else:
+                        base_ev += " [VEX: not_affected (code_not_in_execute_path)]"
+                ev_items.append(base_ev)
             top_cvss = max(x["cvss"] for x in vuln_deps)
             top_sev = "Critical" if top_cvss >= 9.0 else ("High" if top_cvss >= 7.0 else "Medium")
-            ev_items = [
-                f"{build_purl(x['eco'], x['pkg'], x['ver'])} ({', '.join(x['cves'][:2])})"
-                for x in vuln_deps[:8]
-            ]
+            conf_sca = "QoD: 99% (Rust Import-Reachable VEX)" if has_reachable else QoD.HEADER_CONFIG
+            reach_tag = " [REACHABLE IN CODE]" if has_reachable else ""
             db.upsert_finding(
                 project_id,
                 "Agent-2 (SCA-Engine)",
-                f"Vulnerable Open-Source Dependencies in {mf.name} ({len(vuln_deps)} packages)",
+                f"Vulnerable Open-Source Dependencies in {mf.name} ({len(vuln_deps)} packages){reach_tag}",
                 "Software Composition Analysis (SCA)",
                 top_sev,
                 top_cvss,
@@ -395,7 +433,7 @@ def run_sca_dependency_audit(
                 f"Manifest: {mf.name} | Vulnerable Packages: {' | '.join(ev_items)}",
                 f"`{mf.name}` faylida ma'lum CVE/GHSA zaifliklariga ega eskirgan kutubxona versiyalari aniqlandi.",
                 "Kutubxona versiyalarini xavfsiz LTS relizlarga yangilang (`npm audit fix` / `pip install -U` / `composer update`).",
-                confidence=QoD.HEADER_CONFIG,
+                confidence=conf_sca,
             )
             total_written += 1
             if log_fn:

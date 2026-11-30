@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS projects (
     out_of_scope TEXT DEFAULT '',
     source_code_path TEXT DEFAULT '',
     notes TEXT DEFAULT '',
+    scan_profile TEXT DEFAULT 'external_easm',
+    checkpoint_json TEXT DEFAULT '{}',
     status TEXT DEFAULT 'READY',
     created_at TEXT NOT NULL
 );
@@ -171,6 +173,13 @@ class DatabaseManager:
         self._conn.execute("PRAGMA temp_store=MEMORY;")
         with self._lock:
             self._conn.executescript(SCHEMA_SQL)
+            existing_cols = {
+                str(r[1]) for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()
+            }
+            if "scan_profile" not in existing_cols:
+                self._conn.execute("ALTER TABLE projects ADD COLUMN scan_profile TEXT DEFAULT 'external_easm'")
+            if "checkpoint_json" not in existing_cols:
+                self._conn.execute("ALTER TABLE projects ADD COLUMN checkpoint_json TEXT DEFAULT '{}'")
             self._conn.commit()
 
     @contextlib.contextmanager
@@ -188,11 +197,21 @@ class DatabaseManager:
     def now() -> str:
         return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    def create_project(self, name: str, primary_target: str, in_scope: str, out_of_scope: str = "", source_code_path: str = "", notes: str = "") -> int:
+    def create_project(
+        self,
+        name: str,
+        primary_target: str,
+        in_scope: str,
+        out_of_scope: str = "",
+        source_code_path: str = "",
+        notes: str = "",
+        scan_profile: str = "external_easm",
+    ) -> int:
+        prof = (scan_profile or "external_easm").strip().lower() or "external_easm"
         with self._lock, self._get_conn() as conn:
             cur = conn.execute(
-                "INSERT INTO projects (name, primary_target, in_scope, out_of_scope, source_code_path, notes, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'READY', ?)",
-                (name, primary_target, in_scope, out_of_scope, source_code_path, notes, self.now()),
+                "INSERT INTO projects (name, primary_target, in_scope, out_of_scope, source_code_path, notes, scan_profile, checkpoint_json, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, '{}', 'READY', ?)",
+                (name, primary_target, in_scope, out_of_scope, source_code_path, notes, prof, self.now()),
             )
             return int(cur.lastrowid)
 
@@ -211,7 +230,72 @@ class DatabaseManager:
 
     def reset_stale_running_projects(self):
         with self._lock, self._get_conn() as conn:
-            conn.execute("UPDATE projects SET status = 'READY' WHERE status LIKE 'RUNNING%'")
+            conn.execute(
+                "UPDATE projects SET status = CASE WHEN checkpoint_json IS NOT NULL AND checkpoint_json NOT IN ('', '{}') THEN 'PAUSED' ELSE 'READY' END WHERE status LIKE 'RUNNING%'"
+            )
+
+    def wal_checkpoint(self, mode: str = "PASSIVE") -> tuple[int, int, int]:
+        safe_mode = mode.upper() if mode.upper() in ("PASSIVE", "FULL", "RESTART", "TRUNCATE") else "PASSIVE"
+        with self._lock:
+            self._conn.commit()
+            row = self._conn.execute(f"PRAGMA wal_checkpoint({safe_mode})").fetchone()
+            if row and len(row) >= 3:
+                return int(row[0]), int(row[1]), int(row[2])
+            return 0, 0, 0
+
+    def get_scan_checkpoint(self, project_id: int) -> dict:
+        proj = self.get_project(project_id)
+        if not proj:
+            return {}
+        try:
+            obj = json.loads(str(proj.get("checkpoint_json") or "{}"))
+        except Exception:
+            obj = {}
+        if not isinstance(obj, dict):
+            obj = {}
+        obj.setdefault("completed_phases", [])
+        obj.setdefault("current_phase", "")
+        obj.setdefault("scan_profile", str(proj.get("scan_profile") or "external_easm"))
+        obj["status"] = str(proj.get("status") or "READY")
+        return obj
+
+    def save_scan_checkpoint(
+        self,
+        project_id: int,
+        current_phase: str,
+        completed_phases: list[str],
+        scan_profile: str = "",
+        status: str = "RUNNING",
+    ) -> dict:
+        prev = self.get_scan_checkpoint(project_id)
+        prof = (scan_profile or str(prev.get("scan_profile") or "external_easm")).strip().lower()
+        comp_uniq = list(dict.fromkeys([str(p) for p in (completed_phases or []) if p]))
+        payload = {
+            "scan_profile": prof,
+            "current_phase": str(current_phase or ""),
+            "completed_phases": comp_uniq,
+            "updated_at": self.now(),
+        }
+        with self._lock, self._get_conn() as conn:
+            conn.execute(
+                "UPDATE projects SET scan_profile = ?, checkpoint_json = ?, status = ? WHERE id = ?",
+                (prof, json.dumps(payload), status, int(project_id)),
+            )
+        self.wal_checkpoint("PASSIVE")
+        return payload
+
+    def pause_project_scan(
+        self,
+        project_id: int,
+        current_phase: str = "",
+        completed_phases: list[str] | None = None,
+        scan_profile: str = "",
+    ) -> dict:
+        prev = self.get_scan_checkpoint(project_id)
+        comp = completed_phases if completed_phases is not None else list(prev.get("completed_phases") or [])
+        cur_p = current_phase or str(prev.get("current_phase") or "interrupted")
+        prof = scan_profile or str(prev.get("scan_profile") or "external_easm")
+        return self.save_scan_checkpoint(project_id, cur_p, comp, scan_profile=prof, status="PAUSED")
 
     def delete_project(self, project_id: int):
         with self._lock, self._get_conn() as conn:

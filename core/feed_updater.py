@@ -9,6 +9,7 @@ to receive threat-intelligence updates autonomously without external AI APIs.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -59,9 +60,47 @@ BUILTIN_KEV_SET: dict[str, str] = {
 }
 
 
+def verify_feed_manifest_sha256(target_path: str | Path) -> dict[str, Any]:
+    """Verifies `<target_path>.sha256` cryptographic digest before trusting cached feeds."""
+    pf = Path(target_path)
+    if not pf.is_file():
+        return {"verified": False, "manifest_present": False, "reason": "missing_file"}
+    h = hashlib.sha256()
+    size_b = 0
+    try:
+        with pf.open("rb") as fh:
+            while True:
+                chunk = fh.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+                size_b += len(chunk)
+    except OSError:
+        return {"verified": False, "manifest_present": False, "reason": "read_failed"}
+    actual = h.hexdigest()
+    man_pf = pf.with_name(pf.name + ".sha256")
+    if not man_pf.is_file():
+        return {"verified": True, "manifest_present": False, "sha256": actual, "bytes": size_b}
+    try:
+        parts = man_pf.read_text(encoding="utf-8", errors="ignore").strip().split()
+        expected = parts[0].lower() if parts else ""
+    except OSError:
+        return {"verified": False, "manifest_present": True, "sha256": actual, "reason": "manifest_read_failed"}
+    return {
+        "verified": bool(expected and expected == actual),
+        "manifest_present": True,
+        "sha256": actual,
+        "expected_sha256": expected,
+        "bytes": size_b,
+    }
+
+
 def load_local_kev_map() -> dict[str, str]:
     kev_map = dict(BUILTIN_KEV_SET)
     if KEV_CACHE_PATH.exists():
+        ver_st = verify_feed_manifest_sha256(KEV_CACHE_PATH)
+        if ver_st.get("manifest_present") and not ver_st.get("verified"):
+            return kev_map
         try:
             data = json.loads(KEV_CACHE_PATH.read_text(encoding="utf-8", errors="ignore"))
             for item in data.get("vulnerabilities", []):
@@ -111,22 +150,34 @@ def sync_cisa_kev_feed(timeout: float = 12.0) -> dict[str, Any]:
         except Exception:
             pass
     try:
+        if not CISA_KEV_URL.lower().startswith("https://"):
+            return {"ok": False, "count": len(load_local_kev_map()), "error": "HTTPS required", "path": str(KEV_CACHE_PATH)}
         r = requests.get(CISA_KEV_URL, headers=req_hdrs or None, timeout=timeout)
+        if not str(r.url or CISA_KEV_URL).lower().startswith("https://"):
+            return {"ok": False, "count": len(load_local_kev_map()), "error": "HTTPS downgrade blocked", "path": str(KEV_CACHE_PATH)}
         if r.status_code == 304 and KEV_CACHE_PATH.is_file():
             return {"ok": True, "count": len(load_local_kev_map()), "catalog_version": "cached-304", "path": str(KEV_CACHE_PATH)}
         if r.status_code == 200 and '"vulnerabilities"' in r.text[:2000]:
             data = r.json()
             vulns = data.get("vulnerabilities", [])
+            payload_bytes = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            sha_hex = hashlib.sha256(payload_bytes).hexdigest()
             tmp_pf = KEV_CACHE_PATH.with_name(f".cisa_kev_cache.json.tmp.{os.getpid()}")
-            tmp_pf.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            tmp_pf.write_bytes(payload_bytes)
             os.replace(tmp_pf, KEV_CACHE_PATH)
-            meta_obj = {"etag": r.headers.get("ETag", ""), "last_modified": r.headers.get("Last-Modified", "")}
+            man_pf = KEV_CACHE_PATH.with_name(KEV_CACHE_PATH.name + ".sha256")
+            man_tmp = KEV_CACHE_PATH.with_name(f".cisa_kev_cache.sha256.tmp.{os.getpid()}")
+            man_tmp.write_text(f"{sha_hex}  {KEV_CACHE_PATH.name}\n", encoding="utf-8")
+            os.replace(man_tmp, man_pf)
+            meta_obj = {"etag": r.headers.get("ETag", ""), "last_modified": r.headers.get("Last-Modified", ""), "sha256": sha_hex}
             meta_pf.write_text(json.dumps(meta_obj), encoding="utf-8")
             return {
                 "ok": True,
                 "count": len(vulns),
                 "catalog_version": str(data.get("catalogVersion") or ""),
                 "date_released": str(data.get("dateReleased") or ""),
+                "sha256": sha_hex,
+                "manifest_path": str(man_pf),
                 "path": str(KEV_CACHE_PATH),
             }
     except Exception as exc:

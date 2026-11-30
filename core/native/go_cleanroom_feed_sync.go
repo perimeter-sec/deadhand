@@ -1,4 +1,5 @@
 // SPECTRE Native Go Clean-Room Vulnerability Stream Indexer (`--sync-feeds`)
+// SPDX-License-Identifier: Apache-2.0
 // Streams 100% legal OpenSSF/Google OSV (CC-BY-4.0) + CISA KEV (17 U.S.C. 105 Public Domain)
 // advisories on disk with O(1) per-entry memory (< 50 MB RSS) into TSV for SQLite B-Tree load.
 package main
@@ -6,6 +7,8 @@ package main
 import (
 	"archive/zip"
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -63,10 +66,12 @@ type osvEntry struct {
 }
 
 type SyncFeedsReport struct {
-	ABI         int            `json:"abi"`
-	TotalSynced int            `json:"total_synced"`
-	Ecosystems  map[string]int `json:"ecosystems"`
-	OutputPath  string         `json:"output_path"`
+	ABI          int            `json:"abi"`
+	TotalSynced  int            `json:"total_synced"`
+	Ecosystems   map[string]int `json:"ecosystems"`
+	OutputPath   string         `json:"output_path"`
+	Sha256Hex    string         `json:"sha256_hex"`
+	ManifestPath string         `json:"manifest_path"`
 }
 
 func cleanTsvFieldGo(s string, maxLen int) string {
@@ -134,7 +139,21 @@ func mapOsvSeverityGo(dbSpec map[string]any) (string, float64, string) {
 }
 
 func downloadTempZipFileGo(urlStr string) (*os.File, int64, error) {
-	cli := &http.Client{Timeout: 120 * time.Second}
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(urlStr)), "https://") {
+		return nil, 0, fmt.Errorf("HTTPS scheme required for feed sync")
+	}
+	cli := &http.Client{
+		Timeout: 120 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("too many feed redirects")
+			}
+			if req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
+				return fmt.Errorf("HTTPS downgrade blocked during feed redirect")
+			}
+			return nil
+		},
+	}
 	resp, err := cli.Get(urlStr)
 	if err != nil {
 		return nil, 0, err
@@ -443,12 +462,13 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 	if err := os.MkdirAll(filepath.Dir(outTsvPath), 0o755); err != nil {
 		return nil, err
 	}
-	outF, err := os.Create(outTsvPath)
+	tmpTsvPath := outTsvPath + ".tmp"
+	outF, err := os.Create(tmpTsvPath)
 	if err != nil {
 		return nil, err
 	}
-	defer outF.Close()
-	bw := bufio.NewWriterSize(outF, 262144)
+	hasher := sha256.New()
+	bw := bufio.NewWriterSize(io.MultiWriter(outF, hasher), 262144)
 	seenKeys := make(map[string]struct{}, 250000)
 	ecoCounts := make(map[string]int)
 	total := 0
@@ -526,7 +546,28 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 		_ = os.Remove(tmpName)
 	}
 	if err := bw.Flush(); err != nil {
+		_ = outF.Close()
 		return nil, err
 	}
-	return &SyncFeedsReport{ABI: 1000, TotalSynced: total, Ecosystems: ecoCounts, OutputPath: outTsvPath}, nil
+	if err := outF.Sync(); err != nil {
+		_ = outF.Close()
+		return nil, err
+	}
+	if err := outF.Close(); err != nil {
+		return nil, err
+	}
+	if err := os.Rename(tmpTsvPath, outTsvPath); err != nil {
+		return nil, err
+	}
+	shaHex := hex.EncodeToString(hasher.Sum(nil))
+	manifestPath := outTsvPath + ".sha256"
+	_ = os.WriteFile(manifestPath, []byte(fmt.Sprintf("%s  %s\n", shaHex, filepath.Base(outTsvPath))), 0o644)
+	return &SyncFeedsReport{
+		ABI:          1000,
+		TotalSynced:  total,
+		Ecosystems:   ecoCounts,
+		OutputPath:   outTsvPath,
+		Sha256Hex:    shaHex,
+		ManifestPath: manifestPath,
+	}, nil
 }

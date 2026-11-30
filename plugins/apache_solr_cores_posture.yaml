@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+id: YAML-NVT-008
+title: Unauthenticated Apache Solr Core Admin Status Exposure
+category: Database & Search Engine Exposure
+severity: High
+cvss: 8.2
+cwe: CWE-306
+method: GET
+path: /solr/admin/cores?wt=json
+status: 200
+min_bytes: 64
+mandatory_keys:
+  - tech/stack=(?:solr|lucene|jetty|java)
+excluded_keys:
+  - cdn/waf=cloudflare
+content_type_any:
+  - application/json
+match_all:
+  - '"responseHeader"'
+  - '"status"'
+  - '"initFailures"'
+exclude_any:
+  - Welcome to nginx!
+remediation: Enable Apache Solr BasicAuthPlugin or JWTAuthPlugin in security.json and restrict /solr/admin endpoints to internal management subnets.

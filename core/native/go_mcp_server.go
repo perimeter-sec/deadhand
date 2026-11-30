@@ -1,12 +1,17 @@
 // SPECTRE Native Go Read-Only Local JSON-RPC 2.0 MCP Server (`--mcp-server`)
+// SPDX-License-Identifier: Apache-2.0
 // 100% Local stdio transport, zero external API keys, zero network egress.
 package main
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -122,8 +127,62 @@ func handleMcpToolCallGo(params mcpCallParams, intelHint string) (any, *mcpError
 		hits := searchCleanroomAdvisoryGo(q, intelHint)
 		b, _ := json.Marshal(hits)
 		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}}}, nil
+	case "spectre_list_scan_profiles":
+		profiles := []map[string]any{
+			{"id": "passive_light", "title": "Safe Passive / Light", "recon_mode": "subdomains", "active_dast": false, "socket_audit": false},
+			{"id": "external_easm", "title": "External Domain EASM", "recon_mode": "full", "active_dast": true, "socket_audit": true},
+			{"id": "internal_lan", "title": "Internal LAN / Lab Subnet", "recon_mode": "ports", "active_dast": true, "socket_audit": true},
+			{"id": "deep_web_dast", "title": "Deep Web, API & Stateful AuthZ", "recon_mode": "web_js", "active_dast": true, "socket_audit": false},
+			{"id": "credentialed_compliance", "title": "Credentialed LSC, SAST/SCA & 7-Framework Compliance", "recon_mode": "full", "active_dast": false, "socket_audit": true},
+		}
+		b, _ := json.Marshal(profiles)
+		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}}}, nil
+	case "spectre_verify_feed_manifest":
+		targetP := strings.TrimSpace(intelHint)
+		if argP, ok := params.Arguments["path"].(string); ok && strings.TrimSpace(argP) != "" {
+			cleanA := filepath.Clean(strings.TrimSpace(argP))
+			if !strings.Contains(cleanA, "..") {
+				targetP = cleanA
+			}
+		}
+		ver := verifyFeedManifestSha256Go(targetP)
+		b, _ := json.Marshal(ver)
+		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}}}, nil
 	default:
 		return nil, &mcpError{Code: -32601, Message: "Unknown SPECTRE MCP tool: " + params.Name}
+	}
+}
+
+func verifyFeedManifestSha256Go(targetPath string) map[string]any {
+	if targetPath == "" {
+		return map[string]any{"verified": false, "reason": "empty_path"}
+	}
+	f, err := os.Open(targetPath)
+	if err != nil {
+		return map[string]any{"verified": false, "reason": "open_failed"}
+	}
+	defer f.Close()
+	h := sha256.New()
+	nBytes, cerr := io.Copy(h, io.LimitReader(f, 512<<20))
+	if cerr != nil {
+		return map[string]any{"verified": false, "reason": "read_failed"}
+	}
+	actual := hex.EncodeToString(h.Sum(nil))
+	manBytes, merr := os.ReadFile(targetPath + ".sha256")
+	if merr != nil {
+		return map[string]any{"verified": true, "manifest_present": false, "sha256": actual, "bytes": nBytes}
+	}
+	fields := strings.Fields(string(manBytes))
+	expected := ""
+	if len(fields) > 0 {
+		expected = strings.ToLower(strings.TrimSpace(fields[0]))
+	}
+	return map[string]any{
+		"verified":         expected != "" && expected == actual,
+		"manifest_present": true,
+		"sha256":           actual,
+		"expected_sha256":  expected,
+		"bytes":            nBytes,
 	}
 }
 
@@ -173,7 +232,7 @@ func RunLocalMcpStdioServerGo(intelHintPath string) error {
 			resp.Result = map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "spectre-local-mcp", "version": "9.5.0"},
+				"serverInfo":      map[string]any{"name": "spectre-local-mcp", "version": "10.0.0"},
 			}
 		case "ping":
 			resp.Result = map[string]any{}
@@ -189,7 +248,7 @@ func RunLocalMcpStdioServerGo(intelHintPath string) error {
 				"tools": []map[string]any{
 					{
 						"name":        "spectre_engine_posture",
-						"description": "Read-only SPECTRE v9.5.0 native engine status",
+						"description": "Read-only SPECTRE v10.0.0 native engine status",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
 					{
@@ -206,6 +265,16 @@ func RunLocalMcpStdioServerGo(intelHintPath string) error {
 						"name":        "spectre_query_advisory",
 						"description": "Query Clean-Room CVE/OSV/KEV advisories offline",
 						"inputSchema": strProp("query"),
+					},
+					{
+						"name":        "spectre_list_scan_profiles",
+						"description": "List 5 canonical SPECTRE Enterprise Scan Profiles",
+						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+					},
+					{
+						"name":        "spectre_verify_feed_manifest",
+						"description": "Verify SHA-256 digest of local SPECTRE threat feed file",
+						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}}},
 					},
 				},
 			}

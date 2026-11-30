@@ -13,6 +13,10 @@ use crate::rust_authz_jwt_analyzer::{audit_jwt_and_oidc_tsv_json, verify_authz_o
 use crate::rust_dast_context_analyzer::analyze_reflection_context_json;
 use crate::rust_k8s_posture_auditor::audit_k8s_posture_json;
 use crate::rust_sast_lexer_engine::{lexical_scope_metrics, strip_comments_for_lang, SourceLang};
+use crate::rust_supply_chain_vex::{
+    compute_chokepoint_remediations_tsv_json, crc32_ieee_bytes, encode_base62_u32_6,
+    verify_sca_reachability_tsv_json, verify_token_checksum_tsv_json,
+};
 use crate::{
     spectre_rust_compare_distro_versions, spectre_rust_cvss31_score, spectre_rust_is_valid_dns_label,
     spectre_rust_sast_prefilter_mask, spectre_rust_topological_waves, spectre_rust_verify_access_diff,
@@ -463,7 +467,34 @@ pub fn run_all_rust_kernel_selftests() -> i32 {
     if verify_k8s_posture_auditor() {
         passed += 1;
     }
-    if passed == 12 { 12 } else { -passed }
+    if verify_supply_chain_vex_and_tokens() {
+        passed += 1;
+    }
+    if passed == 13 { 13 } else { -passed }
 }
+
+fn verify_supply_chain_vex_and_tokens() -> bool {
+    let vex_tsv = concat!(
+        "PKG\tPyPI\tpyyaml\n",
+        "PKG\tnpm\tlodash\n",
+        "SRC\tpy\tIyBpbXBvcnQgbG9kYXNoCmltcG9ydCB5YW1sCg==\n",
+    );
+    let vex_out = verify_sca_reachability_tsv_json(vex_tsv);
+    let body30 = "0123456789ABCDEFGHIJKLMNOPQRST";
+    let crc6 = encode_base62_u32_6(crc32_ieee_bytes(body30.as_bytes()));
+    let good_gh = format!("gh{}_{}{}", "p", body30, crc6);
+    let bad_gh = format!("gh{}_{}000000", "p", body30);
+    let ex_aws = format!("AK{}{}", "IA", "IOSFODNN7EXAMPLE");
+    let tok_out = verify_token_checksum_tsv_json(&format!("{}\n{}\n{}\n", good_gh, bad_gh, ex_aws));
+    let cp_out = compute_chokepoint_remediations_tsv_json(
+        "c1\t9.5\tN_A|N_HUB\nc2\t8.8\tN_B|N_HUB\nc3\t7.2\tN_C|N_D\n",
+    );
+    vex_out.contains("\"package\":\"pyyaml\",\"reachable\":true")
+        && vex_out.contains("\"package\":\"lodash\",\"reachable\":false")
+        && tok_out.contains("\"valid_checksum\":true,\"qod\":99")
+        && tok_out.contains("\"valid_checksum\":false,\"qod\":0")
+        && cp_out.contains("\"rank\":1,\"chokepoint\":\"N_HUB\",\"chains_broken\":2")
+}
+
 
 

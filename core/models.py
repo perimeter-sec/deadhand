@@ -17,6 +17,8 @@ class ProjectRow(TypedDict, total=False):
     out_of_scope: str
     source_code_path: str
     notes: str
+    scan_profile: str
+    checkpoint_json: str
     status: str
     created_at: str
 
@@ -120,6 +122,59 @@ FORBIDDEN_HALLUCINATED_KEYS = frozenset({
     "cdn_provider", "ip_address", "tech_stack_json", "params_list",
     "headers_dict", "cookies_list", "sinks_list", "risk_tags_list",
 })
+
+SCAN_PROFILES: dict[str, dict[str, object]] = {
+    "passive_light": {
+        "id": "passive_light",
+        "title": "Safe Passive / Light",
+        "recon_mode": "subdomains",
+        "run_recon": True,
+        "run_vuln": True,
+        "active_dast": False,
+        "socket_audit": False,
+    },
+    "external_easm": {
+        "id": "external_easm",
+        "title": "External Domain EASM",
+        "recon_mode": "full",
+        "run_recon": True,
+        "run_vuln": True,
+        "active_dast": True,
+        "socket_audit": True,
+    },
+    "internal_lan": {
+        "id": "internal_lan",
+        "title": "Internal LAN / Lab Subnet",
+        "recon_mode": "ports",
+        "run_recon": True,
+        "run_vuln": True,
+        "active_dast": True,
+        "socket_audit": True,
+    },
+    "deep_web_dast": {
+        "id": "deep_web_dast",
+        "title": "Deep Web, API & Stateful AuthZ",
+        "recon_mode": "web_js",
+        "run_recon": True,
+        "run_vuln": True,
+        "active_dast": True,
+        "socket_audit": False,
+    },
+    "credentialed_compliance": {
+        "id": "credentialed_compliance",
+        "title": "Credentialed LSC, SAST/SCA & 7-Framework Compliance",
+        "recon_mode": "full",
+        "run_recon": True,
+        "run_vuln": True,
+        "active_dast": False,
+        "socket_audit": True,
+    },
+}
+
+
+def get_scan_profile(profile_id: str | None) -> dict[str, object]:
+    key = str(profile_id or "").strip().lower()
+    return dict(SCAN_PROFILES.get(key) or SCAN_PROFILES["external_easm"])
 
 
 def resolve_writable_runtime_dir(base_dir: "os.PathLike[str] | str") -> "Path":

@@ -358,6 +358,9 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_parse_sourcemap_json",
                     "spectre_rust_verify_authz_ownership_json",
                     "spectre_rust_audit_jwt_and_oidc_json",
+                    "spectre_rust_verify_sca_reachability_json",
+                    "spectre_rust_verify_token_checksum_json",
+                    "spectre_rust_compute_chokepoint_remediations_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -1727,6 +1730,76 @@ def fast_go_run_stateful_authz(req_payload: dict, timeout_s: float = 28.0) -> di
     res["mad_latency_us"] = fast_cpp_mad_latency_us(lats) if len(lats) >= 2 else 0.0
     res["findings"] = findings
     return res
+
+
+def fast_rust_verify_sca_reachability(
+    packages: list[tuple[str, str]],
+    sources: list[tuple[str, str | bytes]],
+) -> list[dict]:
+    if not packages:
+        return []
+    lines: list[str] = []
+    for eco, pkg in packages:
+        e_s = str(eco or "").strip().replace("\t", " ").replace("\n", "")
+        p_s = str(pkg or "").strip().replace("\t", " ").replace("\n", "")
+        if e_s and p_s:
+            lines.append(f"PKG\t{e_s}\t{p_s}")
+    if not lines:
+        return []
+    for ext, src in sources:
+        ext_s = str(ext or "").strip().lstrip(".").replace("\t", "").replace("\n", "") or "txt"
+        raw_s = src.decode("utf-8", errors="ignore") if isinstance(src, (bytes, bytearray, memoryview)) else str(src or "")
+        if raw_s:
+            lines.append(f"SRC\t{ext_s}\t{_b64u_col(raw_s)}")
+    res = _call_rust_json_fn("spectre_rust_verify_sca_reachability_json", ("\n".join(lines) + "\n").encode("utf-8"))
+    return res if isinstance(res, list) else []
+
+
+def fast_rust_verify_token_checksum(tokens: list[str] | tuple[str, ...] | str) -> list[dict]:
+    tok_list = [tokens] if isinstance(tokens, str) else list(tokens or [])
+    clean_lines = [str(t or "").strip() for t in tok_list if str(t or "").strip()]
+    if not clean_lines:
+        return []
+    res = _call_rust_json_fn("spectre_rust_verify_token_checksum_json", ("\n".join(clean_lines) + "\n").encode("utf-8"))
+    return res if isinstance(res, list) else []
+
+
+def fast_rust_compute_chokepoints(
+    chains: list[tuple[str, float, list[str]]] | list[dict],
+) -> list[dict]:
+    if not chains:
+        return []
+    lines: list[str] = []
+    for idx, item in enumerate(chains):
+        if isinstance(item, dict):
+            cid = str(item.get("chain_title") or item.get("id") or f"chain-{idx + 1}")
+            weight = float(item.get("cvss_score") or item.get("weight") or 5.0)
+            raw_nodes = item.get("nodes")
+            if raw_nodes is None:
+                import json as _json
+                try:
+                    raw_nodes = _json.loads(str(item.get("nodes_json") or "[]"))
+                except Exception:
+                    raw_nodes = []
+            nodes = [str(n) for n in (raw_nodes or [])]
+        else:
+            cid, weight, nodes = str(item[0]), float(item[1]), [str(n) for n in (item[2] or [])]
+        cid_clean = cid.replace("\t", " ").replace("\n", " ").strip()
+        clean_nodes = [
+            n.replace("|", "/").replace("\t", " ").replace("\n", " ").strip()
+            for n in nodes
+            if str(n).strip() and not str(n).strip().lower().startswith("host:")
+        ]
+        if cid_clean and clean_nodes:
+            lines.append(f"{cid_clean}\t{weight:.1f}\t{'|'.join(clean_nodes)}")
+    if not lines:
+        return []
+    res = _call_rust_json_fn(
+        "spectre_rust_compute_chokepoint_remediations_json",
+        ("\n".join(lines) + "\n").encode("utf-8"),
+    )
+    return res if isinstance(res, list) else []
+
 
 
 
