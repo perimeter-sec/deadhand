@@ -111,7 +111,6 @@ def get_native_lib() -> ctypes.CDLL | None:
     with _BUILD_LOCK:
         if _TRIED_LOAD:
             return _LIB
-        _TRIED_LOAD = True
         try:
             with _cross_process_build_lock():
                 cpp_files = sorted(NATIVE_DIR.glob("*.cpp"))
@@ -241,6 +240,8 @@ def get_native_lib() -> ctypes.CDLL | None:
                 _LIB = lib
         except Exception:
             _LIB = None
+        finally:
+            _TRIED_LOAD = True
     return _LIB
 
 
@@ -251,7 +252,6 @@ def get_rust_lib() -> ctypes.CDLL | None:
     with _BUILD_LOCK:
         if _TRIED_RUST_LOAD:
             return _RUST_LIB
-        _TRIED_RUST_LOAD = True
         try:
             with _cross_process_build_lock():
                 rs_files = sorted(NATIVE_DIR.glob("*.rs"))
@@ -393,6 +393,8 @@ def get_rust_lib() -> ctypes.CDLL | None:
                 _RUST_LIB = rlib
         except Exception:
             _RUST_LIB = None
+        finally:
+            _TRIED_RUST_LOAD = True
     return _RUST_LIB
 
 
@@ -802,7 +804,6 @@ def get_go_indexer_bin() -> Path | None:
     with _BUILD_LOCK:
         if _TRIED_GO_BUILD:
             return _GO_BIN
-        _TRIED_GO_BUILD = True
         try:
             with _cross_process_build_lock():
                 go_files = sorted(NATIVE_DIR.glob("*.go"))
@@ -827,6 +828,8 @@ def get_go_indexer_bin() -> Path | None:
                 _GO_BIN = GO_BIN_PATH
         except Exception:
             _GO_BIN = None
+        finally:
+            _TRIED_GO_BUILD = True
     return _GO_BIN
 
 

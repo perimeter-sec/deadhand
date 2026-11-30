@@ -2,7 +2,6 @@ import collections
 import concurrent.futures
 import hashlib
 import ipaddress
-import json
 import os
 import re
 import shlex
@@ -11,7 +10,6 @@ import signal
 import socket
 import ssl
 import subprocess
-import tempfile
 import threading
 import time
 import urllib.parse
@@ -445,327 +443,39 @@ class ReconSuperAgent:
 
     # --- STAGE 1: MULTI-SOURCE PASSIVE OSINT & DNS ---
     def _stage1_crtsh(self, project_id: int, domain: str, scope: ScopeGuard, log_fn):
-        log_fn(f"[SPECTRE Stage 1] 8 ta Global OSINT Baza (CRT.sh, SubdomainCenter, RapidDNS, CertSpotter, HackerTarget, URLScan, Wayback, OTX) parallel qidiruvi: {domain}")
-        discovered: set[tuple[str, str, str]] = set()
-        disc_lock = threading.Lock()
-        q_dom = urllib.parse.quote(domain, safe="")
+        from agents import recon_stage12_native
+        recon_stage12_native.run_passive_osint_mesh(self, project_id, domain, scope, log_fn)
 
-        def fetch_crtsh():
-            try:
-                r = self.osint_session.get(f"https://crt.sh/?q=%25.{q_dom}&output=json", timeout=12)
-                if r.status_code == 200:
-                    for item in r.json():
-                        for sub in str(item.get("name_value", "")).splitlines():
-                            with disc_lock:
-                                discovered.add((sub.strip().lower().lstrip("*."), "", "crt.sh"))
-            except Exception:
-                pass
 
-        def fetch_otx():
-            try:
-                r = self.osint_session.get(f"https://otx.alienvault.com/api/v1/indicators/domain/{q_dom}/passive_dns", timeout=10)
-                if r.status_code == 200:
-                    for row in r.json().get("passive_dns", []):
-                        h = str(row.get("hostname", "")).strip().lower()
-                        addr = str(row.get("address", "")).strip()
-                        ip_h = addr if re.match(r"^\d+\.\d+\.\d+\.\d+$", addr) else ""
-                        if h:
-                            with disc_lock:
-                                discovered.add((h, ip_h, "alienvault_otx"))
-            except Exception:
-                pass
-
-        def fetch_hackertarget():
-            try:
-                r = self.osint_session.get(f"https://api.hackertarget.com/hostsearch/?q={q_dom}", timeout=10)
-                if r.status_code == 200 and "error" not in r.text.lower():
-                    for line in r.text.splitlines():
-                        parts = line.split(",")
-                        if parts and "." in parts[0]:
-                            ip_h = parts[1].strip() if len(parts) > 1 and re.match(r"^\d+\.\d+\.\d+\.\d+$", parts[1].strip()) else ""
-                            with disc_lock:
-                                discovered.add((parts[0].strip().lower(), ip_h, "hackertarget"))
-            except Exception:
-                pass
-
-        def fetch_urlscan():
-            try:
-                r = self.osint_session.get(f"https://urlscan.io/api/v1/search/?q=domain:{q_dom}&size=100", timeout=10)
-                if r.status_code == 200:
-                    for res in r.json().get("results", []):
-                        for sec in ("page", "task"):
-                            d_val = str(res.get(sec, {}).get("domain", "")).strip().lower()
-                            ip_v = str(res.get("page", {}).get("ip", "")).strip() if sec == "page" else ""
-                            ip_h = ip_v if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip_v) else ""
-                            if d_val and (d_val == domain or d_val.endswith("." + domain)):
-                                with disc_lock:
-                                    discovered.add((d_val, ip_h, "urlscan.io"))
-            except Exception:
-                pass
-
-        def fetch_subdomain_center():
-            try:
-                r = self.osint_session.get(f"https://api.subdomain.center/?domain={q_dom}", timeout=10)
-                if r.status_code == 200 and isinstance(r.json(), list):
-                    for sub in r.json():
-                        with disc_lock:
-                            discovered.add((str(sub).strip().lower().lstrip("*."), "", "subdomain_center"))
-            except Exception:
-                pass
-
-        def fetch_certspotter():
-            try:
-                r = self.osint_session.get(f"https://api.certspotter.com/v1/issuances?domain={q_dom}&include_subdomains=true&expand=dns_names", timeout=10)
-                if r.status_code == 200 and isinstance(r.json(), list):
-                    for item in r.json():
-                        for d_name in item.get("dns_names", []):
-                            with disc_lock:
-                                discovered.add((str(d_name).strip().lower().lstrip("*."), "", "certspotter"))
-            except Exception:
-                pass
-
-        def fetch_rapiddns():
-            try:
-                r = self.osint_session.get(f"https://rapiddns.io/subdomain/{q_dom}?full=1", timeout=12)
-                if r.status_code == 200:
-                    for m in re.findall(r"([a-zA-Z0-9_\-\.]+\." + re.escape(domain) + r")", r.text):
-                        with disc_lock:
-                            discovered.add((m.strip().lower().lstrip("*."), "", "rapiddns"))
-            except Exception:
-                pass
-
-        def fetch_wayback_hosts():
-            try:
-                r = self.osint_session.get(f"https://web.archive.org/cdx/search/cdx?url=*.{q_dom}/*&output=json&fl=original&collapse=urlkey&limit=250", timeout=12)
-                if r.status_code == 200:
-                    for row in r.json()[1:]:
-                        if row:
-                            h = ScopeGuard.extract_host(row[0])
-                            if h and (h == domain or h.endswith("." + domain)):
-                                with disc_lock:
-                                    discovered.add((h, "", "wayback_osint"))
-            except Exception:
-                pass
-
-        ex = concurrent.futures.ThreadPoolExecutor(max_workers=8)
-        futures = [ex.submit(fn) for fn in (fetch_crtsh, fetch_otx, fetch_hackertarget, fetch_urlscan, fetch_subdomain_center, fetch_certspotter, fetch_rapiddns, fetch_wayback_hosts)]
-        concurrent.futures.wait(futures, timeout=16)
-        ex.shutdown(wait=False, cancel_futures=True)
-
-        added = 0
-        for sub, ip_hint, src in sorted(discovered):
-            if "." in sub and scope.is_in_scope(sub)[0]:
-                if ip_hint.startswith("127.") or ip_hint in ("0.0.0.0", "::1"):
-                    self.db.upsert_finding(
-                        project_id, "SPECTRE-Agent1 (DNS-Loopback)", f"DNS Subdomain Pointing to Loopback ({sub} -> {ip_hint})",
-                        "SSRF / DNS Rebinding Gadget", "Low", 3.7, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
-                        "CWE-918", "A10:2021 - Server-Side Request Forgery (SSRF)", sub,
-                        f"Subdomain {sub} resolves to loopback address {ip_hint} (SSRF filter bypass gadget).",
-                        "Subdomen 127.0.0.1 (localhost) manziliga yo'naltirilgan — bu SSRF himoyalarini aylanib o'tishda ishlatilishi mumkin.",
-                        "Ommaviy DNS zonasidan 127.0.0.1 ga ishora qiluvchi A yozuvlarini o'chiring.",
-                    )
-                self.db.upsert_domain(project_id, sub, ip=ip_hint, source=src)
-                added += 1
-        log_fn(f"  [+] Passive OSINT Mesh yakunlandi: {added} ta in-scope subdomen bazaga qo'shildi.")
 
 
     def _stage1_dns_enum(self, project_id: int, base_domain: str, scope: ScopeGuard, log_fn, only_unresolved: bool = False):
+        from agents import recon_stage12_native
         apex_domain = ScopeGuard.extract_apex_domain(base_domain)
         existing = self.db.get_project_bundle(project_id).get("domains", [])
-        already_resolved = {d["domain"] for d in existing if d.get("ip") and d["domain"] not in (base_domain, apex_domain)}
-
         if only_unresolved:
             candidates = {d["domain"] for d in existing if not d.get("ip") and not d.get("cname")}
             if not candidates:
                 return
+            recon_stage12_native.run_native_go_stage1_dns(
+                self, project_id, base_domain, scope, log_fn,
+                max_wordlist_items=0, extra_candidates=candidates, only_unresolved=True,
+            )
         else:
             candidates = {base_domain, apex_domain}
             for prefix in self.COMMON_SUBDOMAINS:
                 candidates.add(f"{prefix}.{apex_domain}")
-
-            # Load top 1,200 prefixes from SecLists if available on system
-            seclist_candidates = (
-                Path.home() / "SecLists/Discovery/DNS/subdomains-top1million-5000.txt",
-                Path("/usr/share/seclists/Discovery/DNS/subdomains-top1million-5000.txt"),
-                Path("/usr/share/wordlists/seclists/Discovery/DNS/subdomains-top1million-5000.txt"),
-            )
-            seclist_dns = next((p for p in seclist_candidates if p.exists()), None)
-            if seclist_dns is not None:
-                try:
-                    for line in seclist_dns.read_text(encoding="utf-8", errors="ignore").splitlines()[:1200]:
-                        w = line.strip().lower()
-                        if w and not w.startswith("#"):
-                            candidates.add(f"{w}.{apex_domain}")
-                except Exception:
-                    pass
-
             for reg_p in (
                 "1c", "bitrix", "edo", "hr", "jira", "confluence", "payme", "click", "uzum",
                 "accounts", "svc", "vod", "upload", "open", "reja", "zakovat", "fikr",
                 "cabinet", "lex", "norma", "ijro", "edo-db", "minio", "keycloak", "sso", "id",
             ):
                 candidates.add(f"{reg_p}.{apex_domain}")
-
-            for d in existing:
-                if d["domain"] not in already_resolved:
-                    candidates.add(d["domain"])
-        log_fn(f"[Stage 1] Chuqur DNS yozuvlari va {len(candidates)} ta subdomen (SecLists + Regional) parallel tekshiruvi: {apex_domain}")
-
-        try:
-            sys_ns = [ns for ns in dns.resolver.Resolver().nameservers if ns not in ("8.8.8.8", "1.1.1.1", "9.9.9.9", "8.8.4.4", "1.0.0.1")]
-        except Exception:
-            sys_ns = []
-        ns_list = list(dict.fromkeys(sys_ns + ["8.8.8.8", "1.1.1.1", "9.9.9.9", "8.8.4.4", "1.0.0.1"]))
-        is_priv_zone = bool(ScopeGuard.classify_target(apex_domain).get("is_private"))
-        tls_local = threading.local()
-
-        def _get_resolver() -> dns.resolver.Resolver:
-            r_inst = getattr(tls_local, "resolver", None)
-            if r_inst is None:
-                r_inst = dns.resolver.Resolver(configure=False)
-                r_inst.nameservers = ns_list
-                r_inst.timeout = 1.8
-                r_inst.lifetime = 2.5
-                tls_local.resolver = r_inst
-            return r_inst
-
-        wildcard_ips = set()
-        try:
-            w_ans = _get_resolver().resolve(f"apex-wildcard-probe-918273.{apex_domain}", "A")
-            wildcard_ips = {str(r).rstrip(".") for r in w_ans}
-            if wildcard_ips:
-                log_fn(f"  [!] Wildcard DNS aniqlandi (*.{apex_domain} -> {', '.join(wildcard_ips)}). Yolg'on subdomenlar filtrlanadi.")
-                with self.db._lock, self.db._get_conn() as conn:
-                    for wip in wildcard_ips:
-                        conn.execute(
-                            "UPDATE domains SET ip = '' WHERE project_id = ? AND ip = ? AND domain NOT IN (?, ?)",
-                            (project_id, wip, base_domain, apex_domain),
-                        )
-        except Exception:
-            pass
-
-        def check_candidate(cand: str):
-            ok, _ = scope.is_in_scope(cand)
-            if not ok:
-                return
-            resolver = _get_resolver()
-            records = {}
-            ip_val = ""
-            cname_val = ""
-            is_root = cand in (base_domain, apex_domain)
-            rtypes = ("A", "AAAA", "CNAME", "MX", "TXT", "NS", "SOA") if cand == apex_domain else ("A", "AAAA")
-            for rtype in rtypes:
-                try:
-                    ans = resolver.resolve(cand, rtype)
-                    vals = [str(r).rstrip(".") for r in ans]
-                    records[rtype] = vals
-                    if rtype == "A" and vals:
-                        ip_val = vals[0]
-                        if hasattr(ans, "canonical_name") and ans.canonical_name:
-                            cn = str(ans.canonical_name).rstrip(".").lower()
-                            if cn and cn != cand:
-                                cname_val = cn
-                                records["CNAME"] = [cn]
-                    elif rtype == "CNAME" and vals:
-                        cname_val = vals[0]
-                    elif rtype == "MX":
-                        for mx_v in vals:
-                            mx_host = mx_v.split()[-1].rstrip(".").lower()
-                            if scope.is_in_scope(mx_host)[0]:
-                                self.db.upsert_domain(project_id, mx_host, source="dns_mx")
-                    elif rtype == "TXT":
-                        for txt_v in vals:
-                            if "v=spf1" in txt_v.lower():
-                                spf_inc = re.findall(r"include:([a-zA-Z0-9.\-_]+)", txt_v)
-                                for inc_h in spf_inc:
-                                    if scope.is_in_scope(inc_h)[0]:
-                                        self.db.upsert_domain(project_id, inc_h, source="dns_spf")
-                except Exception:
-                    pass
-
-            # Only query CNAME separately for non-root hosts if A record resolution returned no IP (to catch Dangling CNAMEs)
-            if not is_root and not ip_val:
-                try:
-                    ans_c = resolver.resolve(cand, "CNAME")
-                    c_vals = [str(r).rstrip(".") for r in ans_c]
-                    if c_vals:
-                        cname_val = c_vals[0]
-                        records["CNAME"] = c_vals
-                except Exception:
-                    pass
-
-            if not ip_val and (is_root or is_priv_zone):
-                try:
-                    infos = _ORIG_SOCKET_GETADDRINFO(cand, None)
-                    v4_sys = sorted({it[4][0] for it in infos if it[0] == socket.AF_INET and it[4]})
-                    v6_sys = sorted({it[4][0] for it in infos if it[0] == socket.AF_INET6 and it[4]})
-                    if v4_sys:
-                        ip_val = v4_sys[0]
-                        records["A"] = v4_sys
-                    if v6_sys:
-                        if not ip_val:
-                            ip_val = v6_sys[0]
-                        records["AAAA"] = v6_sys
-                except Exception:
-                    pass
-
-            if cand not in (base_domain, apex_domain) and ip_val and ip_val in wildcard_ips:
-                return
-            if (ip_val.startswith("127.") or ip_val in ("0.0.0.0", "::1")) and not is_priv_zone:
-                self.db.upsert_finding(
-                    project_id, "SPECTRE-Agent1 (DNS-Loopback)", f"DNS Subdomain Pointing to Loopback ({cand} -> {ip_val})",
-                    "SSRF / DNS Rebinding Gadget", "Low", 3.7, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
-                    "CWE-918", "A10:2021 - Server-Side Request Forgery (SSRF)", cand,
-                    f"Subdomain {cand} resolves to loopback address {ip_val} (SSRF filter bypass gadget).",
-                    "Subdomen 127.0.0.1 (localhost) manziliga yo'naltirilgan — bu SSRF himoyalarini aylanib o'tishda ishlatilishi mumkin.",
-                    "Ommaviy DNS zonasidan 127.0.0.1 ga ishora qiluvchi A yozuvlarini o'chiring.",
-                )
-                self.db.upsert_domain(project_id, cand, ip="", cname=f"loopback:{ip_val}", records=records, source="dns_enum")
-                return
-            if records:
-                from agents import recon_stage12_native
-                cdn = recon_stage12_native.classify_ip_cdn_offline(ip_val, cname_val)
-                self.db.upsert_domain(project_id, cand, ip=ip_val, cname=cname_val, records=records, cdn_waf=cdn, source="dns_enum")
-                if ip_val or cname_val:
-                    log_fn(f"  [+] DNS Active: {cand} -> {ip_val or cname_val} {f'(Records: {list(records.keys())})' if len(records)>1 else ''}")
-
-        # Hybrid Fast-Path: Pre-filter large candidate sets with Go dnsx before deep dnspython inspection
-        dnsx_bin = self._find_binary("dnsx")
-
-        def _prefilter_with_dnsx(cand_set: set[str]) -> list[str]:
-            if is_priv_zone or not dnsx_bin or len(cand_set) < 40:
-                return sorted(cand_set)
-            tmp_root = Path(tempfile.gettempdir())
-            res_file = str(tmp_root / f"spectre_s1_resolvers_{project_id}.txt")
-            c_file = str(tmp_root / f"spectre_s1_candidates_{project_id}.txt")
-            Path(res_file).write_text("\n".join(ns_list) + "\n", encoding="utf-8")
-            Path(c_file).write_text("\n".join(sorted(cand_set)) + "\n", encoding="utf-8")
-            dx_out = self._run_cli(
-                [dnsx_bin, "-l", c_file, "-r", res_file, "-a", "-cname", "-rcode", "noerror,nxdomain", "-resp", "-silent"],
-                log_fn,
-                timeout=22,
-                project_id=project_id,
+            log_fn(f"[Stage 1] Go Native DNS yadrosi orqali {apex_domain} (SecLists 1200 + Regional) parallel tekshiruvi...")
+            recon_stage12_native.run_native_go_stage1_dns(
+                self, project_id, base_domain, scope, log_fn,
+                max_wordlist_items=1200, extra_candidates=candidates, only_unresolved=False,
             )
-            alive = {base_domain, apex_domain} & cand_set
-            for ln in dx_out.splitlines():
-                clean_ln = re.sub(r"\x1b\[[0-9;]*m", "", ln).strip()
-                if "[A]" in clean_ln or "[CNAME]" in clean_ln:
-                    h_clean = clean_ln.split()[0].lower().rstrip(".") if clean_ln else ""
-                    if h_clean and h_clean in cand_set:
-                        alive.add(h_clean)
-            return sorted(alive)
-
-        filtered_cands = _prefilter_with_dnsx(candidates)
-        ex_c1 = concurrent.futures.ThreadPoolExecutor(max_workers=35)
-        futs_c1 = [ex_c1.submit(check_candidate, c) for c in filtered_cands]
-        concurrent.futures.wait(futs_c1, timeout=28)
-        ex_c1.shutdown(wait=False, cancel_futures=True)
-
-        from agents import recon_stage12_native
-        recon_stage12_native.run_native_go_stage1_dns(
-            self, project_id, base_domain, scope, log_fn,
-            max_wordlist_items=120 if only_unresolved else 350,
-        )
 
         # Prune 100% dead NXDOMAIN passive OSINT noise while preserving TLS SAN / VHost / PTR discoveries
         with self.db._lock, self.db._get_conn() as conn:
@@ -813,11 +523,10 @@ class ReconSuperAgent:
         perm_candidates -= existing_set
         if perm_candidates:
             log_fn(f"[SPECTRE Smart Mutator & Sub-Zone Engine] {len(perm_candidates)} ta mutatsiya va 3-darajali sub-zonalar ({len(subzones)} sub-zones) tekshirilmoqda...")
-            filtered_perms = _prefilter_with_dnsx(perm_candidates)
-            ex_c2 = concurrent.futures.ThreadPoolExecutor(max_workers=35)
-            futs_c2 = [ex_c2.submit(check_candidate, c) for c in filtered_perms]
-            concurrent.futures.wait(futs_c2, timeout=24)
-            ex_c2.shutdown(wait=False, cancel_futures=True)
+            recon_stage12_native.run_native_go_stage1_dns(
+                self, project_id, base_domain, scope, log_fn,
+                max_wordlist_items=0, extra_candidates=perm_candidates, only_unresolved=True,
+            )
         self.db.log_task(project_id, "SPECTRE-Agent1", "dns_enum_builtin", "COMPLETED", f"deep_dns {apex_domain}", f"Checked {len(candidates)} candidates & {len(perm_candidates)} permutations")
 
 
@@ -1471,151 +1180,16 @@ class ReconSuperAgent:
                     self._record_discovered_url(project_id, iep, page_url, scope, "inline_script")
         return same_host_links
 
-    def _crawl_same_host_bfs(
-        self,
-        project_id: int,
-        base_url: str,
-        seed_links: list[str],
-        domain: str,
-        scope: ScopeGuard,
-        live_js_list: list[str],
-        seen_comment_hosts: set[str],
-        log_fn,
-        max_pages: int = 18,
-        max_budget_sec: float = 11.0,
-    ) -> int:
-        if not seed_links or project_id in self.abort_flags:
-            return 0
-        base_p = urllib.parse.urlparse(base_url)
-        base_host = (base_p.hostname or "").lower()
-        base_port = base_p.port
-        norm_root = f"{base_p.scheme}://{base_p.netloc}{base_p.path.rstrip('/') or '/'}"
-        visited: set[str] = {norm_root, base_url.rstrip("/")}
-        prefix_counts: dict[str, int] = {}
-        hv_kw = (
-            "login", "signin", "auth", "sso", "oauth", "admin", "panel", "portal", "cabinet",
-            "dashboard", "register", "signup", "reset", "forgot", "password", "profile", "account",
-            "settings", "upload", "import", "export", "graphql", "api", "swagger", "search",
-            "query", "feedback", "contact", "order", "pay", "checkout",
-        )
-
-        def _score_link(u: str) -> int:
-            ul = u.lower()
-            if any(k in ul for k in hv_kw):
-                return 100
-            if "?" in ul:
-                return 80
-            segs = [s for s in urllib.parse.urlparse(u).path.split("/") if s]
-            if len(segs) <= 2 and all(len(s) <= 24 for s in segs):
-                return 55
-            return 15
-
-
-        cal_len = -1
-        cal_jitter = 0
-        cal_struct = 0
-        cal_sim = 0
-        try:
-            from core.native_bridge import fast_simhash64, fast_structural_hash
-            rc1 = self.session.get(urllib.parse.urljoin(base_url, "/spectre-bfs-nonexistent-99182"), timeout=3.0, verify=False, allow_redirects=False)
-            if rc1.status_code == 200 and rc1.text:
-                cal_len = len(rc1.content)
-                cal_struct = fast_structural_hash(rc1.content)
-                cal_sim = fast_simhash64(rc1.content)
-                rc2 = self.session.get(urllib.parse.urljoin(base_url, "/spectre-bfs-nonexistent-44821"), timeout=3.0, verify=False, allow_redirects=False)
-                if rc2.status_code == 200:
-                    cal_jitter = abs(len(rc1.content) - len(rc2.content))
-        except Exception:
-            pass
-
-        t0 = time.monotonic()
-        crawled_pages = 0
-        frontier = list(dict.fromkeys(seed_links))
-
-        for _depth in (1, 2):
-            if not frontier or crawled_pages >= max_pages or (time.monotonic() - t0) >= max_budget_sec:
-                break
-            batch: list[str] = []
-            for cand in sorted(frontier, key=lambda x: (-_score_link(x), len(x))):
-                if len(batch) >= (max_pages - crawled_pages):
-                    break
-                pu = urllib.parse.urlparse(cand)
-                norm_k = f"{pu.scheme}://{pu.netloc}{pu.path.rstrip('/') or '/'}" + (f"?{pu.query}" if pu.query else "")
-                if norm_k in visited:
-                    continue
-                segs = [s for s in pu.path.split("/") if s]
-                pref = segs[0].lower() if len(segs) >= 2 else ""
-                sc_v = _score_link(cand)
-                if pref and sc_v < 100 and prefix_counts.get(pref, 0) >= 2:
-                    continue
-                visited.add(norm_k)
-                if pref and sc_v < 100:
-                    prefix_counts[pref] = prefix_counts.get(pref, 0) + 1
-                batch.append(cand)
-            if not batch:
-                break
-
-            fetched_htmls: list[tuple[str, str]] = []
-            redir_next: list[str] = []
-
-            def _fetch_bfs_page(u_target: str) -> tuple[str, str, str]:
-                try:
-                    rp = self.session.get(u_target, timeout=(3.0, 4.5), verify=False, allow_redirects=False)
-                    if rp.status_code in (301, 302, 303, 307, 308) and rp.headers.get("Location"):
-                        loc_u = urllib.parse.urljoin(u_target, rp.headers["Location"].strip()).split("#")[0]
-                        lp = urllib.parse.urlparse(loc_u)
-                        if lp.scheme in ("http", "https") and (lp.hostname or "").lower() == base_host and lp.port == base_port:
-                            return (u_target, "", loc_u)
-                        return (u_target, "", "")
-                    ctype = rp.headers.get("Content-Type", "").lower()
-                    if rp.status_code == 200 and len(rp.text) >= 64 and ("html" in ctype or "<html" in rp.text[:400].lower()):
-                        if cal_len > 0:
-                            from core.native_bridge import fast_soft200_is_clone
-                            if fast_soft200_is_clone(cal_len, cal_jitter, cal_struct, cal_sim, rp.content):
-                                return (u_target, "", "")
-                        return (u_target, rp.text[:80000], "")
-                except Exception:
-                    pass
-                return (u_target, "", "")
-
-            rem_budget = max(2.0, max_budget_sec - (time.monotonic() - t0))
-            ex_bfs = concurrent.futures.ThreadPoolExecutor(max_workers=6)
-            futs_bfs = [ex_bfs.submit(_fetch_bfs_page, bu) for bu in batch]
-            done_bfs, _ = concurrent.futures.wait(futs_bfs, timeout=min(7.0, rem_budget))
-            ex_bfs.shutdown(wait=False, cancel_futures=True)
-
-            for fb in done_bfs:
-                try:
-                    u_ok, body_ok, r_loc = fb.result()
-                    if body_ok:
-                        fetched_htmls.append((u_ok, body_ok))
-                    elif r_loc:
-                        redir_next.append(r_loc)
-                except Exception:
-                    pass
-
-            next_frontier: list[str] = list(redir_next)
-            for p_u, p_html in fetched_htmls:
-                crawled_pages += 1
-                with self._cache_lock:
-                    next_links = self._extract_html_surface(project_id, p_u, p_html, domain, scope, live_js_list, seen_comment_hosts)
-                next_frontier.extend(next_links)
-            frontier = next_frontier
-
-        if crawled_pages > 0:
-            log_fn(f"  [BFS-Crawler] {base_url} -> Depth-2 ichki sahifalar o'rganildi: {crawled_pages} sahifa, jami {len(live_js_list)} JS paket.")
-        return crawled_pages
 
     def _stage4_html_and_wayback(self, project_id: int, base_url: str, html_body: str, domain: str, scope: ScopeGuard, log_fn) -> list[str]:
         from agents import recon_stage36_native
         js_urls: set[str] = set()
         live_js_list: list[str] = []
         seen_comment_hosts: set[str] = set()
-        seed_links: list[str] = []
         if html_body:
-            seed_links = self._extract_html_surface(project_id, base_url, html_body, domain, scope, live_js_list, seen_comment_hosts)
+            self._extract_html_surface(project_id, base_url, html_body, domain, scope, live_js_list, seen_comment_hosts)
 
-        go_js, go_ran = recon_stage36_native.run_native_go_stage45_crawler(
+        go_js, _ = recon_stage36_native.run_native_go_stage45_crawler(
             self,
             project_id,
             base_url,
@@ -1630,9 +1204,6 @@ class ReconSuperAgent:
         for gju in go_js:
             if gju not in live_js_list:
                 live_js_list.append(gju)
-
-        if seed_links and not go_ran:
-            self._crawl_same_host_bfs(project_id, base_url, seed_links, domain, scope, live_js_list, seen_comment_hosts, log_fn)
 
         if domain not in ("127.0.0.1", "localhost") and not domain.endswith(".local"):
             wb_url = f"https://web.archive.org/cdx/search/cdx?url={urllib.parse.quote(domain, safe='')}/*&output=json&fl=original&collapse=urlkey&limit=60"
@@ -1651,129 +1222,35 @@ class ReconSuperAgent:
         return live_js_list + sorted(js_urls)
 
     def _stage5_openapi_discovery(self, project_id: int, base_url: str, scope: ScopeGuard, log_fn):
-        from core.native_bridge import fast_simhash64, fast_soft200_is_clone, fast_structural_hash
-        baseline_len = -1
-        baseline_jitter = 0
-        baseline_struct = 0
-        baseline_sim = 0
-        try:
-            b_resp = self.session.get(urllib.parse.urljoin(base_url, "/apex-nonexistent-404-check-99182"), timeout=5, verify=False, allow_redirects=False)
-            if b_resp.status_code == 200 and b_resp.content:
-                baseline_len = len(b_resp.content)
-                baseline_struct = fast_structural_hash(b_resp.content)
-                baseline_sim = fast_simhash64(b_resp.content)
-                b_resp2 = self.session.get(urllib.parse.urljoin(base_url, "/apex-nonexistent-404-check-44821"), timeout=4, verify=False, allow_redirects=False)
-                if b_resp2.status_code == 200:
-                    baseline_jitter = abs(len(b_resp.content) - len(b_resp2.content))
-        except Exception:
-            pass
-
-        def probe_path(path: str):
-            target = urllib.parse.urljoin(base_url, path)
-            try:
-                r = self.session.get(target, timeout=6, verify=False, allow_redirects=False)
-                if r.status_code != 200 or len(r.text) < 10:
-                    return
-                ctype = r.headers.get("Content-Type", "").lower()
-                body = r.text
-                if baseline_len > 0 and fast_soft200_is_clone(baseline_len, baseline_jitter, baseline_struct, baseline_sim, r.content):
-                    return
-                if path not in ("/swagger-ui.html", "/admin", "/wp-login.php", "/_debugbar", "/telescope") and "text/html" in ctype and "<html" in body[:300].lower():
-                    return
-
-                self._record_discovered_url(project_id, target, base_url, scope, "api_discovery")
-                log_fn(f"  [+] Stage 5 Active Path ({r.status_code}): {target} [{ctype.split(';')[0]}]")
-
-                if path == "/robots.txt" and ("disallow:" in body.lower() or "allow:" in body.lower() or "sitemap:" in body.lower()):
-                    for line in body.splitlines():
-                        parts = line.split(":", 1)
-                        if len(parts) == 2 and parts[0].strip().lower() in ("disallow", "allow", "sitemap"):
-                            val = parts[1].strip()
-                            if val and val != "/":
-                                self._record_discovered_url(project_id, val, base_url, scope, "robots_txt")
-                elif path == "/sitemap.xml" and "<loc>" in body:
-                    for loc in re.findall(r"<loc>(.*?)</loc>", body)[:80]:
-                        self._record_discovered_url(project_id, loc.strip(), base_url, scope, "sitemap_xml")
-                elif path == "/.git/HEAD" and "ref:" in body:
-                    self.db.upsert_finding(project_id, "SPECTRE-Web (VCS-Audit)", "Exposed Git Repository (/.git/HEAD)", "Information Disclosure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-538", "A05:2021 - Security Misconfiguration", target, body[:120].strip(), "/.git katalogi veb-server orqali ochiq qoldirilgan.", "Nginx/Apache da /.git yo'liga kirishni taqiqlang (deny all).")
-                elif path == "/.env" and "=" in body and not body.lstrip().startswith("<"):
-                    self.db.upsert_finding(project_id, "SPECTRE-Web (Env-Audit)", "Exposed Environment File (/.env)", "Critical Secret Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-200", "A05:2021 - Security Misconfiguration", target, body[:120].strip(), ".env konfiguratsiya fayli ochiq qolgan.", ".env faylini public_html tashqarisiga chiqaring.")
-                elif "paths" in body and ("swagger" in body or "openapi" in body):
-                    spec = r.json()
-                    for api_path, methods in spec.get("paths", {}).items():
-                        if isinstance(methods, dict):
-                            for m, details in methods.items():
-                                if m.upper() in ("GET", "POST", "PUT", "DELETE", "PATCH"):
-                                    p_names = [p.get("name", "") for p in (details.get("parameters") or []) if isinstance(p, dict) and p.get("name")]
-                                    self._record_discovered_url(project_id, api_path, base_url, scope, "openapi_spec", method=m.upper(), extra_params=p_names)
-            except Exception:
-                pass
-
-        go_already_probed = False
         with self._cache_lock:
             gp_origins = getattr(self, "_go_probed_origins", None) or set()
-            go_already_probed = (project_id, base_url.rstrip("/")) in gp_origins
+            if (project_id, base_url.rstrip("/")) in gp_origins:
+                return
+        from agents import recon_stage36_native
+        recon_stage36_native.run_native_go_stage45_crawler(
+            self,
+            project_id,
+            base_url,
+            "",
+            ScopeGuard.extract_host(base_url) or "target",
+            scope,
+            log_fn,
+            probe_openapi=True,
+            probe_diff_params=False,
+        )
 
-        go_covered_paths = {
-            "/robots.txt", "/sitemap.xml", "/.well-known/openid-configuration",
-            "/.well-known/security.txt", "/swagger.json", "/openapi.json",
-            "/v2/api-docs", "/v3/api-docs", "/api/swagger.json", "/.git/HEAD", "/.env",
-        }
-        paths_to_probe = [p for p in self.API_DOC_PATHS if not (go_already_probed and p in go_covered_paths)]
-        ex = concurrent.futures.ThreadPoolExecutor(max_workers=10)
-        futs = [ex.submit(probe_path, p) for p in paths_to_probe]
-        concurrent.futures.wait(futs, timeout=14.0)
-        ex.shutdown(wait=False, cancel_futures=True)
-
-        # Safe GraphQL Introspection Check (skip if Go BFS crawler already audited this origin)
-        for gql_path in (() if go_already_probed else ("/graphql", "/api/graphql")):
-            gql_url = urllib.parse.urljoin(base_url, gql_path)
-            try:
-                rg = self.session.post(gql_url, json={"query": "{__schema{types{name}}}"}, timeout=5, verify=False)
-                if rg.status_code == 200 and '"__schema"' in rg.text:
-                    types_list = [t.get("name", "") for t in rg.json().get("data", {}).get("__schema", {}).get("types", []) if not str(t.get("name", "")).startswith("__")]
-                    self.db.upsert_finding(
-                        project_id, "SPECTRE-Schema (GraphQL)", f"GraphQL Introspection Enabled ({gql_url})",
-                        "API Schema Exposure", "Medium", 5.3, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
-                        "CWE-200", "A05:2021 - Security Misconfiguration", gql_url,
-                        f"Discovered {len(types_list)} GraphQL types: {', '.join(types_list[:10])}",
-                        "GraphQL endpointda Introspection ochiq qoldirilgan — barcha sxema va mutatsiyalarni o'qish mumkin.",
-                        "Production muhitida GraphQL Introspection so'rovlarini o'chirib qo'ying.",
-                    )
-                    log_fn(f"  [GRAPHQL] Introspection ochiq: {gql_url} ({len(types_list)} types)")
-            except Exception:
-                pass
 
 
 
 
     def _stage6_js_analyzer(self, project_id: int, js_urls: list[str], base_url: str, scope: ScopeGuard, log_fn):
-        # Faqat satr boshidan (' " ` yoki ${...}) boshlangan haqiqiy route'larni tutish (tashqi YouTube/Vimeo URL o'rtasini kesib olmaslik uchun!)
-        ep_regex = re.compile(r"""(?:['"`]|\$\{[^}]{1,35}\})((?:/api/v\d+/|/api/|/v1/|/v2/|/v3/|/graphql|/auth/|/admin/|/internal/|/live/|/stream/|/news/|/tv/|/radio/|/channels/)[a-zA-Z0-9_\-/\.?=&${}:]+)""")
-        full_url_regex = re.compile(r"""['"`]((?:https?|wss?)://[a-zA-Z0-9.\-_]+(?::\d+)?(?:/[a-zA-Z0-9_\-/\.?=&%${}]*)?)['"`]""")
-        param_regex = re.compile(r"""(?:params|body|query|data)\s*[:=]\s*\{([^}]{1,250})\}|[?&]([a-zA-Z_][a-zA-Z0-9_]{1,25})=""")
-        # Dynamic DOM Sink Matcher: ignores static string assignments like `el.innerHTML = "<b>OK</b>"` or `""`
-        dyn_dom_assign_re = re.compile(
-            r"""\.(innerHTML|outerHTML)\s*\+?=\s*(?!(?:""|''|``|"[^"$+{\n]*"|'[^'$+{\n]*')\s*(?:[;,\)\}\n]|$))"""
-        )
-        other_sink_re = re.compile(
-            r"""(document\.write\s*\(\s*(?!['"][^'"{$+]*['"]\s*\))|eval\s*\(\s*(?!['"][^'"{$+]*['"]\s*\))|setTimeout\s*\(\s*['"]|dangerouslySetInnerHTML\s*=\s*\{\s*\{\s*__html\s*:\s*(?!['"][^'"{$+]*['"]))"""
-        )
-        postmsg_re = re.compile(r"""\bpostMessage\s*\(""")
-        secret_regex = re.compile(r"""(?i)((?:api[_-]?key|access[_-]?token|secret[_-]?key|vite_(?:api|secret|key|token)[a-z0-9_]*|authorization)\s*[:=]\s*['"][^'"]{8,100}['"]|bearer\s+[a-zA-Z0-9_\-\.]{16,})""")
-
-
         clean_js_urls = []
         for u in js_urls:
             cu = u.replace("/assets/assets/", "/assets/").replace("/static/static/", "/static/")
             if cu not in clean_js_urls:
                 clean_js_urls.append(cu)
 
-        log_fn(f"[Stage 6] {len(clean_js_urls[:40])} ta JavaScript bundle fayllarini chuqur dekonstruksiya qilish boshlandi...")
-
-        # Unlinked Webpack/Vite Lazy-Chunk Hunter + HTTP Method Pairing
-        chunk_regex = re.compile(r"""['"`]((?:assets/|/assets/|static/js/)[a-zA-Z0-9_\-\.]+\.js)['"`]""")
-        method_ep_regex = re.compile(r"""(?i)\.(get|post|put|delete|patch)\s*\(\s*['"`]([^'"`]{3,120})['"`]""")
+        log_fn(f"[Stage 6] {len(clean_js_urls[:40])} ta JavaScript bundle fayllarini Rust AST/Lexical dvigateli orqali dekonstruksiya qilish boshlandi...")
         discovered_chunks = set()
 
         js_cache_dir = get_project_js_cache_dir(project_id)
@@ -1814,106 +1291,7 @@ class ReconSuperAgent:
                                 sm_store = self._rust_sourcemaps_by_proj
                             sm_store.setdefault(project_id, set()).update(rust_maps)
                     return
-                from core.native_bridge import JS_TOK_CHUNK, JS_TOK_ROUTE, JS_TOK_SECRET, JS_TOK_SINK, fast_js_token_mask
-                tok_mask = fast_js_token_mask(content)
 
-                if tok_mask & JS_TOK_CHUNK:
-                    for ch in chunk_regex.findall(content):
-                        ch_full = urllib.parse.urljoin(base_url, "/" + ch.lstrip("/")).replace("/assets/assets/", "/assets/")
-                        if ch_full not in clean_js_urls:
-                            discovered_chunks.add(ch_full)
-
-                method_map: dict[str, str] = {}
-                eps = set()
-                if tok_mask & JS_TOK_ROUTE:
-                    for m_verb, m_path in method_ep_regex.findall(content):
-                        clean_mp = re.sub(r"\$\{[^}]+\}", "{param}", m_path).rstrip(".,;)'\"`")
-                        if clean_mp.startswith("/") or clean_mp.startswith("http"):
-                            method_map[clean_mp] = m_verb.upper()
-
-                    raw_eps = ep_regex.findall(content)
-                    for ep in raw_eps:
-                        cleaned_ep = re.sub(r"\$\{[^}]*\}?", "{param}", ep).rstrip(".,;)'\"`${")
-                        if len(cleaned_ep) > 4 and not any(cleaned_ep.endswith(ext) for ext in (".webp", ".png", ".jpg", ".svg", ".css", "/api/player.js")):
-                            eps.add(cleaned_ep)
-
-                    full_urls = set(full_url_regex.findall(content))
-                    for fu in full_urls:
-                        fu_clean = re.sub(r"\$\{[^}]*\}?", "{param}", fu).rstrip(".,;)'\"`${")
-                        if any(fu_clean.lower().endswith(ext) for ext in (".webp", ".png", ".jpg", ".svg", ".css", ".ico")):
-                            continue
-                        ok, _ = scope.is_in_scope(fu_clean)
-                        if ok:
-                            host = ScopeGuard.extract_host(fu_clean)
-                            self.db.upsert_domain(project_id, host, source="js_bundle")
-                            eps.add(fu_clean)
-
-                extracted_params = set()
-                for m in param_regex.finditer(content):
-                    blk, qkey = m.group(1), m.group(2)
-                    if qkey and qkey.lower() not in ("null", "undefined", "true", "false", "http", "https"):
-                        extracted_params.add(qkey)
-                    elif blk:
-                        for key in re.findall(r"([a-zA-Z_][a-zA-Z0-9_]{1,28})\s*:", blk):
-                            if key not in ("http", "https", "true", "false", "null", "undefined"):
-                                extracted_params.add(key)
-
-                is_nextjs_vendor_chunk = "/_next/static/chunks/" in js_url.lower() and bool(re.match(r"^(?:framework|main|webpack|polyfills|\d+)[-_.]", safe_jname.lower()))
-                is_vendor_js = is_nextjs_vendor_chunk or any(
-                    vk in safe_jname.lower() or f"/{vk}" in js_url.lower()
-                    for vk in (
-                        "require.min", "polyfill", "jquery", "bootstrap", "popper",
-                        "modernizr", "lodash", "swiper", "vendor", "uwnd.min",
-                        "/.s/src/", "video.min", "videojs", "hls.min", "playerjs",
-                        "jwplayer", "plyr", "shaka-player", "dash.all", "clappr", "dplayer",
-                    )
-                )
-                if is_vendor_js or not (tok_mask & JS_TOK_SINK):
-                    sinks = []
-                else:
-                    found_sk: set[str] = set()
-                    for m_da in dyn_dom_assign_re.findall(content):
-                        found_sk.add(m_da)
-                    for m_os in other_sink_re.findall(content):
-                        lbl_s = m_os.split("(")[0].split("=")[0].strip()
-                        if lbl_s:
-                            found_sk.add(lbl_s if "postMessage" not in lbl_s else "postMessage(")
-                    if postmsg_re.search(content):
-                        found_sk.add("postMessage(")
-                    sinks = sorted(found_sk)
-                placeholder_tokens = (
-                    "no_base_url", "undefined", "null", "localhost", "127.0.0.1", "example.com",
-                    "custom-authorized", "changeme", "placeholder", "dummy", '""', "''",
-                )
-                raw_sec_matches = [] if (is_vendor_js or not (tok_mask & JS_TOK_SECRET)) else secret_regex.findall(content)
-                secrets = []
-                for sm in raw_sec_matches:
-                    sm_s = sm[:120]
-                    if any(pt in sm_s.lower() for pt in placeholder_tokens):
-                        continue
-                    val_part = re.split(r"[:=]", sm_s, maxsplit=1)[-1].strip().strip("'\"` ")
-                    if len(val_part) < 12 or val_part.lower().startswith(("http://", "https://", "/", "viber://", "tg://", "mailto:")):
-                        continue
-                    secrets.append(sm_s)
-                secrets = sorted(set(secrets))
-                eps.update(method_map.keys())
-                sorted_eps = sorted(eps)
-
-                self.db.upsert_js_asset(project_id, js_url, endpoints=sorted_eps, params=sorted(extracted_params), sinks=sinks, secrets_hints=secrets)
-                for ep in sorted_eps:
-                    ep_params = []
-                    if "{param}" in ep:
-                        ep_params.append("id")
-                    if "?" in ep:
-                        ep_qs = urllib.parse.parse_qs(urllib.parse.urlparse(ep).query)
-                        for qk in ep_qs.keys():
-                            if qk not in ep_params:
-                                ep_params.append(qk)
-                    http_m = method_map.get(ep, "GET")
-                    self._record_discovered_url(project_id, ep, base_url, scope, "js_intelligence", method=http_m, extra_params=ep_params)
-
-                if sorted_eps or sinks or secrets:
-                    log_fn(f"  [+] JS Bundle ({js_url.split('/')[-1]}): {len(sorted_eps)} API route, {len(extracted_params)} param, {len(sinks)} sink, {len(secrets)} config.")
             except Exception:
                 pass
 

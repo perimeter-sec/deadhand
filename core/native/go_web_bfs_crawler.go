@@ -28,6 +28,7 @@ type WebBfsCrawlRequest struct {
 	InScopeHosts    []string          `json:"in_scope_hosts,omitempty"`
 	OutOfScope      []string          `json:"out_of_scope,omitempty"`
 	VHostIPMap      map[string]string `json:"vhost_ip_map,omitempty"`
+	ProxyURL        string            `json:"proxy_url,omitempty"`
 	CustomHeaders   map[string]string `json:"custom_headers,omitempty"`
 	SeedHTML        string            `json:"seed_html,omitempty"`
 	MaxDepth        int               `json:"max_depth,omitempty"`
@@ -406,6 +407,11 @@ func newWebBfsHttpClientGo(req *WebBfsCrawlRequest, timeout time.Duration) *http
 			}
 			return dialer.DialContext(ctx, network, addr)
 		},
+	}
+	if pRaw := strings.TrimSpace(req.ProxyURL); pRaw != "" {
+		if pu, err := url.Parse(pRaw); err == nil && pu.Host != "" {
+			tr.Proxy = http.ProxyURL(pu)
+		}
 	}
 	return &http.Client{
 		Transport: tr,
@@ -923,9 +929,11 @@ func (st *webBfsState) probeActiveSurface(conc int) []string {
 	paths := []string{
 		"/robots.txt", "/sitemap.xml", "/.well-known/openid-configuration",
 		"/.well-known/security.txt", "/swagger.json", "/openapi.json",
-		"/v2/api-docs", "/v3/api-docs", "/api/openapi.json", "/api/swagger.json",
-		"/api/schema/", "/.vite/manifest.json", "/asset-manifest.json",
-		"/.git/HEAD", "/.env",
+		"/v1/api-docs", "/v2/api-docs", "/v3/api-docs", "/api/openapi.json",
+		"/api/swagger.json", "/api-docs", "/swagger-ui.html", "/api/schema/",
+		"/.vite/manifest.json", "/asset-manifest.json", "/.git/HEAD", "/.git/config",
+		"/.env", "/config.json", "/settings.json", "/nginx_status",
+		"/actuator", "/actuator/health", "/wp-json/wp/v2/users", "/crossdomain.xml",
 	}
 
 	sem := make(chan struct{}, conc)
@@ -1040,7 +1048,11 @@ func (st *webBfsState) probeActiveSurface(conc int) []string {
 						for _, jm := range regexp.MustCompile(`["']((?:/|static/|assets/)[a-zA-Z0-9_\-./]+\.js)["']`).FindAllStringSubmatch(txt, 40) {
 							st.recordDiscoveredURL("/"+strings.TrimLeft(jm[1], "/"), baseRoot, "GET", "go_spa_manifest", nil, 0, false)
 						}
+					} else if !isHTML {
+						st.recordDiscoveredURL(u, baseRoot, "GET", "go_api_discovery", nil, 200, false)
 					}
+				} else if !isHTML || relP == "/swagger-ui.html" {
+					st.recordDiscoveredURL(u, baseRoot, "GET", "go_api_discovery", nil, 200, false)
 				}
 			}
 		}(p)

@@ -9,8 +9,12 @@ with 100% standalone operation (zero external CLI dependency).
 """
 from __future__ import annotations
 
+import concurrent.futures
 import ipaddress
 import json
+import re
+import threading
+import urllib.parse
 from pathlib import Path
 
 from core.native_bridge import (
@@ -140,6 +144,8 @@ def run_native_go_stage1_dns(
     scope: ScopeGuard,
     log_fn,
     max_wordlist_items: int = 350,
+    extra_candidates: list[str] | set[str] | None = None,
+    only_unresolved: bool = False,
 ) -> dict:
     t_info = ScopeGuard.classify_target(primary_target)
     kind = str(t_info.get("kind") or "domain")
@@ -194,24 +200,41 @@ def run_native_go_stage1_dns(
         return {"kind": "ip", "cidr_ips": [ip_host], "direct_origin_ips": [ip_host]}
 
     apex = str(t_info.get("apex") or ScopeGuard.extract_apex_domain(primary_target))
-    cand_set = {str(t_info.get("host") or primary_target), apex}
-    for d in existing_doms:
-        dn = (d.get("domain") or "").strip().lower()
-        if dn and scope.is_in_scope(dn)[0]:
-            cand_set.add(dn)
+    is_priv_zone = bool(t_info.get("is_private"))
+    if only_unresolved:
+        cand_set = {
+            (d.get("domain") or "").strip().lower()
+            for d in existing_doms
+            if not d.get("ip") and not d.get("cname") and scope.is_in_scope(d.get("domain") or "")[0]
+        }
+        if extra_candidates:
+            cand_set.update(c.strip().lower() for c in extra_candidates if c and scope.is_in_scope(c)[0])
+        if not cand_set:
+            return {"kind": "domain", "direct_origin_ips": []}
+    else:
+        cand_set = {str(t_info.get("host") or primary_target), apex}
+        for d in existing_doms:
+            dn = (d.get("domain") or "").strip().lower()
+            if dn and scope.is_in_scope(dn)[0]:
+                cand_set.add(dn)
+        if extra_candidates:
+            for ec in extra_candidates:
+                ec_l = str(ec or "").strip().lower()
+                if ec_l and scope.is_in_scope(ec_l)[0]:
+                    cand_set.add(ec_l)
 
     wl_path = ROOT_DIR / "intel" / "wordlists" / "subdomains.txt"
     req_payload = {
         "apex_domain": apex,
         "candidate_subdomains": sorted(cand_set),
-        "wordlist_path": str(wl_path) if wl_path.is_file() else "",
-        "max_wordlist_items": int(max_wordlist_items),
-        "qps_limit": 120,
+        "wordlist_path": str(wl_path) if (wl_path.is_file() and not only_unresolved) else "",
+        "max_wordlist_items": 0 if only_unresolved else int(max_wordlist_items),
+        "qps_limit": 140,
         "timeout_ms": 1400,
-        "enable_tls_inspect": True,
-        "enable_vhost_fuzz": True,
-        "enable_axfr": True,
-        "enable_ptr_sweep": True,
+        "enable_tls_inspect": not only_unresolved,
+        "enable_vhost_fuzz": not only_unresolved,
+        "enable_axfr": not only_unresolved,
+        "enable_ptr_sweep": not only_unresolved,
     }
     go_rep = fast_go_recon_dns(req_payload, timeout_s=35.0)
     if not go_rep:
@@ -221,6 +244,23 @@ def run_native_go_stage1_dns(
     if wc.get("detected"):
         wc_ips = wc.get("wildcard_ips") or []
         log_fn(f"  [GO-WILDCARD-SHIELD] *.{apex} wildcard/sinkhole profili aniqlandi ({', '.join(wc_ips[:4])}) — yolg'on javoblar filtrlandi.")
+        if wc_ips and hasattr(agent.db, "_lock"):
+            with agent.db._lock, agent.db._get_conn() as conn:
+                for wip in wc_ips:
+                    conn.execute(
+                        "UPDATE domains SET ip = '' WHERE project_id = ? AND ip = ? AND domain NOT IN (?, ?)",
+                        (project_id, wip, primary_target, apex),
+                    )
+
+    for mx_v in go_rep.get("mx_records") or []:
+        mx_h = str(mx_v).split()[-1].rstrip(".").lower() if mx_v else ""
+        if mx_h and scope.is_in_scope(mx_h)[0]:
+            agent.db.upsert_domain(project_id, mx_h, source="dns_mx")
+    for txt_v in go_rep.get("txt_records") or []:
+        if "v=spf1" in str(txt_v).lower():
+            for inc_h in re.findall(r"include:([a-zA-Z0-9.\-_]+)", str(txt_v)):
+                if scope.is_in_scope(inc_h)[0]:
+                    agent.db.upsert_domain(project_id, inc_h.lower(), source="dns_spf")
 
     if go_rep.get("axfr_succeeded"):
         ax_srv = go_rep.get("axfr_server") or "ns"
@@ -258,6 +298,17 @@ def run_native_go_stage1_dns(
         v4_list = nd.get("ipv4") or []
         v6_list = nd.get("ipv6") or []
         ip_primary = v4_list[0] if v4_list else (v6_list[0] if v6_list else "")
+        if (ip_primary.startswith("127.") or ip_primary in ("0.0.0.0", "::1")) and not is_priv_zone:
+            agent.db.upsert_finding(
+                project_id, "SPECTRE-Agent1 (DNS-Loopback)", f"DNS Subdomain Pointing to Loopback ({dom} -> {ip_primary})",
+                "SSRF / DNS Rebinding Gadget", "Low", 3.7, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+                "CWE-918", "A10:2021 - Server-Side Request Forgery (SSRF)", dom,
+                f"Subdomain {dom} resolves to loopback address {ip_primary} (SSRF filter bypass gadget).",
+                "Subdomen 127.0.0.1 (localhost) manziliga yo'naltirilgan — bu SSRF himoyalarini aylanib o'tishda ishlatilishi mumkin.",
+                "Ommaviy DNS zonasidan 127.0.0.1 ga ishora qiluvchi A yozuvlarini o'chiring.",
+            )
+            agent.db.upsert_domain(project_id, dom, ip="", cname=f"loopback:{ip_primary}", source="SPECTRE-Go-DNS")
+            continue
         cname_v = nd.get("cname") or ""
         cdn_v = nd.get("cdn_waf") or classify_ip_cdn_offline(ip_primary, cname_v)
         recs: dict[str, object] = {}
@@ -430,4 +481,131 @@ def run_native_cpp_and_go_stage2_ports(
                         source="go_socket_v10",
                     )
     return total_open
+
+
+
+def run_passive_osint_mesh(agent, project_id: int, domain: str, scope: ScopeGuard, log_fn) -> int:
+    log_fn(f"[SPECTRE Stage 1] 8 ta Global OSINT Baza (CRT.sh, SubdomainCenter, RapidDNS, CertSpotter, HackerTarget, URLScan, Wayback, OTX) parallel qidiruvi: {domain}")
+    discovered: set[tuple[str, str, str]] = set()
+    disc_lock = threading.Lock()
+    q_dom = urllib.parse.quote(domain, safe="")
+
+    def _add(h: str, ip_h: str, src: str):
+        with disc_lock:
+            discovered.add((h.strip().lower().lstrip("*."), ip_h, src))
+
+    def fetch_crtsh():
+        try:
+            r = agent.osint_session.get(f"https://crt.sh/?q=%25.{q_dom}&output=json", timeout=12)
+            if r.status_code == 200:
+                for item in r.json():
+                    for sub in str(item.get("name_value", "")).splitlines():
+                        _add(sub, "", "crt.sh")
+        except Exception:
+            pass
+
+    def fetch_otx():
+        try:
+            r = agent.osint_session.get(f"https://otx.alienvault.com/api/v1/indicators/domain/{q_dom}/passive_dns", timeout=10)
+            if r.status_code == 200:
+                for row in r.json().get("passive_dns", []):
+                    h = str(row.get("hostname", "")).strip().lower()
+                    addr = str(row.get("address", "")).strip()
+                    if h:
+                        _add(h, addr if re.match(r"^\d+\.\d+\.\d+\.\d+$", addr) else "", "alienvault_otx")
+        except Exception:
+            pass
+
+    def fetch_hackertarget():
+        try:
+            r = agent.osint_session.get(f"https://api.hackertarget.com/hostsearch/?q={q_dom}", timeout=10)
+            if r.status_code == 200 and "error" not in r.text.lower():
+                for line in r.text.splitlines():
+                    parts = line.split(",")
+                    if parts and "." in parts[0]:
+                        ip_h = parts[1].strip() if len(parts) > 1 and re.match(r"^\d+\.\d+\.\d+\.\d+$", parts[1].strip()) else ""
+                        _add(parts[0], ip_h, "hackertarget")
+        except Exception:
+            pass
+
+    def fetch_urlscan():
+        try:
+            r = agent.osint_session.get(f"https://urlscan.io/api/v1/search/?q=domain:{q_dom}&size=100", timeout=10)
+            if r.status_code == 200:
+                for res in r.json().get("results", []):
+                    for sec in ("page", "task"):
+                        d_val = str(res.get(sec, {}).get("domain", "")).strip().lower()
+                        ip_v = str(res.get("page", {}).get("ip", "")).strip() if sec == "page" else ""
+                        if d_val and (d_val == domain or d_val.endswith("." + domain)):
+                            _add(d_val, ip_v if re.match(r"^\d+\.\d+\.\d+\.\d+$", ip_v) else "", "urlscan.io")
+        except Exception:
+            pass
+
+    def fetch_subdomain_center():
+        try:
+            r = agent.osint_session.get(f"https://api.subdomain.center/?domain={q_dom}", timeout=10)
+            if r.status_code == 200 and isinstance(r.json(), list):
+                for sub in r.json():
+                    _add(str(sub), "", "subdomain_center")
+        except Exception:
+            pass
+
+    def fetch_certspotter():
+        try:
+            r = agent.osint_session.get(f"https://api.certspotter.com/v1/issuances?domain={q_dom}&include_subdomains=true&expand=dns_names", timeout=10)
+            if r.status_code == 200 and isinstance(r.json(), list):
+                for item in r.json():
+                    for d_name in item.get("dns_names", []):
+                        _add(str(d_name), "", "certspotter")
+        except Exception:
+            pass
+
+    def fetch_rapiddns():
+        try:
+            r = agent.osint_session.get(f"https://rapiddns.io/subdomain/{q_dom}?full=1", timeout=12)
+            if r.status_code == 200:
+                for m in re.findall(r"([a-zA-Z0-9_\-\.]+\." + re.escape(domain) + r")", r.text):
+                    _add(m, "", "rapiddns")
+        except Exception:
+            pass
+
+    def fetch_wayback_hosts():
+        try:
+            r = agent.osint_session.get(f"https://web.archive.org/cdx/search/cdx?url=*.{q_dom}/*&output=json&fl=original&collapse=urlkey&limit=250", timeout=12)
+            if r.status_code == 200:
+                for row in r.json()[1:]:
+                    if row:
+                        h = ScopeGuard.extract_host(row[0])
+                        if h and (h == domain or h.endswith("." + domain)):
+                            _add(h, "", "wayback_osint")
+        except Exception:
+            pass
+
+    ex = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+    futures = [
+        ex.submit(fn)
+        for fn in (
+            fetch_crtsh, fetch_otx, fetch_hackertarget, fetch_urlscan,
+            fetch_subdomain_center, fetch_certspotter, fetch_rapiddns, fetch_wayback_hosts,
+        )
+    ]
+    concurrent.futures.wait(futures, timeout=16)
+    ex.shutdown(wait=False, cancel_futures=True)
+
+    added = 0
+    for sub, ip_hint, src in sorted(discovered):
+        if "." in sub and scope.is_in_scope(sub)[0]:
+            if ip_hint.startswith("127.") or ip_hint in ("0.0.0.0", "::1"):
+                agent.db.upsert_finding(
+                    project_id, "SPECTRE-Agent1 (DNS-Loopback)", f"DNS Subdomain Pointing to Loopback ({sub} -> {ip_hint})",
+                    "SSRF / DNS Rebinding Gadget", "Low", 3.7, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+                    "CWE-918", "A10:2021 - Server-Side Request Forgery (SSRF)", sub,
+                    f"Subdomain {sub} resolves to loopback address {ip_hint} (SSRF filter bypass gadget).",
+                    "Subdomen 127.0.0.1 (localhost) manziliga yo'naltirilgan — bu SSRF himoyalarini aylanib o'tishda ishlatilishi mumkin.",
+                    "Ommaviy DNS zonasidan 127.0.0.1 ga ishora qiluvchi A yozuvlarini o'chiring.",
+                )
+            agent.db.upsert_domain(project_id, sub, ip=ip_hint, source=src)
+            added += 1
+    log_fn(f"  [+] Passive OSINT Mesh yakunlandi: {added} ta in-scope subdomen bazaga qo'shildi.")
+    return added
 

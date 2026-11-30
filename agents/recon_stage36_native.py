@@ -47,8 +47,8 @@ def run_native_go_stage45_crawler(
     probe_openapi: bool = True,
     probe_diff_params: bool = True,
 ) -> tuple[list[str], bool]:
-    if getattr(session_proxy := getattr(agent.session, "proxies", None), "get", None) and any(session_proxy.values()):
-        return [], False
+    proxy_map = getattr(agent.session, "proxies", None) or {}
+    proxy_str = str(proxy_map.get("https") or proxy_map.get("http") or "").strip()
     from agents.recon_agent import _VHOST_MAP_LOCK, _VIRTUAL_HOST_IP_MAP
 
     vhost_map: dict[str, str] = {}
@@ -80,6 +80,7 @@ def run_native_go_stage45_crawler(
         "in_scope_hosts": in_hosts[:60],
         "out_of_scope": out_hosts[:60],
         "vhost_ip_map": vhost_map,
+        "proxy_url": proxy_str,
         "custom_headers": collect_session_auth_headers(agent.session),
         "seed_html": (html_body or "")[:120000],
         "max_depth": 3,
