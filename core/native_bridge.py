@@ -1616,12 +1616,37 @@ def fast_go_run_stateful_authz(req_payload: dict, timeout_s: float = 28.0) -> di
     res = _call_go_json_mode("-authz-verify", req_payload, timeout_s=timeout_s)
     if not isinstance(res, dict):
         return {}
-    findings = list(res.get("findings") or [])
+    raw_findings = list(res.get("findings") or [])
+    var_by_url: dict[str, int] = {}
+    for rt in (res.get("race_telemetry") or []):
+        if isinstance(rt, dict) and rt.get("url"):
+            b_us = [int(x) for x in (rt.get("burst_us") or [])]
+            b_st = [int(x) for x in (rt.get("burst_statuses") or [])]
+            b_ln = [int(x) for x in (rt.get("burst_lengths") or [])]
+            if len(b_us) >= 3:
+                var_by_url[str(rt["url"])] = fast_cpp_concurrency_variance(b_us, b_st, b_ln)
+    findings: list[dict] = []
+    for rf in raw_findings:
+        if isinstance(rf, dict) and str(rf.get("cwe") or "") == "CWE-362":
+            u_rf = str(rf.get("asset") or "")
+            if u_rf in var_by_url:
+                v_sc = var_by_url[u_rf]
+                if v_sc <= 0:
+                    continue
+                rf = dict(rf)
+                rf["qod"] = max(int(rf.get("qod") or 90), v_sc)
+                rf["evidence"] = f"{rf.get('evidence', '')} | C++17 VarianceGate={v_sc}/96"
+        findings.append(rf)
     cands = [c for c in (res.get("ownership_candidates") or []) if isinstance(c, dict)]
-    url_by_ep = {
-        (str(c.get("method") or "GET").upper(), str(c.get("endpoint") or "")): str(c.get("url") or c.get("endpoint") or "")
-        for c in cands
-    }
+    url_by_ep: dict[tuple[str, str], str] = {}
+    for c in cands:
+        cm = str(c.get("method") or "GET").upper()
+        cu = str(c.get("url") or c.get("endpoint") or "")
+        ce = str(c.get("endpoint") or "")
+        if cu:
+            url_by_ep[(cm, cu)] = cu
+        if ce and (cm, ce) not in url_by_ep:
+            url_by_ep[(cm, ce)] = cu or ce
     seen_hits: set[tuple[str, str]] = set()
     for rh in fast_rust_verify_authz_ownership(cands):
         m = str(rh.get("method") or "GET").upper()

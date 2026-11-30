@@ -57,10 +57,16 @@ func dualBaselineToleranceGo(baseLen int, jitter int) int {
 }
 
 func isDecoyOrStubSnippetGo(snippet string, bodyLen int) bool {
-	if bodyLen < 64 {
+	trimmed := strings.TrimSpace(snippet)
+	isJSON := strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")
+	if isJSON {
+		if bodyLen < 20 {
+			return true
+		}
+	} else if bodyLen < 64 {
 		return true
 	}
-	low := strings.ToLower(snippet)
+	low := strings.ToLower(trimmed)
 	for _, dec := range []string{
 		"welcome to nginx!",
 		"apache2 ubuntu default page",
@@ -87,33 +93,77 @@ func isPrivilegedAdminRouteGo(endpoint string, method string) bool {
 }
 
 func routeHasObjectIdentifierGo(endpoint string) bool {
-	pathPart := strings.SplitN(endpoint, "?", 2)[0]
+	parts := strings.SplitN(endpoint, "?", 2)
+	pathPart := parts[0]
+	queryPart := ""
+	if len(parts) == 2 {
+		queryPart = parts[1]
+	}
 	for _, seg := range strings.Split(pathPart, "/") {
 		seg = strings.TrimSpace(seg)
 		if seg == "" {
 			continue
 		}
-		if (seg[0] == 'v' || seg[0] == 'V') && len(seg) >= 2 && seg[1] >= '0' && seg[1] <= '9' {
+		if seg == "{param}" || seg == "{id}" || (strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}")) || strings.HasPrefix(seg, ":") {
+			return true
+		}
+		if (seg[0] == 'v' || seg[0] == 'V') && len(seg) >= 2 {
+			onlyVer := true
+			for i := 1; i < len(seg); i++ {
+				if (seg[i] < '0' || seg[i] > '9') && seg[i] != '.' {
+					onlyVer = false
+					break
+				}
+			}
+			if onlyVer {
+				continue
+			}
+		}
+		lowSeg := strings.ToLower(seg)
+		if lowSeg == "oauth2" || lowSeg == "oauth1" || lowSeg == "utf-8" || lowSeg == "http2" ||
+			strings.HasSuffix(lowSeg, "-v1") || strings.HasSuffix(lowSeg, "-v2") || strings.HasSuffix(lowSeg, "-v3") ||
+			strings.HasPrefix(lowSeg, "oauth2-") {
 			continue
 		}
 		allDigits := len(seg) <= 20
-		hasDigit := false
+		digitCount := 0
 		allHexUuid := len(seg) >= 8
+		allAlnumID := len(seg) >= 8
 		for i := 0; i < len(seg); i++ {
 			c := seg[i]
 			isDig := c >= '0' && c <= '9'
 			isHex := isDig || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '-'
+			isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 			if isDig {
-				hasDigit = true
+				digitCount++
 			} else {
 				allDigits = false
 			}
 			if !isHex {
 				allHexUuid = false
 			}
+			if !isDig && !isAlpha && c != '_' && c != '-' {
+				allAlnumID = false
+			}
 		}
-		if allDigits || (allHexUuid && hasDigit) {
+		if allDigits || (allHexUuid && digitCount >= 1) || (allAlnumID && digitCount >= 2) {
 			return true
+		}
+	}
+	if queryPart != "" {
+		for _, kv := range strings.Split(queryPart, "&") {
+			pair := strings.SplitN(kv, "=", 2)
+			if len(pair) == 2 {
+				kl := strings.ToLower(strings.TrimSpace(pair[0]))
+				vt := strings.TrimSpace(pair[1])
+				if vt != "" && (kl == "id" || kl == "uuid" || strings.HasSuffix(kl, "_id") || strings.HasSuffix(kl, "id")) {
+					for i := 0; i < len(vt); i++ {
+						if vt[i] >= '0' && vt[i] <= '9' {
+							return true
+						}
+					}
+				}
+			}
 		}
 	}
 	return false
@@ -132,10 +182,26 @@ func isAuthzErrorEnvelopeGo(body string) bool {
 		return true
 	}
 	low := strings.ToLower(trimmed)
+	var bCompact strings.Builder
+	bCompact.Grow(len(low))
+	for i := 0; i < len(low); i++ {
+		c := low[i]
+		if c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+			bCompact.WriteByte(c)
+		}
+	}
+	compact := bCompact.String()
+	for _, ce := range []string{
+		`"status":401`, `"status":403`, `"status":404`, `"code":401`, `"code":403`,
+		`"error":true`, `"success":false`, `"ok":false`,
+	} {
+		if strings.Contains(compact, ce) {
+			return true
+		}
+	}
 	for _, m := range []string{
 		`"unauthorized"`, `"unauthenticated"`, `"forbidden"`, `"access denied"`,
-		`"permission denied"`, `"login required"`, `"invalid token"`, `"not found"`,
-		`"status":401`, `"status":403`, `"status":404`, `"error":true`, `"success":false`,
+		`"permission denied"`, `"not authorized"`, `"login required"`, `"invalid token"`, `"not found"`,
 	} {
 		if strings.Contains(low, m) {
 			return true
@@ -165,13 +231,13 @@ func hasSharedOwnerFieldGo(bodyA string, bodyB string) bool {
 	}
 	ownerKeys := []string{
 		"owner_id", "ownerId", "user_id", "userId", "account_id", "accountId",
-		"customer_id", "customerId", "tenant_id", "tenantId", "order_id", "orderId",
+		"customer_id", "customerId", "order_id", "orderId",
 		"invoice_id", "invoiceId", "wallet_id", "walletId", "email", "id", "uuid", "_id",
 	}
 	explicitKeys := map[string]bool{
 		"owner_id": true, "ownerId": true, "user_id": true, "userId": true,
 		"account_id": true, "accountId": true, "customer_id": true, "customerId": true,
-		"tenant_id": true, "tenantId": true, "email": true,
+		"email": true,
 	}
 	matchedAny := false
 	for _, k := range ownerKeys {

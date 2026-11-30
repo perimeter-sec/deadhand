@@ -212,11 +212,27 @@ fn is_valid_non_error_json_body(body: &str) -> bool {
         return false;
     }
     let compact: String = trimmed.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let compact_low = compact.to_ascii_lowercase();
     if matches!(
-        compact.as_str(),
+        compact_low.as_str(),
         "{}" | "[]" | "{\"data\":[]}" | "{\"items\":[]}" | "{\"results\":[]}" | "{\"data\":null}" | "{\"result\":null}"
     ) {
         return false;
+    }
+    for c_err in &[
+        "\"status\":401",
+        "\"status\":403",
+        "\"status\":404",
+        "\"code\":401",
+        "\"code\":403",
+        "\"code\":404",
+        "\"error\":true",
+        "\"success\":false",
+        "\"ok\":false",
+    ] {
+        if compact_low.contains(c_err) {
+            return false;
+        }
     }
     let low = trimmed.to_ascii_lowercase();
     for dec in &[
@@ -229,19 +245,14 @@ fn is_valid_non_error_json_body(body: &str) -> bool {
         "\"forbidden\"",
         "\"access denied\"",
         "\"permission denied\"",
+        "\"not authorized\"",
+        "\"insufficient_scope\"",
+        "\"invalid_grant\"",
         "\"login required\"",
         "\"authentication required\"",
         "\"invalid token\"",
         "\"token expired\"",
         "\"not found\"",
-        "\"status\":401",
-        "\"status\":403",
-        "\"status\":404",
-        "\"code\":401",
-        "\"code\":403",
-        "\"error\":true",
-        "\"success\":false",
-        "\"ok\":false",
     ] {
         if low.contains(dec) {
             return false;
@@ -397,6 +408,12 @@ fn route_has_object_identifier(route: &str) -> bool {
         {
             return true;
         }
+        if sb.len() >= 8
+            && sb.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-')
+            && sb.iter().filter(|c| c.is_ascii_digit()).count() >= 2
+        {
+            return true;
+        }
         if sb.len() >= 4
             && (st.contains('_') || st.contains('-'))
             && sb[sb.len() - 1].is_ascii_digit()
@@ -425,72 +442,104 @@ fn route_has_object_identifier(route: &str) -> bool {
     false
 }
 
+fn skip_json_string_end(bytes: &[u8], quote_idx: usize) -> usize {
+    let mut j = quote_idx + 1;
+    while j < bytes.len() {
+        if bytes[j] == b'\\' {
+            j += 2;
+            continue;
+        }
+        if bytes[j] == b'"' {
+            return j;
+        }
+        j += 1;
+    }
+    bytes.len()
+}
+
 fn extract_top_generic_ids(body: &str) -> Vec<(String, String)> {
     const GENERIC_KEYS: &[&str] = &["id", "uuid", "_id"];
+    const ENVELOPE_KEYS: &[&str] = &[
+        "data", "result", "item", "record", "order", "user", "account", "profile", "payload",
+    ];
     let bytes = body.as_bytes();
     let mut out: Vec<(String, String)> = Vec::new();
-    let mut depth: i32 = 0;
+    let mut brace_depth: i32 = 0;
+    let mut bracket_depth: i32 = 0;
+    let mut in_single_envelope = false;
+    let mut last_root_key = String::new();
     let mut i = 0usize;
     while i < bytes.len() {
         match bytes[i] {
             b'{' => {
-                depth += 1;
+                brace_depth += 1;
+                if brace_depth == 2 && bracket_depth == 0 {
+                    in_single_envelope = ENVELOPE_KEYS.iter().any(|k| *k == last_root_key.as_str());
+                }
                 i += 1;
             }
             b'}' => {
-                depth = (depth - 1).max(0);
+                if brace_depth == 2 {
+                    in_single_envelope = false;
+                }
+                brace_depth = (brace_depth - 1).max(0);
+                i += 1;
+            }
+            b'[' => {
+                bracket_depth += 1;
+                i += 1;
+            }
+            b']' => {
+                bracket_depth = (bracket_depth - 1).max(0);
                 i += 1;
             }
             b'"' => {
-                let ks = i + 1;
-                let mut ke = ks;
-                while ke < bytes.len() && bytes[ke] != b'"' {
-                    if bytes[ke] == b'\\' {
-                        ke += 1;
-                    }
-                    ke += 1;
-                }
+                let ke = skip_json_string_end(bytes, i);
                 if ke >= bytes.len() {
                     break;
                 }
-                let key_s = std::str::from_utf8(&bytes[ks..ke]).unwrap_or("");
-                i = ke + 1;
-                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                    i += 1;
+                let tok_s = std::str::from_utf8(&bytes[(i + 1)..ke]).unwrap_or("");
+                let mut cur = ke + 1;
+                while cur < bytes.len() && bytes[cur].is_ascii_whitespace() {
+                    cur += 1;
                 }
-                if i < bytes.len() && bytes[i] == b':' && depth == 1 && GENERIC_KEYS.iter().any(|k| *k == key_s) {
-                    i += 1;
-                    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                        i += 1;
+                if cur < bytes.len() && bytes[cur] == b':' {
+                    if brace_depth == 1 && bracket_depth == 0 {
+                        last_root_key = tok_s.to_string();
                     }
-                    if i < bytes.len() && bytes[i] == b'"' {
-                        let vs = i + 1;
-                        let mut ve = vs;
-                        while ve < bytes.len() && bytes[ve] != b'"' {
-                            if bytes[ve] == b'\\' {
+                    let allow_generic = bracket_depth == 0
+                        && (brace_depth == 1 || (brace_depth == 2 && in_single_envelope))
+                        && GENERIC_KEYS.iter().any(|k| *k == tok_s);
+                    cur += 1;
+                    while cur < bytes.len() && bytes[cur].is_ascii_whitespace() {
+                        cur += 1;
+                    }
+                    if allow_generic && cur < bytes.len() {
+                        if bytes[cur] == b'"' {
+                            let ve = skip_json_string_end(bytes, cur);
+                            if ve < bytes.len() {
+                                if let Ok(vs_s) = std::str::from_utf8(&bytes[(cur + 1)..ve]) {
+                                    out.push((tok_s.to_string(), vs_s.to_string()));
+                                }
+                                i = ve + 1;
+                                continue;
+                            }
+                        } else if bytes[cur].is_ascii_digit() {
+                            let vs = cur;
+                            let mut ve = vs + 1;
+                            while ve < bytes.len() && bytes[ve].is_ascii_digit() {
                                 ve += 1;
                             }
-                            ve += 1;
-                        }
-                        if ve < bytes.len() {
                             if let Ok(vs_s) = std::str::from_utf8(&bytes[vs..ve]) {
-                                out.push((key_s.to_string(), vs_s.to_string()));
+                                out.push((tok_s.to_string(), vs_s.to_string()));
                             }
-                            i = ve + 1;
+                            i = ve;
                             continue;
                         }
-                    } else if i < bytes.len() && bytes[i].is_ascii_digit() {
-                        let vs = i;
-                        let mut ve = vs + 1;
-                        while ve < bytes.len() && bytes[ve].is_ascii_digit() {
-                            ve += 1;
-                        }
-                        if let Ok(vs_s) = std::str::from_utf8(&bytes[vs..ve]) {
-                            out.push((key_s.to_string(), vs_s.to_string()));
-                        }
-                        i = ve;
-                        continue;
                     }
+                    i = cur;
+                } else {
+                    i = cur;
                 }
             }
             _ => {
@@ -778,19 +827,62 @@ fn eval_single_authz_row(
         }
     }
 
-    if is_priv && method.eq_ignore_ascii_case("DELETE") && matches!(anon_st, 401 | 403) && user_b_st == 403 {
-        if user_a_st == 200 && is_valid_non_error_json_body(user_a_body) && (admin_st == 0 || admin_st == 404) {
+    let is_state_mut = matches!(m_up.as_str(), "DELETE" | "PUT" | "PATCH");
+    if is_priv && matches!(anon_st, 401 | 403) {
+        if user_b_st == 200 && is_valid_non_error_json_body(user_b_body) && (admin_st == 0 || admin_st == 404) {
             let det = format!(
-                "Guest={} | Role-B=403 | Role-A=200 ({}B) succeeded on privileged DELETE route",
+                "Guest={} | Role-B=200 ({}B) succeeded on privileged {} route",
                 anon_st,
-                user_a_body.len()
+                user_b_body.len(),
+                m_up
             );
             return Some(format!(
-                "{{\"endpoint\":\"{}\",\"method\":\"DELETE\",\"class\":\"VERTICAL_BFLA\",\"cwe\":\"CWE-285\",\"severity\":\"High\",\"qod\":93,\"detail\":\"{}\"}}",
+                "{{\"endpoint\":\"{}\",\"method\":\"{}\",\"class\":\"VERTICAL_BFLA\",\"cwe\":\"CWE-285\",\"severity\":\"High\",\"qod\":93,\"detail\":\"{}\"}}",
                 ep_esc,
+                json_escape_authz(&m_up),
                 json_escape_authz(&det),
             ));
         }
+        if user_b_st == 403
+            && user_a_st == 200
+            && is_valid_non_error_json_body(user_a_body)
+            && (admin_st == 0 || (is_state_mut && admin_st == 404))
+        {
+            let det = format!(
+                "Guest={} | Role-B=403 | Role-A=200 ({}B) succeeded on privileged {} route",
+                anon_st,
+                user_a_body.len(),
+                m_up
+            );
+            return Some(format!(
+                "{{\"endpoint\":\"{}\",\"method\":\"{}\",\"class\":\"VERTICAL_BFLA\",\"cwe\":\"CWE-285\",\"severity\":\"High\",\"qod\":93,\"detail\":\"{}\"}}",
+                ep_esc,
+                json_escape_authz(&m_up),
+                json_escape_authz(&det),
+            ));
+        }
+    }
+
+    if !is_pub_cat
+        && is_priv_res
+        && is_state_mut
+        && route_has_object_identifier(endpoint)
+        && matches!(anon_st, 401 | 403)
+        && user_b_st == 200
+        && is_valid_non_error_json_body(user_b_body)
+        && user_a_st == 404
+    {
+        let det = format!(
+            "Guest={} | Role-B=200 ({}B) mutated target object before Role-A=404",
+            anon_st,
+            user_b_body.len()
+        );
+        return Some(format!(
+            "{{\"endpoint\":\"{}\",\"method\":\"{}\",\"class\":\"HORIZONTAL_BOLA\",\"cwe\":\"CWE-639\",\"severity\":\"High\",\"qod\":94,\"detail\":\"{}\"}}",
+            ep_esc,
+            json_escape_authz(&m_up),
+            json_escape_authz(&det),
+        ));
     }
 
     if !is_pub_cat
@@ -838,13 +930,20 @@ fn extract_host_from_url_rs(u: &str) -> &str {
             }
         }
     };
-    let authority = after_scheme.split('/').next().unwrap_or("");
-    if authority.starts_with('[') {
-        if let Some(end_b) = authority.find(']') {
-            return &authority[..=end_b];
+    let end_auth = after_scheme
+        .find(|c| matches!(c, '/' | '?' | '#' | '\\'))
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..end_auth];
+    let host_port = match authority.rsplit_once('@') {
+        Some((_, hp)) => hp,
+        None => authority,
+    };
+    if host_port.starts_with('[') {
+        if let Some(end_b) = host_port.find(']') {
+            return &host_port[..=end_b];
         }
     }
-    authority.split(':').next().unwrap_or("")
+    host_port.split(':').next().unwrap_or("")
 }
 
 fn is_trusted_same_org_host_rs(cand_host: &str, ref_host: &str) -> bool {
@@ -944,10 +1043,11 @@ fn audit_jwt_token_posture(asset: &str, token: &str) -> Vec<String> {
     for (hk, hv) in &hdr_pairs {
         if hk.eq_ignore_ascii_case("jku") || hk.eq_ignore_ascii_case("x5u") {
             let h_low = hv.to_ascii_lowercase();
+            let has_spoof_sep = hv.contains('@') || hv.contains('\\');
             let u_host = extract_host_from_url_rs(hv);
             let trusted_iss = !iss_host.is_empty() && is_trusted_same_org_host_rs(u_host, iss_host);
             let trusted_asset = !asset_host.is_empty() && is_trusted_same_org_host_rs(u_host, asset_host);
-            if !h_low.starts_with("https://") || (!trusted_iss && !trusted_asset) {
+            if has_spoof_sep || !h_low.starts_with("https://") || (!trusted_iss && !trusted_asset) {
                 let det = format!("{}='{}' (issuer_host='{}', asset_host='{}')", hk, hv, iss_host, asset_host);
                 out.push(format!(
                     "{{\"asset\":\"{}\",\"rule\":\"JWT_UNTRUSTED_KEY_URL\",\"cwe\":\"CWE-347\",\"severity\":\"Critical\",\"qod\":95,\"detail\":\"{}\"}}",

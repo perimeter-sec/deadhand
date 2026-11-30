@@ -56,6 +56,23 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
                 "-d '[{\"query\":\"{__typename}\"},{\"query\":\"{__typename}\"}]' "
                 f"-- {q_url}"
             )
+        if "bola" in title or "idor" in title:
+            return (
+                f"curl -i -s -k -m 8 -H 'Authorization: Bearer <ROLE_B_TOKEN>' -- {q_url}"
+            )
+        if "bfla" in title or "privilege escalation" in title:
+            return (
+                f"curl -i -s -k -m 8 -H 'Authorization: Bearer <LOW_PRIV_TOKEN>' -- {q_url}"
+            )
+        if "oauth2 redirect_uri" in title:
+            sep = "&" if "?" in asset else "?"
+            q_oa = shlex.quote(f"{asset}{sep}response_type=code&client_id=web&redirect_uri=https://oauth-diag.spectre.invalid/cb&state=spdiag1")
+            return f"curl -i -s -k -m 8 -- {q_oa}"
+        if "concurrent barrier" in title or str(finding.get("cwe") or "").upper() == "CWE-362":
+            return (
+                f"seq 1 6 | xargs -n1 -P6 -I{{}} curl -s -o /dev/null -w '%{{http_code}}\\n' -k -m 8 -X POST "
+                f"-H 'Authorization: Bearer <ROLE_A_TOKEN>' -- {q_url}"
+            )
         if "tls" in cat or "certificate" in title:
             p = urllib.parse.urlparse(asset)
             safe_h = (p.hostname or "target").lstrip("-") or "target"

@@ -43,6 +43,7 @@ type AuthzEngineRequest struct {
 	Endpoints      []ActiveDastEndpointInput `json:"endpoints"`
 	HttpServices   []string                  `json:"http_services,omitempty"`
 	VHostIPMap     map[string]string         `json:"vhost_ip_map,omitempty"`
+	ProxyURL       string                    `json:"proxy_url,omitempty"`
 	AdminAuth      map[string]string         `json:"admin_auth,omitempty"`
 	RoleAAuth      map[string]string         `json:"role_a_auth,omitempty"`
 	RoleBAuth      map[string]string         `json:"role_b_auth,omitempty"`
@@ -112,8 +113,10 @@ type authzRoleSession struct {
 }
 
 var (
-	reAuthzMetaCsrfGo = regexp.MustCompile(`(?is)<meta\b[^>]*name=['"](?:csrf-token|_csrf|xsrf-token)['"][^>]*content=['"]([^'"]{4,256})['"]`)
-	reAuthzJwtScanGo  = regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*`)
+	reAuthzMetaCsrfGo   = regexp.MustCompile(`(?is)<meta\b[^>]*name=['"](?:csrf-token|_csrf|xsrf-token)['"][^>]*content=['"]([^'"]{4,256})['"]`)
+	reAuthzJwtScanGo    = regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*`)
+	reAuthzBraceParamGo = regexp.MustCompile(`\{[A-Za-z0-9_]+\}`)
+	reAuthzColonParamGo = regexp.MustCompile(`/:([A-Za-z0-9_]+)`)
 )
 
 type statefulAuthzRunner struct {
@@ -146,7 +149,8 @@ func isSessionDestructiveRouteGo(rawURL string) bool {
 		pathLow = strings.ToLower(pu.Path)
 	}
 	for _, d := range []string{
-		"/logout", "/log-out", "/signout", "/sign-out", "/revoke",
+		"/logout", "/log-out", "/signout", "/sign-out",
+		"/auth/revoke", "/oauth/revoke", "/oauth2/revoke", "/token/revoke", "/tokens/revoke", "/session/revoke", "/sessions/revoke",
 		"/end-session", "/endsession", "/disconnect", "/deactivate",
 		"/delete-account", "/close-account", "/sessions/destroy", "/auth/destroy",
 	} {
@@ -154,7 +158,7 @@ func isSessionDestructiveRouteGo(rawURL string) bool {
 			return true
 		}
 	}
-	return false
+	return strings.HasSuffix(pathLow, "/revoke")
 }
 
 func newRoleSessionFromHeadersGo(label string, raw map[string]string) *authzRoleSession {
@@ -207,7 +211,14 @@ func newStatefulAuthzRunner(req AuthzEngineRequest) *statefulAuthzRunner {
 		}
 	}
 	dialer := &net.Dialer{Timeout: tDur, KeepAlive: 6 * time.Second}
+	var proxyFn func(*http.Request) (*url.URL, error)
+	if rawPx := strings.TrimSpace(req.ProxyURL); rawPx != "" {
+		if pxU, errPx := url.Parse(rawPx); errPx == nil && pxU.Scheme != "" && pxU.Host != "" {
+			proxyFn = http.ProxyURL(pxU)
+		}
+	}
 	tr := &http.Transport{
+		Proxy:               proxyFn,
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		MaxIdleConns:        48,
 		MaxIdleConnsPerHost: 12,
@@ -551,6 +562,33 @@ func (r *statefulAuthzRunner) refreshSessionCsrf(sess *authzRoleSession, fallbac
 	return hasCk
 }
 
+func extractBearerTokenFromLoginJSONGo(body []byte) string {
+	var jObj map[string]any
+	if json.Unmarshal(body, &jObj) != nil {
+		return ""
+	}
+	tokenKeys := []string{"access_token", "accessToken", "token", "jwt", "id_token", "idToken"}
+	for _, tk := range tokenKeys {
+		if tv, ok := jObj[tk]; ok && tv != nil {
+			if ts := strings.TrimSpace(toScalarStringAuthzGo(tv)); ts != "" {
+				return ts
+			}
+		}
+	}
+	for _, wrapK := range []string{"data", "result", "auth", "session", "payload"} {
+		if sub, ok := jObj[wrapK].(map[string]any); ok {
+			for _, tk := range tokenKeys {
+				if tv, ok2 := sub[tk]; ok2 && tv != nil {
+					if ts := strings.TrimSpace(toScalarStringAuthzGo(tv)); ts != "" {
+						return ts
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func (r *statefulAuthzRunner) bootstrapRoleSessionLogin(sess *authzRoleSession, spec *AuthzSessionLoginSpec) bool {
 	if sess == nil || spec == nil || strings.TrimSpace(spec.LoginURL) == "" {
 		return false
@@ -615,20 +653,26 @@ func (r *statefulAuthzRunner) bootstrapRoleSessionLogin(sess *authzRoleSession, 
 	if err != nil || lResp.Status >= 400 {
 		return false
 	}
-	var jObj map[string]any
-	if json.Unmarshal(lResp.Body, &jObj) == nil {
-		for _, tk := range []string{"access_token", "token", "jwt", "id_token"} {
-			if tv, ok := jObj[tk]; ok && tv != nil {
-				ts := strings.TrimSpace(toScalarStringAuthzGo(tv))
-				if ts != "" {
-					sess.mu.Lock()
-					sess.headers["Authorization"] = "Bearer " + ts
-					sess.active = true
-					sess.mu.Unlock()
-					r.scanJwtInText(loginU, ts)
-					break
+	if lResp.Status >= 301 && lResp.Status <= 308 && lResp.Location != "" {
+		if baseU, errB := url.Parse(loginU); errB == nil {
+			if nextU, errN := baseU.Parse(lResp.Location); errN == nil && r.isAllowedScope(nextU) {
+				if cbResp, errCb := r.doRoleRequest("GET", nextU.String(), "", nil, sess, nil, true); errCb == nil && cbResp.Status < 400 {
+					lResp = cbResp
 				}
 			}
+		}
+	}
+	if rawTok := extractBearerTokenFromLoginJSONGo(lResp.Body); rawTok != "" {
+		cleanTok := rawTok
+		if len(cleanTok) > 7 && strings.EqualFold(cleanTok[:7], "Bearer ") {
+			cleanTok = strings.TrimSpace(cleanTok[7:])
+		}
+		if cleanTok != "" {
+			sess.mu.Lock()
+			sess.headers["Authorization"] = "Bearer " + cleanTok
+			sess.active = true
+			sess.mu.Unlock()
+			r.scanJwtInText(loginU, cleanTok)
 		}
 	}
 	sess.mu.Lock()
@@ -758,7 +802,9 @@ func (r *statefulAuthzRunner) resolveRouteTemplateURL(rawURL string) string {
 		return rawURL
 	}
 	subID := "1"
-	if pu, err := url.Parse(strings.ReplaceAll(strings.ReplaceAll(rawURL, "{param}", "1"), "{id}", "1")); err == nil {
+	normProbe := reAuthzBraceParamGo.ReplaceAllString(rawURL, "1")
+	normProbe = reAuthzColonParamGo.ReplaceAllString(normProbe, "/1")
+	if pu, err := url.Parse(normProbe); err == nil {
 		segs := strings.Split(strings.Trim(pu.Path, "/"), "/")
 		for i := len(segs) - 1; i >= 0; i-- {
 			sl := strings.ToLower(segs[i])
@@ -771,9 +817,8 @@ func (r *statefulAuthzRunner) resolveRouteTemplateURL(rawURL string) string {
 			}
 		}
 	}
-	out := strings.ReplaceAll(rawURL, "{param}", subID)
-	out = strings.ReplaceAll(out, "{id}", subID)
-	out = strings.ReplaceAll(out, "/:id", "/"+subID)
+	out := reAuthzBraceParamGo.ReplaceAllString(rawURL, subID)
+	out = reAuthzColonParamGo.ReplaceAllString(out, "/"+subID)
 	return out
 }
 
@@ -1039,10 +1084,15 @@ func (r *statefulAuthzRunner) verifyIdempotencyBarrierCandidate(rc AuthzRaceCand
 		if rp == nil {
 			continue
 		}
+		isConf := isQuotaExhaustedResponseGo(rp.Status, rp.Body)
+		recSt := rp.Status
+		if isConf && recSt < 400 {
+			recSt = 409
+		}
 		tel.BurstUs = append(tel.BurstUs, rp.ElapsedUs)
-		tel.BurstStatuses = append(tel.BurstStatuses, rp.Status)
+		tel.BurstStatuses = append(tel.BurstStatuses, recSt)
 		tel.BurstLengths = append(tel.BurstLengths, len(rp.Body))
-		if isQuotaExhaustedResponseGo(rp.Status, rp.Body) {
+		if isConf {
 			conflict4xx++
 		} else if rp.Status >= 200 && rp.Status < 300 && !isAuthzErrorEnvelopeGo(string(rp.Body)) {
 			ok2xx++
@@ -1051,6 +1101,9 @@ func (r *statefulAuthzRunner) verifyIdempotencyBarrierCandidate(rc AuthzRaceCand
 	if postResp, ePost := r.doRoleRequest(method, targetU, cType, []byte(rc.Body), activeSess, rc.Headers, false); ePost == nil {
 		if isQuotaExhaustedResponseGo(postResp.Status, postResp.Body) {
 			conflict4xx++
+			tel.BurstUs = append(tel.BurstUs, postResp.ElapsedUs)
+			tel.BurstStatuses = append(tel.BurstStatuses, 409)
+			tel.BurstLengths = append(tel.BurstLengths, len(postResp.Body))
 		}
 	}
 	if maxNs >= minNs {

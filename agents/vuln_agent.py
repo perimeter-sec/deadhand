@@ -247,7 +247,7 @@ class VulnAssessmentSuperAgent:
         if proxy_url.strip():
             self.session.proxies.update({"http": proxy_url.strip(), "https": proxy_url.strip()})
 
-    def audit_jwt_token(self, token: str) -> dict:
+    def audit_jwt_token(self, token: str, asset_url: str = "") -> dict:
         parts = token.strip().split(".")
         if len(parts) < 2:
             return {"valid": False, "error": "Noto'g'ri JWT format"}
@@ -272,16 +272,14 @@ class VulnAssessmentSuperAgent:
                     matched_k = fast_jwt_hmac_audit(sig_input, raw_sig, alg, DEFAULT_JWT_SECRETS)
                     if matched_k:
                         issues.insert(0, f"CRITICAL [QoD: 99%]: JWT imzosi standart zaif kalit ('{matched_k}') bilan tasdiqlandi!")
-            if "exp" not in payload:
+            if "exp" not in payload and str(payload.get("role") or "") not in ("anon", "public", "guest_public"):
                 issues.append("MEDIUM: Token muddati ('exp' claim) belgilanmagan — token doimiy amal qilishi mumkin.")
             sens_k = [str(k) for k in payload.keys() if any(sk in str(k).lower() for sk in ("password", "passwd", "secret", "private_key", "api_key", "ssn", "pin_code"))]
             if sens_k:
                 issues.append(f"HIGH: JWT payload ichida sezgir maydonlar ochiq (Base64) saqlangan: {', '.join(sens_k)}.")
-            if "jwk" in header or "jku" in header or "x5u" in header:
-                issues.append("CRITICAL [QoD: 90%]: JWT headerda tashqi/ichki kalit ('jwk'/'jku'/'x5u') ko'rsatilgan — Key Injection xavfi.")
-            elif "kid" in header:
+            if "kid" in header:
                 issues.append("MEDIUM: Headerda 'kid' mavjud — kalit identifikatori validatsiyasini tekshiring.")
-            for r_hit in fast_rust_audit_jwt_and_oidc([{"kind": "JWT", "asset": "jwt-token", "value": token}]):
+            for r_hit in fast_rust_audit_jwt_and_oidc([{"kind": "JWT", "asset": asset_url or "jwt-token", "value": token}]):
                 sev_u = str(r_hit.get("severity") or "MEDIUM").upper()
                 rule_s = str(r_hit.get("rule") or "")
                 if sev_u in ("CRITICAL", "HIGH") and rule_s not in ("JWT_ALG_NONE_OR_UNSIGNED",):
@@ -386,7 +384,7 @@ class VulnAssessmentSuperAgent:
                 m_jwt = re.search(r"\b(eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*)", ck_raw)
                 if m_jwt and f"jwt:{ck_name}" not in seen_cookie_names:
                     seen_cookie_names.add(f"jwt:{ck_name}")
-                    j_res = self.audit_jwt_token(m_jwt.group(1))
+                    j_res = self.audit_jwt_token(m_jwt.group(1), asset_url=url)
                     crit_iss = [x for x in j_res.get("issues", []) if x.startswith("CRITICAL")]
                     if crit_iss:
                         self.db.upsert_finding(
@@ -1547,54 +1545,55 @@ class VulnAssessmentSuperAgent:
         ][:32]
         if not api_cands and not self.race_candidates:
             return
-        if not self.session.proxies:
-            ctx_base = self._build_native_dast_context(project_id)
-            b_cur = self.db.get_project_bundle(project_id)
-            svc_urls = [str(s.get("url") or "") for s in b_cur.get("http_services", [])[:8] if s.get("url")]
-            ep_inputs = [
-                {
-                    "url": str(e.get("url") or ""),
-                    "method": str(e.get("method") or "GET").upper(),
-                    "category": str(e.get("category") or "API"),
-                    "risk_tags": json.loads(e.get("risk_tags_json") or "[]"),
-                }
-                for e in api_cands
-                if e.get("url")
-            ]
-            auto_races = list(self.race_candidates or [])
-            has_auth_ctx = bool(self.role_a_headers or self.role_a_login_spec or self.admin_headers or self.admin_login_spec)
-            if has_auth_ctx and len(auto_races) < 6:
-                seen_rc = {str(r.get("url") or "") for r in auto_races if isinstance(r, dict)}
-                for e_rc in endpoints:
-                    u_rc = str(e_rc.get("url") or "")
-                    m_rc = str(e_rc.get("method") or "GET").upper()
-                    if m_rc == "POST" and u_rc and u_rc not in seen_rc and "{" not in u_rc:
-                        ul_rc = u_rc.lower()
-                        if any(k in ul_rc for k in ("/redeem", "/claim", "/coupon", "/voucher", "/gift", "/withdraw")):
-                            seen_rc.add(u_rc)
-                            auto_races.append({"url": u_rc, "method": "POST", "workers": 6})
-                            if len(auto_races) >= 6:
-                                break
-            rep_az = fast_go_run_stateful_authz({
-                "vhost_ip_map": ctx_base["vhost_ip_map"],
-                "in_scope_hosts": ctx_base["in_scope_hosts"],
-                "out_of_scope": ctx_base["out_of_scope"],
-                "admin_auth": dict(self.admin_headers or {}),
-                "role_a_auth": dict(self.role_a_headers or {}),
-                "role_b_auth": dict(self.role_b_headers or {}),
-                "admin_login": self.admin_login_spec,
-                "role_a_login": self.role_a_login_spec,
-                "role_b_login": self.role_b_login_spec,
-                "race_candidates": auto_races,
-                "http_services": svc_urls,
-                "endpoints": ep_inputs,
-            })
-            if rep_az.get("ABI") == 1000:
-                self._store_native_dast_findings(project_id, rep_az.get("findings") or [], log_fn)
-                mad_v = float(rep_az.get("mad_latency_us") or 0.0)
-                if mad_v > 0.0:
-                    log_fn(f"  [CPP-TELEMETRY] Authz Matrix MAD Latency Spread: {mad_v:.1f} us")
-                return
+        proxy_str = str((self.session.proxies or {}).get("https") or (self.session.proxies or {}).get("http") or "").strip()
+        ctx_base = self._build_native_dast_context(project_id)
+        b_cur = self.db.get_project_bundle(project_id)
+        svc_urls = [str(s.get("url") or "") for s in b_cur.get("http_services", [])[:8] if s.get("url")]
+        ep_inputs = [
+            {
+                "url": str(e.get("url") or ""),
+                "method": str(e.get("method") or "GET").upper(),
+                "category": str(e.get("category") or "API"),
+                "risk_tags": json.loads(e.get("risk_tags_json") or "[]"),
+            }
+            for e in api_cands
+            if e.get("url")
+        ]
+        auto_races = list(self.race_candidates or [])
+        has_auth_ctx = bool(self.role_a_headers or self.role_a_login_spec or self.admin_headers or self.admin_login_spec)
+        if has_auth_ctx and len(auto_races) < 6:
+            seen_rc = {str(r.get("url") or "") for r in auto_races if isinstance(r, dict)}
+            for e_rc in endpoints:
+                u_rc = str(e_rc.get("url") or "")
+                m_rc = str(e_rc.get("method") or "GET").upper()
+                if m_rc == "POST" and u_rc and u_rc not in seen_rc and "{" not in u_rc:
+                    ul_rc = u_rc.lower()
+                    if any(k in ul_rc for k in ("/redeem", "/claim", "/coupon", "/voucher", "/gift", "/withdraw")):
+                        seen_rc.add(u_rc)
+                        auto_races.append({"url": u_rc, "method": "POST", "workers": 6})
+                        if len(auto_races) >= 6:
+                            break
+        rep_az = fast_go_run_stateful_authz({
+            "vhost_ip_map": ctx_base["vhost_ip_map"],
+            "proxy_url": proxy_str,
+            "in_scope_hosts": ctx_base["in_scope_hosts"],
+            "out_of_scope": ctx_base["out_of_scope"],
+            "admin_auth": dict(self.admin_headers or {}),
+            "role_a_auth": dict(self.role_a_headers or {}),
+            "role_b_auth": dict(self.role_b_headers or {}),
+            "admin_login": self.admin_login_spec,
+            "role_a_login": self.role_a_login_spec,
+            "role_b_login": self.role_b_login_spec,
+            "race_candidates": auto_races,
+            "http_services": svc_urls,
+            "endpoints": ep_inputs,
+        })
+        if rep_az.get("ABI") == 1000:
+            self._store_native_dast_findings(project_id, rep_az.get("findings") or [], log_fn)
+            mad_v = float(rep_az.get("mad_latency_us") or 0.0)
+            if mad_v > 0.0:
+                log_fn(f"  [CPP-TELEMETRY] Authz Matrix MAD Latency Spread: {mad_v:.1f} us")
+            return
         err_markers = ('"unauthorized"', '"unauthenticated"', '"forbidden"', '"access denied"', '"error":true', '"status":401', '"status":403', '"login required"')
         public_ignore = ("/health", "/ping", "/version", "/config", "/public", "/openapi", "/swagger", "/i18n", "/locale")
         priv_keywords = ("/admin", "/internal", "/users", "/account", "/orders", "/profile", "/me", "/settings", "/logs", "/baza/", "/sites", "/jobs", "/export", "/backup")

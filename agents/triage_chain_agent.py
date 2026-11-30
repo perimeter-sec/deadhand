@@ -194,7 +194,15 @@ class TriageAndChainSuperAgent:
             if (
                 cat_l != "hidden attack surface"
                 and "manualtestguide" not in str(f.get("agent") or "").lower()
-                and (re.search(r"\b(?:bola|idor)\b", tl) or "unauthenticated access" in tl or "access control" in cat_l)
+                and (
+                    re.search(r"\b(?:bola|bfla|idor)\b", tl)
+                    or "unauthenticated access" in tl
+                    or "privilege escalation" in tl
+                    or "access control" in cat_l
+                    or "broken function level authorization" in cat_l
+                    or "broken object level authorization" in cat_l
+                    or "concurrency / toctou" in cat_l
+                )
             ):
                 g["bola_authz"].append(f)
             if ("redirect" in tl or "oauth" in tl or "ssrf" in tl) and "manualtestguide" not in str(f.get("agent") or "").lower():

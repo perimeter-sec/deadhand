@@ -401,14 +401,26 @@ fn verify_authz_ownership_and_jwt_oidc() -> bool {
     let jwt_fp_anon = audit_jwt_and_oidc_tsv_json(
         "JWT\thttps://supa.corp.test\teyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYW5vbiJ9.sig123\n",
     );
+    let jwt_spoof_jku = audit_jwt_and_oidc_tsv_json(
+        "JWT\thttps://api.corp.uz\teyJhbGciOiJSUzI1NiIsImprdSI6Imh0dHBzOi8vc3NvLmNvcnAudXo6NDQzQGV2aWwub3JnL2p3a3MuanNvbiJ9.eyJzdWIiOiIxIiwiZXhwIjoxOTk5OTk5OTk5fQ.sig\n",
+    );
+    let bola_env_tp = verify_authz_ownership_tsv_json(
+        "GET\t/api/v1/orders/501\t0\t200\t200\t401\t20\t-\t{\"note\":\"a { b\",\"data\":{\"id\":501,\"amount\":99}}\t{\"note\":\"a { b\",\"data\":{\"id\":501,\"amount\":99}}\t-\n",
+    );
+    let bola_pretty_err_fp = verify_authz_ownership_tsv_json(
+        "GET\t/api/v1/orders/501\t0\t200\t200\t401\t20\t-\t{\"id\":501,\"owner_id\":1}\t{\"error\": true, \"status\": 403, \"id\": 501}\t-\n",
+    );
     let oidc_tp = audit_jwt_and_oidc_tsv_json(
         "OIDC\thttps://sso.corp.test/.well-known/openid-configuration\t{\"issuer\":\"https://sso.corp.test\",\"grant_types_supported\":[\"authorization_code\",\"password\"],\"code_challenge_methods_supported\":[\"plain\"]}\n",
     );
     bola_tp.contains("HORIZONTAL_BOLA")
+        && bola_env_tp.contains("HORIZONTAL_BOLA")
+        && bola_pretty_err_fp == "[]"
         && bola_fp_pub == "[]"
         && bola_fp_self == "[]"
         && bfla_tp.contains("VERTICAL_BFLA")
         && jwt_tp.contains("JWT_ALG_NONE_OR_UNSIGNED")
+        && jwt_spoof_jku.contains("JWT_UNTRUSTED_KEY_URL")
         && jwt_fp_anon == "[]"
         && oidc_tp.contains("OIDC_WEAK_GRANT_OR_PKCE")
 }
