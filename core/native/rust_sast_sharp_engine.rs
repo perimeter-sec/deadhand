@@ -1,0 +1,2673 @@
+// SPECTRE 6-Language Polyglot SAST Sharp-Edges, Taint & Fail-Open Kernel (ABI v1000)
+// SPDX-License-Identifier: Apache-2.0
+// Memory-safe, zero-dependency static analysis engine covering:
+//   1. 6-Language Fail-Open Defaults & Hardcoded Fallback Secrets (CWE-1188 / CWE-636)
+//   2. Multi-Line Taint-Flow & Parameterized Query / Sanitizer Suppression (JS/TS, Go, Java, PHP, C#)
+//   3. Constant-Time Secret Comparison & Cryptographic Sharp-Edges (CWE-208 / CWE-347 / CWE-327 / CWE-22)
+//   4. 6-Framework Unauthenticated Privileged Entry-Point Verifier (CWE-306)
+//   5. Non-Atomic Financial / Quota Check-Then-Act TOCTOU Race Detector (CWE-362)
+
+use std::collections::{HashMap, HashSet};
+
+use super::rust_sast_lexer_engine::{strip_comments_for_lang, SourceLang};
+
+pub struct SastFinding {
+    pub lineno: usize,
+    pub title: String,
+    pub category: &'static str,
+    pub severity: &'static str,
+    pub cvss: f64,
+    pub vector: &'static str,
+    pub cwe: &'static str,
+    pub owasp: &'static str,
+    pub remediation: String,
+}
+
+pub fn json_escape_into(out: &mut String, raw: &str) {
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let code = c as u32;
+                let hex = b"0123456789abcdef";
+                out.push_str("\\u00");
+                out.push(hex[((code >> 4) & 0x0f) as usize] as char);
+                out.push(hex[(code & 0x0f) as usize] as char);
+            }
+            c => out.push(c),
+        }
+    }
+}
+
+pub fn serialize_findings_json(items: &[SastFinding]) -> String {
+    let mut out = String::with_capacity(items.len().saturating_mul(280).saturating_add(4));
+    out.push('[');
+    for (idx, f) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"lineno\":");
+        out.push_str(&f.lineno.to_string());
+        out.push_str(",\"title\":\"");
+        json_escape_into(&mut out, &f.title);
+        out.push_str("\",\"category\":\"");
+        json_escape_into(&mut out, f.category);
+        out.push_str("\",\"severity\":\"");
+        out.push_str(f.severity);
+        out.push_str("\",\"cvss\":");
+        out.push_str(&format!("{:.1}", f.cvss));
+        out.push_str(",\"vector\":\"");
+        out.push_str(f.vector);
+        out.push_str("\",\"cwe\":\"");
+        out.push_str(f.cwe);
+        out.push_str("\",\"owasp\":\"");
+        json_escape_into(&mut out, f.owasp);
+        out.push_str("\",\"remediation\":\"");
+        json_escape_into(&mut out, &f.remediation);
+        out.push_str("\"}");
+    }
+    out.push(']');
+    out
+}
+
+pub fn serialize_taint_bundle_json(items: &[SastFinding], safe_lines: &HashSet<usize>) -> String {
+    let mut sorted_safe: Vec<usize> = safe_lines.iter().copied().collect();
+    sorted_safe.sort_unstable();
+    let mut out = String::with_capacity(items.len().saturating_mul(280).saturating_add(64));
+    out.push_str("{\"findings\":");
+    out.push_str(&serialize_findings_json(items));
+    out.push_str(",\"safe_lines\":[");
+    for (i, ln) in sorted_safe.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(&ln.to_string());
+    }
+    out.push_str("]}");
+    out
+}
+
+#[inline]
+fn is_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b == b'$'
+}
+
+#[inline]
+fn is_ident_cont(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+#[inline]
+fn is_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+pub fn contains_ci(hay: &str, needle_lower: &str) -> bool {
+    let hb = hay.as_bytes();
+    let nb = needle_lower.as_bytes();
+    if nb.is_empty() || hb.len() < nb.len() {
+        return false;
+    }
+    hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
+}
+
+pub fn contains_word_ci(hay: &str, word_lower: &str) -> bool {
+    let hb = hay.as_bytes();
+    let wb = word_lower.as_bytes();
+    if wb.is_empty() || hb.len() < wb.len() {
+        return false;
+    }
+    for i in 0..=(hb.len() - wb.len()) {
+        if hb[i..i + wb.len()].eq_ignore_ascii_case(wb) {
+            let left_ok = i == 0 || !is_word_byte(hb[i - 1]);
+            let right_ok = i + wb.len() == hb.len() || !is_word_byte(hb[i + wb.len()]);
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn contains_exact_ident(hay: &str, ident: &str, php_mode: bool) -> bool {
+    let hb = hay.as_bytes();
+    let ib = ident.as_bytes();
+    if ib.is_empty() || hb.len() < ib.len() {
+        return false;
+    }
+    for i in 0..=(hb.len() - ib.len()) {
+        if &hb[i..i + ib.len()] == ib {
+            let left_ok = if php_mode {
+                i == 0 || !is_word_byte(hb[i - 1])
+            } else {
+                i == 0 || !is_ident_cont(hb[i - 1])
+            };
+            let right_ok = if php_mode {
+                i + ib.len() == hb.len() || !is_word_byte(hb[i + ib.len()])
+            } else {
+                i + ib.len() == hb.len() || !is_ident_cont(hb[i + ib.len()])
+            };
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn has_sql_keyword(s: &str) -> bool {
+    contains_word_ci(s, "select")
+        || contains_word_ci(s, "insert")
+        || contains_word_ci(s, "update")
+        || contains_word_ci(s, "delete")
+}
+
+pub fn has_dom_sanitizer(s: &str) -> bool {
+    for fn_nm in ["dompurify.sanitize", "sanitizehtml", "escapehtml", "xss"] {
+        let hb = s.as_bytes();
+        let nb = fn_nm.as_bytes();
+        if hb.len() >= nb.len() {
+            for i in 0..=(hb.len() - nb.len()) {
+                if hb[i..i + nb.len()].eq_ignore_ascii_case(nb) {
+                    let left_ok = i == 0 || !is_word_byte(hb[i - 1]);
+                    if !left_ok {
+                        continue;
+                    }
+                    let mut k = i + nb.len();
+                    while k < hb.len() && hb[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if k < hb.len() && hb[k] == b'(' {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn clean_source_by_ext(src: &str, ext_or_name: &str) -> String {
+    let ext = ext_or_name
+        .rsplit('.')
+        .next()
+        .unwrap_or(ext_or_name)
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    let lang = match ext.as_str() {
+        "py" | "python" => SourceLang::Python,
+        "js" | "jsx" | "ts" | "tsx" => SourceLang::JsTs,
+        "go" => SourceLang::Go,
+        "java" | "cs" => SourceLang::Java,
+        "php" => SourceLang::Php,
+        _ => SourceLang::from_tag_or_sniff(ext.as_bytes(), src.as_bytes()),
+    };
+    let cleaned = strip_comments_for_lang(src.as_bytes(), lang);
+    String::from_utf8_lossy(&cleaned).into_owned()
+}
+
+fn match_sep_pair_ci(s: &str, a: &str, b: &str) -> bool {
+    let sb = s.as_bytes();
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    if sb.len() == ab.len() + bb.len() {
+        return sb[..ab.len()].eq_ignore_ascii_case(ab) && sb[ab.len()..].eq_ignore_ascii_case(bb);
+    }
+    if sb.len() == ab.len() + 1 + bb.len() {
+        let sep = sb[ab.len()];
+        if matches!(sep, b'.' | b'_' | b'-') {
+            return sb[..ab.len()].eq_ignore_ascii_case(ab) && sb[ab.len() + 1..].eq_ignore_ascii_case(bb);
+        }
+    }
+    false
+}
+
+fn is_fail_open_enforce_key(k: &str) -> bool {
+    const PAIRS: &[(&str, &str)] = &[
+        ("require", "auth"),
+        ("auth", "enabled"),
+        ("enable", "auth"),
+        ("verify", "ssl"),
+        ("ssl", "verify"),
+        ("verify", "tls"),
+        ("verify", "signature"),
+        ("enforce", "mfa"),
+        ("csrf", "enabled"),
+    ];
+    PAIRS.iter().any(|(a, b)| match_sep_pair_ci(k, a, b))
+}
+
+fn is_fail_open_bypass_key(k: &str) -> bool {
+    const PAIRS: &[(&str, &str)] = &[
+        ("skip", "auth"),
+        ("disable", "auth"),
+        ("bypass", "auth"),
+        ("allow", "anonymous"),
+        ("insecure", "tls"),
+    ];
+    PAIRS.iter().any(|(a, b)| match_sep_pair_ci(k, a, b))
+}
+
+fn is_fail_open_secret_key(k: &str) -> bool {
+    const PAIRS: &[(&str, &str)] = &[
+        ("jwt", "secret"),
+        ("secret", "key"),
+        ("app", "secret"),
+        ("session", "secret"),
+        ("auth", "secret"),
+        ("signing", "key"),
+        ("encryption", "key"),
+        ("token", "secret"),
+        ("hmac", "secret"),
+        ("master", "key"),
+    ];
+    let tail = match k.rfind(|c: char| matches!(c, '.' | '_' | '-' | ':')) {
+        Some(pos) => {
+            let suffix = &k[pos + 1..];
+            if PAIRS.iter().any(|(a, b)| match_sep_pair_ci(k, a, b)) {
+                return true;
+            }
+            if let Some(prev_pos) = k[..pos].rfind(|c: char| matches!(c, '.' | '_' | '-' | ':')) {
+                let two_seg = &k[prev_pos + 1..];
+                if PAIRS.iter().any(|(a, b)| match_sep_pair_ci(two_seg, a, b)) {
+                    return true;
+                }
+            }
+            suffix
+        }
+        None => k,
+    };
+    PAIRS.iter().any(|(a, b)| match_sep_pair_ci(tail, a, b))
+}
+
+pub fn classify_fail_open_pair(
+    lineno: usize,
+    lang: &str,
+    key_name: &str,
+    fallback_val: &str,
+) -> Option<SastFinding> {
+    let k = key_name.trim();
+    let v = fallback_val.trim();
+    if k.is_empty() || v.is_empty() {
+        return None;
+    }
+    let v_low = v.to_ascii_lowercase();
+    let is_disabled = matches!(v_low.as_str(), "false" | "0" | "off" | "no" | "disabled");
+    let is_enabled = matches!(v_low.as_str(), "true" | "1" | "on" | "yes" | "enabled");
+    if (is_fail_open_enforce_key(k) && is_disabled) || (is_fail_open_bypass_key(k) && is_enabled) {
+        return Some(SastFinding {
+            lineno,
+            title: format!("Fail-Open Security Control Default ({lang}: {k})"),
+            category: "Authentication / Access Control (SAST)",
+            severity: "High",
+            cvss: 7.8,
+            vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+            cwe: "CWE-636",
+            owasp: "A05:2021 - Security Misconfiguration",
+            remediation: format!(
+                concat!(
+                    "Xavfsizlik kaliti (`{}`) odatiy holatda himoyani o'chirib qo'ymasin; ",
+                    "`Fail-Closed` (`true` / majburiy tekshiruv) qiymatini standart qiling."
+                ),
+                k
+            ),
+        });
+    }
+    if is_fail_open_secret_key(k)
+        && v.len() >= 3
+        && !matches!(v_low.as_str(), "none" | "null" | "undefined")
+    {
+        return Some(SastFinding {
+            lineno,
+            title: format!("Fail-Open Hardcoded Fallback Secret ({lang}: {k})"),
+            category: "Cryptographic / Insecure Default (SAST)",
+            severity: "High",
+            cvss: 8.6,
+            vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+            cwe: "CWE-1188",
+            owasp: "A05:2021 - Security Misconfiguration",
+            remediation: format!(
+                concat!(
+                    "`{}` o'zgaruvchisi topilmaganda standart matnga qaytmasin (`Fail-Secure` qiling: ",
+                    "muhit o'zgaruvchisi yo'q bo'lsa dastur ishga tushishni rad etsin)."
+                ),
+                k
+            ),
+        });
+    }
+    None
+}
+
+fn parse_quoted_at(s: &str, mut idx: usize) -> Option<(String, usize)> {
+    let b = s.as_bytes();
+    while idx < b.len() && b[idx].is_ascii_whitespace() {
+        idx += 1;
+    }
+    if idx >= b.len() || (b[idx] != b'"' && b[idx] != b'\'') {
+        return None;
+    }
+    let q = b[idx];
+    idx += 1;
+    let start = idx;
+    while idx < b.len() {
+        if b[idx] == b'\\' && idx + 1 < b.len() {
+            idx += 2;
+            continue;
+        }
+        if b[idx] == q {
+            return Some((s[start..idx].to_string(), idx + 1));
+        }
+        idx += 1;
+    }
+    None
+}
+
+fn parse_fallback_atom_at(s: &str, mut idx: usize) -> Option<(String, usize)> {
+    let b = s.as_bytes();
+    while idx < b.len() && b[idx].is_ascii_whitespace() {
+        idx += 1;
+    }
+    if idx >= b.len() {
+        return None;
+    }
+    if b[idx] == b'"' || b[idx] == b'\'' {
+        return parse_quoted_at(s, idx);
+    }
+    let start = idx;
+    while idx < b.len() && (b[idx].is_ascii_alphanumeric() || b[idx] == b'_') {
+        idx += 1;
+    }
+    if idx > start {
+        let tok = &s[start..idx];
+        let low = tok.to_ascii_lowercase();
+        if matches!(low.as_str(), "true" | "false") || tok.bytes().all(|c| c.is_ascii_digit()) {
+            return Some((low, idx));
+        }
+    }
+    None
+}
+
+fn push_unique_fo(
+    findings: &mut Vec<SastFinding>,
+    seen: &mut HashSet<(usize, &'static str)>,
+    cand: Option<SastFinding>,
+) {
+    if let Some(hit) = cand {
+        if seen.insert((hit.lineno, hit.cwe)) {
+            findings.push(hit);
+        }
+    }
+}
+
+pub fn scan_python_fail_open(src: &str) -> Vec<SastFinding> {
+    let cleaned = clean_source_by_ext(src, "py");
+    let b = cleaned.as_bytes();
+    let n = b.len();
+    let mut findings = Vec::new();
+    let mut seen: HashSet<(usize, &'static str)> = HashSet::new();
+    let mut i = 0usize;
+    let mut lineno = 1usize;
+
+    while i < n {
+        let ch = b[i];
+        if ch == b'\n' {
+            lineno += 1;
+            i += 1;
+            continue;
+        }
+        if (ch == b'\'' || ch == b'"') && i + 2 < n && b[i + 1] == ch && b[i + 2] == ch {
+            let q = ch;
+            i += 3;
+            while i < n {
+                if b[i] == b'\n' {
+                    lineno += 1;
+                }
+                if b[i] == b'\\' && i + 1 < n {
+                    if b[i + 1] == b'\n' {
+                        lineno += 1;
+                    }
+                    i += 2;
+                    continue;
+                }
+                if i + 2 < n && b[i] == q && b[i + 1] == q && b[i + 2] == q {
+                    i += 3;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if ch == b'\'' || ch == b'"' {
+            let q = ch;
+            i += 1;
+            while i < n && b[i] != b'\n' {
+                if b[i] == b'\\' && i + 1 < n {
+                    i += 2;
+                    continue;
+                }
+                if b[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if is_word_byte(ch) {
+            let start = i;
+            while i < n && (is_word_byte(b[i]) || b[i] == b'.') {
+                i += 1;
+            }
+            let call_nm = &cleaned[start..i];
+            if matches!(
+                call_nm,
+                "os.getenv" | "getenv" | "os.environ.get" | "environ.get"
+            ) {
+                let mut k = i;
+                while k < n && (b[k] == b' ' || b[k] == b'\t') {
+                    k += 1;
+                }
+                if k < n && b[k] == b'(' {
+                    if let Some((env_key, after_k)) = parse_quoted_at(&cleaned, k + 1) {
+                        let mut m = after_k;
+                        while m < n && (b[m] == b' ' || b[m] == b'\t') {
+                            m += 1;
+                        }
+                        if m < n && b[m] == b',' {
+                            if let Some((fb_v, _)) = parse_fallback_atom_at(&cleaned, m + 1) {
+                                push_unique_fo(
+                                    &mut findings,
+                                    &mut seen,
+                                    classify_fail_open_pair(lineno, "Python", &env_key, &fb_v),
+                                );
+                            }
+                        } else if m < n && b[m] == b')' {
+                            let mut p = m + 1;
+                            while p < n && (b[p] == b' ' || b[p] == b'\t') {
+                                p += 1;
+                            }
+                            if p + 3 <= n
+                                && &b[p..p + 2] == b"or"
+                                && !is_word_byte(b[p + 2])
+                            {
+                                if let Some((fb_v, _)) = parse_fallback_atom_at(&cleaned, p + 2) {
+                                    push_unique_fo(
+                                        &mut findings,
+                                        &mut seen,
+                                        classify_fail_open_pair(lineno, "Python", &env_key, &fb_v),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    findings
+}
+
+fn scan_js_fail_open_line(
+    lineno: usize,
+    s: &str,
+    findings: &mut Vec<SastFinding>,
+    seen: &mut HashSet<(usize, &'static str)>,
+) {
+    let mut search_from = 0usize;
+    while let Some(rel) = s[search_from..].find("process.env") {
+        let pos = search_from + rel + "process.env".len();
+        search_from = pos;
+        let b = s.as_bytes();
+        let mut idx = pos;
+        let key_opt: Option<(String, usize)> = if idx < b.len() && b[idx] == b'.' {
+            idx += 1;
+            let ks = idx;
+            while idx < b.len() && is_word_byte(b[idx]) {
+                idx += 1;
+            }
+            if idx > ks {
+                Some((s[ks..idx].to_string(), idx))
+            } else {
+                None
+            }
+        } else if idx < b.len() && b[idx] == b'[' {
+            if let Some((k_s, after_q)) = parse_quoted_at(s, idx + 1) {
+                let mut m = after_q;
+                while m < b.len() && b[m].is_ascii_whitespace() {
+                    m += 1;
+                }
+                if m < b.len() && b[m] == b']' {
+                    Some((k_s, m + 1))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((env_key, after_key)) = key_opt {
+            let mut m = after_key;
+            while m < b.len() && b[m].is_ascii_whitespace() {
+                m += 1;
+            }
+            if m + 2 <= b.len() && (&b[m..m + 2] == b"||" || &b[m..m + 2] == b"??") {
+                if let Some((fb_v, _)) = parse_fallback_atom_at(s, m + 2) {
+                    push_unique_fo(
+                        findings,
+                        seen,
+                        classify_fail_open_pair(lineno, "JS/TS", &env_key, &fb_v),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn scan_go_fail_open_line(
+    lineno: usize,
+    s: &str,
+    go_env_vars: &mut HashMap<String, String>,
+    findings: &mut Vec<SastFinding>,
+    seen: &mut HashSet<(usize, &'static str)>,
+) {
+    if let Some(ge_pos) = s.find("os.Getenv(") {
+        let lhs = s[..ge_pos].trim();
+        let var_nm = lhs.strip_suffix(":=").or_else(|| lhs.strip_suffix('=')).unwrap_or("").trim();
+        if !var_nm.is_empty() && var_nm.bytes().all(is_word_byte) {
+            if let Some((env_k, _)) = parse_quoted_at(s, ge_pos + "os.Getenv(".len()) {
+                go_env_vars.insert(var_nm.to_string(), env_k);
+            }
+        }
+    }
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    while i < b.len() {
+        if is_word_byte(b[i]) && !b[i].is_ascii_digit() {
+            let ks = i;
+            while i < b.len() && is_word_byte(b[i]) {
+                i += 1;
+            }
+            let ident = &s[ks..i];
+            let mut m = i;
+            while m < b.len() && b[m].is_ascii_whitespace() {
+                m += 1;
+            }
+            if m < b.len() && b[m] == b'=' && (m + 1 >= b.len() || b[m + 1] != b'=') && (m == 0 || b[m - 1] != b':' && b[m - 1] != b'!') {
+                if let Some(env_k) = go_env_vars.get(ident) {
+                    if let Some((fb_v, _)) = parse_quoted_at(s, m + 1) {
+                        push_unique_fo(findings, seen, classify_fail_open_pair(lineno, "Go", env_k, &fb_v));
+                    }
+                }
+            }
+            let low_id = ident.to_ascii_lowercase();
+            if matches!(low_id.as_str(), "getenv" | "get_env" | "getenvdefault" | "get_envdefault" | "getenvor" | "get_envor")
+                && m < b.len()
+                && b[m] == b'('
+            {
+                if let Some((ek, ak)) = parse_quoted_at(s, m + 1) {
+                    let mut c = ak;
+                    while c < b.len() && b[c].is_ascii_whitespace() {
+                        c += 1;
+                    }
+                    if c < b.len() && b[c] == b',' {
+                        if let Some((fv, _)) = parse_quoted_at(s, c + 1) {
+                            push_unique_fo(findings, seen, classify_fail_open_pair(lineno, "Go", &ek, &fv));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn scan_java_fail_open_line(
+    lineno: usize,
+    s: &str,
+    findings: &mut Vec<SastFinding>,
+    seen: &mut HashSet<(usize, &'static str)>,
+) {
+    for fn_tok in ["getOrDefault(", "getProperty("] {
+        let mut from = 0usize;
+        while let Some(rel) = s[from..].find(fn_tok) {
+            let pos = from + rel + fn_tok.len();
+            from = pos;
+            if let Some((ek, ak)) = parse_quoted_at(s, pos) {
+                let b = s.as_bytes();
+                let mut m = ak;
+                while m < b.len() && b[m].is_ascii_whitespace() {
+                    m += 1;
+                }
+                if m < b.len() && b[m] == b',' {
+                    if let Some((fv, _)) = parse_quoted_at(s, m + 1) {
+                        push_unique_fo(findings, seen, classify_fail_open_pair(lineno, "Java", &ek, &fv));
+                    }
+                }
+            }
+        }
+    }
+    let mut vfrom = 0usize;
+    while let Some(rel) = s[vfrom..].find("@Value(") {
+        let pos = vfrom + rel + "@Value(".len();
+        vfrom = pos;
+        if let Some((val_expr, _)) = parse_quoted_at(s, pos) {
+            if let Some( inner ) = val_expr.strip_prefix("${").and_then(|x| x.strip_suffix('}')) {
+                if let Some((ek, fv)) = inner.split_once(':') {
+                    push_unique_fo(findings, seen, classify_fail_open_pair(lineno, "Java", ek, fv));
+                }
+            }
+        }
+    }
+}
+
+fn scan_php_fail_open_line(
+    lineno: usize,
+    s: &str,
+    findings: &mut Vec<SastFinding>,
+    seen: &mut HashSet<(usize, &'static str)>,
+) {
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    while i < b.len() {
+        if b[i] == b'$' && i + 2 < b.len() && b[i + 1] == b'_' {
+            let sub = &s[i..];
+            for pfx in ["$_ENV[", "$_SERVER[", "$_env[", "$_server["] {
+                if sub.len() > pfx.len() && sub[..pfx.len()].eq_ignore_ascii_case(pfx) {
+                    if let Some((ek, ak)) = parse_quoted_at(s, i + pfx.len()) {
+                        let mut m = ak;
+                        while m < b.len() && b[m].is_ascii_whitespace() {
+                            m += 1;
+                        }
+                        if m < b.len() && b[m] == b']' {
+                            m += 1;
+                            while m < b.len() && b[m].is_ascii_whitespace() {
+                                m += 1;
+                            }
+                            if m + 2 <= b.len() && &b[m..m + 2] == b"??" {
+                                if let Some((fv, _)) = parse_fallback_atom_at(s, m + 2) {
+                                    push_unique_fo(findings, seen, classify_fail_open_pair(lineno, "PHP", &ek, &fv));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if is_word_byte(b[i]) && (i == 0 || (b[i - 1] != b'$' && !is_word_byte(b[i - 1]))) {
+            let ks = i;
+            while i < b.len() && is_word_byte(b[i]) {
+                i += 1;
+            }
+            let ident = &s[ks..i];
+            let mut m = i;
+            while m < b.len() && b[m].is_ascii_whitespace() {
+                m += 1;
+            }
+            if ident.eq_ignore_ascii_case("getenv") && m < b.len() && b[m] == b'(' {
+                if let Some((ek, ak)) = parse_quoted_at(s, m + 1) {
+                    let mut p = ak;
+                    while p < b.len() && b[p].is_ascii_whitespace() {
+                        p += 1;
+                    }
+                    if p < b.len() && b[p] == b')' {
+                        p += 1;
+                        while p < b.len() && b[p].is_ascii_whitespace() {
+                            p += 1;
+                        }
+                        if p + 2 <= b.len() && &b[p..p + 2] == b"?:" {
+                            if let Some((fv, _)) = parse_fallback_atom_at(s, p + 2) {
+                                push_unique_fo(findings, seen, classify_fail_open_pair(lineno, "PHP", &ek, &fv));
+                            }
+                        }
+                    }
+                }
+            } else if ident.eq_ignore_ascii_case("env") && m < b.len() && b[m] == b'(' {
+                if let Some((ek, ak)) = parse_quoted_at(s, m + 1) {
+                    let mut p = ak;
+                    while p < b.len() && b[p].is_ascii_whitespace() {
+                        p += 1;
+                    }
+                    if p < b.len() && b[p] == b',' {
+                        if let Some((fv, _)) = parse_fallback_atom_at(s, p + 1) {
+                            push_unique_fo(findings, seen, classify_fail_open_pair(lineno, "PHP", &ek, &fv));
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+}
+
+fn scan_cs_fail_open_line(
+    lineno: usize,
+    s: &str,
+    findings: &mut Vec<SastFinding>,
+    seen: &mut HashSet<(usize, &'static str)>,
+) {
+    for pfx in ["Environment.GetEnvironmentVariable(", "Configuration["] {
+        let mut from = 0usize;
+        while let Some(rel) = s[from..].find(pfx) {
+            let pos = from + rel + pfx.len();
+            from = pos;
+            let close_ch = if pfx.ends_with('[') { b']' } else { b')' };
+            if let Some((ek, ak)) = parse_quoted_at(s, pos) {
+                let b = s.as_bytes();
+                let mut m = ak;
+                while m < b.len() && b[m].is_ascii_whitespace() {
+                    m += 1;
+                }
+                if m < b.len() && b[m] == close_ch {
+                    m += 1;
+                    while m < b.len() && b[m].is_ascii_whitespace() {
+                        m += 1;
+                    }
+                    if m + 2 <= b.len() && &b[m..m + 2] == b"??" {
+                        if let Some((fv, _)) = parse_quoted_at(s, m + 2) {
+                            push_unique_fo(findings, seen, classify_fail_open_pair(lineno, "C#", &ek, &fv));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut gfrom = 0usize;
+    while let Some(rel) = s[gfrom..].find("GetValue") {
+        let pos = gfrom + rel + "GetValue".len();
+        gfrom = pos;
+        let b = s.as_bytes();
+        let mut m = pos;
+        if m < b.len() && b[m] == b'<' {
+            while m < b.len() && b[m] != b'>' {
+                m += 1;
+            }
+            if m < b.len() {
+                m += 1;
+            }
+        }
+        while m < b.len() && b[m].is_ascii_whitespace() {
+            m += 1;
+        }
+        if m < b.len() && b[m] == b'(' {
+            if let Some((ek, ak)) = parse_quoted_at(s, m + 1) {
+                let mut c = ak;
+                while c < b.len() && b[c].is_ascii_whitespace() {
+                    c += 1;
+                }
+                if c < b.len() && b[c] == b',' {
+                    if let Some((fv, _)) = parse_fallback_atom_at(s, c + 1) {
+                        push_unique_fo(findings, seen, classify_fail_open_pair(lineno, "C#", &ek, &fv));
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn analyze_fail_open_defaults_all(src: &str, ext_or_name: &str) -> Vec<SastFinding> {
+    let ext = ext_or_name
+        .rsplit('.')
+        .next()
+        .unwrap_or(ext_or_name)
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    if ext == "py" || ext == "python" {
+        return scan_python_fail_open(src);
+    }
+    let cleaned = clean_source_by_ext(src, &ext);
+    let mut findings = Vec::new();
+    let mut seen: HashSet<(usize, &'static str)> = HashSet::new();
+    let mut go_env_vars: HashMap<String, String> = HashMap::new();
+    for (idx, raw_ln) in cleaned.lines().enumerate() {
+        let lineno = idx + 1;
+        let s = raw_ln.trim();
+        if s.is_empty() {
+            continue;
+        }
+        match ext.as_str() {
+            "js" | "jsx" | "ts" | "tsx" => scan_js_fail_open_line(lineno, s, &mut findings, &mut seen),
+            "go" => {
+                if s.starts_with("func ") {
+                    go_env_vars.clear();
+                }
+                scan_go_fail_open_line(lineno, s, &mut go_env_vars, &mut findings, &mut seen);
+            }
+            "java" => scan_java_fail_open_line(lineno, s, &mut findings, &mut seen),
+            "php" => scan_php_fail_open_line(lineno, s, &mut findings, &mut seen),
+            "cs" => scan_cs_fail_open_line(lineno, s, &mut findings, &mut seen),
+            _ => {}
+        }
+    }
+    findings
+}
+
+fn is_js_const_lit(rhs: &str) -> bool {
+    let t = rhs.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if matches!(t, "true" | "false" | "null" | "\"\"" | "''" | "``")
+        || t.bytes().all(|c| c.is_ascii_digit())
+    {
+        return true;
+    }
+    let b = t.as_bytes();
+    if b.len() >= 2 && (b[0] == b'"' || b[0] == b'\'') && b[b.len() - 1] == b[0] {
+        let inner = &t[1..t.len() - 1];
+        return !inner.contains(b[0] as char)
+            && !inner.contains('$')
+            && !inner.contains('+')
+            && !inner.contains('{');
+    }
+    if b.len() >= 2 && b[0] == b'`' && b[b.len() - 1] == b'`' {
+        let inner = &t[1..t.len() - 1];
+        return !inner.contains('`') && !inner.contains('$');
+    }
+    false
+}
+
+fn has_js_param_query_array(s: &str) -> bool {
+    for tok in [".query(", ".execute(", ".Query(", ".Execute("] {
+        let hb = s.as_bytes();
+        let nb = tok.as_bytes();
+        if hb.len() < nb.len() {
+            continue;
+        }
+        for i in 0..=(hb.len() - nb.len()) {
+            if hb[i..i + nb.len()].eq_ignore_ascii_case(nb) {
+                let mut k = i + nb.len();
+                while k < hb.len() && hb[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < hb.len() && matches!(hb[k], b'\'' | b'"' | b'`') {
+                    let q = hb[k];
+                    k += 1;
+                    let qs = k;
+                    while k < hb.len() && hb[k] != q {
+                        if hb[k] == b'\\' && k + 1 < hb.len() {
+                            k += 2;
+                            continue;
+                        }
+                        k += 1;
+                    }
+                    if k < hb.len() {
+                        let sql_lit = &s[qs..k];
+                        let has_ph = sql_lit.contains('?')
+                            || sql_lit
+                                .as_bytes()
+                                .windows(2)
+                                .any(|w| w[0] == b'$' && w[1].is_ascii_digit());
+                        if has_ph && !sql_lit.contains('+') && !sql_lit.contains('$') || (has_ph && !sql_lit.contains("${") && !sql_lit.contains('+')) {
+                            let mut m = k + 1;
+                            while m < hb.len() && hb[m].is_ascii_whitespace() {
+                                m += 1;
+                            }
+                            if m < hb.len() && hb[m] == b',' {
+                                m += 1;
+                                while m < hb.len() && hb[m].is_ascii_whitespace() {
+                                    m += 1;
+                                }
+                                if m < hb.len() && hb[m] == b'[' {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn extract_call_ident_arg(s: &str, call_tok: &str, require_word_left: bool) -> Option<String> {
+    let hb = s.as_bytes();
+    let nb = call_tok.as_bytes();
+    if hb.len() < nb.len() {
+        return None;
+    }
+    for i in 0..=(hb.len() - nb.len()) {
+        if &hb[i..i + nb.len()] == nb {
+            if require_word_left && i > 0 && is_ident_cont(hb[i - 1]) {
+                continue;
+            }
+            let mut k = i + nb.len();
+            while k < hb.len() && hb[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < hb.len() && hb[k] == b'(' {
+                k += 1;
+                while k < hb.len() && hb[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                let vs = k;
+                if vs < hb.len() && is_ident_start(hb[vs]) {
+                    while k < hb.len() && is_ident_cont(hb[k]) {
+                        k += 1;
+                    }
+                    let var_nm = &s[vs..k];
+                    while k < hb.len() && hb[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if k < hb.len() && (hb[k] == b')' || hb[k] == b',') {
+                        return Some(var_nm.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn is_js_func_decl(s: &str) -> bool {
+    let mut rest = s;
+    if let Some(r) = rest.strip_prefix("export ") {
+        rest = r.trim_start();
+    }
+    if let Some(r) = rest.strip_prefix("async ") {
+        rest = r.trim_start();
+    }
+    if let Some(r) = rest.strip_prefix("function ") {
+        let rt = r.trim_start();
+        return !rt.is_empty() && is_ident_start(rt.as_bytes()[0]);
+    }
+    false
+}
+
+fn parse_js_var_decl(s: &str) -> Option<(&str, &str)> {
+    for kw in ["const ", "let ", "var "] {
+        if let Some(rest) = s.strip_prefix(kw) {
+            let rt = rest.trim_start();
+            let b = rt.as_bytes();
+            if b.is_empty() || !is_ident_start(b[0]) {
+                return None;
+            }
+            let mut k = 1usize;
+            while k < b.len() && is_ident_cont(b[k]) {
+                k += 1;
+            }
+            let vname = &rt[..k];
+            let mut m = k;
+            while m < b.len() && b[m].is_ascii_whitespace() {
+                m += 1;
+            }
+            if m < b.len() && b[m] == b'=' && (m + 1 >= b.len() || b[m + 1] != b'=') {
+                let rhs = rt[m + 1..].trim().trim_end_matches(';').trim();
+                if !rhs.is_empty() {
+                    return Some((vname, rhs));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn emit_sast(
+    findings: &mut Vec<SastFinding>,
+    seen: &mut HashSet<(usize, &'static str)>,
+    lineno: usize,
+    title: String,
+    category: &'static str,
+    severity: &'static str,
+    cvss: f64,
+    vector: &'static str,
+    cwe: &'static str,
+    owasp: &'static str,
+    remediation: String,
+) {
+    if seen.insert((lineno, cwe)) {
+        findings.push(SastFinding {
+            lineno,
+            title,
+            category,
+            severity,
+            cvss,
+            vector,
+            cwe,
+            owasp,
+            remediation,
+        });
+    }
+}
+
+fn check_js_ts_sinks(
+    lineno: usize,
+    s: &str,
+    const_vars: &HashSet<String>,
+    srv_tainted: &HashSet<String>,
+    dom_tainted: &HashSet<String>,
+    sql_tainted: &HashSet<String>,
+    safe_lines: &mut HashSet<usize>,
+    findings: &mut Vec<SastFinding>,
+    seen: &mut HashSet<(usize, &'static str)>,
+) {
+    for prop in [".innerHTML", ".outerHTML"] {
+        if let Some(pos) = s.find(prop) {
+            let tail = s[pos + prop.len()..].trim_start();
+            let rhs_opt = tail
+                .strip_prefix("+=")
+                .or_else(|| tail.strip_prefix('='))
+                .filter(|r| !r.starts_with('='))
+                .map(|r| r.trim_start().trim_end_matches(';').trim());
+            if let Some(rhs_var) = rhs_opt {
+                if !rhs_var.is_empty() && rhs_var.bytes().all(is_ident_cont) {
+                    if const_vars.contains(rhs_var) {
+                        safe_lines.insert(lineno);
+                    } else if dom_tainted.contains(rhs_var) {
+                        emit_sast(
+                            findings, seen, lineno,
+                            "Potential DOM-Based XSS (JS Multi-Line Taint-Flow)".to_string(),
+                            "Cross-Site Scripting (SAST)", "High", 7.4,
+                            "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+                            "CWE-79", "A03:2021 - Injection",
+                            "`textContent` yoki `DOMPurify.sanitize()` ishlating.".to_string(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    for sq_obj in ["db.", "pool.", "client.", "conn.", "sequelize.", "knex."] {
+        for sq_m in ["query", "execute", "raw"] {
+            let pat = format!("{sq_obj}{sq_m}");
+            if let Some(v) = extract_call_ident_arg(s, &pat, true) {
+                if sql_tainted.contains(&v) {
+                    emit_sast(
+                        findings, seen, lineno,
+                        "Potential SQL Injection (JS/Node Multi-Line Data-Flow)".to_string(),
+                        "Injection (SAST)", "High", 8.6,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
+                        "CWE-89", "A03:2021 - Injection",
+                        "Parametrlangan so'rovlar (`db.query('SELECT ... WHERE id = $1', [id])`) ishlating.".to_string(),
+                    );
+                }
+            }
+        }
+    }
+    for ex_fn in ["exec", "execSync"] {
+        if let Some(v) = extract_call_ident_arg(s, ex_fn, true) {
+            if srv_tainted.contains(&v) {
+                emit_sast(
+                    findings, seen, lineno,
+                    "Potential OS Command Injection Sink (JS/Node Multi-Line Data-Flow)".to_string(),
+                    "RCE / Command Injection (SAST)", "Critical", 9.8,
+                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                    "CWE-78", "A03:2021 - Injection",
+                    "`child_process.execFile` va qat'iy argumentlar massividan foydalaning.".to_string(),
+                );
+            }
+        }
+    }
+    for ss_fn in ["axios.get", "axios.post", "axios.request", "fetch"] {
+        if let Some(v) = extract_call_ident_arg(s, ss_fn, true) {
+            if srv_tainted.contains(&v) {
+                emit_sast(
+                    findings, seen, lineno,
+                    "Potential Server-Side Request Forgery (JS/Node Data-Flow)".to_string(),
+                    "SSRF (SAST)", "High", 8.2,
+                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:L/A:N",
+                    "CWE-918", "A10:2021 - Server-Side Request Forgery",
+                    "Chiquvchi domenlar uchun allowlist va ichki IP bloklovchi qo'llang.".to_string(),
+                );
+            }
+        }
+    }
+}
+
+pub fn analyze_js_ts_taint(src: &str) -> (Vec<SastFinding>, HashSet<usize>) {
+    let cleaned = clean_source_by_ext(src, "js");
+    let mut findings = Vec::new();
+    let mut safe_lines: HashSet<usize> = HashSet::new();
+    let mut const_vars: HashSet<String> = HashSet::new();
+    let mut srv_tainted: HashSet<String> = HashSet::new();
+    let mut dom_tainted: HashSet<String> = HashSet::new();
+    let mut sql_tainted: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<(usize, &'static str)> = HashSet::new();
+
+    for (idx, raw_ln) in cleaned.lines().enumerate() {
+        let lineno = idx + 1;
+        let s = raw_ln.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if is_js_func_decl(s) {
+            const_vars.clear();
+            srv_tainted.clear();
+            dom_tainted.clear();
+            sql_tainted.clear();
+        }
+        scan_js_fail_open_line(lineno, s, &mut findings, &mut seen);
+        if has_js_param_query_array(s) {
+            safe_lines.insert(lineno);
+        }
+        if let Some((vname, rhs)) = parse_js_var_decl(s) {
+            if is_js_const_lit(rhs) || has_dom_sanitizer(rhs) {
+                const_vars.insert(vname.to_string());
+                continue;
+            }
+            let uses_srv = [
+                "req.query", "req.body", "req.params", "req.headers",
+                "request.query", "request.body", "request.params", "ctx.query",
+            ]
+            .iter()
+            .any(|p| contains_exact_ident(rhs, p, false))
+                || srv_tainted.iter().any(|tv| contains_exact_ident(rhs, tv, false));
+            let uses_dom = [
+                "location.search", "location.hash", "location.href",
+                "window.name", "URLSearchParams", "event.data",
+            ]
+            .iter()
+            .any(|p| contains_exact_ident(rhs, p, false))
+                || dom_tainted.iter().any(|tv| contains_exact_ident(rhs, tv, false));
+            if uses_srv {
+                srv_tainted.insert(vname.to_string());
+                if has_sql_keyword(rhs) && (rhs.contains('+') || rhs.contains("${")) {
+                    sql_tainted.insert(vname.to_string());
+                }
+            }
+            if uses_dom || uses_srv {
+                dom_tainted.insert(vname.to_string());
+            }
+        }
+        check_js_ts_sinks(
+            lineno, s, &const_vars, &srv_tainted, &dom_tainted, &sql_tainted,
+            &mut safe_lines, &mut findings, &mut seen,
+        );
+    }
+    (findings, safe_lines)
+}
+
+fn has_go_java_param_sql(s: &str) -> bool {
+    if contains_ci(s, "preparestatement(") || contains_ci(s, "preparestatement (") {
+        return true;
+    }
+    for tok in [".query(", ".queryrow(", ".exec("] {
+        let hb = s.as_bytes();
+        let nb = tok.as_bytes();
+        if hb.len() < nb.len() {
+            continue;
+        }
+        for i in 0..=(hb.len() - nb.len()) {
+            if hb[i..i + nb.len()].eq_ignore_ascii_case(nb) {
+                let mut k = i + nb.len();
+                while k < hb.len() && hb[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < hb.len() && (hb[k] == b'"' || hb[k] == b'`') {
+                    let q = hb[k];
+                    k += 1;
+                    let qs = k;
+                    while k < hb.len() && hb[k] != q {
+                        if q == b'"' && hb[k] == b'\\' && k + 1 < hb.len() {
+                            k += 2;
+                            continue;
+                        }
+                        k += 1;
+                    }
+                    if k < hb.len() {
+                        let sql_s = &s[qs..k];
+                        let has_ph = sql_s.contains('?')
+                            || sql_s.as_bytes().windows(2).any(|w| w[0] == b'$' && w[1].is_ascii_digit());
+                        if has_ph && !sql_s.contains('+') && !sql_s.contains('%') {
+                            let mut m = k + 1;
+                            while m < hb.len() && hb[m].is_ascii_whitespace() {
+                                m += 1;
+                            }
+                            if m < hb.len() && hb[m] == b',' {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn parse_go_or_java_assign(s: &str, is_go: bool) -> Option<(&str, &str)> {
+    if is_go {
+        let b = s.as_bytes();
+        if b.is_empty() || !is_word_byte(b[0]) || b[0].is_ascii_digit() {
+            return None;
+        }
+        let mut k = 1usize;
+        while k < b.len() && is_word_byte(b[k]) {
+            k += 1;
+        }
+        let vname = &s[..k];
+        let tail = s[k..].trim_start();
+        let rhs = tail
+            .strip_prefix(":=")
+            .or_else(|| tail.strip_prefix('=').filter(|r| !r.starts_with('=')))?
+            .trim();
+        if !rhs.is_empty() {
+            return Some((vname, rhs));
+        }
+        return None;
+    }
+    let rest = s.strip_prefix("final ").map(str::trim_start).unwrap_or(s);
+    if let Some(after_ty) = rest.strip_prefix("String ") {
+        let rt = after_ty.trim_start();
+        let b = rt.as_bytes();
+        if b.is_empty() || !is_word_byte(b[0]) || b[0].is_ascii_digit() {
+            return None;
+        }
+        let mut k = 1usize;
+        while k < b.len() && is_word_byte(b[k]) {
+            k += 1;
+        }
+        let vname = &rt[..k];
+        let tail = rt[k..].trim_start();
+        if let Some(rhs_raw) = tail.strip_prefix('=').filter(|r| !r.starts_with('=')) {
+            let rhs = rhs_raw.trim().trim_end_matches(';').trim();
+            if !rhs.is_empty() {
+                return Some((vname, rhs));
+            }
+        }
+    }
+    None
+}
+
+fn extract_go_java_cmd_var(s: &str) -> Option<String> {
+    if let Some(v) = extract_call_ident_arg(s, "Runtime.getRuntime().exec", false) {
+        return Some(v);
+    }
+    if let Some(pos) = s.find("exec.Command(") {
+        let mut k = pos + "exec.Command(".len();
+        if let Some((sh_nm, ak)) = parse_quoted_at(s, k) {
+            if matches!(sh_nm.as_str(), "sh" | "bash") {
+                let b = s.as_bytes();
+                k = ak;
+                while k < b.len() && b[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < b.len() && b[k] == b',' {
+                    if let Some((flag_s, af)) = parse_quoted_at(s, k + 1) {
+                        if flag_s == "-c" {
+                            k = af;
+                            while k < b.len() && b[k].is_ascii_whitespace() {
+                                k += 1;
+                            }
+                            if k < b.len() && b[k] == b',' {
+                                k += 1;
+                                while k < b.len() && b[k].is_ascii_whitespace() {
+                                    k += 1;
+                                }
+                                let vs = k;
+                                while k < b.len() && is_word_byte(b[k]) {
+                                    k += 1;
+                                }
+                                if k > vs {
+                                    let var_nm = &s[vs..k];
+                                    while k < b.len() && b[k].is_ascii_whitespace() {
+                                        k += 1;
+                                    }
+                                    if k < b.len() && b[k] == b')' {
+                                        return Some(var_nm.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn analyze_go_java_taint(src: &str, is_go: bool) -> (Vec<SastFinding>, HashSet<usize>) {
+    let cleaned = clean_source_by_ext(src, if is_go { "go" } else { "java" });
+    let mut findings = Vec::new();
+    let mut safe_lines: HashSet<usize> = HashSet::new();
+    let mut tainted: HashSet<String> = HashSet::new();
+    let mut sql_tainted: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<(usize, &'static str)> = HashSet::new();
+    let mut go_env_vars: HashMap<String, String> = HashMap::new();
+    let lang_lbl = if is_go { "Go" } else { "Java" };
+
+    for (idx, raw_ln) in cleaned.lines().enumerate() {
+        let lineno = idx + 1;
+        let s = raw_ln.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let is_java_meth = !is_go
+            && (s.starts_with("public ") || s.starts_with("private ") || s.starts_with("protected "))
+            && s.contains('(');
+        if (is_go && s.starts_with("func ")) || is_java_meth {
+            tainted.clear();
+            sql_tainted.clear();
+        }
+        if is_go {
+            scan_go_fail_open_line(lineno, s, &mut go_env_vars, &mut findings, &mut seen);
+        } else {
+            scan_java_fail_open_line(lineno, s, &mut findings, &mut seen);
+        }
+        if has_go_java_param_sql(s) {
+            safe_lines.insert(lineno);
+        }
+        if let Some((vname, rhs)) = parse_go_or_java_assign(s, is_go) {
+            let has_ext = [
+                "r.URL.Query().Get(", "r.FormValue(", "c.Query(", "c.Param(",
+                "c.PostForm(", "request.getParameter(", "request.getHeader(",
+            ]
+            .iter()
+            .any(|p| rhs.contains(p))
+                || tainted.iter().any(|tv| contains_exact_ident(rhs, tv, false));
+            if has_ext {
+                tainted.insert(vname.to_string());
+                if has_sql_keyword(rhs)
+                    && (rhs.contains('+') || rhs.contains("fmt.Sprintf") || rhs.contains("String.format"))
+                {
+                    sql_tainted.insert(vname.to_string());
+                }
+            }
+        }
+        for sq_fn in ["Query", "QueryRow", "Exec", "executeQuery", "executeUpdate", "execute"] {
+            if let Some(v) = extract_call_ident_arg(s, sq_fn, true) {
+                if sql_tainted.contains(&v) {
+                    emit_sast(
+                        &mut findings, &mut seen, lineno,
+                        format!("Potential SQL Injection ({lang_lbl} Multi-Line Data-Flow)"),
+                        "Injection (SAST)", "High", 8.6,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
+                        "CWE-89", "A03:2021 - Injection",
+                        "`PreparedStatement` (`?`) yoki Go `$1` parametrlangan so'rov ishlating.".to_string(),
+                    );
+                }
+            }
+        }
+        if let Some(cmd_v) = extract_go_java_cmd_var(s) {
+            if tainted.contains(&cmd_v) {
+                emit_sast(
+                    &mut findings, &mut seen, lineno,
+                    format!("Potential OS Command Injection ({lang_lbl} Multi-Line Data-Flow)"),
+                    "RCE / Command Injection (SAST)", "Critical", 9.8,
+                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                    "CWE-78", "A03:2021 - Injection",
+                    "`sh -c` va `Runtime.exec(String)` o'rniga qat'iy argumentlar massivini uzating.".to_string(),
+                );
+            }
+        }
+    }
+    (findings, safe_lines)
+}
+
+fn is_php_or_cs_func_decl(s: &str, is_php: bool) -> bool {
+    let mut rest = s;
+    loop {
+        let mut advanced = false;
+        for kw in ["public ", "private ", "protected ", "internal ", "static ", "async "] {
+            if let Some(r) = rest.strip_prefix(kw) {
+                rest = r.trim_start();
+                advanced = true;
+            }
+        }
+        if !advanced {
+            break;
+        }
+    }
+    if rest.starts_with("function ") {
+        return true;
+    }
+    if !is_php && rest.len() < s.len() && rest.contains('(') && !rest.contains('=') {
+        return true;
+    }
+    false
+}
+
+fn extract_php_sql_sink_var(s: &str) -> Option<String> {
+    for fn_nm in ["->query", "mysqli_query", "pg_query", "DB::select", "DB::statement"] {
+        if let Some(pos) = s.find(fn_nm) {
+            if !fn_nm.starts_with("->") && pos > 0 && is_word_byte(s.as_bytes()[pos - 1]) {
+                continue;
+            }
+            let b = s.as_bytes();
+            let mut k = pos + fn_nm.len();
+            while k < b.len() && b[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < b.len() && b[k] == b'(' {
+                k += 1;
+                while k < b.len() && b[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < b.len() && b[k] == b'$' {
+                    let vs = k;
+                    k += 1;
+                    while k < b.len() && is_word_byte(b[k]) {
+                        k += 1;
+                    }
+                    let v1 = &s[vs..k];
+                    while k < b.len() && b[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if k < b.len() && b[k] == b',' {
+                        let mut m = k + 1;
+                        while m < b.len() && b[m].is_ascii_whitespace() {
+                            m += 1;
+                        }
+                        if m < b.len() && b[m] == b'$' {
+                            let vs2 = m;
+                            m += 1;
+                            while m < b.len() && is_word_byte(b[m]) {
+                                m += 1;
+                            }
+                            let v2 = &s[vs2..m];
+                            while m < b.len() && b[m].is_ascii_whitespace() {
+                                m += 1;
+                            }
+                            if m < b.len() && (b[m] == b')' || b[m] == b',') {
+                                return Some(v2.to_string());
+                            }
+                        }
+                        return Some(v1.to_string());
+                    }
+                    if k < b.len() && b[k] == b')' {
+                        return Some(v1.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_php_cmd_sink_var(s: &str) -> Option<String> {
+    for fn_nm in ["system", "passthru", "proc_open", "popen", "exec", "shell_exec"] {
+        let hb = s.as_bytes();
+        let nb = fn_nm.as_bytes();
+        if hb.len() < nb.len() {
+            continue;
+        }
+        for i in 0..=(hb.len() - nb.len()) {
+            if &hb[i..i + nb.len()] == nb {
+                if i > 0 && (is_word_byte(hb[i - 1]) || hb[i - 1] == b'$' || hb[i - 1] == b'>') {
+                    continue;
+                }
+                let mut k = i + nb.len();
+                while k < hb.len() && hb[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < hb.len() && hb[k] == b'(' {
+                    k += 1;
+                    while k < hb.len() && hb[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if k < hb.len() && hb[k] == b'$' {
+                        let vs = k;
+                        k += 1;
+                        while k < hb.len() && is_word_byte(hb[k]) {
+                            k += 1;
+                        }
+                        let v1 = &s[vs..k];
+                        while k < hb.len() && hb[k].is_ascii_whitespace() {
+                            k += 1;
+                        }
+                        if k < hb.len() && (hb[k] == b')' || hb[k] == b',') {
+                            return Some(v1.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_cs_attr_params(s: &str, tainted: &mut HashSet<String>) {
+    for attr in ["[FromQuery]", "[FromBody]", "[FromRoute]", "[FromHeader]"] {
+        let mut from = 0usize;
+        while let Some(rel) = s[from..].find(attr) {
+            let pos = from + rel + attr.len();
+            from = pos;
+            let tail = s[pos..].trim_start();
+            if let Some(after_ty) = tail.strip_prefix("string ") {
+                let rt = after_ty.trim_start();
+                let b = rt.as_bytes();
+                let mut k = 0usize;
+                while k < b.len() && is_word_byte(b[k]) {
+                    k += 1;
+                }
+                if k > 0 && !b[0].is_ascii_digit() {
+                    tainted.insert(rt[..k].to_string());
+                }
+            }
+        }
+    }
+}
+
+fn extract_cs_cmd_sink_var(s: &str) -> Option<String> {
+    if let Some(pos) = s.find("Process.Start") {
+        let b = s.as_bytes();
+        let mut k = pos + "Process.Start".len();
+        while k < b.len() && b[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if k < b.len() && b[k] == b'(' {
+            k += 1;
+            if let Some((sh_nm, ak)) = parse_quoted_at(s, k) {
+                if matches!(sh_nm.as_str(), "cmd" | "cmd.exe" | "/bin/sh") {
+                    k = ak;
+                    while k < b.len() && b[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if k < b.len() && b[k] == b',' {
+                        k += 1;
+                    }
+                }
+            }
+            while k < b.len() && b[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            let vs = k;
+            while k < b.len() && is_word_byte(b[k]) {
+                k += 1;
+            }
+            if k > vs && !b[vs].is_ascii_digit() {
+                let var_nm = &s[vs..k];
+                while k < b.len() && b[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < b.len() && (b[k] == b')' || b[k] == b',') {
+                    return Some(var_nm.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn process_php_taint_line(
+    lineno: usize,
+    s: &str,
+    tainted: &mut HashSet<String>,
+    sql_tainted: &mut HashSet<String>,
+    safe_lines: &mut HashSet<usize>,
+    findings: &mut Vec<SastFinding>,
+    seen: &mut HashSet<(usize, &'static str)>,
+) {
+    scan_php_fail_open_line(lineno, s, findings, seen);
+    if ["->prepare(", "->prepare (", "bindparam(", "bindvalue(", "htmlspecialchars(", "escapeshellarg("]
+        .iter()
+        .any(|p| contains_ci(s, p))
+    {
+        safe_lines.insert(lineno);
+    }
+    if s.starts_with('$') && s.ends_with(';') {
+        let b = s.as_bytes();
+        let mut k = 1usize;
+        while k < b.len() && is_word_byte(b[k]) {
+            k += 1;
+        }
+        if k > 1 {
+            let vname = &s[..k];
+            let tail = s[k..].trim_start();
+            if let Some(rhs_raw) = tail.strip_prefix('=').filter(|r| !r.starts_with('=')) {
+                let rhs = rhs_raw.trim().trim_end_matches(';').trim();
+                if rhs.starts_with("(int)")
+                    || ["intval", "floatval", "escapeshellarg", "htmlspecialchars"]
+                        .iter()
+                        .any(|fn_s| contains_word_ci(rhs, fn_s))
+                {
+                    tainted.remove(vname);
+                    sql_tainted.remove(vname);
+                } else {
+                    let has_ext = [
+                        "$_GET[", "$_POST[", "$_REQUEST[", "$_COOKIE[", "$_SERVER[",
+                        "$request->input(", "$request->query(", "$request->post(",
+                        "$request->get(", "Request::input(",
+                    ]
+                    .iter()
+                    .any(|p| rhs.contains(p))
+                        || tainted.iter().any(|tv| contains_exact_ident(rhs, tv, true));
+                    if has_ext {
+                        tainted.insert(vname.to_string());
+                        if has_sql_keyword(rhs) && (rhs.contains('.') || rhs.contains('"')) {
+                            sql_tainted.insert(vname.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(sq_v) = extract_php_sql_sink_var(s) {
+        if sql_tainted.contains(&sq_v) {
+            emit_sast(
+                findings, seen, lineno,
+                "Potential SQL Injection (PHP Multi-Line Data-Flow)".to_string(),
+                "Injection (SAST)", "High", 8.6,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
+                "CWE-89", "A03:2021 - Injection",
+                "PDO `$pdo->prepare('SELECT ... WHERE id = :id')` va `bindValue()` ishlating.".to_string(),
+            );
+        }
+    }
+    if let Some(cmd_v) = extract_php_cmd_sink_var(s) {
+        if tainted.contains(&cmd_v) {
+            emit_sast(
+                findings, seen, lineno,
+                "Potential OS Command Injection (PHP Multi-Line Data-Flow)".to_string(),
+                "RCE / Command Injection (SAST)", "Critical", 9.8,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                "CWE-78", "A03:2021 - Injection",
+                "`escapeshellarg()` yoki Symfony Process massiv argumentlaridan foydalaning.".to_string(),
+            );
+        }
+    }
+}
+
+fn process_cs_taint_line(
+    lineno: usize,
+    s: &str,
+    tainted: &mut HashSet<String>,
+    sql_tainted: &mut HashSet<String>,
+    safe_lines: &mut HashSet<usize>,
+    findings: &mut Vec<SastFinding>,
+    seen: &mut HashSet<(usize, &'static str)>,
+) {
+    scan_cs_fail_open_line(lineno, s, findings, seen);
+    if [
+        "parameters.add(", "parameters.addwithvalue(",
+        "new sqlparameter(", "fromsqlinterpolated(",
+    ]
+    .iter()
+    .any(|p| contains_ci(s, p))
+    {
+        safe_lines.insert(lineno);
+    }
+    extract_cs_attr_params(s, tainted);
+    for ty_kw in ["string ", "var "] {
+        if let Some(after_ty) = s.strip_prefix(ty_kw) {
+            let rt = after_ty.trim_start();
+            let b = rt.as_bytes();
+            let mut k = 0usize;
+            while k < b.len() && is_word_byte(b[k]) {
+                k += 1;
+            }
+            if k > 0 && !b[0].is_ascii_digit() {
+                let vname = &rt[..k];
+                let tail = rt[k..].trim_start();
+                if let Some(rhs_raw) = tail.strip_prefix('=').filter(|r| !r.starts_with('=')) {
+                    let rhs = rhs_raw.trim().trim_end_matches(';').trim();
+                    let has_ext = [
+                        "Request.Query[", "Request.Form[", "Request.Headers[",
+                        "Request.RouteValues[", "HttpContext.Request.",
+                    ]
+                    .iter()
+                    .any(|p| rhs.contains(p))
+                        || tainted.iter().any(|tv| contains_exact_ident(rhs, tv, false));
+                    if has_ext {
+                        tainted.insert(vname.to_string());
+                        if has_sql_keyword(rhs)
+                            && (rhs.contains('+') || rhs.starts_with("$\"") || rhs.contains("string.Format"))
+                        {
+                            sql_tainted.insert(vname.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for sq_fn in ["new SqlCommand", "ExecuteSqlRawAsync", "ExecuteSqlRaw", "QueryAsync"] {
+        if let Some(v) = extract_call_ident_arg(s, sq_fn, true) {
+            if sql_tainted.contains(&v) {
+                emit_sast(
+                    findings, seen, lineno,
+                    "Potential SQL Injection (C#/.NET Multi-Line Data-Flow)".to_string(),
+                    "Injection (SAST)", "High", 8.6,
+                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
+                    "CWE-89", "A03:2021 - Injection",
+                    "`SqlCommand` bilan `@param` (`Parameters.AddWithValue`) yoki `FromSqlInterpolated` ishlating.".to_string(),
+                );
+            }
+        }
+    }
+    if let Some(cmd_v) = extract_cs_cmd_sink_var(s) {
+        if tainted.contains(&cmd_v) {
+            emit_sast(
+                findings, seen, lineno,
+                "Potential OS Command Injection (C#/.NET Multi-Line Data-Flow)".to_string(),
+                "RCE / Command Injection (SAST)", "Critical", 9.8,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                "CWE-78", "A03:2021 - Injection",
+                "`ProcessStartInfo.ArgumentList` va `UseShellExecute = false` ishlating.".to_string(),
+            );
+        }
+    }
+}
+
+pub fn analyze_php_cs_taint(src: &str, is_php: bool) -> (Vec<SastFinding>, HashSet<usize>) {
+    let cleaned = clean_source_by_ext(src, if is_php { "php" } else { "cs" });
+    let mut findings = Vec::new();
+    let mut safe_lines: HashSet<usize> = HashSet::new();
+    let mut tainted: HashSet<String> = HashSet::new();
+    let mut sql_tainted: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<(usize, &'static str)> = HashSet::new();
+
+    for (idx, raw_ln) in cleaned.lines().enumerate() {
+        let lineno = idx + 1;
+        let s = raw_ln.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if is_php_or_cs_func_decl(s, is_php) {
+            tainted.clear();
+            sql_tainted.clear();
+        }
+        if is_php {
+            process_php_taint_line(lineno, s, &mut tainted, &mut sql_tainted, &mut safe_lines, &mut findings, &mut seen);
+        } else {
+            process_cs_taint_line(lineno, s, &mut tainted, &mut sql_tainted, &mut safe_lines, &mut findings, &mut seen);
+        }
+    }
+    (findings, safe_lines)
+}
+
+fn is_secret_timing_ident(op: &str) -> bool {
+    const SUFFIXES: &[&str] = &[
+        "expected_sig", "sig_hex", "signature", "hmac", "hmac_digest",
+        "hmac_hex", "hmac_sig", "mac_digest", "webhook_secret", "api_secret",
+        "api_key", "secret_token", "csrf_token", "verify_token", "digest_hex",
+    ];
+    let low = op.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    for suf in SUFFIXES {
+        if low == *suf {
+            return true;
+        }
+        if low.len() > suf.len() && low.ends_with(suf) {
+            let prev = low.as_bytes()[low.len() - suf.len() - 1];
+            if matches!(prev, b'.' | b'_' | b'$') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_benign_compare_operand(op: &str) -> bool {
+    let t = op.trim();
+    matches!(
+        t,
+        "None" | "null" | "nil" | "undefined" | "false" | "true" | "False" | "True"
+            | "0" | "-1" | "\"\"" | "''" | "``" | "[]" | "{}" | "len" | "length"
+    ) || t.starts_with("len(")
+}
+
+fn collect_eq_and_equals_pairs(s: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    while i + 1 < b.len() {
+        let op_len = if i + 3 <= b.len() && (&b[i..i + 3] == b"===" || &b[i..i + 3] == b"!==") {
+            3usize
+        } else if &b[i..i + 2] == b"==" || &b[i..i + 2] == b"!=" {
+            if i > 0 && matches!(b[i - 1], b'<' | b'>' | b'=' | b'!') {
+                i += 1;
+                continue;
+            }
+            2usize
+        } else {
+            0usize
+        };
+        if op_len > 0 {
+            let mut le = i;
+            while le > 0 && b[le - 1].is_ascii_whitespace() {
+                le -= 1;
+            }
+            let mut ls = le;
+            while ls > 0 && (is_ident_cont(b[ls - 1]) || b[ls - 1] == b'.') {
+                ls -= 1;
+            }
+            let mut rs = i + op_len;
+            while rs < b.len() && b[rs].is_ascii_whitespace() {
+                rs += 1;
+            }
+            let mut re = rs;
+            while re < b.len() && (is_ident_cont(b[re]) || matches!(b[re], b'.' | b'"' | b'\'' | b'-')) {
+                re += 1;
+            }
+            if le > ls && re > rs {
+                pairs.push((s[ls..le].to_string(), s[rs..re].to_string()));
+            }
+            i += op_len;
+            continue;
+        }
+        i += 1;
+    }
+    for eq_m in [".equals(", ".Equals("] {
+        let mut from = 0usize;
+        while let Some(rel) = s[from..].find(eq_m) {
+            let pos = from + rel;
+            from = pos + eq_m.len();
+            let mut ls = pos;
+            while ls > 0 && (is_ident_cont(b[ls - 1]) || b[ls - 1] == b'.') {
+                ls -= 1;
+            }
+            let mut rs = pos + eq_m.len();
+            while rs < b.len() && b[rs].is_ascii_whitespace() {
+                rs += 1;
+            }
+            let mut re = rs;
+            while re < b.len() && (is_ident_cont(b[re]) || b[re] == b'.') {
+                re += 1;
+            }
+            if pos > ls && re > rs {
+                pairs.push((s[ls..pos].to_string(), s[rs..re].to_string()));
+            }
+        }
+    }
+    pairs
+}
+
+fn has_jwt_sig_bypass(s: &str) -> bool {
+    if s.contains("parseClaimsJwt(") || s.contains("InsecureIgnoreSignature") {
+        return true;
+    }
+    if let Some(pos) = s.find("verify_signature") {
+        let tail = s[pos + "verify_signature".len()..]
+            .trim_start_matches(|c: char| c == '"' || c == '\'' || c.is_ascii_whitespace());
+        if let Some(after_c) = tail.strip_prefix(':') {
+            let val = after_c.trim_start();
+            if val.starts_with("False") || val.starts_with("false") {
+                return true;
+            }
+        }
+    }
+    if let Some(pos) = s.find("jwt.decode(") {
+        let sub = &s[pos + "jwt.decode(".len()..];
+        let win = sub.split(')').next().unwrap_or(sub);
+        if let Some(vp) = win.find("verify") {
+            let after_v = win[vp + "verify".len()..].trim_start();
+            if let Some(after_eq) = after_v.strip_prefix('=').filter(|r| !r.starts_with('=')) {
+                if after_eq.trim_start().starts_with("False") {
+                    return true;
+                }
+            }
+        }
+    }
+    if let Some(pos) = s.find("algorithms") {
+        let tail = s[pos + "algorithms".len()..].trim_start();
+        if let Some(after_op) = tail.strip_prefix('=').or_else(|| tail.strip_prefix(':')) {
+            let arr = after_op.trim_start();
+            if let Some(inside) = arr.strip_prefix('[').and_then(|x| x.split(']').next()) {
+                if inside.contains("\"none\"") || inside.contains("'none'") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn has_aes_ecb_mode(s: &str) -> bool {
+    if [
+        "aes.mode_ecb", "modes.ecb(", "modes.ecb (",
+        "aes-128-ecb", "aes-192-ecb", "aes-256-ecb",
+    ]
+    .iter()
+    .any(|p| contains_ci(s, p))
+    {
+        return true;
+    }
+    let low = s.to_ascii_lowercase();
+    if let Some(pos) = low.find("cipher.getinstance(") {
+        let tail = low[pos + "cipher.getinstance(".len()..].trim_start();
+        if tail.starts_with("\"aes/ecb") || tail.starts_with("'aes/ecb") {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn analyze_sharp_edges(filename: &str, src: &str) -> Vec<SastFinding> {
+    if src.is_empty() {
+        return Vec::new();
+    }
+    let cleaned = clean_source_by_ext(src, filename);
+    let has_path_guard = ["commonpath", "abspath", "resolve()", "getCanonicalPath", "Clean("]
+        .iter()
+        .any(|g| src.contains(g));
+    let mut findings = Vec::new();
+    let mut seen: HashSet<(usize, &'static str)> = HashSet::new();
+
+    for (i, raw_ln) in cleaned.lines().enumerate() {
+        let idx = i + 1;
+        let s = raw_ln.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let has_safe_ct = [
+            "compare_digest", "timingSafeEqual", "ConstantTimeCompare",
+            "MessageDigest.isEqual", "hash_equals", "FixedTimeEquals", "secure_compare",
+        ]
+        .iter()
+        .any(|fn_s| s.contains(fn_s));
+        if !has_safe_ct {
+            for (lhs, rhs) in collect_eq_and_equals_pairs(s) {
+                if is_benign_compare_operand(&lhs) || is_benign_compare_operand(&rhs) {
+                    continue;
+                }
+                if is_secret_timing_ident(&lhs) || is_secret_timing_ident(&rhs) {
+                    emit_sast(
+                        &mut findings, &mut seen, idx,
+                        "Non-Constant-Time Cryptographic Signature / Secret Comparison (Timing Side-Channel)".to_string(),
+                        "Cryptographic & API Sharp-Edges (SAST)", "High", 7.4,
+                        "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N",
+                        "CWE-208", "A02:2021 - Cryptographic Failures",
+                        concat!(
+                            "Standart `==` / `.equals()` o'rniga `hmac.compare_digest`, `crypto.timingSafeEqual`, ",
+                            "`subtle.ConstantTimeCompare` yoki `hash_equals` ishlating."
+                        ).to_string(),
+                    );
+                    break;
+                }
+            }
+        }
+        if has_jwt_sig_bypass(s) {
+            emit_sast(
+                &mut findings, &mut seen, idx,
+                "JWT Signature Verification Disabled or 'alg: none' Accepted".to_string(),
+                "Cryptographic & API Sharp-Edges (SAST)", "Critical", 9.1,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+                "CWE-347", "A02:2021 - Cryptographic Failures",
+                concat!(
+                    "JWT imzosini har doim qat'iy algoritm ro'yxati (`RS256`/`ES256`/`HS256`) ",
+                    "bilan tekshiring va `verify_signature: True` saqlang."
+                ).to_string(),
+            );
+        }
+        if has_aes_ecb_mode(s) {
+            emit_sast(
+                &mut findings, &mut seen, idx,
+                "Deterministic Block Cipher Mode (AES-ECB) Used in Cryptography".to_string(),
+                "Cryptographic & API Sharp-Edges (SAST)", "Medium", 5.9,
+                "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                "CWE-327", "A02:2021 - Cryptographic Failures",
+                "`AES-ECB` rejimidan voz keching va autentifikatsiyalangan `AES-256-GCM` yoki `ChaCha20-Poly1305` AEAD rejimini qo'llang.".to_string(),
+            );
+        }
+        if s.contains(".extractall(") && !s.contains("filter=") && !has_path_guard {
+            emit_sast(
+                &mut findings, &mut seen, idx,
+                "Unvalidated Archive Extraction (ZipSlip / TarSlip Path Traversal)".to_string(),
+                "Cryptographic & API Sharp-Edges (SAST)", "High", 8.1,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
+                "CWE-22", "A01:2021 - Broken Access Control",
+                "`tar.extractall(..., filter='data')` ishlating va har bir arxiv fayl yo'lini `os.path.commonpath` orqali tekshiring.".to_string(),
+            );
+        }
+    }
+    findings
+}
+
+fn extract_state_changing_route(s: &str) -> Option<String> {
+    const PY_JS_GO_PREFIXES: &[&str] = &[
+        "@app.post(", "@app.put(", "@app.delete(", "@app.patch(",
+        "@router.post(", "@router.put(", "@router.delete(", "@router.patch(",
+        "@bp.post(", "@bp.put(", "@bp.delete(", "@bp.patch(",
+        "app.post(", "app.put(", "app.delete(", "app.patch(",
+        "router.post(", "router.put(", "router.delete(", "router.patch(",
+        "r.POST(", "r.PUT(", "r.DELETE(", "r.PATCH(",
+        "router.POST(", "router.PUT(", "router.DELETE(", "router.PATCH(",
+        "g.POST(", "g.PUT(", "g.DELETE(", "g.PATCH(",
+        "e.POST(", "e.PUT(", "e.DELETE(", "e.PATCH(",
+        "mux.POST(", "mux.PUT(", "mux.DELETE(", "mux.PATCH(",
+        "Route::post(", "Route::put(", "Route::delete(", "Route::patch(",
+        "[HttpPost(", "[HttpPut(", "[HttpDelete(", "[HttpPatch(",
+    ];
+    for pfx in PY_JS_GO_PREFIXES {
+        if let Some(pos) = s.find(pfx) {
+            if !pfx.starts_with('@') && !pfx.starts_with('[') && pos > 0 && is_word_byte(s.as_bytes()[pos - 1]) {
+                continue;
+            }
+            if let Some((route_s, _)) = parse_quoted_at(s, pos + pfx.len()) {
+                if !route_s.is_empty() {
+                    return Some(route_s);
+                }
+            }
+        }
+    }
+    for sp_pfx in ["@PostMapping(", "@PutMapping(", "@DeleteMapping(", "@PatchMapping("] {
+        if let Some(pos) = s.find(sp_pfx) {
+            let tail = s[pos + sp_pfx.len()..].trim_start();
+            let after_val = if let Some(av) = tail.strip_prefix("value") {
+                av.trim_start().strip_prefix('=').unwrap_or(av).trim_start()
+            } else {
+                tail
+            };
+            if let Some((route_s, _)) = parse_quoted_at(after_val, 0) {
+                if !route_s.is_empty() {
+                    return Some(route_s);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn route_has_segment(route: &str, segs: &[&str]) -> bool {
+    let clean = route.split('?').next().unwrap_or(route);
+    for part in clean.split('/') {
+        let p = part.trim();
+        if !p.is_empty() && segs.iter().any(|sg| p.eq_ignore_ascii_case(sg)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_route_auth_guard(win: &str) -> bool {
+    if [
+        "depends(", "depends (", "security(", "security (",
+        "login_required", "jwt_required", "permission_required", "require_auth",
+        "authmiddleware", "authenticate", "useguards", "authguard",
+        "preauthorize", "secured", "rolesallowed", "[authorize",
+        "authrequired", "requireadmin",
+    ]
+    .iter()
+    .any(|g| contains_ci(win, g))
+    {
+        return true;
+    }
+    let low = win.to_ascii_lowercase();
+    if let Some(pos) = low.find("middleware(") {
+        let inside = low[pos + "middleware(".len()..].split(')').next().unwrap_or("");
+        if inside.contains("auth") || inside.contains("sanctum") || inside.contains("admin") {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn analyze_entry_points(filename: &str, src: &str) -> Vec<SastFinding> {
+    if src.is_empty() {
+        return Vec::new();
+    }
+    let cleaned = clean_source_by_ext(src, filename);
+    let lines: Vec<&str> = cleaned.lines().collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let low_all = cleaned.to_ascii_lowercase();
+    let file_level_guard = low_all.contains("[authorize]")
+        || low_all.contains("[authorize(")
+        || low_all.contains("@preauthorize")
+        || (low_all.contains("router.use(") && low_all.contains("auth"))
+        || low_all.contains("middleware('auth")
+        || low_all.contains("middleware(\"auth")
+        || low_all.contains("middleware(['auth")
+        || low_all.contains("middleware([\"auth");
+
+    const PUB_SEGS: &[&str] = &[
+        "login", "signin", "register", "signup", "webhook", "health",
+        "public", "oauth", "callback", "reset", "forgot",
+    ];
+    const PRIV_SEGS: &[&str] = &[
+        "admin", "internal", "transfer", "withdraw", "payout", "refund",
+        "users", "roles", "permissions", "config", "backup", "delete", "purge",
+    ];
+    let mut findings = Vec::new();
+    for (i, raw_ln) in lines.iter().enumerate() {
+        let idx = i + 1;
+        let s = raw_ln.trim();
+        if s.is_empty() {
+            continue;
+        }
+        let Some(route_s) = extract_state_changing_route(s) else {
+            continue;
+        };
+        if route_has_segment(&route_s, PUB_SEGS) || !route_has_segment(&route_s, PRIV_SEGS) {
+            continue;
+        }
+        let ws = idx.saturating_sub(4);
+        let we = (idx + 5).min(lines.len());
+        let win = lines[ws..we].join("\n");
+        let explicit_anon = win.contains("[AllowAnonymous]") || win.contains("@Public(") || win.contains("@Public (");
+        if explicit_anon || (!file_level_guard && !has_route_auth_guard(&win)) {
+            findings.push(SastFinding {
+                lineno: idx,
+                title: format!("Privileged State-Changing Route Lacks Authentication Guard ({route_s})"),
+                category: "Entry-Point Access Control (SAST)",
+                severity: "High",
+                cvss: 8.2,
+                vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:N",
+                cwe: "CWE-306",
+                owasp: "A01:2021 - Broken Access Control",
+                remediation: format!(
+                    concat!(
+                        "`{}` endpointiga qat'iy autentifikatsiya va RBAC middleware ",
+                        "(`Depends(require_admin)`, `@PreAuthorize`, `[Authorize]`) bog'lang."
+                    ),
+                    route_s
+                ),
+            });
+        }
+    }
+    findings
+}
+
+fn has_toctou_check(raw_ln: &str) -> bool {
+    const TOKENS: &[&str] = &[
+        "balance", "wallet", "credits", "credit", "quota", "stock", "coupon_count",
+    ];
+    let b = raw_ln.as_bytes();
+    for i in 0..b.len() {
+        if i + 2 <= b.len() && &b[i..i + 2] == b"if" {
+            let left_ok = i == 0 || !is_word_byte(b[i - 1]);
+            let right_ok = i + 2 == b.len() || !is_word_byte(b[i + 2]);
+            if !left_ok || !right_ok {
+                continue;
+            }
+            let win_end = (i + 120).min(b.len());
+            let sub = &raw_ln[i + 2..win_end];
+            let sb = sub.as_bytes();
+            for tok in TOKENS {
+                let tb = tok.as_bytes();
+                if sb.len() < tb.len() {
+                    continue;
+                }
+                for p in 0..=(sb.len() - tb.len()) {
+                    if &sb[p..p + tb.len()] == tb {
+                        let l_ok = p == 0 || !is_word_byte(sb[p - 1]);
+                        let r_ok = p + tb.len() == sb.len() || !is_word_byte(sb[p + tb.len()]);
+                        if l_ok && r_ok {
+                            let mut k = p + tb.len();
+                            while k < sb.len() && sb[k].is_ascii_whitespace() {
+                                k += 1;
+                            }
+                            if k < sb.len() && (sb[k] == b'>' || sb[k] == b'<') {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn has_toctou_mutate(win: &str) -> bool {
+    const TOKENS: &[&str] = &[
+        "balance", "wallet", "credits", "credit", "quota", "stock", "coupon_count",
+    ];
+    let low = win.to_ascii_lowercase();
+    let lb = low.as_bytes();
+    for tok in TOKENS {
+        let tb = tok.as_bytes();
+        if lb.len() >= tb.len() {
+            for i in 0..=(lb.len() - tb.len()) {
+                if &lb[i..i + tb.len()] == tb {
+                    let l_ok = i == 0 || !is_word_byte(lb[i - 1]);
+                    let r_ok = i + tb.len() == lb.len() || !is_word_byte(lb[i + tb.len()]);
+                    if l_ok && r_ok {
+                        let mut k = i + tb.len();
+                        while k < lb.len() && lb[k].is_ascii_whitespace() {
+                            k += 1;
+                        }
+                        if k + 2 <= lb.len() && &lb[k..k + 2] == b"-=" {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(up_pos) = low.find("update ") {
+        let after_u = low[up_pos + 7..].trim_start();
+        if let Some(set_pos) = after_u.find(" set ") {
+            let after_set = after_u[set_pos + 5..].trim_start();
+            for tok in ["balance", "wallet", "credits", "credit", "quota", "stock"] {
+                if let Some(rest) = after_set.strip_prefix(tok) {
+                    if rest.trim_start().starts_with('=') {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn has_toctou_lock(win: &str) -> bool {
+    let low = win.to_ascii_lowercase();
+    for g in [
+        "for update", "with_for_update", "select_for_update", "transaction.atomic",
+        "lock(", "lock (", "mutex", "semaphore", "synchronized", "serializable", "interlocked",
+    ] {
+        if low.contains(g) {
+            return true;
+        }
+    }
+    for ln in low.lines() {
+        if let Some(wp) = ln.find("where ") {
+            let clause = ln[wp + 6..].split(';').next().unwrap_or("");
+            if clause.contains(">=") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn analyze_toctou(_filename: &str, src: &str) -> Vec<SastFinding> {
+    if src.is_empty() {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = src.lines().collect();
+    let mut findings = Vec::new();
+    for (i, raw_ln) in lines.iter().enumerate() {
+        let idx = i + 1;
+        if !has_toctou_check(raw_ln) {
+            continue;
+        }
+        let ws = idx.saturating_sub(8);
+        let we = (idx + 12).min(lines.len());
+        let win = lines[ws..we].join("\n");
+        if has_toctou_mutate(&win) && !has_toctou_lock(&win) {
+            findings.push(SastFinding {
+                lineno: idx,
+                title: "Non-Atomic Balance / Quota Check-Then-Act Race Window (TOCTOU)".to_string(),
+                category: "Concurrency & Database Integrity (SAST)",
+                severity: "High",
+                cvss: 7.5,
+                vector: "CVSS:3.1/AV:N/AC:H/PR:L/UI:N/S:U/C:N/I:H/A:N",
+                cwe: "CWE-362",
+                owasp: "A04:2021 - Insecure Design",
+                remediation: concat!(
+                    "Balans/kvota yechishni `SELECT ... FOR UPDATE` qator qulfi yoki bitta atomik ",
+                    "`UPDATE ... WHERE balance >= :amount` so'rovi bilan bajaring."
+                ).to_string(),
+            });
+        }
+    }
+    findings
+}
+
+pub fn analyze_sast_polyglot_payload_json(payload: &str) -> String {
+    let Some((hdr, src)) = payload.split_once('\n') else {
+        return "[]".to_string();
+    };
+    let (mode_raw, target_raw) = hdr.split_once('\t').unwrap_or((hdr, ""));
+    let mode = mode_raw.trim();
+    let target = target_raw.trim();
+    match mode {
+        "TAINT" => {
+            let ext = target
+                .rsplit('.')
+                .next()
+                .unwrap_or(target)
+                .trim_start_matches('.')
+                .to_ascii_lowercase();
+            let (f, s) = match ext.as_str() {
+                "js" | "jsx" | "ts" | "tsx" => analyze_js_ts_taint(src),
+                "go" => analyze_go_java_taint(src, true),
+                "java" => analyze_go_java_taint(src, false),
+                "php" => analyze_php_cs_taint(src, true),
+                "cs" => analyze_php_cs_taint(src, false),
+                _ => (Vec::new(), HashSet::new()),
+            };
+            serialize_taint_bundle_json(&f, &s)
+        }
+        "FAIL_OPEN" => serialize_findings_json(&analyze_fail_open_defaults_all(src, target)),
+        "SHARP" => serialize_findings_json(&analyze_sharp_edges(target, src)),
+        "ENTRYPOINT" => serialize_findings_json(&analyze_entry_points(target, src)),
+        "TOCTOU" => serialize_findings_json(&analyze_toctou(target, src)),
+        "SUPPLY_MANIFEST" => audit_supply_chain_manifest_json(target, src),
+        "JS_BANNERS" => extract_js_bundle_banners_json(src),
+        _ => "[]".to_string(),
+    }
+}
+
+fn extract_json_top_section_pairs(json_s: &str, section_name: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let b = json_s.as_bytes();
+    let mut i = 0usize;
+    let mut depth = 0i32;
+    while i < b.len() {
+        if b[i] == b'"' {
+            if let Some((key_s, after_k)) = parse_quoted_at(json_s, i) {
+                i = after_k;
+                if depth == 1 && key_s == section_name {
+                    while i < b.len() && b[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    if i < b.len() && b[i] == b':' {
+                        i += 1;
+                        while i < b.len() && b[i].is_ascii_whitespace() {
+                            i += 1;
+                        }
+                        if i < b.len() && b[i] == b'{' {
+                            i += 1;
+                            let mut sub_d = 1i32;
+                            while i < b.len() && sub_d > 0 {
+                                if sub_d == 1 && b[i] == b'"' {
+                                    if let Some((pk, apk)) = parse_quoted_at(json_s, i) {
+                                        i = apk;
+                                        while i < b.len() && b[i].is_ascii_whitespace() {
+                                            i += 1;
+                                        }
+                                        if i < b.len() && b[i] == b':' {
+                                            i += 1;
+                                            while i < b.len() && b[i].is_ascii_whitespace() {
+                                                i += 1;
+                                            }
+                                            if i < b.len() && b[i] == b'"' {
+                                                if let Some((pv, apv)) = parse_quoted_at(json_s, i) {
+                                                    out.push((pk, pv));
+                                                    i = apv;
+                                                    continue;
+                                                }
+                                            } else if i < b.len() && b[i] == b'[' {
+                                                i += 1;
+                                                let mut items = Vec::new();
+                                                while i < b.len() && b[i] != b']' {
+                                                    if b[i] == b'"' {
+                                                        if let Some((iv, aiv)) = parse_quoted_at(json_s, i) {
+                                                            items.push(iv);
+                                                            i = aiv;
+                                                            continue;
+                                                        }
+                                                    }
+                                                    i += 1;
+                                                }
+                                                if i < b.len() {
+                                                    i += 1;
+                                                }
+                                                out.push((pk, items.join(" && ")));
+                                                continue;
+                                            }
+                                        }
+                                        continue;
+                                    }
+                                }
+                                if b[i] == b'"' {
+                                    if let Some((_, next_i)) = parse_quoted_at(json_s, i) {
+                                        i = next_i;
+                                        continue;
+                                    }
+                                } else if b[i] == b'{' {
+                                    sub_d += 1;
+                                } else if b[i] == b'}' {
+                                    sub_d -= 1;
+                                }
+                                i += 1;
+                            }
+                            return out;
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        if b[i] == b'{' {
+            depth += 1;
+        } else if b[i] == b'}' {
+            depth -= 1;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn has_suspicious_manifest_hook(cmd: &str) -> bool {
+    for kw in ["curl", "wget", "powershell", "pwsh", "nc", "ncat", "iwr"] {
+        if contains_word_ci(cmd, kw) {
+            return true;
+        }
+    }
+    if contains_ci(cmd, "invoke-webrequest") || contains_ci(cmd, "eval(") || contains_ci(cmd, "eval (") {
+        return true;
+    }
+    let low = cmd.to_ascii_lowercase();
+    for (bin_nm, flag_nm) in [
+        ("sh", "-c"), ("bash", "-c"), ("zsh", "-c"),
+        ("node", "-e"), ("python", "-c"), ("python3", "-c"), ("base64", "-d"),
+    ] {
+        let lb = low.as_bytes();
+        let bb = bin_nm.as_bytes();
+        if lb.len() >= bb.len() {
+            for i in 0..=(lb.len() - bb.len()) {
+                if &lb[i..i + bb.len()] == bb && (i == 0 || !is_word_byte(lb[i - 1])) && (i + bb.len() == lb.len() || !is_word_byte(lb[i + bb.len()])) {
+                    let mut k = i + bb.len();
+                    while k < lb.len() && lb[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if low[k..].starts_with(flag_nm) {
+                        let fe = k + flag_nm.len();
+                        if fe == lb.len() || !is_word_byte(lb[fe]) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+pub fn audit_supply_chain_manifest_json(filename: &str, content: &str) -> String {
+    let fname = filename.rsplit('/').next().unwrap_or(filename).to_ascii_lowercase();
+    let mut items: Vec<(String, &'static str, f64, &'static str, String)> = Vec::new();
+    if fname == "package.json" || fname == "composer.json" {
+        let scripts = extract_json_top_section_pairs(content, "scripts");
+        const HOOKS: &[&str] = &[
+            "preinstall", "install", "postinstall", "preuninstall", "post-install-cmd", "post-update-cmd",
+        ];
+        for hk in HOOKS {
+            if let Some((_, cmd_s)) = scripts.iter().find(|(k, _)| k == hk) {
+                if !cmd_s.is_empty() && has_suspicious_manifest_hook(cmd_s) {
+                    items.push((
+                        format!("Suspicious Package Lifecycle Hook '{hk}' Executes Shell/Network Payload ({fname})"),
+                        "Critical", 9.3, "CWE-506",
+                        format!("`{fname}` ichidagi `{hk}` lifecycle skriptini tekshiring va CI da `npm ci --ignore-scripts` rejimini yoqing."),
+                    ));
+                    break;
+                }
+            }
+        }
+        let dep_sec_nm = if fname == "package.json" { "dependencies" } else { "require" };
+        let deps = extract_json_top_section_pairs(content, dep_sec_nm);
+        let mut unpinned: Vec<String> = Vec::new();
+        for (dk, dv) in deps {
+            let vt = dv.trim();
+            if vt == "*" || vt == "latest" || vt.starts_with("http://") || vt.starts_with("git+http://") {
+                unpinned.push(format!("{dk}:{dv}"));
+            }
+        }
+        if !unpinned.is_empty() {
+            let top3: Vec<&str> = unpinned.iter().take(3).map(String::as_str).collect();
+            items.push((
+                format!("Unpinned Wildcard or Insecure HTTP Dependency in {fname} ({})", top3.join(", ")),
+                "Medium", 6.5, "CWE-1104",
+                "Production bog'liqliklarda `*`/`latest`/`http://` o'rniga aniq versiya va lockfile (`package-lock.json`) ishlating.".to_string(),
+            ));
+        }
+    }
+    if matches!(fname.as_str(), "requirements.txt" | "pip.conf" | ".npmrc" | "pyproject.toml") {
+        let mut has_idx_issue = false;
+        for raw_ln in content.lines() {
+            let clean_ln = raw_ln.split('#').next().unwrap_or("").trim();
+            if clean_ln.is_empty() {
+                continue;
+            }
+            let low = clean_ln.to_ascii_lowercase();
+            if low.contains("--extra-index-url") || low.contains("--trusted-host") {
+                has_idx_issue = true;
+                break;
+            }
+            for k in ["registry", "index-url", "extra-index-url"] {
+                if let Some(pos) = low.find(k) {
+                    let tail = low[pos + k.len()..]
+                        .trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '=' || c == ':');
+                    if tail.starts_with("http://") {
+                        has_idx_issue = true;
+                        break;
+                    }
+                }
+            }
+            if has_idx_issue {
+                break;
+            }
+        }
+        if has_idx_issue {
+            items.push((
+                format!("Dependency Confusion / Unencrypted Package Index Configuration ({fname})"),
+                "High", 8.2, "CWE-427",
+                "`--extra-index-url` va `http://` reestr o'rniga yagona HTTPS ichki proxy (`--index-url https://...`) va namespace scoping qo'llang.".to_string(),
+            ));
+        }
+    }
+    let mut out = String::from("[");
+    for (idx, (t, sev, cvss, cwe, rem)) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"title\":\"");
+        json_escape_into(&mut out, t);
+        out.push_str("\",\"severity\":\"");
+        out.push_str(sev);
+        out.push_str("\",\"cvss\":");
+        out.push_str(&format!("{:.1}", cvss));
+        out.push_str(",\"cwe\":\"");
+        out.push_str(cwe);
+        out.push_str("\",\"remediation\":\"");
+        json_escape_into(&mut out, rem);
+        out.push_str("\"}");
+    }
+    out.push(']');
+    out
+}
+
+fn parse_semver3_at(s: &str, mut idx: usize) -> Option<(u32, u32, String)> {
+    let b = s.as_bytes();
+    while idx < b.len() && b[idx].is_ascii_whitespace() {
+        idx += 1;
+    }
+    if idx < b.len() && (b[idx] == b'v' || b[idx] == b'V') {
+        idx += 1;
+    }
+    let s1 = idx;
+    while idx < b.len() && b[idx].is_ascii_digit() {
+        idx += 1;
+    }
+    if idx == s1 || idx >= b.len() || b[idx] != b'.' {
+        return None;
+    }
+    let maj: u32 = s[s1..idx].parse().ok()?;
+    idx += 1;
+    let s2 = idx;
+    while idx < b.len() && b[idx].is_ascii_digit() {
+        idx += 1;
+    }
+    if idx == s2 || idx >= b.len() || b[idx] != b'.' {
+        return None;
+    }
+    let min_v: u32 = s[s2..idx].parse().ok()?;
+    idx += 1;
+    let s3 = idx;
+    while idx < b.len() && b[idx].is_ascii_digit() {
+        idx += 1;
+    }
+    if idx == s3 {
+        return None;
+    }
+    Some((maj, min_v, s[s1..idx].to_string()))
+}
+
+pub fn extract_js_bundle_banners_json(js_text: &str) -> String {
+    let mut cap_end = js_text.len().min(16384);
+    while cap_end > 0 && !js_text.is_char_boundary(cap_end) {
+        cap_end -= 1;
+    }
+    let head_low = js_text[..cap_end].to_ascii_lowercase();
+    const SPECS: &[(&str, &str, bool, &[u32])] = &[
+        ("jquery", "jquery", false, &[1, 2, 3]),
+        ("bootstrap", "bootstrap", false, &[2, 3, 4]),
+        ("lodash", "lodash", true, &[4]),
+        ("underscore", "underscore", true, &[1]),
+        ("handlebars", "handlebars", true, &[1, 2, 3, 4]),
+        ("dompurify", "dompurify", false, &[1, 2]),
+        ("moment", "moment", true, &[2]),
+        ("angular", "angularjs", false, &[1]),
+        ("axios", "axios", false, &[0, 1]),
+    ];
+    let mut found: Vec<(&'static str, String)> = Vec::new();
+    let mut seen: HashSet<(&'static str, String)> = HashSet::new();
+    for (pkg_nm, kw, allow_dot_js, majors) in SPECS {
+        let mut from = 0usize;
+        while let Some(rel) = head_low[from..].find(kw) {
+            let pos = from + rel + kw.len();
+            from = pos;
+            let mut k = pos;
+            if *allow_dot_js && head_low[k..].starts_with(".js") {
+                k += 3;
+            }
+            if k >= head_low.len() || !head_low.as_bytes()[k].is_ascii_whitespace() {
+                continue;
+            }
+            if let Some((maj, min_v, ver_s)) = parse_semver3_at(&head_low, k) {
+                if majors.contains(&maj) && !(*pkg_nm == "axios" && maj == 1 && min_v > 5) {
+                    if seen.insert((*pkg_nm, ver_s.clone())) {
+                        found.push((*pkg_nm, ver_s));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    let mut out = String::from("[");
+    for (i, (pkg, ver)) in found.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"pkg\":\"");
+        out.push_str(pkg);
+        out.push_str("\",\"ver\":\"");
+        json_escape_into(&mut out, ver);
+        out.push_str("\"}");
+    }
+    out.push(']');
+    out
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

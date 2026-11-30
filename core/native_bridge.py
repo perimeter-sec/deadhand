@@ -364,6 +364,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_audit_http_posture_json",
                     "spectre_rust_audit_open_ports_json",
                     "spectre_rust_consolidate_js_surface_json",
+                    "spectre_rust_analyze_sast_polyglot_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -1922,6 +1923,19 @@ def fast_rust_consolidate_js_surface(
         return []
     res = _call_rust_json_fn("spectre_rust_consolidate_js_surface_json", ("\n".join(lines) + "\n").encode("utf-8"))
     return res if isinstance(res, list) else []
+
+
+def fast_rust_sast_polyglot(mode: str, target_name_or_ext: str, src_text: str) -> list | dict:
+    if not src_text:
+        return {"findings": [], "safe_lines": []} if mode == "TAINT" else []
+    m_clean = str(mode or "").strip().upper()
+    t_clean = str(target_name_or_ext or "").replace("\t", "").replace("\n", "").strip()
+    payload = f"{m_clean}\t{t_clean}\n{src_text}".encode("utf-8", errors="ignore")
+    res = _call_rust_json_fn("spectre_rust_analyze_sast_polyglot_json", payload)
+    if m_clean == "TAINT":
+        return res if isinstance(res, dict) else {"findings": [], "safe_lines": []}
+    return res if isinstance(res, list) else []
+
 
 
 

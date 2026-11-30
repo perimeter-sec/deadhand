@@ -18,7 +18,11 @@ import requests
 from core.advisory_kb import version_in_range
 from core.http_engine import get_project_js_cache_dir
 from core.models import walk_safe_repo_files
-from core.native_bridge import fast_rust_lookup_cve, fast_rust_verify_sca_reachability
+from core.native_bridge import (
+    fast_rust_lookup_cve,
+    fast_rust_sast_polyglot,
+    fast_rust_verify_sca_reachability,
+)
 from core.plugin_runner import QoD
 from core.threat_intel_pack import query_offline_sca_advisories
 
@@ -46,65 +50,22 @@ CISA_KEV_CVES: frozenset[str] = frozenset({
     "CVE-2024-1597", "CVE-2024-27198", "CVE-2024-3400",
 })
 
-_SUSPICIOUS_HOOK_RE = re.compile(
-    r"(?i)(?:\b(?:curl|wget|Invoke-WebRequest|iwr|powershell|pwsh|nc|ncat)\b|"
-    r"\b(?:sh|bash|zsh)\s+-c\b|\bnode\s+-e\b|\bpython3?\s+-c\b|\beval\s*\(|base64\s+-d)"
-)
-
-
 def audit_supply_chain_manifest_risks(filename: str, content: str) -> list[tuple[str, str, float, str, str]]:
-    """
-    Supply-Chain Risk Auditor (`trailofbits/supply-chain-risk-auditor` parity):
-      1. Malicious/risky `preinstall`/`install`/`postinstall` shell/network hooks (`CWE-506`);
-      2. Dependency Confusion `--extra-index-url` / cleartext `http://` registry (`CWE-427`);
-      3. Unpinned `*` / `latest` / `http://` tarball production dependencies (`CWE-1104`).
-    """
-    issues: list[tuple[str, str, float, str, str]] = []
-    fname = (filename or "").lower().split("/")[-1]
-    txt = content or ""
-
-    if fname in ("package.json", "composer.json"):
-        try:
-            obj = json.loads(txt)
-        except Exception:
-            obj = None
-        if isinstance(obj, dict):
-            scripts = obj.get("scripts") if isinstance(obj.get("scripts"), dict) else {}
-            hook_keys = ("preinstall", "install", "postinstall", "preuninstall", "post-install-cmd", "post-update-cmd")
-            for hk in hook_keys:
-                cmd_val = scripts.get(hk)
-                cmd_str = " && ".join(str(x) for x in cmd_val) if isinstance(cmd_val, list) else str(cmd_val or "")
-                if cmd_str and _SUSPICIOUS_HOOK_RE.search(cmd_str):
-                    issues.append((
-                        f"Suspicious Package Lifecycle Hook '{hk}' Executes Shell/Network Payload ({fname})",
-                        "Critical", 9.3, "CWE-506",
-                        f"`{fname}` ichidagi `{hk}` lifecycle skriptini tekshiring va CI da `npm ci --ignore-scripts` rejimini yoqing.",
-                    ))
-                    break
-            deps_sec = obj.get("dependencies") if fname == "package.json" else obj.get("require")
-            if isinstance(deps_sec, dict):
-                unpinned = [
-                    f"{k}:{v}" for k, v in deps_sec.items()
-                    if isinstance(v, str) and (v.strip() in ("*", "latest") or v.strip().startswith(("http://", "git+http://")))
-                ]
-                if unpinned:
-                    issues.append((
-                        f"Unpinned Wildcard or Insecure HTTP Dependency in {fname} ({', '.join(unpinned[:3])})",
-                        "Medium", 6.5, "CWE-1104",
-                        "Production bog'liqliklarda `*`/`latest`/`http://` o'rniga aniq versiya va lockfile (`package-lock.json`) ishlating.",
-                    ))
-
-    if fname in ("requirements.txt", "pip.conf", ".npmrc", "pyproject.toml"):
-        clean_lines = [ln.split("#", 1)[0].strip() for ln in txt.splitlines() if ln.split("#", 1)[0].strip()]
-        joined = "\n".join(clean_lines)
-        if "--extra-index-url" in joined or re.search(r"(?i)(?:registry|index-url|extra-index-url)\s*[=:]?\s*http://", joined) or "--trusted-host" in joined:
-            issues.append((
-                f"Dependency Confusion / Unencrypted Package Index Configuration ({fname})",
-                "High", 8.2, "CWE-427",
-                "`--extra-index-url` va `http://` reestr o'rniga yagona HTTPS ichki proxy (`--index-url https://...`) va namespace scoping qo'llang.",
-            ))
-
-    return issues
+    """Supply-Chain Risk Auditor (`CWE-506/427/1104`) delegated to Rust FFI."""
+    res = fast_rust_sast_polyglot("SUPPLY_MANIFEST", filename or "", content or "")
+    if not isinstance(res, list):
+        return []
+    return [
+        (
+            str(it.get("title") or ""),
+            str(it.get("severity") or "Medium"),
+            float(it.get("cvss") or 6.5),
+            str(it.get("cwe") or "CWE-1104"),
+            str(it.get("remediation") or ""),
+        )
+        for it in res
+        if isinstance(it, dict) and it.get("title")
+    ]
 
 
 def build_purl(eco: str, pkg: str, ver: str) -> str:
@@ -419,10 +380,11 @@ def run_sca_dependency_audit(
             top_sev = "Critical" if top_cvss >= 9.0 else ("High" if top_cvss >= 7.0 else "Medium")
             conf_sca = "QoD: 99% (Rust Import-Reachable VEX)" if has_reachable else QoD.HEADER_CONFIG
             reach_tag = " [REACHABLE IN CODE]" if has_reachable else ""
+            pkg_lbl = "1 package" if len(vuln_deps) == 1 else f"{len(vuln_deps)} packages"
             db.upsert_finding(
                 project_id,
                 "Agent-2 (SCA-Engine)",
-                f"Vulnerable Open-Source Dependencies in {mf.name} ({len(vuln_deps)} packages){reach_tag}",
+                f"Vulnerable Open-Source Dependencies in {mf.name} ({pkg_lbl}){reach_tag}",
                 "Software Composition Analysis (SCA)",
                 top_sev,
                 top_cvss,
@@ -448,10 +410,11 @@ def run_sca_dependency_audit(
                     f"{build_purl(x['eco'], x['pkg'], x['ver'])} ({', '.join(x['cves'][:2])})"
                     for x in sm_vulns[:8]
                 ]
+                sm_pkg_lbl = "1 package" if len(sm_vulns) == 1 else f"{len(sm_vulns)} packages"
                 db.upsert_finding(
                     project_id,
                     "Agent-2 (SCA-Engine)",
-                    f"Vulnerable Open-Source Dependencies in Unpacked SourceMaps ({len(sm_vulns)} packages)",
+                    f"Vulnerable Open-Source Dependencies in Unpacked SourceMaps ({sm_pkg_lbl})",
                     "Software Composition Analysis (SCA)",
                     top_s,
                     top_c,
@@ -468,17 +431,15 @@ def run_sca_dependency_audit(
     return total_written
 
 
-_JS_BANNER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("jquery", re.compile(r"(?i)jquery\s+v?([123]\.\d+\.\d+)")),
-    ("bootstrap", re.compile(r"(?i)bootstrap\s+v?([234]\.\d+\.\d+)")),
-    ("lodash", re.compile(r"(?i)lodash(?:\.js)?\s+v?(4\.\d+\.\d+)")),
-    ("underscore", re.compile(r"(?i)underscore(?:\.js)?\s+v?(1\.\d+\.\d+)")),
-    ("handlebars", re.compile(r"(?i)handlebars(?:\.js)?\s+v?([1-4]\.\d+\.\d+)")),
-    ("dompurify", re.compile(r"(?i)dompurify\s+v?([12]\.\d+\.\d+)")),
-    ("moment", re.compile(r"(?i)moment(?:\.js)?\s+v?(2\.\d+\.\d+)")),
-    ("angular", re.compile(r"(?i)angularjs\s+v?(1\.\d+\.\d+)")),
-    ("axios", re.compile(r"(?i)axios\s+v?(0\.\d+\.\d+|1\.[0-5]\.\d+)")),
-)
+def extract_js_bundle_libraries(js_text: str) -> list[tuple[str, str, str]]:
+    res = fast_rust_sast_polyglot("JS_BANNERS", "bundle.js", (js_text or "")[:16384])
+    if not isinstance(res, list):
+        return []
+    return [
+        ("npm", str(it.get("pkg") or ""), str(it.get("ver") or ""))
+        for it in res
+        if isinstance(it, dict) and it.get("pkg") and it.get("ver")
+    ]
 
 
 _PNPM_SEG_PKG_RE = re.compile(
@@ -519,20 +480,6 @@ def extract_sourcemap_tree_dependencies(sm_root: Path) -> list[tuple[str, str, s
             if pkg_n not in ("node_modules", "pnpm") and (pkg_n, ver_n) not in seen:
                 seen.add((pkg_n, ver_n))
                 found.append(("npm", pkg_n, ver_n))
-    return found
-
-
-def extract_js_bundle_libraries(js_text: str) -> list[tuple[str, str, str]]:
-    head = (js_text or "")[:16384]
-    found: list[tuple[str, str, str]] = []
-    seen: set[tuple[str, str]] = set()
-    for pkg, rx in _JS_BANNER_PATTERNS:
-        m = rx.search(head)
-        if m:
-            ver = m.group(1)
-            if (pkg, ver) not in seen:
-                seen.add((pkg, ver))
-                found.append(("npm", pkg, ver))
     return found
 
 
@@ -607,9 +554,10 @@ def run_web_and_js_sca_audit(
                     tc = max(x["cvss"] for x in m_vulns)
                     ts = "Critical" if tc >= 9.0 else ("High" if tc >= 7.0 else "Medium")
                     ev_m = " | ".join(f"{x['pkg']}@{x['ver']} ({', '.join(x['cves'][:2])})" for x in m_vulns[:8])
+                    m_pkg_lbl = "1 package" if len(m_vulns) == 1 else f"{len(m_vulns)} packages"
                     db.upsert_finding(
                         project_id, "Agent-2 (Web-SCA)",
-                        f"Vulnerable Dependencies in Exposed {mname} ({len(m_vulns)} packages)",
+                        f"Vulnerable Dependencies in Exposed {mname} ({m_pkg_lbl})",
                         "Software Composition Analysis (SCA)", ts, tc,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L", "CWE-1395",
                         "A06:2021 - Vulnerable and Outdated Components", mu,
