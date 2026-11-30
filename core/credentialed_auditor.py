@@ -230,6 +230,27 @@ def run_local_or_rootfs_lsc_audit(
             d_adv["remediation"], confidence=QoD.ACTIVE_VERIFIED,
         )
         written += 1
+    norm_lines: list[str] = []
+    for pln in pkgs_txt.splitlines():
+        ps = pln.strip().split(None, 1)
+        if len(ps) == 2:
+            pkg_n = ps[0].split(":", 1)[0].replace("openssh-server", "openssh").replace("apache2", "apache").replace("httpd", "apache").replace("-server", "")
+            ver_no_epoch = ps[1].split(":", 1)[-1] if re.match(r"^\d+:", ps[1]) else ps[1]
+            norm_lines.append(f"{pkg_n} {ver_no_epoch}")
+    for adv in match_version_advisories(f"{os_name}\n" + "\n".join(norm_lines)):
+        if adv.get("product") in covered_prods or adv.get("distro_backport_likely"):
+            continue
+        if livepatch_on and _is_kernel_pkg_name(str(adv.get("product") or "")):
+            continue
+        db.upsert_finding(
+            project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] {adv['title']} ({host_label}) [{adv['cve']}]",
+            "Authenticated Package Audit (LSC)", adv["severity"], float(adv["cvss"]), adv["vector"],
+            adv["cwe"], adv["owasp"], asset_uri,
+            f"Authenticated package inventory: {adv['product']} {adv['detected_version']} | {adv.get('cpe23', '')}",
+            "Lokal paket inventarizatsiyasi orqali eskirgan tizim paketi tasdiqlandi.",
+            adv["remediation"], confidence=QoD.ACTIVE_VERIFIED,
+        )
+        written += 1
     if log_fn:
         log_fn(f"  [CREDENTIALED-LSC] {host_label} ({os_name}) Pure-Go tekshirildi -> {written} ta CIS/paket topilmasi.")
     return written
@@ -303,7 +324,7 @@ def run_credentialed_ssh_audit(
     sshd_txt, pkgs_txt = (rest2.split("===PKGS===", 1) + [""])[:2]
 
     livepatch_on = bool(lp_txt.strip()) or any(k in uname_s.lower() for k in ("kpatch", "ksplice", "livepatch"))
-    sh_read = any(ln.startswith("/etc/shadow:") and int(ln.rsplit(":", 1)[1][-1:], 8) >= 4 for ln in perm_txt.splitlines() if ":" in ln and ln.rsplit(":", 1)[1].isdigit())
+    sh_read = any(ln.startswith("/etc/shadow:") and (int(ln.rsplit(":", 1)[1][-1:], 8) & 6) != 0 for ln in perm_txt.splitlines() if ":" in ln and ln.rsplit(":", 1)[1].isdigit())
     pw_write = any(ln.startswith("/etc/passwd:") and (int(ln.rsplit(":", 1)[1][-1:], 8) & 2) != 0 for ln in perm_txt.splitlines() if ":" in ln and ln.rsplit(":", 1)[1].isdigit())
     dk_open = any(ln.startswith("/var/run/docker.sock:") and (int(ln.rsplit(":", 1)[1][-1:], 8) & 6) != 0 for ln in perm_txt.splitlines() if ":" in ln and ln.rsplit(":", 1)[1].isdigit())
 
@@ -348,6 +369,8 @@ def run_credentialed_ssh_audit(
     norm_pkgs = "\n".join(norm_lines)
     for adv in match_version_advisories(f"{os_name}\n{norm_pkgs}"):
         if adv.get("product") in covered_prods or adv.get("distro_backport_likely"):
+            continue
+        if livepatch_on and _is_kernel_pkg_name(str(adv.get("product") or "")):
             continue
         db.upsert_finding(
             project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] {adv['title']} ({host_part}) [{adv['cve']}]",

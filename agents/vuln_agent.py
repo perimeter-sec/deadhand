@@ -464,6 +464,23 @@ class VulnAssessmentSuperAgent:
         log_fn(f"  [+] {len(http_services)} ta HTTP servis, Server versiyalari va Active CORS Reflection tekshirildi.")
 
     def _audit_open_ports(self, project_id: int, ports: list[dict], log_fn, domains: list[dict] | None = None):
+        fresh_b = self.db.get_project_bundle(project_id)
+        if fresh_b.get("ports"):
+            ports = fresh_b["ports"]
+        socket_nvt_hp: set[tuple[str, int]] = set()
+        for ex_f in fresh_b.get("findings", []):
+            if str(ex_f.get("agent") or "") == "Agent-2 (Socket-NVT)":
+                a_raw = str(ex_f.get("asset") or "").strip()
+                if a_raw.startswith(("http://", "https://")):
+                    pu_a = urllib.parse.urlparse(a_raw)
+                    if pu_a.hostname and pu_a.port:
+                        socket_nvt_hp.add((pu_a.hostname.lower(), int(pu_a.port)))
+                else:
+                    cl_a = a_raw[:-4] if a_raw.endswith("/udp") else a_raw
+                    if ":" in cl_a:
+                        ah, ap = cl_a.rsplit(":", 1)
+                        if ap.isdigit():
+                            socket_nvt_hp.add((ah.strip().lower(), int(ap)))
         non_cdn_dom_ip: dict[str, str] = {}
         ip_to_primary_dom: dict[str, str] = {}
         sorted_doms = sorted(
@@ -528,8 +545,22 @@ class VulnAssessmentSuperAgent:
                         confidence=QoD.PROTOCOL_VERIFIED,
                     )
             elif pnum in data_store_ports:
+                if (disp_host, pnum) in socket_nvt_hp or (raw_h, pnum) in socket_nvt_hp:
+                    continue
                 self._audit_data_store_port(project_id, data_store_ports[pnum], pnum, proto, dedup_k, disp_host, b_full, b_low, _mark)
             else:
+                if pnum in (139, 445) and ((disp_host, pnum) in socket_nvt_hp or (raw_h, pnum) in socket_nvt_hp):
+                    if _mark(dedup_k, proto, pnum, "mgmt_smb_exposed"):
+                        self.db.upsert_finding(
+                            project_id, "Agent-2 (NetworkAudit)", f"Exposed Critical Management / SMB Port ({disp_host}:{pnum})",
+                            "Network Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                            "CWE-284", "A05:2021 - Security Misconfiguration", f"{disp_host}:{pnum}",
+                            f"Port {pnum}/{proto} open | Service: {b_full[:160]}",
+                            "SMB/RDP/VNC boshqaruv porti tashqi internet uchun ochiq qoldirilgan.",
+                            "Ushbu portni tashqi interfeysdan Firewall orqali yoping (faqat VPN orqali ruxsat bering).",
+                            confidence=QoD.HEADER_CONFIG,
+                        )
+                    continue
                 self._audit_legacy_and_infra_port(project_id, pnum, proto, dedup_k, disp_host, b_full, b_low, _mark, cleartext_by_proto)
 
         if len(ssh_exposed_items) == 1:
@@ -1912,7 +1943,7 @@ class VulnAssessmentSuperAgent:
             self._audit_active_socket_protocols,
             project_id,
             log_fn,
-            require_any_keys=["Ports/tcp"],
+            require_any_keys=["Ports/tcp", "Ports/udp"],
         )
         orch.register("nvt_http_headers_cors", ScanPhase.ACT_GATHER_INFO, self._audit_http_services, project_id, http_svcs, log_fn, require_keys=["Services/www"])
         orch.register("nvt_cms_enterprise_suite", ScanPhase.ACT_GATHER_INFO, self._audit_cms_and_enterprise_apps, project_id, log_fn, require_keys=["Services/www"])
@@ -1926,6 +1957,7 @@ class VulnAssessmentSuperAgent:
             log_fn,
             bundle.get("domains", []),
             require_any_keys=["Ports/tcp", "Ports/udp"],
+            depends_on=["nvt_active_socket_verifiers"],
         )
         orch.register(
             "nvt_semantic_cve_engine",
@@ -1938,6 +1970,7 @@ class VulnAssessmentSuperAgent:
             bundle.get("domains", []),
             kb,
             require_any_keys=["Services/www", "Ports/tcp", "Ports/udp", "Tech/detected"],
+            depends_on=["nvt_active_socket_verifiers"],
         )
         orch.register("nvt_endpoints_js_sinks", ScanPhase.ACT_GATHER_INFO, self._audit_endpoints_and_js, project_id, eps, js_list, log_fn, require_any_keys=["Endpoints/all", "JS/assets"])
         if proj.get("source_code_path"):

@@ -43,6 +43,28 @@ func buildBerLdapRootDseReqGo() []byte {
 	return append([]byte{0x30, byte(len(msg))}, msg...)
 }
 
+func buildBerLdapAnonProbeSearchGo(baseDN string) []byte {
+	dnBytes := []byte(baseDN)
+	attrDn := []byte("dn")
+	attrSeq := append([]byte{0x04, byte(len(attrDn))}, attrDn...)
+	attrWrap := append([]byte{0x30, byte(len(attrSeq))}, attrSeq...)
+	objCls := []byte("objectClass")
+	filterPresent := append([]byte{0x87, byte(len(objCls))}, objCls...)
+	body := append([]byte{0x04, byte(len(dnBytes))}, dnBytes...)
+	body = append(body,
+		0x0a, 0x01, 0x01, // scope: singleLevel (1)
+		0x0a, 0x01, 0x00, // derefAliases: never (0)
+		0x02, 0x01, 0x01, // sizeLimit: 1
+		0x02, 0x01, 0x04, // timeLimit: 4
+		0x01, 0x01, 0x00, // typesOnly: FALSE
+	)
+	body = append(body, filterPresent...)
+	body = append(body, attrWrap...)
+	searchOp := append([]byte{0x63, byte(len(body))}, body...)
+	msg := append([]byte{0x02, 0x01, 0x03}, searchOp...)
+	return append([]byte{0x30, byte(len(msg))}, msg...)
+}
+
 func probeLdapAndRootDseGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
 	ap := fmt.Sprintf("%s:%d", disp, port)
 	useTLS := port == 636 || port == 3269
@@ -55,28 +77,49 @@ func probeLdapAndRootDseGo(host string, disp string, port int, cp int, tms int) 
 		svc = "msft-gc-ssl"
 	}
 
+	conn, err := dialSocketSniGo(host, disp, cp, tms, useTLS)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+
 	var namingCtx string
-	rootReq := buildBerLdapRootDseReqGo()
-	if rRaw, rErr := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{rootReq}, tms, false, useTLS); rErr == nil && len(rRaw) >= 10 {
-		if m := reLdapDnCtxGo.Find(rRaw); len(m) > 0 {
+	_, _ = conn.Write(buildBerLdapRootDseReqGo())
+	rbuf := make([]byte, 4096)
+	if rn, rErr := conn.Read(rbuf); rErr == nil && rn >= 10 {
+		if m := reLdapDnCtxGo.Find(rbuf[:rn]); len(m) > 0 && len(m) <= 96 {
 			namingCtx = string(m)
 		}
 	}
 
-	// RFC 4511 Simple BindRequest (version=3, name="", simple="")
+	// RFC 4511 Simple BindRequest (msgID=2, version=3, name="", simple="")
 	anonBind := []byte{0x30, 0x0c, 0x02, 0x01, 0x02, 0x60, 0x07, 0x02, 0x01, 0x03, 0x04, 0x00, 0x80, 0x00}
-	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{anonBind}, tms, false, useTLS)
-	if err == nil && len(raw) >= 7 && bytes.IndexByte(raw[:6], 0x61) >= 0 && bytes.Contains(raw[:minIntGo(len(raw), 14)], []byte{0x0a, 0x01, 0x00}) {
-		ev := "LDAPv3 Simple BindRequest returned resultCode=0"
-		if namingCtx != "" {
-			ev += " | RootDSE=" + namingCtx
+	_, _ = conn.Write(anonBind)
+	bbuf := make([]byte, 1024)
+	bn, bErr := conn.Read(bbuf)
+	bindOk := bErr == nil && bn >= 7 && bytes.IndexByte(bbuf[:minIntGo(bn, 6)], 0x61) >= 0 && bytes.Contains(bbuf[:minIntGo(bn, 14)], []byte{0x0a, 0x01, 0x00})
+	if bindOk {
+		searchBase := namingCtx
+		if searchBase == "" {
+			searchBase = "dc=local"
 		}
-		return makeFindingGo(disp, port, svc, "LDAPv3", ev,
-			fmt.Sprintf("[CONFIRMED] LDAP Anonymous Bind Permitted (%s)", ap),
-			"Directory Service Misconfiguration", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
-			"CWE-284", "A01:2021 - Broken Access Control", ap, ev,
-			"LDAP katalog xizmati parolsiz (Anonymous Simple Bind) ulanishga ruxsat bermoqda.",
-			"OpenLDAP (`disallow bind_anon`) yoki Active Directory da anonim LDAP bog'lanishlarni o'chiring va LDAP Signing yoqing.", 99)
+		_, _ = conn.Write(buildBerLdapAnonProbeSearchGo(searchBase))
+		sbuf := make([]byte, 4096)
+		sn, sErr := conn.Read(sbuf)
+		hasEntry := sErr == nil && sn >= 7 && bytes.IndexByte(sbuf[:minIntGo(sn, 10)], 0x64) >= 0 &&
+			!bytes.Contains(sbuf[:sn], []byte("000004DC")) && !bytes.Contains(bytes.ToLower(sbuf[:sn]), []byte("successful bind must be completed"))
+		if hasEntry {
+			ev := "LDAPv3 Anonymous Bind + singleLevel Search returned SearchResultEntry (0x64)"
+			if namingCtx != "" {
+				ev += " | BaseDN=" + namingCtx
+			}
+			return makeFindingGo(disp, port, svc, "LDAPv3", ev,
+				fmt.Sprintf("[CONFIRMED] LDAP Anonymous Directory Browse Permitted (%s)", ap),
+				"Directory Service Misconfiguration", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+				"CWE-284", "A01:2021 - Broken Access Control", ap, ev,
+				"LDAP/AD katalog xizmati autentifikatsiyasiz katalog yozuvlarini (`SearchResultEntry`) o'qishga ruxsat bermoqda.",
+				"OpenLDAP (`disallow bind_anon`) yoki Active Directory (`dsHeuristics` anonim o'qishni o'chirish) va LDAP Signing yoqing.", 99)
+		}
 	}
 	if namingCtx != "" {
 		return &SocketProbeResult{Host: disp, Port: port, Service: svc, Version: "LDAPv3 (" + namingCtx + ")", Banner: "RootDSE " + namingCtx}
@@ -85,22 +128,53 @@ func probeLdapAndRootDseGo(host string, disp string, port int, cp int, tms int) 
 }
 
 func buildSmb2NegotiatePacketGo() []byte {
-	// Clean-room MS-SMB2 Section 2.2.3 SMB2 NEGOTIATE Request (dialects: 0x0202, 0x0210, 0x0300, 0x0302, 0x0311)
-	smb := make([]byte, 64+36+10)
+	// Clean-room MS-SMB2 Section 2.2.3 + 2.2.3.1.1 SMB2_PREAUTH_INTEGRITY_CAPABILITIES (SHA-512)
+	smb := make([]byte, 158)
 	copy(smb[0:4], []byte{0xfe, 'S', 'M', 'B'})
 	binary.LittleEndian.PutUint16(smb[4:6], 64)
 	binary.LittleEndian.PutUint16(smb[14:16], 1)
 	binary.LittleEndian.PutUint16(smb[64:66], 36)
 	binary.LittleEndian.PutUint16(smb[66:68], 5)
 	binary.LittleEndian.PutUint16(smb[68:70], 1)
+	copy(smb[76:92], []byte("SPECTRE10SMBDIAG"))
+	binary.LittleEndian.PutUint32(smb[92:96], 112) // NegotiateContextOffset (8-byte aligned)
+	binary.LittleEndian.PutUint16(smb[96:98], 1)   // NegotiateContextCount = 1
 	dialects := []uint16{0x0202, 0x0210, 0x0300, 0x0302, 0x0311}
 	for i, dl := range dialects {
 		binary.LittleEndian.PutUint16(smb[100+i*2:102+i*2], dl)
+	}
+	binary.LittleEndian.PutUint16(smb[112:114], 0x0001) // SMB2_PREAUTH_INTEGRITY_CAPABILITIES
+	binary.LittleEndian.PutUint16(smb[114:116], 38)     // DataLength = 38
+	binary.LittleEndian.PutUint16(smb[120:122], 1)      // HashAlgorithmCount = 1
+	binary.LittleEndian.PutUint16(smb[122:124], 32)     // SaltLength = 32
+	binary.LittleEndian.PutUint16(smb[124:126], 0x0001) // SHA-512
+	for s := 0; s < 32; s++ {
+		smb[126+s] = byte(s + 1)
 	}
 	nbt := make([]byte, 4+len(smb))
 	binary.BigEndian.PutUint32(nbt[0:4], uint32(len(smb))&0x00ffffff)
 	copy(nbt[4:], smb)
 	return nbt
+}
+
+func buildNetbiosSessionReqGo() []byte {
+	// RFC 1002 NetBIOS Session Request (0x81) for "*SMBSERVER" -> "SPECTRE"
+	called := []byte(" CKFDENECFDEFFCFGEFFCCACACACACACA") // "*SMBSERVER      "
+	calling := []byte(" FDFADFCFFEFECACACACACACACACACACA") // "SPECTRE         "
+	called[0], calling[0] = 0x20, 0x20
+	body := append(append(called, 0x00), append(calling, 0x00)...)
+	pkt := make([]byte, 4+len(body))
+	pkt[0] = 0x81
+	binary.BigEndian.PutUint16(pkt[2:4], uint16(len(body)))
+	copy(pkt[4:], body)
+	return pkt
+}
+
+func exchangeSmbOnPortGo(host string, cp int, logicalPort int, pkt []byte, tms int) ([]byte, error) {
+	if logicalPort == 139 {
+		return tcpExchangeMultiGo(host, cp, [][]byte{buildNetbiosSessionReqGo(), pkt}, tms, false, false)
+	}
+	return tcpExchangeMultiGo(host, cp, [][]byte{pkt}, tms, false, false)
 }
 
 func buildSmb1NegotiateCheckGo() []byte {
@@ -121,9 +195,9 @@ func buildSmb1NegotiateCheckGo() []byte {
 
 func probeSmbDialectAndSigningGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
 	ap := fmt.Sprintf("%s:%d", disp, port)
-	raw2, err2 := tcpExchangeMultiGo(host, cp, [][]byte{buildSmb2NegotiatePacketGo()}, tms, false, false)
+	raw2, err2 := exchangeSmbOnPortGo(host, cp, port, buildSmb2NegotiatePacketGo(), tms)
 	smb1Accepted := false
-	if raw1, err1 := tcpExchangeMultiGo(host, cp, [][]byte{buildSmb1NegotiateCheckGo()}, tms, false, false); err1 == nil && len(raw1) >= 36 {
+	if raw1, err1 := exchangeSmbOnPortGo(host, cp, port, buildSmb1NegotiateCheckGo(), tms); err1 == nil && len(raw1) >= 36 {
 		if idx1 := bytes.Index(raw1, []byte{0xff, 'S', 'M', 'B'}); idx1 >= 0 && idx1+37 <= len(raw1) && raw1[idx1+4] == 0x72 {
 			errStatus := binary.LittleEndian.Uint32(raw1[idx1+5 : idx1+9])
 			dialectIdx := binary.LittleEndian.Uint16(raw1[idx1+33 : idx1+35])
@@ -135,7 +209,9 @@ func probeSmbDialectAndSigningGo(host string, disp string, port int, cp int, tms
 
 	if err2 == nil && len(raw2) >= 74 {
 		idx := bytes.Index(raw2, []byte{0xfe, 'S', 'M', 'B'})
-		if idx >= 0 && idx+72 <= len(raw2) {
+		if idx >= 0 && idx+72 <= len(raw2) &&
+			binary.LittleEndian.Uint32(raw2[idx+8:idx+12]) == 0 &&
+			binary.LittleEndian.Uint16(raw2[idx+64:idx+66]) == 65 {
 			secMode := binary.LittleEndian.Uint16(raw2[idx+66 : idx+68])
 			dialect := binary.LittleEndian.Uint16(raw2[idx+68 : idx+70])
 			dName := fmt.Sprintf("SMB 0x%04x", dialect)
@@ -271,11 +347,13 @@ func probeCloudNativeDbAndGrpcGo(host string, disp string, port int, cp int, tms
 				vStr := fmt.Sprintf("Neo4j Bolt v%d.%d", verBuf[3], verBuf[2])
 				_, _ = conn.Write(boltHello)
 				msgBuf := make([]byte, 256)
-				if mn, mErr := conn.Read(msgBuf); mErr == nil && mn >= 4 && bytes.IndexByte(msgBuf[:mn], 0x70) >= 0 && !bytes.Contains(bytes.ToLower(msgBuf[:mn]), []byte("unauthorized")) {
+				mn, mErr := conn.Read(msgBuf)
+				isBoltSuccess := mErr == nil && mn >= 6 && binary.BigEndian.Uint16(msgBuf[0:2]) > 0 && (msgBuf[2]&0xf0) == 0xb0 && msgBuf[3] == 0x70
+				if isBoltSuccess {
 					return makeFindingGo(disp, 7687, "neo4j-bolt", vStr, vStr+" (Auth Disabled)",
 						fmt.Sprintf("[CONFIRMED] Unauthenticated Neo4j Bolt Graph Database (%s)", ap),
 						"Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-						"CWE-306", "A05:2021 - Security Misconfiguration", ap, vStr+" HELLO(scheme=none) -> SUCCESS (0x70)",
+						"CWE-306", "A05:2021 - Security Misconfiguration", ap, vStr+" HELLO(scheme=none) -> SUCCESS (0xB1 0x70)",
 						"Neo4j Bolt protokolida autentifikatsiya (`dbms.security.auth_enabled=false`) o'chirib qo'yilgan.",
 						"`neo4j.conf` ichida `dbms.security.auth_enabled=true` sozlamasini yoqing.", 99)
 				}
@@ -369,13 +447,17 @@ func probeSingleUdpPortGo(host string, disp string, logicalPort int, connectPort
 			0xa0, 0x1c, 0x02, 0x04, 0x53, 0x50, 0x01, 0x61, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00,
 			0x30, 0x0e, 0x30, 0x0c, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x02, 0x01, 0x01, 0x01, 0x00, 0x05, 0x00,
 		}
-		if raw, err := udpExchangeSingleGo(host, connectPort, snmpGet, tms); err == nil && len(raw) >= 20 && raw[0] == 0x30 && bytes.Contains(raw, []byte("public")) && bytes.IndexByte(raw, 0xa2) > 0 {
-			return makeFindingGo(disp, 161, "snmp", "SNMPv2c (public)", truncStrGo(string(raw), 120),
-				fmt.Sprintf("[CONFIRMED] SNMPv2c Default 'public' Community Read Access (%s)", ap),
-				"Network Management / Default Credential", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-				"CWE-798", "A07:2021 - Identification and Authentication Failures", ap, "SNMPv2c GetResponse(sysDescr.0) accepted 'public'",
-				"SNMP xizmati standart 'public' community satri orqali tizim tavsifi va tarmoq konfiguratsiyasini ochiq qaytarmoqda.",
-				"SNMPv1/v2c ni o'chiring, shifrlangan SNMPv3 (`authPriv`) ga o'ting va `:161/udp` portini firewallda yoping.", 99)
+		if raw, err := udpExchangeSingleGo(host, connectPort, snmpGet, tms); err == nil && len(raw) >= 22 && raw[0] == 0x30 && bytes.Contains(raw, []byte("public")) {
+			pduIdx := bytes.IndexByte(raw, 0xa2)
+			if pduIdx > 0 && bytes.Contains(raw[pduIdx:], []byte{0x02, 0x04, 0x53, 0x50, 0x01, 0x61, 0x02, 0x01, 0x00}) &&
+				!bytes.Contains(raw[pduIdx:], []byte{0x80, 0x00}) && !bytes.Contains(raw[pduIdx:], []byte{0x81, 0x00}) {
+				return makeFindingGo(disp, 161, "snmp", "SNMPv2c (public)", truncStrGo(string(raw), 120),
+					fmt.Sprintf("[CONFIRMED] SNMPv2c Default 'public' Community Read Access (%s)", ap),
+					"Network Management / Default Credential", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+					"CWE-798", "A07:2021 - Identification and Authentication Failures", ap, "SNMPv2c GetResponse(sysDescr.0, err=0) accepted 'public'",
+					"SNMP xizmati standart 'public' community satri orqali tizim tavsifi va tarmoq konfiguratsiyasini ochiq qaytarmoqda.",
+					"SNMPv1/v2c ni o'chiring, shifrlangan SNMPv3 (`authPriv`) ga o'ting va `:161/udp` portini firewallda yoping.", 99)
+			}
 		}
 	case 623:
 		rmcpPing := []byte{0x06, 0x00, 0xff, 0x06, 0x00, 0x00, 0x11, 0xbe, 0x80, 0x00, 0x00, 0x00}

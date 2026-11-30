@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -105,27 +106,77 @@ func parseApkInstalledFileGo(apkPath string, maxPkgs int) []string {
 	return out
 }
 
+func isContainedInRootGo(absRoot string, candPath string) bool {
+	if absRoot == "/" {
+		return true
+	}
+	fi, err := os.Lstat(candPath)
+	if err != nil {
+		return false
+	}
+	if (fi.Mode() & os.ModeSymlink) != 0 {
+		realP, rErr := filepath.EvalSymlinks(candPath)
+		if rErr != nil {
+			return false
+		}
+		cleanRoot := strings.TrimRight(absRoot, string(filepath.Separator)) + string(filepath.Separator)
+		return realP == absRoot || strings.HasPrefix(realP, cleanRoot)
+	}
+	return true
+}
+
+func readContainedTextGo(absRoot string, path string, maxBytes int64) string {
+	if !isContainedInRootGo(absRoot, path) {
+		return ""
+	}
+	return readSmallTextGo(path, maxBytes)
+}
+
+func collectRpmHostFallbackGo(maxPkgs int) []string {
+	for _, bin := range []string{"/usr/bin/rpm", "/bin/rpm"} {
+		if st, err := os.Stat(bin); err == nil && !st.IsDir() {
+			out, cErr := exec.Command(bin, "-qa", "--qf", "%{NAME} %{VERSION}-%{RELEASE}\n").Output()
+			if cErr == nil && len(out) > 0 {
+				var res []string
+				for _, ln := range strings.Split(string(out), "\n") {
+					if t := strings.TrimSpace(ln); t != "" && len(res) < maxPkgs {
+						res = append(res, t)
+					}
+				}
+				return res
+			}
+		}
+	}
+	return nil
+}
+
 func CollectLocalLscSnapshotGo(rootPrefix string) LocalLscSnapshot {
 	if strings.TrimSpace(rootPrefix) == "" {
 		rootPrefix = "/"
 	}
+	absRoot, errAbs := filepath.Abs(rootPrefix)
+	if errAbs != nil {
+		absRoot = rootPrefix
+	}
 	rp := func(rel string) string {
-		return filepath.Join(rootPrefix, strings.TrimLeft(rel, "/"))
+		return filepath.Join(absRoot, strings.TrimLeft(rel, "/"))
 	}
 	snap := LocalLscSnapshot{ABI: 1000}
-	snap.KernelVersion = strings.TrimSpace(readSmallTextGo(rp("/proc/version"), 512))
+	snap.KernelVersion = strings.TrimSpace(readContainedTextGo(absRoot, rp("/proc/version"), 512))
 	kLow := strings.ToLower(snap.KernelVersion)
 	if strings.Contains(kLow, "kpatch") || strings.Contains(kLow, "ksplice") || strings.Contains(kLow, "livepatch") {
 		snap.LivepatchActive = true
 	}
-	if st, err := os.Stat(rp("/sys/kernel/livepatch")); err == nil && st.IsDir() {
-		if ents, eErr := os.ReadDir(rp("/sys/kernel/livepatch")); eErr == nil && len(ents) > 0 {
-			snap.LivepatchActive = true
+	if lpDir := rp("/sys/kernel/livepatch"); isContainedInRootGo(absRoot, lpDir) {
+		if st, err := os.Lstat(lpDir); err == nil && st.IsDir() {
+			if ents, eErr := os.ReadDir(lpDir); eErr == nil && len(ents) > 0 {
+				snap.LivepatchActive = true
+			}
 		}
 	}
-	osRel := readSmallTextGo(rp("/etc/os-release"), 4096)
+	osRel := readContainedTextGo(absRoot, rp("/etc/os-release"), 4096)
 	if osRel == "" {
-		osRel = readSmallTextGo(rp("/usr/lib/os-release"), 4096)
+		osRel = readContainedTextGo(absRoot, rp("/usr/lib/os-release"), 4096)
 	}
 	snap.OsRelease = osRel
 
@@ -133,36 +184,50 @@ func CollectLocalLscSnapshotGo(rootPrefix string) LocalLscSnapshot {
 	if matches, err := filepath.Glob(rp("/etc/ssh/sshd_config.d/*.conf")); err == nil {
 		sort.Strings(matches)
 		for _, m := range matches {
-			if txt := readSmallTextGo(m, 16384); txt != "" {
+			if txt := readContainedTextGo(absRoot, m, 16384); txt != "" {
 				sshChunks = append(sshChunks, txt)
 			}
 		}
 	}
-	if mainSsh := readSmallTextGo(rp("/etc/ssh/sshd_config"), 32768); mainSsh != "" {
+	if mainSsh := readContainedTextGo(absRoot, rp("/etc/ssh/sshd_config"), 32768); mainSsh != "" {
 		sshChunks = append(sshChunks, mainSsh)
 	}
 	snap.SshdConfig = strings.Join(sshChunks, "\n")
 
-	pkgs := parseDpkgStatusFileGo(rp("/var/lib/dpkg/status"), 5000)
+	var pkgs []string
+	if dpPath := rp("/var/lib/dpkg/status"); isContainedInRootGo(absRoot, dpPath) {
+		pkgs = parseDpkgStatusFileGo(dpPath, 5000)
+	}
 	if len(pkgs) == 0 {
-		pkgs = parseApkInstalledFileGo(rp("/lib/apk/db/installed"), 5000)
+		if akPath := rp("/lib/apk/db/installed"); isContainedInRootGo(absRoot, akPath) {
+			pkgs = parseApkInstalledFileGo(akPath, 5000)
+		}
+	}
+	if len(pkgs) == 0 && absRoot == "/" {
+		pkgs = collectRpmHostFallbackGo(5000)
 	}
 	snap.PackageCount = len(pkgs)
 	snap.PackagesText = strings.Join(pkgs, "\n")
 
-	if fi, err := os.Stat(rp("/etc/shadow")); err == nil {
-		if (fi.Mode().Perm() & 0o004) != 0 {
-			snap.ShadowWorldRead = true
+	if shP := rp("/etc/shadow"); isContainedInRootGo(absRoot, shP) {
+		if fi, err := os.Lstat(shP); err == nil && (fi.Mode()&os.ModeSymlink) == 0 {
+			if (fi.Mode().Perm() & 0o006) != 0 {
+				snap.ShadowWorldRead = true
+			}
 		}
 	}
-	if fi, err := os.Stat(rp("/etc/passwd")); err == nil {
-		if (fi.Mode().Perm() & 0o002) != 0 {
-			snap.PasswdWorldWrite = true
+	if pwP := rp("/etc/passwd"); isContainedInRootGo(absRoot, pwP) {
+		if fi, err := os.Lstat(pwP); err == nil && (fi.Mode()&os.ModeSymlink) == 0 {
+			if (fi.Mode().Perm() & 0o002) != 0 {
+				snap.PasswdWorldWrite = true
+			}
 		}
 	}
-	if fi, err := os.Stat(rp("/var/run/docker.sock")); err == nil {
-		if (fi.Mode().Perm() & 0o006) != 0 {
-			snap.DockerSockOpen = true
+	if dkP := rp("/var/run/docker.sock"); isContainedInRootGo(absRoot, dkP) {
+		if fi, err := os.Lstat(dkP); err == nil && (fi.Mode()&os.ModeSymlink) == 0 {
+			if (fi.Mode().Perm() & 0o006) != 0 {
+				snap.DockerSockOpen = true
+			}
 		}
 	}
 	riskyNames := map[string]bool{
@@ -180,7 +245,7 @@ func CollectLocalLscSnapshotGo(rootPrefix string) LocalLscSnapshot {
 				continue
 			}
 			fullP := filepath.Join(rp(binDir), ent.Name())
-			if fi, sErr := os.Stat(fullP); sErr == nil && (fi.Mode()&os.ModeSetuid) != 0 {
+			if fi, sErr := os.Lstat(fullP); sErr == nil && (fi.Mode()&os.ModeSymlink) == 0 && (fi.Mode()&os.ModeSetuid) != 0 {
 				snap.RiskySuidBins = append(snap.RiskySuidBins, filepath.Join(binDir, ent.Name()))
 			}
 		}
