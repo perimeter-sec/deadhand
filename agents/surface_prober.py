@@ -388,7 +388,7 @@ def verify_jwt_weak_secret(token: str) -> str | None:
 def analyze_badsecrets_and_cookies(db, project_id: int, apex_domain: str, log_fn):
     http_svcs = db.get_project_bundle(project_id).get("http_services", [])
     exempt_ck_prefixes = (
-        "__ddg", "__cf_bm", "__cf_", "cf_clearance", "_cfuvid", "_ga", "_gid",
+        "__ddg", "__cf_", "cf_", "_cf", "_ga", "_gid",
         "_gat", "_ym_", "_fbp", "_fbc", "_gcl_", "__utm", "_pk_", "qrator_",
         "incap_ses_", "visid_incap_", "ak_bmsc", "bm_sz", "xsrf-token", "csrftoken", "_csrf",
     )
@@ -753,24 +753,44 @@ DEFAULT_STUB_TITLES = ("welcome to nginx", "domain default page", "apache2 ubunt
 
 def classify_auth_portals_and_schema(db, project_id: int, log_fn):
     bundle = db.get_project_bundle(project_id)
+    portal_hits: list[tuple[str, str, str]] = []
     for svc in bundle.get("http_services", []):
+        sc = int(svc.get("status_code") or 0)
+        if sc in (301, 302, 303, 307, 308, 403, 404, 500, 502, 503, 504, 526):
+            continue
         u = svc["url"]
         t = (svc.get("title") or "").strip()
         t_low = t.lower()
-        if any(stub in t_low for stub in DEFAULT_STUB_TITLES):
+        if t_low.startswith(("redirect (", "external redirect", "meta-refresh ->")):
+            continue
+        if any(stub in t_low for stub in DEFAULT_STUB_TITLES + ("attention required", "just a moment", "not your business", "502 bad gateway")):
             continue
         if any(k in t_low for k in ("log in", "login", "sign in", "signin", "admin", "hosting", "panel", "auth", "sso")) or (
-            any(k in u.lower() for k in ("login", "admin", "auth", "sso", ":8443")) and int(svc.get("status_code") or 0) == 200 and t
+            any(k in u.lower() for k in ("login", "admin", "auth", "sso", ":8443")) and sc == 200 and t
         ):
-            db.upsert_finding(
-                project_id, "SPECTRE-Agent1 (AuthPortal)", f"Authentication / Login Portal Identified ({u})",
-                "Entry Point / Auth Surface", "Low", 3.0, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
-                "CWE-287", "A07:2021 - Identification and Authentication Failures", u,
-                f"URL: {u} | Title: '{t}' | Server: {svc.get('server')}",
-                "Tashkilotning haqiqiy kirish / boshqaruv portali aniqlandi (2FA, Rate-limit va Default Creds tekshiruvi uchun asosiy nuqta).",
-                "Barcha kirish portallarida MFA/2FA, Rate-Limiting va CAPTCHA himoyasini yoqing.",
-            )
+            portal_hits.append((u, t, str(svc.get("server") or "")))
             log_fn(f"  [AUTH-PORTAL] Kirish darvozasi tasniflandi: {u} ('{t}')")
+    if len(portal_hits) == 1:
+        u0, t0, s0 = portal_hits[0]
+        db.upsert_finding(
+            project_id, "SPECTRE-Agent1 (AuthPortal)", f"Authentication / Login Portal Identified ({u0})",
+            "Entry Point / Auth Surface", "Low", 3.0, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+            "CWE-287", "A07:2021 - Identification and Authentication Failures", u0,
+            f"URL: {u0} | Title: '{t0}' | Server: {s0}",
+            "Tashkilotning haqiqiy kirish / boshqaruv portali aniqlandi (2FA, Rate-limit va Default Creds tekshiruvi uchun asosiy nuqta).",
+            "Barcha kirish portallarida MFA/2FA, Rate-Limiting va CAPTCHA himoyasini yoqing.",
+        )
+    elif len(portal_hits) > 1:
+        u0 = portal_hits[0][0]
+        ev_p = " | ".join(f"{u_i} ('{t_i[:40]}')" for u_i, t_i, _ in portal_hits[:8])
+        db.upsert_finding(
+            project_id, "SPECTRE-Agent1 (AuthPortal)", f"Authentication / Login Portals Identified ({len(portal_hits)} Hosts)",
+            "Entry Point / Auth Surface", "Low", 3.0, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+            "CWE-287", "A07:2021 - Identification and Authentication Failures", u0,
+            f"Portals ({len(portal_hits)}): {ev_p}",
+            "Tashkilotning bir nechta kirish / boshqaruv portallari aniqlandi (2FA, Rate-limit va Default Creds tekshiruvi uchun asosiy nuqtalar).",
+            "Barcha kirish portallarida MFA/2FA, Rate-Limiting va CAPTCHA himoyasini yoqing.",
+        )
 
 
     priv_keys = set()

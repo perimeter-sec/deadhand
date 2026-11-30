@@ -546,7 +546,7 @@ func (st *webBfsState) recordDiscoveredURL(
 	csrfMissing bool,
 ) string {
 	rawS := strings.TrimSpace(rawRef)
-	if rawS == "" || strings.ContainsAny(rawS, " \t\r\n") {
+	if rawS == "" || strings.ContainsAny(rawS, " \t\r\n\\") || strings.Contains(strings.ToLower(rawS), "%5c") {
 		return ""
 	}
 	lowS := strings.ToLower(rawS)
@@ -574,7 +574,8 @@ func (st *webBfsState) recordDiscoveredURL(
 	}
 	fullStr := strings.ReplaceAll(resolved.String(), "/assets/assets/", "/assets/")
 	fullStr = strings.ReplaceAll(fullStr, "/static/static/", "/static/")
-	if isDestructivePathWebBfsGo(fullStr) {
+	lowFull := strings.ToLower(fullStr)
+	if strings.Contains(lowFull, "/cdn-cgi/") || strings.Contains(lowFull, "%5c") || isDestructivePathWebBfsGo(fullStr) {
 		return ""
 	}
 	resolvedNorm, err := url.Parse(fullStr)
@@ -598,6 +599,9 @@ func (st *webBfsState) recordDiscoveredURL(
 		paramSet["id"] = struct{}{}
 	}
 	cleanPath := resolvedNorm.Path
+	for strings.Contains(cleanPath, "//") {
+		cleanPath = strings.ReplaceAll(cleanPath, "//", "/")
+	}
 	if cleanPath == "" {
 		cleanPath = "/"
 	}

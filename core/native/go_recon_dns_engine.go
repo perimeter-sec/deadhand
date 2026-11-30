@@ -867,15 +867,20 @@ func VerifyVirtualHostsOnOriginsGo(apex string, originIPs []string, candidateHos
 		return nil
 	}
 	var discovered []DiscoveredVhostGo
+	var vhMu sync.Mutex
 	seen := make(map[string]struct{})
+	vhDeadline := time.Now().Add(8 * time.Second)
 	for ipIdx, ipStr := range originIPs {
-		if ipIdx >= 6 {
+		if ipIdx >= 4 || time.Now().After(vhDeadline) {
 			break
 		}
 		for _, targetSpec := range []struct {
 			Scheme string
 			Port   int
 		}{{"https", 443}, {"http", 80}} {
+			if time.Now().After(vhDeadline) {
+				break
+			}
 			bHost1 := "sp-vh-b1-9f81c2." + apex
 			bHost2 := "sp-vh-b2-73d04e." + apex
 			st1, len1, title1, _ := fetchOriginWithHostAndSniGo(ipStr, targetSpec.Port, targetSpec.Scheme, bHost1, timeoutMs)
@@ -892,43 +897,57 @@ func VerifyVirtualHostsOnOriginsGo(apex string, originIPs []string, candidateHos
 			if int(float64(baseLen)*0.12) > thr {
 				thr = int(float64(baseLen) * 0.12)
 			}
-			for hIdx, cand := range candidateHosts {
-				if hIdx >= 32 {
-					break
-				}
-				candHost := strings.ToLower(strings.TrimSpace(cand))
+			maxCands := 24
+			if len(candidateHosts) < maxCands {
+				maxCands = len(candidateHosts)
+			}
+			var candWg sync.WaitGroup
+			candSem := make(chan struct{}, 8)
+			for hIdx := 0; hIdx < maxCands; hIdx++ {
+				candHost := strings.ToLower(strings.TrimSpace(candidateHosts[hIdx]))
 				if candHost == "" {
 					continue
 				}
-				stC, lenC, titleC, locC := fetchOriginWithHostAndSniGo(ipStr, targetSpec.Port, targetSpec.Scheme, candHost, timeoutMs)
-				if stC == 0 || stC == 400 || stC == 421 || stC >= 500 || lenC < 64 {
-					continue
-				}
-				if (stC == 301 || stC == 302 || stC == 307 || stC == 308) && locC != "" && !strings.Contains(locC, candHost) {
-					continue
-				}
-				diff := absIntGo(lenC - baseLen)
-				titleChanged := titleC != "" && titleC != title1
-				statusChanged := stC != st1 && (stC == 200 || stC == 401 || stC == 403)
-				if (diff > thr && (titleChanged || stC == 200)) || (statusChanged && diff > 128) {
-					key := candHost + "|" + ipStr
-					if _, exists := seen[key]; exists {
-						continue
+				candWg.Add(1)
+				go func(cHost string) {
+					defer candWg.Done()
+					candSem <- struct{}{}
+					defer func() { <-candSem }()
+					if time.Now().After(vhDeadline) {
+						return
 					}
-					seen[key] = struct{}{}
-					discovered = append(discovered, DiscoveredVhostGo{
-						Vhost:        candHost,
-						OriginIP:     ipStr,
-						Scheme:       targetSpec.Scheme,
-						Port:         targetSpec.Port,
-						StatusCode:   stC,
-						BodyLength:   lenC,
-						BaseLength:   baseLen,
-						Title:        titleC,
-						EvidenceNote: fmt.Sprintf("Dual-baseline VHost hit on %s:%d (status=%d vs %d, len=%d vs %d, title=%q)", ipStr, targetSpec.Port, stC, st1, lenC, baseLen, titleC),
-					})
-				}
+					stC, lenC, titleC, locC := fetchOriginWithHostAndSniGo(ipStr, targetSpec.Port, targetSpec.Scheme, cHost, timeoutMs)
+					if stC == 0 || stC == 400 || stC == 421 || stC >= 500 || lenC < 64 {
+						return
+					}
+					if (stC == 301 || stC == 302 || stC == 307 || stC == 308) && locC != "" && !strings.Contains(locC, cHost) {
+						return
+					}
+					diff := absIntGo(lenC - baseLen)
+					titleChanged := titleC != "" && titleC != title1
+					statusChanged := stC != st1 && (stC == 200 || stC == 401 || stC == 403)
+					if (diff > thr && (titleChanged || stC == 200)) || (statusChanged && diff > 128) {
+						key := cHost + "|" + ipStr
+						vhMu.Lock()
+						if _, exists := seen[key]; !exists {
+							seen[key] = struct{}{}
+							discovered = append(discovered, DiscoveredVhostGo{
+								Vhost:        cHost,
+								OriginIP:     ipStr,
+								Scheme:       targetSpec.Scheme,
+								Port:         targetSpec.Port,
+								StatusCode:   stC,
+								BodyLength:   lenC,
+								BaseLength:   baseLen,
+								Title:        titleC,
+								EvidenceNote: fmt.Sprintf("Dual-baseline VHost hit on %s:%d (status=%d vs %d, len=%d vs %d, title=%q)", ipStr, targetSpec.Port, stC, st1, lenC, baseLen, titleC),
+							})
+						}
+						vhMu.Unlock()
+					}
+				}(candHost)
 			}
+			candWg.Wait()
 		}
 	}
 	return discovered
@@ -1311,13 +1330,42 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 	}
 
 	if req.EnablePtrSweep {
+		uniqueIPs := make(map[string]string)
+		var ipList []string
 		for _, nd := range domainMap {
 			if len(nd.IPv4) > 0 {
+				ip0 := nd.IPv4[0]
+				if _, seen := uniqueIPs[ip0]; !seen && len(ipList) < 16 {
+					uniqueIPs[ip0] = ""
+					ipList = append(ipList, ip0)
+				}
+			}
+		}
+		var ptrMu sync.Mutex
+		var ptrWg sync.WaitGroup
+		ptrSem := make(chan struct{}, 8)
+		for _, ipItem := range ipList {
+			ptrWg.Add(1)
+			go func(ipVal string) {
+				defer ptrWg.Done()
+				ptrSem <- struct{}{}
+				defer func() { <-ptrSem }()
 				ctxPtr, cancelPtr := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
-				if names, err := net.DefaultResolver.LookupAddr(ctxPtr, nd.IPv4[0]); err == nil && len(names) > 0 {
-					nd.PtrHost = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(names[0])), ".")
+				if names, err := net.DefaultResolver.LookupAddr(ctxPtr, ipVal); err == nil && len(names) > 0 {
+					ptrName := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(names[0])), ".")
+					ptrMu.Lock()
+					uniqueIPs[ipVal] = ptrName
+					ptrMu.Unlock()
 				}
 				cancelPtr()
+			}(ipItem)
+		}
+		ptrWg.Wait()
+		for _, nd := range domainMap {
+			if len(nd.IPv4) > 0 {
+				if pHost := uniqueIPs[nd.IPv4[0]]; pHost != "" {
+					nd.PtrHost = pHost
+				}
 			}
 		}
 	}

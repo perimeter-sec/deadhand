@@ -365,7 +365,7 @@ struct HttpSvcRow {
 
 const ANALYTICS_CK_PREFIXES: &[&str] = &[
     "_ym_", "_ga", "_gid", "_gat", "_fbp", "_fbc", "_gcl_", "__utm", "_pk_",
-    "mp_", "amplitude_", "cf_clearance", "__cf_bm", "intercom-", "_hj", "_clck", "_clsk",
+    "mp_", "amplitude_", "cf_", "__cf_", "_cf", "intercom-", "_hj", "_clck", "_clsk",
     "__ddg", "qrator_", "incap_ses_", "visid_incap_", "ak_bmsc", "bm_sz",
     "cachestatus", "x-cache", "lang", "locale", "theme", "currency", "timezone",
     "cookie_consent", "cookieconsent",
@@ -443,7 +443,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                     QOD_HEADER,
                 ));
             }
-            if matches!(svc.scode, 301 | 302 | 303 | 307 | 308) {
+            if matches!(svc.scode, 301 | 302 | 303 | 307 | 308 | 502 | 503 | 504 | 520..=530) {
                 continue;
             }
 

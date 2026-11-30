@@ -213,24 +213,32 @@ def run_native_go_stage1_dns(
             return {"kind": "domain", "direct_origin_ips": []}
     else:
         cand_set = {str(t_info.get("host") or primary_target), apex}
+        pre_origin_ips: list[str] = []
         for d in existing_doms:
             dn = (d.get("domain") or "").strip().lower()
-            if dn and scope.is_in_scope(dn)[0]:
+            dip = (d.get("ip") or "").strip()
+            dcn = (d.get("cname") or "").strip()
+            if dip and not classify_ip_cdn_offline(dip, dcn) and dip not in pre_origin_ips:
+                pre_origin_ips.append(dip)
+            if dn and not dip and not dcn and scope.is_in_scope(dn)[0]:
                 cand_set.add(dn)
         if extra_candidates:
+            already_res = {(d.get("domain") or "").strip().lower() for d in existing_doms if d.get("ip") or d.get("cname")}
             for ec in extra_candidates:
                 ec_l = str(ec or "").strip().lower()
-                if ec_l and scope.is_in_scope(ec_l)[0]:
+                if ec_l and ec_l not in already_res and scope.is_in_scope(ec_l)[0]:
                     cand_set.add(ec_l)
 
     wl_path = ROOT_DIR / "intel" / "wordlists" / "subdomains.txt"
+    eff_wl = 0 if only_unresolved else min(int(max_wordlist_items), 450)
     req_payload = {
         "apex_domain": apex,
-        "candidate_subdomains": sorted(cand_set),
+        "candidate_subdomains": sorted(cand_set)[:600],
+        "known_ips": [] if only_unresolved else pre_origin_ips[:8],
         "wordlist_path": str(wl_path) if (wl_path.is_file() and not only_unresolved) else "",
-        "max_wordlist_items": 0 if only_unresolved else int(max_wordlist_items),
-        "qps_limit": 140,
-        "timeout_ms": 1400,
+        "max_wordlist_items": eff_wl,
+        "qps_limit": 260,
+        "timeout_ms": 950,
         "enable_tls_inspect": not only_unresolved,
         "enable_vhost_fuzz": not only_unresolved,
         "enable_axfr": not only_unresolved,

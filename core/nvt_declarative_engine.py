@@ -342,7 +342,16 @@ def run_declarative_nvt_catalog(
         ),
     )
     for svc in ordered:
-        if int(svc.get("status_code") or 0) not in (200, 401, 403):
+        sc_v = int(svc.get("status_code") or 0)
+        if sc_v not in (200, 401, 403):
+            continue
+        t_s = str(svc.get("title") or "").strip().lower()
+        c_ln = int(svc.get("content_length") or 0)
+        srv_s = f"{svc.get('server', '')} {svc.get('waf', '')}".lower()
+        if sc_v == 403 and (
+            (0 < c_ln < 2048 and "cloudflare" in srv_s)
+            or any(bk in t_s for bk in ("attention required", "just a moment", "not your business", "403 forbidden"))
+        ):
             continue
         u = str(svc.get("url") or "").rstrip("/")
         if not u or http_engine.is_host_dead(u):
@@ -391,6 +400,8 @@ def run_declarative_nvt_catalog(
             cal = (rc.status_code, len(rc_txt), _sig16(rc_txt), fast_structural_hash(rc_txt[:16384]), rc_txt[:2048].lower())
         except Exception:
             return local_hits
+        resp_by_probe_u: dict[str, Any] = {}
+        best_by_probe_u: dict[str, tuple[dict[str, Any], str, int]] = {}
         for rl in active_rules:
             if str(rl.get("id") or "") in go_handled_ids:
                 continue
@@ -399,11 +410,19 @@ def run_declarative_nvt_catalog(
                 continue
             probe_u = f"{base_u}{rl['path']}"
             try:
-                rp = http_engine.request("GET", probe_u, timeout=(2.0, 2.8), allow_redirects=False, max_bytes=24576)
-                if _is_calibrated_hit(rp, rl, cal):
-                    local_hits.append((rl, probe_u, len(rp.text or "")))
+                if probe_u in resp_by_probe_u:
+                    rp = resp_by_probe_u[probe_u]
+                else:
+                    rp = http_engine.request("GET", probe_u, timeout=(2.0, 2.8), allow_redirects=False, max_bytes=24576)
+                    resp_by_probe_u[probe_u] = rp
+                if rp is not None and _is_calibrated_hit(rp, rl, cal):
+                    cand_hit = (rl, probe_u, len(rp.text or ""))
+                    prev_hit = best_by_probe_u.get(probe_u)
+                    if prev_hit is None or float(rl.get("cvss") or 0.0) > float(prev_hit[0].get("cvss") or 0.0):
+                        best_by_probe_u[probe_u] = cand_hit
             except Exception:
-                pass
+                resp_by_probe_u.setdefault(probe_u, None)
+        local_hits.extend(best_by_probe_u.values())
         return local_hits
 
     ex = concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(targets)))

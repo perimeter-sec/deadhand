@@ -240,7 +240,13 @@ def audit_cache_policy_and_headers(db, session, project_id: int, base_url: str, 
                     log_fn(f"  [CACHE-AUDIT] {u_ext} statik kengaytma bilan ham JSON qaytardi ({ext_cache})!")
                     break
 
-        if cache_status and "origin" not in vary.lower() and hdrs.get("access-control-allow-origin"):
+        acao_v = (hdrs.get("access-control-allow-origin") or "").strip()
+        cs_up = (cache_status or "").upper()
+        cc_low = (cache_ctrl or "").lower()
+        is_truly_cached = any(k in cs_up for k in ("HIT", "MISS", "EXPIRED", "STALE", "UPDATING", "REVALIDATED")) and not any(
+            nc in cc_low for nc in ("no-store", "no-cache", "private")
+        )
+        if is_truly_cached and "origin" not in vary.lower() and acao_v and acao_v != "*":
             issues += 1
             db.upsert_finding(
                 project_id, "SPECTRE-Protocol (Cache-Auditor)",

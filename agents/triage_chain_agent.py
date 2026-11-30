@@ -126,7 +126,7 @@ class TriageAndChainSuperAgent:
         csrf_cookie_tokens = ("xsrf-token", "csrftoken", "_csrf", "csrf_token", "csrf-token", "antiforgery")
         analytics_ck_prefixes = (
             "_ym_", "_ga", "_gid", "_gat", "_fbp", "_fbc", "_gcl_", "__utm", "_pk_",
-            "mp_", "amplitude_", "cf_clearance", "__cf_bm", "intercom-", "_hj", "_clck", "_clsk",
+            "mp_", "amplitude_", "cf_", "__cf_", "_cf", "intercom-", "_hj", "_clck", "_clsk",
             "__ddg", "qrator_", "incap_ses_", "visid_incap_", "ak_bmsc", "bm_sz",
             "cachestatus", "x-cache", "lang", "locale", "theme", "currency", "timezone",
             "cookie_consent", "cookieconsent",
@@ -184,7 +184,7 @@ class TriageAndChainSuperAgent:
             if not h:
                 continue
             g = graph.setdefault(h, _node())
-            if "cors" in tl:
+            if "cors" in tl and "permissive cors policy (access-control-allow-origin: *)" not in tl:
                 g["cors"].append(f)
             if "cookie" in tl and not g["weak_cookies"] and not any(ct in tl for ct in csrf_cookie_tokens + analytics_ck_prefixes):
                 g["weak_cookies"].append(f["title"])
@@ -200,6 +200,8 @@ class TriageAndChainSuperAgent:
                 g["ad_surface"].append(f["title"])
             if (
                 cat_l != "hidden attack surface"
+                and "cors" not in tl
+                and not cat_l.startswith("cors")
                 and "manualtestguide" not in str(f.get("agent") or "").lower()
                 and (
                     re.search(r"\b(?:bola|bfla|idor)\b", tl)
@@ -412,15 +414,27 @@ class TriageAndChainSuperAgent:
             [d["domain"] for d in domains if "cloudflare" in str(d.get("cdn_waf", "")).lower()],
             key=lambda x: (0 if x.lower() == pt_host else 1, len(x), x),
         )
+        ext_redir_hosts = {
+            (urllib.parse.urlparse(str(sv.get("url") or "")).hostname or "").lower()
+            for sv in http_svcs
+            if str(sv.get("title") or "").lower().startswith(("redirect (", "external redirect"))
+            and any(tp in str(sv.get("title") or "").lower() for tp in ("outlook.com", "office.com", "google.com", "yandex.", "mail.ru", "zoho."))
+        }
+        non_origin_prefixes = ("autodiscover.", "mail.", "mx.", "smtp.", "imap.", "pop.", "pop3.", "ns1.", "ns2.", "ns3.", "ns.", "_dmarc.")
+        saas_cname_tokens = (".outlook.com", ".office.com", ".google.com", ".googlehosted.com", ".yandex.", ".mail.ru", ".zoho.", ".sendgrid.net")
         direct_hosts = []
         seen_orig_ips: set[str] = set()
         for d in domains:
+            dom_n = str(d.get("domain") or "").strip().lower()
             d_ip = str(d.get("ip") or "").strip()
             d_cdn = str(d.get("cdn_waf") or "").lower()
+            d_cn = str(d.get("cname") or "").lower()
             d_rec = str(d.get("records_json") or "").lower()
-            if not d_ip or d_ip in seen_orig_ips:
+            if not d_ip or d_ip in seen_orig_ips or dom_n in parking_hosts or dom_n in ext_redir_hosts:
                 continue
-            if any(ct in d_cdn or ct in d_rec for ct in cdn_tokens) or "amazon.com" in d_rec and "cloudfront" in str(d.get("cname") or "").lower():
+            if dom_n.startswith(non_origin_prefixes) or any(sc in d_cn or sc in d_rec for sc in saas_cname_tokens):
+                continue
+            if any(ct in d_cdn or ct in d_rec for ct in cdn_tokens) or ("amazon.com" in d_rec and "cloudfront" in d_cn):
                 continue
             seen_orig_ips.add(d_ip)
             direct_hosts.append(f"{d['domain']} ({d_ip})")

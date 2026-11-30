@@ -912,9 +912,10 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
     def _task_ffuf():
         if "ffuf" in active_ids and agent._find_binary("ffuf") and os.path.exists(seclists_common) and is_fuzz_target:
             ffuf_json = os.path.join(tmp_web, f"ffuf_{threading.get_ident()}.json")
-            log_fn(f"[Tool 6.1 -> FFUF Auto-Calibrated (-ac) SecLists] {url}/FUZZ da yashirin katalog va fayllar qidirilmoqda...")
+            ffuf_base = shlex.quote(url.rstrip("/"))
+            log_fn(f"[Tool 6.1 -> FFUF Auto-Calibrated (-ac) SecLists] {url.rstrip('/')}/FUZZ da yashirin katalog va fayllar qidirilmoqda...")
             agent._run_cli(
-                f"ffuf -u {safe_url}/FUZZ -w {shlex.quote(seclists_common)} -mc 200,204,301,302,307,401,403,405 -ac -t 20 -rate 120 -maxtime 20 -of json -o {shlex.quote(ffuf_json)} -s",
+                f"ffuf -u {ffuf_base}/FUZZ -w {shlex.quote(seclists_common)} -mc 200,204,301,302,307,401,403,405 -ac -t 20 -rate 120 -maxtime 20 -of json -o {shlex.quote(ffuf_json)} -s",
                 log_fn,
                 timeout=25,
                 project_id=project_id,
@@ -1039,13 +1040,29 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                     with open(gl_json, "r", encoding="utf-8", errors="ignore") as fh_gl:
                         gl_rows = json.load(fh_gl) or []
                     for gitem in gl_rows[:20]:
-                        rule_id = gitem.get("RuleID", "Hardcoded-Secret")
-                        sec_val = str(gitem.get("Secret") or gitem.get("Match") or "").strip()
+                        rule_id = str(gitem.get("RuleID") or "Hardcoded-Secret")
+                        raw_file = str(gitem.get("File") or scan_dir)
+                        base_fn = os.path.basename(raw_file) or scan_dir
+                        match_s = str(gitem.get("Match") or "")
+                        sec_val = str(gitem.get("Secret") or match_s).strip()
+                        if base_fn.startswith("u_") and base_fn.endswith(".cache") and os.path.isfile(raw_file):
+                            try:
+                                raw_doc = Path(raw_file).read_text(encoding="utf-8", errors="ignore")
+                            except Exception:
+                                raw_doc = ""
+                            low_doc = raw_doc[:2048].lstrip().lower()
+                            if low_doc.startswith(("<!doctype html", "<html")) or "data-cf-beacon" in raw_doc or "cloudflareinsights.com" in raw_doc:
+                                continue
+                        if any(fp_tok in match_s.lower() for fp_tok in ("data-cf-beacon", "cloudflareinsights", "sentry_key", "gtag")):
+                            continue
+                        from core.native_bridge import fast_is_authentic_secret
+                        if rule_id == "generic-api-key" and not fast_is_authentic_secret(sec_val):
+                            continue
                         if sec_val and sec_val[:48] in seen_secret_vals:
                             continue
                         if sec_val:
                             seen_secret_vals.add(sec_val[:48])
-                        f_path = os.path.basename(str(gitem.get("File", scan_dir))) or scan_dir
+                        f_path = f"https://{primary_host}" if (base_fn.endswith(".cache") or re.match(r"^[0-9a-f]{10}_", base_fn)) else base_fn
                         agent.db.upsert_finding(
                             project_id, "SPECTRE-Agent1 (Gitleaks)", f"[CONFIRMED] Gitleaks Secret Leak ({rule_id})",
                             "Cryptographic / Secret Exposure", "High", 8.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",

@@ -268,6 +268,11 @@ def run_cms_and_enterprise_nvts(
             continue
         if sc == 200 and clen < 200 and ("nginx" in title_s.lower() or not title_s):
             continue
+        if sc == 403 and (
+            (0 < clen < 2048 and "cloudflare" in f"{svc.get('server', '')} {svc.get('waf', '')}".lower())
+            or any(bk in title_s.lower() for bk in ("attention required", "just a moment", "not your business", "403 forbidden"))
+        ):
+            continue
         url = str(svc.get("url") or "").rstrip("/")
         if not url or http_engine.is_host_dead(url):
             continue

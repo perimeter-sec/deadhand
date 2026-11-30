@@ -994,7 +994,13 @@ class ReconSuperAgent:
             log_fn(f"  [+] HTTP {resp.status_code} | {url} | Title: '{title[:45]}' | Tech: {', '.join(tech) or 'N/A'}")
             is_default_stub = (
                 len(resp.content) < 64
-                or (resp.status_code == 403 and len(resp.content) < 2048 and "<script" not in body_l)
+                or (
+                    resp.status_code == 403
+                    and (
+                        (len(resp.content) < 2048 and ("<script" not in body_l or "cloudflare" in waf.lower()))
+                        or any(bk in t_low_probe for bk in ("attention required", "just a moment", "not your business", "403 forbidden", "access denied"))
+                    )
+                )
                 or (orig_host != p_host and any(ds in t_low_probe for ds in ("welcome to nginx!", "apache2 debian default page", "apache2 ubuntu default page", "test page for the http server")))
             )
             if is_isp_or_fw_block or is_cross_host_redirect or is_default_stub or resp.status_code in (301, 302, 303, 307, 308, 400, 404, 410, 429, 500, 502, 503, 504):
@@ -1053,7 +1059,7 @@ class ReconSuperAgent:
 
     def _record_discovered_url(self, project_id: int, raw_url: str, base_url: str, scope: ScopeGuard, source: str, method: str = "GET", extra_params: list | None = None) -> str | None:
         raw_s = (raw_url or "").strip()
-        if not raw_s or any(c.isspace() for c in raw_s):
+        if not raw_s or any(c.isspace() for c in raw_s) or "\\" in raw_s or "%5c" in raw_s.lower():
             return None
         raw_l = raw_s.lower()
         if raw_l.startswith(("javascript:", "mailto:", "tel:", "data:", "#", "about:", "no urls", "error", "[wrn]", "[err]")):
@@ -1064,12 +1070,27 @@ class ReconSuperAgent:
         if not ok:
             return None
         u_low = full_url.lower()
+        if "/cdn-cgi/" in u_low or "%5c" in u_low:
+            return None
         if any(bad in u_low for bad in ("/logout", "/signout", "/sign-out", "/log-out", "action=logout", "/account/delete", "/user/delete")):
             return None
         parsed = urllib.parse.urlparse(full_url)
+        norm_path = re.sub(r"/{2,}", "/", parsed.path or "/")
         qs_params = list(urllib.parse.parse_qs(parsed.query).keys())
         all_params = sorted(set(qs_params + (extra_params or [])))
-        clean_url = f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+        clean_url = f"{parsed.scheme}://{parsed.netloc}{norm_path}"
+        if not all_params and re.search(r"/\d+(?:/|$)", norm_path):
+            skel_path = re.sub(r"/\d+(?=/|$)", "/{int}", norm_path)
+            with self._cache_lock:
+                skel_map = getattr(self, "_ep_skel_counts", None)
+                if skel_map is None:
+                    self._ep_skel_counts = {}
+                    skel_map = self._ep_skel_counts
+                sk_k = (project_id, parsed.netloc.lower(), method.upper(), skel_path)
+                seen_u = skel_map.setdefault(sk_k, set())
+                if clean_url not in seen_u and len(seen_u) >= 2:
+                    return None
+                seen_u.add(clean_url)
         cat, risks = self._classify_endpoint_risk(clean_url, all_params)
         self.db.upsert_endpoint(project_id, clean_url, method=method, params=all_params, category=cat, risk_tags=risks, source=source)
         return clean_url

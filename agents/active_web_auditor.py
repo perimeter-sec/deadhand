@@ -135,11 +135,23 @@ def fingerprint_favicon_hash_and_tech(db, session, project_id: int, base_url: st
         "ddos-guard", "servicepipe", "stormwall", "variti", "gcore", "sucuri", "qrator", "external-parking",
     )
     domains_rows = bundle.get("domains", [])
-    has_any_cdn = any(any(k in (d.get("cdn_waf") or "").lower() for k in cdn_keywords) for d in domains_rows)
+    base_dom_row = next((d for d in domains_rows if str(d.get("domain") or "").lower() == base_h), {})
+    base_dom_ip = str(base_dom_row.get("ip") or "").strip()
+    base_is_cdn = any(k in (base_dom_row.get("cdn_waf") or "").lower() for k in cdn_keywords)
+    if not base_is_cdn:
+        for svc_r in bundle.get("http_services", []):
+            if (urllib.parse.urlparse(str(svc_r.get("url") or "")).hostname or "").lower() == base_h:
+                if any(k in f"{svc_r.get('waf', '')} {svc_r.get('server', '')}".lower() for k in cdn_keywords):
+                    base_is_cdn = True
+                break
     candidate_ips = sorted({
         (d.get("ip") or "").strip()
         for d in domains_rows
-        if has_any_cdn and (d.get("ip") or "").strip() and "." in (d.get("ip") or "") and not any(k in (d.get("cdn_waf") or "").lower() for k in cdn_keywords)
+        if base_is_cdn
+        and (d.get("ip") or "").strip()
+        and (d.get("ip") or "").strip() != base_dom_ip
+        and "." in (d.get("ip") or "")
+        and not any(k in (d.get("cdn_waf") or "").lower() for k in cdn_keywords)
     })[:8]
 
     matched_origins: list[str] = []
@@ -542,13 +554,20 @@ def mine_hidden_query_parameters(db, session, project_id: int, base_url: str, lo
             return bool(z_score >= 3.0 or len_diff > thresh)
         return False
 
-    for target_u in candidates[:5]:
+    import time as _time_hp
+    hp_t0 = _time_hp.monotonic()
+    for target_u in candidates[:3]:
+        if (_time_hp.monotonic() - hp_t0) > 12.0:
+            break
         try:
-            r1 = session.get(target_u, timeout=5, verify=False, allow_redirects=False)
+            r1 = session.get(target_u, timeout=3.8, verify=False, allow_redirects=False)
             if r1.status_code != 200:
                 continue
-            r2 = session.get(target_u, timeout=5, verify=False, allow_redirects=False)
-            r_cal = session.get(f"{target_u}?spectre_cal_991=spcal991v", timeout=5, verify=False, allow_redirects=False)
+            try:
+                r2 = session.get(target_u, timeout=3.8, verify=False, allow_redirects=False, _bypass_cache=True)
+            except TypeError:
+                r2 = session.get(target_u, timeout=3.8, verify=False, allow_redirects=False)
+            r_cal = session.get(f"{target_u}?spectre_cal_991=spcal991v", timeout=3.8, verify=False, allow_redirects=False)
             base_status = r1.status_code
             base_len = len(r1.text)
             base_title = _extract_title_norm(r1.text)
@@ -558,10 +577,12 @@ def mine_hidden_query_parameters(db, session, project_id: int, base_url: str, lo
 
             found_for_url = []
             for idx in range(0, len(COMMON_HIDDEN_PARAMS), 20):
+                if (_time_hp.monotonic() - hp_t0) > 12.0:
+                    break
                 chunk = COMMON_HIDDEN_PARAMS[idx : idx + 20]
                 canaries = {p: f"sp7{i}x" for i, p in enumerate(chunk)}
                 q_str = urllib.parse.urlencode(canaries)
-                r_chunk = session.get(f"{target_u}?{q_str}", timeout=5, verify=False, allow_redirects=False)
+                r_chunk = session.get(f"{target_u}?{q_str}", timeout=3.8, verify=False, allow_redirects=False)
                 if not _response_differs(r_chunk, base_status, base_len, jitter, base_title, base_samples, canaries, reflects_query_url):
                     continue
 
@@ -764,6 +785,7 @@ def introspect_graphql_field_suggestions(db, session, project_id: int, base_url:
     suggestion_re = re.compile(r'Did you mean\s+([^?]+)\?', re.IGNORECASE)
     quoted_re = re.compile(r'\\?"([a-zA-Z0-9_]+)\\?"')
     discovered_fields: set[str] = set()
+    existing_gql_findings = db.get_project_bundle(project_id).get("findings", [])
 
     for gp in gql_paths:
         gurl = urllib.parse.urljoin(base_url, gp)
@@ -792,7 +814,12 @@ def introspect_graphql_field_suggestions(db, session, project_id: int, base_url:
                 sev_i = "High" if priv_muts else "Medium"
                 cvss_i = 7.5 if priv_muts else 5.3
                 mut_ev = f" | Privileged Mutations ({len(priv_muts)}): {', '.join(priv_muts[:8])}" if priv_muts else f" | Mutations: {len(all_muts)}"
-                db.upsert_finding(
+                already_gql = any(
+                    "graphql introspection enabled" in str(ef.get("title") or "").lower()
+                    and str(ef.get("asset") or "").rstrip("/") == gurl.rstrip("/")
+                    for ef in existing_gql_findings
+                )
+                (lambda *a, **kw: None if (already_gql and not priv_muts) else db.upsert_finding(*a, **kw))(
                     project_id, "SPECTRE-Web (GraphQL-Introspect)",
                     f"[CONFIRMED] GraphQL Introspection Enabled{' with Privileged Mutations' if priv_muts else ''} ({gp})",
                     "API Schema Disclosure", sev_i, cvss_i,
