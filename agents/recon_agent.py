@@ -1861,7 +1861,12 @@ class ReconSuperAgent:
                 is_nextjs_vendor_chunk = "/_next/static/chunks/" in js_url.lower() and bool(re.match(r"^(?:framework|main|webpack|polyfills|\d+)[-_.]", safe_jname.lower()))
                 is_vendor_js = is_nextjs_vendor_chunk or any(
                     vk in safe_jname.lower() or f"/{vk}" in js_url.lower()
-                    for vk in ("require.min", "polyfill", "jquery", "bootstrap", "popper", "modernizr", "lodash", "swiper", "vendor", "uwnd.min", "/.s/src/", "video.min", "videojs", "hls.min", "playerjs")
+                    for vk in (
+                        "require.min", "polyfill", "jquery", "bootstrap", "popper",
+                        "modernizr", "lodash", "swiper", "vendor", "uwnd.min",
+                        "/.s/src/", "video.min", "videojs", "hls.min", "playerjs",
+                        "jwplayer", "plyr", "shaka-player", "dash.all", "clappr", "dplayer",
+                    )
                 )
                 if is_vendor_js or not (tok_mask & JS_TOK_SINK):
                     sinks = []

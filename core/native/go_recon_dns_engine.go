@@ -409,6 +409,153 @@ func encodeDnsQnameGo(domain string) []byte {
 	return out
 }
 
+func decodeDnsWireNameGo(msg []byte, startOff int) (string, int, bool) {
+	if startOff < 12 || startOff >= len(msg) {
+		return "", startOff, false
+	}
+	cur := startOff
+	nextOff := -1
+	jumped := false
+	hops := 0
+	var labels []string
+	for cur < len(msg) {
+		b := msg[cur]
+		if b == 0x00 {
+			if !jumped {
+				nextOff = cur + 1
+			}
+			break
+		}
+		if (b & 0xC0) == 0xC0 {
+			if cur+1 >= len(msg) {
+				return "", startOff, false
+			}
+			if !jumped {
+				nextOff = cur + 2
+				jumped = true
+			}
+			ptr := (int(b&0x3F) << 8) | int(msg[cur+1])
+			if ptr < 12 || ptr >= len(msg) || ptr == cur {
+				return "", startOff, false
+			}
+			cur = ptr
+			hops++
+			if hops > 32 {
+				return "", startOff, false
+			}
+			continue
+		}
+		if (b & 0xC0) != 0 {
+			return "", startOff, false
+		}
+		lblLen := int(b)
+		cur++
+		if cur+lblLen > len(msg) {
+			return "", startOff, false
+		}
+		labels = append(labels, strings.ToLower(string(msg[cur:cur+lblLen])))
+		cur += lblLen
+		if len(labels) > 128 {
+			return "", startOff, false
+		}
+	}
+	if nextOff < 0 {
+		return "", startOff, false
+	}
+	return strings.Join(labels, "."), nextOff, true
+}
+
+func isValidAxfrOwnerDomainGo(owner string, apexLow string) bool {
+	if owner == "" || apexLow == "" {
+		return false
+	}
+	if owner != apexLow && !strings.HasSuffix(owner, "."+apexLow) {
+		return false
+	}
+	for _, lbl := range strings.Split(owner, ".") {
+		if !isValidDNSLabel(lbl) {
+			return false
+		}
+	}
+	if owner != apexLow {
+		subPart := strings.TrimSuffix(owner, "."+apexLow)
+		for _, subLbl := range strings.Split(subPart, ".") {
+			hasAlpha := false
+			for i := 0; i < len(subLbl); i++ {
+				if subLbl[i] >= 'a' && subLbl[i] <= 'z' {
+					hasAlpha = true
+					break
+				}
+			}
+			if !hasAlpha {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func DecodeAxfrWireMessageGo(msg []byte, apex string) (bool, []string) {
+	if len(msg) < 12 {
+		return false, nil
+	}
+	apexLow := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(apex)), ".")
+	if apexLow == "" {
+		return false, nil
+	}
+	rcode := msg[3] & 0x0F
+	qdcount := int(binary.BigEndian.Uint16(msg[4:6]))
+	ancount := int(binary.BigEndian.Uint16(msg[6:8]))
+	if rcode != 0 || ancount <= 0 {
+		return false, nil
+	}
+	off := 12
+	for q := 0; q < qdcount; q++ {
+		_, nextOff, ok := decodeDnsWireNameGo(msg, off)
+		if !ok || nextOff+4 > len(msg) {
+			return false, nil
+		}
+		off = nextOff + 4
+	}
+	seen := make(map[string]struct{})
+	var discovered []string
+	for i := 0; i < ancount; i++ {
+		ownerRaw, nextOff, ok := decodeDnsWireNameGo(msg, off)
+		if !ok || nextOff+10 > len(msg) {
+			if i == 0 {
+				return false, nil
+			}
+			break
+		}
+		rrType := binary.BigEndian.Uint16(msg[nextOff : nextOff+2])
+		rdLen := int(binary.BigEndian.Uint16(msg[nextOff+8 : nextOff+10]))
+		rdataEnd := nextOff + 10 + rdLen
+		if rdataEnd > len(msg) {
+			if i == 0 {
+				return false, nil
+			}
+			break
+		}
+		off = rdataEnd
+		if i == 0 && rrType != 6 {
+			return false, nil
+		}
+		owner := strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(ownerRaw)), "."), "*.")
+		if !isValidAxfrOwnerDomainGo(owner, apexLow) {
+			continue
+		}
+		if _, exists := seen[owner]; !exists {
+			seen[owner] = struct{}{}
+			discovered = append(discovered, owner)
+		}
+	}
+	if len(discovered) == 0 {
+		return false, nil
+	}
+	sort.Strings(discovered)
+	return true, discovered
+}
+
 func TryTcpAxfrGo(apex string, nsHosts []string, timeoutMs int) (bool, string, []string) {
 	if apex == "" || len(nsHosts) == 0 {
 		return false, "", nil
@@ -427,7 +574,6 @@ func TryTcpAxfrGo(apex string, nsHosts []string, timeoutMs int) (bool, string, [
 	binary.BigEndian.PutUint16(tcpFrame[0:2], uint16(len(pkt)))
 	copy(tcpFrame[2:], pkt)
 
-	labelRe := regexp.MustCompile(`[a-z0-9][a-z0-9\-_]{0,61}`)
 	for idx, ns := range nsHosts {
 		if idx >= 4 {
 			break
@@ -467,21 +613,7 @@ func TryTcpAxfrGo(apex string, nsHosts []string, timeoutMs int) (bool, string, [
 		if err != nil {
 			continue
 		}
-		rcode := msg[3] & 0x0F
-		ancount := int(binary.BigEndian.Uint16(msg[6:8]))
-		if rcode == 0 && ancount > 0 {
-			seen := make(map[string]struct{})
-			var discovered []string
-			for _, m := range labelRe.FindAllString(strings.ToLower(string(msg[12:])), -1) {
-				if len(m) >= 2 && isValidDNSLabel(m) {
-					sub := m + "." + apex
-					if _, ok := seen[sub]; !ok {
-						seen[sub] = struct{}{}
-						discovered = append(discovered, sub)
-					}
-				}
-			}
-			sort.Strings(discovered)
+		if okAxfr, discovered := DecodeAxfrWireMessageGo(msg, apex); okAxfr && len(discovered) > 0 {
 			return true, nsClean, discovered
 		}
 	}

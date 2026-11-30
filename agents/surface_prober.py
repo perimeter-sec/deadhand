@@ -387,11 +387,19 @@ def verify_jwt_weak_secret(token: str) -> str | None:
 
 def analyze_badsecrets_and_cookies(db, project_id: int, apex_domain: str, log_fn):
     http_svcs = db.get_project_bundle(project_id).get("http_services", [])
+    exempt_ck_prefixes = (
+        "__ddg", "__cf_bm", "__cf_", "cf_clearance", "_cfuvid", "_ga", "_gid",
+        "_gat", "_ym_", "_fbp", "_fbc", "_gcl_", "__utm", "_pk_", "qrator_",
+        "incap_ses_", "visid_incap_", "ak_bmsc", "bm_sz", "xsrf-token", "csrftoken", "_csrf",
+    )
     for svc in http_svcs:
         url = svc["url"]
         cookies = json.loads(svc.get("cookies_json") or "[]")
         for ck in cookies:
             raw = ck.get("raw", "")
+            ck_name = str(ck.get("name") or raw.split("=", 1)[0]).strip().lower()
+            if ck_name.startswith(exempt_ck_prefixes):
+                continue
             if f"domain=.{apex_domain}" in raw.lower() or f"domain={apex_domain}" in raw.lower():
                 db.upsert_finding(
                     project_id, "SPECTRE-Agent1 (CookieScope)", f"Cross-Subdomain Wildcard Cookie Scope (.{apex_domain})",

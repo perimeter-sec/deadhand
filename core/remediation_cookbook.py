@@ -7,16 +7,36 @@ patches for every verified finding in HTML, CLI, and SARIF reports.
 """
 from __future__ import annotations
 
+import re
 import shlex
 import urllib.parse
 from typing import Any
 
+_ASSET_SUFFIX_CLEAN_RE = re.compile(
+    r"\s*\((?:\+\d+\s+more|@[^)]+|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F:]{4,}|\d+\s+(?:hosts?|subdomains?|bundles?|services?|advisories))\)\s*$",
+    re.IGNORECASE,
+)
+
 
 def build_safe_reproducer(finding: dict[str, Any]) -> str:
     """Builds a read-only, copy-pasteable verification command for a finding."""
-    asset = str(finding.get("asset") or "").strip()
+    raw_asset = str(finding.get("asset") or "").strip()
     title = str(finding.get("title") or "").lower()
     cat = str(finding.get("category") or "").lower()
+
+    m_axfr_ns = re.search(r"\(@([^)\s]+)\)", raw_asset)
+    if "axfr" in title or "zone transfer" in title or m_axfr_ns:
+        dom_a = _ASSET_SUFFIX_CLEAN_RE.sub("", raw_asset).strip().split(":")[0] or "example.org"
+        if m_axfr_ns:
+            ns_a = m_axfr_ns.group(1)
+        else:
+            m_en = re.search(r"enabled on\s+([a-z0-9._\-:]+)", title)
+            ns_a = m_en.group(1) if m_en else dom_a
+        return f"dig @{shlex.quote(ns_a.lstrip('-') or 'ns')} {shlex.quote(dom_a.lstrip('-') or 'target')} AXFR +tcp"
+
+    asset = _ASSET_SUFFIX_CLEAN_RE.sub("", raw_asset).strip()
+    while _ASSET_SUFFIX_CLEAN_RE.search(asset):
+        asset = _ASSET_SUFFIX_CLEAN_RE.sub("", asset).strip()
 
     if asset.startswith("ssh://"):
         p = urllib.parse.urlparse(asset)
@@ -109,8 +129,30 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             return f"sed -n '{lo},{hi}p' {shlex.quote(fpath)}"
 
     if asset:
+        if "spf" in title or "dmarc" in title or "mail authentication" in title:
+            qh = shlex.quote(asset.lstrip("-") or "target")
+            return f"dig +short TXT {qh} && dig +short TXT _dmarc.{qh}"
+        is_local_manifest = (
+            "/" in asset
+            or "\\" in asset
+            or "sca" in cat
+            or "sast" in cat
+            or "iac" in cat
+            or asset.endswith(
+                (
+                    ".json", ".lock", ".txt", ".xml", ".yaml", ".yml", ".tf",
+                    ".py", ".js", ".ts", ".go", ".java", ".php", ".cs", ".rb",
+                    ".gradle", ".csproj", ".npmrc", ".env", "Dockerfile", "Jenkinsfile",
+                )
+            )
+        )
+        if not is_local_manifest and re.match(r"^[a-zA-Z0-9._\-]+\.[a-zA-Z0-9]{2,}$", asset):
+            return f"curl -i -s -k -m 8 -- {shlex.quote('https://' + asset.lstrip('-'))}"
         return f"ls -la {shlex.quote(asset)}"
     return "# Passive correlation finding — inspect linked asset telemetry"
+
+
+build_verify_curl = build_safe_reproducer
 
 
 def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
@@ -118,6 +160,23 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
     cwe = str(finding.get("cwe") or "").upper()
     cat = str(finding.get("category") or "").lower()
     title = str(finding.get("title") or "").lower()
+
+    sys_daemons = (
+        "openssh", "apache", "httpd", "nginx", "exim", "postfix", "dovecot",
+        "vsftpd", "proftpd", "mariadb", "postgresql", "redis", "memcached",
+        "bind9", "haproxy", "passive host ip cve",
+    )
+    if any(sd in title for sd in sys_daemons):
+        pkg_n = (
+            "openssh-server"
+            if "openssh" in title
+            else ("apache2" if ("apache" in title or "httpd" in title) else ("nginx" if "nginx" in title else "<package>"))
+        )
+        return (
+            "# Apply Distro Security Backport Update (Debian/Ubuntu or RHEL/RPM):\n"
+            f"sudo apt-get update && sudo apt-get install --only-upgrade {pkg_n}\n"
+            f"# RHEL/Rocky/Alma: sudo dnf upgrade --security {pkg_n}"
+        )
 
     if cwe == "CWE-89" or "sql injection" in title:
         return (

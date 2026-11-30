@@ -192,7 +192,7 @@ class TriageAndChainSuperAgent:
                 g["xss_sinks"].append(f["title"])
             if "x-forwarded-host" in tl:
                 g["xfh_poison"].append(f)
-            if "anonymous ftp" in tl or "smb signing" in tl or "verbose " in tl:
+            if "anonymous ftp" in tl or "smb signing" in tl or "verbose " in tl or "nfsv4" in tl or "rsync" in tl or "network file share exposure" in cat_l:
                 g["proto_debug"].append(f)
             if "smb signing" in tl or str(f.get("cwe") or f.get("cwe_id") or "") == "CWE-300":
                 g["smb_relay"].append(f)
@@ -218,7 +218,22 @@ class TriageAndChainSuperAgent:
                 conf_s = str(f.get("confidence") or "")
                 if not any(skip_c in conf_s for skip_c in ("Passive Shodan Cache", "OS Distro Backport Possible", "QoD: 60%", "Manual-Review")):
                     g["cves"].append(f)
-            if "data store" in tl or any(k in cat_l for k in ("database / cache", "message broker", "streaming / queue", "cluster coordination")):
+            if (
+                "data store" in tl
+                or "nfsv4" in tl
+                or "rsync" in tl
+                or "anonymous ftp" in tl
+                or any(
+                    k in cat_l
+                    for k in (
+                        "database / cache",
+                        "message broker",
+                        "streaming / queue",
+                        "cluster coordination",
+                        "network file share exposure",
+                    )
+                )
+            ):
                 g["data_stores"].append(f)
 
         # Per-Host Asset-Bound Graph Correlation Rules

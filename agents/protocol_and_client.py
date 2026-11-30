@@ -630,7 +630,24 @@ def verify_archive_magic_bytes_range(db, session, project_id: int, apex_domain: 
 def extract_client_storage_keys_and_checks(db, session, project_id: int, base_url: str, js_urls: list[str], log_fn) -> list[str]:
     storage_re = re.compile(r"""(?:localStorage|sessionStorage)\.(?:getItem|setItem)\s*\(\s*['"]([a-zA-Z0-9_\-\.]{2,45})['"]\s*[,)]""")
     idb_re = re.compile(r"""indexedDB\.open\s*\(\s*['"]([a-zA-Z0-9_\-\.]{2,45})['"]""")
-    role_cmp_re = re.compile(r"""(?:localStorage|sessionStorage)\.getItem\s*\(\s*['"]([a-zA-Z0-9_\-\.]{2,35})['"]\s*\)\s*[!=]==?\s*['"]([a-zA-Z0-9_\-\.]{2,35})['"]""")
+    role_cmp_re = re.compile(r"""(?:localStorage|sessionStorage)\.getItem\s*\(\s*['"]([a-zA-Z0-9_\-\.]{2,35})['"]\s*\)\s*[!=]==?\s*['"]([a-zA-Z0-9_\-\.]{1,35})['"]""")
+    authz_key_re = re.compile(
+        r"(?i)(?:^|[_\-\.])(?:user_?role|role|roles|is_?admin|admin|superuser|is_?superuser|is_?staff|permission|permissions|privilege|privileges|tier|access_?level|auth_?level)(?:$|[_\-\.])"
+        r"|(?:isAdmin|userRole|accessLevel|authLevel|isSuperuser)"
+    )
+    ui_noise_key_re = re.compile(
+        r"(?i)(?:color[-_]?scheme|theme|dark|light|lang|language|locale|i18n|font|layout|sidebar|volume|muted|autoplay|consent|history|favorite|resume|^_ym_|^_ga|^__cf_|^__ddg)"
+    )
+    authz_val_set = {
+        "admin", "administrator", "superuser", "superadmin", "sysadmin", "root",
+        "owner", "staff", "moderator", "manager", "operator", "enterprise",
+        "premium", "pro", "vip", "internal", "true", "1", "yes", "granted",
+        "elevated", "full", "write", "read_write", "all",
+    }
+    ui_noise_val_set = {
+        "dark", "light", "auto", "system", "uz", "ru", "en", "default",
+        "false", "0", "no", "null", "undefined", "none",
+    }
 
     keys: set[str] = set()
     role_checks: list[str] = []
@@ -646,7 +663,16 @@ def extract_client_storage_keys_and_checks(db, session, project_id: int, base_ur
             for db_name in idb_re.findall(txt):
                 keys.add(f"IndexedDB:{db_name}")
             for k_name, val_cmp in role_cmp_re.findall(txt):
-                role_checks.append(f"{k_name} == '{val_cmp}'")
+                vl = val_cmp.lower()
+                if ui_noise_key_re.search(k_name) or vl in ui_noise_val_set:
+                    continue
+                is_authz_val = vl in authz_val_set or any(
+                    tok in vl for tok in ("admin", "super", "root", "priv", "perm", "staff", "owner", "tier")
+                )
+                if authz_key_re.search(k_name) and is_authz_val:
+                    cond_s = f"{k_name} == '{val_cmp}'"
+                    if cond_s not in role_checks:
+                        role_checks.append(cond_s)
         except Exception:
             pass
 

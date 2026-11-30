@@ -94,12 +94,12 @@ def sanitize_banner_text(raw_text: str) -> str:
 
 
 def _extract_with_local_context(raw_text: str) -> list[tuple[str, str, str]]:
-    """Extracts `(product, version, local_context_window)` isolated per header/banner segment."""
+    """Extracts `(product, version, local_context_window)` isolated per product, merging context for identical `(prod, ver)` across segments."""
     text = sanitize_banner_text(raw_text)
     if not text:
         return []
     found: list[tuple[str, str, str]] = []
-    seen: set[tuple[str, str]] = set()
+    idx_map: dict[tuple[str, str], int] = {}
     for seg in re.split(r"[\r\n|;]+", text):
         seg_s = seg.strip()
         if not seg_s:
@@ -112,10 +112,14 @@ def _extract_with_local_context(raw_text: str) -> list[tuple[str, str, str]]:
                 raw_v = m.group(1)
                 ver = raw_v.split(":", 1)[1] if ":" in raw_v and raw_v.split(":", 1)[0].isdigit() else raw_v
                 pair = (prod, ver)
-                if pair not in seen:
-                    seen.add(pair)
-                    win = seg_s[max(0, m.start() - 24) : min(len(seg_s), m.end() + 56)]
+                win = seg_s[max(0, m.start() - 24) : min(len(seg_s), m.end() + 56)]
+                if pair not in idx_map:
+                    idx_map[pair] = len(found)
                     found.append((prod, ver, win))
+                else:
+                    p0, v0, prev_win = found[idx_map[pair]]
+                    if win and win not in prev_win:
+                        found[idx_map[pair]] = (p0, v0, f"{prev_win} {win}")
     return found
 
 

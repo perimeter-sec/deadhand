@@ -81,7 +81,8 @@ pub fn is_vendor_js_asset(js_url: &str) -> bool {
     const VENDOR_MARKERS: &[&str] = &[
         "jquery", "bootstrap", "popper", "modernizr", "lodash", "swiper",
         "polyfill", "require.min", "uwnd.min", "/.s/src/", "video.min",
-        "videojs", "hls.min", "playerjs", "moment.min", "chart.min",
+        "videojs", "hls.min", "playerjs", "jwplayer", "plyr", "shaka-player",
+        "dash.all", "clappr", "dplayer", "moment.min", "chart.min",
         "fontawesome", "owl.carousel", "select2", "fancybox", "gsap",
     ];
     for vk in VENDOR_MARKERS {

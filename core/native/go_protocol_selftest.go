@@ -413,6 +413,53 @@ func runSmb2SigningLoopbackCheckGo() (bool, string) {
 	return false, "smb2 signing check mismatch"
 }
 
+func runAxfrWireDecoderCheckGo() (bool, string) {
+	serveDns := func(firstType uint16) string {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return ""
+		}
+		addr := ln.Addr().String()
+		go func() {
+			defer ln.Close()
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+			qbuf := make([]byte, 128)
+			_, _ = conn.Read(qbuf)
+			var msg []byte
+			// Header: ID=0x5350, Flags=0x8400, QDCOUNT=1, ANCOUNT=3
+			msg = append(msg, 0x53, 0x50, 0x84, 0x00, 0x00, 0x01, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00)
+			// Question at offset 12: \x04okay\x02uz\x00 + QTYPE=252 + QCLASS=1
+			msg = append(msg, 0x04, 'o', 'k', 'a', 'y', 0x02, 'u', 'z', 0x00, 0x00, 0xfc, 0x00, 0x01)
+			// Answer RR 0: pointer 0xC0 0x0C -> okay.uz, TYPE=firstType, CLASS=1, TTL=60, RDLEN=4
+			msg = append(msg, 0xc0, 0x0c, byte(firstType>>8), byte(firstType), 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x04, 81, 95, 229, 230)
+			// Answer RR 1: pointer 0xC0 0x0C -> okay.uz, TYPE=16 (TXT SPF with IPs that must NOT become subdomains)
+			txt := []byte("\x22v=spf1 ip4:81.95.229.230 ~all")
+			msg = append(msg, 0xc0, 0x0c, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, byte(len(txt)))
+			msg = append(msg, txt...)
+			// Answer RR 2: \x03irc + pointer 0xC0 0x0C -> irc.okay.uz, TYPE=1 (A), CLASS=1, TTL=60, RDLEN=4
+			msg = append(msg, 0x03, 'i', 'r', 'c', 0xc0, 0x0c, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3c, 0x00, 0x04, 217, 29, 117, 252)
+			frame := make([]byte, 2+len(msg))
+			binary.BigEndian.PutUint16(frame[0:2], uint16(len(msg)))
+			copy(frame[2:], msg)
+			_, _ = conn.Write(frame)
+		}()
+		return addr
+	}
+	nonSoaAddr := serveDns(16)
+	okBad, _, _ := TryTcpAxfrGo("okay.uz", []string{nonSoaAddr}, 1000)
+	soaAddr := serveDns(6)
+	okGood, _, hosts := TryTcpAxfrGo("okay.uz", []string{soaAddr}, 1000)
+	if !okBad && okGood && len(hosts) == 2 && hosts[0] == "irc.okay.uz" && hosts[1] == "okay.uz" {
+		return true, "RFC 5936 AXFR 0xC0+SOA verified"
+	}
+	return false, fmt.Sprintf("axfr wire decoder mismatch okBad=%v okGood=%v hosts=%v", okBad, okGood, hosts)
+}
+
 func runUdpSnmpAndSniRaceCheckGo() (bool, string) {
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
@@ -436,8 +483,12 @@ func runUdpSnmpAndSniRaceCheckGo() (bool, string) {
 	uHits := ProbeUdpPortsConcurrentGo("127.0.0.1", "sw01.corp.local", []SocketProbeSpec{{LogicalPort: 161, ConnectPort: uPort}}, 1200)
 	sniA := resolveTlsServerNameForProbeGo("127.0.0.1", "alpha.corp.local")
 	sniB := resolveTlsServerNameForProbeGo("127.0.0.1", "beta.corp.local")
+	axfrOk, axfrMsg := runAxfrWireDecoderCheckGo()
+	if !axfrOk {
+		return false, axfrMsg
+	}
 	if len(uHits) == 1 && uHits[0].HasFinding && uHits[0].CWE == "CWE-798" && sniA == "alpha.corp.local" && sniB == "beta.corp.local" {
-		return true, "UDP SNMPv2c public + stateless per-call SNI OK"
+		return true, "UDP SNMPv2c public + stateless per-call SNI + " + axfrMsg
 	}
 	return false, "udp snmp or sni isolation mismatch"
 }

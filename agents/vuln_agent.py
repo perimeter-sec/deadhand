@@ -761,6 +761,9 @@ class VulnAssessmentSuperAgent:
             raw_h = (urllib.parse.urlparse(url).hostname or url).lower()
             origin_ip = non_cdn_dom_ip.get(raw_h, "")
             dedup_host = origin_ip or ip_to_primary_dom.get(raw_h, raw_h)
+            if dedup_host and distro_re.search(str(svc.get("server") or "")):
+                distro_hosts.add(dedup_host)
+                host_os_map.setdefault(dedup_host, "linux")
             hdrs_l = {str(k).lower(): str(v) for k, v in json.loads(svc.get("headers_json") or "{}").items()}
             segments = [
                 str(svc.get("server") or ""),
@@ -803,7 +806,7 @@ class VulnAssessmentSuperAgent:
 
         # Consolidate identical CVEs across multi-node clusters while preserving all affected hosts
         by_cve: dict[str, dict] = {}
-        distro_pkg_prods = {"openssh", "exim", "apache_http_server", "nginx", "postfix", "dovecot", "proftpd", "vsftpd", "mariadb", "postgresql", "php"}
+        distro_pkg_prods = {"openssh", "exim", "apache", "apache_http_server", "nginx", "postfix", "dovecot", "proftpd", "vsftpd", "mariadb", "postgresql", "php"}
         for (dedup_h, cve_id), item in grouped.items():
             adv = item["adv"]
             is_bp = (

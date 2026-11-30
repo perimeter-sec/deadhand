@@ -569,10 +569,11 @@ def run_web_and_js_sca_audit(
                 f"{build_purl(x['eco'], x['pkg'], x['ver'])} ({', '.join(x['cves'][:2])})"
                 for x in js_vulns[:8]
             )
+            lib_cnt_lbl = "1 library" if len(js_vulns) == 1 else f"{len(js_vulns)} libraries"
             db.upsert_finding(
                 project_id,
                 "Agent-2 (JS-SCA)",
-                f"Outdated Client-Side JavaScript Libraries ({len(js_vulns)} libraries)",
+                f"Outdated Client-Side JavaScript Libraries ({lib_cnt_lbl})",
                 "Software Composition Analysis (SCA)",
                 top_s,
                 top_c,
