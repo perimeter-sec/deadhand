@@ -702,7 +702,7 @@ def fast_secret_prefilter_mask(text_or_bytes: str | bytes | bytearray | memoryvi
         mask |= SEC_MASK_VCS_CICD
     if any(t in b for t in (b"sk_live_", b"rk_live_", b"xoxb-", b"xoxp-", b"SG.")):
         mask |= SEC_MASK_SAAS_PAYMENT
-    if any(t in b for t in (b"sk-ant-", b"sk-proj-", b"hf_", b"gsk_")):
+    if any(t in b for t in (b"sk-ant-", b"sk-proj-", b"hf_", b"gsk_", b"AQ.", b"AIzaSy")):
         mask |= SEC_MASK_AI_LLM
     if b"-----BEGIN " in b or b"eyJ" in b:
         mask |= SEC_MASK_CRYPTO_JWT

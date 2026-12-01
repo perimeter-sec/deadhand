@@ -22,6 +22,8 @@ from core.plugin_runner import QoD
 _AI_KEY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Anthropic Claude API Key", re.compile(r"\bsk-ant-api03-[A-Za-z0-9_\-]{24,}\b")),
     ("OpenAI Project API Key", re.compile(r"\bsk-proj-[A-Za-z0-9_\-]{24,}\b")),
+    ("Google Gemini / Vertex AI Key", re.compile(r"\bAQ\.[A-Za-z0-9_\-]{28,}\b")),
+    ("Google AI Studio Gemini Key", re.compile(r"\bAIzaSy[A-Za-z0-9_\-]{33}\b")),
     ("HuggingFace Access Token", re.compile(r"\bhf_[A-Za-z0-9]{28,}\b")),
     ("Groq Cloud API Key", re.compile(r"\bgsk_[A-Za-z0-9]{28,}\b")),
 )

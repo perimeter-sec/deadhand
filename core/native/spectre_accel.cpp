@@ -1080,6 +1080,9 @@ uint32_t spectre_secret_prefilter_mask(const uint8_t* data, size_t len) {
                 if (!(mask & 1U) && (match_cs(p, rem, "AKIA", 4) || match_cs(p, rem, "ASIA", 4) || match_cs(p, rem, "AIza", 4))) {
                     mask |= 1U;
                 }
+                if (!(mask & 8U) && (match_cs(p, rem, "AIzaSy", 6) || (match_cs(p, rem, "AQ.", 3) && rem >= 30))) {
+                    mask |= 8U;
+                }
                 break;
             case 'g':
                 if (!(mask & 2U) && (match_cs(p, rem, "ghp_", 4) || match_cs(p, rem, "github_pat_", 11) || match_cs(p, rem, "glpat-", 6))) {
