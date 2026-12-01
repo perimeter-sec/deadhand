@@ -269,6 +269,22 @@ func readSystemResolvConfGo() []string {
 	return out
 }
 
+func isInternalOrLabDomainGo(fqdn string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(fqdn), "."))
+	if h == "" || h == "localhost" {
+		return true
+	}
+	for _, suf := range []string{".local", ".corp", ".internal", ".lan", ".htb", ".ad", ".home", ".intranet", ".localdomain", ".test", ".invalid", ".arpa"} {
+		if strings.HasSuffix(h, suf) {
+			return true
+		}
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+	}
+	return false
+}
+
 func buildResolverPoolGo(custom []string, timeoutMs int) []*net.Resolver {
 	var addrs []string
 	seen := make(map[string]struct{})
@@ -288,8 +304,10 @@ func buildResolverPoolGo(custom []string, timeoutMs int) []*net.Resolver {
 	for _, sysNs := range readSystemResolvConfGo() {
 		addAddr(sysNs)
 	}
-	for _, pubNs := range []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"} {
-		addAddr(pubNs)
+	if len(custom) == 0 {
+		for _, pubNs := range []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"} {
+			addAddr(pubNs)
+		}
 	}
 	var pool []*net.Resolver
 	pool = append(pool, net.DefaultResolver)
@@ -311,7 +329,7 @@ func buildResolverPoolGo(custom []string, timeoutMs int) []*net.Resolver {
 }
 
 func lookupHostWithRetryGo(pool []*net.Resolver, fqdn string, timeoutMs int) ([]string, []string, string) {
-	if len(pool) == 0 {
+	if len(pool) == 0 || isInternalOrLabDomainGo(fqdn) {
 		pool = []*net.Resolver{net.DefaultResolver}
 	}
 	to := time.Duration(timeoutMs) * time.Millisecond
@@ -1429,7 +1447,7 @@ func firstOrEmptyGo(v4 []string, v6 []string) string {
 }
 
 func RunStandaloneReconDnsFromFileGo(jsonPath string) (ReconDnsReportGo, error) {
-	raw, err := os.ReadFile(jsonPath)
+	raw, err := readJsonFileOrStdinGo(jsonPath)
 	if err != nil {
 		return ReconDnsReportGo{}, err
 	}

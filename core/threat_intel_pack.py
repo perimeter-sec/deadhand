@@ -752,29 +752,28 @@ def lookup_cve_offline(cve_id: str, db_path: Path | None = None) -> dict[str, An
     cid = str(cve_id or "").strip().upper()
     if not cid:
         return None
+    target_db = db_path or ensure_offline_intel_pack()
+    if target_db and Path(target_db).is_file():
+        conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT cve_id, vendor, product, cpe23, cvss, severity, cwe, is_kev, ransomware_use, epss, summary, remediation, spdx_license "
+                "FROM cve_advisories WHERE cve_id = ? ORDER BY is_kev DESC, cvss DESC LIMIT 1",
+                (cid,),
+            ).fetchone()
+            if row:
+                return {
+                    "cve_id": row[0], "vendor": row[1], "product": row[2], "cpe23": row[3],
+                    "cvss": float(row[4]), "severity": row[5], "cwe": row[6], "is_kev": bool(row[7]),
+                    "ransomware_use": row[8], "epss": float(row[9]), "summary": row[10],
+                    "remediation": row[11], "spdx_license": row[12],
+                }
+        finally:
+            conn.close()
     if db_path is None:
         from core.native_bridge import fast_rust_lookup_cve
-        rs_hit = fast_rust_lookup_cve(cid)
-        if rs_hit is not None:
-            return rs_hit
-    target_db = db_path or ensure_offline_intel_pack()
-    conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
-    try:
-        row = conn.execute(
-            "SELECT cve_id, vendor, product, cpe23, cvss, severity, cwe, is_kev, ransomware_use, epss, summary, remediation, spdx_license "
-            "FROM cve_advisories WHERE cve_id = ? ORDER BY is_kev DESC, cvss DESC LIMIT 1",
-            (cid,),
-        ).fetchone()
-        if not row:
-            return None
-        return {
-            "cve_id": row[0], "vendor": row[1], "product": row[2], "cpe23": row[3],
-            "cvss": float(row[4]), "severity": row[5], "cwe": row[6], "is_kev": bool(row[7]),
-            "ransomware_use": row[8], "epss": float(row[9]), "summary": row[10],
-            "remediation": row[11], "spdx_license": row[12],
-        }
-    finally:
-        conn.close()
+        return fast_rust_lookup_cve(cid)
+    return None
 
 
 def query_offline_sca_advisories(

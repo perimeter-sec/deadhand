@@ -986,13 +986,35 @@ fn is_js_func_decl(s: &str) -> bool {
     false
 }
 
-fn parse_js_var_decl(s: &str) -> Option<(&str, &str)> {
+fn parse_js_var_decls(s: &str) -> Vec<(&str, &str)> {
+    let mut out = Vec::new();
     for kw in ["const ", "let ", "var "] {
         if let Some(rest) = s.strip_prefix(kw) {
             let rt = rest.trim_start();
+            if rt.starts_with('{') {
+                if let Some(close_b) = rt.find('}') {
+                    let inner = &rt[1..close_b];
+                    let after_b = rt[close_b + 1..].trim_start();
+                    let eq_pos = after_b.find('=');
+                    if let Some(ep) = eq_pos {
+                        if ep + 1 < after_b.len() && after_b.as_bytes()[ep + 1] != b'=' {
+                            let rhs = after_b[ep + 1..].trim().trim_end_matches(';').trim();
+                            if !rhs.is_empty() {
+                                for part in inner.split(',') {
+                                    let vn = part.split(':').last().unwrap_or(part).split('=').next().unwrap_or("").trim();
+                                    if !vn.is_empty() && vn.bytes().all(is_ident_cont) {
+                                        out.push((vn, rhs));
+                                    }
+                                }
+                                return out;
+                            }
+                        }
+                    }
+                }
+            }
             let b = rt.as_bytes();
             if b.is_empty() || !is_ident_start(b[0]) {
-                return None;
+                return out;
             }
             let mut k = 1usize;
             while k < b.len() && is_ident_cont(b[k]) {
@@ -1003,15 +1025,22 @@ fn parse_js_var_decl(s: &str) -> Option<(&str, &str)> {
             while m < b.len() && b[m].is_ascii_whitespace() {
                 m += 1;
             }
+            if m < b.len() && b[m] == b':' {
+                m += 1;
+                while m < b.len() && b[m] != b'=' {
+                    m += 1;
+                }
+            }
             if m < b.len() && b[m] == b'=' && (m + 1 >= b.len() || b[m + 1] != b'=') {
                 let rhs = rt[m + 1..].trim().trim_end_matches(';').trim();
                 if !rhs.is_empty() {
-                    return Some((vname, rhs));
+                    out.push((vname, rhs));
+                    return out;
                 }
             }
         }
     }
-    None
+    out
 }
 
 fn emit_sast(
@@ -1136,12 +1165,29 @@ pub fn analyze_js_ts_taint(src: &str) -> (Vec<SastFinding>, HashSet<usize>) {
     let mut sql_tainted: HashSet<String> = HashSet::new();
     let mut seen: HashSet<(usize, &'static str)> = HashSet::new();
 
+    let mut pending_ln = String::new();
+    let mut pending_start = 0usize;
     for (idx, raw_ln) in cleaned.lines().enumerate() {
-        let lineno = idx + 1;
-        let s = raw_ln.trim();
-        if s.is_empty() {
+        let cur_ln = idx + 1;
+        let t_ln = raw_ln.trim();
+        if t_ln.is_empty() {
             continue;
         }
+        if pending_ln.is_empty() {
+            pending_start = cur_ln;
+            pending_ln.push_str(t_ln);
+        } else {
+            pending_ln.push(' ');
+            pending_ln.push_str(t_ln);
+        }
+        if (pending_ln.ends_with('=') && !pending_ln.ends_with("==") && !pending_ln.ends_with("!="))
+            || pending_ln.ends_with('+')
+        {
+            continue;
+        }
+        let lineno = pending_start;
+        let s_owned = std::mem::take(&mut pending_ln);
+        let s = s_owned.as_str();
         if is_js_func_decl(s) {
             const_vars.clear();
             srv_tainted.clear();
@@ -1152,7 +1198,7 @@ pub fn analyze_js_ts_taint(src: &str) -> (Vec<SastFinding>, HashSet<usize>) {
         if has_js_param_query_array(s) {
             safe_lines.insert(lineno);
         }
-        if let Some((vname, rhs)) = parse_js_var_decl(s) {
+        for (vname, rhs) in parse_js_var_decls(s) {
             if is_js_const_lit(rhs) || has_dom_sanitizer(rhs) {
                 const_vars.insert(vname.to_string());
                 continue;
@@ -1259,22 +1305,24 @@ fn parse_go_or_java_assign(s: &str, is_go: bool) -> Option<(&str, &str)> {
         return None;
     }
     let rest = s.strip_prefix("final ").map(str::trim_start).unwrap_or(s);
-    if let Some(after_ty) = rest.strip_prefix("String ") {
-        let rt = after_ty.trim_start();
-        let b = rt.as_bytes();
-        if b.is_empty() || !is_word_byte(b[0]) || b[0].is_ascii_digit() {
-            return None;
-        }
-        let mut k = 1usize;
-        while k < b.len() && is_word_byte(b[k]) {
-            k += 1;
-        }
-        let vname = &rt[..k];
-        let tail = rt[k..].trim_start();
-        if let Some(rhs_raw) = tail.strip_prefix('=').filter(|r| !r.starts_with('=')) {
-            let rhs = rhs_raw.trim().trim_end_matches(';').trim();
-            if !rhs.is_empty() {
-                return Some((vname, rhs));
+    for ty_kw in ["String ", "string ", "var ", "CharSequence ", "Object ", "StringBuilder "] {
+        if let Some(after_ty) = rest.strip_prefix(ty_kw) {
+            let rt = after_ty.trim_start();
+            let b = rt.as_bytes();
+            if b.is_empty() || !is_word_byte(b[0]) || b[0].is_ascii_digit() {
+                return None;
+            }
+            let mut k = 1usize;
+            while k < b.len() && is_word_byte(b[k]) {
+                k += 1;
+            }
+            let vname = &rt[..k];
+            let tail = rt[k..].trim_start();
+            if let Some(rhs_raw) = tail.strip_prefix('=').filter(|r| !r.starts_with('=')) {
+                let rhs = rhs_raw.trim().trim_end_matches(';').trim();
+                if !rhs.is_empty() {
+                    return Some((vname, rhs));
+                }
             }
         }
     }

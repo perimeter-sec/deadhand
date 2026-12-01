@@ -18,7 +18,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -42,6 +41,7 @@ type ActiveDastRequest struct {
 	ApexDomain    string                    `json:"apex_domain,omitempty"`
 	InScopeHosts  []string                  `json:"in_scope_hosts,omitempty"`
 	OutOfScope    []string                  `json:"out_of_scope,omitempty"`
+	ProxyURL      string                    `json:"proxy_url,omitempty"`
 	Concurrency   int                       `json:"concurrency,omitempty"`
 	TimeoutMs     int                       `json:"timeout_ms,omitempty"`
 }
@@ -185,6 +185,11 @@ func newActiveDastRunner(req ActiveDastRequest) *activeDastRunner {
 			return dialer.DialContext(ctx, network, addr)
 		},
 	}
+	if pRaw := strings.TrimSpace(req.ProxyURL); pRaw != "" {
+		if pu, err := url.Parse(pRaw); err == nil && pu.Host != "" {
+			tr.Proxy = http.ProxyURL(pu)
+		}
+	}
 	cli := &http.Client{
 		Transport: tr,
 		Timeout:   tDur,
@@ -229,6 +234,12 @@ func (r *activeDastRunner) recordOriginResult(orig string, ok bool) {
 	} else {
 		r.failByOrigin[orig]++
 	}
+}
+
+func (r *activeDastRunner) hasSeen(key string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.seenDedup[key]
 }
 
 func (r *activeDastRunner) markSeen(key string) bool {
@@ -548,7 +559,7 @@ func (r *activeDastRunner) verifyQuoteParitySql(
 	method string, isApi bool, baseU *url.URL, params []string,
 	formDefs map[string]string, pName, hostK, baseStr string, softCal dastSoft200Cal,
 ) {
-	if r.seenDedup["sqli:"+hostK+":"+pName] {
+	if r.hasSeen("sqli:" + hostK + ":" + pName) {
 		return
 	}
 	rAlnum, _, e1 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "spectrediag1", "spectrediag1")
@@ -626,7 +637,7 @@ func (r *activeDastRunner) verifyTemplateEval(
 	method string, isApi bool, baseU *url.URL, params []string,
 	formDefs map[string]string, pName, hostK, baseStr string,
 ) {
-	if r.seenDedup["ssti:"+hostK+":"+pName] || strings.Contains(baseStr, "sp5033tx") || strings.Contains(baseStr, "tx_5033z") {
+	if r.hasSeen("ssti:"+hostK+":"+pName) || strings.Contains(baseStr, "sp5033tx") || strings.Contains(baseStr, "tx_5033z") {
 		return
 	}
 	probe := "sp{{7*719}}tx_${7*719}z"
@@ -661,7 +672,7 @@ func (r *activeDastRunner) verifyTemplateEval(
 }
 
 func (r *activeDastRunner) verifyOpenRedirect(baseU *url.URL, pName, hostK, baseLoc string) {
-	if !isDastRedirParam(pName) || r.seenDedup["redir:"+hostK+":"+pName] {
+	if !isDastRedirParam(pName) || r.hasSeen("redir:"+hostK+":"+pName) {
 		return
 	}
 	if baseLoc != "" {
@@ -699,7 +710,7 @@ func (r *activeDastRunner) verifyPathBoundary(
 	method string, isApi bool, baseU *url.URL, params []string,
 	formDefs map[string]string, pName, hostK, baseStr string, softCal dastSoft200Cal,
 ) {
-	if !isDastPathParam(pName) || r.seenDedup["lfi:"+hostK+":"+pName] {
+	if !isDastPathParam(pName) || r.hasSeen("lfi:"+hostK+":"+pName) {
 		return
 	}
 	relProbe := strings.Repeat(".."+string('/'), 6) + "etc" + string('/') + "passwd"
@@ -1382,7 +1393,7 @@ func RunStandaloneActiveDastGo(req ActiveDastRequest) ActiveDastReport {
 }
 
 func RunStandaloneActiveDastFromFileGo(jsonPath string) (ActiveDastReport, error) {
-	raw, err := os.ReadFile(jsonPath)
+	raw, err := readJsonFileOrStdinGo(jsonPath)
 	if err != nil {
 		return ActiveDastReport{ABI: 1000, Findings: []ActiveDastFinding{}}, err
 	}

@@ -631,7 +631,10 @@ int spectre_epoll_multi_host_probe(
             continue;
         }
         open_cnt++;
-        res += hs.ip_str + ":" + std::to_string(hit.port) + ":" + hit.hex_banner + "\n";
+        std::string line = hs.ip_str + ":" + std::to_string(hit.port) + ":" + hit.hex_banner + "\n";
+        if (res.size() + line.size() < out_cap) {
+            res += line;
+        }
     }
     size_t cn = res.size() < (out_cap - 1) ? res.size() : (out_cap - 1);
     std::memcpy(out_buf, res.data(), cn);

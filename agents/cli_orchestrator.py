@@ -122,7 +122,8 @@ def audit_ssl_certificates_deep(db, project_id: int, log_fn):
 
 # Multi-format artifact exporter (Burp Scope, Live URLs, CSV, Full JSON)
 def export_project_artifacts(db, project_id: int, reports_dir: str | Path | None = None) -> dict:
-    default_out = Path(__file__).resolve().parent.parent / "reports"
+    from core.models import resolve_writable_runtime_dir
+    default_out = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent) / "reports"
     out_dir = Path(reports_dir) if reports_dir else default_out
     out_dir.mkdir(parents=True, exist_ok=True)
     b = db.get_project_bundle(project_id)
@@ -709,12 +710,15 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
                 agent.db.log_task(project_id, "SPECTRE-Agent1", "mapcidr", "COMPLETED", "mapcidr -sbc", f"Aggregated /24 Subnets ({len(cidrs)}): {', '.join(cidrs[:8])}")
 
     # 13.2 Kerbrute Active Directory Port 88 Inspector
-    if "kerbrute" in active_ids and agent._find_binary("kerbrute"):
+    krb_bin = agent._find_binary("kerbrute")
+    if "kerbrute" in active_ids and krb_bin:
         ports_now = agent.db.get_project_bundle(project_id).get("ports", [])
         krb_ips = sorted({p.get("ip") or p.get("host") for p in ports_now if int(p.get("port", 0)) == 88 and (p.get("ip") or p.get("host"))})
         for kip in krb_ips[:2]:
-            kb_out = agent._run_cli(f"kerbrute version", log_fn, timeout=8, project_id=project_id)
-            agent.db.log_task(project_id, "SPECTRE-Agent1", "kerbrute", "COMPLETED", f"kerbrute AD check on {kip}:88", kb_out[:200])
+            krb_dom = str(ip_to_primary_host.get(kip, "") or "")
+            if krb_dom and "." in krb_dom and not krb_dom.replace(".", "").isdigit():
+                kb_out = agent._run_cli([krb_bin, "userenum", "--dc", kip, "-d", krb_dom, "/dev/null"], log_fn, timeout=8, project_id=project_id)
+                agent.db.log_task(project_id, "SPECTRE-Recon", "kerbrute", "COMPLETED", f"kerbrute userenum --dc {kip} -d {krb_dom}", (kb_out or "KDC probed")[:200])
 
 
 def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, primary_host: str, is_high_val: bool, scope, active_ids: set, js_list: list, log_fn, phase: str = "all"):

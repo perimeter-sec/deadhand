@@ -72,7 +72,9 @@ def audit_dockerfile_text(content: str) -> list[tuple[str, str, float, str, str]
             if m_as:
                 stage_aliases.add(m_as.group(1).lower())
 
-    for ln in lines:
+    joined_content = re.sub(r"\\\r?\n\s*", " ", content or "")
+    joined_lines = [ln.strip() for ln in joined_content.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    for ln in joined_lines:
         if ln.upper().startswith("RUN ") and re.search(r"(?i)\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba|z)?sh\b", ln):
             issues.append((
                 "Dockerfile Pipes Unverified Remote Script Directly to Shell (RUN curl|sh)",
@@ -80,7 +82,7 @@ def audit_dockerfile_text(content: str) -> list[tuple[str, str, float, str, str]
                 "Masofaviy skriptlarni SHA-256 xesh tekshiruvisiz to'g'ridan-to'g'ri `sh`/`bash` ga uzatmang.",
             ))
             break
-    for ln in lines:
+    for ln in joined_lines:
         if ln.upper().startswith("RUN ") and re.search(r"\bchmod\s+(?:-R\s+)?(?:0?777|a\+rwx)\b", ln):
             issues.append((
                 "Dockerfile Grants World-Writable Permissions (chmod 777)",
@@ -89,7 +91,7 @@ def audit_dockerfile_text(content: str) -> list[tuple[str, str, float, str, str]
             ))
             break
 
-    for ln in lines:
+    for ln in joined_lines:
         m_sec = _ENV_SECRET_RE.match(ln)
         if m_sec and not m_sec.group(1).startswith("$"):
             issues.append((
@@ -103,7 +105,9 @@ def audit_dockerfile_text(content: str) -> list[tuple[str, str, float, str, str]
 
 def _safe_yaml_load(content: str, multi: bool = False) -> Any:
     raw = content or ""
-    if not raw or len(raw) > 524288 or raw.count("*") > 64:
+    if not raw or len(raw) > 524288:
+        return [] if multi else {}
+    if len(re.findall(r"(?:^|\s)&[A-Za-z0-9_\-]+", raw)) > 16 and len(re.findall(r"\*[A-Za-z0-9_\-]+", raw)) > 64:
         return [] if multi else {}
     return list(yaml.safe_load_all(raw)) if multi else (yaml.safe_load(raw) or {})
 
@@ -292,7 +296,13 @@ def audit_k8s_yaml(content: str) -> list[tuple[str, str, float, str, str]]:
 
 def audit_terraform_hcl(content: str) -> list[tuple[str, str, float, str, str]]:
     issues: list[tuple[str, str, float, str, str]] = []
-    clean = "\n".join(ln.split("#", 1)[0].split("//", 1)[0] for ln in (content or "").splitlines())
+    clean_lines: list[str] = []
+    for raw_ln in (content or "").splitlines():
+        s_ln = re.sub(r"^\s*(?:#|//).*$", "", raw_ln)
+        s_ln = re.sub(r"(?<!:)//[^\"\n]*$", "", s_ln)
+        s_ln = re.sub(r"\s+#[^\"\n]*$", "", s_ln)
+        clean_lines.append(s_ln)
+    clean = "\n".join(clean_lines)
     if re.search(r'acl\s*=\s*"public-read(?:-write)?"', clean):
         issues.append((
             "Terraform Cloud Storage Public ACL Configured",

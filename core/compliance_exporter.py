@@ -115,7 +115,14 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
         phys_loc: dict[str, Any] = {"artifactLocation": {"uri": asset}}
         if not asset.startswith(("http://", "https://", "ssh://")) and ":" in asset:
             u_part, ln_part = asset.rsplit(":", 1)
-            if u_part and ln_part.isdigit() and int(ln_part) >= 1 and "." in u_part.split("/")[-1]:
+            is_src_file = bool(
+                re.search(
+                    r"\.(?:py|js|jsx|ts|tsx|go|java|php|cs|rb|rs|c|cpp|h|hpp|ya?ml|json|toml|xml|tf|hcl|dockerfile|sh|sql|env|ini|conf|gradle|csproj|lock)$",
+                    u_part,
+                    re.I,
+                )
+            )
+            if u_part and ln_part.isdigit() and int(ln_part) >= 1 and is_src_file:
                 phys_loc = {
                     "artifactLocation": {"uri": u_part},
                     "region": {"startLine": int(ln_part)},

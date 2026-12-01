@@ -86,6 +86,13 @@ func writeAndHashLines(outPath string, lines []string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+func readJsonFileOrStdinGo(path string) ([]byte, error) {
+	if path == "-" {
+		return io.ReadAll(io.LimitReader(os.Stdin, 32*1024*1024))
+	}
+	return os.ReadFile(path)
+}
+
 func streamFileLines(path string, fn func(string)) bool {
 	f, err := os.Open(path)
 	if err != nil {

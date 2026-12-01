@@ -1021,8 +1021,8 @@ pub static SEMVER_ADVISORIES: &[SemverRuleSpec] = &[
         title: "FRRouting (< 9.0.2) BGP Attribute Parsing Advisory", severity: "High", cvss_x10: 75, cwe: "CWE-476",
     },
     SemverRuleSpec {
-        product: "bird", min_v: "2.0.0", max_v: "2.14.0", cve: "CVE-2023-44487",
-        title: "Outdated BIRD Routing Daemon (< 2.14.0) Advisory", severity: "Medium", cvss_x10: 59, cwe: "CWE-400",
+        product: "bird", min_v: "2.0.0", max_v: "2.0.6", cve: "CVE-2019-16159",
+        title: "Outdated BIRD Routing Daemon (< 2.0.6) BGP Message Advisory", severity: "Medium", cvss_x10: 59, cwe: "CWE-787",
     },
     SemverRuleSpec {
         product: "keepalived", min_v: "2.0.0", max_v: "2.2.8", cve: "CVE-2021-44225",
@@ -1049,16 +1049,16 @@ pub static SEMVER_ADVISORIES: &[SemverRuleSpec] = &[
         title: "VMware Velero (< 1.12.3) Backup Credential Log Advisory", severity: "Medium", cvss_x10: 65, cwe: "CWE-532",
     },
     SemverRuleSpec {
-        product: "k3s", min_v: "1.24.0", max_v: "1.28.6", cve: "CVE-2024-21626",
-        title: "Outdated K3s Kubernetes (< 1.28.6) Runtime Advisory", severity: "High", cvss_x10: 86, cwe: "CWE-200",
+        product: "k3s", min_v: "1.24.0", max_v: "1.27.3", cve: "CVE-2023-32186",
+        title: "Outdated K3s Kubernetes (< 1.27.3) Cluster Traffic Advisory", severity: "Medium", cvss_x10: 65, cwe: "CWE-284",
     },
     SemverRuleSpec {
         product: "containerd", min_v: "1.5.0", max_v: "1.7.13", cve: "CVE-2024-21626",
         title: "Outdated containerd (< 1.7.13) File Descriptor Escape Advisory", severity: "High", cvss_x10: 86, cwe: "CWE-250",
     },
     SemverRuleSpec {
-        product: "cri_o", min_v: "1.24.0", max_v: "1.28.4", cve: "CVE-2024-21626",
-        title: "Outdated CRI-O (< 1.28.4) Container Runtime Advisory", severity: "High", cvss_x10: 86, cwe: "CWE-250",
+        product: "cri_o", min_v: "1.24.0", max_v: "1.28.5", cve: "CVE-2024-3154",
+        title: "Outdated CRI-O (< 1.28.5) Systemd Property Injection Advisory", severity: "High", cvss_x10: 86, cwe: "CWE-74",
     },
     SemverRuleSpec {
         product: "fluent_bit", min_v: "2.0.0", max_v: "3.0.4", cve: "CVE-2024-4323",

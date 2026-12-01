@@ -17,9 +17,12 @@ from typing import Any
 
 import requests
 
+from core.models import resolve_writable_runtime_dir
+
 ROOT_DIR = Path(__file__).resolve().parent.parent
-KEV_CACHE_PATH = ROOT_DIR / "workspaces" / "cisa_kev_cache.json"
-EPSS_CACHE_PATH = ROOT_DIR / "workspaces" / "epss_cache.json"
+RUNTIME_DIR = resolve_writable_runtime_dir(ROOT_DIR)
+KEV_CACHE_PATH = RUNTIME_DIR / "workspaces" / "cisa_kev_cache.json"
+EPSS_CACHE_PATH = RUNTIME_DIR / "workspaces" / "epss_cache.json"
 CISA_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 FIRST_EPSS_URL = "https://api.first.org/data/v1/epss"
 

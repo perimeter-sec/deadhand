@@ -5,7 +5,6 @@ package main
 
 import (
 	"encoding/json"
-	"os"
 	"sort"
 	"strings"
 )
@@ -182,7 +181,7 @@ func BuildOsintPivotGraphGo(nodes []OsintAssetNode) OsintPivotReport {
 }
 
 func RunOsintPivotFromFileGo(jsonPath string) (*OsintPivotReport, error) {
-	raw, err := os.ReadFile(jsonPath)
+	raw, err := readJsonFileOrStdinGo(jsonPath)
 	if err != nil {
 		return nil, err
 	}

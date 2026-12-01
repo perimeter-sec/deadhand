@@ -54,6 +54,10 @@ find "${PKG_DIR}/opt/apex-asm-studio" -type f -exec chmod 644 {} +
 mkdir -p "${PKG_DIR}/opt/apex-asm-studio/workspaces" "${PKG_DIR}/opt/apex-asm-studio/reports"
 chmod 755 "${PKG_DIR}/opt/apex-asm-studio/launch_apex.sh" "${PKG_DIR}/opt/apex-asm-studio/apex_gtk_app.py" "${PKG_DIR}/opt/apex-asm-studio/spectre_cli.py" "${PKG_DIR}/opt/apex-asm-studio/core/native/spectre-intel-indexer"
 
+mkdir -p "${PKG_DIR}/usr/bin"
+ln -sf /opt/apex-asm-studio/launch_apex.sh "${PKG_DIR}/usr/bin/spectre"
+ln -sf /opt/apex-asm-studio/launch_apex.sh "${PKG_DIR}/usr/bin/spectre-recon"
+ln -sf /opt/apex-asm-studio/spectre_cli.py "${PKG_DIR}/usr/bin/spectre-cli"
 ln -sf /opt/apex-asm-studio/launch_apex.sh "${PKG_DIR}/usr/local/bin/spectre"
 ln -sf /opt/apex-asm-studio/launch_apex.sh "${PKG_DIR}/usr/local/bin/spectre-recon"
 ln -sf /opt/apex-asm-studio/spectre_cli.py "${PKG_DIR}/usr/local/bin/spectre-cli"

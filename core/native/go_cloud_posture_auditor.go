@@ -5,7 +5,6 @@ package main
 
 import (
 	"encoding/json"
-	"os"
 	"strings"
 )
 
@@ -213,7 +212,7 @@ func AuditCloudPostureGo(items []CloudPostureInput) []CloudPostureFinding {
 }
 
 func RunCloudPostureFromFileGo(jsonPath string) ([]CloudPostureFinding, error) {
-	raw, err := os.ReadFile(jsonPath)
+	raw, err := readJsonFileOrStdinGo(jsonPath)
 	if err != nil {
 		return nil, err
 	}

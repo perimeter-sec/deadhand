@@ -131,9 +131,10 @@ class VulnAssessmentSuperAgent:
         self.role_a_login_spec = dict(role_a_login) if isinstance(role_a_login, dict) else None
         self.role_b_login_spec = dict(role_b_login) if isinstance(role_b_login, dict) else None
         self.race_candidates = list(race_candidates) if isinstance(race_candidates, list) else []
+        self.proxy_url = proxy_url.strip()
         self.session.proxies.clear()
-        if proxy_url.strip():
-            self.session.proxies.update({"http": proxy_url.strip(), "https": proxy_url.strip()})
+        if self.proxy_url:
+            self.session.proxies.update({"http": self.proxy_url, "https": self.proxy_url})
 
     def audit_jwt_token(self, token: str, asset_url: str = "") -> dict:
         parts = token.strip().split(".")
@@ -583,6 +584,7 @@ class VulnAssessmentSuperAgent:
             "auth_headers": dict(self.role_a_headers or {}),
             "in_scope_hosts": [str(x) for x in in_sc if str(x).strip()],
             "out_of_scope": [str(x) for x in out_sc if str(x).strip()],
+            "proxy_url": str(getattr(self, "proxy_url", "") or self.session.proxies.get("http") or ""),
         }
 
     def _store_native_dast_findings(self, project_id: int, findings: list[dict], log_fn) -> None:
@@ -789,16 +791,20 @@ class VulnAssessmentSuperAgent:
                 nuc_file = str(Path(nuc_tmp) / "targets.txt")
                 Path(nuc_file).write_text("\n".join(svcs) + "\n", encoding="utf-8")
                 try:
+                    nuc_cmd = [
+                        nuc_bin, "-l", nuc_file,
+                        "-tags", "exposure,panel,token",
+                        "-etags", "intrusive,fuzz,dos,headless,ssl,network,tech",
+                        "-severity", "medium,high,critical",
+                        "-duc", "-ni", "-nc", "-silent", "-jsonl",
+                        "-timeout", "3", "-retries", "0", "-max-host-error", "8",
+                        "-c", "30", "-bs", "25", "-rl", "120",
+                    ]
+                    prx_u = str(getattr(self, "proxy_url", "") or self.session.proxies.get("http") or "").strip()
+                    if prx_u:
+                        nuc_cmd.extend(["-p", prx_u])
                     proc = subprocess.Popen(
-                        [
-                            nuc_bin, "-l", nuc_file,
-                            "-tags", "exposure,panel,token",
-                            "-etags", "intrusive,fuzz,dos,headless,ssl,network,tech",
-                            "-severity", "medium,high,critical",
-                            "-duc", "-ni", "-nc", "-silent", "-jsonl",
-                            "-timeout", "3", "-retries", "0", "-max-host-error", "8",
-                            "-c", "30", "-bs", "25", "-rl", "120",
-                        ],
+                        nuc_cmd,
                         stdin=subprocess.DEVNULL,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.DEVNULL,

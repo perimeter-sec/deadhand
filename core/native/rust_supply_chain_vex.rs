@@ -311,15 +311,23 @@ pub fn verify_token_checksum_tsv_json(tsv: &str) -> String {
             } else {
                 false
             };
-            let masked = format!("{}...{}", &tok[0..7], &tok[36..40]);
+            let masked = format!(
+                "{}...{}",
+                tok.get(0..7).unwrap_or(""),
+                tok.get(36..40).unwrap_or("")
+            );
             out.push(format!(
                 "{{\"kind\":\"github_token\",\"masked\":\"{}\",\"valid_checksum\":{},\"qod\":{}}}",
                 json_esc_vex(&masked),
                 if valid { "true" } else { "false" },
                 if valid { 99 } else { 0 }
             ));
-        } else if tok.len() == 20 {
-            let masked = format!("{}...{}", &tok[0..6], &tok[16..20]);
+        } else if tok.len() == 20 && tok.is_ascii() {
+            let masked = format!(
+                "{}...{}",
+                tok.get(0..6).unwrap_or(""),
+                tok.get(16..20).unwrap_or("")
+            );
             if let Some(acct) = decode_aws_account_from_key_id(tok) {
                 out.push(format!(
                     "{{\"kind\":\"aws_access_key_id\",\"masked\":\"{}\",\"valid_checksum\":true,\"aws_account_id\":\"{}\",\"qod\":96}}",

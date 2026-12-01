@@ -106,10 +106,19 @@ pub fn consolidate_cpe_and_audit_json(observations: &str) -> String {
     for sig in BANNER_SIGS {
         let mut search_from = 0usize;
         while let Some(rel) = obs_low[search_from..].find(sig.token_lower) {
-            let hit_end = search_from + rel + sig.token_lower.len();
-            if let Some(ver) = extract_version_after(observations, hit_end) {
-                if !seen_prod.iter().any(|(_, _, p, v)| *p == sig.product && *v == ver) {
-                    seen_prod.push((sig.part, sig.vendor, sig.product, ver));
+            let abs_pos = search_from + rel;
+            let hit_end = abs_pos + sig.token_lower.len();
+            let left_ok = if abs_pos == 0 {
+                true
+            } else {
+                let prev_b = obs_low.as_bytes()[abs_pos - 1];
+                !prev_b.is_ascii_alphanumeric()
+            };
+            if left_ok {
+                if let Some(ver) = extract_version_after(observations, hit_end) {
+                    if !seen_prod.iter().any(|(_, _, p, v)| *p == sig.product && *v == ver) {
+                        seen_prod.push((sig.part, sig.vendor, sig.product, ver));
+                    }
                 }
             }
             search_from = hit_end;
@@ -123,11 +132,20 @@ pub fn consolidate_cpe_and_audit_json(observations: &str) -> String {
             let tok = format!("{}{}", cp.key, sep);
             let mut search_from = 0usize;
             while let Some(rel) = obs_low[search_from..].find(&tok) {
-                let hit_end = search_from + rel + tok.len();
-                if let Some(ver) = extract_version_after(observations, hit_end) {
-                    let (vend, slug) = lookup_cpe_vendor_slug(cp.key).unwrap_or((cp.vendor, cp.slug));
-                    if !seen_prod.iter().any(|(_, _, p, v)| *p == slug && *v == ver) {
-                        seen_prod.push(('a', vend, slug, ver));
+                let abs_pos = search_from + rel;
+                let hit_end = abs_pos + tok.len();
+                let left_ok = if abs_pos == 0 {
+                    true
+                } else {
+                    let prev_b = obs_low.as_bytes()[abs_pos - 1];
+                    !prev_b.is_ascii_alphanumeric() && prev_b != b'-' && prev_b != b'_' && prev_b != b'.'
+                };
+                if left_ok {
+                    if let Some(ver) = extract_version_after(observations, hit_end) {
+                        let (vend, slug) = lookup_cpe_vendor_slug(cp.key).unwrap_or((cp.vendor, cp.slug));
+                        if !seen_prod.iter().any(|(_, _, p, v)| *p == slug && *v == ver) {
+                            seen_prod.push(('a', vend, slug, ver));
+                        }
                     }
                 }
                 search_from = hit_end;

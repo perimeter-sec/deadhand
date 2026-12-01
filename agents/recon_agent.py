@@ -1291,7 +1291,8 @@ class ReconSuperAgent:
                 r = self.session.get(js_url, timeout=8, verify=False)
                 if r.status_code != 200 or "html" in r.headers.get("Content-Type", "").lower():
                     return
-                content = r.text[:500000]
+                raw_js = r.text or ""
+                content = raw_js if len(raw_js) <= 1500000 else (raw_js[:1000000] + "\n" + raw_js[-65536:])
                 try:
                     (js_cache_dir / f"{url_h}_{safe_jname}").write_text(content, encoding="utf-8", errors="ignore")
                 except Exception:
@@ -1335,6 +1336,22 @@ class ReconSuperAgent:
 
 
 
+
+    def _load_pass_domain_state(self, project_id: int, primary_host: str) -> tuple[list[str], dict[str, str], dict[str, set[int]]]:
+        b_cur = self.db.get_project_bundle(project_id)
+        dom_rows = b_cur.get("domains", [])
+        raw_domains = [
+            d["domain"] for d in dom_rows
+            if (d.get("ip") or (d.get("cname") and not str(d.get("cname", "")).startswith("loopback:")) or d["domain"] == primary_host)
+            and not d["domain"].startswith("localhost.")
+        ]
+        dom_ip_map = {d["domain"]: d.get("ip", "") for d in dom_rows}
+        open_ports_by_ip: dict[str, set[int]] = {}
+        for pt in b_cur.get("ports", []):
+            pip = pt.get("ip") or pt.get("host") or ""
+            if pip:
+                open_ports_by_ip.setdefault(pip, set()).add(int(pt.get("port", 0)))
+        return raw_domains, dom_ip_map, open_ports_by_ip
 
     def run_full_recon(self, project_id: int, selected_tools: list[str] | None, log_fn, recon_mode: str = "full", progress_fn=None):
         def _prog(frac: float, text: str):
@@ -1544,11 +1561,7 @@ class ReconSuperAgent:
                     self._stage1_dns_enum(project_id, primary_host, scope, log_fn, only_unresolved=True)
                     self._stage2_shodan_internetdb(project_id, scope, log_fn)
                     cli_orchestrator.enrich_asn_and_isp_intel(self.db, project_id, log_fn)
-                raw_domains = [
-                    d["domain"] for d in self.db.get_project_bundle(project_id).get("domains", [])
-                    if (d.get("ip") or (d.get("cname") and not str(d.get("cname", "")).startswith("loopback:")) or d["domain"] == primary_host)
-                    and not d["domain"].startswith("localhost.")
-                ]
+                raw_domains, dom_ip_map, open_ports_by_ip = self._load_pass_domain_state(project_id, primary_host)
                 if target_kind == "cidr" and raw_domains and primary_host not in raw_domains:
                     primary_host = raw_domains[0]
                 elif primary_host not in raw_domains and target_kind != "cidr":
@@ -1560,18 +1573,11 @@ class ReconSuperAgent:
 
                 # Phase A: Fast parallel HTTP/HTTPS probe across up to 60 unprobed live subdomains
                 probe_results: dict[str, tuple[str, str]] = {}
-                b_cur = self.db.get_project_bundle(project_id)
-                dom_ip_map = {d["domain"]: d.get("ip", "") for d in b_cur.get("domains", [])}
                 with self._cache_lock:
                     for dm_k, dm_ip in dom_ip_map.items():
                         if dm_ip:
                             self._host_to_ip[dm_k.lower()] = dm_ip
                             register_virtual_host_ip(dm_k, dm_ip)
-                open_ports_by_ip: dict[str, set[int]] = {}
-                for pt in b_cur.get("ports", []):
-                    pip = pt.get("ip") or pt.get("host") or ""
-                    if pip:
-                        open_ports_by_ip.setdefault(pip, set()).add(int(pt.get("port", 0)))
 
                 def _fast_probe_host(dom_item: str):
                     if project_id in self.abort_flags:
@@ -1792,7 +1798,7 @@ class ReconSuperAgent:
         scope = ScopeGuard(proj["in_scope"], proj["out_of_scope"])
         t_info = ScopeGuard.classify_target(target_host)
         target_host = t_info.get("host") or ScopeGuard.extract_host(target_host)
-        explicit_port = t_info.get("port")
+        explicit_port = t_info.get("explicit_port") or t_info.get("port")
         explicit_scheme = t_info.get("scheme") or ""
         ok, reason = scope.is_in_scope(target_host)
         if not ok:

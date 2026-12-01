@@ -9,7 +9,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Ubuntu%20%7C%20Kali%20%7C%20Debian-0ea5e9?style=for-the-badge&logo=linux)](https://github.com/AmaQi701/spectre-recon)
 [![Engine](https://img.shields.io/badge/Native%20Code-Rust%20%2B%20Go%20%2B%20C%2B%2B17%20(%3E73%25)-ef4444?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
 [![AI_Security](https://img.shields.io/badge/AI%20%26%20MCP%20Audit-Ollama%20%7C%20vLLM%20%7C%20Qdrant%20%7C%20MCP-8b5cf6?style=for-the-badge)](https://github.com/AmaQi701/spectre-recon)
-[![GUI](https://img.shields.io/badge/Desktop%20GUI-Native%20GTK3%20%2B%20Cairo-6366f1?style=for-the-badge&logo=gnome)](https://gtk.org/)
+[![GUI](https://img.shields.io/badge/Desktop%20GUI-Native%20WebKit2%20%2B%20GTK3-6366f1?style=for-the-badge&logo=gnome)](https://gtk.org/)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
 </div>
@@ -164,7 +164,7 @@ spectre-cli --doctor # Headless CLI & native kernel health check
 
 ```bash
 sudo apt update
-sudo apt install -y python3 python3-gi gir1.2-gtk-3.0 python3-requests python3-yaml python3-dnspython python3-bs4 g++ rustc golang-go libssl-dev nmap whois dnsutils
+sudo apt install -y python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 python3-requests python3-yaml python3-dnspython python3-bs4 g++ rustc golang-go libssl-dev nmap whois bind9-dnsutils
 
 git clone https://github.com/AmaQi701/spectre-recon.git
 cd spectre-recon

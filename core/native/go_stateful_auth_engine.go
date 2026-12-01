@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -1212,7 +1211,7 @@ func RunStandaloneAuthzEngineGo(req AuthzEngineRequest) AuthzEngineReport {
 }
 
 func RunStandaloneAuthzEngineFromFileGo(jsonPath string) (AuthzEngineReport, error) {
-	raw, err := os.ReadFile(jsonPath)
+	raw, err := readJsonFileOrStdinGo(jsonPath)
 	if err != nil {
 		return AuthzEngineReport{}, err
 	}

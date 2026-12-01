@@ -65,7 +65,7 @@ class TriageAndChainSuperAgent:
             distro_hint = "debian" if "OS Distro Backport" in conf_val else ""
             t_gate = fast_rust_refute_triage_7gate(
                 str(f.get("severity") or "Medium"),
-                str(f.get("cwe_id") or "CWE-200"),
+                str(f.get("cwe") or f.get("cwe_id") or "CWE-200"),
                 str(f.get("asset") or ""),
                 str(f.get("evidence") or ""),
                 str(f.get("remediation") or ""),

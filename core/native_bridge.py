@@ -578,16 +578,17 @@ def fast_epoll_multi_host_probe(
     for idx in range(0, len(clean_ips), 64):
         ip_chunk = clean_ips[idx : idx + 64]
         ips_b = ("\n".join(ip_chunk) + "\n").encode("ascii", errors="ignore")
-        out_cap = max(16384, len(ip_chunk) * len(valid_ports) * 80)
+        out_cap = max(32768, len(ip_chunk) * len(valid_ports) * 320)
         out_buf = ctypes.create_string_buffer(out_cap)
         lib.spectre_epoll_multi_host_probe(
             ips_b, c_ports, len(valid_ports), int(timeout_ms), int(max_concurrency), out_buf, out_cap,
         )
-        for ln in out_buf.value.decode("ascii", errors="ignore").splitlines():
+        raw_out = out_buf.value.decode("ascii", errors="ignore")
+        for ln in raw_out.splitlines():
             parts = ln.rsplit(":", 2)
             if len(parts) == 3:
                 ip_s, p_s, hx_s = parts
-                if p_s.isdigit():
+                if p_s.isdigit() and 1 <= int(p_s) <= 65535 and ip_s in ip_chunk:
                     try:
                         banner_b = bytes.fromhex(hx_s.strip()) if hx_s.strip() else b""
                     except Exception:
@@ -1184,7 +1185,8 @@ def _call_rust_json_fn(sym_name: str, payload: bytes) -> list | dict | None:
     if rlib is None or not hasattr(rlib, sym_name):
         return None
     fn = getattr(rlib, sym_name)
-    for cap in (max(8192, len(payload) * 4), 131072, 524288):
+    cap = max(16384, len(payload) * 4)
+    while cap <= 8388608:
         buf = ctypes.create_string_buffer(cap)
         rc = int(fn(payload, len(payload), buf, cap))
         if rc >= 0:
@@ -1194,6 +1196,7 @@ def _call_rust_json_fn(sym_name: str, payload: bytes) -> list | dict | None:
                 return None
         if rc != -2:
             break
+        cap *= 2
     return None
 
 
@@ -1243,16 +1246,17 @@ def fast_rust_audit_k8s_posture(yaml_text: str) -> list[dict]:
 
 def _call_go_json_mode(flag_name: str, payload_obj: object, timeout_s: float = 15.0) -> list | dict | None:
     import json as _json
-    import tempfile as _tempfile
     gobin = get_go_indexer_bin()
     if gobin is None:
         return None
-    in_pf = Path(_tempfile.gettempdir()) / f"spectre_go_ipc_{os.getpid()}_{threading.get_ident()}.json"
     try:
-        in_pf.write_text(_json.dumps(payload_obj, ensure_ascii=False), encoding="utf-8")
+        payload_s = _json.dumps(payload_obj, ensure_ascii=False)
         proc = subprocess.run(
-            [str(gobin), flag_name, str(in_pf)],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout_s,
+            [str(gobin), flag_name, "-"],
+            input=payload_s,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             return _json.loads(proc.stdout.strip())

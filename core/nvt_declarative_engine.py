@@ -165,6 +165,11 @@ def _is_calibrated_hit(resp: Any, rule: dict[str, Any], cal: tuple[int, int, str
         ct_hdr = str(resp.headers.get("Content-Type") or "").lower()
         if not any(c in ct_hdr for c in ct_any):
             return False
+    hdr_any = [str(x).lower() for x in (rule.get("header_any") or []) if str(x)]
+    if hdr_any:
+        raw_hdrs = "\n".join(f"{k}: {v}" for k, v in (resp.headers or {}).items()).lower()
+        if not any(h in raw_hdrs for h in hdr_any):
+            return False
     low_b = body.lower()
     if any(str(ex).lower() in low_b for ex in (rule.get("exclude_any") or [])):
         return False
@@ -373,6 +378,7 @@ def run_declarative_nvt_catalog(
         return 0
 
     active_rules = [rl for rl in rules if not rl.get("passive_only")]
+    passive_rules = [rl for rl in rules if rl.get("passive_only")]
     rule_by_id = {str(rl.get("id") or ""): rl for rl in active_rules}
     has_proxy = bool(getattr(getattr(http_engine, "session", None), "proxies", None))
     hits_by_rule: dict[str, list[tuple[dict[str, Any], str, int]]] = {}
@@ -380,6 +386,13 @@ def run_declarative_nvt_catalog(
     def _eval_host(item: tuple[str, dict[str, Any]]) -> list[tuple[dict[str, Any], str, int]]:
         base_u, host_kb = item
         local_hits: list[tuple[dict[str, Any], str, int]] = []
+        raw_kb_blob = f"{host_kb.get('http/server', '')} {host_kb.get('http/title', '')} {host_kb.get('tech/stack', '')}".lower()
+        for prl in passive_rules:
+            ok_pg, _ = evaluate_nvt_kb_gate(host_kb, prl)
+            if ok_pg:
+                m_all = [str(x).strip('"').lower() for x in (prl.get("match_all") or []) if str(x)]
+                if m_all and all(tok in raw_kb_blob for tok in m_all):
+                    local_hits.append((prl, base_u, len(raw_kb_blob)))
         go_handled_ids: set[str] = set()
         if not has_proxy and PLUGINS_DIR.is_dir():
             kb_parts = [f"{k}={v}" for k, v in host_kb.items() if isinstance(v, str) and v and ";" not in v]

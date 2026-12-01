@@ -1,6 +1,7 @@
 from collections.abc import Iterable
 import ipaddress
 import re
+import socket
 from urllib.parse import urlparse
 from urllib3.util import parse_url as urllib3_parse_url
 
@@ -31,6 +32,29 @@ class ScopeGuard:
     def __init__(self, in_scope_raw: str | Iterable[str] = "", out_of_scope_raw: str | Iterable[str] = ""):
         self.in_scope = self._parse_rules(in_scope_raw)
         self.out_of_scope = self._parse_rules(out_of_scope_raw)
+        self._resolved_ip_cache: dict[str, list[ipaddress.IPv4Address | ipaddress.IPv6Address]] = {}
+
+    def _resolve_host_ips(self, host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+        h = (host or "").strip().lower()
+        if not h:
+            return []
+        if h in self._resolved_ip_cache:
+            return self._resolved_ip_cache[h]
+        ips: list[ipaddress.IPv4Address | ipaddress.IPv6Address] = []
+        if h == "localhost" or h.endswith(".localhost"):
+            ips.append(ipaddress.ip_address("127.0.0.1"))
+        else:
+            try:
+                for res in socket.getaddrinfo(h, None):
+                    addr_s = str(res[4][0]).split("%")[0]
+                    ip_o = ipaddress.ip_address(addr_s)
+                    if ip_o not in ips:
+                        ips.append(ip_o)
+            except Exception:
+                pass
+        if len(self._resolved_ip_cache) < 2048:
+            self._resolved_ip_cache[h] = ips
+        return ips
 
     @staticmethod
     def _parse_rules(raw_text: str | Iterable[str]) -> list[str]:
@@ -212,6 +236,8 @@ class ScopeGuard:
                 ip_obj = ipaddress.ip_address(host)
                 return ip_obj in rule_net
             except ValueError:
+                if is_out_of_scope:
+                    return any(ip_o.version == rule_net.version and ip_o in rule_net for ip_o in self._resolve_host_ips(host))
                 return False
 
         is_wildcard = raw_rule.startswith("*.") or "://*." in raw_rule or raw_rule.startswith("//*.")

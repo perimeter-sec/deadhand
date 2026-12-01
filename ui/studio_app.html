@@ -360,6 +360,7 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
                 <button class="seg-btn" onclick="setVulnFilter('med_plus',this)">Medium+</button>
                 <button class="seg-btn" onclick="setVulnFilter('confirmed',this)">Confirmed / KEV</button>
               </div>
+              <button class="btn" title="Eski FP topilmalarni tozalab, zanjirlarni qayta hisoblash" onclick="ipc('retriage_project')">Re-Triage &amp; Clean</button>
             </div>
             <div class="scroll-area" id="vuln-table-wrap"></div>
           </div>
@@ -574,6 +575,8 @@ function onSelectProject(val) {
   if (pid && pid !== S.currentProjectId) {
     S.currentProjectId = pid;
     S.selectedHost = ''; S.selectedEp = null; S.selectedFindId = null; S.briefText = '';
+    document.getElementById('cfg-auth-a').value = '';
+    document.getElementById('cfg-auth-b').value = '';
     ipc('select_project', { project_id: pid });
   }
 }
@@ -698,16 +701,16 @@ function renderSurface() {
         const host = hostOfUrl(h.url);
         const waf = h.waf || (domMap[host]||{}).cdn_waf || '';
         const tech = [h.server, ...jarr(h.tech_stack).slice(0,3)].filter(Boolean).join(' · ') || '-';
-        return `<tr class="${S.selectedHost===host?'selected':''}" onclick="selectHost('${esc(host)}')"><td>${statusPill(h.status_code)}</td><td class="mono" style="color:var(--cyan)">${esc(h.url)}</td><td>${esc(h.title||'-')}</td><td>${waf?`<span class="pill pill-warn">${esc(waf)}</span> `:''}${esc(tech)}</td></tr>`;
+        return `<tr class="${S.selectedHost===host?'selected':''}" data-select-host="${esc(host)}"><td>${statusPill(h.status_code)}</td><td class="mono" style="color:var(--cyan)">${esc(h.url)}</td><td>${esc(h.title||'-')}</td><td>${waf?`<span class="pill pill-warn">${esc(waf)}</span> `:''}${esc(tech)}</td></tr>`;
       }).join('') + `</tbody></table>` : '<div class="empty-state">Veb-servislar topilmadi</div>';
   } else if (S.surfTab === 'dns') {
     const rows = (b.domains||[]).filter(d => !q || (d.domain+' '+d.ip+' '+d.cname+' '+d.cdn_waf+' '+d.source).toLowerCase().includes(q));
     wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:34%">Subdomen</th><th style="width:22%">IP Manzil</th><th style="width:16%">WAF / CDN</th><th>CNAME / Manba</th></tr></thead><tbody>` +
-      rows.slice(0,500).map(d => `<tr class="${S.selectedHost===d.domain?'selected':''}" onclick="selectHost('${esc(d.domain)}')"><td class="mono" style="color:#fff">${esc(d.domain)}</td><td class="mono">${esc(d.ip||'-')}</td><td>${d.cdn_waf?`<span class="pill pill-warn">${esc(d.cdn_waf)}</span>`:'<span class="pill pill-ok">Direct</span>'}</td><td>${esc(d.cname||d.source||'-')}</td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Subdomenlar yo‘q</div>';
+      rows.slice(0,500).map(d => `<tr class="${S.selectedHost===d.domain?'selected':''}" data-select-host="${esc(d.domain)}"><td class="mono" style="color:#fff">${esc(d.domain)}</td><td class="mono">${esc(d.ip||'-')}</td><td>${d.cdn_waf?`<span class="pill pill-warn">${esc(d.cdn_waf)}</span>`:'<span class="pill pill-ok">Direct</span>'}</td><td>${esc(d.cname||d.source||'-')}</td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Subdomenlar yo‘q</div>';
   } else {
     const rows = (b.ports||[]).filter(p => !q || (p.host+' '+p.ip+' '+p.port+' '+p.service+' '+p.version).toLowerCase().includes(q));
     wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:34%">Xost / IP</th><th style="width:92px">Port</th><th style="width:18%">Servis</th><th>Versiya / Banner</th></tr></thead><tbody>` +
-      rows.slice(0,500).map(p => `<tr class="${S.selectedHost===(p.host||p.ip)?'selected':''}" onclick="selectHost('${esc(p.host||p.ip)}')"><td class="mono">${esc(p.host||p.ip)}</td><td><span class="pill pill-info">${p.port}/${esc(p.protocol||'tcp')}</span></td><td>${esc(p.service||'-')}</td><td class="mono">${esc(((p.version||'')+' '+(p.banner||'')).trim()||'-')}</td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Ochiq portlar yo‘q</div>';
+      rows.slice(0,500).map(p => `<tr class="${S.selectedHost===(p.host||p.ip)?'selected':''}" data-select-host="${esc(p.host||p.ip)}"><td class="mono">${esc(p.host||p.ip)}</td><td><span class="pill pill-info">${p.port}/${esc(p.protocol||'tcp')}</span></td><td>${esc(p.service||'-')}</td><td class="mono">${esc(((p.version||'')+' '+(p.banner||'')).trim()||'-')}</td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Ochiq portlar yo‘q</div>';
   }
   renderDossier();
 }
@@ -728,7 +731,7 @@ function renderDossier() {
   el.innerHTML = `<div class="insp-card"><div class="insp-sec-lbl">DNS va Infratuzilma</div><div class="kv-grid"><div class="kv-k">Hostname</div><div class="kv-v mono">${esc(dom.domain||host)}</div><div class="kv-k">IP Manzil</div><div class="kv-v mono">${esc(dom.ip||'-')}</div><div class="kv-k">WAF / CDN</div><div class="kv-v">${dom.cdn_waf?`<span class="pill pill-warn">${esc(dom.cdn_waf)}</span>`:'<span class="pill pill-ok">Direct Origin (No WAF)</span>'}</div><div class="kv-k">CNAME / Manba</div><div class="kv-v mono">${esc(dom.cname||dom.source||'-')}</div></div></div>` +
     `<div class="insp-card"><div class="insp-sec-lbl">Ochiq Portlar (${ports.length})</div><div class="chip-wrap">${ports.length?ports.slice(0,24).map(p=>`<span class="pill pill-info">${p.port}/${esc(p.service||'tcp')}</span>`).join(''):'<span style="color:var(--dim);font-size:12px">Aniqlanmadi</span>'}</div></div>` +
     `<div class="insp-card"><div class="insp-sec-lbl">Veb-Ilova va Endpointlar (${eps.length})</div>${https.slice(0,3).map(h=>`<div style="font-size:12px">${statusPill(h.status_code)} <span class="mono" style="color:var(--cyan)">${esc(h.url)}</span> <span style="color:var(--muted)">${esc(h.title||'')}</span></div>`).join('')||'<span style="color:var(--dim);font-size:12px">-</span>'}${eps.length?`<div class="code-box" style="max-height:110px;overflow:auto">${eps.slice(0,12).map(e=>`${esc(e.method||'GET')} ${esc(e.url)}`).join('\n')}</div>`:''}</div>` +
-    `<div class="insp-card"><div class="insp-sec-lbl">Aniqlangan Topilmalar (${finds.length})</div>${finds.length?finds.slice(0,8).map(f=>`<div style="display:flex;gap:6px;align-items:center;font-size:12px;cursor:pointer" onclick="jumpToFinding(${f.id})">${sevPill(f.severity)} <span>${esc(f.title)}</span></div>`).join(''):'<span style="color:var(--emerald);font-size:12px">Faol zaiflik qayd etilmagan</span>'}</div>`;
+    `<div class="insp-card"><div class="insp-sec-lbl">Aniqlangan Topilmalar (${finds.length})</div>${finds.length?finds.slice(0,8).map(f=>`<div style="display:flex;gap:6px;align-items:center;font-size:12px;cursor:pointer" data-jump-find="${parseInt(f.id,10)||0}">${sevPill(f.severity)} <span>${esc(f.title)}</span></div>`).join(''):'<span style="color:var(--emerald);font-size:12px">Faol zaiflik qayd etilmagan</span>'}</div>`;
 }
 
 function setEpTab(t) {
@@ -747,7 +750,7 @@ function renderEndpoints() {
     wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:74px">Method</th><th style="width:48%">Endpoint URL</th><th style="width:24%">Parametrlar</th><th>Kategoriya</th></tr></thead><tbody>` +
       rows.slice(0,500).map((e,i) => {
         const prm = jarr(e.params_json).join(', '), rsk = jarr(e.risk_tags_json).join(', ');
-        return `<tr onclick="pickEndpoint(${i})"><td><span class="pill ${e.method==='GET'?'pill-ok':'pill-warn'}">${esc(e.method||'GET')}</span></td><td class="mono" style="color:var(--cyan)">${esc(e.url)}</td><td class="mono">${esc(prm||'-')}</td><td>${rsk?`<span class="pill pill-crit">${esc(rsk)}</span> `:''}${esc(e.category||e.source||'-')}</td></tr>`;
+        return `<tr data-pick-ep="${i}"><td><span class="pill ${e.method==='GET'?'pill-ok':'pill-warn'}">${esc(e.method||'GET')}</span></td><td class="mono" style="color:var(--cyan)">${esc(e.url)}</td><td class="mono">${esc(prm||'-')}</td><td>${rsk?`<span class="pill pill-crit">${esc(rsk)}</span> `:''}${esc(e.category||e.source||'-')}</td></tr>`;
       }).join('') + `</tbody></table>` : '<div class="empty-state">Endpointlar topilmadi</div>';
     S._filteredEps = rows;
   } else {
@@ -784,6 +787,11 @@ function jumpToFinding(id) {
   switchPage('vulns', document.querySelector('.nav-item[data-page="vulns"]'));
   renderVulns();
 }
+function isConfirmedFinding(f) {
+  if (String(f.title||'').includes('[CONFIRMED]') || f.triage_status === 'Verified') return true;
+  const m = String(f.confidence||'').match(/QoD:\s*(\d+)%/i);
+  return m ? parseInt(m[1], 10) >= 90 : false;
+}
 function renderVulns() {
   const wrap = document.getElementById('vuln-table-wrap'), b = S.bundle; if (!b) return;
   const q = document.getElementById('global-q').value.trim().toLowerCase();
@@ -791,12 +799,12 @@ function renderVulns() {
   rows = rows.filter(f => {
     if (S.vulnFilter==='crit_high' && !['Critical','High'].includes(f.severity)) return false;
     if (S.vulnFilter==='med_plus' && ['Low','Info'].includes(f.severity)) return false;
-    if (S.vulnFilter==='confirmed' && !(String(f.title||'').includes('[CONFIRMED]') || f.triage_status==='Verified' || String(f.confidence||'').includes('9'))) return false;
+    if (S.vulnFilter==='confirmed' && !isConfirmedFinding(f)) return false;
     return !q || (f.severity+' '+f.title+' '+f.cwe+' '+f.asset+' '+f.evidence).toLowerCase().includes(q);
   });
   if (!S.selectedFindId && rows[0]) S.selectedFindId = rows[0].id;
   wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:94px">Daraja</th><th style="width:58px">CVSS</th><th style="width:38%">Zaiflik Nomi</th><th style="width:28%">Nishon (Asset)</th><th>Holat</th></tr></thead><tbody>` +
-    rows.slice(0,500).map(f => `<tr class="${S.selectedFindId===f.id?'selected':''}" onclick="S.selectedFindId=${f.id};renderVulns()"><td>${sevPill(f.severity)}</td><td class="mono" style="font-weight:700">${esc(f.cvss_score)}</td><td style="color:#fff;font-weight:500">${esc(f.title)}</td><td class="mono" style="color:var(--cyan)">${esc(f.asset)}</td><td><span class="pill ${f.triage_status==='Verified'?'pill-ok':f.triage_status==='False-Positive'?'pill-crit':'pill-muted'}">${esc(f.triage_status||'Open')}</span></td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Tanlangan filtrda zaifliklar topilmadi</div>';
+    rows.slice(0,500).map(f => `<tr class="${S.selectedFindId===f.id?'selected':''}" data-select-find="${parseInt(f.id,10)||0}"><td>${sevPill(f.severity)}</td><td class="mono" style="font-weight:700">${esc(f.cvss_score)}</td><td style="color:#fff;font-weight:500">${esc(f.title)}</td><td class="mono" style="color:var(--cyan)">${esc(f.asset)}</td><td><span class="pill ${f.triage_status==='Verified'?'pill-ok':f.triage_status==='False-Positive'?'pill-crit':'pill-muted'}">${esc(f.triage_status||'Open')}</span></td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Tanlangan filtrda zaifliklar topilmadi</div>';
   renderFindingDetail();
 }
 function renderFindingDetail() {
@@ -848,7 +856,7 @@ function renderTopology() {
       const sa = a + ((hi-(arr.length-1)/2)*(0.42/Math.max(1,arr.length))), ox = cx + r2*Math.cos(sa), oy = cy + r2*Math.sin(sa);
       const vul = critSet.has(hn.toLowerCase());
       g += `<line x1="${ix}" y1="${iy}" x2="${ox}" y2="${oy}" stroke="${vul?'rgba(244,63,94,0.65)':'rgba(16,185,129,0.35)'}" stroke-width="1.2"/>`;
-      g += `<circle cx="${ox}" cy="${oy}" r="${vul?6.5:5}" fill="${vul?'#f43f5e':'#10b981'}" style="cursor:pointer" onclick="selectHost('${esc(hn)}');switchPage('surface',document.querySelector('[data-page=surface]'))"/>`;
+      g += `<circle cx="${ox}" cy="${oy}" r="${vul?6.5:5}" fill="${vul?'#f43f5e':'#10b981'}" style="cursor:pointer" data-topo-host="${esc(hn)}"/>`;
       g += `<text x="${ox+10}" y="${oy+4}" fill="#e4e4e7" font-size="10.5" font-family="monospace">${esc(hn.slice(0,26))}</text>`;
     });
     g += `<circle cx="${ix}" cy="${iy}" r="9" fill="#818cf8"/><text x="${ix-26}" y="${iy-12}" fill="#a1a1aa" font-size="10" font-family="monospace">${esc(ip)}</text>`;
@@ -859,7 +867,7 @@ function renderTopology() {
 function renderTools() {
   const wrap = document.getElementById('tools-table-wrap');
   wrap.innerHTML = `<table><thead><tr><th style="width:15%">ID</th><th style="width:11%">Faol</th><th style="width:22%">Arsenal Nomi</th><th style="width:16%">Bosqich</th><th style="width:12%">Holati</th><th>Yo‘l</th></tr></thead><tbody>` +
-    (S.tools||[]).map(t => `<tr onclick="ipc('toggle_tool',{id:'${esc(t.id)}'})"><td class="mono">${esc(t.id)}</td><td>${t.enabled?'<span class="pill pill-ok">ON</span>':'<span class="pill pill-muted">OFF</span>'}</td><td style="font-weight:600;color:#fff">${esc(t.name)}</td><td><span class="pill pill-info">${esc(t.stage)}</span></td><td>${t.installed?'<span class="pill pill-ok">READY</span>':'<span class="pill pill-crit">MISSING</span>'}</td><td class="mono" style="color:var(--muted)">${esc(t.resolved_path||'-')}</td></tr>`).join('') + `</tbody></table>`;
+    (S.tools||[]).map(t => `<tr data-toggle-tool="${esc(t.id)}"><td class="mono">${esc(t.id)}</td><td>${t.enabled?'<span class="pill pill-ok">ON</span>':'<span class="pill pill-muted">OFF</span>'}</td><td style="font-weight:600;color:#fff">${esc(t.name)}</td><td><span class="pill pill-info">${esc(t.stage)}</span></td><td>${t.installed?'<span class="pill pill-ok">READY</span>':'<span class="pill pill-crit">MISSING</span>'}</td><td class="mono" style="color:var(--muted)">${esc(t.resolved_path||'-')}</td></tr>`).join('') + `</tbody></table>`;
 }
 
 function addManualPoc() {
@@ -890,6 +898,20 @@ window.__spectreDispatch = function(ev, data) {
   else if (ev === 'brief') { S.briefText = data.text || ''; renderDossier(); }
 };
 
+document.addEventListener('click', e => {
+  const sh = e.target.closest('[data-select-host]');
+  if (sh) { selectHost(sh.getAttribute('data-select-host') || ''); return; }
+  const th = e.target.closest('[data-topo-host]');
+  if (th) { selectHost(th.getAttribute('data-topo-host') || ''); switchPage('surface', document.querySelector('[data-page=surface]')); return; }
+  const jf = e.target.closest('[data-jump-find]');
+  if (jf) { jumpToFinding(parseInt(jf.getAttribute('data-jump-find') || '0', 10)); return; }
+  const sf = e.target.closest('[data-select-find]');
+  if (sf) { S.selectedFindId = parseInt(sf.getAttribute('data-select-find') || '0', 10); renderVulns(); return; }
+  const pe = e.target.closest('[data-pick-ep]');
+  if (pe) { pickEndpoint(parseInt(pe.getAttribute('data-pick-ep') || '0', 10)); return; }
+  const tt = e.target.closest('[data-toggle-tool]');
+  if (tt) { ipc('toggle_tool', { id: tt.getAttribute('data-toggle-tool') || '' }); return; }
+});
 document.addEventListener('keydown', e => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); document.getElementById('global-q').focus(); }
   if (e.key === 'Escape') { closeModal('modal-new'); closeModal('modal-auth'); }

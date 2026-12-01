@@ -35,12 +35,15 @@ def is_unsafe_redirect_target(url: str, scope: ScopeGuard | None = None) -> bool
     if scope is not None and not scope.is_in_scope(url)[0]:
         return True
     try:
-        ip_obj = ipaddress.ip_address(host)
-        if (ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified):
-            if scope is None or not scope.is_in_scope(host)[0]:
-                return True
+        ip_list = [ipaddress.ip_address(host)]
     except ValueError:
-        pass
+        ip_list = (scope or ScopeGuard("", ""))._resolve_host_ips(host)
+    for ip_obj in ip_list:
+        if ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified:
+            if scope is None or not scope.is_in_scope(str(ip_obj))[0]:
+                return True
+        if scope is not None and any(scope._matches_rule(str(ip_obj), r, is_out_of_scope=True) for r in scope.out_of_scope):
+            return True
     return False
 
 

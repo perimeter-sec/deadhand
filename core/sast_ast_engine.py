@@ -130,7 +130,8 @@ def analyze_python_ast_taint(src_text: str) -> tuple[list[dict[str, Any]], set[i
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             is_priv_helper = node.name.startswith("_") and not node.decorator_list
-            arg_names = set() if is_priv_helper else {a.arg for a in node.args.args if a.arg not in _SAFE_INFRA_PARAMS}
+            all_fn_args = list(node.args.args) + list(node.args.kwonlyargs)
+            arg_names = set() if is_priv_helper else {a.arg for a in all_fn_args if a.arg not in _SAFE_INFRA_PARAMS}
             scopes.append((node.body, arg_names))
 
     for stmts, init_taint in scopes:
@@ -149,6 +150,22 @@ def analyze_python_ast_taint(src_text: str) -> tuple[list[dict[str, Any]], set[i
                                 sql_tainted.add(tgt.id)
                             if is_gen_t:
                                 tainted.add(tgt.id)
+                elif isinstance(sub, ast.AnnAssign) and sub.value is not None and isinstance(sub.target, ast.Name):
+                    val = sub.value
+                    is_sql_t = _expr_is_formatted_sql(val, tainted)
+                    is_gen_t = is_sql_t or _expr_uses_names(val, tainted) or _expr_is_external_source(val)
+                    if is_sql_t:
+                        sql_tainted.add(sub.target.id)
+                    if is_gen_t:
+                        tainted.add(sub.target.id)
+                elif isinstance(sub, ast.AugAssign) and isinstance(sub.target, ast.Name):
+                    val = sub.value
+                    is_sql_t = _expr_is_formatted_sql(val, tainted) or (sub.target.id in sql_tainted and (_expr_uses_names(val, tainted) or _expr_is_external_source(val)))
+                    is_gen_t = is_sql_t or _expr_uses_names(val, tainted) or _expr_is_external_source(val)
+                    if is_sql_t:
+                        sql_tainted.add(sub.target.id)
+                    if is_gen_t:
+                        tainted.add(sub.target.id)
 
                 elif isinstance(sub, ast.Call):
                     fn_s = ast.unparse(sub.func) if hasattr(ast, "unparse") else ""
@@ -158,46 +175,58 @@ def analyze_python_ast_taint(src_text: str) -> tuple[list[dict[str, Any]], set[i
                         safe_sql_lines.add(sub.lineno)
                         continue
 
-                    if attr_nm in ("execute", "raw") and sub.args and isinstance(sub.args[0], ast.Name) and sub.args[0].id in sql_tainted:
-                        key = (sub.lineno, "CWE-89")
-                        if key not in seen_lines:
-                            seen_lines.add(key)
-                            findings.append({
-                                "lineno": sub.lineno,
-                                "title": "Potential SQL Injection (AST Multi-Line Data-Flow)",
-                                "category": "Injection (SAST)", "severity": "High", "cvss": 8.6,
-                                "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
-                                "cwe": "CWE-89", "owasp": "A03:2021 - Injection",
-                                "remediation": "Parametrlangan so'rovlar (`cursor.execute(sql, (param,))`) ishlating.",
-                            })
+                    if attr_nm in ("execute", "raw") and sub.args:
+                        arg0 = sub.args[0]
+                        if (isinstance(arg0, ast.Name) and arg0.id in sql_tainted) or _expr_is_formatted_sql(arg0, tainted):
+                            key = (sub.lineno, "CWE-89")
+                            if key not in seen_lines:
+                                seen_lines.add(key)
+                                findings.append({
+                                    "lineno": sub.lineno,
+                                    "title": "Potential SQL Injection (AST Multi-Line Data-Flow)",
+                                    "category": "Injection (SAST)", "severity": "High", "cvss": 8.6,
+                                    "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
+                                    "cwe": "CWE-89", "owasp": "A03:2021 - Injection",
+                                    "remediation": "Parametrlangan so'rovlar (`cursor.execute(sql, (param,))`) ishlating.",
+                                })
 
                     if (fn_s == "os.system" or (fn_s.startswith("subprocess.") and any(kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True for kw in sub.keywords))):
-                        if sub.args and isinstance(sub.args[0], ast.Name) and sub.args[0].id in tainted:
-                            key = (sub.lineno, "CWE-78")
-                            if key not in seen_lines:
-                                seen_lines.add(key)
-                                findings.append({
-                                    "lineno": sub.lineno,
-                                    "title": "Potential OS Command Injection Sink (AST Multi-Line Data-Flow)",
-                                    "category": "RCE / Command Injection (SAST)", "severity": "Critical", "cvss": 9.8,
-                                    "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
-                                    "cwe": "CWE-78", "owasp": "A03:2021 - Injection",
-                                    "remediation": "`shell=True` o'rniga argumentlar massivini ishlating.",
-                                })
+                        if sub.args:
+                            arg0 = sub.args[0]
+                            is_t_cmd = (isinstance(arg0, ast.Name) and arg0.id in tainted) or (
+                                not isinstance(arg0, ast.Constant) and (_expr_uses_names(arg0, tainted) or _expr_is_external_source(arg0))
+                            )
+                            if is_t_cmd:
+                                key = (sub.lineno, "CWE-78")
+                                if key not in seen_lines:
+                                    seen_lines.add(key)
+                                    findings.append({
+                                        "lineno": sub.lineno,
+                                        "title": "Potential OS Command Injection Sink (AST Multi-Line Data-Flow)",
+                                        "category": "RCE / Command Injection (SAST)", "severity": "Critical", "cvss": 9.8,
+                                        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                                        "cwe": "CWE-78", "owasp": "A03:2021 - Injection",
+                                        "remediation": "`shell=True` o'rniga argumentlar massivini ishlating.",
+                                    })
 
                     if fn_s in ("requests.get", "requests.post", "requests.request", "urllib.request.urlopen"):
-                        if sub.args and isinstance(sub.args[0], ast.Name) and sub.args[0].id in tainted:
-                            key = (sub.lineno, "CWE-918")
-                            if key not in seen_lines:
-                                seen_lines.add(key)
-                                findings.append({
-                                    "lineno": sub.lineno,
-                                    "title": "Potential Server-Side Request Forgery (SSRF) Sink",
-                                    "category": "SSRF (SAST)", "severity": "High", "cvss": 8.2,
-                                    "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:L/A:N",
-                                    "cwe": "CWE-918", "owasp": "A10:2021 - Server-Side Request Forgery",
-                                    "remediation": "Chiquvchi URL manzillarini allowlist bilan tekshiring.",
-                                })
+                        if sub.args:
+                            arg0 = sub.args[0]
+                            is_t_url = (isinstance(arg0, ast.Name) and arg0.id in tainted) or (
+                                not isinstance(arg0, ast.Constant) and (_expr_uses_names(arg0, tainted) or _expr_is_external_source(arg0))
+                            )
+                            if is_t_url:
+                                key = (sub.lineno, "CWE-918")
+                                if key not in seen_lines:
+                                    seen_lines.add(key)
+                                    findings.append({
+                                        "lineno": sub.lineno,
+                                        "title": "Potential Server-Side Request Forgery (SSRF) Sink",
+                                        "category": "SSRF (SAST)", "severity": "High", "cvss": 8.2,
+                                        "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:L/A:N",
+                                        "cwe": "CWE-918", "owasp": "A10:2021 - Server-Side Request Forgery",
+                                        "remediation": "Chiquvchi URL manzillarini allowlist bilan tekshiring.",
+                                    })
 
     return findings, safe_sql_lines
 

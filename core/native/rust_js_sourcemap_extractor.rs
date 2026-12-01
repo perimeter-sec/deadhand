@@ -986,22 +986,24 @@ fn extract_pnpm_packages_from_path(raw_path: &str, pkgs: &mut BTreeSet<(String, 
         let mut rest = norm.as_str();
         while let Some(pos) = rest.find(marker) {
             rest = &rest[pos + marker.len()..];
-            if let Some(at_idx) = rest[1..].find('@').map(|x| x + 1) {
-                let pkg_part = rest[..at_idx].trim_matches('/');
-                let after_at = &rest[at_idx + 1..];
-                let ver_end = after_at
-                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_'))
-                    .unwrap_or(after_at.len());
-                let ver_part = &after_at[..ver_end];
-                let valid_ver = ver_part.len() >= 5
-                    && ver_part.as_bytes()[0].is_ascii_digit()
-                    && ver_part.contains('.');
-                let valid_pkg = !pkg_part.is_empty()
-                    && pkg_part.len() <= 80
-                    && pkg_part.split('/').count() <= 2
-                    && pkg_part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'/' | b'.' | b'_' | b'-'));
-                if valid_pkg && valid_ver {
-                    pkgs.insert((pkg_part.to_ascii_lowercase(), ver_part.to_string()));
+            if rest.len() > 1 {
+                if let Some(at_idx) = rest[1..].find('@').map(|x| x + 1) {
+                    let pkg_part = rest[..at_idx].trim_matches('/');
+                    let after_at = &rest[at_idx + 1..];
+                    let ver_end = after_at
+                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_'))
+                        .unwrap_or(after_at.len());
+                    let ver_part = &after_at[..ver_end];
+                    let valid_ver = ver_part.len() >= 5
+                        && ver_part.as_bytes()[0].is_ascii_digit()
+                        && ver_part.contains('.');
+                    let valid_pkg = !pkg_part.is_empty()
+                        && pkg_part.len() <= 80
+                        && pkg_part.split('/').count() <= 2
+                        && pkg_part.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'@' | b'/' | b'.' | b'_' | b'-'));
+                    if valid_pkg && valid_ver {
+                        pkgs.insert((pkg_part.to_ascii_lowercase(), ver_part.to_string()));
+                    }
                 }
             }
         }

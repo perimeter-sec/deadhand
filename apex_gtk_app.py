@@ -159,6 +159,8 @@ class ApexNativeWindow(Gtk.Window):
             pid = int(msg.get("project_id") or 0)
             if pid > 0:
                 self.current_project_id = pid
+                self._auth_a = ""
+                self._auth_b = ""
                 self._last_data_sig = None
                 self.load_bundle()
         elif act == "delete_project":
@@ -195,6 +197,13 @@ class ApexNativeWindow(Gtk.Window):
             self.on_copy_reproducer(None, finding_id=int(msg.get("finding_id") or 0))
         elif act == "set_triage":
             self.on_set_triage(str(msg.get("status") or "Verified"), finding_id=int(msg.get("finding_id") or 0))
+        elif act == "retriage_project":
+            if self.current_project_id:
+                stats = self.db.retriage_and_clean_project(self.current_project_id)
+                self.triage_agent.run_triage_and_chaining(self.current_project_id, self.log_msg)
+                self._last_data_sig = None
+                self.load_bundle()
+                self.log_msg(f"[RE-TRIAGE] Loyiha #{self.current_project_id} tozalandi: {stats}")
         elif act == "generate_report":
             self.on_generate_report(None)
         elif act == "export_artifacts":

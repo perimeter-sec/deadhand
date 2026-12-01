@@ -434,7 +434,8 @@ def build_custom_wordlist_and_params(db, project_id: int, apex_domain: str, log_
         for p in json.loads(j.get("params_json") or "[]"):
             params.add(p)
 
-    w_dir = Path(__file__).resolve().parent.parent / "workspaces"
+    from core.models import resolve_writable_runtime_dir
+    w_dir = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent) / "workspaces"
     w_dir.mkdir(parents=True, exist_ok=True)
     w_path = w_dir / f"project_{project_id}_custom_wordlist.txt"
     combined = sorted(words | params)

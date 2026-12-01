@@ -164,13 +164,16 @@ class DatabaseManager:
         self.db_path = Path(db_path) if db_path else default_db
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._bundle_cache: dict[int, tuple[tuple[int, int], dict]] = {}
+        self._data_rev = 0
+        self._read_local = threading.local()
+        self._bundle_cache: dict[int, tuple[int, dict]] = {}
         self._conn = sqlite3.connect(str(self.db_path), timeout=60, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA synchronous=NORMAL;")
         self._conn.execute("PRAGMA busy_timeout=30000;")
         self._conn.execute("PRAGMA temp_store=MEMORY;")
+        self._conn.execute("PRAGMA foreign_keys=ON;")
         with self._lock:
             self._conn.executescript(SCHEMA_SQL)
             existing_cols = {
@@ -182,12 +185,26 @@ class DatabaseManager:
                 self._conn.execute("ALTER TABLE projects ADD COLUMN checkpoint_json TEXT DEFAULT '{}'")
             self._conn.commit()
 
+    def _get_read_conn(self) -> sqlite3.Connection:
+        if str(self.db_path) == ":memory:":
+            return self._conn
+        rc = getattr(self._read_local, "conn", None)
+        if rc is None:
+            rc = sqlite3.connect(str(self.db_path), timeout=60, check_same_thread=False)
+            rc.row_factory = sqlite3.Row
+            rc.execute("PRAGMA query_only=ON;")
+            rc.execute("PRAGMA busy_timeout=30000;")
+            self._read_local.conn = rc
+        return rc
+
     @contextlib.contextmanager
-    def _get_conn(self):
+    def _get_conn(self, bump_rev: bool = True):
         with self._lock:
             try:
                 yield self._conn
                 self._conn.commit()
+                if bump_rev:
+                    self._data_rev += 1
             except Exception:
                 self._conn.rollback()
                 raise
@@ -328,8 +345,14 @@ class DatabaseManager:
                 mapped_v4 = getattr(ip_obj, "ipv4_mapped", None)
                 check_obj = mapped_v4 or ip_obj
                 if check_obj.is_loopback or check_obj.is_unspecified or check_obj.is_link_local:
-                    cname = cname or f"loopback:{ip}"
-                    ip = ""
+                    is_explicit_local = (
+                        domain in ("127.0.0.1", "::1", "localhost")
+                        or domain.endswith((".local", ".localhost", ".test", ".htb", ".corp", ".internal"))
+                        or source in ("primary_target", "apex_domain", "manual", "test")
+                    )
+                    if not is_explicit_local:
+                        cname = cname or f"loopback:{ip}"
+                        ip = ""
             except ValueError:
                 ip = ""
         merged_recs = dict(records or {})
@@ -430,6 +453,19 @@ class DatabaseManager:
     def upsert_endpoint(self, project_id: int, url: str, method: str = "GET", params: list | None = None, category: str = "general", risk_tags: list | None = None, status_code: int = 0, source: str = "crawler"):
         if not url:
             return
+        import urllib.parse as _up
+        raw_u = str(url).strip()
+        q_params: list[str] = []
+        if "?" in raw_u and raw_u.startswith(("http://", "https://")):
+            try:
+                pu = _up.urlsplit(raw_u)
+                for qk, _ in _up.parse_qsl(pu.query, keep_blank_values=True):
+                    qk_c = qk.strip()
+                    if qk_c and len(qk_c) <= 64 and qk_c not in q_params:
+                        q_params.append(qk_c)
+                url = _up.urlunsplit((pu.scheme, pu.netloc, pu.path or "/", "", ""))
+            except Exception:
+                url = raw_u
         with self._lock, self._get_conn() as conn:
             proj_sc = conn.execute("SELECT in_scope, out_of_scope FROM projects WHERE id = ?", (project_id,)).fetchone()
             if proj_sc and str(proj_sc["in_scope"] or "").strip():
@@ -438,7 +474,7 @@ class DatabaseManager:
                 if not sg.is_in_scope(str(url))[0]:
                     return
             m_up = method.upper()
-            merged_params = [str(x) for x in (params or []) if x]
+            merged_params = list(dict.fromkeys([str(x) for x in (list(params or []) + q_params) if x]))
             merged_tags = [str(x) for x in (risk_tags or []) if x]
             if merged_params or merged_tags:
                 existing = conn.execute(
@@ -536,7 +572,7 @@ class DatabaseManager:
             )
 
     def log_task(self, project_id: int, agent: str, tool: str, status: str, command: str = "", summary: str = ""):
-        with self._lock, self._get_conn() as conn:
+        with self._lock, self._get_conn(bump_rev=(agent == "SPECTRE-Intel")) as conn:
             conn.execute(
                 "INSERT INTO task_logs (project_id, agent, tool, status, command, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (project_id, agent, tool, status, command, summary, self.now()),
@@ -546,24 +582,66 @@ class DatabaseManager:
         with self._lock, self._get_conn() as conn:
             conn.execute("UPDATE findings SET triage_status = ? WHERE id = ?", (triage_status, int(finding_id)))
 
+    def retriage_and_clean_project(self, project_id: int) -> dict[str, int]:
+        removed_findings = 0
+        removed_endpoints = 0
+        normalized_agents = 0
+        with self._lock, self._get_conn() as conn:
+            f_rows = conn.execute("SELECT id, agent, title, category, asset, evidence FROM findings WHERE project_id = ?", (project_id,)).fetchall()
+            for r in f_rows:
+                fid = int(r["id"])
+                title = str(r["title"] or "")
+                asset = str(r["asset"] or "")
+                evid = str(r["evidence"] or "")
+                ag = str(r["agent"] or "")
+                cat = str(r["category"] or "")
+                is_cache_fp = "Gitleaks Secret Leak" in title and (asset.endswith(".cache") or "data-cf-beacon" in evid or "<html" in evid.lower())
+                is_cf_cookie_fp = title.startswith("Insecure Cookie Flags (") and any(
+                    title.lower().startswith(f"insecure cookie flags ({p}")
+                    for p in ("cf_", "__cf_", "_cf", "_ddg", "__ddg", "_ga", "_gid", "_ym_", "xsrf-token", "csrftoken", "_csrf")
+                )
+                if is_cache_fp or is_cf_cookie_fp:
+                    conn.execute("DELETE FROM findings WHERE id = ?", (fid,))
+                    removed_findings += 1
+                    continue
+                if ag.startswith(("Agent-1", "Agent-2", "Agent-3")):
+                    new_ag = (
+                        "SPECTRE-SAST" if "SAST" in cat or "SAST" in ag else
+                        "SPECTRE-SCA" if "SCA" in cat or "Supply" in cat else
+                        "SPECTRE-IaC" if "IaC" in cat or "Container" in cat else
+                        "SPECTRE-Socket-NVT" if "Socket" in ag or "Database" in cat or ":22" in asset else
+                        "SPECTRE-Web"
+                    )
+                    conn.execute("UPDATE findings SET agent = ? WHERE id = ?", (new_ag, fid))
+                    normalized_agents += 1
+            ep_rows = conn.execute("SELECT id, url FROM endpoints WHERE project_id = ?", (project_id,)).fetchall()
+            for er in ep_rows:
+                eu = str(er["url"] or "")
+                if "/cdn-cgi/" in eu or "%5c" in eu.lower():
+                    conn.execute("DELETE FROM endpoints WHERE id = ?", (int(er["id"]),))
+                    removed_endpoints += 1
+            conn.execute("DELETE FROM bug_chains WHERE project_id = ?", (project_id,))
+        return {"removed_findings": removed_findings, "removed_endpoints": removed_endpoints, "normalized_agents": normalized_agents}
+
 
     def get_project_bundle(self, project_id: int) -> dict:
         with self._lock:
             row_dv = self._conn.execute("PRAGMA data_version").fetchone()
             data_ver = int(row_dv[0]) if row_dv else 0
-            cache_sig = (self._conn.total_changes, data_ver)
+            cache_sig = (self._data_rev, data_ver)
             cached = self._bundle_cache.get(project_id)
             if cached is not None and cached[0] == cache_sig:
                 return copy.deepcopy(cached[1])
-            proj = self._conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
-            domains = [dict(r) for r in self._conn.execute("SELECT * FROM domains WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
-            ports = [dict(r) for r in self._conn.execute("SELECT * FROM ports WHERE project_id = ? ORDER BY port ASC", (project_id,)).fetchall()]
-            http_svcs = [dict(r) for r in self._conn.execute("SELECT * FROM http_services WHERE project_id = ? ORDER BY priority_score DESC, id DESC", (project_id,)).fetchall()]
-            endpoints = [dict(r) for r in self._conn.execute("SELECT * FROM endpoints WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
-            js_assets = [dict(r) for r in self._conn.execute("SELECT * FROM js_assets WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
-            findings = [dict(r) for r in self._conn.execute("SELECT * FROM findings WHERE project_id = ? ORDER BY cvss_score DESC, id DESC", (project_id,)).fetchall()]
-            chains = [dict(r) for r in self._conn.execute("SELECT * FROM bug_chains WHERE project_id = ? ORDER BY cvss_score DESC", (project_id,)).fetchall()]
-            logs = [dict(r) for r in self._conn.execute("SELECT * FROM task_logs WHERE project_id = ? ORDER BY id DESC LIMIT 250", (project_id,)).fetchall()]
+            rconn = self._get_read_conn()
+            proj = rconn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+            domains = [dict(r) for r in rconn.execute("SELECT * FROM domains WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
+            ports = [dict(r) for r in rconn.execute("SELECT * FROM ports WHERE project_id = ? ORDER BY port ASC", (project_id,)).fetchall()]
+            http_svcs = [dict(r) for r in rconn.execute("SELECT * FROM http_services WHERE project_id = ? ORDER BY priority_score DESC, id DESC", (project_id,)).fetchall()]
+            endpoints = [dict(r) for r in rconn.execute("SELECT * FROM endpoints WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
+            js_assets = [dict(r) for r in rconn.execute("SELECT * FROM js_assets WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
+            findings = [dict(r) for r in rconn.execute("SELECT * FROM findings WHERE project_id = ? ORDER BY cvss_score DESC, id DESC", (project_id,)).fetchall()]
+            chains = [dict(r) for r in rconn.execute("SELECT * FROM bug_chains WHERE project_id = ? ORDER BY cvss_score DESC", (project_id,)).fetchall()]
+            logs = [dict(r) for r in rconn.execute("SELECT * FROM task_logs WHERE project_id = ? ORDER BY id DESC LIMIT 250", (project_id,)).fetchall()]
             res = {
                 "project": dict(proj) if proj else {},
                 "domains": domains,

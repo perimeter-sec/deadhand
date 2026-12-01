@@ -39,4 +39,5 @@ jobs:
           python3 spectre_cli.py --doctor
           python3 spectre_cli.py --benchmark
           python3 tests/test_integrity_gate.py
+          python3 tests/test_audit_remediation_suite.py
           python3 tests/test_local_benchmark.py

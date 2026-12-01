@@ -17,7 +17,7 @@ import requests
 
 from core.advisory_kb import version_in_range
 from core.http_engine import get_project_js_cache_dir
-from core.models import walk_safe_repo_files
+from core.models import resolve_writable_runtime_dir, walk_safe_repo_files
 from core.native_bridge import (
     fast_rust_lookup_cve,
     fast_rust_sast_polyglot,
@@ -27,7 +27,8 @@ from core.plugin_runner import QoD
 from core.threat_intel_pack import query_offline_sca_advisories
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-OSV_CACHE_PATH = ROOT_DIR / "workspaces" / "osv_advisory_cache.json"
+RUNTIME_DIR = resolve_writable_runtime_dir(ROOT_DIR)
+OSV_CACHE_PATH = RUNTIME_DIR / "workspaces" / "osv_advisory_cache.json"
 OSV_BATCH_URL = "https://api.osv.dev/v1/querybatch"
 
 OFFLINE_SCA_RULES: tuple[dict[str, Any], ...] = tuple(json.loads((ROOT_DIR / "config" / "sca_catalog.json").read_text(encoding="utf-8"))["offline_sca_rules"])
@@ -161,14 +162,15 @@ def parse_manifest_dependencies(filename: str, content: str) -> list[tuple[str, 
     """Extracts `(ecosystem, package_name, clean_version)` tuples from 14 manifest & lockfile formats."""
     fname = filename.lower().split("/")[-1]
     deps: list[tuple[str, str, str]] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str, str]] = set()
 
     def _add(eco: str, pkg: str, ver: str) -> None:
         pk = pkg.strip()
         pk_k = pk.lower() if eco in ("PyPI", "npm", "RubyGems", "crates.io", "NuGet", "Pub", "Hex") else pk
-        if pk and ver and (eco, pk_k) not in seen:
-            seen.add((eco, pk_k))
-            deps.append((eco, pk, ver))
+        v_clean = ver.strip()
+        if pk and v_clean and (eco, pk_k, v_clean) not in seen:
+            seen.add((eco, pk_k, v_clean))
+            deps.append((eco, pk, v_clean))
 
     if fname in ("package.json", "composer.json"):
         eco = "npm" if fname == "package.json" else "Packagist"
@@ -189,9 +191,18 @@ def parse_manifest_dependencies(filename: str, content: str) -> list[tuple[str, 
     elif fname in ("requirements.txt", "pyproject.toml"):
         for ln in content.splitlines():
             s = ln.split("#", 1)[0].strip().strip('"\',')
-            m = re.match(r"^([a-zA-Z0-9._\-]+)\s*(?:==|~=)\s*(\d+\.\d+(?:\.\d+)?)", s)
+            if not s or s.lower().startswith(("python ", "python=")):
+                continue
+            m = re.match(r"^([a-zA-Z0-9._\-]+)(?:\[[a-zA-Z0-9,._\-\s]+\])?\s*(?:==|~=)\s*(\d+\.\d+(?:\.\d+)?)", s)
             if m:
                 _add("PyPI", m.group(1).lower(), m.group(2))
+                continue
+            mp = re.match(
+                r'^([a-zA-Z0-9._\-]+)\s*=\s*(?:["\'][\^~>=<]*(\d+\.\d+(?:\.\d+)?)|\{[^}]*version\s*=\s*["\'][\^~>=<]*(\d+\.\d+(?:\.\d+)?))',
+                s,
+            )
+            if mp and mp.group(1).lower() not in ("python", "version", "target-version"):
+                _add("PyPI", mp.group(1).lower(), mp.group(2) or mp.group(3))
     elif fname == "go.mod":
         for m in re.finditer(r"^\s*([a-zA-Z0-9./_\-]+\.[a-zA-Z0-9./_\-]+)\s+v(\d+\.\d+\.\d+)", content, re.M):
             _add("Go", m.group(1), m.group(2))
@@ -254,7 +265,7 @@ def match_dependencies_advisories(
 
     if allow_online_osv:
         cache = _load_osv_cache()
-        uncached = [(e, p, v) for e, p, v in deps[:60] if (e, p, v) not in hits_map and f"{e}:{p}:{v}" not in cache]
+        uncached = [(e, p, v) for e, p, v in deps[:250] if (e, p, v) not in hits_map and f"{e}:{p}:{v}" not in cache]
         if uncached:
             try:
                 q_list = [{"package": {"name": p, "ecosystem": e}, "version": v} for e, p, v in uncached]
@@ -268,7 +279,7 @@ def match_dependencies_advisories(
                     OSV_CACHE_PATH.write_text(json.dumps(cache), encoding="utf-8")
             except Exception:
                 pass
-        for eco, pkg, ver in deps[:60]:
+        for eco, pkg, ver in deps[:250]:
             cached_ids = cache.get(f"{eco}:{pkg}:{ver}") or []
             if cached_ids:
                 cur = hits_map.get((eco, pkg, ver))
@@ -277,9 +288,17 @@ def match_dependencies_advisories(
                         if cid not in cur["cves"]:
                             cur["cves"].append(cid)
                 else:
+                    best_cvss = 7.5
+                    best_sev = "High"
+                    for cid in cached_ids[:3]:
+                        meta = fast_rust_lookup_cve(str(cid).upper())
+                        if isinstance(meta, dict) and float(meta.get("cvss") or 0) > 0:
+                            best_cvss = float(meta["cvss"])
+                            best_sev = str(meta.get("severity") or "High")
+                            break
                     hits_map[(eco, pkg, ver)] = {
                         "eco": eco, "pkg": pkg, "ver": ver, "cves": list(cached_ids[:3]),
-                        "sev": "High", "cvss": 7.5,
+                        "sev": best_sev, "cvss": best_cvss,
                     }
     for item in hits_map.values():
         item["kev"] = bool(item.get("kev")) or any(

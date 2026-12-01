@@ -109,6 +109,8 @@ def _extract_with_local_context(raw_text: str) -> list[tuple[str, str, str]]:
             if prod == "mysql" and has_mariadb:
                 continue
             for m in pat.finditer(seg_s):
+                if m.start() > 0 and seg_s[m.start() - 1] in ("-", "_") and not seg_s[: m.start()].lower().endswith("ssh-2.0-"):
+                    continue
                 raw_v = m.group(1)
                 ver = raw_v.split(":", 1)[1] if ":" in raw_v and raw_v.split(":", 1)[0].isdigit() else raw_v
                 pair = (prod, ver)

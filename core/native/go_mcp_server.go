@@ -141,8 +141,14 @@ func handleMcpToolCallGo(params mcpCallParams, intelHint string) (any, *mcpError
 		targetP := strings.TrimSpace(intelHint)
 		if argP, ok := params.Arguments["path"].(string); ok && strings.TrimSpace(argP) != "" {
 			cleanA := filepath.Clean(strings.TrimSpace(argP))
-			if !strings.Contains(cleanA, "..") {
-				targetP = cleanA
+			baseDir := filepath.Dir(targetP)
+			if baseDir == "" || baseDir == "." {
+				baseDir = "intel"
+			}
+			candP := filepath.Join(baseDir, filepath.Base(cleanA))
+			ext := strings.ToLower(filepath.Ext(candP))
+			if !strings.Contains(cleanA, "..") && !filepath.IsAbs(cleanA) && (ext == ".db" || ext == ".tsv" || ext == ".json") {
+				targetP = candP
 			}
 		}
 		ver := verifyFeedManifestSha256Go(targetP)

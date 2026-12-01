@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -93,6 +92,7 @@ var (
 	reWebInlineEpGo    = regexp.MustCompile(`["'` + "`" + `]((?:/api/v\d+/|/api/|/v1/|/v2/|/v3/|/graphql|/auth/|/admin/|/internal/)[a-zA-Z0-9_\-/.?=&{}]+)["'` + "`" + `]`)
 	reWebNextDataGo    = regexp.MustCompile(`(?is)<script[^>]+id=["']__NEXT_DATA__["'][^>]*>(.*?)</script>`)
 	reWebSitemapLocGo  = regexp.MustCompile(`(?is)<loc>\s*([^<\s]+)\s*</loc>`)
+	reWebHtmxAttrGo    = regexp.MustCompile(`(?is)\bhx-(get|post|put|delete|patch)\s*=\s*(?:["']([^"'<>]{1,400})["']|([^\s"'<>]+))`)
 )
 
 func structuralHashWebBfsGo(data []byte) uint64 {
@@ -695,9 +695,24 @@ func (st *webBfsState) extractHTMLSurface(pageURL string, htmlBytes []byte) []st
 	if len(htmlBytes) == 0 {
 		return sameOriginLinks
 	}
+	sniff := htmlBytes
+	if len(sniff) > 512 {
+		sniff = sniff[:512]
+	}
+	sType := strings.ToLower(http.DetectContentType(sniff))
+	if strings.HasPrefix(sType, "image/") || strings.HasPrefix(sType, "audio/") ||
+		strings.HasPrefix(sType, "video/") || strings.HasPrefix(sType, "font/") ||
+		sType == "application/octet-stream" || sType == "application/zip" || sType == "application/pdf" {
+		return sameOriginLinks
+	}
 	win := htmlBytes
 	if len(win) > 120000 {
 		win = win[:120000]
+	}
+	for _, hm := range reWebHtmxAttrGo.FindAllSubmatch(win, 60) {
+		hVerb := strings.ToUpper(string(hm[1]))
+		hPath := pickAttrSubmatchGo(hm, 2, 3)
+		st.recordDiscoveredURL(hPath, pageURL, hVerb, "go_htmx_attr", nil, 0, false)
 	}
 
 	for _, m := range reWebHrefGo.FindAllSubmatch(win, 250) {
@@ -1389,7 +1404,7 @@ func RunStandaloneWebBfsCrawlerGo(req *WebBfsCrawlRequest) (*WebBfsCrawlReport, 
 }
 
 func RunStandaloneWebBfsCrawlerFromFileGo(jsonPath string) (*WebBfsCrawlReport, error) {
-	raw, err := os.ReadFile(jsonPath)
+	raw, err := readJsonFileOrStdinGo(jsonPath)
 	if err != nil {
 		return nil, err
 	}

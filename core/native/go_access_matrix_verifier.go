@@ -5,7 +5,6 @@ package main
 
 import (
 	"encoding/json"
-	"os"
 	"strings"
 )
 
@@ -397,7 +396,7 @@ func EvaluateAccessMatrixGo(probes []AccessMatrixProbe) []AccessMatrixFinding {
 }
 
 func RunAccessMatrixFromFileGo(jsonPath string) ([]AccessMatrixFinding, error) {
-	raw, err := os.ReadFile(jsonPath)
+	raw, err := readJsonFileOrStdinGo(jsonPath)
 	if err != nil {
 		return nil, err
 	}

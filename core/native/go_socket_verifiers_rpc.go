@@ -387,7 +387,8 @@ func ProbePortsConcurrentGo(host string, dispHost string, specs []SocketProbeSpe
 			if isNonSimultPortGo(s.LogicalPort) {
 				nonSimultMu.Unlock()
 			}
-			rtt.record(elapsed, r != nil)
+			hostAlive := r != nil || elapsed < float64(effTms)*0.85
+			rtt.record(elapsed, hostAlive)
 			if r != nil {
 				mu.Lock()
 				out = append(out, *r)

@@ -246,7 +246,9 @@
       "path": "/?query=SELECT%20version()",
       "status": 200,
       "tech_any": ["clickhouse", ":8123"],
-      "match_all": ["2"],
+      "header_any": ["x-clickhouse-format", "x-clickhouse-summary", "x-clickhouse-query-id", "clickhouse"],
+      "match_all": ["."],
+      "match_any": ["20.", "21.", "22.", "23.", "24.", "25.", "26."],
       "content_type_any": ["text/plain", "tab-separated"],
       "exclude_any": ["<html", "authentication failed", "code: 516"],
       "remediation": "ClickHouse `users.xml` da parol o'rnating va 8123-portni yoping."
