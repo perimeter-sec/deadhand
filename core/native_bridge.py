@@ -1265,6 +1265,56 @@ def _call_go_json_mode(flag_name: str, payload_obj: object, timeout_s: float = 1
     return None
 
 
+_GO_PSL_CACHE: dict[str, bool] = {}
+_GO_OUI_CACHE: dict[str, dict | None] = {}
+
+
+def fast_go_lookup_psl(suffix: str) -> bool:
+    sfx = (suffix or "").strip(".").lower()
+    if not sfx:
+        return False
+    if sfx in _GO_PSL_CACHE:
+        return _GO_PSL_CACHE[sfx]
+    gobin = get_go_indexer_bin()
+    if gobin is None:
+        return False
+    try:
+        proc = subprocess.run(
+            [str(gobin), "-lookup-psl", sfx],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3.0,
+        )
+        ok = proc.returncode == 0 and proc.stdout.strip().lower() == "true"
+        if len(_GO_PSL_CACHE) < 4096:
+            _GO_PSL_CACHE[sfx] = ok
+        return ok
+    except Exception:
+        return False
+
+
+def fast_go_lookup_oui(mac_addr: str) -> dict | None:
+    import json as _json
+    raw = (mac_addr or "").strip()
+    if not raw:
+        return None
+    if raw in _GO_OUI_CACHE:
+        return _GO_OUI_CACHE[raw]
+    gobin = get_go_indexer_bin()
+    if gobin is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [str(gobin), "-lookup-oui", raw],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3.0,
+        )
+        hit = _json.loads(proc.stdout.strip()) if proc.returncode == 0 and proc.stdout.strip() else None
+        res = hit if isinstance(hit, dict) else None
+        if len(_GO_OUI_CACHE) < 2048:
+            _GO_OUI_CACHE[raw] = res
+        return res
+    except Exception:
+        return None
+
+
 def fast_go_osint_pivot_graph(nodes: list[dict]) -> dict | None:
     res = _call_go_json_mode("-osint-pivot", nodes)
     return res if isinstance(res, dict) else None

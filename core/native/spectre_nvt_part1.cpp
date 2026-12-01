@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <vector>
 namespace {
 using spectre_rodata::FaviconSpec;
 using spectre_rodata::NativeNvtSpec;
@@ -6607,16 +6609,37 @@ static std::string json_esc_nvt(const char* s) {
     }
     return out;
 }
+static std::once_flag g_nvt1_sort_once;
+static std::vector<const NativeNvtSpec*> g_nvt1_sorted;
+
+static const NativeNvtSpec* bsearch_nvt_part1(const std::string& key) {
+    std::call_once(g_nvt1_sort_once, []() {
+        const size_t n1 = sizeof(kNativeNvtPart1) / sizeof(kNativeNvtPart1[0]);
+        g_nvt1_sorted.reserve(n1);
+        for (size_t i = 0; i < n1; ++i) {
+            g_nvt1_sorted.push_back(&kNativeNvtPart1[i]);
+        }
+        std::sort(g_nvt1_sorted.begin(), g_nvt1_sorted.end(),
+            [](const NativeNvtSpec* a, const NativeNvtSpec* b) {
+                return std::strcmp(a->id, b->id) < 0;
+            });
+    });
+    auto it = std::lower_bound(g_nvt1_sorted.begin(), g_nvt1_sorted.end(), key,
+        [](const NativeNvtSpec* a, const std::string& k) {
+            return std::strcmp(a->id, k.c_str()) < 0;
+        });
+    if (it != g_nvt1_sorted.end() && key == (*it)->id) {
+        return *it;
+    }
+    return nullptr;
+}
+
 int spectre_cpp_lookup_nvt_json(const char* id_ptr, size_t id_len, char* out_buf, size_t out_cap) {
     if (!out_buf || out_cap < 4) return -2;
     out_buf[0] = '\0';
     if (!id_ptr || id_len == 0 || id_len > 128) return 0;
     std::string key(id_ptr, id_len);
-    const NativeNvtSpec* hit = nullptr;
-    const size_t n1 = sizeof(kNativeNvtPart1) / sizeof(kNativeNvtPart1[0]);
-    for (size_t i = 0; i < n1; ++i) {
-        if (key == kNativeNvtPart1[i].id) { hit = &kNativeNvtPart1[i]; break; }
-    }
+    const NativeNvtSpec* hit = bsearch_nvt_part1(key);
     if (!hit) hit = spectre_rodata::lookup_nvt_part2(key.c_str());
     if (!hit) return 0;
     char cvss_s[16];

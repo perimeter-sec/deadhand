@@ -2,9 +2,9 @@
 
 <img src="ui/apex-icon.svg" width="105" alt="SPECTRE Logo" />
 
-# SPECTRE (`spectre-recon`) v10.0.0
+# SPECTRE (`spectre` / `spectre-recon`) v10.1.0
 
-**Polyglot Rust + Go + C++17 + Python Enterprise ASM (`>73%` Compiled Native Systems Code, ABI v1000), `.rodata` Binary-Search CVE/CPE/PSL/OUI/NVT Kernels, 253k+ Offline Threat-Intel DB, 402k+ MIT SecLists Wordlist Pack, KB-Gated 2,000-Rule NVT + Go YAML Plugin Runner, 50-Port Active Socket NVT, Local MCP Server, 7-Gate Refuting Triage, 6-Language SAST, 18-Format SCA & 7-Framework (+MITRE ATT&CK v15) Platform**
+**Polyglot Rust + Go + C++17 + Python Enterprise ASM (`>75%` Compiled Native Systems Code, ABI v1000), Offline WebKit2 Desktop Studio, Built-In Go Live HTTP/HTTPS Proxy (`127.0.0.1:8088` + Local ECDSA CA), `O(log N)` `.rodata` CVE/CPE/PSL/OUI/NVT Kernels, 314k+ Offline Threat-Intel DB, 402k+ MIT SecLists Pack, KB-Gated 2,010-Rule NVT, 50-Port Active Socket NVT, Local MCP Server, 7-Gate Refuting Triage, 6-Language SAST, 18-Format SCA & 7-Framework (+MITRE ATT&CK v15) Platform**
 
 [![Platform](https://img.shields.io/badge/Platform-Ubuntu%20%7C%20Kali%20%7C%20Debian-0ea5e9?style=for-the-badge&logo=linux)](https://github.com/AmaQi701/spectre-recon)
 [![Engine](https://img.shields.io/badge/Native%20Code-Rust%20%2B%20Go%20%2B%20C%2B%2B17%20(%3E73%25)-ef4444?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)

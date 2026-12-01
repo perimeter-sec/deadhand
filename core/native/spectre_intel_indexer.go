@@ -163,7 +163,18 @@ func main() {
 	crawlBfs := flag.String("crawl-bfs", "", "JSON input path for Standalone Go HTTP/2 Smart BFS Web/OpenAPI/GraphQL Crawler")
 	dastVerify := flag.String("dast-verify", "", "JSON input path for Standalone Go Dual-Baseline Active DAST & RFC 6455 Engine")
 	authzVerify := flag.String("authz-verify", "", "JSON input path for Standalone Go Stateful Auth, Multi-Role BOLA & Barrier Engine")
+	liveProxy := flag.String("live-proxy", "", "Start loopback HTTP/HTTPS intercepting proxy on 127.0.0.1:PORT")
+	proxyMitm := flag.Bool("proxy-mitm", false, "Enable local ECDSA P-256 CA TLS inspection on -live-proxy")
+	proxyCaDir := flag.String("proxy-ca-dir", "", "Directory to store spectre_proxy_ca.crt / .key")
 	flag.Parse()
+
+	if *liveProxy != "" {
+		if err := RunLiveHttpProxyGo(*liveProxy, *proxyMitm, *proxyCaDir); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			os.Exit(1)
+		}
+		return
+	}
 
 	if *authzVerify != "" {
 		res, err := RunStandaloneAuthzEngineFromFileGo(*authzVerify)

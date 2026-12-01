@@ -3,6 +3,8 @@ import json
 import os
 import re
 import shlex
+import signal
+import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -51,7 +53,7 @@ STUDIO_HTML_PATH = BASE_DIR / "ui" / "studio_app.html"
 
 class ApexNativeWindow(Gtk.Window):
     def __init__(self):
-        super().__init__(title="SPECTRE Recon & Attack Surface Studio v10.0.0")
+        super().__init__(title="SPECTRE Recon & Attack Surface Studio v10.1.0")
         self.set_default_size(1400, 840)
         self.maximize()
         self.set_wmclass("spectre-recon", "spectre-recon")
@@ -91,12 +93,14 @@ class ApexNativeWindow(Gtk.Window):
         self._auth_a = ""
         self._auth_b = ""
         self._proxy_url = ""
+        self._live_proxy_proc: subprocess.Popen | None = None
         self.webview = None
+        self.connect("destroy", lambda *_a: self.stop_live_proxy())
 
         self._build_ui()
         self.refresh_projects()
         self.refresh_tools()
-        self.log_msg("[SPECTRE v10.0.0 Workstation] Polyglot Rust + Go + C++17 Native Systems (>73% Native Code, ABI 1000) initialized.")
+        self.log_msg("[SPECTRE v10.1.0 Workstation] Polyglot Rust + Go + C++17 Native Systems (>73% Native Code, ABI 1000, Live Proxy :8088) initialized.")
         GLib.timeout_add(2500, self._periodic_refresh)
 
     def _js_emit(self, event_name: str, payload: object):
@@ -119,7 +123,7 @@ class ApexNativeWindow(Gtk.Window):
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
         hb.props.title = "SPECTRE  —  Attack Surface & Security Studio"
-        hb.props.subtitle = "v10.0.0  •  Rust + Go + C++17 Native Studio  •  253k+ Offline Threat Intel  •  2000-NVT & 7-Framework"
+        hb.props.subtitle = "v10.1.0  •  Rust + Go + C++17 Native Studio  •  Live Proxy :8088  •  253k+ Offline Threat Intel"
         self.set_titlebar(hb)
 
         if WebKit2 is not None and STUDIO_HTML_PATH.is_file():
@@ -192,7 +196,9 @@ class ApexNativeWindow(Gtk.Window):
         elif act == "copy_curl":
             self.on_copy_curl(None, method=str(msg.get("method") or "GET"), url=str(msg.get("url") or ""), auth=str(msg.get("auth") or ""))
         elif act == "send_repeater":
-            self.on_send_repeater(None, method=str(msg.get("method") or "GET"), url=str(msg.get("url") or ""), req_body=str(msg.get("body") or ""), auth=str(msg.get("auth") or ""), proxy_val=str(msg.get("proxy") or ""))
+            self.on_send_repeater(None, method=str(msg.get("method") or "GET"), url=str(msg.get("url") or ""), req_body=str(msg.get("body") or ""), auth=str(msg.get("auth") or ""), proxy_val=str(msg.get("proxy") or ""), headers_raw=str(msg.get("headers") or ""))
+        elif act == "toggle_live_proxy":
+            self.on_toggle_live_proxy(port=int(msg.get("port") or 8088), mitm=bool(msg.get("mitm", False)))
         elif act == "copy_reproducer":
             self.on_copy_reproducer(None, finding_id=int(msg.get("finding_id") or 0))
         elif act == "set_triage":
@@ -529,7 +535,7 @@ class ApexNativeWindow(Gtk.Window):
         Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(cmd, -1)
         self.log_msg(f"[CLIPBOARD] cURL nusxalandi: {cmd}")
 
-    def on_send_repeater(self, _btn, method: str = "GET", url: str = "", req_body: str = "", auth: str = "", proxy_val: str = ""):
+    def on_send_repeater(self, _btn, method: str = "GET", url: str = "", req_body: str = "", auth: str = "", proxy_val: str = "", headers_raw: str = ""):
         if not url:
             return
         rep_scope = None
@@ -539,10 +545,76 @@ class ApexNativeWindow(Gtk.Window):
                 rep_scope = ScopeGuard(proj_r.get("in_scope") or "", proj_r.get("out_of_scope") or "")
 
         def _req_worker():
-            out = cli_orchestrator.send_repeater_request(method or "GET", url, auth or self._auth_a, proxy_val or self._proxy_url, req_body=req_body, scope=rep_scope)
+            out = cli_orchestrator.send_repeater_request(
+                method or "GET", url, auth or self._auth_a, proxy_val or self._proxy_url,
+                custom_headers_raw=headers_raw, req_body=req_body, scope=rep_scope,
+            )
             self._js_emit("repeater", {"output": out})
 
         threading.Thread(target=_req_worker, daemon=True).start()
+
+    def stop_live_proxy(self):
+        proc = self._live_proxy_proc
+        self._live_proxy_proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                proc.wait(timeout=1.5)
+            except Exception:
+                pass
+        self._js_emit("proxy_state", {"running": False, "addr": "", "mitm": False, "ca_cert": ""})
+
+    def on_toggle_live_proxy(self, port: int = 8088, mitm: bool = False):
+        if self._live_proxy_proc is not None and self._live_proxy_proc.poll() is None:
+            self.stop_live_proxy()
+            self.log_msg("[LIVE-PROXY] Mahalliy HTTP/HTTPS proksi to'xtatildi.")
+            return
+        from core.native_bridge import get_go_indexer_bin
+        gobin = get_go_indexer_bin()
+        if gobin is None:
+            self.log_msg("[ERR] Go native indexer topilmadi — Live Proxy ishga tushmadi.")
+            return
+        safe_port = max(1024, min(65535, int(port or 8088)))
+        ca_dir = str(RUNTIME_DIR / "workspaces")
+        cmd = [str(gobin), "-live-proxy", f"127.0.0.1:{safe_port}", "-proxy-ca-dir", ca_dir]
+        if mitm:
+            cmd.append("-proxy-mitm")
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, start_new_session=True,
+        )
+        self._live_proxy_proc = proc
+
+        def _proxy_reader():
+            try:
+                if proc.stdout is not None:
+                    for raw_ln in proc.stdout:
+                        ln = raw_ln.strip()
+                        if not ln.startswith("{"):
+                            continue
+                        ev = json.loads(ln)
+                        if ev.get("type") == "proxy_ready":
+                            self._js_emit("proxy_state", {"running": True, "addr": ev.get("addr"), "mitm": bool(ev.get("mitm")), "ca_cert": ev.get("ca_cert") or ""})
+                            self.log_msg(f"[LIVE-PROXY] Faol tinglanmoqda: http://{ev.get('addr')} (TLS-MITM={bool(ev.get('mitm'))})")
+                        elif ev.get("type") == "proxy_entry":
+                            self._js_emit("proxy_entry", ev)
+                            pid = self.current_project_id
+                            u_str = str(ev.get("url") or "")
+                            m_str = str(ev.get("method") or "GET").upper()
+                            if pid and m_str != "CONNECT" and u_str.startswith(("http://", "https://")):
+                                proj_p = (self.db.get_project_bundle(pid) or {}).get("project") or {}
+                                sg = ScopeGuard(proj_p.get("in_scope") or "", proj_p.get("out_of_scope") or "")
+                                if not sg.in_scope or sg.is_in_scope(u_str)[0]:
+                                    cat = "api_endpoint" if ("/api/" in u_str.lower() or "json" in str(ev.get("content_type") or "").lower()) else "live_proxy"
+                                    self.db.upsert_endpoint(pid, u_str, method=m_str, params=list(ev.get("params") or []), category=cat, status_code=int(ev.get("status") or 0), source="live_proxy")
+            except Exception:
+                pass
+            finally:
+                if self._live_proxy_proc is proc:
+                    self._live_proxy_proc = None
+                    self._js_emit("proxy_state", {"running": False, "addr": "", "mitm": False, "ca_cert": ""})
+
+        threading.Thread(target=_proxy_reader, daemon=True).start()
 
     def on_sync_kev_feed(self, _btn):
         self.log_msg("[CISA-KEV] Rasmiy CISA Known Exploited Vulnerabilities katalogi yangilanmoqda...")

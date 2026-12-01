@@ -931,6 +931,15 @@ def lookup_mac_vendor_offline(mac_addr: str, db_path: Path | None = None) -> dic
                 row = conn.execute("SELECT oui_prefix, organization, country_code FROM ieee_oui WHERE oui_prefix = ?", (pfx,)).fetchone()
                 if row:
                     return {"oui_prefix": row[0], "organization": row[1], "country_code": row[2]}
+        if db_path is None:
+            from core.native_bridge import fast_go_lookup_oui
+            go_hit = fast_go_lookup_oui(mac_addr)
+            if isinstance(go_hit, dict) and go_hit.get("vendor"):
+                return {
+                    "oui_prefix": str(go_hit.get("prefix") or hex_str[:6]),
+                    "organization": str(go_hit["vendor"]),
+                    "country_code": str(go_hit.get("country") or ""),
+                }
         return None
     finally:
         conn.close()

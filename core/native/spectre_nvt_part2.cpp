@@ -1,6 +1,9 @@
 // SPECTRE C++17 v9.5 Static .rodata Shard 2
 #include "spectre_nvt_rodata.hpp"
+#include <algorithm>
 #include <cstring>
+#include <mutex>
+#include <vector>
 namespace spectre_rodata {
 static const NativeNvtSpec kNativeNvtPart2[] = {
     {
@@ -6669,13 +6672,28 @@ static const NativeNvtSpec kNativeNvtPart2[] = {
 uint32_t nvt_part2_count() {
     return static_cast<uint32_t>(sizeof(kNativeNvtPart2) / sizeof(kNativeNvtPart2[0]));
 }
+static std::once_flag g_nvt2_sort_once;
+static std::vector<const NativeNvtSpec*> g_nvt2_sorted;
+
 const NativeNvtSpec* lookup_nvt_part2(const char* nvt_id) {
     if (!nvt_id || !*nvt_id) return nullptr;
-    const size_t n = sizeof(kNativeNvtPart2) / sizeof(kNativeNvtPart2[0]);
-    for (size_t i = 0; i < n; ++i) {
-        if (std::strcmp(kNativeNvtPart2[i].id, nvt_id) == 0) {
-            return &kNativeNvtPart2[i];
+    std::call_once(g_nvt2_sort_once, []() {
+        const size_t n = sizeof(kNativeNvtPart2) / sizeof(kNativeNvtPart2[0]);
+        g_nvt2_sorted.reserve(n);
+        for (size_t i = 0; i < n; ++i) {
+            g_nvt2_sorted.push_back(&kNativeNvtPart2[i]);
         }
+        std::sort(g_nvt2_sorted.begin(), g_nvt2_sorted.end(),
+            [](const NativeNvtSpec* a, const NativeNvtSpec* b) {
+                return std::strcmp(a->id, b->id) < 0;
+            });
+    });
+    auto it = std::lower_bound(g_nvt2_sorted.begin(), g_nvt2_sorted.end(), nvt_id,
+        [](const NativeNvtSpec* a, const char* k) {
+            return std::strcmp(a->id, k) < 0;
+        });
+    if (it != g_nvt2_sorted.end() && std::strcmp((*it)->id, nvt_id) == 0) {
+        return *it;
     }
     return nullptr;
 }

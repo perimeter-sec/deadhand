@@ -321,16 +321,27 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
               <div class="seg-group">
                 <button class="seg-btn active" id="et-routes" onclick="setEpTab('routes')">Endpointlar va API</button>
                 <button class="seg-btn" id="et-js" onclick="setEpTab('js')">JS Paketlar va Sinklar</button>
+                <button class="seg-btn" id="et-proxy" onclick="setEpTab('proxy')">Live Proxy (<span id="proxy-cnt">0</span>)</button>
               </div>
-              <button class="btn" onclick="copySelectedCurl()">Copy cURL</button>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <label style="display:flex;align-items:center;gap:4px;font-size:11px;color:var(--muted);cursor:pointer;" title="Mahalliy ECDSA P-256 CA orqali HTTPS CONNECT oqimini dekodlash">
+                  <input type="checkbox" id="chk-proxy-mitm"> TLS MITM
+                </label>
+                <button class="btn" id="btn-live-proxy" onclick="toggleLiveProxy()">Proxy: OFF (:8088)</button>
+                <button class="btn" onclick="copySelectedCurl()">Copy cURL</button>
+              </div>
             </div>
+            <div id="proxy-ca-banner" style="display:none;padding:6px 12px;background:rgba(16,185,129,0.08);border-bottom:1px solid var(--border);font-size:11px;color:var(--emerald);"></div>
             <div class="scroll-area" id="ep-table-wrap"></div>
           </div>
 
           <div class="panel">
             <div class="panel-hdr">
               <div class="panel-title">HTTP Repeater</div>
-              <button class="btn btn-primary" onclick="sendRepeater()">Send Request</button>
+              <div style="display:flex;gap:6px;">
+                <button class="btn" onclick="promoteToAuthA()" title="Tanlangan so'rov Cookie/Auth sarlavhasini Role-A ga o'rnatish">Set Role-A</button>
+                <button class="btn btn-primary" onclick="sendRepeater()">Send Request</button>
+              </div>
             </div>
             <div class="insp-body">
               <div style="display:flex;gap:6px;">
@@ -340,8 +351,12 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
                 <input id="rep-url" class="input mono" style="flex:1;" placeholder="https://target.example/api/v1/item/1">
               </div>
               <div class="form-row">
+                <label>Custom Headers (Cookie / Authorization / CSRF)</label>
+                <textarea id="rep-headers" class="input mono" style="min-height:54px;" placeholder="X-Requested-With: XMLHttpRequest"></textarea>
+              </div>
+              <div class="form-row">
                 <label>Request Body (JSON / Form)</label>
-                <textarea id="rep-body" class="input" placeholder='{"id": 1}'></textarea>
+                <textarea id="rep-body" class="input" style="min-height:56px;" placeholder='{"id": 1}'></textarea>
               </div>
               <div class="insp-sec-lbl">HTTP Javob (Status, Headers &amp; Payload)</div>
               <pre class="code-box selectable" id="rep-out" style="flex:1;min-height:180px;">Endpoint qatorini bosing va 'Send Request' tugmasini tanlang...</pre>
@@ -577,6 +592,7 @@ function onSelectProject(val) {
     S.selectedHost = ''; S.selectedEp = null; S.selectedFindId = null; S.briefText = '';
     document.getElementById('cfg-auth-a').value = '';
     document.getElementById('cfg-auth-b').value = '';
+    document.getElementById('rep-headers').value = '';
     ipc('select_project', { project_id: pid });
   }
 }
@@ -738,13 +754,35 @@ function setEpTab(t) {
   S.epTab = t;
   document.getElementById('et-routes').classList.toggle('active', t==='routes');
   document.getElementById('et-js').classList.toggle('active', t==='js');
+  document.getElementById('et-proxy').classList.toggle('active', t==='proxy');
   renderEndpoints();
+}
+
+function toggleLiveProxy() {
+  ipc('toggle_live_proxy', { port: 8088, mitm: !!document.getElementById('chk-proxy-mitm').checked });
+}
+
+function promoteToAuthA() {
+  const hdrs = document.getElementById('rep-headers').value || '';
+  const mAuth = hdrs.match(/^(Authorization:\s*.+)$/im) || hdrs.match(/^(Cookie:\s*.+)$/im);
+  if (mAuth) {
+    document.getElementById('cfg-auth-a').value = mAuth[1].trim();
+    saveAuthConfig();
+  }
 }
 
 function renderEndpoints() {
   const wrap = document.getElementById('ep-table-wrap'), b = S.bundle;
-  if (!b) return;
   const q = document.getElementById('global-q').value.trim().toLowerCase();
+  if (S.epTab === 'proxy') {
+    const pRows = (S.proxyEntries || []).filter(p => !q || (p.method+' '+p.url+' '+(p.content_type||'')).toLowerCase().includes(q));
+    wrap.innerHTML = pRows.length ? `<table><thead><tr><th style="width:62px"># / Vaqt</th><th style="width:70px">Method</th><th style="width:62px">Status</th><th style="width:46%">URL</th><th>Hajm / Vaqt</th></tr></thead><tbody>` +
+      pRows.slice(0,400).map((p,i) => `<tr data-pick-proxy="${i}"><td class="mono" style="color:var(--dim)">#${p.seq||i+1} ${esc(p.ts||'')}</td><td><span class="pill ${p.method==='GET'?'pill-ok':p.method==='CONNECT'?'pill-info':'pill-warn'}">${esc(p.method||'GET')}</span></td><td>${statusPill(p.status||0)}</td><td class="mono" style="color:var(--cyan)">${esc(p.url)}</td><td class="mono">${p.length||0}B · ${p.duration_ms||0}ms</td></tr>`).join('') + `</tbody></table>`
+      : '<div class="empty-state">Brauzer yoki curl HTTP proksisini 127.0.0.1:8088 ga sozlang va "Proxy: OFF (:8088)" tugmasini yoqing</div>';
+    S._filteredProxy = pRows;
+    return;
+  }
+  if (!b) return;
   if (S.epTab === 'routes') {
     const rows = (b.endpoints||[]).filter(e => !q || (e.method+' '+e.url+' '+e.params_json+' '+e.category).toLowerCase().includes(q));
     wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:74px">Method</th><th style="width:48%">Endpoint URL</th><th style="width:24%">Parametrlar</th><th>Kategoriya</th></tr></thead><tbody>` +
@@ -765,6 +803,14 @@ function pickEndpoint(i) {
   document.getElementById('rep-method').value = e.method || 'GET';
   document.getElementById('rep-url').value = e.url || '';
 }
+function pickProxyEntry(i) {
+  const p = (S._filteredProxy||[])[i]; if (!p) return;
+  if (p.method && p.method !== 'CONNECT') document.getElementById('rep-method').value = p.method;
+  document.getElementById('rep-url').value = p.url || '';
+  document.getElementById('rep-headers').value = p.req_headers || '';
+  document.getElementById('rep-body').value = p.req_body || '';
+  document.getElementById('rep-out').textContent = p.resp_preview || '';
+}
 function copySelectedCurl() {
   const m = document.getElementById('rep-method').value || 'GET';
   const u = document.getElementById('rep-url').value.trim();
@@ -773,7 +819,14 @@ function copySelectedCurl() {
 function sendRepeater() {
   const url = document.getElementById('rep-url').value.trim(); if (!url) return;
   document.getElementById('rep-out').textContent = `So'rov yuborilmoqda: ${document.getElementById('rep-method').value} ${url} ...`;
-  ipc('send_repeater', { method: document.getElementById('rep-method').value, url, body: document.getElementById('rep-body').value, auth: document.getElementById('cfg-auth-a').value, proxy: document.getElementById('cfg-proxy').value });
+  ipc('send_repeater', {
+    method: document.getElementById('rep-method').value,
+    url,
+    headers: document.getElementById('rep-headers').value,
+    body: document.getElementById('rep-body').value,
+    auth: document.getElementById('cfg-auth-a').value,
+    proxy: document.getElementById('cfg-proxy').value
+  });
 }
 
 function setVulnFilter(f, btn) {
@@ -896,6 +949,23 @@ window.__spectreDispatch = function(ev, data) {
   } else if (ev === 'repeater') { document.getElementById('rep-out').textContent = data.output || ''; }
   else if (ev === 'report_text') { document.getElementById('report-preview').textContent = data.text || ''; switchPage('reports', document.querySelector('[data-page=reports]')); }
   else if (ev === 'brief') { S.briefText = data.text || ''; renderDossier(); }
+  else if (ev === 'proxy_state') {
+    const btn = document.getElementById('btn-live-proxy'), ban = document.getElementById('proxy-ca-banner');
+    btn.textContent = data.running ? `Proxy: ON (${data.addr})` : 'Proxy: OFF (:8088)';
+    btn.style.color = data.running ? 'var(--emerald)' : '';
+    btn.style.borderColor = data.running ? 'var(--emerald)' : '';
+    if (data.running && data.ca_cert) {
+      ban.style.display = 'block';
+      ban.textContent = `TLS MITM faol — Brauzer / curl uchun mahalliy Root CA sertifikati: ${data.ca_cert}`;
+    } else {
+      ban.style.display = 'none';
+    }
+    if (data.running) setEpTab('proxy');
+  } else if (ev === 'proxy_entry') {
+    S.proxyEntries = [data, ...(S.proxyEntries || [])].slice(0, 500);
+    document.getElementById('proxy-cnt').textContent = S.proxyEntries.length;
+    if (S.epTab === 'proxy') renderEndpoints();
+  }
 };
 
 document.addEventListener('click', e => {
@@ -909,6 +979,8 @@ document.addEventListener('click', e => {
   if (sf) { S.selectedFindId = parseInt(sf.getAttribute('data-select-find') || '0', 10); renderVulns(); return; }
   const pe = e.target.closest('[data-pick-ep]');
   if (pe) { pickEndpoint(parseInt(pe.getAttribute('data-pick-ep') || '0', 10)); return; }
+  const pp = e.target.closest('[data-pick-proxy]');
+  if (pp) { pickProxyEntry(parseInt(pp.getAttribute('data-pick-proxy') || '0', 10)); return; }
   const tt = e.target.closest('[data-toggle-tool]');
   if (tt) { ipc('toggle_tool', { id: tt.getAttribute('data-toggle-tool') || '' }); return; }
 });

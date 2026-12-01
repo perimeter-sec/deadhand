@@ -701,6 +701,7 @@ class VulnAssessmentSuperAgent:
 
 
     def _audit_multi_role_access_control(self, project_id: int, endpoints: list[dict], log_fn):
+        max_bola_cap = int(getattr(self, "_profile_max_bola", 48) or 48)
         api_cands = [
             e for e in endpoints
             if str(e.get("method") or "GET").upper() in ("GET", "DELETE", "PUT", "PATCH", "POST")
@@ -709,7 +710,7 @@ class VulnAssessmentSuperAgent:
                 or "IDOR_Candidate" in (e.get("risk_tags_json") or "")
                 or "race_candidate" in (e.get("risk_tags_json") or "").lower()
             )
-        ][:32]
+        ][:max_bola_cap]
         if not api_cands and not self.race_candidates:
             return
         proxy_str = str((self.session.proxies or {}).get("https") or (self.session.proxies or {}).get("http") or "").strip()
@@ -753,6 +754,7 @@ class VulnAssessmentSuperAgent:
             "role_b_login": self.role_b_login_spec,
             "race_candidates": auto_races,
             "http_services": svc_urls,
+            "max_endpoints": max_bola_cap,
             "endpoints": ep_inputs,
         })
         if int(rep_az.get("abi") or rep_az.get("ABI") or 0) == 1000:
@@ -781,7 +783,7 @@ class VulnAssessmentSuperAgent:
             if orig_k not in seen_nuc_origins:
                 seen_nuc_origins.add(orig_k)
                 svcs.append(s["url"])
-            if len(svcs) >= 4:
+            if len(svcs) >= int(getattr(self, "_profile_max_nuclei", 6) or 6):
                 break
         if nuc_bin and svcs:
             log_fn(f"[Agent-2 -> Nuclei Audit] {len(svcs)} ta faol veb-servisda miskonfiguratsiya va CVE shablonlari tekshirilmoqda...")
@@ -820,7 +822,7 @@ class VulnAssessmentSuperAgent:
                             except Exception:
                                 pass
 
-                    timer_nuc = threading.Timer(18.0, _kill_nuc)
+                    timer_nuc = threading.Timer(float(getattr(self, "_profile_nuclei_timeout", 24.0) or 24.0), _kill_nuc)
                     timer_nuc.daemon = True
                     timer_nuc.start()
 
@@ -927,6 +929,11 @@ class VulnAssessmentSuperAgent:
         sg_cur = ScopeGuard(str(proj.get("in_scope", "")), str(proj.get("out_of_scope", "")))
         self.http_engine.scope = sg_cur
         self.http_engine.reset()
+        from core.models import get_scan_profile
+        prof_v = get_scan_profile("deep_web_dast" if (active_dast and not socket_audit) else ("external_easm" if active_dast else "credentialed_compliance"))
+        self._profile_max_bola = int(prof_v.get("max_bola_endpoints") or 48)
+        self._profile_max_nuclei = int(prof_v.get("max_nuclei_targets") or 6)
+        self._profile_nuclei_timeout = float(prof_v.get("nuclei_timeout_s") or 24.0)
         self.db.update_project_status(project_id, "RUNNING_VULN_AUDIT")
 
         kb = ScanContextKB(project_id, str(proj.get("primary_target", "")))

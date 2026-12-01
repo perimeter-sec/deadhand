@@ -1662,9 +1662,12 @@ class ReconSuperAgent:
                     )
 
                 # Phase B: Deep Inspection on top-priority unique live web services (with Smart Clone Deduplication & Tarpit Circuit-Breaker)
+                from core.models import get_scan_profile
+                prof_cfg = get_scan_profile("deep_web_dast" if recon_mode == "web_js" else ("internal_lan" if recon_mode == "ports" else "external_easm"))
+                max_deep_cap = int(prof_cfg.get("max_deep_hosts") or 16)
                 live_sorted = sorted(probe_results.keys(), key=lambda x: (-_dom_priority(x), x))
                 deep_scanned_count = 0
-                for dom in live_sorted[:16]:
+                for dom in live_sorted[:max_deep_cap]:
                     if project_id in self.abort_flags:
                         break
                     url, html = probe_results[dom]
@@ -1713,12 +1716,12 @@ class ReconSuperAgent:
                         continue
                     scanned_app_sigs[app_sig] = dom
                     deep_scanned_count += 1
-                    total_deep_cap = max(1, min(16, len(live_sorted)))
+                    total_deep_cap = max(1, min(max_deep_cap, len(live_sorted)))
                     base_frac = 0.68 + 0.20 * ((deep_scanned_count - 1) / total_deep_cap)
                     step_span = 0.20 / total_deep_cap
                     _prog(base_frac, f"Host {deep_scanned_count}/{total_deep_cap} ({dom}): BFS Crawl, Katana & JS Deconstruction...")
                     host_t0 = time.monotonic()
-                    is_high_val = (_dom_priority(dom) >= 60) and (deep_scanned_count <= 8)
+                    is_high_val = (_dom_priority(dom) >= 60) and (deep_scanned_count <= max(8, max_deep_cap // 2))
                     collected_html.append(html[:50000])
                     from core.plugin_runner import ScanPhase, run_plugin_safely
                     js_list = (run_plugin_safely(self.db, project_id, "r1_stage4_html_bfs", self._stage4_html_and_wayback, project_id, url, html, dom, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO) or [])[:35]

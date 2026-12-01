@@ -105,7 +105,8 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
         is_udp_a = asset.endswith("/udp")
         host_p, port_p = clean_a.rsplit(":", 1)
         if port_p.isdigit() and " " not in host_p:
-            qh = shlex.quote(host_p.lstrip("-") or "target")
+            raw_hp = host_p.lstrip("-") or "target"
+            qh = shlex.quote(raw_hp)
             if is_udp_a and port_p == "161":
                 return f"snmpget -v2c -c public -t 2 -r 1 {qh} 1.3.6.1.2.1.1.1.0"
             if is_udp_a:
@@ -116,6 +117,27 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
                 return f"smbclient -N -L //{qh} -p {port_p}"
             if port_p in ("389", "3268"):
                 return f"ldapsearch -x -H ldap://{qh}:{port_p} -b '' -s base namingContexts"
+            if port_p == "5432":
+                return f"psql 'host={raw_hp} port=5432 user=postgres connect_timeout=4 sslmode=prefer' -c 'SELECT version();'"
+            if port_p == "3306":
+                return f"nc -w 3 -- {qh} 3306 | head -c 128 | strings"
+            if port_p == "8123":
+                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{raw_hp}:8123/?query=SELECT%20version()")
+            if port_p == "9200":
+                return "curl -i -s -k -m 5 -- " + shlex.quote(f"http://{raw_hp}:9200/_cluster/health?pretty")
+            if port_p in ("2375", "2376"):
+                sch = "https" if port_p == "2376" else "http"
+                return "curl -i -s -k -m 5 -- " + shlex.quote(f"{sch}://{raw_hp}:{port_p}/version")
+            if port_p in ("6443", "10250"):
+                return "curl -i -s -k -m 5 -- " + shlex.quote(f"https://{raw_hp}:{port_p}/version")
+            if port_p == "11434":
+                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{raw_hp}:11434/api/tags")
+            if port_p == "6333":
+                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{raw_hp}:6333/collections")
+            if port_p == "3389":
+                return f"openssl s_client -connect {qh}:3389 </dev/null 2>/dev/null | openssl x509 -noout -subject -dates"
+            if port_p == "2049":
+                return f"showmount -e -- {qh}"
             if port_p in ("22", "1022"):
                 return f"ssh -vvv -o BatchMode=yes -o ConnectTimeout=4 -p {port_p} -- {qh} 2>&1 | grep -i kex"
             return f"nc -vz -w 3 -- {qh} {port_p}"
@@ -325,3 +347,40 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "pip install --upgrade <package> && pip-audit --strict"
         )
     return str(finding.get("remediation") or "Apply vendor security hardening baseline.")
+
+
+def build_offline_host_playbook(
+    host: str,
+    ip: str,
+    ports: list[int],
+    http_urls: list[str],
+    findings: list[dict[str, Any]],
+) -> str:
+    """Generates a deterministic, 100% offline verification playbook for a target host."""
+    clean_h = (host or ip or "target.local").strip().lstrip("-") or "target.local"
+    qh = shlex.quote(clean_h)
+    qip = shlex.quote((ip or clean_h).strip().lstrip("-") or clean_h)
+    pset = set(ports or [])
+    lines = ["--- 100% OFFLINE DIAGNOSTIC & VERIFICATION PLAYBOOK ---"]
+    lines.append(f"# DNS & Origin Tekshiruvi:\ndig +short A AAAA CNAME TXT {qh}")
+    if http_urls:
+        u0 = shlex.quote(str(http_urls[0]).strip())
+        lines.append(f"# HTTP Security Headers & TLS Sertifikat Tekshiruvi:\ncurl -i -s -k -m 8 -- {u0} | head -n 25")
+    if 443 in pset or 8443 in pset:
+        tp = 443 if 443 in pset else 8443
+        lines.append(f"openssl s_client -connect {qh}:{tp} -servername {qh} </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer -dates")
+    if 22 in pset:
+        lines.append(f"# SSH KEX & Banner Auditi:\nssh -vvv -o BatchMode=yes -o ConnectTimeout=4 -- {qip} 2>&1 | grep -iE 'remote software|kex'")
+    if 445 in pset or 139 in pset:
+        lines.append(f"# SMB Null-Session & Signing Tekshiruvi:\nsmbclient -N -L //{qip}")
+    if 389 in pset or 3268 in pset:
+        lp = 389 if 389 in pset else 3268
+        lines.append(f"# LDAP RootDSE Anonim Bind Tekshiruvi:\nldapsearch -x -H ldap://{qip}:{lp} -b '' -s base namingContexts")
+    for db_p, lbl in ((6379, "Redis"), (5432, "PostgreSQL"), (8123, "ClickHouse"), (9200, "Elasticsearch"), (11434, "Ollama AI"), (6333, "Qdrant Vector DB"), (2375, "Docker API"), (6443, "Kubernetes API")):
+        if db_p in pset:
+            lines.append(f"# {lbl} ({db_p}/tcp) Read-Only Tekshiruvi:\n" + build_safe_reproducer({"asset": f"{ip or clean_h}:{db_p}", "title": lbl}))
+    if findings:
+        lines.append("# Tasdiqlangan Topilmalar Reproducerlari:")
+        for f_it in findings[:5]:
+            lines.append(f"# [{f_it.get('severity')}] {f_it.get('title')}\n{build_safe_reproducer(f_it)}")
+    return "\n".join(lines)

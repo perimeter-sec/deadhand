@@ -132,6 +132,10 @@ SCAN_PROFILES: dict[str, dict[str, object]] = {
         "run_vuln": True,
         "active_dast": False,
         "socket_audit": False,
+        "max_deep_hosts": 4,
+        "max_bola_endpoints": 0,
+        "max_nuclei_targets": 0,
+        "nuclei_timeout_s": 12.0,
     },
     "external_easm": {
         "id": "external_easm",
@@ -141,6 +145,10 @@ SCAN_PROFILES: dict[str, dict[str, object]] = {
         "run_vuln": True,
         "active_dast": True,
         "socket_audit": True,
+        "max_deep_hosts": 16,
+        "max_bola_endpoints": 48,
+        "max_nuclei_targets": 6,
+        "nuclei_timeout_s": 24.0,
     },
     "internal_lan": {
         "id": "internal_lan",
@@ -150,6 +158,10 @@ SCAN_PROFILES: dict[str, dict[str, object]] = {
         "run_vuln": True,
         "active_dast": True,
         "socket_audit": True,
+        "max_deep_hosts": 24,
+        "max_bola_endpoints": 64,
+        "max_nuclei_targets": 10,
+        "nuclei_timeout_s": 30.0,
     },
     "deep_web_dast": {
         "id": "deep_web_dast",
@@ -159,6 +171,10 @@ SCAN_PROFILES: dict[str, dict[str, object]] = {
         "run_vuln": True,
         "active_dast": True,
         "socket_audit": False,
+        "max_deep_hosts": 32,
+        "max_bola_endpoints": 128,
+        "max_nuclei_targets": 16,
+        "nuclei_timeout_s": 45.0,
     },
     "credentialed_compliance": {
         "id": "credentialed_compliance",
@@ -168,6 +184,10 @@ SCAN_PROFILES: dict[str, dict[str, object]] = {
         "run_vuln": True,
         "active_dast": False,
         "socket_audit": True,
+        "max_deep_hosts": 16,
+        "max_bola_endpoints": 32,
+        "max_nuclei_targets": 4,
+        "nuclei_timeout_s": 18.0,
     },
 }
 

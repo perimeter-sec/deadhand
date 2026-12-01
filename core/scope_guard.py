@@ -196,7 +196,10 @@ class ScopeGuard:
             if tail in normal_psl:
                 return True
             parent = tail.split(".", 1)[1]
-            return parent in wildcard_bases
+            if parent in wildcard_bases:
+                return True
+            from core.native_bridge import fast_go_lookup_psl
+            return fast_go_lookup_psl(tail)
         except Exception:
             return False
 

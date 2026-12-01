@@ -14,13 +14,13 @@ mkdir -p "${DIST_DIR}"
 
 cat << 'EOF' > "${PKG_DIR}/DEBIAN/control"
 Package: spectre
-Version: 10.0.0
+Version: 10.1.0
 Section: security
 Priority: optional
 Architecture: amd64
 Provides: spectre-recon
-Replaces: spectre-recon (<= 10.0.0)
-Conflicts: spectre-recon (<= 10.0.0)
+Replaces: spectre-recon (<= 10.1.0)
+Conflicts: spectre-recon (<= 10.1.0)
 Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, python3-requests, python3-yaml, python3-dnspython, python3-bs4, libssl3t64 | libssl3 | libssl1.1
 Recommends: nmap, whois, bind9-dnsutils | dnsutils
 Suggests: g++, rustc, golang-go, libssl-dev
@@ -68,7 +68,7 @@ Version=1.0
 Type=Application
 Name=SPECTRE Recon Studio
 GenericName=Cyber-Recon & Attack Surface Studio
-Comment=SPECTRE v10.0.0 Polyglot Rust/Go/C++17/Python ASM, 253k+ Offline Threat Intel Pack, 2000-NVT, 50-Port Socket NVT & 7-Framework Studio
+Comment=SPECTRE v10.1.0 Polyglot Rust/Go/C++17/Python ASM, Live Proxy (:8088), 253k+ Offline Threat Intel Pack, 2000-NVT & 7-Framework Studio
 Exec=/bin/bash /opt/apex-asm-studio/launch_apex.sh
 Path=/opt/apex-asm-studio
 Icon=/opt/apex-asm-studio/ui/apex-icon.svg
@@ -78,6 +78,6 @@ Keywords=pentest;recon;security;audit;spectre;scanner;
 StartupNotify=true
 EOF
 
-dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_10.0.0_amd64.deb"
-cp -f "${DIST_DIR}/spectre_10.0.0_amd64.deb" "${DIST_DIR}/spectre-recon_10.0.0_amd64.deb"
-echo "[+] Built package: ${DIST_DIR}/spectre_10.0.0_amd64.deb"
+dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_10.1.0_amd64.deb"
+cp -f "${DIST_DIR}/spectre_10.1.0_amd64.deb" "${DIST_DIR}/spectre-recon_10.1.0_amd64.deb"
+echo "[+] Built package: ${DIST_DIR}/spectre_10.1.0_amd64.deb"

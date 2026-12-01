@@ -277,11 +277,12 @@ def generate_ai_tactical_analysis(db, project_id: int, selected_domain: str = ""
     host_finds = [f for f in b.get("findings", []) if selected_domain in f["asset"] or (ip and ip in f["asset"])]
 
     pnums = sorted({int(p["port"]) for p in host_ports})
+    host_https = [str(s.get("url") or "") for s in b.get("http_services", []) if selected_domain in str(s.get("url") or "") or (ip and ip in str(s.get("url") or ""))]
     direct_ips = []
     for d in domains:
         d_ip = d.get("ip", "")
         d_rec = json.loads(d.get("records_json") or "{}").get("asn_intel", {})
-        if d_ip and "cloudflare" not in str(d_rec.get("isp", "")).lower() and "cloudflare" not in str(d.get("cdn_waf", "")).lower():
+        if d_ip and not str(d.get("cdn_waf") or "").strip() and "cloudflare" not in str(d_rec.get("isp", "")).lower():
             direct_ips.append(f"{d['domain']} ({d_ip} - {d_rec.get('isp', '')})")
 
     summary_lines = [
@@ -301,6 +302,10 @@ def generate_ai_tactical_analysis(db, project_id: int, selected_domain: str = ""
         summary_lines.append("3. [HIGH VALUE - Management Panels] Nostandart portlarda (8080/8443/8086/9080) boshqaruv panellari (Plesk, Tomcat, Wowza) aniqlandi — Default Credentials va CVE'larni tekshiring.")
     for f in host_finds[:6]:
         summary_lines.append(f"- [{f['severity']} | CVSS {f['cvss_score']}] {f['title']} -> {f['remediation']}")
+
+    from core.remediation_cookbook import build_offline_host_playbook
+    summary_lines.append("")
+    summary_lines.append(build_offline_host_playbook(selected_domain, ip, pnums, host_https, host_finds))
 
     # Optional local Ollama summary if running on 127.0.0.1:11434
     try:

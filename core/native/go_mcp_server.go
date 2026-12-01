@@ -238,7 +238,7 @@ func RunLocalMcpStdioServerGo(intelHintPath string) error {
 			resp.Result = map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "spectre-local-mcp", "version": "10.0.0"},
+				"serverInfo":      map[string]any{"name": "spectre-local-mcp", "version": "10.1.0"},
 			}
 		case "ping":
 			resp.Result = map[string]any{}

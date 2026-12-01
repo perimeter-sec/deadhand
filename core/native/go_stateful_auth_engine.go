@@ -54,6 +54,7 @@ type AuthzEngineRequest struct {
 	OutOfScope     []string                  `json:"out_of_scope,omitempty"`
 	Concurrency    int                       `json:"concurrency,omitempty"`
 	TimeoutMs      int                       `json:"timeout_ms,omitempty"`
+	MaxEndpoints   int                       `json:"max_endpoints,omitempty"`
 }
 
 type AuthzOwnershipCandidate struct {
@@ -1145,9 +1146,15 @@ func RunStandaloneAuthzEngineGo(req AuthzEngineRequest) AuthzEngineReport {
 	if conc < 1 || conc > 16 {
 		conc = 6
 	}
+	maxEp := req.MaxEndpoints
+	if maxEp <= 0 {
+		maxEp = 48
+	} else if maxEp > 256 {
+		maxEp = 256
+	}
 	epCap := len(req.Endpoints)
-	if epCap > 48 {
-		epCap = 48
+	if epCap > maxEp {
+		epCap = maxEp
 	}
 	sem := make(chan struct{}, conc)
 	var wg sync.WaitGroup

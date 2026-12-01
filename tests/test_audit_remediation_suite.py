@@ -84,10 +84,77 @@ def test_polyglot_sast_iac_sca_and_db_normalization() -> None:
     assert b["domains"][0]["ip"] == "127.0.0.1" and len(b["endpoints"]) == 1
 
 
+def test_op171_op172_op173_bsearch_proxy_and_playbook() -> None:
+    import http.server
+    import json
+    import signal
+    import subprocess
+    import threading
+    import urllib.request
+    from core.models import get_scan_profile
+    from core.native_bridge import fast_cpp_lookup_nvt, fast_go_lookup_oui, fast_go_lookup_psl, get_go_indexer_bin
+    from core.remediation_cookbook import build_offline_host_playbook, build_safe_reproducer
+
+    assert fast_cpp_lookup_nvt("NVT-KEV-CVE-2024-50302") is not None
+    assert fast_go_lookup_psl("co.uk") is True and fast_go_lookup_psl("not-a-tld-zzz") is False
+    assert isinstance(fast_go_lookup_oui("00:50:56:AA:BB:CC"), dict)
+    prof = get_scan_profile("deep_web_dast")
+    assert int(prof["max_deep_hosts"]) >= 32 and int(prof["max_bola_endpoints"]) >= 128
+
+    pb = build_offline_host_playbook("db.corp.local", "10.10.2.9", [22, 443, 5432, 8123, 11434], ["https://db.corp.local"], [])
+    assert "psql" in pb and "11434/api/tags" in pb and "SELECT%20version()" in build_safe_reproducer({"asset": "10.10.2.9:8123"})
+
+    gobin = get_go_indexer_bin()
+    assert gobin is not None
+    bad = subprocess.run([str(gobin), "-live-proxy", "0.0.0.0:18088"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=4)
+    assert bad.returncode != 0
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(ln)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"echo":' + body + b"}")
+
+        def log_message(self, *_a):
+            pass
+
+    httpd = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
+    up_port = httpd.server_address[1]
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    with tempfile.TemporaryDirectory(prefix="spectre_prx_ca_") as ca_dir:
+        proc = subprocess.Popen(
+            [str(gobin), "-live-proxy", "127.0.0.1:0", "-proxy-mitm", "-proxy-ca-dir", ca_dir],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        try:
+            assert proc.stdout is not None
+            ready = json.loads(proc.stdout.readline().strip())
+            assert ready["type"] == "proxy_ready" and Path(ca_dir, "spectre_proxy_ca.key").stat().st_mode & 0o777 == 0o600
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": f"http://{ready['addr']}"}))
+            req = urllib.request.Request(f"http://127.0.0.1:{up_port}/api/v1/orders?item=7", data=b'{"qty":2}', headers={"Authorization": "Bearer tok1", "Content-Type": "application/json"}, method="POST")
+            with opener.open(req, timeout=5) as resp:
+                assert resp.status == 200 and b'"qty":2' in resp.read()
+            cap = json.loads(proc.stdout.readline().strip())
+            assert cap["type"] == "proxy_entry" and cap["method"] == "POST" and "item" in cap["params"] and "Authorization: Bearer tok1" in cap["req_headers"]
+            try:
+                opener.open(urllib.request.Request("http://169.254.169.254/latest/meta-data/"), timeout=3)
+                raise AssertionError("Metadata SSRF was not blocked by live proxy")
+            except urllib.error.HTTPError as he:
+                assert he.code in (502, 403)
+        finally:
+            httpd.shutdown()
+            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+            proc.wait(timeout=2)
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
     test_sarif_network_port_vs_source_line()
     test_rust_cpe_left_word_boundary_and_openssh_backport()
     test_polyglot_sast_iac_sca_and_db_normalization()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_5_OF_5")
+    test_op171_op172_op173_bsearch_proxy_and_playbook()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_6_OF_6")
