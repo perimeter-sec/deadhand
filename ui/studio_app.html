@@ -1,0 +1,905 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
+<title>SPECTRE Studio v10.0.0</title>
+<style>
+:root {
+  --bg: #09090b;
+  --rail: #0c0c0f;
+  --card: #121216;
+  --card-alt: #17171d;
+  --hover: #1e1e26;
+  --active: #24242e;
+  --border: rgba(255,255,255,0.075);
+  --border-strong: rgba(255,255,255,0.14);
+  --text: #f4f4f5;
+  --muted: #a1a1aa;
+  --dim: #71717a;
+  --brand: #fafafa;
+  --brand-fg: #09090b;
+  --cyan: #38bdf8;
+  --emerald: #34d399;
+  --amber: #fbbf24;
+  --orange: #fb923c;
+  --rose: #fb7185;
+  --indigo: #818cf8;
+  --mono: "JetBrains Mono", "Ubuntu Mono", "SFMono-Regular", monospace;
+  --sans: "Inter", "Ubuntu", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13px; -webkit-font-smoothing: antialiased; }
+.selectable, code, pre, td { user-select: text; }
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.22); }
+
+.app-shell { display: grid; grid-template-columns: 232px 1fr; height: 100vh; width: 100vw; }
+.sidebar { background: var(--rail); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 14px 10px; gap: 4px; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 14px; border-bottom: 1px solid var(--border); margin-bottom: 8px; }
+.brand-logo { width: 30px; height: 30px; border-radius: 8px; background: linear-gradient(135deg, #18181b, #27272a); border: 1px solid var(--border-strong); display: grid; place-items: center; flex-shrink: 0; }
+.brand-title { font-weight: 700; font-size: 13.5px; letter-spacing: 0.3px; color: #fff; display: flex; align-items: center; gap: 6px; }
+.ver-pill { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 99px; background: rgba(255,255,255,0.08); color: var(--muted); }
+.brand-sub { font-size: 11px; color: var(--dim); margin-top: 1px; }
+
+.new-target-btn { width: 100%; display: flex; align-items: center; justify-content: center; gap: 7px; padding: 8px 12px; margin-bottom: 8px; border-radius: 8px; background: var(--brand); color: var(--brand-fg); font-weight: 600; font-size: 12.5px; border: none; cursor: pointer; transition: opacity 0.15s; }
+.new-target-btn:hover { opacity: 0.9; }
+
+.nav-item { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 10px; border-radius: 7px; background: transparent; border: 1px solid transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; cursor: pointer; text-align: left; transition: all 0.12s; }
+.nav-item:hover { background: var(--hover); color: var(--text); }
+.nav-item.active { background: var(--active); color: #fff; border-color: var(--border); font-weight: 600; }
+.nav-item svg { width: 15px; height: 15px; opacity: 0.8; flex-shrink: 0; }
+.nav-item.active svg { opacity: 1; color: var(--cyan); }
+.nav-badge { margin-left: auto; font-size: 11px; font-family: var(--mono); padding: 1px 7px; border-radius: 99px; background: rgba(255,255,255,0.06); color: var(--muted); }
+.nav-item.active .nav-badge { background: rgba(56,189,248,0.15); color: var(--cyan); }
+.sidebar-foot { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.engine-pill { display: flex; align-items: center; gap: 7px; padding: 6px 8px; font-size: 11px; color: var(--dim); }
+.pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+
+.main-col { display: flex; flex-direction: column; height: 100vh; min-width: 0; overflow: hidden; }
+.topbar { height: 54px; border-bottom: 1px solid var(--border); background: var(--rail); display: flex; align-items: center; gap: 8px; padding: 0 16px; flex-shrink: 0; }
+.select, .input { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 6px 10px; font-size: 12.5px; font-family: var(--sans); outline: none; transition: border-color 0.15s; }
+.select:focus, .input:focus { border-color: rgba(255,255,255,0.28); }
+.search-wrap { position: relative; flex: 1; max-width: 400px; }
+.search-wrap input { width: 100%; padding-left: 30px; padding-right: 42px; background: #101014; }
+.search-wrap svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; color: var(--dim); pointer-events: none; }
+.kbd-hint { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font-size: 10px; font-family: var(--mono); color: var(--dim); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; pointer-events: none; }
+
+.btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 7px; font-size: 12px; font-weight: 500; border: 1px solid var(--border); background: var(--card-alt); color: var(--text); cursor: pointer; white-space: nowrap; transition: all 0.12s; }
+.btn:hover { background: var(--hover); border-color: var(--border-strong); }
+.btn-primary { background: var(--brand); color: var(--brand-fg); border-color: var(--brand); font-weight: 600; }
+.btn-primary:hover { background: #e4e4e7; border-color: #e4e4e7; }
+.btn-danger { color: var(--rose); border-color: rgba(244,63,94,0.25); background: rgba(244,63,94,0.08); }
+.btn-danger:hover { background: rgba(244,63,94,0.16); }
+.btn-warn { color: var(--amber); border-color: rgba(251,191,36,0.25); background: rgba(251,191,36,0.08); }
+.btn-icon { padding: 6px 8px; }
+.seg-group { display: inline-flex; background: #101014; border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }
+.seg-btn { border: none; background: transparent; color: var(--muted); padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 500; cursor: pointer; transition: all 0.12s; }
+.seg-btn:hover { color: var(--text); }
+.seg-btn.active { background: var(--active); color: #fff; font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,0.4); }
+
+.prog-strip { height: 26px; background: #0d0d11; border-bottom: 1px solid var(--border); display: flex; align-items: center; padding: 0 16px; gap: 10px; font-size: 11.5px; color: var(--muted); position: relative; flex-shrink: 0; }
+.prog-fill { position: absolute; left: 0; bottom: 0; height: 2px; background: linear-gradient(90deg, var(--cyan), var(--indigo)); transition: width 0.25s ease; }
+.status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--emerald); flex-shrink: 0; }
+.status-dot.busy { background: var(--cyan); animation: blink 1s infinite; }
+@keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+.kpi-strip { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; padding: 12px 16px; flex-shrink: 0; }
+.kpi-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 11px 14px; display: flex; flex-direction: column; gap: 4px; }
+.kpi-lbl { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.6px; color: var(--dim); display: flex; justify-content: space-between; align-items: center; }
+.kpi-val { font-size: 20px; font-weight: 700; color: #fff; font-variant-numeric: tabular-nums; letter-spacing: -0.3px; }
+.kpi-sub { font-size: 11.5px; color: var(--muted); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+
+.workspace { flex: 1; min-height: 0; padding: 0 16px 12px; display: flex; flex-direction: column; overflow: hidden; }
+.page { display: none; height: 100%; min-height: 0; }
+.page.active { display: flex; flex-direction: column; gap: 10px; }
+.split-view { display: grid; grid-template-columns: 1.45fr 1fr; gap: 12px; height: 100%; min-height: 0; }
+.panel { background: var(--card); border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
+.panel-hdr { padding: 9px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; background: rgba(255,255,255,0.012); }
+.panel-title { font-size: 12px; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 8px; }
+.scroll-area { flex: 1; overflow: auto; min-height: 0; }
+
+table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+thead th { position: sticky; top: 0; z-index: 2; background: #131318; color: var(--dim); font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+tbody tr { border-bottom: 1px solid rgba(255,255,255,0.04); cursor: pointer; transition: background 0.08s; }
+tbody tr:hover { background: var(--hover); }
+tbody tr.selected { background: #1d2230; }
+tbody td { padding: 9px 12px; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #d4d4d8; }
+.mono { font-family: var(--mono); font-size: 12px; }
+
+.pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 99px; font-size: 11px; font-weight: 600; font-family: var(--mono); border: 1px solid transparent; }
+.pill-ok { background: rgba(16,185,129,0.12); color: var(--emerald); border-color: rgba(16,185,129,0.25); }
+.pill-warn { background: rgba(251,191,36,0.12); color: var(--amber); border-color: rgba(251,191,36,0.25); }
+.pill-high { background: rgba(249,115,22,0.13); color: var(--orange); border-color: rgba(249,115,22,0.28); }
+.pill-crit { background: rgba(244,63,94,0.14); color: var(--rose); border-color: rgba(244,63,94,0.3); }
+.pill-info { background: rgba(56,189,248,0.12); color: var(--cyan); border-color: rgba(56,189,248,0.24); }
+.pill-muted { background: rgba(255,255,255,0.05); color: var(--muted); border-color: var(--border); }
+
+.insp-body { padding: 14px; display: flex; flex-direction: column; gap: 12px; overflow: auto; flex: 1; }
+.insp-card { background: #0e0e12; border: 1px solid var(--border); border-radius: 8px; padding: 11px 13px; display: flex; flex-direction: column; gap: 7px; }
+.insp-sec-lbl { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; color: var(--dim); display: flex; justify-content: space-between; align-items: center; }
+.kv-grid { display: grid; grid-template-columns: 112px 1fr; gap: 6px 10px; font-size: 12px; }
+.kv-k { color: var(--dim); }
+.kv-v { color: var(--text); word-break: break-word; }
+.chip-wrap { display: flex; flex-wrap: wrap; gap: 5px; }
+.code-box { background: #08080b; border: 1px solid var(--border); border-radius: 7px; padding: 10px 12px; font-family: var(--mono); font-size: 11.5px; line-height: 1.55; color: #e4e4e7; white-space: pre-wrap; word-break: break-word; }
+
+.chain-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; margin-bottom: 10px; }
+.chain-nodes { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.chain-step { background: #0d0d11; border: 1px solid var(--border-strong); border-radius: 7px; padding: 5px 10px; font-family: var(--mono); font-size: 11.5px; color: var(--cyan); }
+.chain-arrow { color: var(--dim); font-weight: 700; }
+
+.console-drawer { border-top: 1px solid var(--border); background: #0a0a0d; height: 155px; display: none; flex-direction: column; flex-shrink: 0; }
+.console-drawer.open { display: flex; }
+.console-log { flex: 1; overflow: auto; padding: 8px 16px; font-family: var(--mono); font-size: 11.5px; line-height: 1.5; color: #a1a1aa; white-space: pre-wrap; }
+
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.68); backdrop-filter: blur(4px); display: none; place-items: center; z-index: 50; }
+.modal-backdrop.open { display: grid; }
+.modal-card { width: 520px; background: #141419; border: 1px solid var(--border-strong); border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 13px; box-shadow: 0 24px 48px rgba(0,0,0,0.65); }
+.form-row { display: flex; flex-direction: column; gap: 5px; }
+.form-row label { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.empty-state { padding: 40px 20px; text-align: center; color: var(--dim); font-size: 12.5px; }
+textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-logo">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="2.5" fill="#818cf8" stroke="none"/></svg>
+      </div>
+      <div>
+        <div class="brand-title">SPECTRE <span class="ver-pill">v10.0</span></div>
+        <div class="brand-sub">Attack Surface Studio</div>
+      </div>
+    </div>
+
+    <button class="new-target-btn" onclick="openModal('modal-new')">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M5 12h14"/></svg>
+      Yangi Nishon
+    </button>
+
+    <button class="nav-item active" data-page="surface" onclick="switchPage('surface', this)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+      Hujum Yuzasi <span class="nav-badge" id="nb-surface">0</span>
+    </button>
+    <button class="nav-item" data-page="endpoints" onclick="switchPage('endpoints', this)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+      Endpoint va Repeater <span class="nav-badge" id="nb-endpoints">0</span>
+    </button>
+    <button class="nav-item" data-page="vulns" onclick="switchPage('vulns', this)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+      Zaifliklar Auditi <span class="nav-badge" id="nb-vulns">0</span>
+    </button>
+    <button class="nav-item" data-page="chains" onclick="switchPage('chains', this)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+      Hujum Zanjirlari <span class="nav-badge" id="nb-chains">0</span>
+    </button>
+    <button class="nav-item" data-page="graph" onclick="switchPage('graph', this)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+      Topologiya Xaritasi
+    </button>
+    <button class="nav-item" data-page="reports" onclick="switchPage('reports', this)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+      Hisobot va Eksport
+    </button>
+    <button class="nav-item" data-page="tools" onclick="switchPage('tools', this)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+      Arsenallar <span class="nav-badge" id="nb-tools">49</span>
+    </button>
+
+    <div class="sidebar-foot">
+      <button class="nav-item" onclick="toggleConsole()">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        Jonli Konsol <span class="nav-badge" id="nb-logs">0</span>
+      </button>
+      <div class="engine-pill">
+        <span class="pulse-dot"></span>
+        <span>Rust • Go • C++17 ABI 1000</span>
+      </div>
+    </div>
+  </aside>
+  <main class="main-col">
+    <header class="topbar">
+      <select id="proj-select" class="select" style="width:220px;font-weight:600;" onchange="onSelectProject(this.value)"></select>
+      <button class="btn btn-icon btn-danger" title="Loyihani o'chirish" onclick="ipc('delete_project')">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+      </button>
+
+      <div class="search-wrap">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input id="global-q" class="input" placeholder="Qidiruv (host, port, route, CVE, CWE)..." oninput="renderAll()">
+        <span class="kbd-hint">Ctrl+K</span>
+      </div>
+
+      <select id="prof-select" class="select" onchange="ipc('set_profile',{profile:this.value})">
+        <option value="external_easm">External EASM</option>
+        <option value="passive_light">Safe Passive</option>
+        <option value="internal_lan">Internal LAN</option>
+        <option value="deep_web_dast">Deep Web/API</option>
+        <option value="credentialed_compliance">Compliance/LSC</option>
+      </select>
+
+      <button class="btn" onclick="openModal('modal-auth')">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        Auth / Proksi
+      </button>
+
+      <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
+        <div class="seg-group">
+          <button class="seg-btn" onclick="triggerRun('recon')">1·Razvedka</button>
+          <button class="seg-btn" onclick="triggerRun('vuln')">2·Audit</button>
+          <button class="seg-btn" onclick="triggerRun('triage')">3·Zanjir</button>
+        </div>
+        <button class="btn btn-primary" onclick="triggerRun('all')">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+          To‘liq Skaner
+        </button>
+        <button class="btn btn-warn" onclick="ipc('pause_resume')">Pause</button>
+        <button class="btn btn-danger" onclick="ipc('abort')">Stop</button>
+      </div>
+    </header>
+
+    <div class="prog-strip">
+      <span class="status-dot" id="st-dot"></span>
+      <span id="st-text">SPECTRE v10.0.0 tayyor — Loyiha tanlang yoki skan boshlang</span>
+      <span style="margin-left:auto;font-family:var(--mono);font-size:11px;color:var(--dim);" id="st-pct"></span>
+      <div class="prog-fill" id="prog-fill" style="width:0%"></div>
+    </div>
+
+    <section class="kpi-strip">
+      <div class="kpi-card">
+        <div class="kpi-lbl">Subdomenlar va DNS</div>
+        <div class="kpi-val" id="k-dom">0</div>
+        <div class="kpi-sub" id="k-dom-sub">0 noyob IP manzil</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">Veb-Servislar</div>
+        <div class="kpi-val" id="k-http">0</div>
+        <div class="kpi-sub" id="k-http-sub">0 ochiq tarmoq porti</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">API va Endpointlar</div>
+        <div class="kpi-val" id="k-ep">0</div>
+        <div class="kpi-sub" id="k-ep-sub">0 JS bundle tahlil qilindi</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">Xavfsizlik Topilmalari</div>
+        <div class="kpi-val" id="k-find">0</div>
+        <div class="kpi-sub" id="k-find-sub">0 hujum zanjiri</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">Posture Indeksi</div>
+        <div class="kpi-val" id="k-score">100<span style="font-size:13px;color:var(--dim)">/100</span></div>
+        <div class="kpi-sub" id="k-sev-pills"></div>
+      </div>
+    </section>
+
+    <div class="workspace">
+      <section class="page active" id="page-surface">
+        <div class="split-view">
+          <div class="panel">
+            <div class="panel-hdr">
+              <div class="seg-group">
+                <button class="seg-btn active" id="st-web" onclick="setSurfTab('web')">Veb-Ilovalar</button>
+                <button class="seg-btn" id="st-dns" onclick="setSurfTab('dns')">Subdomenlar va DNS</button>
+                <button class="seg-btn" id="st-ports" onclick="setSurfTab('ports')">Ochiq Portlar</button>
+              </div>
+              <select id="http-flt" class="select" style="font-size:11.5px;padding:4px 8px;" onchange="renderSurface()">
+                <option value="all">200 OK Ilovalar Tepada</option>
+                <option value="200">Faqat 200 / 401 Faol</option>
+                <option value="direct">Faqat Direct-Origin (WAF siz)</option>
+              </select>
+            </div>
+            <div class="scroll-area" id="surf-table-wrap"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hdr">
+              <div class="panel-title">Nishon Pasporti <span class="pill pill-info" id="dos-host-pill">-</span></div>
+              <div style="display:flex;gap:6px;">
+                <button class="btn" onclick="deepScanSelected()">Deep Scan</button>
+                <button class="btn" onclick="requestSurfaceBrief()">Surface Brief</button>
+              </div>
+            </div>
+            <div class="insp-body selectable" id="dossier-body"></div>
+          </div>
+        </div>
+      </section>
+      <section class="page" id="page-endpoints">
+        <div class="split-view">
+          <div class="panel">
+            <div class="panel-hdr">
+              <div class="seg-group">
+                <button class="seg-btn active" id="et-routes" onclick="setEpTab('routes')">Endpointlar va API</button>
+                <button class="seg-btn" id="et-js" onclick="setEpTab('js')">JS Paketlar va Sinklar</button>
+              </div>
+              <button class="btn" onclick="copySelectedCurl()">Copy cURL</button>
+            </div>
+            <div class="scroll-area" id="ep-table-wrap"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hdr">
+              <div class="panel-title">HTTP Repeater</div>
+              <button class="btn btn-primary" onclick="sendRepeater()">Send Request</button>
+            </div>
+            <div class="insp-body">
+              <div style="display:flex;gap:6px;">
+                <select id="rep-method" class="select" style="width:92px;font-weight:700;">
+                  <option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option><option>PATCH</option><option>OPTIONS</option><option>HEAD</option>
+                </select>
+                <input id="rep-url" class="input mono" style="flex:1;" placeholder="https://target.example/api/v1/item/1">
+              </div>
+              <div class="form-row">
+                <label>Request Body (JSON / Form)</label>
+                <textarea id="rep-body" class="input" placeholder='{"id": 1}'></textarea>
+              </div>
+              <div class="insp-sec-lbl">HTTP Javob (Status, Headers &amp; Payload)</div>
+              <pre class="code-box selectable" id="rep-out" style="flex:1;min-height:180px;">Endpoint qatorini bosing va 'Send Request' tugmasini tanlang...</pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="page" id="page-vulns">
+        <div class="split-view">
+          <div class="panel">
+            <div class="panel-hdr">
+              <div class="seg-group" id="vuln-flt-grp">
+                <button class="seg-btn active" onclick="setVulnFilter('all',this)">Barchasi</button>
+                <button class="seg-btn" onclick="setVulnFilter('crit_high',this)">Critical &amp; High</button>
+                <button class="seg-btn" onclick="setVulnFilter('med_plus',this)">Medium+</button>
+                <button class="seg-btn" onclick="setVulnFilter('confirmed',this)">Confirmed / KEV</button>
+              </div>
+            </div>
+            <div class="scroll-area" id="vuln-table-wrap"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hdr">
+              <div class="panel-title">Zaiflik Tahlili va Patch</div>
+              <div style="display:flex;gap:5px;">
+                <button class="btn" onclick="copyCurrentReproducer()">Copy Reproducer</button>
+                <button class="btn" onclick="sendFindingToRepeater()">Repeater</button>
+                <button class="btn" style="color:var(--emerald)" onclick="setTriage('Verified')">Verified</button>
+                <button class="btn btn-warn" onclick="setTriage('Manual-Review')">Review</button>
+                <button class="btn btn-danger" onclick="setTriage('False-Positive')">FP</button>
+              </div>
+            </div>
+            <div class="insp-body selectable" id="vuln-insp-body"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="page" id="page-chains">
+        <div class="panel" style="height:100%;">
+          <div class="panel-hdr">
+            <div class="panel-title">Ko‘p-Bosqichli Hujum Zanjirlari (Attack Graph Correlation)</div>
+          </div>
+          <div class="scroll-area" style="padding:14px;" id="chains-wrap"></div>
+        </div>
+      </section>
+
+      <section class="page" id="page-graph">
+        <div class="panel" style="height:100%;position:relative;">
+          <div class="panel-hdr">
+            <div class="panel-title">2D Interaktiv Hujum Yuzasi Topologiyasi (Scroll = Zoom, Drag = Surish)</div>
+            <button class="btn" onclick="resetGraphTransform()">Markazlashtirish</button>
+          </div>
+          <div style="flex:1;overflow:hidden;position:relative;background:#08080b;" id="graph-canvas-wrap">
+            <svg id="topo-svg" width="100%" height="100%"></svg>
+          </div>
+        </div>
+      </section>
+      <section class="page" id="page-reports">
+        <div class="split-view">
+          <div class="panel">
+            <div class="panel-hdr">
+              <div class="panel-title">Hisobot, Eksport va Attack-Surface Drift</div>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-primary" onclick="ipc('generate_report')">HTML &amp; MD Hisobot</button>
+                <button class="btn" onclick="ipc('export_artifacts')">SARIF / SBOM / Compliance</button>
+              </div>
+            </div>
+            <div class="insp-body">
+              <div class="insp-card">
+                <div class="insp-sec-lbl">Qo‘lda PoC Topilma Qo‘shish</div>
+                <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px;">
+                  <input id="m-title" class="input" placeholder="Zaiflik nomi (masalan: BOLA on /api/v1/orders)">
+                  <select id="m-sev" class="select"><option>High</option><option>Critical</option><option>Medium</option><option>Low</option></select>
+                  <input id="m-cvss" class="input" value="8.2" placeholder="CVSS">
+                </div>
+                <input id="m-asset" class="input mono" placeholder="Nishon URL yoki fayl:qator">
+                <input id="m-evid" class="input mono" placeholder="HTTP so'rov / javob dalili (Evidence)">
+                <div style="display:flex;gap:8px;">
+                  <input id="m-rem" class="input" style="flex:1;" placeholder="Tuzatish bo'yicha tavsiya (Remediation)">
+                  <button class="btn btn-primary" onclick="addManualPoc()">+ Qo‘shish</button>
+                </div>
+              </div>
+
+              <div class="insp-card">
+                <div class="insp-sec-lbl">EASM Drift Solishtiruvi</div>
+                <div style="display:flex;gap:8px;">
+                  <select id="drift-select" class="select" style="flex:1;"></select>
+                  <button class="btn" onclick="compareDrift()">Compare Drift</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-hdr"><div class="panel-title">Eksport va Drift Natijasi</div></div>
+            <pre class="code-box selectable" id="report-preview" style="margin:12px;flex:1;overflow:auto;">Hisobot yoki Drift tahlilini boshlash uchun chapdagi tugmalardan foydalaning...</pre>
+          </div>
+        </div>
+      </section>
+
+      <section class="page" id="page-tools">
+        <div class="panel" style="height:100%;">
+          <div class="panel-hdr">
+            <div class="panel-title">49-Arsenal Holati va Offline JWT / CISA KEV Tekshiruvchisi</div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input id="jwt-in" class="input mono" style="width:280px;" placeholder="JWT token (eyJhbGciOi...)">
+              <button class="btn" onclick="auditJwt()">Audit JWT</button>
+              <button class="btn btn-primary" onclick="ipc('sync_kev')">Sync CISA KEV</button>
+            </div>
+          </div>
+          <div class="scroll-area" id="tools-table-wrap"></div>
+        </div>
+      </section>
+    </div>
+
+    <div class="console-drawer" id="console-drawer">
+      <div class="panel-hdr" style="padding:5px 14px;">
+        <div class="panel-title" style="font-size:11px;color:var(--cyan);">JONLI TELEMETRIYA VA BAJARILISH KONSOLI</div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn" style="padding:2px 8px;font-size:11px;" onclick="clearConsole()">Tozalash</button>
+          <button class="btn" style="padding:2px 8px;font-size:11px;" onclick="toggleConsole()">Yopish</button>
+        </div>
+      </div>
+      <div class="console-log selectable" id="console-log">[SPECTRE v10.0.0 Workstation] Polyglot Rust + Go + C++17 Native Systems (&gt;73% Native Code, ABI 1000) initialized.</div>
+    </div>
+  </main>
+</div>
+<div class="modal-backdrop" id="modal-new" onclick="if(event.target===this)closeModal('modal-new')">
+  <div class="modal-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div style="font-size:15px;font-weight:700;color:#fff;">Yangi Nishon va Audit Doirasi (Scope)</div>
+      <button class="btn btn-icon" onclick="closeModal('modal-new')">&times;</button>
+    </div>
+    <div class="form-row">
+      <label>Loyiha Nomi</label>
+      <input id="np-name" class="input" placeholder="Masalan: Corp-Prod-2026">
+    </div>
+    <div class="form-row">
+      <label>Asosiy Nishon (Domain / URL / IP / CIDR)</label>
+      <input id="np-target" class="input mono" placeholder="example.uz yoki https://app.example.uz">
+    </div>
+    <div class="form-row">
+      <label>In-Scope (bo‘sh qolsa avtomatik target.tld va *.target.tld olinadi)</label>
+      <input id="np-in" class="input mono" placeholder="*.example.uz">
+    </div>
+    <div class="form-row">
+      <label>Out-of-Scope (taqiqlangan xost/yo‘llar)</label>
+      <input id="np-out" class="input mono" placeholder="ixtiyoriy">
+    </div>
+    <div class="form-row">
+      <label>Lokal Manba Kodi Yo‘li (White-Box 6-Til SAST / SCA uchun ixtiyoriy)</label>
+      <input id="np-code" class="input mono" placeholder="/path/to/repo">
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+      <button class="btn" onclick="submitNewProject('')">Faqat Yaratish</button>
+      <button class="btn" onclick="submitNewProject('recon')">Yaratish + 1·Razvedka</button>
+      <button class="btn btn-primary" onclick="submitNewProject('all')">Yaratish + To‘liq Skaner</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="modal-auth" onclick="if(event.target===this)closeModal('modal-auth')">
+  <div class="modal-card">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <div style="font-size:15px;font-weight:700;color:#fff;">Autentifikatsiya, Multi-Role BOLA va Proksi</div>
+      <button class="btn btn-icon" onclick="closeModal('modal-auth')">&times;</button>
+    </div>
+    <div class="form-row">
+      <label>Razvedka Rejimi</label>
+      <select id="cfg-mode" class="select">
+        <option value="full">To‘liq (DNS + Port + Veb/JS)</option>
+        <option value="subdomains">Faqat DNS va OSINT</option>
+        <option value="ports">Faqat Port va Servislar</option>
+        <option value="web_js">Faqat Veb, API va JS</option>
+      </select>
+    </div>
+    <div class="form-row">
+      <label>Role-A Auth (Cookie: sid=... yoki Authorization: Bearer ...)</label>
+      <input id="cfg-auth-a" class="input mono" placeholder="Authorization: Bearer eyJ...">
+    </div>
+    <div class="form-row">
+      <label>Role-B Auth (BOLA / IDOR matritsasi uchun 2-akkaunt)</label>
+      <input id="cfg-auth-b" class="input mono" placeholder="Ikkinchi foydalanuvchi tokeni">
+    </div>
+    <div class="form-row">
+      <label>Outbound HTTP / SOCKS5 Proksi</label>
+      <input id="cfg-proxy" class="input mono" placeholder="http://127.0.0.1:8080">
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+      <button class="btn btn-primary" onclick="saveAuthConfig()">Saqlash</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const S = {
+  projects: [], currentProjectId: null, bundle: null, tools: [],
+  surfTab: 'web', epTab: 'routes', vulnFilter: 'all',
+  selectedHost: '', selectedEp: null, selectedFindId: null,
+  logCount: 0, zoom: 1, panX: 0, panY: 0, briefText: ''
+};
+
+function esc(v) {
+  return String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+function ipc(action, payload = {}) {
+  try {
+    if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.spectre) {
+      window.webkit.messageHandlers.spectre.postMessage(JSON.stringify({ action, ...payload }));
+    }
+  } catch (e) {}
+}
+
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+function toggleConsole() { document.getElementById('console-drawer').classList.toggle('open'); }
+function clearConsole() { document.getElementById('console-log').textContent = ''; S.logCount = 0; document.getElementById('nb-logs').textContent = '0'; }
+
+function switchPage(page, btn) {
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.getElementById('page-' + page).classList.add('active');
+  document.querySelectorAll('.sidebar .nav-item[data-page]').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  if (page === 'graph') renderTopology();
+}
+function onSelectProject(val) {
+  const pid = parseInt(val, 10);
+  if (pid && pid !== S.currentProjectId) {
+    S.currentProjectId = pid;
+    S.selectedHost = ''; S.selectedEp = null; S.selectedFindId = null; S.briefText = '';
+    ipc('select_project', { project_id: pid });
+  }
+}
+
+function triggerRun(phase) {
+  ipc('run_phase', {
+    phase,
+    profile: document.getElementById('prof-select').value,
+    recon_mode: document.getElementById('cfg-mode').value,
+    auth_a: document.getElementById('cfg-auth-a').value,
+    auth_b: document.getElementById('cfg-auth-b').value,
+    proxy: document.getElementById('cfg-proxy').value
+  });
+}
+
+function submitNewProject(autoPhase) {
+  const target = document.getElementById('np-target').value.trim();
+  if (!target) return;
+  ipc('create_project', {
+    name: document.getElementById('np-name').value.trim(),
+    target,
+    in_scope: document.getElementById('np-in').value.trim(),
+    out_scope: document.getElementById('np-out').value.trim(),
+    code_path: document.getElementById('np-code').value.trim(),
+    auto_phase: autoPhase
+  });
+  closeModal('modal-new');
+}
+
+function saveAuthConfig() {
+  ipc('save_config', {
+    recon_mode: document.getElementById('cfg-mode').value,
+    auth_a: document.getElementById('cfg-auth-a').value,
+    auth_b: document.getElementById('cfg-auth-b').value,
+    proxy: document.getElementById('cfg-proxy').value
+  });
+  closeModal('modal-auth');
+}
+
+function sevPill(sev) {
+  const s = (sev || 'Info').toLowerCase();
+  if (s.includes('crit')) return '<span class="pill pill-crit">CRITICAL</span>';
+  if (s.includes('high')) return '<span class="pill pill-high">HIGH</span>';
+  if (s.includes('med')) return '<span class="pill pill-warn">MEDIUM</span>';
+  if (s.includes('low')) return '<span class="pill pill-info">LOW</span>';
+  return '<span class="pill pill-muted">INFO</span>';
+}
+
+function statusPill(code) {
+  const c = parseInt(code || 0, 10);
+  if (c >= 200 && c < 300) return `<span class="pill pill-ok">${c}</span>`;
+  if (c >= 300 && c < 400) return `<span class="pill pill-info">${c}</span>`;
+  if (c === 401 || c === 403) return `<span class="pill pill-warn">${c}</span>`;
+  if (c >= 500) return `<span class="pill pill-crit">${c}</span>`;
+  return `<span class="pill pill-muted">${c || '-'}</span>`;
+}
+
+function setSurfTab(t) {
+  S.surfTab = t;
+  ['web','dns','ports'].forEach(k => document.getElementById('st-'+k).classList.toggle('active', k===t));
+  document.getElementById('http-flt').style.display = (t === 'web') ? '' : 'none';
+  renderSurface();
+}
+
+function renderProjects() {
+  const sel = document.getElementById('proj-select');
+  const dsel = document.getElementById('drift-select');
+  sel.innerHTML = S.projects.map(p => `<option value="${p.id}" ${p.id===S.currentProjectId?'selected':''}>#${p.id} · ${esc(p.name)} (${esc(p.primary_target)})</option>`).join('');
+  dsel.innerHTML = S.projects.filter(p => p.id !== S.currentProjectId).map(p => `<option value="${p.id}">#${p.id} · ${esc(p.name)} (${esc(p.primary_target)})</option>`).join('');
+}
+
+function hostOfUrl(u) { try { return (String(u||'').split('/')[2]||'').split(':')[0].toLowerCase(); } catch(e){ return ''; } }
+function jarr(s) { try { const a = JSON.parse(s||'[]'); return Array.isArray(a) ? a : []; } catch(e){ return []; } }
+
+function renderKpis() {
+  const b = S.bundle; if (!b) return;
+  const doms = b.domains || [], https = b.http_services || [], ports = b.ports || [], eps = b.endpoints || [], jsb = b.js_assets || [], finds = b.findings || [], chains = b.bug_chains || [];
+  const ips = new Set(); doms.forEach(d => { if (d.ip) ips.add(d.ip); });
+  document.getElementById('k-dom').textContent = doms.length;
+  document.getElementById('k-dom-sub').textContent = `${ips.size} noyob IP manzil`;
+  document.getElementById('k-http').textContent = https.length;
+  document.getElementById('k-http-sub').textContent = `${ports.length} ochiq tarmoq porti`;
+  document.getElementById('k-ep').textContent = eps.length;
+  document.getElementById('k-ep-sub').textContent = `${jsb.length} JS bundle tahlil qilindi`;
+  const actFinds = finds.filter(f => f.severity !== 'Info' && f.triage_status !== 'False-Positive');
+  document.getElementById('k-find').textContent = actFinds.length;
+  document.getElementById('k-find-sub').textContent = `${chains.length} hujum zanjiri`;
+
+  document.getElementById('nb-surface').textContent = https.length || doms.length;
+  document.getElementById('nb-endpoints').textContent = eps.length;
+  document.getElementById('nb-vulns').textContent = actFinds.length;
+  document.getElementById('nb-chains').textContent = chains.length;
+
+  let c=0,h=0,m=0,l=0;
+  actFinds.forEach(f => {
+    const sv = (f.severity||'').toLowerCase();
+    if (sv==='critical') c++; else if (sv==='high') h++; else if (sv==='medium') m++; else if (sv==='low') l++;
+  });
+  const score = (b.posture_score != null) ? b.posture_score : Math.max(0, 100 - c*24 - h*11 - m*4 - l*1);
+  const scol = score >= 80 ? 'var(--emerald)' : score >= 50 ? 'var(--amber)' : 'var(--rose)';
+  document.getElementById('k-score').innerHTML = `<span style="color:${scol}">${score}</span><span style="font-size:13px;color:var(--dim)">/100</span>`;
+  document.getElementById('k-sev-pills').innerHTML = `<span style="color:var(--rose)">C:${c}</span> · <span style="color:var(--orange)">H:${h}</span> · <span style="color:var(--amber)">M:${m}</span> · <span style="color:var(--cyan)">L:${l}</span>`;
+}
+function renderSurface() {
+  const wrap = document.getElementById('surf-table-wrap');
+  const b = S.bundle; if (!b) { wrap.innerHTML = '<div class="empty-state">Loyiha yuklanmoqda...</div>'; return; }
+  const q = document.getElementById('global-q').value.trim().toLowerCase();
+  const domMap = {}; (b.domains||[]).forEach(d => { domMap[String(d.domain||'').toLowerCase()] = d; });
+  if (S.surfTab === 'web') {
+    const flt = document.getElementById('http-flt').value;
+    let rows = (b.http_services || []).slice().sort((a,b2) => (a.status_code===200?0:a.status_code===401?1:2) - (b2.status_code===200?0:b2.status_code===401?1:2));
+    rows = rows.filter(h => {
+      const host = hostOfUrl(h.url);
+      const waf = h.waf || (domMap[host]||{}).cdn_waf || '';
+      if (flt === '200' && !((h.status_code >= 200 && h.status_code < 300) || h.status_code === 401)) return false;
+      if (flt === 'direct' && waf) return false;
+      return !q || (String(h.url)+' '+String(h.title)+' '+String(h.server)+' '+String(h.tech_stack)+' '+waf).toLowerCase().includes(q);
+    });
+    if (!S.selectedHost && rows[0]) S.selectedHost = hostOfUrl(rows[0].url);
+    wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:66px">Holat</th><th style="width:34%">URL</th><th style="width:28%">Sarlavha</th><th>Texnologiya / WAF</th></tr></thead><tbody>` +
+      rows.slice(0,500).map(h => {
+        const host = hostOfUrl(h.url);
+        const waf = h.waf || (domMap[host]||{}).cdn_waf || '';
+        const tech = [h.server, ...jarr(h.tech_stack).slice(0,3)].filter(Boolean).join(' · ') || '-';
+        return `<tr class="${S.selectedHost===host?'selected':''}" onclick="selectHost('${esc(host)}')"><td>${statusPill(h.status_code)}</td><td class="mono" style="color:var(--cyan)">${esc(h.url)}</td><td>${esc(h.title||'-')}</td><td>${waf?`<span class="pill pill-warn">${esc(waf)}</span> `:''}${esc(tech)}</td></tr>`;
+      }).join('') + `</tbody></table>` : '<div class="empty-state">Veb-servislar topilmadi</div>';
+  } else if (S.surfTab === 'dns') {
+    const rows = (b.domains||[]).filter(d => !q || (d.domain+' '+d.ip+' '+d.cname+' '+d.cdn_waf+' '+d.source).toLowerCase().includes(q));
+    wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:34%">Subdomen</th><th style="width:22%">IP Manzil</th><th style="width:16%">WAF / CDN</th><th>CNAME / Manba</th></tr></thead><tbody>` +
+      rows.slice(0,500).map(d => `<tr class="${S.selectedHost===d.domain?'selected':''}" onclick="selectHost('${esc(d.domain)}')"><td class="mono" style="color:#fff">${esc(d.domain)}</td><td class="mono">${esc(d.ip||'-')}</td><td>${d.cdn_waf?`<span class="pill pill-warn">${esc(d.cdn_waf)}</span>`:'<span class="pill pill-ok">Direct</span>'}</td><td>${esc(d.cname||d.source||'-')}</td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Subdomenlar yo‘q</div>';
+  } else {
+    const rows = (b.ports||[]).filter(p => !q || (p.host+' '+p.ip+' '+p.port+' '+p.service+' '+p.version).toLowerCase().includes(q));
+    wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:34%">Xost / IP</th><th style="width:92px">Port</th><th style="width:18%">Servis</th><th>Versiya / Banner</th></tr></thead><tbody>` +
+      rows.slice(0,500).map(p => `<tr class="${S.selectedHost===(p.host||p.ip)?'selected':''}" onclick="selectHost('${esc(p.host||p.ip)}')"><td class="mono">${esc(p.host||p.ip)}</td><td><span class="pill pill-info">${p.port}/${esc(p.protocol||'tcp')}</span></td><td>${esc(p.service||'-')}</td><td class="mono">${esc(((p.version||'')+' '+(p.banner||'')).trim()||'-')}</td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Ochiq portlar yo‘q</div>';
+  }
+  renderDossier();
+}
+function selectHost(h) { S.selectedHost = h; S.briefText = ''; renderSurface(); }
+function deepScanSelected() { if (S.selectedHost) ipc('deep_scan_host', { host: S.selectedHost }); }
+function requestSurfaceBrief() { ipc('surface_brief', { host: S.selectedHost }); }
+function renderDossier() {
+  const el = document.getElementById('dossier-body'), b = S.bundle;
+  const host = S.selectedHost || (b && b.domains && b.domains[0] ? b.domains[0].domain : '');
+  document.getElementById('dos-host-pill').textContent = host || '-';
+  if (!b || !host) { el.innerHTML = '<div class="empty-state">Chapdagi jadvaldan xost tanlang</div>'; return; }
+  if (S.briefText) { el.innerHTML = `<pre class="code-box">${esc(S.briefText)}</pre>`; return; }
+  const dom = (b.domains||[]).find(d => d.domain===host || d.ip===host) || {};
+  const ports = (b.ports||[]).filter(p => p.host===host || (dom.ip && p.ip===dom.ip));
+  const https = (b.http_services||[]).filter(h => hostOfUrl(h.url)===host || String(h.url||'').includes(host));
+  const eps = (b.endpoints||[]).filter(e => String(e.url||'').includes(host));
+  const finds = (b.findings||[]).filter(f => String(f.asset||'').includes(host) && f.triage_status!=='False-Positive');
+  el.innerHTML = `<div class="insp-card"><div class="insp-sec-lbl">DNS va Infratuzilma</div><div class="kv-grid"><div class="kv-k">Hostname</div><div class="kv-v mono">${esc(dom.domain||host)}</div><div class="kv-k">IP Manzil</div><div class="kv-v mono">${esc(dom.ip||'-')}</div><div class="kv-k">WAF / CDN</div><div class="kv-v">${dom.cdn_waf?`<span class="pill pill-warn">${esc(dom.cdn_waf)}</span>`:'<span class="pill pill-ok">Direct Origin (No WAF)</span>'}</div><div class="kv-k">CNAME / Manba</div><div class="kv-v mono">${esc(dom.cname||dom.source||'-')}</div></div></div>` +
+    `<div class="insp-card"><div class="insp-sec-lbl">Ochiq Portlar (${ports.length})</div><div class="chip-wrap">${ports.length?ports.slice(0,24).map(p=>`<span class="pill pill-info">${p.port}/${esc(p.service||'tcp')}</span>`).join(''):'<span style="color:var(--dim);font-size:12px">Aniqlanmadi</span>'}</div></div>` +
+    `<div class="insp-card"><div class="insp-sec-lbl">Veb-Ilova va Endpointlar (${eps.length})</div>${https.slice(0,3).map(h=>`<div style="font-size:12px">${statusPill(h.status_code)} <span class="mono" style="color:var(--cyan)">${esc(h.url)}</span> <span style="color:var(--muted)">${esc(h.title||'')}</span></div>`).join('')||'<span style="color:var(--dim);font-size:12px">-</span>'}${eps.length?`<div class="code-box" style="max-height:110px;overflow:auto">${eps.slice(0,12).map(e=>`${esc(e.method||'GET')} ${esc(e.url)}`).join('\n')}</div>`:''}</div>` +
+    `<div class="insp-card"><div class="insp-sec-lbl">Aniqlangan Topilmalar (${finds.length})</div>${finds.length?finds.slice(0,8).map(f=>`<div style="display:flex;gap:6px;align-items:center;font-size:12px;cursor:pointer" onclick="jumpToFinding(${f.id})">${sevPill(f.severity)} <span>${esc(f.title)}</span></div>`).join(''):'<span style="color:var(--emerald);font-size:12px">Faol zaiflik qayd etilmagan</span>'}</div>`;
+}
+
+function setEpTab(t) {
+  S.epTab = t;
+  document.getElementById('et-routes').classList.toggle('active', t==='routes');
+  document.getElementById('et-js').classList.toggle('active', t==='js');
+  renderEndpoints();
+}
+
+function renderEndpoints() {
+  const wrap = document.getElementById('ep-table-wrap'), b = S.bundle;
+  if (!b) return;
+  const q = document.getElementById('global-q').value.trim().toLowerCase();
+  if (S.epTab === 'routes') {
+    const rows = (b.endpoints||[]).filter(e => !q || (e.method+' '+e.url+' '+e.params_json+' '+e.category).toLowerCase().includes(q));
+    wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:74px">Method</th><th style="width:48%">Endpoint URL</th><th style="width:24%">Parametrlar</th><th>Kategoriya</th></tr></thead><tbody>` +
+      rows.slice(0,500).map((e,i) => {
+        const prm = jarr(e.params_json).join(', '), rsk = jarr(e.risk_tags_json).join(', ');
+        return `<tr onclick="pickEndpoint(${i})"><td><span class="pill ${e.method==='GET'?'pill-ok':'pill-warn'}">${esc(e.method||'GET')}</span></td><td class="mono" style="color:var(--cyan)">${esc(e.url)}</td><td class="mono">${esc(prm||'-')}</td><td>${rsk?`<span class="pill pill-crit">${esc(rsk)}</span> `:''}${esc(e.category||e.source||'-')}</td></tr>`;
+      }).join('') + `</tbody></table>` : '<div class="empty-state">Endpointlar topilmadi</div>';
+    S._filteredEps = rows;
+  } else {
+    const rows = (b.js_assets||[]).filter(j => !q || (j.js_url+' '+j.endpoints_json+' '+j.sinks_json).toLowerCase().includes(q));
+    wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:30%">JS Fayl</th><th style="width:38%">API Yo‘llar</th><th>DOM Sinklar va Sirlar</th></tr></thead><tbody>` +
+      rows.slice(0,500).map(j => `<tr><td class="mono" style="color:var(--cyan)">${esc(String(j.js_url||'').split('/').pop())}</td><td class="mono">${esc(jarr(j.endpoints_json).slice(0,6).join(', ')||'-')}</td><td style="color:var(--rose)">${esc([...jarr(j.sinks_json),...jarr(j.secrets_hints_json)].join(', ')||'-')}</td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">JS paketlar topilmadi</div>';
+  }
+}
+function pickEndpoint(i) {
+  const e = (S._filteredEps||[])[i]; if (!e) return;
+  S.selectedEp = e;
+  document.getElementById('rep-method').value = e.method || 'GET';
+  document.getElementById('rep-url').value = e.url || '';
+}
+function copySelectedCurl() {
+  const m = document.getElementById('rep-method').value || 'GET';
+  const u = document.getElementById('rep-url').value.trim();
+  if (u) ipc('copy_curl', { method: m, url: u, auth: document.getElementById('cfg-auth-a').value });
+}
+function sendRepeater() {
+  const url = document.getElementById('rep-url').value.trim(); if (!url) return;
+  document.getElementById('rep-out').textContent = `So'rov yuborilmoqda: ${document.getElementById('rep-method').value} ${url} ...`;
+  ipc('send_repeater', { method: document.getElementById('rep-method').value, url, body: document.getElementById('rep-body').value, auth: document.getElementById('cfg-auth-a').value, proxy: document.getElementById('cfg-proxy').value });
+}
+
+function setVulnFilter(f, btn) {
+  S.vulnFilter = f;
+  document.querySelectorAll('#vuln-flt-grp .seg-btn').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  renderVulns();
+}
+function jumpToFinding(id) {
+  S.selectedFindId = id;
+  switchPage('vulns', document.querySelector('.nav-item[data-page="vulns"]'));
+  renderVulns();
+}
+function renderVulns() {
+  const wrap = document.getElementById('vuln-table-wrap'), b = S.bundle; if (!b) return;
+  const q = document.getElementById('global-q').value.trim().toLowerCase();
+  let rows = (b.findings||[]).slice().sort((a,b2) => (parseFloat(b2.cvss_score)||0) - (parseFloat(a.cvss_score)||0));
+  rows = rows.filter(f => {
+    if (S.vulnFilter==='crit_high' && !['Critical','High'].includes(f.severity)) return false;
+    if (S.vulnFilter==='med_plus' && ['Low','Info'].includes(f.severity)) return false;
+    if (S.vulnFilter==='confirmed' && !(String(f.title||'').includes('[CONFIRMED]') || f.triage_status==='Verified' || String(f.confidence||'').includes('9'))) return false;
+    return !q || (f.severity+' '+f.title+' '+f.cwe+' '+f.asset+' '+f.evidence).toLowerCase().includes(q);
+  });
+  if (!S.selectedFindId && rows[0]) S.selectedFindId = rows[0].id;
+  wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:94px">Daraja</th><th style="width:58px">CVSS</th><th style="width:38%">Zaiflik Nomi</th><th style="width:28%">Nishon (Asset)</th><th>Holat</th></tr></thead><tbody>` +
+    rows.slice(0,500).map(f => `<tr class="${S.selectedFindId===f.id?'selected':''}" onclick="S.selectedFindId=${f.id};renderVulns()"><td>${sevPill(f.severity)}</td><td class="mono" style="font-weight:700">${esc(f.cvss_score)}</td><td style="color:#fff;font-weight:500">${esc(f.title)}</td><td class="mono" style="color:var(--cyan)">${esc(f.asset)}</td><td><span class="pill ${f.triage_status==='Verified'?'pill-ok':f.triage_status==='False-Positive'?'pill-crit':'pill-muted'}">${esc(f.triage_status||'Open')}</span></td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Tanlangan filtrda zaifliklar topilmadi</div>';
+  renderFindingDetail();
+}
+function renderFindingDetail() {
+  const el = document.getElementById('vuln-insp-body'), b = S.bundle;
+  const f = b ? (b.findings||[]).find(x => x.id === S.selectedFindId) : null;
+  if (!f) { el.innerHTML = '<div class="empty-state">Tahlil va tuzatish patchini ko‘rish uchun topilmani tanlang</div>'; return; }
+  el.innerHTML = `<div class="insp-card"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${sevPill(f.severity)} <span class="pill pill-info">CVSS ${esc(f.cvss_score)}</span> <span class="pill pill-muted">${esc(f.cwe||'-')}</span> <span class="pill pill-muted">${esc(f.owasp||'-')}</span> <span class="pill pill-muted">${esc(f.agent||'-')}</span></div><div style="font-size:14px;font-weight:700;color:#fff;margin-top:4px">${esc(f.title)}</div><div class="mono" style="color:var(--cyan)">${esc(f.asset)}</div></div>` +
+    `<div class="insp-card"><div class="insp-sec-lbl">Texnik Dalil (Evidence)</div><pre class="code-box">${esc(f.evidence||'-')}</pre></div>` +
+    (f.reproducer ? `<div class="insp-card"><div class="insp-sec-lbl">Xavfsiz Tekshiruv (Read-Only Reproducer)</div><pre class="code-box">${esc(f.reproducer)}</pre></div>` : '') +
+    `<div class="insp-card"><div class="insp-sec-lbl">Tuzatish va Kod Patchi (${esc(f.compliance_line||'MITRE v15 & NIST CSF 2.0')})</div><div style="font-size:12px;color:var(--muted)">${esc(f.remediation||'-')}</div>${f.patch_snippet?`<pre class="code-box">${esc(f.patch_snippet)}</pre>`:''}</div>`;
+}
+function copyCurrentReproducer() { if (S.selectedFindId) ipc('copy_reproducer', { finding_id: S.selectedFindId }); }
+function setTriage(st) { if (S.selectedFindId) ipc('set_triage', { finding_id: S.selectedFindId, status: st }); }
+function sendFindingToRepeater() {
+  const f = S.bundle ? (S.bundle.findings||[]).find(x => x.id === S.selectedFindId) : null; if (!f) return;
+  const m = String(f.asset||'').match(/https?:\/\/[^\s)]+/);
+  const u = m ? m[0] : (String(f.asset||'').includes('.') ? 'https://' + String(f.asset).split(/\s+/)[0] : '');
+  if (u) { document.getElementById('rep-url').value = u; switchPage('endpoints', document.querySelector('.nav-item[data-page="endpoints"]')); }
+}
+function renderChains() {
+  const wrap = document.getElementById('chains-wrap'), chains = (S.bundle||{}).bug_chains || [];
+  if (!chains.length) { wrap.innerHTML = '<div class="empty-state">Hujum zanjirlari aniqlanmadi (3·Zanjir bosqichini ishga tushiring)</div>'; return; }
+  wrap.innerHTML = chains.map(c => {
+    const nodes = jarr(c.nodes_json);
+    return `<div class="chain-card"><div style="display:flex;gap:8px;align-items:center">${sevPill(c.severity)} <span class="pill pill-info">CVSS ${esc(c.cvss_score)}</span> <span style="font-size:14px;font-weight:700;color:#fff">${esc(c.chain_title)}</span></div>` +
+      `<div class="chain-nodes">${nodes.map((n,idx)=>`<span class="chain-step">${esc(n)}</span>${idx<nodes.length-1?'<span class="chain-arrow">&rarr;</span>':''}`).join('')}</div>` +
+      `<div style="font-size:12.5px;color:var(--text)"><b>Ssenariy:</b> ${esc(c.attack_scenario)} &nbsp;|&nbsp; <b>Ta’sir:</b> ${esc(c.impact)}</div>` +
+      `<div style="font-size:12px;color:var(--emerald)"><b>Himoya:</b> ${esc(c.remediation)}</div></div>`;
+  }).join('');
+}
+
+function resetGraphTransform() { S.zoom = 1; S.panX = 0; S.panY = 0; renderTopology(); }
+function renderTopology() {
+  const svg = document.getElementById('topo-svg'), b = S.bundle; if (!b) return;
+  const w = svg.clientWidth || 980, h = svg.clientHeight || 560, cx = w/2, cy = h/2;
+  const target = (b.project||{}).primary_target || 'Target';
+  const doms = (b.domains||[]).slice(0,36), finds = b.findings||[];
+  const byIp = {}; doms.forEach(d => { const ip = d.ip || 'Unresolved'; (byIp[ip] = byIp[ip] || []).push(d.domain); });
+  const ips = Object.keys(byIp).slice(0,12);
+  const critSet = new Set(finds.filter(f=>['Critical','High'].includes(f.severity)&&f.triage_status!=='False-Positive').map(f=>hostOfUrl(f.asset)||String(f.asset||'').toLowerCase()));
+  const r1 = Math.min(w,h)*0.22, r2 = Math.min(w,h)*0.40;
+  let g = `<g transform="translate(${S.panX},${S.panY}) scale(${S.zoom})">`;
+  g += `<circle cx="${cx}" cy="${cy}" r="${r1}" fill="none" stroke="rgba(255,255,255,0.06)"/>`;
+  g += `<circle cx="${cx}" cy="${cy}" r="${r2}" fill="none" stroke="rgba(255,255,255,0.06)"/>`;
+  ips.forEach((ip, idx) => {
+    const a = (2*Math.PI*idx)/Math.max(1,ips.length), ix = cx + r1*Math.cos(a), iy = cy + r1*Math.sin(a);
+    g += `<line x1="${cx}" y1="${cy}" x2="${ix}" y2="${iy}" stroke="rgba(56,189,248,0.32)" stroke-width="1.5"/>`;
+    (byIp[ip]||[]).slice(0,5).forEach((hn, hi, arr) => {
+      const sa = a + ((hi-(arr.length-1)/2)*(0.42/Math.max(1,arr.length))), ox = cx + r2*Math.cos(sa), oy = cy + r2*Math.sin(sa);
+      const vul = critSet.has(hn.toLowerCase());
+      g += `<line x1="${ix}" y1="${iy}" x2="${ox}" y2="${oy}" stroke="${vul?'rgba(244,63,94,0.65)':'rgba(16,185,129,0.35)'}" stroke-width="1.2"/>`;
+      g += `<circle cx="${ox}" cy="${oy}" r="${vul?6.5:5}" fill="${vul?'#f43f5e':'#10b981'}" style="cursor:pointer" onclick="selectHost('${esc(hn)}');switchPage('surface',document.querySelector('[data-page=surface]'))"/>`;
+      g += `<text x="${ox+10}" y="${oy+4}" fill="#e4e4e7" font-size="10.5" font-family="monospace">${esc(hn.slice(0,26))}</text>`;
+    });
+    g += `<circle cx="${ix}" cy="${iy}" r="9" fill="#818cf8"/><text x="${ix-26}" y="${iy-12}" fill="#a1a1aa" font-size="10" font-family="monospace">${esc(ip)}</text>`;
+  });
+  g += `<circle cx="${cx}" cy="${cy}" r="22" fill="#38bdf8"/><text x="${cx}" y="${cy+4}" text-anchor="middle" fill="#09090b" font-size="10.5" font-weight="700">${esc(target.slice(0,18))}</text></g>`;
+  svg.innerHTML = g;
+}
+function renderTools() {
+  const wrap = document.getElementById('tools-table-wrap');
+  wrap.innerHTML = `<table><thead><tr><th style="width:15%">ID</th><th style="width:11%">Faol</th><th style="width:22%">Arsenal Nomi</th><th style="width:16%">Bosqich</th><th style="width:12%">Holati</th><th>Yo‘l</th></tr></thead><tbody>` +
+    (S.tools||[]).map(t => `<tr onclick="ipc('toggle_tool',{id:'${esc(t.id)}'})"><td class="mono">${esc(t.id)}</td><td>${t.enabled?'<span class="pill pill-ok">ON</span>':'<span class="pill pill-muted">OFF</span>'}</td><td style="font-weight:600;color:#fff">${esc(t.name)}</td><td><span class="pill pill-info">${esc(t.stage)}</span></td><td>${t.installed?'<span class="pill pill-ok">READY</span>':'<span class="pill pill-crit">MISSING</span>'}</td><td class="mono" style="color:var(--muted)">${esc(t.resolved_path||'-')}</td></tr>`).join('') + `</tbody></table>`;
+}
+
+function addManualPoc() {
+  ipc('add_manual', { title: document.getElementById('m-title').value, severity: document.getElementById('m-sev').value, cvss: document.getElementById('m-cvss').value, asset: document.getElementById('m-asset').value, evidence: document.getElementById('m-evid').value, remediation: document.getElementById('m-rem').value });
+}
+function compareDrift() { const b = document.getElementById('drift-select').value; if (b) ipc('compare_drift', { base_id: parseInt(b,10) }); }
+function auditJwt() { const t = document.getElementById('jwt-in').value.trim(); if (t) ipc('audit_jwt', { token: t }); }
+
+function renderAll() { renderKpis(); renderSurface(); renderEndpoints(); renderVulns(); renderChains(); }
+
+window.__spectreDispatch = function(ev, data) {
+  if (ev === 'projects') { S.projects = data.projects || []; S.currentProjectId = data.current_id; renderProjects(); }
+  else if (ev === 'bundle') { S.bundle = data; renderAll(); if (document.getElementById('page-graph').classList.contains('active')) renderTopology(); }
+  else if (ev === 'tools') { S.tools = data || []; document.getElementById('nb-tools').textContent = S.tools.length; renderTools(); }
+  else if (ev === 'log') {
+    const el = document.getElementById('console-log');
+    el.textContent += '\n' + String(data.line || '');
+    el.scrollTop = el.scrollHeight;
+    S.logCount++; document.getElementById('nb-logs').textContent = S.logCount;
+  } else if (ev === 'progress') {
+    const pct = Math.round((data.frac || 0) * 100);
+    document.getElementById('prog-fill').style.width = pct + '%';
+    document.getElementById('st-text').textContent = data.text || '';
+    document.getElementById('st-pct').textContent = pct > 0 ? pct + '%' : '';
+    document.getElementById('st-dot').classList.toggle('running', !!data.running);
+  } else if (ev === 'repeater') { document.getElementById('rep-out').textContent = data.output || ''; }
+  else if (ev === 'report_text') { document.getElementById('report-preview').textContent = data.text || ''; switchPage('reports', document.querySelector('[data-page=reports]')); }
+  else if (ev === 'brief') { S.briefText = data.text || ''; renderDossier(); }
+};
+
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); document.getElementById('global-q').focus(); }
+  if (e.key === 'Escape') { closeModal('modal-new'); closeModal('modal-auth'); }
+});
+(function(){
+  const wrap = document.getElementById('graph-canvas-wrap');
+  let drag = false, sx = 0, sy = 0;
+  wrap.addEventListener('wheel', e => { e.preventDefault(); S.zoom = Math.min(3.5, Math.max(0.4, S.zoom * (e.deltaY < 0 ? 1.12 : 0.9))); renderTopology(); });
+  wrap.addEventListener('mousedown', e => { drag = true; sx = e.clientX - S.panX; sy = e.clientY - S.panY; });
+  window.addEventListener('mousemove', e => { if (drag) { S.panX = e.clientX - sx; S.panY = e.clientY - sy; renderTopology(); } });
+  window.addEventListener('mouseup', () => { drag = false; });
+})();
+window.addEventListener('DOMContentLoaded', () => ipc('ready'));
+</script>
+</body>
+</html>
+
+

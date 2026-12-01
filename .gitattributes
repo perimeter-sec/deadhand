@@ -8,4 +8,6 @@ core/native/*.go linguist-detectable=true linguist-generated=false linguist-vend
 core/native/*.cpp linguist-detectable=true linguist-generated=false linguist-vendored=false
 core/native/*.hpp linguist-detectable=true linguist-generated=false linguist-vendored=false
 ui/*.css linguist-detectable=true linguist-generated=false linguist-vendored=false
+ui/*.html linguist-vendored=true
+
 

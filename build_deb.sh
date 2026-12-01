@@ -18,7 +18,7 @@ Version: 10.0.0
 Section: utils
 Priority: optional
 Architecture: amd64
-Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, python3-requests, python3-yaml, python3-dnspython, python3-bs4, libssl3t64 | libssl3 | libssl1.1
+Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, python3-requests, python3-yaml, python3-dnspython, python3-bs4, libssl3t64 | libssl3 | libssl1.1
 Recommends: g++, rustc, golang-go, libssl-dev, nmap, whois, dnsutils
 Maintainer: AmaQi701 <67887617+AmaQi701@users.noreply.github.com>
 Description: SPECTRE Polyglot C++17/Rust/Go/Python ASM & Offline Threat Intelligence Studio
