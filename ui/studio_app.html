@@ -2,10 +2,12 @@
 <html lang="uz">
 <head>
 <meta charset="UTF-8">
+<meta name="color-scheme" content="dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
 <title>SPECTRE Studio v10.0.0</title>
 <style>
 :root {
+  color-scheme: dark;
   --bg: #09090b;
   --rail: #0c0c0f;
   --card: #121216;
@@ -28,13 +30,13 @@
   --mono: "JetBrains Mono", "Ubuntu Mono", "SFMono-Regular", monospace;
   --sans: "Inter", "Ubuntu", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
 }
-* { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+* { box-sizing: border-box; margin: 0; padding: 0; user-select: none; scrollbar-width: thin; scrollbar-color: #272730 transparent; }
 html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 13px; -webkit-font-smoothing: antialiased; }
 .selectable, code, pre, td { user-select: text; }
-::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar { width: 6px; height: 6px; background: transparent; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 99px; }
-::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.22); }
+::-webkit-scrollbar-thumb { background: #272730; border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: #3f3f4e; }
 
 .app-shell { display: grid; grid-template-columns: 232px 1fr; height: 100vh; width: 100vw; }
 .sidebar { background: var(--rail); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 14px 10px; gap: 4px; }
@@ -60,8 +62,11 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg);
 
 .main-col { display: flex; flex-direction: column; height: 100vh; min-width: 0; overflow: hidden; }
 .topbar { height: 54px; border-bottom: 1px solid var(--border); background: var(--rail); display: flex; align-items: center; gap: 8px; padding: 0 16px; flex-shrink: 0; }
-.select, .input { background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 6px 10px; font-size: 12.5px; font-family: var(--sans); outline: none; transition: border-color 0.15s; }
-.select:focus, .input:focus { border-color: rgba(255,255,255,0.28); }
+.input { background: #141419; color: var(--text); border: 1px solid var(--border-strong); border-radius: 7px; padding: 6px 10px; font-size: 12.5px; font-family: var(--sans); outline: none; transition: border-color 0.15s; }
+.select { -webkit-appearance: none; appearance: none; background-color: #141419; color: #f4f4f5; border: 1px solid var(--border-strong); border-radius: 7px; padding: 6px 28px 6px 10px; font-size: 12.5px; font-family: var(--sans); cursor: pointer; outline: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 9px center; transition: border-color 0.15s, background-color 0.15s; }
+.select:hover { background-color: #1a1a22; border-color: rgba(255,255,255,0.22); }
+.select option { background-color: #141419; color: #f4f4f5; }
+.select:focus, .input:focus { border-color: rgba(56,189,248,0.55); }
 .search-wrap { position: relative; flex: 1; max-width: 400px; }
 .search-wrap input { width: 100%; padding-left: 30px; padding-right: 42px; background: #101014; }
 .search-wrap svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; color: var(--dim); pointer-events: none; }
@@ -83,7 +88,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg);
 .prog-strip { height: 26px; background: #0d0d11; border-bottom: 1px solid var(--border); display: flex; align-items: center; padding: 0 16px; gap: 10px; font-size: 11.5px; color: var(--muted); position: relative; flex-shrink: 0; }
 .prog-fill { position: absolute; left: 0; bottom: 0; height: 2px; background: linear-gradient(90deg, var(--cyan), var(--indigo)); transition: width 0.25s ease; }
 .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--emerald); flex-shrink: 0; }
-.status-dot.busy { background: var(--cyan); animation: blink 1s infinite; }
+.status-dot.running { background: var(--cyan); animation: blink 1s infinite; }
 @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
 .kpi-strip { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; padding: 12px 16px; flex-shrink: 0; }
@@ -461,7 +466,7 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
           <button class="btn" style="padding:2px 8px;font-size:11px;" onclick="toggleConsole()">Yopish</button>
         </div>
       </div>
-      <div class="console-log selectable" id="console-log">[SPECTRE v10.0.0 Workstation] Polyglot Rust + Go + C++17 Native Systems (&gt;73% Native Code, ABI 1000) initialized.</div>
+      <div class="console-log selectable" id="console-log"></div>
     </div>
   </main>
 </div>
@@ -871,7 +876,7 @@ window.__spectreDispatch = function(ev, data) {
   else if (ev === 'tools') { S.tools = data || []; document.getElementById('nb-tools').textContent = S.tools.length; renderTools(); }
   else if (ev === 'log') {
     const el = document.getElementById('console-log');
-    el.textContent += '\n' + String(data.line || '');
+    el.textContent += (el.textContent ? '\n' : '') + String(data.line || '');
     el.scrollTop = el.scrollHeight;
     S.logCount++; document.getElementById('nb-logs').textContent = S.logCount;
   } else if (ev === 'progress') {
