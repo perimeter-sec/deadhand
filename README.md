@@ -139,9 +139,28 @@ spectre-recon/
 
 ---
 
-## Installation (Ubuntu / Kali / Debian)
+## Installation (Ubuntu / Kali Linux / Parrot OS / Debian)
 
-### Option 1: Run Directly from Source
+### Option 1: Official Signed APT Repository (`sudo apt install spectre`)
+
+Register the official RSA-4096 signed SPECTRE APT repository once, then install or upgrade via `apt` on **Ubuntu (`22.04` / `24.04+`), Kali Linux (`kali-rolling`), Parrot OS (`5` / `6`), or Debian (`12+`)**:
+
+```bash
+sudo mkdir -p /usr/share/keyrings /etc/apt/sources.list.d && \
+sudo curl -fsSL https://raw.githubusercontent.com/AmaQi701/spectre-recon/apt-repo/spectre-archive-keyring.gpg -o /usr/share/keyrings/spectre-archive-keyring.gpg && \
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/spectre-archive-keyring.gpg] https://raw.githubusercontent.com/AmaQi701/spectre-recon/apt-repo stable main" | sudo tee /etc/apt/sources.list.d/spectre.list > /dev/null && \
+sudo apt update && sudo apt install -y spectre
+```
+
+Once registered, installing or upgrading on any configured machine is a single command:
+
+```bash
+sudo apt install spectre
+spectre              # Launch SPECTRE Desktop Studio (WebKit2 + GTK3)
+spectre-cli --doctor # Headless CLI & native kernel health check
+```
+
+### Option 2: Run Directly from Source
 
 ```bash
 sudo apt update
@@ -152,7 +171,7 @@ cd spectre-recon
 ./launch_apex.sh
 ```
 
-### Option 2: Headless Server & CI/CD CLI Mode (`spectre_cli.py`)
+### Option 3: Headless Server & CI/CD CLI Mode (`spectre_cli.py`)
 
 ```bash
 # Verify Rust/Go/C++17 ABI v950 kernels, 2,000-NVT / 250-CPE catalogs, Offline Threat Intel & DB health:
@@ -169,13 +188,13 @@ python3 spectre_cli.py --target example.org --diff-project 1 --fail-on-drift
 python3 spectre_cli.py --export-project 1
 ```
 
-### Option 3: Build & Install `.deb` Package
+### Option 4: Build `.deb` Package Locally
 
 ```bash
 chmod +x build_deb.sh
 ./build_deb.sh
-sudo dpkg -i dist/spectre-recon_10.0.0_amd64.deb
-spectre-recon
+sudo apt install -y ./dist/spectre_10.0.0_amd64.deb
+spectre
 ```
 
 ### Verification Suite

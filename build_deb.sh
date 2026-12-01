@@ -13,16 +13,21 @@ mkdir -p "${PKG_DIR}/usr/share/applications"
 mkdir -p "${DIST_DIR}"
 
 cat << 'EOF' > "${PKG_DIR}/DEBIAN/control"
-Package: spectre-recon
+Package: spectre
 Version: 10.0.0
-Section: utils
+Section: security
 Priority: optional
 Architecture: amd64
+Provides: spectre-recon
+Replaces: spectre-recon (<= 10.0.0)
+Conflicts: spectre-recon (<= 10.0.0)
 Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, python3-requests, python3-yaml, python3-dnspython, python3-bs4, libssl3t64 | libssl3 | libssl1.1
-Recommends: g++, rustc, golang-go, libssl-dev, nmap, whois, dnsutils
+Recommends: nmap, whois, bind9-dnsutils | dnsutils
+Suggests: g++, rustc, golang-go, libssl-dev
 Maintainer: AmaQi701 <67887617+AmaQi701@users.noreply.github.com>
+Homepage: https://github.com/AmaQi701/spectre-recon
 Description: SPECTRE Polyglot C++17/Rust/Go/Python ASM & Offline Threat Intelligence Studio
- Native Linux GTK3 & Headless CLI platform with C++17, Rust FFI & Go Goroutine kernels (ABI 1000),
+ Native Linux WebKit2/GTK3 & Headless CLI platform with C++17, Rust FFI & Go Goroutine kernels (ABI 1000),
  2000 declarative NVTs, 253k+ Offline Threat Intel DB (CISA KEV, OSV, IEEE OUI, PSL, Favicon MMH3),
  402k+ MIT SecLists discovery wordlists, 50 socket verifiers, 6-lang SAST, and 7-Framework Compliance.
 EOF
@@ -49,6 +54,7 @@ find "${PKG_DIR}/opt/apex-asm-studio" -type f -exec chmod 644 {} +
 mkdir -p "${PKG_DIR}/opt/apex-asm-studio/workspaces" "${PKG_DIR}/opt/apex-asm-studio/reports"
 chmod 755 "${PKG_DIR}/opt/apex-asm-studio/launch_apex.sh" "${PKG_DIR}/opt/apex-asm-studio/apex_gtk_app.py" "${PKG_DIR}/opt/apex-asm-studio/spectre_cli.py" "${PKG_DIR}/opt/apex-asm-studio/core/native/spectre-intel-indexer"
 
+ln -sf /opt/apex-asm-studio/launch_apex.sh "${PKG_DIR}/usr/local/bin/spectre"
 ln -sf /opt/apex-asm-studio/launch_apex.sh "${PKG_DIR}/usr/local/bin/spectre-recon"
 ln -sf /opt/apex-asm-studio/spectre_cli.py "${PKG_DIR}/usr/local/bin/spectre-cli"
 
@@ -68,5 +74,6 @@ Keywords=pentest;recon;security;audit;spectre;scanner;
 StartupNotify=true
 EOF
 
-dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre-recon_10.0.0_amd64.deb"
-echo "[+] Built package: ${DIST_DIR}/spectre-recon_10.0.0_amd64.deb"
+dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_10.0.0_amd64.deb"
+cp -f "${DIST_DIR}/spectre_10.0.0_amd64.deb" "${DIST_DIR}/spectre-recon_10.0.0_amd64.deb"
+echo "[+] Built package: ${DIST_DIR}/spectre_10.0.0_amd64.deb"
