@@ -103,13 +103,18 @@ class ApexNativeWindow(Gtk.Window):
 
     @staticmethod
     def _set_styled_text(textview: Gtk.TextView, content: str):
+        textview.set_pixels_above_lines(2)
+        textview.set_pixels_below_lines(2)
         buf = textview.get_buffer()
         buf.set_text("")
         tbl = buf.get_tag_table()
         for tname, props in [
-            ("hdr", {"foreground": "#4ade80", "weight": Pango.Weight.BOLD}),
-            ("div", {"foreground": "#1e3a29"}),
-            ("crit", {"foreground": "#f87171", "weight": Pango.Weight.BOLD}),
+            ("hdr", {"foreground": "#38bdf8", "weight": Pango.Weight.BOLD}),
+            ("sub", {"foreground": "#818cf8", "weight": Pango.Weight.BOLD}),
+            ("div", {"foreground": "#1e293b"}),
+            ("crit", {"foreground": "#fb7185", "weight": Pango.Weight.BOLD}),
+            ("warn", {"foreground": "#fbbf24", "weight": Pango.Weight.BOLD}),
+            ("ok", {"foreground": "#34d399", "weight": Pango.Weight.BOLD}),
             ("muted", {"foreground": "#94a3b8"}),
         ]:
             if not tbl.lookup(tname):
@@ -117,12 +122,20 @@ class ApexNativeWindow(Gtk.Window):
         for line in (content or "").splitlines(True):
             end_it = buf.get_end_iter()
             s_strip = line.strip()
-            if s_strip.startswith(("◈", "FINDING #", "[TECHNICAL", "[DIAGNOSTIC", "[ROOT CAUSE", "[REMEDIATION")):
+            if s_strip.startswith(("◈", "FINDING #")):
                 buf.insert_with_tags_by_name(end_it, line, "hdr")
+            elif s_strip.startswith(("[TECHNICAL", "[READ-ONLY", "[DIAGNOSTIC", "[ROOT CAUSE", "[REMEDIATION")):
+                buf.insert_with_tags_by_name(end_it, line, "sub")
             elif s_strip.startswith(("─", "═")):
                 buf.insert_with_tags_by_name(end_it, line, "div")
             elif any(k in s_strip for k in ("[CRITICAL", "[HIGH")):
                 buf.insert_with_tags_by_name(end_it, line, "crit")
+            elif "[MEDIUM" in s_strip:
+                buf.insert_with_tags_by_name(end_it, line, "warn")
+            elif "[200]" in s_strip or "Yo‘q" in s_strip and "zaiflik qayd etilmagan" in s_strip:
+                buf.insert_with_tags_by_name(end_it, line, "ok")
+            elif s_strip.startswith(("Dalil:", "CNAME", "Tarmoq / ASN", "DNS Yozuvlari")):
+                buf.insert_with_tags_by_name(end_it, line, "muted")
             else:
                 buf.insert(end_it, line)
 
@@ -131,11 +144,11 @@ class ApexNativeWindow(Gtk.Window):
         tree = Gtk.TreeView(model=store)
         tree.set_grid_lines(Gtk.TreeViewGridLines.NONE)
         tree.set_headers_visible(True)
-        narrow_cols = {"ID", "Status", "STATUS", "CVSS", "WAF", "Method", "METHOD", "Manba", "SOURCE", "CNAME", "ENABLED", "INSTALLED"}
-        wide_cols = {"URL", "Endpoint URL", "ENDPOINT URL", "Subdomen / Host", "HOST / SUBDOMAIN", "Zaiflik Nomi", "FINDING TITLE", "Nishon (Asset)", "TARGET ASSET", "EXTRACTED API ROUTES"}
+        narrow_cols = {"ID", "Status", "STATUS", "CVSS", "WAF", "Method", "METHOD", "Manba", "SOURCE", "CNAME", "ENABLED", "INSTALLED", "MISSING HEADERS"}
+        wide_cols = {"URL", "TITLE", "Endpoint URL", "ENDPOINT URL", "Subdomen / Host", "HOST / SUBDOMAIN", "Zaiflik Nomi", "FINDING TITLE", "Nishon (Asset)", "TARGET ASSET", "EXTRACTED API ROUTES"}
         for idx, (col_title, col_type) in enumerate(columns):
             renderer = Gtk.CellRendererText()
-            renderer.set_padding(10, 8)
+            renderer.set_padding(10, 7)
             renderer.set_property("ellipsize", Pango.EllipsizeMode.END)
             if use_markup and col_type == str:
                 col = Gtk.TreeViewColumn(col_title, renderer, markup=idx)
@@ -144,14 +157,17 @@ class ApexNativeWindow(Gtk.Window):
             col.set_resizable(True)
             col.set_sort_column_id(idx)
             col.set_clickable(True)
-            if col_title in narrow_cols or col_type == int:
-                col.set_min_width(55)
+            if col_title == "MISSING HEADERS":
+                col.set_min_width(115)
+                col.set_expand(False)
+            elif col_title in narrow_cols or col_type == int:
+                col.set_min_width(58)
                 col.set_expand(False)
             elif col_title in wide_cols:
-                col.set_min_width(170)
+                col.set_min_width(165)
                 col.set_expand(True)
             else:
-                col.set_min_width(90)
+                col.set_min_width(105)
                 col.set_expand(True)
             tree.append_column(col)
         scroll = Gtk.ScrolledWindow()
@@ -267,7 +283,7 @@ class ApexNativeWindow(Gtk.Window):
             except Exception:
                 pass
         brand_lbl = Gtk.Label(xalign=0)
-        brand_lbl.set_markup("<span foreground='#f8fafc' weight='bold' size='11500'>SPECTRE</span>\n<span foreground='#4ade80' size='8500'>Kiber-Audit Studiyasi</span>")
+        brand_lbl.set_markup("<span foreground='#f8fafc' weight='bold' size='11500'>SPECTRE</span>\n<span foreground='#38bdf8' size='8500'>Cyber-ASM Studiyasi</span>")
         brand_row.pack_start(brand_lbl, False, False, 0)
         sidebar.pack_start(brand_row, False, False, 2)
 
@@ -308,28 +324,33 @@ class ApexNativeWindow(Gtk.Window):
         root_vbox.set_margin_start(10); root_vbox.set_margin_end(10)
         outer_hbox.pack_start(root_vbox, True, True, 0)
 
-        # Top Command & Filter Toolbar (Clean Single-Row Layout)
+        # Top Command & Filter Toolbar (Streamlined Modern Bar + Auth/Proxy Popover)
         cmd_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         cmd_bar.get_style_context().add_class("toolbar-bar")
         self.proj_combo = Gtk.ComboBoxText()
-        self.proj_combo.set_size_request(230, -1)
+        self.proj_combo.set_size_request(215, -1)
         self.proj_combo.connect("changed", self.on_project_changed)
         cmd_bar.pack_start(self.proj_combo, False, False, 0)
-        cmd_bar.pack_start(self._make_btn("O‘chirish", "btn-red", self.on_delete_project, "user-trash-symbolic"), False, False, 0)
+
+        del_btn = Gtk.Button.new_from_icon_name("user-trash-symbolic", Gtk.IconSize.MENU)
+        del_btn.set_tooltip_text("Joriy loyihani o'chirish")
+        del_btn.get_style_context().add_class("btn-red")
+        del_btn.connect("clicked", self.on_delete_project)
+        cmd_bar.pack_start(del_btn, False, False, 0)
 
         self.search_entry = Gtk.SearchEntry()
-        self.search_entry.set_placeholder_text("Tezkor qidiruv [Ctrl+F] (subdomen, port, API route, CVE, CWE...)")
+        self.search_entry.set_placeholder_text("Qidiruv [Ctrl+F] (host, port, route, CVE, CWE...)")
         self.search_entry.set_hexpand(True)
         self.search_entry.connect("search-changed", lambda _: self.load_bundle())
         cmd_bar.pack_start(self.search_entry, True, True, 0)
 
         self.profile_combo = Gtk.ComboBoxText()
         for prof_k, prof_lbl in (
-            ("external_easm", "Profil: External EASM"),
-            ("passive_light", "Profil: Safe Passive"),
-            ("internal_lan", "Profil: Internal LAN"),
-            ("deep_web_dast", "Profil: Deep Web/API"),
-            ("credentialed_compliance", "Profil: Compliance/LSC"),
+            ("external_easm", "External EASM"),
+            ("passive_light", "Safe Passive"),
+            ("internal_lan", "Internal LAN"),
+            ("deep_web_dast", "Deep Web/API"),
+            ("credentialed_compliance", "Compliance/LSC"),
         ):
             if prof_k in SCAN_PROFILES:
                 self.profile_combo.append(prof_k, prof_lbl)
@@ -337,47 +358,63 @@ class ApexNativeWindow(Gtk.Window):
         self.profile_combo.connect("changed", self.on_profile_changed)
         cmd_bar.pack_start(self.profile_combo, False, False, 0)
 
+        # Auth, Proxy & Recon Mode Popover (Zero Toolbar Clutter)
+        self.auth_entry = Gtk.Entry()
+        self.auth_entry.set_placeholder_text("Cookie: sid=... yoki Authorization: Bearer ...")
+        self.auth_entry.set_width_chars(34)
+        self.auth_b_entry = Gtk.Entry()
+        self.auth_b_entry.set_placeholder_text("2-akkaunt sessiyasi (BOLA / IDOR matritsasi)")
+        self.auth_b_entry.set_width_chars(34)
+        self.proxy_entry = Gtk.Entry()
+        self.proxy_entry.set_placeholder_text("http://127.0.0.1:8080 yoki socks5://...")
+        self.proxy_entry.set_width_chars(34)
         self.mode_combo = Gtk.ComboBoxText()
-        self.mode_combo.append("full", "Rejim: To‘liq")
-        self.mode_combo.append("subdomains", "Rejim: DNS")
-        self.mode_combo.append("ports", "Rejim: Port")
-        self.mode_combo.append("web_js", "Rejim: Veb/JS")
+        self.mode_combo.append("full", "To‘liq (DNS + Port + Veb/JS)")
+        self.mode_combo.append("subdomains", "Faqat DNS va OSINT")
+        self.mode_combo.append("ports", "Faqat Port va Servislar")
+        self.mode_combo.append("web_js", "Faqat Veb, API va JS")
         self.mode_combo.set_active_id("full")
-        cmd_bar.pack_start(self.mode_combo, False, False, 0)
 
+        cfg_pop = Gtk.Popover()
+        pop_grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        pop_grid.set_margin_top(6); pop_grid.set_margin_bottom(6)
+        pop_grid.set_margin_start(6); pop_grid.set_margin_end(6)
+        for p_idx, (p_lbl, p_wid) in enumerate([
+            ("Razvedka Rejimi:", self.mode_combo),
+            ("Role-A Auth:", self.auth_entry),
+            ("Role-B Auth:", self.auth_b_entry),
+            ("HTTP Proksi:", self.proxy_entry),
+        ]):
+            pl = Gtk.Label(label=p_lbl, xalign=0)
+            pop_grid.attach(pl, 0, p_idx, 1, 1)
+            pop_grid.attach(p_wid, 1, p_idx, 1, 1)
+        pop_grid.show_all()
+        cfg_pop.add(pop_grid)
+
+        cfg_btn = Gtk.MenuButton()
+        cfg_btn.set_popover(cfg_pop)
+        cfg_btn.get_style_context().add_class("act-btn")
+        cfg_hb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        cfg_hb.pack_start(Gtk.Image.new_from_icon_name("dialog-password-symbolic", Gtk.IconSize.MENU), False, False, 0)
+        cfg_hb.pack_start(Gtk.Label(label="Auth / Proksi"), False, False, 0)
+        cfg_btn.add(cfg_hb)
+        cmd_bar.pack_start(cfg_btn, False, False, 0)
+
+        cmd_bar.pack_end(self._make_btn("Konsol", "act-btn", self.on_toggle_console, "utilities-terminal-symbolic"), False, False, 0)
         cmd_bar.pack_end(self._make_btn("Stop", "btn-red", lambda _: self.on_abort(), "process-stop-symbolic"), False, False, 0)
-        cmd_bar.pack_end(self._make_btn("Pause/Resume", "btn-amber", lambda _: self.on_pause_resume(), "media-playback-pause-symbolic"), False, False, 0)
+        cmd_bar.pack_end(self._make_btn("Pause", "btn-amber", lambda _: self.on_pause_resume(), "media-playback-pause-symbolic"), False, False, 0)
         cmd_bar.pack_end(self._make_btn("To‘liq Skaner", "btn-purple", lambda _: self.on_run_agent("all"), "media-playback-start-symbolic"), False, False, 0)
         cmd_bar.pack_end(self._make_btn("3-Zanjir", "act-btn", lambda _: self.on_run_agent("triage")), False, False, 0)
         cmd_bar.pack_end(self._make_btn("2-Audit", "act-btn", lambda _: self.on_run_agent("vuln")), False, False, 0)
         cmd_bar.pack_end(self._make_btn("1-Razvedka", "act-btn", lambda _: self.on_run_agent("recon")), False, False, 0)
         root_vbox.pack_start(cmd_bar, False, False, 0)
 
-        # Row 2: Multi-Role Auth (Role-A & Role-B), Proxy & Emerald Status Banner
-        sub_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.auth_entry = Gtk.Entry()
-        self.auth_entry.set_placeholder_text("Role-A Auth (Cookie: ... / Bearer ...)")
-        self.auth_entry.set_width_chars(22)
-        sub_bar.pack_start(self.auth_entry, False, False, 0)
-
-        self.auth_b_entry = Gtk.Entry()
-        self.auth_b_entry.set_placeholder_text("Role-B Auth (BOLA/IDOR uchun 2-akkaunt)")
-        self.auth_b_entry.set_width_chars(22)
-        sub_bar.pack_start(self.auth_b_entry, False, False, 0)
-
-        self.proxy_entry = Gtk.Entry()
-        self.proxy_entry.set_placeholder_text("Proksi (http://127.0.0.1:8080)")
-        self.proxy_entry.set_width_chars(19)
-        sub_bar.pack_start(self.proxy_entry, False, False, 0)
-
         self.progress_bar = Gtk.ProgressBar()
         self.progress_bar.set_show_text(True)
-        self.progress_bar.set_text("●  Platforma jangovar holatda — Nishonni tanlang yoki skanerni boshlang")
+        self.progress_bar.set_text("●  SPECTRE tayyor — Nishon tanlang yoki yangi skan boshlang")
         self.progress_bar.set_fraction(0.0)
         self.progress_bar.set_hexpand(True)
-        self.progress_bar.set_valign(Gtk.Align.CENTER)
-        sub_bar.pack_start(self.progress_bar, True, True, 0)
-        root_vbox.pack_start(sub_bar, False, False, 0)
+        root_vbox.pack_start(self.progress_bar, False, False, 0)
 
 
 
@@ -406,10 +443,10 @@ class ApexNativeWindow(Gtk.Window):
             stats_box.pack_start(frame, True, True, 0)
         root_vbox.pack_start(stats_box, False, False, 0)
 
-        vpaned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
-        vpaned.set_position(495)
-        root_vbox.pack_start(vpaned, True, True, 0)
-        vpaned.pack1(self.stack, True, False)
+        self.vpaned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
+        self.vpaned.set_position(565)
+        root_vbox.pack_start(self.vpaned, True, True, 0)
+        self.vpaned.pack1(self.stack, True, False)
 
 
         # TAB 0: Target & Scope (Enterprise Project Configuration)
@@ -446,34 +483,51 @@ class ApexNativeWindow(Gtk.Window):
 
         # TAB 1: Recon & Attack Surface + Target Dossier Inspector
         tab1 = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        tab1.set_position(760)
+        tab1.set_position(810)
         tab1_left = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
-        tab1_left.set_position(250)
+        tab1_left.set_position(290)
+
+        http_pane_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        http_hdr_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        http_hdr_lbl = Gtk.Label(label="VEB SERVISLAR VA ILOVALAR", xalign=0)
+        http_hdr_lbl.get_style_context().add_class("section-hdr")
+        http_hdr_bar.pack_start(http_hdr_lbl, True, True, 4)
+        self.http_filter_combo = Gtk.ComboBoxText()
+        self.http_filter_combo.append("all_sorted", "Saralash: 200 OK Ilovalar Tepada")
+        self.http_filter_combo.append("active_only", "Filtr: Faqat Faol (200/401, 403/5xx siz)")
+        self.http_filter_combo.set_active_id("all_sorted")
+        self.http_filter_combo.connect("changed", lambda _: self.load_bundle())
+        http_hdr_bar.pack_end(self.http_filter_combo, False, False, 0)
+        http_pane_box.pack_start(http_hdr_bar, False, False, 0)
+
         sc_http, self.store_http, self.tree_http = self._make_tree([("URL", str), ("STATUS", str), ("TITLE", str), ("SERVER / STACK", str), ("WAF", str), ("MISSING HEADERS", str)])
+        http_pane_box.pack_start(sc_http, True, True, 0)
+
         sc_dom, self.store_dom, self.tree_dom = self._make_tree([("HOST / SUBDOMAIN", str), ("IP ADDRESS", str), ("CNAME", str), ("SOURCE", str), ("OPEN PORTS", str)])
+        self.tree_http.connect("cursor-changed", self.on_http_service_selected)
         self.tree_dom.connect("cursor-changed", self.on_domain_selected)
         self._attach_context_menu(self.tree_http, 0)
         self._attach_context_menu(self.tree_dom, 0)
-        tab1_left.pack1(sc_http, True, False)
+        tab1_left.pack1(http_pane_box, True, False)
         tab1_left.pack2(sc_dom, True, False)
 
         dossier_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         dos_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        dos_lbl = Gtk.Label(label="TARGET DOSSIER & PENTESTING TASK TREE", xalign=0)
+        dos_lbl = Gtk.Label(label="NISHON PASPORTI VA AUDIT REJASI", xalign=0)
         dos_lbl.get_style_context().add_class("section-hdr")
         dos_bar.pack_start(dos_lbl, True, True, 4)
-        dos_bar.pack_end(self._make_btn("Tactical Surface Brief", "btn-purple", self.on_ai_dossier_analysis), False, False, 2)
+        dos_bar.pack_end(self._make_btn("Surface Brief", "btn-purple", self.on_ai_dossier_analysis), False, False, 2)
         dos_bar.pack_end(self._make_btn("Deep Scan Host", "btn-green", self.on_deep_scan_selected_subdomain), False, False, 2)
-        dossier_box.pack_start(dos_bar, False, False, 2)
+        dossier_box.pack_start(dos_bar, False, False, 0)
 
         dossier_scroll = Gtk.ScrolledWindow()
         dossier_scroll.get_style_context().add_class("panel-box")
         self.dossier_view = Gtk.TextView()
         self.dossier_view.set_editable(False)
         self.dossier_view.set_monospace(True)
-        self.dossier_view.set_left_margin(10); self.dossier_view.set_top_margin(8)
+        self.dossier_view.set_left_margin(14); self.dossier_view.set_right_margin(12); self.dossier_view.set_top_margin(10)
         self.dossier_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
-        self.dossier_view.get_buffer().set_text("Select any host row on the left to inspect its infrastructure passport and Pentesting Task Tree...")
+        self.dossier_view.get_buffer().set_text("Chap tomondagi veb-servis yoki subdomen qatorini tanlang...")
         dossier_scroll.add(self.dossier_view)
         dossier_box.pack_start(dossier_scroll, True, True, 0)
 
@@ -643,23 +697,28 @@ class ApexNativeWindow(Gtk.Window):
         self.stack.add_named(tab6, "p_tools")
 
 
-        # Bottom Live Telemetry Console
-        term_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        term_box.get_style_context().add_class("panel-box")
+        # Bottom Live Telemetry Console (Collapsible via Toolbar 'Konsol' Toggle)
+        self.term_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        self.term_box.get_style_context().add_class("panel-box")
         term_hdr = Gtk.Label(xalign=0)
-        term_hdr.set_markup("<span foreground='#8b949e' weight='bold' size='small'>TELEMETRY &amp; EXECUTION CONSOLE</span>")
-        term_box.pack_start(term_hdr, False, False, 0)
+        term_hdr.set_markup("<span foreground='#38bdf8' weight='bold' size='small'>TELEMETRY &amp; EXECUTION CONSOLE</span>")
+        self.term_box.pack_start(term_hdr, False, False, 0)
         term_scroll = Gtk.ScrolledWindow()
-        term_scroll.set_size_request(-1, 145)
+        term_scroll.set_size_request(-1, 100)
         self.term_view = Gtk.TextView()
         self.term_view.set_editable(False)
         self.term_view.set_monospace(True)
-        self.term_view.set_left_margin(8); self.term_view.set_top_margin(6)
+        self.term_view.set_left_margin(10); self.term_view.set_top_margin(6)
         self.term_buf = self.term_view.get_buffer()
         self.term_buf.set_text("[SPECTRE v10.0.0 Workstation] Polyglot Rust + Go + C++17 Native Systems (>73% Native Code, ABI 1000), 253k+ Offline Threat Intel & SecLists Pack, KB-Gated 2000-NVT & Wave DAG, 50-Port Socket Verifiers & 7-Framework Studio initialized.\n")
         term_scroll.add(self.term_view)
-        term_box.pack_start(term_scroll, True, True, 0)
-        vpaned.pack2(term_box, False, False)
+        self.term_box.pack_start(term_scroll, True, True, 0)
+        self.vpaned.pack2(self.term_box, False, False)
+
+    def on_toggle_console(self, _btn):
+        if hasattr(self, "term_box"):
+            vis = self.term_box.get_visible()
+            self.term_box.set_visible(not vis)
 
 
     def log_msg(self, msg: str):
@@ -735,6 +794,19 @@ class ApexNativeWindow(Gtk.Window):
         if s == "Medium":
             return f"<span foreground='#fbbf24' weight='bold'>● {cls._esc(s)}</span>"
         return f"<span foreground='#34d399' weight='bold'>● {cls._esc(s)}</span>"
+
+    def on_http_service_selected(self, tree):
+        if not self.current_project_id:
+            return
+        sel = tree.get_selection()
+        model, treeiter = sel.get_selected()
+        if treeiter is not None:
+            raw_u = self._plain_cell(model[treeiter][0])
+            host_h = ScopeGuard.extract_host(raw_u)
+            if host_h:
+                self._selected_domain = host_h
+                dossier_txt = surface_prober.build_target_dossier(self.db, self.current_project_id, host_h)
+                self._set_styled_text(self.dossier_view, dossier_txt)
 
     def on_domain_selected(self, tree):
         if not self.current_project_id:
@@ -841,9 +913,10 @@ class ApexNativeWindow(Gtk.Window):
 
         q = (self.search_entry.get_text() or "").strip().lower() if hasattr(self, "search_entry") else ""
         f_mode = self.finding_filter_combo.get_active_id() if hasattr(self, "finding_filter_combo") else "all"
+        h_mode = self.http_filter_combo.get_active_id() if hasattr(self, "http_filter_combo") else "all_sorted"
         ip_cnt = len({d["ip"] for d in doms if d.get("ip")})
         fp_cnt = sum(1 for f in finds if f.get("triage_status") == "False-Positive")
-        sig = (self.current_project_id, len(doms), ip_cnt, len(ports), len(https), len(eps), len(js_list), len(finds), fp_cnt, len(chains), q, f_mode)
+        sig = (self.current_project_id, len(doms), ip_cnt, len(ports), len(https), len(eps), len(js_list), len(finds), fp_cnt, len(chains), q, f_mode, h_mode)
         if preserve_if_unchanged and sig == self._last_data_sig:
             return
         self._last_data_sig = sig
@@ -876,22 +949,49 @@ class ApexNativeWindow(Gtk.Window):
 
         self.tree_http.set_model(None)
         self.store_http.clear()
+        hdr_short = {
+            "Strict-Transport-Security": "HSTS",
+            "Content-Security-Policy": "CSP",
+            "X-Frame-Options": "XFO",
+            "X-Content-Type-Options": "XCTO",
+        }
+
+        def _http_rank(sv: dict) -> tuple[int, int, str]:
+            c_st = int(sv.get("status_code") or 0)
+            t_st = str(sv.get("title") or "").strip()
+            has_real_t = 0 if (t_st and not t_st.lower().startswith(("redirect (", "external redirect", "welcome to nginx"))) else 1
+            st_tier = 0 if c_st == 200 else (1 if c_st == 401 else (2 if c_st in (301, 302, 307, 308) else 3))
+            return (st_tier, has_real_t, str(sv.get("url") or ""))
+
         http_rendered = 0
-        for s in https:
-            tech = ", ".join(json.loads(s.get("tech_stack") or "[]"))
-            sec = json.loads(s.get("security_headers_json") or "{}")
-            miss = ", ".join([k for k, v in sec.items() if not v])
+        for s in sorted(https, key=_http_rank):
             code = int(s.get("status_code") or 0)
-            c_col = "#34d399" if code == 200 else ("#fbbf24" if code in (301, 302, 401, 403) else "#f87171")
-            raw_str = f"{s['url']} {code} {s['title']} {s['server']} {tech} {miss}".lower()
+            if h_mode == "active_only" and code not in (200, 201, 204, 401):
+                continue
+            srv_raw = str(s.get("server") or "").strip()
+            tech_items = []
+            seen_tk: set[str] = {srv_raw.lower()} if srv_raw else set()
+            for tk_x in json.loads(s.get("tech_stack") or "[]"):
+                tk_s = str(tk_x or "").strip()
+                if tk_s and tk_s.lower() not in seen_tk:
+                    seen_tk.add(tk_s.lower())
+                    tech_items.append(tk_s)
+            tech_str = ", ".join(tech_items[:4])
+            srv_disp = f"{srv_raw} • {tech_str}" if (srv_raw and tech_str) else (srv_raw or tech_str or "-")
+            sec = json.loads(s.get("security_headers_json") or "{}")
+            miss_list = [hdr_short.get(k, k) for k, v in sec.items() if not v]
+            miss_disp = ", ".join(miss_list)
+            c_col = "#34d399" if code == 200 else ("#38bdf8" if code in (301, 302, 307, 308) else ("#fbbf24" if code in (401, 403) else "#fb7185"))
+            miss_markup = f"<span foreground='#94a3b8'>{self._esc(miss_disp)}</span>" if miss_disp else "<span foreground='#34d399' weight='bold'>OK</span>"
+            raw_str = f"{s['url']} {code} {s['title']} {srv_disp} {miss_disp}".lower()
             if not q or q in raw_str:
                 self.store_http.append([
                     f"<span foreground='#38bdf8' weight='bold'>{self._esc(s['url'])}</span>",
                     f"<span foreground='{c_col}' weight='bold'>{code}</span>",
                     self._esc(s["title"] or "-"),
-                    self._esc(f"{s['server']} ({tech})"),
+                    self._esc(srv_disp),
                     self._esc(s["waf"] or "-"),
-                    self._esc(miss or "OK"),
+                    miss_markup,
                 ])
                 http_rendered += 1
                 if http_rendered >= VIRTUAL_ROW_CAP:
@@ -1043,7 +1143,7 @@ class ApexNativeWindow(Gtk.Window):
         import math
         alloc = area.get_allocation()
         w, h = alloc.width, alloc.height
-        cr.set_source_rgb(0.05, 0.067, 0.09)
+        cr.set_source_rgb(0.043, 0.059, 0.098)
         cr.rectangle(0, 0, w, h)
         cr.fill()
 
