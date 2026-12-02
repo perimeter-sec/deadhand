@@ -254,7 +254,7 @@ func RunLocalMcpStdioServerGo(intelHintPath string) error {
 				"tools": []map[string]any{
 					{
 						"name":        "spectre_engine_posture",
-						"description": "Read-only SPECTRE v10.0.0 native engine status",
+						"description": "Read-only SPECTRE v10.1.0 native engine status",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
 					{

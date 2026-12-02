@@ -635,6 +635,8 @@ class ApexNativeWindow(Gtk.Window):
         self._live_proxy_proc = proc
 
         def _proxy_reader():
+            cached_pid = 0
+            cached_sg: ScopeGuard | None = None
             try:
                 if proc.stdout is not None:
                     for raw_ln in proc.stdout:
@@ -651,9 +653,11 @@ class ApexNativeWindow(Gtk.Window):
                             u_str = str(ev.get("url") or "")
                             m_str = str(ev.get("method") or "GET").upper()
                             if pid and m_str != "CONNECT" and u_str.startswith(("http://", "https://")):
-                                proj_p = (self.db.get_project_bundle(pid) or {}).get("project") or {}
-                                sg = ScopeGuard(proj_p.get("in_scope") or "", proj_p.get("out_of_scope") or "")
-                                if not sg.in_scope or sg.is_in_scope(u_str)[0]:
+                                if pid != cached_pid or cached_sg is None:
+                                    proj_p = self.db.get_project(pid) or {}
+                                    cached_sg = ScopeGuard(proj_p.get("in_scope") or "", proj_p.get("out_of_scope") or "")
+                                    cached_pid = pid
+                                if not cached_sg.in_scope or cached_sg.is_in_scope(u_str)[0]:
                                     cat = "api_endpoint" if ("/api/" in u_str.lower() or "json" in str(ev.get("content_type") or "").lower()) else "live_proxy"
                                     self.db.upsert_endpoint(pid, u_str, method=m_str, params=list(ev.get("params") or []), category=cat, status_code=int(ev.get("status") or 0), source="live_proxy")
             except Exception:
@@ -686,7 +690,7 @@ class ApexNativeWindow(Gtk.Window):
             return
         res = cli_orchestrator.export_project_artifacts(self.db, self.current_project_id)
         msg = (
-            "--- SPECTRE v10.0.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
+            "--- SPECTRE v10.1.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
             f"- OASIS SARIF 2.1.0 (GitHub/DefectDojo): {res['sarif_json']}\n"
             f"- CycloneDX 1.5 VEX SBOM (CPE + purl): {res['cyclonedx_sbom_json']}\n"
             f"- CI/CD JUnit XML Gate: {res['junit_xml']}\n"
