@@ -628,6 +628,83 @@ func runClusteredNvtNegativeMatcherCheckGo() (bool, string) {
 	return false, fmt.Sprintf("clustered nvt mismatch err=%v cfgHits=%d elmah=%d findings=%v", rErr, cfgHits.Load(), elmahHits.Load(), rep)
 }
 
+func runSocks5SocketProxyCheckGo() (bool, string) {
+	upLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer upLn.Close()
+	upPort := upLn.Addr().(*net.TCPAddr).Port
+	go func() {
+		conn, aerr := upLn.Accept()
+		if aerr != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, 64)
+		_, _ = conn.Read(buf)
+		_, _ = conn.Write([]byte("JDWP-Handshake"))
+	}()
+
+	pxLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer pxLn.Close()
+	pxPort := pxLn.Addr().(*net.TCPAddr).Port
+	var proxied atomic.Bool
+	go func() {
+		c, aerr := pxLn.Accept()
+		if aerr != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+		g := make([]byte, 3)
+		if _, err := io.ReadFull(c, g); err != nil || g[0] != 0x05 {
+			return
+		}
+		_, _ = c.Write([]byte{0x05, 0x00})
+		hdr := make([]byte, 4)
+		if _, err := io.ReadFull(c, hdr); err != nil || hdr[1] != 0x01 {
+			return
+		}
+		var dstAddr string
+		if hdr[3] == 0x01 {
+			ab := make([]byte, 6)
+			_, _ = io.ReadFull(c, ab)
+			dstAddr = net.JoinHostPort(net.IP(ab[:4]).String(), fmt.Sprintf("%d", binary.BigEndian.Uint16(ab[4:6])))
+		} else if hdr[3] == 0x03 {
+			lb := make([]byte, 1)
+			_, _ = io.ReadFull(c, lb)
+			ab := make([]byte, int(lb[0])+2)
+			_, _ = io.ReadFull(c, ab)
+			dstAddr = net.JoinHostPort(string(ab[:int(lb[0])]), fmt.Sprintf("%d", binary.BigEndian.Uint16(ab[int(lb[0]):])))
+		}
+		upC, dErr := net.DialTimeout("tcp", dstAddr, time.Second)
+		if dErr != nil {
+			return
+		}
+		defer upC.Close()
+		proxied.Store(true)
+		_, _ = c.Write([]byte{0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0})
+		go func() { _, _ = io.Copy(upC, c) }()
+		_, _ = io.Copy(c, upC)
+	}()
+
+	prevPx := socketProxyUrlGo
+	defer func() { socketProxyUrlGo = prevPx }()
+	socketProxyUrlGo = fmt.Sprintf("socks5h://127.0.0.1:%d", pxPort)
+	rOk := ProbeSingleSocketPortEx("127.0.0.1", "jvm.corp.internal", 5005, upPort, 1500)
+	socketProxyUrlGo = "socks5h://127.0.0.1:1"
+	rClosed := ProbeSingleSocketPortEx("127.0.0.1", "jvm.corp.internal", 5005, upPort, 500)
+	if proxied.Load() && rOk != nil && rOk.HasFinding && rOk.CWE == "CWE-489" && rClosed == nil {
+		return true, "SOCKS5h tunnel + Fail-Closed dead-proxy isolation verified"
+	}
+	return false, "socks5 socket proxy check mismatch"
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -649,6 +726,7 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"udp_snmp_and_sni_isolation", runUdpSnmpAndSniRaceCheckGo},
 		{"ntlmssp_krb5_ad_wire", runNtlmAndKrb5WireCheckGo},
 		{"clustered_nvt_negative_matcher", runClusteredNvtNegativeMatcherCheckGo},
+		{"socks5_socket_proxy_opsec", runSocks5SocketProxyCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

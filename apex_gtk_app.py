@@ -197,6 +197,16 @@ class ApexNativeWindow(Gtk.Window):
             self.on_copy_curl(None, method=str(msg.get("method") or "GET"), url=str(msg.get("url") or ""), auth=str(msg.get("auth") or ""))
         elif act == "send_repeater":
             self.on_send_repeater(None, method=str(msg.get("method") or "GET"), url=str(msg.get("url") or ""), req_body=str(msg.get("body") or ""), auth=str(msg.get("auth") or ""), proxy_val=str(msg.get("proxy") or ""), headers_raw=str(msg.get("headers") or ""))
+        elif act == "verify_bola_live":
+            self.on_verify_bola_live(
+                method=str(msg.get("method") or "GET"),
+                url=str(msg.get("url") or ""),
+                headers_raw=str(msg.get("headers") or ""),
+                req_body=str(msg.get("body") or ""),
+                auth_a=str(msg.get("auth_a") or ""),
+                auth_b=str(msg.get("auth_b") or ""),
+                proxy_val=str(msg.get("proxy") or ""),
+            )
         elif act == "toggle_live_proxy":
             self.on_toggle_live_proxy(port=int(msg.get("port") or 8088), mitm=bool(msg.get("mitm", False)))
         elif act == "copy_reproducer":
@@ -552,6 +562,45 @@ class ApexNativeWindow(Gtk.Window):
             self._js_emit("repeater", {"output": out})
 
         threading.Thread(target=_req_worker, daemon=True).start()
+
+    def on_verify_bola_live(self, method: str = "GET", url: str = "", headers_raw: str = "", req_body: str = "", auth_a: str = "", auth_b: str = "", proxy_val: str = ""):
+        if not url:
+            return
+        pid = self.current_project_id
+        if pid:
+            proj_r = (self.db.get_project_bundle(pid) or {}).get("project") or {}
+            if proj_r:
+                sc_g = ScopeGuard(proj_r.get("in_scope") or "", proj_r.get("out_of_scope") or "")
+                ok_s, rsn = sc_g.is_in_scope(url)
+                if not ok_s:
+                    self._js_emit("repeater", {"output": f"[SCOPE-BLOCKED] {url} ko'lam tashqarisida ({rsn})."})
+                    return
+
+        def _bola_worker():
+            from core.native_bridge import fast_go_verify_bola_live
+            rep = fast_go_verify_bola_live(
+                method or "GET", url, headers_raw=headers_raw, body=req_body,
+                auth_a=auth_a or self._auth_a, auth_b=auth_b or self._auth_b,
+                proxy_url=proxy_val or self._proxy_url,
+            ) or {}
+            out_txt = str(rep.get("report_text") or "Go Access Matrix Verifier javob qaytarmadi.")
+            self._js_emit("repeater", {"output": out_txt})
+            hits = rep.get("findings") or []
+            if pid and hits:
+                h0 = hits[0]
+                self.db.upsert_finding(
+                    pid, "SPECTRE-Schema", f"[CONFIRMED] {h0.get('class', 'BOLA')} on {h0.get('method', 'GET')} {h0.get('endpoint', '')}",
+                    "Broken Object / Function Level Authorization", str(h0.get("severity") or "High"), 8.6,
+                    "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N", str(h0.get("cwe") or "CWE-639"),
+                    "A01:2021 - Broken Access Control", url, str(h0.get("evidence") or ""),
+                    "Ikki rol o'rtasidagi jonli takroriy tekshiruv obyekt/funksiya avtorizatsiyasi buzilganini tasdiqladi.",
+                    "Server tomonida har bir resurs identifikatori ustidan joriy sessiya egasi (`owner_id`) huquqini tekshiring.",
+                    confidence=f"QoD: {int(h0.get('confidence_qod') or 95)}%",
+                )
+                self._last_data_sig = None
+                GLib.idle_add(self.load_bundle)
+
+        threading.Thread(target=_bola_worker, daemon=True).start()
 
     def stop_live_proxy(self):
         proc = self._live_proxy_proc

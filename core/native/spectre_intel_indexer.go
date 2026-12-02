@@ -144,6 +144,7 @@ func main() {
 	probePort := flag.Int("probe-port", 0, "Optional single port for Go socket verifier")
 	probePorts := flag.String("probe-ports", "", "Comma-separated port or logical:connect specs")
 	probeUdpPorts := flag.String("probe-udp", "", "Comma-separated UDP port or logical:connect specs")
+	socketProxyFlag := flag.String("proxy-url", "", "Optional SOCKS5 or HTTP CONNECT proxy URL for socket verifiers")
 	collectLocalLsc := flag.String("collect-local-lsc", "", "Root prefix (e.g. '/') for standalone pure-Go Linux CIS & dpkg/apk LSC collector")
 	timeoutMs := flag.Int("timeout-ms", 2400, "Socket/HTTP timeout in milliseconds")
 	syncFeeds := flag.String("sync-feeds", "", "Stream OSV + Clean-Room advisories into TSV path")
@@ -158,6 +159,7 @@ func main() {
 	selfTestSockets := flag.Bool("selftest-sockets", false, "Run ephemeral loopback binary socket & MCP JSON-RPC self-tests")
 	osintPivot := flag.String("osint-pivot", "", "JSON input path for Passive OSINT Pivot Graph unmasking")
 	accessMatrix := flag.String("verify-access-matrix", "", "JSON input path for Cross-Role Access Matrix verifier")
+	bolaLive := flag.String("verify-bola-live", "", "JSON input path (or '-') for live Role-A vs Role-B vs Anon BOLA replay")
 	cloudPosture := flag.String("audit-cloud-posture", "", "JSON input path for Cloud IAM/Storage/IMDS posture auditor")
 	httpFraming := flag.String("audit-http-framing", "", "JSON input path for RFC 9112 HTTP/1.1 framing auditor")
 	reconDns := flag.String("recon-dns", "", "JSON input path for Standalone Go DNS/Wildcard/AXFR/TLS/CDN/VHost Recon Engine")
@@ -168,6 +170,7 @@ func main() {
 	proxyMitm := flag.Bool("proxy-mitm", false, "Enable local ECDSA P-256 CA TLS inspection on -live-proxy")
 	proxyCaDir := flag.String("proxy-ca-dir", "", "Directory to store spectre_proxy_ca.crt / .key")
 	flag.Parse()
+	socketProxyUrlGo = strings.TrimSpace(*socketProxyFlag)
 
 	if *liveProxy != "" {
 		if err := RunLiveHttpProxyGo(*liveProxy, *proxyMitm, *proxyCaDir); err != nil {
@@ -239,6 +242,15 @@ func main() {
 			os.Exit(1)
 		}
 		b, _ := json.Marshal(rep)
+		fmt.Println(string(b))
+		return
+	}
+	if *bolaLive != "" {
+		res, err := RunLiveBolaReplayFromFileGo(*bolaLive)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
 		fmt.Println(string(b))
 		return
 	}

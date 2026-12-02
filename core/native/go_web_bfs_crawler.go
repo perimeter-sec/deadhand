@@ -12,6 +12,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
+	"net/textproto"
 	"net/url"
 	"regexp"
 	"sort"
@@ -413,8 +415,10 @@ func newWebBfsHttpClientGo(req *WebBfsCrawlRequest, timeout time.Duration) *http
 			tr.Proxy = http.ProxyURL(pu)
 		}
 	}
+	jar, _ := cookiejar.New(nil)
 	return &http.Client{
 		Transport: tr,
+		Jar:       jar,
 		Timeout:   timeout + 1500*time.Millisecond,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
@@ -468,8 +472,9 @@ func (st *webBfsState) fetchURL(method, targetURL string, reqBody []byte, ctype 
 		req.Header.Set("Content-Type", ctype)
 	}
 	for hk, hv := range st.req.CustomHeaders {
-		if strings.TrimSpace(hk) != "" && strings.TrimSpace(hv) != "" {
-			req.Header.Set(hk, hv)
+		ck := textproto.CanonicalMIMEHeaderKey(strings.TrimSpace(hk))
+		if ck != "" && strings.TrimSpace(hv) != "" {
+			req.Header.Set(ck, hv)
 		}
 	}
 	resp, err := st.client.Do(req)
@@ -636,6 +641,15 @@ func (st *webBfsState) recordDiscoveredURL(
 			StatusCode:  status,
 			CSRFMissing: csrfMissing,
 		}
+		if strings.EqualFold(hostClean, st.baseHost) {
+			for _, parP := range extractParentApiPathsGo(cleanPath) {
+				parU := fmt.Sprintf("%s://%s%s", strings.ToLower(resolvedNorm.Scheme), canonHost, parP)
+				parK := webBfsEpKey{URL: parU, Method: "GET"}
+				if _, pExists := st.epMap[parK]; !pExists {
+					st.epMap[parK] = &WebBfsEndpoint{URL: parU, Method: "GET", Source: "go_parent_api_path"}
+				}
+			}
+		}
 	} else {
 		for _, op := range existing.Params {
 			paramSet[op] = struct{}{}
@@ -688,6 +702,69 @@ func pickAttrSubmatchGo(m [][]byte, idxA, idxB int) string {
 		return strings.TrimSpace(string(m[idxB]))
 	}
 	return ""
+}
+
+var reRfc8288LinkUriGo = regexp.MustCompile(`<([^>\s]{1,400})>`)
+var reRefreshHdrUrlGo = regexp.MustCompile(`(?i)\burl\s*=\s*['"]?([^'";\s]{1,400})`)
+
+func extractParentApiPathsGo(cleanPath string) []string {
+	low := strings.ToLower(cleanPath)
+	apiPrefs := []string{"/api/", "/v1/", "/v2/", "/v3/", "/v4/", "/admin/", "/internal/", "/graphql/"}
+	matched := false
+	for _, p := range apiPrefs {
+		if strings.HasPrefix(low, p) {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		return nil
+	}
+	segs := strings.FieldsFunc(cleanPath, func(r rune) bool { return r == '/' })
+	if len(segs) < 3 {
+		return nil
+	}
+	var parents []string
+	maxDrop := 2
+	for drop := 1; drop <= maxDrop && len(segs)-drop >= 2; drop++ {
+		par := "/" + strings.Join(segs[:len(segs)-drop], "/")
+		parents = append(parents, par)
+	}
+	return parents
+}
+
+func (st *webBfsState) extractResponseHeaderSurface(pageURL string, hdr http.Header) []string {
+	var links []string
+	if hdr == nil {
+		return links
+	}
+	addSameHost := func(u string) {
+		if u == "" {
+			return
+		}
+		if pu, err := url.Parse(u); err == nil && strings.EqualFold(pu.Hostname(), st.baseHost) {
+			if !isStaticSkipPathWebBfsGo(pu.Path) && !strings.HasSuffix(strings.ToLower(pu.Path), ".js") {
+				links = append(links, u)
+			}
+		}
+	}
+	for _, lv := range hdr.Values("Link") {
+		for _, m := range reRfc8288LinkUriGo.FindAllStringSubmatch(lv, 16) {
+			u := st.recordDiscoveredURL(strings.TrimSpace(m[1]), pageURL, "GET", "go_rfc8288_link_hdr", nil, 0, false)
+			addSameHost(u)
+		}
+	}
+	if cl := strings.TrimSpace(hdr.Get("Content-Location")); cl != "" {
+		u := st.recordDiscoveredURL(cl, pageURL, "GET", "go_content_location_hdr", nil, 0, false)
+		addSameHost(u)
+	}
+	if rf := strings.TrimSpace(hdr.Get("Refresh")); rf != "" {
+		if m := reRefreshHdrUrlGo.FindStringSubmatch(rf); len(m) >= 2 {
+			u := st.recordDiscoveredURL(strings.TrimSpace(m[1]), pageURL, "GET", "go_refresh_hdr", nil, 0, false)
+			addSameHost(u)
+		}
+	}
+	return links
 }
 
 func (st *webBfsState) extractHTMLSurface(pageURL string, htmlBytes []byte) []string {
@@ -1216,9 +1293,12 @@ func RunStandaloneWebBfsCrawlerGo(req *WebBfsCrawlRequest) (*WebBfsCrawlReport, 
 	} else {
 		sc0, hdr0, body0, err0 := st.fetchURL("GET", parsedBase.String(), nil, "")
 		if err0 == nil {
+			frontier = append(frontier, st.extractResponseHeaderSurface(parsedBase.String(), hdr0)...)
 			if (sc0 == 301 || sc0 == 302 || sc0 == 307 || sc0 == 308) && hdr0.Get("Location") != "" {
 				if ru := st.recordDiscoveredURL(hdr0.Get("Location"), parsedBase.String(), "GET", "go_root_redirect", nil, sc0, false); ru != "" {
-					frontier = append(frontier, ru)
+					if rpu, pErr := url.Parse(ru); pErr == nil && strings.EqualFold(rpu.Hostname(), st.baseHost) {
+						frontier = append(frontier, ru)
+					}
 				}
 			} else if sc0 == 200 && len(body0) >= 32 {
 				frontier = append(frontier, st.extractHTMLSurface(parsedBase.String(), body0)...)
@@ -1312,10 +1392,11 @@ func RunStandaloneWebBfsCrawlerGo(req *WebBfsCrawlRequest) (*WebBfsCrawlReport, 
 				if err != nil || sc <= 0 {
 					return
 				}
+				_ = st.extractResponseHeaderSurface(targetU, hdr)
 				if (sc == 301 || sc == 302 || sc == 303 || sc == 307 || sc == 308) && hdr.Get("Location") != "" {
 					ru := st.recordDiscoveredURL(hdr.Get("Location"), targetU, "GET", "go_bfs_redirect", nil, sc, false)
 					if ru != "" {
-						if lp, err := url.Parse(ru); err == nil && strings.EqualFold(lp.Hostname(), st.baseHost) && effectivePortWebBfsGo(lp) == st.basePort {
+						if lp, err := url.Parse(ru); err == nil && strings.EqualFold(lp.Hostname(), st.baseHost) {
 							hits[i] = pageHit{u: targetU, loc: ru}
 						}
 					}

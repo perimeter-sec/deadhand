@@ -920,21 +920,25 @@ def fast_go_probe_sockets(
     disp_host: str,
     port_specs: list[tuple[int, int]],
     timeout_ms: int = 2400,
+    proxy_url: str = "",
 ) -> list[dict] | None:
     import json as _json
     gobin = get_go_indexer_bin()
     if gobin is None or not host or not port_specs:
         return None
     spec_str = ",".join(f"{lp}:{cp}" if lp != cp else str(lp) for lp, cp in port_specs)
+    cmd = [
+        str(gobin),
+        "-probe-host", str(host),
+        "-disp-host", str(disp_host or host),
+        "-probe-ports", spec_str,
+        "-timeout-ms", str(int(timeout_ms)),
+    ]
+    if proxy_url and str(proxy_url).strip():
+        cmd.extend(["-proxy-url", str(proxy_url).strip()])
     try:
         proc = subprocess.run(
-            [
-                str(gobin),
-                "-probe-host", str(host),
-                "-disp-host", str(disp_host or host),
-                "-probe-ports", spec_str,
-                "-timeout-ms", str(int(timeout_ms)),
-            ],
+            cmd,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -1300,6 +1304,33 @@ def _call_go_json_mode(flag_name: str, payload_obj: object, timeout_s: float = 1
     except Exception:
         return None
     return None
+
+
+def fast_go_verify_bola_live(
+    method: str,
+    url: str,
+    headers_raw: str = "",
+    body: str = "",
+    auth_a: str = "",
+    auth_b: str = "",
+    proxy_url: str = "",
+    timeout_ms: int = 5000,
+) -> dict | None:
+    res = _call_go_json_mode(
+        "-verify-bola-live",
+        {
+            "method": str(method or "GET"),
+            "url": str(url or ""),
+            "headers_raw": str(headers_raw or ""),
+            "body": str(body or ""),
+            "auth_a": str(auth_a or ""),
+            "auth_b": str(auth_b or ""),
+            "proxy_url": str(proxy_url or ""),
+            "timeout_ms": int(timeout_ms),
+        },
+        timeout_s=15.0,
+    )
+    return res if isinstance(res, dict) else None
 
 
 _GO_PSL_CACHE: dict[str, bool] = {}

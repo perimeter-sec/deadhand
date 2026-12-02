@@ -722,8 +722,10 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
         for kip in krb_ips[:2]:
             krb_dom = str(ip_to_primary_host.get(kip, "") or "")
             if krb_dom and "." in krb_dom and not krb_dom.replace(".", "").isdigit():
-                kb_out = agent._run_cli([krb_bin, "userenum", "--dc", kip, "-d", krb_dom, "/dev/null"], log_fn, timeout=8, project_id=project_id)
-                agent.db.log_task(project_id, "SPECTRE-Recon", "kerbrute", "COMPLETED", f"kerbrute userenum --dc {kip} -d {krb_dom}", (kb_out or "KDC probed")[:200])
+                kb_out = (agent._run_cli([krb_bin, "userenum", "--dc", kip, "-d", krb_dom, "/dev/null"], log_fn, timeout=8, project_id=project_id) or "").strip()
+                low_kb = kb_out.lower()
+                if kb_out and "done!" in low_kb and "error" not in low_kb and "couldn't" not in low_kb:
+                    agent.db.log_task(project_id, "SPECTRE-Recon", "kerbrute", "COMPLETED", f"kerbrute userenum --dc {kip} -d {krb_dom}", kb_out[:200])
 
 
 def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, primary_host: str, is_high_val: bool, scope, active_ids: set, js_list: list, log_fn, phase: str = "all"):

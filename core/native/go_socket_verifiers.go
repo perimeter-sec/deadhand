@@ -4,18 +4,24 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
+
+var socketProxyUrlGo string
 
 type SocketProbeSpec struct {
 	LogicalPort int
@@ -68,25 +74,191 @@ func resolveTlsServerNameForProbeGo(host string, dispHost string) string {
 	return ""
 }
 
-func dialSocketSniGo(host string, dispHost string, port int, timeoutMs int, useTLS bool) (net.Conn, error) {
-	dur := time.Duration(timeoutMs) * time.Millisecond
-	d := net.Dialer{Timeout: dur}
-	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	if useTLS {
-		cfg := &tls.Config{InsecureSkipVerify: true, ServerName: resolveTlsServerNameForProbeGo(host, dispHost)}
-		conn, err := tls.DialWithDialer(&d, "tcp", addr, cfg)
-		if err != nil {
-			return nil, err
-		}
-		_ = conn.SetDeadline(time.Now().Add(dur))
-		return conn, nil
+func dialRawOrProxyTcpGo(addr string, dur time.Duration) (net.Conn, error) {
+	pRaw := strings.TrimSpace(socketProxyUrlGo)
+	if pRaw == "" {
+		d := net.Dialer{Timeout: dur}
+		return d.Dial("tcp", addr)
 	}
-	conn, err := d.Dial("tcp", addr)
+	pu, err := url.Parse(pRaw)
+	if err != nil || pu.Host == "" {
+		return nil, errors.New("invalid socket proxy url")
+	}
+	sch := strings.ToLower(pu.Scheme)
+	pHost := pu.Host
+	if !strings.Contains(pHost, ":") {
+		if sch == "https" {
+			pHost = net.JoinHostPort(pHost, "443")
+		} else {
+			pHost = net.JoinHostPort(pHost, "1080")
+		}
+	}
+	rawConn, err := (&net.Dialer{Timeout: dur}).Dial("tcp", pHost)
 	if err != nil {
 		return nil, err
 	}
-	_ = conn.SetDeadline(time.Now().Add(dur))
-	return conn, nil
+	_ = rawConn.SetDeadline(time.Now().Add(dur))
+
+	if sch == "socks5" || sch == "socks5h" {
+		tHost, tPortS, sErr := net.SplitHostPort(addr)
+		tPort, pErr := strconv.Atoi(tPortS)
+		if sErr != nil || pErr != nil || tPort <= 0 || tPort > 65535 {
+			_ = rawConn.Close()
+			return nil, errors.New("invalid target addr for socks5")
+		}
+		var uName, uPass string
+		if pu.User != nil {
+			uName = pu.User.Username()
+			uPass, _ = pu.User.Password()
+		}
+		greet := []byte{0x05, 0x01, 0x00}
+		if uName != "" {
+			greet = []byte{0x05, 0x02, 0x00, 0x02}
+		}
+		if _, wErr := rawConn.Write(greet); wErr != nil {
+			_ = rawConn.Close()
+			return nil, wErr
+		}
+		mRep := make([]byte, 2)
+		if _, rErr := io.ReadFull(rawConn, mRep); rErr != nil || mRep[0] != 0x05 {
+			_ = rawConn.Close()
+			return nil, errors.New("socks5 greeting failed")
+		}
+		if mRep[1] == 0x02 {
+			authPkt := make([]byte, 0, 3+len(uName)+len(uPass))
+			authPkt = append(authPkt, 0x01, byte(len(uName)))
+			authPkt = append(authPkt, []byte(uName)...)
+			authPkt = append(authPkt, byte(len(uPass)))
+			authPkt = append(authPkt, []byte(uPass)...)
+			_, _ = rawConn.Write(authPkt)
+			aRep := make([]byte, 2)
+			if _, aErr := io.ReadFull(rawConn, aRep); aErr != nil || aRep[1] != 0x00 {
+				_ = rawConn.Close()
+				return nil, errors.New("socks5 auth rejected")
+			}
+		} else if mRep[1] != 0x00 {
+			_ = rawConn.Close()
+			return nil, errors.New("socks5 unsupported auth method")
+		}
+		req := []byte{0x05, 0x01, 0x00}
+		cleanH := strings.Trim(tHost, "[]")
+		if ip4 := net.ParseIP(cleanH).To4(); ip4 != nil {
+			req = append(req, 0x01)
+			req = append(req, ip4...)
+		} else if ip6 := net.ParseIP(cleanH); ip6 != nil {
+			req = append(req, 0x04)
+			req = append(req, ip6.To16()...)
+		} else {
+			if len(cleanH) > 255 {
+				_ = rawConn.Close()
+				return nil, errors.New("hostname too long for socks5")
+			}
+			req = append(req, 0x03, byte(len(cleanH)))
+			req = append(req, []byte(cleanH)...)
+		}
+		pBytes := make([]byte, 2)
+		binary.BigEndian.PutUint16(pBytes, uint16(tPort))
+		req = append(req, pBytes...)
+		if _, cErr := rawConn.Write(req); cErr != nil {
+			_ = rawConn.Close()
+			return nil, cErr
+		}
+		rHdr := make([]byte, 4)
+		if _, hErr := io.ReadFull(rawConn, rHdr); hErr != nil || rHdr[0] != 0x05 || rHdr[1] != 0x00 {
+			_ = rawConn.Close()
+			return nil, errors.New("socks5 connect failed")
+		}
+		var drain int
+		switch rHdr[3] {
+		case 0x01:
+			drain = 6
+		case 0x04:
+			drain = 18
+		case 0x03:
+			lnB := make([]byte, 1)
+			if _, lErr := io.ReadFull(rawConn, lnB); lErr != nil {
+				_ = rawConn.Close()
+				return nil, lErr
+			}
+			drain = int(lnB[0]) + 2
+		default:
+			_ = rawConn.Close()
+			return nil, errors.New("socks5 unknown atyp")
+		}
+		if drain > 0 {
+			if _, dErr := io.ReadFull(rawConn, make([]byte, drain)); dErr != nil {
+				_ = rawConn.Close()
+				return nil, dErr
+			}
+		}
+		return rawConn, nil
+	}
+
+	if sch == "http" || sch == "https" {
+		pConn := rawConn
+		if sch == "https" {
+			tlsP := tls.Client(rawConn, &tls.Config{InsecureSkipVerify: true, ServerName: pu.Hostname()})
+			if tErr := tlsP.Handshake(); tErr != nil {
+				_ = rawConn.Close()
+				return nil, tErr
+			}
+			pConn = tlsP
+		}
+		var b strings.Builder
+		b.WriteString("CONNECT " + addr + " HTTP/1.1\r\nHost: " + addr + "\r\n")
+		if pu.User != nil {
+			pw, _ := pu.User.Password()
+			cred := base64.StdEncoding.EncodeToString([]byte(pu.User.Username() + ":" + pw))
+			b.WriteString("Proxy-Authorization: Basic " + cred + "\r\n")
+		}
+		b.WriteString("\r\n")
+		if _, wErr := pConn.Write([]byte(b.String())); wErr != nil {
+			_ = pConn.Close()
+			return nil, wErr
+		}
+		var hdrBuf []byte
+		one := make([]byte, 1)
+		for len(hdrBuf) < 4096 {
+			if _, rErr := pConn.Read(one); rErr != nil {
+				_ = pConn.Close()
+				return nil, rErr
+			}
+			hdrBuf = append(hdrBuf, one[0])
+			if bytes.HasSuffix(hdrBuf, []byte("\r\n\r\n")) {
+				break
+			}
+		}
+		hdrStr := string(hdrBuf)
+		if !strings.HasPrefix(hdrStr, "HTTP/1.1 200") && !strings.HasPrefix(hdrStr, "HTTP/1.0 200") {
+			_ = pConn.Close()
+			return nil, errors.New("http connect proxy rejected")
+		}
+		return pConn, nil
+	}
+
+	_ = rawConn.Close()
+	return nil, errors.New("unsupported socket proxy scheme")
+}
+
+func dialSocketSniGo(host string, dispHost string, port int, timeoutMs int, useTLS bool) (net.Conn, error) {
+	dur := time.Duration(timeoutMs) * time.Millisecond
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	rawConn, err := dialRawOrProxyTcpGo(addr, dur)
+	if err != nil {
+		return nil, err
+	}
+	_ = rawConn.SetDeadline(time.Now().Add(dur))
+	if useTLS {
+		cfg := &tls.Config{InsecureSkipVerify: true, ServerName: resolveTlsServerNameForProbeGo(host, dispHost)}
+		tlsConn := tls.Client(rawConn, cfg)
+		if hErr := tlsConn.Handshake(); hErr != nil {
+			_ = rawConn.Close()
+			return nil, hErr
+		}
+		_ = tlsConn.SetDeadline(time.Now().Add(dur))
+		return tlsConn, nil
+	}
+	return rawConn, nil
 }
 
 func dialSocketGo(host string, port int, timeoutMs int, useTLS bool) (net.Conn, error) {
@@ -151,6 +323,9 @@ func httpSocketProbeWithHdrSniGo(
 	tr := &http.Transport{
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, ServerName: sni},
 		DisableKeepAlives: true,
+		DialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
+			return dialRawOrProxyTcpGo(addr, dur)
+		},
 	}
 	cli := &http.Client{
 		Transport: tr,

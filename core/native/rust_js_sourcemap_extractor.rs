@@ -294,6 +294,14 @@ fn check_secret_candidate(key_hint: &str, raw_val: &str, secrets: &mut BTreeSet<
     }
 
     if !key_hint.is_empty() && is_secret_key_hint(key_hint) && !v.contains(' ') {
+        const GITLEAKS_STOPWORDS: &[&str] = &[
+            "webpack", "cloudflare", "cf-beacon", "skeleton", "bootstrap", "swagger-ui",
+            "fontawesome", "sha256-", "sha384-", "sha512-", "sourcemappingurl",
+            "node_modules", "polyfill", "application/", "text/html",
+        ];
+        if GITLEAKS_STOPWORDS.iter().any(|sw| low.contains(sw)) {
+            return;
+        }
         let ent = shannon_entropy_bytes(vb);
         if ent >= 3.25 {
             secrets.insert(format!("{}=\"{}\"", key_hint, v.chars().take(100).collect::<String>()));
@@ -537,6 +545,129 @@ fn extract_object_keys_into_params(src: &[u8], brace_pos: usize, out: &mut BTree
     }
 }
 
+fn hex_nibble_js(b: u8) -> Option<u32> {
+    match b {
+        b'0'..=b'9' => Some((b - b'0') as u32),
+        b'a'..=b'f' => Some((b - b'a' + 10) as u32),
+        b'A'..=b'F' => Some((b - b'A' + 10) as u32),
+        _ => None,
+    }
+}
+
+fn push_char_utf8_capped(out: &mut Vec<u8>, cp: u32, cap: usize) -> bool {
+    if let Some(ch) = char::from_u32(cp) {
+        let mut buf = [0u8; 4];
+        let enc = ch.encode_utf8(&mut buf);
+        if out.len() + enc.len() <= cap {
+            out.extend_from_slice(enc.as_bytes());
+        }
+        return true;
+    }
+    false
+}
+
+fn decode_js_escape_at(src: &[u8], bs_pos: usize, out: &mut Vec<u8>, cap: usize) -> usize {
+    let n = src.len();
+    if bs_pos + 1 >= n {
+        return n;
+    }
+    let esc_c = src[bs_pos + 1];
+    match esc_c {
+        b'n' => { if out.len() < cap { out.push(b'\n'); } bs_pos + 2 }
+        b'r' => { if out.len() < cap { out.push(b'\r'); } bs_pos + 2 }
+        b't' => { if out.len() < cap { out.push(b'\t'); } bs_pos + 2 }
+        b'/' | b'"' | b'\'' | b'\\' | b'`' => { if out.len() < cap { out.push(esc_c); } bs_pos + 2 }
+        b'x' if bs_pos + 3 < n => {
+            if let (Some(h1), Some(h2)) = (hex_nibble_js(src[bs_pos + 2]), hex_nibble_js(src[bs_pos + 3])) {
+                if out.len() < cap {
+                    out.push(((h1 << 4) | h2) as u8);
+                }
+                return bs_pos + 4;
+            }
+            bs_pos + 2
+        }
+        b'u' if bs_pos + 3 < n && src[bs_pos + 2] == b'{' => {
+            let mut p = bs_pos + 3;
+            let mut acc = 0u32;
+            let mut digits = 0usize;
+            while p < n && src[p] != b'}' && digits < 6 {
+                if let Some(hv) = hex_nibble_js(src[p]) {
+                    acc = (acc << 4) | hv;
+                    digits += 1;
+                    p += 1;
+                } else {
+                    break;
+                }
+            }
+            if digits > 0 && p < n && src[p] == b'}' && push_char_utf8_capped(out, acc, cap) {
+                return p + 1;
+            }
+            bs_pos + 2
+        }
+        b'u' if bs_pos + 5 < n => {
+            if let (Some(d0), Some(d1), Some(d2), Some(d3)) = (
+                hex_nibble_js(src[bs_pos + 2]), hex_nibble_js(src[bs_pos + 3]),
+                hex_nibble_js(src[bs_pos + 4]), hex_nibble_js(src[bs_pos + 5]),
+            ) {
+                if push_char_utf8_capped(out, (d0 << 12) | (d1 << 8) | (d2 << 4) | d3, cap) {
+                    return bs_pos + 6;
+                }
+            }
+            bs_pos + 2
+        }
+        _ => {
+            if out.len() + 2 <= cap {
+                out.push(b'\\');
+                out.push(esc_c);
+            }
+            bs_pos + 2
+        }
+    }
+}
+
+fn try_decode_b64_route_js(lit: &str, is_atob_ctx: bool) -> Option<String> {
+    let t = lit.trim();
+    if t.len() < 12 || t.len() > 200 || (t.len() % 4 != 0 && !is_atob_ctx) {
+        return None;
+    }
+    const B64_ROUTE_PREFS: &[&str] = &[
+        "L2FwaS", "L3YxLw", "L3YyLw", "L3YzLw", "L2FkbWlu", "L2dyYXBocWw",
+        "L2ludGVybmFs", "L2F1dGgv", "aHR0cHM6Ly", "aHR0cDov", "d3NzOi8v",
+    ];
+    if !is_atob_ctx && !B64_ROUTE_PREFS.iter().any(|p| t.starts_with(p)) {
+        return None;
+    }
+    let mut vals = Vec::with_capacity(t.len());
+    for &b in t.as_bytes() {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' => continue,
+            _ => return None,
+        };
+        vals.push(v);
+    }
+    let mut out = Vec::with_capacity((vals.len() * 3) / 4);
+    let mut idx = 0usize;
+    while idx + 1 < vals.len() {
+        out.push((vals[idx] << 2) | (vals[idx + 1] >> 4));
+        if idx + 2 < vals.len() {
+            out.push(((vals[idx + 1] & 0x0f) << 4) | (vals[idx + 2] >> 2));
+        }
+        if idx + 3 < vals.len() {
+            out.push(((vals[idx + 2] & 0x03) << 6) | vals[idx + 3]);
+        }
+        idx += 4;
+    }
+    if out.len() < 4 || !out.iter().all(|&c| (0x21..=0x7e).contains(&c)) {
+        return None;
+    }
+    std::str::from_utf8(&out).ok().map(|s| s.to_string())
+}
+
 fn read_template_literal(src: &[u8], start_bt: usize) -> (usize, String, Vec<String>) {
     let n = src.len();
     let mut i = start_bt + 1;
@@ -545,14 +676,7 @@ fn read_template_literal(src: &[u8], start_bt: usize) -> (usize, String, Vec<Str
     while i < n {
         let c = src[i];
         if c == b'\\' {
-            if i + 1 < n {
-                if norm_bytes.len() < 320 {
-                    norm_bytes.push(src[i + 1]);
-                }
-                i += 2;
-            } else {
-                i += 1;
-            }
+            i = decode_js_escape_at(src, i, &mut norm_bytes, 320);
             continue;
         }
         if c == b'`' {
@@ -671,20 +795,7 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
             let mut lit_bytes: Vec<u8> = Vec::with_capacity(48);
             while i < n && src[i] != q {
                 if src[i] == b'\\' && i + 1 < n {
-                    let esc_c = src[i + 1];
-                    if lit_bytes.len() < 320 {
-                        match esc_c {
-                            b'n' => lit_bytes.push(b'\n'),
-                            b'r' => lit_bytes.push(b'\r'),
-                            b't' => lit_bytes.push(b'\t'),
-                            b'/' | b'"' | b'\'' | b'\\' => lit_bytes.push(esc_c),
-                            _ => {
-                                lit_bytes.push(b'\\');
-                                lit_bytes.push(esc_c);
-                            }
-                        }
-                    }
-                    i += 2;
+                    i = decode_js_escape_at(src, i, &mut lit_bytes, 320);
                     continue;
                 }
                 if src[i] == b'\n' || src[i] == b'\r' {
@@ -741,6 +852,10 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
                 call_verb.as_str()
             };
             classify_chunk_or_route(&lit, eff_verb, &mut acc.routes, &mut acc.methods, &mut acc.chunks, &mut acc.params);
+            let is_atob = last_ident.eq_ignore_ascii_case("atob");
+            if let Some(dec_s) = try_decode_b64_route_js(&lit, is_atob) {
+                classify_chunk_or_route(&dec_s, eff_verb, &mut acc.routes, &mut acc.methods, &mut acc.chunks, &mut acc.params);
+            }
             if !is_vendor {
                 check_secret_candidate(&assign_key, &lit, &mut acc.secrets);
             }

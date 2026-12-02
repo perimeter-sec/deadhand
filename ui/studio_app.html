@@ -340,6 +340,8 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
               <div class="panel-title">HTTP Repeater</div>
               <div style="display:flex;gap:6px;">
                 <button class="btn" onclick="promoteToAuthA()" title="Tanlangan so'rov Cookie/Auth sarlavhasini Role-A ga o'rnatish">Set Role-A</button>
+                <button class="btn" onclick="promoteToAuthB()" title="Tanlangan so'rov Cookie/Auth sarlavhasini Role-B ga o'rnatish">Set Role-B</button>
+                <button class="btn btn-warn" onclick="verifyBolaLive()" title="Role-A, Role-B va Anonymous rollarini taqqoslab BOLA/BFLA tekshirish">Test BOLA</button>
                 <button class="btn btn-primary" onclick="sendRepeater()">Send Request</button>
               </div>
             </div>
@@ -769,6 +771,27 @@ function promoteToAuthA() {
     document.getElementById('cfg-auth-a').value = mAuth[1].trim();
     saveAuthConfig();
   }
+}
+function promoteToAuthB() {
+  const hdrs = document.getElementById('rep-headers').value || '';
+  const mAuth = hdrs.match(/^(Authorization:\s*.+)$/im) || hdrs.match(/^(Cookie:\s*.+)$/im);
+  if (mAuth) {
+    document.getElementById('cfg-auth-b').value = mAuth[1].trim();
+    saveAuthConfig();
+  }
+}
+function verifyBolaLive() {
+  const url = document.getElementById('rep-url').value.trim(); if (!url) return;
+  document.getElementById('rep-out').textContent = `Cross-Role BOLA/BFLA matritsasi tekshirilmoqda: ${url} ...`;
+  ipc('verify_bola_live', {
+    method: document.getElementById('rep-method').value,
+    url,
+    headers: document.getElementById('rep-headers').value,
+    body: document.getElementById('rep-body').value,
+    auth_a: document.getElementById('cfg-auth-a').value,
+    auth_b: document.getElementById('cfg-auth-b').value,
+    proxy: document.getElementById('cfg-proxy').value
+  });
 }
 
 function renderEndpoints() {

@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+id: YAML-NVT-011
+title: Exposed Microsoft ADCS Web Enrollment Interface (ESC8 NTLM Relay Surface)
+category: Directory / PKI Misconfiguration
+severity: High
+cvss: 8.1
+cwe: CWE-300
+method: GET
+path: /certsrv/certfnsh.asp
+status: 200
+min_bytes: 64
+excluded_keys:
+  - os/family=linux
+  - cdn/waf=cloudflare
+content_type_any:
+  - text/html
+match_all:
+  - Active Directory Certificate Services
+  - certsrv
+exclude_any:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+remediation: Disable legacy HTTP/HTTPS ADCS Web Enrollment (/certsrv/) or enforce Extended Protection for Authentication (EPA) + HTTPS Channel Binding to prevent ESC8 NTLM relay.

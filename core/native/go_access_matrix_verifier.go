@@ -4,8 +4,16 @@
 package main
 
 import (
+	"bytes"
+	"crypto/tls"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"strings"
+	"time"
 )
 
 type AccessMatrixProbe struct {
@@ -405,5 +413,172 @@ func RunAccessMatrixFromFileGo(jsonPath string) ([]AccessMatrixFinding, error) {
 		return nil, err
 	}
 	return EvaluateAccessMatrixGo(probes), nil
+}
+
+type LiveBolaReplayRequestGo struct {
+	Method     string `json:"method"`
+	URL        string `json:"url"`
+	HeadersRaw string `json:"headers_raw"`
+	Body       string `json:"body"`
+	AuthA      string `json:"auth_a"`
+	AuthB      string `json:"auth_b"`
+	ProxyURL   string `json:"proxy_url"`
+	TimeoutMs  int    `json:"timeout_ms"`
+}
+
+type LiveBolaReplayReportGo struct {
+	ABI        int                   `json:"abi"`
+	ReportText string                `json:"report_text"`
+	Findings   []AccessMatrixFinding `json:"findings"`
+}
+
+func injectRoleAuthHeaderGo(h http.Header, rawAuth string) {
+	a := strings.TrimSpace(rawAuth)
+	if a == "" {
+		return
+	}
+	if idx := strings.IndexByte(a, ':'); idx > 0 {
+		k := strings.TrimSpace(a[:idx])
+		v := strings.TrimSpace(a[idx+1:])
+		if strings.EqualFold(k, "authorization") || strings.EqualFold(k, "cookie") || strings.HasPrefix(strings.ToLower(k), "x-") {
+			h.Set(k, v)
+			return
+		}
+	}
+	if strings.HasPrefix(strings.ToLower(a), "bearer ") || strings.HasPrefix(strings.ToLower(a), "basic ") {
+		h.Set("Authorization", a)
+	} else {
+		h.Set("Cookie", a)
+	}
+}
+
+func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo, error) {
+	if req == nil || strings.TrimSpace(req.URL) == "" {
+		return nil, errors.New("missing replay url")
+	}
+	uParsed, err := url.Parse(strings.TrimSpace(req.URL))
+	if err != nil || (uParsed.Scheme != "http" && uParsed.Scheme != "https") || isCloudMetadataAddrGo(uParsed.Hostname()) {
+		return nil, errors.New("unsafe or invalid replay url")
+	}
+	tMs := req.TimeoutMs
+	if tMs <= 0 {
+		tMs = 5000
+	}
+	tr := &http.Transport{
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+		ForceAttemptHTTP2: true,
+	}
+	if pRaw := strings.TrimSpace(req.ProxyURL); pRaw != "" {
+		if pu, pErr := url.Parse(pRaw); pErr == nil && pu.Host != "" {
+			tr.Proxy = http.ProxyURL(pu)
+		}
+	}
+	cli := &http.Client{
+		Transport: tr,
+		Timeout:   time.Duration(tMs) * time.Millisecond,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	method := strings.ToUpper(strings.TrimSpace(req.Method))
+	if method == "" {
+		method = "GET"
+	}
+
+	sendRole := func(roleAuth string) (int, string) {
+		var rdr io.Reader
+		if len(req.Body) > 0 {
+			rdr = bytes.NewReader([]byte(req.Body))
+		}
+		hr, rErr := http.NewRequest(method, uParsed.String(), rdr)
+		if rErr != nil {
+			return 0, ""
+		}
+		if len(req.Body) > 0 {
+			hr.ContentLength = int64(len(req.Body))
+		}
+		hr.Header.Set("User-Agent", "SPECTRE-BOLA-Matrix/10.1")
+		for _, ln := range strings.Split(strings.ReplaceAll(req.HeadersRaw, "\r\n", "\n"), "\n") {
+			if idx := strings.IndexByte(ln, ':'); idx > 0 {
+				hk := strings.TrimSpace(ln[:idx])
+				hv := strings.TrimSpace(ln[idx+1:])
+				lowK := strings.ToLower(hk)
+				if lowK == "authorization" || lowK == "cookie" || lowK == "host" || lowK == "content-length" {
+					continue
+				}
+				if hk != "" && hv != "" {
+					hr.Header.Set(hk, hv)
+				}
+			}
+		}
+		injectRoleAuthHeaderGo(hr.Header, roleAuth)
+		resp, dErr := cli.Do(hr)
+		if dErr != nil {
+			return 0, ""
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 131072))
+		return resp.StatusCode, string(b)
+	}
+
+	stA1, bodyA1 := sendRole(req.AuthA)
+	_, bodyA2 := sendRole(req.AuthA)
+	stB, bodyB := sendRole(req.AuthB)
+	stAnon, bodyAnon := sendRole("")
+	jit := absIntGo(len(bodyA1) - len(bodyA2))
+
+	epPath := uParsed.Path
+	if epPath == "" {
+		epPath = "/"
+	}
+	if uParsed.RawQuery != "" {
+		epPath += "?" + uParsed.RawQuery
+	}
+	probe := AccessMatrixProbe{
+		Endpoint:    epPath,
+		Method:      method,
+		AdminStatus: stA1, AdminBody: bodyA1,
+		UserAStatus: stA1, UserABody: bodyA1,
+		UserBStatus: stB, UserBBody: bodyB,
+		AnonStatus: stAnon, AnonBody: bodyAnon,
+		BaseJitter: jit,
+	}
+	if isPrivilegedAdminRouteGo(epPath, method) {
+		probe.UserAStatus = stB
+		probe.UserABody = bodyB
+	}
+	hits := EvaluateAccessMatrixGo([]AccessMatrixProbe{probe})
+	snip := func(s string) string {
+		t := strings.TrimSpace(s)
+		if len(t) > 220 {
+			return t[:220] + "..."
+		}
+		return t
+	}
+	var rep strings.Builder
+	fmt.Fprintf(&rep, "=== SPECTRE CROSS-ROLE BOLA / BFLA MATRIX (%s %s) ===\n", method, uParsed.String())
+	fmt.Fprintf(&rep, "  [Role-A (Owner/Admin)] HTTP %d | %d B | Jitter=%d B | %s\n", stA1, len(bodyA1), jit, snip(bodyA1))
+	fmt.Fprintf(&rep, "  [Role-B (Peer/Low)]    HTTP %d | %d B | %s\n", stB, len(bodyB), snip(bodyB))
+	fmt.Fprintf(&rep, "  [Anonymous (No-Auth)]  HTTP %d | %d B | %s\n", stAnon, len(bodyAnon), snip(bodyAnon))
+	if len(hits) > 0 {
+		for _, h := range hits {
+			fmt.Fprintf(&rep, "\n  [CONFIRMED %s | %s | QoD %d%%] %s\n", h.Class, h.CWE, h.ConfidenceQoD, h.Evidence)
+		}
+	} else {
+		rep.WriteString("\n  [SAFE / ENFORCED] Cross-role isolation verified (0 BOLA/BFLA anomalies).\n")
+	}
+	return &LiveBolaReplayReportGo{ABI: 1000, ReportText: rep.String(), Findings: hits}, nil
+}
+
+func RunLiveBolaReplayFromFileGo(jsonPath string) (*LiveBolaReplayReportGo, error) {
+	raw, err := readJsonFileOrStdinGo(jsonPath)
+	if err != nil {
+		return nil, err
+	}
+	var req LiveBolaReplayRequestGo
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, err
+	}
+	return RunLiveBolaReplayGo(&req)
 }
 

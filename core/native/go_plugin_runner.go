@@ -60,7 +60,9 @@ type YamlPluginRule struct {
 	MatchersCondition string            `json:"matchers_condition,omitempty"`
 	Remediation       string            `json:"remediation"`
 	compiledRegex     []*regexp.Regexp
+	compiledRegexLit  []string
 	compiledNegRegex  []*regexp.Regexp
+	compiledNegLit    []string
 }
 
 type YamlPluginFinding struct {
@@ -305,7 +307,9 @@ func assignYamlScalarField(r *YamlPluginRule, key string, val string) {
 
 func compileRuleRegexesGo(r *YamlPluginRule) error {
 	r.compiledRegex = nil
+	r.compiledRegexLit = nil
 	r.compiledNegRegex = nil
+	r.compiledNegLit = nil
 	for _, pat := range r.MatchRegex {
 		if strings.TrimSpace(pat) == "" {
 			continue
@@ -314,7 +318,9 @@ func compileRuleRegexesGo(r *YamlPluginRule) error {
 		if cerr != nil {
 			return cerr
 		}
+		lit, _ := re.LiteralPrefix()
 		r.compiledRegex = append(r.compiledRegex, re)
+		r.compiledRegexLit = append(r.compiledRegexLit, lit)
 	}
 	for _, npat := range r.NegativeRegex {
 		if strings.TrimSpace(npat) == "" {
@@ -324,7 +330,9 @@ func compileRuleRegexesGo(r *YamlPluginRule) error {
 		if cerr != nil {
 			return cerr
 		}
+		nlit, _ := nre.LiteralPrefix()
 		r.compiledNegRegex = append(r.compiledNegRegex, nre)
+		r.compiledNegLit = append(r.compiledNegLit, nlit)
 	}
 	return nil
 }
@@ -691,8 +699,15 @@ func evalRuleOnClusteredRespGo(
 			return false
 		}
 	}
-	for _, nrx := range r.compiledNegRegex {
-		if nrx.MatchString(body) || (hBlob != "" && nrx.MatchString(hBlob)) {
+	for idx, nrx := range r.compiledNegRegex {
+		nlit := ""
+		if idx < len(r.compiledNegLit) {
+			nlit = r.compiledNegLit[idx]
+		}
+		if (nlit == "" || strings.Contains(body, nlit)) && nrx.MatchString(body) {
+			return false
+		}
+		if hBlob != "" && (nlit == "" || strings.Contains(hBlob, nlit)) && nrx.MatchString(hBlob) {
 			return false
 		}
 	}
@@ -753,15 +768,23 @@ func evalRuleOnClusteredRespGo(
 		rxOk := true
 		if isOr {
 			rxOk = false
-			for _, rx := range r.compiledRegex {
-				if rx.MatchString(body) {
+			for idx, rx := range r.compiledRegex {
+				lit := ""
+				if idx < len(r.compiledRegexLit) {
+					lit = r.compiledRegexLit[idx]
+				}
+				if (lit == "" || strings.Contains(body, lit)) && rx.MatchString(body) {
 					rxOk = true
 					break
 				}
 			}
 		} else {
-			for _, rx := range r.compiledRegex {
-				if !rx.MatchString(body) {
+			for idx, rx := range r.compiledRegex {
+				lit := ""
+				if idx < len(r.compiledRegexLit) {
+					lit = r.compiledRegexLit[idx]
+				}
+				if (lit != "" && !strings.Contains(body, lit)) || !rx.MatchString(body) {
 					rxOk = false
 					break
 				}

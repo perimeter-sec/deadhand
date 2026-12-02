@@ -1,11 +1,4 @@
-"""
-SPECTRE Active Non-Destructive Socket & Protocol NVT Verifiers
-==============================================================
-Performs safe, read-only protocol handshakes against open TCP ports (Redis,
-Memcached, Elasticsearch, Prometheus, Docker API, Kubernetes Kubelet, Rsync,
-FTP anonymous check, and SMTP EHLO/STARTTLS posture) with 95-99% QoD.
-"""
-
+"""SPECTRE Active Non-Destructive Socket & Protocol NVT Verifiers (Go Kernel Bridge)."""
 from __future__ import annotations
 
 import socket
@@ -23,7 +16,6 @@ SUPPORTED_ACTIVE_PORTS = {
     9042, 9092, 9100, 9200, 10050, 10250, 11211, 15672, 19530, 27017, 50051,
     50070, 61616,
 }
-
 SUPPORTED_UDP_PORTS = {53, 123, 161, 623, 1900, 11211}
 
 
@@ -230,28 +222,34 @@ def run_active_protocol_verifiers(
 
     from core.native_bridge import fast_go_probe_sockets, fast_go_probe_udp_sockets
 
-    _ = http_engine
+    sess_p = getattr(getattr(http_engine, "session", None), "proxies", None) or {}
+    proxy_u = str(sess_p.get("https") or sess_p.get("http") or "").strip() if isinstance(sess_p, dict) else ""
+
     total_hits = 0
     by_tcp_host: dict[tuple[str, str], list[tuple[int, str]]] = {}
     for tip, dh, pn, ev in tcp_tasks[:48]:
         by_tcp_host.setdefault((tip or dh, dh), []).append((pn, ev))
 
     for (conn_h, dh), p_list in by_tcp_host.items():
-        go_res = fast_go_probe_sockets(conn_h, dh, [(pn, pn) for pn, _ in p_list], timeout_ms=2500)
+        go_res = fast_go_probe_sockets(conn_h, dh, [(pn, pn) for pn, _ in p_list], timeout_ms=2500, proxy_url=proxy_u)
         if go_res is None:
             break
         ev_map = {pn: ev for pn, ev in p_list}
         total_hits += _store_go_socket_items(db, project_id, dh, conn_h if conn_h != dh else "", "tcp", go_res, ev_map)
 
-    by_udp_host: dict[tuple[str, str], list[tuple[int, str]]] = {}
-    for tip, dh, pn, ev in udp_tasks[:24]:
-        by_udp_host.setdefault((tip or dh, dh), []).append((pn, ev))
+    if udp_tasks and proxy_u:
+        if log_fn:
+            log_fn("  [OPSEC] --proxy faol bo'lgani uchun to'g'ridan-to'g'ri UDP paketlar yuborilmadi (0% Real-IP Leak).")
+    else:
+        by_udp_host: dict[tuple[str, str], list[tuple[int, str]]] = {}
+        for tip, dh, pn, ev in udp_tasks[:24]:
+            by_udp_host.setdefault((tip or dh, dh), []).append((pn, ev))
 
-    for (conn_h, dh), u_list in by_udp_host.items():
-        u_res = fast_go_probe_udp_sockets(conn_h, dh, [(pn, pn) for pn, _ in u_list], timeout_ms=1600)
-        if u_res:
-            ev_map = {pn: ev for pn, ev in u_list}
-            total_hits += _store_go_socket_items(db, project_id, dh, conn_h if conn_h != dh else "", "udp", u_res, ev_map)
+        for (conn_h, dh), u_list in by_udp_host.items():
+            u_res = fast_go_probe_udp_sockets(conn_h, dh, [(pn, pn) for pn, _ in u_list], timeout_ms=1600)
+            if u_res:
+                ev_map = {pn: ev for pn, ev in u_list}
+                total_hits += _store_go_socket_items(db, project_id, dh, conn_h if conn_h != dh else "", "udp", u_res, ev_map)
 
     if total_hits and log_fn:
         log_fn(f"  [SOCKET-NVT] Jonli protokol tekshiruvi: {total_hits} ta tasdiqlangan xizmat zaifligi/metrikasi aniqlandi.")

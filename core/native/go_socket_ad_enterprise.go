@@ -71,6 +71,45 @@ func buildBerLdapAnonProbeSearchGo(baseDN string) []byte {
 	return append([]byte{0x30, byte(len(msg))}, msg...)
 }
 
+func buildBerLdapMaqSearchGo(baseDN string) []byte {
+	dnBytes := []byte(baseDN)
+	attrMaq := []byte("ms-DS-MachineAccountQuota")
+	attrSeq := append([]byte{0x04, byte(len(attrMaq))}, attrMaq...)
+	attrWrap := append([]byte{0x30, byte(len(attrSeq))}, attrSeq...)
+	objCls := []byte("objectClass")
+	filterPresent := append([]byte{0x87, byte(len(objCls))}, objCls...)
+	body := append([]byte{0x04, byte(len(dnBytes))}, dnBytes...)
+	body = append(body,
+		0x0a, 0x01, 0x00, // scope: baseObject (0)
+		0x0a, 0x01, 0x00, // derefAliases: never (0)
+		0x02, 0x01, 0x01, // sizeLimit: 1
+		0x02, 0x01, 0x03, // timeLimit: 3
+		0x01, 0x01, 0x00, // typesOnly: FALSE
+	)
+	body = append(body, filterPresent...)
+	body = append(body, attrWrap...)
+	searchOp := append([]byte{0x63, byte(len(body))}, body...)
+	msg := append([]byte{0x02, 0x01, 0x04}, searchOp...)
+	return append([]byte{0x30, byte(len(msg))}, msg...)
+}
+
+func extractBerMaqValueGo(raw []byte) string {
+	idx := bytes.Index(bytes.ToLower(raw), []byte("ms-ds-machineaccountquota"))
+	if idx < 0 {
+		return ""
+	}
+	sub := raw[idx+25:]
+	for i := 0; i+2 < len(sub) && i < 16; i++ {
+		if sub[i] == 0x04 && sub[i+1] >= 1 && sub[i+1] <= 4 && i+2+int(sub[i+1]) <= len(sub) {
+			val := string(sub[i+2 : i+2+int(sub[i+1])])
+			if _, err := strconv.Atoi(val); err == nil {
+				return val
+			}
+		}
+	}
+	return ""
+}
+
 func probeLdapAndRootDseGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
 	ap := fmt.Sprintf("%s:%d", disp, port)
 	useTLS := port == 636 || port == 3269
@@ -118,6 +157,13 @@ func probeLdapAndRootDseGo(host string, disp string, port int, cp int, tms int) 
 			ev := "LDAPv3 Anonymous Bind + singleLevel Search returned SearchResultEntry (0x64)"
 			if namingCtx != "" {
 				ev += " | BaseDN=" + namingCtx
+				_, _ = conn.Write(buildBerLdapMaqSearchGo(namingCtx))
+				mbuf := make([]byte, 1024)
+				if mn, mErr := conn.Read(mbuf); mErr == nil && mn > 25 {
+					if maqV := extractBerMaqValueGo(mbuf[:mn]); maqV != "" {
+						ev += " | ms-DS-MachineAccountQuota=" + maqV
+					}
+				}
 			}
 			return makeFindingGo(disp, port, svc, "LDAPv3", ev,
 				fmt.Sprintf("[CONFIRMED] LDAP Anonymous Directory Browse Permitted (%s)", ap),

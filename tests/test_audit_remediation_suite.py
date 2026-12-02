@@ -205,6 +205,37 @@ def test_op174_clustered_nvt_negative_matcher_and_ad_wire() -> None:
         srv.server_close()
 
 
+def test_op175_to_op178_katana_socks5_bola_and_js_deobf() -> None:
+    import subprocess
+    from core.native_bridge import fast_rust_extract_js_surface, get_go_indexer_bin
+    from core.nvt_declarative_engine import load_nvt_catalog
+    from core.threat_intel_pack import generate_cleanroom_kev_nvts
+
+    gobin = get_go_indexer_bin()
+    assert gobin is not None
+    proc = subprocess.run([str(gobin), "-selftest-sockets"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+    assert proc.returncode == 0
+    import json as _j
+    rep = _j.loads(proc.stdout.strip())
+    assert rep["all_passed"] is True and rep["checks_passed"] >= 15
+    assert "PASS" in rep["details"]["socks5_socket_proxy_opsec"]
+
+    kev = generate_cleanroom_kev_nvts([{"cveID": "CVE-2023-7028", "vendorProject": "GitLab", "product": "GitLab", "cwes": ["CWE-287"]}], limit=1)
+    assert kev[0]["path"] == "/api/v4/version" and kev[0]["passive_only"] is False
+
+    cat_ids = {r.get("id") for r in load_nvt_catalog()}
+    assert "YAML-NVT-011" in cat_ids
+
+    js = fast_rust_extract_js_surface(
+        'fetch("\\x2f\\x61\\x70\\x69\\x2f\\x76\\x31\\x2f\\x61\\x64\\x6d\\x69\\x6e"); atob("L2FwaS92Mi90b2tlbnM=");',
+        "https://app.example/bundle.js",
+    ) or {}
+    assert {"/api/v1/admin", "/api/v2/tokens"}.issubset(set(js.get("routes") or []))
+
+    html_txt = (ROOT / "ui" / "studio_app.html").read_text(encoding="utf-8")
+    assert "promoteToAuthB()" in html_txt and "verifyBolaLive()" in html_txt
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -213,4 +244,5 @@ if __name__ == "__main__":
     test_polyglot_sast_iac_sca_and_db_normalization()
     test_op171_op172_op173_bsearch_proxy_and_playbook()
     test_op174_clustered_nvt_negative_matcher_and_ad_wire()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_7_OF_7")
+    test_op175_to_op178_katana_socks5_bola_and_js_deobf()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_8_OF_8")

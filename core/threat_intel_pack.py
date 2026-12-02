@@ -91,14 +91,36 @@ def _normalize_triad_cwe(raw_cwes: list[str] | str) -> str:
     return "CWE-1104"
 
 
+_KEV_CANONICAL_WEB_PROBES: dict[str, tuple[str, list[str], list[str]]] = {
+    "gitlab": ("/api/v4/version", ['"version"', '"revision"'], ["application/json"]),
+    "grafana": ("/api/health", ['"database"', '"version"'], ["application/json"]),
+    "jira": ("/rest/api/2/serverInfo", ['"versionNumbers"', '"deploymentType"'], ["application/json"]),
+    "confluence": ("/status", ['"state"'], ["application/json"]),
+    "harbor": ("/api/v2.0/systeminfo", ['"harbor_version"'], ["application/json"]),
+    "sonarqube": ("/api/system/status", ['"version"', '"status"'], ["application/json"]),
+    "metabase": ("/api/session/properties", ['"version"', '"setup-token"'], ["application/json"]),
+    "keycloak": ("/realms/master/.well-known/openid-configuration", ['"issuer"', '"token_endpoint"'], ["application/json"]),
+    "owncloud": ("/status.php", ['"installed"', '"versionstring"'], ["application/json"]),
+    "nextcloud": ("/status.php", ['"installed"', '"versionstring"'], ["application/json"]),
+    "argocd": ("/api/version", ['"argocd"'], ["application/json"]),
+    "ivanti": ("/dana-na/auth/url_default/welcome.cgi", ["ivanti", "welcome"], ["text/html"]),
+    "citrix": ("/logon/LogonPoint/tmindex.html", ["citrix", "gateway"], ["text/html"]),
+    "zimbra": ("/js/zimbraMail/share/model/ZmSettings.js", ["zimbra", "zmsettings"], ["javascript"]),
+}
+_CLIENT_ONLY_KEV_TOKENS = (
+    "internet-explorer", "chrome", "chromium", "firefox", "safari", "ios",
+    "ipados", "android", "flash-player", "acrobat", "office", "win32k", "clfs",
+)
+
+
 def generate_cleanroom_kev_nvts(
     kev_vulns: list[dict[str, Any]],
     limit: int = 1750,
     extra_stream_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Synthesizes 100% clean-room, KB-gated (`mandatory_keys`) declarative HTTP NVTs
-    from official U.S. Public Domain CISA KEV (`17 U.S.C. 105`) and CC-BY-4.0 OSV feeds.
+    Synthesizes 100% clean-room, KB-gated (`mandatory_keys`) declarative NVTs
+    using real product web endpoints or zero-packet KB banner correlation (no synthetic /api/v1/... paths).
     """
     rules: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -110,6 +132,8 @@ def generate_cleanroom_kev_nvts(
             return
         v_slug = _slugify_token(vendor)
         p_slug = _slugify_token(product)
+        if any(ct in p_slug for ct in _CLIENT_ONLY_KEV_TOKENS) and len(rules) >= 300:
+            return
         title = f"{vendor} {product} ({cid}) KEV Surface & Version Metadata Exposure"[:140]
         if title in seen_titles:
             title = f"{title} [{rid}]"
@@ -117,6 +141,17 @@ def generate_cleanroom_kev_nvts(
         cvss = 9.8 if ransom else 8.8
         cwe = _normalize_triad_cwe(raw_cwes)
         rem = f"{vendor} {product} ({cid}): rasmiy vendor xavfsizlik yangilanishini o'rnating va diagnostika endpointini yoping."
+
+        probe_cfg = next((cfg for k, cfg in _KEV_CANONICAL_WEB_PROBES.items() if k in p_slug or k in v_slug), None)
+        if probe_cfg is not None:
+            r_path, m_all, ct_any = probe_cfg
+            is_passive = False
+        else:
+            r_path = "/"
+            m_all = [p_slug, v_slug, cid.lower()]
+            ct_any = ["application/json"]
+            is_passive = True
+
         seen_ids.add(rid)
         seen_titles.add(title)
         rules.append({
@@ -126,14 +161,14 @@ def generate_cleanroom_kev_nvts(
             "severity": sev,
             "cvss": cvss,
             "cwe": cwe,
-            "path": f"/api/v1/{p_slug}/version",
+            "path": r_path,
             "status": 200,
             "min_bytes": 24,
-            "content_type_any": ["application/json"],
+            "content_type_any": ct_any,
             "mandatory_keys": [f"tech/stack={re.escape(p_slug)}"],
-            "match_all": [f'"{p_slug}"', f'"{v_slug}"', '"version"'],
-            "passive_only": True,
-            "exclude_any": ["Welcome to nginx!", "Attention Required!", "Telegram Web", "Bearer token required"],
+            "match_all": m_all,
+            "passive_only": is_passive,
+            "exclude_any": ["Welcome to nginx!", "Attention Required!", "Telegram Web", "Bearer token required", "Sign In - SSO"],
             "remediation": rem[:240],
         })
 

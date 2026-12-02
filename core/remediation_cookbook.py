@@ -379,9 +379,19 @@ def build_offline_host_playbook(
         lines.append(f"# SSH KEX & Banner Auditi:\nssh -vvv -o BatchMode=yes -o ConnectTimeout=4 -- {qip} 2>&1 | grep -iE 'remote software|kex'")
     if 445 in pset or 139 in pset:
         lines.append(f"# SMB Null-Session & Signing Tekshiruvi:\nsmbclient -N -L //{qip}")
-    if 389 in pset or 3268 in pset:
-        lp = 389 if 389 in pset else 3268
-        lines.append(f"# LDAP RootDSE Anonim Bind Tekshiruvi:\nldapsearch -x -H ldap://{qip}:{lp} -b '' -s base namingContexts")
+    if 389 in pset or 3268 in pset or 636 in pset:
+        lp = 389 if 389 in pset else (3268 if 3268 in pset else 636)
+        lsch = "ldaps" if lp == 636 else "ldap"
+        lines.append(
+            f"# Active Directory RootDSE, MachineAccountQuota & ADCS PKI Tekshiruvi:\n"
+            f"ldapsearch -x -H {lsch}://{qip}:{lp} -b '' -s base namingContexts domainFunctionality\n"
+            f"curl -i -s -k -m 5 -- {shlex.quote(f'http://{clean_h}/certsrv/certfnsh.asp')} | head -n 15"
+        )
+    if 88 in pset:
+        lines.append(f"# Kerberos v5 KDC (88/tcp) Xizmat Tekshiruvi:\nnc -vz -w 3 -- {qip} 88")
+    if 5985 in pset or 5986 in pset:
+        wp = 5986 if 5986 in pset else 5985
+        lines.append("# WinRM NTLMSSP Type-2 OS/Domain Fingerprinting:\n" + build_safe_reproducer({"asset": f"{ip or clean_h}:{wp}", "title": "WinRM"}))
     for db_p, lbl in ((6379, "Redis"), (5432, "PostgreSQL"), (8123, "ClickHouse"), (9200, "Elasticsearch"), (11434, "Ollama AI"), (6333, "Qdrant Vector DB"), (2375, "Docker API"), (6443, "Kubernetes API")):
         if db_p in pset:
             lines.append(f"# {lbl} ({db_p}/tcp) Read-Only Tekshiruvi:\n" + build_safe_reproducer({"asset": f"{ip or clean_h}:{db_p}", "title": lbl}))
