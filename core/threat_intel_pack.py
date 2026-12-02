@@ -106,6 +106,28 @@ _KEV_CANONICAL_WEB_PROBES: dict[str, tuple[str, list[str], list[str]]] = {
     "ivanti": ("/dana-na/auth/url_default/welcome.cgi", ["ivanti", "welcome"], ["text/html"]),
     "citrix": ("/logon/LogonPoint/tmindex.html", ["citrix", "gateway"], ["text/html"]),
     "zimbra": ("/js/zimbraMail/share/model/ZmSettings.js", ["zimbra", "zmsettings"], ["javascript"]),
+    "diskstation": ("/webman/info.cgi", ['"version_string"'], ["application/json"]),
+    "synology": ("/webman/info.cgi", ['"version_string"'], ["application/json"]),
+    "litellm": ("/health/readiness", ['"status"', '"litellm_version"'], ["application/json"]),
+    "vllm": ("/v1/models", ['"object"', '"data"'], ["application/json"]),
+    "ollama": ("/api/version", ['"version"'], ["application/json"]),
+    "jenkins": ("/api/json", ['"_class"', '"hudson'], ["application/json"]),
+    "teamcity": ("/app/rest/server", ["versionmajor", "buildnumber"], ["xml", "json"]),
+    "nexus": ("/service/rest/v1/status", ['"edition"'], ["application/json"]),
+    "vault": ("/v1/sys/health", ['"initialized"', '"sealed"'], ["application/json"]),
+    "consul": ("/v1/agent/self", ['"datacenter"', '"config"'], ["application/json"]),
+    "traefik": ("/api/version", ['"version"', '"codename"'], ["application/json"]),
+    "kibana": ("/api/status", ['"overall"', '"metrics"'], ["application/json"]),
+    "elasticsearch": ("/_cluster/health", ['"cluster_name"', '"number_of_nodes"'], ["application/json"]),
+    "wordpress": ("/wp-json/", ['"namespaces"', '"wp/v2"'], ["application/json"]),
+    "moodle": ("/lib/upgrade.txt", ["moodle", "changes"], ["text/plain"]),
+    "roundcube": ("/CHANGELOG.md", ["roundcube webmail"], ["text/plain", "text/markdown"]),
+    "fortios": ("/remote/login", ["fortinet", "sslvpn"], ["text/html"]),
+    "crushftp": ("/WebInterface/login.html", ["crushftp", "login"], ["text/html"]),
+    "moveit": ("/human.aspx", ["moveit", "progress"], ["text/html"]),
+    "screenconnect": ("/Login", ["screenconnect", "connectwise"], ["text/html"]),
+    "goanywhere": ("/goanywhere/auth/Login.xhtml", ["goanywhere", "fortra"], ["text/html"]),
+    "papercut": ("/app", ["papercut", "login"], ["text/html"]),
 }
 _CLIENT_ONLY_KEV_TOKENS = (
     "internet-explorer", "chrome", "chromium", "firefox", "safari", "ios",
@@ -583,7 +605,10 @@ def build_offline_intel_pack(
 
         kev_nvts = generate_cleanroom_kev_nvts(kev_vulns, limit=1750)
         target_nvt.parent.mkdir(parents=True, exist_ok=True)
-        target_nvt.write_text(json.dumps({"license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False), encoding="utf-8")
+        target_nvt.write_text(
+            json.dumps({"pack_schema": 2, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
 
         conn = sqlite3.connect(str(target_db))
         try:
@@ -688,10 +713,50 @@ def build_offline_intel_pack(
         _MEM_FAVICON_MAP = None
     return get_offline_intel_status(target_db, target_wl, target_nvt)
 
+def _refresh_kev_nvt_pack_v2_if_stale() -> None:
+    if not INTEL_NVT_PACK_PATH.is_file():
+        return
+    try:
+        head_s = INTEL_NVT_PACK_PATH.open("r", encoding="utf-8", errors="ignore").read(256)
+        if '"pack_schema": 2' in head_s:
+            return
+    except Exception:
+        return
+    from core.feed_updater import BUILTIN_KEV_SET, KEV_CACHE_PATH
+    with _INTEL_LOCK:
+        kev_vulns: list[dict[str, Any]] = []
+        if KEV_CACHE_PATH.is_file():
+            try:
+                kev_data = json.loads(KEV_CACHE_PATH.read_text(encoding="utf-8", errors="ignore"))
+                kev_vulns = list(kev_data.get("vulnerabilities") or [])
+            except Exception:
+                kev_vulns = []
+        if not kev_vulns:
+            for cid, desc in BUILTIN_KEV_SET.items():
+                kev_vulns.append({"cveID": cid, "vendorProject": "Enterprise", "product": desc.split()[0], "vulnerabilityName": desc, "cwes": ["CWE-1104"]})
+        kev_nvts = generate_cleanroom_kev_nvts(kev_vulns, limit=1750)
+        INTEL_NVT_PACK_PATH.write_text(
+            json.dumps({"pack_schema": 2, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        if INTEL_DB_PATH.is_file():
+            conn = sqlite3.connect(str(INTEL_DB_PATH))
+            try:
+                conn.execute(
+                    "UPDATE dataset_manifest SET record_count = ?, sha256_hex = ?, built_ts = ? WHERE dataset_id = 'cleanroom_kev_nvts'",
+                    (len(kev_nvts), _sha256_file(INTEL_NVT_PACK_PATH), int(time.time())),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+
 def ensure_offline_intel_pack() -> Path:
-    """Ensures `intel/spectre_intel.db` and `intel/cleanroom_kev_nvt_pack.json` exist on disk."""
+    """Ensures `intel/spectre_intel.db` and `pack_schema >= 2` `intel/cleanroom_kev_nvt_pack.json` exist on disk."""
     if not INTEL_DB_PATH.is_file() or not INTEL_NVT_PACK_PATH.is_file():
         build_offline_intel_pack()
+    else:
+        _refresh_kev_nvt_pack_v2_if_stale()
     return INTEL_DB_PATH
 
 

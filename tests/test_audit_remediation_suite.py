@@ -236,6 +236,18 @@ def test_op175_to_op178_katana_socks5_bola_and_js_deobf() -> None:
     assert "promoteToAuthB()" in html_txt and "verifyBolaLive()" in html_txt
 
 
+def test_op179_zero_synthetic_kev_paths_on_disk() -> None:
+    from core.nvt_declarative_engine import load_nvt_catalog
+    from core.threat_intel_pack import INTEL_NVT_PACK_PATH, ensure_offline_intel_pack
+
+    ensure_offline_intel_pack()
+    raw_head = INTEL_NVT_PACK_PATH.open("r", encoding="utf-8").read(256)
+    assert '"pack_schema": 2' in raw_head
+    kev_rules = [r for r in load_nvt_catalog() if str(r.get("id") or "").startswith("NVT-KEV-")]
+    assert len(kev_rules) >= 1200
+    assert not any(str(r.get("path") or "").startswith("/api/v1/") for r in kev_rules)
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -245,4 +257,5 @@ if __name__ == "__main__":
     test_op171_op172_op173_bsearch_proxy_and_playbook()
     test_op174_clustered_nvt_negative_matcher_and_ad_wire()
     test_op175_to_op178_katana_socks5_bola_and_js_deobf()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_8_OF_8")
+    test_op179_zero_synthetic_kev_paths_on_disk()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_9_OF_9")
