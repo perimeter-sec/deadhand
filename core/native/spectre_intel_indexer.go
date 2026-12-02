@@ -149,6 +149,7 @@ func main() {
 	syncFeeds := flag.String("sync-feeds", "", "Stream OSV + Clean-Room advisories into TSV path")
 	syncEcos := flag.String("ecosystems", "npm,PyPI,Go,Maven,Packagist,RubyGems,crates.io,NuGet,Pub,Hex,Debian,Ubuntu,Alpine,AlmaLinux,Rocky Linux,Wolfi,Bitnami,Linux,GitHub Actions", "OSV ecosystems to sync")
 	runPlugins := flag.String("run-plugins", "", "Target base URL to execute YAML plugins against")
+	runNvtBatch := flag.String("run-nvt-batch", "", "JSON input path (or '-') for multi-host HTTP/2 clustered NVT & negative-matcher engine")
 	pluginsDir := flag.String("plugins-dir", "", "Directory containing declarative *.yaml plugins")
 	kbHints := flag.String("kb-hints", "", "Semicolon-separated key=val KB facts for YAML plugin gating")
 	mcpServer := flag.Bool("mcp-server", false, "Start local read-only JSON-RPC 2.0 MCP server on stdio")
@@ -276,6 +277,15 @@ func main() {
 		if err := RunLocalMcpStdioServerGo(hint); err != nil {
 			os.Exit(1)
 		}
+		return
+	}
+	if *runNvtBatch != "" {
+		res, err := RunClusteredNvtBatchFromFileGo(*runNvtBatch)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
 		return
 	}
 	if *runPlugins != "" {

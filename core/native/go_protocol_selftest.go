@@ -9,12 +9,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -493,6 +495,139 @@ func runUdpSnmpAndSniRaceCheckGo() (bool, string) {
 	return false, "udp snmp or sni isolation mismatch"
 }
 
+func buildSynthNtlmType2HeaderGo(dnsDom string, dnsHost string, maj uint8, min uint8, build uint16) string {
+	encUtf16 := func(s string) []byte {
+		out := make([]byte, len(s)*2)
+		for i := 0; i < len(s); i++ {
+			binary.LittleEndian.PutUint16(out[i*2:i*2+2], uint16(s[i]))
+		}
+		return out
+	}
+	var ti []byte
+	addAv := func(id uint16, val string) {
+		vb := encUtf16(val)
+		hdr := make([]byte, 4)
+		binary.LittleEndian.PutUint16(hdr[0:2], id)
+		binary.LittleEndian.PutUint16(hdr[2:4], uint16(len(vb)))
+		ti = append(ti, hdr...)
+		ti = append(ti, vb...)
+	}
+	addAv(4, dnsDom)
+	addAv(3, dnsHost)
+	ti = append(ti, 0, 0, 0, 0)
+	pkt := make([]byte, 56+len(ti))
+	copy(pkt[0:8], []byte("NTLMSSP\x00"))
+	binary.LittleEndian.PutUint32(pkt[8:12], 2)
+	binary.LittleEndian.PutUint32(pkt[20:24], 0x02088207)
+	binary.LittleEndian.PutUint16(pkt[40:42], uint16(len(ti)))
+	binary.LittleEndian.PutUint16(pkt[42:44], uint16(len(ti)))
+	binary.LittleEndian.PutUint32(pkt[44:48], 56)
+	pkt[48], pkt[49] = maj, min
+	binary.LittleEndian.PutUint16(pkt[50:52], build)
+	pkt[55] = 0x0f
+	copy(pkt[56:], ti)
+	return "Negotiate " + base64.StdEncoding.EncodeToString(pkt)
+}
+
+func runNtlmAndKrb5WireCheckGo() (bool, string) {
+	eolHdr := buildSynthNtlmType2HeaderGo("corp.internal", "dc01.corp.internal", 6, 3, 9600)
+	modHdr := buildSynthNtlmType2HeaderGo("corp.internal", "dc02.corp.internal", 10, 0, 20348)
+	niEol := parseNtlmType2ChallengeGo([]string{eolHdr})
+	niMod := parseNtlmType2ChallengeGo([]string{modHdr})
+	if niEol == nil || !niEol.IsEolWindowsServer() || niEol.DnsDomain != "corp.internal" || niMod == nil || niMod.IsEolWindowsServer() {
+		return false, "ntlmssp type-2 parser mismatch"
+	}
+	serveKrb := func(noPreauth bool) int {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return 0
+		}
+		port := ln.Addr().(*net.TCPAddr).Port
+		go func() {
+			defer ln.Close()
+			conn, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			defer conn.Close()
+			_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+			buf := make([]byte, 128)
+			_, _ = conn.Read(buf)
+			var body []byte
+			if noPreauth {
+				body = []byte{0x6b, 0x1a, 0x30, 0x18, 0xa0, 0x03, 0x02, 0x01, 0x05, 0xa1, 0x03, 0x02, 0x01, 0x0b, 0xa3, 0x08, 0x1b, 0x06, 'C', 'O', 'R', 'P', '.', 'L', 0xa6, 0x02, 0x30, 0x00}
+			} else {
+				body = []byte{0x7e, 0x12, 0x30, 0x10, 0xa0, 0x03, 0x02, 0x01, 0x05, 0xa9, 0x09, 0x1b, 0x07, 'C', 'O', 'R', 'P', '.', 'A', 'D'}
+			}
+			frame := make([]byte, 4+len(body))
+			binary.BigEndian.PutUint32(frame[0:4], uint32(len(body)))
+			copy(frame[4:], body)
+			_, _ = conn.Write(frame)
+		}()
+		return port
+	}
+	rVuln := ProbeSingleSocketPortEx("127.0.0.1", "kdc1.corp.internal", 88, serveKrb(true), 1200)
+	rSafe := ProbeSingleSocketPortEx("127.0.0.1", "kdc2.corp.internal", 88, serveKrb(false), 1200)
+	if rVuln != nil && rVuln.HasFinding && rVuln.CWE == "CWE-287" && rSafe != nil && !rSafe.HasFinding && strings.Contains(rSafe.Version, "CORP.AD") {
+		return true, "NTLMSSP Type-2 AV_PAIR + KRB5 AS-REP PreAuth CWE-287 verified"
+	}
+	return false, "krb5 wire check mismatch"
+}
+
+func runClusteredNvtNegativeMatcherCheckGo() (bool, string) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer ln.Close()
+	var cfgHits atomic.Int32
+	var elmahHits atomic.Int32
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/config":
+				cfgHits.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(200)
+				_, _ = w.Write([]byte(`{"database_url":"postgres://svc@db/prod","environment":"production"}`))
+			case "/waf-decoy":
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-WAF-Mitigated", "challenge")
+				w.WriteHeader(200)
+				_, _ = w.Write([]byte(`{"database_url":"decoy","environment":"waf"}`))
+			case "/elmah.axd":
+				elmahHits.Add(1)
+				w.WriteHeader(200)
+				_, _ = w.Write([]byte("Error Log for ASP.NET"))
+			default:
+				w.WriteHeader(404)
+				_, _ = w.Write([]byte("not found"))
+			}
+		}),
+	}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	baseURL := fmt.Sprintf("http://127.0.0.1:%d", ln.Addr().(*net.TCPAddr).Port)
+	rep, rErr := RunClusteredNvtBatchGo(&NvtBatchRequestGo{
+		Targets: []NvtBatchTargetGo{
+			{URL: baseURL, KB: map[string]string{"os/family": "linux", "http/server": "nginx/1.24.0"}},
+		},
+		Rules: []*YamlPluginRule{
+			{ID: "R-LOW", Title: "Config Low", CVSS: 5.3, CWE: "CWE-200", Path: "/api/config", Status: 200, MatchAll: []string{"environment"}},
+			{ID: "R-HIGH", Title: "Config High", CVSS: 8.6, CWE: "CWE-200", Path: "/api/config", Status: 200, MatchAll: []string{"database_url"}},
+			{ID: "R-NEG-WORD", Title: "Config Veto", CVSS: 9.8, CWE: "CWE-200", Path: "/api/config", Status: 200, MatchAll: []string{"database_url"}, NegativeWords: []string{"production"}},
+			{ID: "R-NEG-HDR", Title: "WAF Decoy", CVSS: 9.1, CWE: "CWE-200", Path: "/waf-decoy", Status: 200, MatchAll: []string{"database_url"}, NegativeHeaderAny: []string{"x-waf-mitigated: challenge"}},
+			{ID: "R-IIS-SKIP", Title: "ELMAH on Linux", CVSS: 7.5, CWE: "CWE-200", Path: "/elmah.axd", Status: 200, MatchAll: []string{"error log"}},
+		},
+		TimeoutMs: 1500,
+	})
+	if rErr == nil && rep != nil && cfgHits.Load() == 1 && elmahHits.Load() == 0 && len(rep.Findings) == 1 && rep.Findings[0].PluginID == "R-HIGH" {
+		return true, "3-into-1 HTTP clustering + NegativeWords/NegativeHeaderAny veto + Linux->IIS skip OK"
+	}
+	return false, fmt.Sprintf("clustered nvt mismatch err=%v cfgHits=%d elmah=%d findings=%v", rErr, cfgHits.Load(), elmahHits.Load(), rep)
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -512,6 +647,8 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"osv_cve_cvss31_normalizer", runOsvCveNormalizerCheckGo},
 		{"smb2_signing_posture", runSmb2SigningLoopbackCheckGo},
 		{"udp_snmp_and_sni_isolation", runUdpSnmpAndSniRaceCheckGo},
+		{"ntlmssp_krb5_ad_wire", runNtlmAndKrb5WireCheckGo},
+		{"clustered_nvt_negative_matcher", runClusteredNvtNegativeMatcherCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

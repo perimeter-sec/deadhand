@@ -136,7 +136,16 @@ func normalizeHttpHostHeaderGo(sni string, scheme string, port int) string {
 	return net.JoinHostPort(sni, strconv.Itoa(port))
 }
 
-func httpSocketProbeSniGo(scheme string, host string, dispHost string, port int, method string, path string, timeoutMs int) (int, http.Header, string, error) {
+func httpSocketProbeWithHdrSniGo(
+	scheme string,
+	host string,
+	dispHost string,
+	port int,
+	method string,
+	path string,
+	extraHdrs map[string]string,
+	timeoutMs int,
+) (int, http.Header, string, error) {
 	dur := time.Duration(timeoutMs) * time.Millisecond
 	sni := resolveTlsServerNameForProbeGo(host, dispHost)
 	tr := &http.Transport{
@@ -162,7 +171,12 @@ func httpSocketProbeSniGo(scheme string, host string, dispHost string, port int,
 	if sni != "" && sni != host {
 		req.Host = normalizeHttpHostHeaderGo(sni, scheme, port)
 	}
-	req.Header.Set("User-Agent", "SPECTRE-Audit/10.0")
+	req.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
+	for hk, hv := range extraHdrs {
+		if hk != "" && hv != "" {
+			req.Header.Set(hk, hv)
+		}
+	}
 	resp, err := cli.Do(req)
 	if err != nil {
 		return 0, nil, "", err
@@ -170,6 +184,10 @@ func httpSocketProbeSniGo(scheme string, host string, dispHost string, port int,
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 49152))
 	return resp.StatusCode, resp.Header, string(raw), nil
+}
+
+func httpSocketProbeSniGo(scheme string, host string, dispHost string, port int, method string, path string, timeoutMs int) (int, http.Header, string, error) {
+	return httpSocketProbeWithHdrSniGo(scheme, host, dispHost, port, method, path, nil, timeoutMs)
 }
 
 func parseSSHKexInitGo(raw []byte) []string {

@@ -150,6 +150,61 @@ def test_op171_op172_op173_bsearch_proxy_and_playbook() -> None:
             proc.wait(timeout=2)
 
 
+def test_op174_clustered_nvt_negative_matcher_and_ad_wire() -> None:
+    import http.server
+    import json
+    import subprocess
+    import threading
+    from core.database import DatabaseManager
+    from core.http_engine import RateLimitedHttpEngine
+    from core.native_bridge import get_go_indexer_bin
+    from core.nvt_declarative_engine import evaluate_nvt_kb_gate, run_declarative_nvt_catalog
+    from core.remediation_cookbook import build_safe_reproducer
+
+    gobin = get_go_indexer_bin()
+    assert gobin is not None
+    st_proc = subprocess.run([str(gobin), "-selftest-sockets"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+    assert st_proc.returncode == 0
+    st_rep = json.loads(st_proc.stdout.strip())
+    assert st_rep["all_passed"] is True and st_rep["checks_passed"] >= 14
+    assert "PASS" in st_rep["details"]["ntlmssp_krb5_ad_wire"]
+    assert "PASS" in st_rep["details"]["clustered_nvt_negative_matcher"]
+
+    assert evaluate_nvt_kb_gate({"os/family": "linux", "http/server": "nginx"}, {"path": "/elmah.axd"})[0] is False
+    assert evaluate_nvt_kb_gate({"os/family": "windows", "http/server": "Microsoft-IIS/10.0"}, {"path": "/proc/self/environ"})[0] is False
+    assert "TlRMTVNTUAAB" in build_safe_reproducer({"title": "WinRM", "cwe": "CWE-1104", "asset": "dc01.corp.internal:5985"})
+
+    class _DeclSrv(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/nginx_status":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                self.wfile.write(b"Active connections: 7 \nserver accepts handled requests\n 10 10 20 \n")
+            else:
+                self.send_response(404)
+                self.end_headers()
+                self.wfile.write(b"not found")
+
+        def log_message(self, *_a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _DeclSrv)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        db = DatabaseManager(":memory:")
+        pid = db.create_project("OP174", "127.0.0.1", "")
+        eng = RateLimitedHttpEngine(max_rps_per_host=50.0)
+        u = f"http://127.0.0.1:{srv.server_address[1]}"
+        hits = run_declarative_nvt_catalog(db, eng, pid, [{"url": u, "status_code": 200, "server": "nginx/1.24.0 (Ubuntu)", "title": "App"}], None)
+        assert hits >= 1
+        titles = [f["title"] for f in db.get_project_bundle(pid)["findings"]]
+        assert any("Nginx Stub-Status" in t for t in titles)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -157,4 +212,5 @@ if __name__ == "__main__":
     test_rust_cpe_left_word_boundary_and_openssh_backport()
     test_polyglot_sast_iac_sca_and_db_normalization()
     test_op171_op172_op173_bsearch_proxy_and_playbook()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_6_OF_6")
+    test_op174_clustered_nvt_negative_matcher_and_ad_wire()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_7_OF_7")

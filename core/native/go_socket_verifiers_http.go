@@ -160,26 +160,53 @@ func probeHttpTsdbAndMgmtGo(host string, disp string, port int, cp int, tms int)
 		}
 		code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "POST", "/wsman", tms)
 		if err == nil {
-			wa := hdr.Get("WWW-Authenticate")
+			wa := strings.Join(hdr.Values("WWW-Authenticate"), ", ")
 			waLow := strings.ToLower(wa)
+			var ntlmInfo *NtlmChallengeInfoGo
+			if strings.Contains(waLow, "negotiate") || strings.Contains(waLow, "ntlm") {
+				ntlmInfo = probeNtlmHttpChallengeGo(sch, host, disp, cp, "/wsman", tms)
+			}
+			ntlmTag := ""
+			if ntlmInfo != nil {
+				if ntlmInfo.DnsDomain != "" {
+					ntlmTag += " | AD=" + ntlmInfo.DnsDomain
+				} else if ntlmInfo.NetbiosDomain != "" {
+					ntlmTag += " | Domain=" + ntlmInfo.NetbiosDomain
+				}
+				if ntlmInfo.DnsComputer != "" {
+					ntlmTag += " | FQDN=" + ntlmInfo.DnsComputer
+				}
+				if bStr := ntlmInfo.OSBuildString(); bStr != "" {
+					ntlmTag += " | OS=" + bStr
+				}
+			}
 			if port == 5985 && ((code == 401 && strings.Contains(waLow, "basic")) || (code == 200 && strings.Contains(strings.ToLower(body), "wsman"))) {
-				return makeFindingGo(disp, 5985, "wsman", svcLbl, "WinRM /wsman",
+				return makeFindingGo(disp, 5985, "wsman", svcLbl+ntlmTag, "WinRM /wsman"+ntlmTag,
 					fmt.Sprintf("[CONFIRMED] Cleartext WinRM Management Service Exposure (%s)", ap),
 					"Remote Management Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-					"CWE-319", "A02:2021 - Cryptographic Failures", ap, fmt.Sprintf("HTTP %d /wsman | Auth: %s", code, truncStrGo(wa, 60)),
+					"CWE-319", "A02:2021 - Cryptographic Failures", ap, fmt.Sprintf("HTTP %d /wsman | Auth: %s%s", code, truncStrGo(wa, 60), ntlmTag),
 					"WinRM (`:5985`) shifrlanmagan HTTP orqali Basic autentifikatsiya yoki ochiq kirishga ruxsat bermoqda.",
 					"WinRM HTTPS (`:5986`) ga o'ting va `AllowUnencrypted=false` o'rnating.", 95)
 			}
 			if port == 5986 && code == 401 && strings.Contains(waLow, "basic") {
-				return makeFindingGo(disp, 5986, "wsmans", svcLbl, "WinRM HTTPS Basic",
+				return makeFindingGo(disp, 5986, "wsmans", svcLbl+ntlmTag, "WinRM HTTPS Basic"+ntlmTag,
 					fmt.Sprintf("[CONFIRMED] WinRM HTTPS Advertises Weak Basic Authentication (%s)", ap),
 					"Remote Management Posture", "Medium", 5.9, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-					"CWE-522", "A07:2021 - Identification and Authentication Failures", ap, "WWW-Authenticate: "+truncStrGo(wa, 80),
+					"CWE-522", "A07:2021 - Identification and Authentication Failures", ap, "WWW-Authenticate: "+truncStrGo(wa, 80)+ntlmTag,
 					"WinRM HTTPS xizmatida Kerberos/Negotiate o'rniga oddiy parolli Basic autentifikatsiya yoqilgan.",
 					"WinRM service Auth Basic=false qilib o'chiring va Kerberos/Certificate autentifikatsiyasini qoldiring.", 92)
 			}
+			if ntlmInfo != nil && ntlmInfo.IsEolWindowsServer() {
+				evEol := "NTLMSSP Type-2 Challenge" + ntlmTag
+				return makeFindingGo(disp, port, "wsman", svcLbl+ntlmTag, evEol,
+					fmt.Sprintf("[CONFIRMED] End-of-Life Windows Server OS Exposed via WinRM NTLMSSP (%s)", ap),
+					"Outdated OS / Infrastructure Posture", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+					"CWE-1104", "A06:2021 - Vulnerable and Outdated Components", ap, evEol,
+					"WinRM NTLMSSP Type-2 javobi qo'llab-quvvatlash muddati tugagan (EoL) Windows Server yadro versiyasini tasdiqladi.",
+					"Serverni qo'llab-quvvatlanadigan Windows Server 2019/2022/2025 versiyasiga yangilang va WinRM portini faqat ma'muriy VLAN uchun oching.", 98)
+			}
 			if code == 401 || code == 405 || (code == 200 && strings.Contains(strings.ToLower(body), "wsman")) {
-				return &SocketProbeResult{Host: disp, Port: port, Service: "wsman", Version: svcLbl, Banner: truncStrGo(wa, 80)}
+				return &SocketProbeResult{Host: disp, Port: port, Service: "wsman", Version: svcLbl + ntlmTag, Banner: truncStrGo(wa, 64) + ntlmTag}
 			}
 		}
 	case 50070:

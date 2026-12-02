@@ -136,6 +136,12 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
                 return "curl -i -s -m 5 -- " + shlex.quote(f"http://{raw_hp}:6333/collections")
             if port_p == "3389":
                 return f"openssl s_client -connect {qh}:3389 </dev/null 2>/dev/null | openssl x509 -noout -subject -dates"
+            if port_p in ("5985", "5986"):
+                sch_w = "https" if port_p == "5986" else "http"
+                ntlm_h = "Authorization: Negotiate TlRMTVNTUAABAAAAB4IIogAAAAAAAAAAAAAAAAAAAAAGAbEdAAAADw=="
+                return f"curl -i -s -k -m 5 -X POST -H {shlex.quote(ntlm_h)} -- {shlex.quote(f'{sch_w}://{raw_hp}:{port_p}/wsman')}"
+            if port_p == "88":
+                return f"nc -vz -w 3 -- {qh} 88"
             if port_p == "2049":
                 return f"showmount -e -- {qh}"
             if port_p in ("22", "1022"):

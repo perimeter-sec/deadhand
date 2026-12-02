@@ -1037,6 +1037,43 @@ def fast_go_run_yaml_plugins(
     return None
 
 
+def fast_go_run_nvt_batch(
+    targets: list[dict],
+    rules: list[dict],
+    plugins_dir: str = "",
+    proxy_url: str = "",
+    extra_headers: dict[str, str] | None = None,
+    vhost_ip_map: dict[str, str] | None = None,
+    timeout_ms: int = 2800,
+) -> dict | None:
+    import json as _json
+    gobin = get_go_indexer_bin()
+    if gobin is None or not targets or not rules:
+        return None
+    payload = _json.dumps({
+        "targets": targets,
+        "rules": rules,
+        "plugins_dir": str(plugins_dir or ""),
+        "proxy_url": str(proxy_url or ""),
+        "extra_headers": extra_headers or {},
+        "vhost_ip_map": vhost_ip_map or {},
+        "timeout_ms": int(timeout_ms),
+    })
+    try:
+        proc = subprocess.run(
+            [str(gobin), "-run-nvt-batch", "-"],
+            input=payload,
+            capture_output=True,
+            text=True,
+            timeout=28,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return _json.loads(proc.stdout.strip())
+    except Exception:
+        return None
+    return None
+
+
 def fast_rust_consolidate_cpe(observations: str) -> list[dict]:
     import json as _json
     b = (observations or "").strip().encode("utf-8", errors="ignore")

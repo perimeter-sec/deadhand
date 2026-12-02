@@ -16,6 +16,7 @@ from typing import Any
 
 from core.native_bridge import (
     fast_cpp_lookup_nvt,
+    fast_go_run_nvt_batch,
     fast_go_run_yaml_plugins,
     fast_nvt_body_sig_mask,
     fast_structural_hash,
@@ -35,11 +36,11 @@ def _has_valid_nvt_fields(r: Any) -> bool:
     p = str(r.get("path") or "")
     if not p.startswith("/") or p.startswith("//"):
         return False
-    return bool(r.get("match_all") or r.get("match_any"))
+    return bool(r.get("match_all") or r.get("match_any") or r.get("match_regex") or r.get("header_any") or r.get("header_match_any"))
 
 
 def parse_custom_yaml_nvt(raw_yaml: str) -> list[dict[str, Any]]:
-    """Parses native SPECTRE YAML rules or simplified Nuclei-compatible HTTP YAML templates."""
+    """Parses native SPECTRE YAML rules or Nuclei-compatible HTTP YAML templates (including negative matchers)."""
     import yaml
     if not raw_yaml or len(raw_yaml) > 524288 or raw_yaml.count("*") > 64:
         return []
@@ -55,7 +56,6 @@ def parse_custom_yaml_nvt(raw_yaml: str) -> list[dict[str, Any]]:
         return [r for r in doc["rules"] if _has_valid_nvt_fields(r)]
     if _has_valid_nvt_fields(doc):
         return [doc]
-    # Simplified Nuclei HTTP template compatibility
     info = doc.get("info") if isinstance(doc.get("info"), dict) else {}
     reqs = doc.get("http") or doc.get("requests") or []
     if doc.get("id") and info.get("name") and isinstance(reqs, list) and reqs:
@@ -63,16 +63,47 @@ def parse_custom_yaml_nvt(raw_yaml: str) -> list[dict[str, Any]]:
         paths = r0.get("path") or []
         raw_p = str(paths[0]) if isinstance(paths, list) and paths else ""
         clean_p = "/" + raw_p.split("}}/", 1)[-1].lstrip("/") if raw_p else ""
-        words: list[str] = []
+        words_all: list[str] = []
+        words_any: list[str] = []
+        pos_regex: list[str] = []
+        neg_words: list[str] = []
+        neg_regex: list[str] = []
+        neg_hdrs: list[str] = []
+        neg_status: list[int] = []
         status_code = 200
+        m_cond = str(r0.get("matchers-condition") or r0.get("matchers_condition") or "and").lower()
         for mt in (r0.get("matchers") or []):
-            if isinstance(mt, dict) and mt.get("type") == "word":
-                words.extend(str(w) for w in (mt.get("words") or []) if w)
-            elif isinstance(mt, dict) and mt.get("type") == "status" and mt.get("status"):
-                status_code = int(mt["status"][0])
+            if not isinstance(mt, dict):
+                continue
+            is_neg = bool(mt.get("negative"))
+            part = str(mt.get("part") or "body").lower()
+            mtype = str(mt.get("type") or "").lower()
+            if mtype == "word":
+                w_items = [str(w) for w in (mt.get("words") or []) if w]
+                if is_neg:
+                    if "header" in part:
+                        neg_hdrs.extend(w_items)
+                    else:
+                        neg_words.extend(w_items)
+                elif str(mt.get("condition") or "and").lower() == "or":
+                    words_any.extend(w_items)
+                else:
+                    words_all.extend(w_items)
+            elif mtype == "regex":
+                rx_items = [str(rx) for rx in (mt.get("regex") or []) if rx]
+                if is_neg:
+                    neg_regex.extend(rx_items)
+                else:
+                    pos_regex.extend(rx_items)
+            elif mtype == "status" and mt.get("status"):
+                st_items = [int(s) for s in mt["status"] if str(s).isdigit()]
+                if is_neg:
+                    neg_status.extend(st_items)
+                elif st_items:
+                    status_code = st_items[0]
         sev_map = {"critical": ("Critical", 9.1), "high": ("High", 7.8), "medium": ("Medium", 5.8), "low": ("Low", 3.7)}
         sev_lbl, cvss_v = sev_map.get(str(info.get("severity") or "medium").lower(), ("Medium", 5.8))
-        if clean_p.startswith("/") and words:
+        if clean_p.startswith("/") and (words_all or words_any or pos_regex):
             return [{
                 "id": f"CUSTOM-{doc['id']}",
                 "title": str(info["name"]),
@@ -82,8 +113,15 @@ def parse_custom_yaml_nvt(raw_yaml: str) -> list[dict[str, Any]]:
                 "cwe": str((info.get("classification") or {}).get("cwe-id", ["CWE-200"])[0] if isinstance((info.get("classification") or {}).get("cwe-id"), list) else "CWE-200"),
                 "path": clean_p,
                 "status": status_code,
-                "match_all": words,
-                "exclude_any": [],
+                "match_all": words_all,
+                "match_any": words_any,
+                "match_regex": pos_regex,
+                "exclude_any": neg_words,
+                "negative_words": neg_words,
+                "negative_header_any": neg_hdrs,
+                "negative_regex": neg_regex,
+                "negative_status": neg_status,
+                "matchers_condition": m_cond,
                 "remediation": str(info.get("remediation") or "Custom YAML NVT qoidasi asosida ushbu endpoint ruxsatini cheklang."),
             }]
     return []
@@ -154,6 +192,9 @@ def _sig16(text: str) -> str:
 
 
 def _is_calibrated_hit(resp: Any, rule: dict[str, Any], cal: tuple[int, int, str, int, str]) -> bool:
+    neg_sts = {int(s) for s in (rule.get("negative_status") or []) if str(s).isdigit()}
+    if resp.status_code in neg_sts:
+        return False
     exp_st = int(rule.get("status", 200))
     if resp.status_code != exp_st:
         return False
@@ -165,21 +206,32 @@ def _is_calibrated_hit(resp: Any, rule: dict[str, Any], cal: tuple[int, int, str
         ct_hdr = str(resp.headers.get("Content-Type") or "").lower()
         if not any(c in ct_hdr for c in ct_any):
             return False
-    hdr_any = [str(x).lower() for x in (rule.get("header_any") or []) if str(x)]
-    if hdr_any:
-        raw_hdrs = "\n".join(f"{k}: {v}" for k, v in (resp.headers or {}).items()).lower()
-        if not any(h in raw_hdrs for h in hdr_any):
-            return False
-    low_b = body.lower()
-    if any(str(ex).lower() in low_b for ex in (rule.get("exclude_any") or [])):
+    raw_hdrs = "\n".join(f"{k}: {v}" for k, v in (resp.headers or {}).items()).lower()
+    neg_hdrs = [str(x).lower() for x in (rule.get("negative_header_any") or []) if str(x)]
+    if neg_hdrs and any(nh in raw_hdrs for nh in neg_hdrs):
         return False
+    low_b = body.lower()
+    neg_w = [str(ex).lower() for ex in (rule.get("exclude_any") or []) + (rule.get("negative_words") or []) if str(ex)]
+    if any(ex in low_b for ex in neg_w):
+        return False
+    for nrx in (rule.get("negative_regex") or []):
+        if nrx and (re.search(str(nrx), body) or re.search(str(nrx), raw_hdrs)):
+            return False
+    hdr_any = [str(x).lower() for x in (rule.get("header_any") or []) + (rule.get("header_match_any") or []) if str(x)]
     req_all = [str(m).lower() for m in (rule.get("match_all") or []) if str(m)]
     req_any = [str(m).lower() for m in (rule.get("match_any") or []) if str(m)]
-    if not req_all and not req_any:
-        return False
-    if req_all and not all(m in low_b for m in req_all):
-        return False
-    if req_any and not any(m in low_b for m in req_any):
+    req_rx = [str(rx) for rx in (rule.get("match_regex") or []) if str(rx)]
+    is_or = str(rule.get("matchers_condition") or "and").lower() == "or"
+    checks: list[bool] = []
+    if hdr_any:
+        checks.append(any(h in raw_hdrs for h in hdr_any))
+    if req_all:
+        checks.append(all(m in low_b for m in req_all))
+    if req_any:
+        checks.append(any(m in low_b for m in req_any))
+    if req_rx:
+        checks.append(any(bool(re.search(rx, body)) for rx in req_rx) if is_or else all(bool(re.search(rx, body)) for rx in req_rx))
+    if not checks or (is_or and not any(checks)) or (not is_or and not all(checks)):
         return False
     cal_st, cal_ln, cal_sg, cal_skel, cal_low = cal
     if cal_st == exp_st:
@@ -248,6 +300,8 @@ def _kb_expr_matches(host_kb: dict[str, Any], expr: str) -> bool:
     raw = str(expr or "").strip()
     if not raw:
         return False
+    if raw.startswith("!"):
+        return not _kb_expr_matches(host_kb, raw[1:])
     if "=" not in raw:
         val = host_kb.get(raw)
         if isinstance(val, (set, list, tuple)):
@@ -270,9 +324,20 @@ def _kb_expr_matches(host_kb: dict[str, Any], expr: str) -> bool:
 
 def evaluate_nvt_kb_gate(host_kb: dict[str, Any], rule: dict[str, Any]) -> tuple[bool, str]:
     """
-    Evaluates declarative NVT pre-flight gates (`required_ports`, `excluded_keys`,
-    `mandatory_keys`, and `tech_any`) against `host_kb` prior to issuing HTTP probes.
+    Evaluates declarative NVT pre-flight gates (`os/family` mutual exclusion, `required_ports`,
+    `excluded_keys`, `mandatory_keys`, and `tech_any`) against `host_kb` prior to issuing HTTP probes.
     """
+    os_fam = str(host_kb.get("os/family") or "").strip().lower()
+    if os_fam:
+        stack_low = f"{host_kb.get('http/server', '')} {host_kb.get('tech/stack', '')}".lower()
+        path_low = str(rule.get("path") or "").strip().lower().split("?", 1)[0]
+        if os_fam == "linux" and not any(k in stack_low for k in ("iis", "asp.net", "kestrel", "mono")):
+            if path_low.endswith((".axd", ".ashx", ".asmx")) or path_low == "/web.config":
+                return False, "cross_os_incompatible:linux_vs_iis"
+        elif os_fam == "windows" and not any(k in stack_low for k in ("linux", "wsl", "docker")):
+            if path_low.startswith(("/proc/self/", "/etc/passwd", "/etc/shadow")):
+                return False, "cross_os_incompatible:windows_vs_posix"
+
     req_ports = [int(p) for p in (rule.get("required_ports") or []) if int(p) > 0]
     if req_ports:
         open_tcp = host_kb.get("ports/tcp") or set()
@@ -379,9 +444,44 @@ def run_declarative_nvt_catalog(
 
     active_rules = [rl for rl in rules if not rl.get("passive_only")]
     passive_rules = [rl for rl in rules if rl.get("passive_only")]
-    rule_by_id = {str(rl.get("id") or ""): rl for rl in active_rules}
-    has_proxy = bool(getattr(getattr(http_engine, "session", None), "proxies", None))
+    rule_by_id = {str(rl.get("id") or ""): rl for rl in rules}
+    sess_obj = getattr(http_engine, "session", None)
+    proxies_map = getattr(sess_obj, "proxies", None) or {}
+    has_proxy = bool(proxies_map)
     hits_by_rule: dict[str, list[tuple[dict[str, Any], str, int]]] = {}
+
+    go_batch_rep: dict[str, Any] | None = None
+    if type(http_engine).__module__ == "core.http_engine":
+        proxy_u = str(proxies_map.get("https") or proxies_map.get("http") or "").strip() if isinstance(proxies_map, dict) else ""
+        skip_h = {"user-agent", "accept", "accept-encoding", "connection"}
+        extra_hdrs = {
+            str(hk): str(hv)
+            for hk, hv in (getattr(sess_obj, "headers", None) or {}).items()
+            if str(hk).lower() not in skip_h and hv
+        }
+        go_targets = []
+        for t_url, t_kb in targets[:16]:
+            kb_str_map = {str(k): str(v) for k, v in t_kb.items() if isinstance(v, str) and v}
+            pts = t_kb.get("ports/tcp")
+            if isinstance(pts, (set, list, tuple)) and pts:
+                kb_str_map["ports/tcp"] = ",".join(str(p) for p in sorted(pts))
+            go_targets.append({"url": t_url, "kb": kb_str_map})
+        go_batch_rep = fast_go_run_nvt_batch(
+            go_targets,
+            rules,
+            plugins_dir="",
+            proxy_url=proxy_u,
+            extra_headers=extra_hdrs,
+            vhost_ip_map=dom_ip_map,
+            timeout_ms=2600,
+        )
+        if isinstance(go_batch_rep, dict):
+            for gf in (go_batch_rep.get("findings") or []):
+                pid = str(gf.get("plugin_id") or "")
+                rl_obj = rule_by_id.get(pid) or gf
+                hits_by_rule.setdefault(pid, []).append(
+                    (rl_obj, str(gf.get("asset") or ""), int(gf.get("body_length") or 64))
+                )
 
     def _eval_host(item: tuple[str, dict[str, Any]]) -> list[tuple[dict[str, Any], str, int]]:
         base_u, host_kb = item
@@ -438,17 +538,18 @@ def run_declarative_nvt_catalog(
         local_hits.extend(best_by_probe_u.values())
         return local_hits
 
-    ex = concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(targets)))
-    futs = [ex.submit(_eval_host, t) for t in targets[:16]]
-    done, _ = concurrent.futures.wait(futs, timeout=22.0)
-    ex.shutdown(wait=False, cancel_futures=True)
+    if not isinstance(go_batch_rep, dict):
+        ex = concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(targets)))
+        futs = [ex.submit(_eval_host, t) for t in targets[:16]]
+        done, _ = concurrent.futures.wait(futs, timeout=22.0)
+        ex.shutdown(wait=False, cancel_futures=True)
 
-    for fut in done:
-        try:
-            for rl, p_u, b_len in fut.result() or []:
-                hits_by_rule.setdefault(str(rl["id"]), []).append((rl, p_u, b_len))
-        except Exception:
-            pass
+        for fut in done:
+            try:
+                for rl, p_u, b_len in fut.result() or []:
+                    hits_by_rule.setdefault(str(rl["id"]), []).append((rl, p_u, b_len))
+            except Exception:
+                pass
 
     total_written = 0
     for rid, items in hits_by_rule.items():

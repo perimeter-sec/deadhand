@@ -4,11 +4,18 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,32 +23,44 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 type YamlPluginRule struct {
-	ID             string            `json:"id"`
-	Title          string            `json:"title"`
-	Category       string            `json:"category"`
-	Severity       string            `json:"severity"`
-	CVSS           float64           `json:"cvss"`
-	CWE            string            `json:"cwe"`
-	Method         string            `json:"method"`
-	Path           string            `json:"path"`
-	Status         int               `json:"status"`
-	MinBytes       int               `json:"min_bytes"`
-	Headers        map[string]string `json:"headers,omitempty"`
-	MandatoryKeys  []string          `json:"mandatory_keys"`
-	ExcludedKeys   []string          `json:"excluded_keys,omitempty"`
-	RequiredPorts  []int             `json:"required_ports,omitempty"`
-	ContentTypeAny []string          `json:"content_type_any"`
-	HeaderMatchAny []string          `json:"header_match_any,omitempty"`
-	MatchAll       []string          `json:"match_all"`
-	MatchAny       []string          `json:"match_any"`
-	MatchRegex     []string          `json:"match_regex,omitempty"`
-	ExcludeAny     []string          `json:"exclude_any"`
-	Remediation    string            `json:"remediation"`
-	compiledRegex  []*regexp.Regexp
+	ID                string            `json:"id"`
+	Title             string            `json:"title"`
+	Category          string            `json:"category"`
+	Severity          string            `json:"severity"`
+	CVSS              float64           `json:"cvss"`
+	CWE               string            `json:"cwe"`
+	OWASP             string            `json:"owasp,omitempty"`
+	QoD               string            `json:"qod,omitempty"`
+	PassiveOnly       bool              `json:"passive_only,omitempty"`
+	Method            string            `json:"method"`
+	Path              string            `json:"path"`
+	Status            int               `json:"status"`
+	MinBytes          int               `json:"min_bytes"`
+	Headers           map[string]string `json:"headers,omitempty"`
+	MandatoryKeys     []string          `json:"mandatory_keys,omitempty"`
+	ExcludedKeys      []string          `json:"excluded_keys,omitempty"`
+	RequiredPorts     []int             `json:"required_ports,omitempty"`
+	TechAny           []string          `json:"tech_any,omitempty"`
+	ContentTypeAny    []string          `json:"content_type_any,omitempty"`
+	HeaderMatchAny    []string          `json:"header_match_any,omitempty"`
+	HeaderAny         []string          `json:"header_any,omitempty"`
+	MatchAll          []string          `json:"match_all,omitempty"`
+	MatchAny          []string          `json:"match_any,omitempty"`
+	MatchRegex        []string          `json:"match_regex,omitempty"`
+	ExcludeAny        []string          `json:"exclude_any,omitempty"`
+	NegativeStatus    []int             `json:"negative_status,omitempty"`
+	NegativeWords     []string          `json:"negative_words,omitempty"`
+	NegativeHeaderAny []string          `json:"negative_header_any,omitempty"`
+	NegativeRegex     []string          `json:"negative_regex,omitempty"`
+	MatchersCondition string            `json:"matchers_condition,omitempty"`
+	Remediation       string            `json:"remediation"`
+	compiledRegex     []*regexp.Regexp
+	compiledNegRegex  []*regexp.Regexp
 }
 
 type YamlPluginFinding struct {
@@ -51,7 +70,10 @@ type YamlPluginFinding struct {
 	Severity    string  `json:"severity"`
 	CVSS        float64 `json:"cvss"`
 	CWE         string  `json:"cwe"`
+	OWASP       string  `json:"owasp,omitempty"`
+	QoD         string  `json:"qod,omitempty"`
 	Asset       string  `json:"asset"`
+	BodyLength  int     `json:"body_length,omitempty"`
 	Evidence    string  `json:"evidence"`
 	Remediation string  `json:"remediation"`
 	Confidence  int     `json:"confidence"`
@@ -213,9 +235,11 @@ func assignYamlListItem(r *YamlPluginRule, listKey string, item string) {
 		if p, err := strconv.Atoi(strings.TrimSpace(item)); err == nil && p > 0 {
 			r.RequiredPorts = append(r.RequiredPorts, p)
 		}
+	case "tech_any":
+		r.TechAny = append(r.TechAny, item)
 	case "content_type_any":
 		r.ContentTypeAny = append(r.ContentTypeAny, item)
-	case "header_match_any":
+	case "header_match_any", "header_any":
 		r.HeaderMatchAny = append(r.HeaderMatchAny, item)
 	case "match_all":
 		r.MatchAll = append(r.MatchAll, item)
@@ -225,6 +249,16 @@ func assignYamlListItem(r *YamlPluginRule, listKey string, item string) {
 		r.MatchRegex = append(r.MatchRegex, item)
 	case "exclude_any":
 		r.ExcludeAny = append(r.ExcludeAny, item)
+	case "negative_words":
+		r.NegativeWords = append(r.NegativeWords, item)
+	case "negative_header_any":
+		r.NegativeHeaderAny = append(r.NegativeHeaderAny, item)
+	case "negative_regex":
+		r.NegativeRegex = append(r.NegativeRegex, item)
+	case "negative_status":
+		if st, err := strconv.Atoi(strings.TrimSpace(item)); err == nil && st >= 100 && st <= 599 {
+			r.NegativeStatus = append(r.NegativeStatus, st)
+		}
 	}
 }
 
@@ -244,6 +278,12 @@ func assignYamlScalarField(r *YamlPluginRule, key string, val string) {
 		}
 	case "cwe":
 		r.CWE = val
+	case "owasp":
+		r.OWASP = val
+	case "qod":
+		r.QoD = val
+	case "passive_only":
+		r.PassiveOnly = strings.EqualFold(val, "true") || val == "1"
 	case "method":
 		r.Method = strings.ToUpper(val)
 	case "path":
@@ -256,9 +296,37 @@ func assignYamlScalarField(r *YamlPluginRule, key string, val string) {
 		if v, err := strconv.Atoi(val); err == nil {
 			r.MinBytes = v
 		}
+	case "matchers_condition", "matchers-condition":
+		r.MatchersCondition = strings.ToLower(strings.TrimSpace(val))
 	case "remediation":
 		r.Remediation = val
 	}
+}
+
+func compileRuleRegexesGo(r *YamlPluginRule) error {
+	r.compiledRegex = nil
+	r.compiledNegRegex = nil
+	for _, pat := range r.MatchRegex {
+		if strings.TrimSpace(pat) == "" {
+			continue
+		}
+		re, cerr := regexp.Compile(pat)
+		if cerr != nil {
+			return cerr
+		}
+		r.compiledRegex = append(r.compiledRegex, re)
+	}
+	for _, npat := range r.NegativeRegex {
+		if strings.TrimSpace(npat) == "" {
+			continue
+		}
+		nre, cerr := regexp.Compile(npat)
+		if cerr != nil {
+			return cerr
+		}
+		r.compiledNegRegex = append(r.compiledNegRegex, nre)
+	}
+	return nil
 }
 
 func ParseYamlPluginFileGo(path string) (*YamlPluginRule, error) {
@@ -354,12 +422,8 @@ func ParseYamlPluginFileGo(path string) (*YamlPluginRule, error) {
 	if !strings.HasPrefix(r.Path, "/") || strings.HasPrefix(r.Path, "//") {
 		return nil, fmt.Errorf("invalid plugin path: %s", r.Path)
 	}
-	for _, pat := range r.MatchRegex {
-		re, cerr := regexp.Compile(pat)
-		if cerr != nil {
-			return nil, cerr
-		}
-		r.compiledRegex = append(r.compiledRegex, re)
+	if err := compileRuleRegexesGo(r); err != nil {
+		return nil, err
 	}
 	return r, nil
 }
@@ -406,13 +470,20 @@ func structuralHashGo(body string) uint64 {
 }
 
 func kbExprMatchesSingleGo(expr string, kb map[string]string) bool {
-	eq := strings.IndexByte(expr, '=')
+	raw := strings.TrimSpace(expr)
+	if raw == "" {
+		return false
+	}
+	if strings.HasPrefix(raw, "!") {
+		return !kbExprMatchesSingleGo(strings.TrimSpace(raw[1:]), kb)
+	}
+	eq := strings.IndexByte(raw, '=')
 	if eq <= 0 {
-		val, ok := kb[strings.TrimSpace(expr)]
+		val, ok := kb[raw]
 		return ok && strings.TrimSpace(val) != ""
 	}
-	k := strings.TrimSpace(expr[:eq])
-	pat := strings.TrimSpace(expr[eq+1:])
+	k := strings.TrimSpace(raw[:eq])
+	pat := strings.TrimSpace(raw[eq+1:])
 	val, ok := kb[k]
 	if !ok || strings.TrimSpace(val) == "" {
 		return false
@@ -424,7 +495,42 @@ func kbExprMatchesSingleGo(expr string, kb map[string]string) bool {
 	return re.MatchString(val)
 }
 
+func isCrossOsIncompatibleRuleGo(rule *YamlPluginRule, kb map[string]string) bool {
+	osFam := strings.ToLower(strings.TrimSpace(kb["os/family"]))
+	if osFam == "" {
+		return false
+	}
+	stackLow := strings.ToLower(kb["http/server"] + " " + kb["tech/stack"])
+	pathLow := strings.ToLower(strings.TrimSpace(rule.Path))
+	if idx := strings.IndexByte(pathLow, '?'); idx > 0 {
+		pathLow = pathLow[:idx]
+	}
+	if osFam == "linux" &&
+		!strings.Contains(stackLow, "iis") &&
+		!strings.Contains(stackLow, "asp.net") &&
+		!strings.Contains(stackLow, "kestrel") &&
+		!strings.Contains(stackLow, "mono") {
+		if strings.HasSuffix(pathLow, ".axd") || strings.HasSuffix(pathLow, ".ashx") ||
+			strings.HasSuffix(pathLow, ".asmx") || pathLow == "/web.config" {
+			return true
+		}
+	}
+	if osFam == "windows" &&
+		!strings.Contains(stackLow, "linux") &&
+		!strings.Contains(stackLow, "wsl") &&
+		!strings.Contains(stackLow, "docker") {
+		if strings.HasPrefix(pathLow, "/proc/self/") || strings.HasPrefix(pathLow, "/etc/passwd") ||
+			strings.HasPrefix(pathLow, "/etc/shadow") {
+			return true
+		}
+	}
+	return false
+}
+
 func kbRuleMatchesGo(rule *YamlPluginRule, kb map[string]string) bool {
+	if isCrossOsIncompatibleRuleGo(rule, kb) {
+		return false
+	}
 	if len(rule.RequiredPorts) > 0 {
 		portsStr := kb["ports/tcp"]
 		if portsStr != "" {
@@ -456,15 +562,80 @@ func kbRuleMatchesGo(rule *YamlPluginRule, kb map[string]string) bool {
 			return false
 		}
 	}
+	if len(rule.TechAny) > 0 && len(kb) > 0 {
+		tBlob := strings.ToLower(kb["http/title"] + " " + kb["http/server"] + " " + kb["tech/stack"] + " " + kb["url"])
+		techHit := false
+		for _, want := range rule.TechAny {
+			if want != "" && strings.Contains(tBlob, strings.ToLower(want)) {
+				techHit = true
+				break
+			}
+		}
+		if !techHit {
+			return false
+		}
+	}
 	return true
 }
 
+func sig16BodyGo(body string) string {
+	win := body
+	if len(win) > 4096 {
+		win = win[:4096]
+	}
+	sum := sha256.Sum256([]byte(win))
+	return hex.EncodeToString(sum[:8])
+}
+
+func flattenHeadersLowGo(hdrs http.Header) string {
+	if len(hdrs) == 0 {
+		return ""
+	}
+	var flat strings.Builder
+	for hk, hv := range hdrs {
+		flat.WriteString(strings.ToLower(hk))
+		flat.WriteString(": ")
+		flat.WriteString(strings.ToLower(strings.Join(hv, ", ")))
+		flat.WriteByte('\n')
+	}
+	return flat.String()
+}
+
 type baselineProfileGo struct {
-	code   int
-	length int
-	thr    int
-	title  string
-	skel   uint64
+	code      int
+	length    int
+	thr       int
+	title     string
+	skel      uint64
+	sig16     string
+	lowSample string
+}
+
+func buildBaselineProfileGo(code1 int, body1 string, body2 string) baselineProfileGo {
+	bJitter := len(body1) - len(body2)
+	if bJitter < 0 {
+		bJitter = -bJitter
+	}
+	bThr := 500
+	if bJitter*4 > bThr {
+		bThr = bJitter * 4
+	}
+	if pct := int(float64(len(body1)) * 0.12); pct > bThr {
+		bThr = pct
+	}
+	lowWin := body1
+	if len(lowWin) > 4096 {
+		lowWin = lowWin[:4096]
+	}
+	return baselineProfileGo{
+		code:      code1,
+		length:    len(body1),
+		thr:       bThr,
+		title:     extractHtmlTitleGo(body1),
+		skel:      structuralHashGo(body1),
+		sig16:     sig16BodyGo(body1),
+		lowSample: strings.ToLower(lowWin),
+	}
 }
 
 func evalRuleOnClusteredRespGo(
@@ -474,24 +645,21 @@ func evalRuleOnClusteredRespGo(
 	body string,
 	bp baselineProfileGo,
 ) bool {
-	if code != r.Status || len(body) < r.MinBytes {
-		return false
+	for _, negSt := range r.NegativeStatus {
+		if code == negSt {
+			return false
+		}
 	}
-	if bp.code == code && code == 200 {
-		diff := len(body) - bp.length
-		if diff < 0 {
-			diff = -diff
-		}
-		if diff < bp.thr {
-			t := extractHtmlTitleGo(body)
-			if bp.title != "" && t == bp.title {
-				return false
-			}
-			sk := structuralHashGo(body)
-			if bp.skel != 0 && sk == bp.skel {
-				return false
-			}
-		}
+	expSt := r.Status
+	if expSt <= 0 {
+		expSt = 200
+	}
+	minB := r.MinBytes
+	if minB <= 0 {
+		minB = 16
+	}
+	if code != expSt || len(body) < minB {
+		return false
 	}
 	if len(r.ContentTypeAny) > 0 {
 		ctLow := strings.ToLower(hdrs.Get("Content-Type"))
@@ -506,50 +674,151 @@ func evalRuleOnClusteredRespGo(
 			return false
 		}
 	}
-	if len(r.HeaderMatchAny) > 0 {
-		var flat strings.Builder
-		for hk, hv := range hdrs {
-			flat.WriteString(strings.ToLower(hk))
-			flat.WriteString(": ")
-			flat.WriteString(strings.ToLower(strings.Join(hv, ", ")))
-			flat.WriteByte('\n')
+	hBlob := flattenHeadersLowGo(hdrs)
+	for _, negH := range r.NegativeHeaderAny {
+		if negH != "" && strings.Contains(hBlob, strings.ToLower(negH)) {
+			return false
 		}
-		hBlob := flat.String()
+	}
+	lowBody := strings.ToLower(body)
+	for _, ex := range r.ExcludeAny {
+		if ex != "" && strings.Contains(lowBody, strings.ToLower(ex)) {
+			return false
+		}
+	}
+	for _, nw := range r.NegativeWords {
+		if nw != "" && strings.Contains(lowBody, strings.ToLower(nw)) {
+			return false
+		}
+	}
+	for _, nrx := range r.compiledNegRegex {
+		if nrx.MatchString(body) || (hBlob != "" && nrx.MatchString(hBlob)) {
+			return false
+		}
+	}
+
+	posHdrWants := append([]string{}, r.HeaderMatchAny...)
+	posHdrWants = append(posHdrWants, r.HeaderAny...)
+	isOr := strings.EqualFold(r.MatchersCondition, "or")
+	groupsDefined := 0
+	groupsPassed := 0
+
+	if len(posHdrWants) > 0 {
+		groupsDefined++
 		okHdr := false
-		for _, want := range r.HeaderMatchAny {
+		for _, want := range posHdrWants {
 			if want != "" && strings.Contains(hBlob, strings.ToLower(want)) {
 				okHdr = true
 				break
 			}
 		}
-		if !okHdr {
+		if okHdr {
+			groupsPassed++
+		} else if !isOr {
 			return false
 		}
 	}
-	for _, ex := range r.ExcludeAny {
-		if ex != "" && strings.Contains(body, ex) {
-			return false
+	if len(r.MatchAll) > 0 {
+		groupsDefined++
+		allOk := true
+		for _, ma := range r.MatchAll {
+			if ma != "" && !strings.Contains(lowBody, strings.ToLower(ma)) {
+				allOk = false
+				break
+			}
 		}
-	}
-	for _, ma := range r.MatchAll {
-		if ma != "" && !strings.Contains(body, ma) {
+		if allOk {
+			groupsPassed++
+		} else if !isOr {
 			return false
 		}
 	}
 	if len(r.MatchAny) > 0 {
+		groupsDefined++
 		anyHit := false
 		for _, mn := range r.MatchAny {
-			if mn != "" && strings.Contains(body, mn) {
+			if mn != "" && strings.Contains(lowBody, strings.ToLower(mn)) {
 				anyHit = true
 				break
 			}
 		}
-		if !anyHit {
+		if anyHit {
+			groupsPassed++
+		} else if !isOr {
 			return false
 		}
 	}
-	for _, rx := range r.compiledRegex {
-		if !rx.MatchString(body) {
+	if len(r.compiledRegex) > 0 {
+		groupsDefined++
+		rxOk := true
+		if isOr {
+			rxOk = false
+			for _, rx := range r.compiledRegex {
+				if rx.MatchString(body) {
+					rxOk = true
+					break
+				}
+			}
+		} else {
+			for _, rx := range r.compiledRegex {
+				if !rx.MatchString(body) {
+					rxOk = false
+					break
+				}
+			}
+		}
+		if rxOk {
+			groupsPassed++
+		} else if !isOr {
+			return false
+		}
+	}
+	if groupsDefined == 0 || (isOr && groupsPassed == 0) {
+		return false
+	}
+
+	if bp.code == expSt {
+		if bp.sig16 != "" && sig16BodyGo(body) == bp.sig16 {
+			return false
+		}
+		if len(r.MatchAll) > 0 && bp.lowSample != "" {
+			inBase := true
+			for _, ma := range r.MatchAll {
+				if ma != "" && !strings.Contains(bp.lowSample, strings.ToLower(ma)) {
+					inBase = false
+					break
+				}
+			}
+			if inBase {
+				return false
+			}
+		}
+		if len(r.MatchAny) > 0 && len(r.MatchAll) == 0 && bp.lowSample != "" {
+			for _, mn := range r.MatchAny {
+				if mn != "" && strings.Contains(bp.lowSample, strings.ToLower(mn)) {
+					return false
+				}
+			}
+		}
+		diff := len(body) - bp.length
+		if diff < 0 {
+			diff = -diff
+		}
+		sk := structuralHashGo(body)
+		if diff < bp.thr {
+			t := extractHtmlTitleGo(body)
+			if bp.title != "" && t == bp.title {
+				return false
+			}
+			if bp.skel != 0 && sk == bp.skel {
+				return false
+			}
+		}
+		skelTol := 512
+		if pct35 := int(float64(bp.length) * 0.35); pct35 > skelTol {
+			skelTol = pct35
+		}
+		if bp.skel != 0 && sk == bp.skel && diff < skelTol {
 			return false
 		}
 	}
@@ -648,24 +917,7 @@ func RunClusteredYamlPluginsGo(
 	}
 	bCode1, _, bBody1 := fetchOnce("GET", "/.spectre-baseline-a91f82", nil)
 	_, _, bBody2 := fetchOnce("GET", "/.spectre-baseline-b73c41", nil)
-	bJitter := len(bBody1) - len(bBody2)
-	if bJitter < 0 {
-		bJitter = -bJitter
-	}
-	bThr := 500
-	if bJitter*4 > bThr {
-		bThr = bJitter * 4
-	}
-	if pct := int(float64(len(bBody1)) * 0.12); pct > bThr {
-		bThr = pct
-	}
-	bp := baselineProfileGo{
-		code:   bCode1,
-		length: len(bBody1),
-		thr:    bThr,
-		title:  extractHtmlTitleGo(bBody1),
-		skel:   structuralHashGo(bBody1),
-	}
+	bp := buildBaselineProfileGo(bCode1, bBody1, bBody2)
 
 	var findings []YamlPluginFinding
 	var mu sync.Mutex
@@ -716,4 +968,322 @@ func RunClusteredYamlPluginsGo(
 		ClusteredFetches: len(clusters),
 		Findings:         findings,
 	}, nil
+}
+
+type NvtBatchTargetGo struct {
+	URL string            `json:"url"`
+	KB  map[string]string `json:"kb"`
+}
+
+type NvtBatchRequestGo struct {
+	Targets           []NvtBatchTargetGo `json:"targets"`
+	Rules             []*YamlPluginRule  `json:"rules"`
+	PluginsDir        string             `json:"plugins_dir,omitempty"`
+	ProxyURL          string             `json:"proxy_url,omitempty"`
+	ExtraHeaders      map[string]string  `json:"extra_headers,omitempty"`
+	VHostIPMap        map[string]string  `json:"vhost_ip_map,omitempty"`
+	TimeoutMs         int                `json:"timeout_ms,omitempty"`
+	MaxHostWorkers    int                `json:"max_host_workers,omitempty"`
+	MaxClusterWorkers int                `json:"max_cluster_workers,omitempty"`
+}
+
+type NvtBatchReportGo struct {
+	ABI              int                 `json:"abi"`
+	HostsEvaluated   int                 `json:"hosts_evaluated"`
+	RulesLoaded      int                 `json:"rules_loaded"`
+	EligibleChecks   int                 `json:"eligible_checks"`
+	ClusteredFetches int                 `json:"clustered_fetches"`
+	Findings         []YamlPluginFinding `json:"findings"`
+}
+
+func isCloudMetadataAddrGo(hostStr string) bool {
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(hostStr), "[]"))
+	return h == "169.254.169.254" || h == "100.100.100.200" || h == "fd00:ec2::254" || h == "metadata.google.internal"
+}
+
+func buildNvtBatchHttpClientGo(req *NvtBatchRequestGo, tDur time.Duration) *http.Client {
+	vh := make(map[string]string, len(req.VHostIPMap))
+	for k, v := range req.VHostIPMap {
+		kl := strings.ToLower(strings.Trim(strings.TrimSpace(k), "[]"))
+		vl := strings.Trim(strings.TrimSpace(v), "[]")
+		if kl != "" && vl != "" {
+			vh[kl] = vl
+		}
+	}
+	dialer := &net.Dialer{Timeout: tDur, KeepAlive: 6 * time.Second}
+	tr := &http.Transport{
+		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
+		MaxIdleConns:        64,
+		MaxIdleConnsPerHost: 12,
+		IdleConnTimeout:     6 * time.Second,
+		ForceAttemptHTTP2:   true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			h, p, err := net.SplitHostPort(addr)
+			if err == nil {
+				if isCloudMetadataAddrGo(h) {
+					return nil, errors.New("cloud metadata address blocked")
+				}
+				hl := strings.ToLower(strings.Trim(h, "[]"))
+				if ip, ok := vh[hl]; ok {
+					if isCloudMetadataAddrGo(ip) {
+						return nil, errors.New("cloud metadata vhost ip blocked")
+					}
+					addr = net.JoinHostPort(ip, p)
+				} else if net.ParseIP(hl) == nil {
+					if ips, rErr := net.DefaultResolver.LookupIPAddr(ctx, hl); rErr == nil {
+						for _, ipa := range ips {
+							if isCloudMetadataAddrGo(ipa.IP.String()) {
+								return nil, errors.New("dns rebinding to cloud metadata blocked")
+							}
+						}
+					}
+				}
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
+	}
+	if pRaw := strings.TrimSpace(req.ProxyURL); pRaw != "" {
+		if pu, err := url.Parse(pRaw); err == nil && pu.Host != "" {
+			tr.Proxy = http.ProxyURL(pu)
+		}
+	}
+	return &http.Client{
+		Transport: tr,
+		Timeout:   tDur,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+func loadAndCompileBatchRulesGo(req *NvtBatchRequestGo) []*YamlPluginRule {
+	seenIDs := make(map[string]bool)
+	var allRules []*YamlPluginRule
+	for _, r := range req.Rules {
+		if r == nil || r.ID == "" || seenIDs[r.ID] {
+			continue
+		}
+		if !r.PassiveOnly && (!strings.HasPrefix(r.Path, "/") || strings.HasPrefix(r.Path, "//")) {
+			continue
+		}
+		if r.Method == "" {
+			r.Method = "GET"
+		} else {
+			r.Method = strings.ToUpper(r.Method)
+		}
+		if compileRuleRegexesGo(r) != nil {
+			continue
+		}
+		seenIDs[r.ID] = true
+		allRules = append(allRules, r)
+	}
+	if req.PluginsDir != "" {
+		if entries, err := os.ReadDir(req.PluginsDir); err == nil {
+			for _, ent := range entries {
+				nm := ent.Name()
+				if !ent.IsDir() && (strings.HasSuffix(nm, ".yaml") || strings.HasSuffix(nm, ".yml")) {
+					if yr, perr := ParseYamlPluginFileGo(filepath.Join(req.PluginsDir, nm)); perr == nil && !seenIDs[yr.ID] {
+						seenIDs[yr.ID] = true
+						allRules = append(allRules, yr)
+					}
+				}
+			}
+		}
+	}
+	return allRules
+}
+
+func RunClusteredNvtBatchGo(req *NvtBatchRequestGo) (*NvtBatchReportGo, error) {
+	if req == nil || len(req.Targets) == 0 {
+		return &NvtBatchReportGo{ABI: 1000}, nil
+	}
+	tMs := req.TimeoutMs
+	if tMs <= 0 {
+		tMs = 2800
+	}
+	hostW := req.MaxHostWorkers
+	if hostW <= 0 || hostW > 12 {
+		hostW = 6
+	}
+	clusterW := req.MaxClusterWorkers
+	if clusterW <= 0 || clusterW > 20 {
+		clusterW = 10
+	}
+	allRules := loadAndCompileBatchRulesGo(req)
+	if len(allRules) == 0 {
+		return &NvtBatchReportGo{ABI: 1000}, nil
+	}
+
+	cli := buildNvtBatchHttpClientGo(req, time.Duration(tMs)*time.Millisecond)
+	var totalEligible atomic.Int64
+	var totalFetches atomic.Int64
+	var outMu sync.Mutex
+	var findings []YamlPluginFinding
+
+	evalTarget := func(tgt NvtBatchTargetGo) {
+		base := strings.TrimRight(strings.TrimSpace(tgt.URL), "/")
+		if base == "" {
+			return
+		}
+		if pu, uErr := url.Parse(base); uErr != nil || isCloudMetadataAddrGo(pu.Hostname()) {
+			return
+		}
+		kb := tgt.KB
+		if kb == nil {
+			kb = map[string]string{}
+		}
+		rawKbBlob := strings.ToLower(kb["http/server"] + " " + kb["http/title"] + " " + kb["tech/stack"])
+		clusters := make(map[string][]*YamlPluginRule)
+		for _, rl := range allRules {
+			if !kbRuleMatchesGo(rl, kb) {
+				continue
+			}
+			totalEligible.Add(1)
+			if rl.PassiveOnly {
+				if len(rl.MatchAll) > 0 {
+					allOk := true
+					for _, tok := range rl.MatchAll {
+						cleanTok := strings.ToLower(strings.Trim(tok, `"`))
+						if cleanTok != "" && !strings.Contains(rawKbBlob, cleanTok) {
+							allOk = false
+							break
+						}
+					}
+					if allOk {
+						outMu.Lock()
+						findings = append(findings, YamlPluginFinding{
+							PluginID: rl.ID, Title: rl.Title, Category: rl.Category,
+							Severity: rl.Severity, CVSS: rl.CVSS, CWE: rl.CWE,
+							OWASP: rl.OWASP, QoD: rl.QoD, Asset: base,
+							BodyLength: len(rawKbBlob), Remediation: rl.Remediation, Confidence: 85,
+						})
+						outMu.Unlock()
+					}
+				}
+				continue
+			}
+			ck := rl.Method + "\t" + rl.Path + "\t" + canonicalHeadersSigGo(rl.Headers)
+			clusters[ck] = append(clusters[ck], rl)
+		}
+		if len(clusters) == 0 {
+			return
+		}
+		fetchCluster := func(m string, p string, ruleHdrs map[string]string) (int, http.Header, string) {
+			httpReq, rerr := http.NewRequest(m, base+p, nil)
+			if rerr != nil {
+				return 0, nil, ""
+			}
+			httpReq.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
+			for ek, ev := range req.ExtraHeaders {
+				if ek != "" && ev != "" {
+					httpReq.Header.Set(ek, ev)
+				}
+			}
+			for hk, hv := range ruleHdrs {
+				if hk != "" {
+					httpReq.Header.Set(hk, hv)
+				}
+			}
+			totalFetches.Add(1)
+			resp, derr := cli.Do(httpReq)
+			if derr != nil {
+				return 0, nil, ""
+			}
+			defer resp.Body.Close()
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
+			return resp.StatusCode, resp.Header, string(b)
+		}
+		bCode1, _, bBody1 := fetchCluster("GET", "/.spectre-baseline-a91f82", nil)
+		if bCode1 == 0 {
+			return
+		}
+		_, _, bBody2 := fetchCluster("GET", "/.spectre-baseline-b73c41", nil)
+		bp := buildBaselineProfileGo(bCode1, bBody1, bBody2)
+
+		var consecErr atomic.Int32
+		bestByProbeURL := make(map[string]YamlPluginFinding)
+		var hostMu sync.Mutex
+		var cWg sync.WaitGroup
+		cSem := make(chan struct{}, clusterW)
+		for ck, grp := range clusters {
+			cWg.Add(1)
+			go func(key string, rulesGrp []*YamlPluginRule) {
+				defer cWg.Done()
+				cSem <- struct{}{}
+				defer func() { <-cSem }()
+				if consecErr.Load() >= 6 {
+					return
+				}
+				sp := strings.SplitN(key, "\t", 3)
+				var hdrMap map[string]string
+				if len(rulesGrp) > 0 {
+					hdrMap = rulesGrp[0].Headers
+				}
+				code, hdrs, body := fetchCluster(sp[0], sp[1], hdrMap)
+				if code == 0 {
+					consecErr.Add(1)
+					return
+				}
+				consecErr.Store(0)
+				probeAsset := base + sp[1]
+				for _, rl := range rulesGrp {
+					if evalRuleOnClusteredRespGo(rl, code, hdrs, body, bp) {
+						cand := YamlPluginFinding{
+							PluginID: rl.ID, Title: rl.Title, Category: rl.Category,
+							Severity: rl.Severity, CVSS: rl.CVSS, CWE: rl.CWE,
+							OWASP: rl.OWASP, QoD: rl.QoD, Asset: probeAsset,
+							BodyLength:  len(body),
+							Evidence:    fmt.Sprintf("HTTP %d (%dB) clustered match", code, len(body)),
+							Remediation: rl.Remediation, Confidence: 95,
+						}
+						hostMu.Lock()
+						if prev, exists := bestByProbeURL[probeAsset]; !exists || cand.CVSS > prev.CVSS {
+							bestByProbeURL[probeAsset] = cand
+						}
+						hostMu.Unlock()
+					}
+				}
+			}(ck, grp)
+		}
+		cWg.Wait()
+		if len(bestByProbeURL) > 0 {
+			outMu.Lock()
+			for _, f := range bestByProbeURL {
+				findings = append(findings, f)
+			}
+			outMu.Unlock()
+		}
+	}
+	var hWg sync.WaitGroup
+	hSem := make(chan struct{}, hostW)
+	for _, tgt := range req.Targets {
+		hWg.Add(1)
+		go func(t NvtBatchTargetGo) {
+			defer hWg.Done()
+			hSem <- struct{}{}
+			defer func() { <-hSem }()
+			evalTarget(t)
+		}(tgt)
+	}
+	hWg.Wait()
+	return &NvtBatchReportGo{
+		ABI:              1000,
+		HostsEvaluated:   len(req.Targets),
+		RulesLoaded:      len(allRules),
+		EligibleChecks:   int(totalEligible.Load()),
+		ClusteredFetches: int(totalFetches.Load()),
+		Findings:         findings,
+	}, nil
+}
+
+func RunClusteredNvtBatchFromFileGo(inputPath string) (*NvtBatchReportGo, error) {
+	raw, err := readJsonFileOrStdinGo(inputPath)
+	if err != nil {
+		return nil, err
+	}
+	var req NvtBatchRequestGo
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, err
+	}
+	return RunClusteredNvtBatchGo(&req)
 }

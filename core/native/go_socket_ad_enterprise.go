@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -18,8 +19,13 @@ import (
 var reLdapDnCtxGo = regexp.MustCompile(`(?i)DC=[A-Za-z0-9\-]+(?:,DC=[A-Za-z0-9\-]+)+`)
 
 func buildBerLdapRootDseReqGo() []byte {
-	// Clean-room RFC 4511 SearchRequest(msgID=1, base="", scope=baseObject(0), filter=(objectClass=*), attrs=["defaultNamingContext","dnsHostName"])
-	attrs := [][]byte{[]byte("defaultNamingContext"), []byte("dnsHostName"), []byte("vendorVersion")}
+	// Clean-room RFC 4511 SearchRequest(msgID=1, base="", scope=baseObject(0), filter=(objectClass=*))
+	attrs := [][]byte{
+		[]byte("defaultNamingContext"),
+		[]byte("dnsHostName"),
+		[]byte("domainFunctionality"),
+		[]byte("vendorVersion"),
+	}
 	var attrSeq []byte
 	for _, a := range attrs {
 		attrSeq = append(attrSeq, 0x04, byte(len(a)))
@@ -291,8 +297,31 @@ func probeAdAndCloudNativeSocketsGo(host string, disp string, port int, cp int, 
 		binary.BigEndian.PutUint32(krbTcp[0:4], uint32(len(asnBody)))
 		copy(krbTcp[4:], asnBody)
 		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{krbTcp}, tms, false, false)
-		if err == nil && len(raw) >= 12 && (raw[4] == 0x7e || raw[4] == 0x6b || bytes.Contains(raw, []byte("krbtgt"))) {
-			return &SocketProbeResult{Host: disp, Port: 88, Service: "kerberos-sec", Version: "Kerberos v5 KDC", Banner: "RFC 4120 KRB5 KDC Active"}
+		if err == nil && len(raw) >= 12 {
+			bodyKrb := raw[4:]
+			realmStr := extractKerberosRealmGo(bodyKrb)
+			if bodyKrb[0] == 0x6b &&
+				bytes.Contains(bodyKrb, []byte{0xa0, 0x03, 0x02, 0x01, 0x05}) &&
+				bytes.Contains(bodyKrb, []byte{0xa1, 0x03, 0x02, 0x01, 0x0b}) &&
+				bytes.IndexByte(bodyKrb, 0xa6) > 0 {
+				evKrb := "RFC 4120 KRB-AS-REP (0x6b) issued without PA-ENC-TIMESTAMP pre-auth"
+				if realmStr != "" {
+					evKrb += " | Realm=" + realmStr
+				}
+				return makeFindingGo(disp, 88, "kerberos-sec", "Kerberos v5 KDC", evKrb,
+					fmt.Sprintf("[CONFIRMED] Kerberos v5 KDC Issues AS-REP Without Pre-Authentication (%s)", ap),
+					"Directory / Identity Misconfiguration", "High", 8.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+					"CWE-287", "A07:2021 - Identification and Authentication Failures", ap, evKrb,
+					"Kerberos KDC dastlabki timestamp autentifikatsiyasisiz (`UF_DONT_REQUIRE_PREAUTH`) shifrlangan AS-REP chiptasini qaytarmoqda.",
+					"Active Directory / KDC hisoblarida `Do not require Kerberos preauthentication` bayrog'ini o'chiring va AES256-CTS-HMAC-SHA1 majburiy qiling.", 99)
+			}
+			if bodyKrb[0] == 0x7e || bytes.Contains(raw, []byte("krbtgt")) {
+				verK := "Kerberos v5 KDC"
+				if realmStr != "" {
+					verK += " (Realm: " + realmStr + ")"
+				}
+				return &SocketProbeResult{Host: disp, Port: 88, Service: "kerberos-sec", Version: verK, Banner: "RFC 4120 KRB5 KDC Active"}
+			}
 		}
 	case 502:
 		// Clean-room Modbus/TCP MBAP + Function 0x2B (MEI 0x0E Read Device Identification, Read-Only)
@@ -541,6 +570,145 @@ func ProbeUdpPortsConcurrentGo(host string, dispHost string, specs []SocketProbe
 	}
 	wg.Wait()
 	return out
+}
+
+func extractKerberosRealmGo(asn []byte) string {
+	for i := 0; i+2 < len(asn); i++ {
+		if asn[i] == 0x1b {
+			ln := int(asn[i+1])
+			if ln >= 3 && ln <= 64 && i+2+ln <= len(asn) {
+				cand := string(asn[i+2 : i+2+ln])
+				if strings.EqualFold(cand, "krbtgt") || strings.EqualFold(cand, "audit") {
+					continue
+				}
+				valid := true
+				for j := 0; j < len(cand); j++ {
+					c := cand[j]
+					if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-') {
+						valid = false
+						break
+					}
+				}
+				if valid {
+					return cand
+				}
+			}
+		}
+	}
+	return ""
+}
+
+type NtlmChallengeInfoGo struct {
+	NetbiosDomain   string
+	NetbiosComputer string
+	DnsDomain       string
+	DnsComputer     string
+	DnsTree         string
+	OSMajor         uint8
+	OSMinor         uint8
+	OSBuild         uint16
+}
+
+func (ni *NtlmChallengeInfoGo) OSBuildString() string {
+	if ni == nil || ni.OSMajor == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d.%d.%d", ni.OSMajor, ni.OSMinor, ni.OSBuild)
+}
+
+func (ni *NtlmChallengeInfoGo) IsEolWindowsServer() bool {
+	if ni == nil || ni.OSMajor == 0 {
+		return false
+	}
+	if ni.OSMajor == 5 || (ni.OSMajor == 6 && ni.OSMinor <= 3) {
+		return true
+	}
+	return ni.OSMajor == 10 && ni.OSBuild > 0 && ni.OSBuild < 14393
+}
+
+func decodeUtf16LeSafeGo(b []byte) string {
+	if len(b) < 2 {
+		return ""
+	}
+	var sb strings.Builder
+	for i := 0; i+1 < len(b); i += 2 {
+		ch := binary.LittleEndian.Uint16(b[i : i+2])
+		if ch >= 0x20 && ch <= 0x7e {
+			sb.WriteByte(byte(ch))
+		}
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+func parseNtlmType2ChallengeGo(authValues []string) *NtlmChallengeInfoGo {
+	for _, rawVal := range authValues {
+		for _, part := range strings.Split(rawVal, ",") {
+			p := strings.TrimSpace(part)
+			var b64 string
+			if len(p) > 10 && strings.EqualFold(p[:10], "negotiate ") {
+				b64 = strings.TrimSpace(p[10:])
+			} else if len(p) > 5 && strings.EqualFold(p[:5], "ntlm ") {
+				b64 = strings.TrimSpace(p[5:])
+			}
+			if b64 == "" {
+				continue
+			}
+			raw, err := base64.StdEncoding.DecodeString(b64)
+			if err != nil || len(raw) < 48 || !bytes.Equal(raw[0:8], []byte("NTLMSSP\x00")) {
+				continue
+			}
+			if binary.LittleEndian.Uint32(raw[8:12]) != 2 {
+				continue
+			}
+			info := &NtlmChallengeInfoGo{}
+			if len(raw) >= 56 && raw[55] == 0x0f {
+				info.OSMajor = raw[48]
+				info.OSMinor = raw[49]
+				info.OSBuild = binary.LittleEndian.Uint16(raw[50:52])
+			}
+			tiLen := int(binary.LittleEndian.Uint16(raw[40:42]))
+			tiOff := int(binary.LittleEndian.Uint32(raw[44:48]))
+			if tiLen >= 4 && tiOff >= 48 && tiOff+tiLen <= len(raw) {
+				sub := raw[tiOff : tiOff+tiLen]
+				pos := 0
+				for pos+4 <= len(sub) {
+					avID := binary.LittleEndian.Uint16(sub[pos : pos+2])
+					avLn := int(binary.LittleEndian.Uint16(sub[pos+2 : pos+4]))
+					pos += 4
+					if avID == 0 || pos+avLn > len(sub) {
+						break
+					}
+					val := decodeUtf16LeSafeGo(sub[pos : pos+avLn])
+					pos += avLn
+					switch avID {
+					case 1:
+						info.NetbiosComputer = val
+					case 2:
+						info.NetbiosDomain = val
+					case 3:
+						info.DnsComputer = val
+					case 4:
+						info.DnsDomain = val
+					case 5:
+						info.DnsTree = val
+					}
+				}
+			}
+			return info
+		}
+	}
+	return nil
+}
+
+func probeNtlmHttpChallengeGo(scheme string, host string, disp string, port int, path string, tms int) *NtlmChallengeInfoGo {
+	ntlmType1 := map[string]string{
+		"Authorization": "Negotiate TlRMTVNTUAABAAAAB4IIogAAAAAAAAAAAAAAAAAAAAAGAbEdAAAADw==",
+	}
+	_, hdr, _, err := httpSocketProbeWithHdrSniGo(scheme, host, disp, port, "POST", path, ntlmType1, tms)
+	if err != nil || hdr == nil {
+		return nil
+	}
+	return parseNtlmType2ChallengeGo(hdr.Values("WWW-Authenticate"))
 }
 
 
