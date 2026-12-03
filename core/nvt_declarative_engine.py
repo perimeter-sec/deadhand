@@ -394,9 +394,15 @@ def run_declarative_nvt_catalog(
     host_ports_map: dict[str, set[int]] = {}
     dom_waf_map: dict[str, str] = {}
     dom_ip_map: dict[str, str] = {}
+    existing_confirmed_urls: set[str] = set()
     if hasattr(db, "get_project_bundle"):
         try:
             bnd = db.get_project_bundle(project_id)
+            for ex_f in bnd.get("findings", []):
+                ex_tl = str(ex_f.get("title") or "")
+                ex_as = str(ex_f.get("asset") or "").strip().split("?", 1)[0].rstrip("/").lower()
+                if "[CONFIRMED]" in ex_tl and "cve-" not in ex_tl.lower() and ex_as.startswith(("http://", "https://")):
+                    existing_confirmed_urls.add(ex_as)
             for d_row in bnd.get("domains", []):
                 dn = str(d_row.get("domain") or "").strip().lower()
                 dip = str(d_row.get("ip") or "").strip()
@@ -492,12 +498,21 @@ def run_declarative_nvt_catalog(
             timeout_ms=2600,
         )
         if isinstance(go_batch_rep, dict):
+            best_go_by_asset: dict[str, tuple[str, dict[str, Any], str, int]] = {}
             for gf in (go_batch_rep.get("findings") or []):
                 pid = str(gf.get("plugin_id") or "")
                 rl_obj = rule_by_id.get(pid) or gf
-                hits_by_rule.setdefault(pid, []).append(
-                    (rl_obj, str(gf.get("asset") or ""), int(gf.get("body_length") or 64))
-                )
+                a_raw = str(gf.get("asset") or "")
+                a_norm = a_raw.split("?", 1)[0].rstrip("/").lower()
+                has_cve = "cve-" in str(rl_obj.get("title") or "").lower() or bool(rl_obj.get("cve"))
+                if a_norm in existing_confirmed_urls and not has_cve:
+                    continue
+                b_ln = int(gf.get("body_length") or 64)
+                prev_g = best_go_by_asset.get(a_norm)
+                if prev_g is None or float(rl_obj.get("cvss") or 0.0) > float(prev_g[1].get("cvss") or 0.0):
+                    best_go_by_asset[a_norm] = (pid, rl_obj, a_raw, b_ln)
+            for pid, rl_obj, a_raw, b_ln in best_go_by_asset.values():
+                hits_by_rule.setdefault(pid, []).append((rl_obj, a_raw, b_ln))
 
     def _eval_host(item: tuple[str, dict[str, Any]]) -> list[tuple[dict[str, Any], str, int]]:
         base_u, host_kb = item
@@ -569,6 +584,10 @@ def run_declarative_nvt_catalog(
         for fut in done:
             try:
                 for rl, p_u, b_len in fut.result() or []:
+                    p_norm = str(p_u or "").split("?", 1)[0].rstrip("/").lower()
+                    has_cve = "cve-" in str(rl.get("title") or "").lower() or bool(rl.get("cve"))
+                    if p_norm in existing_confirmed_urls and not has_cve:
+                        continue
                     hits_by_rule.setdefault(str(rl["id"]), []).append((rl, p_u, b_len))
             except Exception:
                 pass

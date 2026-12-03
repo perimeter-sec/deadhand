@@ -35,13 +35,22 @@ def _is_soft_200(resp: Any, cal_status: int, cal_len: int, cal_sig: str, cal_ske
     return False
 
 
-def _audit_cms_paths(db: Any, http_engine: Any, project_id: int, base_url: str, tech_blob: str, cal: tuple[int, ...]) -> int:
+def _audit_cms_paths(
+    db: Any,
+    http_engine: Any,
+    project_id: int,
+    base_url: str,
+    tech_blob: str,
+    cal: tuple[int, ...],
+    existing_confirmed: set[str] | None = None,
+) -> int:
     hits = 0
+    existing_c = existing_confirmed or set()
     cal_st, cal_ln, cal_sg, cal_sk = cal[:4]
     cal_jit = int(cal[4]) if len(cal) > 4 else 0
     host_lbl = urllib.parse.urlparse(base_url).hostname or base_url
 
-    if "wordpress" in tech_blob or "wp-" in tech_blob:
+    if ("wordpress" in tech_blob or "wp-" in tech_blob) and f"{base_url}/wp-json/wp/v2/users".lower() not in existing_c:
         try:
             r_wp = http_engine.request("GET", f"{base_url}/wp-json/wp/v2/users?per_page=5", timeout=(2.5, 3.5), allow_redirects=False, max_bytes=32768)
             if not _is_soft_200(r_wp, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and r_wp.text.lstrip().startswith("[") and '"slug"' in r_wp.text:
@@ -152,21 +161,33 @@ def _audit_cms_paths(db: Any, http_engine: Any, project_id: int, base_url: str, 
     return hits
 
 
-def _audit_enterprise_panels(db: Any, http_engine: Any, project_id: int, base_url: str, tech_blob: str, cal: tuple[int, ...]) -> int:
+def _audit_enterprise_panels(
+    db: Any,
+    http_engine: Any,
+    project_id: int,
+    base_url: str,
+    tech_blob: str,
+    cal: tuple[int, ...],
+    existing_confirmed: set[str] | None = None,
+) -> int:
     hits = 0
+    existing_confirmed = existing_confirmed or set()
     cal_st, cal_ln, cal_sg, cal_sk = cal[:4]
     cal_jit = int(cal[4]) if len(cal) > 4 else 0
     host_lbl = urllib.parse.urlparse(base_url).netloc or base_url
 
     if any(k in tech_blob for k in ("spring", "java", "tomcat", "jetty")) or any(p in base_url for p in (":808", ":809", ":8443", ":900")):
         for act_p in ("/actuator/env", "/env"):
+            act_full = f"{base_url}{act_p}"
+            if act_full.rstrip("/").lower() in existing_confirmed:
+                break
             try:
-                r_ac = http_engine.request("GET", f"{base_url}{act_p}", timeout=(2.2, 3.0), allow_redirects=False, max_bytes=32768)
+                r_ac = http_engine.request("GET", act_full, timeout=(2.2, 3.0), allow_redirects=False, max_bytes=32768)
                 if not _is_soft_200(r_ac, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and ("propertySources" in r_ac.text or "activeProfiles" in r_ac.text):
                     db.upsert_finding(
                         project_id, "SPECTRE-Web", f"[CONFIRMED] Unauthenticated Spring Boot Actuator Environment ({host_lbl})",
                         "Sensitive Data Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-                        "CWE-200", "A05:2021 - Security Misconfiguration", f"{base_url}{act_p}",
+                        "CWE-200", "A05:2021 - Security Misconfiguration", act_full,
                         f"Actuator JSON keys confirmed ({len(r_ac.text)}B)",
                         "Spring Boot Actuator `/actuator/env` tizim o'zgaruvchilari va konfiguratsiyani parolsiz qaytarmoqda.",
                         "`management.endpoints.web.exposure.include=health` bilan cheklang va Actuator portini tashqi tarmoqdan yoping.",
@@ -177,7 +198,7 @@ def _audit_enterprise_panels(db: Any, http_engine: Any, project_id: int, base_ur
             except Exception:
                 pass
 
-    if "laravel" in tech_blob or "php" in tech_blob:
+    if ("laravel" in tech_blob or "php" in tech_blob) and f"{base_url}/_ignition/health-check".lower() not in existing_confirmed:
         try:
             r_ig = http_engine.request("GET", f"{base_url}/_ignition/health-check", timeout=(2.2, 3.0), allow_redirects=False, max_bytes=8192)
             if not _is_soft_200(r_ig, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and '"can_execute_commands"' in r_ig.text:
@@ -288,6 +309,17 @@ def run_cms_and_enterprise_nvts(
     if not candidates:
         return 0
 
+    existing_confirmed: set[str] = set()
+    if hasattr(db, "get_project_bundle"):
+        try:
+            for ex_f in db.get_project_bundle(project_id).get("findings", []):
+                if "[CONFIRMED]" in str(ex_f.get("title") or ""):
+                    ex_u = str(ex_f.get("asset") or "").split("?", 1)[0].rstrip("/").lower()
+                    if ex_u:
+                        existing_confirmed.add(ex_u)
+        except Exception:
+            pass
+
     def _run_one(item: tuple[str, str]) -> int:
         b_url, tb = item
         cal: tuple[int, ...] = (-1, -1, "", 0, 0)
@@ -299,7 +331,10 @@ def run_cms_and_enterprise_nvts(
             cal = (rc1.status_code, len(rc_t), _body_sig(rc_t), fast_structural_hash(rc_t[:16384]), cal_jit)
         except Exception:
             return 0
-        return _audit_cms_paths(db, http_engine, project_id, b_url, tb, cal) + _audit_enterprise_panels(db, http_engine, project_id, b_url, tb, cal)
+        return (
+            _audit_cms_paths(db, http_engine, project_id, b_url, tb, cal, existing_confirmed)
+            + _audit_enterprise_panels(db, http_engine, project_id, b_url, tb, cal, existing_confirmed)
+        )
 
     total_hits = 0
     ex = concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(candidates)))

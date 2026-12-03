@@ -437,7 +437,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
             let sec = parse_flat_json_map(&svc.sec_json);
             let acao = sec.get("Access-Control-Allow-Origin").cloned().unwrap_or_default();
             let acac = sec.get("Access-Control-Allow-Credentials").cloned().unwrap_or_default().to_ascii_lowercase();
-            if acao == "*" && acac == "true" {
+            if acao == "*" && acac == "true" && seen_hdr_sigs.insert(("cors_wc_cred".to_string(), svc.server.clone())) {
                 findings.push(make_finding_json(
                     "SPECTRE-Origin",
                     "Critical CORS Misconfiguration (Wildcard + Credentials)",
@@ -462,7 +462,9 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                     QOD_HEADER,
                 ));
             }
-            if matches!(svc.scode, 301 | 302 | 303 | 307 | 308 | 502 | 503 | 504 | 520..=530) {
+            if matches!(svc.scode, 301 | 302 | 303 | 307 | 308 | 502 | 503 | 504 | 520..=530)
+                || (svc.scode == 403 && svc.server.to_ascii_lowercase().contains("cloudflare"))
+            {
                 continue;
             }
 
@@ -647,7 +649,20 @@ fn audit_tls_mode_rows(rows: &[HttpSvcRow], findings: &mut Vec<String>) {
 
         let acao = hdrs.get("access-control-allow-origin").cloned().unwrap_or_default();
         let vary = hdrs.get("vary").cloned().unwrap_or_default();
-        if !acao.is_empty() && acao != "*" && !vary.to_ascii_lowercase().contains("origin") {
+        let cc_low = hdrs.get("cache-control").map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+        let cs_low = hdrs
+            .get("cf-cache-status")
+            .or_else(|| hdrs.get("x-cache"))
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let is_uncached = ["no-store", "no-cache", "private"].iter().any(|k| cc_low.contains(k))
+            || ["dynamic", "bypass"].iter().any(|k| cs_low.contains(k));
+        if !acao.is_empty()
+            && acao != "*"
+            && !is_uncached
+            && !vary.to_ascii_lowercase().contains("origin")
+            && seen_tls.insert(format!("vary_cors:{}", host_lbl))
+        {
             let vary_ev = if vary.is_empty() { "(missing)" } else { vary.as_str() };
             findings.push(make_finding_json(
                 "SPECTRE-Protocol",
@@ -796,6 +811,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
 
     let mut findings: Vec<String> = Vec::new();
     let mut seen_checks: HashSet<(String, String, i32, String)> = HashSet::new();
+    let mut seen_ssh_disp: HashSet<(String, i32, String)> = HashSet::new();
     let mut ssh_items: Vec<(String, i32, String, String)> = Vec::new();
     let mut cleartext_order: Vec<String> = Vec::new();
     let mut cleartext_by_proto: HashMap<String, Vec<(String, i32, String, String)>> = HashMap::new();
@@ -832,7 +848,9 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
         }
 
         if pnum == 22 || pnum == 1022 {
-            if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ssh_exposed".to_string())) {
+            if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ssh_exposed".to_string()))
+                && seen_ssh_disp.insert((disp_host.to_ascii_lowercase(), pnum, proto.to_string()))
+            {
                 ssh_items.push((disp_host.clone(), pnum, proto.to_string(), trunc_chars(&pt.b_full, 120)));
             }
             let weak_ssh = [

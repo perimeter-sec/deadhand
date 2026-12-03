@@ -241,8 +241,8 @@ static const NativeNvtSpec kNativeNvtPart1[] = {
         "Exposed HashiCorp Vault Seal & Cluster Status API",
         "Secrets Management Exposure", "Medium", 53, "CWE-200",
         "/v1/sys/seal-status", 200,
-        "\"sealed\"", "\"cluster_name\"",
-        ""
+        "\"sealed\":", "\"initialized\":",
+        "<html"
     },
     {
         "NVT-DEVOPS-016",
@@ -1416,11 +1416,11 @@ static const NativeNvtSpec kNativeNvtPart1[] = {
     },
     {
         "NVT-DEVOPS-161",
-        "Exposed HashiCorp Vault Seal Status (/v1/sys/seal-status)",
-        "Secrets Manager Telemetry", "Low", 37, "CWE-200",
-        "/v1/sys/seal-status", 200,
-        "\"sealed\"", "\"cluster_name\"",
-        ""
+        "Exposed GoCD Server Health Telemetry (/go/api/v1/health)",
+        "CI/CD Control-Plane Telemetry", "Low", 37, "CWE-200",
+        "/go/api/v1/health", 200,
+        "\"health\"", "\"ok\"",
+        "<html"
     },
     {
         "NVT-DEVOPS-162",

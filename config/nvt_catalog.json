@@ -217,8 +217,8 @@
       "status": 200,
       "tech_any": ["vault", ":8200"],
       "content_type_any": ["json"],
-      "match_all": ["\"sealed\"", "\"cluster_name\"", "\"version\""],
-      "exclude_any": [],
+      "match_all": ["\"sealed\":", "\"cluster_name\":", "\"initialized\":"],
+      "exclude_any": ["<html"],
       "remediation": "HashiCorp Vault API portini (:8200) tashqi internetdan yoping."
     },
     {
@@ -2230,7 +2230,7 @@
     {"id": "NVT-GW-158", "title": "Unauthenticated Kong Admin Services List (/services)", "category": "API Gateway Control Exposure", "severity": "Critical", "cvss": 9.1, "cwe": "CWE-306", "path": "/services", "status": 200, "tech_any": ["kong", ":8001", ":8444"], "content_type_any": ["json"], "match_all": ["\"data\"", "\"connect_timeout\"", "\"protocol\""], "exclude_any": [], "remediation": "Kong `:8001` Admin API ni tashqi tarmoqdan yoping."},
     {"id": "NVT-GW-159", "title": "Exposed KrakenD Stats Endpoint (/__stats/)", "category": "API Gateway Telemetry Exposure", "severity": "Medium", "cvss": 5.3, "cwe": "CWE-200", "path": "/__stats/", "status": 200, "tech_any": ["krakend", ":8080"], "content_type_any": ["json"], "match_all": ["\"cmdline\"", "\"memstats\""], "exclude_any": [], "remediation": "KrakenD stats portini ichki tarmoqqa o'tkazing."},
     {"id": "NVT-GW-160", "title": "Exposed Tyk Gateway Telemetry (/hello)", "category": "API Gateway Telemetry Exposure", "severity": "Low", "cvss": 3.7, "cwe": "CWE-200", "path": "/hello", "status": 200, "tech_any": ["tyk", ":8080"], "content_type_any": ["json"], "match_all": ["\"status\"", "\"version\"", "\"tyk\""], "exclude_any": [], "remediation": "Tyk `/hello` endpointida versiya ma'lumotini yashiring."},
-    {"id": "NVT-DEVOPS-161", "title": "Exposed HashiCorp Vault Seal Status (/v1/sys/seal-status)", "category": "Secrets Manager Telemetry", "severity": "Low", "cvss": 3.7, "cwe": "CWE-200", "path": "/v1/sys/seal-status", "status": 200, "tech_any": ["vault", ":8200"], "content_type_any": ["json"], "match_all": ["\"sealed\"", "\"cluster_name\"", "\"version\""], "exclude_any": [], "remediation": "Vault `:8200` portini xususiy tarmoqqa cheklang."},
+    {"id": "NVT-DEVOPS-161", "title": "Exposed GoCD Server Health Telemetry (/go/api/v1/health)", "category": "CI/CD Control-Plane Telemetry", "severity": "Low", "cvss": 3.7, "cwe": "CWE-200", "path": "/go/api/v1/health", "status": 200, "tech_any": ["gocd", ":8153", ":8154"], "content_type_any": ["json", "vnd.go.cd"], "match_all": ["\"health\"", "\"ok\""], "exclude_any": ["<html"], "remediation": "GoCD `:8153/:8154` interfeysini ichki tarmoqqa cheklang."},
     {"id": "NVT-DEVOPS-162", "title": "Unauthenticated HashiCorp Consul Agent Config (/v1/agent/self)", "category": "Service Mesh Control Exposure", "severity": "High", "cvss": 8.2, "cwe": "CWE-306", "path": "/v1/agent/self", "status": 200, "tech_any": ["consul", ":8500"], "content_type_any": ["json"], "match_all": ["\"Config\"", "\"Datacenter\"", "\"NodeName\""], "exclude_any": [], "remediation": "Consul `acl.enabled = true` sozlang."},
     {"id": "NVT-DEVOPS-163", "title": "Exposed Sonatype Nexus Repositories API (/service/rest/v1/repositories)", "category": "Artifact Registry Exposure", "severity": "Medium", "cvss": 5.8, "cwe": "CWE-200", "path": "/service/rest/v1/repositories", "status": 200, "tech_any": ["nexus", "jetty", ":8081"], "content_type_any": ["json"], "match_all": ["\"format\"", "\"type\"", "\"url\""], "exclude_any": [], "remediation": "Nexus da Anonymous Access ni o'chiring."},
     {"id": "NVT-DEVOPS-164", "title": "Unauthenticated OpenTelemetry zPages (/debug/tracez)", "category": "Observability Telemetry Exposure", "severity": "Medium", "cvss": 5.8, "cwe": "CWE-200", "path": "/debug/tracez", "status": 200, "tech_any": ["otel", ":55679"], "match_all": ["zpages", "latencysamples"], "exclude_any": [], "remediation": "OpenTelemetry `zpages` portini `127.0.0.1` ga bog'lang."},

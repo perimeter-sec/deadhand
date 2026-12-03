@@ -368,6 +368,36 @@ def test_op182_proxy_opsec_scoped_sca_and_single_host_isolation() -> None:
     assert origin_and_spa._match_target_url_host("https://other.example.test/v1", "api.example.test") is False
 
 
+def test_op183_live_telemetry_post_audit_stabilization() -> None:
+    from agents.recon_agent import _VIRTUAL_HOST_IP_MAP, clear_virtual_host_ip_map, register_virtual_host_ip
+    from core.database import DatabaseManager
+    from core.native_bridge import fast_cpp_lookup_nvt
+    from core.nvt_declarative_engine import load_nvt_catalog
+
+    register_virtual_host_ip("stale.corp.local", "10.9.9.9")
+    assert "stale.corp.local" in _VIRTUAL_HOST_IP_MAP
+    clear_virtual_host_ip_map()
+    assert _VIRTUAL_HOST_IP_MAP == {}
+
+    rules = load_nvt_catalog()
+    r_by_id = {str(r["id"]): r for r in rules}
+    assert r_by_id["NVT-SEC-015"]["path"] == "/v1/sys/seal-status"
+    assert r_by_id["NVT-DEVOPS-161"]["path"] == "/go/api/v1/health"
+    cpp_161 = fast_cpp_lookup_nvt("NVT-DEVOPS-161") or {}
+    assert "GoCD" in str(cpp_161.get("title") or "")
+
+    html_ui = (ROOT / "ui" / "studio_app.html").read_text(encoding="utf-8")
+    assert "function assetMatchesHost(" in html_ui
+    assert "String(e.url||'').includes(host)" not in html_ui
+
+    db = DatabaseManager(":memory:")
+    pid = db.create_project("P183", "corp.local", "corp.local")
+    db.log_task(pid, "SPECTRE-Agent1", "subfinder", "COMPLETED", "corp.local", "ok")
+    res = db.retriage_and_clean_project(pid)
+    assert res["normalized_agents"] == 1
+    assert db.get_project_bundle(pid)["task_logs"][0]["agent"] == "SPECTRE-Recon"
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -381,4 +411,5 @@ if __name__ == "__main__":
     test_op181_crit_and_high_audit_remediation()
     test_op181_retriage_sbom_ipv6_and_diff()
     test_op182_proxy_opsec_scoped_sca_and_single_host_isolation()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_12_OF_12")
+    test_op183_live_telemetry_post_audit_stabilization()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_13_OF_13")

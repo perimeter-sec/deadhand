@@ -614,6 +614,10 @@ class DatabaseManager:
             return "SPECTRE-Recon"
         return "SPECTRE-Web"
 
+    def delete_finding_by_id(self, finding_id: int) -> None:
+        with self._lock, self._get_conn() as conn:
+            conn.execute("DELETE FROM findings WHERE id = ?", (int(finding_id),))
+
     def clear_project_bug_chains(self, project_id: int) -> None:
         with self._lock, self._get_conn() as conn:
             conn.execute("DELETE FROM bug_chains WHERE project_id = ?", (int(project_id),))
@@ -630,26 +634,72 @@ class DatabaseManager:
         removed_endpoints = 0
         normalized_agents = 0
         with self._lock, self._get_conn() as conn:
-            f_rows = conn.execute("SELECT id, agent, title, category, asset, evidence FROM findings WHERE project_id = ?", (project_id,)).fetchall()
+            f_rows = conn.execute(
+                "SELECT id, agent, title, category, asset, evidence, cvss_score FROM findings WHERE project_id = ?",
+                (project_id,),
+            ).fetchall()
+            single_portal_cnt = sum(1 for r in f_rows if "authentication / login portal identified (" in str(r["title"] or "").lower())
+            has_multi_portal = any("authentication / login portals identified (" in str(r["title"] or "").lower() for r in f_rows) or single_portal_cnt > 1
+            sem_groups: dict[tuple[str, str], list[tuple[float, int, int]]] = {}
             for r in f_rows:
                 fid = int(r["id"])
                 title = str(r["title"] or "")
+                tl = title.lower()
                 asset = str(r["asset"] or "")
                 evid = str(r["evidence"] or "")
+                ev_l = evid.lower()
                 ag = str(r["agent"] or "")
                 cat = str(r["category"] or "")
-                is_cache_fp = "Gitleaks Secret Leak" in title and (asset.endswith(".cache") or "data-cf-beacon" in evid or "<html" in evid.lower())
+                is_cache_fp = "Gitleaks Secret Leak" in title and (asset.endswith(".cache") or "data-cf-beacon" in evid or "<html" in ev_l)
                 is_cf_cookie_fp = title.startswith("Insecure Cookie Flags (") and any(
-                    title.lower().startswith(f"insecure cookie flags ({p}")
+                    tl.startswith(f"insecure cookie flags ({p}")
                     for p in ("cf_", "__cf_", "_cf", "_ddg", "__ddg", "_ga", "_gid", "_ym_", "xsrf-token", "csrftoken", "_csrf")
                 )
-                if is_cache_fp or is_cf_cookie_fp:
+                is_uncached_vary_fp = "vary: origin" in tl and (
+                    any(k in ev_l for k in ("cache status: dynamic", "cache status: bypass", "no-store", "no-cache", "private"))
+                )
+                is_stale_portal = (
+                    ("authentication / login portal identified (" in tl and has_multi_portal)
+                    or ("authentication / login portal" in tl and any(k in ev_l for k in ("title: 'loading", "external redirect (", "redirect (30")))
+                    or ("favicon" in tl and "safari-pinned-tab.svg" in ev_l)
+                )
+                if is_cache_fp or is_cf_cookie_fp or is_uncached_vary_fp or is_stale_portal:
                     conn.execute("DELETE FROM findings WHERE id = ?", (fid,))
                     removed_findings += 1
                     continue
                 if ag.startswith(("Agent-1", "Agent-2", "Agent-3", "SPECTRE-Agent")):
                     new_ag = self.normalize_agent_tag(ag, cat, asset)
                     conn.execute("UPDATE findings SET agent = ? WHERE id = ?", (new_ag, fid))
+                    normalized_agents += 1
+                a_key = asset.strip().split("?", 1)[0].rstrip("/").lower()
+                sem_k = ""
+                if "graphql introspection enabled" in tl:
+                    sem_k = "graphql_introspection"
+                elif "vault seal" in tl or "/v1/sys/seal-status" in a_key:
+                    sem_k = "vault_seal_status"
+                elif "spring boot actuator env" in tl or a_key.endswith("/actuator/env"):
+                    sem_k = "spring_actuator_env"
+                elif "laravel ignition" in tl or a_key.endswith("/_ignition/health-check"):
+                    sem_k = "laravel_ignition"
+                elif "wordpress rest api user" in tl or a_key.endswith("/wp-json/wp/v2/users"):
+                    sem_k = "wp_users_enum"
+                if sem_k and a_key:
+                    conf_b = 1 if "[confirmed]" in tl else 0
+                    sem_groups.setdefault((a_key, sem_k), []).append((float(r["cvss_score"] or 0.0), conf_b, fid))
+            for grp_items in sem_groups.values():
+                if len(grp_items) > 1:
+                    grp_items.sort(key=lambda x: (-x[0], -x[1], x[2]))
+                    for _, _, dup_fid in grp_items[1:]:
+                        conn.execute("DELETE FROM findings WHERE id = ?", (dup_fid,))
+                        removed_findings += 1
+            tl_rows = conn.execute("SELECT id, agent, tool FROM task_logs WHERE project_id = ?", (project_id,)).fetchall()
+            for tr in tl_rows:
+                tag_s = str(tr["agent"] or "")
+                if tag_s.startswith(("Agent-1", "Agent-2", "Agent-3", "SPECTRE-Agent")):
+                    conn.execute(
+                        "UPDATE task_logs SET agent = ? WHERE id = ?",
+                        (self.normalize_agent_tag(tag_s, str(tr["tool"] or "")), int(tr["id"])),
+                    )
                     normalized_agents += 1
             ep_rows = conn.execute("SELECT id, url FROM endpoints WHERE project_id = ?", (project_id,)).fetchall()
             for er in ep_rows:
@@ -658,7 +708,13 @@ class DatabaseManager:
                     conn.execute("DELETE FROM endpoints WHERE id = ?", (int(er["id"]),))
                     removed_endpoints += 1
             conn.execute("DELETE FROM bug_chains WHERE project_id = ?", (project_id,))
-        return {"removed_findings": removed_findings, "removed_endpoints": removed_endpoints, "normalized_agents": normalized_agents}
+            has_http = conn.execute("SELECT 1 FROM http_services WHERE project_id = ? LIMIT 1", (project_id,)).fetchone() is not None
+        return {
+            "removed_findings": removed_findings,
+            "removed_endpoints": removed_endpoints,
+            "normalized_agents": normalized_agents,
+            "has_http_services": 1 if has_http else 0,
+        }
 
 
     def get_project_bundle(self, project_id: int) -> dict:

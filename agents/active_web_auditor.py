@@ -23,13 +23,17 @@ from core.http_engine import fetch_cached_text
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
-_EXT_UNAUTH_SESSION = requests.Session()
-_EXT_UNAUTH_SESSION.headers.update({"User-Agent": "SPECTRE-Public-Registry-Check/10.1"})
-
-
 def _get_unauth_session(session: Any) -> requests.Session:
-    _EXT_UNAUTH_SESSION.proxies = dict(getattr(session, "proxies", None) or {})
-    return _EXT_UNAUTH_SESSION
+    unauth = requests.Session()
+    unauth.headers.update({"User-Agent": "SPECTRE-Public-Registry-Check/10.1"})
+    px_map = dict(getattr(session, "proxies", None) or {})
+    if px_map:
+        px_u = str(px_map.get("https") or px_map.get("http") or "").strip()
+        if px_u and not px_u.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+            unauth.proxies = {"http": "http://127.0.0.1:1", "https": "http://127.0.0.1:1"}
+            return unauth
+        unauth.proxies = px_map
+    return unauth
 
 KNOWN_FAVICON_HASHES: dict[int, str] = {
     116323821: "Spring Boot (Default Favicon)",
@@ -88,8 +92,12 @@ def fingerprint_favicon_hash_and_tech(db, session, project_id: int, base_url: st
         if r_home.status_code == 200 and "<link" in r_home.text.lower():
             soup = BeautifulSoup(r_home.text, "html.parser")
             for link in soup.find_all("link", href=True):
-                if "icon" in " ".join(link.get("rel") or []).lower():
-                    full_ico = urllib.parse.urljoin(base_url, link["href"])
+                rel_tokens = [str(rt).strip().lower() for rt in (link.get("rel") or [])]
+                href_raw = str(link["href"] or "").strip()
+                if ("icon" in rel_tokens or "shortcut" in rel_tokens) and "mask-icon" not in rel_tokens:
+                    if href_raw.lower().split("?", 1)[0].endswith(".svg"):
+                        continue
+                    full_ico = urllib.parse.urljoin(base_url, href_raw)
                     if full_ico not in fav_urls:
                         fav_urls.insert(0, full_ico)
     except Exception:
@@ -104,7 +112,7 @@ def fingerprint_favicon_hash_and_tech(db, session, project_id: int, base_url: st
             cur_s = session if fu_h == base_h else ext_sess
             rf = cur_s.get(fu, timeout=6, verify=False, allow_redirects=False)
             ctype = rf.headers.get("Content-Type", "").lower()
-            if rf.status_code == 200 and len(rf.content) > 32 and "text/html" not in ctype:
+            if rf.status_code == 200 and len(rf.content) > 32 and "text/html" not in ctype and "image/svg" not in ctype:
                 fav_hash = compute_shodan_favicon_hash(rf.content)
                 used_fav_url = fu
                 break
@@ -159,8 +167,21 @@ def fingerprint_favicon_hash_and_tech(db, session, project_id: int, base_url: st
     def _probe_fav_ip(ip_addr: str) -> str:
         for scheme in ("https", "http"):
             try:
-                rip = ext_sess.get(f"{scheme}://{ip_addr}{fav_path}", timeout=2.5, verify=False, allow_redirects=False)
-                if rip.status_code == 200 and len(rip.content) > 32 and compute_shodan_favicon_hash(rip.content) == fav_hash:
+                rip = ext_sess.get(
+                    f"{scheme}://{ip_addr}{fav_path}",
+                    headers={"Host": base_h} if base_h else None,
+                    timeout=2.5,
+                    verify=False,
+                    allow_redirects=False,
+                )
+                rip_ct = rip.headers.get("Content-Type", "").lower()
+                if (
+                    rip.status_code == 200
+                    and len(rip.content) > 32
+                    and "text/html" not in rip_ct
+                    and "image/svg" not in rip_ct
+                    and compute_shodan_favicon_hash(rip.content) == fav_hash
+                ):
                     return ip_addr
             except Exception:
                 pass
@@ -810,21 +831,29 @@ def introspect_graphql_field_suggestions(db, session, project_id: int, base_url:
                 sev_i = "High" if priv_muts else "Medium"
                 cvss_i = 7.5 if priv_muts else 5.3
                 mut_ev = f" | Privileged Mutations ({len(priv_muts)}): {', '.join(priv_muts[:8])}" if priv_muts else f" | Mutations: {len(all_muts)}"
-                already_gql = any(
-                    "graphql introspection enabled" in str(ef.get("title") or "").lower()
-                    and str(ef.get("asset") or "").rstrip("/") == gurl.rstrip("/")
+                gurl_norm = gurl.split("?", 1)[0].rstrip("/").lower()
+                matched_gql_ids = [
+                    int(ef["id"])
                     for ef in existing_gql_findings
-                )
-                (lambda *a, **kw: None if (already_gql and not priv_muts) else db.upsert_finding(*a, **kw))(
-                    project_id, "SPECTRE-Web (GraphQL-Introspect)",
-                    f"[CONFIRMED] GraphQL Introspection Enabled{' with Privileged Mutations' if priv_muts else ''} ({gp})",
-                    "API Schema Disclosure", sev_i, cvss_i,
-                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N", "CWE-200", "A05:2021 - Security Misconfiguration",
-                    gurl, f"GraphQL __schema introspection succeeded on {gurl}{mut_ev}",
-                    "Production muhitida GraphQL `__schema` introspeksiyasi ochiq qoldirilgan — barcha ichki query va mutation sxemalari ko'rinmoqda.",
-                    "Production serverda GraphQL Introspection opsiyasini o'chirib qo'ying va har bir mutation uchun avtorizatsiya tekshiruvini majburiy qiling.",
-                    confidence="Confirmed-PoC (QoD: 95%)",
-                )
+                    if "graphql introspection enabled" in str(ef.get("title") or "").lower()
+                    and str(ef.get("asset") or "").split("?", 1)[0].rstrip("/").lower() == gurl_norm
+                    and ef.get("id")
+                ]
+                if matched_gql_ids and priv_muts and hasattr(db, "delete_finding_by_id"):
+                    for old_gid in matched_gql_ids:
+                        db.delete_finding_by_id(old_gid)
+                    matched_gql_ids = []
+                if not matched_gql_ids:
+                    db.upsert_finding(
+                        project_id, "SPECTRE-Web (GraphQL-Introspect)",
+                        f"[CONFIRMED] GraphQL Introspection Enabled{' with Privileged Mutations' if priv_muts else ''} ({gp})",
+                        "API Schema Disclosure", sev_i, cvss_i,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N", "CWE-200", "A05:2021 - Security Misconfiguration",
+                        gurl, f"GraphQL __schema introspection succeeded on {gurl}{mut_ev}",
+                        "Production muhitida GraphQL `__schema` introspeksiyasi ochiq qoldirilgan — barcha ichki query va mutation sxemalari ko'rinmoqda.",
+                        "Production serverda GraphQL Introspection opsiyasini o'chirib qo'ying va har bir mutation uchun avtorizatsiya tekshiruvini majburiy qiling.",
+                        confidence="Confirmed-PoC (QoD: 95%)",
+                    )
 
             # 7b. Interactive GraphQL IDE (GraphiQL / Playground / Apollo Sandbox) Check
             r_ide = session.get(gurl, headers={"Accept": "text/html"}, timeout=4.0, verify=False, allow_redirects=False)

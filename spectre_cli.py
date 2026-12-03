@@ -220,6 +220,9 @@ def main(argv: list[str] | None = None) -> int:
             if not db.get_project(r_pid):
                 continue
             st_r = db.retriage_and_clean_project(r_pid)
+            if st_r.get("has_http_services"):
+                from agents import surface_prober as _sp_rt
+                _sp_rt.classify_auth_portals_and_schema(db, r_pid, lambda _m: None)
             triage.run_triage_and_chaining(r_pid, lambda _m: None)
             total_stats["projects"] += 1
             for k_s in ("removed_findings", "removed_endpoints", "normalized_agents"):
@@ -324,7 +327,14 @@ def main(argv: list[str] | None = None) -> int:
             db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="RECON_COMPLETED")
         if args.ssh_audit.strip() and "ssh_lsc" not in completed_phases:
             cur_phase = "ssh_lsc"
-            run_credentialed_ssh_audit(db, pid, args.ssh_audit.strip(), _log, ssh_key=args.ssh_key.strip())
+            run_credentialed_ssh_audit(
+                db,
+                pid,
+                args.ssh_audit.strip(),
+                _log,
+                ssh_key=args.ssh_key.strip(),
+                proxy_url=args.proxy.strip(),
+            )
             completed_phases.append("ssh_lsc")
             db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="LSC_COMPLETED")
         if bool(prof_spec.get("run_vuln", True)) and "vuln" not in completed_phases:

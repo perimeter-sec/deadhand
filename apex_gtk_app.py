@@ -38,7 +38,7 @@ Gdk.set_program_class("spectre-recon")
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
-from agents.recon_agent import ReconSuperAgent
+from agents.recon_agent import ReconSuperAgent, clear_virtual_host_ip_map
 from agents.triage_chain_agent import TriageAndChainSuperAgent
 from agents.vuln_agent import VulnAssessmentSuperAgent
 from agents import active_web_auditor, cli_orchestrator, surface_prober
@@ -161,11 +161,16 @@ class ApexNativeWindow(Gtk.Window):
             self.refresh_tools()
             self.load_bundle()
         elif act == "select_project":
+            if self.is_running_job:
+                self.log_msg("[BUSY] Faol skan vaqtida loyihani almashtirib bo'lmaydi.")
+                self.refresh_projects()
+                return
             pid = int(msg.get("project_id") or 0)
             if pid > 0:
                 self.current_project_id = pid
                 self._auth_a = ""
                 self._auth_b = ""
+                self._reset_agent_sessions()
                 self._last_data_sig = None
                 self.load_bundle()
         elif act == "delete_project":
@@ -215,12 +220,22 @@ class ApexNativeWindow(Gtk.Window):
         elif act == "set_triage":
             self.on_set_triage(str(msg.get("status") or "Verified"), finding_id=int(msg.get("finding_id") or 0))
         elif act == "retriage_project":
+            if self.is_running_job:
+                self.log_msg("[BUSY] Faol skan vaqtida Re-Triage bajarilmaydi.")
+                return
             if self.current_project_id:
-                stats = self.db.retriage_and_clean_project(self.current_project_id)
-                self.triage_agent.run_triage_and_chaining(self.current_project_id, self.log_msg)
-                self._last_data_sig = None
-                self.load_bundle()
-                self.log_msg(f"[RE-TRIAGE] Loyiha #{self.current_project_id} tozalandi: {stats}")
+                rt_pid = int(self.current_project_id)
+
+                def _rt_worker():
+                    stats = self.db.retriage_and_clean_project(rt_pid)
+                    if stats.get("has_http_services"):
+                        surface_prober.classify_auth_portals_and_schema(self.db, rt_pid, lambda _m: None)
+                    self.triage_agent.run_triage_and_chaining(rt_pid, self.log_msg)
+                    self._last_data_sig = None
+                    GLib.idle_add(lambda: self.load_bundle() or False)
+                    self.log_msg(f"[RE-TRIAGE] Loyiha #{rt_pid} tozalandi: {stats}")
+
+                threading.Thread(target=_rt_worker, daemon=True).start()
         elif act == "generate_report":
             self.on_generate_report(None)
         elif act == "export_artifacts":
@@ -270,6 +285,7 @@ class ApexNativeWindow(Gtk.Window):
         old_id = self.current_project_id
         self.db.delete_project(old_id)
         active_web_auditor.clear_project_dedup_state(old_id)
+        self._reset_agent_sessions()
         self.current_project_id = None
         self._last_data_sig = None
         self.refresh_projects()
@@ -423,20 +439,8 @@ class ApexNativeWindow(Gtk.Window):
         if auto_p:
             self.on_run_agent(auto_p)
 
-    def on_run_agent(self, agent_type: str, resume: bool = False):
-        if not self.current_project_id:
-            self.log_msg("[ERR] Avval loyiha yarating yoki tanlang!")
-            return
-        if self.is_running_job:
-            self.log_msg("[!] Joriy skan yakunlanishini kuting yoki Stop tugmasini bosing.")
-            return
-        pid = self.current_project_id
-        self.is_running_job = True
-        self._pause_requested = False
-        cancel_event = threading.Event()
-        self._active_cancel_event = cancel_event
-        self.recon_agent.cancel_events[pid] = cancel_event
-        self.vuln_agent.cancel_events[pid] = cancel_event
+    def _reset_agent_sessions(self) -> None:
+        clear_virtual_host_ip_map()
         self.recon_agent.session.headers.clear()
         self.recon_agent.session.cookies.clear()
         self.recon_agent.session.headers.update({
@@ -445,7 +449,18 @@ class ApexNativeWindow(Gtk.Window):
         self.recon_agent.session.proxies.clear()
         if hasattr(self.recon_agent, "osint_session"):
             self.recon_agent.osint_session.proxies.clear()
+        self.vuln_agent.configure_context(primary_auth="", secondary_auth="", proxy_url="")
 
+    def _prepare_agent_runtime_session(self, pid: int) -> tuple[threading.Event, bool]:
+        self._reset_agent_sessions()
+        proxy_val = (self._proxy_url or "").strip()
+        if proxy_val and not proxy_val.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+            self.log_msg(f"[PROXY-FAIL-CLOSED] Ruxsat etilmagan proksi sxemasi: {proxy_val}")
+            return threading.Event(), False
+        cancel_event = threading.Event()
+        self._active_cancel_event = cancel_event
+        self.recon_agent.cancel_events[pid] = cancel_event
+        self.vuln_agent.cancel_events[pid] = cancel_event
         auth = self._auth_a
         auth_b = self._auth_b
         if auth:
@@ -454,19 +469,36 @@ class ApexNativeWindow(Gtk.Window):
                 self.recon_agent.session.headers[k.strip()] = v.strip()
             else:
                 self.recon_agent.session.headers["Cookie"] = auth
-
-        proxy_val = self._proxy_url
         if proxy_val:
             self.recon_agent.session.proxies.update({"http": proxy_val, "https": proxy_val})
             if hasattr(self.recon_agent, "osint_session"):
                 self.recon_agent.osint_session.proxies.update({"http": proxy_val, "https": proxy_val})
             self.log_msg(f"[PROXY] Outbound Proxy ulandi: {proxy_val}")
         self.vuln_agent.configure_context(primary_auth=auth, secondary_auth=auth_b, proxy_url=proxy_val)
+        return cancel_event, True
+
+    def on_run_agent(self, agent_type: str, resume: bool = False):
+        if not self.current_project_id:
+            self.log_msg("[ERR] Avval loyiha yarating yoki tanlang!")
+            return
+        if self.is_running_job:
+            self.log_msg("[!] Joriy skan yakunlanishini kuting yoki Stop tugmasini bosing.")
+            return
+        pid = self.current_project_id
+        cancel_event, ok_rt = self._prepare_agent_runtime_session(pid)
+        if not ok_rt:
+            return
+        self.is_running_job = True
+        self._pause_requested = False
 
         prof_spec = get_scan_profile(self._profile_id)
         rec_mode = self._recon_mode or str(prof_spec.get("recon_mode") or "full")
+        if not resume and agent_type == "all":
+            proj_row = self.db.get_project(pid) or {}
+            if str(proj_row.get("status") or "").upper() == "PAUSED":
+                resume = True
         ckpt = self.db.get_scan_checkpoint(pid) if resume else {}
-        done_phases = list(ckpt.get("completed_phases") or []) if resume else []
+        done_phases = list(dict.fromkeys(ckpt.get("completed_phases") or [])) if resume else []
         if resume:
             self.log_msg(f"[RESUME] Loyiha #{pid} davom ettirilmoqda (bajarilgan bosqichlar: {done_phases})")
 
@@ -500,7 +532,8 @@ class ApexNativeWindow(Gtk.Window):
                     cur_phase = "triage"
                     update_prog(0.96, "Phase 3: Triage, Attack-Graph Chaining & Report Generation...")
                     self.triage_agent.run_triage_and_chaining(pid, self.log_msg)
-                    done_phases.append("triage")
+                    if "triage" not in done_phases:
+                        done_phases.append("triage")
                     self.db.save_scan_checkpoint(pid, "completed", done_phases, scan_profile=str(prof_spec["id"]), status="AUDIT_READY_FOR_REPORT")
                     rep_res = self.triage_agent.generate_reports(pid)
                     rep_txt = f"Hisobot fayllari saqlandi:\n- {rep_res['markdown_path']}\n- {rep_res['html_path']}\n\n{rep_res['markdown_preview']}"
@@ -626,9 +659,15 @@ class ApexNativeWindow(Gtk.Window):
             return
         safe_port = max(1024, min(65535, int(port or 8088)))
         ca_dir = str(RUNTIME_DIR / "workspaces")
+        px_u = (self._proxy_url or "").strip()
+        if px_u and not px_u.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+            self.log_msg(f"[PROXY-FAIL-CLOSED] Live Proxy uchun ruxsat etilmagan upstream proksi sxemasi: {px_u}")
+            return
         cmd = [str(gobin), "-live-proxy", f"127.0.0.1:{safe_port}", "-proxy-ca-dir", ca_dir]
         if mitm:
             cmd.append("-proxy-mitm")
+        if px_u:
+            cmd.extend(["-proxy-url", px_u])
         proc = subprocess.Popen(
             cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, start_new_session=True,
@@ -675,7 +714,11 @@ class ApexNativeWindow(Gtk.Window):
 
         def _kev_worker():
             from core.feed_updater import sync_cisa_kev_feed, enrich_project_findings_with_kev
-            sess_px = dict(self.vuln_agent.session.proxies) if getattr(self.vuln_agent.session, "proxies", None) else None
+            px_val = (self._proxy_url or "").strip()
+            if px_val and not px_val.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+                self.log_msg(f"[PROXY-FAIL-CLOSED] KEV sinxronizatsiyasi bloklandi (noto'g'ri proksi): {px_val}")
+                return
+            sess_px = {"http": px_val, "https": px_val} if px_val else None
             res = sync_cisa_kev_feed(proxies=sess_px)
             if res.get("ok"):
                 if self.current_project_id:
@@ -800,14 +843,19 @@ class ApexNativeWindow(Gtk.Window):
             self.log_msg("[BUSY] Joriy skanerlash jarayoni tugashini kuting.")
             return
         pid = self.current_project_id
+        cancel_event, ok_rt = self._prepare_agent_runtime_session(pid)
+        if not ok_rt:
+            return
         self.is_running_job = True
+        self._pause_requested = False
 
         def update_prog(frac: float, text: str):
             self._js_emit("progress", {"frac": max(0.0, min(1.0, frac)), "text": text, "running": frac < 1.0 and frac > 0.0})
 
         def _worker():
             try:
-                self.recon_agent.run_single_subdomain_deep_recon(pid, host, self.log_msg, progress_fn=update_prog)
+                if not cancel_event.is_set():
+                    self.recon_agent.run_single_subdomain_deep_recon(pid, host, self.log_msg, progress_fn=update_prog)
             finally:
                 self.is_running_job = False
                 self._last_data_sig = None

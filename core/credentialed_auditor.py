@@ -262,6 +262,7 @@ def run_credentialed_ssh_audit(
     ssh_target: str,
     log_fn: Any,
     ssh_key: str = "",
+    proxy_url: str = "",
 ) -> int:
     raw_tgt = (ssh_target or "").strip()
     if not raw_tgt:
@@ -271,6 +272,10 @@ def run_credentialed_ssh_audit(
     if raw_tgt.startswith("rootfs://"):
         rf_path = raw_tgt[len("rootfs://") :].strip() or "/"
         return run_local_or_rootfs_lsc_audit(db, project_id, rf_path, "rootfs-audit", log_fn=log_fn)
+    if (proxy_url or "").strip():
+        if log_fn:
+            log_fn("[PROXY-FAIL-CLOSED] --proxy faol rejimda tashqi OpenSSH to'g'ridan-to'g'ri TCP ulanishi OPSEC himoyasi bilan to'xtatildi.")
+        return 0
 
     ssh_bin = _resolve_ssh_binary()
     if not ssh_bin:

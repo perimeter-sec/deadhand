@@ -201,7 +201,11 @@ class TriageAndChainSuperAgent:
             if not h:
                 continue
             g = graph.setdefault(h, _node())
-            if "cors" in tl and "permissive cors policy (access-control-allow-origin: *)" not in tl:
+            if (
+                "cors" in tl
+                and "permissive cors policy (access-control-allow-origin: *)" not in tl
+                and "vary: origin" not in tl
+            ):
                 g["cors"].append(f)
             if "cookie" in tl and not g["weak_cookies"] and not any(ct in tl for ct in csrf_cookie_tokens + analytics_ck_prefixes):
                 g["weak_cookies"].append(f["title"])
@@ -235,7 +239,10 @@ class TriageAndChainSuperAgent:
                 g["redirects"].append(f)
             if "cve" in tl or "nuclei:" in tl or "advisory" in tl or "end-of-life" in tl:
                 conf_s = str(f.get("confidence") or "")
-                if not any(skip_c in conf_s for skip_c in ("Passive Shodan Cache", "OS Distro Backport Possible", "QoD: 60%", "Manual-Review")):
+                if (
+                    str(f.get("triage_status") or "") != "Manual-Review"
+                    and not any(skip_c in conf_s for skip_c in ("Passive Shodan Cache", "OS Distro Backport Possible", "QoD: 60%", "Manual-Review"))
+                ):
                     g["cves"].append(f)
             if (
                 "data store" in tl
@@ -313,8 +320,10 @@ class TriageAndChainSuperAgent:
 
             if g["cves"] and (g["open_ports"] or g["has_web"]):
                 cf = g["cves"][0]
+                cf_tl = str(cf.get("title") or "").lower()
+                is_ssh_only_cve = "openssh" in cf_tl and not any(p.startswith(("22/", "1022/")) for p in g["open_ports"])
                 cve_sig = re.sub(r"\s*\(\d+\s+Hosts\)", "", cf["title"])
-                if cve_sig not in seen_cve_chain_sigs:
+                if not is_ssh_only_cve and cve_sig not in seen_cve_chain_sigs:
                     seen_cve_chain_sigs.add(cve_sig)
                     surf_lbl = f"Open Ports: {', '.join(g['open_ports'][:4])}" if g["open_ports"] else "Public HTTP/HTTPS Surface"
                     self.db.upsert_bug_chain(
@@ -445,10 +454,39 @@ class TriageAndChainSuperAgent:
             if str(sv.get("title") or "").lower().startswith(("redirect (", "external redirect"))
             and any(tp in str(sv.get("title") or "").lower() for tp in ("outlook.com", "office.com", "google.com", "yandex.", "mail.ru", "zoho."))
         }
-        non_origin_prefixes = ("autodiscover.", "mail.", "mx.", "smtp.", "imap.", "pop.", "pop3.", "ns1.", "ns2.", "ns3.", "ns.", "_dmarc.")
+        non_origin_prefixes = (
+            "autodiscover.", "mail.", "mx.", "smtp.", "imap.", "pop.", "pop3.",
+            "ns1.", "ns2.", "ns3.", "ns.", "_dmarc.", "vpn.", "ftp.", "cpanel.", "webmail.",
+        )
         saas_cname_tokens = (".outlook.com", ".office.com", ".google.com", ".googlehosted.com", ".yandex.", ".mail.ru", ".zoho.", ".sendgrid.net")
-        direct_hosts = []
+        cf_primary = cf_hosts[0].lower() if cf_hosts else ""
+        generic_titles = (
+            "redirect (", "external redirect", "meta-refresh", "403 forbidden", "404 not found",
+            "welcome to nginx", "apache2", "attention required", "just a moment", "loading",
+            "minio console", "argo cd", "grafana", "kibana", "zabbix", "jenkins", "phpmyadmin", "odoo",
+        )
+        cf_app_titles: set[str] = set()
+        ip_app_titles: dict[str, set[str]] = {}
+        for sv in http_svcs:
+            sv_h = (urllib.parse.urlparse(str(sv.get("url") or "")).hostname or "").lower()
+            sv_t = str(sv.get("title") or "").strip().lower()
+            if len(sv_t) < 6 or any(gt in sv_t for gt in generic_titles):
+                continue
+            if sv_h in (cf_primary, f"www.{cf_primary}"):
+                cf_app_titles.add(sv_t)
+            for d_it in domains:
+                if str(d_it.get("domain") or "").strip().lower() == sv_h and d_it.get("ip"):
+                    ip_app_titles.setdefault(str(d_it["ip"]).strip(), set()).add(sv_t)
+
+        confirmed_origins: list[str] = []
         seen_orig_ips: set[str] = set()
+        for f_or in findings:
+            ftl = str(f_or.get("title") or "").lower()
+            fcat = str(f_or.get("category") or "").lower()
+            if "direct origin server ip confirmed" in ftl or "origin ip favicon match" in ftl or "origin ip exposure" in fcat:
+                asset_or = str(f_or.get("asset") or "").strip()
+                if asset_or and asset_or not in confirmed_origins:
+                    confirmed_origins.append(asset_or)
         for d in domains:
             dom_n = str(d.get("domain") or "").strip().lower()
             d_ip = str(d.get("ip") or "").strip()
@@ -461,15 +499,16 @@ class TriageAndChainSuperAgent:
                 continue
             if any(ct in d_cdn or ct in d_rec for ct in cdn_tokens) or ("amazon.com" in d_rec and "cloudfront" in d_cn):
                 continue
-            seen_orig_ips.add(d_ip)
-            direct_hosts.append(f"{d['domain']} ({d_ip})")
-        if cf_hosts and direct_hosts and any(pt_host in ch or ch in pt_host for ch in cf_hosts):
+            if cf_app_titles and (ip_app_titles.get(d_ip, set()) & cf_app_titles):
+                seen_orig_ips.add(d_ip)
+                confirmed_origins.append(f"{d['domain']} ({d_ip})")
+        if cf_hosts and confirmed_origins and any(pt_host in ch or ch in pt_host for ch in cf_hosts):
             self.db.upsert_bug_chain(
                 project_id,
                 f"[{cf_hosts[0]}] Cloudflare WAF Frontend + Exposed Direct Origin IP -> WAF Bypass",
                 "High", 8.8,
-                [f"WAF Host: {cf_hosts[0]}", f"Direct Origin: {', '.join(direct_hosts[:3])}", "Origin Direct HTTP Access"],
-                "Asosiy domen Cloudflare ortida bo'lsa-da, yordamchi subdomenlar orqali to'g'ridan-to'g'ri Origin IP manzil ochiq qolgan.",
+                [f"WAF Host: {cf_hosts[0]}", f"Direct Origin: {', '.join(confirmed_origins[:3])}", "Origin Direct HTTP Access"],
+                "Asosiy domen Cloudflare ortida bo'lsa-da, tasdiqlangan Origin IP manzil to'g'ridan-to'g'ri HTTP/HTTPS ulanish uchun ochiq qolgan.",
                 "WAF qoidalarini Host sarlavhasi orqali to'g'ridan-to'g'ri Origin IP ga so'rov yuborib aylanib o'tish.",
                 "Origin serverda faqat Cloudflare IP diapazonlaridan keluvchi 80/443 ulanishlarga ruxsat bering.",
             )

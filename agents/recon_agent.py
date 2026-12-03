@@ -51,6 +51,11 @@ def register_virtual_host_ip(host: str, ip_addr: str) -> None:
             _VIRTUAL_HOST_IP_MAP[h_clean] = ip_clean
 
 
+def clear_virtual_host_ip_map() -> None:
+    with _VHOST_MAP_LOCK:
+        _VIRTUAL_HOST_IP_MAP.clear()
+
+
 def _spectre_vhost_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
     h_key = (host.decode("utf-8", errors="ignore") if isinstance(host, bytes) else str(host or "")).strip().lower().strip("[]")
     if h_key:
@@ -615,7 +620,7 @@ class ReconSuperAgent:
         ex_sh.shutdown(wait=False, cancel_futures=True)
 
     # --- STAGE 2: NETWORK, PORT & TLS ---
-    def _stage2_tls_inspect(self, project_id: int, host: str, scope: ScopeGuard, log_fn, tls_port: int | None = None) -> dict:
+    def _stage2_tls_inspect(self, project_id: int, host: str, scope: ScopeGuard, log_fn, tls_port: int | None = None, single_host_only: bool = False) -> dict:
         tls_info = {}
         sans = []
         port_num = int(tls_port) if tls_port else 443
@@ -727,6 +732,9 @@ class ReconSuperAgent:
             self.db.upsert_port(project_id, host, port_num, "tcp", service="https", version=tls_info.get("version", ""), source="tls_inspector")
             log_fn(f"  [+] TLS {host}:{port_num}: {tls_info.get('version')} | Cipher: {tls_info.get('cipher')} | SANs: {len(sans)}")
 
+        if single_host_only:
+            return tls_info
+
         # Multi-Host Parallel TLS X.509 SAN Sweep across top discovered subdomains
         dom_rows = self.db.get_project_bundle(project_id).get("domains", [])
         known_dom_set = {d["domain"] for d in dom_rows}
@@ -748,7 +756,7 @@ class ReconSuperAgent:
                 from core.native_bridge import fast_go_recon_dns
                 dial_s = f"{ScopeGuard.format_url_host(sub_ip or sub_h)}:443"
                 go_sub = fast_go_recon_dns(
-                    {"apex_domain": "", "known_ips": [dial_s], "sni_host": sub_h, "enable_tls_inspect": True, "timeout_ms": 1400},
+                    {"apex_domain": "", "known_ips": [dial_s], "sni_host": sub_h, "proxy_url": proxy_u, "enable_tls_inspect": True, "timeout_ms": 1400},
                     timeout_s=4.5,
                 )
                 for nd_s in go_sub.get("resolved_domains") or []:
@@ -1871,10 +1879,15 @@ class ReconSuperAgent:
         url_host = ScopeGuard.format_url_host(target_host)
         log_fn(f"--- [SINGLE-HOST DEEP RECON] {target_host} ---")
 
+        cancel_ev = self.cancel_events.get(project_id)
         _prog(0.20, f"Single-Host DNS, TLS & Nmap Deep NSE: {target_host}...")
         tls_p = int(explicit_port) if explicit_port and (explicit_port in (443, 8443, 9443) or explicit_scheme == "https") else 443
-        tls_info = self._stage2_tls_inspect(project_id, target_host, scope, log_fn, tls_port=tls_p)
+        tls_info = self._stage2_tls_inspect(project_id, target_host, scope, log_fn, tls_port=tls_p, single_host_only=True)
+        if project_id in self.abort_flags or (cancel_ev is not None and cancel_ev.is_set()):
+            return
         cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, target_host, active_ids, log_fn, target_host_only=target_host)
+        if project_id in self.abort_flags or (cancel_ev is not None and cancel_ev.is_set()):
+            return
         surface_prober.probe_nonstandard_web_ports(self.db, self.session, project_id, log_fn, target_host=target_host)
 
         _prog(0.55, f"Single-Host Deep Web, FFUF, Katana, Arjun & JS: {target_host}...")
@@ -1921,10 +1934,4 @@ class ReconSuperAgent:
         run_plugin_safely(self.db, project_id, "r1_single_cloud_vuln_cli", cli_orchestrator.run_deep_cloud_osint_and_vuln_tools, self, project_id, apex_domain, target_host, active_ids, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
         _prog(1.0, f"Deep Scan Completed: {target_host}")
         log_fn(f"--- [SINGLE-HOST DEEP RECON YAKUNLANDI] {target_host} ---")
-
-
-
-
-
-
 

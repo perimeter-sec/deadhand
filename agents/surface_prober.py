@@ -782,23 +782,38 @@ DEFAULT_STUB_TITLES = ("welcome to nginx", "domain default page", "apache2 ubunt
 
 def classify_auth_portals_and_schema(db, project_id: int, log_fn):
     bundle = db.get_project_bundle(project_id)
-    portal_hits: list[tuple[str, str, str]] = []
+    portal_by_host: dict[str, tuple[str, str, str]] = {}
+    spa_placeholder_titles = ("loading", "loading...", "loading…", "please wait", "redirecting", "redirecting...")
+    cpanel_util_prefixes = ("cpcalendars.", "cpcontacts.", "webdisk.", "autodiscover.")
     for svc in bundle.get("http_services", []):
         sc = int(svc.get("status_code") or 0)
         if sc in (301, 302, 303, 307, 308, 403, 404, 500, 502, 503, 504, 526):
             continue
         u = svc["url"]
+        pu_p = urllib.parse.urlparse(u)
+        h_low = (pu_p.hostname or "").lower()
+        if h_low.startswith(cpanel_util_prefixes):
+            continue
         t = (svc.get("title") or "").strip()
         t_low = t.lower()
         if t_low.startswith(("redirect (", "external redirect", "meta-refresh ->")):
             continue
         if any(stub in t_low for stub in DEFAULT_STUB_TITLES + ("attention required", "just a moment", "not your business", "502 bad gateway")):
             continue
-        if any(k in t_low for k in ("log in", "login", "sign in", "signin", "admin", "hosting", "panel", "auth", "sso")) or (
-            any(k in u.lower() for k in ("login", "admin", "auth", "sso", ":8443")) and sc == 200 and t
-        ):
-            portal_hits.append((u, t, str(svc.get("server") or "")))
-            log_fn(f"  [AUTH-PORTAL] Kirish darvozasi tasniflandi: {u} ('{t}')")
+        title_is_auth = any(k in t_low for k in ("log in", "login", "sign in", "signin", "admin", "hosting", "panel", "auth", "sso"))
+        url_is_auth = (
+            any(k in u.lower() for k in ("login", "admin", "auth", "sso", ":8443"))
+            and sc == 200
+            and bool(t)
+            and t_low not in spa_placeholder_titles
+        )
+        if title_is_auth or url_is_auth:
+            h_key = f"{h_low}:{pu_p.port}" if pu_p.port and pu_p.port not in (80, 443) else (h_low or u.lower())
+            prev_p = portal_by_host.get(h_key)
+            if prev_p is None or (u.lower().startswith("https://") and not prev_p[0].lower().startswith("https://")):
+                portal_by_host[h_key] = (u, t, str(svc.get("server") or ""))
+                log_fn(f"  [AUTH-PORTAL] Kirish darvozasi tasniflandi: {u} ('{t}')")
+    portal_hits = list(portal_by_host.values())
     if len(portal_hits) == 1:
         u0, t0, s0 = portal_hits[0]
         db.upsert_finding(

@@ -300,8 +300,10 @@ func (p *liveProxyServer) dialSafeUpstream(ctx context.Context, addr string) (ne
 	if rErr != nil || len(ips) == 0 {
 		return nil, errors.New("dns resolution failed")
 	}
+	hLow := strings.ToLower(cleanH)
+	isExplicitLocalhost := hLow == "localhost" || strings.HasSuffix(hLow, ".localhost")
 	for _, ipa := range ips {
-		if p.isBlockedIP(ipa.IP, port) {
+		if (!isExplicitLocalhost && ipa.IP.IsLoopback()) || p.isBlockedIP(ipa.IP, port) {
 			return nil, errors.New("dns rebinding to loopback/metadata blocked")
 		}
 	}
