@@ -209,6 +209,8 @@ func isAuthzErrorEnvelopeGo(body string) bool {
 	for _, m := range []string{
 		`"unauthorized"`, `"unauthenticated"`, `"forbidden"`, `"access denied"`,
 		`"permission denied"`, `"not authorized"`, `"login required"`, `"invalid token"`, `"not found"`,
+		"credentials were not provided", "authentication required", "not authenticated",
+		"must be logged in", "session expired", "token is invalid", "sign in to continue",
 	} {
 		if strings.Contains(low, m) {
 			return true
@@ -468,11 +470,7 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
 		ForceAttemptHTTP2: true,
 	}
-	if pRaw := strings.TrimSpace(req.ProxyURL); pRaw != "" {
-		if pu, pErr := url.Parse(pRaw); pErr == nil && pu.Host != "" {
-			tr.Proxy = http.ProxyURL(pu)
-		}
-	}
+	configureTransportProxyFailClosedGo(tr, req.ProxyURL)
 	cli := &http.Client{
 		Transport: tr,
 		Timeout:   time.Duration(tMs) * time.Millisecond,
@@ -485,16 +483,16 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 		method = "GET"
 	}
 
-	sendRole := func(roleAuth string) (int, string) {
+	sendTarget := func(targetU string, mVerb string, roleAuth string, withBody bool) (int, string) {
 		var rdr io.Reader
-		if len(req.Body) > 0 {
+		if withBody && len(req.Body) > 0 {
 			rdr = bytes.NewReader([]byte(req.Body))
 		}
-		hr, rErr := http.NewRequest(method, uParsed.String(), rdr)
+		hr, rErr := http.NewRequest(mVerb, targetU, rdr)
 		if rErr != nil {
 			return 0, ""
 		}
-		if len(req.Body) > 0 {
+		if withBody && len(req.Body) > 0 {
 			hr.ContentLength = int64(len(req.Body))
 		}
 		hr.Header.Set("User-Agent", "SPECTRE-BOLA-Matrix/10.1")
@@ -521,11 +519,55 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 		return resp.StatusCode, string(b)
 	}
 
-	stA1, bodyA1 := sendRole(req.AuthA)
-	_, bodyA2 := sendRole(req.AuthA)
-	stB, bodyB := sendRole(req.AuthB)
-	stAnon, bodyAnon := sendRole("")
-	jit := absIntGo(len(bodyA1) - len(bodyA2))
+	sendRole := func(roleAuth string) (int, string) {
+		return sendTarget(uParsed.String(), method, roleAuth, true)
+	}
+	snip := func(s string) string {
+		t := strings.TrimSpace(s)
+		if len(t) > 220 {
+			return t[:220] + "..."
+		}
+		return t
+	}
+
+	hasAuthA := strings.TrimSpace(req.AuthA) != ""
+	var stA1, stB, stAnon, jit int
+	var bodyA1, bodyB, bodyAnon string
+	if hasAuthA {
+		stA1, bodyA1 = sendRole(req.AuthA)
+		_, bodyA2 := sendRole(req.AuthA)
+		jit = absIntGo(len(bodyA1) - len(bodyA2))
+	}
+	if strings.TrimSpace(req.AuthB) != "" {
+		stB, bodyB = sendRole(req.AuthB)
+	}
+	stAnon, bodyAnon = sendRole("")
+
+	if !hasAuthA {
+		var rep strings.Builder
+		fmt.Fprintf(&rep, "=== SPECTRE CROSS-ROLE BOLA / BFLA MATRIX (%s %s) ===\n", method, uParsed.String())
+		fmt.Fprintf(&rep, "  [Role-A (Owner/Admin)] NOT CONFIGURED\n")
+		fmt.Fprintf(&rep, "  [Role-B (Peer/Low)]    HTTP %d | %d B | %s\n", stB, len(bodyB), snip(bodyB))
+		fmt.Fprintf(&rep, "  [Anonymous (No-Auth)]  HTTP %d | %d B | %s\n", stAnon, len(bodyAnon), snip(bodyAnon))
+		rep.WriteString("\n  [SKIPPED: Role-A credential required for differential BOLA/BFLA verification]\n")
+		return &LiveBolaReplayReportGo{ABI: 1000, ReportText: rep.String(), Findings: nil}, nil
+	}
+
+	if stAnon == 200 && len(bodyAnon) > 0 {
+		originRoot := uParsed.Scheme + "://" + uParsed.Host
+		calSt1, calB1 := sendTarget(originRoot+"/.spectre-bola-cal-a91f", "GET", "", false)
+		_, calB2 := sendTarget(originRoot+"/.spectre-bola-cal-b73c", "GET", "", false)
+		if calSt1 == 200 && len(calB1) > 0 {
+			calJit := absIntGo(len(calB1) - len(calB2))
+			calTol := dualBaselineToleranceGo(len(calB1), calJit)
+			calHash := structuralHashWebBfsGo([]byte(calB1))
+			anonHash := structuralHashWebBfsGo([]byte(bodyAnon))
+			if absIntGo(len(calB1)-len(bodyAnon)) <= calTol && calHash != 0 && calHash == anonHash {
+				stAnon = 404
+				bodyAnon = ""
+			}
+		}
+	}
 
 	epPath := uParsed.Path
 	if epPath == "" {
@@ -548,13 +590,6 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 		probe.UserABody = bodyB
 	}
 	hits := EvaluateAccessMatrixGo([]AccessMatrixProbe{probe})
-	snip := func(s string) string {
-		t := strings.TrimSpace(s)
-		if len(t) > 220 {
-			return t[:220] + "..."
-		}
-		return t
-	}
 	var rep strings.Builder
 	fmt.Fprintf(&rep, "=== SPECTRE CROSS-ROLE BOLA / BFLA MATRIX (%s %s) ===\n", method, uParsed.String())
 	fmt.Fprintf(&rep, "  [Role-A (Owner/Admin)] HTTP %d | %d B | Jitter=%d B | %s\n", stA1, len(bodyA1), jit, snip(bodyA1))

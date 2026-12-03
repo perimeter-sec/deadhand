@@ -155,7 +155,13 @@ class RateLimitedHttpEngine:
     def _parse_keys(url_or_host: str) -> tuple[str, str]:
         s = str(url_or_host or "").strip()
         if "://" not in s:
-            h = s.lower().split("/")[0].split(":")[0]
+            raw = s.lower().split("/", 1)[0]
+            if raw.startswith("[") and "]" in raw:
+                h = raw[1 : raw.index("]")]
+                return h, raw
+            if raw.count(":") >= 2:
+                return raw, f"[{raw}]"
+            h = raw.split(":", 1)[0]
             return h, h
         p = urllib.parse.urlparse(s)
         h = (p.hostname or "").lower()

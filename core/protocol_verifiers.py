@@ -97,24 +97,19 @@ def _tcp_exchange(host: str, port: int, payloads: list[bytes], timeout: float = 
     return b"\n".join(chunks).decode("utf-8", errors="ignore")
 
 
-def _probe_enterprise_rpc_and_mgmt(
-    db: Any, http_engine: Any, project_id: int, connect_target: str, target_ip: str, disp_host: str, port: int, connect_port: int | None = None
-) -> int:
-    _ = http_engine
+def _extract_engine_proxy_url(http_engine: Any) -> str:
+    sp = getattr(getattr(http_engine, "session", None), "proxies", None) or {}
+    return str(sp.get("https") or sp.get("http") or "").strip() if isinstance(sp, dict) else ""
+
+
+def _probe_enterprise_rpc_and_mgmt(db: Any, http_engine: Any, project_id: int, connect_target: str, target_ip: str, disp_host: str, port: int, connect_port: int | None = None) -> int:
     from core.native_bridge import fast_go_probe_sockets
-    cp = connect_port or port
-    go_res = fast_go_probe_sockets(connect_target, disp_host, [(port, cp)], timeout_ms=2200)
+    go_res = fast_go_probe_sockets(connect_target, disp_host, [(port, connect_port or port)], timeout_ms=2200, proxy_url=_extract_engine_proxy_url(http_engine))
     return _store_go_socket_items(db, project_id, disp_host, target_ip, "tcp", go_res or [], {})
 
 
-def _probe_middleware_and_infra_v7(
-    db: Any, http_engine: Any, project_id: int, connect_target: str, target_ip: str, disp_host: str, port: int, connect_port: int | None = None
-) -> int:
-    _ = http_engine
-    from core.native_bridge import fast_go_probe_sockets
-    cp = connect_port or port
-    go_res = fast_go_probe_sockets(connect_target, disp_host, [(port, cp)], timeout_ms=2200)
-    return _store_go_socket_items(db, project_id, disp_host, target_ip, "tcp", go_res or [], {})
+def _probe_middleware_and_infra_v7(db: Any, http_engine: Any, project_id: int, connect_target: str, target_ip: str, disp_host: str, port: int, connect_port: int | None = None) -> int:
+    return _probe_enterprise_rpc_and_mgmt(db, http_engine, project_id, connect_target, target_ip, disp_host, port, connect_port=connect_port)
 
 
 def _store_go_socket_items(
@@ -138,7 +133,7 @@ def _store_go_socket_items(
             sfx = "/udp" if proto == "udp" else ""
             db.upsert_finding(
                 project_id,
-                "Agent-2 (Socket-NVT)",
+                "SPECTRE-Socket-NVT",
                 str(item.get("title") or f"[CONFIRMED] Socket Service Exposure ({disp_host}:{p_num}{sfx})"),
                 str(item.get("category") or "Protocol Exposure"),
                 str(item.get("severity") or "High"),
@@ -233,7 +228,7 @@ def run_active_protocol_verifiers(
     for (conn_h, dh), p_list in by_tcp_host.items():
         go_res = fast_go_probe_sockets(conn_h, dh, [(pn, pn) for pn, _ in p_list], timeout_ms=2500, proxy_url=proxy_u)
         if go_res is None:
-            break
+            continue
         ev_map = {pn: ev for pn, ev in p_list}
         total_hits += _store_go_socket_items(db, project_id, dh, conn_h if conn_h != dh else "", "tcp", go_res, ev_map)
 

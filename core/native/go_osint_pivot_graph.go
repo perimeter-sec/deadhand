@@ -52,7 +52,7 @@ func isCdnProtectedNodeGo(n OsintAssetNode) bool {
 			return true
 		}
 	}
-	return true
+	return false
 }
 
 func normalizeEtagSignalGo(raw string) string {

@@ -47,9 +47,8 @@ def compute_project_diff(base_bundle: dict[str, Any], curr_bundle: dict[str, Any
             h = str(pt.get("host") or pt.get("ip") or "").lower()
             p = int(pt.get("port") or 0)
             pr = str(pt.get("protocol") or "tcp").lower()
-            sv = str(pt.get("service") or "")
             if h and p:
-                out.add(f"{h}:{p}/{pr}" + (f" ({sv})" if sv else ""))
+                out.add(f"{h}:{p}/{pr}")
         return out
 
     b_ports = _port_set(base_bundle)

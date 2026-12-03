@@ -187,8 +187,9 @@ def audit_ai_llm_web_surface(
         seen_origins.add(origin)
 
         try:
-            r_base = http_engine.request("GET", f"{origin}/spectre_ai_baseline_9918.json", timeout=(2.0, 2.8), allow_redirects=False)
-            base_json = _safe_json(r_base)
+            r_base1 = http_engine.request("GET", f"{origin}/spectre_ai_baseline_9918.json", timeout=(2.0, 2.8), allow_redirects=False)
+            _ = http_engine.request("GET", f"{origin}/spectre_ai_baseline_7742.json", timeout=(2.0, 2.8), allow_redirects=False)
+            base_json = _safe_json(r_base1)
         except Exception:
             continue
 
@@ -200,7 +201,7 @@ def audit_ai_llm_web_surface(
                 models = [str(m.get("name") or "") for m in j_ol["models"] if isinstance(m, dict) and ("digest" in m or "modified_at" in m)]
                 if models or ("models" in j_ol and len(j_ol) == 1):
                     db.upsert_finding(
-                        project_id, "Agent-2 (AI-Posture)", f"[CONFIRMED] Unauthenticated Ollama LLM Model Registry ({p.netloc})",
+                        project_id, "SPECTRE-AI-Security", f"[CONFIRMED] Unauthenticated Ollama LLM Model Registry ({p.netloc})",
                         "AI / LLM Infrastructure Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
                         "CWE-306", "LLM08:2025 - Excessive Agency / Unauthenticated Runtime", f"{origin}/api/tags",
                         f"GET /api/tags HTTP 200 | Exposed Models ({len(models)}): {', '.join(models[:5]) or 'empty registry'}",
@@ -219,7 +220,7 @@ def audit_ai_llm_web_surface(
                 mids = [str(m.get("id") or "") for m in j_vm["data"] if isinstance(m, dict) and ("owned_by" in m or m.get("object") == "model")]
                 if mids:
                     db.upsert_finding(
-                        project_id, "Agent-2 (AI-Posture)", f"[CONFIRMED] Unauthenticated OpenAI-Compatible LLM Endpoint ({p.netloc})",
+                        project_id, "SPECTRE-AI-Security", f"[CONFIRMED] Unauthenticated OpenAI-Compatible LLM Endpoint ({p.netloc})",
                         "AI / LLM Infrastructure Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
                         "CWE-306", "LLM08:2025 - Unauthenticated Inference Surface", f"{origin}/v1/models",
                         f"GET /v1/models HTTP 200 | Served Models ({len(mids)}): {', '.join(mids[:5])}",
@@ -238,7 +239,7 @@ def audit_ai_llm_web_surface(
             if isinstance(j_qd, dict) and j_qd.get("status") == "ok" and isinstance(j_qd.get("result"), dict) and isinstance(j_qd["result"].get("collections"), list) and j_qd != base_json:
                 cols = [str(c.get("name") or "") for c in j_qd["result"]["collections"] if isinstance(c, dict)]
                 db.upsert_finding(
-                    project_id, "Agent-2 (AI-Posture)", f"[CONFIRMED] Unauthenticated Qdrant RAG Vector Database ({p.netloc})",
+                    project_id, "SPECTRE-AI-Security", f"[CONFIRMED] Unauthenticated Qdrant RAG Vector Database ({p.netloc})",
                     "AI / RAG Vector Store Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
                     "CWE-306", "LLM06:2025 - Sensitive Information Disclosure (RAG)", f"{origin}/collections",
                     f"GET /collections HTTP 200 | Collections ({len(cols)}): {', '.join(cols[:6]) or '0'}",
@@ -253,10 +254,10 @@ def audit_ai_llm_web_surface(
         try:
             r_ch = http_engine.request("GET", f"{origin}/api/v1/collections", timeout=(2.0, 2.8), allow_redirects=False)
             j_ch = _safe_json(r_ch)
-            if isinstance(j_ch, list) and j_ch and all(isinstance(x, dict) and "name" in x and ("dimension" in x or "tenant" in x or "metadata" in x) for x in j_ch[:3]):
+            if isinstance(j_ch, list) and j_ch and j_ch != base_json and all(isinstance(x, dict) and "name" in x and ("dimension" in x or "tenant" in x or "metadata" in x) for x in j_ch[:3]):
                 cols = [str(c.get("name") or "") for c in j_ch[:6]]
                 db.upsert_finding(
-                    project_id, "Agent-2 (AI-Posture)", f"[CONFIRMED] Unauthenticated ChromaDB Vector Store ({p.netloc})",
+                    project_id, "SPECTRE-AI-Security", f"[CONFIRMED] Unauthenticated ChromaDB Vector Store ({p.netloc})",
                     "AI / RAG Vector Store Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
                     "CWE-306", "LLM06:2025 - Sensitive Information Disclosure (RAG)", f"{origin}/api/v1/collections",
                     f"GET /api/v1/collections HTTP 200 | Collections: {', '.join(cols)}",
@@ -274,7 +275,7 @@ def audit_ai_llm_web_surface(
             if isinstance(j_ray, dict) and "ray_version" in j_ray and ("python_version" in j_ray or "version" in j_ray) and j_ray != base_json:
                 rv = str(j_ray.get("ray_version") or "")
                 db.upsert_finding(
-                    project_id, "Agent-2 (AI-Posture)", f"[CONFIRMED] Unauthenticated Ray Distributed AI Cluster API ({p.netloc})",
+                    project_id, "SPECTRE-AI-Security", f"[CONFIRMED] Unauthenticated Ray Distributed AI Cluster API ({p.netloc})",
                     "AI / Compute Cluster Exposure", "Critical", 9.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
                     "CWE-306", "LLM08:2025 - Unauthenticated Compute Cluster", f"{origin}/api/version",
                     f"GET /api/version HTTP 200 | ray_version={rv}",
@@ -294,7 +295,7 @@ def audit_ai_llm_web_surface(
             if isinstance(tools, list) and tools and all(isinstance(t, dict) and "name" in t for t in tools[:3]):
                 tnames = [str(t.get("name") or "") for t in tools[:6]]
                 db.upsert_finding(
-                    project_id, "Agent-2 (AI-Posture)", f"[CONFIRMED] Unauthenticated MCP (Model Context Protocol) Tool Server ({p.netloc})",
+                    project_id, "SPECTRE-AI-Security", f"[CONFIRMED] Unauthenticated MCP (Model Context Protocol) Tool Server ({p.netloc})",
                     "AI Agentic / MCP Exposure", "Critical", 9.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
                     "CWE-306", "LLM08:2025 - Excessive Agency (Unauthenticated MCP)", f"{origin}/mcp",
                     f"JSON-RPC tools/list returned {len(tools)} agentic tools: {', '.join(tnames)}",
@@ -353,13 +354,13 @@ def audit_ai_code_and_mcp_configs(db: Any, project_id: int, code_paths: list[str
                         seen_keys.add(tok)
                         masked = f"{tok[:10]}...{tok[-4:]}"
                         db.upsert_finding(
-                            project_id, "Agent-2 (AI-Posture)", f"Hardcoded {label} in Source/Config ({fp.name})",
+                            project_id, "SPECTRE-AI-Security", f"Hardcoded {label} in Source/Config ({fp.name})",
                             "AI Credential Exposure", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
                             "CWE-798", "LLM06:2025 - Sensitive Information Disclosure", str(fp),
                             f"Matched {label}: {masked}",
                             f"`{fp.name}` faylida ochiq AI provayder API kaliti saqlangan.",
                             "API kalitni darhol bekor qiling (revoke) va Vault / KMS muhit o'zgaruvchisiga o'tkazing.",
-                            confidence=QoD.STATIC_SAST,
+                            confidence=QoD.HEADER_CONFIG,
                         )
                         hits += 1
             rel_parts_l = [pt.lower() for pt in fp.parts]

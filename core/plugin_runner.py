@@ -82,10 +82,13 @@ class ScanContextKB:
             return item in self._facts.get(category, set())
 
     def matches_key_expr(self, expr: str) -> bool:
-        """Evaluates plain KB keys (`Services/www`) or regex predicates (`Tech/detected=nginx|apache`)."""
+        """Evaluates plain KB keys (`Services/www`), negations (`!Host/waf`), or regex predicates (`Tech/detected=nginx|apache`)."""
         raw = str(expr or "").strip()
         if not raw:
             return False
+        if raw.startswith("!"):
+            inner = raw[1:].strip()
+            return (not self.matches_key_expr(inner)) if inner else False
         with self._lock:
             if "=" not in raw:
                 return self.has_fact(raw)

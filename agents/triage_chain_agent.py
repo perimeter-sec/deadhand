@@ -43,6 +43,8 @@ class TriageAndChainSuperAgent:
         if not proj:
             log_fn("[ERR] Loyiha topilmadi.")
             return
+        if hasattr(self.db, "clear_project_bug_chains"):
+            self.db.clear_project_bug_chains(project_id)
         domains = bundle.get("domains", [])
         ports = bundle.get("ports", [])
         http_svcs = bundle.get("http_services", [])
@@ -72,15 +74,30 @@ class TriageAndChainSuperAgent:
                 qod_num,
                 distro_hint,
             )
-            if t_gate.get("verdict") == "REFUTED" and "[CONFIRMED]" not in title_s and "Confirmed-PoC" not in conf_val:
+            verdict_s = str(t_gate.get("verdict") or "VERIFIED")
+            reason_s = str(t_gate.get("reason") or "")
+            hard_decoy_or_san = reason_s in ("G1_STUB_OR_INFO_NOISE", "G2_DECOY_OR_DEFAULT_STUB", "G3_TEST_FIXTURE_PATH", "G4_SANITIZER_PRESENT")
+            if verdict_s in ("REFUTED_FALSE_POSITIVE", "REFUTED") and (
+                hard_decoy_or_san or ("[CONFIRMED]" not in title_s and "Confirmed-PoC" not in conf_val)
+            ):
                 self.db.update_finding_triage(int(f["id"]), "False-Positive")
                 continue
             active_findings.append(f)
-            if "[CONFIRMED]" in title_s or "Confirmed-PoC" in conf_val:
+            if verdict_s in ("DOWNGRADED_BACKPORT", "DOWNGRADED_QOD"):
+                adj_q = int(t_gate.get("adjusted_qod") or 60)
+                new_conf = f"Manual-Review (QoD: {adj_q}% [OS Distro Backport Possible])"
+                if hasattr(self.db, "update_finding_triage_and_confidence"):
+                    self.db.update_finding_triage_and_confidence(int(f["id"]), "Manual-Review", new_conf)
+                else:
+                    self.db.update_finding_triage(int(f["id"]), "Manual-Review")
+                f["triage_status"] = "Manual-Review"
+                f["confidence"] = new_conf
+                manual_count += 1
+            elif "[CONFIRMED]" in title_s or "Confirmed-PoC" in conf_val:
                 if f.get("triage_status") != "Verified":
                     self.db.update_finding_triage(int(f["id"]), "Verified")
                 verified_count += 1
-            elif "Manual-Review" in conf_val or t_gate.get("verdict") == "DOWNGRADED_QOD":
+            elif "Manual-Review" in conf_val:
                 manual_count += 1
             else:
                 verified_count += 1
@@ -334,9 +351,17 @@ class TriageAndChainSuperAgent:
                     if self._extract_asset_host(f.get("asset", ""), known_hosts, ip_to_host) == host
                 ) else 0
                 has_k8s_h = 1 if any(
-                    "kubernetes" in str(f.get("title") or "").lower() or "k8s" in str(f.get("title") or "").lower()
+                    ("kubernetes" in str(f.get("title") or "").lower() or "k8s" in str(f.get("title") or "").lower())
+                    and self._extract_asset_host(f.get("asset", ""), known_hosts, ip_to_host) in (host, pt_host)
                     for f in findings
                 ) else 0
+                has_sast_h = 1 if (sast_sinks and (host == pt_host or bool(g["api_routes"]))) else 0
+                epss_vals: list[float] = []
+                for c_it in g["cves"]:
+                    m_ep = re.search(r"\[EPSS:\s*(\d+(?:\.\d+)?)%\]", str(c_it.get("evidence") or ""))
+                    if m_ep:
+                        epss_vals.append(float(m_ep.group(1)))
+                epss_pct = max(epss_vals) if epss_vals else (25.0 if max_cv > 0.0 else 0.0)
                 hl_cj = host.lower()
                 acr_val = 9 if (
                     hl_cj.startswith(("auth.", "sso.", "id.", "iam.", "pay.", "payment.", "billing.", "vault.", "admin.", "db."))
@@ -344,9 +369,9 @@ class TriageAndChainSuperAgent:
                     or has_cloud_h
                 ) else (8 if g["bola_authz"] else 5)
                 tsv_row = (
-                    f"{host}\t{max_cv:.1f}\t{has_kev}\t50.0\t"
+                    f"{host}\t{max_cv:.1f}\t{has_kev}\t{epss_pct:.1f}\t"
                     f"{1 if g['bola_authz'] else 0}\t{1 if (g['cors'] or g['weak_cookies']) else 0}\t"
-                    f"{1 if g['xss_sinks'] else 0}\t{has_cloud_h}\t{has_k8s_h}\t{1 if sast_sinks else 0}\t{1 if g['data_stores'] else 0}\t{acr_val}\n"
+                    f"{1 if g['xss_sinks'] else 0}\t{has_cloud_h}\t{has_k8s_h}\t{has_sast_h}\t{1 if g['data_stores'] else 0}\t{acr_val}\n"
                 )
                 scored = fast_rust_score_attack_graph(tsv_row)
                 if scored and int(scored[0].get("hop_count") or 0) >= 3 and int(scored[0].get("score") or 0) >= 88:
@@ -498,8 +523,16 @@ class TriageAndChainSuperAgent:
                 ic0.get("remediation", "Boshqaruv va diagnostika portlarini tashqi tarmoqdan Firewall orqali yoping."),
             )
 
-        cicd_finds = [f for f in findings if str(f.get("agent", "")) == "Agent-2 (CICD-Auditor)"]
-        iac_sca_finds = [f for f in findings if str(f.get("agent", "")) in ("Agent-2 (IaC-Auditor)", "Agent-2 (SCA-Engine)")]
+        cicd_finds = [
+            f for f in findings
+            if str(f.get("agent", "")) in ("SPECTRE-CICD", "Agent-2 (CICD-Auditor)")
+            or "ci/cd" in str(f.get("category", "")).lower()
+        ]
+        iac_sca_finds = [
+            f for f in findings
+            if str(f.get("agent", "")) in ("SPECTRE-IaC", "SPECTRE-SCA", "Agent-2 (IaC-Auditor)", "Agent-2 (SCA-Engine)")
+            or any(k in str(f.get("category", "")).lower() for k in ("iac", "container", "sca"))
+        ]
         if cicd_finds and iac_sca_finds:
             cf0, isf0 = cicd_finds[0], iac_sca_finds[0]
             self.db.upsert_bug_chain(
@@ -513,7 +546,11 @@ class TriageAndChainSuperAgent:
                 f"{cf0.get('remediation', '')} {isf0.get('remediation', '')}".strip(),
             )
 
-        ai_finds = [f for f in findings if str(f.get("agent", "")) == "Agent-2 (AI-Posture)"]
+        ai_finds = [
+            f for f in findings
+            if str(f.get("agent", "")) in ("SPECTRE-AI-Security", "Agent-2 (AI-Posture)")
+            or any(k in str(f.get("category", "")).lower() for k in ("ai /", "llm", "mcp", "rag"))
+        ]
         if ai_finds and (all_api_eps or iac_sca_finds):
             af0 = ai_finds[0]
             rhs_lbl = iac_sca_finds[0]["title"] if iac_sca_finds else f"API Surface ({all_api_eps[0]})"

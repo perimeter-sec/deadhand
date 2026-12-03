@@ -158,7 +158,11 @@ class ScopeGuard:
             if "@" in path_stripped:
                 return ""
             if path_stripped.startswith("[") and "]" in path_stripped:
-                host = path_stripped[1 : path_stripped.index("]")]
+                end_b = path_stripped.index("]")
+                rem_b = path_stripped[end_b + 1 :]
+                if rem_b and not (rem_b.startswith(":") and rem_b[1:].isdigit() and 1 <= int(rem_b[1:]) <= 65535):
+                    return ""
+                host = path_stripped[1:end_b]
             elif path_stripped.count(":") >= 2:
                 host = path_stripped
             else:
@@ -198,8 +202,10 @@ class ScopeGuard:
             parent = tail.split(".", 1)[1]
             if parent in wildcard_bases:
                 return True
-            from core.native_bridge import fast_go_lookup_psl
-            return fast_go_lookup_psl(tail)
+            if not normal_psl:
+                from core.native_bridge import fast_go_lookup_psl
+                return fast_go_lookup_psl(tail)
+            return False
         except Exception:
             return False
 

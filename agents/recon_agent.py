@@ -538,8 +538,14 @@ class ReconSuperAgent:
         for d in domains:
             ip = d.get("ip", "").strip()
             cdn_val = str(d.get("cdn_waf", "")).lower()
-            if ip and not ip.startswith(cf_prefixes) and not any(c in cdn_val for c in cdn_names):
-                ip_to_hosts.setdefault(ip, []).append(d["domain"])
+            if not ip or ip.startswith(cf_prefixes) or any(c in cdn_val for c in cdn_names):
+                continue
+            try:
+                if not ipaddress.ip_address(ip).is_global:
+                    continue
+            except ValueError:
+                continue
+            ip_to_hosts.setdefault(ip, []).append(d["domain"])
 
         if not ip_to_hosts:
             return
@@ -616,55 +622,84 @@ class ReconSuperAgent:
             with self._cache_lock:
                 mapped_ip = self._host_to_ip.get(host.lower(), "")
         origin_ip_hint = host if host_kind == "ip" else mapped_ip
-        try:
-            ctx = ssl.create_default_context()
-            if not sni_val:
-                ctx.check_hostname = False
-            with socket.create_connection((host, port_num), timeout=5) as sock:
-                with ctx.wrap_socket(sock, server_hostname=sni_val) as ssock:
-                    cert = ssock.getpeercert()
-                    tls_info["version"] = ssock.version()
-                    tls_info["cipher"] = ssock.cipher()[0] if ssock.cipher() else ""
-                    tls_info["notAfter"] = cert.get("notAfter", "")
-                    issuer_dict = {k: v for tup in cert.get("issuer", ()) for k, v in tup}
-                    tls_info["issuer"] = issuer_dict.get("organizationName") or issuer_dict.get("commonName") or ""
-                    sans = [v for k, v in cert.get("subjectAltName", []) if k == "DNS"]
-        except ssl.SSLCertVerificationError:
+        sess_px = getattr(self.session, "proxies", None) or {}
+        proxy_u = str(sess_px.get("https") or sess_px.get("http") or "").strip() if isinstance(sess_px, dict) else ""
+        dial_host = origin_ip_hint or host
+        if proxy_u:
             try:
                 from core.native_bridge import fast_go_recon_dns
-                go_dial = f"{ScopeGuard.format_url_host(mapped_ip or host)}:{port_num}"
+                go_dial = f"{ScopeGuard.format_url_host(dial_host)}:{port_num}"
                 go_tls = fast_go_recon_dns(
                     {
                         "apex_domain": "",
                         "known_ips": [go_dial],
                         "sni_host": sni_val or "",
+                        "proxy_url": proxy_u,
                         "enable_tls_inspect": True,
-                        "timeout_ms": 1800,
+                        "timeout_ms": 2200,
                     },
-                    timeout_s=5.0,
+                    timeout_s=6.0,
                 )
                 for nd_t in go_tls.get("resolved_domains") or []:
                     tc = nd_t.get("tls_cert") or {}
                     if tc:
-                        tls_info["version"] = tls_info.get("version") or "TLS (Self-Signed/Unverified)"
+                        tls_info["version"] = "TLS (Proxy-Inspected)"
                         tls_info["issuer"] = tc.get("issuer_cn", "")
                         tls_info["notAfter"] = tc.get("not_after", "")
                         sans = list(tc.get("sans") or [])
                         break
             except Exception:
-                pass
+                return tls_info
+        else:
             try:
-                ctx_u = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-                ctx_u.check_hostname = False
-                ctx_u.verify_mode = ssl.CERT_NONE
-                with socket.create_connection((host, port_num), timeout=5) as sock:
-                    with ctx_u.wrap_socket(sock, server_hostname=sni_val) as ssock:
-                        tls_info["version"] = ssock.version() or tls_info.get("version", "")
+                ctx = ssl.create_default_context()
+                if not sni_val:
+                    ctx.check_hostname = False
+                with socket.create_connection((dial_host, port_num), timeout=5) as sock:
+                    with ctx.wrap_socket(sock, server_hostname=sni_val) as ssock:
+                        cert = ssock.getpeercert()
+                        tls_info["version"] = ssock.version()
                         tls_info["cipher"] = ssock.cipher()[0] if ssock.cipher() else ""
+                        tls_info["notAfter"] = cert.get("notAfter", "")
+                        issuer_dict = {k: v for tup in cert.get("issuer", ()) for k, v in tup}
+                        tls_info["issuer"] = issuer_dict.get("organizationName") or issuer_dict.get("commonName") or ""
+                        sans = [v for k, v in cert.get("subjectAltName", []) if k == "DNS"]
+            except ssl.SSLCertVerificationError:
+                try:
+                    from core.native_bridge import fast_go_recon_dns
+                    go_dial = f"{ScopeGuard.format_url_host(dial_host)}:{port_num}"
+                    go_tls = fast_go_recon_dns(
+                        {
+                            "apex_domain": "",
+                            "known_ips": [go_dial],
+                            "sni_host": sni_val or "",
+                            "enable_tls_inspect": True,
+                            "timeout_ms": 1800,
+                        },
+                        timeout_s=5.0,
+                    )
+                    for nd_t in go_tls.get("resolved_domains") or []:
+                        tc = nd_t.get("tls_cert") or {}
+                        if tc:
+                            tls_info["version"] = tls_info.get("version") or "TLS (Self-Signed/Unverified)"
+                            tls_info["issuer"] = tc.get("issuer_cn", "")
+                            tls_info["notAfter"] = tc.get("not_after", "")
+                            sans = list(tc.get("sans") or [])
+                            break
+                except Exception:
+                    pass
+                try:
+                    ctx_u = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                    ctx_u.check_hostname = False
+                    ctx_u.verify_mode = ssl.CERT_NONE
+                    with socket.create_connection((dial_host, port_num), timeout=5) as sock:
+                        with ctx_u.wrap_socket(sock, server_hostname=sni_val) as ssock:
+                            tls_info["version"] = ssock.version() or tls_info.get("version", "")
+                            tls_info["cipher"] = ssock.cipher()[0] if ssock.cipher() else ""
+                except Exception:
+                    pass
             except Exception:
-                pass
-        except Exception:
-            return tls_info
+                return tls_info
 
         if tls_info.get("version"):
             tls_info["san_count"] = len(sans)
@@ -1226,7 +1261,8 @@ class ReconSuperAgent:
             if gju not in live_js_list:
                 live_js_list.append(gju)
 
-        if domain not in ("127.0.0.1", "localhost") and not domain.endswith(".local"):
+        d_cls = ScopeGuard.classify_target(domain)
+        if d_cls.get("kind") == "domain" and not bool(d_cls.get("is_private")):
             wb_url = f"https://web.archive.org/cdx/search/cdx?url={urllib.parse.quote(domain, safe='')}/*&output=json&fl=original&collapse=urlkey&limit=60"
             try:
                 r = self.osint_session.get(wb_url, timeout=6)
@@ -1370,8 +1406,8 @@ class ReconSuperAgent:
         _prog(0.05, "Scope va nishon tekshirilmoqda...")
         scope = ScopeGuard(proj["in_scope"], proj["out_of_scope"])
         self._active_scope = scope
-        if getattr(self.session, "proxies", None):
-            self.osint_session.proxies = dict(self.session.proxies)
+        self.osint_session.proxies = dict(getattr(self.session, "proxies", None) or {})
+        has_proxy_recon = bool(getattr(self.session, "proxies", None))
         raw_primary = (proj.get("primary_target") or "").strip()
         target_info = ScopeGuard.classify_target(raw_primary)
         target_kind = str(target_info.get("kind") or "domain")
@@ -1444,7 +1480,7 @@ class ReconSuperAgent:
                 is_ip_target = True
             except ValueError:
                 pass
-        if not is_ip_target and not is_private_target:
+        if not is_ip_target and not is_private_target and not has_proxy_recon:
             sys_resolved = False
             for h_chk in dict.fromkeys([primary_host, apex_domain]):
                 try:
@@ -1531,7 +1567,7 @@ class ReconSuperAgent:
                 run_plugin_safely(self.db, project_id, "r1_vhost_hunter", surface_prober.hunt_virtual_hosts, self.db, self.session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
                 run_plugin_safely(self.db, project_id, "r1_ipv6_dual_stack", runtime_and_network.resolve_and_probe_ipv6_dual_stack, self.db, self.session, project_id, apex_domain, primary_host, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             has_cpp_udp = any(pt.get("source") == "cpp_udp_v10" for pt in self.db.get_project_bundle(project_id).get("ports", []))
-            if not has_cpp_udp:
+            if not has_cpp_udp and not has_proxy_recon:
                 run_plugin_safely(self.db, project_id, "r1_udp_prober", runtime_and_network.probe_udp_services_safe, self.db, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
 
 
@@ -1663,7 +1699,8 @@ class ReconSuperAgent:
 
                 # Phase B: Deep Inspection on top-priority unique live web services (with Smart Clone Deduplication & Tarpit Circuit-Breaker)
                 from core.models import get_scan_profile
-                prof_cfg = get_scan_profile("deep_web_dast" if recon_mode == "web_js" else ("internal_lan" if recon_mode == "ports" else "external_easm"))
+                stored_p = str(proj.get("scan_profile") or "").strip().lower()
+                prof_cfg = get_scan_profile(stored_p or ("deep_web_dast" if recon_mode == "web_js" else ("internal_lan" if recon_mode == "ports" else "external_easm")))
                 max_deep_cap = int(prof_cfg.get("max_deep_hosts") or 16)
                 live_sorted = sorted(probe_results.keys(), key=lambda x: (-_dom_priority(x), x))
                 deep_scanned_count = 0
@@ -1683,7 +1720,8 @@ class ReconSuperAgent:
                         log_fn(f"  [Firewall-Circuit-Breaker] {dom} ({cb_ip_origin}) origin avvalgi bosqichda tarpit/ban qilingan — ortiqcha kutish o'tkazib yuborildi.")
                         continue
                     try:
-                        self._raw_session_get(url, timeout=(2.5, 3.5), verify=False, allow_redirects=False)
+                        r_alive = self._raw_session_get(url, timeout=(2.5, 3.5), verify=False, allow_redirects=False, stream=True)
+                        r_alive.close()
                     except requests.exceptions.RequestException:
                         with self._cache_lock:
                             self._dead_hosts.add(cb_origin)
@@ -1799,6 +1837,8 @@ class ReconSuperAgent:
         if not proj:
             return
         scope = ScopeGuard(proj["in_scope"], proj["out_of_scope"])
+        self._active_scope = scope
+        self.osint_session.proxies = dict(getattr(self.session, "proxies", None) or {})
         t_info = ScopeGuard.classify_target(target_host)
         target_host = t_info.get("host") or ScopeGuard.extract_host(target_host)
         explicit_port = t_info.get("explicit_port") or t_info.get("port")

@@ -3,7 +3,6 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PKG_DIR="$(mktemp -d -t spectre_deb_build.XXXXXX)"
-trap 'rm -rf "${PKG_DIR}"' EXIT
 DIST_DIR="${ROOT_DIR}/dist"
 
 mkdir -p "${PKG_DIR}/DEBIAN"
@@ -28,8 +27,8 @@ Maintainer: AmaQi701 <67887617+AmaQi701@users.noreply.github.com>
 Homepage: https://github.com/AmaQi701/spectre-recon
 Description: SPECTRE Polyglot C++17/Rust/Go/Python ASM & Offline Threat Intelligence Studio
  Native Linux WebKit2/GTK3 & Headless CLI platform with C++17, Rust FFI & Go Goroutine kernels (ABI 1000),
- 2000 declarative NVTs, 253k+ Offline Threat Intel DB (CISA KEV, OSV, IEEE OUI, PSL, Favicon MMH3),
- 402k+ MIT SecLists discovery wordlists, 50 socket verifiers, 6-lang SAST, and 7-Framework Compliance.
+ 2011 declarative NVTs, 314k+ Offline Threat Intel DB (CISA KEV, EPSS, OSV, IEEE OUI, PSL, Favicon MMH3),
+ 402k+ MIT SecLists discovery wordlists, 64 socket verifiers, 6-lang SAST, and 7-Framework Compliance.
 EOF
 
 g++ -O3 -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong -std=c++17 -shared -fPIC -pthread "${ROOT_DIR}"/core/native/*.cpp -o "${ROOT_DIR}/core/native/libspectre_accel.so" -lssl -lcrypto
@@ -39,7 +38,7 @@ if [ -z "${RUSTC_BIN}" ] && [ -x "${HOME}/.cargo/bin/rustc" ]; then
     RUSTC_BIN="${HOME}/.cargo/bin/rustc"
 fi
 [ -n "${RUSTC_BIN}" ]
-"${RUSTC_BIN}" -C opt-level=3 -C strip=debuginfo --crate-type cdylib "${ROOT_DIR}/core/native/spectre_rust_core.rs" -o "${ROOT_DIR}/core/native/libspectre_rust_core.so"
+"${RUSTC_BIN}" --edition=2021 -C opt-level=3 -C strip=debuginfo --crate-type cdylib "${ROOT_DIR}/core/native/spectre_rust_core.rs" -o "${ROOT_DIR}/core/native/libspectre_rust_core.so"
 
 GO_BIN="$(command -v go || true)"
 [ -n "${GO_BIN}" ]
@@ -47,12 +46,20 @@ GO_BIN="$(command -v go || true)"
 
 python3 "${ROOT_DIR}/spectre_cli.py" --rebuild-intel >/dev/null
 
-cp -r "${ROOT_DIR}/agents" "${ROOT_DIR}/config" "${ROOT_DIR}/core" "${ROOT_DIR}/intel" "${ROOT_DIR}/plugins" "${ROOT_DIR}/ui" "${ROOT_DIR}/LICENSE" "${ROOT_DIR}/THIRD_PARTY_LICENSES.md" "${ROOT_DIR}/apex_gtk_app.py" "${ROOT_DIR}/spectre_cli.py" "${ROOT_DIR}/launch_apex.sh" "${PKG_DIR}/opt/apex-asm-studio/"
-find "${PKG_DIR}/opt/apex-asm-studio" -name "__pycache__" -exec rm -rf {} +
+python3 - "${ROOT_DIR}" "${PKG_DIR}/opt/apex-asm-studio" << 'PYEOF'
+import pathlib, shutil, sys
+src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+ign = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".libspectre*")
+for sub in ("agents", "config", "core", "intel", "plugins", "ui"):
+    shutil.copytree(src / sub, dst / sub, ignore=ign, dirs_exist_ok=True)
+for fn in ("LICENSE", "THIRD_PARTY_LICENSES.md", "apex_gtk_app.py", "spectre_cli.py", "launch_apex.sh"):
+    shutil.copy2(src / fn, dst / fn)
+PYEOF
+
 find "${PKG_DIR}/opt/apex-asm-studio" -type d -exec chmod 755 {} +
 find "${PKG_DIR}/opt/apex-asm-studio" -type f -exec chmod 644 {} +
 mkdir -p "${PKG_DIR}/opt/apex-asm-studio/workspaces" "${PKG_DIR}/opt/apex-asm-studio/reports"
-chmod 755 "${PKG_DIR}/opt/apex-asm-studio/launch_apex.sh" "${PKG_DIR}/opt/apex-asm-studio/apex_gtk_app.py" "${PKG_DIR}/opt/apex-asm-studio/spectre_cli.py" "${PKG_DIR}/opt/apex-asm-studio/core/native/spectre-intel-indexer"
+chmod 755 "${PKG_DIR}/opt/apex-asm-studio/launch_apex.sh" "${PKG_DIR}/opt/apex-asm-studio/apex_gtk_app.py" "${PKG_DIR}/opt/apex-asm-studio/spectre_cli.py" "${PKG_DIR}/opt/apex-asm-studio/core/native/spectre-intel-indexer" "${PKG_DIR}/opt/apex-asm-studio/core/native/libspectre_accel.so" "${PKG_DIR}/opt/apex-asm-studio/core/native/libspectre_rust_core.so"
 
 mkdir -p "${PKG_DIR}/usr/bin"
 ln -sf /opt/apex-asm-studio/launch_apex.sh "${PKG_DIR}/usr/bin/spectre"
@@ -68,7 +75,7 @@ Version=1.0
 Type=Application
 Name=SPECTRE Recon Studio
 GenericName=Cyber-Recon & Attack Surface Studio
-Comment=SPECTRE v10.1.0 Polyglot Rust/Go/C++17/Python ASM, Live Proxy (:8088), 253k+ Offline Threat Intel Pack, 2000-NVT & 7-Framework Studio
+Comment=SPECTRE v10.1.0 Polyglot Rust/Go/C++17/Python ASM, Live Proxy (:8088), 314k+ Offline Threat Intel Pack, 2011-NVT & 7-Framework Studio
 Exec=/bin/bash /opt/apex-asm-studio/launch_apex.sh
 Path=/opt/apex-asm-studio
 Icon=/opt/apex-asm-studio/ui/apex-icon.svg

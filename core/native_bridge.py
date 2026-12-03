@@ -1559,7 +1559,7 @@ def fast_go_run_active_dast(req_payload: dict, timeout_s: float = 28.0) -> dict:
             })
         elif verdict.startswith("JS_"):
             findings.append({
-                "agent": "Agent-2 (Differential-Verifier)",
+                "agent": "SPECTRE-Web",
                 "title": f"[CONFIRMED] Parameter Reflection Inside Inline Script ({host_k}: '{p_name}')",
                 "category": "Script Context Reflection",
                 "severity": "Medium", "cvss": 6.1,
@@ -1573,7 +1573,7 @@ def fast_go_run_active_dast(req_payload: dict, timeout_s: float = 28.0) -> dict:
             })
         else:
             findings.append({
-                "agent": "Agent-2 (Differential-Verifier)",
+                "agent": "SPECTRE-Web",
                 "title": f"[CONFIRMED] Unencoded HTML Output Reflection via '{p_name}' Parameter ({host_k})",
                 "category": "Output Encoding / XSS Verification",
                 "severity": "High", "cvss": 7.2,
@@ -1717,7 +1717,7 @@ def _format_rust_authz_hit(hit: dict, full_url: str) -> dict | None:
     qod = int(hit.get("qod") or 95)
     if cls == "HORIZONTAL_BOLA":
         return {
-            "agent": "Agent-2 (BOLA-Matrix)",
+            "agent": "SPECTRE-Schema",
             "title": f"[CONFIRMED] Cross-Role BOLA / IDOR Data Exposure ({full_url})",
             "category": "Broken Object Level Authorization (BOLA)",
             "severity": "High", "cvss": 8.6,
@@ -1730,7 +1730,7 @@ def _format_rust_authz_hit(hit: dict, full_url: str) -> dict | None:
         }
     if cls == "VERTICAL_BFLA":
         return {
-            "agent": "Agent-2 (Authz-Matrix)",
+            "agent": "SPECTRE-Schema",
             "title": f"[CONFIRMED] Vertical Privilege Escalation / BFLA ({full_url})",
             "category": "Broken Function Level Authorization (BFLA)",
             "severity": "High", "cvss": 8.5,
@@ -1744,7 +1744,7 @@ def _format_rust_authz_hit(hit: dict, full_url: str) -> dict | None:
     if cls == "UNAUTHENTICATED_PRIVILEGED_BYPASS":
         sev = str(hit.get("severity") or "High")
         return {
-            "agent": "Agent-2 (Authz-Matrix)",
+            "agent": "SPECTRE-Schema",
             "title": f"[CONFIRMED] Unauthenticated Access to Sensitive API Route ({full_url})",
             "category": "Missing Function-Level Access Control",
             "severity": sev, "cvss": 9.1 if sev == "Critical" else 8.2,
@@ -1786,7 +1786,7 @@ def _format_rust_jwt_oidc_hit(hit: dict) -> dict | None:
         }
     if rule:
         return {
-            "agent": "Agent-2 (JWT-Crypto)",
+            "agent": "SPECTRE-Schema",
             "title": f"[CONFIRMED] JWT Cryptographic / Header Posture Issue ({rule})",
             "category": "JWT & Token Security",
             "severity": sev, "cvss": cvss_map.get(sev, 7.8),
@@ -1979,7 +1979,7 @@ def fast_rust_audit_open_ports(
             if dom and dip:
                 lines.append(f"DOM\t{dom}\t{dip}\t{_b64u_col(d.get('cdn_waf') or '')}")
     for ex_f in existing_findings or []:
-        if isinstance(ex_f, dict) and str(ex_f.get("agent") or "") == "Agent-2 (Socket-NVT)":
+        if isinstance(ex_f, dict) and str(ex_f.get("agent") or "") in ("SPECTRE-Socket-NVT", "Agent-2 (Socket-NVT)"):
             a_raw = str(ex_f.get("asset") or "").strip()
             if a_raw.startswith(("http://", "https://")):
                 pu = _up.urlparse(a_raw)

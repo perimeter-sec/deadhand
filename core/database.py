@@ -233,13 +233,13 @@ class DatabaseManager:
             return int(cur.lastrowid)
 
     def get_projects(self) -> list[dict]:
-        with self._get_conn() as conn:
-            return [dict(r) for r in conn.execute("SELECT * FROM projects ORDER BY id DESC").fetchall()]
+        rconn = self._get_read_conn()
+        return [dict(r) for r in rconn.execute("SELECT * FROM projects ORDER BY id DESC").fetchall()]
 
     def get_project(self, project_id: int) -> dict | None:
-        with self._get_conn() as conn:
-            row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
-            return dict(row) if row else None
+        rconn = self._get_read_conn()
+        row = rconn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        return dict(row) if row else None
 
     def update_project_status(self, project_id: int, status: str):
         with self._lock, self._get_conn() as conn:
@@ -328,9 +328,9 @@ class DatabaseManager:
             )
 
     def get_latest_snapshot(self, project_id: int) -> dict | None:
-        with self._get_conn() as conn:
-            row = conn.execute("SELECT * FROM scan_snapshots WHERE project_id = ? ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
-            return dict(row) if row else None
+        rconn = self._get_read_conn()
+        row = rconn.execute("SELECT * FROM scan_snapshots WHERE project_id = ? ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
+        return dict(row) if row else None
 
 
 
@@ -533,6 +533,7 @@ class DatabaseManager:
             )
 
     def upsert_finding(self, project_id: int, agent: str, title: str, category: str, severity: str, cvss_score: float, cvss_vector: str, cwe: str, owasp: str, asset: str, evidence: str, root_cause: str, remediation: str, confidence: str = "High", triage_status: str = "Verified"):
+        agent = self.normalize_agent_tag(agent, category, asset)
         with self._lock, self._get_conn() as conn:
             conn.execute(
                 """INSERT INTO findings (project_id, agent, title, category, severity, cvss_score, cvss_vector, cwe, owasp, asset, evidence, root_cause, remediation, confidence, triage_status, created_at)
@@ -582,6 +583,48 @@ class DatabaseManager:
         with self._lock, self._get_conn() as conn:
             conn.execute("UPDATE findings SET triage_status = ? WHERE id = ?", (triage_status, int(finding_id)))
 
+    @staticmethod
+    def normalize_agent_tag(agent: str, category: str = "", asset: str = "") -> str:
+        ag = (agent or "").strip()
+        if not ag:
+            return "SPECTRE-Web"
+        if ag.startswith("SPECTRE-") and not ag.startswith("SPECTRE-Agent"):
+            return ag
+        ag_u = ag.upper()
+        cat_u = (category or "").upper()
+        if "CICD" in ag_u or "CI/CD" in cat_u or "WORKFLOW" in cat_u:
+            return "SPECTRE-CICD"
+        if "AI-" in ag_u or "AI " in ag_u or "AI/" in cat_u or "LLM" in cat_u or "MCP" in cat_u:
+            return "SPECTRE-AI-Security"
+        if "IAC" in ag_u or "IAC" in cat_u or "CONTAINER" in cat_u:
+            return "SPECTRE-IaC"
+        if "SCA" in ag_u or "SCA" in cat_u or "SUPPLY" in cat_u:
+            return "SPECTRE-SCA"
+        if "SAST" in ag_u or "SAST" in cat_u:
+            return "SPECTRE-SAST"
+        if "SOCKET" in ag_u or "NETWORKAUDIT" in ag_u or "PROTOCOLAUDIT" in ag_u or "DATABASE" in cat_u or ":22" in (asset or ""):
+            return "SPECTRE-Socket-NVT"
+        if "TLS" in ag_u or "CACHE" in ag_u:
+            return "SPECTRE-Protocol"
+        if "CORS" in ag_u:
+            return "SPECTRE-Origin"
+        if "BOLA" in ag_u or "AUTHZ" in ag_u or "JWT" in ag_u:
+            return "SPECTRE-Schema"
+        if ag.startswith(("Agent-1", "SPECTRE-Agent1")):
+            return "SPECTRE-Recon"
+        return "SPECTRE-Web"
+
+    def clear_project_bug_chains(self, project_id: int) -> None:
+        with self._lock, self._get_conn() as conn:
+            conn.execute("DELETE FROM bug_chains WHERE project_id = ?", (int(project_id),))
+
+    def update_finding_triage_and_confidence(self, finding_id: int, triage_status: str, confidence: str | None = None) -> None:
+        with self._lock, self._get_conn() as conn:
+            if confidence is not None:
+                conn.execute("UPDATE findings SET triage_status = ?, confidence = ? WHERE id = ?", (triage_status, confidence, int(finding_id)))
+            else:
+                conn.execute("UPDATE findings SET triage_status = ? WHERE id = ?", (triage_status, int(finding_id)))
+
     def retriage_and_clean_project(self, project_id: int) -> dict[str, int]:
         removed_findings = 0
         removed_endpoints = 0
@@ -604,14 +647,8 @@ class DatabaseManager:
                     conn.execute("DELETE FROM findings WHERE id = ?", (fid,))
                     removed_findings += 1
                     continue
-                if ag.startswith(("Agent-1", "Agent-2", "Agent-3")):
-                    new_ag = (
-                        "SPECTRE-SAST" if "SAST" in cat or "SAST" in ag else
-                        "SPECTRE-SCA" if "SCA" in cat or "Supply" in cat else
-                        "SPECTRE-IaC" if "IaC" in cat or "Container" in cat else
-                        "SPECTRE-Socket-NVT" if "Socket" in ag or "Database" in cat or ":22" in asset else
-                        "SPECTRE-Web"
-                    )
+                if ag.startswith(("Agent-1", "Agent-2", "Agent-3", "SPECTRE-Agent")):
+                    new_ag = self.normalize_agent_tag(ag, cat, asset)
                     conn.execute("UPDATE findings SET agent = ? WHERE id = ?", (new_ag, fid))
                     normalized_agents += 1
             ep_rows = conn.execute("SELECT id, url FROM endpoints WHERE project_id = ?", (project_id,)).fetchall()
@@ -625,36 +662,37 @@ class DatabaseManager:
 
 
     def get_project_bundle(self, project_id: int) -> dict:
+        rconn = self._get_read_conn()
+        row_dv = rconn.execute("PRAGMA data_version").fetchone()
+        data_ver = int(row_dv[0]) if row_dv else 0
         with self._lock:
-            row_dv = self._conn.execute("PRAGMA data_version").fetchone()
-            data_ver = int(row_dv[0]) if row_dv else 0
             cache_sig = (self._data_rev, data_ver)
             cached = self._bundle_cache.get(project_id)
             if cached is not None and cached[0] == cache_sig:
                 return copy.deepcopy(cached[1])
-            rconn = self._get_read_conn()
-            proj = rconn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
-            domains = [dict(r) for r in rconn.execute("SELECT * FROM domains WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
-            ports = [dict(r) for r in rconn.execute("SELECT * FROM ports WHERE project_id = ? ORDER BY port ASC", (project_id,)).fetchall()]
-            http_svcs = [dict(r) for r in rconn.execute("SELECT * FROM http_services WHERE project_id = ? ORDER BY priority_score DESC, id DESC", (project_id,)).fetchall()]
-            endpoints = [dict(r) for r in rconn.execute("SELECT * FROM endpoints WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
-            js_assets = [dict(r) for r in rconn.execute("SELECT * FROM js_assets WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
-            findings = [dict(r) for r in rconn.execute("SELECT * FROM findings WHERE project_id = ? ORDER BY cvss_score DESC, id DESC", (project_id,)).fetchall()]
-            chains = [dict(r) for r in rconn.execute("SELECT * FROM bug_chains WHERE project_id = ? ORDER BY cvss_score DESC", (project_id,)).fetchall()]
-            logs = [dict(r) for r in rconn.execute("SELECT * FROM task_logs WHERE project_id = ? ORDER BY id DESC LIMIT 250", (project_id,)).fetchall()]
-            res = {
-                "project": dict(proj) if proj else {},
-                "domains": domains,
-                "ports": ports,
-                "http_services": http_svcs,
-                "endpoints": endpoints,
-                "js_assets": js_assets,
-                "findings": findings,
-                "bug_chains": chains,
-                "task_logs": logs,
-            }
+        proj = rconn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        domains = [dict(r) for r in rconn.execute("SELECT * FROM domains WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
+        ports = [dict(r) for r in rconn.execute("SELECT * FROM ports WHERE project_id = ? ORDER BY port ASC", (project_id,)).fetchall()]
+        http_svcs = [dict(r) for r in rconn.execute("SELECT * FROM http_services WHERE project_id = ? ORDER BY priority_score DESC, id DESC", (project_id,)).fetchall()]
+        endpoints = [dict(r) for r in rconn.execute("SELECT * FROM endpoints WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
+        js_assets = [dict(r) for r in rconn.execute("SELECT * FROM js_assets WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
+        findings = [dict(r) for r in rconn.execute("SELECT * FROM findings WHERE project_id = ? ORDER BY cvss_score DESC, id DESC", (project_id,)).fetchall()]
+        chains = [dict(r) for r in rconn.execute("SELECT * FROM bug_chains WHERE project_id = ? ORDER BY cvss_score DESC", (project_id,)).fetchall()]
+        logs = [dict(r) for r in rconn.execute("SELECT * FROM task_logs WHERE project_id = ? ORDER BY id DESC LIMIT 250", (project_id,)).fetchall()]
+        res = {
+            "project": dict(proj) if proj else {},
+            "domains": domains,
+            "ports": ports,
+            "http_services": http_svcs,
+            "endpoints": endpoints,
+            "js_assets": js_assets,
+            "findings": findings,
+            "bug_chains": chains,
+            "task_logs": logs,
+        }
+        with self._lock:
             if len(self._bundle_cache) > 16:
                 self._bundle_cache.clear()
             self._bundle_cache[project_id] = (cache_sig, copy.deepcopy(res))
-            return res
+        return res
 

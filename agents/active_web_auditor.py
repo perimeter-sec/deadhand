@@ -24,12 +24,11 @@ from core.http_engine import fetch_cached_text
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
 _EXT_UNAUTH_SESSION = requests.Session()
-_EXT_UNAUTH_SESSION.headers.update({"User-Agent": "SPECTRE-Public-Registry-Check/9.5"})
+_EXT_UNAUTH_SESSION.headers.update({"User-Agent": "SPECTRE-Public-Registry-Check/10.1"})
 
 
 def _get_unauth_session(session: Any) -> requests.Session:
-    if getattr(session, "proxies", None):
-        _EXT_UNAUTH_SESSION.proxies = dict(session.proxies)
+    _EXT_UNAUTH_SESSION.proxies = dict(getattr(session, "proxies", None) or {})
     return _EXT_UNAUTH_SESSION
 
 KNOWN_FAVICON_HASHES: dict[int, str] = {
@@ -549,10 +548,7 @@ def mine_hidden_query_parameters(db, session, project_id: int, base_url: str, lo
         if r_test.status_code != base_status:
             t_cur = _extract_title_norm(r_test.text)
             return bool(t_cur != base_title or len_diff > thresh)
-        if len_diff > thresh:
-            z_score = fast_cpp_chronos_jitter_zscore(base_samples, int(len(r_test.text)))
-            return bool(z_score >= 3.0 or len_diff > thresh)
-        return False
+        return bool(len_diff > thresh)
 
     import time as _time_hp
     hp_t0 = _time_hp.monotonic()
@@ -1156,28 +1152,30 @@ def hunt_broken_external_links_and_script_hijack(db, session, project_id: int, b
         return 0
 
     issues = 0
-    resolver = dns.resolver.Resolver()
-    resolver.lifetime = 3.0
+    has_proxy = bool(getattr(session, "proxies", None))
+    if not has_proxy:
+        resolver = dns.resolver.Resolver()
+        resolver.lifetime = 3.0
 
-    # 1. Check external <script src> domains for NXDOMAIN
-    for shost, s_url in list(ext_script_hosts.items())[:15]:
-        try:
-            resolver.resolve(shost, "A")
-        except dns.resolver.NXDOMAIN:
-            issues += 1
-            db.upsert_finding(
-                project_id, "SPECTRE-Web (Script-Hijack)",
-                f"[CONFIRMED] Second-Order Script Domain Takeover — NXDOMAIN ({shost})",
-                "Second-Order Domain Takeover / Stored XSS", "Critical", 9.6,
-                "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:N", "CWE-829",
-                "A08:2021 - Software and Data Integrity Failures",
-                base_url, f"External script <script src='{s_url}'> points to unregistered/expired domain '{shost}' (DNS NXDOMAIN)",
-                "Sahifaga ulangan tashqi JavaScript faylining domeni muddati tugagan (NXDOMAIN) — ushbu domenni sotib olib, butun saytda Stored XSS bajarish mumkin.",
-                "Eskirgan tashqi <script> teglarini darhol olib tashlang va Subresource Integrity (SRI) xeshlaridan foydalaning.",
-            )
-            log_fn(f"  [SECOND-ORDER-TAKEOVER] <script src='{s_url}'> domeni NXDOMAIN qaytaruvda ({shost})!")
-        except Exception:
-            pass
+        # 1. Check external <script src> domains for NXDOMAIN
+        for shost, s_url in list(ext_script_hosts.items())[:15]:
+            try:
+                resolver.resolve(shost, "A")
+            except dns.resolver.NXDOMAIN:
+                issues += 1
+                db.upsert_finding(
+                    project_id, "SPECTRE-Web (Script-Hijack)",
+                    f"[CONFIRMED] Second-Order Script Domain Takeover — NXDOMAIN ({shost})",
+                    "Second-Order Domain Takeover / Stored XSS", "Critical", 9.6,
+                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:N", "CWE-829",
+                    "A08:2021 - Software and Data Integrity Failures",
+                    base_url, f"External script <script src='{s_url}'> points to unregistered/expired domain '{shost}' (DNS NXDOMAIN)",
+                    "Sahifaga ulangan tashqi JavaScript faylining domeni muddati tugagan (NXDOMAIN) — ushbu domenni sotib olib, butun saytda Stored XSS bajarish mumkin.",
+                    "Eskirgan tashqi <script> teglarini darhol olib tashlang va Subresource Integrity (SRI) xeshlaridan foydalaning.",
+                )
+                log_fn(f"  [SECOND-ORDER-TAKEOVER] <script src='{s_url}'> domeni NXDOMAIN qaytaruvda ({shost})!")
+            except Exception:
+                pass
 
     ext_sess = _get_unauth_session(session)
     # 2. Check GitHub org/user links for 404

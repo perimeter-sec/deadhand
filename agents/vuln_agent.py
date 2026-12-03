@@ -198,7 +198,7 @@ class VulnAssessmentSuperAgent:
                 confidence=str(f.get("confidence") or QoD.HEADER_CONFIG),
             )
 
-    def _audit_http_services(self, project_id: int, http_services: list[dict], log_fn):
+    def _audit_http_services(self, project_id: int, http_services: list[dict], log_fn, active_dast: bool = True):
         rs_rep = fast_rust_audit_http_posture(http_services, mode="HTTP")
         self._store_rust_posture_findings(project_id, rs_rep.get("findings") or [])
         for jc in rs_rep.get("jwt_cookies") or []:
@@ -208,7 +208,7 @@ class VulnAssessmentSuperAgent:
             crit_iss = [x for x in j_res.get("issues", []) if x.startswith("CRITICAL")]
             if crit_iss:
                 self.db.upsert_finding(
-                    project_id, "Agent-2 (JWT-Crypto)", f"[CONFIRMED] Weak JWT Cryptographic Posture in '{ck_name}' Cookie",
+                    project_id, "SPECTRE-Schema", f"[CONFIRMED] Weak JWT Cryptographic Posture in '{ck_name}' Cookie",
                     "Cryptographic Failure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
                     "CWE-347", "A02:2021 - Cryptographic Failures", url_j,
                     " | ".join(crit_iss),
@@ -216,6 +216,10 @@ class VulnAssessmentSuperAgent:
                     "Kamida 256-bitli kriptografik tasodifiy kalit yoki RS256/EdDSA asimmetrik imzoga o'ting.",
                     confidence=QoD.ACTIVE_VERIFIED,
                 )
+
+        if not active_dast:
+            log_fn(f"  [+] {len(http_services)} ta HTTP servis va passiv xavfsizlik sarlavhalari tekshirildi (Safe Passive Mode).")
+            return
 
         seen_cors_templates: set[tuple[str, str, int]] = set()
         cors_dead_hosts: set[str] = set()
@@ -229,9 +233,10 @@ class VulnAssessmentSuperAgent:
             if scode in (301, 302, 303, 307, 308):
                 continue
 
-            # Active Dynamic Origin Reflection Probe (deduplicated across identical vhost templates)
+            # Active Dynamic Origin Reflection Probe (preserve unique hostnames when <title> is empty on JSON APIs)
             host_only = re.sub(r"^https?://", "", url).split("/")[0].split(":")[0].lower()
-            cors_tpl = (str(svc.get("server") or ""), str(svc.get("title") or "")[:50], int(svc.get("content_length") or 0) // 2048)
+            raw_title_c = str(svc.get("title") or "").strip()[:50]
+            cors_tpl = (str(svc.get("server") or ""), raw_title_c or f"api:{host_only}", int(svc.get("content_length") or 0) // 2048)
             if cors_tpl not in seen_cors_templates and host_only not in cors_dead_hosts and not self.http_engine.is_host_dead(url):
                 seen_cors_templates.add(cors_tpl)
                 try:
@@ -244,7 +249,7 @@ class VulnAssessmentSuperAgent:
                         sev_c = "Critical" if ref_acac == "true" else "Medium"
                         cvss_c = 8.8 if ref_acac == "true" else 5.3
                         self.db.upsert_finding(
-                            project_id, "Agent-2 (Active-CORS)", f"[CONFIRMED] Arbitrary CORS Origin Reflection ({url})",
+                            project_id, "SPECTRE-Origin", f"[CONFIRMED] Arbitrary CORS Origin Reflection ({url})",
                             "CORS Origin Reflection", sev_c, cvss_c, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:L/A:N",
                             "CWE-942", "A05:2021 - Security Misconfiguration", url,
                             f"Sent Origin: https://cors-check.example.org -> Reflected ACAO: {ref_acao} | ACAC: {ref_acac}",
@@ -383,8 +388,10 @@ class VulnAssessmentSuperAgent:
                 for vh in item["vhosts"]:
                     if vh not in by_cve[cve_id]["vhosts"]:
                         by_cve[cve_id]["vhosts"].append(vh)
-                if is_bp:
-                    by_cve[cve_id]["is_bp"] = True
+                if not is_bp:
+                    by_cve[cve_id]["is_bp"] = False
+                    by_cve[cve_id]["primary_asset"] = item["primary_asset"]
+                    by_cve[cve_id]["banner"] = item["banner"]
         for item_c in by_cve.values():
             vh_set = set(item_c["vhosts"])
             item_c["vhosts"] = [vh for vh in item_c["vhosts"] if not (vh.startswith("www.") and vh[4:] in vh_set)] or item_c["vhosts"]
@@ -400,7 +407,7 @@ class VulnAssessmentSuperAgent:
             src_lbl = "Tarmoq porti" if item["is_port"] else "HTTP servis"
             host_sfx = f" ({len(vhosts)} Hosts)" if len(vhosts) > 1 else ""
             self.db.upsert_finding(
-                project_id, "Agent-2 (CVE-Engine)", f"{adv['title']}{host_sfx} [{cve_id}]",
+                project_id, "SPECTRE-Web", f"{adv['title']}{host_sfx} [{cve_id}]",
                 "Vulnerable & Outdated Components", adv["severity"], adv["cvss"], adv["vector"],
                 adv["cwe"], adv["owasp"], item["primary_asset"],
                 f"CPE: {adv.get('cpe23', '')} | Detected: {adv['product']} {adv['detected_version']} (>= {adv['min']}, < {adv['max']}){bp_note}{vh_note} | Banner: {item['banner']}",
@@ -930,7 +937,9 @@ class VulnAssessmentSuperAgent:
         self.http_engine.scope = sg_cur
         self.http_engine.reset()
         from core.models import get_scan_profile
-        prof_v = get_scan_profile("deep_web_dast" if (active_dast and not socket_audit) else ("external_easm" if active_dast else "credentialed_compliance"))
+        stored_prof = str(proj.get("scan_profile") or "").strip().lower()
+        fallback_prof = "deep_web_dast" if (active_dast and not socket_audit) else ("external_easm" if active_dast else "credentialed_compliance")
+        prof_v = get_scan_profile(stored_prof if (stored_prof and active_dast == bool(get_scan_profile(stored_prof).get("active_dast", True))) else fallback_prof)
         self._profile_max_bola = int(prof_v.get("max_bola_endpoints") or 48)
         self._profile_max_nuclei = int(prof_v.get("max_nuclei_targets") or 6)
         self._profile_nuclei_timeout = float(prof_v.get("nuclei_timeout_s") or 24.0)
@@ -963,7 +972,7 @@ class VulnAssessmentSuperAgent:
                 log_fn,
                 require_any_keys=["Ports/tcp", "Ports/udp"],
             )
-        orch.register("nvt_http_headers_cors", ScanPhase.ACT_GATHER_INFO, self._audit_http_services, project_id, http_svcs, log_fn, require_keys=["Services/www"])
+        orch.register("nvt_http_headers_cors", ScanPhase.ACT_GATHER_INFO, self._audit_http_services, project_id, http_svcs, log_fn, active_dast=bool(active_dast), require_keys=["Services/www"])
         if active_dast:
             orch.register("nvt_cms_enterprise_suite", ScanPhase.ACT_GATHER_INFO, self._audit_cms_and_enterprise_apps, project_id, log_fn, require_keys=["Services/www"])
         orch.register("nvt_tls_cache_posture", ScanPhase.ACT_GATHER_INFO, self._audit_tls_and_cache_posture, project_id, http_svcs, log_fn, require_keys=["Services/www"])
@@ -1019,7 +1028,7 @@ class VulnAssessmentSuperAgent:
             run_iac_security_audit(self.db, project_id, sca_dirs, log_fn)
             run_cicd_and_registry_audit(self.db, project_id, sca_dirs, log_fn)
             audit_ai_code_and_mcp_configs(self.db, project_id, sca_dirs, log_fn)
-        run_web_and_js_sca_audit(self.db, self.http_engine, project_id, eps, log_fn, allow_online_osv=enable_cli)
+        run_web_and_js_sca_audit(self.db, self.http_engine, project_id, eps, log_fn, allow_online_osv=enable_cli, active_fetch=bool(active_dast))
 
         enrich_project_findings_with_kev(self.db, project_id, log_fn, allow_online_epss=enable_cli)
         cpe_cnt = len(kb.get_facts("CPE/inventory"))

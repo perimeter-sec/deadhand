@@ -410,11 +410,7 @@ func newWebBfsHttpClientGo(req *WebBfsCrawlRequest, timeout time.Duration) *http
 			return dialer.DialContext(ctx, network, addr)
 		},
 	}
-	if pRaw := strings.TrimSpace(req.ProxyURL); pRaw != "" {
-		if pu, err := url.Parse(pRaw); err == nil && pu.Host != "" {
-			tr.Proxy = http.ProxyURL(pu)
-		}
-	}
+	configureTransportProxyFailClosedGo(tr, req.ProxyURL)
 	jar, _ := cookiejar.New(nil)
 	return &http.Client{
 		Transport: tr,

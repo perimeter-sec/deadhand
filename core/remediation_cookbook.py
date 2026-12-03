@@ -104,8 +104,11 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
         clean_a = asset[:-4] if asset.endswith("/udp") else asset
         is_udp_a = asset.endswith("/udp")
         host_p, port_p = clean_a.rsplit(":", 1)
+        safe_host_re = re.compile(r"^[A-Za-z0-9._:\-\[\]]+$")
         if port_p.isdigit() and " " not in host_p:
             raw_hp = host_p.lstrip("-") or "target"
+            if not safe_host_re.match(raw_hp):
+                raw_hp = re.sub(r"[^A-Za-z0-9._:\-\[\]]", "", raw_hp).lstrip("-") or "target"
             qh = shlex.quote(raw_hp)
             if is_udp_a and port_p == "161":
                 return f"snmpget -v2c -c public -t 2 -r 1 {qh} 1.3.6.1.2.1.1.1.0"
@@ -118,7 +121,8 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             if port_p in ("389", "3268"):
                 return f"ldapsearch -x -H ldap://{qh}:{port_p} -b '' -s base namingContexts"
             if port_p == "5432":
-                return f"psql 'host={raw_hp} port=5432 user=postgres connect_timeout=4 sslmode=prefer' -c 'SELECT version();'"
+                conn_str = shlex.quote(f"host={raw_hp} port=5432 user=postgres connect_timeout=4 sslmode=prefer")
+                return f"psql {conn_str} -c 'SELECT version();'"
             if port_p == "3306":
                 return f"nc -w 3 -- {qh} 3306 | head -c 128 | strings"
             if port_p == "8123":

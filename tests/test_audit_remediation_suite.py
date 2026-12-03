@@ -242,10 +242,91 @@ def test_op179_zero_synthetic_kev_paths_on_disk() -> None:
 
     ensure_offline_intel_pack()
     raw_head = INTEL_NVT_PACK_PATH.open("r", encoding="utf-8").read(256)
-    assert '"pack_schema": 2' in raw_head
+    assert '"pack_schema": 3' in raw_head
     kev_rules = [r for r in load_nvt_catalog() if str(r.get("id") or "").startswith("NVT-KEV-")]
     assert len(kev_rules) >= 1200
     assert not any(str(r.get("path") or "").startswith("/api/v1/") for r in kev_rules)
+
+
+def test_op181_crit_and_high_audit_remediation() -> None:
+    import json as _j
+    import subprocess
+    import tempfile
+    from agents.triage_chain_agent import TriageAndChainSuperAgent
+    from core.database import DatabaseManager
+    from core.native_bridge import fast_rust_verify_authz_ownership, get_go_indexer_bin
+    from core.nvt_declarative_engine import evaluate_nvt_kb_gate
+    from core.remediation_cookbook import build_safe_reproducer
+    from core.threat_intel_pack import generate_cleanroom_kev_nvts
+
+    db1 = DatabaseManager(":memory:")
+    p1 = db1.create_project("T7G", "example.com", "example.com")
+    db1.upsert_finding(p1, "SPECTRE-Web", "Decoy Hit", "Web", "High", 7.5, "", "CWE-79", "A03", "https://example.com/s", "<html><title>Welcome to nginx!</title></html>", "rc", "rem remediation text", confidence="High (QoD: 90%)")
+    tc1 = TriageAndChainSuperAgent(db1, tempfile.mkdtemp(prefix="sp_t7g_"))
+    tc1.run_triage_and_chaining(p1, lambda _m: None)
+    assert db1.get_project_bundle(p1)["findings"][0]["triage_status"] == "False-Positive"
+
+    kev_r = generate_cleanroom_kev_nvts([{"cveID": "CVE-2021-43798", "vendorProject": "Grafana", "product": "Grafana", "knownRansomwareCampaignUse": "Known", "cwes": ["CWE-22"]}], limit=1)[0]
+    assert evaluate_nvt_kb_gate({"tech/stack": "grafana 11.4.0", "cve/detected": ""}, kev_r)[0] is False
+    assert evaluate_nvt_kb_gate({"tech/stack": "grafana 8.2.0", "cve/detected": "cve-2021-43798"}, kev_r)[0] is True
+
+    cmd_pg = build_safe_reproducer({"asset": "10.0.0.1';id;'x:5432", "cwe": "CWE-306", "title": "PostgreSQL"})
+    assert "';id;'" not in cmd_pg
+
+    assert fast_rust_verify_authz_ownership([{"method": "GET", "endpoint": "/api/v1/messages/motd", "admin_status": 0, "user_a_status": 0, "user_b_status": 0, "anon_status": 200, "base_jitter": 10, "anon_body": '{"message":"ok","v":"1"}'}]) == []
+    gobin = get_go_indexer_bin()
+    assert gobin is not None
+    with tempfile.TemporaryDirectory(prefix="sp_lsc_sym_") as tmp_r:
+        (Path(tmp_r) / "usr").symlink_to("/usr")
+        (Path(tmp_r) / "var").symlink_to("/var")
+        p_lsc = subprocess.run([str(gobin), "-collect-local-lsc", tmp_r], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+        lsc_o = _j.loads(p_lsc.stdout.strip())
+        assert not lsc_o.get("os_release") and int(lsc_o.get("package_count") or 0) == 0
+
+
+def test_op181_retriage_sbom_ipv6_and_diff() -> None:
+    import tempfile
+    from agents.triage_chain_agent import TriageAndChainSuperAgent
+    from core.compliance_exporter import build_cyclonedx_sbom
+    from core.database import DatabaseManager
+    from core.http_engine import RateLimitedHttpEngine
+    from core.scope_guard import ScopeGuard
+    from core.surface_diff_engine import compute_project_diff
+
+    db3 = DatabaseManager(":memory:")
+    p3 = db3.create_project("Retr", "example.com", "example.com")
+    db3.upsert_finding(p3, "Agent-2 (CICD-Auditor)", "GHA pull_request_target", "CI/CD", "Critical", 9.3, "", "CWE-829", "A08", ".github/workflows/ci.yml", "valid workflow evidence", "rc", "pin sha256 remediation")
+    db3.upsert_finding(p3, "Agent-2 (IaC-Auditor)", "Privileged Container", "IaC", "Critical", 9.0, "", "CWE-250", "A05", "Dockerfile", "privileged: true evidence", "rc", "drop privileged remediation")
+    tc3 = TriageAndChainSuperAgent(db3, tempfile.mkdtemp(prefix="sp_rt_"))
+    db3.retriage_and_clean_project(p3)
+    tc3.run_triage_and_chaining(p3, lambda _m: None)
+    assert any("[CI/CD->Infra]" in c["chain_title"] for c in db3.get_project_bundle(p3)["bug_chains"])
+    for f_it in db3.get_project_bundle(p3)["findings"]:
+        db3.update_finding_triage(f_it["id"], "False-Positive")
+    tc3.run_triage_and_chaining(p3, lambda _m: None)
+    assert db3.get_project_bundle(p3)["bug_chains"] == []
+
+    sbom = build_cyclonedx_sbom({
+        "project": {"id": 1, "name": "S", "primary_target": "e.com"},
+        "http_services": [],
+        "ports": [],
+        "findings": [{
+            "id": 1, "agent": "SPECTRE-SCA", "title": "Vuln Deps", "category": "SCA",
+            "severity": "Critical", "cvss_score": 9.8, "cwe": "CWE-1395", "asset": "requirements.txt",
+            "evidence": "PyPI requests@2.25.0 (< 2.31.0) -> CVE-2023-32681 [High 7.5] | PyPI pyyaml@5.3.1 (< 5.4) -> CVE-2020-14343 [Critical 9.8]",
+            "triage_status": "Verified",
+        }],
+    })
+    v_by_id = {v["id"]: v for v in sbom["vulnerabilities"]}
+    assert v_by_id["CVE-2023-32681"]["affects"][0]["ref"] == "pkg:pypi/requests@2.25.0" and v_by_id["CVE-2023-32681"]["ratings"][0]["score"] == 7.5
+    assert v_by_id["CVE-2020-14343"]["affects"][0]["ref"] == "pkg:pypi/pyyaml@5.3.1" and v_by_id["CVE-2020-14343"]["ratings"][0]["score"] == 9.8
+    assert ScopeGuard.extract_host("[::1]evil.com") == ""
+    assert RateLimitedHttpEngine._parse_keys("2001:db8::1") == ("2001:db8::1", "[2001:db8::1]")
+    df = compute_project_diff(
+        {"project": {"id": 1}, "ports": [{"host": "h", "port": 6379, "protocol": "tcp", "service": "tcp-open"}]},
+        {"project": {"id": 2}, "ports": [{"host": "h", "port": 6379, "protocol": "tcp", "service": "redis"}]},
+    )
+    assert df["new_ports"] == [] and df["closed_ports"] == []
 
 
 if __name__ == "__main__":
@@ -258,4 +339,6 @@ if __name__ == "__main__":
     test_op174_clustered_nvt_negative_matcher_and_ad_wire()
     test_op175_to_op178_katana_socks5_bola_and_js_deobf()
     test_op179_zero_synthetic_kev_paths_on_disk()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_9_OF_9")
+    test_op181_crit_and_high_audit_remediation()
+    test_op181_retriage_sbom_ipv6_and_diff()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_11_OF_11")

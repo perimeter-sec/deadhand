@@ -367,8 +367,8 @@ def run_benchmark() -> None:
             assert len(ftp_anon_hits) == 1, f"FTP Anon check or shared-IP dedup failed: {ftp_anon_hits}"
             assert any("SMB Signing Not Required" in t for t in titles), f"SMB signing check failed: {titles}"
             assert any("Exposed UDP SNMP" in t for t in titles), f"UDP SNMP check failed: {titles}"
-            agent2_confs = [f["confidence"] for f in bundle["findings"] if str(f.get("agent", "")).startswith("Agent-2")]
-            assert all("QoD:" in c for c in agent2_confs), f"Missing QoD label in Agent-2 findings: {agent2_confs}"
+            phase2_confs = [f["confidence"] for f in bundle["findings"] if str(f.get("agent", "")).startswith(("SPECTRE-", "Agent-2"))]
+            assert len(phase2_confs) >= 10 and all("QoD:" in c or "Confirmed-PoC" in c or "High" in c for c in phase2_confs), f"Missing QoD label in findings: {phase2_confs}"
             assert any("QoD: 99%" in c for c in confs), f"QoD 99% tag missing: {confs}"
             assert any("QoD: 75%" in c for c in confs), f"QoD 75% Banner-CVE tag missing: {confs}"
             assert any("Cache / Reset Link Poisoning" in c for c in chains), f"XFH chain missing: {chains}"

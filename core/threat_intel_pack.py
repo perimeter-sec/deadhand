@@ -187,7 +187,10 @@ def generate_cleanroom_kev_nvts(
             "status": 200,
             "min_bytes": 24,
             "content_type_any": ct_any,
-            "mandatory_keys": [f"tech/stack={re.escape(p_slug)}"],
+            "mandatory_keys": [
+                f"tech/stack={re.escape(p_slug)}",
+                f"cve/detected={re.escape(cid.lower())}",
+            ],
             "match_all": m_all,
             "passive_only": is_passive,
             "exclude_any": ["Welcome to nginx!", "Attention Required!", "Telegram Web", "Bearer token required", "Sign In - SSO"],
@@ -606,7 +609,7 @@ def build_offline_intel_pack(
         kev_nvts = generate_cleanroom_kev_nvts(kev_vulns, limit=1750)
         target_nvt.parent.mkdir(parents=True, exist_ok=True)
         target_nvt.write_text(
-            json.dumps({"pack_schema": 2, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
+            json.dumps({"pack_schema": 3, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
 
@@ -718,7 +721,7 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
         return
     try:
         head_s = INTEL_NVT_PACK_PATH.open("r", encoding="utf-8", errors="ignore").read(256)
-        if '"pack_schema": 2' in head_s:
+        if '"pack_schema": 3' in head_s:
             return
     except Exception:
         return
@@ -736,7 +739,7 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
                 kev_vulns.append({"cveID": cid, "vendorProject": "Enterprise", "product": desc.split()[0], "vulnerabilityName": desc, "cwes": ["CWE-1104"]})
         kev_nvts = generate_cleanroom_kev_nvts(kev_vulns, limit=1750)
         INTEL_NVT_PACK_PATH.write_text(
-            json.dumps({"pack_schema": 2, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
+            json.dumps({"pack_schema": 3, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
         if INTEL_DB_PATH.is_file():

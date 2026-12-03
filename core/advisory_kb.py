@@ -199,6 +199,14 @@ def match_version_advisories(raw_text: str, host_os_hint: str = "") -> list[dict
             if rs_meta and rs_meta.get("is_kev"):
                 best["is_kev"] = True
                 break
+            try:
+                from core.threat_intel_pack import lookup_cve_offline
+                db_meta = lookup_cve_offline(cid)
+                if db_meta and db_meta.get("is_kev"):
+                    best["is_kev"] = True
+                    break
+            except Exception:
+                pass
 
         local_distro = bool(_DISTRO_MARKER_RE.search(best_win))
         ssh_bp_best = is_openssh_cve_2024_6387_backported(best_win)

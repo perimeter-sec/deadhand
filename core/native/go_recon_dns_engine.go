@@ -29,6 +29,7 @@ type ReconDnsRequestGo struct {
 	MaxWordlistItems    int      `json:"max_wordlist_items"`
 	KnownIPs            []string `json:"known_ips"`
 	SniHost             string   `json:"sni_host,omitempty"`
+	ProxyURL            string   `json:"proxy_url,omitempty"`
 	Resolvers           []string `json:"resolvers"`
 	QpsLimit            int      `json:"qps_limit"`
 	TimeoutMs           int      `json:"timeout_ms"`
@@ -126,11 +127,11 @@ var compiledCdnCidrsGo = []cdnCidrEntryGo{
 	{"Cloudflare", "198.41.128.0/17"}, {"Cloudflare", "162.158.0.0/15"}, {"Cloudflare", "104.16.0.0/13"},
 	{"Cloudflare", "104.24.0.0/14"}, {"Cloudflare", "172.64.0.0/13"}, {"Cloudflare", "131.0.72.0/22"},
 	{"Cloudflare", "2400:cb00::/32"}, {"Cloudflare", "2606:4700::/32"},
-	{"AWS CloudFront", "13.32.0.0/15"}, {"AWS CloudFront", "13.35.0.0/16"}, {"AWS CloudFront", "13.224.0.0/14"},
-	{"AWS CloudFront", "18.64.0.0/14"}, {"AWS CloudFront", "52.84.0.0/15"}, {"AWS CloudFront", "54.182.0.0/16"},
-	{"AWS CloudFront", "54.192.0.0/16"}, {"AWS CloudFront", "54.230.0.0/16"}, {"AWS CloudFront", "65.8.0.0/16"},
-	{"AWS CloudFront", "99.84.0.0/16"}, {"AWS CloudFront", "108.156.0.0/14"}, {"AWS CloudFront", "143.204.0.0/16"},
-	{"AWS CloudFront", "205.251.192.0/19"},
+	{"CloudFront", "13.32.0.0/15"}, {"CloudFront", "13.35.0.0/16"}, {"CloudFront", "13.224.0.0/14"},
+	{"CloudFront", "18.64.0.0/14"}, {"CloudFront", "52.84.0.0/15"}, {"CloudFront", "54.182.0.0/16"},
+	{"CloudFront", "54.192.0.0/16"}, {"CloudFront", "54.230.0.0/16"}, {"CloudFront", "65.8.0.0/16"},
+	{"CloudFront", "99.84.0.0/16"}, {"CloudFront", "108.156.0.0/14"}, {"CloudFront", "143.204.0.0/16"},
+	{"CloudFront", "205.251.192.0/19"},
 	{"Fastly", "23.235.32.0/20"}, {"Fastly", "43.249.72.0/22"}, {"Fastly", "104.156.80.0/20"},
 	{"Fastly", "146.75.0.0/16"}, {"Fastly", "151.101.0.0/16"}, {"Fastly", "199.232.0.0/16"},
 	{"Imperva", "199.83.128.0/21"}, {"Imperva", "198.143.32.0/19"}, {"Imperva", "149.126.72.0/21"},
@@ -170,7 +171,7 @@ func ClassifyIpAndCnameCdnWafGo(ipStr string, cnameStr string) string {
 	case strings.Contains(cn, "cloudflare"):
 		return "Cloudflare"
 	case strings.Contains(cn, "cloudfront.net"):
-		return "AWS CloudFront"
+		return "CloudFront"
 	case strings.Contains(cn, "akamai") || strings.Contains(cn, "edgekey.net") || strings.Contains(cn, "edgesuite.net"):
 		return "Akamai"
 	case strings.Contains(cn, "fastly.net"):
@@ -604,7 +605,7 @@ func TryTcpAxfrGo(apex string, nsHosts []string, timeoutMs int) (bool, string, [
 		if !strings.Contains(addr, ":") {
 			addr += ":53"
 		}
-		conn, err := net.DialTimeout("tcp", addr, to)
+		conn, err := dialRawOrProxyTcpGo(addr, to)
 		if err != nil {
 			continue
 		}
@@ -661,15 +662,20 @@ func InspectHostTlsCertGo(targetAddr string, sniHost string, timeoutMs int) *Tls
 		cleanSni = hSni
 	}
 	cleanSni = strings.Trim(cleanSni, "[]")
-	dialer := &net.Dialer{Timeout: to}
 	cfg := &tls.Config{
 		InsecureSkipVerify: true,
 	}
 	if cleanSni != "" && net.ParseIP(cleanSni) == nil {
 		cfg.ServerName = cleanSni
 	}
-	conn, err := tls.DialWithDialer(dialer, "tcp", addr, cfg)
+	rawConn, err := dialRawOrProxyTcpGo(addr, to)
 	if err != nil {
+		return nil
+	}
+	_ = rawConn.SetDeadline(time.Now().Add(to))
+	conn := tls.Client(rawConn, cfg)
+	if err := conn.Handshake(); err != nil {
+		_ = rawConn.Close()
 		return nil
 	}
 	defer conn.Close()
@@ -797,11 +803,13 @@ func VerifyDanglingCnameTakeoverGo(sub string, cname string, isNxdomain bool, ti
 	if to < 800*time.Millisecond {
 		to = 800 * time.Millisecond
 	}
+	trTk := &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}
+	configureTransportProxyFailClosedGo(trTk, socketProxyUrlGo)
 	client := &http.Client{
-		Timeout: to,
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		},
+		Timeout:   to,
+		Transport: trTk,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -811,7 +819,7 @@ func VerifyDanglingCnameTakeoverGo(sub string, cname string, isNxdomain bool, ti
 		if err != nil {
 			continue
 		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 SPECTRE-Recon/10.0")
+		req.Header.Set("User-Agent", "Mozilla/5.0 SPECTRE-Recon/10.1")
 		resp, err := client.Do(req)
 		if err != nil {
 			continue
@@ -847,9 +855,8 @@ func fetchOriginWithHostAndSniGo(originIP string, port int, scheme string, hostH
 	addr := net.JoinHostPort(originIP, fmt.Sprintf("%d", port))
 	tr := &http.Transport{
 		DisableKeepAlives: true,
-		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			d := net.Dialer{Timeout: to}
-			return d.DialContext(ctx, "tcp", addr)
+		DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
+			return dialRawOrProxyTcpGo(addr, to)
 		},
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: true,
@@ -868,7 +875,7 @@ func fetchOriginWithHostAndSniGo(originIP string, port int, scheme string, hostH
 		return 0, 0, "", ""
 	}
 	req.Host = hostHeader
-	req.Header.Set("User-Agent", "Mozilla/5.0 SPECTRE-Recon/10.0")
+	req.Header.Set("User-Agent", "Mozilla/5.0 SPECTRE-Recon/10.1")
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, 0, "", ""
@@ -1040,10 +1047,17 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 		ABI:        1000,
 		ApexDomain: apex,
 	}
-	pool := buildResolverPoolGo(req.Resolvers, timeoutMs)
+	if strings.TrimSpace(req.ProxyURL) != "" {
+		socketProxyUrlGo = strings.TrimSpace(req.ProxyURL)
+	}
+	hasProxy := strings.TrimSpace(socketProxyUrlGo) != ""
+	var pool []*net.Resolver
+	if !hasProxy {
+		pool = buildResolverPoolGo(req.Resolvers, timeoutMs)
+	}
 
 	var wcIPs, wcCnames map[string]struct{}
-	if apex != "" && net.ParseIP(apex) == nil {
+	if !hasProxy && apex != "" && net.ParseIP(apex) == nil {
 		rep.Wildcard, wcIPs, wcCnames = CalibrateWildcardProfileGo(pool, apex, timeoutMs)
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
 		if nsList, err := net.DefaultResolver.LookupNS(ctx, apex); err == nil {
@@ -1091,7 +1105,10 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 		wcCnames = make(map[string]struct{})
 	}
 
-	candidates := collectCandidateSubdomainsGo(req)
+	var candidates []string
+	if !hasProxy {
+		candidates = collectCandidateSubdomainsGo(req)
+	}
 	type jobRes struct {
 		node       *ResolvedDomainNodeGo
 		takeover   *CnameTakeoverHitGo
@@ -1258,7 +1275,11 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 			}
 			continue
 		}
-		v4H, v6H, cnH := lookupHostWithRetryGo(pool, hostLow, timeoutMs)
+		var v4H, v6H []string
+		var cnH string
+		if !hasProxy {
+			v4H, v6H, cnH = lookupHostWithRetryGo(pool, hostLow, timeoutMs)
+		}
 		cdnH := ClassifyIpAndCnameCdnWafGo(firstOrEmptyGo(v4H, v6H), cnH)
 		baseDial := firstOrEmptyGo(v4H, v6H)
 		if baseDial == "" {
@@ -1330,6 +1351,14 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 			if _, exists := domainMap[sanSub]; exists {
 				continue
 			}
+			if hasProxy {
+				domainMap[sanSub] = &ResolvedDomainNodeGo{
+					Domain: sanSub,
+					Source: "SPECTRE-Go-TLS-SAN",
+				}
+				rep.SanDiscoveredCount++
+				continue
+			}
 			v4, v6, cn := lookupHostWithRetryGo(pool, sanSub, timeoutMs)
 			if len(v4) > 0 || len(v6) > 0 {
 				cdn := ClassifyIpAndCnameCdnWafGo(firstOrEmptyGo(v4, v6), cn)
@@ -1347,7 +1376,7 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 		}
 	}
 
-	if req.EnablePtrSweep {
+	if req.EnablePtrSweep && !hasProxy {
 		uniqueIPs := make(map[string]string)
 		var ipList []string
 		for _, nd := range domainMap {

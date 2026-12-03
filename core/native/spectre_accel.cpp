@@ -286,9 +286,10 @@ int spectre_epoll_tcp_probe(
         int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), wait_slice);
         auto post_tp = SteadyClock::now();
         for (int i = 0; i < n; ++i) {
-            Slot& s = slots[events[i].data.u32];
+            size_t ui = static_cast<size_t>(i);
+            Slot& s = slots[events[ui].data.u32];
             if (s.done) continue;
-            uint32_t ev = events[i].events;
+            uint32_t ev = events[ui].events;
             if (ev & (EPOLLERR | EPOLLHUP)) {
                 int err = 0; socklen_t elen = sizeof(err);
                 getsockopt(s.fd, SOL_SOCKET, SO_ERROR, &err, &elen);
@@ -556,11 +557,12 @@ int spectre_epoll_multi_host_probe(
         int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), 25);
         auto post_tp = SteadyClock::now();
         for (int i = 0; i < n; ++i) {
-            size_t s_idx = static_cast<size_t>(events[i].data.u32);
+            size_t ui = static_cast<size_t>(i);
+            size_t s_idx = static_cast<size_t>(events[ui].data.u32);
             if (s_idx >= slots.size()) continue;
             ActiveSlot& sl = slots[s_idx];
             if (!sl.active) continue;
-            uint32_t ev = events[i].events;
+            uint32_t ev = events[ui].events;
             if (ev & (EPOLLERR | EPOLLHUP)) {
                 int err = 0;
                 socklen_t elen = sizeof(err);
@@ -802,16 +804,17 @@ int spectre_udp_service_probe(
         int wait_slice = left_ms > 30 ? 30 : left_ms;
         int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), wait_slice);
         for (int i = 0; i < n; ++i) {
-            size_t idx = static_cast<size_t>(events[i].data.u32);
+            size_t ui = static_cast<size_t>(i);
+            size_t idx = static_cast<size_t>(events[ui].data.u32);
             if (idx >= slots.size()) continue;
             UdpSlot& s = slots[idx];
             if (s.done) continue;
-            if (events[i].events & EPOLLERR) {
+            if (events[ui].events & EPOLLERR) {
                 s.done = true;
                 remaining--;
                 continue;
             }
-            if (events[i].events & EPOLLIN) {
+            if (events[ui].events & EPOLLIN) {
                 uint8_t buf[256];
                 ssize_t r = recv(s.fd, buf, sizeof(buf), MSG_DONTWAIT);
                 if (r > 0) {

@@ -890,7 +890,7 @@ func RunClusteredYamlPluginsGo(
 	}
 	entries, err := os.ReadDir(pluginsDir)
 	if err != nil {
-		return &YamlPluginRunReport{ABI: 950}, nil
+		return &YamlPluginRunReport{ABI: 1000}, nil
 	}
 	var allRules []*YamlPluginRule
 	for _, ent := range entries {
@@ -926,7 +926,7 @@ func RunClusteredYamlPluginsGo(
 		if rerr != nil {
 			return 0, nil, ""
 		}
-		req.Header.Set("User-Agent", "SPECTRE-Audit/9.5")
+		req.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
 		for hk, hv := range extraHdrs {
 			req.Header.Set(hk, hv)
 		}
@@ -985,7 +985,7 @@ func RunClusteredYamlPluginsGo(
 	}
 	wg.Wait()
 	return &YamlPluginRunReport{
-		ABI:              950,
+		ABI:              1000,
 		LoadedRules:      len(allRules),
 		EligibleRules:    eligible,
 		ClusteredFetches: len(clusters),
@@ -1065,11 +1065,7 @@ func buildNvtBatchHttpClientGo(req *NvtBatchRequestGo, tDur time.Duration) *http
 			return dialer.DialContext(ctx, network, addr)
 		},
 	}
-	if pRaw := strings.TrimSpace(req.ProxyURL); pRaw != "" {
-		if pu, err := url.Parse(pRaw); err == nil && pu.Host != "" {
-			tr.Proxy = http.ProxyURL(pu)
-		}
-	}
+	configureTransportProxyFailClosedGo(tr, req.ProxyURL)
 	return &http.Client{
 		Transport: tr,
 		Timeout:   tDur,

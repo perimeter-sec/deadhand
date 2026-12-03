@@ -491,6 +491,9 @@ func probeVaultTraefikMilvusGrpcGo(host string, disp string, port int, cp int, t
 }
 
 func udpExchangeSingleGo(host string, port int, payload []byte, timeoutMs int) ([]byte, error) {
+	if strings.TrimSpace(socketProxyUrlGo) != "" {
+		return nil, fmt.Errorf("udp_blocked_under_proxy")
+	}
 	dur := time.Duration(timeoutMs) * time.Millisecond
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	conn, err := net.DialTimeout("udp", addr, dur)

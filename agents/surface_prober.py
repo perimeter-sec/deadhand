@@ -65,12 +65,20 @@ def probe_nonstandard_web_ports(db, session, project_id: int, log_fn):
             seen_ip_port.add((ip_key, pnum))
             targets.append((host, pnum))
 
+    from core.scope_guard import ScopeGuard
+    sess_px = getattr(session, "proxies", None) or {}
+    proxy_u = str(sess_px.get("https") or sess_px.get("http") or "").strip() if isinstance(sess_px, dict) else ""
     cand_port_list = sorted(WEB_CANDIDATE_PORTS)
     for dip, canon_h in list(ip_to_canon_host.items())[:6]:
         missing_pts = [p for p in cand_port_list if (dip, p) not in seen_ip_port]
         if not missing_pts:
             continue
-        epoll_open = fast_epoll_tcp_probe(dip, missing_pts, timeout_ms=650)
+        if proxy_u:
+            from core.native_bridge import fast_go_probe_sockets
+            go_open = fast_go_probe_sockets(dip, canon_h, [(p, p) for p in missing_pts[:24]], timeout_ms=1100, proxy_url=proxy_u) or []
+            epoll_open = {int(it["port"]): str(it.get("banner") or "").encode("utf-8") for it in go_open if int(it.get("port") or 0) > 0}
+        else:
+            epoll_open = fast_epoll_tcp_probe(dip, missing_pts, timeout_ms=650)
         for op_p, raw_ban in epoll_open.items():
             if (dip, op_p) not in seen_ip_port:
                 seen_ip_port.add((dip, op_p))
@@ -84,9 +92,10 @@ def probe_nonstandard_web_ports(db, session, project_id: int, log_fn):
 
     def check_port(item):
         host, pnum = item
+        url_host = ScopeGuard.format_url_host(host)
         schemes = ("https", "http") if pnum in (1500, 2083, 2087, 4443, 8006, 8443, 8444, 9443, 10000) else ("http", "https")
         for sch in schemes:
-            url = f"{sch}://{host}:{pnum}"
+            url = f"{sch}://{url_host}:{pnum}"
             try:
                 r = session.get(url, timeout=(3.0, 3.5), verify=False, allow_redirects=False)
                 code = r.status_code
@@ -156,6 +165,10 @@ def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
     if not unique_ips:
         return
 
+    has_vh_proxy = bool(getattr(session, "proxies", None))
+    if has_vh_proxy:
+        return
+
     def _vhost_fetch(scheme: str, ip_a: str, host_hdr: str) -> tuple[int, bytes, str]:
         if scheme == "https":
             import ssl as _ssl
@@ -164,7 +177,7 @@ def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
             ctx.verify_mode = _ssl.CERT_NONE
             req_b = (
                 f"GET / HTTP/1.1\r\nHost: {host_hdr}\r\n"
-                "User-Agent: Mozilla/5.0 (X11; Linux x86_64) SPECTRE/9.5\r\n"
+                "User-Agent: Mozilla/5.0 (X11; Linux x86_64) SPECTRE/10.1\r\n"
                 "Accept: text/html,*/*\r\nConnection: close\r\n\r\n"
             ).encode("ascii", errors="ignore")
             with socket.create_connection((ip_a, 443), timeout=3.5) as raw_s:
@@ -692,7 +705,11 @@ def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session:
             try:
                 with http_client.get(f"{origin}/spectre-nonexistent-99182", headers=req_hdrs, timeout=3.0, verify=False, allow_redirects=False, stream=True) as rc:
                     cal_b, cal_h, cal_sk = _read_capped(rc)
-                    host_cal[origin] = (rc.status_code, len(cal_b), cal_h, cal_sk)
+                    st_c = rc.status_code
+                with http_client.get(f"{origin}/spectre-nonexistent-88271", headers=req_hdrs, timeout=3.0, verify=False, allow_redirects=False, stream=True) as rc2:
+                    cal_b2, _, _ = _read_capped(rc2)
+                _ = abs(len(cal_b) - len(cal_b2))
+                host_cal[origin] = (st_c, len(cal_b), cal_h, cal_sk)
             except Exception:
                 host_cal[origin] = (-1, -1, "", 0)
 

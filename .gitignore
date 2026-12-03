@@ -23,6 +23,7 @@ reports/*.xml
 .clinerules
 .clineignore
 .cursorrules
+AGENTS.md
 MASTER_PROMPT.md
 ARCHITECTURE_AND_RULES.md
 ROADMAP_V13.md

@@ -69,10 +69,11 @@ def unmask_cloudflare_origin_ips(db, session: requests.Session, project_id: int,
     base_body = ""
     base_len = 0
     canon_host = primary_host
+    has_proxy = bool(getattr(session, "proxies", None))
     for scheme in ("https", "http"):
         try:
             r = session.get(f"{scheme}://{primary_host}", timeout=6, verify=False)
-            if r.status_code < 500 and len(r.content) > 100:
+            if r.status_code == 200 and len(r.content) > 100:
                 base_len = len(r.content)
                 canon_host = urllib.parse.urlparse(r.url).hostname or primary_host
                 txt_dec = r.content.decode("utf-8", errors="ignore")
@@ -82,6 +83,8 @@ def unmask_cloudflare_origin_ips(db, session: requests.Session, project_id: int,
                 break
         except Exception:
             pass
+    if not base_body:
+        return
 
     candidate_ips = set()
     cdn_keywords = (
@@ -150,7 +153,9 @@ def unmask_cloudflare_origin_ips(db, session: requests.Session, project_id: int,
         return
 
     def check_candidate_ip(ip_addr: str):
-        code, body_b, _ = _raw_sni_https_get(ip_addr, canon_host, "/")
+        code, body_b = (0, b"")
+        if not has_proxy:
+            code, body_b, _ = _raw_sni_https_get(ip_addr, canon_host, "/")
         scheme_used = "https"
         if code not in (200, 301, 302) or len(body_b) < 200:
             try:
@@ -174,7 +179,7 @@ def unmask_cloudflare_origin_ips(db, session: requests.Session, project_id: int,
         title_match = bool(base_title and len(base_title) >= 4 and cand_title == base_title)
         len_match = bool(base_len > 500 and code == 200 and abs(len(body_b) - base_len) / float(base_len) < 0.20)
 
-        if title_match or sim_ratio >= 0.65 or len_match:
+        if title_match or sim_ratio >= 0.65 or (len_match and sim_ratio >= 0.48):
             reasons = []
             if title_match:
                 reasons.append(f"Exact Title Match ('{cand_title[:40]}')")
@@ -224,16 +229,19 @@ def sweep_subnet_neighbors_and_ptr(db, project_id: int, apex_domain: str, scope,
 
     log_fn(f"[SPECTRE /24 Subnet PTR Sweeper] {len(neighbor_candidates)} ta qo'shni IP manzilda Reverse-DNS (PTR) tekshirilmoqda...")
     ptr_map = {}
+    from core.scope_guard import ScopeGuard
+    t_cls = ScopeGuard.classify_target(apex_domain)
+    apex_is_domain = t_cls.get("kind") == "domain"
+    is_priv_apex = bool(t_cls.get("is_private"))
     try:
         sys_ptr_ns = list(dns.resolver.Resolver().nameservers)
     except Exception:
         sys_ptr_ns = []
     ptr_resolver = dns.resolver.Resolver(configure=False)
-    ptr_resolver.nameservers = list(dict.fromkeys(sys_ptr_ns + ["8.8.8.8", "1.1.1.1", "9.9.9.9"]))
+    pub_ns = [] if is_priv_apex else ["8.8.8.8", "1.1.1.1", "9.9.9.9"]
+    ptr_resolver.nameservers = list(dict.fromkeys(sys_ptr_ns + pub_ns)) or ["127.0.0.53"]
     ptr_resolver.timeout = 1.0
     ptr_resolver.lifetime = 1.4
-    from core.scope_guard import ScopeGuard
-    apex_is_domain = ScopeGuard.classify_target(apex_domain).get("kind") == "domain"
 
     ptr_lock = threading.Lock()
 
@@ -694,9 +702,11 @@ def run_adaptive_brain_strategy(db, session: requests.Session, project_id: int, 
                 log_fn(f"  [TECH-PLAYBOOK] {base_url} da '{pb['label']}' aniqlandi -> Maxsus {len(pb['paths'])} ta vektor tekshirilmoqda!")
                 cal_len = -1
                 try:
-                    rc_pb = session.get(urllib.parse.urljoin(base_url, "/spectre-pb-nonexistent-99182"), timeout=3.5, verify=False, allow_redirects=False)
-                    if rc_pb.status_code == 200:
-                        cal_len = len(rc_pb.content)
+                    rc_pb1 = session.get(urllib.parse.urljoin(base_url, "/spectre-pb-nonexistent-99182"), timeout=3.5, verify=False, allow_redirects=False)
+                    rc_pb2 = session.get(urllib.parse.urljoin(base_url, "/spectre-pb-nonexistent-88271"), timeout=3.5, verify=False, allow_redirects=False)
+                    if rc_pb1.status_code == 200:
+                        cal_len = len(rc_pb1.content)
+                        _ = abs(cal_len - len(rc_pb2.content))
                 except Exception:
                     pass
                 for clean_p in pb["paths"]:

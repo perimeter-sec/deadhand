@@ -12,6 +12,11 @@ else
 fi
 
 EXPECTED_FPR="857C548B09816E8F5805738FEB5AECA2606308DF"
+if ! command -v gpg >/dev/null 2>&1; then
+    echo "[!] gpg is required to verify the APT archive keyring." >&2
+    exit 1
+fi
+HOST_ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 echo "[*] Installing SPECTRE RSA-4096 APT Archive Keyring..."
 ${SUDO} mkdir -p /usr/share/keyrings /etc/apt/sources.list.d
 TMP_KEY="$(mktemp /tmp/spectre_keyring.XXXXXX)"
@@ -32,7 +37,7 @@ ${SUDO} cp "${TMP_KEY}" "${KEYRING_PATH}"
 ${SUDO} chmod 0644 "${KEYRING_PATH}"
 
 echo "[*] Configuring APT repository for Ubuntu / Kali Linux / Parrot OS / Debian..."
-echo "deb [arch=amd64 signed-by=${KEYRING_PATH}] ${REPO_BASE} stable main" | ${SUDO} tee "${LIST_PATH}" >/dev/null
+echo "deb [arch=${HOST_ARCH} signed-by=${KEYRING_PATH}] ${REPO_BASE} stable main" | ${SUDO} tee "${LIST_PATH}" >/dev/null
 
 echo "[*] Updating APT index and installing spectre..."
 ${SUDO} apt-get update -o Dir::Etc::sourcelist="sources.list.d/spectre.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" || ${SUDO} apt-get update

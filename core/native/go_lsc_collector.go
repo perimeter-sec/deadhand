@@ -110,19 +110,19 @@ func isContainedInRootGo(absRoot string, candPath string) bool {
 	if absRoot == "/" {
 		return true
 	}
-	fi, err := os.Lstat(candPath)
-	if err != nil {
+	realRoot, errRoot := filepath.EvalSymlinks(absRoot)
+	if errRoot != nil || realRoot == "" {
 		return false
 	}
-	if (fi.Mode() & os.ModeSymlink) != 0 {
-		realP, rErr := filepath.EvalSymlinks(candPath)
-		if rErr != nil {
-			return false
-		}
-		cleanRoot := strings.TrimRight(absRoot, string(filepath.Separator)) + string(filepath.Separator)
-		return realP == absRoot || strings.HasPrefix(realP, cleanRoot)
+	if _, errSt := os.Lstat(candPath); errSt != nil {
+		return false
 	}
-	return true
+	realP, rErr := filepath.EvalSymlinks(candPath)
+	if rErr != nil || realP == "" {
+		return false
+	}
+	cleanRoot := strings.TrimRight(realRoot, string(filepath.Separator)) + string(filepath.Separator)
+	return realP == realRoot || strings.HasPrefix(realP, cleanRoot)
 }
 
 func readContainedTextGo(absRoot string, path string, maxBytes int64) string {
@@ -236,7 +236,11 @@ func CollectLocalLscSnapshotGo(rootPrefix string) LocalLscSnapshot {
 		"docker": true, "tar": true, "zip": true, "nmap": true, "awk": true, "gawk": true,
 	}
 	for _, binDir := range []string{"/usr/bin", "/bin", "/usr/local/bin"} {
-		entries, err := os.ReadDir(rp(binDir))
+		dirPath := rp(binDir)
+		if !isContainedInRootGo(absRoot, dirPath) {
+			continue
+		}
+		entries, err := os.ReadDir(dirPath)
 		if err != nil {
 			continue
 		}
@@ -244,7 +248,10 @@ func CollectLocalLscSnapshotGo(rootPrefix string) LocalLscSnapshot {
 			if !riskyNames[ent.Name()] {
 				continue
 			}
-			fullP := filepath.Join(rp(binDir), ent.Name())
+			fullP := filepath.Join(dirPath, ent.Name())
+			if !isContainedInRootGo(absRoot, fullP) {
+				continue
+			}
 			if fi, sErr := os.Lstat(fullP); sErr == nil && (fi.Mode()&os.ModeSymlink) == 0 && (fi.Mode()&os.ModeSetuid) != 0 {
 				snap.RiskySuidBins = append(snap.RiskySuidBins, filepath.Join(binDir, ent.Name()))
 			}

@@ -208,11 +208,7 @@ func newActiveDastRunner(req ActiveDastRequest) *activeDastRunner {
 			return dialer.DialContext(ctx, network, addr)
 		},
 	}
-	if pRaw := strings.TrimSpace(req.ProxyURL); pRaw != "" {
-		if pu, err := url.Parse(pRaw); err == nil && pu.Host != "" {
-			tr.Proxy = http.ProxyURL(pu)
-		}
-	}
+	configureTransportProxyFailClosedGo(tr, req.ProxyURL)
 	cli := &http.Client{
 		Transport: tr,
 		Timeout:   tDur,
@@ -957,7 +953,7 @@ func (r *activeDastRunner) dialRawOriginConn(u *url.URL) (net.Conn, error) {
 		dialHost = ip
 	}
 	addr := net.JoinHostPort(dialHost, port)
-	rawConn, err := net.DialTimeout("tcp", addr, r.timeout)
+	rawConn, err := dialExplicitOrGlobalProxyTcpGo(addr, r.req.ProxyURL, r.timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -1066,28 +1062,27 @@ func (r *activeDastRunner) auditOriginHttpSurface(svcURL string) bool {
 
 	if rOpt, eOpt := r.doRequest("OPTIONS", svcURL, "", nil, nil, false); eOpt == nil {
 		allow := strings.ToUpper(rOpt.Headers.Get("Allow") + "," + rOpt.Headers.Get("Public"))
-		var unsafeM []string
-		for _, m := range []string{"PUT", "DELETE", "TRACE"} {
-			if strings.Contains(allow, m) {
-				unsafeM = append(unsafeM, m)
+		if strings.Contains(allow, "TRACE") && r.markSeen("opt:"+orig) {
+			traceToken := "spdiag-" + randomHexNonceGo(4)
+			if rTr, eTr := r.doRequest("TRACE", svcURL, "", nil, map[string]string{"X-Spectre-Diag": traceToken}, false); eTr == nil {
+				if rTr.Status == 200 && strings.Contains(string(rTr.Body), traceToken) {
+					r.emitFinding(ActiveDastFinding{
+						Agent:       "SPECTRE-Protocol",
+						Title:       fmt.Sprintf("[CONFIRMED] HTTP TRACE Method Active (%s)", hostK),
+						Category:    "HTTP Method Misconfiguration",
+						Severity:    "Low",
+						CVSS:        3.7,
+						Vector:      "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
+						CWE:         "CWE-749",
+						OWASP:       "A05:2021 - Security Misconfiguration",
+						Asset:       svcURL,
+						Evidence:    fmt.Sprintf("TRACE %s returned HTTP 200 echoing X-Spectre-Diag header", svcURL),
+						RootCause:   "Veb-server TRACE diagnostika metodiga so'rov sarlavhalarini tanada aks ettirishga ruxsat bermoqda.",
+						Remediation: "Web server konfiguratsiyasida TRACE/TRACK metodlarini o'chiring (`TraceEnable Off`).",
+						QoD:         95,
+					})
+				}
 			}
-		}
-		if len(unsafeM) > 0 && r.markSeen("opt:"+orig) {
-			r.emitFinding(ActiveDastFinding{
-				Agent:       "Agent-2 (HTTP-Method-Audit)",
-				Title:       fmt.Sprintf("Unsafe HTTP Methods Advertised (%s: %s)", strings.Join(unsafeM, ", "), hostK),
-				Category:    "HTTP Method Misconfiguration",
-				Severity:    "Low",
-				CVSS:        3.7,
-				Vector:      "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:L/A:N",
-				CWE:         "CWE-749",
-				OWASP:       "A05:2021 - Security Misconfiguration",
-				Asset:       svcURL,
-				Evidence:    fmt.Sprintf("OPTIONS Allow/Public advertised %s on %s", strings.Join(unsafeM, ", "), svcURL),
-				RootCause:   "Veb-server OPTIONS javobida xavfli HTTP metodlar yoqilganligini e'lon qilmoqda.",
-				Remediation: "Web server konfiguratsiyasida faqat GET, POST, HEAD metodlariga ruxsat bering; TRACE/PUT ni o'chiring.",
-				QoD:         75,
-			})
 		}
 	}
 

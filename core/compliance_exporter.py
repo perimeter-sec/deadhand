@@ -200,6 +200,12 @@ def build_cyclonedx_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
     purl_re = re.compile(r"(pkg:[a-z0-9]+/[^\s()|]+@([^\s()|]+))")
     cve_re = re.compile(r"\b((?:CVE-\d{4}-\d{4,7}|GHSA-[a-z0-9\-]{10,}))\b", re.I)
 
+    eco_pkg_re = re.compile(
+        r"\b(npm|PyPI|Maven|Go|Packagist|RubyGems|crates\.io|NuGet|Pub|Hex)\s+([A-Za-z0-9@._\-/:]+?)@([0-9][A-Za-z0-9._\-+]*)",
+        re.I,
+    )
+    sev_score_re = re.compile(r"\[(Critical|High|Medium|Low)\s+(\d+(?:\.\d+)?)\]", re.I)
+
     for f in bundle.get("findings", []):
         if f.get("triage_status") == "False-Positive":
             continue
@@ -218,25 +224,58 @@ def build_cyclonedx_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
                     "version": p_ver,
                     "purl": purl_full,
                 })
+        from core.sca_engine import build_purl
+        for m_eco, m_pkg, m_ver in eco_pkg_re.findall(ev):
+            synth_purl = build_purl(m_eco, m_pkg, m_ver)
+            if synth_purl not in seen_refs:
+                seen_refs.add(synth_purl)
+                components.append({
+                    "bom-ref": synth_purl,
+                    "type": "library",
+                    "name": m_pkg,
+                    "version": m_ver,
+                    "purl": synth_purl,
+                })
         root_app_name = str(proj.get("primary_target") or proj.get("name") or "target")
         root_bom_ref = f"app:{root_app_name}"
-        ref_candidates = [m[0] for m in purl_re.findall(ev)] + [c for c in extract_cpe_inventory(ev) if c in seen_refs]
-        target_ref = ref_candidates[0] if ref_candidates else root_bom_ref
+        ref_candidates = [m[0] for m in purl_re.findall(ev)] + [
+            build_purl(e_s, p_s, v_s) for e_s, p_s, v_s in eco_pkg_re.findall(ev)
+        ] + [c for c in extract_cpe_inventory(ev) if c in seen_refs]
+        default_ref = ref_candidates[0] if ref_candidates else root_bom_ref
         for vid in cve_re.findall(f"{title} {ev}"):
             vid_u = vid.upper()
+            seg_ev = ev
+            for seg in ev.split(" | "):
+                if vid_u in seg.upper():
+                    seg_ev = seg
+                    break
+            seg_purls = [m[0] for m in purl_re.findall(seg_ev)] + [
+                build_purl(e_s, p_s, v_s) for e_s, p_s, v_s in eco_pkg_re.findall(seg_ev)
+            ]
+            target_ref = seg_purls[0] if seg_purls else default_ref
+            v_cvss = cvss
+            v_sev = sev
+            m_ss = sev_score_re.search(seg_ev)
+            if m_ss:
+                v_sev = m_ss.group(1).lower()
+                v_cvss = float(m_ss.group(2))
+            elif len(ref_candidates) > 1 and vid_u.startswith("CVE-"):
+                try:
+                    from core.threat_intel_pack import lookup_cve_offline
+                    c_meta = lookup_cve_offline(vid_u)
+                    if c_meta and float(c_meta.get("cvss") or 0) > 0:
+                        v_cvss = float(c_meta["cvss"])
+                        v_sev = str(c_meta.get("severity") or v_sev).lower()
+                except Exception:
+                    pass
             if (vid_u, target_ref) not in seen_vulns:
                 seen_vulns.add((vid_u, target_ref))
                 v_entry: dict[str, Any] = {
                     "id": vid_u,
-                    "ratings": [{"score": cvss, "severity": sev, "method": "CVSSv31"}],
+                    "ratings": [{"score": v_cvss, "severity": v_sev, "method": "CVSSv31"}],
                     "affects": [{"ref": target_ref}],
                     "description": title,
                 }
-                seg_ev = ev
-                for seg in ev.split(" | "):
-                    if vid_u in seg.upper():
-                        seg_ev = seg
-                        break
                 if "[REACHABLE IN CODE" in seg_ev or "VEX: affected" in seg_ev:
                     v_entry["analysis"] = {
                         "state": "exploitable",

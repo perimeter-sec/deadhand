@@ -290,9 +290,11 @@ def run_cms_and_enterprise_nvts(
         b_url, tb = item
         cal = (-1, -1, "", 0)
         try:
-            rc = http_engine.request("GET", f"{b_url}/spectre-cal-nvt-8821", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
-            rc_t = rc.text or ""
-            cal = (rc.status_code, len(rc_t), _body_sig(rc_t), fast_structural_hash(rc_t[:16384]))
+            rc1 = http_engine.request("GET", f"{b_url}/spectre-cal-nvt-8821", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
+            rc2 = http_engine.request("GET", f"{b_url}/spectre-cal-nvt-9932", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
+            rc_t = rc1.text or ""
+            _ = abs(len(rc_t) - len(rc2.text or ""))
+            cal = (rc1.status_code, len(rc_t), _body_sig(rc_t), fast_structural_hash(rc_t[:16384]))
         except Exception:
             return 0
         return _audit_cms_paths(db, http_engine, project_id, b_url, tb, cal) + _audit_enterprise_panels(db, http_engine, project_id, b_url, tb, cal)

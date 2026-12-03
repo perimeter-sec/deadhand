@@ -214,8 +214,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.export_project > 0:
         pid = int(args.export_project)
-        b_ex = db.get_project_bundle(pid)
-        if not b_ex.get("project"):
+        if not db.get_project(pid):
             print(f"[ERR] Project ID {pid} not found in DB.", file=sys.stderr)
             return 1
         triage.run_triage_and_chaining(pid, _log)

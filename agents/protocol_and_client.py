@@ -265,6 +265,10 @@ def audit_cache_policy_and_headers(db, session, project_id: int, base_url: str, 
 # 6. RECURSIVE DNS SPF LOOKUP-TREE & DMARC POLICY VALIDATOR (RFC-7208)
 
 def validate_spf_dmarc_recursive(db, project_id: int, apex_domain: str, log_fn) -> dict[str, Any]:
+    from core.scope_guard import ScopeGuard
+    t_cls = ScopeGuard.classify_target(apex_domain)
+    if t_cls.get("kind") != "domain" or bool(t_cls.get("is_private")):
+        return {"spf_lookups": 0, "issues": []}
     resolver = dns.resolver.Resolver()
     resolver.lifetime = 3.0
     visited: set[str] = set()
@@ -504,9 +508,8 @@ def correlate_analytics_and_tag_ids(db, session, project_id: int, base_url: str,
     found_ids: dict[str, set[str]] = {k: set() for k in patterns}
     for tu in [base_url] + list(js_urls[:10]):
         try:
-            r = session.get(tu, timeout=5, verify=False)
-            if r.status_code == 200:
-                txt = r.text[:250000]
+            txt = fetch_cached_text(session, project_id, tu, timeout=5.0, max_chars=250000)
+            if txt:
                 for label, rx in patterns.items():
                     for m in rx.findall(txt):
                         found_ids[label].add(m)
@@ -660,10 +663,9 @@ def extract_client_storage_keys_and_checks(db, session, project_id: int, base_ur
 
     for tu in [base_url] + list(js_urls[:18]):
         try:
-            r = session.get(tu, timeout=5, verify=False)
-            if r.status_code != 200:
+            txt = fetch_cached_text(session, project_id, tu, timeout=5.0, max_chars=350000)
+            if not txt:
                 continue
-            txt = r.text[:350000]
             for k in storage_re.findall(txt):
                 keys.add(k)
             for db_name in idb_re.findall(txt):
@@ -810,7 +812,8 @@ def run_protocol_client_suite(agent, project_id: int, apex_domain: str, base_url
     run_plugin_safely(db, project_id, "pc_grpc_schema", extract_grpc_and_protobuf_schemas, db, session, project_id, base_url, js_urls, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "pc_postmessage_ast", analyze_postmessage_handlers, db, session, project_id, base_url, js_urls, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "pc_cache_policy", audit_cache_policy_and_headers, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-    if "spf_dmarc_audit" not in proj_done:
+    has_px_pc = bool(getattr(session, "proxies", None))
+    if "spf_dmarc_audit" not in proj_done and not has_px_pc:
         proj_done.add("spf_dmarc_audit")
         run_plugin_safely(db, project_id, "pc_spf_dmarc", validate_spf_dmarc_recursive, db, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
         run_plugin_safely(db, project_id, "pc_cname_caa", audit_dangling_cname_and_dns_caa, db, session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)

@@ -243,8 +243,17 @@ def send_repeater_request(
             allow_redirects=False,
             stream=True,
         )
-        body_bytes = next(r.iter_content(chunk_size=24576), b"")
-        r.close()
+        buf_rep = bytearray()
+        try:
+            for chunk in r.iter_content(chunk_size=16384):
+                if not chunk:
+                    break
+                buf_rep.extend(chunk)
+                if len(buf_rep) >= 262144:
+                    break
+        finally:
+            r.close()
+        body_bytes = bytes(buf_rep[:262144])
         elapsed_ms = int((datetime.datetime.now() - t0).total_seconds() * 1000)
         hdr_lines = "\n".join(f"{k}: {v}" for k, v in r.headers.items())
         body_text = body_bytes.decode("utf-8", errors="ignore")
@@ -737,13 +746,17 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
 
     safe_url = shlex.quote(url)
     safe_dom = shlex.quote(dom)
+    import hashlib as _hl_ww
+    from core.models import resolve_writable_runtime_dir
     js_lock = threading.Lock()
-    tmp_web = os.path.join(tempfile.gettempdir(), f"spectre_web_{project_id}_{os.getpid()}")
-    os.makedirs(tmp_web, exist_ok=True)
+    rt_cli = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent)
+    tmp_web = str(rt_cli / "workspaces" / "tmp" / f"web_{project_id}_{os.getpid()}")
+    os.makedirs(tmp_web, mode=0o700, exist_ok=True)
+    url_sig_w = _hl_ww.sha256(url.encode("utf-8", errors="ignore")).hexdigest()[:12]
 
     def _task_whatweb():
         if "whatweb" in active_ids and agent._find_binary("whatweb") and is_high_val:
-            ww_json_file = os.path.join(tmp_web, "whatweb.json")
+            ww_json_file = os.path.join(tmp_web, f"whatweb_{url_sig_w}.json")
             log_fn(f"[Tool 4.2 -> WhatWeb Deep -a 3] {url} texnologik steki va plaginlari JSON formatda chuqur tahlil qilinmoqda...")
             ww_out = agent._run_cli(["whatweb", "--color=never", "-a", "3", f"--log-json={ww_json_file}", "--", url], log_fn, timeout=25, project_id=project_id)
             ww_techs = []
@@ -882,8 +895,8 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
                             if len(js_list) < 40 and u not in js_list:
                                 js_list.append(u)
         if "waymore" in active_ids and agent._find_binary("waymore"):
-            wm_out_file = f"/tmp/spectre_waymore_{project_id}.txt"
-            agent._run_cli(f"waymore -i {safe_dom} -mode U -l 100 -oU {wm_out_file}", log_fn, timeout=20, project_id=project_id)
+            wm_out_file = os.path.join(tmp_web, f"waymore_{url_sig_w}.txt")
+            agent._run_cli(f"waymore -i {safe_dom} -mode U -l 100 -oU {shlex.quote(wm_out_file)}", log_fn, timeout=20, project_id=project_id)
             if os.path.exists(wm_out_file):
                 try:
                     for w_u in open(wm_out_file, "r", errors="ignore").read().splitlines()[:120]:
@@ -1028,28 +1041,42 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                         tobj = json.loads(tl)
                         det = tobj.get("DetectorName", "")
                         raw_s = str(tobj.get("Raw", "")).strip()[:80]
+                        is_verified_th = bool(tobj.get("Verified"))
                         if not det or not raw_s or raw_s[:48] in seen_secret_vals:
                             continue
                         seen_secret_vals.add(raw_s[:48])
+                        th_title = f"[CONFIRMED] TruffleHog Verified Secret: {det}" if is_verified_th else f"TruffleHog Candidate Secret Pattern: {det}"
+                        th_sev = "Critical" if is_verified_th else "High"
+                        th_cvss = 9.1 if is_verified_th else 7.5
+                        th_conf = "Confirmed-PoC (QoD: 99%)" if is_verified_th else "High (QoD: 85%)"
                         agent.db.upsert_finding(
-                            project_id, "SPECTRE-Agent1 (TruffleHog)", f"[CONFIRMED] TruffleHog Verified Secret: {det}",
-                            "Cryptographic / Secret Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+                            project_id, "SPECTRE-Recon", th_title,
+                            "Cryptographic / Secret Exposure", th_sev, th_cvss, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                             "CWE-798", "A07:2021 - Identification and Authentication Failures", scan_dir,
-                            f"Detector: {det} | Sample: {raw_s}", "TruffleHog tomonidan kodda maxfiy kalit aniqlandi.",
-                            "Kalitni darhol revoke qiling va Secret Manager ga o'tkazing.", confidence="Confirmed-PoC"
+                            f"Detector: {det} | Verified: {is_verified_th} | Sample: {raw_s[:20]}...",
+                            "TruffleHog tomonidan kodda maxfiy kalit aniqlandi.",
+                            "Kalitni darhol revoke qiling va Secret Manager ga o'tkazing.", confidence=th_conf
                         )
                     except Exception:
                         pass
         if "gitleaks" in active_ids and agent._find_binary("gitleaks"):
-            import tempfile
-            gl_tmp = os.path.join(tempfile.gettempdir(), f"spectre_gl_{project_id}_{os.getpid()}")
-            os.makedirs(gl_tmp, exist_ok=True)
-            gl_json = os.path.join(gl_tmp, "gitleaks.json")
-            agent._run_cli(f"gitleaks detect --no-git -s {safe_dir} -r {shlex.quote(gl_json)}", log_fn, timeout=25, project_id=project_id)
-            if os.path.exists(gl_json):
+            gl_bin = agent._find_binary("gitleaks")
+            gl_rows: list[dict] = []
+            try:
+                gl_proc = subprocess.run(
+                    [gl_bin, "detect", "--no-git", "--no-banner", "--redact=50", "-f", "json", "-r", "-", "-s", scan_dir],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=25,
+                )
+                raw_gl_out = (gl_proc.stdout or "").strip()
+                if raw_gl_out.startswith("["):
+                    gl_rows = json.loads(raw_gl_out) or []
+            except Exception:
+                gl_rows = []
+            if gl_rows:
                 try:
-                    with open(gl_json, "r", encoding="utf-8", errors="ignore") as fh_gl:
-                        gl_rows = json.load(fh_gl) or []
                     for gitem in gl_rows[:20]:
                         rule_id = str(gitem.get("RuleID") or "Hardcoded-Secret")
                         raw_file = str(gitem.get("File") or scan_dir)

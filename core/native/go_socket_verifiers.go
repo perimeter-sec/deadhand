@@ -74,8 +74,34 @@ func resolveTlsServerNameForProbeGo(host string, dispHost string) string {
 	return ""
 }
 
+func configureTransportProxyFailClosedGo(tr *http.Transport, rawProxy string) {
+	pRaw := strings.TrimSpace(rawProxy)
+	if pRaw == "" {
+		return
+	}
+	pu, err := url.Parse(pRaw)
+	sch := ""
+	if pu != nil {
+		sch = strings.ToLower(pu.Scheme)
+	}
+	if err != nil || pu == nil || pu.Host == "" || (sch != "http" && sch != "https" && sch != "socks5" && sch != "socks5h") {
+		tr.Proxy = func(_ *http.Request) (*url.URL, error) {
+			return nil, errors.New("invalid proxy_url (fail-closed)")
+		}
+		return
+	}
+	tr.Proxy = http.ProxyURL(pu)
+}
+
 func dialRawOrProxyTcpGo(addr string, dur time.Duration) (net.Conn, error) {
-	pRaw := strings.TrimSpace(socketProxyUrlGo)
+	return dialExplicitOrGlobalProxyTcpGo(addr, "", dur)
+}
+
+func dialExplicitOrGlobalProxyTcpGo(addr string, proxyOverride string, dur time.Duration) (net.Conn, error) {
+	pRaw := strings.TrimSpace(proxyOverride)
+	if pRaw == "" {
+		pRaw = strings.TrimSpace(socketProxyUrlGo)
+	}
 	if pRaw == "" {
 		d := net.Dialer{Timeout: dur}
 		return d.Dial("tcp", addr)

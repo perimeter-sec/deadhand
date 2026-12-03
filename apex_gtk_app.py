@@ -95,6 +95,7 @@ class ApexNativeWindow(Gtk.Window):
         self._proxy_url = ""
         self._live_proxy_proc: subprocess.Popen | None = None
         self.webview = None
+        self.connect("delete-event", lambda *_a: (self.stop_live_proxy(), False)[1])
         self.connect("destroy", lambda *_a: self.stop_live_proxy())
 
         self._build_ui()
@@ -123,7 +124,7 @@ class ApexNativeWindow(Gtk.Window):
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
         hb.props.title = "SPECTRE  —  Attack Surface & Security Studio"
-        hb.props.subtitle = "v10.1.0  •  Rust + Go + C++17 Native Studio  •  Live Proxy :8088  •  253k+ Offline Threat Intel"
+        hb.props.subtitle = "v10.1.0  •  Rust + Go + C++17 Native Studio  •  Live Proxy :8088  •  314k+ Offline Threat Intel"
         self.set_titlebar(hb)
 
         if WebKit2 is not None and STUDIO_HTML_PATH.is_file():
@@ -550,7 +551,7 @@ class ApexNativeWindow(Gtk.Window):
             return
         rep_scope = None
         if self.current_project_id:
-            proj_r = (self.db.get_project_bundle(self.current_project_id) or {}).get("project") or {}
+            proj_r = self.db.get_project(self.current_project_id) or {}
             if proj_r:
                 rep_scope = ScopeGuard(proj_r.get("in_scope") or "", proj_r.get("out_of_scope") or "")
 
@@ -568,7 +569,7 @@ class ApexNativeWindow(Gtk.Window):
             return
         pid = self.current_project_id
         if pid:
-            proj_r = (self.db.get_project_bundle(pid) or {}).get("project") or {}
+            proj_r = self.db.get_project(pid) or {}
             if proj_r:
                 sc_g = ScopeGuard(proj_r.get("in_scope") or "", proj_r.get("out_of_scope") or "")
                 ok_s, rsn = sc_g.is_in_scope(url)
@@ -688,30 +689,41 @@ class ApexNativeWindow(Gtk.Window):
     def on_export_artifacts(self, _btn):
         if not self.current_project_id:
             return
-        res = cli_orchestrator.export_project_artifacts(self.db, self.current_project_id)
-        msg = (
-            "--- SPECTRE v10.1.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
-            f"- OASIS SARIF 2.1.0 (GitHub/DefectDojo): {res['sarif_json']}\n"
-            f"- CycloneDX 1.5 VEX SBOM (CPE + purl): {res['cyclonedx_sbom_json']}\n"
-            f"- CI/CD JUnit XML Gate: {res['junit_xml']}\n"
-            f"- 7-Framework Compliance (+MITRE ATT&CK v15): {res['compliance_matrix_json']}\n"
-            f"- Burp Suite Scope JSON: {res['burp_scope_json']}\n"
-            f"- Live URLs (Nuclei/HTTPX): {res['live_urls_txt']}\n"
-            f"- Subdomains List: {res['subdomains_txt']}\n"
-            f"- Findings CSV: {res['findings_csv']}\n"
-            f"- Full Database JSON: {res['full_json']}\n"
-        )
-        self._js_emit("report_text", {"text": msg})
-        self.log_msg("[EXPORT] SARIF 2.1.0, CycloneDX VEX SBOM, JUnit XML, 7-Framework Matrix va CSV saqlandi.")
+        pid = int(self.current_project_id)
+
+        def _exp_worker():
+            res = cli_orchestrator.export_project_artifacts(self.db, pid)
+            msg = (
+                "--- SPECTRE v10.1.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
+                f"- OASIS SARIF 2.1.0 (GitHub/DefectDojo): {res['sarif_json']}\n"
+                f"- CycloneDX 1.5 VEX SBOM (CPE + purl): {res['cyclonedx_sbom_json']}\n"
+                f"- CI/CD JUnit XML Gate: {res['junit_xml']}\n"
+                f"- 7-Framework Compliance (+MITRE ATT&CK v15): {res['compliance_matrix_json']}\n"
+                f"- Burp Suite Scope JSON: {res['burp_scope_json']}\n"
+                f"- Live URLs (Nuclei/HTTPX): {res['live_urls_txt']}\n"
+                f"- Subdomains List: {res['subdomains_txt']}\n"
+                f"- Findings CSV: {res['findings_csv']}\n"
+                f"- Full Database JSON: {res['full_json']}\n"
+            )
+            self._js_emit("report_text", {"text": msg})
+            self.log_msg("[EXPORT] SARIF 2.1.0, CycloneDX VEX SBOM, JUnit XML, 7-Framework Matrix va CSV saqlandi.")
+
+        threading.Thread(target=_exp_worker, daemon=True).start()
 
 
     def on_compare_surface_drift(self, _btn, base_id: int = 0):
         if not self.current_project_id or not base_id:
             return
-        from core.surface_diff_engine import compute_project_diff, format_diff_report_text
-        diff_obj = compute_project_diff(self.db.get_project_bundle(int(base_id)), self.db.get_project_bundle(int(self.current_project_id)))
-        self._js_emit("report_text", {"text": format_diff_report_text(diff_obj)})
-        self.log_msg(f"[DRIFT] Project #{base_id} -> #{self.current_project_id} taqqoslandi: {diff_obj['drift_level']}")
+        cur_id = int(self.current_project_id)
+        b_id = int(base_id)
+
+        def _drift_worker():
+            from core.surface_diff_engine import compute_project_diff, format_diff_report_text
+            diff_obj = compute_project_diff(self.db.get_project_bundle(b_id), self.db.get_project_bundle(cur_id))
+            self._js_emit("report_text", {"text": format_diff_report_text(diff_obj)})
+            self.log_msg(f"[DRIFT] Project #{b_id} -> #{cur_id} taqqoslandi: {diff_obj['drift_level']}")
+
+        threading.Thread(target=_drift_worker, daemon=True).start()
 
     def on_copy_reproducer(self, _btn, finding_id: int = 0):
         if not self.current_project_id or not finding_id:
@@ -758,10 +770,15 @@ class ApexNativeWindow(Gtk.Window):
     def on_generate_report(self, _btn):
         if not self.current_project_id:
             return
-        res = self.triage_agent.generate_reports(self.current_project_id)
-        txt = f"Hisobot fayllari saqlandi:\n- {res['markdown_path']}\n- {res['html_path']}\n\n{res['markdown_preview']}"
-        self._js_emit("report_text", {"text": txt})
-        self.log_msg(f"[REPORT] Hisobot tayyor: {res['markdown_path']}")
+        pid = int(self.current_project_id)
+
+        def _rep_worker():
+            res = self.triage_agent.generate_reports(pid)
+            txt = f"Hisobot fayllari saqlandi:\n- {res['markdown_path']}\n- {res['html_path']}\n\n{res['markdown_preview']}"
+            self._js_emit("report_text", {"text": txt})
+            self.log_msg(f"[REPORT] Hisobot tayyor: {res['markdown_path']}")
+
+        threading.Thread(target=_rep_worker, daemon=True).start()
 
     def refresh_tools(self):
         self._js_emit("tools", self.recon_agent.get_tools_status())
@@ -769,12 +786,17 @@ class ApexNativeWindow(Gtk.Window):
     def on_audit_jwt(self, _btn, token: str = ""):
         tok = (token or "").strip()
         if tok:
-            res = self.vuln_agent.audit_jwt_token(tok)
-            self.log_msg(f"[JWT AUDIT] {json.dumps(res, ensure_ascii=False)}")
+            threading.Thread(
+                target=lambda: self.log_msg(f"[JWT AUDIT] {json.dumps(self.vuln_agent.audit_jwt_token(tok), ensure_ascii=False)}"),
+                daemon=True,
+            ).start()
 
     def on_deep_scan_selected_subdomain(self, _btn, explicit_host: str = ""):
         host = (explicit_host or "").strip()
         if not self.current_project_id or not host:
+            return
+        if self.is_running_job:
+            self.log_msg("[BUSY] Joriy skanerlash jarayoni tugashini kuting.")
             return
         pid = self.current_project_id
         self.is_running_job = True

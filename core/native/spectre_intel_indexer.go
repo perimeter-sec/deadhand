@@ -1,5 +1,5 @@
-// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v8.5.0, ABI=850)
-// Build: go build -ldflags="-s -w" -o core/native/spectre-intel-indexer core/native/spectre_intel_indexer.go
+// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v10.1.0, ABI=1000)
+// Build: go build -ldflags="-s -w" -o core/native/spectre-intel-indexer *.go
 package main
 
 import (
@@ -173,7 +173,7 @@ func main() {
 	socketProxyUrlGo = strings.TrimSpace(*socketProxyFlag)
 
 	if *liveProxy != "" {
-		if err := RunLiveHttpProxyGo(*liveProxy, *proxyMitm, *proxyCaDir); err != nil {
+		if err := RunLiveHttpProxyGo(*liveProxy, *proxyMitm, *proxyCaDir, socketProxyUrlGo); err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			os.Exit(1)
 		}

@@ -211,14 +211,7 @@ func newStatefulAuthzRunner(req AuthzEngineRequest) *statefulAuthzRunner {
 		}
 	}
 	dialer := &net.Dialer{Timeout: tDur, KeepAlive: 6 * time.Second}
-	var proxyFn func(*http.Request) (*url.URL, error)
-	if rawPx := strings.TrimSpace(req.ProxyURL); rawPx != "" {
-		if pxU, errPx := url.Parse(rawPx); errPx == nil && pxU.Scheme != "" && pxU.Host != "" {
-			proxyFn = http.ProxyURL(pxU)
-		}
-	}
 	tr := &http.Transport{
-		Proxy:               proxyFn,
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		MaxIdleConns:        48,
 		MaxIdleConnsPerHost: 12,
@@ -234,6 +227,7 @@ func newStatefulAuthzRunner(req AuthzEngineRequest) *statefulAuthzRunner {
 			return dialer.DialContext(ctx, network, addr)
 		},
 	}
+	configureTransportProxyFailClosedGo(tr, req.ProxyURL)
 	cli := &http.Client{
 		Transport: tr,
 		Timeout:   tDur,

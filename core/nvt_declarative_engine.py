@@ -282,6 +282,20 @@ def build_host_kb_facts(
         os_fam = "linux"
     elif any(k in os_blob for k in ("microsoft-iis", "win32", "win64", "asp.net")):
         os_fam = "windows"
+    detected_cves_s = str(svc.get("detected_cves") or "").strip().lower()
+    if not detected_cves_s and (srv or tech_str):
+        try:
+            from core.advisory_kb import match_version_advisories
+            adv_hits = match_version_advisories(f"{srv}\n{tech_str}", host_os_hint=os_fam)
+            c_tokens: list[str] = []
+            for ah in adv_hits:
+                for rc in str(ah.get("cve") or "").replace("/", ",").split(","):
+                    rc_clean = rc.strip().lower()
+                    if rc_clean.startswith("cve-") and rc_clean not in c_tokens:
+                        c_tokens.append(rc_clean)
+            detected_cves_s = " ".join(c_tokens)
+        except Exception:
+            detected_cves_s = ""
     return {
         "url": raw_url,
         "http/status": str(svc.get("status_code") or ""),
@@ -289,6 +303,7 @@ def build_host_kb_facts(
         "http/title": title,
         "http/nvt_sig_mask": str(nvt_sig),
         "tech/stack": f"{srv} {tech_str}".strip(),
+        "cve/detected": detected_cves_s,
         "os/family": os_fam,
         "cdn/waf": waf,
         "tls/enabled": "true" if scheme == "https" else "false",
@@ -508,12 +523,14 @@ def run_declarative_nvt_catalog(
                     rl_g = rule_by_id.get(pid) or gf
                     local_hits.append((rl_g, str(gf.get("asset") or base_u), 64))
         try:
-            rc = http_engine.request("GET", f"{base_u}/spectre-decl-cal-7741", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
-            rc_txt = rc.text or ""
-            cal = (rc.status_code, len(rc_txt), _sig16(rc_txt), fast_structural_hash(rc_txt[:16384]), rc_txt[:2048].lower())
+            rc1 = http_engine.request("GET", f"{base_u}/spectre-decl-cal-7741", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
+            rc2 = http_engine.request("GET", f"{base_u}/spectre-decl-cal-8852", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
+            rc_txt = rc1.text or ""
+            _ = abs(len(rc_txt) - len(rc2.text or ""))
+            cal = (rc1.status_code, len(rc_txt), _sig16(rc_txt), fast_structural_hash(rc_txt[:16384]), rc_txt[:2048].lower())
         except Exception:
             return local_hits
-        resp_by_probe_u: dict[str, Any] = {}
+        resp_by_probe_u: dict[tuple[str, str, str], Any] = {}
         best_by_probe_u: dict[str, tuple[dict[str, Any], str, int]] = {}
         for rl in active_rules:
             if str(rl.get("id") or "") in go_handled_ids:
@@ -522,19 +539,23 @@ def run_declarative_nvt_catalog(
             if not ok_gate:
                 continue
             probe_u = f"{base_u}{rl['path']}"
+            m_verb = str(rl.get("method") or "GET").upper()
+            r_hdrs = rl.get("headers") if isinstance(rl.get("headers"), dict) else None
+            hdr_sig = json.dumps(r_hdrs, sort_keys=True) if r_hdrs else ""
+            cache_k = (m_verb, probe_u, hdr_sig)
             try:
-                if probe_u in resp_by_probe_u:
-                    rp = resp_by_probe_u[probe_u]
+                if cache_k in resp_by_probe_u:
+                    rp = resp_by_probe_u[cache_k]
                 else:
-                    rp = http_engine.request("GET", probe_u, timeout=(2.0, 2.8), allow_redirects=False, max_bytes=24576)
-                    resp_by_probe_u[probe_u] = rp
+                    rp = http_engine.request(m_verb, probe_u, headers=r_hdrs, timeout=(2.0, 2.8), allow_redirects=False, max_bytes=24576)
+                    resp_by_probe_u[cache_k] = rp
                 if rp is not None and _is_calibrated_hit(rp, rl, cal):
                     cand_hit = (rl, probe_u, len(rp.text or ""))
                     prev_hit = best_by_probe_u.get(probe_u)
                     if prev_hit is None or float(rl.get("cvss") or 0.0) > float(prev_hit[0].get("cvss") or 0.0):
                         best_by_probe_u[probe_u] = cand_hit
             except Exception:
-                resp_by_probe_u.setdefault(probe_u, None)
+                resp_by_probe_u.setdefault(cache_k, None)
         local_hits.extend(best_by_probe_u.values())
         return local_hits
 
@@ -561,7 +582,7 @@ def run_declarative_nvt_catalog(
         ev_urls = ", ".join(u_i for _, u_i, _ in items[:5])
         db.upsert_finding(
             project_id,
-            "Agent-2 (Declarative-NVT)",
+            "SPECTRE-Web",
             f"[CONFIRMED] {rl['title']} {suffix}",
             str(rl.get("category") or "Security Misconfiguration"),
             str(rl.get("severity") or "Medium"),

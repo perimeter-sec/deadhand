@@ -49,11 +49,11 @@ OFFLINE_CDN_CIDRS: tuple[tuple[str, str], ...] = (
     ("Cloudflare", "198.41.128.0/17"), ("Cloudflare", "162.158.0.0/15"), ("Cloudflare", "104.16.0.0/13"),
     ("Cloudflare", "104.24.0.0/14"), ("Cloudflare", "172.64.0.0/13"), ("Cloudflare", "131.0.72.0/22"),
     ("Cloudflare", "2400:cb00::/32"), ("Cloudflare", "2606:4700::/32"),
-    ("AWS CloudFront", "13.32.0.0/15"), ("AWS CloudFront", "13.35.0.0/16"), ("AWS CloudFront", "13.224.0.0/14"),
-    ("AWS CloudFront", "18.64.0.0/14"), ("AWS CloudFront", "52.84.0.0/15"), ("AWS CloudFront", "54.182.0.0/16"),
-    ("AWS CloudFront", "54.192.0.0/16"), ("AWS CloudFront", "54.230.0.0/16"), ("AWS CloudFront", "65.8.0.0/16"),
-    ("AWS CloudFront", "99.84.0.0/16"), ("AWS CloudFront", "108.156.0.0/14"), ("AWS CloudFront", "143.204.0.0/16"),
-    ("AWS CloudFront", "205.251.192.0/19"),
+    ("CloudFront", "13.32.0.0/15"), ("CloudFront", "13.35.0.0/16"), ("CloudFront", "13.224.0.0/14"),
+    ("CloudFront", "18.64.0.0/14"), ("CloudFront", "52.84.0.0/15"), ("CloudFront", "54.182.0.0/16"),
+    ("CloudFront", "54.192.0.0/16"), ("CloudFront", "54.230.0.0/16"), ("CloudFront", "65.8.0.0/16"),
+    ("CloudFront", "99.84.0.0/16"), ("CloudFront", "108.156.0.0/14"), ("CloudFront", "143.204.0.0/16"),
+    ("CloudFront", "205.251.192.0/19"),
     ("Fastly", "23.235.32.0/20"), ("Fastly", "43.249.72.0/22"), ("Fastly", "104.156.80.0/20"),
     ("Fastly", "146.75.0.0/16"), ("Fastly", "151.101.0.0/16"), ("Fastly", "199.232.0.0/16"),
     ("Imperva", "199.83.128.0/21"), ("Imperva", "198.143.32.0/19"), ("Imperva", "149.126.72.0/21"),
@@ -75,7 +75,7 @@ def classify_ip_cdn_offline(ip_str: str, cname_str: str = "") -> str:
     if "cloudflare" in cn:
         return "Cloudflare"
     if "cloudfront.net" in cn:
-        return "AWS CloudFront"
+        return "CloudFront"
     if any(k in cn for k in ("akamai", "edgekey.net", "edgesuite.net")):
         return "Akamai"
     if "fastly.net" in cn:
@@ -152,6 +152,9 @@ def run_native_go_stage1_dns(
     bundle = agent.db.get_project_bundle(project_id)
     existing_doms = bundle.get("domains", [])
 
+    sess_px = getattr(getattr(agent, "session", None), "proxies", None) or {}
+    proxy_u = str(sess_px.get("https") or sess_px.get("http") or "").strip() if isinstance(sess_px, dict) else ""
+
     if kind == "cidr":
         cidr_ips = scope.expand_in_scope_targets(primary_target, max_cidr_hosts=256)
         log_fn(f"[SPECTRE Native CIDR Scope] {primary_target} -> {len(cidr_ips)} ta in-scope IPv4/IPv6 host C++17 epoll skaneriga tayyorlandi.")
@@ -171,10 +174,11 @@ def run_native_go_stage1_dns(
             {
                 "apex_domain": "",
                 "known_ips": [dial_ip],
+                "proxy_url": proxy_u,
                 "qps_limit": 100,
                 "timeout_ms": 1400,
                 "enable_tls_inspect": True,
-                "enable_ptr_sweep": True,
+                "enable_ptr_sweep": not bool(proxy_u),
             },
             timeout_s=15.0,
         )
@@ -235,14 +239,15 @@ def run_native_go_stage1_dns(
         "apex_domain": apex,
         "candidate_subdomains": sorted(cand_set)[:600],
         "known_ips": [] if only_unresolved else pre_origin_ips[:8],
-        "wordlist_path": str(wl_path) if (wl_path.is_file() and not only_unresolved) else "",
-        "max_wordlist_items": eff_wl,
+        "proxy_url": proxy_u,
+        "wordlist_path": str(wl_path) if (wl_path.is_file() and not only_unresolved and not proxy_u) else "",
+        "max_wordlist_items": 0 if proxy_u else eff_wl,
         "qps_limit": 260,
         "timeout_ms": 950,
         "enable_tls_inspect": not only_unresolved,
         "enable_vhost_fuzz": not only_unresolved,
         "enable_axfr": not only_unresolved,
-        "enable_ptr_sweep": not only_unresolved,
+        "enable_ptr_sweep": (not only_unresolved) and (not bool(proxy_u)),
     }
     go_rep = fast_go_recon_dns(req_payload, timeout_s=35.0)
     if not go_rep:
@@ -410,11 +415,22 @@ def run_native_cpp_and_go_stage2_ports(
     if not target_ips:
         return 0
 
+    sess_px = getattr(getattr(agent, "session", None), "proxies", None) or {}
+    proxy_u = str(sess_px.get("https") or sess_px.get("http") or "").strip() if isinstance(sess_px, dict) else ""
     proj_raw = str((bundle.get("project") or {}).get("primary_target") or "")
     explicit_p = ScopeGuard.extract_port(primary_target) or ScopeGuard.extract_port(proj_raw)
     scan_ports = sorted(set(TOP_150_ENTERPRISE_TCP_PORTS + ([explicit_p] if explicit_p else [])))
-    log_fn(f"[C++17 epoll Multi-Host/CIDR Engine] {len(target_ips)} ta Origin/CIDR IP x {len(scan_ports)} TCP port (SYN-Canary himoyasi bilan) tekshirilmoqda...")
-    multi_hits = fast_epoll_multi_host_probe(target_ips, scan_ports, timeout_ms=650, max_concurrency=256)
+    multi_hits: dict[str, dict[int, bytes]] = {}
+    if proxy_u:
+        log_fn(f"[Go Proxied Socket Sweep] {len(target_ips)} ta host x {min(48, len(scan_ports))} TCP port --proxy orqali tekshirilmoqda (0% Real-IP Leak)...")
+        for ip_s in target_ips[:16]:
+            h_lbl = ip_to_host.get(ip_s, ip_s)
+            gp_res = fast_go_probe_sockets(ip_s, h_lbl, [(p, p) for p in scan_ports[:48]], timeout_ms=1400, proxy_url=proxy_u) or []
+            if gp_res:
+                multi_hits[ip_s] = {int(it["port"]): str(it.get("banner") or "").encode("utf-8") for it in gp_res if int(it.get("port") or 0) > 0}
+    else:
+        log_fn(f"[C++17 epoll Multi-Host/CIDR Engine] {len(target_ips)} ta Origin/CIDR IP x {len(scan_ports)} TCP port (SYN-Canary himoyasi bilan) tekshirilmoqda...")
+        multi_hits = fast_epoll_multi_host_probe(target_ips, scan_ports, timeout_ms=650, max_concurrency=256)
 
     total_open = 0
     live_ips: list[str] = []
@@ -434,7 +450,14 @@ def run_native_cpp_and_go_stage2_ports(
 
     if cidr_ips and live_ips:
         cidr_go = fast_go_recon_dns(
-            {"apex_domain": "", "known_ips": live_ips[:24], "enable_tls_inspect": True, "enable_ptr_sweep": True, "timeout_ms": 1300},
+            {
+                "apex_domain": "",
+                "known_ips": live_ips[:24],
+                "proxy_url": proxy_u,
+                "enable_tls_inspect": True,
+                "enable_ptr_sweep": not bool(proxy_u),
+                "timeout_ms": 1300,
+            },
             timeout_s=12.0,
         )
         from agents.recon_agent import register_virtual_host_ip
@@ -452,32 +475,20 @@ def run_native_cpp_and_go_stage2_ports(
 
     for ip_s in (live_ips or target_ips)[:16]:
         host_lbl = ip_to_host.get(ip_s, ip_s)
-        udp_hits = fast_udp_service_probe(ip_s, [53, 123, 137, 161, 500, 623, 1900, 5353, 11211], timeout_ms=420)
-        if udp_hits and host_lbl == ip_s:
-            agent.db.upsert_domain(project_id, ip_s, ip=ip_s, source="cpp_cidr_live")
-        for u_port, u_bytes in sorted(udp_hits.items()):
-            total_open += 1
-            u_svc = {53: "dns", 123: "ntp", 137: "netbios-ns", 161: "snmp", 500: "isakmp-ikev2", 623: "asf-rmcp", 1900: "ssdp", 5353: "mdns", 11211: "memcached-udp"}.get(u_port, "udp-open")
-            u_txt = "".join(chr(b) if 32 <= b < 127 else " " for b in u_bytes[:120]).strip()
-            agent.db.upsert_port(project_id, host_lbl, u_port, "udp", ip=ip_s, service=u_svc, banner=u_txt[:100], source="cpp_udp_v10")
-            if u_port == 161 and len(u_bytes) > 28 and b"public" in u_bytes and b"\xa2" in u_bytes and not any(t in u_bytes for t in (b"\x80\x00", b"\x81\x00", b"\x82\x00")):
-                ascii_sys = "".join(chr(b) if 32 <= b < 127 else " " for b in u_bytes[24:]).strip()
-                if len(ascii_sys) >= 4:
-                    agent.db.upsert_finding(
-                        project_id, "SPECTRE-Runtime (UDP-Inspector)",
-                        f"[CONFIRMED] Exposed SNMP Service with Default 'public' Community ({ip_s}:161/udp)",
-                        "Network Service Exposure", "Critical", 9.1,
-                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-287", "A05:2021 - Security Misconfiguration",
-                        f"{ip_s}:161/udp", f"SNMPv2c community 'public' sysDescr.0: {ascii_sys[:180]}",
-                        "Serverda UDP 161 (SNMP) porti standart 'public' kaliti bilan ochiq qoldirilgan.",
-                        "SNMP xizmatini tashqi interfeysdan Firewall orqali yoping va SNMPv3 autentifikatsiyasiga o'ting.",
-                        confidence=QoD.PROTOCOL_VERIFIED,
-                    )
+        if not proxy_u:
+            udp_hits = fast_udp_service_probe(ip_s, [53, 123, 137, 161, 500, 623, 1900, 5353, 11211], timeout_ms=420)
+            if udp_hits and host_lbl == ip_s:
+                agent.db.upsert_domain(project_id, ip_s, ip=ip_s, source="cpp_cidr_live")
+            for u_port, u_bytes in sorted(udp_hits.items()):
+                total_open += 1
+                u_svc = {53: "dns", 123: "ntp", 137: "netbios-ns", 161: "snmp", 500: "isakmp-ikev2", 623: "asf-rmcp", 1900: "ssdp", 5353: "mdns", 11211: "memcached-udp"}.get(u_port, "udp-open")
+                u_txt = "".join(chr(b) if 32 <= b < 127 else " " for b in u_bytes[:120]).strip()
+                agent.db.upsert_port(project_id, host_lbl, u_port, "udp", ip=ip_s, service=u_svc, banner=u_txt[:100], source="cpp_udp_v10")
 
         tcp_open_set = set((multi_hits.get(ip_s) or {}).keys())
         non_web_specs = [(p, p) for p in sorted(tcp_open_set) if p not in (80, 443)]
         if non_web_specs:
-            go_sock_finds = fast_go_probe_sockets(ip_s, host_lbl, non_web_specs[:32], timeout_ms=1500)
+            go_sock_finds = fast_go_probe_sockets(ip_s, host_lbl, non_web_specs[:32], timeout_ms=1500, proxy_url=proxy_u)
             for gf in (go_sock_finds or []):
                 p_val = int(gf.get("port") or 0)
                 if p_val > 0:
@@ -493,6 +504,9 @@ def run_native_cpp_and_go_stage2_ports(
 
 
 def run_passive_osint_mesh(agent, project_id: int, domain: str, scope: ScopeGuard, log_fn) -> int:
+    t_cls = ScopeGuard.classify_target(domain)
+    if t_cls.get("kind") != "domain" or bool(t_cls.get("is_private")):
+        return 0
     log_fn(f"[SPECTRE Stage 1] 8 ta Global OSINT Baza (CRT.sh, SubdomainCenter, RapidDNS, CertSpotter, HackerTarget, URLScan, Wayback, OTX) parallel qidiruvi: {domain}")
     discovered: set[tuple[str, str, str]] = set()
     disc_lock = threading.Lock()

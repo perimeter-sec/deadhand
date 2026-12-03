@@ -771,12 +771,6 @@ fn eval_single_authz_row(
             {
                 confirmed_unauth = true;
             }
-        } else if admin_st == 0
-            && user_a_st == 0
-            && anon_sig != 0
-            && extract_json_scalar_pairs(anon_body).len() >= 2
-        {
-            confirmed_unauth = true;
         }
         if confirmed_unauth {
             let sev = if is_priv { "Critical" } else { "High" };

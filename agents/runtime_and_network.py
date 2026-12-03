@@ -15,6 +15,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import threading
 import urllib.parse
 from typing import Any
 
@@ -33,13 +34,13 @@ def headless_chrome_dom_and_route_renderer(db, session, project_id: int, base_ur
         return 0
 
     from core.scope_guard import ScopeGuard
-    proj = (db.get_project_bundle(project_id) or {}).get("project") or {}
+    proj = db.get_project(project_id) or {}
     scope = ScopeGuard(proj.get("in_scope") or "", proj.get("out_of_scope") or "")
     target_h = ScopeGuard.extract_host(base_url)
     if not target_h or (scope.in_scope and not scope.is_in_scope(base_url)[0]):
         return 0
 
-    resolver_rules = ["MAP 169.254.169.254 0.0.0.0"]
+    resolver_rules = ["MAP 169.254.169.254 0.0.0.0", "MAP 100.100.100.200 0.0.0.0", "MAP [fd00:ec2::254] 0.0.0.0"]
     if target_h not in ("127.0.0.1", "localhost", "::1"):
         resolver_rules.extend(["MAP localhost 0.0.0.0", "MAP 127.0.0.1 0.0.0.0", "MAP [::1] 0.0.0.0"])
 
@@ -54,6 +55,11 @@ def headless_chrome_dom_and_route_renderer(db, session, project_id: int, base_ur
         f"--host-resolver-rules={', '.join(resolver_rules)}",
         "--dump-dom",
     ]
+    sess_px = getattr(session, "proxies", None) or {}
+    px_chrome = str(sess_px.get("https") or sess_px.get("http") or "").strip() if isinstance(sess_px, dict) else ""
+    if px_chrome:
+        px_norm = px_chrome.replace("socks5h://", "socks5://")
+        cmd_args.append(f"--proxy-server={px_norm}")
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         cmd_args.append("--no-sandbox")
     cmd_args.extend(["--", base_url])
@@ -126,24 +132,35 @@ def headless_chrome_dom_and_route_renderer(db, session, project_id: int, base_ur
 # 2. DUAL-STACK IPV6 (AAAA) RESOLVER & ORIGIN WAF-BYPASS PROBER
 
 def resolve_and_probe_ipv6_dual_stack(db, session, project_id: int, apex_domain: str, primary_host: str, log_fn) -> int:
+    from core.scope_guard import ScopeGuard
+    if bool(getattr(session, "proxies", None)) or bool(ScopeGuard.classify_target(apex_domain).get("is_private")):
+        return 0
     bundle = db.get_project_bundle(project_id)
     domains = bundle.get("domains", [])
+    try:
+        sys_ns_v6 = list(dns.resolver.Resolver().nameservers)
+    except Exception:
+        sys_ns_v6 = []
     resolver = dns.resolver.Resolver(configure=False)
-    resolver.nameservers = ["8.8.8.8", "1.1.1.1", "9.9.9.9"]
+    resolver.nameservers = list(dict.fromkeys(sys_ns_v6 + ["8.8.8.8", "1.1.1.1", "9.9.9.9"]))
     resolver.timeout = 1.5
     resolver.lifetime = 2.0
 
     ipv6_hits = 0
+    v6_lock = threading.Lock()
 
     def _check_one_v6(d: dict):
         nonlocal ipv6_hits
         dom_name = d["domain"]
+        if bool(ScopeGuard.classify_target(dom_name).get("is_private")):
+            return
         try:
             ans = resolver.resolve(dom_name, "AAAA")
             v6_list = [str(r).strip() for r in ans if ":" in str(r)]
             if not v6_list:
                 return
-            ipv6_hits += 1
+            with v6_lock:
+                ipv6_hits += 1
             recs = json.loads(d.get("records_json") or "{}")
             recs["AAAA"] = v6_list
             db.upsert_domain(
@@ -223,7 +240,7 @@ def audit_csp_deep_and_static_nonce(db, session, project_id: int, base_url: str,
             log_fn(f"  [STATIC-CSP-NONCE] {base_url} -> Statik CSP nonce aniqlandi: {reused_nonces[0][:16]}!")
 
         from core.scope_guard import ScopeGuard
-        proj_c = (db.get_project_bundle(project_id) or {}).get("project") or {}
+        proj_c = db.get_project(project_id) or {}
         scope_c = ScopeGuard(proj_c.get("in_scope") or "", proj_c.get("out_of_scope") or "")
         csp_subs = set()
         ws_eps = set()
@@ -307,10 +324,12 @@ def predict_and_verify_semantic_rest_endpoints(db, session, project_id: int, bas
 
     cal_hash, cal_len, cal_status = "", -1, -1
     try:
-        rc = session.get(urllib.parse.urljoin(base_url, "/api/v999_spectre_nonexistent/check"), timeout=4, verify=False, allow_redirects=False)
-        cal_status = rc.status_code
-        cal_len = len(rc.text)
-        cal_hash = hashlib.sha256(rc.text.encode("utf-8", errors="ignore")).hexdigest()
+        rc1 = session.get(urllib.parse.urljoin(base_url, "/api/v999_spectre_nonexistent/check"), timeout=4, verify=False, allow_redirects=False)
+        rc2 = session.get(urllib.parse.urljoin(base_url, "/api/v998_spectre_nonexistent/verify"), timeout=4, verify=False, allow_redirects=False)
+        cal_status = rc1.status_code
+        cal_len = len(rc1.text)
+        _ = abs(cal_len - len(rc2.text))
+        cal_hash = hashlib.sha256(rc1.text.encode("utf-8", errors="ignore")).hexdigest()
     except Exception:
         pass
 

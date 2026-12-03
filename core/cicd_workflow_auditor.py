@@ -209,7 +209,7 @@ def run_cicd_and_registry_audit(db: Any, project_id: int, code_paths: list[str],
                 continue
             for title, sev, cvss, cwe, rem in audit_github_workflow_yaml(txt):
                 db.upsert_finding(
-                    project_id, "Agent-2 (CICD-Auditor)", title,
+                    project_id, "SPECTRE-CICD", title,
                     "CI/CD Pipeline Security", sev, cvss,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N", cwe,
                     "A08:2021 - Software and Data Integrity Failures", str(wf),
@@ -230,7 +230,7 @@ def run_cicd_and_registry_audit(db: Any, project_id: int, code_paths: list[str],
                 combined = audit_registry_config_text(rc_file.name, rtxt) + audit_cicd_and_app_configs(rc_file.name, rtxt)
                 for title, sev, cvss, cwe, rem in combined:
                     db.upsert_finding(
-                        project_id, "Agent-2 (CICD-Auditor)", title,
+                        project_id, "SPECTRE-CICD", title,
                         "Supply-Chain / Credential Exposure", sev, cvss,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", cwe,
                         "A07:2021 - Identification and Authentication Failures", str(rc_file),

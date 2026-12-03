@@ -100,6 +100,21 @@ def verify_feed_manifest_sha256(target_path: str | Path) -> dict[str, Any]:
 
 def load_local_kev_map() -> dict[str, str]:
     kev_map = dict(BUILTIN_KEV_SET)
+    try:
+        import sqlite3
+        from core.threat_intel_pack import INTEL_DB_PATH
+        if INTEL_DB_PATH.is_file():
+            conn = sqlite3.connect(f"file:{INTEL_DB_PATH}?mode=ro", uri=True)
+            try:
+                for cid, vend, prod, summ, ransom in conn.execute(
+                    "SELECT cve_id, vendor, product, summary, ransomware_use FROM cve_advisories WHERE is_kev = 1"
+                ):
+                    r_tag = " [Ransomware-Linked]" if str(ransom).lower() == "known" else ""
+                    kev_map[str(cid).upper()] = f"{vend} {prod}: {summ[:80]}{r_tag}"[:140]
+            finally:
+                conn.close()
+    except Exception:
+        pass
     if KEV_CACHE_PATH.exists():
         ver_st = verify_feed_manifest_sha256(KEV_CACHE_PATH)
         if ver_st.get("manifest_present") and not ver_st.get("verified"):
@@ -116,22 +131,6 @@ def load_local_kev_map() -> dict[str, str]:
                     prefix = f"{vend} {prod}: ".strip(": ") if (vend or prod) else ""
                     r_tag = " [Ransomware-Linked]" if ransom.lower() == "known" else ""
                     kev_map[cid] = f"{prefix}{vname}{r_tag}"[:140]
-        except Exception:
-            pass
-    else:
-        try:
-            import sqlite3
-            from core.threat_intel_pack import INTEL_DB_PATH
-            if INTEL_DB_PATH.is_file():
-                conn = sqlite3.connect(f"file:{INTEL_DB_PATH}?mode=ro", uri=True)
-                try:
-                    for cid, vend, prod, summ, ransom in conn.execute(
-                        "SELECT cve_id, vendor, product, summary, ransomware_use FROM cve_advisories WHERE is_kev = 1"
-                    ):
-                        r_tag = " [Ransomware-Linked]" if str(ransom).lower() == "known" else ""
-                        kev_map[str(cid)] = f"{vend} {prod}: {summ[:80]}{r_tag}"[:140]
-                finally:
-                    conn.close()
         except Exception:
             pass
     return kev_map
@@ -197,6 +196,16 @@ def get_epss_scores(cve_ids: list[str], allow_online: bool = False) -> dict[str,
                 scores[str(k).upper()] = float(v)
         except Exception:
             pass
+    try:
+        from core.threat_intel_pack import lookup_cve_offline
+        for raw_cid in cve_ids:
+            cid_u = str(raw_cid or "").strip().upper()
+            if cid_u.startswith("CVE-") and cid_u not in scores:
+                db_row = lookup_cve_offline(cid_u)
+                if db_row and float(db_row.get("epss_score") or 0.0) > 0.0:
+                    scores[cid_u] = float(db_row["epss_score"])
+    except Exception:
+        pass
     missing = [c.upper() for c in cve_ids if c.upper().startswith("CVE-") and c.upper() not in scores][:30]
     if allow_online and missing:
         try:
@@ -237,7 +246,7 @@ def enrich_project_findings_with_kev(db: Any, project_id: int, log_fn: Any = Non
         if tags_to_add:
             db.upsert_finding(
                 project_id,
-                f.get("agent", "Agent-2 (CVE-Engine)"),
+                f.get("agent", "SPECTRE-Web"),
                 f["title"],
                 f.get("category", "Vulnerable & Outdated Components"),
                 f.get("severity", "High"),

@@ -265,7 +265,12 @@ def match_dependencies_advisories(
 
     if allow_online_osv:
         cache = _load_osv_cache()
-        uncached = [(e, p, v) for e, p, v in deps[:250] if (e, p, v) not in hits_map and f"{e}:{p}:{v}" not in cache]
+        uncached = [
+            (e, p, v) for e, p, v in deps[:250]
+            if (e, p, v) not in hits_map
+            and f"{e}:{p}:{v}" not in cache
+            and not (p.startswith("@") and any(pk in p.lower() for pk in ("internal", "corp", "private", "local", "intranet")))
+        ]
         if uncached:
             try:
                 q_list = [{"package": {"name": p, "ecosystem": e}, "version": v} for e, p, v in uncached]
@@ -291,7 +296,14 @@ def match_dependencies_advisories(
                     best_cvss = 7.5
                     best_sev = "High"
                     for cid in cached_ids[:3]:
-                        meta = fast_rust_lookup_cve(str(cid).upper())
+                        cid_u = str(cid).upper()
+                        meta = fast_rust_lookup_cve(cid_u)
+                        if not (isinstance(meta, dict) and float(meta.get("cvss") or 0) > 0):
+                            try:
+                                from core.threat_intel_pack import lookup_cve_offline
+                                meta = lookup_cve_offline(cid_u)
+                            except Exception:
+                                meta = None
                         if isinstance(meta, dict) and float(meta.get("cvss") or 0) > 0:
                             best_cvss = float(meta["cvss"])
                             best_sev = str(meta.get("severity") or "High")
@@ -301,10 +313,21 @@ def match_dependencies_advisories(
                         "sev": best_sev, "cvss": best_cvss,
                     }
     for item in hits_map.values():
-        item["kev"] = bool(item.get("kev")) or any(
-            str(c).upper() in CISA_KEV_CVES or bool((fast_rust_lookup_cve(str(c).upper()) or {}).get("is_kev"))
-            for c in item.get("cves", [])
-        )
+        is_k = bool(item.get("kev"))
+        if not is_k:
+            for c in item.get("cves", []):
+                cu = str(c).upper()
+                if cu in CISA_KEV_CVES or bool((fast_rust_lookup_cve(cu) or {}).get("is_kev")):
+                    is_k = True
+                    break
+                try:
+                    from core.threat_intel_pack import lookup_cve_offline
+                    if bool((lookup_cve_offline(cu) or {}).get("is_kev")):
+                        is_k = True
+                        break
+                except Exception:
+                    pass
+        item["kev"] = is_k
     return list(hits_map.values())
 
 
@@ -384,13 +407,24 @@ def run_sca_dependency_audit(
                     vk = (str(vr.get("ecosystem") or "").lower(), str(vr.get("package") or "").lower())
                     vex_map[vk] = vr
             has_reachable = False
+            ordered_vdeps = sorted(
+                vuln_deps,
+                key=lambda d_it: (
+                    0 if (vex_map.get((str(d_it["eco"]).lower(), str(d_it["pkg"]).lower())) or {}).get("reachable") else 1,
+                    -float(d_it.get("cvss") or 0.0),
+                ),
+            )
             ev_items: list[str] = []
-            for x in vuln_deps[:8]:
-                base_ev = f"{build_purl(x['eco'], x['pkg'], x['ver'])} ({', '.join(x['cves'][:2])})"
+            for idx_v, x in enumerate(ordered_vdeps):
                 vr_hit = vex_map.get((str(x["eco"]).lower(), str(x["pkg"]).lower()))
+                is_r = bool(vr_hit and vr_hit.get("reachable"))
+                if is_r and float(x.get("cvss") or 0.0) >= 7.0:
+                    has_reachable = True
+                if idx_v >= 12:
+                    continue
+                base_ev = f"{build_purl(x['eco'], x['pkg'], x['ver'])} ({', '.join(x['cves'][:2])}) [{x['sev']} {x['cvss']:.1f}]"
                 if vr_hit is not None:
-                    if vr_hit.get("reachable"):
-                        has_reachable = True
+                    if is_r:
                         base_ev += f" [REACHABLE IN CODE: import {vr_hit.get('matched_import', '')} | VEX: affected | QoD: 99%]"
                     else:
                         base_ev += " [VEX: not_affected (code_not_in_execute_path)]"
@@ -402,7 +436,7 @@ def run_sca_dependency_audit(
             pkg_lbl = "1 package" if len(vuln_deps) == 1 else f"{len(vuln_deps)} packages"
             db.upsert_finding(
                 project_id,
-                "Agent-2 (SCA-Engine)",
+                "SPECTRE-SCA",
                 f"Vulnerable Open-Source Dependencies in {mf.name} ({pkg_lbl}){reach_tag}",
                 "Software Composition Analysis (SCA)",
                 top_sev,
@@ -432,9 +466,9 @@ def run_sca_dependency_audit(
                 sm_pkg_lbl = "1 package" if len(sm_vulns) == 1 else f"{len(sm_vulns)} packages"
                 db.upsert_finding(
                     project_id,
-                    "Agent-2 (SCA-Engine)",
+                    "SPECTRE-SCA",
                     f"Vulnerable Open-Source Dependencies in Unpacked SourceMaps ({sm_pkg_lbl})",
-                    "Software Composition Analysis (SCA)",
+                    "Software Supply Chain (SCA)",
                     top_s,
                     top_c,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
@@ -509,6 +543,7 @@ def run_web_and_js_sca_audit(
     endpoints: list[dict[str, Any]],
     log_fn: Any,
     allow_online_osv: bool = True,
+    active_fetch: bool = True,
 ) -> int:
     written = 0
     js_cache = get_project_js_cache_dir(project_id)
@@ -538,9 +573,9 @@ def run_web_and_js_sca_audit(
             lib_cnt_lbl = "1 library" if len(js_vulns) == 1 else f"{len(js_vulns)} libraries"
             db.upsert_finding(
                 project_id,
-                "Agent-2 (JS-SCA)",
+                "SPECTRE-SCA",
                 f"Outdated Client-Side JavaScript Libraries ({lib_cnt_lbl})",
-                "Software Composition Analysis (SCA)",
+                "Software Supply Chain (SCA)",
                 top_s,
                 top_c,
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
@@ -553,6 +588,9 @@ def run_web_and_js_sca_audit(
                 confidence=QoD.HEADER_CONFIG,
             )
             written += 1
+
+    if not active_fetch:
+        return written
 
     manifest_eps = [
         str(e.get("url") or "") for e in (endpoints or [])
@@ -575,7 +613,7 @@ def run_web_and_js_sca_audit(
                     ev_m = " | ".join(f"{x['pkg']}@{x['ver']} ({', '.join(x['cves'][:2])})" for x in m_vulns[:8])
                     m_pkg_lbl = "1 package" if len(m_vulns) == 1 else f"{len(m_vulns)} packages"
                     db.upsert_finding(
-                        project_id, "Agent-2 (Web-SCA)",
+                        project_id, "SPECTRE-SCA",
                         f"Vulnerable Dependencies in Exposed {mname} ({m_pkg_lbl})",
                         "Software Composition Analysis (SCA)", ts, tc,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L", "CWE-1395",

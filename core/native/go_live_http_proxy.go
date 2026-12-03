@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -174,13 +175,36 @@ func (ca *localProxyCA) issueLeafCert(hostOnly string) (*tls.Certificate, error)
 }
 
 type liveProxyServer struct {
-	listenAddr string
-	listenPort string
-	mitm       bool
-	ca         *localProxyCA
-	transport  *http.Transport
-	emitMu     sync.Mutex
-	seq        atomic.Uint64
+	listenAddr    string
+	listenPort    string
+	upstreamProxy string
+	mitm          bool
+	ca            *localProxyCA
+	transport     *http.Transport
+	emitMu        sync.Mutex
+	seq           atomic.Uint64
+}
+
+type readCloserPair struct {
+	io.Reader
+	io.Closer
+}
+
+func (p *liveProxyServer) isBlockedIP(ip net.IP, port string) bool {
+	if ip == nil {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+	}
+	ipStr := strings.ToLower(ip.String())
+	if ip.IsLinkLocalUnicast() || ipStr == "169.254.169.254" || ipStr == "100.100.100.200" || ipStr == "fd00:ec2::254" {
+		return true
+	}
+	if ip.IsLoopback() && port == p.listenPort {
+		return true
+	}
+	return false
 }
 
 func (p *liveProxyServer) emit(ev ProxyCaptureEvent) {
@@ -241,13 +265,47 @@ func (p *liveProxyServer) isBlockedTarget(hostPort string) bool {
 		h = hostPort
 	}
 	hLow := strings.ToLower(strings.Trim(h, "[]"))
-	if hLow == "169.254.169.254" || hLow == "metadata.google.internal" {
+	if hLow == "169.254.169.254" || hLow == "100.100.100.200" || hLow == "fd00:ec2::254" || hLow == "metadata.google.internal" {
 		return true
 	}
-	if (hLow == "127.0.0.1" || hLow == "localhost" || hLow == "::1") && port == p.listenPort {
+	if hLow == "localhost" && port == p.listenPort {
 		return true
+	}
+	if ip := net.ParseIP(hLow); ip != nil {
+		return p.isBlockedIP(ip, port)
 	}
 	return false
+}
+
+func (p *liveProxyServer) dialSafeUpstream(ctx context.Context, addr string) (net.Conn, error) {
+	if p.isBlockedTarget(addr) {
+		return nil, errors.New("proxy target blocked by loopback/metadata guard")
+	}
+	h, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, err
+	}
+	cleanH := strings.Trim(h, "[]")
+	if strings.TrimSpace(p.upstreamProxy) != "" {
+		return dialExplicitOrGlobalProxyTcpGo(addr, p.upstreamProxy, 8*time.Second)
+	}
+	d := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 15 * time.Second}
+	if parsedIP := net.ParseIP(cleanH); parsedIP != nil {
+		if p.isBlockedIP(parsedIP, port) {
+			return nil, errors.New("proxy target ip blocked by loopback/metadata guard")
+		}
+		return d.DialContext(ctx, "tcp", net.JoinHostPort(parsedIP.String(), port))
+	}
+	ips, rErr := net.DefaultResolver.LookupIPAddr(ctx, cleanH)
+	if rErr != nil || len(ips) == 0 {
+		return nil, errors.New("dns resolution failed")
+	}
+	for _, ipa := range ips {
+		if p.isBlockedIP(ipa.IP, port) {
+			return nil, errors.New("dns rebinding to loopback/metadata blocked")
+		}
+	}
+	return d.DialContext(ctx, "tcp", net.JoinHostPort(ips[0].IP.String(), port))
 }
 
 func extractQueryKeysGo(u *url.URL) []string {
@@ -324,12 +382,27 @@ func (p *liveProxyServer) roundTripAndCapture(req *http.Request, schemeOverride 
 	if err != nil {
 		return nil, err
 	}
-	respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
-	_ = resp.Body.Close()
+	origBody := resp.Body
+	respBytes, _ := io.ReadAll(io.LimitReader(origBody, 4*1024*1024+1))
 	stripHopHeadersGo(resp.Header)
-	resp.ContentLength = int64(len(respBytes))
-	resp.Header.Set("Content-Length", fmt.Sprintf("%d", len(respBytes)))
-	resp.Body = io.NopCloser(bytes.NewReader(respBytes))
+	bodyLenReport := int64(len(respBytes))
+	if len(respBytes) <= 4*1024*1024 {
+		_ = origBody.Close()
+		resp.ContentLength = int64(len(respBytes))
+		resp.Header.Set("Content-Length", fmt.Sprintf("%d", len(respBytes)))
+		resp.Body = io.NopCloser(bytes.NewReader(respBytes))
+	} else {
+		if resp.ContentLength > 0 {
+			bodyLenReport = resp.ContentLength
+		} else {
+			resp.ContentLength = -1
+			resp.Header.Del("Content-Length")
+		}
+		resp.Body = readCloserPair{
+			Reader: io.MultiReader(bytes.NewReader(respBytes), origBody),
+			Closer: origBody,
+		}
+	}
 
 	ct := resp.Header.Get("Content-Type")
 	if !isNoisyBinaryAssetGo(&outURL, ct) {
@@ -346,7 +419,7 @@ func (p *liveProxyServer) roundTripAndCapture(req *http.Request, schemeOverride 
 			URL:         outURL.String(),
 			Host:        outURL.Hostname(),
 			Status:      resp.StatusCode,
-			Length:      int64(len(respBytes)),
+			Length:      bodyLenReport,
 			DurationMs:  time.Since(t0).Milliseconds(),
 			ContentType: ct,
 			Params:      extractQueryKeysGo(&outURL),
@@ -377,12 +450,16 @@ func (p *liveProxyServer) handleConnect(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if !p.mitm || p.ca == nil {
-		upConn, err := net.DialTimeout("tcp", target, 8*time.Second)
+		ctxT, cancelT := context.WithTimeout(r.Context(), 8*time.Second)
+		upConn, err := p.dialSafeUpstream(ctxT, target)
+		cancelT()
 		if err != nil {
 			_, _ = clientConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
 			_ = clientConn.Close()
 			return
 		}
+		_ = clientConn.SetDeadline(time.Now().Add(60 * time.Second))
+		_ = upConn.SetDeadline(time.Now().Add(60 * time.Second))
 		_, _ = clientConn.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
 		hostOnly, _, _ := net.SplitHostPort(target)
 		p.emit(ProxyCaptureEvent{
@@ -435,18 +512,22 @@ func (p *liveProxyServer) handleConnect(w http.ResponseWriter, r *http.Request) 
 		hostHeader = net.JoinHostPort(hostOnly, portOnly)
 	}
 	for reqIdx := 0; reqIdx < 32; reqIdx++ {
-		_ = tlsConn.SetReadDeadline(time.Now().Add(20 * time.Second))
+		_ = tlsConn.SetReadDeadline(time.Now().Add(30 * time.Second))
 		subReq, err := http.ReadRequest(br)
 		if err != nil {
 			return
 		}
 		resp, err := p.roundTripAndCapture(subReq, "https", hostHeader)
+		_ = tlsConn.SetWriteDeadline(time.Now().Add(45 * time.Second))
 		if err != nil {
 			_, _ = tlsConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"))
 			return
 		}
-		_ = resp.Write(tlsConn)
+		wErr := resp.Write(tlsConn)
 		_ = resp.Body.Close()
+		if wErr != nil {
+			return
+		}
 	}
 }
 
@@ -470,7 +551,7 @@ func (p *liveProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, resp.Body)
 }
 
-func RunLiveHttpProxyGo(addr string, enableMitm bool, caDir string) error {
+func RunLiveHttpProxyGo(addr string, enableMitm bool, caDir string, upstreamProxy string) error {
 	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
 	if err != nil {
 		return err
@@ -493,20 +574,28 @@ func RunLiveHttpProxyGo(addr string, enableMitm bool, caDir string) error {
 		return err
 	}
 	srv := &liveProxyServer{
-		listenAddr: ln.Addr().String(),
-		listenPort: port,
-		mitm:       enableMitm,
-		ca:         ca,
-		transport: &http.Transport{
-			TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
-			DialContext:           (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 15 * time.Second}).DialContext,
-			ResponseHeaderTimeout: 12 * time.Second,
-			MaxIdleConns:          64,
-			IdleConnTimeout:       30 * time.Second,
-		},
+		listenAddr:    ln.Addr().String(),
+		listenPort:    port,
+		upstreamProxy: strings.TrimSpace(upstreamProxy),
+		mitm:          enableMitm,
+		ca:            ca,
 	}
 	_, actualPort, _ := net.SplitHostPort(srv.listenAddr)
 	srv.listenPort = actualPort
+	tr := &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		DialContext: func(ctx context.Context, _, dialAddr string) (net.Conn, error) {
+			if strings.TrimSpace(srv.upstreamProxy) != "" {
+				return (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 15 * time.Second}).DialContext(ctx, "tcp", dialAddr)
+			}
+			return srv.dialSafeUpstream(ctx, dialAddr)
+		},
+		ResponseHeaderTimeout: 12 * time.Second,
+		MaxIdleConns:          64,
+		IdleConnTimeout:       30 * time.Second,
+	}
+	configureTransportProxyFailClosedGo(tr, srv.upstreamProxy)
+	srv.transport = tr
 	srv.emit(ProxyCaptureEvent{
 		Type:       "proxy_ready",
 		Addr:       srv.listenAddr,
