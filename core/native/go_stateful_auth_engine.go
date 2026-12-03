@@ -982,7 +982,7 @@ func (r *statefulAuthzRunner) verifyOidcAndAuthorizeSurface(baseURL string) {
 			fParams.Get("code") != "" || fParams.Get("access_token") != "" || fParams.Get("id_token") != ""
 		if !hasErr && hasGrant {
 			r.emitFinding(ActiveDastFinding{
-				Agent:       "Agent-2 (OAuth-Verifier)",
+				Agent:       "SPECTRE-Schema",
 				Title:       fmt.Sprintf("[CONFIRMED] Unvalidated OAuth2 redirect_uri Code Issuance (%s)", aeBase),
 				Category:    "OAuth2 / OIDC Redirect Validation",
 				Severity:    "High",
@@ -1111,7 +1111,7 @@ func (r *statefulAuthzRunner) verifyIdempotencyBarrierCandidate(rc AuthzRaceCand
 
 	if ok2xx >= 2 && conflict4xx >= 1 {
 		r.emitFinding(ActiveDastFinding{
-			Agent:       "Agent-2 (Concurrency-Barrier)",
+			Agent:       "SPECTRE-Runtime",
 			Title:       fmt.Sprintf("[CONFIRMED] Non-Atomic State Transition Under Concurrent Barrier (%s)", targetU),
 			Category:    "Concurrency / TOCTOU State Integrity",
 			Severity:    "High",

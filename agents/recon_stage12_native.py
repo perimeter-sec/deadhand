@@ -313,7 +313,7 @@ def run_native_go_stage1_dns(
         ip_primary = v4_list[0] if v4_list else (v6_list[0] if v6_list else "")
         if (ip_primary.startswith("127.") or ip_primary in ("0.0.0.0", "::1")) and not is_priv_zone:
             agent.db.upsert_finding(
-                project_id, "SPECTRE-Agent1 (DNS-Loopback)", f"DNS Subdomain Pointing to Loopback ({dom} -> {ip_primary})",
+                project_id, "SPECTRE-Recon", f"DNS Subdomain Pointing to Loopback ({dom} -> {ip_primary})",
                 "SSRF / DNS Rebinding Gadget", "Low", 3.7, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
                 "CWE-918", "A10:2021 - Server-Side Request Forgery (SSRF)", dom,
                 f"Subdomain {dom} resolves to loopback address {ip_primary} (SSRF filter bypass gadget).",
@@ -395,9 +395,13 @@ def run_native_cpp_and_go_stage2_ports(
     scope: ScopeGuard,
     log_fn,
     cidr_ips: list[str] | None = None,
+    target_host: str = "",
 ) -> int:
     bundle = agent.db.get_project_bundle(project_id)
     domains = bundle.get("domains", [])
+    if target_host:
+        th_low = target_host.strip().lower()
+        domains = [d for d in domains if str(d.get("domain") or "").strip().lower() == th_low]
     ip_to_host: dict[str, str] = {}
     for ip_c in cidr_ips or []:
         if ip_c:
@@ -619,7 +623,7 @@ def run_passive_osint_mesh(agent, project_id: int, domain: str, scope: ScopeGuar
         if "." in sub and scope.is_in_scope(sub)[0]:
             if ip_hint.startswith("127.") or ip_hint in ("0.0.0.0", "::1"):
                 agent.db.upsert_finding(
-                    project_id, "SPECTRE-Agent1 (DNS-Loopback)", f"DNS Subdomain Pointing to Loopback ({sub} -> {ip_hint})",
+                    project_id, "SPECTRE-Recon", f"DNS Subdomain Pointing to Loopback ({sub} -> {ip_hint})",
                     "SSRF / DNS Rebinding Gadget", "Low", 3.7, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
                     "CWE-918", "A10:2021 - Server-Side Request Forgery (SSRF)", sub,
                     f"Subdomain {sub} resolves to loopback address {ip_hint} (SSRF filter bypass gadget).",

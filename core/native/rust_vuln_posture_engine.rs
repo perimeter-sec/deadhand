@@ -876,7 +876,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             if unauth_markers.iter().any(|um| b_low.contains(um)) {
                 if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ds_unauth".to_string())) {
                     findings.push(make_finding_json(
-                        "Agent-2 (ProtocolAudit)",
+                        "SPECTRE-Socket-NVT",
                         &format!("[CONFIRMED] Unauthenticated Backend Data Store Access ({} on {}:{})", ds_name, disp_host, pnum),
                         "Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
                         "CWE-306", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, pnum),
@@ -888,7 +888,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                 }
             } else if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ds_exposed".to_string())) {
                 findings.push(make_finding_json(
-                    "Agent-2 (ProtocolAudit)",
+                    "SPECTRE-Socket-NVT",
                     &format!("Exposed Backend Data Store Port ({} on {}:{})", ds_name, disp_host, pnum),
                     "Database / Cache Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
                     "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, pnum),
@@ -1154,7 +1154,7 @@ pub fn consolidate_js_surface_tsv_json(tsv: &str) -> String {
     if sink_bundles.len() == 1 {
         let (fname, js_u, sinks) = &sink_bundles[0];
         findings.push(make_finding_json(
-            "Agent-2 (JS-Auditor)",
+            "SPECTRE-SAST",
             &format!("DOM XSS Sink in {}", fname),
             "Cross-Site Scripting (DOM Review)", "Medium", 6.1,
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", "CWE-79", "A03:2021 - Injection",
@@ -1169,7 +1169,7 @@ pub fn consolidate_js_surface_tsv_json(tsv: &str) -> String {
             format!("{} ({})", fn_s, sk_top.join(", "))
         }).collect();
         findings.push(make_finding_json(
-            "Agent-2 (JS-Auditor)",
+            "SPECTRE-SAST",
             &format!("DOM XSS Sinks Identified Across {} JS Bundles", sink_bundles.len()),
             "Cross-Site Scripting (DOM Review)", "Medium", 6.1,
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", "CWE-79", "A03:2021 - Injection",
@@ -1185,7 +1185,7 @@ pub fn consolidate_js_surface_tsv_json(tsv: &str) -> String {
         let (fname, js_u, secrets) = &secret_bundles[0];
         let sc_top: Vec<&str> = secrets.iter().take(5).map(|x| x.as_str()).collect();
         findings.push(make_finding_json(
-            "Agent-2 (JS-Auditor)",
+            "SPECTRE-SAST",
             &format!("Sensitive Config / API Key Pattern in {}", fname),
             "Sensitive Data Exposure in JS", "Medium", 5.8,
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N", "CWE-312", "A02:2021 - Cryptographic Failures",
@@ -1200,7 +1200,7 @@ pub fn consolidate_js_surface_tsv_json(tsv: &str) -> String {
             format!("{} ({})", fn_s, sc_top.join(", "))
         }).collect();
         findings.push(make_finding_json(
-            "Agent-2 (JS-Auditor)",
+            "SPECTRE-SAST",
             &format!("Sensitive Config / API Key Patterns Across {} JS Bundles", secret_bundles.len()),
             "Sensitive Data Exposure in JS", "Medium", 5.8,
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N", "CWE-312", "A02:2021 - Cryptographic Failures",

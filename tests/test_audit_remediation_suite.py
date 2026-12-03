@@ -329,6 +329,45 @@ def test_op181_retriage_sbom_ipv6_and_diff() -> None:
     assert df["new_ports"] == [] and df["closed_ports"] == []
 
 
+def test_op182_proxy_opsec_scoped_sca_and_single_host_isolation() -> None:
+    import socket as _sock
+    import requests
+    from agents import cli_orchestrator, origin_and_spa, runtime_and_network
+    from core.database import DatabaseManager
+    from core.feed_updater import sync_cisa_kev_feed
+    from core.sca_engine import _is_private_or_scoped_pkg, _valid_requests_proxies
+
+    assert _is_private_or_scoped_pkg("@corp-fin/payments") is True
+    assert _is_private_or_scoped_pkg("@babel/parser") is False
+    assert _valid_requests_proxies({"https": "gopher://127.0.0.1:70"}) == (False, None)
+    assert sync_cisa_kev_feed(proxies={"https": "gopher://127.0.0.1:70"})["ok"] is False
+
+    db = DatabaseManager(":memory:")
+    pid = db.create_project("PxIso", "api.example.test", "example.test")
+    db.upsert_http_service(pid, "https://api.example.test:443", 200, title="API")
+    sess = requests.Session()
+    sess.proxies = {"http": "socks5h://127.0.0.1:1", "https": "socks5h://127.0.0.1:1"}
+
+    orig_cc = _sock.create_connection
+    direct_dials: list[tuple] = []
+
+    def _forbid_direct(addr, *a, **kw):
+        if addr[0] != "127.0.0.1":
+            direct_dials.append(addr)
+            raise AssertionError(f"Direct socket dial bypassed proxy: {addr}")
+        return orig_cc(addr, *a, **kw)
+
+    _sock.create_connection = _forbid_direct
+    try:
+        cli_orchestrator.audit_ssl_certificates_deep(db, pid, lambda _m: None, session=sess)
+        assert runtime_and_network.probe_udp_services_safe(db, pid, lambda _m: None, session=sess) == 0
+    finally:
+        _sock.create_connection = orig_cc
+    assert direct_dials == []
+    assert origin_and_spa._match_target_url_host("https://api.example.test/v1", "api.example.test") is True
+    assert origin_and_spa._match_target_url_host("https://other.example.test/v1", "api.example.test") is False
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -341,4 +380,5 @@ if __name__ == "__main__":
     test_op179_zero_synthetic_kev_paths_on_disk()
     test_op181_crit_and_high_audit_remediation()
     test_op181_retriage_sbom_ipv6_and_diff()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_11_OF_11")
+    test_op182_proxy_opsec_scoped_sca_and_single_host_isolation()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_12_OF_12")

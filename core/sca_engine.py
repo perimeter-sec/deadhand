@@ -223,10 +223,43 @@ def _load_osv_cache() -> dict[str, list[str]]:
     return {}
 
 
+_PUBLIC_NPM_SCOPES = (
+    "@angular/", "@apollo/", "@aws-sdk/", "@azure/", "@babel/", "@emotion/", "@esbuild/",
+    "@fastify/", "@google-cloud/", "@graphql-tools/", "@hapi/", "@mui/", "@nestjs/",
+    "@next/", "@nuxt/", "@opentelemetry/", "@playwright/", "@prisma/", "@radix-ui/",
+    "@reduxjs/", "@rollup/", "@sentry/", "@supabase/", "@swc/", "@tanstack/",
+    "@testing-library/", "@trpc/", "@types/", "@vitejs/", "@vue/",
+)
+
+
+def _is_private_or_scoped_pkg(pkg: str) -> bool:
+    low = (pkg or "").strip().lower()
+    if any(pk in low for pk in ("internal", "corp", "private", "local", "intranet")):
+        return True
+    if low.startswith("@") and not low.startswith(_PUBLIC_NPM_SCOPES):
+        return True
+    return False
+
+
+def _valid_requests_proxies(proxies: dict[str, str] | None) -> tuple[bool, dict[str, str] | None]:
+    if not proxies:
+        return True, None
+    clean: dict[str, str] = {}
+    for k, v in proxies.items():
+        vs = str(v or "").strip()
+        if not vs:
+            continue
+        if not vs.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+            return False, None
+        clean[str(k)] = vs
+    return True, (clean or None)
+
+
 def match_dependencies_advisories(
     deps: list[tuple[str, str, str]],
     allow_online_osv: bool = True,
     use_intel_db: bool = True,
+    proxies: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     if not deps:
         return []
@@ -264,17 +297,19 @@ def match_dependencies_advisories(
                 hits_map[key_t] = dict(db_item)
 
     if allow_online_osv:
+        px_ok, clean_px = _valid_requests_proxies(proxies)
         cache = _load_osv_cache()
         uncached = [
             (e, p, v) for e, p, v in deps[:250]
-            if (e, p, v) not in hits_map
+            if px_ok
+            and (e, p, v) not in hits_map
             and f"{e}:{p}:{v}" not in cache
-            and not (p.startswith("@") and any(pk in p.lower() for pk in ("internal", "corp", "private", "local", "intranet")))
+            and not _is_private_or_scoped_pkg(p)
         ]
-        if uncached:
+        if uncached and px_ok:
             try:
                 q_list = [{"package": {"name": p, "ecosystem": e}, "version": v} for e, p, v in uncached]
-                r = requests.post(OSV_BATCH_URL, json={"queries": q_list}, timeout=4.0)
+                r = requests.post(OSV_BATCH_URL, json={"queries": q_list}, timeout=4.0, proxies=clean_px)
                 if r.status_code == 200:
                     res_arr = r.json().get("results", [])
                     for (e, p, v), r_item in zip(uncached, res_arr):
@@ -360,6 +395,7 @@ def run_sca_dependency_audit(
     code_paths: list[str],
     log_fn: Any,
     allow_online_osv: bool = True,
+    proxies: dict[str, str] | None = None,
 ) -> int:
     manifest_names = SUPPORTED_MANIFEST_NAMES
     total_written = 0
@@ -398,7 +434,7 @@ def run_sca_dependency_audit(
                 )
                 total_written += 1
             deps = parse_manifest_dependencies(mf.name, raw_txt)
-            vuln_deps = match_dependencies_advisories(deps, allow_online_osv=allow_online_osv)
+            vuln_deps = match_dependencies_advisories(deps, allow_online_osv=allow_online_osv, proxies=proxies)
             if not vuln_deps:
                 continue
             vex_map: dict[tuple[str, str], dict[str, Any]] = {}
@@ -455,7 +491,7 @@ def run_sca_dependency_audit(
                 log_fn(f"  [SCA-ENGINE] {mf.name} -> {len(vuln_deps)} ta zaif kutubxona aniqlandi: {', '.join(ev_items[:4])}")
         sm_deps = extract_sourcemap_tree_dependencies(root)
         if sm_deps:
-            sm_vulns = match_dependencies_advisories(sm_deps, allow_online_osv=allow_online_osv)
+            sm_vulns = match_dependencies_advisories(sm_deps, allow_online_osv=allow_online_osv, proxies=proxies)
             if sm_vulns:
                 top_c = max(x["cvss"] for x in sm_vulns)
                 top_s = "Critical" if top_c >= 9.0 else ("High" if top_c >= 7.0 else "Medium")
@@ -560,9 +596,11 @@ def run_web_and_js_sca_audit(
     sm_dir = js_cache.parent.parent / "sourcemaps" / f"project_{project_id}"
     if sm_dir.is_dir() and not sm_dir.is_symlink():
         js_deps.extend(extract_sourcemap_tree_dependencies(sm_dir))
+    sess_obj = getattr(http_engine, "session", None)
+    sess_px = dict(sess_obj.proxies) if (sess_obj is not None and getattr(sess_obj, "proxies", None)) else None
     dedup_js_deps = list(dict.fromkeys(js_deps))
     if dedup_js_deps:
-        js_vulns = match_dependencies_advisories(dedup_js_deps, allow_online_osv=allow_online_osv)
+        js_vulns = match_dependencies_advisories(dedup_js_deps, allow_online_osv=allow_online_osv, proxies=sess_px)
         if js_vulns:
             top_c = max(x["cvss"] for x in js_vulns)
             top_s = "Critical" if top_c >= 9.0 else ("High" if top_c >= 7.0 else "Medium")
@@ -606,7 +644,7 @@ def run_web_and_js_sca_audit(
             if rm.status_code == 200 and rm.text.lstrip().startswith("{"):
                 mname = mu.rsplit("/", 1)[-1]
                 m_deps = parse_manifest_dependencies(mname, rm.text)
-                m_vulns = match_dependencies_advisories(m_deps, allow_online_osv=allow_online_osv)
+                m_vulns = match_dependencies_advisories(m_deps, allow_online_osv=allow_online_osv, proxies=sess_px)
                 if m_vulns:
                     tc = max(x["cvss"] for x in m_vulns)
                     ts = "Critical" if tc >= 9.0 else ("High" if tc >= 7.0 else "Medium")

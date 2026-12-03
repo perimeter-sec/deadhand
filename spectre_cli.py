@@ -34,8 +34,9 @@ FIND_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v10.1.0")
-    p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--benchmark/--doctor/--intel-status/--rebuild-intel)")
+    p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--retriage/--benchmark/--doctor/--intel-status/--rebuild-intel)")
     p.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
+    p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize SPECTRE-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
     p.add_argument("--benchmark", action="store_true", help="Run live 1 MB C++17 + Rust + Go native kernel throughput benchmark and exit")
     p.add_argument("--doctor", action="store_true", help="Verify C++17, Rust & Go kernels, Offline Threat Intel Pack, 2000-NVT/CPE catalogs, 50-port verifiers, and CLI tools")
     p.add_argument("--intel-status", action="store_true", help="Inspect Offline Threat Intelligence, SecLists & Clean-Room NVT Pack status and SPDX compliance")
@@ -211,6 +212,20 @@ def main(argv: list[str] | None = None) -> int:
 
     db = DatabaseManager(args.db)
     triage = TriageAndChainSuperAgent(db, args.reports_dir)
+
+    if args.retriage:
+        pids = [int(args.retriage)] if str(args.retriage).isdigit() and int(args.retriage) > 0 else [int(pr["id"]) for pr in db.get_projects()]
+        total_stats = {"projects": 0, "removed_findings": 0, "removed_endpoints": 0, "normalized_agents": 0}
+        for r_pid in pids:
+            if not db.get_project(r_pid):
+                continue
+            st_r = db.retriage_and_clean_project(r_pid)
+            triage.run_triage_and_chaining(r_pid, lambda _m: None)
+            total_stats["projects"] += 1
+            for k_s in ("removed_findings", "removed_endpoints", "normalized_agents"):
+                total_stats[k_s] += int(st_r.get(k_s, 0))
+        print(json.dumps({"ok": True, **total_stats}, indent=2, ensure_ascii=False))
+        return 0
 
     if args.export_project > 0:
         pid = int(args.export_project)

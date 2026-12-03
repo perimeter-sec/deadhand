@@ -352,6 +352,11 @@ class ReconSuperAgent:
             return ""
         env = os.environ.copy()
         env["PATH"] = ":".join(self.EXTRA_PATHS) + ":" + env.get("PATH", "")
+        sess_px = getattr(self.session, "proxies", None) or {}
+        prx_env = str(sess_px.get("https") or sess_px.get("http") or "").strip() if isinstance(sess_px, dict) else ""
+        if prx_env:
+            for pk in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+                env[pk] = prx_env
         disp_cmd = " ".join(shlex.quote(x) for x in cmd) if isinstance(cmd, list) else cmd
         log_fn(f"[CMD] $ {disp_cmd}")
         proc: subprocess.Popen | None = None
@@ -527,7 +532,7 @@ class ReconSuperAgent:
                 self, project_id, base_domain, scope, log_fn,
                 max_wordlist_items=0, extra_candidates=perm_candidates, only_unresolved=True,
             )
-        self.db.log_task(project_id, "SPECTRE-Agent1", "dns_enum_builtin", "COMPLETED", f"deep_dns {apex_domain}", f"Checked {len(candidates)} candidates & {len(perm_candidates)} permutations")
+        self.db.log_task(project_id, "SPECTRE-Recon", "dns_enum_builtin", "COMPLETED", f"deep_dns {apex_domain}", f"Checked {len(candidates)} candidates & {len(perm_candidates)} permutations")
 
 
     def _stage2_shodan_internetdb(self, project_id: int, scope: ScopeGuard, log_fn):
@@ -592,7 +597,7 @@ class ReconSuperAgent:
                         self.db.upsert_domain(project_id, hn, ip=ip, source="shodan_rdns")
                 if vulns:
                     self.db.upsert_finding(
-                        project_id, "SPECTRE-Agent1 (ShodanCVE)", f"Passive Host IP CVE Inventory on {ip} ({len(vulns)} Advisories)",
+                        project_id, "SPECTRE-Recon", f"Passive Host IP CVE Inventory on {ip} ({len(vulns)} Advisories)",
                         "Vulnerable Components (CVE)", "Medium", 6.5, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:L",
                         "CWE-1104", "A06:2021 - Vulnerable and Outdated Components", f"{primary_h} ({ip})",
                         f"CVEs: {', '.join(vulns[:10])} | CPEs: {', '.join(cpes[:4])}",
@@ -923,7 +928,7 @@ class ReconSuperAgent:
                     self.db.upsert_domain(project_id, ch_low, source="http_header_csp")
             for priv_ip in re.findall(r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b", header_blob):
                 self.db.upsert_finding(
-                    project_id, "SPECTRE-Agent1 (HeaderMiner)", f"Internal Private IP Leaked in HTTP Headers ({priv_ip})",
+                    project_id, "SPECTRE-Recon", f"Internal Private IP Leaked in HTTP Headers ({priv_ip})",
                     "Information Disclosure", "Low", 3.7, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
                     "CWE-200", "A05:2021 - Security Misconfiguration", url,
                     f"Leaked RFC1918 Private IP in Response Header: {priv_ip}",
@@ -1558,7 +1563,7 @@ class ReconSuperAgent:
                     tls_info = self._stage2_tls_inspect(project_id, primary_host, scope, log_fn, tls_port=tls_port_hint)
                     self._stage2_shodan_internetdb(project_id, scope, log_fn)
                     cli_orchestrator.enrich_asn_and_isp_intel(self.db, project_id, log_fn)
-                    self.db.log_task(project_id, "SPECTRE-Agent1", "tls_inspector_builtin", "COMPLETED", f"tls_shodan_asn {primary_host}", "TLS SAN + Shodan InternetDB + ASN/ISP completed")
+                    self.db.log_task(project_id, "SPECTRE-Recon", "tls_inspector_builtin", "COMPLETED", f"tls_shodan_asn {primary_host}", "TLS SAN + Shodan InternetDB + ASN/ISP completed")
                 _prog(0.55, f"Stage 2/6: Nmap Deep NSE, C++17 Epoll & Network Suite ({primary_host})...")
                 cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, primary_host, active_ids, log_fn)
             run_plugin_safely(self.db, project_id, "r1_subnet_ptr", origin_and_spa.sweep_subnet_neighbors_and_ptr, self.db, project_id, apex_domain, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
@@ -1568,7 +1573,7 @@ class ReconSuperAgent:
                 run_plugin_safely(self.db, project_id, "r1_ipv6_dual_stack", runtime_and_network.resolve_and_probe_ipv6_dual_stack, self.db, self.session, project_id, apex_domain, primary_host, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             has_cpp_udp = any(pt.get("source") == "cpp_udp_v10" for pt in self.db.get_project_bundle(project_id).get("ports", []))
             if not has_cpp_udp and not has_proxy_recon:
-                run_plugin_safely(self.db, project_id, "r1_udp_prober", runtime_and_network.probe_udp_services_safe, self.db, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
+                run_plugin_safely(self.db, project_id, "r1_udp_prober", runtime_and_network.probe_udp_services_safe, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
 
 
 
@@ -1801,7 +1806,7 @@ class ReconSuperAgent:
             run_plugin_safely(self.db, project_id, "r1_ghost_apis", surface_prober.probe_api_versions_and_ghost_endpoints, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
             run_plugin_safely(self.db, project_id, "r1_auth_portals", surface_prober.classify_auth_portals_and_schema, self.db, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_badsecrets", surface_prober.analyze_badsecrets_and_cookies, self.db, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-            run_plugin_safely(self.db, project_id, "r1_ssl_deep", cli_orchestrator.audit_ssl_certificates_deep, self.db, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+            run_plugin_safely(self.db, project_id, "r1_ssl_deep", cli_orchestrator.audit_ssl_certificates_deep, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_osint_emails", surface_prober.harvest_emails_and_osint, self.db, project_id, apex_domain, collected_html, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_END)
             run_plugin_safely(self.db, project_id, "r1_custom_wordlist", surface_prober.build_custom_wordlist_and_params, self.db, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_END)
             run_plugin_safely(self.db, project_id, "r1_cloud_vuln_cli", cli_orchestrator.run_deep_cloud_osint_and_vuln_tools, self, project_id, apex_domain, primary_host, active_ids, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
@@ -1869,8 +1874,8 @@ class ReconSuperAgent:
         _prog(0.20, f"Single-Host DNS, TLS & Nmap Deep NSE: {target_host}...")
         tls_p = int(explicit_port) if explicit_port and (explicit_port in (443, 8443, 9443) or explicit_scheme == "https") else 443
         tls_info = self._stage2_tls_inspect(project_id, target_host, scope, log_fn, tls_port=tls_p)
-        cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, target_host, active_ids, log_fn)
-        surface_prober.probe_nonstandard_web_ports(self.db, self.session, project_id, log_fn)
+        cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, target_host, active_ids, log_fn, target_host_only=target_host)
+        surface_prober.probe_nonstandard_web_ports(self.db, self.session, project_id, log_fn, target_host=target_host)
 
         _prog(0.55, f"Single-Host Deep Web, FFUF, Katana, Arjun & JS: {target_host}...")
         cand_single_urls: list[str] = []
@@ -1908,11 +1913,11 @@ class ReconSuperAgent:
 
         _prog(0.85, f"Single-Host Adaptive Brain, SPA Manifest & SecretHunter: {target_host}...")
         from core.plugin_runner import ScanPhase, run_plugin_safely
-        run_plugin_safely(self.db, project_id, "r1_single_adaptive_brain", origin_and_spa.run_adaptive_brain_strategy, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-        run_plugin_safely(self.db, project_id, "r1_single_spa_manifests", origin_and_spa.deconstruct_spa_manifests_and_ssr_state, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-        run_plugin_safely(self.db, project_id, "r1_single_deep_secrets", origin_and_spa.hunt_deep_secrets_and_uz_ecosystem, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-        run_plugin_safely(self.db, project_id, "r1_single_well_known", origin_and_spa.mine_well_known_and_mobile_links, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-        run_plugin_safely(self.db, project_id, "r1_single_oauth_redirects", origin_and_spa.trace_redirect_chains_and_oauth_flows, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
+        run_plugin_safely(self.db, project_id, "r1_single_adaptive_brain", origin_and_spa.run_adaptive_brain_strategy, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, target_host, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
+        run_plugin_safely(self.db, project_id, "r1_single_spa_manifests", origin_and_spa.deconstruct_spa_manifests_and_ssr_state, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, target_host, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+        run_plugin_safely(self.db, project_id, "r1_single_deep_secrets", origin_and_spa.hunt_deep_secrets_and_uz_ecosystem, self.db, self.session, project_id, log_fn, target_host, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+        run_plugin_safely(self.db, project_id, "r1_single_well_known", origin_and_spa.mine_well_known_and_mobile_links, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, target_host, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+        run_plugin_safely(self.db, project_id, "r1_single_oauth_redirects", origin_and_spa.trace_redirect_chains_and_oauth_flows, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, target_host, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
         run_plugin_safely(self.db, project_id, "r1_single_cloud_vuln_cli", cli_orchestrator.run_deep_cloud_osint_and_vuln_tools, self, project_id, apex_domain, target_host, active_ids, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
         _prog(1.0, f"Deep Scan Completed: {target_host}")
         log_fn(f"--- [SINGLE-HOST DEEP RECON YAKUNLANDI] {target_host} ---")

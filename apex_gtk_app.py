@@ -675,10 +675,11 @@ class ApexNativeWindow(Gtk.Window):
 
         def _kev_worker():
             from core.feed_updater import sync_cisa_kev_feed, enrich_project_findings_with_kev
-            res = sync_cisa_kev_feed()
+            sess_px = dict(self.vuln_agent.session.proxies) if getattr(self.vuln_agent.session, "proxies", None) else None
+            res = sync_cisa_kev_feed(proxies=sess_px)
             if res.get("ok"):
                 if self.current_project_id:
-                    enrich_project_findings_with_kev(self.db, self.current_project_id, self.log_msg)
+                    enrich_project_findings_with_kev(self.db, self.current_project_id, self.log_msg, proxies=sess_px)
                     GLib.idle_add(lambda: self.load_bundle() or False)
                 self.log_msg(f"[CISA-KEV] Katalog muvaffaqiyatli yangilandi: {res.get('count')} ta KEV yozuvi ({res.get('catalog_version')}) -> {res.get('path')}")
             else:

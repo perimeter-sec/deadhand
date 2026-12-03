@@ -322,17 +322,18 @@ def predict_and_verify_semantic_rest_endpoints(db, session, project_id: int, bas
     if not base_resources:
         return 0
 
-    cal_hash, cal_len, cal_status = "", -1, -1
+    cal_hash, cal_len, cal_status, cal_jitter = "", -1, -1, 0
     try:
         rc1 = session.get(urllib.parse.urljoin(base_url, "/api/v999_spectre_nonexistent/check"), timeout=4, verify=False, allow_redirects=False)
         rc2 = session.get(urllib.parse.urljoin(base_url, "/api/v998_spectre_nonexistent/verify"), timeout=4, verify=False, allow_redirects=False)
         cal_status = rc1.status_code
         cal_len = len(rc1.text)
-        _ = abs(cal_len - len(rc2.text))
+        cal_jitter = abs(cal_len - len(rc2.text))
         cal_hash = hashlib.sha256(rc1.text.encode("utf-8", errors="ignore")).hexdigest()
     except Exception:
         pass
 
+    tol_sem = max(25, cal_jitter * 4, int(max(0, cal_len) * 0.12))
     verified_preds = []
     for res_p in sorted(base_resources)[:6]:
         for action in ("me", "search", "export", "config", "stats", "list"):
@@ -343,7 +344,7 @@ def predict_and_verify_semantic_rest_endpoints(db, session, project_id: int, bas
                 if r.status_code == 200 and len(r.text) > 20 and "application/json" in r.headers.get("Content-Type", "").lower():
                     rh = hashlib.sha256(r.text.encode("utf-8", errors="ignore")).hexdigest()
                     low_t = r.text.lower()
-                    is_diff = (cal_status != 200) or (rh != cal_hash and abs(len(r.text) - cal_len) > 25)
+                    is_diff = (cal_status != 200) or (rh != cal_hash and abs(len(r.text) - cal_len) > tol_sem)
                     if is_diff and '"not found"' not in low_t and '"status":404' not in low_t:
                         verified_preds.append(cand_p)
                         db.upsert_endpoint(project_id, cand_u, method="GET", params=[], category="api_endpoint", risk_tags=["semantic_predicted"], status_code=200, source="semantic_predictor")
@@ -370,7 +371,9 @@ SNMP_PUBLIC_SYSDESCR_PKT = bytes.fromhex("302902010104067075626c6963a01c02041a2b
 NTP_MODE3_PKT = b"\x1b" + (47 * b"\x00")
 
 
-def probe_udp_services_safe(db, project_id: int, log_fn) -> int:
+def probe_udp_services_safe(db, project_id: int, log_fn, session=None) -> int:
+    if session is not None and getattr(session, "proxies", None):
+        return 0
     bundle = db.get_project_bundle(project_id)
     cdn_keywords = ("cloudflare", "akamai", "fastly", "cloudfront", "incapsula")
     target_ips = []

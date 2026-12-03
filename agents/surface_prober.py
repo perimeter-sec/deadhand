@@ -31,12 +31,21 @@ WEB_CANDIDATE_PORTS = {
 }
 
 
-def probe_nonstandard_web_ports(db, session, project_id: int, log_fn):
+def probe_nonstandard_web_ports(db, session, project_id: int, log_fn, target_host: str = ""):
     from core.native_bridge import fast_epoll_tcp_probe
 
     bundle = db.get_project_bundle(project_id)
     ports = bundle.get("ports", [])
     domains = bundle.get("domains", [])
+    if target_host:
+        th_low = target_host.strip().lower()
+        domains = [d for d in domains if str(d.get("domain") or "").strip().lower() == th_low]
+        th_ips = {str(d.get("ip") or "").strip() for d in domains if d.get("ip")}
+        ports = [
+            pt for pt in ports
+            if str(pt.get("host") or "").strip().lower() == th_low
+            or (pt.get("ip") and str(pt.get("ip")).strip() in th_ips)
+        ]
     targets = []
     seen_ip_port = set()
 
@@ -128,7 +137,7 @@ def probe_nonstandard_web_ports(db, session, project_id: int, log_fn):
                 sev_pw = "Low" if is_std_hosting else "Medium"
                 cvss_pw = 3.7 if is_std_hosting else 6.5
                 db.upsert_finding(
-                    project_id, "SPECTRE-Agent1 (PortWeb)", f"Exposed Web Interface on Non-Standard Port ({url})",
+                    project_id, "SPECTRE-Recon", f"Exposed Web Interface on Non-Standard Port ({url})",
                     "Exposed Management / Web Port", sev_pw, cvss_pw, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
                     "CWE-284", "A05:2021 - Security Misconfiguration", url,
                     f"HTTP {code} | Title: '{title[:60]}' | Server: {srv} | Size: {len(r.content)}B",
@@ -253,7 +262,7 @@ def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
                     register_virtual_host_ip(cand_vhost, ip)
                     db.upsert_domain(project_id, cand_vhost, ip=ip, source="vhost_fuzz")
                     db.upsert_finding(
-                        project_id, "SPECTRE-Agent1 (VHost)", f"Hidden VirtualHost Discovered ({cand_vhost} on {ip})",
+                        project_id, "SPECTRE-Origin", f"Hidden VirtualHost Discovered ({cand_vhost} on {ip})",
                         "Hidden Infrastructure (VHost)", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                         "CWE-200", "A05:2021 - Security Misconfiguration", f"{ip} (Host: {cand_vhost})",
                         f"HTTP {st_c} | Len: {len(b_c)} (Baseline: {base_len}) | Title: {title[:50]}",
@@ -324,7 +333,7 @@ def hunt_cloud_and_storage_buckets(db, session, project_id: int, apex_domain: st
                     cloud_xml_Payloads.append({"asset": url, "kind": "bucket_xml", "content": chunk})
                 if not is_cloud_api and ("<Contents>" in chunk or "<Blob>" in chunk):
                     db.upsert_finding(
-                        project_id, "SPECTRE-Agent1 (StorageHunter)", f"[CONFIRMED] Open Cloud Bucket Object Listing ({url})",
+                        project_id, "SPECTRE-Recon", f"[CONFIRMED] Open Cloud Bucket Object Listing ({url})",
                         "Storage / Bucket Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                         "CWE-284", "A05:2021 - Security Misconfiguration", url,
                         "Response contains verified S3/MinIO/Azure XML object listing (<Contents>/<Blob>).",
@@ -335,7 +344,7 @@ def hunt_cloud_and_storage_buckets(db, session, project_id: int, apex_domain: st
                 return
             if status_c == 200 and any(sig in chunk for sig in ("Index of /", "Directory listing for")):
                 db.upsert_finding(
-                    project_id, "SPECTRE-Agent1 (StorageHunter)", f"Open Directory / Bucket Listing ({url})",
+                    project_id, "SPECTRE-Recon", f"Open Directory / Bucket Listing ({url})",
                     "Storage / Bucket Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                     "CWE-548", "A05:2021 - Security Misconfiguration", url,
                     "Response contains open directory autoindex listing.",
@@ -359,7 +368,7 @@ def hunt_cloud_and_storage_buckets(db, session, project_id: int, apex_domain: st
             cwe = str(cf.get("cwe") or "CWE-284")
             db.upsert_finding(
                 project_id,
-                "SPECTRE-Agent1 (StorageHunter)",
+                "SPECTRE-Recon",
                 f"[CONFIRMED] {rid.replace('_', ' ').title()} ({cf.get('asset', '')})",
                 "Cloud Storage / ACL Misconfiguration",
                 sev,
@@ -415,7 +424,7 @@ def analyze_badsecrets_and_cookies(db, project_id: int, apex_domain: str, log_fn
                 continue
             if f"domain=.{apex_domain}" in raw.lower() or f"domain={apex_domain}" in raw.lower():
                 db.upsert_finding(
-                    project_id, "SPECTRE-Agent1 (CookieScope)", f"Cross-Subdomain Wildcard Cookie Scope (.{apex_domain})",
+                    project_id, "SPECTRE-Schema", f"Cross-Subdomain Wildcard Cookie Scope (.{apex_domain})",
                     "Session Management / Subdomain Risk", "Medium", 6.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
                     "CWE-565", "A07:2021 - Identification and Authentication Failures", apex_domain,
                     f"Sample Host: {url} | Cookie shared across all *.{apex_domain} subdomains: {raw[:140]}",
@@ -467,7 +476,7 @@ def harvest_emails_and_osint(db, project_id: int, apex_domain: str, text_blobs: 
     if found_emails:
         sorted_em = sorted(found_emails)
         db.upsert_finding(
-            project_id, "SPECTRE-Agent1 (OSINT-Email)", f"Corporate Email Addresses Harvested ({len(sorted_em)} emails)",
+            project_id, "SPECTRE-Recon", f"Corporate Email Addresses Harvested ({len(sorted_em)} emails)",
             "OSINT / Reconnaissance", "Low", 2.0, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
             "CWE-200", "A05:2021 - Security Misconfiguration", apex_domain,
             f"Emails: {', '.join(sorted_em[:15])}",
@@ -696,7 +705,7 @@ def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session:
         return b_out, h_sig, sk_sig
 
     # Calibrate each origin against a nonexistent path (Status + Capped Length + SHA-256 + C++17 Structural Hash)
-    host_cal: dict[str, tuple[int, int, str, int]] = {}
+    host_cal: dict[str, tuple[int, int, str, int, int]] = {}
     all_probe_urls = [mut_u for mut_u, _ in shadow_candidates] + list(wayback_eps)
     for probe_u in all_probe_urls:
         p_u = urllib.parse.urlparse(probe_u)
@@ -708,22 +717,23 @@ def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session:
                     st_c = rc.status_code
                 with http_client.get(f"{origin}/spectre-nonexistent-88271", headers=req_hdrs, timeout=3.0, verify=False, allow_redirects=False, stream=True) as rc2:
                     cal_b2, _, _ = _read_capped(rc2)
-                _ = abs(len(cal_b) - len(cal_b2))
-                host_cal[origin] = (st_c, len(cal_b), cal_h, cal_sk)
+                cal_jit = abs(len(cal_b) - len(cal_b2))
+                host_cal[origin] = (st_c, len(cal_b), cal_h, cal_sk, cal_jit)
             except Exception:
-                host_cal[origin] = (-1, -1, "", 0)
+                host_cal[origin] = (-1, -1, "", 0, 0)
 
     def check_shadow(item):
         mut_url, orig_url = item
         p_u = urllib.parse.urlparse(mut_url)
         origin = f"{p_u.scheme}://{p_u.netloc}"
-        cal_stat, cal_len, cal_hash, cal_sk = host_cal.get(origin, (-1, -1, "", 0))
+        cal_stat, cal_len, cal_hash, cal_sk, cal_jit = host_cal.get(origin, (-1, -1, "", 0, 0))
+        tol_s = max(80, cal_jit * 4, int(max(0, cal_len) * 0.12))
         try:
             with http_client.get(mut_url, headers=req_hdrs, timeout=(2.5, 3.0), verify=False, allow_redirects=False, stream=True) as r:
                 chunk_b, chunk_h, chunk_sk = _read_capped(r)
                 ctype = r.headers.get("Content-Type", "").lower()
                 code = r.status_code
-            if code == cal_stat and ((cal_hash and chunk_h == cal_hash) or (cal_sk and chunk_sk == cal_sk) or abs(len(chunk_b) - cal_len) < 80):
+            if code == cal_stat and ((cal_hash and chunk_h == cal_hash) or (cal_sk and chunk_sk == cal_sk) or abs(len(chunk_b) - cal_len) < tol_s):
                 return
             chunk = chunk_b.decode("utf-8", errors="ignore")
             if code == 200 and len(chunk) > 20 and "text/html" not in ctype:
@@ -732,7 +742,7 @@ def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session:
                     return
                 db.upsert_endpoint(project_id, mut_url, method="GET", category="api_endpoint", risk_tags=["API_Shadow_Twin"], status_code=code, source="shadow_twin")
                 db.upsert_finding(
-                    project_id, "SPECTRE-Agent1 (ShadowAPI)", f"Active Shadow / Alternate API Version ({mut_url})",
+                    project_id, "SPECTRE-Schema", f"Active Shadow / Alternate API Version ({mut_url})",
                     "API Version Exposure", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
                     "CWE-200", "A09:2021 - Security Logging and Monitoring Failures", mut_url,
                     f"HTTP {code} on alternate version of {orig_url} | Sample: {chunk[:100]}",
@@ -746,12 +756,13 @@ def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session:
     def check_ghost(wb_url: str):
         p_u = urllib.parse.urlparse(wb_url)
         origin = f"{p_u.scheme}://{p_u.netloc}"
-        cal_stat, cal_len, cal_hash, cal_sk = host_cal.get(origin, (-1, -1, "", 0))
+        cal_stat, cal_len, cal_hash, cal_sk, cal_jit = host_cal.get(origin, (-1, -1, "", 0, 0))
+        tol_g = max(80, cal_jit * 4, int(max(0, cal_len) * 0.12))
         try:
             with http_client.get(wb_url, headers=req_hdrs, timeout=(2.5, 3.0), verify=False, allow_redirects=False, stream=True) as r:
                 chunk_b, chunk_h, chunk_sk = _read_capped(r)
                 code = r.status_code
-            if code == cal_stat and ((cal_hash and chunk_h == cal_hash) or (cal_sk and chunk_sk == cal_sk) or abs(len(chunk_b) - cal_len) < 80):
+            if code == cal_stat and ((cal_hash and chunk_h == cal_hash) or (cal_sk and chunk_sk == cal_sk) or abs(len(chunk_b) - cal_len) < tol_g):
                 return
             if code in (200, 401, 403, 405):
                 db.upsert_endpoint(project_id, wb_url, method="GET", category="high_value_endpoint", risk_tags=["Zombie_Ghost_Endpoint"], status_code=code, source="wayback_verified")
@@ -791,7 +802,7 @@ def classify_auth_portals_and_schema(db, project_id: int, log_fn):
     if len(portal_hits) == 1:
         u0, t0, s0 = portal_hits[0]
         db.upsert_finding(
-            project_id, "SPECTRE-Agent1 (AuthPortal)", f"Authentication / Login Portal Identified ({u0})",
+            project_id, "SPECTRE-Recon", f"Authentication / Login Portal Identified ({u0})",
             "Entry Point / Auth Surface", "Low", 3.0, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
             "CWE-287", "A07:2021 - Identification and Authentication Failures", u0,
             f"URL: {u0} | Title: '{t0}' | Server: {s0}",
@@ -802,7 +813,7 @@ def classify_auth_portals_and_schema(db, project_id: int, log_fn):
         u0 = portal_hits[0][0]
         ev_p = " | ".join(f"{u_i} ('{t_i[:40]}')" for u_i, t_i, _ in portal_hits[:8])
         db.upsert_finding(
-            project_id, "SPECTRE-Agent1 (AuthPortal)", f"Authentication / Login Portals Identified ({len(portal_hits)} Hosts)",
+            project_id, "SPECTRE-Recon", f"Authentication / Login Portals Identified ({len(portal_hits)} Hosts)",
             "Entry Point / Auth Surface", "Low", 3.0, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
             "CWE-287", "A07:2021 - Identification and Authentication Failures", u0,
             f"Portals ({len(portal_hits)}): {ev_p}",

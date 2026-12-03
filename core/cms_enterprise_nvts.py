@@ -23,32 +23,33 @@ def _body_sig(text: str) -> str:
     return hashlib.sha256((text or "")[:4096].encode("utf-8", errors="ignore")).hexdigest()[:16]
 
 
-def _is_soft_200(resp: Any, cal_status: int, cal_len: int, cal_sig: str, cal_skel: int = 0) -> bool:
+def _is_soft_200(resp: Any, cal_status: int, cal_len: int, cal_sig: str, cal_skel: int = 0, cal_jit: int = 0) -> bool:
     if resp.status_code != 200:
         return True
     txt = resp.text or ""
     if cal_status == 200:
         if _body_sig(txt) == cal_sig:
             return True
-        if cal_skel and fast_structural_hash(txt[:16384]) == cal_skel and abs(len(txt) - cal_len) < max(512, int(cal_len * 0.35)):
+        if cal_skel and fast_structural_hash(txt[:16384]) == cal_skel and abs(len(txt) - cal_len) < max(512, cal_jit * 4, int(cal_len * 0.35)):
             return True
     return False
 
 
-def _audit_cms_paths(db: Any, http_engine: Any, project_id: int, base_url: str, tech_blob: str, cal: tuple[int, int, str, int]) -> int:
+def _audit_cms_paths(db: Any, http_engine: Any, project_id: int, base_url: str, tech_blob: str, cal: tuple[int, ...]) -> int:
     hits = 0
-    cal_st, cal_ln, cal_sg, cal_sk = cal
+    cal_st, cal_ln, cal_sg, cal_sk = cal[:4]
+    cal_jit = int(cal[4]) if len(cal) > 4 else 0
     host_lbl = urllib.parse.urlparse(base_url).hostname or base_url
 
     if "wordpress" in tech_blob or "wp-" in tech_blob:
         try:
             r_wp = http_engine.request("GET", f"{base_url}/wp-json/wp/v2/users?per_page=5", timeout=(2.5, 3.5), allow_redirects=False, max_bytes=32768)
-            if not _is_soft_200(r_wp, cal_st, cal_ln, cal_sg, cal_sk) and r_wp.text.lstrip().startswith("[") and '"slug"' in r_wp.text:
+            if not _is_soft_200(r_wp, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and r_wp.text.lstrip().startswith("[") and '"slug"' in r_wp.text:
                 arr = json.loads(r_wp.text)
                 slugs = [str(u.get("slug") or "") for u in arr if isinstance(u, dict) and u.get("slug")]
                 if slugs:
                     db.upsert_finding(
-                        project_id, "Agent-2 (CMS-NVT)", f"[CONFIRMED] WordPress REST API User Enumeration ({host_lbl})",
+                        project_id, "SPECTRE-Web", f"[CONFIRMED] WordPress REST API User Enumeration ({host_lbl})",
                         "Information Disclosure", "Medium", 5.3, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
                         "CWE-200", "A01:2021 - Broken Access Control", f"{base_url}/wp-json/wp/v2/users",
                         f"Exposed User Slugs ({len(slugs)}): {', '.join(slugs[:6])}",
@@ -64,7 +65,7 @@ def _audit_cms_paths(db: Any, http_engine: Any, project_id: int, base_url: str, 
             r_xr = http_engine.request("POST", f"{base_url}/xmlrpc.php", data=xml_pl, headers={"Content-Type": "text/xml"}, timeout=(2.5, 3.5), allow_redirects=False, max_bytes=32768)
             if r_xr.status_code == 200 and "wp.getUsersBlogs" in r_xr.text and "system.multicall" in r_xr.text:
                 db.upsert_finding(
-                    project_id, "Agent-2 (CMS-NVT)", f"[CONFIRMED] WordPress XML-RPC Multicall Surface Enabled ({host_lbl})",
+                    project_id, "SPECTRE-Web", f"[CONFIRMED] WordPress XML-RPC Multicall Surface Enabled ({host_lbl})",
                     "Brute-Force Amplification / Attack Surface", "Low", 3.7, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L",
                     "CWE-307", "A07:2021 - Identification and Authentication Failures", f"{base_url}/xmlrpc.php",
                     "XML-RPC methods active: system.multicall, wp.getUsersBlogs",
@@ -79,13 +80,13 @@ def _audit_cms_paths(db: Any, http_engine: Any, project_id: int, base_url: str, 
     if "moodle" in tech_blob or "moodle" in base_url.lower():
         try:
             r_md = http_engine.request("GET", f"{base_url}/lib/upgrade.txt", timeout=(2.2, 3.2), allow_redirects=False, max_bytes=24576)
-            if not _is_soft_200(r_md, cal_st, cal_ln, cal_sg, cal_sk) and "moodle" in r_md.text[:800].lower() and "===" in r_md.text[:600]:
+            if not _is_soft_200(r_md, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and "moodle" in r_md.text[:800].lower() and "===" in r_md.text[:600]:
                 m_mv = re.search(r"===\s*([345]\.\d+(?:\.\d+)?)\s*===", r_md.text[:1500])
                 ver_m = m_mv.group(1) if m_mv else ""
                 if ver_m:
                     db.merge_http_tech_stack(project_id, base_url, [f"Moodle {ver_m}"])
                 db.upsert_finding(
-                    project_id, "Agent-2 (CMS-NVT)", f"Exposed Moodle Upgrade Changelog ({host_lbl})",
+                    project_id, "SPECTRE-Web", f"Exposed Moodle Upgrade Changelog ({host_lbl})",
                     "Information Disclosure", "Low", 3.7, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
                     "CWE-200", "A05:2021 - Security Misconfiguration", f"{base_url}/lib/upgrade.txt",
                     f"Detected Moodle branch: {ver_m or 'confirmed'} via /lib/upgrade.txt",
@@ -100,9 +101,9 @@ def _audit_cms_paths(db: Any, http_engine: Any, project_id: int, base_url: str, 
     if "bitrix" in tech_blob:
         try:
             r_bx = http_engine.request("GET", f"{base_url}/bitrix/tools/composite_data.php", timeout=(2.2, 3.0), allow_redirects=False, max_bytes=16384)
-            if not _is_soft_200(r_bx, cal_st, cal_ln, cal_sg, cal_sk) and "server_tz_offset" in r_bx.text.lower():
+            if not _is_soft_200(r_bx, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and "server_tz_offset" in r_bx.text.lower():
                 db.upsert_finding(
-                    project_id, "Agent-2 (CMS-NVT)", f"1C-Bitrix Composite Diagnostic Endpoint Exposed ({host_lbl})",
+                    project_id, "SPECTRE-Web", f"1C-Bitrix Composite Diagnostic Endpoint Exposed ({host_lbl})",
                     "Information Disclosure", "Low", 3.7, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
                     "CWE-200", "A05:2021 - Security Misconfiguration", f"{base_url}/bitrix/tools/composite_data.php",
                     f"HTTP 200 JSON: {r_bx.text[:100]}",
@@ -117,9 +118,9 @@ def _audit_cms_paths(db: Any, http_engine: Any, project_id: int, base_url: str, 
     if "datalife" in tech_blob or re.search(r"\bdle\b", tech_blob):
         try:
             r_dle = http_engine.request("GET", f"{base_url}/upgrade/index.php", timeout=(2.2, 3.0), allow_redirects=False, max_bytes=16384)
-            if not _is_soft_200(r_dle, cal_st, cal_ln, cal_sg, cal_sk) and "datalife engine" in r_dle.text.lower():
+            if not _is_soft_200(r_dle, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and "datalife engine" in r_dle.text.lower():
                 db.upsert_finding(
-                    project_id, "Agent-2 (CMS-NVT)", f"[CONFIRMED] Exposed DataLife Engine Upgrade Script ({host_lbl})",
+                    project_id, "SPECTRE-Web", f"[CONFIRMED] Exposed DataLife Engine Upgrade Script ({host_lbl})",
                     "Security Misconfiguration", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:L",
                     "CWE-284", "A05:2021 - Security Misconfiguration", f"{base_url}/upgrade/index.php",
                     "HTTP 200 DataLife Engine /upgrade/index.php accessible",
@@ -133,11 +134,11 @@ def _audit_cms_paths(db: Any, http_engine: Any, project_id: int, base_url: str, 
         try:
             r_adm = http_engine.request("GET", f"{base_url}/admin.php", timeout=(2.2, 3.0), allow_redirects=False, max_bytes=24576)
             adm_low = r_adm.text.lower()
-            if not _is_soft_200(r_adm, cal_st, cal_ln, cal_sg, cal_sk) and "<form" in adm_low and ("password" in adm_low or "datalife" in adm_low or "username" in adm_low):
+            if not _is_soft_200(r_adm, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and "<form" in adm_low and ("password" in adm_low or "datalife" in adm_low or "username" in adm_low):
                 has_rl = any(k.lower() in ("x-ratelimit-limit", "ratelimit-limit", "retry-after") for k in r_adm.headers.keys())
                 rl_note = "Rate-Limit Headers: Present" if has_rl else "Rate-Limit Headers: Absent"
                 db.upsert_finding(
-                    project_id, "Agent-2 (CMS-NVT)", f"Exposed DataLife Engine Administrative Interface ({host_lbl}/admin.php)",
+                    project_id, "SPECTRE-Web", f"Exposed DataLife Engine Administrative Interface ({host_lbl}/admin.php)",
                     "Administrative Interface Exposure", "Medium", 5.3, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
                     "CWE-284", "A05:2021 - Security Misconfiguration", f"{base_url}/admin.php",
                     f"HTTP 200 Login Interface ({len(r_adm.text)}B) | {rl_note}",
@@ -151,18 +152,19 @@ def _audit_cms_paths(db: Any, http_engine: Any, project_id: int, base_url: str, 
     return hits
 
 
-def _audit_enterprise_panels(db: Any, http_engine: Any, project_id: int, base_url: str, tech_blob: str, cal: tuple[int, int, str, int]) -> int:
+def _audit_enterprise_panels(db: Any, http_engine: Any, project_id: int, base_url: str, tech_blob: str, cal: tuple[int, ...]) -> int:
     hits = 0
-    cal_st, cal_ln, cal_sg, cal_sk = cal
+    cal_st, cal_ln, cal_sg, cal_sk = cal[:4]
+    cal_jit = int(cal[4]) if len(cal) > 4 else 0
     host_lbl = urllib.parse.urlparse(base_url).netloc or base_url
 
     if any(k in tech_blob for k in ("spring", "java", "tomcat", "jetty")) or any(p in base_url for p in (":808", ":809", ":8443", ":900")):
         for act_p in ("/actuator/env", "/env"):
             try:
                 r_ac = http_engine.request("GET", f"{base_url}{act_p}", timeout=(2.2, 3.0), allow_redirects=False, max_bytes=32768)
-                if not _is_soft_200(r_ac, cal_st, cal_ln, cal_sg, cal_sk) and ("propertySources" in r_ac.text or "activeProfiles" in r_ac.text):
+                if not _is_soft_200(r_ac, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and ("propertySources" in r_ac.text or "activeProfiles" in r_ac.text):
                     db.upsert_finding(
-                        project_id, "Agent-2 (Enterprise-NVT)", f"[CONFIRMED] Unauthenticated Spring Boot Actuator Environment ({host_lbl})",
+                        project_id, "SPECTRE-Web", f"[CONFIRMED] Unauthenticated Spring Boot Actuator Environment ({host_lbl})",
                         "Sensitive Data Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
                         "CWE-200", "A05:2021 - Security Misconfiguration", f"{base_url}{act_p}",
                         f"Actuator JSON keys confirmed ({len(r_ac.text)}B)",
@@ -178,9 +180,9 @@ def _audit_enterprise_panels(db: Any, http_engine: Any, project_id: int, base_ur
     if "laravel" in tech_blob or "php" in tech_blob:
         try:
             r_ig = http_engine.request("GET", f"{base_url}/_ignition/health-check", timeout=(2.2, 3.0), allow_redirects=False, max_bytes=8192)
-            if not _is_soft_200(r_ig, cal_st, cal_ln, cal_sg, cal_sk) and '"can_execute_commands"' in r_ig.text:
+            if not _is_soft_200(r_ig, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and '"can_execute_commands"' in r_ig.text:
                 db.upsert_finding(
-                    project_id, "Agent-2 (Enterprise-NVT)", f"[CONFIRMED] Exposed Laravel Ignition Debug Endpoint ({host_lbl})",
+                    project_id, "SPECTRE-Web", f"[CONFIRMED] Exposed Laravel Ignition Debug Endpoint ({host_lbl})",
                     "Debug Mode Exposure", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
                     "CWE-489", "A05:2021 - Security Misconfiguration", f"{base_url}/_ignition/health-check",
                     f"Ignition JSON: {r_ig.text[:120]}",
@@ -195,7 +197,7 @@ def _audit_enterprise_panels(db: Any, http_engine: Any, project_id: int, base_ur
     # Grafana /api/health (version feed) & /api/datasources
     try:
         r_gf = http_engine.request("GET", f"{base_url}/api/health", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=8192)
-        if not _is_soft_200(r_gf, cal_st, cal_ln, cal_sg, cal_sk) and '"database"' in r_gf.text and '"version"' in r_gf.text:
+        if not _is_soft_200(r_gf, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and '"database"' in r_gf.text and '"version"' in r_gf.text:
             gf_obj = json.loads(r_gf.text)
             gf_ver = str(gf_obj.get("version") or "")
             if re.match(r"^\d+\.\d+", gf_ver):
@@ -203,7 +205,7 @@ def _audit_enterprise_panels(db: Any, http_engine: Any, project_id: int, base_ur
             r_ds = http_engine.request("GET", f"{base_url}/api/datasources", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
             if r_ds.status_code == 200 and r_ds.text.lstrip().startswith("[") and '"type"' in r_ds.text:
                 db.upsert_finding(
-                    project_id, "Agent-2 (Enterprise-NVT)", f"[CONFIRMED] Anonymous Grafana Datasource API Access ({host_lbl})",
+                    project_id, "SPECTRE-Web", f"[CONFIRMED] Anonymous Grafana Datasource API Access ({host_lbl})",
                     "Broken Access Control", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                     "CWE-306", "A01:2021 - Broken Access Control", f"{base_url}/api/datasources",
                     f"Grafana {gf_ver} anonymous /api/datasources exposed",
@@ -229,13 +231,13 @@ def _audit_enterprise_panels(db: Any, http_engine: Any, project_id: int, base_ur
         try:
             r_ep = http_engine.request("GET", f"{base_url}{ep_u}", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=24576)
             norm_b = r_ep.text.lower().replace(" ", "")
-            if not _is_soft_200(r_ep, cal_st, cal_ln, cal_sg, cal_sk) and sig_s in norm_b:
+            if not _is_soft_200(r_ep, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and sig_s in norm_b:
                 if ep_u.startswith("/zabbix") and ("sign-in" in norm_b or "name=\"password\"" in norm_b):
                     continue
                 if ep_u.endswith("debug.log") and not any(k in r_ep.text for k in ("PHP Notice", "PHP Warning", "PHP Fatal", "Stack trace:")):
                     continue
                 db.upsert_finding(
-                    project_id, "Agent-2 (Enterprise-NVT)", f"[CONFIRMED] {f_title} ({host_lbl})",
+                    project_id, "SPECTRE-Web", f"[CONFIRMED] {f_title} ({host_lbl})",
                     "Broken Access Control / Information Disclosure", sev_s, cvss_f, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                     "CWE-200", "A05:2021 - Security Misconfiguration", f"{base_url}{ep_u}",
                     f"Signature `{sig_s}` confirmed on {ep_u} ({len(r_ep.text)}B)",
@@ -288,13 +290,13 @@ def run_cms_and_enterprise_nvts(
 
     def _run_one(item: tuple[str, str]) -> int:
         b_url, tb = item
-        cal = (-1, -1, "", 0)
+        cal: tuple[int, ...] = (-1, -1, "", 0, 0)
         try:
             rc1 = http_engine.request("GET", f"{b_url}/spectre-cal-nvt-8821", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
             rc2 = http_engine.request("GET", f"{b_url}/spectre-cal-nvt-9932", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
             rc_t = rc1.text or ""
-            _ = abs(len(rc_t) - len(rc2.text or ""))
-            cal = (rc1.status_code, len(rc_t), _body_sig(rc_t), fast_structural_hash(rc_t[:16384]))
+            cal_jit = abs(len(rc_t) - len(rc2.text or ""))
+            cal = (rc1.status_code, len(rc_t), _body_sig(rc_t), fast_structural_hash(rc_t[:16384]), cal_jit)
         except Exception:
             return 0
         return _audit_cms_paths(db, http_engine, project_id, b_url, tb, cal) + _audit_enterprise_panels(db, http_engine, project_id, b_url, tb, cal)

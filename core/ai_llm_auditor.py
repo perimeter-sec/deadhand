@@ -188,8 +188,9 @@ def audit_ai_llm_web_surface(
 
         try:
             r_base1 = http_engine.request("GET", f"{origin}/spectre_ai_baseline_9918.json", timeout=(2.0, 2.8), allow_redirects=False)
-            _ = http_engine.request("GET", f"{origin}/spectre_ai_baseline_7742.json", timeout=(2.0, 2.8), allow_redirects=False)
+            r_base2 = http_engine.request("GET", f"{origin}/spectre_ai_baseline_7742.json", timeout=(2.0, 2.8), allow_redirects=False)
             base_json = _safe_json(r_base1)
+            base_json2 = _safe_json(r_base2)
         except Exception:
             continue
 
@@ -197,7 +198,7 @@ def audit_ai_llm_web_surface(
         try:
             r_ol = http_engine.request("GET", f"{origin}/api/tags", timeout=(2.0, 2.8), allow_redirects=False)
             j_ol = _safe_json(r_ol)
-            if isinstance(j_ol, dict) and isinstance(j_ol.get("models"), list) and j_ol != base_json:
+            if isinstance(j_ol, dict) and isinstance(j_ol.get("models"), list) and j_ol not in (base_json, base_json2):
                 models = [str(m.get("name") or "") for m in j_ol["models"] if isinstance(m, dict) and ("digest" in m or "modified_at" in m)]
                 if models or ("models" in j_ol and len(j_ol) == 1):
                     db.upsert_finding(
@@ -216,7 +217,7 @@ def audit_ai_llm_web_surface(
         try:
             r_vm = http_engine.request("GET", f"{origin}/v1/models", timeout=(2.0, 2.8), allow_redirects=False)
             j_vm = _safe_json(r_vm)
-            if isinstance(j_vm, dict) and j_vm.get("object") == "list" and isinstance(j_vm.get("data"), list) and j_vm != base_json:
+            if isinstance(j_vm, dict) and j_vm.get("object") == "list" and isinstance(j_vm.get("data"), list) and j_vm not in (base_json, base_json2):
                 mids = [str(m.get("id") or "") for m in j_vm["data"] if isinstance(m, dict) and ("owned_by" in m or m.get("object") == "model")]
                 if mids:
                     db.upsert_finding(
@@ -236,7 +237,7 @@ def audit_ai_llm_web_surface(
         try:
             r_qd = http_engine.request("GET", f"{origin}/collections", timeout=(2.0, 2.8), allow_redirects=False)
             j_qd = _safe_json(r_qd)
-            if isinstance(j_qd, dict) and j_qd.get("status") == "ok" and isinstance(j_qd.get("result"), dict) and isinstance(j_qd["result"].get("collections"), list) and j_qd != base_json:
+            if isinstance(j_qd, dict) and j_qd.get("status") == "ok" and isinstance(j_qd.get("result"), dict) and isinstance(j_qd["result"].get("collections"), list) and j_qd not in (base_json, base_json2):
                 cols = [str(c.get("name") or "") for c in j_qd["result"]["collections"] if isinstance(c, dict)]
                 db.upsert_finding(
                     project_id, "SPECTRE-AI-Security", f"[CONFIRMED] Unauthenticated Qdrant RAG Vector Database ({p.netloc})",
@@ -254,7 +255,7 @@ def audit_ai_llm_web_surface(
         try:
             r_ch = http_engine.request("GET", f"{origin}/api/v1/collections", timeout=(2.0, 2.8), allow_redirects=False)
             j_ch = _safe_json(r_ch)
-            if isinstance(j_ch, list) and j_ch and j_ch != base_json and all(isinstance(x, dict) and "name" in x and ("dimension" in x or "tenant" in x or "metadata" in x) for x in j_ch[:3]):
+            if isinstance(j_ch, list) and j_ch and j_ch not in (base_json, base_json2) and all(isinstance(x, dict) and "name" in x and ("dimension" in x or "tenant" in x or "metadata" in x) for x in j_ch[:3]):
                 cols = [str(c.get("name") or "") for c in j_ch[:6]]
                 db.upsert_finding(
                     project_id, "SPECTRE-AI-Security", f"[CONFIRMED] Unauthenticated ChromaDB Vector Store ({p.netloc})",
@@ -272,7 +273,7 @@ def audit_ai_llm_web_surface(
         try:
             r_ray = http_engine.request("GET", f"{origin}/api/version", timeout=(2.0, 2.8), allow_redirects=False)
             j_ray = _safe_json(r_ray)
-            if isinstance(j_ray, dict) and "ray_version" in j_ray and ("python_version" in j_ray or "version" in j_ray) and j_ray != base_json:
+            if isinstance(j_ray, dict) and "ray_version" in j_ray and ("python_version" in j_ray or "version" in j_ray) and j_ray not in (base_json, base_json2):
                 rv = str(j_ray.get("ray_version") or "")
                 db.upsert_finding(
                     project_id, "SPECTRE-AI-Security", f"[CONFIRMED] Unauthenticated Ray Distributed AI Cluster API ({p.netloc})",
@@ -393,7 +394,7 @@ def audit_ai_code_and_mcp_configs(db: Any, project_id: int, code_paths: list[str
                         unpinned_npx = "npx" in cmd_s and "-y" in args_l and bool(pkg_arg) and "@" not in pkg_arg.lstrip("@")
                         if unpinned_npx or "0.0.0.0" in joined:
                             db.upsert_finding(
-                                project_id, "Agent-2 (AI-Posture)", f"Unpinned or Publicly Bound MCP Server Config ({s_name})",
+                                project_id, "SPECTRE-AI-Security", f"Unpinned or Publicly Bound MCP Server Config ({s_name})",
                                 "AI Supply-Chain / MCP Misconfiguration", "High", 7.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
                                 "CWE-829", "LLM03:2025 - Supply Chain Vulnerabilities", str(fp),
                                 f"mcpServers.{s_name}: {joined[:120]}",

@@ -282,9 +282,16 @@ def sweep_subnet_neighbors_and_ptr(db, project_id: int, apex_domain: str, scope,
 
 
 # --- .JS / NUXT / VITE / WEBPACK MANIFEST & SSR DECONSTRUCTOR ---
-def deconstruct_spa_manifests_and_ssr_state(db, session: requests.Session, project_id: int, scope, log_fn, record_url_fn=None):
+def _match_target_url_host(url_str: str, target_host: str) -> bool:
+    if not target_host:
+        return True
+    hn = (urllib.parse.urlparse(str(url_str or "")).hostname or "").strip().lower()
+    return hn == target_host.strip().lower()
+
+
+def deconstruct_spa_manifests_and_ssr_state(db, session: requests.Session, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
     bundle = db.get_project_bundle(project_id)
-    services = bundle.get("http_services", [])
+    services = [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)]
     if not services:
         return
 
@@ -358,10 +365,10 @@ def deconstruct_spa_manifests_and_ssr_state(db, session: requests.Session, proje
 
 
 # --- 2 (TELEGRAM BOT, PAYME/CLICK/UZUM, FIREBASE, AWS, WSS) ---
-def hunt_deep_secrets_and_uz_ecosystem(db, session: requests.Session, project_id: int, log_fn):
+def hunt_deep_secrets_and_uz_ecosystem(db, session: requests.Session, project_id: int, log_fn, target_host: str = ""):
     bundle = db.get_project_bundle(project_id)
-    js_assets = bundle.get("js_assets", [])
-    services = bundle.get("http_services", [])
+    js_assets = [j for j in bundle.get("js_assets", []) if _match_target_url_host(j.get("js_url", ""), target_host)]
+    services = [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)]
     if not js_assets and not services:
         return
 
@@ -440,9 +447,9 @@ def hunt_deep_secrets_and_uz_ecosystem(db, session: requests.Session, project_id
 
 
 # --- .WELL-KNOWN DEEP-LINK MINER ---
-def mine_well_known_and_mobile_links(db, session: requests.Session, project_id: int, scope, log_fn, record_url_fn=None):
+def mine_well_known_and_mobile_links(db, session: requests.Session, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
     bundle = db.get_project_bundle(project_id)
-    services = bundle.get("http_services", [])
+    services = [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)]
     if not services:
         return
 
@@ -532,9 +539,9 @@ def mine_well_known_and_mobile_links(db, session: requests.Session, project_id: 
 
 
 # --- -CHAIN & SSO/OAUTH PARAMETER TRACKER ---
-def trace_redirect_chains_and_oauth_flows(db, session: requests.Session, project_id: int, scope, log_fn, record_url_fn=None):
+def trace_redirect_chains_and_oauth_flows(db, session: requests.Session, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
     bundle = db.get_project_bundle(project_id)
-    services = bundle.get("http_services", [])
+    services = [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)]
     if not services:
         return
 
@@ -680,9 +687,9 @@ TECH_PLAYBOOKS = {
 }
 
 
-def run_adaptive_brain_strategy(db, session: requests.Session, project_id: int, scope, log_fn, record_url_fn=None):
+def run_adaptive_brain_strategy(db, session: requests.Session, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
     bundle = db.get_project_bundle(project_id)
-    services = bundle.get("http_services", [])
+    services = [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)]
     if not services:
         return
 
@@ -701,19 +708,20 @@ def run_adaptive_brain_strategy(db, session: requests.Session, project_id: int, 
             if any(trig in tech_blob for trig in pb["triggers"]):
                 log_fn(f"  [TECH-PLAYBOOK] {base_url} da '{pb['label']}' aniqlandi -> Maxsus {len(pb['paths'])} ta vektor tekshirilmoqda!")
                 cal_len = -1
+                cal_jitter = 0
                 try:
                     rc_pb1 = session.get(urllib.parse.urljoin(base_url, "/spectre-pb-nonexistent-99182"), timeout=3.5, verify=False, allow_redirects=False)
                     rc_pb2 = session.get(urllib.parse.urljoin(base_url, "/spectre-pb-nonexistent-88271"), timeout=3.5, verify=False, allow_redirects=False)
                     if rc_pb1.status_code == 200:
                         cal_len = len(rc_pb1.content)
-                        _ = abs(cal_len - len(rc_pb2.content))
+                        cal_jitter = abs(cal_len - len(rc_pb2.content))
                 except Exception:
                     pass
                 for clean_p in pb["paths"]:
                     target_u = urllib.parse.urljoin(base_url, clean_p)
                     try:
                         rp = session.get(target_u, timeout=4.5, verify=False, allow_redirects=False)
-                        if cal_len >= 0 and rp.status_code == 200 and abs(len(rp.content) - cal_len) < max(64, int(cal_len * 0.12)):
+                        if cal_len >= 0 and rp.status_code == 200 and abs(len(rp.content) - cal_len) < max(64, cal_jitter * 4, int(cal_len * 0.12)):
                             continue
                         if rp.status_code in (200, 401, 403, 405) and len(rp.content) > 15:
                             if record_url_fn:

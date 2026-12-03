@@ -183,7 +183,7 @@ class VulnAssessmentSuperAgent:
                 continue
             self.db.upsert_finding(
                 project_id,
-                str(f.get("agent") or "Agent-2 (VulnAudit)"),
+                str(f.get("agent") or "SPECTRE-Web"),
                 str(f["title"]),
                 str(f.get("category") or "Security Misconfiguration"),
                 str(f.get("severity") or "Medium"),
@@ -534,7 +534,7 @@ class VulnAssessmentSuperAgent:
                     rule_counts[r_title] = rule_counts.get(r_title, 0) + 1
                     ast_reported_lines.add(a_ln)
                     self.db.upsert_finding(
-                        project_id, "Agent-2 (WhiteBox-SAST)", r_title,
+                        project_id, "SPECTRE-SAST", r_title,
                         af["category"], af["severity"], af["cvss"], af["vector"],
                         af["cwe"], af["owasp"], f"{fpath}:{a_ln}",
                         f"Line {a_ln}: {lines[a_ln - 1].strip()[:160]}",
@@ -562,7 +562,7 @@ class VulnAssessmentSuperAgent:
                         if rule["pattern"].search(line):
                             rule_counts[r_title] = rule_counts.get(r_title, 0) + 1
                             self.db.upsert_finding(
-                                project_id, "Agent-2 (WhiteBox-SAST)", r_title,
+                                project_id, "SPECTRE-SAST", r_title,
                                 rule["category"], rule["severity"], rule["cvss"], rule["vector"],
                                 rule["cwe"], rule["owasp"], f"{fpath}:{idx}",
                                 f"Line {idx}: {line.strip()[:160]}",
@@ -601,7 +601,7 @@ class VulnAssessmentSuperAgent:
             qod_v = max(50, min(99, int(f.get("qod") or 95)))
             self.db.upsert_finding(
                 project_id,
-                str(f.get("agent") or "Agent-2 (Differential-Verifier)"),
+                str(f.get("agent") or "SPECTRE-Web"),
                 str(f["title"]),
                 str(f.get("category") or "Active DAST Verification"),
                 str(f.get("severity") or "Medium"),
@@ -793,7 +793,7 @@ class VulnAssessmentSuperAgent:
             if len(svcs) >= int(getattr(self, "_profile_max_nuclei", 6) or 6):
                 break
         if nuc_bin and svcs:
-            log_fn(f"[Agent-2 -> Nuclei Audit] {len(svcs)} ta faol veb-servisda miskonfiguratsiya va CVE shablonlari tekshirilmoqda...")
+            log_fn(f"[SPECTRE-Web -> Nuclei Audit] {len(svcs)} ta faol veb-servisda miskonfiguratsiya va CVE shablonlari tekshirilmoqda...")
             proc = None
             timer_nuc = None
             with tempfile.TemporaryDirectory(prefix=f"spectre_nuc_{project_id}_") as nuc_tmp:
@@ -809,7 +809,7 @@ class VulnAssessmentSuperAgent:
                         "-timeout", "3", "-retries", "0", "-max-host-error", "8",
                         "-c", "30", "-bs", "25", "-rl", "120",
                     ]
-                    prx_u = str(getattr(self, "proxy_url", "") or self.session.proxies.get("http") or "").strip()
+                    prx_u = str(getattr(self, "proxy_url", "") or self.session.proxies.get("https") or self.session.proxies.get("http") or "").strip()
                     if prx_u:
                         nuc_cmd.extend(["-p", prx_u])
                     proc = subprocess.Popen(
@@ -849,7 +849,7 @@ class VulnAssessmentSuperAgent:
                             cvss_map = {"Critical": 9.3, "High": 8.1, "Medium": 6.1, "Low": 3.7}
                             if n_sev in cvss_map:
                                 self.db.upsert_finding(
-                                    project_id, "Agent-2 (Nuclei)", f"[CONFIRMED] Nuclei: {n_name} ({t_id})",
+                                    project_id, "SPECTRE-Web", f"[CONFIRMED] Nuclei: {n_name} ({t_id})",
                                     "Nuclei Template Verification", n_sev, cvss_map[n_sev], "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
                                     "CWE-200", "A05:2021 - Security Misconfiguration", matched_at,
                                     f"Template: {t_id} | Matched: {matched_at}",
@@ -859,7 +859,7 @@ class VulnAssessmentSuperAgent:
                                 )
                                 log_fn(f"  [NUCLEI HIT] [{n_sev}] {n_name} -> {matched_at}")
                     proc.wait(timeout=2)
-                    self.db.log_task(project_id, "SPECTRE-Agent2", "nuclei", "COMPLETED", f"nuclei ({len(svcs)} targets)", "Completed active template verification")
+                    self.db.log_task(project_id, "SPECTRE-Web", "nuclei", "COMPLETED", f"nuclei ({len(svcs)} targets)", "Completed active template verification")
                 except Exception:
                     if proc is not None and proc.poll() is None:
                         try:
@@ -1022,15 +1022,16 @@ class VulnAssessmentSuperAgent:
             log_fn(f"  [SOURCEMAP->SAST] Tiklangan asl manba kodlari ({smap_dir.name}) 6-tilli Taint SAST orqali tekshirilmoqda...")
             self._run_sast_scan(project_id, str(smap_dir), log_fn)
 
+        sess_px = dict(self.session.proxies) if self.session.proxies else None
         sca_dirs = [p_s for p_s in (proj.get("source_code_path", ""), str(smap_dir) if smap_dir.is_dir() else "") if p_s]
         if sca_dirs:
-            run_sca_dependency_audit(self.db, project_id, sca_dirs, log_fn, allow_online_osv=enable_cli)
+            run_sca_dependency_audit(self.db, project_id, sca_dirs, log_fn, allow_online_osv=enable_cli, proxies=sess_px)
             run_iac_security_audit(self.db, project_id, sca_dirs, log_fn)
             run_cicd_and_registry_audit(self.db, project_id, sca_dirs, log_fn)
             audit_ai_code_and_mcp_configs(self.db, project_id, sca_dirs, log_fn)
         run_web_and_js_sca_audit(self.db, self.http_engine, project_id, eps, log_fn, allow_online_osv=enable_cli, active_fetch=bool(active_dast))
 
-        enrich_project_findings_with_kev(self.db, project_id, log_fn, allow_online_epss=enable_cli)
+        enrich_project_findings_with_kev(self.db, project_id, log_fn, allow_online_epss=enable_cli, proxies=sess_px)
         cpe_cnt = len(kb.get_facts("CPE/inventory"))
         log_fn(f"  [KB-GATEKEEPER] Executed: {kb.executed_plugins} | Skipped (0 ms): {kb.skipped_plugins} | CPE 2.3 Inventory: {cpe_cnt}")
         self.db.update_project_status(project_id, "VULN_AUDIT_COMPLETED")

@@ -136,9 +136,26 @@ def load_local_kev_map() -> dict[str, str]:
     return kev_map
 
 
-def sync_cisa_kev_feed(timeout: float = 12.0) -> dict[str, Any]:
+def _normalize_feed_proxies(proxies: dict[str, str] | None) -> tuple[bool, dict[str, str] | None]:
+    if not proxies:
+        return True, None
+    clean: dict[str, str] = {}
+    for k, v in proxies.items():
+        vs = str(v or "").strip()
+        if not vs:
+            continue
+        if not vs.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+            return False, None
+        clean[str(k)] = vs
+    return True, (clean or None)
+
+
+def sync_cisa_kev_feed(timeout: float = 12.0, proxies: dict[str, str] | None = None) -> dict[str, Any]:
     """Downloads the latest official CISA KEV JSON catalog atomically with ETag/If-Modified-Since."""
     import os
+    px_ok, clean_px = _normalize_feed_proxies(proxies)
+    if not px_ok:
+        return {"ok": False, "count": len(load_local_kev_map()), "error": "Unsupported proxy scheme", "path": str(KEV_CACHE_PATH)}
     KEV_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
     meta_pf = KEV_CACHE_PATH.with_suffix(".meta.json")
     req_hdrs: dict[str, str] = {}
@@ -154,7 +171,7 @@ def sync_cisa_kev_feed(timeout: float = 12.0) -> dict[str, Any]:
     try:
         if not CISA_KEV_URL.lower().startswith("https://"):
             return {"ok": False, "count": len(load_local_kev_map()), "error": "HTTPS required", "path": str(KEV_CACHE_PATH)}
-        r = requests.get(CISA_KEV_URL, headers=req_hdrs or None, timeout=timeout)
+        r = requests.get(CISA_KEV_URL, headers=req_hdrs or None, timeout=timeout, proxies=clean_px)
         if not str(r.url or CISA_KEV_URL).lower().startswith("https://"):
             return {"ok": False, "count": len(load_local_kev_map()), "error": "HTTPS downgrade blocked", "path": str(KEV_CACHE_PATH)}
         if r.status_code == 304 and KEV_CACHE_PATH.is_file():
@@ -187,7 +204,11 @@ def sync_cisa_kev_feed(timeout: float = 12.0) -> dict[str, Any]:
     return {"ok": False, "count": len(load_local_kev_map()), "error": "Invalid response", "path": str(KEV_CACHE_PATH)}
 
 
-def get_epss_scores(cve_ids: list[str], allow_online: bool = False) -> dict[str, float]:
+def get_epss_scores(
+    cve_ids: list[str],
+    allow_online: bool = False,
+    proxies: dict[str, str] | None = None,
+) -> dict[str, float]:
     scores = dict(BUILTIN_EPSS_HIGH)
     if EPSS_CACHE_PATH.is_file():
         try:
@@ -207,9 +228,10 @@ def get_epss_scores(cve_ids: list[str], allow_online: bool = False) -> dict[str,
     except Exception:
         pass
     missing = [c.upper() for c in cve_ids if c.upper().startswith("CVE-") and c.upper() not in scores][:30]
-    if allow_online and missing:
+    px_ok, clean_px = _normalize_feed_proxies(proxies)
+    if allow_online and missing and px_ok:
         try:
-            r = requests.get(FIRST_EPSS_URL, params={"cve": ",".join(missing)}, timeout=3.5)
+            r = requests.get(FIRST_EPSS_URL, params={"cve": ",".join(missing)}, timeout=3.5, proxies=clean_px)
             if r.status_code == 200:
                 for row in (r.json().get("data") or []):
                     cid = str(row.get("cve") or "").upper()
@@ -223,14 +245,20 @@ def get_epss_scores(cve_ids: list[str], allow_online: bool = False) -> dict[str,
     return {c.upper(): scores[c.upper()] for c in cve_ids if c.upper() in scores}
 
 
-def enrich_project_findings_with_kev(db: Any, project_id: int, log_fn: Any = None, allow_online_epss: bool = False) -> int:
+def enrich_project_findings_with_kev(
+    db: Any,
+    project_id: int,
+    log_fn: Any = None,
+    allow_online_epss: bool = False,
+    proxies: dict[str, str] | None = None,
+) -> int:
     """Tags discovered project CVE findings with CISA KEV and FIRST.org EPSS probability metadata."""
     kev_map = load_local_kev_map()
     bundle = db.get_project_bundle(project_id)
     findings = bundle.get("findings", [])
     cve_re = re.compile(r"\b(CVE-\d{4}-\d{4,7})\b", re.I)
     all_cves = sorted({m.upper() for f in findings for m in cve_re.findall(f"{f.get('title', '')} {f.get('evidence', '')}")})
-    epss_map = get_epss_scores(all_cves, allow_online=allow_online_epss) if all_cves else {}
+    epss_map = get_epss_scores(all_cves, allow_online=allow_online_epss, proxies=proxies) if all_cves else {}
     enriched = 0
     for f in findings:
         ev_cur = str(f.get("evidence") or "")

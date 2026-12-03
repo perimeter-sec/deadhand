@@ -21,15 +21,25 @@ def enrich_asn_and_isp_intel(db, project_id: int, log_fn, session: requests.Sess
     recon_stage12_native.enrich_asn_and_isp_intel_offline(db, project_id, log_fn)
 
 
+def _get_session_proxy_url(obj) -> str:
+    sess = getattr(obj, "session", obj)
+    px = getattr(sess, "proxies", None) if sess is not None else None
+    if isinstance(px, dict):
+        return str(px.get("https") or px.get("http") or "").strip()
+    return ""
+
+
 # --- /TLS DEEP CERTIFICATE & EXPIRY AUDITOR ---
-def audit_ssl_certificates_deep(db, project_id: int, log_fn):
+def audit_ssl_certificates_deep(db, project_id: int, log_fn, session: requests.Session | None = None):
     import threading
+    from core.scope_guard import ScopeGuard
 
     bundle = db.get_project_bundle(project_id)
     https_urls = [s["url"] for s in bundle.get("http_services", []) if s["url"].startswith("https://")]
     if not https_urls:
         return
 
+    proxy_u = _get_session_proxy_url(session)
     log_fn(f"[SPECTRE SSL/TLS Auditor] {len(https_urls[:20])} ta HTTPS servisda sertifikat muddati va imzosi tekshirilmoqda...")
     tls_lock = threading.Lock()
     mismatch_items: list[tuple[str, str, str]] = []
@@ -42,6 +52,35 @@ def audit_ssl_certificates_deep(db, project_id: int, log_fn):
         host = parsed.hostname
         port = parsed.port or 443
         if not host:
+            return
+        if proxy_u:
+            try:
+                from core.native_bridge import fast_go_recon_dns
+                go_tls = fast_go_recon_dns(
+                    {
+                        "apex_domain": "",
+                        "known_ips": [f"{ScopeGuard.format_url_host(host)}:{port}"],
+                        "sni_host": host,
+                        "proxy_url": proxy_u,
+                        "enable_tls_inspect": True,
+                        "timeout_ms": 2800,
+                    },
+                    timeout_s=6.5,
+                )
+                for nd_t in (go_tls or {}).get("resolved_domains") or []:
+                    tc = nd_t.get("tls_cert") or {}
+                    na_iso = str(tc.get("not_after") or "").strip()
+                    if na_iso:
+                        exp_dt = datetime.datetime.fromisoformat(na_iso.replace("Z", "+00:00"))
+                        days_left = int((exp_dt.timestamp() - time.time()) // 86400)
+                        if days_left < 0:
+                            with tls_lock:
+                                expired_items.append((f"{host}:{port}", url, f"Expired on {na_iso} ({abs(days_left)}d ago)"))
+                        elif days_left <= 14:
+                            with tls_lock:
+                                expiring_soon_items.append((f"{host}:{port}", url, f"Expires in {days_left}d ({na_iso})"))
+            except Exception:
+                pass
             return
         try:
             ctx = ssl.create_default_context()
@@ -339,6 +378,7 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
     import tempfile
 
     safe_apex = shlex.quote(apex_domain)
+    proxy_u = _get_session_proxy_url(agent)
     tmp_dir_obj = tempfile.TemporaryDirectory(prefix=f"spectre_sub_{project_id}_")
     tmp_root = tmp_dir_obj.name
     log_fn("[SPECTRE Parallel Subdomain Engine] 6 ta subdomen vositasi (Subfinder, Sublist3r, Amass, Assetfinder, Cero, Findomain) parallel ishga tushirilmoqda...")
@@ -346,7 +386,8 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
     def _task_subfinder():
         if "subfinder" in active_ids and agent._find_binary("subfinder"):
             out_file = os.path.join(tmp_root, "subfinder.txt")
-            out = agent._run_cli(f"subfinder -d {safe_apex} -all -es commoncrawl,waybackarchive,riddler -timeout 5 -silent -o {shlex.quote(out_file)}", log_fn, timeout=25, project_id=project_id)
+            px_arg = f" -proxy {shlex.quote(proxy_u)}" if proxy_u else ""
+            out = agent._run_cli(f"subfinder -d {safe_apex} -all -es commoncrawl,waybackarchive,riddler -timeout 5 -silent{px_arg} -o {shlex.quote(out_file)}", log_fn, timeout=25, project_id=project_id)
             lines = Path(out_file).read_text(encoding="utf-8", errors="ignore").splitlines() if os.path.exists(out_file) else out.splitlines()
             cnt = 0
             for line in lines:
@@ -397,6 +438,8 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
             log_fn(f"  [+] Assetfinder yakunlandi: {cnt} ta subdomen topildi.")
 
     def _task_cero():
+        if proxy_u:
+            return
         if "cero" in active_ids and agent._find_binary("cero"):
             out = agent._run_cli(f"cero -d {safe_apex}", log_fn, timeout=18, project_id=project_id)
             cnt = 0
@@ -430,6 +473,8 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
             log_fn(f"  [+] Chaos Dataset yakunlandi: {cnt} ta subdomen topildi.")
 
     def _task_fierce():
+        if proxy_u:
+            return
         if "fierce" in active_ids and agent._find_binary("fierce"):
             f_subs = "www api dev stage test admin portal mail my auth sso id vpn git lms chat erp crm zabbix doc pay cabinet"
             out = agent._run_cli(f"fierce --domain {safe_apex} --dns-servers 8.8.8.8 1.1.1.1 --subdomains {f_subs}", log_fn, timeout=22, project_id=project_id)
@@ -445,6 +490,12 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
     futs = [ex.submit(fn) for fn in (_task_subfinder, _task_sublist3r, _task_amass, _task_assetfinder, _task_cero, _task_findomain, _task_chaos, _task_fierce)]
     concurrent.futures.wait(futs, timeout=28)
     ex.shutdown(wait=False, cancel_futures=True)
+
+    if proxy_u:
+        log_fn("  [OPSEC-Proxy] Raw DNS/WHOIS CLI resolvers skipped under --proxy.")
+        total_s1 = len(agent.db.get_project_bundle(project_id).get("domains", []))
+        agent.db.log_task(project_id, "SPECTRE-Recon", "stage1_subdomain_suite", "COMPLETED", f"stage1_suite {apex_domain}", f"Total in-scope subdomains after Stage 1: {total_s1}")
+        return
 
     with tempfile.TemporaryDirectory(prefix=f"spectre_dns_{project_id}_") as dns_tmp:
         res_file = os.path.join(dns_tmp, "resolvers.txt")
@@ -526,7 +577,7 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
                 axfr_out = agent._run_cli(f"dig @{shlex.quote(ns_host)} {safe_apex} AXFR +time=3 +tries=1", log_fn, timeout=8, project_id=project_id)
                 if "XFR size" in axfr_out or ("\tIN\tA\t" in axfr_out and "Transfer failed" not in axfr_out):
                     agent.db.upsert_finding(
-                        project_id, "SPECTRE-Agent1 (Dig AXFR)", f"DNS Zone Transfer (AXFR) Enabled on {ns_host}",
+                        project_id, "SPECTRE-Recon", f"DNS Zone Transfer (AXFR) Enabled on {ns_host}",
                         "DNS Misconfiguration", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                         "CWE-200", "A05:2021 - Security Misconfiguration", f"{apex_domain} (@{ns_host})",
                         axfr_out[:800],
@@ -547,18 +598,21 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
                         info_bits.append(l_str)
             summary = " | ".join(info_bits[:8]) if info_bits else w_out[:220].replace("\n", " ")
             log_fn(f"  [WHOIS-Intel] {summary[:180]}")
-            agent.db.log_task(project_id, "SPECTRE-Agent1", "whois", "COMPLETED", f"whois {apex_domain}", summary[:400])
+            agent.db.log_task(project_id, "SPECTRE-Recon", "whois", "COMPLETED", f"whois {apex_domain}", summary[:400])
     total_s1 = len(agent.db.get_project_bundle(project_id).get("domains", []))
-    agent.db.log_task(project_id, "SPECTRE-Agent1", "stage1_subdomain_suite", "COMPLETED", f"stage1_suite {apex_domain}", f"Total in-scope subdomains after Stage 1: {total_s1}")
+    agent.db.log_task(project_id, "SPECTRE-Recon", "stage1_subdomain_suite", "COMPLETED", f"stage1_suite {apex_domain}", f"Total in-scope subdomains after Stage 1: {total_s1}")
 
 
-def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, active_ids: set, log_fn):
+def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, active_ids: set, log_fn, target_host_only: str = ""):
     import re
     import shlex
     import xml.etree.ElementTree as ET
 
     bundle = agent.db.get_project_bundle(project_id)
     domains = bundle.get("domains", [])
+    if target_host_only:
+        th_low = target_host_only.strip().lower()
+        domains = [d for d in domains if str(d.get("domain") or "").strip().lower() == th_low]
     cf_prefixes = ("104.16.", "104.17.", "104.18.", "104.19.", "104.20.", "104.21.", "172.64.", "172.67.", "188.114.")
     cdn_tokens = ("cloudflare", "akamai", "fastly", "cloudfront", "incapsula", "imperva", "sucuri", "ddos-guard")
 
@@ -588,11 +642,14 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
     from agents import recon_stage12_native
     from core.scope_guard import ScopeGuard
     active_scope = getattr(agent, "_active_scope", None) or ScopeGuard(primary_host, "")
-    cidr_hosts = getattr(agent, "_active_cidr_ips", None)
-    proj_target_raw = str((bundle.get("project") or {}).get("primary_target") or primary_host)
+    cidr_hosts = None if target_host_only else getattr(agent, "_active_cidr_ips", None)
+    proj_target_raw = target_host_only or str((bundle.get("project") or {}).get("primary_target") or primary_host)
     recon_stage12_native.run_native_cpp_and_go_stage2_ports(
-        agent, project_id, proj_target_raw, active_scope, log_fn, cidr_ips=cidr_hosts,
+        agent, project_id, proj_target_raw, active_scope, log_fn, cidr_ips=cidr_hosts, target_host=target_host_only,
     )
+    if _get_session_proxy_url(agent):
+        log_fn("  [OPSEC-Proxy] Raw socket CLI scanners (naabu/nmap/netexec/kerbrute) skipped under --proxy.")
+        return
     if cidr_hosts and not non_cdn_ips:
         domains = agent.db.get_project_bundle(project_id).get("domains", [])
         for d in domains:
@@ -673,7 +730,7 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
                                         nse_notes.append(f"[{sid}: {sout[:75]}]")
                                     if sid == "ftp-anon" and "Anonymous FTP login allowed" in sout:
                                         agent.db.upsert_finding(
-                                            project_id, "SPECTRE-Agent1 (Nmap NSE)", f"Anonymous FTP Login Enabled on {canon_host}:{port_id} ({n_ip})",
+                                            project_id, "SPECTRE-Socket-NVT", f"Anonymous FTP Login Enabled on {canon_host}:{port_id} ({n_ip})",
                                             "Authentication Bypass", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                                             "CWE-287", "A07:2021 - Identification and Authentication Failures", f"{canon_host}:{port_id}",
                                             sout[:500], "FTP serverda anonim (parolsiz) kirish ruxsat etilgan.", "FTP konfiguratsiyasida anonymous_enable=NO qiling.",
@@ -686,9 +743,14 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
 
     # 13.1 NetExec (nxc) SMB (445) & SSH (22) Deep Service / AD Domain Inspector
     nxc_bin = agent._find_binary("nxc") or agent._find_binary("netexec")
+    allowed_ips = set(non_cdn_ips)
     if "netexec" in active_ids and nxc_bin:
         ports_now = agent.db.get_project_bundle(project_id).get("ports", [])
-        smb_ips = sorted({p.get("ip") or p.get("host") for p in ports_now if int(p.get("port", 0)) == 445 and (p.get("ip") or p.get("host"))})
+        smb_ips = sorted({
+            p.get("ip") or p.get("host") for p in ports_now
+            if int(p.get("port", 0)) == 445 and (p.get("ip") or p.get("host"))
+            and (not target_host_only or (p.get("ip") in allowed_ips or str(p.get("host") or "").lower() == target_host_only.lower()))
+        })
         for sip in smb_ips[:3]:
             canon_h = ip_to_primary_host.get(sip, sip)
             log_fn(f"[Tool 13.1 -> NetExec (nxc) SMB] {sip}:445 da OS versiyasi, Domain nomi va SMB Signing tekshirilmoqda...")
@@ -699,13 +761,17 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
                 agent.db.upsert_port(project_id, canon_h, 445, "tcp", ip=sip, service="microsoft-ds", version=clean_line[:200], source="netexec_smb")
                 if "signing:false" in clean_line.lower():
                     agent.db.upsert_finding(
-                        project_id, "SPECTRE-Agent1 (NetExec SMB)", f"SMB Signing Not Required on {canon_h} ({sip}:445) (NTLM Relay Vector)",
+                        project_id, "SPECTRE-Socket-NVT", f"SMB Signing Not Required on {canon_h} ({sip}:445) (NTLM Relay Vector)",
                         "Network Protocol Misconfiguration", "Medium", 6.5, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N",
                         "CWE-300", "A05:2021 - Security Misconfiguration", f"{canon_h}:445 ({sip})",
                         clean_line, "SMB serverda raqamli imzo (SMB Signing) majburiy emas — bu NTLM Relay hujumlariga yo'l ochadi.",
                         "GPO yoki smb.conf orqali SMB Signing'ni majburiy (server signing = mandatory) qiling.",
                     )
-        ssh_ips = sorted({p.get("ip") or p.get("host") for p in ports_now if int(p.get("port", 0)) == 22 and (p.get("ip") or p.get("host"))})
+        ssh_ips = sorted({
+            p.get("ip") or p.get("host") for p in ports_now
+            if int(p.get("port", 0)) == 22 and (p.get("ip") or p.get("host"))
+            and (not target_host_only or (p.get("ip") in allowed_ips or str(p.get("host") or "").lower() == target_host_only.lower()))
+        })
         for ship in ssh_ips[:2]:
             canon_h = ip_to_primary_host.get(ship, ship)
             nxc_ssh = agent._run_cli([nxc_bin, "ssh", "--", ship], log_fn, timeout=12, project_id=project_id)
@@ -721,7 +787,7 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
         if all_ips:
             cidrs = sorted({".".join(ip.split(".")[:3]) + ".0/24" for ip in all_ips if ip.count(".") == 3})
             if cidrs:
-                agent.db.log_task(project_id, "SPECTRE-Agent1", "mapcidr", "COMPLETED", "mapcidr -sbc", f"Aggregated /24 Subnets ({len(cidrs)}): {', '.join(cidrs[:8])}")
+                agent.db.log_task(project_id, "SPECTRE-Recon", "mapcidr", "COMPLETED", "mapcidr -sbc", f"Aggregated /24 Subnets ({len(cidrs)}): {', '.join(cidrs[:8])}")
 
     # 13.2 Kerbrute Active Directory Port 88 Inspector
     krb_bin = agent._find_binary("kerbrute")
@@ -746,6 +812,7 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
 
     safe_url = shlex.quote(url)
     safe_dom = shlex.quote(dom)
+    proxy_u = _get_session_proxy_url(agent)
     import hashlib as _hl_ww
     from core.models import resolve_writable_runtime_dir
     js_lock = threading.Lock()
@@ -755,10 +822,18 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
     url_sig_w = _hl_ww.sha256(url.encode("utf-8", errors="ignore")).hexdigest()[:12]
 
     def _task_whatweb():
+        if proxy_u and proxy_u.lower().startswith("socks"):
+            return
         if "whatweb" in active_ids and agent._find_binary("whatweb") and is_high_val:
             ww_json_file = os.path.join(tmp_web, f"whatweb_{url_sig_w}.json")
             log_fn(f"[Tool 4.2 -> WhatWeb Deep -a 3] {url} texnologik steki va plaginlari JSON formatda chuqur tahlil qilinmoqda...")
-            ww_out = agent._run_cli(["whatweb", "--color=never", "-a", "3", f"--log-json={ww_json_file}", "--", url], log_fn, timeout=25, project_id=project_id)
+            ww_cmd = ["whatweb", "--color=never", "-a", "3", f"--log-json={ww_json_file}"]
+            if proxy_u:
+                p_ww = urllib.parse.urlparse(proxy_u)
+                if p_ww.hostname and p_ww.port:
+                    ww_cmd.extend(["--proxy", f"{p_ww.hostname}:{p_ww.port}"])
+            ww_cmd.extend(["--", url])
+            ww_out = agent._run_cli(ww_cmd, log_fn, timeout=25, project_id=project_id)
             ww_techs = []
             if os.path.exists(ww_json_file):
                 try:
@@ -781,13 +856,14 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
             if ww_techs:
                 log_fn(f"  [WhatWeb-Deep] {url} -> {', '.join(ww_techs[:10])}")
                 agent.db.merge_http_tech_stack(project_id, url, ww_techs)
-            agent.db.log_task(project_id, "SPECTRE-Agent1", "whatweb", "COMPLETED", f"whatweb -a 3 {url}", (", ".join(ww_techs) or ww_out)[:300])
+            agent.db.log_task(project_id, "SPECTRE-Recon", "whatweb", "COMPLETED", f"whatweb -a 3 {url}", (", ".join(ww_techs) or ww_out)[:300])
 
     def _task_katana():
         if "katana" in active_ids and agent._find_binary("katana") and is_high_val:
             log_fn(f"[Tool 5.1 -> Katana Deep -d 2 -jc -fs rdn] {url} chuqur crawl qilinmoqda...")
+            px_k = f" -proxy {shlex.quote(proxy_u)}" if proxy_u else ""
             kt_out = agent._run_cli(
-                f"katana -u {safe_url} -d 2 -jc -kf robotstxt -fs rdn -fx -timeout 5 -ct 14s -silent -ef woff,woff2,ttf,css,png,jpg,jpeg,gif,svg,ico -c 15",
+                f"katana -u {safe_url} -d 2 -jc -kf robotstxt -fs rdn -fx -timeout 5 -ct 14s -silent -ef woff,woff2,ttf,css,png,jpg,jpeg,gif,svg,ico -c 15{px_k}",
                 log_fn,
                 timeout=22,
                 project_id=project_id,
@@ -806,7 +882,10 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
     def _task_httpx():
         if "httpx" in active_ids and agent._find_binary("httpx") and is_high_val:
             hx_bin = agent._find_binary("httpx")
-            hx_out = agent._run_cli([hx_bin, "-u", url, "-silent", "-title", "-tech-detect", "-status-code", "-server", "-json"], log_fn, timeout=18, project_id=project_id)
+            hx_cmd = [hx_bin, "-u", url, "-silent", "-title", "-tech-detect", "-status-code", "-server", "-json"]
+            if proxy_u:
+                hx_cmd.extend(["-http-proxy", proxy_u])
+            hx_out = agent._run_cli(hx_cmd, log_fn, timeout=18, project_id=project_id)
             for line in hx_out.splitlines():
                 if line.strip().startswith("{"):
                     try:
@@ -819,6 +898,8 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
                         pass
 
     def _task_hakrawler():
+        if proxy_u:
+            return
         if "hakrawler" in active_ids and agent._find_binary("hakrawler") and is_high_val:
             log_fn(f"[Tool 5.6 -> Hakrawler] {url} qo'shimcha endpoint va JS linklari yig'ilmoqda...")
             hk_out = agent._run_cli(f"echo {safe_url} | hakrawler -d 2 -subs -u", log_fn, timeout=20, project_id=project_id)
@@ -844,9 +925,12 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
                                 js_list.append(u)
 
     def _task_wafw00f():
+        if proxy_u and proxy_u.lower().startswith("socks"):
+            return
         if "wafw00f" in active_ids and agent._find_binary("wafw00f") and dom == primary_host:
             log_fn(f"[Tool 4.3 -> Wafw00f Deep -a] {url} da barcha WAF qatlamlari tekshirilmoqda...")
-            wf_out = agent._run_cli(f"wafw00f --no-colors -a {safe_url}", log_fn, timeout=22, project_id=project_id)
+            px_wf = f" -p {shlex.quote(proxy_u)}" if proxy_u else ""
+            wf_out = agent._run_cli(f"wafw00f --no-colors -a{px_wf} {safe_url}", log_fn, timeout=22, project_id=project_id)
             clean_wf = re.sub(r"\x1b\[[0-9;]*m", "", wf_out)
             m_waf = re.search(r"is behind\s+([^\r\n(]+)", clean_wf)
             waf_summary = "No WAF detected"
@@ -856,7 +940,7 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
                 log_fn(f"  [Wafw00f] Aniqlangan WAF: {waf_name}")
                 with agent.db._lock, agent.db._get_conn() as conn:
                     conn.execute("UPDATE http_services SET waf=? WHERE project_id=? AND url=?", (waf_name[:80], project_id, url))
-            agent.db.log_task(project_id, "SPECTRE-Agent1", "wafw00f", "COMPLETED", f"wafw00f -a {url}", waf_summary)
+            agent.db.log_task(project_id, "SPECTRE-Recon", "wafw00f", "COMPLETED", f"wafw00f -a {url}", waf_summary)
 
     def _task_history():
         if dom == primary_host:
@@ -879,14 +963,15 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
     def _task_primary_crawlers():
         if dom != primary_host:
             return
-        if "httprobe" in active_ids and agent._find_binary("httprobe"):
+        if not proxy_u and "httprobe" in active_ids and agent._find_binary("httprobe"):
             hp_out = agent._run_cli(f"echo {safe_dom} | httprobe -c 10 -t 3000", log_fn, timeout=10, project_id=project_id)
             for hp_u in hp_out.splitlines():
                 if hp_u.strip().startswith("http"):
                     agent._record_discovered_url(project_id, hp_u.strip(), url, scope, "httprobe")
         if "gospider" in active_ids and agent._find_binary("gospider"):
             log_fn(f"[Tool 5.5 -> GoSpider] {url} chuqur link va JS qidiruvi...")
-            gs_out = agent._run_cli(f"gospider -s {safe_url} -d 2 -c 10 -t 5 --js -q", log_fn, timeout=20, project_id=project_id)
+            px_gs = f" -p {shlex.quote(proxy_u)}" if proxy_u else ""
+            gs_out = agent._run_cli(f"gospider -s {safe_url} -d 2 -c 10 -t 5 --js -q{px_gs}", log_fn, timeout=20, project_id=project_id)
             for gs_line in gs_out.splitlines()[:120]:
                 for m_u in re.findall(r"https?://[^\s\"'<>]+", gs_line):
                     u = agent._record_discovered_url(project_id, m_u, url, scope, "gospider")
@@ -937,9 +1022,10 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
         if "ffuf" in active_ids and agent._find_binary("ffuf") and os.path.exists(seclists_common) and is_fuzz_target:
             ffuf_json = os.path.join(tmp_web, f"ffuf_{threading.get_ident()}.json")
             ffuf_base = shlex.quote(url.rstrip("/"))
+            px_ff = f" -x {shlex.quote(proxy_u)}" if proxy_u else ""
             log_fn(f"[Tool 6.1 -> FFUF Auto-Calibrated (-ac) SecLists] {url.rstrip('/')}/FUZZ da yashirin katalog va fayllar qidirilmoqda...")
             agent._run_cli(
-                f"ffuf -u {ffuf_base}/FUZZ -w {shlex.quote(seclists_common)} -mc 200,204,301,302,307,401,403,405 -ac -t 20 -rate 120 -maxtime 20 -of json -o {shlex.quote(ffuf_json)} -s",
+                f"ffuf -u {ffuf_base}/FUZZ -w {shlex.quote(seclists_common)} -mc 200,204,301,302,307,401,403,405 -ac -t 20 -rate 120 -maxtime 20{px_ff} -of json -o {shlex.quote(ffuf_json)} -s",
                 log_fn,
                 timeout=25,
                 project_id=project_id,
@@ -987,13 +1073,15 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
     import shlex
 
     bundle = agent.db.get_project_bundle(project_id)
+    proxy_u = _get_session_proxy_url(agent)
+    from core.models import resolve_writable_runtime_dir
 
     # 9.1 S3Scanner Cloud Bucket Auditor
-    if "s3scanner" in active_ids and agent._find_binary("s3scanner"):
-        import tempfile
+    if "s3scanner" in active_ids and agent._find_binary("s3scanner") and not (proxy_u and proxy_u.lower().startswith("socks")):
         base_w = apex_domain.split(".")[0]
-        s3_tmp = os.path.join(tempfile.gettempdir(), f"spectre_s3_{project_id}_{os.getpid()}")
-        os.makedirs(s3_tmp, exist_ok=True)
+        rt_s3 = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent)
+        s3_tmp = str(rt_s3 / "workspaces" / "tmp" / f"s3_{project_id}_{os.getpid()}")
+        os.makedirs(s3_tmp, mode=0o700, exist_ok=True)
         b_file = os.path.join(s3_tmp, "buckets.txt")
         Path(b_file).write_text("\n".join([base_w, f"{base_w}-media", f"{base_w}-static", f"{base_w}-backup", f"{base_w}-dev"]) + "\n", encoding="utf-8")
         s3_out = agent._run_cli(f"s3scanner -bucket-file {shlex.quote(b_file)}", log_fn, timeout=20, project_id=project_id)
@@ -1008,7 +1096,7 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                 b_label = f"{m_s3.group(1).strip()} ({m_s3.group(2).strip()})" if m_s3 else line.strip()[:50]
                 b_ev = m_s3.group(0).strip() if m_s3 else line.strip()[:200]
                 agent.db.upsert_finding(
-                    project_id, "SPECTRE-Agent1 (S3Scanner)", f"Public Cloud Bucket Identified: {b_label}",
+                    project_id, "SPECTRE-Recon", f"Public Cloud Bucket Identified: {b_label}",
                     "Cloud Storage Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                     "CWE-284", "A05:2021 - Security Misconfiguration", apex_domain, b_ev,
                     "S3Scanner orqali tashqi foydalanuvchilarga READ/WRITE ACL ochiq qoldirilgan bulutli bucket tasdiqlandi.",
@@ -1102,7 +1190,7 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                             seen_secret_vals.add(sec_val[:48])
                         f_path = f"https://{primary_host}" if (base_fn.endswith(".cache") or re.match(r"^[0-9a-f]{10}_", base_fn)) else base_fn
                         agent.db.upsert_finding(
-                            project_id, "SPECTRE-Agent1 (Gitleaks)", f"[CONFIRMED] Gitleaks Secret Leak ({rule_id})",
+                            project_id, "SPECTRE-SAST", f"[CONFIRMED] Gitleaks Secret Leak ({rule_id})",
                             "Cryptographic / Secret Exposure", "High", 8.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
                             "CWE-798", "A07:2021 - Identification and Authentication Failures", f_path,
                             f"Rule: {rule_id} | Match: {str(gitem.get('Match', ''))[:90]}",
@@ -1112,7 +1200,7 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                     pass
 
     # 12.1 Holehe Corporate Email OSINT Account Checker
-    if "holehe" in active_ids and agent._find_binary("holehe"):
+    if "holehe" in active_ids and agent._find_binary("holehe") and not (proxy_u and proxy_u.lower().startswith("socks")):
         for f in bundle.get("findings", []):
             if "Email" in f.get("title", ""):
                 emails = re.findall(r"[a-zA-Z0-9._%+-]+@" + re.escape(apex_domain), f.get("evidence", ""))
@@ -1122,7 +1210,7 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                     hh_out = agent._run_cli(f"holehe --only-used --no-color -- {shlex.quote(em)}", log_fn, timeout=20, project_id=project_id)
                     used_svcs = [l.strip() for l in hh_out.splitlines() if "[+]" in l]
                     if used_svcs:
-                        agent.db.log_task(project_id, "SPECTRE-Agent1", "holehe", "COMPLETED", f"holehe {em}", ", ".join(used_svcs[:10]))
+                        agent.db.log_task(project_id, "SPECTRE-Recon", "holehe", "COMPLETED", f"holehe {em}", ", ".join(used_svcs[:10]))
 
 
 

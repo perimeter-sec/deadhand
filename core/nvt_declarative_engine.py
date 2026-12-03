@@ -233,7 +233,8 @@ def _is_calibrated_hit(resp: Any, rule: dict[str, Any], cal: tuple[int, int, str
         checks.append(any(bool(re.search(rx, body)) for rx in req_rx) if is_or else all(bool(re.search(rx, body)) for rx in req_rx))
     if not checks or (is_or and not any(checks)) or (not is_or and not all(checks)):
         return False
-    cal_st, cal_ln, cal_sg, cal_skel, cal_low = cal
+    cal_st, cal_ln, cal_sg, cal_skel, cal_low = cal[:5]
+    cal_jit = int(cal[5]) if len(cal) > 5 else 0
     if cal_st == exp_st:
         if _sig16(body) == cal_sg:
             return False
@@ -242,7 +243,7 @@ def _is_calibrated_hit(resp: Any, rule: dict[str, Any], cal: tuple[int, int, str
         if req_any and not req_all and any(m in cal_low for m in req_any):
             return False
         body_skel = fast_structural_hash(body[:16384])
-        if cal_skel and body_skel == cal_skel and abs(len(body) - cal_ln) < max(512, int(cal_ln * 0.35)):
+        if cal_skel and body_skel == cal_skel and abs(len(body) - cal_ln) < max(512, cal_jit * 4, int(cal_ln * 0.35)):
             return False
     return True
 
@@ -526,8 +527,8 @@ def run_declarative_nvt_catalog(
             rc1 = http_engine.request("GET", f"{base_u}/spectre-decl-cal-7741", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
             rc2 = http_engine.request("GET", f"{base_u}/spectre-decl-cal-8852", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
             rc_txt = rc1.text or ""
-            _ = abs(len(rc_txt) - len(rc2.text or ""))
-            cal = (rc1.status_code, len(rc_txt), _sig16(rc_txt), fast_structural_hash(rc_txt[:16384]), rc_txt[:2048].lower())
+            cal_jit = abs(len(rc_txt) - len(rc2.text or ""))
+            cal = (rc1.status_code, len(rc_txt), _sig16(rc_txt), fast_structural_hash(rc_txt[:16384]), rc_txt[:2048].lower(), cal_jit)
         except Exception:
             return local_hits
         resp_by_probe_u: dict[tuple[str, str, str], Any] = {}

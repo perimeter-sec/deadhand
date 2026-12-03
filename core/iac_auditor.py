@@ -444,7 +444,7 @@ def run_iac_security_audit(db: Any, project_id: int, code_paths: list[str], log_
                 found = audit_helm_or_ansible_yaml(fp.name, txt)
             for title, sev, cvss, cwe, rem in found:
                 db.upsert_finding(
-                    project_id, "Agent-2 (IaC-Auditor)", title,
+                    project_id, "SPECTRE-IaC", title,
                     "Cloud & Container IaC Security", sev, cvss,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", cwe,
                     "A05:2021 - Security Misconfiguration", str(fp),

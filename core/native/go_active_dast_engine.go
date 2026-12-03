@@ -477,7 +477,7 @@ func (r *activeDastRunner) inspectVerboseDebugTrace(urlStr, hostK string, status
 				mShort = mShort[:50]
 			}
 			r.emitFinding(ActiveDastFinding{
-				Agent:       "Agent-2 (Debug-Audit)",
+				Agent:       "SPECTRE-Web",
 				Title:       fmt.Sprintf("[CONFIRMED] Verbose %s Disclosed (%s)", sig.Label, hostK),
 				Category:    "Information Disclosure / Debug Mode",
 				Severity:    sig.Severity,
@@ -599,7 +599,7 @@ func (r *activeDastRunner) verifyQuoteParitySql(
 		if evenRecov || rOdd.Status >= 500 {
 			if r.markSeen("sqli:" + hostK + ":" + pName) {
 				r.emitFinding(ActiveDastFinding{
-					Agent:       "Agent-2 (Differential-Verifier)",
+					Agent:       "SPECTRE-Web",
 					Title:       fmt.Sprintf("[CONFIRMED] Unsanitized SQL Query Parameter via '%s' (%s)", pName, hostK),
 					Category:    "SQL Injection (Quote-Parity Verified)",
 					Severity:    "Critical",
@@ -634,7 +634,7 @@ func (r *activeDastRunner) verifyQuoteParitySql(
 		rOdd2, _, e5 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "spectre'diag", "spectrediag1")
 		if e4 == nil && e5 == nil && rCtrlDQ.Status == 200 && rOdd2.Status >= 500 && r.markSeen("sqli:"+hostK+":"+pName) {
 			r.emitFinding(ActiveDastFinding{
-				Agent:       "Agent-2 (Differential-Verifier)",
+				Agent:       "SPECTRE-Web",
 				Title:       fmt.Sprintf("[CONFIRMED] Differential Quote-Parity SQL Injection via '%s' (%s)", pName, hostK),
 				Category:    "SQL Injection (Differential Parity)",
 				Severity:    "Critical",
@@ -673,7 +673,7 @@ func (r *activeDastRunner) verifyTemplateEval(
 	}
 	if eng != "" && r.markSeen("ssti:"+hostK+":"+pName) {
 		r.emitFinding(ActiveDastFinding{
-			Agent:       "Agent-2 (Template-Audit)",
+			Agent:       "SPECTRE-Web",
 			Title:       fmt.Sprintf("[CONFIRMED] Server-Side Template Expression Evaluation via '%s' (%s)", pName, hostK),
 			Category:    "Server-Side Template Injection (SSTI)",
 			Severity:    "Critical",
@@ -707,7 +707,7 @@ func (r *activeDastRunner) verifyOpenRedirect(baseU *url.URL, pName, hostK, base
 		lu, lErr := url.Parse(resp.Location)
 		if lErr == nil && strings.EqualFold(lu.Hostname(), "example.org") && r.markSeen("redir:"+hostK+":"+pName) {
 			r.emitFinding(ActiveDastFinding{
-				Agent:       "Agent-2 (Redirect-Audit)",
+				Agent:       "SPECTRE-Web",
 				Title:       fmt.Sprintf("[CONFIRMED] Verified Open Redirect via '%s' Parameter (%s)", pName, hostK),
 				Category:    "Open Redirect (Validated PoC)",
 				Severity:    "Medium",
@@ -740,7 +740,7 @@ func (r *activeDastRunner) verifyPathBoundary(
 	bStr := string(resp.Body)
 	if strings.Contains(bStr, "root:x:0:0:") && !strings.Contains(baseStr, "root:x:0:0:") && r.markSeen("lfi:"+hostK+":"+pName) {
 		r.emitFinding(ActiveDastFinding{
-			Agent:       "Agent-2 (Path-Boundary-Audit)",
+			Agent:       "SPECTRE-Web",
 			Title:       fmt.Sprintf("[CONFIRMED] Arbitrary Local File Read / Path Traversal via '%s' (%s)", pName, hostK),
 			Category:    "Path Traversal / Local File Disclosure",
 			Severity:    "Critical",
@@ -870,7 +870,7 @@ func (r *activeDastRunner) probeEndpoint(ep ActiveDastEndpointInput) bool {
 				ccDisp = "(missing)"
 			}
 			r.emitFinding(ActiveDastFinding{
-				Agent:       "Agent-2 (Cache-Audit)",
+				Agent:       "SPECTRE-Protocol",
 				Title:       fmt.Sprintf("Authenticated API Response Missing 'Cache-Control: no-store' (%s)", hostK),
 				Category:    "Cache Control Misconfiguration",
 				Severity:    "Low",
@@ -1107,7 +1107,7 @@ func (r *activeDastRunner) auditOriginHttpSurface(svcURL string) bool {
 			}
 			if persisted && r.markSeen("cp_pers:"+orig) {
 				r.emitFinding(ActiveDastFinding{
-					Agent:       "Agent-2 (Cache-Poisoning-Audit)",
+					Agent:       "SPECTRE-Protocol",
 					Title:       fmt.Sprintf("[CONFIRMED] Persistent Web Cache Poisoning via X-Forwarded-Host (%s)", hostK),
 					Category:    "Web Cache Poisoning (Unkeyed Header)",
 					Severity:    "High",
@@ -1123,7 +1123,7 @@ func (r *activeDastRunner) auditOriginHttpSurface(svcURL string) bool {
 				})
 			} else if !persisted && r.markSeen("xfh_ref:"+orig) {
 				r.emitFinding(ActiveDastFinding{
-					Agent:       "Agent-2 (Header-Injection-Audit)",
+					Agent:       "SPECTRE-Web",
 					Title:       fmt.Sprintf("[CONFIRMED] Unvalidated X-Forwarded-Host Link/Redirect Generation (%s)", hostK),
 					Category:    "Host Header / Cache-Poisoning Candidate",
 					Severity:    "Medium",

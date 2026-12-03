@@ -134,7 +134,7 @@ def _store_cis_fs_findings(
     cnt = 0
     if shadow_world_read:
         db.upsert_finding(
-            project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] World-Readable /etc/shadow Password Hash File ({host_label})",
+            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] World-Readable /etc/shadow Password Hash File ({host_label})",
             "CIS File Permission Audit", "Critical", 9.3, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:H/I:L/A:N",
             "CWE-732", "A05:2021 - Security Misconfiguration", asset_uri,
             "File mode on /etc/shadow grants o+r world read access",
@@ -145,7 +145,7 @@ def _store_cis_fs_findings(
         cnt += 1
     if passwd_world_write:
         db.upsert_finding(
-            project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] World-Writable /etc/passwd System Account File ({host_label})",
+            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] World-Writable /etc/passwd System Account File ({host_label})",
             "CIS File Permission Audit", "Critical", 9.8, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H",
             "CWE-732", "A05:2021 - Security Misconfiguration", asset_uri,
             "File mode on /etc/passwd grants o+w world write access",
@@ -156,7 +156,7 @@ def _store_cis_fs_findings(
         cnt += 1
     if docker_sock_open:
         db.upsert_finding(
-            project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] World-Accessible /var/run/docker.sock Root Escalation Socket ({host_label})",
+            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] World-Accessible /var/run/docker.sock Root Escalation Socket ({host_label})",
             "Container / Local Privilege Escalation", "Critical", 9.6, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H",
             "CWE-250", "A05:2021 - Security Misconfiguration", asset_uri,
             "/var/run/docker.sock has world read/write permissions",
@@ -167,7 +167,7 @@ def _store_cis_fs_findings(
         cnt += 1
     if risky_suid_bins:
         db.upsert_finding(
-            project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] Non-Standard SUID Bit on Interpreter / Utility ({host_label})",
+            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] Non-Standard SUID Bit on Interpreter / Utility ({host_label})",
             "CIS SUID Privilege Escalation Audit", "High", 8.4, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
             "CWE-250", "A05:2021 - Security Misconfiguration", asset_uri,
             f"SUID binaries: {', '.join(risky_suid_bins[:8])}",
@@ -208,7 +208,7 @@ def run_local_or_rootfs_lsc_audit(
     )
     for title, sev, cvss, cwe, rem in parse_sshd_posture(sshd_txt):
         db.upsert_finding(
-            project_id, "Agent-2 (Credentialed-SSH)", f"{title} ({host_label})",
+            project_id, "SPECTRE-Socket-NVT", f"{title} ({host_label})",
             "CIS Benchmark / Local Security Check", sev, cvss,
             "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", cwe,
             "A05:2021 - Security Misconfiguration", asset_uri,
@@ -222,7 +222,7 @@ def run_local_or_rootfs_lsc_audit(
         if livepatch_on and (_is_kernel_pkg_name(str(d_adv.get("pkg") or "")) or _is_kernel_pkg_name(str(d_adv.get("product") or ""))):
             continue
         db.upsert_finding(
-            project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] {d_adv['title']} ({host_label}) [{d_adv['cve']}]",
+            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] {d_adv['title']} ({host_label}) [{d_adv['cve']}]",
             "Authenticated Package Audit (LSC)", d_adv["severity"], float(d_adv["cvss"]), d_adv["vector"],
             d_adv["cwe"], d_adv["owasp"], asset_uri,
             f"Distro LSC revision check: {d_adv['pkg']} {d_adv['installed_version']} < {d_adv['fixed']} | {d_adv.get('cpe23', '')}",
@@ -243,7 +243,7 @@ def run_local_or_rootfs_lsc_audit(
         if livepatch_on and _is_kernel_pkg_name(str(adv.get("product") or "")):
             continue
         db.upsert_finding(
-            project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] {adv['title']} ({host_label}) [{adv['cve']}]",
+            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] {adv['title']} ({host_label}) [{adv['cve']}]",
             "Authenticated Package Audit (LSC)", adv["severity"], float(adv["cvss"]), adv["vector"],
             adv["cwe"], adv["owasp"], asset_uri,
             f"Authenticated package inventory: {adv['product']} {adv['detected_version']} | {adv.get('cpe23', '')}",
@@ -335,7 +335,7 @@ def run_credentialed_ssh_audit(
 
     for title, sev, cvss, cwe, rem in parse_sshd_posture(sshd_txt):
         db.upsert_finding(
-            project_id, "Agent-2 (Credentialed-SSH)", f"{title} ({host_part})",
+            project_id, "SPECTRE-Socket-NVT", f"{title} ({host_part})",
             "CIS Benchmark / Local Security Check", sev, cvss,
             "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", cwe,
             "A05:2021 - Security Misconfiguration", f"ssh://{host_part}:{port_num}",
@@ -350,7 +350,7 @@ def run_credentialed_ssh_audit(
         if livepatch_on and (_is_kernel_pkg_name(str(d_adv.get("pkg") or "")) or _is_kernel_pkg_name(str(d_adv.get("product") or ""))):
             continue
         db.upsert_finding(
-            project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] {d_adv['title']} ({host_part}) [{d_adv['cve']}]",
+            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] {d_adv['title']} ({host_part}) [{d_adv['cve']}]",
             "Authenticated Package Audit (LSC)", d_adv["severity"], float(d_adv["cvss"]), d_adv["vector"],
             d_adv["cwe"], d_adv["owasp"], f"ssh://{host_part}:{port_num}",
             f"Distro LSC revision check: {d_adv['pkg']} {d_adv['installed_version']} < {d_adv['fixed']} | {d_adv.get('cpe23', '')}",
@@ -373,7 +373,7 @@ def run_credentialed_ssh_audit(
         if livepatch_on and _is_kernel_pkg_name(str(adv.get("product") or "")):
             continue
         db.upsert_finding(
-            project_id, "Agent-2 (Credentialed-SSH)", f"[CONFIRMED] {adv['title']} ({host_part}) [{adv['cve']}]",
+            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] {adv['title']} ({host_part}) [{adv['cve']}]",
             "Authenticated Package Audit (LSC)", adv["severity"], float(adv["cvss"]), adv["vector"],
             adv["cwe"], adv["owasp"], f"ssh://{host_part}:{port_num}",
             f"Authenticated dpkg/rpm inventory: {adv['product']} {adv['detected_version']} | {adv.get('cpe23', '')}",

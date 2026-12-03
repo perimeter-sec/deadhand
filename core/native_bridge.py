@@ -1545,7 +1545,7 @@ def fast_go_run_active_dast(req_payload: dict, timeout_s: float = 28.0) -> dict:
         ev_det = f"Rust HTML5/JS Context={verdict} ({ctx.get('context', '')}) | {ctx.get('detail', '')} on {cand.get('url', '')}"
         if method != "GET":
             findings.append({
-                "agent": "Agent-2 (Differential-Verifier)",
+                "agent": "SPECTRE-Web",
                 "title": f"[CONFIRMED] Unencoded HTML Output Reflection via {method} '{p_name}' Parameter",
                 "category": "Output Encoding / XSS Verification",
                 "severity": "High", "cvss": 7.2,
