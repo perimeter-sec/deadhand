@@ -19,7 +19,7 @@ BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
 from agents import cli_orchestrator
-from agents.recon_agent import ReconSuperAgent
+from agents.recon_agent import ReconSuperAgent, clear_virtual_host_ip_map
 from agents.triage_chain_agent import TriageAndChainSuperAgent
 from agents.vuln_agent import VulnAssessmentSuperAgent
 from core.credentialed_auditor import run_credentialed_ssh_audit
@@ -280,6 +280,12 @@ def main(argv: list[str] | None = None) -> int:
         in_sc = args.in_scope.strip() or default_in_sc
         pid = db.create_project(args.name or target, target, in_sc, args.out_of_scope, args.source_path, scan_profile=str(prof_spec["id"]))
 
+    clear_virtual_host_ip_map()
+    px_cli = args.proxy.strip()
+    if px_cli and not px_cli.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+        print(f"[PROXY-FAIL-CLOSED] Unsupported --proxy scheme: {px_cli}", file=sys.stderr)
+        return 1
+
     reg_pf = RUNTIME_DIR / "config" / "tools_registry.yaml"
     if not reg_pf.is_file():
         reg_pf = BASE_DIR / "config" / "tools_registry.yaml"
@@ -291,10 +297,10 @@ def main(argv: list[str] | None = None) -> int:
             recon.session.headers[hk.strip()] = hv.strip()
         else:
             recon.session.headers["Cookie"] = args.auth_a.strip()
-    if args.proxy.strip():
-        recon.session.proxies.update({"http": args.proxy.strip(), "https": args.proxy.strip()})
+    if px_cli:
+        recon.session.proxies.update({"http": px_cli, "https": px_cli})
         if hasattr(recon, "osint_session"):
-            recon.osint_session.proxies.update({"http": args.proxy.strip(), "https": args.proxy.strip()})
+            recon.osint_session.proxies.update({"http": px_cli, "https": px_cli})
 
     auth_cfg_obj: dict = {}
     if args.auth_config.strip():

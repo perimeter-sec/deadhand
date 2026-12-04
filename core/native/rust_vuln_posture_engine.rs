@@ -326,6 +326,23 @@ fn make_finding_json(
     )
 }
 
+fn normalize_server_profile_key(srv: &str) -> String {
+    let trimmed = srv.trim();
+    let parts: Vec<&str> = trimmed.rsplitn(3, '-').collect();
+    if parts.len() == 3 {
+        let pod_id = parts[0];
+        let rs_id = parts[1];
+        if pod_id.len() == 5
+            && (6..=10).contains(&rs_id.len())
+            && pod_id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && rs_id.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return parts[2].to_ascii_lowercase();
+        }
+    }
+    trimmed.to_ascii_lowercase()
+}
+
 fn has_major_minor_digits(s: &str) -> bool {
     let b = s.as_bytes();
     for i in 1..b.len().saturating_sub(1) {
@@ -380,6 +397,7 @@ struct HttpSvcRow {
     cookies_json: String,
     tls_json: String,
     now_epoch: i64,
+    title: String,
 }
 
 const ANALYTICS_CK_PREFIXES: &[&str] = &[
@@ -415,6 +433,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
             cookies_json: b64u_dec(cols[6]),
             tls_json: b64u_dec(cols[7]),
             now_epoch: cols[8].trim().parse::<i64>().unwrap_or(1_764_547_200),
+            title: if cols.len() >= 10 { b64u_dec(cols[9]) } else { String::new() },
         });
     }
     let mut findings: Vec<String> = Vec::new();
@@ -434,10 +453,11 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
         let mut seen_ck: HashSet<String> = HashSet::new();
 
         for svc in &rows {
+            let srv_prof = normalize_server_profile_key(&svc.server);
             let sec = parse_flat_json_map(&svc.sec_json);
             let acao = sec.get("Access-Control-Allow-Origin").cloned().unwrap_or_default();
             let acac = sec.get("Access-Control-Allow-Credentials").cloned().unwrap_or_default().to_ascii_lowercase();
-            if acao == "*" && acac == "true" && seen_hdr_sigs.insert(("cors_wc_cred".to_string(), svc.server.clone())) {
+            if acao == "*" && acac == "true" && seen_hdr_sigs.insert(("cors_wc_cred".to_string(), srv_prof.clone())) {
                 findings.push(make_finding_json(
                     "SPECTRE-Origin",
                     "Critical CORS Misconfiguration (Wildcard + Credentials)",
@@ -449,7 +469,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                     "Access-Control-Allow-Origin qiymatini faqat ishonchli domenlar oq ro'yxati bilan cheklang.",
                     QOD_HEADER,
                 ));
-            } else if acao == "*" && seen_hdr_sigs.insert(("cors_star".to_string(), svc.server.clone())) {
+            } else if acao == "*" && seen_hdr_sigs.insert(("cors_star".to_string(), srv_prof.clone())) {
                 findings.push(make_finding_json(
                     "SPECTRE-Origin",
                     "Permissive CORS Policy (Access-Control-Allow-Origin: *)",
@@ -462,24 +482,35 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                     QOD_HEADER,
                 ));
             }
-            if matches!(svc.scode, 301 | 302 | 303 | 307 | 308 | 502 | 503 | 504 | 520..=530)
+            let t_low = svc.title.to_ascii_lowercase();
+            let is_default_welcome = [
+                "welcome to nginx!",
+                "apache2 ubuntu default page",
+                "apache2 debian default page",
+                "test page for the http server",
+            ]
+            .iter()
+            .any(|w| t_low.contains(w));
+            if matches!(svc.scode, 301 | 302 | 303 | 307 | 308 | 400 | 404 | 410 | 502 | 503 | 504 | 520..=530)
                 || (svc.scode == 403 && svc.server.to_ascii_lowercase().contains("cloudflare"))
             {
                 continue;
             }
 
             let mut mh_vec: Vec<String> = Vec::new();
-            for h_req in [
-                "Strict-Transport-Security",
-                "Content-Security-Policy",
-                "X-Frame-Options",
-                "X-Content-Type-Options",
-            ] {
-                if sec.get(h_req).map(|v| v.is_empty()).unwrap_or(true) {
-                    mh_vec.push(h_req.to_string());
+            if !is_default_welcome {
+                for h_req in [
+                    "Strict-Transport-Security",
+                    "Content-Security-Policy",
+                    "X-Frame-Options",
+                    "X-Content-Type-Options",
+                ] {
+                    if sec.get(h_req).map(|v| v.is_empty()).unwrap_or(true) {
+                        mh_vec.push(h_req.to_string());
+                    }
                 }
             }
-            if !mh_vec.is_empty() && seen_hdr_sigs.insert((svc.server.clone(), mh_vec.join(","))) {
+            if !mh_vec.is_empty() && seen_hdr_sigs.insert((srv_prof.clone(), mh_vec.join(","))) {
                 missing_items.push((svc.url.clone(), mh_vec));
             }
 
@@ -526,7 +557,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
             let srv_low = srv.to_ascii_lowercase();
             let is_family_only = srv_low == "microsoft-iis/10.0" || srv_low == "microsoft-iis/8.5";
             if !srv.is_empty() && !is_family_only && has_major_minor_digits(srv)
-                && seen_hdr_sigs.insert(("srv_disc".to_string(), srv.to_string()))
+                && seen_hdr_sigs.insert(("srv_disc".to_string(), srv_prof))
             {
                 srv_disc_items.push((svc.url.clone(), srv.to_string()));
             }
@@ -1083,15 +1114,20 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                     format!("Affected Hosts ({}): {} | Sample Banner: {}", c_items.len(), hosts_s.join(", "), bf0),
                 )
             };
+            let (c_sev, c_cvss, c_vec, c_qod) = if pr_name == "FTP" {
+                ("Medium", 5.3, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N", QOD_HEADER)
+            } else {
+                ("High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", QOD_PROTO)
+            };
             findings.push(make_finding_json(
                 "SPECTRE-Socket-NVT", &c_title,
-                "Cleartext Transmission / Network Exposure", "High", 7.5,
-                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-319",
+                "Cleartext Transmission / Network Exposure", c_sev, c_cvss,
+                c_vec, "CWE-319",
                 "A02:2021 - Cryptographic Failures", &format!("{}:{}", dh0, pn0),
                 &c_ev,
                 &format!("Shifrlanmagan {} protokoli tashqi tarmoq uchun ochiq qoldirilgan.", pr_name),
                 &format!("{} o'rniga SFTP/SSH ishlating va portni tashqi interfeysdan Firewall orqali yoping.", pr_name),
-                QOD_PROTO,
+                c_qod,
             ));
         }
     }

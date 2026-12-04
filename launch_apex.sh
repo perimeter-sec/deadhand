@@ -9,6 +9,9 @@ if [[ -n "${SNAP:-}" || "${GIO_MODULE_DIR:-}" == *"/snap/"* || "${GTK_PATH:-}" =
     export XDG_DATA_DIRS="/usr/local/share:/usr/share:/var/lib/snapd/desktop"
 fi
 
+export WEBKIT_DISABLE_DMABUF_RENDERER=1
+export WEBKIT_DISABLE_COMPOSITING_MODE=1
+
 cd "${SCRIPT_DIR}"
 exec python3 "${SCRIPT_DIR}/apex_gtk_app.py" "$@"
 

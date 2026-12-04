@@ -334,22 +334,33 @@ def predict_and_verify_semantic_rest_endpoints(db, session, project_id: int, bas
         pass
 
     tol_sem = max(25, cal_jitter * 4, int(max(0, cal_len) * 0.12))
-    verified_preds = []
-    for res_p in sorted(base_resources)[:6]:
-        for action in ("me", "search", "export", "config", "stats", "list"):
-            cand_p = f"{res_p}/{action}"
-            cand_u = urllib.parse.urljoin(base_url, cand_p)
-            try:
-                r = session.get(cand_u, timeout=4, verify=False, allow_redirects=False)
-                if r.status_code == 200 and len(r.text) > 20 and "application/json" in r.headers.get("Content-Type", "").lower():
-                    rh = hashlib.sha256(r.text.encode("utf-8", errors="ignore")).hexdigest()
-                    low_t = r.text.lower()
-                    is_diff = (cal_status != 200) or (rh != cal_hash and abs(len(r.text) - cal_len) > tol_sem)
-                    if is_diff and '"not found"' not in low_t and '"status":404' not in low_t:
+    verified_preds: list[str] = []
+    pred_lock = threading.Lock()
+    sem_pairs = [
+        (f"{res_p}/{action}", urllib.parse.urljoin(base_url, f"{res_p}/{action}"))
+        for res_p in sorted(base_resources)[:5]
+        for action in ("me", "search", "export", "config", "stats", "list")
+    ]
+
+    def _probe_sem_pair(pair: tuple[str, str]):
+        cand_p, cand_u = pair
+        try:
+            r = session.get(cand_u, timeout=3.5, verify=False, allow_redirects=False)
+            if r.status_code == 200 and len(r.text) > 20 and "application/json" in r.headers.get("Content-Type", "").lower():
+                rh = hashlib.sha256(r.text.encode("utf-8", errors="ignore")).hexdigest()
+                low_t = r.text.lower()
+                is_diff = (cal_status != 200) or (rh != cal_hash and abs(len(r.text) - cal_len) > tol_sem)
+                if is_diff and '"not found"' not in low_t and '"status":404' not in low_t:
+                    with pred_lock:
                         verified_preds.append(cand_p)
-                        db.upsert_endpoint(project_id, cand_u, method="GET", params=[], category="api_endpoint", risk_tags=["semantic_predicted"], status_code=200, source="semantic_predictor")
-            except Exception:
-                pass
+                    db.upsert_endpoint(project_id, cand_u, method="GET", params=[], category="api_endpoint", risk_tags=["semantic_predicted"], status_code=200, source="semantic_predictor")
+        except Exception:
+            pass
+
+    ex_sem = concurrent.futures.ThreadPoolExecutor(max_workers=6)
+    futs_sem = [ex_sem.submit(_probe_sem_pair, sp) for sp in sem_pairs]
+    concurrent.futures.wait(futs_sem, timeout=8.5)
+    ex_sem.shutdown(wait=False, cancel_futures=True)
 
     if verified_preds:
         db.upsert_finding(
@@ -425,6 +436,10 @@ def probe_udp_services_safe(db, project_id: int, log_fn, session=None) -> int:
 
 # 7. WEBASSEMBLY (.WASM) BINARY STRING EXTRACTOR & SERVER-TIMING MINER
 
+_SEEN_TIMING_LOCK = threading.Lock()
+_SEEN_TIMING_BY_PROJ: dict[int, set[tuple[str, ...]]] = {}
+
+
 def analyze_wasm_binaries_and_server_timing(db, session, project_id: int, base_url: str, js_urls: list[str], log_fn) -> int:
     hits = 0
     wasm_urls: set[str] = set()
@@ -436,24 +451,41 @@ def analyze_wasm_binaries_and_server_timing(db, session, project_id: int, base_u
         if st_hdr:
             cdn_timing_ignore = {
                 "cfcachestatus", "cfedge", "cforigin", "cdn-cache", "cdn", "ak_p",
-                "fastly", "varnish", "cache", "edge", "miss", "hit",
+                "fastly", "varnish", "cache", "edge", "miss", "hit", "host", "co_id",
+                "req_id", "request_id", "trace", "ats", "envoy", "haproxy", "pop", "dc", "rtt", "edge-cache",
             }
-            services_leaked = [
-                s for s in re.findall(r"([a-zA-Z0-9_\-]+)\s*;", st_hdr)
-                if s.lower() not in cdn_timing_ignore and not s.lower().startswith(("cf", "ak_"))
-            ]
+            services_leaked: list[str] = []
+            for seg in st_hdr.split(","):
+                seg_s = seg.strip()
+                if ";" not in seg_s:
+                    continue
+                tok = seg_s.split(";", 1)[0].strip()
+                tl = tok.lower()
+                if not tok or tl in cdn_timing_ignore or tl.startswith(("cf", "ak_", "cdn", "edge")):
+                    continue
+                if re.search(r'desc=["\']?(?:hit|miss|pass|cp\d+)', seg_s, re.I):
+                    continue
+                if tok not in services_leaked:
+                    services_leaked.append(tok)
             if services_leaked:
-                hits += 1
-                db.upsert_finding(
-                    project_id, "SPECTRE-Runtime (Server-Timing)",
-                    "Internal Microservice Metrics Disclosed in Server-Timing Header",
-                    "Information Disclosure", "Low", 3.1,
-                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-200", "A05:2021 - Security Misconfiguration",
-                    base_url, f"Server-Timing: {st_hdr[:180]} | Services: {', '.join(services_leaked[:8])}",
-                    "HTTP javobidagi Server-Timing sarlavhasi ichki mikroservis nomlari va ma'lumotlar bazasi vaqtlarini oshkor qilmoqda.",
-                    "Production reverse-proxy darajasida Server-Timing sarlavhasini tashqi foydalanuvchilardan yashiring.",
-                )
-                log_fn(f"  [SERVER-TIMING] {base_url} -> {st_hdr[:100]}")
+                sig_t = tuple(sorted(s.lower() for s in services_leaked[:8]))
+                with _SEEN_TIMING_LOCK:
+                    seen_t = _SEEN_TIMING_BY_PROJ.setdefault(project_id, set())
+                    is_first_t = sig_t not in seen_t
+                    if is_first_t:
+                        seen_t.add(sig_t)
+                if is_first_t:
+                    hits += 1
+                    db.upsert_finding(
+                        project_id, "SPECTRE-Runtime",
+                        f"Internal Microservice Metrics Disclosed in Server-Timing Header ({', '.join(services_leaked[:3])})",
+                        "Information Disclosure", "Low", 3.1,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-200", "A05:2021 - Security Misconfiguration",
+                        base_url, f"Server-Timing: {st_hdr[:180]} | Services: {', '.join(services_leaked[:8])}",
+                        "HTTP javobidagi Server-Timing sarlavhasi ichki mikroservis nomlari va ma'lumotlar bazasi vaqtlarini oshkor qilmoqda.",
+                        "Production reverse-proxy darajasida Server-Timing sarlavhasini tashqi foydalanuvchilardan yashiring.",
+                    )
+                    log_fn(f"  [SERVER-TIMING] {base_url} -> {st_hdr[:100]}")
         for wm in wasm_re.findall(r.text[:200000]):
             wasm_urls.add(urllib.parse.urljoin(base_url, wm))
     except Exception:

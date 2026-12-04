@@ -175,6 +175,8 @@ def build_cyclonedx_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
         blob = f"{svc.get('server', '')}\n{svc.get('tech_stack', '')}"
         cpes.update(extract_cpe_inventory(blob))
     for pt in bundle.get("ports", []):
+        if str(pt.get("source") or "").strip().lower() == "shodan_internetdb":
+            continue
         blob_p = f"{pt.get('service', '')}\n{pt.get('version', '')}\n{pt.get('banner', '')}"
         cpes.update(extract_cpe_inventory(blob_p))
 

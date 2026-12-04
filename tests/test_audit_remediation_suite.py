@@ -398,6 +398,100 @@ def test_op183_live_telemetry_post_audit_stabilization() -> None:
     assert db.get_project_bundle(pid)["task_logs"][0]["agent"] == "SPECTRE-Recon"
 
 
+def test_op185_webkit_dmabuf_shodan_qod_and_js_precision() -> None:
+    from core.database import DatabaseManager
+    from core.native_bridge import (
+        fast_is_authentic_secret,
+        fast_rust_audit_http_posture,
+        fast_rust_audit_open_ports,
+        fast_rust_extract_js_surface,
+    )
+    from core.remediation_cookbook import build_fix_patch_snippet
+
+    gtk_src = (ROOT / "apex_gtk_app.py").read_text(encoding="utf-8")
+    sh_src = (ROOT / "launch_apex.sh").read_text(encoding="utf-8")
+    assert "WEBKIT_DISABLE_DMABUF_RENDERER" in gtk_src and "WEBKIT_DISABLE_DMABUF_RENDERER=1" in sh_src
+    assert "web-process-terminated" in gtk_src and "_flush_log_queue" in gtk_src
+
+    assert fast_is_authentic_secret("6LftPVYUAAAAAKAudZAR1234567890abcdefghij") is False
+    assert fast_is_authentic_secret("0x4AAAAAAADnPIDROrmt1Wwj") is False
+    v_js = fast_rust_extract_js_surface("el.innerHTML = x;", "https://corp.local/assets/vendor-BhYAcdFm.js") or {}
+    assert v_js.get("is_vendor") is True and not v_js.get("sinks")
+
+    ng_f = fast_rust_audit_http_posture(
+        [{"url": "https://stub.corp.local", "status_code": 200, "server": "nginx", "title": "Welcome to nginx!"}],
+        mode="HTTP",
+    ).get("findings") or []
+    assert not any("Missing HTTP Security Hardening Headers" in str(x.get("title") or "") for x in ng_f)
+
+    ftp_f = fast_rust_audit_open_ports(
+        [{"host": "mail.corp.local", "ip": "10.0.0.5", "port": 21, "protocol": "tcp", "service": "ftp", "banner": "220 ProFTPD Server"}],
+        domains=[{"domain": "mail.corp.local", "ip": "10.0.0.5"}],
+    ) or []
+    assert ftp_f and ftp_f[0]["severity"] == "Medium"
+    ftp_fix = build_fix_patch_snippet({"title": "Cleartext Legacy Service Exposed (FTP on mail.corp.local:21)", "cwe": "CWE-319"})
+    assert "vsftpd" in ftp_fix and "Strict-Transport-Security" not in ftp_fix
+
+    db = DatabaseManager(":memory:")
+    pid = db.create_project("P185", "corp.local", "corp.local")
+    db.upsert_finding(pid, "SPECTRE-SAST", "[CONFIRMED] Gitleaks Secret Leak (generic-api-key)", "Secret", "High", 8.5, "", "CWE-798", "A07", "u_5812eec1e39573131766.js", 'Rule: generic-api-key | Match: siteKey:"6LftPVYUAAAAAKAudZAR..."', "rc", "rem", confidence="Confirmed-PoC")
+    res = db.retriage_and_clean_project(pid)
+    assert res["removed_findings"] == 1 and db.get_project_bundle(pid)["findings"] == []
+
+
+def test_op186_enterprise_scale_clone_k8s_and_timing() -> None:
+    from agents.recon_agent import ReconSuperAgent
+    from agents.runtime_and_network import analyze_wasm_binaries_and_server_timing
+    from core.database import DatabaseManager
+    from core.native_bridge import fast_rust_audit_http_posture
+    from core.scope_guard import ScopeGuard
+
+    k8s_f = fast_rust_audit_http_posture(
+        [
+            {"url": "https://a.corp.local", "status_code": 200, "server": "mw-web.eqiad.main-796cdc65f4-ck7zf", "title": "A"},
+            {"url": "https://b.corp.local", "status_code": 200, "server": "mw-web.eqiad.main-975fdd55c-vzwj2", "title": "B"},
+        ],
+        mode="HTTP",
+    ).get("findings") or []
+    mh = [x for x in k8s_f if "Missing HTTP Security Hardening Headers" in str(x.get("title") or "")]
+    assert len(mh) == 1 and "Service Profiles" not in mh[0]["title"]
+
+    db = DatabaseManager(":memory:")
+    pid = db.create_project("P186", "corp.local\n*.corp.local", "corp.local")
+    db.upsert_finding(pid, "SPECTRE-Runtime", "Internal Microservice Metrics Disclosed in Server-Timing Header", "Info", "Low", 3.1, "", "CWE-200", "A05", "https://id.corp.local", 'Server-Timing: cache;desc="hit-front", host;desc="cp3068"', "rc", "rem")
+    st = db.retriage_and_clean_project(pid)
+    assert st["removed_findings"] == 1 and db.get_project_bundle(pid)["findings"] == []
+
+    ra = ReconSuperAgent(db)
+    sg = ScopeGuard("corp.local\n*.corp.local", "")
+    slugs = [ra._record_discovered_url(pid, f"/wiki/Topic_{i}", "https://corp.local", sg, "html") for i in range(18)]
+    assert len([x for x in slugs if x]) == 10
+    _ = analyze_wasm_binaries_and_server_timing
+
+
+def test_op187_full_audit_cli_sbom_diff_dockerfile_and_trufflehog() -> None:
+    from core.compliance_exporter import build_cyclonedx_sbom
+    from core.database import DatabaseManager
+    from core.iac_auditor import audit_dockerfile_text
+    from core.surface_diff_engine import compute_project_diff
+    from spectre_cli import main as cli_main
+
+    assert cli_main(["-t", "corp.local", "--proxy", "127.0.0.1:8080"]) == 1
+    sbom = build_cyclonedx_sbom({"ports": [{"host": "corp.local", "port": 80, "version": "cpe:/a:php:php:7.2.19", "source": "shodan_internetdb"}]})
+    assert sbom["components"] == []
+    diff = compute_project_diff({"ports": []}, {"ports": [{"host": "corp.local", "port": 80, "source": "shodan_internetdb"}]})
+    assert diff["new_ports"] == [] and diff["drift_level"] == "STABLE"
+
+    df_issues = audit_dockerfile_text("FROM debian:12.8\nUSER nonroot\nRUN wget -qO- https://example.org/s.sh \\\n  # comment\n  | bash\n")
+    assert any(it[3] == "CWE-494" for it in df_issues)
+
+    db = DatabaseManager(":memory:")
+    pid = db.create_project("P187", "app.corp.local", "app.corp.local")
+    db.upsert_finding(pid, "SPECTRE-SAST", "[CONFIRMED] TruffleHog Verified Secret: Key", "Secret", "Critical", 9.1, "", "CWE-798", "A07", "/tmp/spectre_js_cache_1000_99", "Sample: sk-...", "rc", "rem")
+    db.retriage_and_clean_project(pid)
+    assert db.get_project_bundle(pid)["findings"][0]["asset"] == "https://app.corp.local"
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -412,4 +506,7 @@ if __name__ == "__main__":
     test_op181_retriage_sbom_ipv6_and_diff()
     test_op182_proxy_opsec_scoped_sca_and_single_host_isolation()
     test_op183_live_telemetry_post_audit_stabilization()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_13_OF_13")
+    test_op185_webkit_dmabuf_shodan_qod_and_js_precision()
+    test_op186_enterprise_scale_clone_k8s_and_timing()
+    test_op187_full_audit_cli_sbom_diff_dockerfile_and_trufflehog()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_16_OF_16")

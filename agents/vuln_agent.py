@@ -88,6 +88,8 @@ class VulnAssessmentSuperAgent:
         self.race_candidates: list[dict] = []
         self.abort_flags: set[int] = set()
         self.cancel_events: dict[int, threading.Event] = {}
+        self.active_procs: dict[int, list[subprocess.Popen]] = {}
+        self._proc_lock = threading.Lock()
 
     def _is_aborted(self, project_id: int) -> bool:
         if project_id in self.abort_flags:
@@ -100,6 +102,14 @@ class VulnAssessmentSuperAgent:
         ev = self.cancel_events.get(project_id)
         if ev is not None:
             ev.set()
+        with self._proc_lock:
+            procs = list(self.active_procs.pop(project_id, []))
+        for p in procs:
+            if p.poll() is None:
+                try:
+                    os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+                except Exception:
+                    pass
         if log_fn:
             log_fn("[ABORT] Zaifliklar tahlili jarayoni to'xtatildi.")
 
@@ -270,7 +280,8 @@ class VulnAssessmentSuperAgent:
         if fresh_b.get("ports"):
             ports = fresh_b["ports"]
         dom_list = domains if domains is not None else fresh_b.get("domains", [])
-        rs_findings = fast_rust_audit_open_ports(ports, domains=dom_list, existing_findings=fresh_b.get("findings", []))
+        live_ports = [pt for pt in ports if str(pt.get("source") or "") != "shodan_internetdb"]
+        rs_findings = fast_rust_audit_open_ports(live_ports, domains=dom_list, existing_findings=fresh_b.get("findings", []))
         self._store_rust_posture_findings(project_id, rs_findings)
 
     def _audit_version_cve_advisories(
@@ -341,18 +352,22 @@ class VulnAssessmentSuperAgent:
             for adv in match_version_advisories(combined, host_os_hint=host_os_map.get(dedup_host, "")):
                 sig = (dedup_host, adv["cve"])
                 if sig not in grouped:
-                    grouped[sig] = {"adv": adv, "primary_asset": url, "vhosts": [raw_h], "banner": combined.replace("\n", " | ")[:120], "is_port": False}
-                elif raw_h not in grouped[sig]["vhosts"]:
-                    grouped[sig]["vhosts"].append(raw_h)
+                    grouped[sig] = {"adv": adv, "primary_asset": url, "vhosts": [raw_h], "banner": combined.replace("\n", " | ")[:120], "is_port": False, "shodan_only": False}
+                else:
+                    grouped[sig]["shodan_only"] = False
+                    if raw_h not in grouped[sig]["vhosts"]:
+                        grouped[sig]["vhosts"].append(raw_h)
 
         for pt in ports:
             raw_h = str(pt.get("host") or pt.get("ip") or "").lower()
             pt_ip = str(pt.get("ip") or "").strip()
+            pt_src = str(pt.get("source") or "").strip().lower()
+            is_shodan_pt = pt_src == "shodan_internetdb"
             dedup_host = non_cdn_dom_ip.get(raw_h, "") or pt_ip or ip_to_primary_dom.get(raw_h, raw_h)
             disp_host = ip_to_primary_dom.get(raw_h, raw_h)
             pnum = int(pt.get("port") or 0)
             combined = "\n".join(x for x in (str(pt.get("service") or ""), str(pt.get("version") or ""), str(pt.get("banner") or "")) if x)
-            if kb is not None:
+            if kb is not None and not is_shodan_pt:
                 for cpe_item in extract_cpe_inventory(combined):
                     kb.add_fact("CPE/inventory", cpe_item)
                 for rs_row in fast_rust_consolidate_cpe(combined):
@@ -361,15 +376,19 @@ class VulnAssessmentSuperAgent:
             for adv in match_version_advisories(combined, host_os_hint=host_os_map.get(dedup_host, "")):
                 sig = (dedup_host, adv["cve"])
                 if sig not in grouped:
-                    grouped[sig] = {"adv": adv, "primary_asset": f"{disp_host}:{pnum}", "vhosts": [disp_host], "banner": combined.replace("\n", " | ")[:120], "is_port": True}
-                elif disp_host not in grouped[sig]["vhosts"]:
-                    grouped[sig]["vhosts"].append(disp_host)
+                    grouped[sig] = {"adv": adv, "primary_asset": f"{disp_host}:{pnum}", "vhosts": [disp_host], "banner": combined.replace("\n", " | ")[:120], "is_port": True, "shodan_only": is_shodan_pt}
+                else:
+                    if not is_shodan_pt:
+                        grouped[sig]["shodan_only"] = False
+                    if disp_host not in grouped[sig]["vhosts"]:
+                        grouped[sig]["vhosts"].append(disp_host)
 
         # Consolidate identical CVEs across multi-node clusters while preserving all affected hosts
         by_cve: dict[str, dict] = {}
         distro_pkg_prods = {"openssh", "exim", "apache", "apache_http_server", "nginx", "postfix", "dovecot", "proftpd", "vsftpd", "mariadb", "postgresql", "php"}
         for (dedup_h, cve_id), item in grouped.items():
             adv = item["adv"]
+            is_shodan_c = bool(item.get("shodan_only"))
             is_bp = (
                 bool(adv.get("distro_backport_likely"))
                 or (dedup_h in distro_hosts and adv.get("product") in distro_pkg_prods)
@@ -383,12 +402,15 @@ class VulnAssessmentSuperAgent:
                     "banner": item["banner"],
                     "is_port": item["is_port"],
                     "is_bp": is_bp,
+                    "shodan_only": is_shodan_c,
                 }
             else:
                 for vh in item["vhosts"]:
                     if vh not in by_cve[cve_id]["vhosts"]:
                         by_cve[cve_id]["vhosts"].append(vh)
-                if not is_bp:
+                if not is_shodan_c:
+                    by_cve[cve_id]["shodan_only"] = False
+                if not is_bp and not is_shodan_c:
                     by_cve[cve_id]["is_bp"] = False
                     by_cve[cve_id]["primary_asset"] = item["primary_asset"]
                     by_cve[cve_id]["banner"] = item["banner"]
@@ -399,11 +421,20 @@ class VulnAssessmentSuperAgent:
         for cve_id, item in by_cve.items():
             adv = item["adv"]
             vhosts = item["vhosts"]
-            if kb is not None:
+            is_shodan_only = bool(item.get("shodan_only"))
+            if kb is not None and not is_shodan_only:
                 kb.add_fact("CVE/detected", cve_id)
-            bp_note = " [OS Distro Backport Possible — verify dpkg/rpm patch level]" if item["is_bp"] else ""
+            bp_note = (
+                " [Passive Shodan Cache — verify live port/banner]"
+                if is_shodan_only
+                else (" [OS Distro Backport Possible — verify dpkg/rpm patch level]" if item["is_bp"] else "")
+            )
             vh_note = f" | Shared Origin VHosts ({len(vhosts)}): {', '.join(vhosts[:8])}" if len(vhosts) > 1 else ""
-            conf_qod = QoD.HEURISTIC if item["is_bp"] else QoD.BANNER_CVE
+            conf_qod = (
+                "Manual-Review (QoD: 60% [Passive Shodan Cache])"
+                if is_shodan_only
+                else (QoD.HEURISTIC if item["is_bp"] else QoD.BANNER_CVE)
+            )
             src_lbl = "Tarmoq porti" if item["is_port"] else "HTTP servis"
             host_sfx = f" ({len(vhosts)} Hosts)" if len(vhosts) > 1 else ""
             self.db.upsert_finding(
@@ -821,6 +852,8 @@ class VulnAssessmentSuperAgent:
                         env=env,
                         start_new_session=True,
                     )
+                    with self._proc_lock:
+                        self.active_procs.setdefault(project_id, []).append(proc)
 
                     def _kill_nuc() -> None:
                         if proc is not None and proc.poll() is None:
@@ -835,6 +868,9 @@ class VulnAssessmentSuperAgent:
 
                     if proc.stdout is not None:
                         for nl in proc.stdout:
+                            if self._is_aborted(project_id):
+                                _kill_nuc()
+                                break
                             if not nl.strip().startswith("{"):
                                 continue
                             try:
@@ -869,16 +905,25 @@ class VulnAssessmentSuperAgent:
                 finally:
                     if timer_nuc is not None:
                         timer_nuc.cancel()
-                    if proc is not None and proc.poll() is None:
-                        try:
-                            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                            proc.wait(timeout=1)
-                        except Exception:
-                            pass
+                    if proc is not None:
+                        with self._proc_lock:
+                            plist = self.active_procs.get(project_id)
+                            if plist and proc in plist:
+                                plist.remove(proc)
+                        if proc.poll() is None:
+                            try:
+                                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                                proc.wait(timeout=1)
+                            except Exception:
+                                pass
 
     def _audit_cms_and_enterprise_apps(self, project_id: int, log_fn):
         b_cur = self.db.get_project_bundle(project_id)
-        svcs_cur = b_cur.get("http_services", [])
+        sc_g = self.http_engine.scope
+        svcs_cur = [
+            s for s in b_cur.get("http_services", [])
+            if sc_g is None or not sc_g.in_scope or sc_g.is_in_scope(str(s.get("url") or ""))[0]
+        ]
         run_cms_and_enterprise_nvts(
             self.db,
             self.http_engine,

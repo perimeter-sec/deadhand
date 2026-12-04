@@ -1955,6 +1955,7 @@ def fast_rust_audit_http_posture(http_services: list[dict], mode: str = "HTTP") 
                 _b64u_col(svc.get("cookies_json") or "[]"),
                 _b64u_col(svc.get("tls_json") or "{}"),
                 now_ep,
+                _b64u_col(svc.get("title") or ""),
             ])
         )
     if not lines:

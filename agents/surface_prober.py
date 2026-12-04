@@ -209,14 +209,22 @@ def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
         r_vh = session.get(f"http://{ip_a}", headers={"Host": host_hdr}, timeout=3.5, verify=False, allow_redirects=False)
         return r_vh.status_code, r_vh.content, r_vh.text[:50000]
 
-    log_fn(f"[SPECTRE VHost Hunter] {len(unique_ips)} ta asosiy IP serverda DNS'da yo'q yashirin VirtualHost'lar parallel tekshirilmoqda...")
-    for ip in unique_ips:
+    from core.native_bridge import fast_epoll_multi_host_probe
+    open_web_by_ip = fast_epoll_multi_host_probe(unique_ips, [443, 80], timeout_ms=700, max_concurrency=16)
+    live_vh_ips = [ip for ip in unique_ips if open_web_by_ip.get(ip)]
+    if not live_vh_ips:
+        return
+
+    log_fn(f"[SPECTRE VHost Hunter] {len(live_vh_ips)} ta faol veb-IP serverda DNS'da yo'q yashirin VirtualHost'lar parallel tekshirilmoqda...")
+    for ip in live_vh_ips:
+        ip_open_pts = set((open_web_by_ip.get(ip) or {}).keys())
+        cand_vh_schemes = tuple(s for s, p in (("https", 443), ("http", 80)) if p in ip_open_pts) or ("https", "http")
         base_sch = ""
         base_status = 0
         base_len = 0
         base_title = ""
         base_jitter = 0
-        for sch in ("https", "http"):
+        for sch in cand_vh_schemes:
             try:
                 st1, b1, t1 = _vhost_fetch(sch, ip, f"nonexistent-99182.{apex_domain}")
                 _, b2, _ = _vhost_fetch(sch, ip, f"nonexistent-44821.{apex_domain}")

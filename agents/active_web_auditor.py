@@ -475,12 +475,15 @@ def audit_reverse_proxy_acl_misconfigs(db, session, project_id: int, base_url: s
         pass
 
     confirmed = 0
-    for path in candidate_paths[:10]:
+    acl_lock = threading.Lock()
+
+    def _audit_one_acl_path(path: str):
+        nonlocal confirmed
         full_u = urllib.parse.urljoin(base_url, path)
         try:
-            r_base = session.get(full_u, timeout=5, verify=False, allow_redirects=False)
+            r_base = session.get(full_u, timeout=3.5, verify=False, allow_redirects=False)
             if r_base.status_code not in (401, 403):
-                continue
+                return
             base_block_len = len(r_base.text)
             base_block_hash = hashlib.sha256(r_base.text.encode("utf-8", errors="ignore")).hexdigest()
             clean_p = path.lstrip("/")
@@ -494,13 +497,14 @@ def audit_reverse_proxy_acl_misconfigs(db, session, project_id: int, base_url: s
                 probes.insert(0, ("Header: X-Original-URL", base_url, {"X-Original-URL": path}))
                 probes.insert(1, ("Header: X-Rewrite-URL", base_url, {"X-Rewrite-URL": path}))
             for label, p_url, hdrs in probes:
-                rp = session.get(p_url, headers=hdrs, timeout=5, verify=False, allow_redirects=False)
+                rp = session.get(p_url, headers=hdrs, timeout=3.5, verify=False, allow_redirects=False)
                 if rp.status_code == 200 and len(rp.text) > 40:
                     rp_hash = hashlib.sha256(rp.text.encode("utf-8", errors="ignore")).hexdigest()
                     if rp_hash not in (home_hash, notfound_hash, base_block_hash) and abs(len(rp.text) - base_block_len) > 25 and abs(len(rp.text) - home_len) > max(40, int(home_len * 0.05)):
-                        confirmed += 1
+                        with acl_lock:
+                            confirmed += 1
                         db.upsert_finding(
-                            project_id, "SPECTRE-Web (ACL-Auditor)",
+                            project_id, "SPECTRE-Web",
                             f"[CONFIRMED] Reverse-Proxy ACL Normalization Discrepancy ({path})",
                             "Broken Access Control", "High", 8.2,
                             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", "CWE-436", "A01:2021 - Broken Access Control",
@@ -509,10 +513,15 @@ def audit_reverse_proxy_acl_misconfigs(db, session, project_id: int, base_url: s
                             "Reverse-proxy va backend server o'rtasida URL normalizatsiyasi yoki X-Original-URL/X-Forwarded-For sarlavhalarini qayta ishlashda nomuvofiqlik aniqlandi.",
                             "ACL tekshiruvini faqat reverse-proxy darajasida emas, backend router darajasida ham majburiy bajaring va X-Original-URL sarlavhalarini bloklang.",
                         )
-                        log_fn(f"  [ACL-BYPASS-CONFIRMED] {full_u} ({r_base.status_code}) -> HTTP 200 via {label}!")
+                        log_fn(f"  [ACL-CONFIRMED] {full_u} ({r_base.status_code}) -> HTTP 200 via {label}!")
                         break
         except Exception:
             pass
+
+    ex_acl = concurrent.futures.ThreadPoolExecutor(max_workers=5)
+    futs_acl = [ex_acl.submit(_audit_one_acl_path, cp) for cp in candidate_paths[:8]]
+    concurrent.futures.wait(futs_acl, timeout=9.5)
+    ex_acl.shutdown(wait=False, cancel_futures=True)
     return confirmed
 
 
@@ -1159,7 +1168,7 @@ def hunt_broken_external_links_and_script_hijack(db, session, project_id: int, b
                     seen_sri.add(sri_sig)
             if is_new_sri:
                 db.upsert_finding(
-                    project_id, "SPECTRE-ActiveWeb (SRI-Auditor)",
+                    project_id, "SPECTRE-Web",
                     f"External Third-Party Scripts Without Subresource Integrity ({len(missing_sri_urls)} scripts)",
                     "Software and Data Integrity Failures", "Low", 3.7,
                     "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N", "CWE-353", "A08:2021 - Software and Data Integrity Failures",
@@ -1277,7 +1286,7 @@ def run_active_web_suite(agent, project_id: int, apex_domain: str, base_url: str
     run_plugin_safely(db, project_id, "aw_dep_confusion", hunt_dependency_confusion_risks, db, session, project_id, js_urls, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "aw_jwt_audit", harvest_and_audit_jwt_tokens, db, session, project_id, apex_domain, base_url, js_urls, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "aw_broken_links", hunt_broken_external_links_and_script_hijack, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-    db.log_task(project_id, "SPECTRE-ActiveWeb", "active_web_suite", "COMPLETED", f"active_web_suite {base_url}", f"Executed 10 web/API modules on {base_url} ({len(js_urls)} JS bundles)")
+    db.log_task(project_id, "SPECTRE-Web", "active_web_suite", "COMPLETED", f"active_web_suite {base_url}", f"Executed 10 web/API modules on {base_url} ({len(js_urls)} JS bundles)")
 
 
 

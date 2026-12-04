@@ -44,6 +44,8 @@ def compute_project_diff(base_bundle: dict[str, Any], curr_bundle: dict[str, Any
     def _port_set(bnd: dict[str, Any]) -> set[str]:
         out: set[str] = set()
         for pt in bnd.get("ports", []):
+            if str(pt.get("source") or "").strip().lower() == "shodan_internetdb":
+                continue
             h = str(pt.get("host") or pt.get("ip") or "").lower()
             p = int(pt.get("port") or 0)
             pr = str(pt.get("protocol") or "tcp").lower()

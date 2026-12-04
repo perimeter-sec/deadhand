@@ -966,11 +966,15 @@ window.__spectreDispatch = function(ev, data) {
   if (ev === 'projects') { S.projects = data.projects || []; S.currentProjectId = data.current_id; renderProjects(); }
   else if (ev === 'bundle') { S.bundle = data; renderAll(); if (document.getElementById('page-graph').classList.contains('active')) renderTopology(); }
   else if (ev === 'tools') { S.tools = data || []; document.getElementById('nb-tools').textContent = S.tools.length; renderTools(); }
-  else if (ev === 'log') {
+  else if (ev === 'log' || ev === 'logs') {
     const el = document.getElementById('console-log');
-    el.textContent += (el.textContent ? '\n' : '') + String(data.line || '');
+    const incoming = (ev === 'logs' && Array.isArray(data.lines)) ? data.lines : [String(data.line || '')];
+    if (!incoming.length) return;
+    S.logLines = (S.logLines || []).concat(incoming);
+    if (S.logLines.length > 600) S.logLines = S.logLines.slice(-600);
+    el.textContent = S.logLines.join('\n');
     el.scrollTop = el.scrollHeight;
-    S.logCount++; document.getElementById('nb-logs').textContent = S.logCount;
+    S.logCount += incoming.length; document.getElementById('nb-logs').textContent = S.logCount;
   } else if (ev === 'progress') {
     const pct = Math.round((data.frac || 0) * 100);
     document.getElementById('prog-fill').style.width = pct + '%';

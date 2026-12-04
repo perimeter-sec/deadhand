@@ -2,6 +2,7 @@ import contextlib
 import copy
 import ipaddress
 import json
+import re
 import sqlite3
 import threading
 from datetime import datetime
@@ -532,8 +533,22 @@ class DatabaseManager:
                 (project_id, js_url, json.dumps(m_eps), json.dumps(m_prm), json.dumps(m_snk), json.dumps(m_sec), self.now()),
             )
 
+    @staticmethod
+    def normalize_confidence_label(confidence: str) -> str:
+        c = (confidence or "").strip()
+        if not c or c == "High":
+            return "High (QoD: 90%)"
+        if c == "Confirmed-PoC":
+            return "Confirmed-PoC (QoD: 95%)"
+        if c == "Static-SAST":
+            return "Static-SAST (QoD: 80%)"
+        if c == "Manual-Review":
+            return "Manual-Review (QoD: 60%)"
+        return c
+
     def upsert_finding(self, project_id: int, agent: str, title: str, category: str, severity: str, cvss_score: float, cvss_vector: str, cwe: str, owasp: str, asset: str, evidence: str, root_cause: str, remediation: str, confidence: str = "High", triage_status: str = "Verified"):
         agent = self.normalize_agent_tag(agent, category, asset)
+        confidence = self.normalize_confidence_label(confidence)
         with self._lock, self._get_conn() as conn:
             conn.execute(
                 """INSERT INTO findings (project_id, agent, title, category, severity, cvss_score, cvss_vector, cwe, owasp, asset, evidence, root_cause, remediation, confidence, triage_status, created_at)
@@ -588,8 +603,16 @@ class DatabaseManager:
         ag = (agent or "").strip()
         if not ag:
             return "SPECTRE-Web"
-        if ag.startswith("SPECTRE-") and not ag.startswith("SPECTRE-Agent"):
+        if ag.startswith("SPECTRE-") and not ag.startswith(("SPECTRE-Agent", "SPECTRE-ACT_", "SPECTRE-ActiveWeb", "SPECTRE-SchemaIAM", "SPECTRE-TLS-Audit")):
             return ag
+        if ag == "SPECTRE-ActiveWeb":
+            return "SPECTRE-Web"
+        if ag == "SPECTRE-SchemaIAM":
+            return "SPECTRE-Schema"
+        if ag == "SPECTRE-TLS-Audit":
+            return "SPECTRE-Protocol"
+        if ag.startswith("SPECTRE-ACT_"):
+            return "SPECTRE-Recon" if "r1_" in (category or "") else "SPECTRE-Web"
         ag_u = ag.upper()
         cat_u = (category or "").upper()
         if "CICD" in ag_u or "CI/CD" in cat_u or "WORKFLOW" in cat_u:
@@ -634,8 +657,25 @@ class DatabaseManager:
         removed_endpoints = 0
         normalized_agents = 0
         with self._lock, self._get_conn() as conn:
+            import hashlib as _hl_db
+            proj_r = conn.execute("SELECT primary_target FROM projects WHERE id = ?", (project_id,)).fetchone()
+            pt_dom = str(proj_r["primary_target"] or "") if proj_r else ""
+            cache_u_map: dict[str, str] = {}
+            for jr in conn.execute("SELECT js_url FROM js_assets WHERE project_id = ?", (project_id,)).fetchall():
+                ju = str(jr["js_url"] or "").strip()
+                if ju:
+                    h20 = _hl_db.sha256(ju.encode("utf-8", errors="ignore")).hexdigest()[:20]
+                    cache_u_map[f"u_{h20}.js"] = ju
+                    cache_u_map[f"u_{h20}.cache"] = ju
+                    cache_u_map[h20[:10]] = ju
+            pt_rows_db = conn.execute("SELECT host, ip, port, source FROM ports WHERE project_id = ?", (project_id,)).fetchall()
+            live_hp_set = {
+                (str(pr["host"] or pr["ip"] or "").lower(), int(pr["port"] or 0))
+                for pr in pt_rows_db
+                if str(pr["source"] or "").lower() != "shodan_internetdb"
+            }
             f_rows = conn.execute(
-                "SELECT id, agent, title, category, asset, evidence, cvss_score FROM findings WHERE project_id = ?",
+                "SELECT id, agent, title, category, severity, asset, evidence, cvss_score, confidence FROM findings WHERE project_id = ?",
                 (project_id,),
             ).fetchall()
             single_portal_cnt = sum(1 for r in f_rows if "authentication / login portal identified (" in str(r["title"] or "").lower())
@@ -650,7 +690,12 @@ class DatabaseManager:
                 ev_l = evid.lower()
                 ag = str(r["agent"] or "")
                 cat = str(r["category"] or "")
-                is_cache_fp = "Gitleaks Secret Leak" in title and (asset.endswith(".cache") or "data-cf-beacon" in evid or "<html" in ev_l)
+                conf_cur = str(r["confidence"] or "")
+                is_cache_fp = "Gitleaks Secret Leak" in title and (
+                    asset.endswith(".cache")
+                    or any(k in ev_l for k in ("data-cf-beacon", "<html", "sitekey", "site_key", "recaptcha", "hcaptcha", "turnstile", "0x4aaaa"))
+                    or bool(re.search(r"6L[A-Za-z0-9_-]{20,}", evid))
+                )
                 is_cf_cookie_fp = title.startswith("Insecure Cookie Flags (") and any(
                     tl.startswith(f"insecure cookie flags ({p}")
                     for p in ("cf_", "__cf_", "_cf", "_ddg", "__ddg", "_ga", "_gid", "_ym_", "xsrf-token", "csrftoken", "_csrf")
@@ -663,11 +708,38 @@ class DatabaseManager:
                     or ("authentication / login portal" in tl and any(k in ev_l for k in ("title: 'loading", "external redirect (", "redirect (30")))
                     or ("favicon" in tl and "safari-pinned-tab.svg" in ev_l)
                 )
-                if is_cache_fp or is_cf_cookie_fp or is_uncached_vary_fp or is_stale_portal:
+                is_cdn_timing_fp = "server-timing header" in tl and (
+                    any(k in ev_l for k in ('desc="hit', 'desc="miss', 'host;desc="cp', "services: host, co_id", "services: host"))
+                )
+                if is_cache_fp or is_cf_cookie_fp or is_uncached_vary_fp or is_stale_portal or is_cdn_timing_fp:
                     conn.execute("DELETE FROM findings WHERE id = ?", (fid,))
                     removed_findings += 1
                     continue
-                if ag.startswith(("Agent-1", "Agent-2", "Agent-3", "SPECTRE-Agent")):
+                if re.match(r"^u_[0-9a-f]{16,}\.", asset) or re.match(r"^[0-9a-f]{10}_", asset) or "spectre_js_cache" in asset:
+                    base_a = asset.rsplit("/", 1)[-1]
+                    mapped_a = cache_u_map.get(base_a) or cache_u_map.get(base_a[:10]) or (f"https://{pt_dom}" if pt_dom else asset)
+                    if mapped_a != asset:
+                        conn.execute("UPDATE findings SET asset = ? WHERE id = ?", (mapped_a, fid))
+                        asset = mapped_a
+                new_conf = self.normalize_confidence_label(conf_cur)
+                if ":" in asset and not asset.startswith("http") and "cpe:/a:" in ev_l and "QoD: 75%" in new_conf:
+                    ah_p, ap_s = asset.rsplit(":", 1)
+                    if ap_s.isdigit() and (ah_p.lower(), int(ap_s)) not in live_hp_set:
+                        new_conf = "Manual-Review (QoD: 60% [Passive Shodan Cache])"
+                if new_conf != conf_cur:
+                    conn.execute("UPDATE findings SET confidence = ? WHERE id = ?", (new_conf, fid))
+                if tl.startswith("cleartext legacy service exposed (ftp") and str(r["severity"] or "") == "High":
+                    conn.execute("UPDATE findings SET severity = 'Medium', cvss_score = 5.3, confidence = 'High (QoD: 90%)' WHERE id = ?", (fid,))
+                if "dom xss sinks identified across" in tl and "vendor-" in ev_l:
+                    parts_dom = [p.strip() for p in evid.split(":", 1)[-1].split("|") if p.strip() and not p.strip().lower().startswith(("vendor-", "vendor.", "runtime-", "polyfills-"))]
+                    if not parts_dom:
+                        conn.execute("DELETE FROM findings WHERE id = ?", (fid,))
+                        removed_findings += 1
+                        continue
+                    new_t_dom = f"DOM XSS Sinks Identified Across {len(parts_dom)} JS Bundles" if len(parts_dom) > 1 else f"DOM XSS Sink in {parts_dom[0].split(' ')[0]}"
+                    new_ev_dom = f"Topilgan JS paketlar ({len(parts_dom)}): {' | '.join(parts_dom)}"
+                    conn.execute("UPDATE findings SET title = ?, evidence = ? WHERE id = ?", (new_t_dom, new_ev_dom, fid))
+                if ag.startswith(("Agent-1", "Agent-2", "Agent-3", "SPECTRE-Agent", "SPECTRE-ACT_", "SPECTRE-ActiveWeb", "SPECTRE-SchemaIAM", "SPECTRE-TLS-Audit")):
                     new_ag = self.normalize_agent_tag(ag, cat, asset)
                     conn.execute("UPDATE findings SET agent = ? WHERE id = ?", (new_ag, fid))
                     normalized_agents += 1
@@ -683,6 +755,9 @@ class DatabaseManager:
                     sem_k = "laravel_ignition"
                 elif "wordpress rest api user" in tl or a_key.endswith("/wp-json/wp/v2/users"):
                     sem_k = "wp_users_enum"
+                elif "server-timing header" in tl:
+                    sem_k = "server_timing_metrics"
+                    a_key = "project_global"
                 if sem_k and a_key:
                     conf_b = 1 if "[confirmed]" in tl else 0
                     sem_groups.setdefault((a_key, sem_k), []).append((float(r["cvss_score"] or 0.0), conf_b, fid))
@@ -695,7 +770,7 @@ class DatabaseManager:
             tl_rows = conn.execute("SELECT id, agent, tool FROM task_logs WHERE project_id = ?", (project_id,)).fetchall()
             for tr in tl_rows:
                 tag_s = str(tr["agent"] or "")
-                if tag_s.startswith(("Agent-1", "Agent-2", "Agent-3", "SPECTRE-Agent")):
+                if tag_s.startswith(("Agent-1", "Agent-2", "Agent-3", "SPECTRE-Agent", "SPECTRE-ACT_", "SPECTRE-ActiveWeb", "SPECTRE-SchemaIAM", "SPECTRE-TLS-Audit")):
                     conn.execute(
                         "UPDATE task_logs SET agent = ? WHERE id = ?",
                         (self.normalize_agent_tag(tag_s, str(tr["tool"] or "")), int(tr["id"])),
@@ -704,9 +779,18 @@ class DatabaseManager:
             ep_rows = conn.execute("SELECT id, url FROM endpoints WHERE project_id = ?", (project_id,)).fetchall()
             for er in ep_rows:
                 eu = str(er["url"] or "")
-                if "/cdn-cgi/" in eu or "%5c" in eu.lower():
+                if "/cdn-cgi/" in eu or "%5c" in eu.lower() or "{param}{param}" in eu:
                     conn.execute("DELETE FROM endpoints WHERE id = ?", (int(er["id"]),))
                     removed_endpoints += 1
+            seen_welcome_srv: set[str] = set()
+            for hs_r in conn.execute("SELECT id, title, server FROM http_services WHERE project_id = ? ORDER BY id ASC", (project_id,)).fetchall():
+                hs_t = str(hs_r["title"] or "").strip().lower()
+                if hs_t in ("welcome to nginx!", "apache2 ubuntu default page", "apache2 debian default page"):
+                    srv_k = str(hs_r["server"] or "default").lower()
+                    if srv_k in seen_welcome_srv:
+                        conn.execute("DELETE FROM http_services WHERE id = ?", (int(hs_r["id"]),))
+                    else:
+                        seen_welcome_srv.add(srv_k)
             conn.execute("DELETE FROM bug_chains WHERE project_id = ?", (project_id,))
             has_http = conn.execute("SELECT 1 FROM http_services WHERE project_id = ? LIMIT 1", (project_id,)).fetchone() is not None
         return {

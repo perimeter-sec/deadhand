@@ -111,14 +111,13 @@ func dialExplicitOrGlobalProxyTcpGo(addr string, proxyOverride string, dur time.
 		return nil, errors.New("invalid socket proxy url")
 	}
 	sch := strings.ToLower(pu.Scheme)
-	pHost := pu.Host
-	if !strings.Contains(pHost, ":") {
-		if sch == "https" {
-			pHost = net.JoinHostPort(pHost, "443")
-		} else {
-			pHost = net.JoinHostPort(pHost, "1080")
-		}
+	defProxyPort := "1080"
+	if sch == "https" {
+		defProxyPort = "443"
+	} else if sch == "http" {
+		defProxyPort = "80"
 	}
+	pHost := ensureHostPortGo(pu.Host, defProxyPort)
 	rawConn, err := (&net.Dialer{Timeout: dur}).Dial("tcp", pHost)
 	if err != nil {
 		return nil, err

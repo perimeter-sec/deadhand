@@ -1119,6 +1119,34 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
             for tok in re.findall(r"[A-Za-z0-9_\-]{20,}", str(ex_f.get("evidence", ""))):
                 seen_secret_vals.add(tok[:48])
 
+    import hashlib as _hl_sec
+    cache_url_map: dict[str, str] = {}
+    for jr in bundle.get("js_assets", []):
+        ju = str(jr.get("js_url") or "").strip()
+        if ju:
+            h20 = _hl_sec.sha256(ju.encode("utf-8", errors="ignore")).hexdigest()[:20]
+            cache_url_map[f"u_{h20}.js"] = ju
+            cache_url_map[f"u_{h20}.cache"] = ju
+            cache_url_map[h20[:10]] = ju
+    for ep_r in bundle.get("endpoints", []):
+        eu = str(ep_r.get("url") or "").strip()
+        if eu:
+            eh20 = _hl_sec.sha256(eu.encode("utf-8", errors="ignore")).hexdigest()[:20]
+            cache_url_map.setdefault(f"u_{eh20}.js", eu)
+            cache_url_map.setdefault(f"u_{eh20}.cache", eu)
+
+    def _resolve_secret_asset_path(raw_f: str, fallback_dir: str) -> str:
+        bfn = os.path.basename(raw_f) if raw_f else ""
+        if bfn:
+            mapped = cache_url_map.get(bfn) or (cache_url_map.get(bfn[:10]) if re.match(r"^[0-9a-f]{10}_", bfn) else "")
+            if mapped:
+                return mapped
+        if "spectre_js_cache" in (raw_f or "") or "spectre_js_cache" in (fallback_dir or "") or (
+            bfn and (bfn.endswith(".cache") or re.match(r"^u_[0-9a-f]{16,}\.", bfn) or re.match(r"^[0-9a-f]{10}_", bfn))
+        ):
+            return f"https://{primary_host}"
+        return raw_f or fallback_dir
+
     for scan_dir in scan_dirs:
         safe_dir = shlex.quote(scan_dir)
         if "trufflehog" in active_ids and agent._find_binary("trufflehog"):
@@ -1133,14 +1161,17 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                         if not det or not raw_s or raw_s[:48] in seen_secret_vals:
                             continue
                         seen_secret_vals.add(raw_s[:48])
+                        th_fs = (((tobj.get("SourceMetadata") or {}).get("Data") or {}).get("Filesystem") or {})
+                        th_file = str(th_fs.get("file") or "") if isinstance(th_fs, dict) else ""
+                        th_asset = _resolve_secret_asset_path(th_file, scan_dir)
                         th_title = f"[CONFIRMED] TruffleHog Verified Secret: {det}" if is_verified_th else f"TruffleHog Candidate Secret Pattern: {det}"
                         th_sev = "Critical" if is_verified_th else "High"
                         th_cvss = 9.1 if is_verified_th else 7.5
                         th_conf = "Confirmed-PoC (QoD: 99%)" if is_verified_th else "High (QoD: 85%)"
                         agent.db.upsert_finding(
-                            project_id, "SPECTRE-Recon", th_title,
+                            project_id, "SPECTRE-SAST", th_title,
                             "Cryptographic / Secret Exposure", th_sev, th_cvss, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-                            "CWE-798", "A07:2021 - Identification and Authentication Failures", scan_dir,
+                            "CWE-798", "A07:2021 - Identification and Authentication Failures", th_asset,
                             f"Detector: {det} | Verified: {is_verified_th} | Sample: {raw_s[:20]}...",
                             "TruffleHog tomonidan kodda maxfiy kalit aniqlandi.",
                             "Kalitni darhol revoke qiling va Secret Manager ga o'tkazing.", confidence=th_conf
@@ -1165,11 +1196,13 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                 gl_rows = []
             if gl_rows:
                 try:
+                    pub_captcha_re = re.compile(r"^6L[A-Za-z0-9_-]{38}$|^0x4AAAA[A-Za-z0-9_-]{16,}$")
                     for gitem in gl_rows[:20]:
                         rule_id = str(gitem.get("RuleID") or "Hardcoded-Secret")
                         raw_file = str(gitem.get("File") or scan_dir)
                         base_fn = os.path.basename(raw_file) or scan_dir
                         match_s = str(gitem.get("Match") or "")
+                        match_low = match_s.lower()
                         sec_val = str(gitem.get("Secret") or match_s).strip()
                         if base_fn.startswith("u_") and base_fn.endswith(".cache") and os.path.isfile(raw_file):
                             try:
@@ -1179,7 +1212,10 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                             low_doc = raw_doc[:2048].lstrip().lower()
                             if low_doc.startswith(("<!doctype html", "<html")) or "data-cf-beacon" in raw_doc or "cloudflareinsights.com" in raw_doc:
                                 continue
-                        if any(fp_tok in match_s.lower() for fp_tok in ("data-cf-beacon", "cloudflareinsights", "sentry_key", "gtag")):
+                        if any(
+                            fp_tok in match_low
+                            for fp_tok in ("data-cf-beacon", "cloudflareinsights", "sentry_key", "gtag", "sitekey", "site_key", "recaptcha", "hcaptcha", "turnstile", "publickey", "public_key")
+                        ) or pub_captcha_re.match(sec_val):
                             continue
                         from core.native_bridge import fast_is_authentic_secret
                         if rule_id == "generic-api-key" and not fast_is_authentic_secret(sec_val):
@@ -1188,13 +1224,15 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                             continue
                         if sec_val:
                             seen_secret_vals.add(sec_val[:48])
-                        f_path = f"https://{primary_host}" if (base_fn.endswith(".cache") or re.match(r"^[0-9a-f]{10}_", base_fn)) else base_fn
+                        mapped_u = cache_url_map.get(base_fn) or (cache_url_map.get(base_fn[:10]) if re.match(r"^[0-9a-f]{10}_", base_fn) else "")
+                        is_tmp_cache_fn = bool(base_fn.endswith(".cache") or re.match(r"^u_[0-9a-f]{16,}\.", base_fn) or re.match(r"^[0-9a-f]{10}_", base_fn))
+                        f_path = mapped_u or (f"https://{primary_host}" if is_tmp_cache_fn else base_fn)
                         agent.db.upsert_finding(
                             project_id, "SPECTRE-SAST", f"[CONFIRMED] Gitleaks Secret Leak ({rule_id})",
                             "Cryptographic / Secret Exposure", "High", 8.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
                             "CWE-798", "A07:2021 - Identification and Authentication Failures", f_path,
                             f"Rule: {rule_id} | Match: {str(gitem.get('Match', ''))[:90]}",
-                            "Gitleaks tomonidan manba kodida hardcoded kalit aniqlandi.", "Kalitni koddan o'chiring va yangilang.", confidence="Confirmed-PoC"
+                            "Gitleaks tomonidan manba kodida hardcoded kalit aniqlandi.", "Kalitni koddan o'chiring va yangilang.", confidence="Confirmed-PoC (QoD: 95%)"
                         )
                 except Exception:
                     pass

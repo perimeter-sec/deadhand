@@ -4,10 +4,12 @@ SPECTRE — IAM/OIDC Discovery, OpenAPI Schema Synthesis & DOM Clustering
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import pathlib
 import re
+import threading
 import urllib.parse
 from typing import Any
 from core.http_engine import fetch_cached_text
@@ -409,28 +411,36 @@ def mine_i18n_translation_dictionaries(db, session, project_id: int, base_url: s
     priv_keywords = ("admin", "moderator", "super", "role", "permission", "delete", "approve", "reject", "export", "internal", "secret", "audit", "config")
     discovered_keys: set[str] = set()
 
-    def _walk_keys(obj: Any, prefix: str = ""):
-        if isinstance(obj, dict):
-            for k, v in obj.items():
-                full_k = f"{prefix}.{k}" if prefix else str(k)
-                if any(pk in full_k.lower() for pk in priv_keywords):
-                    discovered_keys.add(full_k)
-                _walk_keys(v, full_k)
+    i18n_lock = threading.Lock()
 
-    for ipath in i18n_paths:
+    def _probe_i18n_path(ipath: str):
         u = urllib.parse.urljoin(base_url, ipath)
         try:
-            r = session.get(u, timeout=4.5, verify=False, allow_redirects=False)
+            r = session.get(u, timeout=3.2, verify=False, allow_redirects=False)
             if r.status_code == 200 and r.text.lstrip().startswith("{"):
                 data = r.json()
-                _walk_keys(data)
-                if discovered_keys:
-                    k_list = sorted(discovered_keys)
+                local_keys: set[str] = set()
+                def _walk_local(obj: Any, prefix: str = ""):
+                    if isinstance(obj, dict):
+                        for k, v in obj.items():
+                            full_k = f"{prefix}.{k}" if prefix else str(k)
+                            if any(pk in full_k.lower() for pk in priv_keywords):
+                                local_keys.add(full_k)
+                            _walk_local(v, full_k)
+                _walk_local(data)
+                if local_keys:
+                    with i18n_lock:
+                        discovered_keys.update(local_keys)
+                    k_list = sorted(local_keys)
                     db.log_task(project_id, "SPECTRE-Intel", "i18n_capabilities", "COMPLETED", u, f"Privileged i18n Keys ({len(k_list)}): {', '.join(k_list[:15])}")
                     log_fn(f"  [i18n-MINER] {u} -> {len(k_list)} ta ichki funksiya/rol kaliti topildi!")
-                    break
         except Exception:
             pass
+
+    ex_i18n = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+    futs_i18n = [ex_i18n.submit(_probe_i18n_path, ip) for ip in i18n_paths]
+    concurrent.futures.wait(futs_i18n, timeout=6.0)
+    ex_i18n.shutdown(wait=False, cancel_futures=True)
     return sorted(discovered_keys)
 
 
@@ -653,7 +663,7 @@ def run_schema_iam_suite(agent, project_id: int, apex_domain: str, base_url: str
     if "sister_domains" not in proj_done:
         proj_done.add("sister_domains")
         run_plugin_safely(db, project_id, "si_sister_domains", discover_related_sister_domains, db, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_END)
-    db.log_task(project_id, "SPECTRE-SchemaIAM", "schema_iam_suite", "COMPLETED", f"schema_suite {base_url}", f"Executed 8 schema/IAM modules on {base_url}")
+    db.log_task(project_id, "SPECTRE-Schema", "schema_iam_suite", "COMPLETED", f"schema_suite {base_url}", f"Executed 8 schema/IAM modules on {base_url}")
 
 
 

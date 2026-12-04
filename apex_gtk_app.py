@@ -16,6 +16,9 @@ if sys.argv and sys.argv[0] != "-c" and any("/snap/" in os.environ.get(k, "") fo
     os.environ["XDG_DATA_DIRS"] = "/usr/local/share:/usr/share:/var/lib/snapd/desktop"
     os.execv(sys.executable, [sys.executable] + sys.argv)
 
+os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+os.environ.setdefault("WEBKIT_DISABLE_COMPOSITING_MODE", "1")
+
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
@@ -56,7 +59,6 @@ class ApexNativeWindow(Gtk.Window):
         super().__init__(title="SPECTRE Recon & Attack Surface Studio v10.1.0")
         self.set_default_size(1400, 840)
         self.maximize()
-        self.set_wmclass("spectre-recon", "spectre-recon")
         icon_path = BASE_DIR / "ui" / "apex-icon.svg"
         if icon_path.exists():
             try:
@@ -88,6 +90,9 @@ class ApexNativeWindow(Gtk.Window):
         self._last_data_sig = None
         self._ui_ready = False
         self._pending_js: list[tuple[str, object]] = []
+        self._log_lock = threading.Lock()
+        self._log_queue: list[str] = []
+        self._bundle_loading = False
         self._profile_id = "external_easm"
         self._recon_mode = "full"
         self._auth_a = ""
@@ -102,6 +107,7 @@ class ApexNativeWindow(Gtk.Window):
         self.refresh_projects()
         self.refresh_tools()
         self.log_msg("[SPECTRE v10.1.0 Workstation] Polyglot Rust + Go + C++17 Native Systems (>73% Native Code, ABI 1000, Live Proxy :8088) initialized.")
+        GLib.timeout_add(220, self._flush_log_queue)
         GLib.timeout_add(2500, self._periodic_refresh)
 
     def _js_emit(self, event_name: str, payload: object):
@@ -136,6 +142,12 @@ class ApexNativeWindow(Gtk.Window):
             ws.set_property("enable-javascript", True)
             ws.set_property("enable-webgl", False)
             ws.set_property("enable-media-stream", False)
+            if hasattr(WebKit2, "HardwareAccelerationPolicy") and hasattr(ws, "set_hardware_acceleration_policy"):
+                try:
+                    ws.set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.NEVER)
+                except Exception:
+                    pass
+            self.webview.connect("web-process-terminated", self._on_web_process_terminated)
             self.webview.set_background_color(Gdk.RGBA(0.035, 0.035, 0.043, 1.0))
             self.webview.set_hexpand(True)
             self.webview.set_vexpand(True)
@@ -143,6 +155,12 @@ class ApexNativeWindow(Gtk.Window):
             self.webview.load_html(STUDIO_HTML_PATH.read_text(encoding="utf-8"), STUDIO_HTML_PATH.parent.as_uri() + "/")
             return
         self.add(Gtk.Label(label="gir1.2-webkit2-4.1 required for SPECTRE Studio UI"))
+
+    def _on_web_process_terminated(self, _webview, _reason):
+        self._ui_ready = False
+        self._last_data_sig = None
+        if self.webview is not None and STUDIO_HTML_PATH.is_file():
+            GLib.timeout_add(150, lambda: (self.webview.load_html(STUDIO_HTML_PATH.read_text(encoding="utf-8"), STUDIO_HTML_PATH.parent.as_uri() + "/"), False)[1])
 
     def _on_webkit_ipc(self, _ucm, js_res):
         try:
@@ -266,8 +284,22 @@ class ApexNativeWindow(Gtk.Window):
     def log_msg(self, msg: str):
         import time as _time
         clean_m = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]", "", str(msg or "")).replace("  ", " ").strip()
+        if not clean_m:
+            return
         ts_prefix = "" if clean_m.startswith("[") and ":" in clean_m[:10] else f"[{_time.strftime('%H:%M:%S')}] "
-        self._js_emit("log", {"line": f"{ts_prefix}{clean_m}"})
+        with self._log_lock:
+            self._log_queue.append(f"{ts_prefix}{clean_m}"[:320])
+            if len(self._log_queue) > 250:
+                self._log_queue = self._log_queue[-250:]
+
+    def _flush_log_queue(self):
+        with self._log_lock:
+            if not self._log_queue:
+                return True
+            batch = self._log_queue[:80]
+            self._log_queue = self._log_queue[80:]
+        self._js_emit("logs", {"lines": batch})
+        return True
 
 
     def refresh_projects(self):
@@ -361,32 +393,62 @@ class ApexNativeWindow(Gtk.Window):
         if not self.current_project_id:
             self._js_emit("bundle", {"domains": [], "ports": [], "http_services": [], "endpoints": [], "js_assets": [], "findings": [], "bug_chains": []})
             return
-        b = self.db.get_project_bundle(self.current_project_id)
-        doms = b.get("domains", [])
-        ports = b.get("ports", [])
-        https = b.get("http_services", [])
-        eps = b.get("endpoints", [])
-        js_list = b.get("js_assets", [])
-        finds = b.get("findings", [])
-        chains = b.get("bug_chains", [])
-        fp_cnt = sum(1 for f in finds if f.get("triage_status") == "False-Positive")
-        sig = (self.current_project_id, len(doms), len(ports), len(https), len(eps), len(js_list), len(finds), fp_cnt, len(chains))
-        if preserve_if_unchanged and sig == self._last_data_sig:
+        if preserve_if_unchanged and self._bundle_loading:
             return
-        self._last_data_sig = sig
+        pid_req = int(self.current_project_id)
+        self._bundle_loading = True
 
-        from core.compliance_exporter import build_compliance_matrix, map_finding_compliance_controls
-        from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
-        b["posture_score"] = build_compliance_matrix(b).get("posture_score", 100)
-        for f in finds[:250]:
+        def _bundle_worker():
             try:
-                cc = map_finding_compliance_controls(f)
-                f["reproducer"] = build_safe_reproducer(f)
-                f["patch_snippet"] = build_fix_patch_snippet(f)
-                f["compliance_line"] = f"{cc.get('mitre_attack_v15', '-')} | {cc.get('nist_csf_2', '-')} | {cc.get('soc2_tsc', '-')}"
-            except Exception:
-                pass
-        self._js_emit("bundle", b)
+                b = self.db.get_project_bundle(pid_req)
+                doms = b.get("domains", [])
+                ports = b.get("ports", [])
+                https = b.get("http_services", [])
+                eps = b.get("endpoints", [])
+                js_list = b.get("js_assets", [])
+                finds = b.get("findings", [])
+                chains = b.get("bug_chains", [])
+                fp_cnt = sum(1 for f in finds if f.get("triage_status") == "False-Positive")
+                sig = (pid_req, len(doms), len(ports), len(https), len(eps), len(js_list), len(finds), fp_cnt, len(chains))
+                if preserve_if_unchanged and sig == self._last_data_sig:
+                    return
+                self._last_data_sig = sig
+                from core.compliance_exporter import build_compliance_matrix, map_finding_compliance_controls
+                from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+                posture_sc = build_compliance_matrix(b).get("posture_score", 100)
+                slim_https = [
+                    {
+                        "id": s.get("id"), "url": s.get("url"), "status_code": s.get("status_code"),
+                        "title": s.get("title"), "server": s.get("server"), "tech_stack": s.get("tech_stack"),
+                        "content_length": s.get("content_length"), "waf": s.get("waf"), "priority_score": s.get("priority_score"),
+                    }
+                    for s in https[:500]
+                ]
+                slim_js = [{"id": j.get("id"), "js_url": j.get("js_url")} for j in js_list[:400]]
+                for f in finds[:250]:
+                    try:
+                        cc = map_finding_compliance_controls(f)
+                        f["reproducer"] = build_safe_reproducer(f)
+                        f["patch_snippet"] = build_fix_patch_snippet(f)
+                        f["compliance_line"] = f"{cc.get('mitre_attack_v15', '-')} | {cc.get('nist_csf_2', '-')} | {cc.get('soc2_tsc', '-')}"
+                    except Exception:
+                        pass
+                if self.current_project_id == pid_req:
+                    self._js_emit("bundle", {
+                        "project": b.get("project"),
+                        "domains": doms[:600],
+                        "ports": ports[:500],
+                        "http_services": slim_https,
+                        "endpoints": eps[:1200],
+                        "js_assets": slim_js,
+                        "findings": finds[:350],
+                        "bug_chains": chains[:100],
+                        "posture_score": posture_sc,
+                    })
+            finally:
+                self._bundle_loading = False
+
+        threading.Thread(target=_bundle_worker, daemon=True).start()
 
 
 

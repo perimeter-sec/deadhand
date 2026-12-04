@@ -171,7 +171,7 @@ pub fn is_authentic_secret_token(raw_val: &[u8]) -> bool {
             return false;
         }
     }
-    // Reject standard RFC-4122 UUIDs (`8-4-4-4-12` hex) when matched as generic tokens
+    // Reject standard RFC-4122 UUIDs (`8-4-4-4-12` hex) and public CAPTCHA widget siteKeys
     if n == 36 {
         let b = low.as_bytes();
         if b[8] == b'-' && b[13] == b'-' && b[18] == b'-' && b[23] == b'-'
@@ -179,6 +179,11 @@ pub fn is_authentic_secret_token(raw_val: &[u8]) -> bool {
         {
             return false;
         }
+    }
+    if (n == 40 && s.starts_with("6L") && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+        || (n >= 22 && s.starts_with("0x4AAAA"))
+    {
+        return false;
     }
     // Known structured prefixes (`AKIA`, `AIza`, `ghp_`, `sk_live_`, `:AA`, `.ingest.sentry.io`)
     let has_strict_prefix = s.starts_with("AKIA")

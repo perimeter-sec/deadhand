@@ -21,6 +21,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 type WebBfsCrawlRequest struct {
@@ -237,6 +238,17 @@ func dualBaselineThresholdWebBfsGo(baseLen int, baseJitter int) int {
 	return thr
 }
 
+func truncateValidUTF8Go(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 func extractTitleWebBfsGo(body []byte) string {
 	lim := len(body)
 	if lim > 32768 {
@@ -245,10 +257,7 @@ func extractTitleWebBfsGo(body []byte) string {
 	m := reWebTitleGo.FindSubmatch(body[:lim])
 	if len(m) >= 2 {
 		t := strings.TrimSpace(string(m[1]))
-		if len(t) > 120 {
-			t = t[:120]
-		}
-		return t
+		return truncateValidUTF8Go(t, 120)
 	}
 	return ""
 }

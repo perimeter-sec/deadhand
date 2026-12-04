@@ -293,6 +293,12 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "# Memcached: -U 0 -l 127.0.0.1\n"
             "# NTP ntp.conf: disable monitor\nrestrict default kod nomodify notrap nopeer noquery"
         )
+    if "cleartext legacy service" in title or "ftp" in title or "telnet" in title:
+        return (
+            "# Disable Legacy Cleartext FTP/Telnet & Enforce SFTP (SSH Subsystem):\n"
+            "sudo systemctl disable --now vsftpd proftpd inetd.socket 2>/dev/null || true\n"
+            "sudo ufw deny 21/tcp && sudo ufw deny 23/tcp"
+        )
     if cwe in ("CWE-319", "CWE-326", "CWE-327", "CWE-295", "CWE-522") or "tls" in title:
         return (
             "ssl_protocols TLSv1.2 TLSv1.3;\n"

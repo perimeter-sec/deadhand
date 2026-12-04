@@ -32,7 +32,7 @@ public:
         }
         const auto dur = std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 1000);
         const bool ok = cv_.wait_for(lk, dur, [&] { return gen_ != my_gen; });
-        if (!ok && waiting_ > 0) {
+        if (!ok && gen_ == my_gen && waiting_ > 0) {
             --waiting_;
         }
         return ok;

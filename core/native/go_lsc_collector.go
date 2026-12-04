@@ -4,11 +4,14 @@ package main
 
 import (
 	"bufio"
+	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 type LocalLscSnapshot struct {
@@ -31,12 +34,11 @@ func readSmallTextGo(path string, maxBytes int64) string {
 		return ""
 	}
 	defer f.Close()
-	buf := make([]byte, maxBytes)
-	n, _ := f.Read(buf)
-	if n <= 0 {
+	data, rErr := io.ReadAll(io.LimitReader(f, maxBytes))
+	if rErr != nil || len(data) == 0 {
 		return ""
 	}
-	return string(buf[:n])
+	return string(data)
 }
 
 func parseDpkgStatusFileGo(statusPath string, maxPkgs int) []string {
@@ -135,7 +137,9 @@ func readContainedTextGo(absRoot string, path string, maxBytes int64) string {
 func collectRpmHostFallbackGo(maxPkgs int) []string {
 	for _, bin := range []string{"/usr/bin/rpm", "/bin/rpm"} {
 		if st, err := os.Stat(bin); err == nil && !st.IsDir() {
-			out, cErr := exec.Command(bin, "-qa", "--qf", "%{NAME} %{VERSION}-%{RELEASE}\n").Output()
+			ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			out, cErr := exec.CommandContext(ctx, bin, "-qa", "--qf", "%{NAME} %{VERSION}-%{RELEASE}\n").Output()
+			cancel()
 			if cErr == nil && len(out) > 0 {
 				var res []string
 				for _, ln := range strings.Split(string(out), "\n") {

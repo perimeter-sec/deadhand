@@ -259,6 +259,18 @@ func formatHeaderPreviewGo(h http.Header, skipHost bool) string {
 	return sb.String()
 }
 
+func ensureHostPortGo(rawHost string, defaultPort string) string {
+	t := strings.TrimSpace(rawHost)
+	if t == "" {
+		return ""
+	}
+	if _, _, err := net.SplitHostPort(t); err == nil {
+		return t
+	}
+	clean := strings.Trim(t, "[]")
+	return net.JoinHostPort(clean, defaultPort)
+}
+
 func (p *liveProxyServer) isBlockedTarget(hostPort string) bool {
 	h, port, err := net.SplitHostPort(hostPort)
 	if err != nil {
@@ -346,10 +358,7 @@ func (p *liveProxyServer) roundTripAndCapture(req *http.Request, schemeOverride 
 	if outURL.Scheme == "https" {
 		defPort = "443"
 	}
-	hpCheck := outURL.Host
-	if !strings.Contains(hpCheck, ":") {
-		hpCheck = net.JoinHostPort(hpCheck, defPort)
-	}
+	hpCheck := ensureHostPortGo(outURL.Host, defPort)
 	if p.isBlockedTarget(hpCheck) {
 		return nil, errors.New("proxy target blocked by loopback/metadata guard")
 	}
@@ -408,11 +417,8 @@ func (p *liveProxyServer) roundTripAndCapture(req *http.Request, schemeOverride 
 
 	ct := resp.Header.Get("Content-Type")
 	if !isNoisyBinaryAssetGo(&outURL, ct) {
-		prevLim := len(respBytes)
-		if prevLim > 6144 {
-			prevLim = 6144
-		}
-		respFull := fmt.Sprintf("HTTP/1.1 %s\n%s\n\n%s", resp.Status, formatHeaderPreviewGo(resp.Header, false), string(respBytes[:prevLim]))
+		prevStr := truncateValidUTF8Go(string(respBytes), 6144)
+		respFull := fmt.Sprintf("HTTP/1.1 %s\n%s\n\n%s", resp.Status, formatHeaderPreviewGo(resp.Header, false), prevStr)
 		p.emit(ProxyCaptureEvent{
 			Type:        "proxy_entry",
 			Seq:         p.seq.Add(1),
@@ -433,10 +439,7 @@ func (p *liveProxyServer) roundTripAndCapture(req *http.Request, schemeOverride 
 	return resp, nil
 }
 func (p *liveProxyServer) handleConnect(w http.ResponseWriter, r *http.Request) {
-	target := r.Host
-	if !strings.Contains(target, ":") {
-		target = net.JoinHostPort(target, "443")
-	}
+	target := ensureHostPortGo(r.Host, "443")
 	if p.isBlockedTarget(target) {
 		http.Error(w, "Blocked by SPECTRE Loopback/Metadata Guard", http.StatusForbidden)
 		return

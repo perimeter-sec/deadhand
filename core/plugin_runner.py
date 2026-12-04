@@ -219,6 +219,11 @@ def run_plugin_safely(
 
     t0 = time.monotonic()
     fn_label = str(getattr(fn, "__name__", "") or repr(fn))
+    canon_agent = (
+        "SPECTRE-Recon"
+        if plugin_name.startswith("r1_")
+        else ("SPECTRE-Socket-NVT" if "socket" in plugin_name else "SPECTRE-Web")
+    )
     try:
         if kb is not None:
             with kb._lock:
@@ -228,7 +233,7 @@ def run_plugin_safely(
         if elapsed_ms >= 500:
             db.log_task(
                 project_id,
-                f"SPECTRE-{phase}",
+                canon_agent,
                 plugin_name,
                 "COMPLETED",
                 fn_label,
@@ -242,7 +247,7 @@ def run_plugin_safely(
         try:
             db.log_task(
                 project_id,
-                f"SPECTRE-{phase}",
+                canon_agent,
                 plugin_name,
                 "PLUGIN_ERROR",
                 fn_label,

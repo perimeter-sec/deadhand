@@ -71,6 +71,14 @@ pub fn is_vendor_js_asset(js_url: &str) -> bool {
     let low = js_url.to_ascii_lowercase();
     let path_part = low.split('?').next().unwrap_or(&low);
     let fname = path_part.rsplit('/').next().unwrap_or(path_part);
+    for pref in [
+        "vendor-", "vendor.", "vendors-", "vendors.", "chunk-vendors",
+        "runtime-", "runtime.", "polyfills-", "polyfills.",
+    ] {
+        if fname.starts_with(pref) {
+            return true;
+        }
+    }
     if path_part.contains("/_next/static/chunks/") {
         for pref in ["framework-", "framework.", "main-", "main.", "webpack-", "webpack.", "polyfills-", "polyfills."] {
             if fname.starts_with(pref) {
@@ -164,6 +172,9 @@ fn classify_chunk_or_route(
         .trim()
         .trim_end_matches(|c: char| matches!(c, ',' | ';' | ')' | '\'' | '"' | '`'));
     if trimmed.len() < 3 || trimmed.len() > 260 || trimmed.chars().any(|c| c.is_whitespace()) {
+        return;
+    }
+    if trimmed.contains("{param}{param}") || trimmed == "/{param}" || trimmed == "/{param}/" {
         return;
     }
     let low = trimmed.to_ascii_lowercase();

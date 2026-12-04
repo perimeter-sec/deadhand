@@ -72,7 +72,10 @@ def audit_dockerfile_text(content: str) -> list[tuple[str, str, float, str, str]
             if m_as:
                 stage_aliases.add(m_as.group(1).lower())
 
-    joined_content = re.sub(r"\\\r?\n\s*", " ", content or "")
+    uncommented = "\n".join(
+        ln for ln in (content or "").splitlines() if not ln.lstrip().startswith("#")
+    )
+    joined_content = re.sub(r"\\\r?\n\s*", " ", uncommented)
     joined_lines = [ln.strip() for ln in joined_content.splitlines() if ln.strip() and not ln.strip().startswith("#")]
     for ln in joined_lines:
         if ln.upper().startswith("RUN ") and re.search(r"(?i)\b(?:curl|wget)\b[^|\n]*\|\s*(?:ba|z)?sh\b", ln):

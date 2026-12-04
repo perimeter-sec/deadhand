@@ -163,6 +163,8 @@ class TriageAndChainSuperAgent:
                     g["weak_cookies"].append(ck_n)
 
         for pt in ports:
+            if str(pt.get("source") or "").strip().lower() == "shodan_internetdb":
+                continue
             raw_pt_h = (pt.get("host") or pt.get("ip") or "").strip().lower()
             pt_ip = str(pt.get("ip") or "").strip()
             if raw_pt_h in parking_hosts or pt_ip in parking_ips:

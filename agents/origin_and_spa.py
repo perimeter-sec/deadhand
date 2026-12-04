@@ -63,6 +63,29 @@ def unmask_cloudflare_origin_ips(db, session: requests.Session, project_id: int,
     if not domains:
         return
 
+    cdn_keywords = (
+        "cloudflare", "akamai", "fastly", "cloudfront", "incapsula", "imperva",
+        "ddos-guard", "servicepipe", "stormwall", "variti", "gcore", "sucuri", "qrator",
+    )
+    svc_by_host = {
+        (urllib.parse.urlparse(s.get("url", "")).hostname or "").lower(): s
+        for s in bundle.get("http_services", [])
+    }
+    primary_direct_ips = {
+        d.get("ip", "") for d in domains
+        if d.get("domain") in (primary_host, apex_domain, f"www.{apex_domain}") and d.get("ip")
+    }
+    primary_is_behind_cdn = any(
+        any(
+            k in (str(d.get("cdn_waf", "")) + " " + str((svc_by_host.get(str(d.get("domain", "")).lower()) or {}).get("waf", ""))).lower()
+            for k in cdn_keywords
+        )
+        for d in domains
+        if d.get("domain") in (primary_host, apex_domain, f"www.{apex_domain}")
+    )
+    if not primary_is_behind_cdn:
+        return
+
     log_fn(f"[SPECTRE Origin IP Unmasker] {primary_host} uchun True TLS SNI + Host Injection orqali Origin IP tekshirilmoqda...")
 
     base_title = ""
@@ -87,28 +110,6 @@ def unmask_cloudflare_origin_ips(db, session: requests.Session, project_id: int,
         return
 
     candidate_ips = set()
-    cdn_keywords = (
-        "cloudflare", "akamai", "fastly", "cloudfront", "incapsula", "imperva",
-        "ddos-guard", "servicepipe", "stormwall", "variti", "gcore", "sucuri", "qrator",
-    )
-    svc_by_host = {
-        (urllib.parse.urlparse(s.get("url", "")).hostname or "").lower(): s
-        for s in bundle.get("http_services", [])
-    }
-    primary_direct_ips = {
-        d.get("ip", "") for d in domains
-        if d.get("domain") in (primary_host, apex_domain, f"www.{apex_domain}") and d.get("ip")
-    }
-    primary_is_behind_cdn = any(
-        any(
-            k in (str(d.get("cdn_waf", "")) + " " + str((svc_by_host.get(str(d.get("domain", "")).lower()) or {}).get("waf", ""))).lower()
-            for k in cdn_keywords
-        )
-        for d in domains
-        if d.get("domain") in (primary_host, apex_domain, f"www.{apex_domain}")
-    )
-    if not primary_is_behind_cdn:
-        return
 
     for d in domains:
         ip = d.get("ip", "")
