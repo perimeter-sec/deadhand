@@ -200,6 +200,10 @@ pub fn is_authentic_secret_token(raw_val: &[u8]) -> bool {
         || s.contains(":AA")
         || low.contains(".ingest.sentry.io/");
 
+    if !has_strict_prefix && matches!(n, 32 | 40 | 64 | 128) && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return false;
+    }
+
     let mut counts = [0u32; 256];
     let (mut has_up, mut has_lo, mut has_dg) = (false, false, false);
     for &b in s.as_bytes() {
@@ -409,6 +413,26 @@ pub fn refute_triage_seven_gates_json(tsv_finding: &str) -> String {
     if (!cwe_up.starts_with("CWE-") && !cwe_up.starts_with("CVE-")) || remediation.len() < 8 {
         return "{\"verdict\":\"REFUTED_FALSE_POSITIVE\",\"adjusted_qod\":30,\"gates_passed\":4,\"reason\":\"G5_MISSING_CWE_OR_REMEDIATION\"}".to_string();
     }
+    if cwe_up == "CWE-798" {
+        if ["sitekey", "site_key", "recaptcha", "hcaptcha", "turnstile", "data-cf-beacon"]
+            .iter()
+            .any(|w| ev_l.contains(w))
+        {
+            return "{\"verdict\":\"REFUTED_FALSE_POSITIVE\",\"adjusted_qod\":0,\"gates_passed\":5,\"reason\":\"G5_PUBLIC_WIDGET_SITEKEY\"}".to_string();
+        }
+        if ev_l.contains("generic-api-key") {
+            let tail = if let Some((_, rhs)) = evidence.split_once("Match:") { rhs } else { evidence };
+            for seg in tail.split(['"', '\'']) {
+                let tok = seg.trim().trim_end_matches("...");
+                if (matches!(tok.len(), 32 | 40 | 64 | 128) && tok.bytes().all(|b| b.is_ascii_hexdigit()))
+                    || (tok.len() >= 20 && tok.starts_with("6L") && tok.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+                    || tok.starts_with("0x4AAAA")
+                {
+                    return "{\"verdict\":\"REFUTED_FALSE_POSITIVE\",\"adjusted_qod\":0,\"gates_passed\":5,\"reason\":\"G5_HEX_DIGEST_OR_WIDGET_KEY\"}".to_string();
+                }
+            }
+        }
+    }
     // Gate 6: Distro Backport Guard (Law 10)
     let is_banner_cve = ev_l.contains("banner") && !ev_l.contains("confirmed") && !ev_l.contains("lockfile");
     let has_backport_os = distro_hint.contains("debian")
@@ -580,6 +604,82 @@ pub fn analyze_taint_flow_v2_json(raw_src: &[u8], lang_tag: &[u8]) -> String {
         }
     }
     format!("[{}]", out.join(","))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_refute_triage_hex_digests_and_public_widget_keys() {
+        let md5_tsv = concat!(
+            "High\tCWE-798\thttps://app.example.org/bundle.js\t",
+            "Rule: generic-api-key | Match: \"d41d8cd98f00b204e9800998ecf8427e\"\t",
+            "Rotate credential and move to secret vault.\t90\t"
+        );
+        let r_md5 = refute_triage_seven_gates_json(md5_tsv);
+        assert!(r_md5.contains("REFUTED_FALSE_POSITIVE"));
+
+        let sha256_tsv = concat!(
+            "High\tCWE-798\thttps://app.example.org/vendor.js\t",
+            "Rule: generic-api-key | Match: \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"\t",
+            "Rotate credential and move to secret vault.\t90\t"
+        );
+        let r_sha = refute_triage_seven_gates_json(sha256_tsv);
+        assert!(r_sha.contains("REFUTED_FALSE_POSITIVE"));
+
+        let recap_tsv = concat!(
+            "High\tCWE-798\thttps://app.example.org/login.js\t",
+            "Rule: generic-api-key | siteKey: \"6LftPVYUAAAAAKAudZAR1234567890abcd\"\t",
+            "Rotate credential and move to secret vault.\t90\t"
+        );
+        let r_recap = refute_triage_seven_gates_json(recap_tsv);
+        assert!(r_recap.contains("REFUTED_FALSE_POSITIVE"));
+
+        let real_key_tsv = concat!(
+            "High\tCWE-798\thttps://app.example.org/config.js\t",
+            "Rule: generic-api-key | Match: \"sp_tok_98a7B6C5d4e3F2g1H0j9K8l7M6n5\"\t",
+            "Rotate credential and move to secret vault.\t95\t"
+        );
+        let r_real = refute_triage_seven_gates_json(real_key_tsv);
+        assert!(r_real.contains("\"verdict\":\"VERIFIED\""));
+    }
+
+    #[test]
+    fn test_refute_triage_backport_and_sanitizer_gates() {
+        let san_tsv = concat!(
+            "Medium\tCWE-79\thttps://app.example.org/ui.js\t",
+            "DOMPurify.sanitize(userHtml) assigned to innerHTML\t",
+            "Use contextual output encoding.\t80\t"
+        );
+        assert!(refute_triage_seven_gates_json(san_tsv).contains("G4_SANITIZER_PRESENT"));
+
+        let bp_tsv = concat!(
+            "High\tCVE-2024-6387\thost.example.org:22\t",
+            "SSH Banner: OpenSSH_8.9p1 Ubuntu-3ubuntu0.10\t",
+            "Upgrade openssh-server package.\t80\tubuntu"
+        );
+        assert!(refute_triage_seven_gates_json(bp_tsv).contains("DOWNGRADED_BACKPORT"));
+    }
+
+    #[test]
+    fn test_taint_flow_v2_multiline_and_parameterized_guard() {
+        let vuln_py = b"def query_acct(cursor, request):\n    uid = request.args.get('id')\n    sql = f\"SELECT * FROM accounts WHERE id = {uid}\"\n    cursor.execute(sql)\n";
+        let hits = analyze_taint_flow_v2_json(vuln_py, b"py");
+        assert!(hits.contains("CWE-89"));
+
+        let safe_py = b"def query_safe(cursor, request):\n    uid = int(request.args.get('id'))\n    cursor.execute(\"SELECT * FROM accounts WHERE id = %s\", (uid,))\n";
+        let safe_hits = analyze_taint_flow_v2_json(safe_py, b"py");
+        assert_eq!(safe_hits, "[]");
+    }
+
+    #[test]
+    fn test_attack_graph_crown_jewel_scoring() {
+        let tsv = "auth.corp.example.org\t9.1\t1\t85.0\t1\t1\t0\t1\t0\t0\t1\t9\n";
+        let out = score_attack_graph_json(tsv);
+        assert!(out.contains("\"is_crown_jewel\":true"));
+        assert!(out.contains("\"severity\":\"Critical\""));
+    }
 }
 
 

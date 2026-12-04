@@ -1,9 +1,4 @@
-"""
-SPECTRE Declarative NVT Signature Engine
-========================================
-Executes baseline-calibrated, non-destructive HTTP posture checks defined in
-`config/nvt_catalog.json` with KB technology gating and anti-cardinality grouping.
-"""
+"""SPECTRE Declarative NVT Signature Engine."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -441,7 +436,8 @@ def run_declarative_nvt_catalog(
         c_ln = int(svc.get("content_length") or 0)
         srv_s = f"{svc.get('server', '')} {svc.get('waf', '')}".lower()
         if sc_v == 403 and (
-            (0 < c_ln < 2048 and "cloudflare" in srv_s)
+            (0 < c_ln < 64)
+            or (0 < c_ln < 2048 and "cloudflare" in srv_s)
             or any(bk in t_s for bk in ("attention required", "just a moment", "not your business", "403 forbidden"))
         ):
             continue

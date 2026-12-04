@@ -275,16 +275,25 @@ def build_corporate_org_and_backend_correlation_graph(db, session, project_id: i
     domains = bundle.get("domains", [])
     services = bundle.get("http_services", [])
 
-    # Part A: Multi-Signal Backend Server Correlation (IP + Server + WAF + Status)
-    ip_by_host = {d["domain"]: d.get("ip", "") for d in domains if d.get("ip")}
+    # Part A: Multi-Signal Backend Server Correlation (Direct Origin IP + Server + WAF, excluding CDN Anycast edges per Law 11)
+    cdn_edge_kw = ("cloudflare", "cloudfront", "akamai", "fastly", "imperva", "incapsula", "qrator", "ddos-guard", "sucuri", "gcore")
+    ip_by_host = {
+        d["domain"]: d.get("ip", "")
+        for d in domains
+        if d.get("ip") and not any(ck in str(d.get("cdn_waf") or "").lower() for ck in cdn_edge_kw)
+    }
     backend_groups: dict[str, list[str]] = {}
     for svc in services:
         u = svc.get("url", "")
         h = (urllib.parse.urlparse(u).hostname or "").lower()
         ip_v = ip_by_host.get(h, "")
-        subnet = ".".join(ip_v.split(".")[:3]) + ".0/24" if ip_v.count(".") == 3 else ip_v
+        if not ip_v:
+            continue
         srv = (svc.get("server") or "unknown").lower()
         waf = (svc.get("waf") or "direct").lower()
+        if any(ck in f"{srv} {waf}" for ck in cdn_edge_kw):
+            continue
+        subnet = ".".join(ip_v.split(".")[:3]) + ".0/24" if ip_v.count(".") == 3 else ip_v
         sig = f"{subnet}|{srv}|{waf}"
         if subnet:
             backend_groups.setdefault(sig, []).append(h)

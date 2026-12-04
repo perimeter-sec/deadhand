@@ -492,7 +492,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
             .iter()
             .any(|w| t_low.contains(w));
             if matches!(svc.scode, 301 | 302 | 303 | 307 | 308 | 400 | 404 | 410 | 502 | 503 | 504 | 520..=530)
-                || (svc.scode == 403 && svc.server.to_ascii_lowercase().contains("cloudflare"))
+                || (svc.scode == 403 && (svc.server.to_ascii_lowercase().contains("cloudflare") || t_low.is_empty() || t_low == "403 forbidden"))
             {
                 continue;
             }
@@ -530,15 +530,18 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                 if ANALYTICS_CK_PREFIXES.iter().any(|pref| ck_low.starts_with(pref)) {
                     continue;
                 }
-                let is_csrf = CSRF_CK_TOKENS.iter().any(|ct| ck_low.contains(ct));
+                if CSRF_CK_TOKENS.iter().any(|ct| ck_low.contains(ct)) {
+                    continue;
+                }
                 let httponly = ck.get("httponly").map(|v| v.eq_ignore_ascii_case("true") || v == "1").unwrap_or(false);
                 let secure = ck.get("secure").map(|v| v.eq_ignore_ascii_case("true") || v == "1").unwrap_or(false);
-                let needs_flag = if is_csrf {
-                    is_https && !secure
-                } else {
-                    !httponly || (is_https && !secure)
-                };
+                let needs_flag = !httponly || (is_https && !secure);
                 if needs_flag && seen_ck.insert(ck_name.clone()) {
+                    let rc_msg = match (!httponly, is_https && !secure) {
+                        (true, true) => "Session cookie'da HttpOnly va Secure bayroqlari o'rnatilmagan.",
+                        (true, false) => "Session cookie'da HttpOnly bayrog'i o'rnatilmagan.",
+                        _ => "Session cookie'da Secure bayrog'i o'rnatilmagan (HttpOnly mavjud).",
+                    };
                     findings.push(make_finding_json(
                         "SPECTRE-Web",
                         &format!("Insecure Cookie Flags ({})", ck_name),
@@ -546,7 +549,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N",
                         "CWE-614", "A07:2021 - Identification and Authentication Failures", &svc.url,
                         &format!("Cookie: {}", ck_raw),
-                        "Session cookie'da HttpOnly yoki Secure bayrog'i o'rnatilmagan.",
+                        rc_msg,
                         "Set-Cookie headeriga 'HttpOnly; Secure; SameSite=Strict' atributlarini qo'shing.",
                         QOD_HEADER,
                     ));
@@ -1267,6 +1270,140 @@ pub fn consolidate_js_surface_tsv_json(tsv: &str) -> String {
     }
 
     format!("[{}]", findings.join(","))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn b64u_enc_test(raw: &[u8]) -> String {
+        const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::new();
+        let mut i = 0usize;
+        while i < raw.len() {
+            let b0 = raw[i];
+            let b1 = if i + 1 < raw.len() { raw[i + 1] } else { 0 };
+            let b2 = if i + 2 < raw.len() { raw[i + 2] } else { 0 };
+            out.push(TBL[(b0 >> 2) as usize] as char);
+            out.push(TBL[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+            if i + 1 < raw.len() {
+                out.push(TBL[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
+            }
+            if i + 2 < raw.len() {
+                out.push(TBL[(b2 & 0x3f) as usize] as char);
+            }
+            i += 3;
+        }
+        out
+    }
+
+    #[test]
+    fn test_k8s_pod_server_profile_normalization() {
+        assert_eq!(
+            normalize_server_profile_key("mw-web.eqiad.main-796cdc65f4-ck7zf"),
+            "mw-web.eqiad.main"
+        );
+        assert_eq!(
+            normalize_server_profile_key("mw-web.eqiad.main-975fdd55c-vzwj2"),
+            "mw-web.eqiad.main"
+        );
+        assert_eq!(normalize_server_profile_key("istio-envoy"), "istio-envoy");
+    }
+
+    #[test]
+    fn test_law8_csrf_cookie_exclusion_and_httponly_root_cause() {
+        let cks = concat!(
+            "[{\"name\":\"csrftoken\",\"httponly\":false,\"secure\":false,\"raw\":\"csrftoken=a1; Path=/\"},",
+            "{\"name\":\"PHPSESSID\",\"httponly\":true,\"secure\":false,\"raw\":\"PHPSESSID=s9; Path=/; HttpOnly\"}]"
+        );
+        let row_ok = format!(
+            "HTTP\thttps://portal.example.org\t200\t{}\t{}\t{}\t{}\t{}\t1764547200\t{}",
+            b64u_enc_test(b"istio-envoy"),
+            b64u_enc_test(b"{}"),
+            b64u_enc_test(b"{}"),
+            b64u_enc_test(cks.as_bytes()),
+            b64u_enc_test(b"{}"),
+            b64u_enc_test(b"Portal")
+        );
+        let row_403 = format!(
+            "HTTP\thttps://stub.example.org\t403\t{}\t{}\t{}\t{}\t{}\t1764547200\t{}",
+            b64u_enc_test(b"istio-envoy"),
+            b64u_enc_test(b"{}"),
+            b64u_enc_test(b"{}"),
+            b64u_enc_test(b"[]"),
+            b64u_enc_test(b"{}"),
+            b64u_enc_test(b"")
+        );
+        let out = audit_http_and_tls_posture_tsv_json(&format!("{}\n{}\n", row_ok, row_403));
+        assert!(!out.contains("csrftoken"));
+        assert!(!out.contains("stub.example.org"));
+        assert!(out.contains("Insecure Cookie Flags (PHPSESSID)"));
+        assert!(out.contains("HttpOnly mavjud"));
+    }
+
+    #[test]
+    fn test_vendor_js_sink_suppression() {
+        let js_vendor = format!(
+            "JS\t{}\t{}\t{}",
+            b64u_enc_test(b"https://cdn.example.org/assets/vendor-88a1b2c3.js"),
+            b64u_enc_test(b"[\"innerHTML\"]"),
+            b64u_enc_test(b"[]")
+        );
+        let js_app = format!(
+            "JS\t{}\t{}\t{}",
+            b64u_enc_test(b"https://cdn.example.org/assets/checkout.js"),
+            b64u_enc_test(b"[\"innerHTML\"]"),
+            b64u_enc_test(b"[]")
+        );
+        let res = consolidate_js_surface_tsv_json(&format!("{}\n{}\n", js_vendor, js_app));
+        assert!(!res.contains("vendor-88a1b2c3.js"));
+        assert!(res.contains("DOM XSS Sink in checkout.js"));
+    }
+
+    #[test]
+    fn test_ftp_cleartext_medium_calibration_and_ssh_cluster_grouping() {
+        let ftp_row = format!(
+            "PORT\tmail.example.org\t198.51.100.25\t21\ttcp\t{}\t{}\t{}",
+            b64u_enc_test(b"ftp"),
+            b64u_enc_test(b"vsftpd 3.0.5"),
+            b64u_enc_test(b"220 Welcome")
+        );
+        let ssh1 = format!(
+            "PORT\tnode1.example.org\t198.51.100.31\t22\ttcp\t{}\t{}\t{}",
+            b64u_enc_test(b"ssh"),
+            b64u_enc_test(b"OpenSSH 9.2p1"),
+            b64u_enc_test(b"SSH-2.0-OpenSSH_9.2p1 Debian-2")
+        );
+        let ssh2 = format!(
+            "PORT\tnode2.example.org\t198.51.100.32\t22\ttcp\t{}\t{}\t{}",
+            b64u_enc_test(b"ssh"),
+            b64u_enc_test(b"OpenSSH 9.2p1"),
+            b64u_enc_test(b"SSH-2.0-OpenSSH_9.2p1 Debian-2")
+        );
+        let out = audit_open_ports_posture_tsv_json(&format!("{}\n{}\n{}\n", ftp_row, ssh1, ssh2));
+        assert!(out.contains("Cleartext Legacy Service Exposed (FTP on mail.example.org:21)"));
+        assert!(out.contains("\"cvss\":5.3"));
+        assert!(out.contains("Publicly Exposed SSH Service (2 Cluster Hosts)"));
+    }
+
+    #[test]
+    fn test_uncached_dynamic_vary_origin_suppression() {
+        let dyn_hdrs = concat!(
+            "{\"Access-Control-Allow-Origin\":\"https://app.example.org\",",
+            "\"CF-Cache-Status\":\"DYNAMIC\",\"Cache-Control\":\"no-store\"}"
+        );
+        let row_tls = format!(
+            "TLS\thttps://api.example.org\t200\t{}\t{}\t{}\t{}\t{}\t1764547200\t{}",
+            b64u_enc_test(b"cloudflare"),
+            b64u_enc_test(b"{}"),
+            b64u_enc_test(dyn_hdrs.as_bytes()),
+            b64u_enc_test(b"[]"),
+            b64u_enc_test(b"{\"protocol\":\"TLSv1.3\",\"cipher\":\"TLS_AES_256_GCM_SHA384\"}"),
+            b64u_enc_test(b"API")
+        );
+        let res = audit_http_and_tls_posture_tsv_json(&row_tls);
+        assert!(!res.contains("Vary: Origin"));
+    }
 }
 
 

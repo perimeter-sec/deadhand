@@ -1,11 +1,4 @@
-"""
-SPECTRE Software Composition Analysis (SCA) & OSV.dev Batch Advisory Engine
-===========================================================================
-Audits `package.json`, `composer.json`, `requirements.txt`, and `go.mod`
-manifests (from White-Box source paths, unpacked SourceMaps, or exposed web
-manifests) against deterministic offline SemVer rules and cached OSV.dev batch
-queries (200,000+ open-source CVEs/GHSAs).
-"""
+"""SPECTRE Software Composition Analysis (SCA) & Offline/OSV Advisory Engine."""
 from __future__ import annotations
 
 import json

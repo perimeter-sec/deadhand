@@ -1,12 +1,4 @@
-"""
-SPECTRE Cloud-Native Infrastructure-as-Code (IaC) & Container Security Auditor
-==============================================================================
-Deterministic offline security posture analyzer for:
-  1. Multi-stage `Dockerfile` (CIS Docker Benchmark 4.1 non-root & ENV secrets);
-  2. `docker-compose.yml` (`privileged: true`, `docker.sock` mount, `host` ns);
-  3. Kubernetes manifests (`Pod`, `Deployment`, `StatefulSet`, `DaemonSet`);
-  4. HashiCorp Terraform (`*.tf` public S3 ACL, RDS public/unencrypted, 0.0.0.0/0 SG).
-"""
+"""SPECTRE Cloud-Native Infrastructure-as-Code (IaC) & Container Security Auditor."""
 from __future__ import annotations
 
 import re

@@ -126,6 +126,8 @@ def probe_nonstandard_web_ports(db, session, project_id: int, log_fn, target_hos
                 t_low = title.lower()
                 if any(ch_kw in t_low for ch_kw in ("one moment, please", "just a moment", "attention required", "ddos-guard", "security check")):
                     break
+                if code == 403 and len(r.content) < 1024 and t_low in ("403 forbidden", "404 not found", "400 bad request", "access denied", ""):
+                    break
                 if any(w_kw in srv_l for w_kw in ("cloudflare", "ddos-guard", "qrator", "akamai", "cloudfront")) and pnum in (2053, 2082, 2083, 2086, 2087, 2095, 2096, 8080, 8443, 8880):
                     break
                 db.upsert_http_service(
@@ -133,6 +135,9 @@ def probe_nonstandard_web_ports(db, session, project_id: int, log_fn, target_hos
                     tech_stack=[srv] if srv else ["Custom-Port-Web"],
                     content_length=len(r.content), priority_score=85, source=f"port_{pnum}_probe"
                 )
+                if pnum == 9100 and "node exporter" in t_low:
+                    log_fn(f"  [PORT-WEB] {url} -> Prometheus Node Exporter surface queued for Socket-NVT verification.")
+                    break
                 is_std_hosting = pnum in (1500, 2082, 2083, 2086, 2087, 2095, 2096) or "login" in t_low
                 sev_pw = "Low" if is_std_hosting else "Medium"
                 cvss_pw = 3.7 if is_std_hosting else 6.5

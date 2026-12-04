@@ -12,138 +12,64 @@ from core.models import resolve_writable_runtime_dir
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS projects (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    primary_target TEXT NOT NULL,
-    in_scope TEXT NOT NULL,
-    out_of_scope TEXT DEFAULT '',
-    source_code_path TEXT DEFAULT '',
-    notes TEXT DEFAULT '',
-    scan_profile TEXT DEFAULT 'external_easm',
-    checkpoint_json TEXT DEFAULT '{}',
-    status TEXT DEFAULT 'READY',
-    created_at TEXT NOT NULL
+    id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, primary_target TEXT NOT NULL,
+    in_scope TEXT NOT NULL, out_of_scope TEXT DEFAULT '', source_code_path TEXT DEFAULT '',
+    notes TEXT DEFAULT '', scan_profile TEXT DEFAULT 'external_easm',
+    checkpoint_json TEXT DEFAULT '{}', status TEXT DEFAULT 'READY', created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS domains (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id INTEGER NOT NULL,
-    domain TEXT NOT NULL,
-    ip TEXT DEFAULT '',
-    cname TEXT DEFAULT '',
-    records_json TEXT DEFAULT '{}',
-    cdn_waf TEXT DEFAULT '',
-    source TEXT DEFAULT '',
-    in_scope INTEGER DEFAULT 1,
-    created_at TEXT NOT NULL,
-    UNIQUE(project_id, domain)
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, domain TEXT NOT NULL,
+    ip TEXT DEFAULT '', cname TEXT DEFAULT '', records_json TEXT DEFAULT '{}',
+    cdn_waf TEXT DEFAULT '', source TEXT DEFAULT '', in_scope INTEGER DEFAULT 1,
+    created_at TEXT NOT NULL, UNIQUE(project_id, domain)
 );
 CREATE TABLE IF NOT EXISTS ports (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id INTEGER NOT NULL,
-    host TEXT NOT NULL,
-    ip TEXT DEFAULT '',
-    port INTEGER NOT NULL,
-    protocol TEXT DEFAULT 'tcp',
-    service TEXT DEFAULT '',
-    version TEXT DEFAULT '',
-    banner TEXT DEFAULT '',
-    source TEXT DEFAULT '',
-    created_at TEXT NOT NULL,
-    UNIQUE(project_id, host, port, protocol)
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, host TEXT NOT NULL,
+    ip TEXT DEFAULT '', port INTEGER NOT NULL, protocol TEXT DEFAULT 'tcp',
+    service TEXT DEFAULT '', version TEXT DEFAULT '', banner TEXT DEFAULT '',
+    source TEXT DEFAULT '', created_at TEXT NOT NULL, UNIQUE(project_id, host, port, protocol)
 );
 CREATE TABLE IF NOT EXISTS http_services (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id INTEGER NOT NULL,
-    url TEXT NOT NULL,
-    status_code INTEGER DEFAULT 0,
-    title TEXT DEFAULT '',
-    server TEXT DEFAULT '',
-    tech_stack TEXT DEFAULT '[]',
-    content_length INTEGER DEFAULT 0,
-    headers_json TEXT DEFAULT '{}',
-    security_headers_json TEXT DEFAULT '{}',
-    cookies_json TEXT DEFAULT '[]',
-    tls_json TEXT DEFAULT '{}',
-    waf TEXT DEFAULT '',
-    priority_score INTEGER DEFAULT 0,
-    source TEXT DEFAULT '',
-    created_at TEXT NOT NULL,
-    UNIQUE(project_id, url)
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, url TEXT NOT NULL,
+    status_code INTEGER DEFAULT 0, title TEXT DEFAULT '', server TEXT DEFAULT '',
+    tech_stack TEXT DEFAULT '[]', content_length INTEGER DEFAULT 0, headers_json TEXT DEFAULT '{}',
+    security_headers_json TEXT DEFAULT '{}', cookies_json TEXT DEFAULT '[]',
+    tls_json TEXT DEFAULT '{}', waf TEXT DEFAULT '', priority_score INTEGER DEFAULT 0,
+    source TEXT DEFAULT '', created_at TEXT NOT NULL, UNIQUE(project_id, url)
 );
 CREATE TABLE IF NOT EXISTS endpoints (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id INTEGER NOT NULL,
-    url TEXT NOT NULL,
-    method TEXT DEFAULT 'GET',
-    params_json TEXT DEFAULT '[]',
-    category TEXT DEFAULT 'general',
-    risk_tags_json TEXT DEFAULT '[]',
-    status_code INTEGER DEFAULT 0,
-    source TEXT DEFAULT '',
-    created_at TEXT NOT NULL,
-    UNIQUE(project_id, url, method)
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, url TEXT NOT NULL,
+    method TEXT DEFAULT 'GET', params_json TEXT DEFAULT '[]', category TEXT DEFAULT 'general',
+    risk_tags_json TEXT DEFAULT '[]', status_code INTEGER DEFAULT 0, source TEXT DEFAULT '',
+    created_at TEXT NOT NULL, UNIQUE(project_id, url, method)
 );
 CREATE TABLE IF NOT EXISTS js_assets (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id INTEGER NOT NULL,
-    js_url TEXT NOT NULL,
-    endpoints_json TEXT DEFAULT '[]',
-    params_json TEXT DEFAULT '[]',
-    sinks_json TEXT DEFAULT '[]',
-    secrets_hints_json TEXT DEFAULT '[]',
-    created_at TEXT NOT NULL,
-    UNIQUE(project_id, js_url)
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, js_url TEXT NOT NULL,
+    endpoints_json TEXT DEFAULT '[]', params_json TEXT DEFAULT '[]', sinks_json TEXT DEFAULT '[]',
+    secrets_hints_json TEXT DEFAULT '[]', created_at TEXT NOT NULL, UNIQUE(project_id, js_url)
 );
 CREATE TABLE IF NOT EXISTS findings (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id INTEGER NOT NULL,
-    agent TEXT NOT NULL,
-    title TEXT NOT NULL,
-    category TEXT NOT NULL,
-    severity TEXT NOT NULL,
-    cvss_score REAL DEFAULT 0.0,
-    cvss_vector TEXT DEFAULT '',
-    cwe TEXT DEFAULT '',
-    owasp TEXT DEFAULT '',
-    asset TEXT NOT NULL,
-    evidence TEXT DEFAULT '',
-    root_cause TEXT DEFAULT '',
-    remediation TEXT DEFAULT '',
-    confidence TEXT DEFAULT 'High',
-    triage_status TEXT DEFAULT 'Verified',
-    created_at TEXT NOT NULL,
-    UNIQUE(project_id, title, asset)
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, agent TEXT NOT NULL,
+    title TEXT NOT NULL, category TEXT NOT NULL, severity TEXT NOT NULL,
+    cvss_score REAL DEFAULT 0.0, cvss_vector TEXT DEFAULT '', cwe TEXT DEFAULT '',
+    owasp TEXT DEFAULT '', asset TEXT NOT NULL, evidence TEXT DEFAULT '',
+    root_cause TEXT DEFAULT '', remediation TEXT DEFAULT '', confidence TEXT DEFAULT 'High',
+    triage_status TEXT DEFAULT 'Verified', created_at TEXT NOT NULL, UNIQUE(project_id, title, asset)
 );
 CREATE TABLE IF NOT EXISTS bug_chains (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id INTEGER NOT NULL,
-    chain_title TEXT NOT NULL,
-    severity TEXT NOT NULL,
-    cvss_score REAL DEFAULT 0.0,
-    nodes_json TEXT DEFAULT '[]',
-    attack_scenario TEXT DEFAULT '',
-    impact TEXT DEFAULT '',
-    remediation TEXT DEFAULT '',
-    created_at TEXT NOT NULL,
-    UNIQUE(project_id, chain_title)
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, chain_title TEXT NOT NULL,
+    severity TEXT NOT NULL, cvss_score REAL DEFAULT 0.0, nodes_json TEXT DEFAULT '[]',
+    attack_scenario TEXT DEFAULT '', impact TEXT DEFAULT '', remediation TEXT DEFAULT '',
+    created_at TEXT NOT NULL, UNIQUE(project_id, chain_title)
 );
 CREATE TABLE IF NOT EXISTS task_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id INTEGER NOT NULL,
-    agent TEXT NOT NULL,
-    tool TEXT NOT NULL,
-    status TEXT NOT NULL,
-    command TEXT DEFAULT '',
-    summary TEXT DEFAULT '',
-    created_at TEXT NOT NULL
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, agent TEXT NOT NULL,
+    tool TEXT NOT NULL, status TEXT NOT NULL, command TEXT DEFAULT '',
+    summary TEXT DEFAULT '', created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS scan_snapshots (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    project_id INTEGER NOT NULL,
-    domains_json TEXT DEFAULT '[]',
-    ports_json TEXT DEFAULT '[]',
-    endpoints_json TEXT DEFAULT '[]',
-    created_at TEXT NOT NULL
+    id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, domains_json TEXT DEFAULT '[]',
+    ports_json TEXT DEFAULT '[]', endpoints_json TEXT DEFAULT '[]', created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_domains_proj ON domains(project_id);
 CREATE INDEX IF NOT EXISTS idx_ports_proj ON ports(project_id);
@@ -659,7 +585,8 @@ class DatabaseManager:
         with self._lock, self._get_conn() as conn:
             import hashlib as _hl_db
             proj_r = conn.execute("SELECT primary_target FROM projects WHERE id = ?", (project_id,)).fetchone()
-            pt_dom = str(proj_r["primary_target"] or "") if proj_r else ""
+            pt_raw = str(proj_r["primary_target"] or "").strip() if proj_r else ""
+            pt_dom = pt_raw.splitlines()[0].strip() if pt_raw else ""
             cache_u_map: dict[str, str] = {}
             for jr in conn.execute("SELECT js_url FROM js_assets WHERE project_id = ?", (project_id,)).fetchall():
                 ju = str(jr["js_url"] or "").strip()
@@ -695,7 +622,17 @@ class DatabaseManager:
                     asset.endswith(".cache")
                     or any(k in ev_l for k in ("data-cf-beacon", "<html", "sitekey", "site_key", "recaptcha", "hcaptcha", "turnstile", "0x4aaaa"))
                     or bool(re.search(r"6L[A-Za-z0-9_-]{20,}", evid))
+                    or ("generic-api-key" in tl and bool(re.search(r'["\']([0-9a-fA-F]{16,128})(?:\.\.\.)?["\']', evid)))
                 )
+                is_th_js_fp = tl.startswith("trufflehog candidate secret pattern:") and "verified: false" in ev_l and (
+                    any(tl.endswith(f": {dn}") for dn in ("box", "generic", "uri", "url", "slackwebhook"))
+                )
+                is_port403_fp = (
+                    tl.startswith("exposed web interface on non-standard port (")
+                    and "http 403" in ev_l
+                    and "title: '403 forbidden'" in ev_l
+                )
+                is_webpack_info = tl.startswith("unlinked lazy-loaded webpack chunks reconstructed (")
                 is_cf_cookie_fp = title.startswith("Insecure Cookie Flags (") and any(
                     tl.startswith(f"insecure cookie flags ({p}")
                     for p in ("cf_", "__cf_", "_cf", "_ddg", "__ddg", "_ga", "_gid", "_ym_", "xsrf-token", "csrftoken", "_csrf")
@@ -711,7 +648,7 @@ class DatabaseManager:
                 is_cdn_timing_fp = "server-timing header" in tl and (
                     any(k in ev_l for k in ('desc="hit', 'desc="miss', 'host;desc="cp', "services: host, co_id", "services: host"))
                 )
-                if is_cache_fp or is_cf_cookie_fp or is_uncached_vary_fp or is_stale_portal or is_cdn_timing_fp:
+                if is_cache_fp or is_th_js_fp or is_port403_fp or is_webpack_info or is_cf_cookie_fp or is_uncached_vary_fp or is_stale_portal or is_cdn_timing_fp:
                     conn.execute("DELETE FROM findings WHERE id = ?", (fid,))
                     removed_findings += 1
                     continue
@@ -728,6 +665,11 @@ class DatabaseManager:
                         new_conf = "Manual-Review (QoD: 60% [Passive Shodan Cache])"
                 if new_conf != conf_cur:
                     conn.execute("UPDATE findings SET confidence = ? WHERE id = ?", (new_conf, fid))
+                if tl.startswith("insecure cookie flags (") and re.search(r";\s*httponly\b", ev_l):
+                    conn.execute(
+                        "UPDATE findings SET root_cause = ? WHERE id = ?",
+                        ("Session cookie'da Secure bayrog'i o'rnatilmagan (HttpOnly mavjud).", fid),
+                    )
                 if tl.startswith("cleartext legacy service exposed (ftp") and str(r["severity"] or "") == "High":
                     conn.execute("UPDATE findings SET severity = 'Medium', cvss_score = 5.3, confidence = 'High (QoD: 90%)' WHERE id = ?", (fid,))
                 if "dom xss sinks identified across" in tl and "vendor-" in ev_l:
@@ -758,14 +700,77 @@ class DatabaseManager:
                 elif "server-timing header" in tl:
                     sem_k = "server_timing_metrics"
                     a_key = "project_global"
+                elif ":9100" in a_key and ("exposed web interface on non-standard port" in tl or "prometheus node exporter" in tl):
+                    sem_k = "node_exporter_9100"
+                    a_key = re.sub(r"^https?://", "", a_key).split("/")[0]
                 if sem_k and a_key:
                     conf_b = 1 if "[confirmed]" in tl else 0
                     sem_groups.setdefault((a_key, sem_k), []).append((float(r["cvss_score"] or 0.0), conf_b, fid))
             for grp_items in sem_groups.values():
                 if len(grp_items) > 1:
-                    grp_items.sort(key=lambda x: (-x[0], -x[1], x[2]))
+                    grp_items.sort(key=lambda x: (-x[1], -x[0], x[2]))
                     for _, _, dup_fid in grp_items[1:]:
                         conn.execute("DELETE FROM findings WHERE id = ?", (dup_fid,))
+                        removed_findings += 1
+            prim_own_ips: set[str] = set()
+            if pt_dom:
+                pt_low = pt_dom.lower()
+                for dr_p in conn.execute("SELECT id, domain, ip, cdn_waf, records_json FROM domains WHERE project_id = ?", (project_id,)).fetchall():
+                    dn_p = str(dr_p["domain"] or "").strip().lower()
+                    if dn_p in (pt_low, f"www.{pt_low}"):
+                        if dr_p["ip"]:
+                            prim_own_ips.add(str(dr_p["ip"]).strip())
+                        try:
+                            rc_p = json.loads(dr_p["records_json"] or "{}")
+                            for a_v in rc_p.get("A", []) or []:
+                                if a_v:
+                                    prim_own_ips.add(str(a_v).strip())
+                        except Exception:
+                            pass
+                        hs_p = conn.execute(
+                            "SELECT server, waf, headers_json FROM http_services WHERE project_id = ? AND status_code = 200 AND (url LIKE ? OR url LIKE ?) LIMIT 1",
+                            (project_id, f"https://{dn_p}%", f"http://{dn_p}%"),
+                        ).fetchone()
+                        if hs_p and str(hs_p["server"] or "").strip() and "cloudflare" not in f"{hs_p['server'] or ''} {hs_p['waf'] or ''} {hs_p['headers_json'] or ''}".lower():
+                            if "cloudflare" in str(dr_p["cdn_waf"] or "").lower():
+                                conn.execute("UPDATE domains SET cdn_waf = '' WHERE id = ?", (int(dr_p["id"]),))
+            orig_rows = conn.execute(
+                "SELECT id, title, asset, evidence FROM findings WHERE project_id = ? AND (title LIKE 'Direct Origin Server IP Confirmed:%' OR title LIKE 'Direct Origin Server IPs Confirmed (%') ORDER BY id ASC",
+                (project_id,),
+            ).fetchall()
+            orig_by_host: dict[str, list[sqlite3.Row]] = {}
+            for or_r in orig_rows:
+                ot_s = str(or_r["title"] or "")
+                ev_o = str(or_r["evidence"] or "")
+                m_oh = re.search(r":\s*([0-9a-fA-F.:]+)\s*\(([^)]+)\)", ot_s)
+                if m_oh:
+                    ip_single, oh_h = m_oh.group(1).strip(), m_oh.group(2).strip().lower()
+                    if pt_dom and oh_h in (pt_dom.lower(), f"www.{pt_dom.lower()}") and ip_single in prim_own_ips:
+                        conn.execute("DELETE FROM findings WHERE id = ?", (int(or_r["id"]),))
+                        removed_findings += 1
+                        continue
+                    orig_by_host.setdefault(oh_h, []).append(or_r)
+                else:
+                    m_grp = re.search(r"Nodes for ([^)]+)\)", ot_s)
+                    if m_grp and pt_dom and m_grp.group(1).strip().lower() in (pt_dom.lower(), f"www.{pt_dom.lower()}"):
+                        grp_ips = re.findall(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", ev_o.split("||", 1)[0])
+                        if grp_ips and all(gip in prim_own_ips for gip in grp_ips):
+                            conn.execute("DELETE FROM findings WHERE id = ?", (int(or_r["id"]),))
+                            removed_findings += 1
+            for oh_host, oh_items in orig_by_host.items():
+                if len(oh_items) > 1:
+                    ips_oh = []
+                    for it_o in oh_items:
+                        m_ip = re.search(r":\s*([0-9a-fA-F.:]+)\s*\(", str(it_o["title"] or ""))
+                        if m_ip and m_ip.group(1) not in ips_oh:
+                            ips_oh.append(m_ip.group(1))
+                    keep_id = int(oh_items[0]["id"])
+                    new_ot = f"Direct Origin Server IPs Confirmed ({len(ips_oh)} Nodes for {oh_host})"
+                    new_oa = f"https://{ips_oh[0]} (+{len(ips_oh) - 1} nodes, Host: {oh_host})"
+                    new_oev = f"Confirmed Origin Nodes ({len(ips_oh)}): {', '.join(ips_oh[:8])} || {str(oh_items[0]['evidence'] or '')}"
+                    conn.execute("UPDATE findings SET title = ?, asset = ?, evidence = ? WHERE id = ?", (new_ot, new_oa, new_oev[:900], keep_id))
+                    for dup_o in oh_items[1:]:
+                        conn.execute("DELETE FROM findings WHERE id = ?", (int(dup_o["id"]),))
                         removed_findings += 1
             tl_rows = conn.execute("SELECT id, agent, tool FROM task_logs WHERE project_id = ?", (project_id,)).fetchall()
             for tr in tl_rows:

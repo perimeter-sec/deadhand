@@ -665,6 +665,7 @@ def mine_hidden_query_parameters(db, session, project_id: int, base_url: str, lo
 
 def audit_websocket_endpoints_and_cswsh(db, session, project_id: int, base_url: str, log_fn) -> int:
     bundle = db.get_project_bundle(project_id)
+    base_host = (urllib.parse.urlparse(base_url).hostname or "").lower()
     ws_targets = [
         urllib.parse.urljoin(base_url, "/socket.io/?EIO=4&transport=polling"),
         urllib.parse.urljoin(base_url, "/ws"),
@@ -673,11 +674,12 @@ def audit_websocket_endpoints_and_cswsh(db, session, project_id: int, base_url: 
     for u in bundle.get("endpoints", []):
         raw_u = u.get("url", "")
         if raw_u.startswith(("ws://", "wss://")):
+            if base_host and (urllib.parse.urlparse(raw_u).hostname or "").lower() != base_host:
+                continue
             http_equiv = "https://" + raw_u[6:] if raw_u.startswith("wss://") else "http://" + raw_u[5:]
             if http_equiv not in ws_targets:
                 ws_targets.insert(0, http_equiv)
 
-    found = 0
     ws_headers = {
         "Connection": "Upgrade",
         "Upgrade": "websocket",
@@ -686,16 +688,16 @@ def audit_websocket_endpoints_and_cswsh(db, session, project_id: int, base_url: 
         "Origin": "https://evil.spectre-audit.org",
     }
     has_session_cookies = bool(session.cookies or "cookie" in {k.lower() for k in session.headers.keys()})
-    for wt in ws_targets[:8]:
+
+    def _probe_ws_target(wt: str) -> int:
         try:
-            r = session.get(wt, headers=ws_headers, timeout=5, verify=False, allow_redirects=False)
+            r = session.get(wt, headers=ws_headers, timeout=(2.5, 3.0), verify=False, allow_redirects=False)
             acao = r.headers.get("Access-Control-Allow-Origin", "")
             acac = r.headers.get("Access-Control-Allow-Credentials", "").lower() == "true"
             has_set_cookie = "set-Cookie" in r.headers or "set-cookie" in {k.lower() for k in r.headers.keys()}
             is_sio = r.status_code == 200 and ('"sid"' in r.text[:200] or "0{" in r.text[:50])
             is_ws101 = r.status_code == 101 and (has_session_cookies or has_set_cookie)
             if is_ws101 or (is_sio and ((acao == "https://evil.spectre-audit.org" and (acac or has_session_cookies)) or (acao == "*" and has_session_cookies))):
-                found += 1
                 db.upsert_finding(
                     project_id, "SPECTRE-Web (WebSocket-CSWSH)",
                     f"[CONFIRMED] Cross-Origin WebSocket / Socket.IO Handshake Allowed ({urllib.parse.urlparse(wt).path})",
@@ -706,6 +708,20 @@ def audit_websocket_endpoints_and_cswsh(db, session, project_id: int, base_url: 
                     "WebSocket handshake vaqtida Origin sarlavhasini oq ro'yxat (allowlist) asosida tekshiring va CSRF/JWT token talab qiling.",
                 )
                 log_fn(f"  [WEBSOCKET-CSWSH] {wt} -> Cross-Origin handshake ruxsat etilgan (HTTP {r.status_code})!")
+                return 1
+        except Exception:
+            pass
+        return 0
+
+    found = 0
+    cand_ws = ws_targets[:6]
+    ex_ws = concurrent.futures.ThreadPoolExecutor(max_workers=min(4, max(1, len(cand_ws))))
+    futs_ws = [ex_ws.submit(_probe_ws_target, wt) for wt in cand_ws]
+    done_ws, _ = concurrent.futures.wait(futs_ws, timeout=4.5)
+    ex_ws.shutdown(wait=False, cancel_futures=True)
+    for fw in done_ws:
+        try:
+            found += int(fw.result() or 0)
         except Exception:
             pass
     return found

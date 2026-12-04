@@ -20,15 +20,9 @@ from core.feed_updater import enrich_project_findings_with_kev
 from core.http_engine import RateLimitedHttpEngine
 from core.models import resolve_writable_runtime_dir, walk_safe_repo_files
 from core.native_bridge import (
-    fast_go_run_active_dast,
-    fast_go_run_stateful_authz,
-    fast_rust_audit_http_posture,
-    fast_rust_audit_jwt_and_oidc,
-    fast_rust_audit_open_ports,
-    fast_rust_consolidate_cpe,
-    fast_rust_consolidate_js_surface,
-    fast_rust_verify_reflection_context,
-    fast_sast_prefilter_mask,
+    fast_go_run_active_dast, fast_go_run_stateful_authz, fast_rust_audit_http_posture,
+    fast_rust_audit_jwt_and_oidc, fast_rust_audit_open_ports, fast_rust_consolidate_cpe,
+    fast_rust_consolidate_js_surface, fast_rust_verify_reflection_context, fast_sast_prefilter_mask,
 )
 from core.nvt_declarative_engine import run_declarative_nvt_catalog
 from core.plugin_runner import PhaseOrchestrator, QoD, ScanContextKB, ScanPhase
@@ -37,14 +31,9 @@ from core.scope_guard import ScopeGuard
 from core.cicd_workflow_auditor import run_cicd_and_registry_audit
 from core.iac_auditor import run_iac_security_audit
 from core.sast_ast_engine import (
-    analyze_go_java_taint_flow,
-    analyze_js_ts_taint_flow,
-    analyze_php_csharp_taint_flow,
-    analyze_python_ast_taint,
-    analyze_sharp_edges_and_timing,
-    analyze_toctou_race_patterns,
-    analyze_unauthenticated_entry_points,
-    is_sanitized_sast_line,
+    analyze_go_java_taint_flow, analyze_js_ts_taint_flow, analyze_php_csharp_taint_flow,
+    analyze_python_ast_taint, analyze_sharp_edges_and_timing, analyze_toctou_race_patterns,
+    analyze_unauthenticated_entry_points, is_sanitized_sast_line,
 )
 from core.sca_engine import run_sca_dependency_audit, run_web_and_js_sca_audit
 
@@ -924,27 +913,9 @@ class VulnAssessmentSuperAgent:
             s for s in b_cur.get("http_services", [])
             if sc_g is None or not sc_g.in_scope or sc_g.is_in_scope(str(s.get("url") or ""))[0]
         ]
-        run_cms_and_enterprise_nvts(
-            self.db,
-            self.http_engine,
-            project_id,
-            svcs_cur,
-            log_fn,
-        )
-        run_declarative_nvt_catalog(
-            self.db,
-            self.http_engine,
-            project_id,
-            svcs_cur,
-            log_fn,
-        )
-        audit_ai_llm_web_surface(
-            self.db,
-            self.http_engine,
-            project_id,
-            svcs_cur,
-            log_fn,
-        )
+        run_cms_and_enterprise_nvts(self.db, self.http_engine, project_id, svcs_cur, log_fn)
+        run_declarative_nvt_catalog(self.db, self.http_engine, project_id, svcs_cur, log_fn)
+        audit_ai_llm_web_surface(self.db, self.http_engine, project_id, svcs_cur, log_fn)
 
     def _audit_active_socket_protocols(self, project_id: int, log_fn):
         b_cur = self.db.get_project_bundle(project_id)

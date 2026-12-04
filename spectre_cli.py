@@ -256,6 +256,12 @@ def main(argv: list[str] | None = None) -> int:
                 return 2
         return 0
 
+    clear_virtual_host_ip_map()
+    px_cli = args.proxy.strip()
+    if px_cli and not px_cli.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+        print(f"[PROXY-FAIL-CLOSED] Unsupported --proxy scheme: {px_cli}", file=sys.stderr)
+        return 1
+
     completed_phases: list[str] = []
     if args.resume_project > 0:
         pid = int(args.resume_project)
@@ -279,12 +285,6 @@ def main(argv: list[str] | None = None) -> int:
         eff_mode = str(prof_spec["recon_mode"]) if args.profile.strip() else args.mode
         in_sc = args.in_scope.strip() or default_in_sc
         pid = db.create_project(args.name or target, target, in_sc, args.out_of_scope, args.source_path, scan_profile=str(prof_spec["id"]))
-
-    clear_virtual_host_ip_map()
-    px_cli = args.proxy.strip()
-    if px_cli and not px_cli.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
-        print(f"[PROXY-FAIL-CLOSED] Unsupported --proxy scheme: {px_cli}", file=sys.stderr)
-        return 1
 
     reg_pf = RUNTIME_DIR / "config" / "tools_registry.yaml"
     if not reg_pf.is_file():

@@ -1,12 +1,4 @@
-"""
-SPECTRE CI/CD Workflow & Registry Credential Hygiene Auditor
-============================================================
-Audits GitHub Actions (`.github/workflows/*.yml`) and package registry configs
-(`.npmrc`, `.pypirc`) for:
-  1. `pull_request_target` + untrusted PR checkout (`pwn-request`, CWE-829);
-  2. Untrusted `${{ github.event.* }}` interpolation in `run:` shell blocks (`CWE-78`);
-  3. Hardcoded cleartext registry auth tokens in `.npmrc` / `.pypirc` (`CWE-798`).
-"""
+"""SPECTRE CI/CD Workflow & Registry Credential Hygiene Auditor."""
 from __future__ import annotations
 
 import re

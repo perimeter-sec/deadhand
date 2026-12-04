@@ -387,16 +387,15 @@ def predict_and_fetch_webpack_chunks(db, session, project_id: int, base_url: str
             pass
 
     if found_chunks:
-        db.upsert_finding(
-            project_id, "SPECTRE-Schema (Webpack-Predictor)",
-            f"Unlinked Lazy-Loaded Webpack Chunks Reconstructed ({len(found_chunks)} chunks)",
-            "Hidden Frontend Attack Surface", "Low", 3.7,
-            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-200", "A05:2021 - Security Misconfiguration",
-            base_url, f"Discovered Chunks: {', '.join(found_chunks[:8])}",
-            "Webpack runtime xesh jadvalidan foydalanib, oddiy foydalanuvchiga yuklanmaydigan yashirin JS chunk fayllari topildi.",
-            "Admin va ichki modullarni ommaviy chunk xesh jadvalida ochiq qoldirmang.",
+        db.log_task(
+            project_id,
+            "SPECTRE-Intel",
+            "webpack_lazy_chunks",
+            "COMPLETED",
+            base_url,
+            f"Reconstructed Lazy Chunks ({len(found_chunks)}): {', '.join(found_chunks[:6])}"[:240],
         )
-        log_fn(f"  [WEBPACK-PREDICTOR] {len(found_chunks)} ta yashirin lazy-chunk topildi!")
+        log_fn(f"  [WEBPACK-PREDICTOR] {len(found_chunks)} ta yashirin lazy-chunk tiklandi va JS tahliliga uzatildi!")
     return found_chunks
 
 

@@ -492,6 +492,51 @@ def test_op187_full_audit_cli_sbom_diff_dockerfile_and_trufflehog() -> None:
     assert db.get_project_bundle(pid)["findings"][0]["asset"] == "https://app.corp.local"
 
 
+def test_op188_csrf_cookie_waf_sibling_hex_hash_and_parallel_speed() -> None:
+    import json
+    from agents.triage_chain_agent import TriageAndChainSuperAgent
+    from core.database import DatabaseManager
+    from core.native_bridge import fast_rust_audit_http_posture, fast_rust_refute_triage_7gate
+    from workspaces.live_telemetry_skill import mask_hosts
+
+    cks = json.dumps([
+        {"name": "xsrf-token", "httponly": False, "secure": False, "raw": "xsrf-token=t1; Path=/"},
+        {"name": "PHPSESSID", "httponly": True, "secure": False, "raw": "PHPSESSID=s1; Path=/; HttpOnly"},
+    ])
+    posture = fast_rust_audit_http_posture(
+        [
+            {"url": "https://corp.local", "status_code": 200, "server": "istio-envoy", "title": "Portal", "cookies_json": cks},
+            {"url": "https://deny.corp.local", "status_code": 403, "server": "istio-envoy", "title": "403 Forbidden"},
+        ],
+        mode="HTTP",
+    ).get("findings") or []
+    assert not any("xsrf-token" in str(x.get("title") or "").lower() for x in posture)
+    assert not any("deny.corp.local" in str(x.get("asset") or "") for x in posture)
+    php_ck = [x for x in posture if "PHPSESSID" in str(x.get("title") or "")]
+    assert len(php_ck) == 1 and "HttpOnly mavjud" in str(php_ck[0].get("root_cause") or "")
+
+    verdict = fast_rust_refute_triage_7gate(
+        "High", "CWE-798", "main.js",
+        'Rule: generic-api-key | Match: "d41d8cd98f00b204e9800998ecf8427e"', "Rotate credential in vault.", qod=90,
+    )
+    assert verdict.get("verdict") == "REFUTED_FALSE_POSITIVE"
+
+    db = DatabaseManager(":memory:")
+    pid = db.create_project("P188", "corp.local", "corp.local\n*.corp.local")
+    db.upsert_domain(pid, "corp.local", ip="198.51.100.2", cdn_waf="Cloudflare", records={"A": ["198.51.100.2", "198.51.100.3"]})
+    db.upsert_domain(pid, "testfront.corp.local", ip="104.21.5.6", cdn_waf="Cloudflare")
+    db.upsert_http_service(pid, "https://corp.local", 200, title="Corp App", server="istio-envoy", cookies=[{"name": "PHPSESSID", "httponly": True, "secure": False}])
+    db.upsert_js_asset(pid, "https://corp.local/main.js", [], [], ["innerHTML"], [])
+    db.upsert_finding(pid, "SPECTRE-Web", "Insecure Cookie Flags (PHPSESSID)", "Session Management", "Medium", 5.3, "", "CWE-614", "A07", "https://corp.local", "Cookie: PHPSESSID=s1; Path=/; HttpOnly", "old", "rem")
+    db.upsert_finding(pid, "SPECTRE-Origin", "Direct Origin Server IP Confirmed: 198.51.100.3 (corp.local)", "Origin IP Exposure", "Medium", 5.3, "", "CWE-200", "A05", "https://198.51.100.3", "ev", "rc", "rem")
+    db.retriage_and_clean_project(pid)
+    TriageAndChainSuperAgent(db).run_triage_and_chaining(pid, lambda _m: None)
+    b = db.get_project_bundle(pid)
+    assert not any("Direct Origin Server IP" in f["title"] for f in b["findings"])
+    assert b["bug_chains"] == []
+    assert "app.chunk.js" in mask_hosts("Loaded app.chunk.js from sub.corp.uz")
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -509,4 +554,5 @@ if __name__ == "__main__":
     test_op185_webkit_dmabuf_shodan_qod_and_js_precision()
     test_op186_enterprise_scale_clone_k8s_and_timing()
     test_op187_full_audit_cli_sbom_diff_dockerfile_and_trufflehog()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_16_OF_16")
+    test_op188_csrf_cookie_waf_sibling_hex_hash_and_parallel_speed()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_17_OF_17")

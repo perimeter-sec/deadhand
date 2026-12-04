@@ -71,18 +71,34 @@ def unmask_cloudflare_origin_ips(db, session: requests.Session, project_id: int,
         (urllib.parse.urlparse(s.get("url", "")).hostname or "").lower(): s
         for s in bundle.get("http_services", [])
     }
-    primary_direct_ips = {
-        d.get("ip", "") for d in domains
-        if d.get("domain") in (primary_host, apex_domain, f"www.{apex_domain}") and d.get("ip")
-    }
-    primary_is_behind_cdn = any(
-        any(
-            k in (str(d.get("cdn_waf", "")) + " " + str((svc_by_host.get(str(d.get("domain", "")).lower()) or {}).get("waf", ""))).lower()
-            for k in cdn_keywords
+    primary_direct_ips: set[str] = set()
+    for d in domains:
+        if str(d.get("domain") or "").lower() in (primary_host.lower(), apex_domain.lower(), f"www.{apex_domain.lower()}"):
+            if d.get("ip"):
+                primary_direct_ips.add(str(d["ip"]).strip())
+            try:
+                recs_p = json.loads(d.get("records_json") or "{}")
+                for a_ip in recs_p.get("A", []) or []:
+                    if a_ip:
+                        primary_direct_ips.add(str(a_ip).strip())
+            except Exception:
+                pass
+
+    prim_dom_row = next((d for d in domains if str(d.get("domain") or "").lower() == primary_host.lower()), None)
+    prim_svc = svc_by_host.get(primary_host.lower()) or {}
+    prim_title_l = str(prim_svc.get("title") or "").strip().lower()
+    if prim_dom_row and prim_svc and not prim_title_l.startswith(("redirect (", "external redirect")):
+        prim_blob = f"{prim_dom_row.get('cdn_waf', '')} {prim_svc.get('waf', '')} {prim_svc.get('server', '')}".lower()
+        primary_is_behind_cdn = any(k in prim_blob for k in cdn_keywords)
+    else:
+        primary_is_behind_cdn = any(
+            any(
+                k in (str(d.get("cdn_waf", "")) + " " + str((svc_by_host.get(str(d.get("domain", "")).lower()) or {}).get("waf", ""))).lower()
+                for k in cdn_keywords
+            )
+            for d in domains
+            if str(d.get("domain") or "").lower() in (primary_host.lower(), apex_domain.lower())
         )
-        for d in domains
-        if d.get("domain") in (primary_host, apex_domain, f"www.{apex_domain}")
-    )
     if not primary_is_behind_cdn:
         return
 
@@ -189,19 +205,42 @@ def unmask_cloudflare_origin_ips(db, session: requests.Session, project_id: int,
             if len_match:
                 reasons.append(f"Content-Length Match ({len(body_b)}B)")
             log_fn(f"  [ORIGIN-IP-UNMASKED] {ip_addr} -> {primary_host} ({', '.join(reasons)})")
-            db.upsert_finding(
-                project_id, "SPECTRE-Origin (SNI-Unmasker)", f"Direct Origin Server IP Confirmed: {ip_addr} ({primary_host})",
-                "Origin IP Exposure / WAF Bypass Vector", "Medium", 5.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
-                "CWE-200", "A05:2021 - Security Misconfiguration", f"{scheme_used}://{ip_addr} (Host: {primary_host})",
-                f"Origin Proof: {', '.join(reasons)} | HTTP {code} ({len(body_b)}B)\nPoC: curl -k -i --resolve {primary_host}:443:{ip_addr} https://{primary_host}/",
-                f"Asosiy domen ({primary_host}) ga xizmat ko'rsatuvchi to'g'ridan-to'g'ri Origin server IP manzili ({ip_addr}) tasdiqlandi.",
-                "Serverda faqat ruxsat etilgan WAF/Proxy IP manzillaridan keluvchi trafikni qabul qilishni sozlang.",
-            )
+            with orig_lock:
+                found_origins.append((ip_addr, scheme_used, reasons, code, len(body_b)))
 
+    import threading as _th_orig
+    orig_lock = _th_orig.Lock()
+    found_origins: list[tuple[str, str, list[str], int, int]] = []
     ex_o = concurrent.futures.ThreadPoolExecutor(max_workers=10)
     futs_o = [ex_o.submit(check_candidate_ip, ip_c) for ip_c in sorted(candidate_ips)[:25]]
     concurrent.futures.wait(futs_o, timeout=16)
     ex_o.shutdown(wait=False, cancel_futures=True)
+
+    if found_origins:
+        found_origins.sort(key=lambda x: x[0])
+        ip0, sch0, rsn0, code0, len0 = found_origins[0]
+        if len(found_origins) == 1:
+            o_title = f"Direct Origin Server IP Confirmed: {ip0} ({primary_host})"
+            o_asset = f"{sch0}://{ip0} (Host: {primary_host})"
+            o_ev = (
+                f"Origin Proof: {', '.join(rsn0)} | HTTP {code0} ({len0}B)\n"
+                f"PoC: curl -k -i --resolve {primary_host}:443:{ip0} https://{primary_host}/"
+            )
+        else:
+            ip_list_s = ", ".join(x[0] for x in found_origins[:8])
+            o_title = f"Direct Origin Server IPs Confirmed ({len(found_origins)} Nodes for {primary_host})"
+            o_asset = f"{sch0}://{ip0} (+{len(found_origins) - 1} nodes, Host: {primary_host})"
+            o_ev = (
+                f"Confirmed Origin Nodes ({len(found_origins)}): {ip_list_s} | Sample Proof: {', '.join(rsn0)} | HTTP {code0} ({len0}B)\n"
+                f"PoC: curl -k -i --resolve {primary_host}:443:{ip0} https://{primary_host}/"
+            )
+        db.upsert_finding(
+            project_id, "SPECTRE-Origin (SNI-Unmasker)", o_title,
+            "Origin IP Exposure / WAF Bypass Vector", "Medium", 5.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
+            "CWE-200", "A05:2021 - Security Misconfiguration", o_asset, o_ev,
+            f"Asosiy domen ({primary_host}) ga xizmat ko'rsatuvchi to'g'ridan-to'g'ri Origin server IP manzili tasdiqlandi.",
+            "Serverda faqat ruxsat etilgan WAF/Proxy IP manzillaridan keluvchi trafikni qabul qilishni sozlang.",
+        )
 
 
 # --- /24 SUBNET NEIGHBOR PTR & INFRASTRUCTURE SWEEPER ---

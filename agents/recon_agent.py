@@ -25,13 +25,8 @@ from core.database import DatabaseManager
 from core.http_engine import _SENSITIVE_AUTH_HEADERS, get_project_js_cache_dir, is_unsafe_redirect_target
 from core.scope_guard import ScopeGuard
 from agents import (
-    active_web_auditor,
-    cli_orchestrator,
-    origin_and_spa,
-    protocol_and_client,
-    runtime_and_network,
-    schema_and_iam,
-    surface_prober,
+    active_web_auditor, cli_orchestrator, origin_and_spa, protocol_and_client,
+    runtime_and_network, schema_and_iam, surface_prober,
 )
 
 urllib3_disable = getattr(requests.packages, "urllib3", None)

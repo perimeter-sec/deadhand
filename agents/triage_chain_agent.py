@@ -209,7 +209,14 @@ class TriageAndChainSuperAgent:
                 and "vary: origin" not in tl
             ):
                 g["cors"].append(f)
-            if "cookie" in tl and not g["weak_cookies"] and not any(ct in tl for ct in csrf_cookie_tokens + analytics_ck_prefixes):
+            ev_ck_l = str(f.get("evidence") or "").lower()
+            has_httponly_ev = bool(re.search(r";\s*httponly\b", ev_ck_l)) or "httponly mavjud" in str(f.get("root_cause") or "").lower()
+            if (
+                "cookie" in tl
+                and not g["weak_cookies"]
+                and not has_httponly_ev
+                and not any(ct in tl for ct in csrf_cookie_tokens + analytics_ck_prefixes)
+            ):
                 g["weak_cookies"].append(f["title"])
             if ("dom xss" in tl or "reflection" in tl or "xss" in tl) and "x-forwarded-host" not in tl:
                 g["xss_sinks"].append(f["title"])
@@ -446,8 +453,20 @@ class TriageAndChainSuperAgent:
             "cloudflare", "cloudfront", "akamai", "fastly", "imperva", "incapsula",
             "sucuri", "ddos-guard", "servicepipe", "stormwall", "variti", "gcore", "qrator", "external-parking",
         )
+        direct_non_cf_hosts = {
+            (urllib.parse.urlparse(str(sv.get("url") or "")).hostname or "").lower()
+            for sv in http_svcs
+            if int(sv.get("status_code") or 0) == 200
+            and str(sv.get("server") or "").strip()
+            and "cloudflare" not in f"{sv.get('server', '')} {sv.get('waf', '')} {sv.get('headers_json', '')}".lower()
+        }
         cf_hosts = sorted(
-            [d["domain"] for d in domains if "cloudflare" in str(d.get("cdn_waf", "")).lower()],
+            [
+                d["domain"]
+                for d in domains
+                if "cloudflare" in str(d.get("cdn_waf", "")).lower()
+                and str(d.get("domain") or "").strip().lower() not in direct_non_cf_hosts
+            ],
             key=lambda x: (0 if x.lower() == pt_host else 1, len(x), x),
         )
         ext_redir_hosts = {
@@ -504,12 +523,17 @@ class TriageAndChainSuperAgent:
             if cf_app_titles and (ip_app_titles.get(d_ip, set()) & cf_app_titles):
                 seen_orig_ips.add(d_ip)
                 confirmed_origins.append(f"{d['domain']} ({d_ip})")
-        if cf_hosts and confirmed_origins and any(pt_host in ch or ch in pt_host for ch in cf_hosts):
+        cf_primary_hosts = [
+            ch for ch in cf_hosts
+            if ch.lower() in (pt_host, f"www.{pt_host}")
+        ]
+        if cf_primary_hosts and confirmed_origins:
+            w_cf_host = cf_primary_hosts[0]
             self.db.upsert_bug_chain(
                 project_id,
-                f"[{cf_hosts[0]}] Cloudflare WAF Frontend + Exposed Direct Origin IP -> WAF Bypass",
+                f"[{w_cf_host}] Cloudflare WAF Frontend + Exposed Direct Origin IP -> WAF Bypass",
                 "High", 8.8,
-                [f"WAF Host: {cf_hosts[0]}", f"Direct Origin: {', '.join(confirmed_origins[:3])}", "Origin Direct HTTP Access"],
+                [f"WAF Host: {w_cf_host}", f"Direct Origin: {', '.join(confirmed_origins[:3])}", "Origin Direct HTTP Access"],
                 "Asosiy domen Cloudflare ortida bo'lsa-da, tasdiqlangan Origin IP manzil to'g'ridan-to'g'ri HTTP/HTTPS ulanish uchun ochiq qolgan.",
                 "WAF qoidalarini Host sarlavhasi orqali to'g'ridan-to'g'ri Origin IP ga so'rov yuborib aylanib o'tish.",
                 "Origin serverda faqat Cloudflare IP diapazonlaridan keluvchi 80/443 ulanishlarga ruxsat bering.",

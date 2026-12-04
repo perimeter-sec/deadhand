@@ -939,7 +939,10 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
                 waf_summary = f"Detected WAF: {waf_name}"
                 log_fn(f"  [Wafw00f] Aniqlangan WAF: {waf_name}")
                 with agent.db._lock, agent.db._get_conn() as conn:
-                    conn.execute("UPDATE http_services SET waf=? WHERE project_id=? AND url=?", (waf_name[:80], project_id, url))
+                    cur_w = conn.execute("SELECT waf FROM http_services WHERE project_id=? AND url=?", (project_id, url)).fetchone()
+                    prev_w = str(cur_w[0] or "").strip() if cur_w else ""
+                    merged_w = prev_w if (prev_w and waf_name.lower() in prev_w.lower()) else (f"{prev_w} / {waf_name}" if prev_w else waf_name)
+                    conn.execute("UPDATE http_services SET waf=? WHERE project_id=? AND url=?", (merged_w[:80], project_id, url))
             agent.db.log_task(project_id, "SPECTRE-Recon", "wafw00f", "COMPLETED", f"wafw00f -a {url}", waf_summary)
 
     def _task_history():
@@ -1147,35 +1150,35 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
             return f"https://{primary_host}"
         return raw_f or fallback_dir
 
+    from core.native_bridge import fast_is_authentic_secret
+    th_grouped: dict[tuple[str, bool], list[tuple[str, str]]] = {}
+    gl_grouped: dict[str, list[tuple[str, str]]] = {}
+    noisy_unverified_js_dets = {"box", "generic", "uri", "url", "slackwebhook"}
+
     for scan_dir in scan_dirs:
         safe_dir = shlex.quote(scan_dir)
+        is_js_cache_scan = "spectre_js_cache" in scan_dir
         if "trufflehog" in active_ids and agent._find_binary("trufflehog"):
             th_out = agent._run_cli(f"trufflehog filesystem {safe_dir} --no-update --json", log_fn, timeout=25, project_id=project_id)
             for tl in th_out.splitlines()[:30]:
                 if tl.strip().startswith("{"):
                     try:
                         tobj = json.loads(tl)
-                        det = tobj.get("DetectorName", "")
+                        det = str(tobj.get("DetectorName") or "").strip()
                         raw_s = str(tobj.get("Raw", "")).strip()[:80]
                         is_verified_th = bool(tobj.get("Verified"))
                         if not det or not raw_s or raw_s[:48] in seen_secret_vals:
                             continue
-                        seen_secret_vals.add(raw_s[:48])
                         th_fs = (((tobj.get("SourceMetadata") or {}).get("Data") or {}).get("Filesystem") or {})
                         th_file = str(th_fs.get("file") or "") if isinstance(th_fs, dict) else ""
+                        if not is_verified_th:
+                            if (is_js_cache_scan or th_file.endswith((".js", ".cache"))) and det.lower() in noisy_unverified_js_dets:
+                                continue
+                            if not fast_is_authentic_secret(raw_s):
+                                continue
+                        seen_secret_vals.add(raw_s[:48])
                         th_asset = _resolve_secret_asset_path(th_file, scan_dir)
-                        th_title = f"[CONFIRMED] TruffleHog Verified Secret: {det}" if is_verified_th else f"TruffleHog Candidate Secret Pattern: {det}"
-                        th_sev = "Critical" if is_verified_th else "High"
-                        th_cvss = 9.1 if is_verified_th else 7.5
-                        th_conf = "Confirmed-PoC (QoD: 99%)" if is_verified_th else "High (QoD: 85%)"
-                        agent.db.upsert_finding(
-                            project_id, "SPECTRE-SAST", th_title,
-                            "Cryptographic / Secret Exposure", th_sev, th_cvss, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-                            "CWE-798", "A07:2021 - Identification and Authentication Failures", th_asset,
-                            f"Detector: {det} | Verified: {is_verified_th} | Sample: {raw_s[:20]}...",
-                            "TruffleHog tomonidan kodda maxfiy kalit aniqlandi.",
-                            "Kalitni darhol revoke qiling va Secret Manager ga o'tkazing.", confidence=th_conf
-                        )
+                        th_grouped.setdefault((det, is_verified_th), []).append((th_asset, raw_s[:24]))
                     except Exception:
                         pass
         if "gitleaks" in active_ids and agent._find_binary("gitleaks"):
@@ -1217,7 +1220,6 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                             for fp_tok in ("data-cf-beacon", "cloudflareinsights", "sentry_key", "gtag", "sitekey", "site_key", "recaptcha", "hcaptcha", "turnstile", "publickey", "public_key")
                         ) or pub_captcha_re.match(sec_val):
                             continue
-                        from core.native_bridge import fast_is_authentic_secret
                         if rule_id == "generic-api-key" and not fast_is_authentic_secret(sec_val):
                             continue
                         if sec_val and sec_val[:48] in seen_secret_vals:
@@ -1227,15 +1229,38 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                         mapped_u = cache_url_map.get(base_fn) or (cache_url_map.get(base_fn[:10]) if re.match(r"^[0-9a-f]{10}_", base_fn) else "")
                         is_tmp_cache_fn = bool(base_fn.endswith(".cache") or re.match(r"^u_[0-9a-f]{16,}\.", base_fn) or re.match(r"^[0-9a-f]{10}_", base_fn))
                         f_path = mapped_u or (f"https://{primary_host}" if is_tmp_cache_fn else base_fn)
-                        agent.db.upsert_finding(
-                            project_id, "SPECTRE-SAST", f"[CONFIRMED] Gitleaks Secret Leak ({rule_id})",
-                            "Cryptographic / Secret Exposure", "High", 8.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-                            "CWE-798", "A07:2021 - Identification and Authentication Failures", f_path,
-                            f"Rule: {rule_id} | Match: {str(gitem.get('Match', ''))[:90]}",
-                            "Gitleaks tomonidan manba kodida hardcoded kalit aniqlandi.", "Kalitni koddan o'chiring va yangilang.", confidence="Confirmed-PoC (QoD: 95%)"
-                        )
+                        gl_grouped.setdefault(rule_id, []).append((f_path, match_s[:90]))
                 except Exception:
                     pass
+
+    for (det, is_verified_th), th_items in th_grouped.items():
+        th_asset0, th_sample0 = th_items[0]
+        cnt_lbl = f" ({len(th_items)} Matches)" if len(th_items) > 1 else ""
+        th_title = f"[CONFIRMED] TruffleHog Verified Secret: {det}{cnt_lbl}" if is_verified_th else f"TruffleHog Candidate Secret Pattern: {det}{cnt_lbl}"
+        th_sev = "Critical" if is_verified_th else "Medium"
+        th_cvss = 9.1 if is_verified_th else 5.8
+        th_conf = "Confirmed-PoC (QoD: 99%)" if is_verified_th else "Manual-Review (QoD: 65%)"
+        th_ev = f"Detector: {det} | Verified: {is_verified_th} | Sample: {th_sample0}..."
+        if len(th_items) > 1:
+            th_ev += f" | Locations ({len(th_items)}): {', '.join(x[0] for x in th_items[:4])}"
+        agent.db.upsert_finding(
+            project_id, "SPECTRE-SAST", th_title,
+            "Cryptographic / Secret Exposure", th_sev, th_cvss, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+            "CWE-798", "A07:2021 - Identification and Authentication Failures", th_asset0, th_ev,
+            "TruffleHog tomonidan kodda maxfiy kalit namunasi aniqlandi.",
+            "Kalitni darhol revoke qiling va Secret Manager ga o'tkazing.", confidence=th_conf,
+        )
+
+    for rule_id, gl_items in gl_grouped.items():
+        gl_asset0, gl_match0 = gl_items[0]
+        gl_title = f"[CONFIRMED] Gitleaks Secret Leak ({rule_id})" if len(gl_items) == 1 else f"[CONFIRMED] Gitleaks Secret Leak ({rule_id}, {len(gl_items)} Matches)"
+        gl_ev = f"Rule: {rule_id} | Match: {gl_match0}" if len(gl_items) == 1 else f"Rule: {rule_id} ({len(gl_items)} matches) | " + " || ".join(f"{u_i} -> {m_i[:60]}" for u_i, m_i in gl_items[:4])
+        agent.db.upsert_finding(
+            project_id, "SPECTRE-SAST", gl_title,
+            "Cryptographic / Secret Exposure", "High", 8.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+            "CWE-798", "A07:2021 - Identification and Authentication Failures", gl_asset0, gl_ev,
+            "Gitleaks tomonidan manba kodida hardcoded kalit aniqlandi.", "Kalitni koddan o'chiring va yangilang.", confidence="Confirmed-PoC (QoD: 95%)",
+        )
 
     # 12.1 Holehe Corporate Email OSINT Account Checker
     if "holehe" in active_ids and agent._find_binary("holehe") and not (proxy_u and proxy_u.lower().startswith("socks")):

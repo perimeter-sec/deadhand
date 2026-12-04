@@ -1,10 +1,4 @@
-"""
-SPECTRE 1-Click Read-Only Verification Reproducer & Auto-Remediation Cookbook
-=============================================================================
-Generates deterministic, non-destructive verification commands (`curl`,
-`openssl s_client`, `nc`) and ready-to-apply defensive configuration/code
-patches for every verified finding in HTML, CLI, and SARIF reports.
-"""
+"""SPECTRE 1-Click Read-Only Verification Reproducer & Auto-Remediation Cookbook."""
 from __future__ import annotations
 
 import re

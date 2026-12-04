@@ -1,11 +1,4 @@
-"""
-SPECTRE AI/LLM, RAG Vector Database & MCP Security Posture Auditor
-==================================================================
-Performs read-only, baseline-calibrated checks for unauthenticated AI/LLM
-inference runtimes (Ollama, vLLM/LiteLLM, Ray), RAG vector stores (Qdrant,
-ChromaDB), Model Context Protocol (MCP) JSON-RPC `tools/list` endpoints, and
-white-box AI API credentials / insecure MCP server manifests.
-"""
+"""SPECTRE AI/LLM, RAG Vector Database & MCP Security Posture Auditor."""
 from __future__ import annotations
 
 import base64
@@ -97,12 +90,7 @@ _COGNITO_POOL_RE = re.compile(r"\b(?:us|eu|ap|sa|ca|me|af)-[a-z]+-\d:[0-9a-f]{8}
 
 
 def audit_baas_and_rag_configs(filename: str, content: str) -> list[tuple[str, str, float, str, str]]:
-    """
-    BaaS & RAG Vector-DB Config Auditor (`trailofbits/firebase-apk-scanner` + `ECC/rag-pipeline-reviewer` parity):
-      1. Supabase `service_role` admin JWT leaked in client/source (`anon` role ignored -> 0% FP) (`CWE-798`);
-      2. Firebase Realtime DB direct `.json` REST endpoint or AWS Cognito IdentityPoolId (`CWE-284`);
-      3. Weaviate / ChromaDB anonymous RAG vector-store access enabled (`CWE-306`).
-    """
+    """Audits Supabase service_role JWTs, Firebase/Cognito configs, and Weaviate/ChromaDB anonymous access."""
     issues: list[tuple[str, str, float, str, str]] = []
     txt = content or ""
     if not txt:
@@ -171,140 +159,123 @@ def audit_ai_llm_web_surface(
     http_services: list[dict[str, Any]],
     log_fn: Any,
 ) -> int:
-    hits = 0
+    import concurrent.futures
+
     seen_origins: set[str] = set()
-    for svc in (http_services or [])[:24]:
+    origin_targets: list[tuple[str, str]] = []
+    for svc in (http_services or []):
         st = int(svc.get("status_code") or 0)
+        clen = int(svc.get("content_length") or 0)
         raw_u = str(svc.get("url") or "").strip()
-        if st in (301, 302, 303, 307, 308) or not raw_u:
+        if not raw_u or st in (301, 302, 303, 307, 308, 400, 404, 410, 502, 503, 504) or st >= 520:
+            continue
+        if st == 403 and (0 < clen < 64 or "cloudflare" in f"{svc.get('server', '')} {svc.get('waf', '')}".lower()):
             continue
         p = urllib.parse.urlparse(raw_u)
         if not p.scheme or not p.netloc:
             continue
         origin = f"{p.scheme}://{p.netloc}"
-        if origin in seen_origins:
+        if origin in seen_origins or http_engine.is_host_dead(origin):
             continue
         seen_origins.add(origin)
+        origin_targets.append((origin, p.netloc))
+        if len(origin_targets) >= 12:
+            break
 
+    if not origin_targets:
+        return 0
+
+    def _emit_ai(title: str, cat: str, sev: str, score: float, vec: str, cwe: str, owasp: str, asset: str, ev: str, rc: str, rem: str) -> int:
+        db.upsert_finding(project_id, "SPECTRE-AI-Security", title, cat, sev, score, vec, cwe, owasp, asset, ev, rc, rem, confidence=QoD.ACTIVE_VERIFIED)
+        return 1
+
+    def _probe_ai_origin(item: tuple[str, str]) -> int:
+        origin, netloc = item
+        local_hits = 0
         try:
             r_base1 = http_engine.request("GET", f"{origin}/spectre_ai_baseline_9918.json", timeout=(2.0, 2.8), allow_redirects=False)
             r_base2 = http_engine.request("GET", f"{origin}/spectre_ai_baseline_7742.json", timeout=(2.0, 2.8), allow_redirects=False)
-            base_json = _safe_json(r_base1)
-            base_json2 = _safe_json(r_base2)
+            base_json, base_json2 = _safe_json(r_base1), _safe_json(r_base2)
         except Exception:
-            continue
-
-        # 1. Ollama LLM Registry (/api/tags)
+            return 0
         try:
-            r_ol = http_engine.request("GET", f"{origin}/api/tags", timeout=(2.0, 2.8), allow_redirects=False)
-            j_ol = _safe_json(r_ol)
+            j_ol = _safe_json(http_engine.request("GET", f"{origin}/api/tags", timeout=(2.0, 2.8), allow_redirects=False))
             if isinstance(j_ol, dict) and isinstance(j_ol.get("models"), list) and j_ol not in (base_json, base_json2):
                 models = [str(m.get("name") or "") for m in j_ol["models"] if isinstance(m, dict) and ("digest" in m or "modified_at" in m)]
                 if models or ("models" in j_ol and len(j_ol) == 1):
-                    db.upsert_finding(
-                        project_id, "SPECTRE-AI-Security", f"[CONFIRMED] Unauthenticated Ollama LLM Model Registry ({p.netloc})",
-                        "AI / LLM Infrastructure Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-                        "CWE-306", "LLM08:2025 - Excessive Agency / Unauthenticated Runtime", f"{origin}/api/tags",
+                    local_hits += _emit_ai(
+                        f"[CONFIRMED] Unauthenticated Ollama LLM Model Registry ({netloc})", "AI / LLM Infrastructure Exposure", "Critical", 9.1,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", "CWE-306", "LLM08:2025 - Excessive Agency / Unauthenticated Runtime", f"{origin}/api/tags",
                         f"GET /api/tags HTTP 200 | Exposed Models ({len(models)}): {', '.join(models[:5]) or 'empty registry'}",
                         "Ollama AI model serveri autentifikatsiyasiz tashqi tarmoqqa ochiq qoldirilgan.",
                         "`OLLAMA_HOST=127.0.0.1` o'rnating va reverse-proxy orqali mTLS / Bearer autentifikatsiya qo'llang.",
-                        confidence=QoD.ACTIVE_VERIFIED,
                     )
-                    hits += 1
         except Exception:
             pass
-        # 2. OpenAI-Compatible Inference Server (/v1/models)
         try:
-            r_vm = http_engine.request("GET", f"{origin}/v1/models", timeout=(2.0, 2.8), allow_redirects=False)
-            j_vm = _safe_json(r_vm)
+            j_vm = _safe_json(http_engine.request("GET", f"{origin}/v1/models", timeout=(2.0, 2.8), allow_redirects=False))
             if isinstance(j_vm, dict) and j_vm.get("object") == "list" and isinstance(j_vm.get("data"), list) and j_vm not in (base_json, base_json2):
                 mids = [str(m.get("id") or "") for m in j_vm["data"] if isinstance(m, dict) and ("owned_by" in m or m.get("object") == "model")]
                 if mids:
-                    db.upsert_finding(
-                        project_id, "SPECTRE-AI-Security", f"[CONFIRMED] Unauthenticated OpenAI-Compatible LLM Endpoint ({p.netloc})",
-                        "AI / LLM Infrastructure Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-                        "CWE-306", "LLM08:2025 - Unauthenticated Inference Surface", f"{origin}/v1/models",
+                    local_hits += _emit_ai(
+                        f"[CONFIRMED] Unauthenticated OpenAI-Compatible LLM Endpoint ({netloc})", "AI / LLM Infrastructure Exposure", "High", 8.2,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", "CWE-306", "LLM08:2025 - Unauthenticated Inference Surface", f"{origin}/v1/models",
                         f"GET /v1/models HTTP 200 | Served Models ({len(mids)}): {', '.join(mids[:5])}",
                         "vLLM / LiteLLM / LocalAI xulosa chiqarish (inference) API nuqtasi API kalitisiz ochiq ishlamoqda.",
                         "`--api-key` bayrog'ini yoqing va AI shlyuzda rate-limit hamda autentifikatsiya talab qiling.",
-                        confidence=QoD.ACTIVE_VERIFIED,
                     )
-                    hits += 1
         except Exception:
             pass
 
-        # 3. Qdrant & ChromaDB RAG Vector Stores
         try:
-            r_qd = http_engine.request("GET", f"{origin}/collections", timeout=(2.0, 2.8), allow_redirects=False)
-            j_qd = _safe_json(r_qd)
+            j_qd = _safe_json(http_engine.request("GET", f"{origin}/collections", timeout=(2.0, 2.8), allow_redirects=False))
             if isinstance(j_qd, dict) and j_qd.get("status") == "ok" and isinstance(j_qd.get("result"), dict) and isinstance(j_qd["result"].get("collections"), list) and j_qd not in (base_json, base_json2):
                 cols = [str(c.get("name") or "") for c in j_qd["result"]["collections"] if isinstance(c, dict)]
-                db.upsert_finding(
-                    project_id, "SPECTRE-AI-Security", f"[CONFIRMED] Unauthenticated Qdrant RAG Vector Database ({p.netloc})",
-                    "AI / RAG Vector Store Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-                    "CWE-306", "LLM06:2025 - Sensitive Information Disclosure (RAG)", f"{origin}/collections",
+                local_hits += _emit_ai(
+                    f"[CONFIRMED] Unauthenticated Qdrant RAG Vector Database ({netloc})", "AI / RAG Vector Store Exposure", "Critical", 9.1,
+                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", "CWE-306", "LLM06:2025 - Sensitive Information Disclosure (RAG)", f"{origin}/collections",
                     f"GET /collections HTTP 200 | Collections ({len(cols)}): {', '.join(cols[:6]) or '0'}",
                     "Qdrant RAG vektor bazasi API kalitisiz ichki embedding kolleksiyalariga ochiq ruxsat bermoqda.",
                     "`service.api_key` va TLS shifrlashni Qdrant konfiguratsiyasida majburiy qiling.",
-                    confidence=QoD.ACTIVE_VERIFIED,
                 )
-                hits += 1
         except Exception:
             pass
-
         try:
-            r_ch = http_engine.request("GET", f"{origin}/api/v1/collections", timeout=(2.0, 2.8), allow_redirects=False)
-            j_ch = _safe_json(r_ch)
+            j_ch = _safe_json(http_engine.request("GET", f"{origin}/api/v1/collections", timeout=(2.0, 2.8), allow_redirects=False))
             if isinstance(j_ch, list) and j_ch and j_ch not in (base_json, base_json2) and all(isinstance(x, dict) and "name" in x and ("dimension" in x or "tenant" in x or "metadata" in x) for x in j_ch[:3]):
                 cols = [str(c.get("name") or "") for c in j_ch[:6]]
-                db.upsert_finding(
-                    project_id, "SPECTRE-AI-Security", f"[CONFIRMED] Unauthenticated ChromaDB Vector Store ({p.netloc})",
-                    "AI / RAG Vector Store Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-                    "CWE-306", "LLM06:2025 - Sensitive Information Disclosure (RAG)", f"{origin}/api/v1/collections",
+                local_hits += _emit_ai(
+                    f"[CONFIRMED] Unauthenticated ChromaDB Vector Store ({netloc})", "AI / RAG Vector Store Exposure", "Critical", 9.1,
+                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", "CWE-306", "LLM06:2025 - Sensitive Information Disclosure (RAG)", f"{origin}/api/v1/collections",
                     f"GET /api/v1/collections HTTP 200 | Collections: {', '.join(cols)}",
                     "ChromaDB vektor bazasi autentifikatsiyasiz korporativ RAG hujjat kolleksiyalarini ochiq qaytarmoqda.",
                     "`CHROMA_SERVER_AUTHN_CREDENTIALS` token autentifikatsiyasini yoqing.",
-                    confidence=QoD.ACTIVE_VERIFIED,
                 )
-                hits += 1
         except Exception:
             pass
-        # 4. Ray Distributed AI Cluster (/api/version) & MCP JSON-RPC (/mcp)
         try:
-            r_ray = http_engine.request("GET", f"{origin}/api/version", timeout=(2.0, 2.8), allow_redirects=False)
-            j_ray = _safe_json(r_ray)
+            j_ray = _safe_json(http_engine.request("GET", f"{origin}/api/version", timeout=(2.0, 2.8), allow_redirects=False))
             if isinstance(j_ray, dict) and "ray_version" in j_ray and ("python_version" in j_ray or "version" in j_ray) and j_ray not in (base_json, base_json2):
-                rv = str(j_ray.get("ray_version") or "")
-                db.upsert_finding(
-                    project_id, "SPECTRE-AI-Security", f"[CONFIRMED] Unauthenticated Ray Distributed AI Cluster API ({p.netloc})",
-                    "AI / Compute Cluster Exposure", "Critical", 9.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
-                    "CWE-306", "LLM08:2025 - Unauthenticated Compute Cluster", f"{origin}/api/version",
-                    f"GET /api/version HTTP 200 | ray_version={rv}",
+                local_hits += _emit_ai(
+                    f"[CONFIRMED] Unauthenticated Ray Distributed AI Cluster API ({netloc})", "AI / Compute Cluster Exposure", "Critical", 9.8,
+                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "CWE-306", "LLM08:2025 - Unauthenticated Compute Cluster", f"{origin}/api/version",
+                    f"GET /api/version HTTP 200 | ray_version={str(j_ray.get('ray_version') or '')}",
                     "Ray AI klaster boshqaruv paneli autentifikatsiyasiz ochiq holatda ishlamoqda.",
                     "Ray Dashboard portini (`:8265`) faqat `127.0.0.1` yoki autentifikatsiyali ingress ortiga yoping.",
-                    confidence=QoD.ACTIVE_VERIFIED,
                 )
-                hits += 1
         except Exception:
             pass
-
         try:
-            mcp_req = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
-            r_mcp = http_engine.request("POST", f"{origin}/mcp", json=mcp_req, timeout=(2.0, 2.8), allow_redirects=False)
-            j_mcp = _safe_json(r_mcp)
+            j_mcp = _safe_json(http_engine.request("POST", f"{origin}/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}, timeout=(2.0, 2.8), allow_redirects=False))
             tools = j_mcp.get("result", {}).get("tools") if isinstance(j_mcp, dict) and j_mcp.get("jsonrpc") == "2.0" and isinstance(j_mcp.get("result"), dict) else None
             if isinstance(tools, list) and tools and all(isinstance(t, dict) and "name" in t for t in tools[:3]):
-                tnames = [str(t.get("name") or "") for t in tools[:6]]
-                db.upsert_finding(
-                    project_id, "SPECTRE-AI-Security", f"[CONFIRMED] Unauthenticated MCP (Model Context Protocol) Tool Server ({p.netloc})",
-                    "AI Agentic / MCP Exposure", "Critical", 9.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
-                    "CWE-306", "LLM08:2025 - Excessive Agency (Unauthenticated MCP)", f"{origin}/mcp",
-                    f"JSON-RPC tools/list returned {len(tools)} agentic tools: {', '.join(tnames)}",
+                local_hits += _emit_ai(
+                    f"[CONFIRMED] Unauthenticated MCP (Model Context Protocol) Tool Server ({netloc})", "AI Agentic / MCP Exposure", "Critical", 9.6,
+                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N", "CWE-306", "LLM08:2025 - Excessive Agency (Unauthenticated MCP)", f"{origin}/mcp",
+                    f"JSON-RPC tools/list returned {len(tools)} agentic tools: {', '.join(str(t.get('name') or '') for t in tools[:6])}",
                     "MCP serveri autentifikatsiyasiz agent vositalari (`tools/list`) ro'yxatini ochiq bermoqda.",
                     "MCP transportida OAuth 2.1 / Bearer token tekshiruvini majburiy qiling.",
-                    confidence=QoD.ACTIVE_VERIFIED,
                 )
-                hits += 1
         except Exception:
             pass
         try:
@@ -312,16 +283,25 @@ def audit_ai_llm_web_surface(
             hdr_blob = "\n".join(f"{k}: {v}" for k, v in (getattr(r_root, "headers", {}) or {}).items())
             inj_ev = detect_indirect_prompt_directives(f"{hdr_blob}\n{str(getattr(r_root, 'text', '') or '')[:65536]}")
             if inj_ev:
-                db.upsert_finding(
-                    project_id, "SPECTRE-AI-Security", f"Embedded Indirect Prompt-Override Directive in Web Response ({p.netloc})",
-                    "AI / Indirect Prompt Manipulation", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
-                    "CWE-74", "LLM01:2025 - Prompt Injection (Indirect)", origin,
+                local_hits += _emit_ai(
+                    f"Embedded Indirect Prompt-Override Directive in Web Response ({netloc})", "AI / Indirect Prompt Manipulation", "Medium", 6.5,
+                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", "CWE-74", "LLM01:2025 - Prompt Injection (Indirect)", origin,
                     f"Hidden Directive Snippet: {inj_ev}",
                     "Veb-javobning yashirin HTML izohi yoki header qismida AI skaner/agent xulosasini o'zgartirishga urinuvchi ko'rsatma aniqlandi.",
                     "Tashqi veb-tarkibni Untrusted-Content konvertida ajrating va yashirin prompt-override teglarini filtrlang.",
-                    confidence=QoD.ACTIVE_VERIFIED,
                 )
-                hits += 1
+        except Exception:
+            pass
+        return local_hits
+
+    hits = 0
+    ex_ai = concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(origin_targets)))
+    futs_ai = [ex_ai.submit(_probe_ai_origin, ot) for ot in origin_targets]
+    done_ai, _ = concurrent.futures.wait(futs_ai, timeout=12.0)
+    ex_ai.shutdown(wait=False, cancel_futures=True)
+    for fut_a in done_ai:
+        try:
+            hits += int(fut_a.result() or 0)
         except Exception:
             pass
     if hits and log_fn:

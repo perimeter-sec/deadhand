@@ -1,10 +1,4 @@
-"""
-SPECTRE Enterprise Compliance & DevSecOps Exporter (OASIS SARIF 2.1.0 & CycloneDX 1.5 SBOM)
-===========================================================================================
-Exports findings to OASIS SARIF 2.1.0 (compatible with GitHub Security, GitLab,
-DefectDojo, and VS Code SARIF Viewer) and generates a CycloneDX 1.5 Software
-Bill of Materials (SBOM) from discovered NIST CPE 2.3 components.
-"""
+"""SPECTRE Enterprise Compliance Exporter (OASIS SARIF 2.1.0 & CycloneDX 1.5 SBOM)."""
 from __future__ import annotations
 
 import hashlib

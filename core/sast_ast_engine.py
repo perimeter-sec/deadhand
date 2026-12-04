@@ -1,11 +1,4 @@
-"""
-SPECTRE Intra-Procedural AST Taint-Flow & Sanitizer-Aware SAST Engine v3
-========================================================================
-Eliminates single-line regex blind spots and false positives by:
-  1. Tracking multi-line variable taint flow inside Python functions via `ast`;
-  2. Suppressing safe parameterized SQL (`cursor.execute("... %s", (uid,))`);
-  3. Suppressing sanitized DOM assignments (`DOMPurify.sanitize(...)`).
-"""
+"""SPECTRE Intra-Procedural AST Taint-Flow & Sanitizer-Aware SAST Engine."""
 from __future__ import annotations
 
 import ast

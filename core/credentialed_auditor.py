@@ -1,9 +1,4 @@
-"""
-SPECTRE Read-Only Credentialed SSH CIS & Package Posture Auditor
-================================================================
-Performs non-destructive, read-only local configuration and package version
-checks over an authorized `BatchMode=yes` SSH session (Nessus/OpenVAS LSC style).
-"""
+"""SPECTRE Read-Only Credentialed SSH CIS & Package Posture Auditor."""
 from __future__ import annotations
 
 import ipaddress
