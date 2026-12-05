@@ -292,7 +292,10 @@ fn check_secret_candidate(key_hint: &str, raw_val: &str, secrets: &mut BTreeSet<
     } else {
         false
     };
-    let is_bearer = low.starts_with("bearer ") && v.len() >= 27 && !v[7..].contains(' ') && shannon_entropy_bytes(&vb[7..]) >= 3.4;
+    let is_bearer = vb.get(..7).map(|p| p.eq_ignore_ascii_case(b"bearer ")).unwrap_or(false)
+        && vb.len() >= 27
+        && !vb[7..].contains(&b' ')
+        && shannon_entropy_bytes(&vb[7..]) >= 3.4;
 
     if is_aws || is_gcp || is_gh || is_stripe || is_slack || is_tg || is_bearer {
         let label = if key_hint.is_empty() {
@@ -1112,8 +1115,11 @@ fn extract_pnpm_packages_from_path(raw_path: &str, pkgs: &mut BTreeSet<(String, 
         let mut rest = norm.as_str();
         while let Some(pos) = rest.find(marker) {
             rest = &rest[pos + marker.len()..];
-            if rest.len() > 1 {
-                if let Some(at_idx) = rest[1..].find('@').map(|x| x + 1) {
+            let mut r_chars = rest.chars();
+            if let Some(first_ch) = r_chars.next() {
+                let tail = r_chars.as_str();
+                if let Some(at_rel) = tail.find('@') {
+                    let at_idx = first_ch.len_utf8() + at_rel;
                     let pkg_part = rest[..at_idx].trim_matches('/');
                     let after_at = &rest[at_idx + 1..];
                     let ver_end = after_at

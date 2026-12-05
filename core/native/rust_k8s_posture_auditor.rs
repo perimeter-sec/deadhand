@@ -127,10 +127,10 @@ pub fn audit_k8s_posture_json(yaml_src: &str) -> String {
                     fail_open_line = lno;
                 }
             }
-            if trimmed.starts_with("add:") {
+            if let Some(rest_add) = trimmed.strip_prefix("add:") {
                 in_caps_add = true;
                 add_indent = indent;
-                let inline_caps = trimmed[4..].trim();
+                let inline_caps = rest_add.trim();
                 for cap in &kernel_ebpf_caps {
                     if inline_caps.contains(cap) && ebpf_cap_line == 0 {
                         ebpf_cap_line = lno;
@@ -241,18 +241,30 @@ fn has_pipe_to_shell(line: &str) -> bool {
     }
     false
 }
+fn strip_ci_ascii<'a>(s: &'a str, pfx: &[u8]) -> Option<&'a str> {
+    if s.as_bytes()
+        .get(..pfx.len())
+        .map(|b| b.eq_ignore_ascii_case(pfx))
+        .unwrap_or(false)
+    {
+        Some(&s[pfx.len()..])
+    } else {
+        None
+    }
+}
+
 fn audit_dockerfile_rs(content: &str, out: &mut Vec<String>) {
     let lines: Vec<&str> = content
         .lines()
         .map(|l| l.trim())
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
-    if !lines.iter().any(|l| l.len() > 5 && l[..5].eq_ignore_ascii_case("FROM ")) {
+    if !lines.iter().any(|l| strip_ci_ascii(l, b"FROM ").map(|r| !r.trim().is_empty()).unwrap_or(false)) {
         return;
     }
     let mut stages: Vec<Vec<&str>> = Vec::new();
     for ln in &lines {
-        if ln.len() > 5 && ln[..5].eq_ignore_ascii_case("FROM ") {
+        if strip_ci_ascii(ln, b"FROM ").map(|r| !r.trim().is_empty()).unwrap_or(false) {
             stages.push(vec![*ln]);
         } else if let Some(last_st) = stages.last_mut() {
             last_st.push(*ln);
@@ -263,8 +275,8 @@ fn audit_dockerfile_rs(content: &str, out: &mut Vec<String>) {
         if !from_low.contains("from scratch") {
             let mut last_user = "root";
             for sln in final_stage {
-                if sln.len() > 5 && sln[..5].eq_ignore_ascii_case("USER ") {
-                    let u_arg = sln[5..].trim();
+                if let Some(u_rest) = strip_ci_ascii(sln, b"USER ") {
+                    let u_arg = u_rest.trim();
                     if !u_arg.is_empty() {
                         last_user = u_arg.split(':').next().unwrap_or("root").trim();
                     }
@@ -283,7 +295,7 @@ fn audit_dockerfile_rs(content: &str, out: &mut Vec<String>) {
     }
     let mut stage_aliases: Vec<String> = Vec::new();
     for ln in &lines {
-        if ln.len() > 5 && ln[..5].eq_ignore_ascii_case("FROM ") {
+        if strip_ci_ascii(ln, b"FROM ").map(|r| !r.trim().is_empty()).unwrap_or(false) {
             let toks: Vec<&str> = ln.split_whitespace().collect();
             let mut img_ref = "";
             for tk in toks.iter().skip(1) {
@@ -345,7 +357,7 @@ fn audit_dockerfile_rs(content: &str, out: &mut Vec<String>) {
         joined_lines.push(tail_fin);
     }
     for jln in &joined_lines {
-        if jln.len() > 4 && jln[..4].eq_ignore_ascii_case("RUN ") && has_pipe_to_shell(jln) {
+        if strip_ci_ascii(jln, b"RUN ").is_some() && has_pipe_to_shell(jln) {
             push_iac_item(
                 out,
                 "Dockerfile Pipes Unverified Remote Script Directly to Shell (RUN curl|sh)",
@@ -388,8 +400,8 @@ fn audit_dockerfile_rs(content: &str, out: &mut Vec<String>) {
     }
     let sec_suffixes = ["PASSWORD", "PASSWD", "SECRET", "API_KEY", "PRIVATE_KEY", "ACCESS_TOKEN"];
     for jln in &joined_lines {
-        if jln.len() > 4 && (jln[..4].eq_ignore_ascii_case("ENV ") || jln[..4].eq_ignore_ascii_case("ARG ")) {
-            let rest = jln[4..].trim();
+        if let Some(env_rest) = strip_ci_ascii(jln, b"ENV ").or_else(|| strip_ci_ascii(jln, b"ARG ")) {
+            let rest = env_rest.trim();
             let (k_raw, v_raw) = if let Some((k, v)) = rest.split_once('=') {
                 (k.trim(), v.trim())
             } else if let Some((k, v)) = rest.split_once(char::is_whitespace) {
@@ -499,6 +511,14 @@ fn audit_terraform_rs(content: &str) -> (String, Vec<String>) {
             "Terraform Storage Encryption Explicitly Disabled",
             "Medium", 6.5, "CWE-311",
             "Disk va ma'lumotlar omborida `storage_encrypted = true` (KMS) yoqing.",
+        );
+    }
+    if has_hcl_kv(&clean, "http_tokens", &["optional"]) && !has_hcl_kv(&clean, "http_endpoint", &["disabled"]) {
+        push_iac_item(
+            &mut out,
+            "Terraform Compute Instance Enables Unauthenticated IMDSv1 (http_tokens = optional)",
+            "Medium", 6.8, "CWE-918",
+            "`metadata_options` blokida `http_tokens = \"required\"` (IMDSv2) majburiy qiling.",
         );
     }
     let mut rest = clean.as_str();
@@ -1490,29 +1510,31 @@ fn audit_gitlab_ast_rs(ast: &JsonVal, out: &mut Vec<String>) {
 }
 fn audit_registry_and_app_rs(mode: &str, filename: &str, content: &str, out: &mut Vec<String>) {
     let fn_low = filename.to_ascii_lowercase();
-    if mode == "REGISTRY_CFG" && (fn_low == ".npmrc" || fn_low == ".pypirc") {
-        for raw_ln in content.lines() {
-            let s = raw_ln.trim();
-            if s.is_empty() || s.starts_with('#') || s.starts_with(';') {
-                continue;
-            }
-            if let Some((lhs, rhs)) = s.split_once('=') {
-                let kl = lhs.rsplit(':').next().unwrap_or(lhs).trim().to_ascii_lowercase();
-                let val = rhs.trim();
-                if (kl == "_password" || (kl.starts_with('_') && kl.ends_with("authtoken")))
-                    && val.len() >= 10
-                    && !val.contains(char::is_whitespace)
-                    && !val.contains('#')
-                    && !val.starts_with('$')
-                    && !val.starts_with("${")
-                {
-                    push_iac_item(
-                        out,
-                        &format!("Hardcoded Package Registry Auth Token in {}", filename),
-                        "High", 8.1, "CWE-798",
-                        &format!("`{}` ichida ochiq token saqlamang; `${{NPM_TOKEN}}` muhit o'zgaruvchisidan foydalaning.", filename),
-                    );
-                    break;
+    if mode == "REGISTRY_CFG" {
+        if fn_low == ".npmrc" || fn_low == ".pypirc" {
+            for raw_ln in content.lines() {
+                let s = raw_ln.trim();
+                if s.is_empty() || s.starts_with('#') || s.starts_with(';') {
+                    continue;
+                }
+                if let Some((lhs, rhs)) = s.split_once('=') {
+                    let kl = lhs.rsplit(':').next().unwrap_or(lhs).trim().to_ascii_lowercase();
+                    let val = rhs.trim();
+                    if (kl == "_password" || (kl.starts_with('_') && kl.ends_with("authtoken")))
+                        && val.len() >= 10
+                        && !val.contains(char::is_whitespace)
+                        && !val.contains('#')
+                        && !val.starts_with('$')
+                        && !val.starts_with("${")
+                    {
+                        push_iac_item(
+                            out,
+                            &format!("Hardcoded Package Registry Auth Token in {}", filename),
+                            "High", 8.1, "CWE-798",
+                            &format!("`{}` ichida ochiq token saqlamang; `${{NPM_TOKEN}}` muhit o'zgaruvchisidan foydalaning.", filename),
+                        );
+                        break;
+                    }
                 }
             }
         }
@@ -1523,16 +1545,18 @@ fn audit_registry_and_app_rs(mode: &str, filename: &str, content: &str, out: &mu
             if let Some(si) = ln.find("sh") {
                 let left_ok = si == 0 || !ln.as_bytes()[si - 1].is_ascii_alphanumeric();
                 let after = ln[si + 2..].trim_start().trim_start_matches('(').trim_start();
-                if left_ok && after.starts_with('"') {
-                    let body = after[1..].split('"').next().unwrap_or("");
-                    if body.contains("${params.") || body.contains("$params.") || body.contains("${ params.") {
-                        push_iac_item(
-                            out,
-                            "Unsafe Groovy Parameter Interpolation in Jenkinsfile 'sh' Step",
-                            "High", 8.6, "CWE-78",
-                            "`sh \"... ${params.X}\"` o'rniga `withEnv` + bir tirnoqli `sh '... $X'` ishlating.",
-                        );
-                        break;
+                if left_ok {
+                    if let Some(q_rest) = after.strip_prefix('"') {
+                        let body = q_rest.split('"').next().unwrap_or("");
+                        if body.contains("${params.") || body.contains("$params.") || body.contains("${ params.") {
+                            push_iac_item(
+                                out,
+                                "Unsafe Groovy Parameter Interpolation in Jenkinsfile 'sh' Step",
+                                "High", 8.6, "CWE-78",
+                                "`sh \"... ${params.X}\"` o'rniga `withEnv` + bir tirnoqli `sh '... $X'` ishlating.",
+                            );
+                            break;
+                        }
                     }
                 }
             }

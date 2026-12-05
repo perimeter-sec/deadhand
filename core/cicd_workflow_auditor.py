@@ -122,7 +122,11 @@ def run_cicd_and_registry_audit(db: Any, project_id: int, code_paths: list[str],
                     rtxt = rc_file.read_text(encoding="utf-8", errors="ignore")[:65536]
                 except Exception:
                     continue
-                combined = audit_registry_config_text(rc_file.name, rtxt) + audit_cicd_and_app_configs(rc_file.name, rtxt)
+                combined = (
+                    audit_registry_config_text(rc_file.name, rtxt)
+                    if fn_l in (".npmrc", ".pypirc")
+                    else audit_cicd_and_app_configs(rc_file.name, rtxt)
+                )
                 for title, sev, cvss, cwe, rem in combined:
                     db.upsert_finding(
                         project_id, "SPECTRE-CICD", title,

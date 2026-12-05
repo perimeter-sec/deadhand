@@ -571,7 +571,7 @@ pub extern "C" fn spectre_rust_lookup_cve_json(
         }
         0
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -592,7 +592,7 @@ pub extern "C" fn spectre_rust_consolidate_cpe_json(
         let raw = unsafe { slice::from_raw_parts(obs_ptr, obs_len) };
         let obs_str = match std::str::from_utf8(raw) {
             Ok(s) => s,
-            Err(_) => return -2,
+            Err(_) => return -1,
         };
         let json_s = rust_cpe_consolidator::consolidate_cpe_and_audit_json(obs_str);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
@@ -600,7 +600,7 @@ pub extern "C" fn spectre_rust_consolidate_cpe_json(
         }
         -2
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -625,7 +625,7 @@ pub extern "C" fn spectre_rust_strip_comments(
         }
         -2
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -674,7 +674,7 @@ pub extern "C" fn spectre_rust_strip_comments_lang(
         }
         -2
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -873,7 +873,7 @@ pub extern "C" fn spectre_rust_score_attack_graph(
     catch_unwind(AssertUnwindSafe(|| {
         let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
-            return -2;
+            return -1;
         };
         let json_s = rust_attack_graph_scorer::score_attack_graph_json(tsv_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
@@ -881,7 +881,7 @@ pub extern "C" fn spectre_rust_score_attack_graph(
         }
         -2
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -901,7 +901,7 @@ pub extern "C" fn spectre_rust_refute_triage_7gate(
     catch_unwind(AssertUnwindSafe(|| {
         let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
-            return -2;
+            return -1;
         };
         let json_s = rust_attack_graph_scorer::refute_triage_seven_gates_json(tsv_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
@@ -909,7 +909,7 @@ pub extern "C" fn spectre_rust_refute_triage_7gate(
         }
         -2
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -941,7 +941,7 @@ pub extern "C" fn spectre_rust_taint_flow_v2(
         }
         -2
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -961,7 +961,7 @@ pub extern "C" fn spectre_rust_audit_k8s_posture(
     catch_unwind(AssertUnwindSafe(|| {
         let raw = unsafe { slice::from_raw_parts(yaml_ptr, yaml_len) };
         let Ok(yaml_s) = std::str::from_utf8(raw) else {
-            return -2;
+            return -1;
         };
         let json_s = rust_k8s_posture_auditor::audit_k8s_posture_json(yaml_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
@@ -969,7 +969,7 @@ pub extern "C" fn spectre_rust_audit_k8s_posture(
         }
         -2
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -1002,7 +1002,7 @@ pub extern "C" fn spectre_rust_extract_js_surface_json(
         }
         -2
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -1027,7 +1027,7 @@ pub extern "C" fn spectre_rust_parse_sourcemap_json(
         }
         -2
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -1129,7 +1129,7 @@ pub extern "C" fn spectre_rust_verify_reflection_context_json(
             -2
         }
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -1151,7 +1151,7 @@ pub extern "C" fn spectre_rust_verify_authz_ownership_json(
     catch_unwind(AssertUnwindSafe(|| {
         let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
-            return -2;
+            return -1;
         };
         let json_s = rust_authz_jwt_analyzer::verify_authz_ownership_tsv_json(tsv_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
@@ -1160,7 +1160,7 @@ pub extern "C" fn spectre_rust_verify_authz_ownership_json(
             -2
         }
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -1182,7 +1182,7 @@ pub extern "C" fn spectre_rust_audit_jwt_and_oidc_json(
     catch_unwind(AssertUnwindSafe(|| {
         let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
-            return -2;
+            return -1;
         };
         let json_s = rust_authz_jwt_analyzer::audit_jwt_and_oidc_tsv_json(tsv_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
@@ -1191,7 +1191,7 @@ pub extern "C" fn spectre_rust_audit_jwt_and_oidc_json(
             -2
         }
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -1213,7 +1213,7 @@ pub extern "C" fn spectre_rust_verify_sca_reachability_json(
     catch_unwind(AssertUnwindSafe(|| {
         let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
-            return -2;
+            return -1;
         };
         let json_s = rust_supply_chain_vex::verify_sca_reachability_tsv_json(tsv_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
@@ -1222,7 +1222,7 @@ pub extern "C" fn spectre_rust_verify_sca_reachability_json(
             -2
         }
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -1244,7 +1244,7 @@ pub extern "C" fn spectre_rust_verify_token_checksum_json(
     catch_unwind(AssertUnwindSafe(|| {
         let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
-            return -2;
+            return -1;
         };
         let json_s = rust_supply_chain_vex::verify_token_checksum_tsv_json(tsv_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
@@ -1253,7 +1253,7 @@ pub extern "C" fn spectre_rust_verify_token_checksum_json(
             -2
         }
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -1275,7 +1275,7 @@ pub extern "C" fn spectre_rust_compute_chokepoint_remediations_json(
     catch_unwind(AssertUnwindSafe(|| {
         let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
-            return -2;
+            return -1;
         };
         let json_s = rust_supply_chain_vex::compute_chokepoint_remediations_tsv_json(tsv_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
@@ -1284,7 +1284,7 @@ pub extern "C" fn spectre_rust_compute_chokepoint_remediations_json(
             -2
         }
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -1306,12 +1306,12 @@ pub extern "C" fn spectre_rust_audit_http_posture_json(
     catch_unwind(AssertUnwindSafe(|| {
         let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
-            return -2;
+            return -1;
         };
         let json_s = rust_vuln_posture_engine::audit_http_and_tls_posture_tsv_json(tsv_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) { 1 } else { -2 }
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -1333,12 +1333,12 @@ pub extern "C" fn spectre_rust_audit_open_ports_json(
     catch_unwind(AssertUnwindSafe(|| {
         let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
-            return -2;
+            return -1;
         };
         let json_s = rust_vuln_posture_engine::audit_open_ports_posture_tsv_json(tsv_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) { 1 } else { -2 }
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -1360,12 +1360,12 @@ pub extern "C" fn spectre_rust_consolidate_js_surface_json(
     catch_unwind(AssertUnwindSafe(|| {
         let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
-            return -2;
+            return -1;
         };
         let json_s = rust_vuln_posture_engine::consolidate_js_surface_tsv_json(tsv_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) { 1 } else { -2 }
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -1409,12 +1409,12 @@ pub extern "C" fn spectre_rust_canonicalize_finding_json(
     catch_unwind(AssertUnwindSafe(|| {
         let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
-            return -2;
+            return -1;
         };
         let json_s = rust_attack_graph_scorer::canonicalize_finding_tsv_json(tsv_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) { 1 } else { -2 }
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -1436,12 +1436,12 @@ pub extern "C" fn spectre_rust_analyze_sast_polyglot_json(
     catch_unwind(AssertUnwindSafe(|| {
         let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
-            return -2;
+            return -1;
         };
         let json_s = rust_sast_sharp_engine::analyze_sast_polyglot_payload_json(tsv_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) { 1 } else { -2 }
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 #[no_mangle]
@@ -1463,12 +1463,12 @@ pub extern "C" fn spectre_rust_audit_iac_and_cicd_json(
     catch_unwind(AssertUnwindSafe(|| {
         let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
-            return -2;
+            return -1;
         };
         let json_s = rust_k8s_posture_auditor::audit_iac_and_cicd_payload_json(tsv_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) { 1 } else { -2 }
     }))
-    .unwrap_or(-2)
+    .unwrap_or(-1)
 }
 
 

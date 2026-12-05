@@ -10,7 +10,6 @@ import yaml
 
 from core.models import walk_safe_repo_files
 from core.native_bridge import (
-    fast_go_audit_cloud_posture,
     fast_rust_audit_iac_and_cicd,
     fast_rust_audit_k8s_posture,
 )
@@ -101,16 +100,7 @@ def audit_k8s_yaml(content: str) -> list[tuple[str, str, float, str, str]]:
 
 def audit_terraform_hcl(content: str) -> list[tuple[str, str, float, str, str]]:
     rep = fast_rust_audit_iac_and_cicd("TERRAFORM", "main.tf", content or "")
-    clean = str(rep.get("clean") or "") if isinstance(rep, dict) else (content or "")
-    issues = _rows_from_rust(rep.get("findings") if isinstance(rep, dict) else [])
-    for c_hit in fast_go_audit_cloud_posture([{"asset": "terraform", "kind": "terraform", "content": clean}]):
-        if c_hit.get("rule_id") == "CLOUD_IMDSV1_TOKEN_OPTIONAL":
-            issues.append((
-                "Terraform Compute Instance Enables Unauthenticated IMDSv1 (http_tokens = optional)",
-                "Medium", 6.8, "CWE-918",
-                "`metadata_options` blokida `http_tokens = \"required\"` (IMDSv2) majburiy qiling.",
-            ))
-    return issues
+    return _rows_from_rust(rep.get("findings") if isinstance(rep, dict) else [])
 
 
 def audit_helm_or_ansible_yaml(filename: str, content: str) -> list[tuple[str, str, float, str, str]]:
