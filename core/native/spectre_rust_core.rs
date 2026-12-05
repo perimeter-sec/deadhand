@@ -1444,6 +1444,33 @@ pub extern "C" fn spectre_rust_analyze_sast_polyglot_json(
     .unwrap_or(-2)
 }
 
+#[no_mangle]
+pub extern "C" fn spectre_rust_audit_iac_and_cicd_json(
+    tsv_ptr: *const u8,
+    tsv_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if out_ptr.is_null() || out_cap < 4 {
+        return -2;
+    }
+    unsafe {
+        *out_ptr = 0;
+    }
+    if tsv_ptr.is_null() || tsv_len == 0 {
+        return if write_c_buf(b"[]", out_ptr, out_cap) { 0 } else { -2 };
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
+        let Ok(tsv_s) = std::str::from_utf8(raw) else {
+            return -2;
+        };
+        let json_s = rust_k8s_posture_auditor::audit_iac_and_cicd_payload_json(tsv_s);
+        if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) { 1 } else { -2 }
+    }))
+    .unwrap_or(-2)
+}
+
 
 
 

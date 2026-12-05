@@ -24,15 +24,35 @@ def _norm_asset_key(raw_asset: str) -> tuple[str, str]:
     return (s.lower(), "")
 
 
+def _finding_qod(f: dict[str, Any]) -> int:
+    rq = f.get("qod_score")
+    if rq is not None and str(rq).isdigit() and int(rq) > 0:
+        return int(rq)
+    m = re.search(r"QoD:\s*(\d+)%", str(f.get("confidence") or ""))
+    if m:
+        return int(m.group(1))
+    return 95 if "[CONFIRMED]" in str(f.get("title") or "") else 80
+
+
 def _canon_finding_key(f: dict[str, Any]) -> tuple[str, str, str, str, str]:
-    title = re.sub(r"\(\d+\s+(?:Hosts|Service Profiles|Server Profiles|JS Bundles|packages|libraries)\)", "", str(f.get("title") or "")).strip().lower()
     cwe = str(f.get("cwe") or "").upper()
     sev = str(f.get("severity") or "")
     a_host, a_path = _norm_asset_key(str(f.get("asset") or ""))
-    return (cwe, sev, title, a_host, a_path)
+    ch = str(f.get("canonical_host") or "").strip().lower()
+    eff_host = ch if ch and ch != "project_global" else a_host
+    rid = str(f.get("rule_id") or "").strip().upper()
+    if rid and rid != "GENERAL_SECURITY_FINDING":
+        return (cwe, sev, f"RULE:{rid}", eff_host, a_path)
+    title = re.sub(
+        r"\((?:Across\s+)?\d+\s+(?:Cluster\s+)?(?:Hosts|Service Profiles|Server Profiles|JS Bundles|packages|libraries)\)",
+        "",
+        str(f.get("title") or ""),
+        flags=re.I,
+    ).strip().lower()
+    return (cwe, sev, title, eff_host, a_path)
 
 
-def compute_project_diff(base_bundle: dict[str, Any], curr_bundle: dict[str, Any]) -> dict[str, Any]:
+def compute_project_diff(base_bundle: dict[str, Any], curr_bundle: dict[str, Any], min_qod: int = 0) -> dict[str, Any]:
     b_proj = base_bundle.get("project") or {}
     c_proj = curr_bundle.get("project") or {}
 
@@ -65,20 +85,34 @@ def compute_project_diff(base_bundle: dict[str, Any], curr_bundle: dict[str, Any
     b_finds = {
         _canon_finding_key(f): f
         for f in base_bundle.get("findings", [])
-        if f.get("triage_status") != "False-Positive" and f.get("severity") != "Info"
+        if f.get("triage_status") != "False-Positive" and f.get("severity") != "Info" and _finding_qod(f) >= int(min_qod)
     }
     c_finds = {
         _canon_finding_key(f): f
         for f in curr_bundle.get("findings", [])
-        if f.get("triage_status") != "False-Positive" and f.get("severity") != "Info"
+        if f.get("triage_status") != "False-Positive" and f.get("severity") != "Info" and _finding_qod(f) >= int(min_qod)
     }
 
     new_findings = [
-        {"severity": f.get("severity"), "cvss": f.get("cvss_score"), "title": f.get("title"), "asset": f.get("asset")}
+        {
+            "severity": f.get("severity"),
+            "cvss": f.get("cvss_score"),
+            "title": f.get("title"),
+            "asset": f.get("asset"),
+            "rule_id": str(f.get("rule_id") or ""),
+            "qod_score": _finding_qod(f),
+        }
         for k, f in c_finds.items() if k not in b_finds
     ]
     remediated_findings = [
-        {"severity": f.get("severity"), "cvss": f.get("cvss_score"), "title": f.get("title"), "asset": f.get("asset")}
+        {
+            "severity": f.get("severity"),
+            "cvss": f.get("cvss_score"),
+            "title": f.get("title"),
+            "asset": f.get("asset"),
+            "rule_id": str(f.get("rule_id") or ""),
+            "qod_score": _finding_qod(f),
+        }
         for k, f in b_finds.items() if k not in c_finds
     ]
 

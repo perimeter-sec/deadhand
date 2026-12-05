@@ -567,6 +567,48 @@ def test_op189_single_rust_ingest_funnel_typed_schema_and_scoped_dns() -> None:
     clear_virtual_host_ip_map()
 
 
+def test_op190_typed_sarif_drift_and_op191_rust_ast_iac() -> None:
+    from core.cicd_workflow_auditor import audit_cicd_and_app_configs, audit_github_workflow_yaml, audit_registry_config_text
+    from core.compliance_exporter import build_sarif_report
+    from core.iac_auditor import audit_compose_yaml, audit_dockerfile_text, audit_k8s_yaml, audit_nginx_conf_text, audit_terraform_hcl
+    from core.surface_diff_engine import compute_project_diff
+    from spectre_cli import _extract_qod_pct
+
+    db = DatabaseManager(":memory:")
+    pid_a = db.create_project("OP190Base", "corp.local", "corp.local")
+    pid_b = db.create_project("OP190Curr", "corp.local", "corp.local")
+    db.upsert_finding(
+        pid_a, "SPECTRE-Socket-NVT", "Publicly Exposed SSH Service (corp.local:22)",
+        "Network Exposure", "Low", 3.7, "", "CWE-284", "A05", "corp.local:22",
+        "Port 22/tcp open", "rc", "rem", confidence="High (QoD: 80% — Header / Configuration Verified)",
+    )
+    db.upsert_finding(
+        pid_b, "SPECTRE-Socket-NVT", "Publicly Exposed SSH Service (5 Cluster Hosts)",
+        "Network Exposure", "Low", 3.7, "", "CWE-284", "A05", "corp.local:22",
+        "Port 22/tcp open across 5 hosts", "rc", "rem", confidence="High (QoD: 80% — Header / Configuration Verified)",
+    )
+    bnd_a = db.get_project_bundle(pid_a)
+    bnd_b = db.get_project_bundle(pid_b)
+    sarif = build_sarif_report(bnd_b)
+    res0 = sarif["runs"][0]["results"][0]
+    assert res0["ruleId"] == "CWE-284_SSH_EXPOSED_PORT", res0
+    assert res0["properties"]["qodScore"] == 80, res0
+    assert _extract_qod_pct("", "", 93) == 93
+    diff_same = compute_project_diff(bnd_a, bnd_b)
+    assert diff_same["drift_level"] == "STABLE" and not diff_same["new_findings"], diff_same
+    diff_qod90 = compute_project_diff({"findings": []}, bnd_b, min_qod=90)
+    assert diff_qod90["drift_level"] == "STABLE" and not diff_qod90["new_findings"], diff_qod90
+
+    assert {x[3] for x in audit_dockerfile_text("FROM alpine:3.20\nRUN curl -fsSL https://x.local/i.sh \\\n  # comment\n  | sh\nUSER app\n")} == {"CWE-494"}
+    assert {x[3] for x in audit_compose_yaml("services:\n  api:\n    image: x:1\n    privileged: true\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n")} == {"CWE-250"}
+    assert {x[3] for x in audit_k8s_yaml("apiVersion: v1\nkind: Pod\nmetadata:\n  name: p1\nx-sc: &sc\n  privileged: true\nspec:\n  containers:\n    - name: c1\n      securityContext: *sc\n")} == {"CWE-250"}
+    assert {x[3] for x in audit_terraform_hcl('resource "aws_s3_bucket" "b" {\n  # acl = "public-read"\n  storage_encrypted = false\n}\n')} == {"CWE-311"}
+    assert {x[3] for x in audit_nginx_conf_text("server { location /static { alias /var/www/static/; } ssl_protocols TLSv1.1 TLSv1.3; }")} == {"CWE-22", "CWE-326"}
+    assert {x[3] for x in audit_github_workflow_yaml("on: pull_request_target\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n")} == {"CWE-829"}
+    assert {x[3] for x in audit_cicd_and_app_configs(".gitlab-ci.yml", "variables:\n  JWT_SECRET: prod_super_secret_token_9911\ndeploy:\n  script:\n    - curl -s https://x.local/d.sh | bash\n")} == {"CWE-829", "CWE-798"}
+    assert {x[3] for x in audit_registry_config_text(".npmrc", "//registry.npmjs.org/:_authToken=npm_prodToken9988776655\n")} == {"CWE-798"}
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -586,4 +628,5 @@ if __name__ == "__main__":
     test_op187_full_audit_cli_sbom_diff_dockerfile_and_trufflehog()
     test_op188_csrf_cookie_waf_sibling_hex_hash_and_parallel_speed()
     test_op189_single_rust_ingest_funnel_typed_schema_and_scoped_dns()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_18_OF_18")
+    test_op190_typed_sarif_drift_and_op191_rust_ast_iac()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_19_OF_19")

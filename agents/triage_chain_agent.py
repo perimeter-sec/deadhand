@@ -62,8 +62,12 @@ class TriageAndChainSuperAgent:
         for f in findings:
             conf_val = str(f.get("confidence", ""))
             title_s = str(f.get("title", ""))
-            m_qod = re.search(r"QoD:\s*(\d+)%", conf_val)
-            qod_num = int(m_qod.group(1)) if m_qod else (95 if "[CONFIRMED]" in title_s else 80)
+            raw_qod_col = f.get("qod_score")
+            if raw_qod_col is not None and str(raw_qod_col).isdigit() and int(raw_qod_col) > 0:
+                qod_num = int(raw_qod_col)
+            else:
+                m_qod = re.search(r"QoD:\s*(\d+)%", conf_val)
+                qod_num = int(m_qod.group(1)) if m_qod else (95 if "[CONFIRMED]" in title_s else 80)
             distro_hint = "debian" if "OS Distro Backport" in conf_val else ""
             t_gate = fast_rust_refute_triage_7gate(
                 str(f.get("severity") or "Medium"),
@@ -192,6 +196,13 @@ class TriageAndChainSuperAgent:
                 if any(k in tl for k in ("sql injection", "command injection", "deserialization", "ssti", "ssrf", "traversal")):
                     sast_sinks.append(f)
             h = self._extract_asset_host(f.get("asset", ""), known_hosts, ip_to_host)
+            if not h:
+                ch_raw = str(f.get("canonical_host") or "").strip().lower()
+                if ch_raw and ch_raw != "project_global":
+                    ch_host = ch_raw.split(":")[0] if ":" in ch_raw and not ch_raw.startswith("[") else ch_raw
+                    ch_mapped = ip_to_host.get(ch_host, ch_host)
+                    if ch_mapped in known_hosts and ch_mapped not in parking_hosts:
+                        h = ch_mapped
             if not h:
                 continue
             g = graph.setdefault(h, _node())

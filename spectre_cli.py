@@ -68,7 +68,9 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def _extract_qod_pct(conf_str: str, title_str: str = "") -> int:
+def _extract_qod_pct(conf_str: str, title_str: str = "", qod_col: object = None) -> int:
+    if qod_col is not None and str(qod_col).isdigit() and int(str(qod_col)) > 0:
+        return int(str(qod_col))
     s = str(conf_str or "")
     m = re.search(r"QoD:\s*(\d+)%", s)
     if m:
@@ -241,7 +243,11 @@ def main(argv: list[str] | None = None) -> int:
         _log(f"[EXPORT-ONLY COMPLETE] HTML: {rep['html_path']} | SARIF: {art['sarif_json']} | Compliance: {art['compliance_matrix_json']}")
         if args.diff_project > 0:
             from core.surface_diff_engine import compute_project_diff, format_diff_report_text
-            diff_obj = compute_project_diff(db.get_project_bundle(args.diff_project), db.get_project_bundle(pid))
+            diff_obj = compute_project_diff(
+                db.get_project_bundle(args.diff_project),
+                db.get_project_bundle(pid),
+                min_qod=int(args.min_qod),
+            )
             _log("\n" + format_diff_report_text(diff_obj))
             if args.fail_on_drift and diff_obj["drift_level"] in ("CRITICAL_DRIFT", "HIGH_DRIFT"):
                 return 3
@@ -250,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
             finds = db.get_project_bundle(pid).get("findings", [])
             if any(
                 FIND_RANK.get(str(f.get("severity") or ""), 0) >= thresh
-                and _extract_qod_pct(str(f.get("confidence") or ""), str(f.get("title") or "")) >= int(args.min_qod)
+                and _extract_qod_pct(str(f.get("confidence") or ""), str(f.get("title") or ""), f.get("qod_score")) >= int(args.min_qod)
                 for f in finds if f.get("triage_status") != "False-Positive"
             ):
                 return 2
@@ -370,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
             from core.surface_diff_engine import compute_project_diff, format_diff_report_text
             base_b = db.get_project_bundle(args.diff_project)
             curr_b = db.get_project_bundle(pid)
-            diff_obj = compute_project_diff(base_b, curr_b)
+            diff_obj = compute_project_diff(base_b, curr_b, min_qod=int(args.min_qod))
             diff_path = Path(args.reports_dir) / f"project_{pid}_vs_{args.diff_project}_drift.json"
             diff_path.write_text(json.dumps(diff_obj, indent=2, ensure_ascii=False), encoding="utf-8")
             _log("\n" + format_diff_report_text(diff_obj))
@@ -387,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
         finds = db.get_project_bundle(pid).get("findings", [])
         if any(
             FIND_RANK.get(str(f.get("severity") or ""), 0) >= thresh
-            and _extract_qod_pct(str(f.get("confidence") or ""), str(f.get("title") or "")) >= int(args.min_qod)
+            and _extract_qod_pct(str(f.get("confidence") or ""), str(f.get("title") or ""), f.get("qod_score")) >= int(args.min_qod)
             for f in finds if f.get("triage_status") != "False-Positive"
         ):
             return 2

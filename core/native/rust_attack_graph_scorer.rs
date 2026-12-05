@@ -750,13 +750,27 @@ pub fn derive_rule_id_and_host_rs(title_l: &str, cwe: &str, asset: &str) -> (Str
     if a_key.contains(":9100") && (title_l.contains("exposed web interface on non-standard port") || title_l.contains("prometheus node exporter")) {
         return ("SEM_NODE_EXPORTER_9100".to_string(), host_only);
     }
-    let slug: String = title_l
+    let eff_h = if host_only.is_empty() { a_key.clone() } else { host_only };
+    if title_l.starts_with("publicly exposed ssh service") {
+        return ("SSH_EXPOSED_PORT".to_string(), eff_h);
+    }
+    if title_l.starts_with("missing http security hardening headers") {
+        return ("MISSING_SECURITY_HEADERS".to_string(), eff_h);
+    }
+    if title_l.starts_with("dom xss sink") {
+        return ("DOM_XSS_SINKS".to_string(), eff_h);
+    }
+    if title_l.starts_with("cleartext legacy service exposed") {
+        return ("CLEARTEXT_LEGACY_SERVICE".to_string(), eff_h);
+    }
+    let base_t = title_l.split('(').next().unwrap_or(title_l).trim();
+    let slug: String = (if base_t.is_empty() { title_l } else { base_t })
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
         .take(42)
         .collect();
     let cwe_p = if cwe.trim().is_empty() { "GEN" } else { cwe.trim() };
-    (format!("{}_{}", cwe_p, slug.trim_matches('_')), if host_only.is_empty() { a_key } else { host_only })
+    (format!("{}_{}", cwe_p, slug.trim_matches('_')), eff_h)
 }
 
 pub fn canonicalize_finding_tsv_json(tsv_in: &str) -> String {

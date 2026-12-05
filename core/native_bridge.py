@@ -371,6 +371,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_consolidate_js_surface_json",
                     "spectre_rust_canonicalize_finding_json",
                     "spectre_rust_analyze_sast_polyglot_json",
+                    "spectre_rust_audit_iac_and_cicd_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -2100,6 +2101,15 @@ def fast_rust_sast_polyglot(mode: str, target_name_or_ext: str, src_text: str) -
     if m_clean == "TAINT":
         return res if isinstance(res, dict) else {"findings": [], "safe_lines": []}
     return res if isinstance(res, list) else []
+
+
+def fast_rust_audit_iac_and_cicd(mode: str, filename: str, body_text: str) -> list | dict | None:
+    if not body_text:
+        return {"clean": "", "findings": []} if mode == "TERRAFORM" else []
+    m_clean = str(mode or "").strip().upper()
+    f_clean = str(filename or "").replace("\t", "").replace("\n", "").strip()
+    payload = f"{m_clean}\t{f_clean}\n{body_text}".encode("utf-8", errors="ignore")
+    return _call_rust_json_fn("spectre_rust_audit_iac_and_cicd_json", payload)
 
 
 

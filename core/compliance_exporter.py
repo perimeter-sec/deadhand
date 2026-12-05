@@ -89,11 +89,15 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
     for f in findings:
         cwe = str(f.get("cwe") or "CWE-200")
         title = str(f.get("title") or "Security Finding")
-        slug_t = re.sub(r"[^A-Za-z0-9._\-]", "_", title).strip("_")
-        if len(slug_t) > 64:
-            th = hashlib.sha256(title.encode("utf-8", errors="ignore")).hexdigest()[:8]
-            slug_t = f"{slug_t[:54]}_{th}"
-        rule_id = f"{cwe}_{slug_t}"
+        typed_rid = re.sub(r"[^A-Za-z0-9._\-]", "_", str(f.get("rule_id") or "").strip()).strip("_")
+        if typed_rid and typed_rid != "GENERAL_SECURITY_FINDING":
+            rule_id = typed_rid if typed_rid.upper().startswith("CWE-") else f"{cwe}_{typed_rid}"
+        else:
+            slug_t = re.sub(r"[^A-Za-z0-9._\-]", "_", title).strip("_")
+            if len(slug_t) > 64:
+                th = hashlib.sha256(title.encode("utf-8", errors="ignore")).hexdigest()[:8]
+                slug_t = f"{slug_t[:54]}_{th}"
+            rule_id = f"{cwe}_{slug_t}"
         if rule_id not in rules_map:
             rules_map[rule_id] = {
                 "id": rule_id,
@@ -122,8 +126,12 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
                     "region": {"startLine": int(ln_part)},
                 }
         conf_s = str(f.get("confidence") or "")
-        m_q = re.search(r"QoD:\s*(\d+)%", conf_s)
-        qod_v = int(m_q.group(1)) if m_q else 80
+        raw_qod = f.get("qod_score")
+        if raw_qod is not None and str(raw_qod).isdigit() and int(raw_qod) > 0:
+            qod_v = int(raw_qod)
+        else:
+            m_q = re.search(r"QoD:\s*(\d+)%", conf_s)
+            qod_v = int(m_q.group(1)) if m_q else 80
         broc_score = fast_rust_triage_brocards_score(
             str(f.get("severity") or "Medium"),
             cwe,
@@ -140,6 +148,8 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "properties": {
                 "cvss": f.get("cvss_score"),
                 "confidence": conf_s,
+                "qodScore": qod_v,
+                "canonicalHost": str(f.get("canonical_host") or ""),
                 "agent": f.get("agent", ""),
                 "triageBrocardsScore": broc_score,
             },

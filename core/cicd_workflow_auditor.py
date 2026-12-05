@@ -1,182 +1,85 @@
-"""SPECTRE CI/CD Workflow & Registry Credential Hygiene Auditor."""
+"""SPECTRE CI/CD Workflow & Registry Credential Hygiene Auditor (Rust AST/Lexical Bridge)."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from core.models import walk_safe_repo_files
+from core.native_bridge import fast_rust_audit_iac_and_cicd
 from core.plugin_runner import QoD
 
-_GHA_UNTRUSTED_EXPR_RE = re.compile(
-    r"\$\{\{\s*github\.event\.(?:issue\.title|issue\.body|pull_request\.title|pull_request\.body|comment\.body|review\.body|head_ref|commits\[[^\]]*\]\.message)"
-    r"|\$\{\{\s*github\.head_ref\s*\}\}",
-    re.I,
-)
-_AI_GHA_ACTION_RE = re.compile(
-    r"(?i)\buses\s*:\s*['\"]?(?:anthropics/claude-code-action|google-github-actions/run-gemini-cli|"
-    r"google-gemini/gemini-cli-action|openai/codex-action|actions/ai-inference)(?:@|\b)"
-)
-_AI_BYPASS_CFG_RE = re.compile(
-    r"""(?i)(?:\bdanger-full-access\b|--yolo\b|--dangerously-skip-permissions\b|\bBash\(\*\)|"""
-    r"""(?:allowed_non_write_users|allow[_-]users)\s*:\s*['"]?\*['"]?)"""
-)
-_AI_STEP_OUTPUT_EVAL_RE = re.compile(
-    r"(?i)(?:\beval\b|\b(?:sh|bash)\s+-c)\s+[^\n]*\$\{\{\s*steps\.[A-Za-z0-9_\-]+\.outputs\.[A-Za-z0-9_\-]+\s*\}\}"
-)
-_NPMRC_TOKEN_RE = re.compile(r"(?m)^\s*(?://[^\s=:]+/:)?(?:_[a-zA-Z]*authToken|_password)\s*=\s*([^\s$#]{10,})\s*$")
-_PIPE_CURL_SH_RE = re.compile(r"(?i)\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:bash|sh)\b")
-_JENKINS_PARAM_SH_RE = re.compile(r"""\bsh\s*\(?\s*"[^"\n]*\$\{?\s*params\.[A-Za-z0-9_]+""")
-_APP_SECRET_KV_RE = re.compile(
-    r"""(?im)^\s*(?:spring\.datasource\.password|spring\.data\.redis\.password|jwt\.secret|app\.jwt\.secret|aws\.secret[._-]?access[._-]?key|AWS_SECRET_ACCESS_KEY|JWT_SECRET|DB_PASSWORD|SECRET_KEY)\s*[=:]\s*['"]?([^\s'"$#]{10,})['"]?\s*$"""
-)
-_DUMMY_SECRET_VALUES = {"changeme", "password", "password123", "secretkey", "your_secret_here", "replace_me", "example_secret", "development"}
+_UNQUOTED_GHA_EXPR_RE = re.compile(r"(:\s*)(\$\{\{[^\n]+)$", re.M)
+
+
+def _rows_from_rust(raw_res: Any) -> list[tuple[str, str, float, str, str]]:
+    if not isinstance(raw_res, list):
+        return []
+    out: list[tuple[str, str, float, str, str]] = []
+    for it in raw_res:
+        if isinstance(it, dict) and it.get("title"):
+            out.append((
+                str(it["title"]),
+                str(it.get("severity") or "Medium"),
+                float(it.get("cvss") or 5.0),
+                str(it.get("cwe") or "CWE-200"),
+                str(it.get("remediation") or ""),
+            ))
+    return out
+
+
+def _norm_yaml_node(node: Any) -> Any:
+    if isinstance(node, dict):
+        return {("on" if k is True else str(k)): _norm_yaml_node(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_norm_yaml_node(x) for x in node]
+    if node is None or isinstance(node, (bool, int, float, str)):
+        return node
+    return str(node)
+
+
+def _yaml_to_ast_json(content: str) -> str:
+    raw = content or ""
+    if not raw or len(raw) > 524288:
+        return ""
+    if len(re.findall(r"(?:^|\s)&[A-Za-z0-9_\-]+", raw)) > 16 and len(re.findall(r"\*[A-Za-z0-9_\-]+", raw)) > 64:
+        return ""
+    try:
+        doc = yaml.safe_load(raw)
+    except Exception:
+        patched = _UNQUOTED_GHA_EXPR_RE.sub(lambda m: m.group(1) + json.dumps(m.group(2).strip()), raw)
+        try:
+            doc = yaml.safe_load(patched)
+        except Exception:
+            return ""
+    if not isinstance(doc, dict) or not doc:
+        return ""
+    return json.dumps(_norm_yaml_node(doc), ensure_ascii=False, separators=(",", ":"))
 
 
 def audit_cicd_and_app_configs(filename: str, content: str) -> list[tuple[str, str, float, str, str]]:
-    issues: list[tuple[str, str, float, str, str]] = []
-    fn = filename.lower()
+    fn = (filename or "").lower()
     txt = content or ""
     if fn == ".gitlab-ci.yml":
-        if _PIPE_CURL_SH_RE.search(txt):
-            issues.append((
-                "Unverified Remote Script Piped to Shell in .gitlab-ci.yml",
-                "High", 8.1, "CWE-829",
-                "`curl ... | bash` o'rniga skriptni yuklab olib SHA-256 nazorat yig'indisini tekshiring.",
-            ))
-        for m_gl in _APP_SECRET_KV_RE.finditer(txt):
-            val = m_gl.group(1).strip()
-            if val.lower() not in _DUMMY_SECRET_VALUES and not val.startswith(("$", "${")):
-                issues.append((
-                    "Hardcoded Secret Variable in .gitlab-ci.yml",
-                    "High", 8.2, "CWE-798",
-                    "Maxfiy kalitlarni `.gitlab-ci.yml` ichida emas, GitLab Protected/Masked CI Variables bo'limida saqlang.",
-                ))
-                break
-    elif fn == "jenkinsfile":
-        if _JENKINS_PARAM_SH_RE.search(txt):
-            issues.append((
-                "Unsafe Groovy Parameter Interpolation in Jenkinsfile 'sh' Step",
-                "High", 8.6, "CWE-78",
-                "`sh \"... ${params.X}\"` o'rniga `withEnv` + bir tirnoqli `sh '... $X'` ishlating.",
-            ))
-    elif fn in ("application.properties", "application.yml", "application.yaml", ".env.production"):
-        for m in _APP_SECRET_KV_RE.finditer(txt):
-            val = m.group(1).strip()
-            if val.lower() not in _DUMMY_SECRET_VALUES and not val.startswith(("$", "${", "<", "ENC(")):
-                issues.append((
-                    f"Hardcoded Production Credential in {filename}",
-                    "High", 8.2, "CWE-798",
-                    f"`{filename}` ichida ochiq parol/kalit saqlamang; Vault yoki `${{ENV_VAR}}` orqali uzating.",
-                ))
-                break
-    return issues
+        ast_json = _yaml_to_ast_json(txt)
+        return _rows_from_rust(fast_rust_audit_iac_and_cicd("GITLAB_AST", filename, ast_json)) if ast_json else []
+    if fn in ("jenkinsfile", "application.properties", "application.yml", "application.yaml", ".env.production"):
+        return _rows_from_rust(fast_rust_audit_iac_and_cicd("APP_CFG", filename, txt))
+    return []
 
 
 def audit_github_workflow_yaml(content: str) -> list[tuple[str, str, float, str, str]]:
-    issues: list[tuple[str, str, float, str, str]] = []
-    txt = content or ""
-    low = txt.lower()
-    if "pull_request_target" in low and "actions/checkout" in low and ("pull_request.head" in low or "github.head_ref" in low):
-        issues.append((
-            "GitHub Actions pull_request_target Checks Out Untrusted PR Code",
-            "Critical", 9.3, "CWE-829",
-            "`pull_request_target` ichida tashqi fork kodini `actions/checkout` qilmang; imtiyozsiz `pull_request` triggeridan foydalaning.",
-        ))
-
-    run_indent = -1
-    for ln in txt.splitlines():
-        s = ln.strip()
-        if not s or s.startswith("#"):
-            continue
-        ind = len(ln) - len(ln.lstrip(" "))
-        m_run = re.match(r"^(-\s*)?run\s*:\s*(.*)$", s)
-        if m_run:
-            run_indent = ind + (len(m_run.group(1)) if m_run.group(1) else 0)
-            inline_cmd = m_run.group(2).strip()
-            if inline_cmd and not inline_cmd.startswith("#") and _GHA_UNTRUSTED_EXPR_RE.search(inline_cmd):
-                issues.append((
-                    "GitHub Actions Untrusted Event Context Interpolated in Shell 'run:'",
-                    "High", 8.6, "CWE-78",
-                    "`${{ github.event.* }}` qiymatini to'g'ridan-to'g'ri `run:` qatoriga yozmang; uni `env:` o'zgaruvchisi orqali uzating.",
-                ))
-                break
-            continue
-        if run_indent >= 0:
-            if ind <= run_indent:
-                run_indent = -1
-            elif _GHA_UNTRUSTED_EXPR_RE.search(s):
-                issues.append((
-                    "GitHub Actions Untrusted Event Context Interpolated in Shell 'run:'",
-                    "High", 8.6, "CWE-78",
-                    "`${{ github.event.* }}` qiymatini to'g'ridan-to'g'ri `run:` qatoriga yozmang; uni `env:` o'zgaruvchisi orqali uzating.",
-                ))
-                break
-
-    if _AI_GHA_ACTION_RE.search(txt):
-        tainted_env_vars: set[str] = set()
-        for m_ev in re.finditer(r"(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*:[ \t]*([^\n]+)$", txt):
-            if _GHA_UNTRUSTED_EXPR_RE.search(m_ev.group(2)):
-                tainted_env_vars.add(m_ev.group(1))
-
-        prompt_lines: list[str] = []
-        prompt_indent = -1
-        for raw_l in txt.splitlines():
-            stripped = raw_l.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            ind = len(raw_l) - len(raw_l.lstrip(" "))
-            if prompt_indent >= 0:
-                if ind > prompt_indent:
-                    prompt_lines.append(stripped)
-                    continue
-                prompt_indent = -1
-            m_pk = re.match(r"^(?:-\s*)?(?:prompt|direct_prompt|instructions|system_prompt)\s*:\s*(.*)$", stripped, re.I)
-            if m_pk:
-                rest = m_pk.group(1).strip()
-                if rest in ("|", ">", "|-", ">-", "|+", ">+") or not rest:
-                    prompt_indent = ind
-                else:
-                    prompt_lines.append(rest)
-        prompt_blob = "\n".join(prompt_lines)
-        has_env_flow = any(
-            (f"${vn}" in prompt_blob or f"${{{vn}}}" in prompt_blob or bool(re.search(rf"\$\{{\{{\s*env\.{re.escape(vn)}\s*\}}\}}", prompt_blob)))
-            for vn in tainted_env_vars
-        )
-        if _GHA_UNTRUSTED_EXPR_RE.search(prompt_blob) or has_env_flow:
-            issues.append((
-                "AI-Agent GitHub Actions Workflow Prompt Receives Untrusted Event Input",
-                "Critical", 9.1, "CWE-77",
-                "Tashqi PR/Issue matnini (`github.event.*`) AI agent promptiga bevosita yoki `env:` orqali qo'shmang; "
-                "faqat tasdiqlangan metama'lumotlar va `contents: read` ruxsatini bering.",
-            ))
-        if _AI_BYPASS_CFG_RE.search(txt):
-            issues.append((
-                "Over-Permissive AI-Agent CI Sandbox or Wildcard Trigger Allowlist",
-                "High", 8.4, "CWE-250",
-                "CI/CD AI agentlarida `--yolo`, `danger-full-access`, `Bash(*)` va `allowed_non_write_users: '*'` sozlamalarini o'chiring.",
-            ))
-        if _AI_STEP_OUTPUT_EVAL_RE.search(txt):
-            issues.append((
-                "Unsafe Shell Evaluation of AI-Agent Step Output in Workflow",
-                "Critical", 9.3, "CWE-94",
-                "AI agent chiqishini (`steps.<id>.outputs.*`) hech qachon `eval` yoki `sh -c` orqali ishga tushirmang.",
-            ))
-    return issues
+    ast_json = _yaml_to_ast_json(content or "")
+    if not ast_json:
+        return []
+    return _rows_from_rust(fast_rust_audit_iac_and_cicd("GHA_AST", "workflow.yml", ast_json))
 
 
 def audit_registry_config_text(filename: str, content: str) -> list[tuple[str, str, float, str, str]]:
-    issues: list[tuple[str, str, float, str, str]] = []
-    fn = filename.lower()
-    if fn in (".npmrc", ".pypirc"):
-        m = _NPMRC_TOKEN_RE.search(content or "")
-        if m and not m.group(1).startswith(("${", "$")):
-            issues.append((
-                f"Hardcoded Package Registry Auth Token in {filename}",
-                "High", 8.1, "CWE-798",
-                f"`{filename}` ichida ochiq token saqlamang; `${{NPM_TOKEN}}` muhit o'zgaruvchisidan foydalaning.",
-            ))
-    return issues
+    return _rows_from_rust(fast_rust_audit_iac_and_cicd("REGISTRY_CFG", filename, content or ""))
 
 
 def run_cicd_and_registry_audit(db: Any, project_id: int, code_paths: list[str], log_fn: Any) -> int:
