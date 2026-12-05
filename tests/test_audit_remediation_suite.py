@@ -537,6 +537,36 @@ def test_op188_csrf_cookie_waf_sibling_hex_hash_and_parallel_speed() -> None:
     assert "app.chunk.js" in mask_hosts("Loaded app.chunk.js from sub.corp.uz")
 
 
+def test_op189_single_rust_ingest_funnel_typed_schema_and_scoped_dns() -> None:
+    from agents.recon_agent import clear_virtual_host_ip_map, register_virtual_host_ip, set_virtual_host_scope, _lookup_scoped_vhost_ip
+    from core.native_bridge import fast_rust_is_exempt_cookie
+
+    assert fast_rust_is_exempt_cookie("csrftoken") is True
+    assert fast_rust_is_exempt_cookie("_ga_998877") is True
+    assert fast_rust_is_exempt_cookie("PHPSESSID") is False
+
+    db = DatabaseManager(":memory:")
+    pid = db.create_project("P189", "corp.local", "corp.local")
+    db.upsert_finding(pid, "SPECTRE-Web", "Insecure Cookie Flags (csrftoken)", "Session", "Low", 3.1, "", "CWE-614", "A07", "https://corp.local", "Set-Cookie: csrftoken=1", "rc", "rem")
+    db.upsert_finding(pid, "SPECTRE-Recon", "Exposed Web Interface on Non-Standard Port (:8443)", "Surface", "Low", 3.7, "", "CWE-200", "A05", "https://corp.local:8443", "HTTP 403 | Title: '403 Forbidden'", "rc", "rem")
+    db.upsert_finding(pid, "Agent-2 (Socket-NVT)", "Prometheus Node Exporter Metrics Exposed (:9100)", "Telemetry", "Medium", 5.3, "", "CWE-200", "A05", "https://node.corp.local:9100/metrics", "HELP go_gc", "rc", "rem", confidence="Confirmed-PoC")
+    rows = db.get_project_bundle(pid)["findings"]
+    assert len(rows) == 1
+    assert rows[0]["agent"] == "SPECTRE-Socket-NVT"
+    assert rows[0]["rule_id"] == "SEM_NODE_EXPORTER_9100"
+    assert rows[0]["qod_score"] == 95
+    assert rows[0]["canonical_host"] == "node.corp.local:9100"
+
+    clear_virtual_host_ip_map()
+    set_virtual_host_scope("proj_a")
+    register_virtual_host_ip("api.corp.local", "10.10.1.5", scope_id="proj_a")
+    register_virtual_host_ip("api.corp.local", "10.20.2.9", scope_id="proj_b")
+    assert _lookup_scoped_vhost_ip("api.corp.local") == "10.10.1.5"
+    set_virtual_host_scope("proj_b")
+    assert _lookup_scoped_vhost_ip("api.corp.local") == "10.20.2.9"
+    clear_virtual_host_ip_map()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -555,4 +585,5 @@ if __name__ == "__main__":
     test_op186_enterprise_scale_clone_k8s_and_timing()
     test_op187_full_audit_cli_sbom_diff_dockerfile_and_trufflehog()
     test_op188_csrf_cookie_waf_sibling_hex_hash_and_parallel_speed()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_17_OF_17")
+    test_op189_single_rust_ingest_funnel_typed_schema_and_scoped_dns()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_18_OF_18")

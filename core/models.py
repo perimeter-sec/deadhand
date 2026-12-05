@@ -110,6 +110,9 @@ class FindingRow(TypedDict, total=False):
     remediation: str
     confidence: str
     triage_status: str
+    rule_id: str
+    qod_score: int
+    canonical_host: str
     created_at: str
 
 

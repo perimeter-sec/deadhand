@@ -54,7 +54,9 @@ CREATE TABLE IF NOT EXISTS findings (
     cvss_score REAL DEFAULT 0.0, cvss_vector TEXT DEFAULT '', cwe TEXT DEFAULT '',
     owasp TEXT DEFAULT '', asset TEXT NOT NULL, evidence TEXT DEFAULT '',
     root_cause TEXT DEFAULT '', remediation TEXT DEFAULT '', confidence TEXT DEFAULT 'High',
-    triage_status TEXT DEFAULT 'Verified', created_at TEXT NOT NULL, UNIQUE(project_id, title, asset)
+    triage_status TEXT DEFAULT 'Verified', rule_id TEXT DEFAULT '',
+    qod_score INTEGER DEFAULT 90, canonical_host TEXT DEFAULT '',
+    created_at TEXT NOT NULL, UNIQUE(project_id, title, asset)
 );
 CREATE TABLE IF NOT EXISTS bug_chains (
     id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, chain_title TEXT NOT NULL,
@@ -94,6 +96,7 @@ class DatabaseManager:
         self._data_rev = 0
         self._read_local = threading.local()
         self._bundle_cache: dict[int, tuple[int, dict]] = {}
+        self._pre_ingest_dropped: dict[int, int] = {}
         self._conn = sqlite3.connect(str(self.db_path), timeout=60, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL;")
@@ -110,6 +113,15 @@ class DatabaseManager:
                 self._conn.execute("ALTER TABLE projects ADD COLUMN scan_profile TEXT DEFAULT 'external_easm'")
             if "checkpoint_json" not in existing_cols:
                 self._conn.execute("ALTER TABLE projects ADD COLUMN checkpoint_json TEXT DEFAULT '{}'")
+            f_cols = {
+                str(r[1]) for r in self._conn.execute("PRAGMA table_info(findings)").fetchall()
+            }
+            if "rule_id" not in f_cols:
+                self._conn.execute("ALTER TABLE findings ADD COLUMN rule_id TEXT DEFAULT ''")
+            if "qod_score" not in f_cols:
+                self._conn.execute("ALTER TABLE findings ADD COLUMN qod_score INTEGER DEFAULT 90")
+            if "canonical_host" not in f_cols:
+                self._conn.execute("ALTER TABLE findings ADD COLUMN canonical_host TEXT DEFAULT ''")
             self._conn.commit()
 
     def _get_read_conn(self) -> sqlite3.Connection:
@@ -473,12 +485,28 @@ class DatabaseManager:
         return c
 
     def upsert_finding(self, project_id: int, agent: str, title: str, category: str, severity: str, cvss_score: float, cvss_vector: str, cwe: str, owasp: str, asset: str, evidence: str, root_cause: str, remediation: str, confidence: str = "High", triage_status: str = "Verified"):
-        agent = self.normalize_agent_tag(agent, category, asset)
-        confidence = self.normalize_confidence_label(confidence)
+        from core.native_bridge import fast_rust_canonicalize_finding
+        can = fast_rust_canonicalize_finding(
+            agent, title, category, severity, float(cvss_score or 0.0), cwe, asset, evidence, root_cause, confidence
+        )
+        if can.get("verdict") == "DROP":
+            with self._lock:
+                self._pre_ingest_dropped[int(project_id)] = self._pre_ingest_dropped.get(int(project_id), 0) + 1
+            return
+        agent = str(can.get("agent") or self.normalize_agent_tag(agent, category, asset))
+        title = str(can.get("title") or title)
+        severity = str(can.get("severity") or severity)
+        cvss_val = float(can.get("cvss_score") if can.get("cvss_score") is not None else (cvss_score or 0.0))
+        evidence = str(can.get("evidence") if can.get("evidence") is not None else (evidence or ""))
+        root_cause = str(can.get("root_cause") if can.get("root_cause") is not None else (root_cause or ""))
+        confidence = str(can.get("confidence") or self.normalize_confidence_label(confidence))
+        rule_id = str(can.get("rule_id") or "")
+        qod_score = int(can.get("qod_score") or 90)
+        canonical_host = str(can.get("canonical_host") or "")
         with self._lock, self._get_conn() as conn:
             conn.execute(
-                """INSERT INTO findings (project_id, agent, title, category, severity, cvss_score, cvss_vector, cwe, owasp, asset, evidence, root_cause, remediation, confidence, triage_status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """INSERT INTO findings (project_id, agent, title, category, severity, cvss_score, cvss_vector, cwe, owasp, asset, evidence, root_cause, remediation, confidence, triage_status, rule_id, qod_score, canonical_host, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(project_id, title, asset) DO UPDATE SET
                 agent = excluded.agent,
                 category = excluded.category,
@@ -491,11 +519,14 @@ class DatabaseManager:
                 root_cause = CASE WHEN excluded.root_cause != '' THEN excluded.root_cause ELSE findings.root_cause END,
                 remediation = CASE WHEN excluded.remediation != '' THEN excluded.remediation ELSE findings.remediation END,
                 confidence = excluded.confidence,
+                rule_id = CASE WHEN excluded.rule_id != '' THEN excluded.rule_id ELSE findings.rule_id END,
+                qod_score = excluded.qod_score,
+                canonical_host = CASE WHEN excluded.canonical_host != '' THEN excluded.canonical_host ELSE findings.canonical_host END,
                 triage_status = CASE
                     WHEN findings.triage_status = 'False-Positive' THEN 'False-Positive'
                     ELSE excluded.triage_status
                 END""",
-                (project_id, agent, title, category, severity, float(cvss_score or 0.0), cvss_vector or "", cwe or "", owasp or "", asset, evidence or "", root_cause or "", remediation or "", confidence or "High", triage_status or "Verified", self.now()),
+                (project_id, agent, title, category, severity, cvss_val, cvss_vector or "", cwe or "", owasp or "", asset, evidence, root_cause, remediation or "", confidence or "High", triage_status or "Verified", rule_id, qod_score, canonical_host, self.now()),
             )
 
     def upsert_bug_chain(self, project_id: int, chain_title: str, severity: str, cvss_score: float, nodes: list, attack_scenario: str, impact: str, remediation: str):
@@ -579,10 +610,10 @@ class DatabaseManager:
                 conn.execute("UPDATE findings SET triage_status = ? WHERE id = ?", (triage_status, int(finding_id)))
 
     def retriage_and_clean_project(self, project_id: int) -> dict[str, int]:
-        removed_findings = 0
         removed_endpoints = 0
         normalized_agents = 0
         with self._lock, self._get_conn() as conn:
+            removed_findings = int(self._pre_ingest_dropped.pop(int(project_id), 0))
             import hashlib as _hl_db
             proj_r = conn.execute("SELECT primary_target FROM projects WHERE id = ?", (project_id,)).fetchone()
             pt_raw = str(proj_r["primary_target"] or "").strip() if proj_r else ""
@@ -601,8 +632,9 @@ class DatabaseManager:
                 for pr in pt_rows_db
                 if str(pr["source"] or "").lower() != "shodan_internetdb"
             }
+            from core.native_bridge import fast_rust_canonicalize_finding
             f_rows = conn.execute(
-                "SELECT id, agent, title, category, severity, asset, evidence, cvss_score, confidence FROM findings WHERE project_id = ?",
+                "SELECT id, agent, title, category, severity, cwe, asset, evidence, root_cause, cvss_score, confidence FROM findings WHERE project_id = ?",
                 (project_id,),
             ).fetchall()
             single_portal_cnt = sum(1 for r in f_rows if "authentication / login portal identified (" in str(r["title"] or "").lower())
@@ -617,95 +649,46 @@ class DatabaseManager:
                 ev_l = evid.lower()
                 ag = str(r["agent"] or "")
                 cat = str(r["category"] or "")
+                cwe_s = str(r["cwe"] or "")
+                rc_cur = str(r["root_cause"] or "")
+                sev_cur = str(r["severity"] or "")
+                cvss_cur = float(r["cvss_score"] or 0.0)
                 conf_cur = str(r["confidence"] or "")
-                is_cache_fp = "Gitleaks Secret Leak" in title and (
-                    asset.endswith(".cache")
-                    or any(k in ev_l for k in ("data-cf-beacon", "<html", "sitekey", "site_key", "recaptcha", "hcaptcha", "turnstile", "0x4aaaa"))
-                    or bool(re.search(r"6L[A-Za-z0-9_-]{20,}", evid))
-                    or ("generic-api-key" in tl and bool(re.search(r'["\']([0-9a-fA-F]{16,128})(?:\.\.\.)?["\']', evid)))
-                )
-                is_th_js_fp = tl.startswith("trufflehog candidate secret pattern:") and "verified: false" in ev_l and (
-                    any(tl.endswith(f": {dn}") for dn in ("box", "generic", "uri", "url", "slackwebhook"))
-                )
-                is_port403_fp = (
-                    tl.startswith("exposed web interface on non-standard port (")
-                    and "http 403" in ev_l
-                    and "title: '403 forbidden'" in ev_l
-                )
-                is_webpack_info = tl.startswith("unlinked lazy-loaded webpack chunks reconstructed (")
-                is_cf_cookie_fp = title.startswith("Insecure Cookie Flags (") and any(
-                    tl.startswith(f"insecure cookie flags ({p}")
-                    for p in ("cf_", "__cf_", "_cf", "_ddg", "__ddg", "_ga", "_gid", "_ym_", "xsrf-token", "csrftoken", "_csrf")
-                )
-                is_uncached_vary_fp = "vary: origin" in tl and (
-                    any(k in ev_l for k in ("cache status: dynamic", "cache status: bypass", "no-store", "no-cache", "private"))
-                )
-                is_stale_portal = (
-                    ("authentication / login portal identified (" in tl and has_multi_portal)
-                    or ("authentication / login portal" in tl and any(k in ev_l for k in ("title: 'loading", "external redirect (", "redirect (30")))
-                    or ("favicon" in tl and "safari-pinned-tab.svg" in ev_l)
-                )
-                is_cdn_timing_fp = "server-timing header" in tl and (
-                    any(k in ev_l for k in ('desc="hit', 'desc="miss', 'host;desc="cp', "services: host, co_id", "services: host"))
-                )
-                if is_cache_fp or is_th_js_fp or is_port403_fp or is_webpack_info or is_cf_cookie_fp or is_uncached_vary_fp or is_stale_portal or is_cdn_timing_fp:
-                    conn.execute("DELETE FROM findings WHERE id = ?", (fid,))
-                    removed_findings += 1
-                    continue
-                if re.match(r"^u_[0-9a-f]{16,}\.", asset) or re.match(r"^[0-9a-f]{10}_", asset) or "spectre_js_cache" in asset:
+                if not asset.endswith(".cache") and (re.match(r"^u_[0-9a-f]{16,}\.", asset) or re.match(r"^[0-9a-f]{10}_", asset) or "spectre_js_cache" in asset):
                     base_a = asset.rsplit("/", 1)[-1]
                     mapped_a = cache_u_map.get(base_a) or cache_u_map.get(base_a[:10]) or (f"https://{pt_dom}" if pt_dom else asset)
                     if mapped_a != asset:
                         conn.execute("UPDATE findings SET asset = ? WHERE id = ?", (mapped_a, fid))
                         asset = mapped_a
-                new_conf = self.normalize_confidence_label(conf_cur)
+                can = fast_rust_canonicalize_finding(ag, title, cat, sev_cur, cvss_cur, cwe_s, asset, evid, rc_cur, conf_cur)
+                if can.get("verdict") == "DROP" or ("authentication / login portal identified (" in tl and has_multi_portal):
+                    conn.execute("DELETE FROM findings WHERE id = ?", (fid,))
+                    removed_findings += 1
+                    continue
+                new_ag = str(can.get("agent") or ag)
+                new_t = str(can.get("title") or title)
+                new_sev = str(can.get("severity") or sev_cur)
+                new_cvss = float(can.get("cvss_score") if can.get("cvss_score") is not None else cvss_cur)
+                new_ev = str(can.get("evidence") if can.get("evidence") is not None else evid)
+                new_rc = str(can.get("root_cause") if can.get("root_cause") is not None else rc_cur)
+                new_conf = str(can.get("confidence") or conf_cur)
+                qod_sc = int(can.get("qod_score") or 90)
+                rule_id = str(can.get("rule_id") or "")
+                can_host = str(can.get("canonical_host") or "")
                 if ":" in asset and not asset.startswith("http") and "cpe:/a:" in ev_l and "QoD: 75%" in new_conf:
                     ah_p, ap_s = asset.rsplit(":", 1)
                     if ap_s.isdigit() and (ah_p.lower(), int(ap_s)) not in live_hp_set:
                         new_conf = "Manual-Review (QoD: 60% [Passive Shodan Cache])"
-                if new_conf != conf_cur:
-                    conn.execute("UPDATE findings SET confidence = ? WHERE id = ?", (new_conf, fid))
-                if tl.startswith("insecure cookie flags (") and re.search(r";\s*httponly\b", ev_l):
-                    conn.execute(
-                        "UPDATE findings SET root_cause = ? WHERE id = ?",
-                        ("Session cookie'da Secure bayrog'i o'rnatilmagan (HttpOnly mavjud).", fid),
-                    )
-                if tl.startswith("cleartext legacy service exposed (ftp") and str(r["severity"] or "") == "High":
-                    conn.execute("UPDATE findings SET severity = 'Medium', cvss_score = 5.3, confidence = 'High (QoD: 90%)' WHERE id = ?", (fid,))
-                if "dom xss sinks identified across" in tl and "vendor-" in ev_l:
-                    parts_dom = [p.strip() for p in evid.split(":", 1)[-1].split("|") if p.strip() and not p.strip().lower().startswith(("vendor-", "vendor.", "runtime-", "polyfills-"))]
-                    if not parts_dom:
-                        conn.execute("DELETE FROM findings WHERE id = ?", (fid,))
-                        removed_findings += 1
-                        continue
-                    new_t_dom = f"DOM XSS Sinks Identified Across {len(parts_dom)} JS Bundles" if len(parts_dom) > 1 else f"DOM XSS Sink in {parts_dom[0].split(' ')[0]}"
-                    new_ev_dom = f"Topilgan JS paketlar ({len(parts_dom)}): {' | '.join(parts_dom)}"
-                    conn.execute("UPDATE findings SET title = ?, evidence = ? WHERE id = ?", (new_t_dom, new_ev_dom, fid))
-                if ag.startswith(("Agent-1", "Agent-2", "Agent-3", "SPECTRE-Agent", "SPECTRE-ACT_", "SPECTRE-ActiveWeb", "SPECTRE-SchemaIAM", "SPECTRE-TLS-Audit")):
-                    new_ag = self.normalize_agent_tag(ag, cat, asset)
-                    conn.execute("UPDATE findings SET agent = ? WHERE id = ?", (new_ag, fid))
+                        qod_sc = 60
+                if new_ag != ag:
                     normalized_agents += 1
-                a_key = asset.strip().split("?", 1)[0].rstrip("/").lower()
-                sem_k = ""
-                if "graphql introspection enabled" in tl:
-                    sem_k = "graphql_introspection"
-                elif "vault seal" in tl or "/v1/sys/seal-status" in a_key:
-                    sem_k = "vault_seal_status"
-                elif "spring boot actuator env" in tl or a_key.endswith("/actuator/env"):
-                    sem_k = "spring_actuator_env"
-                elif "laravel ignition" in tl or a_key.endswith("/_ignition/health-check"):
-                    sem_k = "laravel_ignition"
-                elif "wordpress rest api user" in tl or a_key.endswith("/wp-json/wp/v2/users"):
-                    sem_k = "wp_users_enum"
-                elif "server-timing header" in tl:
-                    sem_k = "server_timing_metrics"
-                    a_key = "project_global"
-                elif ":9100" in a_key and ("exposed web interface on non-standard port" in tl or "prometheus node exporter" in tl):
-                    sem_k = "node_exporter_9100"
-                    a_key = re.sub(r"^https?://", "", a_key).split("/")[0]
-                if sem_k and a_key:
-                    conf_b = 1 if "[confirmed]" in tl else 0
-                    sem_groups.setdefault((a_key, sem_k), []).append((float(r["cvss_score"] or 0.0), conf_b, fid))
+                conn.execute(
+                    "UPDATE findings SET agent = ?, title = ?, severity = ?, cvss_score = ?, evidence = ?, root_cause = ?, confidence = ?, rule_id = ?, qod_score = ?, canonical_host = ? WHERE id = ?",
+                    (new_ag, new_t, new_sev, new_cvss, new_ev, new_rc, new_conf, rule_id, qod_sc, can_host, fid),
+                )
+                if rule_id.startswith("SEM_") and can_host:
+                    conf_b = 1 if "[confirmed]" in new_t.lower() else 0
+                    sem_groups.setdefault((can_host, rule_id), []).append((new_cvss, conf_b, fid))
             for grp_items in sem_groups.values():
                 if len(grp_items) > 1:
                     grp_items.sort(key=lambda x: (-x[1], -x[0], x[2]))

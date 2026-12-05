@@ -139,15 +139,8 @@ class TriageAndChainSuperAgent:
 
         graph: dict[str, dict] = {}
         sast_sinks: list[dict] = []
+        from core.native_bridge import fast_rust_is_exempt_cookie
 
-        csrf_cookie_tokens = ("xsrf-token", "csrftoken", "_csrf", "csrf_token", "csrf-token", "antiforgery")
-        analytics_ck_prefixes = (
-            "_ym_", "_ga", "_gid", "_gat", "_fbp", "_fbc", "_gcl_", "__utm", "_pk_",
-            "mp_", "amplitude_", "cf_", "__cf_", "_cf", "intercom-", "_hj", "_clck", "_clsk",
-            "__ddg", "qrator_", "incap_ses_", "visid_incap_", "ak_bmsc", "bm_sz",
-            "cachestatus", "x-cache", "lang", "locale", "theme", "currency", "timezone",
-            "cookie_consent", "cookieconsent",
-        )
         for svc in http_svcs:
             h = self._extract_asset_host(svc.get("url", ""), known_hosts, ip_to_host)
             if not h or h in parking_hosts:
@@ -156,10 +149,9 @@ class TriageAndChainSuperAgent:
             g["has_web"] = True
             for ck in json.loads(svc.get("cookies_json") or "[]"):
                 ck_n = str(ck.get("name") or "session")
-                ck_l = ck_n.lower()
-                if ck_l.startswith(analytics_ck_prefixes):
+                if fast_rust_is_exempt_cookie(ck_n):
                     continue
-                if not ck.get("httponly") and not any(ct in ck_l for ct in csrf_cookie_tokens):
+                if not ck.get("httponly"):
                     g["weak_cookies"].append(ck_n)
 
         for pt in ports:
@@ -211,11 +203,12 @@ class TriageAndChainSuperAgent:
                 g["cors"].append(f)
             ev_ck_l = str(f.get("evidence") or "").lower()
             has_httponly_ev = bool(re.search(r";\s*httponly\b", ev_ck_l)) or "httponly mavjud" in str(f.get("root_cause") or "").lower()
+            ck_cand = tl.split("(", 1)[-1].split(")", 1)[0] if "(" in tl else tl
             if (
                 "cookie" in tl
                 and not g["weak_cookies"]
                 and not has_httponly_ev
-                and not any(ct in tl for ct in csrf_cookie_tokens + analytics_ck_prefixes)
+                and not fast_rust_is_exempt_cookie(ck_cand)
             ):
                 g["weak_cookies"].append(f["title"])
             if ("dom xss" in tl or "reflection" in tl or "xss" in tl) and "x-forwarded-host" not in tl:

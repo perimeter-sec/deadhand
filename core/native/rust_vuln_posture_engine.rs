@@ -403,7 +403,7 @@ struct HttpSvcRow {
 const ANALYTICS_CK_PREFIXES: &[&str] = &[
     "_ym_", "_ga", "_gid", "_gat", "_fbp", "_fbc", "_gcl_", "__utm", "_pk_",
     "mp_", "amplitude_", "cf_", "__cf_", "_cf", "intercom-", "_hj", "_clck", "_clsk",
-    "__ddg", "qrator_", "incap_ses_", "visid_incap_", "ak_bmsc", "bm_sz",
+    "__ddg", "_ddg", "qrator_", "incap_ses_", "visid_incap_", "ak_bmsc", "bm_sz",
     "cachestatus", "x-cache", "lang", "locale", "theme", "currency", "timezone",
     "cookie_consent", "cookieconsent",
 ];
@@ -411,6 +411,15 @@ const ANALYTICS_CK_PREFIXES: &[&str] = &[
 const CSRF_CK_TOKENS: &[&str] = &[
     "xsrf-token", "csrftoken", "_csrf", "csrf_token", "csrf-token", "antiforgery",
 ];
+
+pub fn is_exempt_cookie_name_rs(ck_name: &str) -> bool {
+    let ck_low = ck_name.trim().to_ascii_lowercase();
+    if ck_low.is_empty() {
+        return false;
+    }
+    ANALYTICS_CK_PREFIXES.iter().any(|pref| ck_low.starts_with(pref))
+        || CSRF_CK_TOKENS.iter().any(|ct| ck_low.contains(ct))
+}
 
 pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
     let mut rows: Vec<HttpSvcRow> = Vec::new();
@@ -526,11 +535,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                         ));
                     }
                 }
-                let ck_low = ck_name.to_ascii_lowercase();
-                if ANALYTICS_CK_PREFIXES.iter().any(|pref| ck_low.starts_with(pref)) {
-                    continue;
-                }
-                if CSRF_CK_TOKENS.iter().any(|ct| ck_low.contains(ct)) {
+                if is_exempt_cookie_name_rs(&ck_name) {
                     continue;
                 }
                 let httponly = ck.get("httponly").map(|v| v.eq_ignore_ascii_case("true") || v == "1").unwrap_or(false);

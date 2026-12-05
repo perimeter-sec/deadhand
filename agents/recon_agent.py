@@ -1,18 +1,5 @@
-import collections
-import concurrent.futures
-import hashlib
-import ipaddress
-import os
-import re
-import shlex
-import shutil
-import signal
-import socket
-import ssl
-import subprocess
-import threading
-import time
-import urllib.parse
+import collections, concurrent.futures, contextlib, contextvars, hashlib, ipaddress, os, re
+import shlex, shutil, signal, socket, ssl, subprocess, threading, time, urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -35,39 +22,47 @@ if urllib3_disable:
 
 _ORIG_SOCKET_GETADDRINFO = getattr(socket, "_spectre_orig_getaddrinfo", socket.getaddrinfo)
 _VIRTUAL_HOST_IP_MAP: dict[str, str] = {}
+_SCOPED_VHOST_MAPS: dict[str, dict[str, str]] = {}
+_ACTIVE_VHOST_SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar("spectre_vhost_scope", default="default")
 _VHOST_MAP_LOCK = threading.RLock()
 
+def set_virtual_host_scope(scope_id: str = "default") -> contextvars.Token:
+    return _ACTIVE_VHOST_SCOPE.set(str(scope_id or "default"))
 
-def register_virtual_host_ip(host: str, ip_addr: str) -> None:
-    h_clean = (host or "").strip().lower().strip("[]")
-    ip_clean = (ip_addr or "").strip().strip("[]")
+def register_virtual_host_ip(host: str, ip_addr: str, scope_id: str | None = None) -> None:
+    h_clean, ip_clean = (host or "").strip().lower().strip("[]"), (ip_addr or "").strip().strip("[]")
     if h_clean and ip_clean and h_clean != ip_clean:
         with _VHOST_MAP_LOCK:
+            _SCOPED_VHOST_MAPS.setdefault(str(scope_id or _ACTIVE_VHOST_SCOPE.get() or "default"), {})[h_clean] = ip_clean
             _VIRTUAL_HOST_IP_MAP[h_clean] = ip_clean
 
-
-def clear_virtual_host_ip_map() -> None:
+def clear_virtual_host_ip_map(scope_id: str | None = None) -> None:
     with _VHOST_MAP_LOCK:
-        _VIRTUAL_HOST_IP_MAP.clear()
+        if scope_id:
+            _SCOPED_VHOST_MAPS.pop(str(scope_id), None)
+        else:
+            _SCOPED_VHOST_MAPS.clear()
+            _VIRTUAL_HOST_IP_MAP.clear()
 
+def _lookup_scoped_vhost_ip(h_key: str) -> str:
+    if not h_key:
+        return ""
+    with _VHOST_MAP_LOCK:
+        s_map = _SCOPED_VHOST_MAPS.get(_ACTIVE_VHOST_SCOPE.get())
+        return s_map[h_key] if (s_map and h_key in s_map) else _VIRTUAL_HOST_IP_MAP.get(h_key, "")
 
 def _spectre_vhost_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
     h_key = (host.decode("utf-8", errors="ignore") if isinstance(host, bytes) else str(host or "")).strip().lower().strip("[]")
-    if h_key:
-        with _VHOST_MAP_LOCK:
-            mapped_ip = _VIRTUAL_HOST_IP_MAP.get(h_key, "")
-        if mapped_ip and mapped_ip != h_key:
-            is_v6 = ":" in mapped_ip
-            if family == 0 or (family == socket.AF_INET and not is_v6) or (family == socket.AF_INET6 and is_v6):
-                try:
-                    return _ORIG_SOCKET_GETADDRINFO(mapped_ip, port, family, type, proto, flags)
-                except socket.gaierror:
-                    pass
+    mapped_ip = _lookup_scoped_vhost_ip(h_key)
+    if mapped_ip and mapped_ip != h_key:
+        is_v6 = ":" in mapped_ip
+        if family == 0 or (family == socket.AF_INET and not is_v6) or (family == socket.AF_INET6 and is_v6):
+            with contextlib.suppress(socket.gaierror):
+                return _ORIG_SOCKET_GETADDRINFO(mapped_ip, port, family, type, proto, flags)
     try:
         return _ORIG_SOCKET_GETADDRINFO(host, port, family, type, proto, flags)
     except socket.gaierror:
-        with _VHOST_MAP_LOCK:
-            fallback_ip = _VIRTUAL_HOST_IP_MAP.get(h_key, "")
+        fallback_ip = _lookup_scoped_vhost_ip(h_key)
         if fallback_ip and fallback_ip != h_key:
             return _ORIG_SOCKET_GETADDRINFO(fallback_ip, port, 0, type, proto, flags)
         raise

@@ -5,6 +5,7 @@ workspaces/*.db-wal
 workspaces/*.txt
 workspaces/*.json
 workspaces/*.csv
+workspaces/*.md
 workspaces/sourcemaps/
 workspaces/tmp/
 reports/*.md
@@ -28,6 +29,7 @@ MASTER_PROMPT.md
 ARCHITECTURE_AND_RULES.md
 ROADMAP_V13.md
 ENTERPRISE_MASTER_PLAN.md
+FORMAL_SPEC.md
 workspaces/*.py
 workspaces/skills/
 

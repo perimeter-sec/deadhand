@@ -351,6 +351,11 @@ def get_rust_lib() -> ctypes.CDLL | None:
                         ctypes.c_char_p, ctypes.c_size_t,
                     ]
                     rlib.spectre_rust_is_authentic_secret.restype = ctypes.c_int32
+                if hasattr(rlib, "spectre_rust_is_exempt_cookie"):
+                    rlib.spectre_rust_is_exempt_cookie.argtypes = [
+                        ctypes.c_char_p, ctypes.c_size_t,
+                    ]
+                    rlib.spectre_rust_is_exempt_cookie.restype = ctypes.c_int32
                 for r_json_sym in (
                     "spectre_rust_score_attack_graph",
                     "spectre_rust_refute_triage_7gate",
@@ -364,6 +369,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_audit_http_posture_json",
                     "spectre_rust_audit_open_ports_json",
                     "spectre_rust_consolidate_js_surface_json",
+                    "spectre_rust_canonicalize_finding_json",
                     "spectre_rust_analyze_sast_polyglot_json",
                 ):
                     if hasattr(rlib, r_json_sym):
@@ -1226,13 +1232,34 @@ def _call_rust_json_fn(sym_name: str, payload: bytes) -> list | dict | None:
     if rlib is None or not hasattr(rlib, sym_name):
         return None
     fn = getattr(rlib, sym_name)
-    cap = max(16384, len(payload) * 4)
-    while cap <= 8388608:
+    cap = max(16384, min(len(payload) * 4, 1048576))
+    while cap <= 16777216:
         buf = ctypes.create_string_buffer(cap)
         rc = int(fn(payload, len(payload), buf, cap))
         if rc >= 0:
             try:
                 return _json.loads(buf.value.decode("utf-8", errors="ignore") or "[]")
+            except Exception:
+                return None
+        if rc != -2:
+            break
+        cap *= 2
+    return None
+
+
+def _call_rust_dual_json_fn(sym_name: str, b1: bytes, b2: bytes, default_empty: str = "[]") -> list | dict | None:
+    import json as _json
+    rlib = get_rust_lib()
+    if rlib is None or not hasattr(rlib, sym_name):
+        return None
+    fn = getattr(rlib, sym_name)
+    cap = max(16384, min(len(b1) * 2, 262144))
+    while cap <= 16777216:
+        buf = ctypes.create_string_buffer(cap)
+        rc = int(fn(b1, len(b1), b2, len(b2), buf, cap))
+        if rc >= 0:
+            try:
+                return _json.loads(buf.value.decode("utf-8", errors="ignore") or default_empty)
             except Exception:
                 return None
         if rc != -2:
@@ -1258,26 +1285,12 @@ def fast_rust_refute_triage_7gate(
 
 
 def fast_rust_taint_flow_v2(code_or_bytes: str | bytes, lang: str = "") -> list[dict]:
-    import json as _json
     b = _as_bytes(code_or_bytes)
     if not b:
         return []
-    rlib = get_rust_lib()
-    if rlib is None or not hasattr(rlib, "spectre_rust_taint_flow_v2"):
-        return []
     lb = (lang or "").encode("ascii", errors="ignore")
-    for cap in (max(8192, len(b) * 2), 131072):
-        buf = ctypes.create_string_buffer(cap)
-        rc = int(rlib.spectre_rust_taint_flow_v2(b, len(b), lb, len(lb), buf, cap))
-        if rc >= 0:
-            try:
-                parsed = _json.loads(buf.value.decode("utf-8", errors="ignore") or "[]")
-                return parsed if isinstance(parsed, list) else []
-            except Exception:
-                return []
-        if rc != -2:
-            break
-    return []
+    parsed = _call_rust_dual_json_fn("spectre_rust_taint_flow_v2", b, lb, "[]")
+    return parsed if isinstance(parsed, list) else []
 
 
 def fast_rust_audit_k8s_posture(yaml_text: str) -> list[dict]:
@@ -1454,29 +1467,15 @@ def fast_rust_extract_js_surface(
     code_or_bytes: str | bytes | bytearray | memoryview,
     js_url: str = "",
 ) -> dict | None:
-    import json as _json
     b = _as_bytes(code_or_bytes)
     if not b:
         return {
             "is_vendor": False, "routes": [], "methods": {}, "params": [],
             "chunks": [], "sinks": [], "secrets": [], "sourcemaps": [],
         }
-    rlib = get_rust_lib()
-    if rlib is None or not hasattr(rlib, "spectre_rust_extract_js_surface_json"):
-        return None
     ub = (js_url or "").encode("utf-8", errors="ignore")
-    for cap in (max(16384, min(len(b), 131072)), 262144, 1048576):
-        buf = ctypes.create_string_buffer(cap)
-        rc = int(rlib.spectre_rust_extract_js_surface_json(b, len(b), ub, len(ub), buf, cap))
-        if rc >= 0:
-            try:
-                parsed = _json.loads(buf.value.decode("utf-8", errors="ignore") or "{}")
-                return parsed if isinstance(parsed, dict) else None
-            except Exception:
-                return None
-        if rc != -2:
-            break
-    return None
+    parsed = _call_rust_dual_json_fn("spectre_rust_extract_js_surface_json", b, ub, "{}")
+    return parsed if isinstance(parsed, dict) else None
 
 
 def fast_rust_parse_sourcemap(
@@ -1499,7 +1498,8 @@ def fast_rust_verify_reflection_context(
         return {"executable": False, "in_exec_script": False, "verdict": "NONE", "qod": 0, "detail": ""}
     rlib = get_rust_lib()
     if rlib is not None and hasattr(rlib, "spectre_rust_verify_reflection_context_json"):
-        for cap in (8192, 32768):
+        cap = 8192
+        while cap <= 1048576:
             buf = ctypes.create_string_buffer(cap)
             rc = int(
                 rlib.spectre_rust_verify_reflection_context_json(
@@ -1515,6 +1515,7 @@ def fast_rust_verify_reflection_context(
                     break
             if rc != -2:
                 break
+            cap *= 2
     return {"executable": False, "in_exec_script": False, "verdict": "NONE", "qod": 0, "detail": ""}
 
 
@@ -1649,6 +1650,47 @@ def fast_is_authentic_secret(raw_secret: str | bytes) -> bool:
     if any(p in low for p in ("example", "changeme", "your_", "placeholder", "dummy", "sample", "xxxx", "000000", "123456", "test_key", "undefined", "null")):
         return False
     return fast_shannon_entropy(s) >= 3.0
+
+
+def fast_rust_is_exempt_cookie(cookie_name: str) -> bool:
+    b = _as_bytes(cookie_name)
+    if not b:
+        return False
+    rlib = get_rust_lib()
+    if rlib is not None and hasattr(rlib, "spectre_rust_is_exempt_cookie"):
+        return int(rlib.spectre_rust_is_exempt_cookie(b, len(b))) == 1
+    cl = (cookie_name or "").strip().lower()
+    return cl.startswith(("_ym_", "_ga", "_gid", "cf_", "__cf_", "_cf", "__ddg", "_ddg")) or any(
+        t in cl for t in ("xsrf-token", "csrftoken", "_csrf", "csrf_token", "csrf-token", "antiforgery")
+    )
+
+
+def fast_rust_canonicalize_finding(
+    agent: str,
+    title: str,
+    category: str,
+    severity: str,
+    cvss_score: float,
+    cwe: str,
+    asset: str,
+    evidence: str,
+    root_cause: str,
+    confidence: str,
+) -> dict:
+    clean = lambda v: str(v or "").replace("\t", " ").replace("\r", " ").replace("\n", " ").strip()
+    tsv = "\t".join([
+        clean(agent), clean(title), clean(category), clean(severity), f"{float(cvss_score or 0.0):.1f}",
+        clean(cwe), clean(asset), clean(evidence), clean(root_cause), clean(confidence),
+    ])
+    res = _call_rust_json_fn("spectre_rust_canonicalize_finding_json", tsv.encode("utf-8", errors="ignore"))
+    if isinstance(res, dict) and "verdict" in res:
+        return res
+    return {
+        "verdict": "KEEP", "agent": clean(agent) or "SPECTRE-Web", "title": clean(title),
+        "severity": clean(severity), "cvss_score": float(cvss_score or 0.0), "evidence": clean(evidence),
+        "root_cause": clean(root_cause), "confidence": clean(confidence) or "High (QoD: 90%)",
+        "qod_score": 90, "rule_id": "", "canonical_host": "",
+    }
 
 
 def _b64u_col(val: object) -> str:

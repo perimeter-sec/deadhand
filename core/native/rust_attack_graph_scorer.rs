@@ -7,6 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use crate::rust_sast_lexer_engine::{strip_comments_for_lang, SourceLang};
+use crate::rust_vuln_posture_engine::is_exempt_cookie_name_rs;
 
 fn json_escape_rs(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
@@ -606,6 +607,250 @@ pub fn analyze_taint_flow_v2_json(raw_src: &[u8], lang_tag: &[u8]) -> String {
     format!("[{}]", out.join(","))
 }
 
+pub fn normalize_agent_tag_rs(agent: &str, category: &str, asset: &str) -> String {
+    let ag = agent.trim();
+    if ag.is_empty() {
+        return "SPECTRE-Web".to_string();
+    }
+    if ag.starts_with("SPECTRE-")
+        && !ag.starts_with("SPECTRE-Agent")
+        && !ag.starts_with("SPECTRE-ACT_")
+        && ag != "SPECTRE-ActiveWeb"
+        && ag != "SPECTRE-SchemaIAM"
+        && ag != "SPECTRE-TLS-Audit"
+    {
+        return ag.to_string();
+    }
+    if ag == "SPECTRE-ActiveWeb" {
+        return "SPECTRE-Web".to_string();
+    }
+    if ag == "SPECTRE-SchemaIAM" {
+        return "SPECTRE-Schema".to_string();
+    }
+    if ag == "SPECTRE-TLS-Audit" {
+        return "SPECTRE-Protocol".to_string();
+    }
+    if ag.starts_with("SPECTRE-ACT_") {
+        return if category.contains("r1_") {
+            "SPECTRE-Recon".to_string()
+        } else {
+            "SPECTRE-Web".to_string()
+        };
+    }
+    let ag_u = ag.to_ascii_uppercase();
+    let cat_u = category.to_ascii_uppercase();
+    if ag_u.contains("CICD") || cat_u.contains("CI/CD") || cat_u.contains("WORKFLOW") {
+        return "SPECTRE-CICD".to_string();
+    }
+    if ag_u.contains("AI-") || ag_u.contains("AI ") || cat_u.contains("AI/") || cat_u.contains("LLM") || cat_u.contains("MCP") {
+        return "SPECTRE-AI-Security".to_string();
+    }
+    if ag_u.contains("IAC") || cat_u.contains("IAC") || cat_u.contains("CONTAINER") {
+        return "SPECTRE-IaC".to_string();
+    }
+    if ag_u.contains("SCA") || cat_u.contains("SCA") || cat_u.contains("SUPPLY") {
+        return "SPECTRE-SCA".to_string();
+    }
+    if ag_u.contains("SAST") || cat_u.contains("SAST") {
+        return "SPECTRE-SAST".to_string();
+    }
+    if ag_u.contains("SOCKET")
+        || ag_u.contains("NETWORKAUDIT")
+        || ag_u.contains("PROTOCOLAUDIT")
+        || cat_u.contains("DATABASE")
+        || asset.contains(":22")
+    {
+        return "SPECTRE-Socket-NVT".to_string();
+    }
+    if ag_u.contains("TLS") || ag_u.contains("CACHE") {
+        return "SPECTRE-Protocol".to_string();
+    }
+    if ag_u.contains("CORS") {
+        return "SPECTRE-Origin".to_string();
+    }
+    if ag_u.contains("BOLA") || ag_u.contains("AUTHZ") || ag_u.contains("JWT") {
+        return "SPECTRE-Schema".to_string();
+    }
+    if ag.starts_with("Agent-1") || ag.starts_with("SPECTRE-Agent1") {
+        return "SPECTRE-Recon".to_string();
+    }
+    "SPECTRE-Web".to_string()
+}
+
+pub fn normalize_confidence_and_qod_rs(confidence: &str) -> (String, i32) {
+    let c = confidence.trim();
+    let label = match c {
+        "" | "High" => "High (QoD: 90%)".to_string(),
+        "Confirmed-PoC" => "Confirmed-PoC (QoD: 95%)".to_string(),
+        "Static-SAST" => "Static-SAST (QoD: 80%)".to_string(),
+        "Manual-Review" => "Manual-Review (QoD: 60%)".to_string(),
+        other => other.to_string(),
+    };
+    let mut qod = 90i32;
+    if let Some(pos) = label.find("QoD:") {
+        let rest = label[pos + 4..].trim_start();
+        let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+        if let Ok(parsed) = digits.parse::<i32>() {
+            qod = parsed.clamp(0, 100);
+        }
+    }
+    (label, qod)
+}
+
+fn has_recaptcha_or_hex_fp_rs(title_l: &str, evid: &str) -> bool {
+    for tok in evid.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-') {
+        if tok.len() >= 22 && tok.starts_with("6L") {
+            return true;
+        }
+    }
+    if title_l.contains("generic-api-key") {
+        let mut found_hex = false;
+        let mut found_non_hex = false;
+        for (idx, seg) in evid.split(['"', '\'']).enumerate() {
+            if idx % 2 == 1 {
+                let clean = seg.trim().trim_end_matches("...");
+                if (16..=128).contains(&clean.len()) {
+                    if clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        found_hex = true;
+                    } else {
+                        found_non_hex = true;
+                    }
+                }
+            }
+        }
+        if found_hex && !found_non_hex {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn derive_rule_id_and_host_rs(title_l: &str, cwe: &str, asset: &str) -> (String, String) {
+    let a_key = asset.trim().split('?').next().unwrap_or("").trim_end_matches('/').to_ascii_lowercase();
+    let stripped = a_key.strip_prefix("https://").or_else(|| a_key.strip_prefix("http://")).unwrap_or(&a_key);
+    let host_only = stripped.split('/').next().unwrap_or(stripped).to_string();
+    if title_l.contains("graphql introspection enabled") {
+        return ("SEM_GRAPHQL_INTROSPECTION".to_string(), a_key);
+    }
+    if title_l.contains("vault seal") || a_key.contains("/v1/sys/seal-status") {
+        return ("SEM_VAULT_SEAL_STATUS".to_string(), a_key);
+    }
+    if title_l.contains("spring boot actuator env") || a_key.ends_with("/actuator/env") {
+        return ("SEM_SPRING_ACTUATOR_ENV".to_string(), a_key);
+    }
+    if title_l.contains("laravel ignition") || a_key.ends_with("/_ignition/health-check") {
+        return ("SEM_LARAVEL_IGNITION".to_string(), a_key);
+    }
+    if title_l.contains("wordpress rest api user") || a_key.ends_with("/wp-json/wp/v2/users") {
+        return ("SEM_WP_USERS_ENUM".to_string(), a_key);
+    }
+    if title_l.contains("server-timing header") {
+        return ("SEM_SERVER_TIMING_METRICS".to_string(), "project_global".to_string());
+    }
+    if a_key.contains(":9100") && (title_l.contains("exposed web interface on non-standard port") || title_l.contains("prometheus node exporter")) {
+        return ("SEM_NODE_EXPORTER_9100".to_string(), host_only);
+    }
+    let slug: String = title_l
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' })
+        .take(42)
+        .collect();
+    let cwe_p = if cwe.trim().is_empty() { "GEN" } else { cwe.trim() };
+    (format!("{}_{}", cwe_p, slug.trim_matches('_')), if host_only.is_empty() { a_key } else { host_only })
+}
+
+pub fn canonicalize_finding_tsv_json(tsv_in: &str) -> String {
+    // Format: agent \t title \t category \t severity \t cvss \t cwe \t asset \t evidence \t root_cause \t confidence
+    let cols: Vec<&str> = tsv_in.splitn(10, '\t').collect();
+    if cols.len() < 10 {
+        return "{\"verdict\":\"DROP\",\"reason\":\"MALFORMED_TSV\"}".to_string();
+    }
+    let raw_agent = cols[0].trim();
+    let mut title = cols[1].trim().to_string();
+    let category = cols[2].trim();
+    let mut severity = cols[3].trim().to_string();
+    let mut cvss: f64 = cols[4].trim().parse().unwrap_or(0.0);
+    let cwe = cols[5].trim();
+    let asset = cols[6].trim();
+    let mut evid = cols[7].trim().to_string();
+    let mut root_cause = cols[8].trim().to_string();
+    let raw_conf = cols[9].trim();
+
+    let tl = title.to_ascii_lowercase();
+    let ev_l = evid.to_ascii_lowercase();
+    if title.is_empty() || severity.eq_ignore_ascii_case("info") || severity.eq_ignore_ascii_case("informational") || tl.starts_with("unlinked lazy-loaded webpack chunks reconstructed (") {
+        return "{\"verdict\":\"DROP\",\"reason\":\"INFO_OR_EMPTY\"}".to_string();
+    }
+    if title.contains("Gitleaks Secret Leak") && (
+        asset.ends_with(".cache")
+        || ["data-cf-beacon", "<html", "sitekey", "site_key", "recaptcha", "hcaptcha", "turnstile", "0x4aaaa"].iter().any(|k| ev_l.contains(k))
+        || has_recaptcha_or_hex_fp_rs(&tl, &evid)
+    ) {
+        return "{\"verdict\":\"DROP\",\"reason\":\"GITLEAKS_CACHE_OR_HEX_FP\"}".to_string();
+    }
+    if tl.starts_with("trufflehog candidate secret pattern:") && ev_l.contains("verified: false") && [": box", ": generic", ": uri", ": url", ": slackwebhook"].iter().any(|s| tl.ends_with(s)) {
+        return "{\"verdict\":\"DROP\",\"reason\":\"TRUFFLEHOG_UNVERIFIED_FP\"}".to_string();
+    }
+    if tl.starts_with("exposed web interface on non-standard port (") && ev_l.contains("http 403") && ev_l.contains("title: '403 forbidden'") {
+        return "{\"verdict\":\"DROP\",\"reason\":\"PORT_403_STUB_FP\"}".to_string();
+    }
+    if title.starts_with("Insecure Cookie Flags (") {
+        let ck_sub = title.trim_start_matches("Insecure Cookie Flags (").split(')').next().unwrap_or("");
+        if is_exempt_cookie_name_rs(ck_sub) {
+            return "{\"verdict\":\"DROP\",\"reason\":\"EXEMPT_COOKIE_LAW8\"}".to_string();
+        }
+        if ev_l.contains("; httponly") || ev_l.contains(";httponly") {
+            root_cause = "Session cookie'da Secure bayrog'i o'rnatilmagan (HttpOnly mavjud).".to_string();
+        }
+    }
+    if tl.contains("vary: origin") && ["cache status: dynamic", "cache status: bypass", "no-store", "no-cache", "private"].iter().any(|k| ev_l.contains(k)) {
+        return "{\"verdict\":\"DROP\",\"reason\":\"UNCACHED_VARY_ORIGIN_FP\"}".to_string();
+    }
+    if (tl.contains("authentication / login portal") && ["title: 'loading", "external redirect (", "redirect (30"].iter().any(|k| ev_l.contains(k)))
+        || (tl.contains("favicon") && ev_l.contains("safari-pinned-tab.svg"))
+    {
+        return "{\"verdict\":\"DROP\",\"reason\":\"STALE_PORTAL_OR_FAVICON_FP\"}".to_string();
+    }
+    if tl.contains("server-timing header") && ["desc=\"hit", "desc=\"miss", "host;desc=\"cp", "services: host, co_id", "services: host"].iter().any(|k| ev_l.contains(k)) {
+        return "{\"verdict\":\"DROP\",\"reason\":\"CDN_SERVER_TIMING_FP\"}".to_string();
+    }
+    if tl.contains("dom xss sinks identified across") && ev_l.contains("vendor-") {
+        let rhs = evid.split_once(':').map(|(_, r)| r).unwrap_or(&evid);
+        let kept: Vec<&str> = rhs.split('|').map(|p| p.trim()).filter(|p| {
+            let pl = p.to_ascii_lowercase();
+            !p.is_empty() && !pl.starts_with("vendor-") && !pl.starts_with("vendor.") && !pl.starts_with("runtime-") && !pl.starts_with("polyfills-")
+        }).collect();
+        if kept.is_empty() {
+            return "{\"verdict\":\"DROP\",\"reason\":\"VENDOR_ONLY_DOM_XSS\"}".to_string();
+        }
+        title = if kept.len() > 1 {
+            format!("DOM XSS Sinks Identified Across {} JS Bundles", kept.len())
+        } else {
+            format!("DOM XSS Sink in {}", kept[0].split_whitespace().next().unwrap_or(kept[0]))
+        };
+        evid = format!("Topilgan JS paketlar ({}): {}", kept.len(), kept.join(" | "));
+    }
+    let (mut norm_conf, mut qod_score) = normalize_confidence_and_qod_rs(raw_conf);
+    if tl.starts_with("cleartext legacy service exposed (ftp") && severity.eq_ignore_ascii_case("High") {
+        severity = "Medium".to_string();
+        cvss = 5.3;
+        norm_conf = "High (QoD: 90%)".to_string();
+        qod_score = 90;
+    }
+    let norm_agent = normalize_agent_tag_rs(raw_agent, category, asset);
+    let (rule_id, canonical_host) = derive_rule_id_and_host_rs(&title.to_ascii_lowercase(), cwe, asset);
+    format!(
+        concat!(
+            "{{\"verdict\":\"KEEP\",\"agent\":\"{}\",\"title\":\"{}\",\"severity\":\"{}\",",
+            "\"cvss_score\":{:.1},\"evidence\":\"{}\",\"root_cause\":\"{}\",",
+            "\"confidence\":\"{}\",\"qod_score\":{},\"rule_id\":\"{}\",\"canonical_host\":\"{}\"}}"
+        ),
+        json_escape_rs(&norm_agent), json_escape_rs(&title), json_escape_rs(&severity),
+        cvss, json_escape_rs(&evid), json_escape_rs(&root_cause),
+        json_escape_rs(&norm_conf), qod_score, json_escape_rs(&rule_id), json_escape_rs(&canonical_host),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -679,6 +924,28 @@ mod tests {
         let out = score_attack_graph_json(tsv);
         assert!(out.contains("\"is_crown_jewel\":true"));
         assert!(out.contains("\"severity\":\"Critical\""));
+    }
+
+    #[test]
+    fn test_canonicalize_finding_ingest_funnel() {
+        let csrf_ck = "SPECTRE-Web\tInsecure Cookie Flags (csrftoken)\tSession Security\tLow\t3.1\tCWE-614\thttps://app.example.org\tSet-Cookie: csrftoken=abc; Path=/\tMissing flags\tHigh";
+        assert!(canonicalize_finding_tsv_json(csrf_ck).contains("\"verdict\":\"DROP\""));
+
+        let httponly_ck = "Agent-2\tInsecure Cookie Flags (sid)\tSession Security\tLow\t3.1\tCWE-614\thttps://app.example.org\tSet-Cookie: sid=xyz; Path=/; HttpOnly\tOld rc\tHigh";
+        let res_ck = canonicalize_finding_tsv_json(httponly_ck);
+        assert!(res_ck.contains("\"verdict\":\"KEEP\""));
+        assert!(res_ck.contains("\"agent\":\"SPECTRE-Web\""));
+        assert!(res_ck.contains("HttpOnly mavjud"));
+        assert!(res_ck.contains("\"qod_score\":90"));
+
+        let port_403 = "SPECTRE-Recon\tExposed Web Interface on Non-Standard Port (:8443)\tSurface\tLow\t3.7\tCWE-200\thttps://app.example.org:8443\tHTTP 403 | Title: '403 Forbidden'\tRC\tHigh";
+        assert!(canonicalize_finding_tsv_json(port_403).contains("\"verdict\":\"DROP\""));
+
+        let prom_ok = "SPECTRE-Socket-NVT\tPrometheus Node Exporter Metrics Exposed (:9100)\tTelemetry\tMedium\t5.3\tCWE-200\thttps://node.example.org:9100/metrics\tHELP go_gc_duration_seconds\tRC\tConfirmed-PoC";
+        let res_prom = canonicalize_finding_tsv_json(prom_ok);
+        assert!(res_prom.contains("\"rule_id\":\"SEM_NODE_EXPORTER_9100\""));
+        assert!(res_prom.contains("\"canonical_host\":\"node.example.org:9100\""));
+        assert!(res_prom.contains("\"qod_score\":95"));
     }
 }
 

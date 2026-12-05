@@ -1369,6 +1369,55 @@ pub extern "C" fn spectre_rust_consolidate_js_surface_json(
 }
 
 #[no_mangle]
+pub extern "C" fn spectre_rust_is_exempt_cookie(
+    name_ptr: *const u8,
+    name_len: usize,
+) -> i32 {
+    if name_ptr.is_null() || name_len == 0 {
+        return 0;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let raw = unsafe { slice::from_raw_parts(name_ptr, name_len) };
+        let Ok(name_s) = std::str::from_utf8(raw) else {
+            return 0;
+        };
+        if rust_vuln_posture_engine::is_exempt_cookie_name_rs(name_s) {
+            1
+        } else {
+            0
+        }
+    }))
+    .unwrap_or(0)
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_canonicalize_finding_json(
+    tsv_ptr: *const u8,
+    tsv_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if out_ptr.is_null() || out_cap < 4 {
+        return -2;
+    }
+    unsafe {
+        *out_ptr = 0;
+    }
+    if tsv_ptr.is_null() || tsv_len == 0 {
+        return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
+        let Ok(tsv_s) = std::str::from_utf8(raw) else {
+            return -2;
+        };
+        let json_s = rust_attack_graph_scorer::canonicalize_finding_tsv_json(tsv_s);
+        if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) { 1 } else { -2 }
+    }))
+    .unwrap_or(-2)
+}
+
+#[no_mangle]
 pub extern "C" fn spectre_rust_analyze_sast_polyglot_json(
     tsv_ptr: *const u8,
     tsv_len: usize,
