@@ -142,8 +142,14 @@ func downloadTempZipFileGo(urlStr string) (*os.File, int64, error) {
 	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(urlStr)), "https://") {
 		return nil, 0, fmt.Errorf("HTTPS scheme required for feed sync")
 	}
+	tr := &http.Transport{
+		Proxy:             http.ProxyFromEnvironment,
+		ForceAttemptHTTP2: true,
+	}
+	configureTransportProxyFailClosedGo(tr, socketProxyUrlGo)
 	cli := &http.Client{
-		Timeout: 120 * time.Second,
+		Transport: tr,
+		Timeout:   120 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return fmt.Errorf("too many feed redirects")

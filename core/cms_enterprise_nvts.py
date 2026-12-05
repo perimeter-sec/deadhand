@@ -239,6 +239,7 @@ def _audit_enterprise_panels(
         pass
 
     # MinIO Cluster Metrics, Jenkins Unauthenticated API, Zabbix Guest Mode, ASP.NET ELMAH/Trace & Debug Logs
+    php_cal: tuple[int, ...] | None = None
     for ep_u, sig_s, f_title, sev_s, cvss_f, rem_s in (
         ("/minio/v2/metrics/cluster", "minio_cluster_", "Exposed MinIO Cluster Prometheus Metrics", "Medium", 5.8, "MinIO metrikalarini `MINIO_PROMETHEUS_AUTH_TYPE=jwt` rejimiga o'tkazing."),
         ("/api/json", '"jobs":[', "Unauthenticated Jenkins Dashboard API", "High", 8.2, "Jenkins Global Security bo'limida anonim o'qish huquqini o'chiring."),
@@ -252,9 +253,29 @@ def _audit_enterprise_panels(
         try:
             r_ep = http_engine.request("GET", f"{base_url}{ep_u}", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=24576)
             norm_b = r_ep.text.lower().replace(" ", "")
-            if not _is_soft_200(r_ep, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and sig_s in norm_b:
-                if ep_u.startswith("/zabbix") and ("sign-in" in norm_b or "name=\"password\"" in norm_b):
-                    continue
+            stripped_b = norm_b.replace(ep_u.lower().replace(" ", ""), "").replace(ep_u.split("?", 1)[0].lower().replace(" ", ""), "")
+            if not _is_soft_200(r_ep, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and sig_s in stripped_b:
+                if ep_u.startswith("/zabbix"):
+                    if "sign-in" in norm_b or 'name="password"' in norm_b:
+                        continue
+                    if not any(zk in stripped_b for zk in ("zbx_", "zabbix-server", "<title>dashboard", "zabbixsia", "jsrpc.php")):
+                        continue
+                    if php_cal is None:
+                        try:
+                            rp1 = http_engine.request("GET", f"{base_url}/spectre-cal-nvt-8821.php", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
+                            rp2 = http_engine.request("GET", f"{base_url}/spectre-cal-nvt-9932.php", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
+                            rp_t = rp1.text or ""
+                            php_cal = (rp1.status_code, len(rp_t), _body_sig(rp_t), fast_structural_hash(rp_t[:16384]), abs(len(rp_t) - len(rp2.text or "")))
+                        except Exception:
+                            php_cal = (-1, -1, "", 0, 0)
+                    if _is_soft_200(r_ep, php_cal[0], php_cal[1], php_cal[2], php_cal[3], php_cal[4]):
+                        continue
+                if ep_u.startswith("/telescope"):
+                    stripped_tel = stripped_b.replace("telescope", "")
+                    is_tel_json = r_ep.text.lstrip().startswith(("{", "[")) and ('"entries"' in norm_b or '"requests"' in stripped_tel)
+                    is_tel_app = "laravel" in stripped_tel or 'id="telescope"' in norm_b or "window.telescope" in norm_b
+                    if not (is_tel_json or is_tel_app):
+                        continue
                 if ep_u.endswith("debug.log") and not any(k in r_ep.text for k in ("PHP Notice", "PHP Warning", "PHP Fatal", "Stack trace:")):
                     continue
                 db.upsert_finding(

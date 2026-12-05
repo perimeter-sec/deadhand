@@ -77,6 +77,9 @@ func resolveTlsServerNameForProbeGo(host string, dispHost string) string {
 func configureTransportProxyFailClosedGo(tr *http.Transport, rawProxy string) {
 	pRaw := strings.TrimSpace(rawProxy)
 	if pRaw == "" {
+		pRaw = strings.TrimSpace(socketProxyUrlGo)
+	}
+	if pRaw == "" {
 		return
 	}
 	pu, err := url.Parse(pRaw)

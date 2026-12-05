@@ -21,7 +21,7 @@ from typing import Any
 
 import dns.resolver
 from bs4 import BeautifulSoup
-from core.http_engine import fetch_cached_text
+from core.http_engine import fetch_cached_text, is_unsafe_redirect_target
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
@@ -449,10 +449,19 @@ _SEEN_TIMING_LOCK = threading.Lock()
 _SEEN_TIMING_BY_PROJ: dict[int, set[tuple[str, ...]]] = {}
 
 
+def clear_project_dedup_state(project_id: int) -> None:
+    with _SEEN_TIMING_LOCK:
+        _SEEN_TIMING_BY_PROJ.pop(project_id, None)
+
+
 def analyze_wasm_binaries_and_server_timing(db, session, project_id: int, base_url: str, js_urls: list[str], log_fn) -> int:
     hits = 0
     wasm_urls: set[str] = set()
     wasm_re = re.compile(r"""['"`]([^'"`]+\.wasm(?:\?[^'"`]*)?)['"`]""")
+    from core.scope_guard import ScopeGuard
+    proj_w = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
+    wasm_scope = ScopeGuard(proj_w.get("in_scope") or "", proj_w.get("out_of_scope") or "")
+    px_w = bool(getattr(session, "proxies", None))
 
     try:
         r = session.get(base_url, timeout=5, verify=False)
@@ -496,7 +505,9 @@ def analyze_wasm_binaries_and_server_timing(db, session, project_id: int, base_u
                     )
                     log_fn(f"  [SERVER-TIMING] {base_url} -> {st_hdr[:100]}")
         for wm in wasm_re.findall(r.text[:200000]):
-            wasm_urls.add(urllib.parse.urljoin(base_url, wm))
+            nxt = urllib.parse.urljoin(base_url, wm)
+            if not is_unsafe_redirect_target(nxt, wasm_scope, proxy_active=px_w):
+                wasm_urls.add(nxt)
     except Exception:
         pass
 
@@ -505,7 +516,9 @@ def analyze_wasm_binaries_and_server_timing(db, session, project_id: int, base_u
             j_txt = fetch_cached_text(session, project_id, ju, timeout=4.5, max_chars=250000)
             if j_txt:
                 for wm in wasm_re.findall(j_txt):
-                    wasm_urls.add(urllib.parse.urljoin(ju, wm))
+                    nxt = urllib.parse.urljoin(ju, wm)
+                    if not is_unsafe_redirect_target(nxt, wasm_scope, proxy_active=px_w):
+                        wasm_urls.add(nxt)
         except Exception:
             pass
 

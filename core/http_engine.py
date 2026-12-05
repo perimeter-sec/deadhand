@@ -28,19 +28,38 @@ _SENSITIVE_AUTH_HEADERS = frozenset({
 })
 
 
-def is_unsafe_redirect_target(url: str, scope: ScopeGuard | None = None) -> bool:
+_UNSAFE_PROXY_HOSTNAMES = frozenset({
+    "localhost",
+    "metadata.google.internal",
+    "metadata",
+    "instance-data",
+})
+
+
+def is_unsafe_redirect_target(url: str, scope: ScopeGuard | None = None, proxy_active: bool = False) -> bool:
+    if "://" in (url or "") and str(url).split("://", 1)[0].strip().lower() not in ("http", "https"):
+        return True
     host = ScopeGuard.extract_host(url)
     if not host:
         return True
-    if scope is not None and not scope.is_in_scope(url)[0]:
-        return True
+    if scope is not None:
+        if scope.in_scope and not scope.is_in_scope(url)[0]:
+            return True
+        if any(scope._matches_rule(host, r, is_out_of_scope=True) for r in scope.out_of_scope):
+            return True
+    host_l = host.lower().rstrip(".")
     try:
         ip_list = [ipaddress.ip_address(host)]
     except ValueError:
+        if host_l in _UNSAFE_PROXY_HOSTNAMES or host_l.endswith((".localhost", ".internal")):
+            if scope is None or not scope.in_scope or not scope.is_in_scope(url)[0]:
+                return True
+        if proxy_active:
+            return False
         ip_list = (scope or ScopeGuard("", ""))._resolve_host_ips(host)
     for ip_obj in ip_list:
         if ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified:
-            if scope is None or not scope.is_in_scope(str(ip_obj))[0]:
+            if scope is None or not scope.in_scope or not scope.is_in_scope(str(ip_obj))[0]:
                 return True
         if scope is not None and any(scope._matches_rule(str(ip_obj), r, is_out_of_scope=True) for r in scope.out_of_scope):
             return True
@@ -270,7 +289,7 @@ class RateLimitedHttpEngine:
                                 self._ok_streak[orig] = 0
                 if want_redirects and is_redir and hop < max_hops:
                     nxt_url = urllib.parse.urljoin(cur_url, resp.headers["Location"])
-                    if is_unsafe_redirect_target(nxt_url, self.scope):
+                    if is_unsafe_redirect_target(nxt_url, self.scope, proxy_active=bool(getattr(self.session, "proxies", None))):
                         return resp
                     if resp.status_code in (301, 302, 303) and cur_method not in ("GET", "HEAD"):
                         cur_method = "GET"

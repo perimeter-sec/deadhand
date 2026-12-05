@@ -149,10 +149,25 @@ class ReconSuperAgent:
         self._dead_hosts: set[str] = set()
         self._host_to_ip: dict[str, str] = {}
         self._seen_ext_redirects: set[tuple[int, str]] = set()
+        self._ran_apex_suites: dict[int, set[str]] = {}
+        self._apex_suite_lock = threading.Lock()
+        self._seen_js_by_proj: dict[int, set[str]] = {}
         _orig_get = self.session.get
         _orig_post = self.session.post
         _orig_head = self.session.head
+        _orig_options = self.session.options
+        _orig_prepare = self.session.prepare_request
         self._raw_session_get = _orig_get
+
+        def _guarded_prepare(request):
+            prep = _orig_prepare(request)
+            if getattr(self._probe_tls, "strip_auth", False):
+                for hk in list(prep.headers.keys()):
+                    if hk.lower() in _SENSITIVE_AUTH_HEADERS or hk.lower() == "cookie":
+                        prep.headers.pop(hk, None)
+            return prep
+
+        self.session.prepare_request = _guarded_prepare
 
         def _guard_call(fn, url, **kwargs):
             want_redirects = bool(kwargs.pop("allow_redirects", True))
@@ -167,7 +182,28 @@ class ReconSuperAgent:
                 if not h_extracted:
                     raise requests.exceptions.InvalidURL(f"Blocked malformed URL: {cur_url}")
                 p_u = urllib.parse.urlparse(cur_url)
+                if (p_u.scheme or "").lower() not in ("http", "https"):
+                    raise requests.exceptions.InvalidURL(f"Blocked unsupported scheme: {cur_url}")
                 h_only = h_extracted.lower()
+                if hop == 0:
+                    px_on = bool(self.session.proxies)
+                    sc_cur = self._active_scope
+                    has_explicit_in_scope = sc_cur is not None and bool(sc_cur.in_scope)
+                    try:
+                        hop0_ips = [ipaddress.ip_address(h_only)]
+                    except ValueError:
+                        if h_only in ("localhost", "metadata.google.internal", "metadata", "instance-data") or h_only.endswith((".localhost", ".internal")):
+                            if not (has_explicit_in_scope and sc_cur.is_in_scope(cur_url)[0]):
+                                raise requests.exceptions.InvalidURL(f"Blocked internal/metadata host: {cur_url}")
+                        hop0_ips = [] if px_on else (sc_cur or ScopeGuard("", ""))._resolve_host_ips(h_only)
+                    for ip0 in hop0_ips:
+                        if ip0.is_loopback or ip0.is_link_local or ip0.is_multicast or ip0.is_unspecified:
+                            explicit_ok = has_explicit_in_scope and (
+                                sc_cur.is_in_scope(str(ip0))[0]
+                                or (ip0.is_loopback and h_only == "localhost" and sc_cur.is_in_scope(cur_url)[0])
+                            )
+                            if not explicit_ok:
+                                raise requests.exceptions.InvalidURL(f"Blocked loopback/link-local/metadata IP ({ip0}): {cur_url}")
                 h_key = f"{p_u.scheme}://{p_u.netloc}".lower() if p_u.netloc else h_only
                 ip_key = self._host_to_ip.get(h_only, "")
                 with self._cache_lock:
@@ -182,11 +218,12 @@ class ReconSuperAgent:
                     and not self._active_scope.is_in_scope(cur_url)[0]
                 )
                 if need_strip_auth:
+                    hop_kw.pop("cookies", None)
                     merged_h = dict(self.session.headers)
                     if isinstance(hop_kw.get("headers"), dict):
                         merged_h.update(hop_kw["headers"])
                     for hk in list(merged_h.keys()):
-                        if hk.lower() in _SENSITIVE_AUTH_HEADERS:
+                        if hk.lower() in _SENSITIVE_AUTH_HEADERS or hk.lower() == "cookie":
                             merged_h[hk] = None
                     hop_kw["headers"] = merged_h
 
@@ -195,7 +232,11 @@ class ReconSuperAgent:
                 if use_cap:
                     hop_kw["stream"] = True
                 try:
-                    resp = cur_fn(cur_url, **hop_kw)
+                    self._probe_tls.strip_auth = need_strip_auth
+                    try:
+                        resp = cur_fn(cur_url, **hop_kw)
+                    finally:
+                        self._probe_tls.strip_auth = False
                     status_c = getattr(resp, "status_code", 200)
                     loc_hdr = (getattr(resp, "headers", {}) or {}).get("Location", "")
                     if use_cap and hasattr(resp, "iter_content"):
@@ -225,7 +266,7 @@ class ReconSuperAgent:
                         time.sleep(min(float(ra_h) if str(ra_h).isdigit() else 1.0, 2.5))
                     if want_redirects and status_c in (301, 302, 303, 307, 308) and loc_hdr and hop < max_hops:
                         nxt_url = urllib.parse.urljoin(cur_url, loc_hdr)
-                        if is_unsafe_redirect_target(nxt_url, self._active_scope):
+                        if is_unsafe_redirect_target(nxt_url, self._active_scope, proxy_active=bool(self.session.proxies)):
                             return resp
                         if status_c in (301, 302, 303) and cur_fn is _orig_post:
                             cur_fn = _orig_get
@@ -267,9 +308,11 @@ class ReconSuperAgent:
                 resp.encoding = "utf-8"
             return resp
 
+        _cached_session_get._spectre_unpatched = True
         self.session.get = _cached_session_get
         self.session.post = lambda url, **kw: _guard_call(_orig_post, url, **kw)
         self.session.head = lambda url, **kw: _guard_call(_orig_head, url, **kw)
+        self.session.options = lambda url, **kw: _guard_call(_orig_options, url, **kw)
         self.active_procs: dict[int, list[subprocess.Popen]] = {}
         self._proc_lock = threading.Lock()
         self.abort_flags: set[int] = set()
@@ -802,6 +845,8 @@ class ReconSuperAgent:
         domain_ip: str = "", is_hv_host: bool = True, known_port_live: bool = False,
     ) -> str:
         self._probe_tls.last_status = 0
+        if self._active_scope is None and scope is not None:
+            self._active_scope = scope
         ok, reason = scope.is_in_scope(url)
         if not ok:
             return ""
@@ -1448,6 +1493,12 @@ class ReconSuperAgent:
 
         self.abort_flags.discard(project_id)
         active_web_auditor.clear_project_dedup_state(project_id)
+        protocol_and_client.clear_project_dedup_state(project_id)
+        runtime_and_network.clear_project_dedup_state(project_id)
+        if hasattr(self, "_seen_js_by_proj"):
+            self._seen_js_by_proj.pop(project_id, None)
+        with self._apex_suite_lock:
+            self._ran_apex_suites.pop(project_id, None)
         seed_doms = self.db.get_project_bundle(project_id).get("domains", [])
         with self._cache_lock:
             self._http_get_cache.clear()
@@ -1466,8 +1517,6 @@ class ReconSuperAgent:
             s_ip = (sd.get("ip") or "").strip()
             if s_nm and s_ip:
                 register_virtual_host_ip(s_nm, s_ip)
-        if hasattr(self, "_ran_apex_suites"):
-            self._ran_apex_suites.pop(project_id, None)
         get_project_js_cache_dir(project_id).mkdir(parents=True, exist_ok=True)
         before_snap = surface_prober.take_recon_snapshot(self.db, project_id)
         collected_html: list[str] = []
@@ -1564,7 +1613,8 @@ class ReconSuperAgent:
                     self.db.log_task(project_id, "SPECTRE-Recon", "tls_inspector_builtin", "COMPLETED", f"tls_shodan_asn {primary_host}", "TLS SAN + Shodan InternetDB + ASN/ISP completed")
                 _prog(0.55, f"Stage 2/6: Nmap Deep NSE, C++17 Epoll & Network Suite ({primary_host})...")
                 cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, primary_host, active_ids, log_fn)
-            run_plugin_safely(self.db, project_id, "r1_subnet_ptr", origin_and_spa.sweep_subnet_neighbors_and_ptr, self.db, project_id, apex_domain, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+            if not has_proxy_recon:
+                run_plugin_safely(self.db, project_id, "r1_subnet_ptr", origin_and_spa.sweep_subnet_neighbors_and_ptr, self.db, project_id, apex_domain, scope, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_custom_web_ports", surface_prober.probe_nonstandard_web_ports, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
             if target_kind == "domain":
                 run_plugin_safely(self.db, project_id, "r1_vhost_hunter", surface_prober.hunt_virtual_hosts, self.db, self.session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
@@ -1617,6 +1667,7 @@ class ReconSuperAgent:
 
                 # Phase A: Fast parallel HTTP/HTTPS probe across up to 60 unprobed live subdomains
                 probe_results: dict[str, tuple[str, str]] = {}
+                probe_results_lock = threading.Lock()
                 with self._cache_lock:
                     for dm_k, dm_ip in dom_ip_map.items():
                         if dm_ip:
@@ -1679,7 +1730,8 @@ class ReconSuperAgent:
                         if last_st > 0:
                             responded_ports.add(p_cand)
                         if h_body:
-                            probe_results[dom_item] = (u_cand, h_body)
+                            with probe_results_lock:
+                                probe_results[dom_item] = (u_cand, h_body)
                             break
                         if sch == "https" and p_cand == 443 and last_st in (200, 201, 204, 301, 302, 303, 307, 308, 401, 403):
                             break
@@ -1721,12 +1773,14 @@ class ReconSuperAgent:
                 stored_p = str(proj.get("scan_profile") or "").strip().lower()
                 prof_cfg = get_scan_profile(stored_p or ("deep_web_dast" if recon_mode == "web_js" else ("internal_lan" if recon_mode == "ports" else "external_easm")))
                 max_deep_cap = int(prof_cfg.get("max_deep_hosts") or 16)
-                live_sorted = sorted(probe_results.keys(), key=lambda x: (-_dom_priority(x), x))
+                with probe_results_lock:
+                    probe_snapshot = dict(probe_results)
+                live_sorted = sorted(probe_snapshot.keys(), key=lambda x: (-_dom_priority(x), x))
                 deep_scanned_count = 0
                 for dom in live_sorted[:max_deep_cap]:
                     if project_id in self.abort_flags:
                         break
-                    url, html = probe_results[dom]
+                    url, html = probe_snapshot[dom]
                     dip = dom_ip_map.get(dom, "")
                     first_lbl = dom.split(".")[0].lower()
                     if dom != primary_host and first_lbl in ("cpcalendars", "cpcontacts", "webdisk", "autodiscover", "ftp", "smtp", "pop", "pop3", "imap", "relay"):
@@ -1790,10 +1844,10 @@ class ReconSuperAgent:
                         _prog(base_frac + step_span * 0.45, f"Host {deep_scanned_count}/{total_deep_cap} ({dom}): Parallel OpenAPI, ActiveWeb, Protocol, Schema & Runtime Suites...")
                         suite_jobs = [
                             ("r1_stage5_openapi", self._stage5_openapi_discovery, (project_id, url, scope, log_fn), ScanPhase.ACT_GATHER_INFO),
-                            ("r1_active_web_suite", active_web_auditor.run_active_web_suite, (self, project_id, apex_domain, url, js_list, log_fn), ScanPhase.ACT_VERIFY),
-                            ("r1_protocol_suite", protocol_and_client.run_protocol_client_suite, (self, project_id, apex_domain, url, js_list, log_fn), ScanPhase.ACT_VERIFY),
-                            ("r1_schema_iam_suite", schema_and_iam.run_schema_iam_suite, (self, project_id, apex_domain, url, js_list, log_fn), ScanPhase.ACT_GATHER_INFO),
-                            ("r1_runtime_suite", runtime_and_network.run_runtime_network_suite, (self, project_id, apex_domain, primary_host, url, js_list, log_fn), ScanPhase.ACT_VERIFY),
+                            ("r1_active_web_suite", active_web_auditor.run_active_web_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
+                            ("r1_protocol_suite", protocol_and_client.run_protocol_client_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
+                            ("r1_schema_iam_suite", schema_and_iam.run_schema_iam_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_GATHER_INFO),
+                            ("r1_runtime_suite", runtime_and_network.run_runtime_network_suite, (self, project_id, apex_domain, primary_host, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
                         ]
                         ex_hs = concurrent.futures.ThreadPoolExecutor(max_workers=4)
                         futs_hs = [ex_hs.submit(run_plugin_safely, self.db, project_id, j_nm, j_fn, *j_args, log_fn=log_fn, phase=j_ph) for j_nm, j_fn, j_args, j_ph in suite_jobs]
@@ -1913,10 +1967,10 @@ class ReconSuperAgent:
                 js_list = (run_plugin_safely(self.db, project_id, "r1_single_stage6_js", self._stage6_js_analyzer, project_id, js_list, url, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO) or js_list)
                 s_jobs = [
                     ("r1_single_openapi", self._stage5_openapi_discovery, (project_id, url, scope, log_fn), ScanPhase.ACT_GATHER_INFO),
-                    ("r1_single_active_web", active_web_auditor.run_active_web_suite, (self, project_id, apex_domain, url, js_list, log_fn), ScanPhase.ACT_VERIFY),
-                    ("r1_single_protocol", protocol_and_client.run_protocol_client_suite, (self, project_id, apex_domain, url, js_list, log_fn), ScanPhase.ACT_VERIFY),
-                    ("r1_single_schema_iam", schema_and_iam.run_schema_iam_suite, (self, project_id, apex_domain, url, js_list, log_fn), ScanPhase.ACT_GATHER_INFO),
-                    ("r1_single_runtime", runtime_and_network.run_runtime_network_suite, (self, project_id, apex_domain, target_host, url, js_list, log_fn), ScanPhase.ACT_VERIFY),
+                    ("r1_single_active_web", active_web_auditor.run_active_web_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
+                    ("r1_single_protocol", protocol_and_client.run_protocol_client_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
+                    ("r1_single_schema_iam", schema_and_iam.run_schema_iam_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_GATHER_INFO),
+                    ("r1_single_runtime", runtime_and_network.run_runtime_network_suite, (self, project_id, apex_domain, target_host, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
                 ]
                 ex_s1 = concurrent.futures.ThreadPoolExecutor(max_workers=4)
                 futs_s1 = [ex_s1.submit(run_plugin_safely, self.db, project_id, j_nm, j_fn, *j_a, log_fn=log_fn, phase=j_p) for j_nm, j_fn, j_a, j_p in s_jobs]

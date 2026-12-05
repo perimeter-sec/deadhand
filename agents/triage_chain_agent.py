@@ -91,11 +91,12 @@ class TriageAndChainSuperAgent:
                 adj_q = int(t_gate.get("adjusted_qod") or 60)
                 new_conf = f"Manual-Review (QoD: {adj_q}% [OS Distro Backport Possible])"
                 if hasattr(self.db, "update_finding_triage_and_confidence"):
-                    self.db.update_finding_triage_and_confidence(int(f["id"]), "Manual-Review", new_conf)
+                    self.db.update_finding_triage_and_confidence(int(f["id"]), "Manual-Review", new_conf, qod_score=adj_q)
                 else:
                     self.db.update_finding_triage(int(f["id"]), "Manual-Review")
                 f["triage_status"] = "Manual-Review"
                 f["confidence"] = new_conf
+                f["qod_score"] = adj_q
                 manual_count += 1
             elif "[CONFIRMED]" in title_s or "Confirmed-PoC" in conf_val:
                 if f.get("triage_status") != "Verified":

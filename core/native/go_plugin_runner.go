@@ -911,12 +911,14 @@ func RunClusteredYamlPluginsGo(
 		ck := r.Method + "\t" + r.Path + "\t" + canonicalHeadersSigGo(r.Headers)
 		clusters[ck] = append(clusters[ck], r)
 	}
+	tr := &http.Transport{
+		Proxy:           http.ProxyFromEnvironment,
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	}
+	configureTransportProxyFailClosedGo(tr, socketProxyUrlGo)
 	cli := &http.Client{
-		Transport: &http.Transport{
-			Proxy:           http.ProxyFromEnvironment,
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		},
-		Timeout: time.Duration(timeoutMs) * time.Millisecond,
+		Transport: tr,
+		Timeout:   time.Duration(timeoutMs) * time.Millisecond,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},

@@ -1298,25 +1298,31 @@ fn read_json_opt_str_array(src: &[u8], mut i: usize, max_items: usize, max_chars
         if i >= n {
             break;
         }
-        if src[i] == b']' {
+        let c = src[i];
+        if c == b']' {
             return (i + 1, items);
         }
-        if src[i] == b',' {
+        if c == b'}' {
+            return (i, items);
+        }
+        if c == b',' {
             i += 1;
             continue;
         }
-        if src[i] == b'"' {
+        if c == b'"' {
             if items.len() < max_items {
                 if let Some((nxt, val)) = read_json_str_at(src, i, max_chars) {
                     items.push(Some(val));
-                    i = nxt;
+                    i = if nxt > i { nxt } else { i + 1 };
                     continue;
                 }
             }
-            i = skip_json_val_at(src, i);
+            let nxt = skip_json_val_at(src, i);
+            i = if nxt > i { nxt } else { i + 1 };
             continue;
         }
-        i = skip_json_val_at(src, i);
+        let nxt = skip_json_val_at(src, i);
+        i = if nxt > i { nxt } else { i + 1 };
         if items.len() < max_items {
             items.push(None);
         }

@@ -638,6 +638,9 @@ def audit_discovered_jwt_headers_in_bundle(db, project_id: int, base_url: str) -
     return hits
 
 
+_SCHEMA_SUITE_LOCK = threading.Lock()
+
+
 def run_schema_iam_suite(agent, project_id: int, apex_domain: str, base_url: str, js_urls: list[str], log_fn) -> None:
     from core.plugin_runner import ScanPhase, run_plugin_safely
 
@@ -645,11 +648,16 @@ def run_schema_iam_suite(agent, project_id: int, apex_domain: str, base_url: str
     db = agent.db
     session = agent.session
 
-    ran_apex = getattr(agent, "_ran_apex_suites", None)
-    if ran_apex is None:
-        agent._ran_apex_suites = {}
-        ran_apex = agent._ran_apex_suites
-    proj_done = ran_apex.setdefault(project_id, set())
+    suite_lock = getattr(agent, "_apex_suite_lock", None) or _SCHEMA_SUITE_LOCK
+    with suite_lock:
+        ran_apex = getattr(agent, "_ran_apex_suites", None)
+        if ran_apex is None:
+            agent._ran_apex_suites = {}
+            ran_apex = agent._ran_apex_suites
+        proj_done = ran_apex.setdefault(project_id, set())
+        run_sis = "sister_domains" not in proj_done
+        if run_sis:
+            proj_done.add("sister_domains")
 
     run_plugin_safely(db, project_id, "si_iam_keycloak", map_iam_and_keycloak_realms, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     run_plugin_safely(db, project_id, "si_openapi_refs", resolve_openapi_schema_refs, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
@@ -659,8 +667,7 @@ def run_schema_iam_suite(agent, project_id: int, apex_domain: str, base_url: str
     run_plugin_safely(db, project_id, "si_i18n_miner", mine_i18n_translation_dictionaries, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "si_lb_etag", fingerprint_load_balancer_and_etag, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "si_cors_preflight", harvest_cors_preflight_capabilities, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-    if "sister_domains" not in proj_done:
-        proj_done.add("sister_domains")
+    if run_sis:
         run_plugin_safely(db, project_id, "si_sister_domains", discover_related_sister_domains, db, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_END)
     db.log_task(project_id, "SPECTRE-Schema", "schema_iam_suite", "COMPLETED", f"schema_suite {base_url}", f"Executed 8 schema/IAM modules on {base_url}")
 

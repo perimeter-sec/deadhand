@@ -80,13 +80,14 @@ def calculate_cvss31_base_score(vector: str) -> float:
 def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
     findings = [
         f for f in bundle.get("findings", [])
-        if f.get("triage_status") != "False-Positive" and f.get("severity") != "Info"
+        if f.get("triage_status") != "False-Positive" and str(f.get("severity") or "Medium").strip().capitalize() != "Info"
     ]
     rules_map: dict[str, dict[str, Any]] = {}
     results: list[dict[str, Any]] = []
     sev_to_level = {"Critical": "error", "High": "error", "Medium": "warning", "Low": "note"}
 
     for f in findings:
+        sev = str(f.get("severity") or "Medium").strip().capitalize()
         cwe = str(f.get("cwe") or "CWE-200")
         title = str(f.get("title") or "Security Finding")
         typed_rid = re.sub(r"[^A-Za-z0-9._\-]", "_", str(f.get("rule_id") or "").strip()).strip("_")
@@ -133,7 +134,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             m_q = re.search(r"QoD:\s*(\d+)%", conf_s)
             qod_v = int(m_q.group(1)) if m_q else 80
         broc_score = fast_rust_triage_brocards_score(
-            str(f.get("severity") or "Medium"),
+            sev,
             cwe,
             asset,
             str(f.get("evidence") or ""),
@@ -142,7 +143,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
         )
         results.append({
             "ruleId": rule_id,
-            "level": sev_to_level.get(str(f.get("severity") or "Medium"), "warning"),
+            "level": sev_to_level.get(sev, "warning"),
             "message": {"text": f"{title} | Evidence: {f.get('evidence', '')}"},
             "locations": [{"physicalLocation": phys_loc}],
             "properties": {
@@ -203,7 +204,7 @@ def build_cyclonedx_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
 
     vulnerabilities: list[dict[str, Any]] = []
     seen_vulns: set[tuple[str, str]] = set()
-    purl_re = re.compile(r"(pkg:[a-z0-9]+/[^\s()|]+@([^\s()|]+))")
+    purl_re = re.compile(r"""(pkg:[a-z0-9]+/[^\s()|\],;'"]+@([^\s()|\],;'"]+))""")
     cve_re = re.compile(r"\b((?:CVE-\d{4}-\d{4,7}|GHSA-[a-z0-9\-]{10,}))\b", re.I)
 
     eco_pkg_re = re.compile(
@@ -215,9 +216,12 @@ def build_cyclonedx_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
     for f in bundle.get("findings", []):
         if f.get("triage_status") == "False-Positive":
             continue
+        sev = str(f.get("severity") or "Medium").strip().capitalize()
+        if sev == "Info":
+            continue
         ev = str(f.get("evidence") or "")
         title = str(f.get("title") or "")
-        sev = str(f.get("severity") or "Medium").lower()
+        sev_low = sev.lower()
         cvss = float(f.get("cvss_score") or 5.0)
         for purl_full, p_ver in purl_re.findall(ev):
             p_name = purl_full.split("/", 1)[-1].rsplit("@", 1)[0].replace("%40", "@")
@@ -260,7 +264,7 @@ def build_cyclonedx_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
             ]
             target_ref = seg_purls[0] if seg_purls else default_ref
             v_cvss = cvss
-            v_sev = sev
+            v_sev = sev_low
             m_ss = sev_score_re.search(seg_ev)
             if m_ss:
                 v_sev = m_ss.group(1).lower()
@@ -420,7 +424,7 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
 def build_compliance_matrix(bundle: dict[str, Any]) -> dict[str, Any]:
     findings = [
         f for f in bundle.get("findings", [])
-        if f.get("triage_status") != "False-Positive" and f.get("severity") != "Info"
+        if f.get("triage_status") != "False-Positive" and str(f.get("severity") or "Medium").strip().capitalize() != "Info"
     ]
     by_framework: dict[str, dict[str, list[dict[str, Any]]]] = {
         "owasp_2021": {},
@@ -437,7 +441,7 @@ def build_compliance_matrix(bundle: dict[str, Any]) -> dict[str, Any]:
     weights = {"Critical": 18.0, "High": 9.0, "Medium": 3.5, "Low": 1.0}
     epss_re = re.compile(r"\[EPSS:\s*([0-9.]+)%\]")
     for f in findings:
-        sev = str(f.get("severity") or "Low")
+        sev = str(f.get("severity") or "Medium").strip().capitalize()
         ev_s = str(f.get("evidence") or "")
         penalty += weights.get(sev, 1.0)
         if "[CISA-KEV" in ev_s:
@@ -480,10 +484,10 @@ def build_junit_xml(bundle: dict[str, Any]) -> str:
     target_nm = html.escape(str(proj.get("primary_target") or proj.get("name") or "target"), quote=True)
     findings = [
         f for f in bundle.get("findings", [])
-        if f.get("triage_status") != "False-Positive" and f.get("severity") != "Info"
+        if f.get("triage_status") != "False-Positive" and str(f.get("severity") or "Medium").strip().capitalize() != "Info"
     ]
     fail_sevs = {"Critical", "High", "Medium"}
-    failures_n = sum(1 for f in findings if str(f.get("severity")) in fail_sevs)
+    failures_n = sum(1 for f in findings if str(f.get("severity") or "Medium").strip().capitalize() in fail_sevs)
     tests_n = max(1, len(findings))
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
@@ -494,7 +498,7 @@ def build_junit_xml(bundle: dict[str, Any]) -> str:
         lines.append('    <testcase classname="spectre.baseline" name="Zero Verified Vulnerabilities"/>')
     else:
         for f in findings:
-            sev = _xml_clean(f.get("severity") or "Low")
+            sev = _xml_clean(str(f.get("severity") or "Medium").strip().capitalize())
             cwe = _xml_clean(f.get("cwe") or "CWE-200")
             title = _xml_clean(f.get("title") or "Finding")
             asset = _xml_clean(f.get("asset") or "")

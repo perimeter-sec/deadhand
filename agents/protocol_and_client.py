@@ -264,7 +264,9 @@ def audit_cache_policy_and_headers(db, session, project_id: int, base_url: str, 
 
 # 6. RECURSIVE DNS SPF LOOKUP-TREE & DMARC POLICY VALIDATOR (RFC-7208)
 
-def validate_spf_dmarc_recursive(db, project_id: int, apex_domain: str, log_fn) -> dict[str, Any]:
+def validate_spf_dmarc_recursive(db, project_id: int, apex_domain: str, log_fn, session=None) -> dict[str, Any]:
+    if session is not None and getattr(session, "proxies", None):
+        return {"spf_lookups": 0, "issues": []}
     from core.scope_guard import ScopeGuard
     t_cls = ScopeGuard.classify_target(apex_domain)
     if t_cls.get("kind") != "domain" or bool(t_cls.get("is_private")):
@@ -548,6 +550,11 @@ _ARCHIVE_DEDUP_LOCK = threading.RLock()
 _SEEN_ARCHIVE_ORIGINS: dict[int, set[str]] = {}
 
 
+def clear_project_dedup_state(project_id: int) -> None:
+    with _ARCHIVE_DEDUP_LOCK:
+        _SEEN_ARCHIVE_ORIGINS.pop(project_id, None)
+
+
 def verify_archive_magic_bytes_range(db, session, project_id: int, apex_domain: str, base_url: str, log_fn) -> int:
     parsed_b = urllib.parse.urlparse(base_url)
     host_b = (parsed_b.hostname or "").lower()
@@ -558,11 +565,12 @@ def verify_archive_magic_bytes_range(db, session, project_id: int, apex_domain: 
             host_ip = str(d.get("ip") or "").strip()
             break
     cluster_key = host_ip or host_b
-    seen_set = _SEEN_ARCHIVE_ORIGINS.setdefault(project_id, set())
-    if cluster_key and cluster_key in seen_set and host_b != apex_domain:
-        return 0
-    if cluster_key:
-        seen_set.add(cluster_key)
+    with _ARCHIVE_DEDUP_LOCK:
+        seen_set = _SEEN_ARCHIVE_ORIGINS.setdefault(project_id, set())
+        if cluster_key and cluster_key in seen_set and host_b != apex_domain:
+            return 0
+        if cluster_key:
+            seen_set.add(cluster_key)
 
     brand = apex_domain.split(".")[0].lower()
     candidates = [
@@ -725,6 +733,8 @@ CLOUD_CNAME_SIGNATURES: tuple[tuple[str, str], ...] = (
 
 
 def audit_dangling_cname_and_dns_caa(db, session, project_id: int, apex_domain: str, log_fn) -> int:
+    if session is not None and getattr(session, "proxies", None):
+        return 0
     bundle = db.get_project_bundle(project_id)
     resolver = dns.resolver.Resolver()
     resolver.timeout = 2.0
@@ -801,21 +811,25 @@ def run_protocol_client_suite(agent, project_id: int, apex_domain: str, base_url
     db = agent.db
     session = agent.session
 
-    ran_apex = getattr(agent, "_ran_apex_suites", None)
-    if ran_apex is None:
-        agent._ran_apex_suites = {}
-        ran_apex = agent._ran_apex_suites
-    proj_done = ran_apex.setdefault(project_id, set())
+    has_px_pc = bool(getattr(session, "proxies", None))
+    suite_lock = getattr(agent, "_apex_suite_lock", None) or _ARCHIVE_DEDUP_LOCK
+    with suite_lock:
+        ran_apex = getattr(agent, "_ran_apex_suites", None)
+        if ran_apex is None:
+            agent._ran_apex_suites = {}
+            ran_apex = agent._ran_apex_suites
+        proj_done = ran_apex.setdefault(project_id, set())
+        run_spf = ("spf_dmarc_audit" not in proj_done) and (not has_px_pc)
+        if run_spf:
+            proj_done.add("spf_dmarc_audit")
 
     run_plugin_safely(db, project_id, "pc_vcs_metadata", audit_vcs_metadata_exposure, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     run_plugin_safely(db, project_id, "pc_routing_headers", audit_static_routing_headers, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     run_plugin_safely(db, project_id, "pc_grpc_schema", extract_grpc_and_protobuf_schemas, db, session, project_id, base_url, js_urls, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "pc_postmessage_ast", analyze_postmessage_handlers, db, session, project_id, base_url, js_urls, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "pc_cache_policy", audit_cache_policy_and_headers, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-    has_px_pc = bool(getattr(session, "proxies", None))
-    if "spf_dmarc_audit" not in proj_done and not has_px_pc:
-        proj_done.add("spf_dmarc_audit")
-        run_plugin_safely(db, project_id, "pc_spf_dmarc", validate_spf_dmarc_recursive, db, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+    if run_spf:
+        run_plugin_safely(db, project_id, "pc_spf_dmarc", validate_spf_dmarc_recursive, db, project_id, apex_domain, log_fn, session, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
         run_plugin_safely(db, project_id, "pc_cname_caa", audit_dangling_cname_and_dns_caa, db, session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     run_plugin_safely(db, project_id, "pc_service_worker", parse_service_worker_manifests, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "pc_proxy_topology", inspect_http_protocol_and_proxy_topology, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)

@@ -248,7 +248,7 @@ def send_repeater_request(
         return "[HTTP REPEATER BLOCKED] Noto'g'ri yoki xavfsizlik talablariga zid URL manzili."
     if scope is not None and scope.in_scope and not scope.is_in_scope(clean_url)[0]:
         return f"[HTTP REPEATER SCOPE BLOCK] '{host}' joriy loyiha In-Scope ro'yxatiga kirmaydi."
-    if is_unsafe_redirect_target(clean_url, scope):
+    if is_unsafe_redirect_target(clean_url, scope, proxy_active=bool((proxy_url or "").strip())):
         return f"[HTTP REPEATER BLOCKED] Ichki/loopback/metadata manziliga ({host}) ruxsatsiz ulanish bloklandi."
 
     headers = {"User-Agent": "SPECTRE-Studio-Repeater/9.5", "Accept": "*/*"}
@@ -398,6 +398,8 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
             log_fn(f"  [+] Subfinder Deep yakunlandi: {cnt} ta subdomen bazaga qo'shildi.")
 
     def _task_sublist3r():
+        if proxy_u:
+            return
         if "sublist3r" in active_ids and agent._find_binary("sublist3r"):
             local_subl = Path.home() / ".local" / "bin" / "sublist3r"
             subl_bin = shlex.quote(str(local_subl) if local_subl.exists() else "sublist3r")
@@ -416,6 +418,8 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
             log_fn(f"  [+] Sublist3r yakunlandi: {cnt} ta subdomen topildi.")
 
     def _task_amass():
+        if proxy_u:
+            return
         if "amass" in active_ids and agent._find_binary("amass"):
             out = agent._run_cli(f"amass enum -passive -d {safe_apex} -timeout 1", log_fn, timeout=22, project_id=project_id)
             cnt = 0
@@ -427,6 +431,8 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
             log_fn(f"  [+] OWASP Amass yakunlandi: {cnt} ta subdomen ajratib olindi.")
 
     def _task_assetfinder():
+        if proxy_u:
+            return
         if "assetfinder" in active_ids and agent._find_binary("assetfinder"):
             out = agent._run_cli(f"assetfinder --subs-only {safe_apex}", log_fn, timeout=28, project_id=project_id)
             cnt = 0
@@ -451,6 +457,8 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
             log_fn(f"  [+] Cero TLS SAN yakunlandi: {cnt} ta subdomen topildi.")
 
     def _task_findomain():
+        if proxy_u:
+            return
         if "findomain" in active_ids and agent._find_binary("findomain"):
             out = agent._run_cli(f"findomain -t {safe_apex} -q", log_fn, timeout=22, project_id=project_id)
             cnt = 0
@@ -462,6 +470,8 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
             log_fn(f"  [+] Findomain Rust yakunlandi: {cnt} ta subdomen topildi.")
 
     def _task_chaos():
+        if proxy_u:
+            return
         if "chaos" in active_ids and agent._find_binary("chaos") and os.environ.get("PDCP_API_KEY"):
             out = agent._run_cli(f"chaos -d {safe_apex} -silent", log_fn, timeout=20, project_id=project_id)
             cnt = 0
@@ -830,8 +840,9 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
             ww_cmd = ["whatweb", "--color=never", "-a", "3", f"--log-json={ww_json_file}"]
             if proxy_u:
                 p_ww = urllib.parse.urlparse(proxy_u)
-                if p_ww.hostname and p_ww.port:
-                    ww_cmd.extend(["--proxy", f"{p_ww.hostname}:{p_ww.port}"])
+                ww_p = p_ww.port or (443 if (p_ww.scheme or "").lower() == "https" else 80)
+                if p_ww.hostname and ww_p:
+                    ww_cmd.extend(["--proxy", f"{p_ww.hostname}:{ww_p}"])
             ww_cmd.extend(["--", url])
             ww_out = agent._run_cli(ww_cmd, log_fn, timeout=25, project_id=project_id)
             ww_techs = []
@@ -1048,10 +1059,13 @@ def run_deep_web_and_fuzz_tools(agent, project_id: int, url: str, dom: str, prim
                     log_fn(f"  [!] FFUF JSON parse ogohlantirish: {ex}")
 
     def _task_arjun_parallel():
+        if proxy_u and proxy_u.lower().startswith("socks"):
+            return
         if "arjun" in active_ids and agent._find_binary("arjun") and dom == primary_host:
             arjun_json = os.path.join(tmp_web, f"arjun_{threading.get_ident()}.json")
+            px_arj = f" --proxy {shlex.quote(proxy_u)}" if proxy_u else ""
             log_fn(f"[Tool 5.8 -> Arjun Parameter Miner] {url} da yashirin GET parametrlar qidirilmoqda...")
-            agent._run_cli(f"arjun -u {safe_url} -oJ {shlex.quote(arjun_json)} -q -t 8", log_fn, timeout=25, project_id=project_id)
+            agent._run_cli(f"arjun -u {safe_url} -oJ {shlex.quote(arjun_json)} -q -t 8{px_arj}", log_fn, timeout=25, project_id=project_id)
             if os.path.exists(arjun_json):
                 try:
                     with open(arjun_json, "r", encoding="utf-8", errors="ignore") as fh_a:
@@ -1184,18 +1198,39 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
         if "gitleaks" in active_ids and agent._find_binary("gitleaks"):
             gl_bin = agent._find_binary("gitleaks")
             gl_rows: list[dict] = []
+            gl_proc = None
             try:
-                gl_proc = subprocess.run(
+                import signal as _sig_gl
+                gl_proc = subprocess.Popen(
                     [gl_bin, "detect", "--no-git", "--no-banner", "--redact=50", "-f", "json", "-r", "-", "-s", scan_dir],
                     stdin=subprocess.DEVNULL,
-                    capture_output=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
                     text=True,
-                    timeout=25,
+                    start_new_session=True,
                 )
-                raw_gl_out = (gl_proc.stdout or "").strip()
+                gl_out_s, _ = gl_proc.communicate(timeout=25)
+                raw_gl_out = (gl_out_s or "").strip()
                 if raw_gl_out.startswith("["):
                     gl_rows = json.loads(raw_gl_out) or []
+            except subprocess.TimeoutExpired:
+                if gl_proc is not None:
+                    try:
+                        os.killpg(os.getpgid(gl_proc.pid), _sig_gl.SIGKILL)
+                    except Exception:
+                        pass
+                    try:
+                        gl_proc.kill()
+                        gl_proc.wait(timeout=1.5)
+                    except Exception:
+                        pass
+                gl_rows = []
             except Exception:
+                if gl_proc is not None:
+                    try:
+                        os.killpg(os.getpgid(gl_proc.pid), _sig_gl.SIGKILL)
+                    except Exception:
+                        pass
                 gl_rows = []
             if gl_rows:
                 try:

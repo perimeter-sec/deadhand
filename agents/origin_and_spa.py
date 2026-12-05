@@ -12,7 +12,7 @@ import zipfile
 import dns.resolver
 import dns.reversename
 import requests
-from core.http_engine import fetch_cached_text
+from core.http_engine import fetch_cached_text, is_unsafe_redirect_target
 
 
 # --- / WAF ORIGIN IP UNMASKER (TRUE TLS SNI + HOST INJECTION) ---
@@ -244,7 +244,9 @@ def unmask_cloudflare_origin_ips(db, session: requests.Session, project_id: int,
 
 
 # --- /24 SUBNET NEIGHBOR PTR & INFRASTRUCTURE SWEEPER ---
-def sweep_subnet_neighbors_and_ptr(db, project_id: int, apex_domain: str, scope, log_fn):
+def sweep_subnet_neighbors_and_ptr(db, project_id: int, apex_domain: str, scope, log_fn, session=None):
+    if session is not None and getattr(session, "proxies", None):
+        return 0
     bundle = db.get_project_bundle(project_id)
     domains = bundle.get("domains", [])
     non_cdn_ips = [
@@ -253,7 +255,7 @@ def sweep_subnet_neighbors_and_ptr(db, project_id: int, apex_domain: str, scope,
         if d.get("ip") and not str(d.get("cdn_waf") or "").strip()
     ]
     if not non_cdn_ips:
-        return
+        return 0
 
     neighbor_set = set()
     for ip in sorted(set(non_cdn_ips))[:5]:
@@ -265,7 +267,7 @@ def sweep_subnet_neighbors_and_ptr(db, project_id: int, apex_domain: str, scope,
                 neighbor_set.add(f"{pref}.{d_oct}")
     neighbor_candidates = sorted(neighbor_set)
     if not neighbor_candidates:
-        return
+        return 0
 
     log_fn(f"[SPECTRE /24 Subnet PTR Sweeper] {len(neighbor_candidates)} ta qo'shni IP manzilda Reverse-DNS (PTR) tekshirilmoqda...")
     ptr_map = {}
@@ -319,6 +321,7 @@ def sweep_subnet_neighbors_and_ptr(db, project_id: int, apex_domain: str, scope,
             apex_domain,
             f"Datacenter /24 PTR Neighbors ({len(ptr_map)}): {', '.join(sample_ptrs[:8])}",
         )
+    return len(ptr_map)
 
 
 # --- .JS / NUXT / VITE / WEBPACK MANIFEST & SSR DECONSTRUCTOR ---
@@ -631,6 +634,8 @@ def trace_redirect_chains_and_oauth_flows(db, session: requests.Session, project
                                             "OAuth2 Implicit Flow access tokenni URL fragmentida ochiq qaytaradi.",
                                             "Authorization Code + PKCE (`response_type=code`) oqimiga o'ting.",
                                         )
+                        if is_unsafe_redirect_target(nxt, scope, proxy_active=bool(getattr(session, "proxies", None))):
+                            break
                         cur_url = nxt
                     else:
                         break

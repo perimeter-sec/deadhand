@@ -602,10 +602,34 @@ class DatabaseManager:
         with self._lock, self._get_conn() as conn:
             conn.execute("DELETE FROM bug_chains WHERE project_id = ?", (int(project_id),))
 
-    def update_finding_triage_and_confidence(self, finding_id: int, triage_status: str, confidence: str | None = None) -> None:
+    def update_finding_triage_and_confidence(
+        self,
+        finding_id: int,
+        triage_status: str,
+        confidence: str | None = None,
+        qod_score: int | None = None,
+    ) -> None:
+        eff_qod = qod_score
+        if eff_qod is None and confidence is not None:
+            m_q = re.search(r"QoD:\s*(\d+)%", confidence)
+            if m_q:
+                eff_qod = int(m_q.group(1))
         with self._lock, self._get_conn() as conn:
-            if confidence is not None:
-                conn.execute("UPDATE findings SET triage_status = ?, confidence = ? WHERE id = ?", (triage_status, confidence, int(finding_id)))
+            if confidence is not None and eff_qod is not None:
+                conn.execute(
+                    "UPDATE findings SET triage_status = ?, confidence = ?, qod_score = ? WHERE id = ?",
+                    (triage_status, confidence, int(eff_qod), int(finding_id)),
+                )
+            elif confidence is not None:
+                conn.execute(
+                    "UPDATE findings SET triage_status = ?, confidence = ? WHERE id = ?",
+                    (triage_status, confidence, int(finding_id)),
+                )
+            elif eff_qod is not None:
+                conn.execute(
+                    "UPDATE findings SET triage_status = ?, qod_score = ? WHERE id = ?",
+                    (triage_status, int(eff_qod), int(finding_id)),
+                )
             else:
                 conn.execute("UPDATE findings SET triage_status = ? WHERE id = ?", (triage_status, int(finding_id)))
 
@@ -658,6 +682,14 @@ class DatabaseManager:
                     base_a = asset.rsplit("/", 1)[-1]
                     mapped_a = cache_u_map.get(base_a) or cache_u_map.get(base_a[:10]) or (f"https://{pt_dom}" if pt_dom else asset)
                     if mapped_a != asset:
+                        dup_a = conn.execute(
+                            "SELECT id FROM findings WHERE project_id = ? AND title = ? AND asset = ? AND id != ?",
+                            (project_id, title, mapped_a, fid),
+                        ).fetchone()
+                        if dup_a:
+                            conn.execute("DELETE FROM findings WHERE id = ?", (fid,))
+                            removed_findings += 1
+                            continue
                         conn.execute("UPDATE findings SET asset = ? WHERE id = ?", (mapped_a, fid))
                         asset = mapped_a
                 can = fast_rust_canonicalize_finding(ag, title, cat, sev_cur, cvss_cur, cwe_s, asset, evid, rc_cur, conf_cur)
@@ -682,6 +714,14 @@ class DatabaseManager:
                         qod_sc = 60
                 if new_ag != ag:
                     normalized_agents += 1
+                dup_t = conn.execute(
+                    "SELECT id FROM findings WHERE project_id = ? AND title = ? AND asset = ? AND id != ?",
+                    (project_id, new_t, asset, fid),
+                ).fetchone()
+                if dup_t:
+                    conn.execute("DELETE FROM findings WHERE id = ?", (fid,))
+                    removed_findings += 1
+                    continue
                 conn.execute(
                     "UPDATE findings SET agent = ?, title = ?, severity = ?, cvss_score = ?, evidence = ?, root_cause = ?, confidence = ?, rule_id = ?, qod_score = ?, canonical_host = ? WHERE id = ?",
                     (new_ag, new_t, new_sev, new_cvss, new_ev, new_rc, new_conf, rule_id, qod_sc, can_host, fid),
@@ -751,9 +791,19 @@ class DatabaseManager:
                     new_ot = f"Direct Origin Server IPs Confirmed ({len(ips_oh)} Nodes for {oh_host})"
                     new_oa = f"https://{ips_oh[0]} (+{len(ips_oh) - 1} nodes, Host: {oh_host})"
                     new_oev = f"Confirmed Origin Nodes ({len(ips_oh)}): {', '.join(ips_oh[:8])} || {str(oh_items[0]['evidence'] or '')}"
+                    oh_dup_ids = {int(dup_o["id"]) for dup_o in oh_items[1:]}
+                    dup_orig_rows = conn.execute(
+                        "SELECT id FROM findings WHERE project_id = ? AND title = ? AND asset = ? AND id != ?",
+                        (project_id, new_ot, new_oa, keep_id),
+                    ).fetchall()
+                    for dr_o in dup_orig_rows:
+                        d_oid = int(dr_o["id"])
+                        conn.execute("DELETE FROM findings WHERE id = ?", (d_oid,))
+                        oh_dup_ids.discard(d_oid)
+                        removed_findings += 1
                     conn.execute("UPDATE findings SET title = ?, asset = ?, evidence = ? WHERE id = ?", (new_ot, new_oa, new_oev[:900], keep_id))
-                    for dup_o in oh_items[1:]:
-                        conn.execute("DELETE FROM findings WHERE id = ?", (int(dup_o["id"]),))
+                    for d_oid in sorted(oh_dup_ids):
+                        conn.execute("DELETE FROM findings WHERE id = ?", (d_oid,))
                         removed_findings += 1
             tl_rows = conn.execute("SELECT id, agent, tool FROM task_logs WHERE project_id = ?", (project_id,)).fetchall()
             for tr in tl_rows:

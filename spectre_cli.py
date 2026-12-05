@@ -172,14 +172,18 @@ def main(argv: list[str] | None = None) -> int:
             print("[ERR] Go native indexer binary unavailable.", file=sys.stderr)
             return 1
         return _sp.call([str(gobin), "-mcp-server"])
+    px_cli = (args.proxy or "").strip()
+    if px_cli and not px_cli.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+        print(f"[PROXY-FAIL-CLOSED] Unsupported --proxy scheme: {px_cli}", file=sys.stderr)
+        return 1
     if args.sync_feeds:
         if args.sync_feeds == "auto":
             from core.threat_intel_pack import sync_cleanroom_feeds_via_go
-            st_sf = sync_cleanroom_feeds_via_go()
+            st_sf = sync_cleanroom_feeds_via_go(proxy_url=px_cli)
             print(json.dumps(st_sf, indent=2, ensure_ascii=False))
             return 0 if st_sf.get("ready") else 1
         from core.native_bridge import fast_go_sync_feeds
-        rep_sf = fast_go_sync_feeds(args.sync_feeds)
+        rep_sf = fast_go_sync_feeds(args.sync_feeds, proxy_url=px_cli)
         print(json.dumps(rep_sf or {"ok": False}, indent=2, ensure_ascii=False))
         return 0 if rep_sf else 1
     if args.import_sarif:

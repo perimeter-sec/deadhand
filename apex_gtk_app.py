@@ -44,7 +44,7 @@ sys.path.insert(0, str(BASE_DIR))
 from agents.recon_agent import ReconSuperAgent, clear_virtual_host_ip_map
 from agents.triage_chain_agent import TriageAndChainSuperAgent
 from agents.vuln_agent import VulnAssessmentSuperAgent
-from agents import active_web_auditor, cli_orchestrator, surface_prober
+from agents import active_web_auditor, cli_orchestrator, protocol_and_client, runtime_and_network, surface_prober
 from core.database import DatabaseManager
 from core.models import SCAN_PROFILES, get_scan_profile, resolve_writable_runtime_dir
 from core.scope_guard import ScopeGuard
@@ -317,6 +317,13 @@ class ApexNativeWindow(Gtk.Window):
         old_id = self.current_project_id
         self.db.delete_project(old_id)
         active_web_auditor.clear_project_dedup_state(old_id)
+        protocol_and_client.clear_project_dedup_state(old_id)
+        runtime_and_network.clear_project_dedup_state(old_id)
+        if hasattr(self.recon_agent, "_seen_js_by_proj"):
+            self.recon_agent._seen_js_by_proj.pop(old_id, None)
+        if hasattr(self.recon_agent, "_apex_suite_lock"):
+            with self.recon_agent._apex_suite_lock:
+                self.recon_agent._ran_apex_suites.pop(old_id, None)
         self._reset_agent_sessions()
         self.current_project_id = None
         self._last_data_sig = None
@@ -424,7 +431,16 @@ class ApexNativeWindow(Gtk.Window):
                     }
                     for s in https[:500]
                 ]
-                slim_js = [{"id": j.get("id"), "js_url": j.get("js_url")} for j in js_list[:400]]
+                slim_js = [
+                    {
+                        "id": j.get("id"),
+                        "js_url": j.get("js_url"),
+                        "endpoints_json": j.get("endpoints_json") or "[]",
+                        "sinks_json": j.get("sinks_json") or "[]",
+                        "secrets_hints_json": j.get("secrets_hints_json") or "[]",
+                    }
+                    for j in js_list[:400]
+                ]
                 for f in finds[:250]:
                     try:
                         cc = map_finding_compliance_controls(f)
@@ -662,7 +678,10 @@ class ApexNativeWindow(Gtk.Window):
     def on_verify_bola_live(self, method: str = "GET", url: str = "", headers_raw: str = "", req_body: str = "", auth_a: str = "", auth_b: str = "", proxy_val: str = ""):
         if not url:
             return
+        from core.http_engine import is_unsafe_redirect_target
         pid = self.current_project_id
+        px_u = (proxy_val or self._proxy_url or "").strip()
+        sc_g = ScopeGuard("", "")
         if pid:
             proj_r = self.db.get_project(pid) or {}
             if proj_r:
@@ -671,6 +690,9 @@ class ApexNativeWindow(Gtk.Window):
                 if not ok_s:
                     self._js_emit("repeater", {"output": f"[SCOPE-BLOCKED] {url} ko'lam tashqarisida ({rsn})."})
                     return
+        if is_unsafe_redirect_target(url, sc_g, proxy_active=bool(px_u)):
+            self._js_emit("repeater", {"output": f"[SSRF-BLOCKED] {url} ichki/loopback/metadata yoki ruxsatsiz manzil sifatida bloklandi."})
+            return
 
         def _bola_worker():
             from core.native_bridge import fast_go_verify_bola_live
@@ -731,7 +753,7 @@ class ApexNativeWindow(Gtk.Window):
         if px_u:
             cmd.extend(["-proxy-url", px_u])
         proc = subprocess.Popen(
-            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, start_new_session=True,
         )
         self._live_proxy_proc = proc
@@ -765,6 +787,11 @@ class ApexNativeWindow(Gtk.Window):
             except Exception:
                 pass
             finally:
+                if proc.stdout is not None:
+                    try:
+                        proc.stdout.close()
+                    except Exception:
+                        pass
                 if self._live_proxy_proc is proc:
                     self._live_proxy_proc = None
                     self._js_emit("proxy_state", {"running": False, "addr": "", "mitm": False, "ca_cert": ""})

@@ -1,10 +1,13 @@
 """SPECTRE Read-Only Credentialed SSH CIS & Package Posture Auditor."""
 from __future__ import annotations
 
+import contextlib
 import ipaddress
+import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 from typing import Any
 
@@ -280,6 +283,22 @@ def run_credentialed_ssh_audit(
     if parsed_t is None:
         return 0
     user_part, host_part, port_int = parsed_t
+    if db is not None and hasattr(db, "get_project") and int(project_id or 0) > 0:
+        proj_r = db.get_project(int(project_id)) or {}
+        in_sc = str(proj_r.get("in_scope") or "").strip()
+        out_sc = str(proj_r.get("out_of_scope") or "").strip()
+        if in_sc or out_sc:
+            from core.scope_guard import ScopeGuard
+            sg = ScopeGuard(in_sc, out_sc)
+            if in_sc:
+                ok_sc, rsn_sc = sg.is_in_scope(host_part)
+            else:
+                ok_sc = not any(sg._matches_rule(host_part, r, is_out_of_scope=True) for r in sg.out_of_scope)
+                rsn_sc = "Out-of-Scope"
+            if not ok_sc:
+                if log_fn:
+                    log_fn(f"[SCOPE-BLOCKED] Credentialed SSH '{host_part}' ko'lam tashqarisida ({rsn_sc}).")
+                return 0
     port_num = str(port_int)
     dest_arg = f"{user_part}@{host_part}" if user_part else host_part
 
@@ -306,14 +325,35 @@ def run_credentialed_ssh_audit(
     )
     cmd.extend(["--", dest_arg, remote_probe])
 
+    proc = None
     try:
-        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=14)
-    except Exception:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        out_s, _ = proc.communicate(timeout=14)
+    except subprocess.TimeoutExpired:
+        if proc is not None:
+            with contextlib.suppress(Exception):
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            with contextlib.suppress(Exception):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=1.5)
         return 0
-    if proc.returncode != 0 or not proc.stdout:
+    except Exception:
+        if proc is not None:
+            with contextlib.suppress(Exception):
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        return 0
+    if proc.returncode != 0 or not out_s:
         return 0
 
-    out = proc.stdout
+    out = out_s
     written = 0
     parts_os = out.split("===OS===")
     uname_s = parts_os[0].strip()[:80]

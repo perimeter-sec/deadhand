@@ -16,6 +16,7 @@ import hmac
 import math
 import os
 import shutil
+import signal
 import subprocess
 import threading
 from pathlib import Path
@@ -96,6 +97,126 @@ def _as_bytes(val: str | bytes | bytearray | memoryview) -> bytes:
     return str(val or "").encode("utf-8", errors="ignore")
 
 
+def _run_isolated_subproc(
+    cmd: list[str],
+    *,
+    input_bytes: bytes | None = None,
+    text_mode: bool = False,
+    timeout: float = 15.0,
+    cwd: str | None = None,
+    check: bool = False,
+) -> subprocess.CompletedProcess:
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        out_b, err_b = proc.communicate(input=input_bytes, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(Exception):
+            os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(Exception):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=2.0)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                with contextlib.suppress(Exception):
+                    stream.close()
+        raise
+    except BaseException:
+        with contextlib.suppress(Exception):
+            os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(Exception):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=2.0)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                with contextlib.suppress(Exception):
+                    stream.close()
+        raise
+    rc = int(proc.returncode or 0)
+    if text_mode:
+        out_v = (out_b or b"").decode("utf-8", errors="ignore")
+        err_v = (err_b or b"").decode("utf-8", errors="ignore")
+    else:
+        out_v = out_b or b""
+        err_v = err_b or b""
+    if check and rc != 0:
+        raise subprocess.CalledProcessError(rc, cmd, output=out_v, stderr=err_v)
+    return subprocess.CompletedProcess(cmd, rc, out_v, err_v)
+
+
+def is_native_eligible_session(session: object) -> bool:
+    """Returns True when `session` is `None` or an unpatched `requests.Session` without custom hooks/adapters."""
+    if session is None:
+        return True
+    try:
+        import requests
+    except Exception:
+        return False
+    if type(session) is not requests.Session:
+        return False
+    inst_dict = getattr(session, "__dict__", None) or {}
+    if inst_dict.get("_native_ineligible"):
+        return False
+    for m_name in (
+        "request", "get", "post", "put", "delete", "head",
+        "options", "patch", "send", "prepare_request", "merge_environment_settings",
+    ):
+        if m_name in inst_dict:
+            return False
+        cls_fn = getattr(requests.Session, m_name, None)
+        if cls_fn is None or hasattr(cls_fn, "_mock_name") or not str(getattr(cls_fn, "__module__", "")).startswith("requests."):
+            return False
+    adp_send = getattr(requests.adapters.HTTPAdapter, "send", None)
+    if adp_send is None or hasattr(adp_send, "_mock_name") or not str(getattr(adp_send, "__module__", "")).startswith("requests."):
+        return False
+    if getattr(session, "auth", None) is not None or getattr(session, "cert", None) is not None:
+        return False
+    hooks = getattr(session, "hooks", None) or {}
+    if isinstance(hooks, dict) and any(bool(v) for v in hooks.values()):
+        return False
+    adapters = getattr(session, "adapters", None)
+    if not isinstance(adapters, dict):
+        return False
+    for adp in adapters.values():
+        if type(adp) is not requests.adapters.HTTPAdapter:
+            return False
+        adp_dict = getattr(adp, "__dict__", None) or {}
+        if "send" in adp_dict or "cert_verify" in adp_dict:
+            return False
+    return True
+
+
+def is_native_eligible_engine(http_engine: object) -> bool:
+    """Returns True when `http_engine` is `None` or an unpatched `RateLimitedHttpEngine` wrapping an eligible session."""
+    if http_engine is None:
+        return True
+    try:
+        from core.http_engine import RateLimitedHttpEngine
+    except Exception:
+        return False
+    if type(http_engine) is not RateLimitedHttpEngine:
+        return False
+    inst_dict = getattr(http_engine, "__dict__", None) or {}
+    if inst_dict.get("_native_ineligible"):
+        return False
+    for m_name in ("request", "fetch_many"):
+        if m_name in inst_dict:
+            return False
+        cls_fn = getattr(RateLimitedHttpEngine, m_name, None)
+        if cls_fn is None or hasattr(cls_fn, "_mock_name") or getattr(cls_fn, "__module__", "") != "core.http_engine":
+            return False
+    inner_sess = getattr(http_engine, "session", None)
+    return inner_sess is not None and is_native_eligible_session(inner_sess)
+
+
 def _resolve_rustc_bin() -> str | None:
     found = shutil.which("rustc")
     if found:
@@ -121,7 +242,7 @@ def get_native_lib() -> ctypes.CDLL | None:
                 if need_build and cpp_files and shutil.which("g++") and os.access(NATIVE_DIR, os.W_OK):
                     tmp_so = NATIVE_DIR / f".libspectre_accel.so.tmp.{os.getpid()}.{threading.get_ident()}"
                     try:
-                        subprocess.run(
+                        _run_isolated_subproc(
                             [
                                 "g++", "-O3", "-Wall", "-Wextra",
                                 "-D_FORTIFY_SOURCE=2", "-fstack-protector-strong",
@@ -129,7 +250,8 @@ def get_native_lib() -> ctypes.CDLL | None:
                                 *[str(p) for p in cpp_files],
                                 "-o", str(tmp_so), "-lssl", "-lcrypto",
                             ],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45, check=True,
+                            timeout=45.0,
+                            check=True,
                         )
                         os.replace(tmp_so, SO_PATH)
                     finally:
@@ -260,9 +382,14 @@ def get_rust_lib() -> ctypes.CDLL | None:
                 if need_build and RUST_SRC.exists() and rustc_bin and os.access(NATIVE_DIR, os.W_OK):
                     tmp_rs = NATIVE_DIR / f".libspectre_rust_core.so.tmp.{os.getpid()}.{threading.get_ident()}"
                     try:
-                        subprocess.run(
-                            [rustc_bin, "--edition=2021", "-C", "opt-level=3", "-C", "strip=debuginfo", "--crate-type", "cdylib", str(RUST_SRC), "-o", str(tmp_rs)],
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=True,
+                        _run_isolated_subproc(
+                            [
+                                rustc_bin, "--edition=2021", "-C", "opt-level=3",
+                                "-C", "strip=debuginfo", "--crate-type", "cdylib",
+                                str(RUST_SRC), "-o", str(tmp_rs),
+                            ],
+                            timeout=60.0,
+                            check=True,
                         )
                         os.replace(tmp_rs, RUST_SO_PATH)
                     finally:
@@ -821,13 +948,10 @@ def get_go_indexer_bin() -> Path | None:
                 if need_build and go_files and go_bin and os.access(NATIVE_DIR, os.W_OK):
                     tmp_go = NATIVE_DIR / f".spectre-intel-indexer.tmp.{os.getpid()}.{threading.get_ident()}"
                     try:
-                        subprocess.run(
+                        _run_isolated_subproc(
                             [go_bin, "build", "-ldflags=-s -w", "-o", str(tmp_go), *[str(p) for p in go_files]],
                             cwd=str(NATIVE_DIR),
-                            stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,
-                            timeout=60,
+                            timeout=60.0,
                             check=True,
                         )
                         os.replace(tmp_go, GO_BIN_PATH)
@@ -944,12 +1068,10 @@ def fast_go_probe_sockets(
     if proxy_url and str(proxy_url).strip():
         cmd.extend(["-proxy-url", str(proxy_url).strip()])
     try:
-        proc = subprocess.run(
+        proc = _run_isolated_subproc(
             cmd,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=max(8, int(timeout_ms / 1000) * 4),
+            text_mode=True,
+            timeout=float(max(8, int(timeout_ms / 1000) * 4)),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             parsed = _json.loads(proc.stdout.strip())
@@ -966,25 +1088,30 @@ def fast_go_probe_udp_sockets(
     disp_host: str,
     port_specs: list[tuple[int, int]],
     timeout_ms: int = 1600,
+    proxy_url: str = "",
 ) -> list[dict] | None:
     import json as _json
+    px = str(proxy_url or "").strip()
+    if px:
+        return []
     gobin = get_go_indexer_bin()
     if gobin is None or not host or not port_specs:
         return None
     spec_str = ",".join(f"{lp}:{cp}" if lp != cp else str(lp) for lp, cp in port_specs)
+    cmd = [
+        str(gobin),
+        "-probe-host", str(host),
+        "-disp-host", str(disp_host or host),
+        "-probe-udp", spec_str,
+        "-timeout-ms", str(int(timeout_ms)),
+    ]
+    if px:
+        cmd.extend(["-proxy-url", px])
     try:
-        proc = subprocess.run(
-            [
-                str(gobin),
-                "-probe-host", str(host),
-                "-disp-host", str(disp_host or host),
-                "-probe-udp", spec_str,
-                "-timeout-ms", str(int(timeout_ms)),
-            ],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=max(6, int(timeout_ms / 1000) * 4),
+        proc = _run_isolated_subproc(
+            cmd,
+            text_mode=True,
+            timeout=float(max(6, int(timeout_ms / 1000) * 4)),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             parsed = _json.loads(proc.stdout.strip())
@@ -1002,12 +1129,10 @@ def fast_go_collect_local_lsc(root_prefix: str = "/") -> dict:
     if gobin is None:
         return {}
     try:
-        proc = subprocess.run(
+        proc = _run_isolated_subproc(
             [str(gobin), "-collect-local-lsc", str(root_prefix or "/")],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=10,
+            text_mode=True,
+            timeout=10.0,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             parsed = _json.loads(proc.stdout.strip())
@@ -1022,24 +1147,27 @@ def fast_go_run_yaml_plugins(
     plugins_dir: str,
     kb_hints: str = "",
     timeout_ms: int = 3500,
+    proxy_url: str = "",
 ) -> dict | None:
     import json as _json
     gobin = get_go_indexer_bin()
     if gobin is None or not base_url or not plugins_dir:
         return None
+    cmd = [
+        str(gobin),
+        "-run-plugins", str(base_url),
+        "-plugins-dir", str(plugins_dir),
+        "-kb-hints", str(kb_hints),
+        "-timeout-ms", str(int(timeout_ms)),
+    ]
+    px = str(proxy_url or "").strip()
+    if px:
+        cmd.extend(["-proxy-url", px])
     try:
-        proc = subprocess.run(
-            [
-                str(gobin),
-                "-run-plugins", str(base_url),
-                "-plugins-dir", str(plugins_dir),
-                "-kb-hints", str(kb_hints),
-                "-timeout-ms", str(int(timeout_ms)),
-            ],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=25,
+        proc = _run_isolated_subproc(
+            cmd,
+            text_mode=True,
+            timeout=25.0,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             return _json.loads(proc.stdout.strip())
@@ -1071,12 +1199,11 @@ def fast_go_run_nvt_batch(
         "timeout_ms": int(timeout_ms),
     })
     try:
-        proc = subprocess.run(
+        proc = _run_isolated_subproc(
             [str(gobin), "-run-nvt-batch", "-"],
-            input=payload,
-            capture_output=True,
-            text=True,
-            timeout=28,
+            input_bytes=payload.encode("utf-8", errors="ignore"),
+            text_mode=True,
+            timeout=28.0,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             return _json.loads(proc.stdout.strip())
@@ -1164,15 +1291,21 @@ def fast_cpp_mad_latency_us(samples_us: list[int]) -> float:
 def fast_go_sync_feeds(
     out_tsv: str,
     ecosystems: str = "crates.io,NuGet,RubyGems,Go,Maven,Packagist,PyPI",
+    proxy_url: str = "",
 ) -> dict | None:
     import json as _json
     gobin = get_go_indexer_bin()
     if gobin is None or not out_tsv:
         return None
+    cmd = [str(gobin), "-sync-feeds", str(out_tsv), "-ecosystems", str(ecosystems)]
+    px = str(proxy_url or "").strip()
+    if px:
+        cmd.extend(["-proxy-url", px])
     try:
-        proc = subprocess.run(
-            [str(gobin), "-sync-feeds", str(out_tsv), "-ecosystems", str(ecosystems)],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180,
+        proc = _run_isolated_subproc(
+            cmd,
+            text_mode=True,
+            timeout=180.0,
         )
         if proc.returncode == 0 and proc.stdout.strip():
             return _json.loads(proc.stdout.strip())
@@ -1306,12 +1439,11 @@ def _call_go_json_mode(flag_name: str, payload_obj: object, timeout_s: float = 1
         return None
     try:
         payload_s = _json.dumps(payload_obj, ensure_ascii=False)
-        proc = subprocess.run(
+        proc = _run_isolated_subproc(
             [str(gobin), flag_name, "-"],
-            input=payload_s,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
+            input_bytes=payload_s.encode("utf-8", errors="ignore"),
+            text_mode=True,
+            timeout=float(timeout_s),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             return _json.loads(proc.stdout.strip())
@@ -1361,9 +1493,10 @@ def fast_go_lookup_psl(suffix: str) -> bool:
     if gobin is None:
         return False
     try:
-        proc = subprocess.run(
+        proc = _run_isolated_subproc(
             [str(gobin), "-lookup-psl", sfx],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3.0,
+            text_mode=True,
+            timeout=3.0,
         )
         ok = proc.returncode == 0 and proc.stdout.strip().lower() == "true"
         if len(_GO_PSL_CACHE) < 4096:
@@ -1384,9 +1517,10 @@ def fast_go_lookup_oui(mac_addr: str) -> dict | None:
     if gobin is None:
         return None
     try:
-        proc = subprocess.run(
+        proc = _run_isolated_subproc(
             [str(gobin), "-lookup-oui", raw],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3.0,
+            text_mode=True,
+            timeout=3.0,
         )
         hit = _json.loads(proc.stdout.strip()) if proc.returncode == 0 and proc.stdout.strip() else None
         res = hit if isinstance(hit, dict) else None

@@ -112,6 +112,15 @@ type authzRoleSession struct {
 	active         bool
 }
 
+func (s *authzRoleSession) isActive() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.active
+}
+
 var (
 	reAuthzMetaCsrfGo   = regexp.MustCompile(`(?is)<meta\b[^>]*name=['"](?:csrf-token|_csrf|xsrf-token)['"][^>]*content=['"]([^'"]{4,256})['"]`)
 	reAuthzJwtScanGo    = regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]*`)
@@ -669,9 +678,7 @@ func (r *statefulAuthzRunner) bootstrapRoleSessionLogin(sess *authzRoleSession, 
 			r.scanJwtInText(loginU, cleanTok)
 		}
 	}
-	sess.mu.Lock()
-	ready := sess.active
-	sess.mu.Unlock()
+	ready := sess.isActive()
 	if ready {
 		r.mu.Lock()
 		r.sessionsReady++
@@ -748,10 +755,10 @@ func extractFirstObjectIDFromJSONGo(body []byte) string {
 
 func (r *statefulAuthzRunner) collectSampleRecordIDs(endpoints []ActiveDastEndpointInput) {
 	ownerSess := r.roleASess
-	if !ownerSess.active && r.adminSess.active {
+	if !ownerSess.isActive() && r.adminSess.isActive() {
 		ownerSess = r.adminSess
 	}
-	if !ownerSess.active {
+	if !ownerSess.isActive() {
 		return
 	}
 	checked := 0
@@ -872,19 +879,19 @@ func (r *statefulAuthzRunner) evalSingleRouteRBAC(ep ActiveDastEndpointInput) {
 	}
 	anonSt, anonBody := trimRespForCandidateGo(cal, anonResp)
 	ubSt, ubBody := 0, ""
-	if r.roleBSess.active {
+	if r.roleBSess.isActive() {
 		if br, e := r.doRoleRequest(method, targetU, "", nil, r.roleBSess, nil, false); e == nil {
 			ubSt, ubBody = trimRespForCandidateGo(cal, br)
 		}
 	}
 	uaSt, uaBody := 0, ""
-	if r.roleASess.active {
+	if r.roleASess.isActive() {
 		if ur, e := r.doRoleRequest(method, targetU, "", nil, r.roleASess, nil, false); e == nil {
 			uaSt, uaBody = trimRespForCandidateGo(cal, ur)
 		}
 	}
 	admSt, admBody := 0, ""
-	if r.adminSess.active {
+	if r.adminSess.isActive() {
 		if ar, e := r.doRoleRequest(method, targetU, "", nil, r.adminSess, nil, false); e == nil {
 			admSt, admBody = trimRespForCandidateGo(cal, ar)
 		}
@@ -941,7 +948,7 @@ func (r *statefulAuthzRunner) verifyOidcAndAuthorizeSurface(baseURL string) {
 		}
 	}
 	activeSess := r.roleASess
-	if !activeSess.active && r.adminSess.active {
+	if !activeSess.isActive() && r.adminSess.isActive() {
 		activeSess = r.adminSess
 	}
 	for _, aeRaw := range authzEndpoints {
@@ -1037,7 +1044,7 @@ func (r *statefulAuthzRunner) verifyIdempotencyBarrierCandidate(rc AuthzRaceCand
 		cType = "application/json"
 	}
 	activeSess := r.roleASess
-	if !activeSess.active && r.adminSess.active {
+	if !activeSess.isActive() && r.adminSess.isActive() {
 		activeSess = r.adminSess
 	}
 

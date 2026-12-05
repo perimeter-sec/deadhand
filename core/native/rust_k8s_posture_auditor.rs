@@ -20,6 +20,22 @@ fn json_esc_k8s(raw: &str) -> String {
     s
 }
 
+fn json_esc_preserve_nl(raw: &str) -> String {
+    let mut s = String::with_capacity(raw.len() + 8);
+    for ch in raw.chars() {
+        match ch {
+            '"' => s.push_str("\\\""),
+            '\\' => s.push_str("\\\\"),
+            '\n' => s.push_str("\\n"),
+            '\r' => s.push_str("\\r"),
+            '\t' => s.push_str("\\t"),
+            c if (c as u32) >= 0x20 => s.push(c),
+            _ => {}
+        }
+    }
+    s
+}
+
 fn split_yaml_docs_with_offset(src: &str) -> Vec<(usize, &str)> {
     let mut docs: Vec<(usize, &str)> = Vec::new();
     let mut start_byte = 0usize;
@@ -486,6 +502,183 @@ fn has_hcl_kv(clean: &str, key: &str, expected: &[&str]) -> bool {
     false
 }
 
+fn is_hcl_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn find_matching_brace(s: &str, open_idx: usize) -> Option<usize> {
+    let b = s.as_bytes();
+    if open_idx >= b.len() || b[open_idx] != b'{' {
+        return None;
+    }
+    let mut depth = 1usize;
+    let mut i = open_idx + 1;
+    let mut in_q = false;
+    while i < b.len() {
+        if in_q {
+            if b[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b[i] == b'"' {
+                in_q = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b[i] {
+            b'"' => in_q = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn enclosing_brace_slice(s: &str, target_idx: usize) -> &str {
+    let b = s.as_bytes();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut i = 0usize;
+    let mut in_q = false;
+    while i < b.len() && i < target_idx {
+        if in_q {
+            if b[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b[i] == b'"' {
+                in_q = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b[i] {
+            b'"' => in_q = true,
+            b'{' => stack.push(i),
+            b'}' => {
+                let _ = stack.pop();
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if let Some(open_i) = stack.last().copied() {
+        if let Some(close_i) = find_matching_brace(s, open_i) {
+            if close_i > target_idx {
+                return &s[open_i + 1..close_i];
+            }
+        }
+    }
+    s
+}
+
+fn has_terraform_imdsv1_rs(clean: &str) -> bool {
+    let cb = clean.as_bytes();
+    let mut meta_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel) = clean[pos..].find("metadata_options") {
+        let idx = pos + rel;
+        let after_kw = idx + 16;
+        let is_plain = (idx == 0 || (!is_hcl_ident_byte(cb[idx - 1]) && cb[idx - 1] != b'"'))
+            && (after_kw == cb.len() || !is_hcl_ident_byte(cb[after_kw]));
+        let is_dyn = idx >= 2
+            && cb[idx - 1] == b'"'
+            && after_kw < cb.len()
+            && cb[after_kw] == b'"'
+            && clean[..idx - 1]
+                .trim_end()
+                .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                .next()
+                == Some("dynamic");
+        if is_plain || is_dyn {
+            let mut k = if is_dyn { after_kw + 1 } else { after_kw };
+            while k < cb.len() && cb[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < cb.len() && cb[k] == b'=' {
+                k += 1;
+                while k < cb.len() && cb[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+            }
+            if k < cb.len() && cb[k] == b'{' {
+                if let Some(end_b) = find_matching_brace(clean, k) {
+                    let blk = &clean[k + 1..end_b];
+                    if has_hcl_kv(blk, "http_tokens", &["optional"])
+                        && !has_hcl_kv(blk, "http_endpoint", &["disabled"])
+                    {
+                        return true;
+                    }
+                    meta_ranges.push((k, end_b + 1));
+                    pos = end_b + 1;
+                    continue;
+                }
+            }
+        }
+        pos = after_kw;
+    }
+    let mut hpos = 0usize;
+    while let Some(rel) = clean[hpos..].find("http_tokens") {
+        let idx = hpos + rel;
+        let after_ht = idx + 11;
+        hpos = after_ht;
+        if meta_ranges.iter().any(|(s, e)| idx >= *s && idx < *e) {
+            continue;
+        }
+        let left_ok = idx == 0 || !is_hcl_ident_byte(cb[idx - 1]);
+        let right_ok = after_ht == cb.len() || !is_hcl_ident_byte(cb[after_ht]);
+        if !left_ok || !right_ok {
+            continue;
+        }
+        let local_scope = enclosing_brace_slice(clean, idx);
+        if has_hcl_kv(local_scope, "http_tokens", &["optional"])
+            && !has_hcl_kv(local_scope, "http_endpoint", &["disabled"])
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_nested_nginx_locations(body: &str) -> String {
+    let bb = body.as_bytes();
+    let mut out = String::with_capacity(body.len());
+    let mut cur = 0usize;
+    while let Some(rel) = body[cur..].find("location") {
+        let li = cur + rel;
+        let after_kw = li + 8;
+        let left_ok = li == 0 || {
+            let p = bb[li - 1];
+            !p.is_ascii_alphanumeric() && p != b'_' && p != b'-' && p != b'$'
+        };
+        if left_ok && after_kw < bb.len() && bb[after_kw].is_ascii_whitespace() {
+            if let Some(br_rel) = body[after_kw..].find('{') {
+                let hdr = &body[after_kw..after_kw + br_rel];
+                if !hdr.contains(';') && !hdr.contains('}') {
+                    let open_i = after_kw + br_rel;
+                    if let Some(end_i) = find_matching_brace(body, open_i) {
+                        out.push_str(&body[cur..li]);
+                        out.push(';');
+                        cur = end_i + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        out.push_str(&body[cur..after_kw]);
+        cur = after_kw;
+    }
+    out.push_str(&body[cur..]);
+    out
+}
+
 fn audit_terraform_rs(content: &str) -> (String, Vec<String>) {
     let clean = strip_hcl_comments_rs(content);
     let mut out: Vec<String> = Vec::new();
@@ -513,7 +706,7 @@ fn audit_terraform_rs(content: &str) -> (String, Vec<String>) {
             "Disk va ma'lumotlar omborida `storage_encrypted = true` (KMS) yoqing.",
         );
     }
-    if has_hcl_kv(&clean, "http_tokens", &["optional"]) && !has_hcl_kv(&clean, "http_endpoint", &["disabled"]) {
+    if has_terraform_imdsv1_rs(&clean) {
         push_iac_item(
             &mut out,
             "Terraform Compute Instance Enables Unauthenticated IMDSv1 (http_tokens = optional)",
@@ -521,29 +714,54 @@ fn audit_terraform_rs(content: &str) -> (String, Vec<String>) {
             "`metadata_options` blokida `http_tokens = \"required\"` (IMDSv2) majburiy qiling.",
         );
     }
-    let mut rest = clean.as_str();
-    while let Some(idx) = rest.find("ingress") {
-        let after = rest[idx + 7..].trim_start();
-        if let Some(blk_s) = after.strip_prefix('{') {
-            if let Some(end_b) = blk_s.find('}') {
-                let blk = &blk_s[..end_b];
-                if blk.contains("0.0.0.0/0")
-                    && (has_hcl_kv(blk, "from_port", &["22", "3389", "3306", "5432", "6379", "27017"])
-                        || has_hcl_kv(blk, "to_port", &["22", "3389", "3306", "5432", "6379", "27017"]))
-                {
-                    push_iac_item(
-                        &mut out,
-                        "Terraform Security Group Exposes Admin/DB Port to 0.0.0.0/0",
-                        "High", 8.2, "CWE-284",
-                        "SSH/RDP va ma'lumotlar bazasi portlari uchun `0.0.0.0/0` o'rniga aniq VPN CIDR belgilang.",
-                    );
-                    break;
+    let cb = clean.as_bytes();
+    let mut pos = 0usize;
+    while let Some(rel) = clean[pos..].find("ingress") {
+        let idx = pos + rel;
+        let after_kw = idx + 7;
+        let is_plain = (idx == 0 || (!is_hcl_ident_byte(cb[idx - 1]) && cb[idx - 1] != b'"'))
+            && (after_kw == cb.len() || !is_hcl_ident_byte(cb[after_kw]));
+        let is_dyn = idx >= 2
+            && cb[idx - 1] == b'"'
+            && after_kw < cb.len()
+            && cb[after_kw] == b'"'
+            && clean[..idx - 1]
+                .trim_end()
+                .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                .next()
+                == Some("dynamic");
+        if is_plain || is_dyn {
+            let mut k = if is_dyn { after_kw + 1 } else { after_kw };
+            while k < cb.len() && cb[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < cb.len() && cb[k] == b'=' {
+                k += 1;
+                while k < cb.len() && cb[k].is_ascii_whitespace() {
+                    k += 1;
                 }
-                rest = &blk_s[end_b + 1..];
-                continue;
+            }
+            if k < cb.len() && cb[k] == b'{' {
+                if let Some(end_b) = find_matching_brace(&clean, k) {
+                    let blk = &clean[k + 1..end_b];
+                    if blk.contains("0.0.0.0/0")
+                        && (has_hcl_kv(blk, "from_port", &["22", "3389", "3306", "5432", "6379", "27017"])
+                            || has_hcl_kv(blk, "to_port", &["22", "3389", "3306", "5432", "6379", "27017"]))
+                    {
+                        push_iac_item(
+                            &mut out,
+                            "Terraform Security Group Exposes Admin/DB Port to 0.0.0.0/0",
+                            "High", 8.2, "CWE-284",
+                            "SSH/RDP va ma'lumotlar bazasi portlari uchun `0.0.0.0/0` o'rniga aniq VPN CIDR belgilang.",
+                        );
+                        break;
+                    }
+                    pos = end_b + 1;
+                    continue;
+                }
             }
         }
-        rest = &rest[idx + 7..];
+        pos = after_kw;
     }
     (clean, out)
 }
@@ -581,29 +799,50 @@ fn audit_nginx_rs(content: &str, out: &mut Vec<String>) {
             }
         }
     }
-    let mut rest = clean.as_str();
-    while let Some(li) = rest.find("location") {
-        let after = &rest[li + 8..];
-        let trimmed = after.trim_start();
-        if after.len() == trimmed.len() {
-            rest = after;
+    let cb = clean.as_bytes();
+    let mut pos = 0usize;
+    while let Some(rel) = clean[pos..].find("location") {
+        let li = pos + rel;
+        let after_kw = li + 8;
+        let left_ok = li == 0 || {
+            let p = cb[li - 1];
+            !p.is_ascii_alphanumeric() && p != b'_' && p != b'-' && p != b'$'
+        };
+        if !left_ok || after_kw >= cb.len() || !cb[after_kw].is_ascii_whitespace() {
+            pos = after_kw;
             continue;
         }
-        if let Some(brace_i) = trimmed.find('{') {
-            let loc_p = trimmed[..brace_i].trim();
-            let body_s = &trimmed[brace_i + 1..];
-            if let Some(end_i) = body_s.find('}') {
-                let body = &body_s[..end_i];
+        let after = &clean[after_kw..];
+        if let Some(brace_rel) = after.find('{') {
+            let loc_p = after[..brace_rel].trim();
+            if loc_p.contains(';') || loc_p.contains('}') {
+                pos = after_kw;
+                continue;
+            }
+            let open_idx = after_kw + brace_rel;
+            if let Some(end_idx) = find_matching_brace(&clean, open_idx) {
+                let body = &clean[open_idx + 1..end_idx];
                 if loc_p.starts_with('/')
                     && loc_p.len() > 1
                     && !loc_p.ends_with('/')
-                    && loc_p[1..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+                    && loc_p[1..]
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b'.'))
                 {
-                    let has_slash_alias = body.split(';').any(|st| {
-                        let mut it = st.split_whitespace();
-                        matches!(it.next(), Some("alias"))
-                            && it.next().map(|p| p.starts_with('/') && p.ends_with('/')).unwrap_or(false)
-                    });
+                    let own_body = strip_nested_nginx_locations(body);
+                    let has_slash_alias = own_body
+                        .split(|c| matches!(c, ';' | '{' | '}'))
+                        .any(|st| {
+                            let mut it = st.split_whitespace();
+                            matches!(it.next(), Some("alias"))
+                                && it
+                                    .next()
+                                    .map(|p| {
+                                        let u = p.trim_matches(|c| c == '"' || c == '\'');
+                                        u.starts_with('/') && u.ends_with('/')
+                                    })
+                                    .unwrap_or(false)
+                        });
                     if has_slash_alias {
                         push_iac_item(
                             out,
@@ -614,11 +853,11 @@ fn audit_nginx_rs(content: &str, out: &mut Vec<String>) {
                         break;
                     }
                 }
-                rest = &body_s[end_i + 1..];
+                pos = open_idx + 1;
                 continue;
             }
         }
-        rest = after;
+        pos = after_kw;
     }
 }
 #[derive(Clone, Debug)]
@@ -1541,24 +1780,54 @@ fn audit_registry_and_app_rs(mode: &str, filename: &str, content: &str, out: &mu
         return;
     }
     if fn_low == "jenkinsfile" {
+        let mut hit_jenkins = false;
         for ln in content.lines() {
-            if let Some(si) = ln.find("sh") {
-                let left_ok = si == 0 || !ln.as_bytes()[si - 1].is_ascii_alphanumeric();
-                let after = ln[si + 2..].trim_start().trim_start_matches('(').trim_start();
-                if left_ok {
-                    if let Some(q_rest) = after.strip_prefix('"') {
-                        let body = q_rest.split('"').next().unwrap_or("");
-                        if body.contains("${params.") || body.contains("$params.") || body.contains("${ params.") {
-                            push_iac_item(
-                                out,
-                                "Unsafe Groovy Parameter Interpolation in Jenkinsfile 'sh' Step",
-                                "High", 8.6, "CWE-78",
-                                "`sh \"... ${params.X}\"` o'rniga `withEnv` + bir tirnoqli `sh '... $X'` ishlating.",
-                            );
-                            break;
-                        }
+            let lb = ln.as_bytes();
+            let mut pos = 0usize;
+            while let Some(rel) = ln[pos..].find("sh") {
+                let si = pos + rel;
+                pos = si + 2;
+                let left_ok = si == 0 || (!lb[si - 1].is_ascii_alphanumeric() && lb[si - 1] != b'_');
+                let right_ok = si + 2 < lb.len()
+                    && (lb[si + 2].is_ascii_whitespace() || matches!(lb[si + 2], b'(' | b'"'));
+                if !left_ok || !right_ok {
+                    continue;
+                }
+                let mut after = ln[si + 2..].trim_start();
+                if let Some(in_paren) = after.strip_prefix('(') {
+                    after = in_paren.trim_start();
+                    if let Some(after_sc) = after.strip_prefix("script:") {
+                        after = after_sc.trim_start();
                     }
                 }
+                if let Some(q_rest) = after.strip_prefix('"') {
+                    let qb = q_rest.as_bytes();
+                    let mut qi = 0usize;
+                    while qi < qb.len() {
+                        if qb[qi] == b'\\' {
+                            qi += 2;
+                            continue;
+                        }
+                        if qb[qi] == b'"' {
+                            break;
+                        }
+                        qi += 1;
+                    }
+                    let body = &q_rest[..qi.min(qb.len())];
+                    if body.contains("${params.") || body.contains("$params.") || body.contains("${ params.") {
+                        push_iac_item(
+                            out,
+                            "Unsafe Groovy Parameter Interpolation in Jenkinsfile 'sh' Step",
+                            "High", 8.6, "CWE-78",
+                            "`sh \"... ${params.X}\"` o'rniga `withEnv` + bir tirnoqli `sh '... $X'` ishlating.",
+                        );
+                        hit_jenkins = true;
+                        break;
+                    }
+                }
+            }
+            if hit_jenkins {
+                break;
             }
         }
     } else if matches!(fn_low.as_str(), "application.properties" | "application.yml" | "application.yaml" | ".env.production") {
@@ -1597,7 +1866,7 @@ pub fn audit_iac_and_cicd_payload_json(payload: &str) -> String {
             let (clean, tf_items) = audit_terraform_rs(body);
             return format!(
                 "{{\"clean\":\"{}\",\"findings\":[{}]}}",
-                json_esc_k8s(&clean).replace('\n', "\\n"),
+                json_esc_preserve_nl(&clean),
                 tf_items.join(",")
             );
         }

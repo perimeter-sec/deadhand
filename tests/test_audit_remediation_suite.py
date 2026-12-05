@@ -638,6 +638,91 @@ def test_op191_utf8_dockerfile_ffi_rc_minus1_terraform_fmt_and_cicd_dedup() -> N
         assert written == 2 and len(db.get_project_bundle(pid)["findings"]) == 2, written
 
 
+def test_op191_2_full_audit_remediations() -> None:
+    import hashlib
+    import socket
+    import time
+    from agents.triage_chain_agent import TriageAndChainSuperAgent
+    from core.cicd_workflow_auditor import audit_cicd_and_app_configs
+    from core.iac_auditor import audit_nginx_conf_text, audit_terraform_hcl
+    from core.native_bridge import fast_rust_parse_sourcemap
+    from core.surface_diff_engine import compute_project_diff
+
+    # 1. Malformed SourceMap returns in <0.1s without infinite loop
+    t0 = time.monotonic()
+    sm_out = fast_rust_parse_sourcemap('{"version":3,"sources":[}]}')
+    assert (time.monotonic() - t0) < 0.1 and isinstance(sm_out, dict)
+
+    # 2. Multi-resource Terraform IMDSv1, nested Nginx alias, and stage-wrapped Jenkinsfile sh
+    tf_multi = (
+        'resource "aws_instance" "hardened" {\n  metadata_options {\n    http_endpoint = "disabled"\n  }\n}\n'
+        'resource "aws_instance" "legacy" {\n  metadata_options {\n    http_endpoint = "enabled"\n    http_tokens = "optional"\n  }\n}\n'
+    )
+    assert any(x[3] == "CWE-918" for x in audit_terraform_hcl(tf_multi))
+    ngx_nested = "server { location /static { location ~ \\.txt$ { expires 1d; } alias /var/www/static/; } }"
+    assert any(x[3] == "CWE-22" for x in audit_nginx_conf_text(ngx_nested))
+    jk_hits = audit_cicd_and_app_configs("Jenkinsfile", 'stage(\'Publish\') { sh "echo ${params.X}" }\n')
+    assert any(x[3] == "CWE-78" for x in jk_hits)
+
+    # 3. Triage backport downgrade updates findings.qod_score == 60 in SQLite
+    db = DatabaseManager(":memory:")
+    pid = db.create_project("OP191_2_Triage", "corp.local", "corp.local\n*.corp.local")
+    db.upsert_finding(
+        pid, "SPECTRE-Socket-NVT", "OpenSSH Legacy Banner Advisory (corp.local:22)",
+        "Outdated Software", "High", 7.5, "", "CWE-1395", "A06", "corp.local:22",
+        "SSH Banner: OpenSSH_8.9p1 Ubuntu-3ubuntu0.6", "rc", "Upgrade openssh-server.",
+        confidence="High (QoD: 80%)",
+    )
+    TriageAndChainSuperAgent(db).run_triage_and_chaining(pid, lambda _: None)
+    f_bp = db.get_project_bundle(pid)["findings"][0]
+    assert int(f_bp["qod_score"]) == 60 and "QoD: 60%" in str(f_bp["confidence"]), f_bp
+
+    # 4. retriage_and_clean_project handles colliding (project_id, title, asset) rewrites with 0 IntegrityError
+    pid_rt = db.create_project("OP191_2_Retriage", "corp.local", "corp.local\n*.corp.local")
+    js_u = "https://corp.local/main.js"
+    db.upsert_js_asset(pid_rt, js_u, ["/api/v1"], [], [], [])
+    h20 = hashlib.sha256(js_u.encode("utf-8")).hexdigest()[:20]
+    db.upsert_finding(pid_rt, "SPECTRE-SAST", "Verified API Token Exposure", "Secret", "High", 7.5, "", "CWE-798", "A07", js_u, "tok_a", "rc", "rem")
+    db.upsert_finding(pid_rt, "SPECTRE-SAST", "Verified API Token Exposure", "Secret", "High", 7.5, "", "CWE-798", "A07", f"u_{h20}.js", "tok_a", "rc", "rem")
+    db.upsert_finding(
+        pid_rt, "SPECTRE-Origin", "Direct Origin Server IPs Confirmed (2 Nodes for sub.corp.local)",
+        "Origin Exposure", "Medium", 5.3, "", "CWE-200", "A05",
+        "https://198.51.100.11 (+1 nodes, Host: sub.corp.local)", "Confirmed Origin Nodes (2): 198.51.100.11, 198.51.100.12", "rc", "rem",
+    )
+    db.upsert_finding(pid_rt, "SPECTRE-Origin", "Direct Origin Server IP Confirmed: 198.51.100.11 (sub.corp.local)", "Origin Exposure", "Medium", 5.3, "", "CWE-200", "A05", "https://198.51.100.11", "ev1", "rc", "rem")
+    db.upsert_finding(pid_rt, "SPECTRE-Origin", "Direct Origin Server IP Confirmed: 198.51.100.12 (sub.corp.local)", "Origin Exposure", "Medium", 5.3, "", "CWE-200", "A05", "https://198.51.100.12", "ev2", "rc", "rem")
+    rt_stats = db.retriage_and_clean_project(pid_rt)
+    assert rt_stats["removed_findings"] >= 3 and len(db.get_project_bundle(pid_rt)["findings"]) == 2, rt_stats
+
+    # 5. surface_diff_engine detects newly added Insecure Cookie Flags (admin_session) alongside legacy_pref
+    pid_d1 = db.create_project("OP191_2_DiffBase", "corp.local", "corp.local")
+    pid_d2 = db.create_project("OP191_2_DiffCurr", "corp.local", "corp.local")
+    db.upsert_finding(pid_d1, "SPECTRE-Web", "Insecure Cookie Flags (legacy_pref)", "Session", "Medium", 5.3, "", "CWE-614", "A07", "https://corp.local", "Set-Cookie: legacy_pref=1", "rc", "rem")
+    db.upsert_finding(pid_d2, "SPECTRE-Web", "Insecure Cookie Flags (legacy_pref)", "Session", "Medium", 5.3, "", "CWE-614", "A07", "https://corp.local", "Set-Cookie: legacy_pref=1", "rc", "rem")
+    db.upsert_finding(pid_d2, "SPECTRE-Web", "Insecure Cookie Flags (admin_session)", "Session", "Medium", 5.3, "", "CWE-614", "A07", "https://corp.local", "Set-Cookie: admin_session=xyz", "rc", "rem")
+    diff_ck = compute_project_diff(db.get_project_bundle(pid_d1), db.get_project_bundle(pid_d2))
+    assert any("admin_session" in str(nf.get("title") or "") for nf in diff_ck["new_findings"]), diff_ck
+
+    # 6. is_unsafe_redirect_target with proxy_active=True makes 0 socket.getaddrinfo calls
+    gai_calls = 0
+    orig_gai = socket.getaddrinfo
+
+    def _forbid_gai(*_a, **_kw):
+        nonlocal gai_calls
+        gai_calls += 1
+        raise AssertionError("DNS leak via socket.getaddrinfo under active proxy")
+
+    sc_px = ScopeGuard("corp.example\n*.corp.example", "")
+    socket.getaddrinfo = _forbid_gai
+    try:
+        assert is_unsafe_redirect_target("https://sub.corp.example/p", sc_px, proxy_active=True) is False
+        assert is_unsafe_redirect_target("http://localhost/admin", sc_px, proxy_active=True) is True
+        assert is_unsafe_redirect_target("http://metadata.google.internal/computeMetadata/v1/", sc_px, proxy_active=True) is True
+    finally:
+        socket.getaddrinfo = orig_gai
+    assert gai_calls == 0
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -659,4 +744,5 @@ if __name__ == "__main__":
     test_op189_single_rust_ingest_funnel_typed_schema_and_scoped_dns()
     test_op190_typed_sarif_drift_and_op191_rust_ast_iac()
     test_op191_utf8_dockerfile_ffi_rc_minus1_terraform_fmt_and_cicd_dedup()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_20_OF_20")
+    test_op191_2_full_audit_remediations()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_21_OF_21")

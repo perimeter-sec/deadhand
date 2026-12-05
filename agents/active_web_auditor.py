@@ -19,7 +19,7 @@ from typing import Any
 import dns.resolver
 import requests
 from bs4 import BeautifulSoup
-from core.http_engine import fetch_cached_text
+from core.http_engine import fetch_cached_text, is_unsafe_redirect_target
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
@@ -105,19 +105,25 @@ def fingerprint_favicon_hash_and_tech(db, session, project_id: int, base_url: st
 
     fav_hash, used_fav_url = None, ""
     base_h = (urllib.parse.urlparse(base_url).hostname or "").lower()
-    ext_sess = _get_unauth_session(session)
-    for fu in fav_urls[:3]:
-        try:
-            fu_h = (urllib.parse.urlparse(fu).hostname or "").lower()
-            cur_s = session if fu_h == base_h else ext_sess
-            rf = cur_s.get(fu, timeout=6, verify=False, allow_redirects=False)
-            ctype = rf.headers.get("Content-Type", "").lower()
-            if rf.status_code == 200 and len(rf.content) > 32 and "text/html" not in ctype and "image/svg" not in ctype:
-                fav_hash = compute_shodan_favicon_hash(rf.content)
-                used_fav_url = fu
-                break
-        except Exception:
-            pass
+    from core.scope_guard import ScopeGuard
+    proj_fav = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
+    fav_scope = ScopeGuard(proj_fav.get("in_scope") or "", proj_fav.get("out_of_scope") or "")
+    px_fav = bool(getattr(session, "proxies", None))
+    with _get_unauth_session(session) as ext_sess:
+        for fu in fav_urls[:3]:
+            try:
+                fu_h = (urllib.parse.urlparse(fu).hostname or "").lower()
+                if fu_h != base_h and is_unsafe_redirect_target(fu, fav_scope, proxy_active=px_fav):
+                    continue
+                cur_s = session if fu_h == base_h else ext_sess
+                rf = cur_s.get(fu, timeout=6, verify=False, allow_redirects=False)
+                ctype = rf.headers.get("Content-Type", "").lower()
+                if rf.status_code == 200 and len(rf.content) > 32 and "text/html" not in ctype and "image/svg" not in ctype:
+                    fav_hash = compute_shodan_favicon_hash(rf.content)
+                    used_fav_url = fu
+                    break
+            except Exception:
+                pass
 
     if fav_hash is None:
         return {}
@@ -266,6 +272,10 @@ def unpack_js_sourcemaps(
         "uwnd.min", "/.s/src/", "require.min", "polyfill", "modernizr",
     )
     pnpm_pkg_re = re.compile(r"(?:\.pnpm|node_modules)/(@?[a-zA-Z0-9._\-]+(?:/[a-zA-Z0-9._\-]+)?)@(\d+\.\d+\.\d+(?:-[a-zA-Z0-9._\-]+)?)")
+    from core.scope_guard import ScopeGuard
+    proj_sm = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
+    sm_scope = ScopeGuard(proj_sm.get("in_scope") or "", proj_sm.get("out_of_scope") or "")
+    px_sm = bool(getattr(session, "proxies", None))
     candidate_jobs: list[list[str]] = []
     for js_u in js_urls[:25]:
         js_fname = js_u.split("/")[-1].split("?")[0].lower()
@@ -279,7 +289,9 @@ def unpack_js_sourcemaps(
                 if m_dir:
                     ref_map = m_dir.group(1).strip()
                     if not ref_map.startswith("data:"):
-                        map_candidates.insert(0, urllib.parse.urljoin(js_u, ref_map))
+                        nxt = urllib.parse.urljoin(js_u, ref_map)
+                        if not is_unsafe_redirect_target(nxt, sm_scope, proxy_active=px_sm):
+                            map_candidates.insert(0, nxt)
         except Exception:
             pass
         candidate_jobs.append(map_candidates[:2])
@@ -734,32 +746,32 @@ def enumerate_multicloud_and_containers(db, session, project_id: int, apex_domai
     brand = apex_domain.split(".")[0].lower()
     hits = 0
 
-    ext_sess = _get_unauth_session(session)
-    for fb_name in (brand, f"{brand}-prod", f"{brand}-app"):
-        fb_url = f"https://{fb_name}.firebaseio.com/.json"
-        try:
-            rf = ext_sess.get(fb_url, timeout=4.5, verify=False, allow_redirects=False)
-            if rf.status_code == 200 and rf.text.strip() not in ("null", "") and "Permission denied" not in rf.text:
-                hits += 1
-                db.upsert_finding(
-                    project_id, "SPECTRE-Web (Cloud-Enum)",
-                    f"[CONFIRMED] Publicly Readable Firebase Database ({fb_name}.firebaseio.com)",
-                    "Cloud Storage Misconfiguration", "Critical", 9.1,
-                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-284", "A05:2021 - Security Misconfiguration",
-                    fb_url, f"Response Sample: {rf.text[:160]}",
-                    "Firebase Realtime Database (/.json) autentifikatsiyasiz ochiq qoldirilgan.",
-                    "Firebase Security Rules ichida '.read': 'auth != null' qoidasini o'rnating.",
-                )
-                log_fn(f"  [FIREBASE-OPEN] {fb_url} ochiq ekanligi aniqlandi!")
-        except Exception:
-            pass
+    with _get_unauth_session(session) as ext_sess:
+        for fb_name in (brand, f"{brand}-prod", f"{brand}-app"):
+            fb_url = f"https://{fb_name}.firebaseio.com/.json"
+            try:
+                rf = ext_sess.get(fb_url, timeout=4.5, verify=False, allow_redirects=False)
+                if rf.status_code == 200 and rf.text.strip() not in ("null", "") and "Permission denied" not in rf.text:
+                    hits += 1
+                    db.upsert_finding(
+                        project_id, "SPECTRE-Web (Cloud-Enum)",
+                        f"[CONFIRMED] Publicly Readable Firebase Database ({fb_name}.firebaseio.com)",
+                        "Cloud Storage Misconfiguration", "Critical", 9.1,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-284", "A05:2021 - Security Misconfiguration",
+                        fb_url, f"Response Sample: {rf.text[:160]}",
+                        "Firebase Realtime Database (/.json) autentifikatsiyasiz ochiq qoldirilgan.",
+                        "Firebase Security Rules ichida '.read': 'auth != null' qoidasini o'rnating.",
+                    )
+                    log_fn(f"  [FIREBASE-OPEN] {fb_url} ochiq ekanligi aniqlandi!")
+            except Exception:
+                pass
 
     infra_probes = [
         ("/v2/_catalog", '"repositories"', "Exposed Docker Registry API (/v2/_catalog)", "Critical", 9.1),
         ("/actuator/env", '"propertySources"', "Exposed Spring Boot Actuator Env (/actuator/env)", "Critical", 9.1),
         ("/actuator/heapdump", "", "Exposed Spring Boot Heapdump (/actuator/heapdump)", "Critical", 9.8),
         ("/metrics", "process_cpu_seconds_total", "Exposed Prometheus Metrics (/metrics)", "Medium", 5.3),
-        ("/minio/login", "MinIO", "Exposed MinIO Object Storage Console (/minio/login)", "Low", 3.7),
+        ("/minio/login", "<title>MinIO Console", "Exposed MinIO Object Storage Console (/minio/login)", "Low", 3.7),
     ]
     for path, marker, title, sev, cvss in infra_probes:
         u = urllib.parse.urljoin(base_url, path)
@@ -780,7 +792,36 @@ def enumerate_multicloud_and_containers(db, session, project_id: int, apex_domai
             ctype_i = r.headers.get("Content-Type", "").lower()
             if path != "/minio/login" and "text/html" in ctype_i:
                 continue
-            if r.status_code == 200 and marker and marker in r.text:
+            body_txt = r.text or ""
+            if path == "/minio/login":
+                if r.status_code != 200:
+                    continue
+                low_mb = body_txt.lower()
+                matched_minio = next(
+                    (mk for mk in ("<title>MinIO Console", "MINIO_SERVER_URL", "minio-ui") if mk.lower() in low_mb),
+                    "",
+                )
+                if not matched_minio:
+                    continue
+                from core.native_bridge import fast_structural_hash
+                rb1 = session.get(urllib.parse.urljoin(base_url, "/spectre-cal-minio-8821"), timeout=4.0, verify=False, allow_redirects=False)
+                rb2 = session.get(urllib.parse.urljoin(base_url, "/spectre-cal-minio-9932"), timeout=4.0, verify=False, allow_redirects=False)
+                if rb1.status_code == 200:
+                    b1_t = rb1.text or ""
+                    b_jit = abs(len(b1_t) - len(rb2.text or ""))
+                    tol = max(500, b_jit * 4, int(len(b1_t) * 0.12))
+                    m_tb = re.search(r"<title[^>]*>(.*?)</title>", b1_t[:8192], re.I | re.S)
+                    m_tr = re.search(r"<title[^>]*>(.*?)</title>", body_txt[:8192], re.I | re.S)
+                    t_b = m_tb.group(1).strip().lower() if m_tb else ""
+                    t_r = m_tr.group(1).strip().lower() if m_tr else ""
+                    if (
+                        abs(len(body_txt) - len(b1_t)) <= tol
+                        or (t_b and t_b == t_r)
+                        or fast_structural_hash(body_txt[:16384]) == fast_structural_hash(b1_t[:16384])
+                    ):
+                        continue
+                marker = matched_minio
+            if r.status_code == 200 and marker and marker.lower() in body_txt.lower():
                 hits += 1
                 db.upsert_finding(
                     project_id, "SPECTRE-Web (Infra-Auditor)", f"[CONFIRMED] {title}",
@@ -1231,44 +1272,44 @@ def hunt_broken_external_links_and_script_hijack(db, session, project_id: int, b
             except Exception:
                 pass
 
-    ext_sess = _get_unauth_session(session)
-    # 2. Check GitHub org/user links for 404
-    for gh_u in list(gh_links)[:6]:
-        try:
-            rg = ext_sess.get(gh_u, timeout=4.5, allow_redirects=False)
-            if rg.status_code == 404:
-                issues += 1
-                db.upsert_finding(
-                    project_id, "SPECTRE-Web (Broken-Link)",
-                    f"[CONFIRMED] Unclaimed GitHub Organization/Account Link ({gh_u})",
-                    "Broken Link Hijacking", "High", 7.1,
-                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:H/A:N", "CWE-350", "A05:2021 - Security Misconfiguration",
-                    base_url, f"Link on page points to HTTP 404 GitHub profile: {gh_u}",
-                    "Rasmiy saytda ko'rsatilgan GitHub havolasi bo'sh (404) — uni begona shaxs ro'yxatdan o'tkazib, kompaniya nomidan zararli kod tarqatishi mumkin.",
-                    "Saytdagi eskirgan GitHub havolasini yangilang yoki tegishli username'ni band qiling.",
-                )
-                log_fn(f"  [BROKEN-GITHUB-LINK] {gh_u} bo'sh (HTTP 404)!")
-        except Exception:
-            pass
+    with _get_unauth_session(session) as ext_sess:
+        # 2. Check GitHub org/user links for 404
+        for gh_u in list(gh_links)[:6]:
+            try:
+                rg = ext_sess.get(gh_u, timeout=4.5, allow_redirects=False)
+                if rg.status_code == 404:
+                    issues += 1
+                    db.upsert_finding(
+                        project_id, "SPECTRE-Web (Broken-Link)",
+                        f"[CONFIRMED] Unclaimed GitHub Organization/Account Link ({gh_u})",
+                        "Broken Link Hijacking", "High", 7.1,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:H/A:N", "CWE-350", "A05:2021 - Security Misconfiguration",
+                        base_url, f"Link on page points to HTTP 404 GitHub profile: {gh_u}",
+                        "Rasmiy saytda ko'rsatilgan GitHub havolasi bo'sh (404) — uni begona shaxs ro'yxatdan o'tkazib, kompaniya nomidan zararli kod tarqatishi mumkin.",
+                        "Saytdagi eskirgan GitHub havolasini yangilang yoki tegishli username'ni band qiling.",
+                    )
+                    log_fn(f"  [BROKEN-GITHUB-LINK] {gh_u} bo'sh (HTTP 404)!")
+            except Exception:
+                pass
 
-    # 3. Check Telegram t.me/<handle> links for unclaimed usernames
-    for tg_h in list(tg_handles)[:6]:
-        try:
-            rt = ext_sess.get(f"https://t.me/{tg_h}", timeout=4.5, allow_redirects=False)
-            if rt.status_code == 200 and "tgme_page_extra" not in rt.text and "tgme_page_title" not in rt.text:
-                issues += 1
-                db.upsert_finding(
-                    project_id, "SPECTRE-Web (Broken-Link)",
-                    f"[CONFIRMED] Unclaimed Telegram Handle Linked on Site (@{tg_h})",
-                    "Broken Link / Social Hijacking", "Medium", 6.5,
-                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:H/A:N", "CWE-350", "A05:2021 - Security Misconfiguration",
-                    base_url, f"Telegram link https://t.me/{tg_h} has no active profile/channel (unclaimed username)",
-                    "Saytda ko'rsatilgan rasmiy Telegram havolasi (@username) bo'sh qolgan — uni begona shaxs band qilib fishing uchun ishlatishi mumkin.",
-                    "Saytdagi Telegram havolasini yangilang yoki @username ni darhol band qiling.",
-                )
-                log_fn(f"  [UNCLAIMED-TELEGRAM] https://t.me/{tg_h} bo'sh qolgan!")
-        except Exception:
-            pass
+        # 3. Check Telegram t.me/<handle> links for unclaimed usernames
+        for tg_h in list(tg_handles)[:6]:
+            try:
+                rt = ext_sess.get(f"https://t.me/{tg_h}", timeout=4.5, allow_redirects=False)
+                if rt.status_code == 200 and "tgme_page_extra" not in rt.text and "tgme_page_title" not in rt.text:
+                    issues += 1
+                    db.upsert_finding(
+                        project_id, "SPECTRE-Web (Broken-Link)",
+                        f"[CONFIRMED] Unclaimed Telegram Handle Linked on Site (@{tg_h})",
+                        "Broken Link / Social Hijacking", "Medium", 6.5,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:H/A:N", "CWE-350", "A05:2021 - Security Misconfiguration",
+                        base_url, f"Telegram link https://t.me/{tg_h} has no active profile/channel (unclaimed username)",
+                        "Saytda ko'rsatilgan rasmiy Telegram havolasi (@username) bo'sh qolgan — uni begona shaxs band qilib fishing uchun ishlatishi mumkin.",
+                        "Saytdagi Telegram havolasini yangilang yoki @username ni darhol band qiling.",
+                    )
+                    log_fn(f"  [UNCLAIMED-TELEGRAM] https://t.me/{tg_h} bo'sh qolgan!")
+            except Exception:
+                pass
 
     return issues
 
@@ -1283,11 +1324,16 @@ def run_active_web_suite(agent, project_id: int, apex_domain: str, base_url: str
     db = agent.db
     session = agent.session
 
-    ran_apex = getattr(agent, "_ran_apex_suites", None)
-    if ran_apex is None:
-        agent._ran_apex_suites = {}
-        ran_apex = agent._ran_apex_suites
-    proj_done = ran_apex.setdefault(project_id, set())
+    suite_lock = getattr(agent, "_apex_suite_lock", None) or _DEDUP_LOCK
+    with suite_lock:
+        ran_apex = getattr(agent, "_ran_apex_suites", None)
+        if ran_apex is None:
+            agent._ran_apex_suites = {}
+            ran_apex = agent._ran_apex_suites
+        proj_done = ran_apex.setdefault(project_id, set())
+        run_mc = "multicloud_enum" not in proj_done
+        if run_mc:
+            proj_done.add("multicloud_enum")
 
     rust_map_urls = sorted((getattr(agent, "_rust_sourcemaps_by_proj", None) or {}).get(project_id, set()))
     run_plugin_safely(db, project_id, "aw_favicon_mmh3", fingerprint_favicon_hash_and_tech, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
@@ -1295,8 +1341,7 @@ def run_active_web_suite(agent, project_id: int, apex_domain: str, base_url: str
     run_plugin_safely(db, project_id, "aw_proxy_acl", audit_reverse_proxy_acl_misconfigs, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     run_plugin_safely(db, project_id, "aw_hidden_params", mine_hidden_query_parameters, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     run_plugin_safely(db, project_id, "aw_websocket_cswsh", audit_websocket_endpoints_and_cswsh, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-    if "multicloud_enum" not in proj_done:
-        proj_done.add("multicloud_enum")
+    if run_mc:
         run_plugin_safely(db, project_id, "aw_multicloud", enumerate_multicloud_and_containers, db, session, project_id, apex_domain, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "aw_graphql_suggest", introspect_graphql_field_suggestions, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     run_plugin_safely(db, project_id, "aw_dep_confusion", hunt_dependency_confusion_risks, db, session, project_id, js_urls, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)

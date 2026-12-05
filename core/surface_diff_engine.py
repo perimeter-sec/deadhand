@@ -34,14 +34,22 @@ def _finding_qod(f: dict[str, Any]) -> int:
     return 95 if "[CONFIRMED]" in str(f.get("title") or "") else 80
 
 
+_CLUSTER_ONLY_RULE_IDS = {
+    "SSH_EXPOSED_PORT",
+    "MISSING_SECURITY_HEADERS",
+    "DOM_XSS_SINKS",
+    "CLEARTEXT_LEGACY_SERVICE",
+}
+
+
 def _canon_finding_key(f: dict[str, Any]) -> tuple[str, str, str, str, str]:
     cwe = str(f.get("cwe") or "").upper()
-    sev = str(f.get("severity") or "")
+    sev = str(f.get("severity") or "").strip().capitalize()
     a_host, a_path = _norm_asset_key(str(f.get("asset") or ""))
     ch = str(f.get("canonical_host") or "").strip().lower()
     eff_host = ch if ch and ch != "project_global" else a_host
     rid = str(f.get("rule_id") or "").strip().upper()
-    if rid and rid != "GENERAL_SECURITY_FINDING":
+    if rid.startswith("SEM_") or rid in _CLUSTER_ONLY_RULE_IDS:
         return (cwe, sev, f"RULE:{rid}", eff_host, a_path)
     title = re.sub(
         r"\((?:Across\s+)?\d+\s+(?:Cluster\s+)?(?:Hosts|Service Profiles|Server Profiles|JS Bundles|packages|libraries)\)",
@@ -49,6 +57,8 @@ def _canon_finding_key(f: dict[str, Any]) -> tuple[str, str, str, str, str]:
         str(f.get("title") or ""),
         flags=re.I,
     ).strip().lower()
+    if rid and rid != "GENERAL_SECURITY_FINDING":
+        return (cwe, sev, f"RULE:{rid}:{title}", eff_host, a_path)
     return (cwe, sev, title, eff_host, a_path)
 
 
@@ -85,12 +95,12 @@ def compute_project_diff(base_bundle: dict[str, Any], curr_bundle: dict[str, Any
     b_finds = {
         _canon_finding_key(f): f
         for f in base_bundle.get("findings", [])
-        if f.get("triage_status") != "False-Positive" and f.get("severity") != "Info" and _finding_qod(f) >= int(min_qod)
+        if f.get("triage_status") != "False-Positive" and str(f.get("severity") or "").strip().capitalize() != "Info" and _finding_qod(f) >= int(min_qod)
     }
     c_finds = {
         _canon_finding_key(f): f
         for f in curr_bundle.get("findings", [])
-        if f.get("triage_status") != "False-Positive" and f.get("severity") != "Info" and _finding_qod(f) >= int(min_qod)
+        if f.get("triage_status") != "False-Positive" and str(f.get("severity") or "").strip().capitalize() != "Info" and _finding_qod(f) >= int(min_qod)
     }
 
     new_findings = [

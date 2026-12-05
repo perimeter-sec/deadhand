@@ -765,23 +765,11 @@ def ensure_offline_intel_pack() -> Path:
 
 def sync_cleanroom_feeds_via_go(
     ecosystems: str = "npm,PyPI,Go,Maven,Packagist,RubyGems,crates.io,NuGet,Pub,Hex,Debian,Ubuntu,Alpine,AlmaLinux,Rocky Linux,Wolfi,Bitnami,Linux,GitHub Actions",
+    proxy_url: str = "",
 ) -> dict[str, Any]:
     """Streams official OpenSSF/OSV + CISA KEV advisories via Go and rebuilds `intel/spectre_intel.db`."""
-    go_idx = get_go_indexer_bin()
-    sync_meta: dict[str, Any] = {"synced": 0}
-    if go_idx is not None:
-        proc = subprocess.run(
-            [str(go_idx), "-sync-feeds", str(INTEL_OSV_STREAM_PATH), "-ecosystems", ecosystems],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=480,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            try:
-                sync_meta = json.loads(proc.stdout.strip())
-            except Exception:
-                pass
+    from core.native_bridge import fast_go_sync_feeds
+    sync_meta = fast_go_sync_feeds(str(INTEL_OSV_STREAM_PATH), ecosystems=ecosystems, proxy_url=proxy_url) or {"synced": 0}
     st = build_offline_intel_pack()
     st["sync_report"] = sync_meta
     return st

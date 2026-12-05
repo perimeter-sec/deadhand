@@ -2225,8 +2225,7 @@ fn has_toctou_check(raw_ln: &str) -> bool {
                 continue;
             }
             let win_end = (i + 120).min(b.len());
-            let sub = &raw_ln[i + 2..win_end];
-            let sb = sub.as_bytes();
+            let sb = &b[i + 2..win_end];
             for tok in TOKENS {
                 let tb = tok.as_bytes();
                 if sb.len() < tb.len() {
@@ -2316,11 +2315,12 @@ fn has_toctou_lock(win: &str) -> bool {
     false
 }
 
-pub fn analyze_toctou(_filename: &str, src: &str) -> Vec<SastFinding> {
+pub fn analyze_toctou(filename: &str, src: &str) -> Vec<SastFinding> {
     if src.is_empty() {
         return Vec::new();
     }
-    let lines: Vec<&str> = src.lines().collect();
+    let cleaned = clean_source_by_ext(src, filename);
+    let lines: Vec<&str> = cleaned.lines().collect();
     let mut findings = Vec::new();
     for (i, raw_ln) in lines.iter().enumerate() {
         let idx = i + 1;
