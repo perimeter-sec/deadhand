@@ -426,6 +426,7 @@ def _evaluate_manifest_vex(
     vuln_deps: list[dict[str, Any]],
     repo_sources: list[tuple[str, str]],
     max_ev_items: int = 12,
+    allow_unimported_downgrade: bool = True,
 ) -> tuple[list[str], str, str]:
     vex_map: dict[tuple[str, str], dict[str, Any]] = {}
     if repo_sources and vuln_deps:
@@ -459,7 +460,7 @@ def _evaluate_manifest_vex(
             all_symbol_not_reachable = False
         elif just_s != "code_not_reachable":
             all_symbol_not_reachable = False
-            if eco_cnt < 3:
+            if not allow_unimported_downgrade or eco_cnt < 3:
                 all_eco_have_3_sources = False
         if idx_v >= max_ev_items:
             continue
@@ -469,14 +470,14 @@ def _evaluate_manifest_vex(
                 base_ev += f" [REACHABLE IN CODE: import {vr_hit.get('matched_import', '')} | VEX: affected | QoD: 99%]"
             elif just_s == "code_not_reachable":
                 base_ev += " [VEX: not_affected (code_not_reachable)]"
-            else:
+            elif allow_unimported_downgrade and eco_cnt >= 3:
                 base_ev += " [VEX: not_affected (code_not_in_execute_path)]"
         ev_items.append(base_ev)
     if has_reachable:
         return ev_items, "Confirmed-PoC (QoD: 98% [VEX: Reachable])", " [REACHABLE IN CODE]"
     if all_not_affected and all_symbol_not_reachable:
         return ev_items, "Manual-Review (QoD: 62% [VEX: code_not_reachable])", ""
-    if all_not_affected and all_eco_have_3_sources:
+    if allow_unimported_downgrade and all_not_affected and all_eco_have_3_sources:
         return ev_items, "Manual-Review (QoD: 62% [VEX: code_not_in_execute_path])", ""
     return ev_items, QoD.HEADER_CONFIG, ""
 
@@ -556,7 +557,9 @@ def run_sca_dependency_audit(
         if sm_deps:
             sm_vulns = match_dependencies_advisories(sm_deps, allow_online_osv=allow_online_osv, proxies=proxies)
             if sm_vulns:
-                ev_sm, sm_conf, sm_reach_tag = _evaluate_manifest_vex(sm_vulns, repo_sources, max_ev_items=8)
+                ev_sm, sm_conf, sm_reach_tag = _evaluate_manifest_vex(
+                    sm_vulns, repo_sources, max_ev_items=8, allow_unimported_downgrade=False
+                )
                 top_c = max(x["cvss"] for x in sm_vulns)
                 top_s = "Critical" if top_c >= 9.0 else ("High" if top_c >= 7.0 else "Medium")
                 sm_pkg_lbl = "1 package" if len(sm_vulns) == 1 else f"{len(sm_vulns)} packages"

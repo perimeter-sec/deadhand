@@ -469,7 +469,7 @@ fn strip_hcl_comments_rs(content: &str) -> String {
             }
             i += 1;
         }
-        out.push_str(&raw_ln[..cut]);
+        out.push_str(raw_ln.get(..cut).unwrap_or(raw_ln));
         out.push('\n');
     }
     out
@@ -1813,7 +1813,7 @@ fn audit_registry_and_app_rs(mode: &str, filename: &str, content: &str, out: &mu
                         }
                         qi += 1;
                     }
-                    let body = &q_rest[..qi.min(qb.len())];
+                    let body = q_rest.get(..qi.min(qb.len())).unwrap_or("");
                     if body.contains("${params.") || body.contains("$params.") || body.contains("${ params.") {
                         push_iac_item(
                             out,

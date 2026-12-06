@@ -292,6 +292,7 @@ func buildScopedSafeDialContextGo(
 				return nil, errors.New("dns resolution failed")
 			}
 			safeIP := ""
+			safeIPv4 := ""
 			for _, ipa := range ips {
 				ipS := ipa.IP.String()
 				if isCloudMetadataAddrGo(ipS) {
@@ -303,13 +304,25 @@ func buildScopedSafeDialContextGo(
 				if !allowPrivate && isPrivateRFC1918OrULAGo(ipS) {
 					return nil, errors.New("dns rebinding to private ip blocked")
 				}
-				if safeIP == "" {
-					if v4 := ipa.IP.To4(); v4 != nil {
-						safeIP = v4.String()
-					} else {
-						safeIP = ipS
+				normResolved := parseNormalizedIPGo(ipS)
+				if normResolved == nil {
+					normResolved = ipa.IP
+				}
+				for _, oos := range outScope {
+					if matchScopeRuleReconGo(ipS, normResolved, oos) || matchScopeRuleWebBfsGo(ipS, normResolved, oos) {
+						return nil, errors.New("dns resolution matched out-of-scope ip")
 					}
 				}
+				if v4 := ipa.IP.To4(); v4 != nil {
+					if safeIPv4 == "" {
+						safeIPv4 = v4.String()
+					}
+				} else if safeIP == "" {
+					safeIP = ipS
+				}
+			}
+			if safeIPv4 != "" {
+				safeIP = safeIPv4
 			}
 			if safeIP != "" {
 				return dialer.DialContext(ctx, network, net.JoinHostPort(safeIP, p))
@@ -318,6 +331,112 @@ func buildScopedSafeDialContextGo(
 		return dialer.DialContext(ctx, network, net.JoinHostPort(hl, p))
 	}
 	return dialFn, px, hasProxy, allowLoopback, allowPrivate
+}
+
+func buildExplicitOriginSetGo(rawURLs []string) map[string]bool {
+	out := make(map[string]bool, len(rawURLs))
+	for _, rawU := range rawURLs {
+		s := strings.TrimSpace(rawU)
+		if s == "" {
+			continue
+		}
+		pu, err := url.Parse(s)
+		if err != nil || pu == nil || pu.Host == "" {
+			cleaned := reAuthzBraceParamGo.ReplaceAllString(s, "1")
+			pu, err = url.Parse(cleaned)
+			if err != nil || pu == nil || pu.Host == "" {
+				continue
+			}
+		}
+		rawH := strings.Trim(strings.TrimSpace(pu.Hostname()), "[]")
+		nh := normalizeHostTokenGo(rawH)
+		if nh == "" || isCloudMetadataAddrGo(nh) {
+			continue
+		}
+		if strings.HasSuffix(rawH, ".") &&
+			(isLoopbackHostOrIPGo(nh) || isPrivateRFC1918OrULAGo(nh) || strings.HasSuffix(nh, ".internal")) {
+			continue
+		}
+		if ok := canonicalOriginKeyGo(pu); ok != "" {
+			out[ok] = true
+		}
+		schLow := strings.ToLower(strings.TrimSpace(pu.Scheme))
+		if schLow == "ws" || schLow == "wss" {
+			cp := *pu
+			if schLow == "ws" {
+				cp.Scheme = "http"
+			} else {
+				cp.Scheme = "https"
+			}
+			if okHttp := canonicalOriginKeyGo(&cp); okHttp != "" {
+				out[okHttp] = true
+			}
+		}
+	}
+	return out
+}
+
+func isURLAllowedByRunnerScopeGo(
+	u *url.URL,
+	inScope []string,
+	outScope []string,
+	explicitOrigins map[string]bool,
+	allowLoopback bool,
+	allowPrivate bool,
+) bool {
+	if u == nil || u.Hostname() == "" {
+		return false
+	}
+	schLow := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if schLow != "http" && schLow != "https" && schLow != "ws" && schLow != "wss" {
+		return false
+	}
+	rawHost := strings.Trim(strings.TrimSpace(u.Hostname()), "[]")
+	hostClean := normalizeHostTokenGo(rawHost)
+	if hostClean == "" {
+		return false
+	}
+	if isCloudMetadataAddrGo(hostClean) {
+		return false
+	}
+	if strings.HasSuffix(rawHost, ".") &&
+		(isLoopbackHostOrIPGo(hostClean) || isPrivateRFC1918OrULAGo(hostClean) || strings.HasSuffix(hostClean, ".internal")) {
+		return false
+	}
+	parsedIP := parseNormalizedIPGo(hostClean)
+	for _, outR := range outScope {
+		if matchScopeRuleReconGo(hostClean, parsedIP, outR) || matchScopeRuleWebBfsGo(hostClean, parsedIP, outR) {
+			return false
+		}
+	}
+	if !allowLoopback && isLoopbackHostOrIPGo(hostClean) {
+		return false
+	}
+	if !allowPrivate && isPrivateRFC1918OrULAGo(hostClean) {
+		return false
+	}
+	origKey := canonicalOriginKeyGo(u)
+	if schLow == "ws" || schLow == "wss" {
+		cp := *u
+		if schLow == "ws" {
+			cp.Scheme = "http"
+		} else {
+			cp.Scheme = "https"
+		}
+		origKey = canonicalOriginKeyGo(&cp)
+	}
+	if strings.HasSuffix(hostClean, ".internal") && !explicitOrigins[origKey] {
+		return false
+	}
+	if len(inScope) == 0 {
+		return origKey != "" && explicitOrigins[origKey]
+	}
+	for _, inR := range inScope {
+		if matchScopeRuleReconGo(hostClean, parsedIP, inR) || matchScopeRuleWebBfsGo(hostClean, parsedIP, inR) {
+			return true
+		}
+	}
+	return false
 }
 
 func (rt *postureRoundTripperGo) RoundTrip(r *http.Request) (*http.Response, error) {

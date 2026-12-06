@@ -160,8 +160,8 @@ fn extract_url_hostname(url_s: &str) -> String {
 
 fn starts_with_http_scheme(s: &str) -> bool {
     let b = s.as_bytes();
-    (b.len() >= 7 && b[..7].eq_ignore_ascii_case(b"http://"))
-        || (b.len() >= 8 && b[..8].eq_ignore_ascii_case(b"https://"))
+    b.get(..7).map(|p| p.eq_ignore_ascii_case(b"http://")).unwrap_or(false)
+        || b.get(..8).map(|p| p.eq_ignore_ascii_case(b"https://")).unwrap_or(false)
 }
 
 fn contains_host_boundary(low_s: &str, kh: &str) -> bool {

@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -128,10 +129,15 @@ var (
 )
 
 type statefulAuthzRunner struct {
-	req           AuthzEngineRequest
-	client        *http.Client
-	vhostMap      map[string]string
-	timeout       time.Duration
+	req             AuthzEngineRequest
+	client          *http.Client
+	dialFn          func(ctx context.Context, network, addr string) (net.Conn, error)
+	hasProxy        bool
+	allowLoopback   bool
+	allowPrivate    bool
+	explicitOrigins map[string]bool
+	vhostMap        map[string]string
+	timeout         time.Duration
 	adminSess     *authzRoleSession
 	roleASess     *authzRoleSession
 	roleBSess     *authzRoleSession
@@ -241,9 +247,10 @@ func newStatefulAuthzRunner(req AuthzEngineRequest) *statefulAuthzRunner {
 		}
 	}
 	dialer := &net.Dialer{Timeout: tDur, KeepAlive: 6 * time.Second}
-	dialFn, rawPx, _, _, _ := buildScopedSafeDialContextGo(
+	dialFn, rawPx, hasProxy, allowLoopback, allowPrivate := buildScopedSafeDialContextGo(
 		dialer, req.ProxyURL, req.InScopeHosts, req.OutOfScope, explicitTargets, req.VHostIPMap,
 	)
+	explicitOrigins := buildExplicitOriginSetGo(explicitTargets)
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		MaxIdleConns:        48,
@@ -260,10 +267,15 @@ func newStatefulAuthzRunner(req AuthzEngineRequest) *statefulAuthzRunner {
 		},
 	}
 	r := &statefulAuthzRunner{
-		req:           req,
-		client:        cli,
-		vhostMap:      vh,
-		timeout:       tDur,
+		req:             req,
+		client:          cli,
+		dialFn:          dialFn,
+		hasProxy:        hasProxy,
+		allowLoopback:   allowLoopback,
+		allowPrivate:    allowPrivate,
+		explicitOrigins: explicitOrigins,
+		vhostMap:        vh,
+		timeout:         tDur,
 		adminSess:     newRoleSessionFromHeadersGo("Admin", req.AdminAuth),
 		roleASess:     newRoleSessionFromHeadersGo("Role-A", req.RoleAAuth),
 		roleBSess:     newRoleSessionFromHeadersGo("Role-B", req.RoleBAuth),
@@ -303,25 +315,14 @@ func (r *statefulAuthzRunner) scanJwtInText(asset string, text string) {
 }
 
 func (r *statefulAuthzRunner) isAllowedScope(u *url.URL) bool {
-	if u == nil || u.Hostname() == "" {
-		return false
-	}
-	hostClean := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
-	parsedIP := net.ParseIP(hostClean)
-	for _, outR := range r.req.OutOfScope {
-		if matchScopeRuleWebBfsGo(hostClean, parsedIP, outR) {
-			return false
-		}
-	}
-	if len(r.req.InScopeHosts) == 0 {
-		return true
-	}
-	for _, inR := range r.req.InScopeHosts {
-		if matchScopeRuleWebBfsGo(hostClean, parsedIP, inR) {
-			return true
-		}
-	}
-	return false
+	return isURLAllowedByRunnerScopeGo(
+		u,
+		r.req.InScopeHosts,
+		r.req.OutOfScope,
+		r.explicitOrigins,
+		r.allowLoopback,
+		r.allowPrivate,
+	)
 }
 
 func (r *statefulAuthzRunner) isOriginDead(orig string) bool {
@@ -673,7 +674,9 @@ func (r *statefulAuthzRunner) bootstrapRoleSessionLogin(sess *authzRoleSession, 
 	}
 	if lResp.Status >= 301 && lResp.Status <= 308 && lResp.Location != "" {
 		if baseU, errB := url.Parse(loginU); errB == nil {
-			if nextU, errN := baseU.Parse(lResp.Location); errN == nil && r.isAllowedScope(nextU) {
+			if nextU, errN := baseU.Parse(lResp.Location); errN == nil &&
+				(strings.EqualFold(nextU.Scheme, "http") || strings.EqualFold(nextU.Scheme, "https")) &&
+				r.isAllowedScope(nextU) {
 				if cbResp, errCb := r.doRoleRequest("GET", nextU.String(), "", nil, sess, nil, true); errCb == nil && cbResp.Status < 400 {
 					lResp = cbResp
 				}
@@ -907,21 +910,118 @@ func synthesizeAuthzDtoPayloadGo(method string, ep ActiveDastEndpointInput) ([]b
 	return jb, "application/json"
 }
 
+func extractPrimaryJsonMapAuthzGo(body string) (map[string]any, bool) {
+	var m map[string]any
+	if json.Unmarshal([]byte(body), &m) == nil && len(m) > 0 {
+		return m, true
+	}
+	var arr []map[string]any
+	if json.Unmarshal([]byte(body), &arr) == nil && len(arr) > 0 && len(arr[0]) > 0 {
+		return arr[0], true
+	}
+	return nil, false
+}
+
+func hasExplicitTenantOrOwnerConflictGo(bodyA, bodyB string) bool {
+	mapA, okA := extractPrimaryJsonMapAuthzGo(bodyA)
+	mapB, okB := extractPrimaryJsonMapAuthzGo(bodyB)
+	if !okA || !okB {
+		return false
+	}
+	for _, k := range []string{
+		"tenant_id", "tenantId", "tenant", "org_id", "orgId",
+		"workspace_id", "workspaceId", "account_id", "accountId",
+		"owner_id", "ownerId", "user_id", "userId",
+		"customer_id", "customerId", "email", "id", "uuid", "_id",
+	} {
+		va, hasA := mapA[k]
+		vb, hasB := mapB[k]
+		if !hasA || !hasB || va == nil || vb == nil {
+			continue
+		}
+		sa := strings.TrimSpace(toScalarStringAuthzGo(va))
+		sb := strings.TrimSpace(toScalarStringAuthzGo(vb))
+		if sa != "" && sb != "" && sa != sb {
+			return true
+		}
+	}
+	return false
+}
+
+func isUUIDShapedAuthzGo(s string) bool {
+	t := strings.TrimSpace(s)
+	if len(t) != 36 {
+		return false
+	}
+	for i := 0; i < 36; i++ {
+		ch := t[i]
+		if i == 8 || i == 13 || i == 18 || i == 23 {
+			if ch != '-' {
+				return false
+			}
+			continue
+		}
+		isHex := (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')
+		if !isHex {
+			return false
+		}
+	}
+	return true
+}
+
+func syntheticTenantControlValueGo(tenantValA string) string {
+	t := strings.TrimSpace(tenantValA)
+	if t != "" {
+		allDigits := true
+		for i := 0; i < len(t); i++ {
+			if t[i] < '0' || t[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			if t == "99918273" {
+				return "99918274"
+			}
+			return "99918273"
+		}
+		if isUUIDShapedAuthzGo(t) {
+			if strings.EqualFold(t, "00000000-0000-4000-8000-999182730000") {
+				return "00000000-0000-4000-8000-999182730001"
+			}
+			return "00000000-0000-4000-8000-999182730000"
+		}
+	}
+	return "sp-ck-tenant-ctrl-99182"
+}
+
+func isNonEmptyJSONPayloadAuthzGo(raw string) bool {
+	t := strings.TrimSpace(raw)
+	if t == "" || t == "{}" || t == "[]" || t == "null" {
+		return false
+	}
+	return json.Valid([]byte(t))
+}
+
 func hasTenantOrOwnerFieldMatchGo(bodyA, bodyB, expectedTenant string) bool {
+	if hasExplicitTenantOrOwnerConflictGo(bodyA, bodyB) {
+		return false
+	}
 	if hasSharedOwnerFieldGo(bodyA, bodyB) {
 		return true
 	}
-	var mapA, mapB map[string]any
-	if json.Unmarshal([]byte(bodyA), &mapA) != nil || json.Unmarshal([]byte(bodyB), &mapB) != nil {
+	mapA, okA := extractPrimaryJsonMapAuthzGo(bodyA)
+	mapB, okB := extractPrimaryJsonMapAuthzGo(bodyB)
+	if !okA || !okB {
 		return false
 	}
 	for _, tk := range []string{
 		"tenant_id", "tenantId", "tenant", "org_id", "orgId",
 		"workspace_id", "workspaceId", "account_id", "accountId",
 	} {
-		va, okA := mapA[tk]
-		vb, okB := mapB[tk]
-		if !okA || !okB || va == nil || vb == nil {
+		va, hasA := mapA[tk]
+		vb, hasB := mapB[tk]
+		if !hasA || !hasB || va == nil || vb == nil {
 			continue
 		}
 		sa := strings.TrimSpace(toScalarStringAuthzGo(va))
@@ -1013,20 +1113,35 @@ func (r *statefulAuthzRunner) verifyTenantHeaderIsolationGo(
 	if hashA == 0 || hashA != hashB || absIntGo(len(rA1.Body)-len(rB.Body)) > tol {
 		return
 	}
+	if hasExplicitTenantOrOwnerConflictGo(strA1, strB) {
+		return
+	}
+
+	matchedInBase := false
+	if rBBase, errBBase := r.doRoleRequest(method, targetU, reqCType, reqBody, r.roleBSess, baseHdrs, false); errBBase == nil && (rBBase.Status == 200 || rBBase.Status == 201) {
+		strBBase := string(rBBase.Body)
+		if strings.TrimSpace(strA1) == strings.TrimSpace(strBBase) {
+			return
+		}
+		if hasTenantOrOwnerFieldMatchGo(strA1, strBBase, tenantValA) {
+			matchedInBase = true
+		}
+	}
 
 	hdrsCtrl := make(map[string]string, len(baseHdrs)+1)
 	for k, v := range baseHdrs {
 		hdrsCtrl[k] = v
 	}
-	hdrsCtrl[tenantHdr] = "sp-ck-tenant-ctrl-99182"
+	hdrsCtrl[tenantHdr] = syntheticTenantControlValueGo(tenantValA)
 	rCtrl, errCtrl := r.doRoleRequest(method, targetU, reqCType, reqBody, r.roleBSess, hdrsCtrl, false)
 	ctrlDiffers := errCtrl != nil || rCtrl.Status != rB.Status || strings.TrimSpace(string(rCtrl.Body)) != strings.TrimSpace(strB)
 	if !ctrlDiffers {
 		return
 	}
-	matchedTenant := hasTenantOrOwnerFieldMatchGo(strA1, strB, tenantValA)
-	ctrlRejected := errCtrl == nil && (rCtrl.Status >= 400 || isAuthzErrorEnvelopeGo(string(rCtrl.Body)))
-	if !matchedTenant && !ctrlRejected {
+	matchedTenant := !matchedInBase && hasTenantOrOwnerFieldMatchGo(strA1, strB, tenantValA)
+	exactBodyMatch := !matchedInBase && isNonEmptyJSONPayloadAuthzGo(strA1) && strings.TrimSpace(strA1) == strings.TrimSpace(strB)
+	ctrlAuthOrNotFound := errCtrl == nil && (rCtrl.Status == 401 || rCtrl.Status == 403 || rCtrl.Status == 404)
+	if !matchedTenant && !(exactBodyMatch && ctrlAuthOrNotFound) {
 		return
 	}
 	r.emitFinding(ActiveDastFinding{
@@ -1176,7 +1291,7 @@ func (r *statefulAuthzRunner) verifyOidcAndAuthorizeSurface(baseURL string) {
 	}
 	for _, aeRaw := range authzEndpoints {
 		aeParsed, errAE := url.Parse(aeRaw)
-		if errAE != nil || aeParsed.Scheme == "" || aeParsed.Host == "" {
+		if errAE != nil || aeParsed.Scheme == "" || aeParsed.Host == "" || !r.isAllowedScope(aeParsed) {
 			continue
 		}
 		aeBase := aeParsed.Scheme + "://" + aeParsed.Host + aeParsed.Path

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -99,10 +100,8 @@ func (e *webPostureBatchEngine) auditRootCacheHeadersGo(baseURL string, hdrRoot 
 	vary := hdrRoot.Get("Vary")
 	cacheCtrl := hdrRoot.Get("Cache-Control")
 	acao := strings.TrimSpace(hdrRoot.Get("Access-Control-Allow-Origin"))
-	ccLow := strings.ToLower(cacheCtrl)
-	privateOrNoStore := strings.Contains(ccLow, "no-store") ||
-		strings.Contains(ccLow, "no-cache") ||
-		strings.Contains(ccLow, "private")
+	forbidShared, zeroMaxAge, posSMaxAge, _ := inspectCacheControlPostureGo(cacheCtrl)
+	privateOrNoStore := forbidShared || (zeroMaxAge && !posSMaxAge)
 
 	if hasTrueCacheStateGo(cacheStatus) && !privateOrNoStore &&
 		!strings.Contains(strings.ToLower(vary), "origin") && acao != "" && acao != "*" {
@@ -181,13 +180,50 @@ func varyCoversHeaderGo(varyRaw string, targetHdr string) bool {
 	return false
 }
 
+func inspectCacheControlPostureGo(ccRaw string) (forbidShared bool, zeroMaxAge bool, positiveSMaxAge bool, hasPublic bool) {
+	ccLow := strings.ToLower(ccRaw)
+	if ccLow == "" {
+		return false, false, false, false
+	}
+	for _, rawPart := range strings.Split(ccLow, ",") {
+		tok := strings.TrimSpace(rawPart)
+		if tok == "" {
+			continue
+		}
+		k, v, hasEq := strings.Cut(tok, "=")
+		k = strings.TrimSpace(k)
+		v = strings.Trim(strings.TrimSpace(v), `"`)
+		switch k {
+		case "private", "no-store", "no-cache":
+			forbidShared = true
+		case "public":
+			hasPublic = true
+		case "s-maxage":
+			if !hasEq {
+				forbidShared = true
+			} else if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				positiveSMaxAge = true
+			} else {
+				forbidShared = true
+			}
+		case "max-age":
+			if !hasEq {
+				zeroMaxAge = true
+			} else if n, err := strconv.Atoi(v); err != nil || n <= 0 {
+				zeroMaxAge = true
+			}
+		}
+	}
+	return forbidShared, zeroMaxAge, positiveSMaxAge, hasPublic
+}
+
 func isSharedCacheablePostureGo(hdr http.Header, unkeyedHdr string) (bool, string) {
 	if hdr == nil {
 		return false, ""
 	}
-	ccRaw := hdr.Get("Cache-Control")
-	ccLow := strings.ToLower(ccRaw)
-	if strings.Contains(ccLow, "private") || strings.Contains(ccLow, "no-store") {
+	ccRaw := strings.Join(hdr.Values("Cache-Control"), ", ")
+	forbidShared, zeroMaxAge, positiveSMaxAge, hasPublic := inspectCacheControlPostureGo(ccRaw)
+	if forbidShared || (zeroMaxAge && !positiveSMaxAge) {
 		return false, ""
 	}
 	varyJoined := strings.Join(hdr.Values("Vary"), ",")
@@ -209,14 +245,15 @@ func isSharedCacheablePostureGo(hdr http.Header, unkeyedHdr string) (bool, strin
 	if drSt := hdr.Get("X-Drupal-Cache"); hasTrueCacheStateGo(drSt) {
 		return true, "X-Drupal-Cache=" + strings.TrimSpace(drSt)
 	}
-	if xv := strings.TrimSpace(hdr.Get("X-Varnish")); xv != "" {
+	if xv := strings.TrimSpace(hdr.Get("X-Varnish")); len(strings.Fields(xv)) >= 2 {
 		return true, "X-Varnish=" + xv
 	}
 	if age := strings.TrimSpace(hdr.Get("Age")); age != "" {
-		return true, "Age=" + age
+		if ageN, err := strconv.Atoi(age); err == nil && ageN > 0 {
+			return true, "Age=" + age
+		}
 	}
-	if (strings.Contains(ccLow, "s-maxage") && !strings.Contains(ccLow, "s-maxage=0")) ||
-		strings.Contains(ccLow, "public") {
+	if positiveSMaxAge || hasPublic {
 		return true, "Cache-Control=" + strings.TrimSpace(ccRaw)
 	}
 	return false, ""

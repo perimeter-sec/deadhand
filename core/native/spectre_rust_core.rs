@@ -379,7 +379,7 @@ pub extern "C" fn spectre_rust_cvss31_score(vec_ptr: *const u8, vec_len: usize) 
     };
     let low_pfx = vec_str.as_bytes();
     let has_v3_hdr = low_pfx.len() >= 9
-        && low_pfx[..5].eq_ignore_ascii_case(b"CVSS:")
+        && low_pfx.get(..5).map(|p| p.eq_ignore_ascii_case(b"CVSS:")).unwrap_or(false)
         && (&low_pfx[5..9] == b"3.1/" || &low_pfx[5..9] == b"3.0/");
     if !has_v3_hdr {
         return 0.0;

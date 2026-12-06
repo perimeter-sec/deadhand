@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/tls"
@@ -163,19 +164,25 @@ type dastHttpResp struct {
 }
 
 type activeDastRunner struct {
-	req          ActiveDastRequest
-	client       *http.Client
-	transport    *http.Transport
-	vhostMap     map[string]string
-	timeout      time.Duration
-	mu           sync.Mutex
-	failByOrigin map[string]int
-	softByOrigin map[string]dastSoft200Cal
-	formByHost   map[string]map[string]string
-	epHeaders    map[string]map[string]string
-	seenDedup    map[string]bool
-	findings     []ActiveDastFinding
-	reflections  []ActiveDastReflectionCandidate
+	req             ActiveDastRequest
+	client          *http.Client
+	transport       *http.Transport
+	dialFn          func(ctx context.Context, network, addr string) (net.Conn, error)
+	hasProxy        bool
+	allowLoopback   bool
+	allowPrivate    bool
+	explicitOrigins map[string]bool
+	vhostMap        map[string]string
+	timeout         time.Duration
+	mu              sync.Mutex
+	epHeadersMu     sync.RWMutex
+	failByOrigin    map[string]int
+	softByOrigin    map[string]dastSoft200Cal
+	formByHost      map[string]map[string]string
+	epHeaders       map[string]map[string]string
+	seenDedup       map[string]bool
+	findings        []ActiveDastFinding
+	reflections     []ActiveDastReflectionCandidate
 }
 
 func newActiveDastRunner(req ActiveDastRequest) *activeDastRunner {
@@ -201,9 +208,10 @@ func newActiveDastRunner(req ActiveDastRequest) *activeDastRunner {
 		}
 	}
 	dialer := &net.Dialer{Timeout: tDur, KeepAlive: 4 * time.Second}
-	dialFn, rawPx, _, _, _ := buildScopedSafeDialContextGo(
+	dialFn, rawPx, hasProxy, allowLoopback, allowPrivate := buildScopedSafeDialContextGo(
 		dialer, req.ProxyURL, req.InScopeHosts, req.OutOfScope, explicitTargets, req.VHostIPMap,
 	)
+	explicitOrigins := buildExplicitOriginSetGo(explicitTargets)
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		MaxIdleConns:        32,
@@ -220,17 +228,44 @@ func newActiveDastRunner(req ActiveDastRequest) *activeDastRunner {
 			return http.ErrUseLastResponse
 		},
 	}
+	preEpHeaders := make(map[string]map[string]string)
+	for _, ep := range req.Endpoints {
+		chList := unpackEndpointCustomHeadersGo(ep)
+		if len(chList) == 0 {
+			continue
+		}
+		pu, errP := url.Parse(strings.TrimSpace(ep.URL))
+		if errP != nil || pu == nil || pu.Host == "" {
+			continue
+		}
+		hm := make(map[string]string, len(chList))
+		for _, hn := range chList {
+			if isSchemaIdentifierFieldGo(hn) {
+				hm[hn] = "1"
+			} else {
+				hm[hn] = "spectre_diag"
+			}
+		}
+		if hk := dastEndpointHeaderKeyGo(pu, ep.Method); hk != "" {
+			preEpHeaders[hk] = hm
+		}
+	}
 	return &activeDastRunner{
-		req:          req,
-		client:       cli,
-		transport:    tr,
-		vhostMap:     vh,
-		timeout:      tDur,
-		failByOrigin: make(map[string]int),
-		softByOrigin: make(map[string]dastSoft200Cal),
-		formByHost:   make(map[string]map[string]string),
-		epHeaders:    make(map[string]map[string]string),
-		seenDedup:    make(map[string]bool),
+		req:             req,
+		client:          cli,
+		transport:       tr,
+		dialFn:          dialFn,
+		hasProxy:        hasProxy,
+		allowLoopback:   allowLoopback,
+		allowPrivate:    allowPrivate,
+		explicitOrigins: explicitOrigins,
+		vhostMap:        vh,
+		timeout:         tDur,
+		failByOrigin:    make(map[string]int),
+		softByOrigin:    make(map[string]dastSoft200Cal),
+		formByHost:      make(map[string]map[string]string),
+		epHeaders:       preEpHeaders,
+		seenDedup:       make(map[string]bool),
 	}
 }
 
@@ -289,25 +324,14 @@ func (r *activeDastRunner) emitReflection(c ActiveDastReflectionCandidate) {
 }
 
 func (r *activeDastRunner) isAllowedScope(u *url.URL) bool {
-	if u == nil || u.Hostname() == "" {
-		return false
-	}
-	hostClean := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
-	parsedIP := net.ParseIP(hostClean)
-	for _, outR := range r.req.OutOfScope {
-		if matchScopeRuleWebBfsGo(hostClean, parsedIP, outR) {
-			return false
-		}
-	}
-	if len(r.req.InScopeHosts) == 0 {
-		return true
-	}
-	for _, inR := range r.req.InScopeHosts {
-		if matchScopeRuleWebBfsGo(hostClean, parsedIP, inR) {
-			return true
-		}
-	}
-	return false
+	return isURLAllowedByRunnerScopeGo(
+		u,
+		r.req.InScopeHosts,
+		r.req.OutOfScope,
+		r.explicitOrigins,
+		r.allowLoopback,
+		r.allowPrivate,
+	)
 }
 
 func (r *activeDastRunner) doRequest(
@@ -553,10 +577,29 @@ func unpackEndpointCustomHeadersGo(ep ActiveDastEndpointInput) []string {
 	return out
 }
 
-func (r *activeDastRunner) getEndpointCustomHeaders(pathKey string) map[string]string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	src := r.epHeaders[pathKey]
+func dastEndpointHeaderKeyGo(u *url.URL, method string) string {
+	if u == nil {
+		return ""
+	}
+	orig := canonicalOriginKeyGo(u)
+	if orig == "" {
+		return ""
+	}
+	mUp := strings.ToUpper(strings.TrimSpace(method))
+	if mUp == "" {
+		mUp = "GET"
+	}
+	return orig + "|" + mUp + "|" + u.Path
+}
+
+func (r *activeDastRunner) getEndpointCustomHeaders(u *url.URL, method string) map[string]string {
+	hk := dastEndpointHeaderKeyGo(u, method)
+	if hk == "" {
+		return nil
+	}
+	r.epHeadersMu.RLock()
+	defer r.epHeadersMu.RUnlock()
+	src := r.epHeaders[hk]
 	if len(src) == 0 {
 		return nil
 	}
@@ -577,7 +620,7 @@ func (r *activeDastRunner) sendParamProbe(
 	probeVal string,
 	defaultVal string,
 ) (*dastHttpResp, string, error) {
-	custHdrs := r.getEndpointCustomHeaders(baseU.Path)
+	custHdrs := r.getEndpointCustomHeaders(baseU, method)
 	if method == "POST" || method == "PUT" || method == "PATCH" {
 		if isApi {
 			payload := make(map[string]string, len(params))
@@ -927,9 +970,11 @@ func (r *activeDastRunner) probeEndpoint(ep ActiveDastEndpointInput) bool {
 				hm[hn] = "spectre_diag"
 			}
 		}
-		r.mu.Lock()
-		r.epHeaders[pu.Path] = hm
-		r.mu.Unlock()
+		if hk := dastEndpointHeaderKeyGo(pu, method); hk != "" {
+			r.epHeadersMu.Lock()
+			r.epHeaders[hk] = hm
+			r.epHeadersMu.Unlock()
+		}
 	}
 
 	var formDefs map[string]string
@@ -1027,14 +1072,41 @@ func (r *activeDastRunner) dialRawOriginConn(u *url.URL) (net.Conn, error) {
 	if u == nil || !r.isAllowedScope(u) {
 		return nil, fmt.Errorf("out_of_scope")
 	}
-	host := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
-	port := effectivePortWebBfsGo(u)
-	dialHost := host
-	if ip, ok := r.vhostMap[host]; ok {
-		dialHost = ip
+	host := normalizeHostTokenGo(strings.Trim(u.Hostname(), "[]"))
+	if host == "" {
+		return nil, fmt.Errorf("empty_host")
 	}
-	addr := net.JoinHostPort(dialHost, port)
-	rawConn, err := dialExplicitOrGlobalProxyTcpGo(addr, r.req.ProxyURL, r.timeout)
+	port := effectivePortWebBfsGo(u)
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "wss") {
+			port = "443"
+		} else if strings.EqualFold(u.Scheme, "ws") {
+			port = "80"
+		}
+	}
+	var rawConn net.Conn
+	var err error
+	if !r.hasProxy && r.dialFn != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), r.timeout)
+		rawConn, err = r.dialFn(ctx, "tcp", net.JoinHostPort(host, port))
+		cancel()
+	} else {
+		dialHost := host
+		if ip, ok := r.vhostMap[host]; ok && ip != "" {
+			if isCloudMetadataAddrGo(ip) {
+				return nil, fmt.Errorf("cloud_metadata_blocked")
+			}
+			parsedVhIP := parseNormalizedIPGo(ip)
+			for _, oos := range r.req.OutOfScope {
+				if matchScopeRuleReconGo(ip, parsedVhIP, oos) || matchScopeRuleWebBfsGo(ip, parsedVhIP, oos) {
+					return nil, fmt.Errorf("out_of_scope_vhost_ip")
+				}
+			}
+			dialHost = ip
+		}
+		addr := net.JoinHostPort(dialHost, port)
+		rawConn, err = dialExplicitOrGlobalProxyTcpGo(addr, r.req.ProxyURL, r.timeout)
+	}
 	if err != nil {
 		return nil, err
 	}

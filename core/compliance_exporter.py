@@ -288,8 +288,9 @@ def build_cyclonedx_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
                 }
                 conf_f = str(f.get("confidence") or "")
                 has_seg_vex = "VEX:" in seg_ev or "[REACHABLE IN CODE" in seg_ev
-                vex_src = seg_ev if has_seg_vex else f"{seg_ev} {conf_f}"
-                if "[REACHABLE IN CODE" in seg_ev or "VEX: affected" in seg_ev or (not has_seg_vex and "VEX: Reachable" in conf_f):
+                allow_conf_fallback = not has_seg_vex and len(ref_candidates) <= 1
+                vex_src = f"{seg_ev} {conf_f}" if allow_conf_fallback else seg_ev
+                if "[REACHABLE IN CODE" in seg_ev or "VEX: affected" in seg_ev or (allow_conf_fallback and "VEX: Reachable" in conf_f):
                     v_entry["analysis"] = {
                         "state": "exploitable",
                         "detail": "Verified import/call-site reachable in source code via SPECTRE Rust VEX engine.",

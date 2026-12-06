@@ -215,12 +215,14 @@ fn match_sep_pair_ci(s: &str, a: &str, b: &str) -> bool {
     let ab = a.as_bytes();
     let bb = b.as_bytes();
     if sb.len() == ab.len() + bb.len() {
-        return sb[..ab.len()].eq_ignore_ascii_case(ab) && sb[ab.len()..].eq_ignore_ascii_case(bb);
+        return sb.get(..ab.len()).map(|p| p.eq_ignore_ascii_case(ab)).unwrap_or(false)
+            && sb.get(ab.len()..).map(|p| p.eq_ignore_ascii_case(bb)).unwrap_or(false);
     }
     if sb.len() == ab.len() + 1 + bb.len() {
         let sep = sb[ab.len()];
         if matches!(sep, b'.' | b'_' | b'-') {
-            return sb[..ab.len()].eq_ignore_ascii_case(ab) && sb[ab.len() + 1..].eq_ignore_ascii_case(bb);
+            return sb.get(..ab.len()).map(|p| p.eq_ignore_ascii_case(ab)).unwrap_or(false)
+                && sb.get(ab.len() + 1..).map(|p| p.eq_ignore_ascii_case(bb)).unwrap_or(false);
         }
     }
     false
@@ -359,7 +361,7 @@ fn parse_quoted_at(s: &str, mut idx: usize) -> Option<(String, usize)> {
             continue;
         }
         if b[idx] == q {
-            return Some((s[start..idx].to_string(), idx + 1));
+            return s.get(start..idx).map(|sub| (sub.to_string(), idx + 1));
         }
         idx += 1;
     }
@@ -382,10 +384,11 @@ fn parse_fallback_atom_at(s: &str, mut idx: usize) -> Option<(String, usize)> {
         idx += 1;
     }
     if idx > start {
-        let tok = &s[start..idx];
-        let low = tok.to_ascii_lowercase();
-        if matches!(low.as_str(), "true" | "false") || tok.bytes().all(|c| c.is_ascii_digit()) {
-            return Some((low, idx));
+        if let Some(tok) = s.get(start..idx) {
+            let low = tok.to_ascii_lowercase();
+            if matches!(low.as_str(), "true" | "false") || tok.bytes().all(|c| c.is_ascii_digit()) {
+                return Some((low, idx));
+            }
         }
     }
     None
@@ -679,9 +682,12 @@ fn scan_php_fail_open_line(
     let mut i = 0usize;
     while i < b.len() {
         if b[i] == b'$' && i + 2 < b.len() && b[i + 1] == b'_' {
-            let sub = &s[i..];
-            for pfx in ["$_ENV[", "$_SERVER[", "$_env[", "$_server["] {
-                if sub.len() > pfx.len() && sub[..pfx.len()].eq_ignore_ascii_case(pfx) {
+            for pfx in [b"$_env[".as_slice(), b"$_server[".as_slice()] {
+                if b.len() > i + pfx.len()
+                    && b.get(i..i + pfx.len())
+                        .map(|p| p.eq_ignore_ascii_case(pfx))
+                        .unwrap_or(false)
+                {
                     if let Some((ek, ak)) = parse_quoted_at(s, i + pfx.len()) {
                         let mut m = ak;
                         while m < b.len() && b[m].is_ascii_whitespace() {

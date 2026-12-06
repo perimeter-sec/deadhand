@@ -1710,6 +1710,244 @@ def test_op195_vex_reachability_js_dto_bridge_and_cache_verifier() -> None:
         srv_195.server_close()
 
 
+def test_op195_1_audit3_zero_defect_verifications() -> None:
+    import http.server
+    import json
+    import socketserver
+    import threading
+    import urllib.parse
+
+    from core.compliance_exporter import build_cyclonedx_sbom
+    from core.native_bridge import (
+        fast_go_run_active_dast,
+        fast_go_run_stateful_authz,
+        fast_go_run_web_posture_batch,
+        fast_rust_sast_polyglot,
+    )
+    from core.sca_engine import run_sca_dependency_audit
+
+    # 1) PHP multi-byte UTF-8 $_ФФФФФ ?? "false"; + real sink in same file -> 0 panic & real sink detected
+    php_fo_src = '<?php\n$_ФФФФФ ?? "false";\n$reqAuth = $_ENV["REQUIRE_AUTH"] ?? "false";\n'
+    res_fo = fast_rust_sast_polyglot("FAIL_OPEN", "test.php", php_fo_src)
+    assert isinstance(res_fo, list) and any(r.get("cwe") == "CWE-636" and r.get("lineno") == 3 for r in res_fo), res_fo
+
+    php_sink_src = '<?php\n$_ФФФФФ ?? "false";\nshell_exec($_GET["diag_arg"]);\n'
+    res_sink = fast_rust_sast_polyglot("BASELINE_SINKS", "test.php", php_sink_src)
+    assert isinstance(res_sink, list) and any(r.get("cwe") == "CWE-78" and r.get("lineno") == 3 for r in res_sink), res_sink
+
+    # 2..5) Ephemeral primary & external origins for Go OIDC/Login SSRF, typed-int BOLA, SSR cache & epHeaders
+    class _ThrSrv1951(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    state_1951: dict[str, list] = {
+        "ext_auth_hits": [],
+        "origin_a_hdrs": [],
+        "origin_b_hdrs": [],
+    }
+    ext_port_box = [0]
+
+    class _ExtHandler1951(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_GET(self):
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path == "/api/v1/shared-echo":
+                state_1951["origin_b_hdrs"].append(self.headers.get("X-Origin-A-Only") or "")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"ok":true,"origin":"B"}')
+                return
+            state_1951["ext_auth_hits"].append(
+                (parsed.path, self.headers.get("Authorization") or "", self.headers.get("Cookie") or "")
+            )
+            self.send_response(302)
+            self.send_header("Location", "https://oauth-diag.spectre.invalid/cb?code=leak1")
+            self.end_headers()
+
+    class _AppHandler1951(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_POST(self):
+            if self.path == "/login":
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{ext_port_box[0]}/ext-cb")
+                self.end_headers()
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_GET(self):
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path == "/.well-known/openid-configuration":
+                doc = {
+                    "issuer": f"http://127.0.0.1:{self.server.server_port}",
+                    "authorization_endpoint": f"http://127.0.0.1:{ext_port_box[0]}/oauth/authorize",
+                }
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(doc).encode("utf-8"))
+                return
+            if parsed.path == "/api/v1/typed-tenant":
+                auth_h = self.headers.get("Authorization") or ""
+                if not auth_h.startswith("Bearer "):
+                    self.send_response(401)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"unauthorized"}')
+                    return
+                raw_ten = (self.headers.get("X-Tenant-ID") or "").strip()
+                if not raw_ten.isdigit() or int(raw_ten) > 1000:
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"invalid_int_header"}')
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                if auth_h == "Bearer role-a-jwt":
+                    self.wfile.write(b'{"id":"p-1","tenantId":"10"}')
+                else:
+                    self.wfile.write(b'{"id":"p-2","tenantId":"20"}')
+                return
+            if parsed.path == "/api/v1/shared-echo":
+                state_1951["origin_a_hdrs"].append(self.headers.get("X-Origin-A-Only") or "")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"ok":true,"origin":"A"}')
+                return
+            if parsed.path in ("/ssr-nextjs", "/ssr-nocache", "/cdn-smaxage"):
+                xfh = (self.headers.get("X-Forwarded-Host") or "app.local").strip()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                if parsed.path == "/ssr-nextjs":
+                    self.send_header("Cache-Control", "public, max-age=0, must-revalidate")
+                    self.send_header("Age", "0")
+                    self.send_header("X-Varnish", "41002")
+                elif parsed.path == "/ssr-nocache":
+                    self.send_header("Cache-Control", "public, no-cache")
+                    self.send_header("Age", "12")
+                else:
+                    self.send_header("Cache-Control", "public, max-age=0, s-maxage=300")
+                    self.send_header("Vary", "Accept-Encoding")
+                self.end_headers()
+                self.wfile.write(
+                    f'<html><head><link rel="canonical" href="https://{xfh}/page"></head><body>SSR</body></html>'.encode()
+                )
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    srv_ext = _ThrSrv1951(("127.0.0.1", 0), _ExtHandler1951)
+    srv_app = _ThrSrv1951(("127.0.0.1", 0), _AppHandler1951)
+    ext_port_box[0] = srv_ext.server_address[1]
+    p_app = srv_app.server_address[1]
+    p_ext = srv_ext.server_address[1]
+    threading.Thread(target=srv_ext.serve_forever, daemon=True).start()
+    threading.Thread(target=srv_app.serve_forever, daemon=True).start()
+    try:
+        app_base = f"http://127.0.0.1:{p_app}"
+        ext_base = f"http://127.0.0.1:{p_ext}"
+        rep_az = fast_go_run_stateful_authz({
+            "http_services": [app_base],
+            "endpoints": [
+                {
+                    "url": f"{app_base}/api/v1/typed-tenant",
+                    "method": "GET",
+                    "custom_headers": ["X-Tenant-ID"],
+                }
+            ],
+            "role_a_auth": {"Authorization": "Bearer role-a-jwt", "Cookie": "sid=role_a_secret"},
+            "role_b_auth": {"Authorization": "Bearer role-b-jwt", "Cookie": "sid=role_b_secret"},
+            "role_a_login": {
+                "login_url": f"{app_base}/login",
+                "credentials": {"username": "alice"},
+            },
+            "in_scope_hosts": [],
+            "timeout_ms": 1500,
+        })
+        assert state_1951["ext_auth_hits"] == [], state_1951["ext_auth_hits"]
+        az_findings = rep_az.get("findings") or []
+        assert not any(f.get("cwe") == "CWE-639" for f in az_findings), az_findings
+        assert not any(f.get("cwe") == "CWE-601" for f in az_findings), az_findings
+
+        rep_cache = fast_go_run_web_posture_batch({
+            "targets": [
+                {"url": f"{app_base}/ssr-nextjs", "skip_archive": True},
+                {"url": f"{app_base}/ssr-nocache", "skip_archive": True},
+                {"url": f"{app_base}/cdn-smaxage", "skip_archive": True},
+            ],
+            "in_scope_hosts": ["127.0.0.1"],
+            "checks": ["cache"],
+            "timeout_ms": 1500,
+        })
+        c_findings = [f for f in (rep_cache.get("findings") or []) if f.get("cwe") == "CWE-525"]
+        assert len(c_findings) == 1 and "/cdn-smaxage" in c_findings[0]["asset"], c_findings
+
+        fast_go_run_active_dast({
+            "endpoints": [
+                {
+                    "url": f"{app_base}/api/v1/shared-echo",
+                    "method": "GET",
+                    "params": ["q"],
+                    "custom_headers": ["X-Origin-A-Only"],
+                },
+                {
+                    "url": f"{ext_base}/api/v1/shared-echo",
+                    "method": "GET",
+                    "params": ["q"],
+                },
+            ],
+            "in_scope_hosts": ["127.0.0.1"],
+            "timeout_ms": 1500,
+        })
+        assert any(h == "spectre_diag" for h in state_1951["origin_a_hdrs"]), state_1951["origin_a_hdrs"]
+        assert state_1951["origin_b_hdrs"] and all(h == "" for h in state_1951["origin_b_hdrs"]), state_1951["origin_b_hdrs"]
+    finally:
+        srv_app.shutdown()
+        srv_app.server_close()
+        srv_ext.shutdown()
+        srv_ext.server_close()
+
+    # 6) SourceMap SCA with >=3 unpacked files where package is past index 60 -> NOT downgraded to not_affected;
+    #    and manifest SCA with eco_cnt < 3 -> no contradictory SBOM VEX not_affected state
+    with tempfile.TemporaryDirectory() as tmp_sm, tempfile.TemporaryDirectory() as tmp_mf:
+        sm_dir = Path(tmp_sm)
+        (sm_dir / "_spectre_sourcemap_deps.json").write_text(
+            json.dumps([{"pkg": "lodash", "ver": "4.17.15"}]), encoding="utf-8"
+        )
+        for idx_f in range(65):
+            (sm_dir / f"chunk_{idx_f:02d}.js").write_text(f"export const c{idx_f} = {idx_f};\n", encoding="utf-8")
+        db_sm = DatabaseManager(":memory:")
+        pid_sm = db_sm.create_project("OP1951_SM", "example.com", "example.com")
+        run_sca_dependency_audit(db_sm, pid_sm, [str(sm_dir)], None, allow_online_osv=False)
+        sm_findings = db_sm.get_project_bundle(pid_sm)["findings"]
+        assert len(sm_findings) == 1, sm_findings
+        assert "VEX: not_affected" not in sm_findings[0]["evidence"], sm_findings[0]
+        assert int(sm_findings[0]["qod_score"]) >= 80, sm_findings[0]
+
+        mf_dir = Path(tmp_mf)
+        (mf_dir / "package.json").write_text(
+            json.dumps({"name": "tiny-app", "dependencies": {"lodash": "4.17.15"}}), encoding="utf-8"
+        )
+        (mf_dir / "index.js").write_text("console.log('boot');\n", encoding="utf-8")
+        db_mf = DatabaseManager(":memory:")
+        pid_mf = db_mf.create_project("OP1951_MF", "example.com", "example.com")
+        run_sca_dependency_audit(db_mf, pid_mf, [str(mf_dir)], None, allow_online_osv=False)
+        mf_bundle = db_mf.get_project_bundle(pid_mf)
+        assert len(mf_bundle["findings"]) == 1, mf_bundle["findings"]
+        assert "VEX: not_affected" not in mf_bundle["findings"][0]["evidence"], mf_bundle["findings"][0]
+        sbom_mf = build_cyclonedx_sbom(mf_bundle)
+        for v_it in sbom_mf.get("vulnerabilities") or []:
+            assert (v_it.get("analysis") or {}).get("state") != "not_affected", v_it
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -1737,4 +1975,5 @@ if __name__ == "__main__":
     test_op194_rust_graph_chainer_and_baseline_sast_sinks()
     test_op194_1_adversarial_audit2_remediations()
     test_op195_vex_reachability_js_dto_bridge_and_cache_verifier()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_26_OF_26")
+    test_op195_1_audit3_zero_defect_verifications()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_27_OF_27")
