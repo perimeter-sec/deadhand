@@ -143,6 +143,7 @@ func main() {
 	dispHost := flag.String("disp-host", "", "Optional display hostname for socket findings")
 	probePort := flag.Int("probe-port", 0, "Optional single port for Go socket verifier")
 	probePorts := flag.String("probe-ports", "", "Comma-separated port or logical:connect specs")
+	classifySockets := flag.String("classify-sockets", "", "JSON input path (or '-') for dynamic port-agnostic TLS/service demux & verification")
 	probeUdpPorts := flag.String("probe-udp", "", "Comma-separated UDP port or logical:connect specs")
 	socketProxyFlag := flag.String("proxy-url", "", "Optional SOCKS5 or HTTP CONNECT proxy URL for socket verifiers")
 	collectLocalLsc := flag.String("collect-local-lsc", "", "Root prefix (e.g. '/') for standalone pure-Go Linux CIS & dpkg/apk LSC collector")
@@ -370,6 +371,15 @@ func main() {
 	if *collectLocalLsc != "" {
 		snap := CollectLocalLscSnapshotGo(*collectLocalLsc)
 		b, _ := json.Marshal(snap)
+		fmt.Println(string(b))
+		return
+	}
+	if *classifySockets != "" {
+		rep, err := RunSocketDemuxBatchFromFileGo(*classifySockets)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(rep)
 		fmt.Println(string(b))
 		return
 	}

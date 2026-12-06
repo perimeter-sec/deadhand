@@ -1051,40 +1051,105 @@ def fast_cpp_lookup_favicon_mmh3(hash_val: int) -> str:
     return out_buf.value.decode("utf-8", errors="ignore") if rc == 1 else ""
 
 
+def fast_go_classify_sockets(
+    host: str,
+    disp_host: str,
+    port_specs: list[tuple[int, int]],
+    timeout_ms: int = 2400,
+    proxy_url: str = "",
+    banner_hints: dict[int, str] | None = None,
+    out_of_scope: list[str] | None = None,
+) -> dict | None:
+    if not host or not port_specs:
+        return None
+    hints = banner_hints or {}
+    ports_payload = [
+        {
+            "logical_port": int(lp),
+            "connect_port": int(cp),
+            "banner_hint": str(hints.get(int(lp)) or ""),
+        }
+        for lp, cp in port_specs
+        if int(lp) > 0
+    ]
+    if not ports_payload:
+        return {"abi": 1000, "classified_services": [], "results": []}
+    rep = _call_go_json_mode(
+        "-classify-sockets",
+        {
+            "host": str(host),
+            "disp_host": str(disp_host or host),
+            "ports": ports_payload,
+            "timeout_ms": int(timeout_ms),
+            "proxy_url": str(proxy_url or "").strip(),
+            "out_of_scope": [str(x) for x in (out_of_scope or []) if x],
+        },
+        timeout_s=float(max(10, int(timeout_ms / 1000) * 5)),
+    )
+    return rep if isinstance(rep, dict) else None
+
+
+def promote_demux_http_service_py(
+    db: Any,
+    project_id: int,
+    disp_host: str,
+    proto: str,
+    item: dict[str, Any],
+    seen_urls: set[str] | None,
+) -> None:
+    p_num = int(item.get("port") or 0)
+    http_st = int(item.get("http_status") or 0)
+    if proto != "tcp" or not hasattr(db, "upsert_http_service") or p_num <= 0 or p_num in (80, 443):
+        return
+    raw_svc = str(item.get("service") or "").strip().lower()
+    cls_svc = str(item.get("classified_service") or "").strip().lower()
+    if not (raw_svc in ("http", "https") or cls_svc in ("http", "https") or http_st in (200, 201, 204, 401, 403, 405)):
+        return
+    if http_st in (301, 302, 303, 307, 308) or (http_st == 400 and raw_svc not in ("http", "https")):
+        return
+    use_tls = bool(item.get("use_tls")) or str(item.get("transport") or "").lower() == "tls" or "https" in (raw_svc, cls_svc)
+    h_str = (disp_host or "").strip()
+    fmt_h = f"[{h_str}]" if (":" in h_str and not h_str.startswith("[")) else h_str
+    cand_u = f"{'https' if use_tls else 'http'}://{fmt_h}:{p_num}"
+    seen_set = seen_urls if seen_urls is not None else set()
+    if cand_u.lower() in seen_set or f"{cand_u.lower()}/" in seen_set:
+        return
+    seen_set.add(cand_u.lower())
+    srv_h = str(item.get("http_server") or "").strip()
+    sub_s = str(item.get("sub_service") or "").strip()
+    db.upsert_http_service(
+        project_id,
+        cand_u,
+        http_st if http_st > 0 else 200,
+        title=str(item.get("http_title") or "")[:150],
+        server=srv_h,
+        tech_stack=[t for t in (srv_h, sub_s) if t] or ["Custom-Port-Web"],
+        content_length=int(item.get("http_content_length") or 0),
+        tls_info=dict(item.get("tls_info") or {}),
+        priority_score=85,
+        source="socket_demux_web",
+    )
+
+
 def fast_go_probe_sockets(
     host: str,
     disp_host: str,
     port_specs: list[tuple[int, int]],
     timeout_ms: int = 2400,
     proxy_url: str = "",
+    banner_hints: dict[int, str] | None = None,
 ) -> list[dict] | None:
-    import json as _json
-    gobin = get_go_indexer_bin()
-    if gobin is None or not host or not port_specs:
-        return None
-    spec_str = ",".join(f"{lp}:{cp}" if lp != cp else str(lp) for lp, cp in port_specs)
-    cmd = [
-        str(gobin),
-        "-probe-host", str(host),
-        "-disp-host", str(disp_host or host),
-        "-probe-ports", spec_str,
-        "-timeout-ms", str(int(timeout_ms)),
-    ]
-    if proxy_url and str(proxy_url).strip():
-        cmd.extend(["-proxy-url", str(proxy_url).strip()])
-    try:
-        proc = _run_isolated_subproc(
-            cmd,
-            text_mode=True,
-            timeout=float(max(8, int(timeout_ms / 1000) * 4)),
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            parsed = _json.loads(proc.stdout.strip())
-            return parsed if isinstance(parsed, list) else []
-        if proc.returncode == 0:
-            return []
-    except Exception:
-        return None
+    rep = fast_go_classify_sockets(
+        host,
+        disp_host,
+        port_specs,
+        timeout_ms=timeout_ms,
+        proxy_url=proxy_url,
+        banner_hints=banner_hints,
+    )
+    if isinstance(rep, dict):
+        res_list = rep.get("results")
+        return res_list if isinstance(res_list, list) else []
     return None
 
 

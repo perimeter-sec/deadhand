@@ -1448,6 +1448,35 @@ class ReconSuperAgent:
                         live_ports_by_ip.setdefault(str(pk_h), set()).add(pnum)
         return raw_domains, dom_ip_map, open_ports_by_ip, live_ports_by_ip, cdn_by_dom, has_active_sweep
 
+    def _load_port_service_hints(self, project_id: int) -> tuple[dict[tuple[str, int], tuple[str, str]], dict[str, set[int]]]:
+        port_meta_map: dict[tuple[str, int], tuple[str, str]] = {}
+        dyn_web_by_host: dict[str, set[int]] = {}
+        web_svc_tokens = (
+            "http", "https", "ssl", "tls", "web", "proxy", "wsman", "traefik",
+            "elasticsearch", "kibana", "prometheus", "consul", "vault", "docker",
+            "kube", "etcd", "influx", "clickhouse", "couchdb", "rabbitmq",
+        )
+        for pt_row in self.db.get_project_bundle(project_id).get("ports", []):
+            if str(pt_row.get("protocol") or "tcp").lower() != "tcp":
+                continue
+            p_i = int(pt_row.get("port") or 0)
+            if p_i <= 0:
+                continue
+            svc_i = str(pt_row.get("service") or "").strip().lower()
+            bnr_i = str(pt_row.get("banner") or "").strip()
+            is_dyn_web = any(tok in svc_i for tok in web_svc_tokens) or ("HTTP/" in bnr_i)
+            for hk_raw in (pt_row.get("ip"), pt_row.get("host")):
+                hk = str(hk_raw or "").strip().lower()
+                if hk:
+                    prev_s, prev_b = port_meta_map.get((hk, p_i), ("", ""))
+                    port_meta_map[(hk, p_i)] = (
+                        svc_i if svc_i not in ("", "tcp-open", "shodan-port") else prev_s,
+                        bnr_i or prev_b,
+                    )
+                    if is_dyn_web and str(pt_row.get("source") or "").lower() != "shodan_internetdb":
+                        dyn_web_by_host.setdefault(hk, set()).add(p_i)
+        return port_meta_map, dyn_web_by_host
+
     def run_full_recon(self, project_id: int, selected_tools: list[str] | None, log_fn, recon_mode: str = "full", progress_fn=None):
         def _prog(frac: float, text: str):
             if progress_fn:
@@ -1705,7 +1734,15 @@ class ReconSuperAgent:
                             self._host_to_ip[dm_k.lower()] = dm_ip
                             register_virtual_host_ip(dm_k, dm_ip)
 
-                web_port_candidates = {80, 443, 3000, 5000, 8000, 8008, 8080, 8443, 8888, 9000, 9443, 10000}
+                alt_web_ports_static = {
+                    3000, 4443, 5000, 5001, 5601, 7001, 7443, 8000, 8006, 8008, 8080, 8081,
+                    8086, 8088, 8161, 8200, 8443, 8444, 8500, 8834, 8888, 8983, 9000, 9090,
+                    9091, 9200, 9443, 10000, 10250, 10443, 15672, 18080,
+                }
+                web_port_candidates = {80, 443} | alt_web_ports_static
+                stored_prof_cur = str(proj.get("scan_profile") or "").strip().lower()
+                alt_port_cap = 32 if stored_prof_cur == "enterprise_deep" else 12
+                port_meta_map, dyn_web_by_host = self._load_port_service_hints(project_id)
 
                 def _build_host_candidates(dom_item: str) -> tuple[str, bool, set[int], list[tuple[str, str, int]]] | None:
                     dip = dom_ip_map.get(dom_item, "")
@@ -1713,13 +1750,14 @@ class ReconSuperAgent:
                     is_hv_dom = _dom_priority(dom_item) >= 90
                     live_pts = live_ports_by_ip.get(dip, set()) | live_ports_by_ip.get(dom_item, set())
                     known_pts = open_ports_by_ip.get(dip, set()) | open_ports_by_ip.get(dom_item, set()) | live_pts
+                    dyn_pts = dyn_web_by_host.get(dip.lower(), set()) | dyn_web_by_host.get(dom_item.lower(), set())
                     if (
                         has_active_sweep
                         and not has_proxy_recon
                         and dip
                         and dom_item != primary_host
                         and not cdn_by_dom.get(dom_item)
-                        and not (live_pts & web_port_candidates)
+                        and not (live_pts & (web_port_candidates | dyn_pts))
                     ):
                         dead_ck = (dip, "no_live_web_port")
                         with self._cache_lock:
@@ -1741,11 +1779,26 @@ class ReconSuperAgent:
                         std_p = 443 if sch == "https" else 80
                         if not (dom_item == primary_host and explicit_port == std_p):
                             cand_urls.append((sch, f"{sch}://{url_host}", std_p))
-                    for p_alt in sorted(known_pts & {3000, 5000, 8000, 8008, 8080, 8443, 8888, 9000, 9443, 10000})[:2]:
-                        if p_alt != explicit_port:
-                            alt_sch = "https" if p_alt in (8443, 9443) else "http"
+                    raw_alt_set = ((known_pts & alt_web_ports_static) | dyn_pts) - {80, 443}
+                    sorted_alt_pts = sorted(
+                        raw_alt_set,
+                        key=lambda p_x: (0 if p_x in dyn_pts else (1 if p_x in live_pts else 2), p_x),
+                    )[:alt_port_cap]
+                    for p_alt in sorted_alt_pts:
+                        if dom_item == primary_host and p_alt == explicit_port:
+                            continue
+                        svc_h, bnr_h = (
+                            port_meta_map.get((dom_item.lower(), p_alt))
+                            or port_meta_map.get((dip.lower(), p_alt))
+                            or ("", "")
+                        )
+                        if svc_h == "http" or ("HTTP/" in bnr_h and "https" not in svc_h and "ssl" not in svc_h and "tls" not in svc_h):
+                            alt_schemes = ("http", "https")
+                        else:
+                            alt_schemes = ("https", "http")
+                        for alt_sch in alt_schemes:
                             cand_urls.append((alt_sch, f"{alt_sch}://{url_host}:{p_alt}", int(p_alt)))
-                    return dip, is_hv_dom, live_pts, cand_urls
+                    return dip, is_hv_dom, live_pts | dyn_pts, cand_urls
 
                 def _fast_probe_host(dom_item: str):
                     if project_id in self.abort_flags:
@@ -1755,7 +1808,11 @@ class ReconSuperAgent:
                         return
                     dip, is_hv_dom, live_pts, cand_urls = built
                     responded_ports: set[int] = set()
+                    std_web_done = False
                     for sch, u_cand, p_cand in cand_urls:
+                        is_std_p = p_cand in (80, 443)
+                        if is_std_p and std_web_done:
+                            continue
                         if p_cand in responded_ports:
                             continue
                         h_body = self._stage3_http_probe(
@@ -1764,14 +1821,17 @@ class ReconSuperAgent:
                             domain_ip=dip, is_hv_host=is_hv_dom, known_port_live=(p_cand in live_pts),
                         )
                         last_st = int(getattr(self._probe_tls, "last_status", 0) or 0)
-                        if last_st > 0:
+                        if last_st > 0 and not (sch == "http" and last_st == 400):
                             responded_ports.add(p_cand)
                         if h_body:
                             with probe_results_lock:
-                                probe_results[dom_item] = (u_cand, h_body)
-                            break
+                                if dom_item not in probe_results:
+                                    probe_results[dom_item] = (u_cand, h_body)
+                            if is_std_p:
+                                std_web_done = True
+                            continue
                         if sch == "https" and p_cand == 443 and last_st in (200, 201, 204, 301, 302, 303, 307, 308, 401, 403):
-                            break
+                            std_web_done = True
 
                 # Prioritize IP diversity so 500 wildcard subdomains on 1 IP never starve distinct hosts
                 batch_to_probe: list[str] = []
@@ -2078,7 +2138,22 @@ class ReconSuperAgent:
                 cand_single_urls.append(f"{s_c}://{url_host}:{explicit_port}")
         for s_std in ("https", "http"):
             cand_single_urls.append(f"{s_std}://{url_host}")
-        dedup_single_urls = list(dict.fromkeys(cand_single_urls))
+        th_ip_s = self._host_to_ip.get(target_host.lower(), "")
+        for pt_s in self.db.get_project_bundle(project_id).get("ports", []):
+            if str(pt_s.get("protocol") or "tcp").lower() != "tcp" or str(pt_s.get("source") or "").lower() == "shodan_internetdb":
+                continue
+            ps_h = str(pt_s.get("host") or "").strip().lower()
+            ps_ip = str(pt_s.get("ip") or "").strip()
+            ps_num = int(pt_s.get("port") or 0)
+            if ps_num in (0, 80, 443) or ps_num == explicit_port:
+                continue
+            if ps_h == target_host.lower() or (th_ip_s and ps_ip == th_ip_s):
+                ps_svc = str(pt_s.get("service") or "").lower()
+                ps_bnr = str(pt_s.get("banner") or "")
+                if ps_num in {3000, 5000, 5601, 8000, 8006, 8008, 8080, 8081, 8086, 8088, 8161, 8443, 8444, 8834, 8888, 8983, 9000, 9090, 9091, 9443, 10000, 10250, 15672, 18080} or any(k in ps_svc for k in ("http", "https", "ssl", "tls", "web", "proxy")) or "HTTP/" in ps_bnr:
+                    for s_alt in (("http", "https") if ps_svc == "http" else ("https", "http")):
+                        cand_single_urls.append(f"{s_alt}://{url_host}:{ps_num}")
+        dedup_single_urls = list(dict.fromkeys(cand_single_urls))[:32]
         single_hit: tuple[str, str] | None = None
         if dedup_single_urls and is_native_eligible_session(self.session) and get_go_indexer_bin() is not None:
             from agents import recon_stage36_native

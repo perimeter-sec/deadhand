@@ -24,8 +24,9 @@ import (
 var socketProxyUrlGo string
 
 type SocketProbeSpec struct {
-	LogicalPort int
-	ConnectPort int
+	LogicalPort int    `json:"logical_port"`
+	ConnectPort int    `json:"connect_port"`
+	BannerHint  string `json:"banner_hint,omitempty"`
 }
 
 func dedupSocketProbeSpecsGo(specs []SocketProbeSpec) []SocketProbeSpec {
@@ -44,30 +45,39 @@ func dedupSocketProbeSpecsGo(specs []SocketProbeSpec) []SocketProbeSpec {
 			continue
 		}
 		seen[k] = true
-		out = append(out, SocketProbeSpec{LogicalPort: sp.LogicalPort, ConnectPort: cp})
+		out = append(out, SocketProbeSpec{LogicalPort: sp.LogicalPort, ConnectPort: cp, BannerHint: sp.BannerHint})
 	}
 	return out
 }
 
 type SocketProbeResult struct {
-	Host        string  `json:"host"`
-	Port        int     `json:"port"`
-	Service     string  `json:"service"`
-	Version     string  `json:"version"`
-	Banner      string  `json:"banner"`
-	HasFinding  bool    `json:"has_finding"`
-	Title       string  `json:"title,omitempty"`
-	Category    string  `json:"category,omitempty"`
-	Severity    string  `json:"severity,omitempty"`
-	CVSS        float64 `json:"cvss,omitempty"`
-	Vector      string  `json:"vector,omitempty"`
-	CWE         string  `json:"cwe,omitempty"`
-	OWASP       string  `json:"owasp,omitempty"`
-	Asset       string  `json:"asset,omitempty"`
-	Evidence    string  `json:"evidence,omitempty"`
-	Description string  `json:"description,omitempty"`
-	Remediation string  `json:"remediation,omitempty"`
-	Confidence  int     `json:"confidence,omitempty"`
+	Host              string            `json:"host"`
+	Port              int               `json:"port"`
+	Service           string            `json:"service"`
+	SubService        string            `json:"sub_service,omitempty"`
+	ClassifiedService string            `json:"classified_service,omitempty"`
+	Transport         string            `json:"transport,omitempty"`
+	UseTLS            bool              `json:"use_tls,omitempty"`
+	TLSInfo           map[string]string `json:"tls_info,omitempty"`
+	Version           string            `json:"version"`
+	Banner            string            `json:"banner"`
+	HttpStatus        int               `json:"http_status,omitempty"`
+	HttpTitle         string            `json:"http_title,omitempty"`
+	HttpServer        string            `json:"http_server,omitempty"`
+	HttpContentLen    int               `json:"http_content_length,omitempty"`
+	HasFinding        bool              `json:"has_finding"`
+	Title             string            `json:"title,omitempty"`
+	Category          string            `json:"category,omitempty"`
+	Severity          string            `json:"severity,omitempty"`
+	CVSS              float64           `json:"cvss,omitempty"`
+	Vector            string            `json:"vector,omitempty"`
+	CWE               string            `json:"cwe,omitempty"`
+	OWASP             string            `json:"owasp,omitempty"`
+	Asset             string            `json:"asset,omitempty"`
+	Evidence          string            `json:"evidence,omitempty"`
+	Description       string            `json:"description,omitempty"`
+	Remediation       string            `json:"remediation,omitempty"`
+	Confidence        int               `json:"confidence,omitempty"`
 }
 
 var SupportedSocketPorts = []int{
@@ -122,6 +132,9 @@ func dialRawOrProxyTcpGo(addr string, dur time.Duration) (net.Conn, error) {
 }
 
 func dialExplicitOrGlobalProxyTcpGo(addr string, proxyOverride string, dur time.Duration) (net.Conn, error) {
+	if tHostChk, _, sErr := net.SplitHostPort(addr); sErr == nil && isCloudMetadataAddrGo(tHostChk) {
+		return nil, errors.New("cloud metadata target blocked")
+	}
 	pRaw := strings.TrimSpace(proxyOverride)
 	if pRaw == "" {
 		pRaw = strings.TrimSpace(socketProxyUrlGo)
@@ -289,7 +302,10 @@ func dialExplicitOrGlobalProxyTcpGo(addr string, proxyOverride string, dur time.
 	return nil, errors.New("unsupported socket proxy scheme")
 }
 
-func dialSocketSniGo(host string, dispHost string, port int, timeoutMs int, useTLS bool) (net.Conn, error) {
+func dialSocketTargetGo(host string, dispHost string, port int, timeoutMs int, useTLS bool) (net.Conn, error) {
+	if isCloudMetadataAddrGo(host) || isCloudMetadataAddrGo(dispHost) {
+		return nil, errors.New("cloud metadata target blocked")
+	}
 	dur := time.Duration(timeoutMs) * time.Millisecond
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	rawConn, err := dialRawOrProxyTcpGo(addr, dur)
@@ -308,6 +324,10 @@ func dialSocketSniGo(host string, dispHost string, port int, timeoutMs int, useT
 		return tlsConn, nil
 	}
 	return rawConn, nil
+}
+
+func dialSocketSniGo(host string, dispHost string, port int, timeoutMs int, useTLS bool) (net.Conn, error) {
+	return dialSocketTargetGo(host, dispHost, port, timeoutMs, useTLS)
 }
 
 func dialSocketGo(host string, port int, timeoutMs int, useTLS bool) (net.Conn, error) {
@@ -512,74 +532,104 @@ func makeFindingGo(host string, port int, svc, ver, banner, title, cat, sev stri
 	}
 }
 
-func probeDbMailSshLdapGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
+func verifyRedisSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
 	ap := fmt.Sprintf("%s:%d", disp, port)
-	switch port {
-	case 6379, 6380:
-		raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("PING\r\n"), []byte("INFO server\r\n")}, tms, false, port == 6380)
-		if err == nil && (bytes.Contains(raw, []byte("+PONG")) || bytes.Contains(raw, []byte("redis_version:"))) {
-			ver := "Redis"
-			if m := reRedisVer.FindStringSubmatch(string(raw)); len(m) > 1 {
-				ver = "Redis " + m[1]
-			}
-			return makeFindingGo(disp, port, "redis", ver, truncStrGo(string(raw), 200),
-				fmt.Sprintf("[CONFIRMED] Unauthenticated Backend Data Store Access (Redis on %s)", ap),
-				"Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-				"CWE-306", "A05:2021 - Security Misconfiguration", ap, "Direct PING/INFO succeeded ("+ver+")",
-				"Redis xizmati parolsiz tashqi tarmoqdan buyruqlarni qabul qilmoqda.",
-				"redis.conf ichida `bind 127.0.0.1` va kuchli `requirepass` / ACL o'rnating.", 99)
+	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("PING\r\n"), []byte("INFO server\r\n")}, tms, false, useTLS)
+	if err != nil {
+		return nil
+	}
+	if bytes.Contains(raw, []byte("+PONG")) || bytes.Contains(raw, []byte("redis_version:")) {
+		ver := "Redis"
+		if m := reRedisVer.FindStringSubmatch(string(raw)); len(m) > 1 {
+			ver = "Redis " + m[1]
 		}
-	case 11211:
-		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{[]byte("stats\r\n"), []byte("quit\r\n")}, tms, false, false)
-		if err == nil && (bytes.Contains(raw, []byte("STAT pid")) || bytes.Contains(raw, []byte("STAT version"))) {
-			ver := "Memcached"
-			if m := reMemcVer.FindStringSubmatch(string(raw)); len(m) > 1 {
-				ver = "Memcached " + m[1]
-			}
-			return makeFindingGo(disp, 11211, "memcached", ver, truncStrGo(string(raw), 200),
-				fmt.Sprintf("[CONFIRMED] Unauthenticated Backend Data Store Access (Memcached on %s)", ap),
-				"Database / Cache Exposure", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-				"CWE-306", "A05:2021 - Security Misconfiguration", ap, "Direct TCP stats succeeded ("+ver+")",
-				"Memcached kesh serveri autentifikatsiyasiz tashqi tarmoqqa ochiq qoldirilgan.",
-				"Memcached xizmatini `-l 127.0.0.1` ga bog'lang va SASL autentifikatsiyasini yoqing.", 99)
+		ev := "Direct PING/INFO succeeded (" + ver + ")"
+		if useTLS {
+			ev = "TLS PING/INFO succeeded (" + ver + ")"
 		}
-	case 22, 1022:
-		conn, err := dialSocketGo(host, cp, tms, false)
-		if err != nil {
-			return nil
+		res := makeFindingGo(disp, port, "redis", ver, truncStrGo(string(raw), 200),
+			fmt.Sprintf("[CONFIRMED] Unauthenticated Backend Data Store Access (Redis on %s)", ap),
+			"Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+			"CWE-306", "A05:2021 - Security Misconfiguration", ap, ev,
+			"Redis xizmati parolsiz tashqi tarmoqdan buyruqlarni qabul qilmoqda.",
+			"redis.conf ichida `bind 127.0.0.1` va kuchli `requirepass` / ACL o'rnating.", 99)
+		res.UseTLS = useTLS
+		return res
+	}
+	if bytes.HasPrefix(raw, []byte("-NOAUTH")) || bytes.Contains(raw, []byte("-ERR operation not permitted")) {
+		return &SocketProbeResult{Host: disp, Port: port, Service: "redis", Version: "Redis (Auth Required)", Banner: truncStrGo(string(raw), 120), UseTLS: useTLS}
+	}
+	return nil
+}
+
+func verifyMemcachedSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("stats\r\n"), []byte("quit\r\n")}, tms, false, useTLS)
+	if err == nil && (bytes.Contains(raw, []byte("STAT pid")) || bytes.Contains(raw, []byte("STAT version"))) {
+		ver := "Memcached"
+		if m := reMemcVer.FindStringSubmatch(string(raw)); len(m) > 1 {
+			ver = "Memcached " + m[1]
 		}
-		var buf bytes.Buffer
-		tmp := make([]byte, 4096)
-		if n, _ := conn.Read(tmp); n > 0 {
+		res := makeFindingGo(disp, port, "memcached", ver, truncStrGo(string(raw), 200),
+			fmt.Sprintf("[CONFIRMED] Unauthenticated Backend Data Store Access (Memcached on %s)", ap),
+			"Database / Cache Exposure", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+			"CWE-306", "A05:2021 - Security Misconfiguration", ap, "Direct TCP stats succeeded ("+ver+")",
+			"Memcached kesh serveri autentifikatsiyasiz tashqi tarmoqqa ochiq qoldirilgan.",
+			"Memcached xizmatini `-l 127.0.0.1` ga bog'lang va SASL autentifikatsiyasini yoqing.", 99)
+		res.UseTLS = useTLS
+		return res
+	}
+	return nil
+}
+
+func verifySshSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	conn, err := dialSocketTargetGo(host, disp, cp, tms, false)
+	if err != nil {
+		return nil
+	}
+	var buf bytes.Buffer
+	tmp := make([]byte, 4096)
+	if n, _ := conn.Read(tmp); n > 0 {
+		buf.Write(tmp[:n])
+	}
+	_, _ = conn.Write([]byte("SSH-2.0-SPECTRE_Audit_9.5\r\n"))
+	for i := 0; i < 3; i++ {
+		n, rerr := conn.Read(tmp)
+		if n > 0 {
 			buf.Write(tmp[:n])
-		}
-		_, _ = conn.Write([]byte("SSH-2.0-SPECTRE_Audit_9.5\r\n"))
-		for i := 0; i < 3; i++ {
-			n, rerr := conn.Read(tmp)
-			if n > 0 {
-				buf.Write(tmp[:n])
-				if buf.Len() >= 512 && len(parseSSHKexInitGo(buf.Bytes())) > 0 {
-					break
-				}
-			}
-			if rerr != nil {
+			if buf.Len() >= 512 && len(parseSSHKexInitGo(buf.Bytes())) > 0 {
 				break
 			}
 		}
-		_ = conn.Close()
-		if buf.Len() == 0 {
-			return nil
+		if rerr != nil {
+			break
 		}
-		bn := truncStrGo(strings.Split(buf.String(), "\n")[0], 90)
-		if weak := parseSSHKexInitGo(buf.Bytes()); len(weak) > 0 {
-			return makeFindingGo(disp, port, "ssh", bn, bn,
-				fmt.Sprintf("[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm (%s)", ap),
-				"Cryptographic Failure", "Medium", 5.9, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
-				"CWE-327", "A02:2021 - Cryptographic Failures", ap, "Weak KEXINIT: "+strings.Join(weak, ", "),
-				"SSH serveri RFC 4253 KEXINIT almashinuvida eskirgan SHA-1/CBC/RC4/MD5 algoritmlarini taklif qilmoqda.",
-				"sshd_config ichida faqat Curve25519/ECDH KEX va ChaCha20-Poly1305 / AES-GCM shifrlarini qoldiring.", 95)
-		}
-		return &SocketProbeResult{Host: disp, Port: port, Service: "ssh", Version: bn, Banner: bn}
+	}
+	_ = conn.Close()
+	if buf.Len() == 0 || !bytes.HasPrefix(bytes.TrimSpace(buf.Bytes()), []byte("SSH-")) {
+		return nil
+	}
+	bn := truncStrGo(strings.Split(buf.String(), "\n")[0], 90)
+	if weak := parseSSHKexInitGo(buf.Bytes()); len(weak) > 0 {
+		return makeFindingGo(disp, port, "ssh", bn, bn,
+			fmt.Sprintf("[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm (%s)", ap),
+			"Cryptographic Failure", "Medium", 5.9, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
+			"CWE-327", "A02:2021 - Cryptographic Failures", ap, "Weak KEXINIT: "+strings.Join(weak, ", "),
+			"SSH serveri RFC 4253 KEXINIT almashinuvida eskirgan SHA-1/CBC/RC4/MD5 algoritmlarini taklif qilmoqda.",
+			"sshd_config ichida faqat Curve25519/ECDH KEX va ChaCha20-Poly1305 / AES-GCM shifrlarini qoldiring.", 95)
+	}
+	return &SocketProbeResult{Host: disp, Port: port, Service: "ssh", Version: bn, Banner: bn}
+}
+
+func probeDbMailSshLdapGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
+	switch port {
+	case 6379, 6380:
+		return verifyRedisSocketGo(host, disp, port, cp, tms, port == 6380)
+	case 11211:
+		return verifyMemcachedSocketGo(host, disp, port, cp, tms, false)
+	case 22, 1022:
+		return verifySshSocketGo(host, disp, port, cp, tms)
 	}
 	return probeMailLdapSqlGo(host, disp, port, cp, tms)
 }

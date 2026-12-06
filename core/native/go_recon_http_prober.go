@@ -1181,8 +1181,13 @@ func RunReconHttpProbeBatchGo(req *ReconHttpBatchReqGo) (*ReconHttpBatchReportGo
 			hItem := &req.Hosts[i]
 			acc := &accs[i]
 			respondedPorts := make(map[int]bool)
+			stdWebDone := false
 			for cIdx := range hItem.Candidates {
 				cand := &hItem.Candidates[cIdx]
+				isStdPort := cand.Port == 80 || cand.Port == 443
+				if isStdPort && stdWebDone {
+					continue
+				}
 				if cand.Port > 0 && respondedPorts[cand.Port] {
 					continue
 				}
@@ -1192,7 +1197,9 @@ func RunReconHttpProbeBatchGo(req *ReconHttpBatchReqGo) (*ReconHttpBatchReportGo
 				)
 				if st > 0 {
 					acc.lastStatus = st
-					if cand.Port > 0 {
+					isHttpToHttps400 := strings.EqualFold(cand.Scheme, "http") && st == 400 &&
+						len(acc.services) > 0 && strings.Contains(strings.ToLower(acc.services[len(acc.services)-1].Body), "https port")
+					if cand.Port > 0 && !isHttpToHttps400 {
 						respondedPorts[cand.Port] = true
 					}
 				}
@@ -1205,13 +1212,18 @@ func RunReconHttpProbeBatchGo(req *ReconHttpBatchReqGo) (*ReconHttpBatchReportGo
 					if cPath == "" {
 						hit.Body = htmlBody
 					}
-					acc.liveHit = &hit
-					break
+					if acc.liveHit == nil {
+						acc.liveHit = &hit
+					}
+					if isStdPort {
+						stdWebDone = true
+					}
+					continue
 				}
 				if strings.EqualFold(cand.Scheme, "https") && cand.Port == 443 {
 					switch st {
 					case 200, 201, 204, 301, 302, 303, 307, 308, 401, 403:
-						return
+						stdWebDone = true
 					}
 				}
 			}

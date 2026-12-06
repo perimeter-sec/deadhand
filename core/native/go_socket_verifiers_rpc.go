@@ -12,67 +12,142 @@ import (
 	"time"
 )
 
+func verifyMqttSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("\x10\x10\x00\x04MQTT\x04\x02\x00\x1e\x00\x04spct")}, tms, false, useTLS)
+	if err == nil && len(raw) >= 4 && raw[0] == 0x20 && raw[1] == 0x02 {
+		svc := "mqtt"
+		if useTLS {
+			svc = "mqtts"
+		}
+		if raw[3] == 0x00 {
+			res := makeFindingGo(disp, port, svc, "MQTT v3.1.1", "CONNACK rc=0",
+				fmt.Sprintf("[CONFIRMED] Unauthenticated MQTT Message Broker Access (%s)", ap),
+				"Message Broker Exposure", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
+				"CWE-306", "A05:2021 - Security Misconfiguration", ap, "MQTT v3.1.1 CONNACK returnCode=0x00",
+				"MQTT broker parolsiz anonim ulanishga ruxsat bermoqda.",
+				"Mosquitto/EMQX da `allow_anonymous false` va TLS + ACL yoqing.", 99)
+			res.UseTLS = useTLS
+			return res
+		}
+		return &SocketProbeResult{Host: disp, Port: port, Service: svc, Version: "MQTT v3.1.1", Banner: fmt.Sprintf("CONNACK rc=%d", raw[3]), UseTLS: useTLS}
+	}
+	return nil
+}
+
+func verifyZookeeperSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("envi")}, tms, false, useTLS)
+	if err == nil && (bytes.Contains(raw, []byte("Environment:")) || bytes.Contains(raw, []byte("zookeeper.version="))) {
+		zv := "Apache ZooKeeper"
+		if m := reZkVer.FindStringSubmatch(string(raw)); len(m) > 1 {
+			zv = "Apache ZooKeeper " + m[1]
+		}
+		res := makeFindingGo(disp, port, "zookeeper", zv, truncStrGo(string(raw), 160),
+			fmt.Sprintf("[CONFIRMED] Unauthenticated ZooKeeper Cluster Environment Exposure (%s)", ap),
+			"Cluster Coordination Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+			"CWE-306", "A05:2021 - Security Misconfiguration", ap, "ZooKeeper 'envi' succeeded: "+zv,
+			"ZooKeeper 4lw buyrug'i autentifikatsiyasiz muhit ma'lumotlarini oshkor qilmoqda.",
+			"`4lw.commands.whitelist` ni cheklang va SASL ACL o'rnating.", 99)
+		res.UseTLS = useTLS
+		return res
+	}
+	return nil
+}
+
+func verifyNatsSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	raw, err := tcpExchangeMultiSniGo(host, disp, cp, nil, tms, true, useTLS)
+	if err == nil && bytes.HasPrefix(raw, []byte("INFO {")) {
+		ln := strings.Split(string(raw)[5:], "\n")[0]
+		var obj map[string]any
+		if json.Unmarshal([]byte(ln), &obj) == nil {
+			nv, _ := obj["version"].(string)
+			if ar, ok := obj["auth_required"].(bool); ok && !ar {
+				res := makeFindingGo(disp, port, "nats", "nats-server "+nv, truncStrGo(string(raw), 140),
+					fmt.Sprintf("[CONFIRMED] Unauthenticated NATS Messaging Bus (%s)", ap),
+					"Message Broker Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+					"CWE-306", "A05:2021 - Security Misconfiguration", ap, "NATS INFO auth_required=false",
+					"NATS xabar almashish shinasida autentifikatsiya o'chirilgan.",
+					"NATS konfiguratsiyasida NKey/JWT yoki token autentifikatsiyani yoqing.", 99)
+				res.UseTLS = useTLS
+				return res
+			}
+			return &SocketProbeResult{Host: disp, Port: port, Service: "nats", Version: "nats-server " + nv, Banner: truncStrGo(string(raw), 140), UseTLS: useTLS}
+		}
+	}
+	return nil
+}
+
+func verifyRdpSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	req := []byte("\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00")
+	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{req}, tms, false, false)
+	if err == nil && len(raw) >= 11 && raw[0] == 0x03 && raw[5] == 0xD0 {
+		nlaOff := len(raw) == 11 || (len(raw) >= 19 && raw[11] == 0x02 && binary.LittleEndian.Uint32(raw[15:19]) == 0)
+		if nlaOff {
+			return makeFindingGo(disp, port, "ms-wbt-server", "RDP (NLA Disabled)", "X.224 CC NLA=0",
+				fmt.Sprintf("[CONFIRMED] RDP Exposed Without Network Level Authentication (%s)", ap),
+				"Remote Management Exposure", "High", 8.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+				"CWE-287", "A07:2021 - Identification and Authentication Failures", ap, "X.224 Connection Confirm PROTOCOL_RDP (0x00)",
+				"RDP xizmati Network Level Authentication (CredSSP/NLA) talabisiz ochiq.",
+				"CredSSP / NLA rejimini majburiy qiling va RDP portini VPN ortiga oling.", 95)
+		}
+		return &SocketProbeResult{Host: disp, Port: port, Service: "ms-wbt-server", Version: "RDP (NLA/TLS)", Banner: "X.224 CC NLA"}
+	}
+	return nil
+}
+
+func verifyJdwpSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("JDWP-Handshake")}, tms, false, false)
+	if err == nil && bytes.HasPrefix(raw, []byte("JDWP-Handshake")) {
+		return makeFindingGo(disp, port, "jdwp", "Java Debug Wire Protocol", "JDWP-Handshake",
+			fmt.Sprintf("[CONFIRMED] Exposed Java Debug Wire Protocol Debugger (%s)", ap),
+			"Remote Code / Debug Exposure", "Critical", 9.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+			"CWE-489", "A05:2021 - Security Misconfiguration", ap, fmt.Sprintf("TCP %d echoed JDWP-Handshake", port),
+			"JVM jarayonida autentifikatsiyasiz masofaviy JDWP debagger porti ochiq qoldirilgan.",
+			"`-agentlib:jdwp` bayrog'ini olib tashlang yoki `127.0.0.1` ga bog'lang.", 99)
+	}
+	return nil
+}
+
+func verifyActivemqSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	raw, err := tcpExchangeMultiSniGo(host, disp, cp, nil, tms, true, false)
+	if err == nil && bytes.Contains(raw, []byte("ActiveMQ")) {
+		av := "OpenWire"
+		if m := reAmqVer.FindSubmatch(raw); len(m) > 1 {
+			av = string(m[1])
+		}
+		return makeFindingGo(disp, port, "activemq", "Apache ActiveMQ "+av, "ActiveMQ "+av,
+			fmt.Sprintf("[CONFIRMED] Exposed Apache ActiveMQ OpenWire Broker (%s)", ap),
+			"Message Broker Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+			"CWE-306", "A05:2021 - Security Misconfiguration", ap, fmt.Sprintf("TCP %d OpenWire ActiveMQ %s", port, av),
+			"Apache ActiveMQ OpenWire transport porti tashqi tarmoqqa ochiq qoldirilgan.",
+			"`activemq.xml` da JAAS autentifikatsiyasini yoqing va 5.18.3+ ga yangilang.", 99)
+	}
+	return nil
+}
+
 func probeBrokersAndRpcGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
 	ap := fmt.Sprintf("%s:%d", disp, port)
 	switch port {
 	case 1883, 8883:
-		raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("\x10\x10\x00\x04MQTT\x04\x02\x00\x1e\x00\x04spct")}, tms, false, port == 8883)
-		if err == nil && len(raw) >= 4 && raw[0] == 0x20 && raw[1] == 0x02 {
-			svc := "mqtt"
-			if port == 8883 {
-				svc = "mqtts"
-			}
-			if raw[3] == 0x00 {
-				return makeFindingGo(disp, port, svc, "MQTT v3.1.1", "CONNACK rc=0",
-					fmt.Sprintf("[CONFIRMED] Unauthenticated MQTT Message Broker Access (%s)", ap),
-					"Message Broker Exposure", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
-					"CWE-306", "A05:2021 - Security Misconfiguration", ap, "MQTT v3.1.1 CONNACK returnCode=0x00",
-					"MQTT broker parolsiz anonim ulanishga ruxsat bermoqda.",
-					"Mosquitto/EMQX da `allow_anonymous false` va TLS + ACL yoqing.", 99)
-			}
-			return &SocketProbeResult{Host: disp, Port: port, Service: svc, Version: "MQTT v3.1.1", Banner: fmt.Sprintf("CONNACK rc=%d", raw[3])}
-		}
+		return verifyMqttSocketGo(host, disp, port, cp, tms, port == 8883)
 	case 2181:
-		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{[]byte("envi")}, tms, false, false)
-		if err == nil && (bytes.Contains(raw, []byte("Environment:")) || bytes.Contains(raw, []byte("zookeeper.version="))) {
-			zv := "Apache ZooKeeper"
-			if m := reZkVer.FindStringSubmatch(string(raw)); len(m) > 1 {
-				zv = "Apache ZooKeeper " + m[1]
-			}
-			return makeFindingGo(disp, 2181, "zookeeper", zv, truncStrGo(string(raw), 160),
-				fmt.Sprintf("[CONFIRMED] Unauthenticated ZooKeeper Cluster Environment Exposure (%s)", ap),
-				"Cluster Coordination Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-				"CWE-306", "A05:2021 - Security Misconfiguration", ap, "ZooKeeper 'envi' succeeded: "+zv,
-				"ZooKeeper 4lw buyrug'i autentifikatsiyasiz muhit ma'lumotlarini oshkor qilmoqda.",
-				"`4lw.commands.whitelist` ni cheklang va SASL ACL o'rnating.", 99)
-		}
+		return verifyZookeeperSocketGo(host, disp, port, cp, tms, false)
 	case 4222:
-		raw, err := tcpExchangeMultiGo(host, cp, nil, tms, true, false)
-		if err == nil && bytes.HasPrefix(raw, []byte("INFO {")) {
-			ln := strings.Split(string(raw)[5:], "\n")[0]
-			var obj map[string]any
-			if json.Unmarshal([]byte(ln), &obj) == nil {
-				nv, _ := obj["version"].(string)
-				if ar, ok := obj["auth_required"].(bool); ok && !ar {
-					return makeFindingGo(disp, 4222, "nats", "nats-server "+nv, truncStrGo(string(raw), 140),
-						fmt.Sprintf("[CONFIRMED] Unauthenticated NATS Messaging Bus (%s)", ap),
-						"Message Broker Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-						"CWE-306", "A05:2021 - Security Misconfiguration", ap, "NATS INFO auth_required=false",
-						"NATS xabar almashish shinasida autentifikatsiya o'chirilgan.",
-						"NATS konfiguratsiyasida NKey/JWT yoki token autentifikatsiyani yoqing.", 99)
-				}
-				return &SocketProbeResult{Host: disp, Port: 4222, Service: "nats", Version: "nats-server " + nv, Banner: truncStrGo(string(raw), 140)}
-			}
-		}
+		return verifyNatsSocketGo(host, disp, port, cp, tms, false)
 	case 5672:
 		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{[]byte("AMQP\x00\x00\x09\x01")}, tms, false, false)
 		if err == nil && len(raw) > 12 && raw[0] == 0x01 {
-			return &SocketProbeResult{Host: disp, Port: 5672, Service: "amqp", Version: "AMQP 0-9-1 Broker", Banner: "AMQP Connection.Start"}
+			return &SocketProbeResult{Host: disp, Port: port, Service: "amqp", Version: "AMQP 0-9-1 Broker", Banner: "AMQP Connection.Start"}
 		}
 	case 9092:
 		kb := []byte{0x00, 0x00, 0x00, 0x10, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x1e, 0x3e, 0x00, 0x02, 's', 'p', 0x00, 0x00, 0x00, 0x00}
 		binary.BigEndian.PutUint32(kb[0:4], uint32(len(kb)-4))
-		conn, err := dialSocketGo(host, cp, tms, false)
+		conn, err := dialSocketTargetGo(host, disp, cp, tms, false)
 		if err == nil {
 			defer conn.Close()
 			_, _ = conn.Write(kb)
@@ -83,7 +158,7 @@ func probeBrokersAndRpcGo(host string, disp string, port int, cp int, tms int) *
 				corr := int32(binary.BigEndian.Uint32(hdr[4:8]))
 				bcnt := int32(binary.BigEndian.Uint32(hdr[8:12]))
 				if corr == 7742 && rLen >= 8 && rLen <= 1048576 && bcnt >= 1 && bcnt <= 256 {
-					return makeFindingGo(disp, 9092, "kafka", "Apache Kafka", fmt.Sprintf("Plaintext Brokers=%d", bcnt),
+					return makeFindingGo(disp, port, "kafka", "Apache Kafka", fmt.Sprintf("Plaintext Brokers=%d", bcnt),
 						fmt.Sprintf("[CONFIRMED] Unauthenticated Apache Kafka Broker Metadata Access (%s)", ap),
 						"Streaming / Queue Exposure", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
 						"CWE-306", "A05:2021 - Security Misconfiguration", ap, fmt.Sprintf("Kafka MetadataRequest returned %d broker(s)", bcnt),
@@ -102,7 +177,7 @@ func probeEnterpriseRpcMiddlewareGo(host string, disp string, port int, cp int, 
 	case 1099:
 		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{[]byte("JRMI\x00\x02\x4b")}, tms, false, false)
 		if err == nil && len(raw) >= 1 && raw[0] == 0x4E {
-			return makeFindingGo(disp, 1099, "java-rmi", "Java JRMP Registry", "JRMI ProtocolAck 0x4E",
+			return makeFindingGo(disp, port, "java-rmi", "Java JRMP Registry", "JRMI ProtocolAck 0x4E",
 				fmt.Sprintf("[CONFIRMED] Exposed Java RMI Registry Service (%s)", ap),
 				"RPC / Deserialization Surface", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
 				"CWE-502", "A08:2021 - Software and Data Integrity Failures", ap, "JRMP ProtocolAck (0x4E)",
@@ -110,34 +185,13 @@ func probeEnterpriseRpcMiddlewareGo(host string, disp string, port int, cp int, 
 				"`:1099` portini firewallda yoping va JEP 290 filtrini yoqing.", 99)
 		}
 	case 3389:
-		req := []byte("\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00")
-		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{req}, tms, false, false)
-		if err == nil && len(raw) >= 11 && raw[0] == 0x03 && raw[5] == 0xD0 {
-			nlaOff := len(raw) == 11 || (len(raw) >= 19 && raw[11] == 0x02 && binary.LittleEndian.Uint32(raw[15:19]) == 0)
-			if nlaOff {
-				return makeFindingGo(disp, 3389, "ms-wbt-server", "RDP (NLA Disabled)", "X.224 CC NLA=0",
-					fmt.Sprintf("[CONFIRMED] RDP Exposed Without Network Level Authentication (%s)", ap),
-					"Remote Management Exposure", "High", 8.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-					"CWE-287", "A07:2021 - Identification and Authentication Failures", ap, "X.224 Connection Confirm PROTOCOL_RDP (0x00)",
-					"RDP xizmati Network Level Authentication (CredSSP/NLA) talabisiz ochiq.",
-					"CredSSP / NLA rejimini majburiy qiling va `:3389` ni VPN ortiga oling.", 95)
-			}
-			return &SocketProbeResult{Host: disp, Port: 3389, Service: "ms-wbt-server", Version: "RDP (NLA/TLS)", Banner: "X.224 CC NLA"}
-		}
+		return verifyRdpSocketGo(host, disp, port, cp, tms)
 	case 5005:
-		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{[]byte("JDWP-Handshake")}, tms, false, false)
-		if err == nil && bytes.HasPrefix(raw, []byte("JDWP-Handshake")) {
-			return makeFindingGo(disp, 5005, "jdwp", "Java Debug Wire Protocol", "JDWP-Handshake",
-				fmt.Sprintf("[CONFIRMED] Exposed Java Debug Wire Protocol Debugger (%s)", ap),
-				"Remote Code / Debug Exposure", "Critical", 9.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
-				"CWE-489", "A05:2021 - Security Misconfiguration", ap, "TCP 5005 echoed JDWP-Handshake",
-				"JVM jarayonida autentifikatsiyasiz masofaviy JDWP debagger porti ochiq qoldirilgan.",
-				"`-agentlib:jdwp` bayrog'ini olib tashlang yoki `127.0.0.1` ga bog'lang.", 99)
-		}
+		return verifyJdwpSocketGo(host, disp, port, cp, tms)
 	case 9000:
 		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{[]byte("\x01\x09\x00\x00\x00\x00\x00\x00")}, tms, false, false)
 		if err == nil && len(raw) >= 8 && raw[0] == 0x01 && (raw[1] == 10 || raw[1] == 11) {
-			return makeFindingGo(disp, 9000, "fastcgi", "FastCGI / PHP-FPM", fmt.Sprintf("FCGI v1 type=%d", raw[1]),
+			return makeFindingGo(disp, port, "fastcgi", "FastCGI / PHP-FPM", fmt.Sprintf("FCGI v1 type=%d", raw[1]),
 				fmt.Sprintf("[CONFIRMED] Exposed FastCGI / PHP-FPM Daemon Socket (%s)", ap),
 				"Application Runtime Exposure", "Critical", 9.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
 				"CWE-284", "A05:2021 - Security Misconfiguration", ap, fmt.Sprintf("FCGI_GET_VALUES returned type=%d", raw[1]),
@@ -147,7 +201,7 @@ func probeEnterpriseRpcMiddlewareGo(host string, disp string, port int, cp int, 
 	case 1080:
 		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{[]byte("\x05\x01\x00")}, tms, false, false)
 		if err == nil && len(raw) >= 2 && raw[0] == 0x05 && raw[1] == 0x00 {
-			return makeFindingGo(disp, 1080, "socks5", "SOCKS5 (No-Auth)", "SOCKS5 0x05 0x00",
+			return makeFindingGo(disp, port, "socks5", "SOCKS5 (No-Auth)", "SOCKS5 0x05 0x00",
 				fmt.Sprintf("[CONFIRMED] Unauthenticated SOCKS5 Open Proxy (%s)", ap),
 				"Network Relay / Proxy Exposure", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N",
 				"CWE-287", "A05:2021 - Security Misconfiguration", ap, "RFC 1928 Method 0x00 accepted",
@@ -264,24 +318,12 @@ func probeWeblogicZabbixActivemqGo(host string, disp string, port int, cp int, t
 			}
 		}
 	case 61616:
-		raw, err := tcpExchangeMultiGo(host, cp, nil, tms, true, false)
-		if err == nil && bytes.Contains(raw, []byte("ActiveMQ")) {
-			av := "OpenWire"
-			if m := reAmqVer.FindSubmatch(raw); len(m) > 1 {
-				av = string(m[1])
-			}
-			return makeFindingGo(disp, 61616, "activemq", "Apache ActiveMQ "+av, "ActiveMQ "+av,
-				fmt.Sprintf("[CONFIRMED] Exposed Apache ActiveMQ OpenWire Broker (%s)", ap),
-				"Message Broker Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-				"CWE-306", "A05:2021 - Security Misconfiguration", ap, "TCP 61616 OpenWire ActiveMQ "+av,
-				"Apache ActiveMQ OpenWire transport porti tashqi tarmoqqa ochiq qoldirilgan.",
-				"`activemq.xml` da JAAS autentifikatsiyasini yoqing va 5.18.3+ ga yangilang.", 99)
-		}
+		return verifyActivemqSocketGo(host, disp, port, cp, tms)
 	}
 	return probeHttpClusterEndpointsGo(host, disp, port, cp, tms)
 }
 
-func ProbeSingleSocketPortEx(host string, dispHost string, logicalPort int, connectPort int, timeoutMs int) *SocketProbeResult {
+func probeSingleSocketGo(host string, dispHost string, logicalPort int, connectPort int, timeoutMs int, bannerHint string) *SocketProbeResult {
 	if connectPort <= 0 {
 		connectPort = logicalPort
 	}
@@ -291,7 +333,23 @@ func ProbeSingleSocketPortEx(host string, dispHost string, logicalPort int, conn
 	if timeoutMs <= 0 {
 		timeoutMs = 2400
 	}
-	return probeDbMailSshLdapGo(host, dispHost, logicalPort, connectPort, timeoutMs)
+	if isCloudMetadataAddrGo(host) || isCloudMetadataAddrGo(dispHost) {
+		return nil
+	}
+	if isCanonicalSupportedSocketPortGo(logicalPort) {
+		if fastRes := probeDbMailSshLdapGo(host, dispHost, logicalPort, connectPort, timeoutMs); fastRes != nil {
+			if fastRes.ClassifiedService == "" {
+				fastRes.ClassifiedService = fastRes.Service
+			}
+			return fastRes
+		}
+	}
+	_, dynRes := classifyAndVerifyDynamicPortGo(host, dispHost, logicalPort, connectPort, timeoutMs, bannerHint)
+	return dynRes
+}
+
+func ProbeSingleSocketPortEx(host string, dispHost string, logicalPort int, connectPort int, timeoutMs int) *SocketProbeResult {
+	return probeSingleSocketGo(host, dispHost, logicalPort, connectPort, timeoutMs, "")
 }
 
 func isNonSimultPortGo(port int) bool {
@@ -386,7 +444,7 @@ func ProbePortsConcurrentGo(host string, dispHost string, specs []SocketProbeSpe
 				nonSimultMu.Lock()
 			}
 			t0 := time.Now()
-			r := ProbeSingleSocketPortEx(host, dispHost, s.LogicalPort, s.ConnectPort, effTms)
+			r := probeSingleSocketGo(host, dispHost, s.LogicalPort, s.ConnectPort, effTms, s.BannerHint)
 			elapsed := float64(time.Since(t0).Milliseconds())
 			if isNonSimultPortGo(s.LogicalPort) {
 				nonSimultMu.Unlock()

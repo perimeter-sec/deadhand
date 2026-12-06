@@ -751,6 +751,130 @@ func runScopedDialCorpAndSsrfCheckGo() (bool, string) {
 	return true, "per-host corp.local->RFC1918 + .ad/wildcard/IMDS/mixed-rebind blocked"
 }
 
+func buildSynthWeakSshKexInitGo() []byte {
+	var pl bytes.Buffer
+	pl.WriteByte(20) // SSH_MSG_KEXINIT
+	pl.Write(make([]byte, 16))
+	lists := []string{
+		"diffie-hellman-group14-sha1,curve25519-sha256",
+		"ssh-rsa,rsa-sha2-256",
+		"aes128-cbc,aes128-ctr",
+		"aes128-cbc,aes128-ctr",
+		"hmac-md5,hmac-sha2-256",
+		"hmac-md5,hmac-sha2-256",
+		"none",
+		"none",
+		"",
+		"",
+	}
+	for _, s := range lists {
+		var lb [4]byte
+		binary.BigEndian.PutUint32(lb[:], uint32(len(s)))
+		pl.Write(lb[:])
+		pl.WriteString(s)
+	}
+	pl.WriteByte(0)
+	pl.Write([]byte{0, 0, 0, 0})
+	padLen := 8 - ((1 + pl.Len()) % 8)
+	if padLen < 4 {
+		padLen += 8
+	}
+	pktLen := 1 + pl.Len() + padLen
+	var pkt bytes.Buffer
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(pktLen))
+	pkt.Write(hdr[:])
+	pkt.WriteByte(byte(padLen))
+	pkt.Write(pl.Bytes())
+	pkt.Write(make([]byte, padLen))
+	return pkt.Bytes()
+}
+
+func runDynamicPortTlsDemuxCheckGo() (bool, string) {
+	cert, err := generateEphemeralTlsCertGo()
+	if err != nil {
+		return false, err.Error()
+	}
+	tlsLn, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}})
+	if err != nil {
+		return false, err.Error()
+	}
+	defer tlsLn.Close()
+	redisTlsPort := tlsLn.Addr().(*net.TCPAddr).Port
+	go func() {
+		for {
+			c, aErr := tlsLn.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+				rb := make([]byte, 256)
+				for {
+					n, rErr := conn.Read(rb)
+					if n > 0 {
+						cmd := strings.ToUpper(string(rb[:n]))
+						if strings.Contains(cmd, "INFO") {
+							_, _ = conn.Write([]byte("+PONG\r\n$31\r\n# Server\r\nredis_version:7.2.6\r\n"))
+						} else if strings.Contains(cmd, "PING") {
+							_, _ = conn.Write([]byte("+PONG\r\n"))
+						}
+					}
+					if rErr != nil {
+						return
+					}
+				}
+			}(c)
+		}
+	}()
+
+	sshLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer sshLn.Close()
+	sshPort := sshLn.Addr().(*net.TCPAddr).Port
+	kexPkt := buildSynthWeakSshKexInitGo()
+	go func() {
+		for {
+			c, aErr := sshLn.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+				_, _ = conn.Write([]byte("SSH-2.0-OpenSSH_8.2p1\r\n"))
+				rb := make([]byte, 128)
+				_, _ = conn.Read(rb)
+				_, _ = conn.Write(kexPkt)
+			}(c)
+		}
+	}()
+
+	if isCanonicalSupportedSocketPortGo(redisTlsPort) || isCanonicalSupportedSocketPortGo(sshPort) {
+		// Extremely unlikely ephemeral collision with SupportedSocketPorts, still tested via ProbePortsConcurrentGo
+	}
+	hits := ProbePortsConcurrentGo("127.0.0.1", "cache.internal.example", []SocketProbeSpec{
+		{LogicalPort: redisTlsPort, ConnectPort: redisTlsPort},
+		{LogicalPort: sshPort, ConnectPort: sshPort},
+	}, 2000)
+	var gotRedisTls, gotSshCustom bool
+	for _, h := range hits {
+		if h.Port == redisTlsPort && h.Service == "redis" && h.UseTLS && h.HasFinding && h.CWE == "CWE-306" && strings.Contains(h.Version, "7.2.6") {
+			gotRedisTls = true
+		}
+		if h.Port == sshPort && h.Service == "ssh" && h.HasFinding && h.CWE == "CWE-327" {
+			gotSshCustom = true
+		}
+	}
+	if gotRedisTls && gotSshCustom {
+		return true, fmt.Sprintf("ephemeral Redis-over-TLS :%d (CWE-306) + custom SSH :%d (CWE-327) demuxed", redisTlsPort, sshPort)
+	}
+	return false, fmt.Sprintf("dynamic demux mismatch gotRedisTls=%v gotSshCustom=%v hits=%+v", gotRedisTls, gotSshCustom, hits)
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -774,6 +898,7 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"clustered_nvt_negative_matcher", runClusteredNvtNegativeMatcherCheckGo},
 		{"socks5_socket_proxy_opsec", runSocks5SocketProxyCheckGo},
 		{"scoped_dial_corp_and_ssrf_guard", runScopedDialCorpAndSsrfCheckGo},
+		{"dynamic_port_tls_demux", runDynamicPortTlsDemuxCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

@@ -11,140 +11,230 @@ import (
 
 var reChVer = regexp.MustCompile(`^\d+\.\d+\.\d+`)
 
-func probeHttpClusterEndpointsGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
+func httpSchemeGo(useTLS bool) string {
+	if useTLS {
+		return "https"
+	}
+	return "http"
+}
+
+func verifyElasticsearchSocketGo(host string, disp string, port int, cp int, tms int, tlsKnown bool, useTLS bool) *SocketProbeResult {
 	ap := fmt.Sprintf("%s:%d", disp, port)
-	switch port {
-	case 9200:
-		for _, sch := range []string{"http", "https"} {
-			code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/", tms)
-			if err == nil && code == 200 && strings.Contains(body, `"cluster_name"`) && strings.Contains(body, `"version"`) {
-				var obj map[string]any
-				_ = json.Unmarshal([]byte(body), &obj)
-				ver := "Elasticsearch"
-				if vm, ok := obj["version"].(map[string]any); ok {
-					if num, ok2 := vm["number"].(string); ok2 && num != "" {
-						ver = "Elasticsearch " + num
-					}
+	schemes := []string{"http", "https"}
+	if tlsKnown {
+		schemes = []string{httpSchemeGo(useTLS)}
+	}
+	for _, sch := range schemes {
+		code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/", tms)
+		if err == nil && code == 200 && strings.Contains(body, `"cluster_name"`) && strings.Contains(body, `"version"`) {
+			var obj map[string]any
+			_ = json.Unmarshal([]byte(body), &obj)
+			ver := "Elasticsearch"
+			if vm, ok := obj["version"].(map[string]any); ok {
+				if num, ok2 := vm["number"].(string); ok2 && num != "" {
+					ver = "Elasticsearch " + num
 				}
-				return makeFindingGo(disp, 9200, "elasticsearch", ver, truncStrGo(body, 180),
-					fmt.Sprintf("[CONFIRMED] Unauthenticated Backend Data Store Access (Elasticsearch on %s)", ap),
-					"Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-					"CWE-306", "A05:2021 - Security Misconfiguration", fmt.Sprintf("%s://%s/", sch, ap),
-					"Elasticsearch HTTP 200 ("+ver+")",
-					"Elasticsearch REST API autentifikatsiyasiz tashqi tarmoq uchun ochiq qoldirilgan.",
-					"`xpack.security.enabled: true` va `network.host: 127.0.0.1` sozlamalarini yoqing.", 99)
 			}
-		}
-	case 9100:
-		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/metrics", tms)
-		if err == nil && code == 200 && (strings.Contains(body, "node_uname_info") || strings.Contains(body, "process_cpu_seconds_total") || strings.Contains(body, "go_goroutines")) {
-			return makeFindingGo(disp, 9100, "prometheus-node-exporter", "Node Exporter", "Prometheus /metrics 200",
-				fmt.Sprintf("[CONFIRMED] Exposed Prometheus Node Exporter Metrics (%s)", ap),
-				"Information Disclosure / Monitoring Exposure", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-				"CWE-200", "A05:2021 - Security Misconfiguration", "http://"+ap+"/metrics", "HTTP 200 /metrics active",
-				"Prometheus Node Exporter serverning ichki metrikalarini parolsiz oshkor qilmoqda.",
-				"9100-portni tashqi interfeysdan Firewall orqali yoping.", 99)
-		}
-	case 2375, 2376:
-		sch := "http"
-		if port == 2376 {
-			sch = "https"
-		}
-		code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/version", tms)
-		if err == nil && code == 200 && strings.Contains(body, `"ApiVersion"`) && strings.Contains(body, `"Version"`) {
-			return makeFindingGo(disp, port, "docker", "Docker Engine", truncStrGo(body, 160),
-				fmt.Sprintf("[CONFIRMED] Unauthenticated Docker Daemon API Exposure (%s)", ap),
-				"Container / Infrastructure Exposure", "Critical", 9.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
-				"CWE-306", "A05:2021 - Security Misconfiguration", fmt.Sprintf("%s://%s/version", sch, ap),
-				"HTTP 200 /version: "+truncStrGo(body, 120),
-				"Docker Engine API TLS mijoz sertifikatisiz tashqi tarmoqqa ochiq qoldirilgan.",
-				"Docker TCP soketini o'chiring yoki `--tlsverify` mTLS yoqing.", 99)
-		}
-	case 6443, 10250:
-		ep := "/version"
-		if port == 10250 {
-			ep = "/pods"
-		}
-		code, _, body, err := httpSocketProbeSniGo("https", host, disp, cp, "GET", ep, tms)
-		if err == nil && port == 10250 && code == 200 && strings.Contains(body, `"items"`) && strings.Contains(body, `"metadata"`) {
-			return makeFindingGo(disp, 10250, "kubelet", "Kubernetes Kubelet", "Kubelet /pods 200",
-				fmt.Sprintf("[CONFIRMED] Unauthenticated Kubernetes Kubelet API (%s)", ap),
-				"Container / Cluster Exposure", "Critical", 9.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
-				"CWE-306", "A05:2021 - Security Misconfiguration", "https://"+ap+"/pods", "HTTP 200 on Kubelet /pods",
-				"Kubernetes Kubelet API anonim so'rovlarga (`--anonymous-auth=true`) ruxsat bermoqda.",
-				"`--anonymous-auth=false` va `--authorization-mode=Webhook` yoqing.", 99)
-		}
-		if err == nil && port == 6443 && code == 200 && strings.Contains(body, `"gitVersion"`) {
-			return &SocketProbeResult{Host: disp, Port: 6443, Service: "kubernetes-api", Version: "Kubernetes API", Banner: truncStrGo(body, 140)}
-		}
-	case 2379:
-		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/version", tms)
-		if err == nil && code == 200 && strings.Contains(body, `"etcdserver"`) {
-			return makeFindingGo(disp, 2379, "etcd", "etcd", truncStrGo(body, 140),
-				fmt.Sprintf("[CONFIRMED] Unauthenticated etcd Cluster Endpoint (%s)", ap),
-				"Container / Cluster Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-				"CWE-306", "A05:2021 - Security Misconfiguration", "http://"+ap+"/version", truncStrGo(body, 120),
-				"etcd kalit-qiymat klasteri mijoz TLS sertifikatisiz tashqi tarmoqqa ochiq qoldirilgan.",
-				"`--client-cert-auth=true` yoqing va 2379-portni control-plane tugunlariga cheklang.", 99)
-		}
-	case 8500:
-		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/v1/agent/self", tms)
-		if err == nil && code == 200 && strings.Contains(body, `"Config"`) && strings.Contains(body, `"Datacenter"`) {
-			return makeFindingGo(disp, 8500, "consul", "HashiCorp Consul", "Consul /v1/agent/self 200",
-				fmt.Sprintf("[CONFIRMED] Unauthenticated HashiCorp Consul Agent API (%s)", ap),
-				"Infrastructure / Service Mesh Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-				"CWE-306", "A05:2021 - Security Misconfiguration", "http://"+ap+"/v1/agent/self", "HTTP 200 Consul /v1/agent/self",
-				"HashiCorp Consul API ACL tokensiz klaster ma'lumotlarini qaytarmoqda.",
-				"`acl.enabled = true` va `default_policy = \"deny\"` o'rnating.", 99)
+			res := makeFindingGo(disp, port, "elasticsearch", ver, truncStrGo(body, 180),
+				fmt.Sprintf("[CONFIRMED] Unauthenticated Backend Data Store Access (Elasticsearch on %s)", ap),
+				"Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+				"CWE-306", "A05:2021 - Security Misconfiguration", fmt.Sprintf("%s://%s/", sch, ap),
+				"Elasticsearch "+strings.ToUpper(sch)+" 200 ("+ver+")",
+				"Elasticsearch REST API autentifikatsiyasiz tashqi tarmoq uchun ochiq qoldirilgan.",
+				"`xpack.security.enabled: true` va `network.host: 127.0.0.1` sozlamalarini yoqing.", 99)
+			res.UseTLS = sch == "https"
+			return res
 		}
 	}
+	return nil
+}
+
+func verifyPrometheusSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	sch := httpSchemeGo(useTLS)
+	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/metrics", tms)
+	if err == nil && code == 200 && (strings.Contains(body, "node_uname_info") || strings.Contains(body, "process_cpu_seconds_total") || strings.Contains(body, "go_goroutines")) {
+		res := makeFindingGo(disp, port, "prometheus-node-exporter", "Node Exporter", "Prometheus /metrics 200",
+			fmt.Sprintf("[CONFIRMED] Exposed Prometheus Node Exporter Metrics (%s)", ap),
+			"Information Disclosure / Monitoring Exposure", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+			"CWE-200", "A05:2021 - Security Misconfiguration", fmt.Sprintf("%s://%s/metrics", sch, ap), "HTTP 200 /metrics active",
+			"Prometheus Node Exporter serverning ichki metrikalarini parolsiz oshkor qilmoqda.",
+			"Prometheus monitoring portini tashqi interfeysdan Firewall orqali yoping.", 99)
+		res.UseTLS = useTLS
+		return res
+	}
+	return nil
+}
+
+func verifyDockerSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	sch := httpSchemeGo(useTLS)
+	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/version", tms)
+	if err == nil && code == 200 && strings.Contains(body, `"ApiVersion"`) && strings.Contains(body, `"Version"`) {
+		res := makeFindingGo(disp, port, "docker", "Docker Engine", truncStrGo(body, 160),
+			fmt.Sprintf("[CONFIRMED] Unauthenticated Docker Daemon API Exposure (%s)", ap),
+			"Container / Infrastructure Exposure", "Critical", 9.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+			"CWE-306", "A05:2021 - Security Misconfiguration", fmt.Sprintf("%s://%s/version", sch, ap),
+			"HTTP 200 /version: "+truncStrGo(body, 120),
+			"Docker Engine API TLS mijoz sertifikatisiz tashqi tarmoqqa ochiq qoldirilgan.",
+			"Docker TCP soketini o'chiring yoki `--tlsverify` mTLS yoqing.", 99)
+		res.UseTLS = useTLS
+		return res
+	}
+	return nil
+}
+
+func verifyKubeletSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	sch := httpSchemeGo(useTLS)
+	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/pods", tms)
+	if err == nil && code == 200 && strings.Contains(body, `"items"`) && strings.Contains(body, `"metadata"`) {
+		res := makeFindingGo(disp, port, "kubelet", "Kubernetes Kubelet", "Kubelet /pods 200",
+			fmt.Sprintf("[CONFIRMED] Unauthenticated Kubernetes Kubelet API (%s)", ap),
+			"Container / Cluster Exposure", "Critical", 9.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
+			"CWE-306", "A05:2021 - Security Misconfiguration", fmt.Sprintf("%s://%s/pods", sch, ap), "HTTP 200 on Kubelet /pods",
+			"Kubernetes Kubelet API anonim so'rovlarga (`--anonymous-auth=true`) ruxsat bermoqda.",
+			"`--anonymous-auth=false` va `--authorization-mode=Webhook` yoqing.", 99)
+		res.UseTLS = useTLS
+		return res
+	}
+	return nil
+}
+
+func verifyK8sApiSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
+	sch := httpSchemeGo(useTLS)
+	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/version", tms)
+	if err == nil && code == 200 && strings.Contains(body, `"gitVersion"`) {
+		return &SocketProbeResult{Host: disp, Port: port, Service: "kubernetes-api", Version: "Kubernetes API", Banner: truncStrGo(body, 140), UseTLS: useTLS}
+	}
+	return nil
+}
+
+func verifyEtcdSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	sch := httpSchemeGo(useTLS)
+	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/version", tms)
+	if err == nil && code == 200 && strings.Contains(body, `"etcdserver"`) {
+		res := makeFindingGo(disp, port, "etcd", "etcd", truncStrGo(body, 140),
+			fmt.Sprintf("[CONFIRMED] Unauthenticated etcd Cluster Endpoint (%s)", ap),
+			"Container / Cluster Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+			"CWE-306", "A05:2021 - Security Misconfiguration", fmt.Sprintf("%s://%s/version", sch, ap), truncStrGo(body, 120),
+			"etcd kalit-qiymat klasteri mijoz TLS sertifikatisiz tashqi tarmoqqa ochiq qoldirilgan.",
+			"`--client-cert-auth=true` yoqing va etcd portini control-plane tugunlariga cheklang.", 99)
+		res.UseTLS = useTLS
+		return res
+	}
+	return nil
+}
+
+func verifyConsulSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	sch := httpSchemeGo(useTLS)
+	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/v1/agent/self", tms)
+	if err == nil && code == 200 && strings.Contains(body, `"Config"`) && strings.Contains(body, `"Datacenter"`) {
+		res := makeFindingGo(disp, port, "consul", "HashiCorp Consul", "Consul /v1/agent/self 200",
+			fmt.Sprintf("[CONFIRMED] Unauthenticated HashiCorp Consul Agent API (%s)", ap),
+			"Infrastructure / Service Mesh Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+			"CWE-306", "A05:2021 - Security Misconfiguration", fmt.Sprintf("%s://%s/v1/agent/self", sch, ap), "HTTP 200 Consul /v1/agent/self",
+			"HashiCorp Consul API ACL tokensiz klaster ma'lumotlarini qaytarmoqda.",
+			"`acl.enabled = true` va `default_policy = \"deny\"` o'rnating.", 99)
+		res.UseTLS = useTLS
+		return res
+	}
+	return nil
+}
+
+func probeHttpClusterEndpointsGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
+	switch port {
+	case 9200:
+		return verifyElasticsearchSocketGo(host, disp, port, cp, tms, false, false)
+	case 9100:
+		return verifyPrometheusSocketGo(host, disp, port, cp, tms, false)
+	case 2375, 2376:
+		return verifyDockerSocketGo(host, disp, port, cp, tms, port == 2376)
+	case 6443:
+		return verifyK8sApiSocketGo(host, disp, port, cp, tms, true)
+	case 10250:
+		return verifyKubeletSocketGo(host, disp, port, cp, tms, true)
+	case 2379:
+		return verifyEtcdSocketGo(host, disp, port, cp, tms, false)
+	case 8500:
+		return verifyConsulSocketGo(host, disp, port, cp, tms, false)
+	}
 	return probeHttpTsdbAndMgmtGo(host, disp, port, cp, tms)
+}
+
+func verifyRabbitmqMgmtSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	sch := httpSchemeGo(useTLS)
+	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/api/overview", tms)
+	if err == nil && code == 200 && strings.Contains(body, `"rabbitmq_version"`) {
+		res := makeFindingGo(disp, port, "rabbitmq-mgmt", "RabbitMQ", truncStrGo(body, 140),
+			fmt.Sprintf("[CONFIRMED] Unauthenticated RabbitMQ Management API (%s)", ap),
+			"Message Broker Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+			"CWE-306", "A05:2021 - Security Misconfiguration", fmt.Sprintf("%s://%s/api/overview", sch, ap), truncStrGo(body, 120),
+			"RabbitMQ Management API autentifikatsiyasiz xabar brokeri ma'lumotlarini qaytarmoqda.",
+			"RabbitMQ Management portini ichki tarmoqqa cheklang va guest kirishini o'chiring.", 99)
+		res.UseTLS = useTLS
+		return res
+	}
+	return nil
+}
+
+func verifyInfluxdbSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	sch := httpSchemeGo(useTLS)
+	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/query?q=SHOW+DATABASES", tms)
+	if err == nil {
+		iv := hdr.Get("X-Influxdb-Version")
+		if code == 200 && strings.Contains(body, `"results"`) && strings.Contains(body, `"databases"`) {
+			res := makeFindingGo(disp, port, "influxdb", "InfluxDB "+iv, "InfluxDB "+iv,
+				fmt.Sprintf("[CONFIRMED] Unauthenticated InfluxDB Database Access (%s)", ap),
+				"Database / Cache Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+				"CWE-306", "A05:2021 - Security Misconfiguration", ap, "GET /query?q=SHOW+DATABASES HTTP 200",
+				"InfluxDB bazasida HTTP autentifikatsiya o'chirilgan (`auth-enabled = false`).",
+				"`[http] auth-enabled = true` sozlamasini yoqing.", 99)
+			res.UseTLS = useTLS
+			return res
+		}
+		if iv != "" {
+			return &SocketProbeResult{Host: disp, Port: port, Service: "influxdb", Version: "InfluxDB " + iv, Banner: "InfluxDB " + iv, UseTLS: useTLS}
+		}
+	}
+	return nil
+}
+
+func verifyClickhouseSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	sch := httpSchemeGo(useTLS)
+	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/?query=SELECT%20version()", tms)
+	if err == nil && code == 200 && hdr.Get("X-Clickhouse-Summary") != "" && reChVer.MatchString(strings.TrimSpace(body)) {
+		cv := truncStrGo(body, 24)
+		res := makeFindingGo(disp, port, "clickhouse", "ClickHouse "+cv, "ClickHouse "+cv,
+			fmt.Sprintf("[CONFIRMED] Unauthenticated ClickHouse SQL Interface (%s)", ap),
+			"Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+			"CWE-306", "A05:2021 - Security Misconfiguration", ap, "SELECT version() -> ClickHouse "+cv,
+			"ClickHouse HTTP SQL interfeysi parolsiz so'rovlarni bajarmoqda.",
+			"`users.xml` da `default` foydalanuvchiga parol va IP cheklovi o'rnating.", 99)
+		res.UseTLS = useTLS
+		return res
+	}
+	return nil
 }
 
 func probeHttpTsdbAndMgmtGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
 	ap := fmt.Sprintf("%s:%d", disp, port)
 	switch port {
 	case 15672:
-		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/api/overview", tms)
-		if err == nil && code == 200 && strings.Contains(body, `"rabbitmq_version"`) {
-			return makeFindingGo(disp, 15672, "rabbitmq-mgmt", "RabbitMQ", truncStrGo(body, 140),
-				fmt.Sprintf("[CONFIRMED] Unauthenticated RabbitMQ Management API (%s)", ap),
-				"Message Broker Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-				"CWE-306", "A05:2021 - Security Misconfiguration", "http://"+ap+"/api/overview", truncStrGo(body, 120),
-				"RabbitMQ Management API autentifikatsiyasiz xabar brokeri ma'lumotlarini qaytarmoqda.",
-				"15672-portni ichki tarmoqqa cheklang va guest kirishini o'chiring.", 99)
-		}
+		return verifyRabbitmqMgmtSocketGo(host, disp, port, cp, tms, false)
 	case 8086:
-		code, hdr, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/query?q=SHOW+DATABASES", tms)
-		if err == nil {
-			iv := hdr.Get("X-Influxdb-Version")
-			if code == 200 && strings.Contains(body, `"results"`) && strings.Contains(body, `"databases"`) {
-				return makeFindingGo(disp, 8086, "influxdb", "InfluxDB "+iv, "InfluxDB "+iv,
-					fmt.Sprintf("[CONFIRMED] Unauthenticated InfluxDB Database Access (%s)", ap),
-					"Database / Cache Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-					"CWE-306", "A05:2021 - Security Misconfiguration", ap, "GET /query?q=SHOW+DATABASES HTTP 200",
-					"InfluxDB bazasida HTTP autentifikatsiya o'chirilgan (`auth-enabled = false`).",
-					"`[http] auth-enabled = true` sozlamasini yoqing.", 99)
-			}
-			if iv != "" {
-				return &SocketProbeResult{Host: disp, Port: 8086, Service: "influxdb", Version: "InfluxDB " + iv, Banner: "InfluxDB " + iv}
-			}
-		}
+		return verifyInfluxdbSocketGo(host, disp, port, cp, tms, false)
 	case 8123:
-		code, hdr, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/?query=SELECT%20version()", tms)
-		if err == nil && code == 200 && hdr.Get("X-Clickhouse-Summary") != "" && reChVer.MatchString(strings.TrimSpace(body)) {
-			cv := truncStrGo(body, 24)
-			return makeFindingGo(disp, 8123, "clickhouse", "ClickHouse "+cv, "ClickHouse "+cv,
-				fmt.Sprintf("[CONFIRMED] Unauthenticated ClickHouse SQL Interface (%s)", ap),
-				"Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-				"CWE-306", "A05:2021 - Security Misconfiguration", ap, "SELECT version() -> ClickHouse "+cv,
-				"ClickHouse HTTP SQL interfeysi parolsiz so'rovlarni bajarmoqda.",
-				"`users.xml` da `default` foydalanuvchiga parol va IP cheklovi o'rnating.", 99)
-		}
+		return verifyClickhouseSocketGo(host, disp, port, cp, tms, false)
 	case 5000:
 		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/v2/_catalog", tms)
 		if err == nil && code == 200 && strings.Contains(body, `"repositories"`) {
-			return makeFindingGo(disp, 5000, "docker-registry", "Docker Distribution v2", "Registry /v2/_catalog 200",
+			return makeFindingGo(disp, port, "docker-registry", "Docker Distribution v2", "Registry /v2/_catalog 200",
 				fmt.Sprintf("[CONFIRMED] Unauthenticated Private Docker Registry v2 Catalog (%s)", ap),
 				"Container Infrastructure Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
 				"CWE-306", "A05:2021 - Security Misconfiguration", ap, "GET /v2/_catalog HTTP 200",

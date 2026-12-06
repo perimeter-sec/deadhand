@@ -111,10 +111,13 @@ func extractBerMaqValueGo(raw []byte) string {
 }
 
 func probeLdapAndRootDseGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
+	return probeLdapAndRootDseWithTlsGo(host, disp, port, cp, tms, port == 636 || port == 3269)
+}
+
+func probeLdapAndRootDseWithTlsGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
 	ap := fmt.Sprintf("%s:%d", disp, port)
-	useTLS := port == 636 || port == 3269
 	svc := "ldap"
-	if port == 636 {
+	if port == 636 || (useTLS && port != 3269) {
 		svc = "ldaps"
 	} else if port == 3268 {
 		svc = "msft-gc"
@@ -246,8 +249,12 @@ func buildSmb1NegotiateCheckGo() []byte {
 }
 
 func probeSmbDialectAndSigningGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	smbAsset := fmt.Sprintf("%s:445", disp)
-	smbTitle := fmt.Sprintf("[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 (%s:445)", disp)
+	canonPort := port
+	if port == 139 || port == 445 {
+		canonPort = 445
+	}
+	smbAsset := fmt.Sprintf("%s:%d", disp, canonPort)
+	smbTitle := fmt.Sprintf("[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 (%s:%d)", disp, canonPort)
 	raw2, err2 := exchangeSmbOnPortGo(host, cp, port, buildSmb2NegotiatePacketGo(), tms)
 	smb1Accepted := false
 	if raw1, err1 := exchangeSmbOnPortGo(host, cp, port, buildSmb1NegotiateCheckGo(), tms); err1 == nil && len(raw1) >= 36 {
@@ -387,22 +394,59 @@ func probeAdAndCloudNativeSocketsGo(host string, disp string, port int, cp int, 
 	return probeCloudNativeDbAndGrpcGo(host, disp, port, cp, tms)
 }
 
+func verifyCouchdbSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	sch := httpSchemeGo(useTLS)
+	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/_all_dbs", tms)
+	if err == nil && code == 200 && strings.HasPrefix(strings.TrimSpace(body), "[") && !strings.Contains(strings.ToLower(body), `"error"`) {
+		res := makeFindingGo(disp, port, "couchdb", "Apache CouchDB", truncStrGo(body, 140),
+			fmt.Sprintf("[CONFIRMED] Unauthenticated Apache CouchDB Database Listing (%s)", ap),
+			"Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+			"CWE-306", "A05:2021 - Security Misconfiguration", fmt.Sprintf("%s://%s/_all_dbs", sch, ap), "GET /_all_dbs HTTP 200: "+truncStrGo(body, 100),
+			"Apache CouchDB serverida autentifikatsiyasiz `GET /_all_dbs` orqali bazalar ro'yxati ochiq qoldirilgan.",
+			"`local.ini` faylida `[chttpd] require_valid_user = true` va kuchli admin parolini o'rnating.", 99)
+		res.UseTLS = useTLS
+		return res
+	}
+	if rCode, _, rBody, rErr := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/", tms); rErr == nil && rCode == 200 && strings.Contains(rBody, `"couchdb"`) {
+		return &SocketProbeResult{Host: disp, Port: port, Service: "couchdb", Version: "Apache CouchDB", Banner: truncStrGo(rBody, 120), UseTLS: useTLS}
+	}
+	return nil
+}
+
+func verifyVaultSocketGo(host string, disp string, port int, cp int, tms int, tlsKnown bool, useTLS bool) *SocketProbeResult {
+	ap := fmt.Sprintf("%s:%d", disp, port)
+	schemes := []string{"http", "https"}
+	if tlsKnown {
+		schemes = []string{httpSchemeGo(useTLS)}
+	}
+	for _, sch := range schemes {
+		code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/v1/sys/health", tms)
+		if err == nil && strings.Contains(body, `"initialized"`) && strings.Contains(body, `"sealed"`) {
+			var vObj map[string]any
+			_ = json.Unmarshal([]byte(body), &vObj)
+			ver, _ := vObj["version"].(string)
+			if initVal, ok := vObj["initialized"].(bool); ok && !initVal {
+				res := makeFindingGo(disp, port, "vault", "HashiCorp Vault "+ver, truncStrGo(body, 140),
+					fmt.Sprintf("[CONFIRMED] Uninitialized HashiCorp Vault Cluster Exposed (%s)", ap),
+					"Secrets Management Exposure", "Critical", 9.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+					"CWE-306", "A05:2021 - Security Misconfiguration", fmt.Sprintf("%s://%s/v1/sys/health", sch, ap), "Vault initialized=false ("+ver+")",
+					"HashiCorp Vault klasteri hali ishga tushirilmagan (`initialized=false`) holatda tarmoqqa ochiq qoldirilgan.",
+					"`vault operator init` bajarib root kalitlarni himoyalang va Vault portini ichki tarmoqqa yoping.", 99)
+				res.UseTLS = sch == "https"
+				return res
+			}
+			return &SocketProbeResult{Host: disp, Port: port, Service: "vault", Version: "HashiCorp Vault " + ver, Banner: fmt.Sprintf("Vault %s (HTTP %d)", ver, code), UseTLS: sch == "https"}
+		}
+	}
+	return nil
+}
+
 func probeCloudNativeDbAndGrpcGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
 	ap := fmt.Sprintf("%s:%d", disp, port)
 	switch port {
 	case 5984:
-		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/_all_dbs", tms)
-		if err == nil && code == 200 && strings.HasPrefix(strings.TrimSpace(body), "[") && !strings.Contains(strings.ToLower(body), `"error"`) {
-			return makeFindingGo(disp, 5984, "couchdb", "Apache CouchDB", truncStrGo(body, 140),
-				fmt.Sprintf("[CONFIRMED] Unauthenticated Apache CouchDB Database Listing (%s)", ap),
-				"Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-				"CWE-306", "A05:2021 - Security Misconfiguration", "http://"+ap+"/_all_dbs", "GET /_all_dbs HTTP 200: "+truncStrGo(body, 100),
-				"Apache CouchDB serverida autentifikatsiyasiz `GET /_all_dbs` orqali bazalar ro'yxati ochiq qoldirilgan.",
-				"`local.ini` faylida `[chttpd] require_valid_user = true` va kuchli admin parolini o'rnating.", 99)
-		}
-		if rCode, _, rBody, rErr := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/", tms); rErr == nil && rCode == 200 && strings.Contains(rBody, `"couchdb"`) {
-			return &SocketProbeResult{Host: disp, Port: 5984, Service: "couchdb", Version: "Apache CouchDB", Banner: truncStrGo(rBody, 120)}
-		}
+		return verifyCouchdbSocketGo(host, disp, port, cp, tms, false)
 	case 7687:
 		boltInit := []byte{
 			0x60, 0x60, 0xb0, 0x17,
@@ -455,23 +499,7 @@ func probeVaultTraefikMilvusGrpcGo(host string, disp string, port int, cp int, t
 				"`--api.insecure=false` o'rnating va Traefik dashboard ustiga BasicAuth/ForwardAuth middleware qo'ying.", 99)
 		}
 	case 8200:
-		for _, sch := range []string{"http", "https"} {
-			code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/v1/sys/health", tms)
-			if err == nil && strings.Contains(body, `"initialized"`) && strings.Contains(body, `"sealed"`) {
-				var vObj map[string]any
-				_ = json.Unmarshal([]byte(body), &vObj)
-				ver, _ := vObj["version"].(string)
-				if initVal, ok := vObj["initialized"].(bool); ok && !initVal {
-					return makeFindingGo(disp, 8200, "vault", "HashiCorp Vault "+ver, truncStrGo(body, 140),
-						fmt.Sprintf("[CONFIRMED] Uninitialized HashiCorp Vault Cluster Exposed (%s)", ap),
-						"Secrets Management Exposure", "Critical", 9.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
-						"CWE-306", "A05:2021 - Security Misconfiguration", fmt.Sprintf("%s://%s/v1/sys/health", sch, ap), "Vault initialized=false ("+ver+")",
-						"HashiCorp Vault klasteri hali ishga tushirilmagan (`initialized=false`) holatda tarmoqqa ochiq qoldirilgan.",
-						"`vault operator init` bajarib root kalitlarni himoyalang va 8200-portni ichki tarmoqqa yoping.", 99)
-				}
-				return &SocketProbeResult{Host: disp, Port: 8200, Service: "vault", Version: "HashiCorp Vault " + ver, Banner: fmt.Sprintf("Vault %s (HTTP %d)", ver, code)}
-			}
-		}
+		return verifyVaultSocketGo(host, disp, port, cp, tms, false, false)
 	case 19530:
 		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "POST", "/v2/vectordb/collections/list", tms)
 		if err == nil && code == 200 && strings.Contains(body, `"code"`) && strings.Contains(body, `"data"`) && !strings.Contains(strings.ToLower(body), "unauth") {

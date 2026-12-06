@@ -779,6 +779,7 @@ struct PortInputRow {
     pt_ip: String,
     pnum: i32,
     proto: String,
+    svc: String,
     b_full: String,
 }
 
@@ -827,6 +828,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                     pt_ip: cols[2].trim().to_string(),
                     pnum,
                     proto: cols[4].trim().to_ascii_lowercase(),
+                    svc: svc_s.trim().to_ascii_lowercase(),
                     b_full: parts.join(" ").trim().to_string(),
                 });
             }
@@ -873,7 +875,9 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
     let mut seen_cleartext_disp: HashSet<(String, String, i32)> = HashSet::new();
     let mut smb_weak_keys: HashSet<String> = HashSet::new();
     for pt_pre in &ports {
-        if matches!(pt_pre.pnum, 137 | 139 | 445) {
+        let is_smb_pre = matches!(pt_pre.pnum, 137 | 139 | 445)
+            || matches!(pt_pre.svc.as_str(), "smb" | "microsoft-ds" | "netbios-ssn" | "cifs");
+        if is_smb_pre {
             let b_pre = pt_pre.b_full.to_ascii_lowercase();
             let weak_smb_pre = ["signing:false", "message signing enabled but not required", "smbv1", "nt lm 0.12"];
             if weak_smb_pre.iter().any(|sk| b_pre.contains(sk)) {
@@ -915,17 +919,18 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
         let pnum = pt.pnum;
         let proto = if pt.proto.is_empty() { "tcp" } else { pt.proto.as_str() };
 
-        if proto == "udp" && pnum == 161 {
+        let svc_low = pt.svc.as_str();
+        if proto == "udp" && (pnum == 161 || svc_low == "snmp") {
             if socket_nvt_hp.contains(&(disp_host.clone(), pnum)) || socket_nvt_hp.contains(&(pt.raw_h.clone(), pnum)) {
                 continue;
             }
             if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "udp_snmp".to_string())) {
                 findings.push(make_finding_json(
                     "SPECTRE-Socket-NVT",
-                    &format!("Exposed UDP SNMP Management Service ({}:161/udp)", disp_host),
+                    &format!("Exposed UDP SNMP Management Service ({}:{}/udp)", disp_host, pnum),
                     "Network Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-                    "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:161/udp", disp_host),
-                    &format!("Port 161/udp open | Info: {}", trunc_chars(&pt.b_full, 160)),
+                    "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:{}/udp", disp_host, pnum),
+                    &format!("Port {}/udp open | Info: {}", pnum, trunc_chars(&pt.b_full, 160)),
                     "UDP 161 (SNMP) monitoring xizmati tashqi tarmoq uchun ochiq qoldirilgan.",
                     "SNMP portini tashqi interfeysdan Firewall orqali yoping va SNMPv3 autentifikatsiyasiga o'ting.",
                     QOD_PROTO,
@@ -934,8 +939,14 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             continue;
         }
 
-        if pnum == 22 || pnum == 1022 {
-            if seen_checks.insert((dedup_k.clone(), proto.to_string(), 22, "ssh_exposed".to_string()))
+        let is_ssh_svc = pnum == 22
+            || pnum == 1022
+            || svc_low == "ssh"
+            || svc_low.starts_with("ssh/")
+            || b_low.starts_with("ssh-2.0-")
+            || b_low.starts_with("ssh-1.");
+        if is_ssh_svc {
+            if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ssh_exposed".to_string()))
                 && seen_ssh_disp.insert((disp_host.to_ascii_lowercase(), pnum, proto.to_string()))
             {
                 ssh_items.push((disp_host.clone(), pnum, proto.to_string(), trunc_chars(&pt.b_full, 120)));
@@ -949,29 +960,37 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             ];
             if !has_ssh_snvt
                 && weak_ssh.iter().any(|wk| b_low.contains(wk))
-                && seen_checks.insert((dedup_k.clone(), proto.to_string(), 22, "ssh_weak_algo".to_string()))
+                && seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ssh_weak_algo".to_string()))
             {
                 weak_ssh_items.push((disp_host.clone(), pnum, trunc_chars(&pt.b_full, 160)));
             }
             continue;
         }
 
-        let ds_opt = match pnum {
-            3306 => Some("MySQL"),
-            5432 => Some("PostgreSQL"),
-            6379 => Some("Redis"),
-            11211 => Some("Memcached"),
-            27017 => Some("MongoDB"),
-            9200 => Some("Elasticsearch"),
-            _ => None,
+        let ds_opt = match svc_low {
+            "mysql" | "mariadb" => Some("MySQL"),
+            "postgresql" | "postgres" | "pgsql" => Some("PostgreSQL"),
+            "redis" | "rediss" | "redis-tls" => Some("Redis"),
+            "memcached" | "memcache" => Some("Memcached"),
+            "mongodb" | "mongod" | "mongos" => Some("MongoDB"),
+            "elasticsearch" | "opensearch" => Some("Elasticsearch"),
+            _ => match pnum {
+                3306 => Some("MySQL"),
+                5432 => Some("PostgreSQL"),
+                6379 | 6380 => Some("Redis"),
+                11211 => Some("Memcached"),
+                27017 => Some("MongoDB"),
+                9200 => Some("Elasticsearch"),
+                _ => None,
+            },
         };
         if let Some(ds_name) = ds_opt {
             if socket_nvt_hp.contains(&(disp_host.clone(), pnum)) || socket_nvt_hp.contains(&(pt.raw_h.clone(), pnum)) {
                 continue;
             }
             let unauth_markers = [
-                "redis_version:", "\"cluster_name\"", "stat pid",
-                "mongodb server information", "authentication: disabled",
+                "redis_version:", "+pong", "\"cluster_name\"", "stat pid",
+                "mongodb server information", "authentication: disabled", "pg authcode=0",
             ];
             if unauth_markers.iter().any(|um| b_low.contains(um)) {
                 if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ds_unauth".to_string())) {
@@ -1001,23 +1020,30 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             continue;
         }
 
-        let has_smb_snvt = [137, 139, 445].iter().any(|sp| {
+        let is_smb_svc = matches!(pnum, 137 | 139 | 445)
+            || matches!(svc_low, "smb" | "microsoft-ds" | "netbios-ssn" | "cifs");
+        let has_smb_snvt = [137, 139, 445, pnum].iter().any(|sp| {
             socket_nvt_hp.contains(&(disp_host.clone(), *sp))
                 || socket_nvt_hp.contains(&(pt.raw_h.clone(), *sp))
                 || socket_nvt_hp.contains(&(dedup_k.to_ascii_lowercase(), *sp))
         });
-        if matches!(pnum, 137 | 139 | 445) && has_smb_snvt {
+        if is_smb_svc && has_smb_snvt {
             continue;
         }
 
-        let legacy_proto = match pnum {
-            21 => Some("FTP"),
-            23 => Some("Telnet"),
-            873 => Some("Rsync"),
-            _ => None,
+        let legacy_proto = match svc_low {
+            "ftp" => Some("FTP"),
+            "telnet" => Some("Telnet"),
+            "rsync" | "rsyncd" => Some("Rsync"),
+            _ => match pnum {
+                21 => Some("FTP"),
+                23 => Some("Telnet"),
+                873 => Some("Rsync"),
+                _ => None,
+            },
         };
         if let Some(pr_name) = legacy_proto {
-            if pnum == 21
+            if pr_name == "FTP"
                 && (b_low.contains("anonymous ftp login allowed")
                     || (b_low.contains("ftp-anon") && b_low.contains("allowed"))
                     || b_low.contains("230 anonymous"))
@@ -1025,9 +1051,9 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             {
                 findings.push(make_finding_json(
                     "SPECTRE-Socket-NVT",
-                    &format!("[CONFIRMED] Anonymous FTP Access Enabled ({}:21)", disp_host),
+                    &format!("[CONFIRMED] Anonymous FTP Access Enabled ({}:{})", disp_host, pnum),
                     "Authentication Bypass", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-                    "CWE-287", "A07:2021 - Identification and Authentication Failures", &format!("{}:21", disp_host),
+                    "CWE-287", "A07:2021 - Identification and Authentication Failures", &format!("{}:{}", disp_host, pnum),
                     &format!("FTP Banner / NSE: {}", trunc_chars(&pt.b_full, 160)),
                     "FTP serverda parolsiz anonim kirish (Anonymous Login) yoqib qo'yilgan.",
                     "FTP konfiguratsiyasida `anonymous_enable=NO` o'rnating va SFTP ga o'ting.",
@@ -1045,8 +1071,9 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                     .or_default()
                     .push((disp_host.clone(), pnum, proto.to_string(), trunc_chars(&pt.b_full, 140)));
             }
-        } else if matches!(pnum, 25 | 465 | 587) {
-            if (pnum == 25 || pnum == 587)
+        } else if matches!(pnum, 25 | 465 | 587) || matches!(svc_low, "smtp" | "esmtp" | "smtps" | "submission") {
+            let is_smtps = pnum == 465 || svc_low == "smtps";
+            if !is_smtps
                 && (b_low.contains("open relay") || (b_low.contains("vrfy") && b_low.contains("250 ")))
                 && seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "smtp_relay_vrfy".to_string()))
             {
@@ -1061,7 +1088,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                     QOD_PROTO,
                 ));
             }
-            if (pnum == 25 || pnum == 587)
+            if !is_smtps
                 && (b_low.contains("auth plain") || b_low.contains("auth login"))
                 && !b_low.contains("starttls")
                 && seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "smtp_no_starttls".to_string()))
@@ -1091,10 +1118,14 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                 "`allow-recursion` va `allow-transfer` ro'yxatlarini faqat ichki/ikkilamchi serverlar bilan cheklang.",
                 QOD_PROTO,
             ));
-        } else if matches!(pnum, 137 | 139 | 445 | 3389 | 5900) {
-            let is_smb_port = matches!(pnum, 137 | 139 | 445);
-            let exp_port = if is_smb_port { 445 } else { pnum };
-            let disp_port = if is_smb_port && pnum == 137 { 137 } else if is_smb_port { 445 } else { pnum };
+        } else if is_smb_svc
+            || matches!(pnum, 3389 | 5900)
+            || matches!(svc_low, "rdp" | "ms-wbt-server" | "vnc" | "rfb")
+        {
+            let is_smb_port = is_smb_svc;
+            let is_std_smb = matches!(pnum, 137 | 139 | 445);
+            let exp_port = if is_std_smb { 445 } else { pnum };
+            let disp_port = if is_std_smb && pnum == 137 { 137 } else if is_std_smb { 445 } else { pnum };
             if !(is_smb_port && smb_weak_keys.contains(&dedup_k))
                 && seen_checks.insert((dedup_k.clone(), proto.to_string(), exp_port, "mgmt_smb_exposed".to_string()))
             {
@@ -1114,14 +1145,14 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             ];
             if is_smb_port
                 && weak_smb.iter().any(|sk| b_low.contains(sk))
-                && seen_checks.insert((dedup_k.clone(), "tcp".to_string(), 445, "smb_signing_weak".to_string()))
+                && seen_checks.insert((dedup_k.clone(), "tcp".to_string(), exp_port, "smb_signing_weak".to_string()))
             {
                 let ip_p = if !resolved_ip.is_empty() { format!("IP: {} | ", resolved_ip) } else { String::new() };
                 findings.push(make_finding_json(
                     "SPECTRE-Socket-NVT",
-                    &format!("[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 ({}:445)", disp_host),
+                    &format!("[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 ({}:{})", disp_host, disp_port),
                     "Network Protocol Misconfiguration", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-                    "CWE-300", "A05:2021 - Security Misconfiguration", &format!("{}:445", disp_host),
+                    "CWE-300", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, disp_port),
                     &format!("{}SMB Protocol Info (Port {}): {}", ip_p, pnum, trunc_chars(&pt.b_full, 160)),
                     "SMB xizmatida raqamli imzo (Signing) majburiy emas yoki eskirgan SMBv1 yoqilgan.",
                     "`server signing = mandatory` o'rnating va SMBv1 protokolini o'chiring.",

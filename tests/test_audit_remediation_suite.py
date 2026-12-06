@@ -3776,6 +3776,208 @@ def test_op200_1_adversarial_audit_wave1_remediations() -> None:
     assert sum("PROXY-FAIL-CLOSED" in m for m in px_logs) == 2, px_logs
 
 
+def test_op201_port_agnostic_service_tls_demux_and_web_promotion() -> None:
+    import datetime
+    import http.server
+    import json
+    import socket
+    import socketserver
+    import ssl
+    import struct
+    import subprocess
+    import tempfile
+    import threading
+    from pathlib import Path
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    from agents.recon_agent import ReconSuperAgent
+    from core.database import DatabaseManager
+    from core.native_bridge import fast_rust_audit_open_ports, get_go_indexer_bin
+    from core.protocol_verifiers import SUPPORTED_ACTIVE_PORTS, run_active_protocol_verifiers
+
+    go_bin = get_go_indexer_bin()
+    assert go_bin is not None
+    st_proc = subprocess.run([str(go_bin), "-selftest-sockets"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+    st_obj = json.loads(st_proc.stdout)
+    assert st_proc.returncode == 0 and st_obj.get("all_passed") is True and int(st_obj.get("checks_passed", 0)) >= 17, st_obj
+
+    def _build_weak_kexinit() -> bytes:
+        lists = [
+            "diffie-hellman-group14-sha1,curve25519-sha256",
+            "ssh-rsa,rsa-sha2-256",
+            "aes128-cbc,aes128-ctr",
+            "aes128-cbc,aes128-ctr",
+            "hmac-md5,hmac-sha2-256",
+            "hmac-md5,hmac-sha2-256",
+            "none", "none", "", "",
+        ]
+        pl = bytearray([20]) + bytes(16)
+        for s_alg in lists:
+            b_alg = s_alg.encode("ascii")
+            pl += struct.pack("!I", len(b_alg)) + b_alg
+        pl += b"\x00\x00\x00\x00\x00"
+        pad_len = 8 - ((1 + len(pl)) % 8)
+        if pad_len < 4:
+            pad_len += 8
+        return struct.pack("!IB", 1 + len(pl) + pad_len, pad_len) + bytes(pl) + bytes(pad_len)
+
+    def _bind_custom_ephemeral() -> socket.socket:
+        while True:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.bind(("127.0.0.1", 0))
+            p_cand = s.getsockname()[1]
+            if p_cand not in SUPPORTED_ACTIVE_PORTS and p_cand not in (80, 443, 8080, 8443, 9443):
+                s.listen(16)
+                return s
+            s.close()
+
+    with tempfile.TemporaryDirectory() as td_tls:
+        key = ec.generate_private_key(ec.SECP256R1())
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        subj = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "admin.corp.local")])
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(subj)
+            .issuer_name(subj)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now_utc - datetime.timedelta(hours=1))
+            .not_valid_after(now_utc + datetime.timedelta(hours=2))
+            .sign(key, hashes.SHA256())
+        )
+        c_path, k_path = Path(td_tls) / "c.pem", Path(td_tls) / "k.pem"
+        c_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        k_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
+        srv_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        srv_ctx.load_cert_chain(certfile=str(c_path), keyfile=str(k_path))
+
+        stop_ev = threading.Event()
+        redis_sock = _bind_custom_ephemeral()
+        ssh_sock = _bind_custom_ephemeral()
+        p_redis_tls = redis_sock.getsockname()[1]
+        p_ssh_custom = ssh_sock.getsockname()[1]
+        kex_pkt = _build_weak_kexinit()
+
+        def _serve_redis_tls() -> None:
+            while not stop_ev.is_set():
+                try:
+                    raw_c, _ = redis_sock.accept()
+                except OSError:
+                    break
+                def _hc(c: socket.socket) -> None:
+                    try:
+                        c.settimeout(2.0)
+                        with srv_ctx.wrap_socket(c, server_side=True) as tc:
+                            while True:
+                                data = tc.recv(256)
+                                if not data:
+                                    break
+                                up = data.decode("utf-8", errors="ignore").upper()
+                                if "INFO" in up:
+                                    tc.sendall(b"+PONG\r\n$31\r\n# Server\r\nredis_version:7.2.6\r\n")
+                                elif "PING" in up:
+                                    tc.sendall(b"+PONG\r\n")
+                    except Exception:
+                        pass
+                    finally:
+                        c.close()
+                threading.Thread(target=_hc, args=(raw_c,), daemon=True).start()
+
+        def _serve_ssh_custom() -> None:
+            while not stop_ev.is_set():
+                try:
+                    raw_c, _ = ssh_sock.accept()
+                except OSError:
+                    break
+                def _hs(c: socket.socket) -> None:
+                    try:
+                        c.settimeout(2.0)
+                        c.sendall(b"SSH-2.0-OpenSSH_8.2p1\r\n")
+                        _ = c.recv(128)
+                        c.sendall(kex_pkt)
+                    except Exception:
+                        pass
+                    finally:
+                        c.close()
+                threading.Thread(target=_hs, args=(raw_c,), daemon=True).start()
+
+        class _HttpsAdminHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                pass
+            def do_GET(self):
+                body = b"<html><head><title>SPECTRE Enterprise Admin Console</title></head><body><h1>Cluster Admin</h1><a href='/api/v1/nodes'>nodes</a></body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Server", "EnterpriseAdmin/4.2")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        class _ThreadingHttps(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        https_srv = _ThreadingHttps(("127.0.0.1", 0), _HttpsAdminHandler)
+        p_https_admin = https_srv.server_address[1]
+        https_srv.socket = srv_ctx.wrap_socket(https_srv.socket, server_side=True)
+
+        threading.Thread(target=_serve_redis_tls, daemon=True).start()
+        threading.Thread(target=_serve_ssh_custom, daemon=True).start()
+        threading.Thread(target=https_srv.serve_forever, daemon=True).start()
+        try:
+            db = DatabaseManager(":memory:")
+            pid = db.create_project("OP201_Demux", "127.0.0.1", "127.0.0.1")
+            db.upsert_domain(pid, "127.0.0.1", ip="127.0.0.1", source="primary_target")
+            for p_ep in (p_redis_tls, p_ssh_custom, p_https_admin):
+                db.upsert_port(pid, "127.0.0.1", p_ep, "tcp", ip="127.0.0.1", service="tcp-open", source="cpp_epoll_v10")
+            db.upsert_port(pid, "127.0.0.1", 49151, "tcp", ip="127.0.0.1", service="shodan-port", source="shodan_internetdb")
+
+            b_init = db.get_project_bundle(pid)
+            v_hits = run_active_protocol_verifiers(db, None, pid, b_init["ports"], b_init["domains"], lambda _m: None)
+            assert v_hits >= 2, v_hits
+            b_after = db.get_project_bundle(pid)
+            f_list = b_after["findings"]
+            assert any(f.get("cwe") == "CWE-306" and f":{p_redis_tls}" in str(f.get("asset", "")) and "Redis" in str(f.get("title", "")) for f in f_list), f_list
+            assert any(f.get("cwe") == "CWE-327" and f":{p_ssh_custom}" in str(f.get("asset", "")) and "SSH" in str(f.get("title", "")) for f in f_list), f_list
+
+            p_by_num = {int(pt["port"]): str(pt.get("service") or "") for pt in b_after["ports"]}
+            assert p_by_num.get(p_redis_tls) == "redis" and p_by_num.get(p_ssh_custom) == "ssh" and p_by_num.get(p_https_admin) == "https", p_by_num
+            promoted_urls = {str(hs.get("url") or "") for hs in b_after["http_services"]}
+            assert f"https://127.0.0.1:{p_https_admin}" in promoted_urls, b_after["http_services"]
+
+            pid_s3 = db.create_project("OP201_Stage3", "127.0.0.1", "127.0.0.1")
+            db.upsert_domain(pid_s3, "127.0.0.1", ip="127.0.0.1", source="primary_target")
+            db.upsert_port(pid_s3, "127.0.0.1", p_https_admin, "tcp", ip="127.0.0.1", service="ssl/custom-web", source="cpp_epoll_v10")
+            ag_s3 = ReconSuperAgent(db)
+            ag_s3.run_full_recon(pid_s3, ["http_prober_builtin"], lambda _m: None, recon_mode="web_js")
+            s3_svcs = {str(hs.get("url") or ""): str(hs.get("title") or "") for hs in db.get_project_bundle(pid_s3)["http_services"]}
+            assert f"https://127.0.0.1:{p_https_admin}" in s3_svcs and "Enterprise Admin Console" in s3_svcs[f"https://127.0.0.1:{p_https_admin}"], s3_svcs
+        finally:
+            stop_ev.set()
+            redis_sock.close()
+            ssh_sock.close()
+            https_srv.shutdown()
+            https_srv.server_close()
+
+    custom_posture = fast_rust_audit_open_ports(
+        [
+            {"host": "db.corp.local", "ip": "10.20.30.40", "port": 15432, "protocol": "tcp", "service": "postgresql", "version": "PostgreSQL 15.4", "banner": "PG AuthCode=10"},
+            {"host": "db.corp.local", "ip": "10.20.30.40", "port": 16379, "protocol": "tcp", "service": "redis", "version": "Redis (Auth Required)", "banner": "-NOAUTH"},
+            {"host": "db.corp.local", "ip": "10.20.30.40", "port": 2222, "protocol": "tcp", "service": "ssh", "version": "SSH-2.0-OpenSSH_7.4", "banner": "SSH-2.0-OpenSSH_7.4 diffie-hellman-group1-sha1"},
+        ],
+        domains=[{"domain": "db.corp.local", "ip": "10.20.30.40", "cdn_waf": ""}],
+        existing_findings=[],
+    )
+    titles_p = [str(f.get("title") or "") for f in custom_posture]
+    assert any("PostgreSQL on db.corp.local:15432" in t for t in titles_p), titles_p
+    assert any("Redis on db.corp.local:16379" in t for t in titles_p), titles_p
+    assert any("Publicly Exposed SSH Service (db.corp.local:2222)" in t for t in titles_p), titles_p
+    assert any("Weak / Legacy SSH Protocol or Algorithm (db.corp.local:2222)" in t for t in titles_p), titles_p
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -3813,4 +4015,5 @@ if __name__ == "__main__":
     test_op199_rust_20_format_lockfile_parser_and_supply_chain_parity()
     test_op200_studio_reverify_fix_and_side_by_side_role_diff()
     test_op200_1_adversarial_audit_wave1_remediations()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_36_OF_36")
+    test_op201_port_agnostic_service_tls_demux_and_web_promotion()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_37_OF_37")
