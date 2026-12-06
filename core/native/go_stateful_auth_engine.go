@@ -859,6 +859,193 @@ func trimRespForCandidateGo(cal dastSoft200Cal, resp *dastHttpResp) (int, string
 	return resp.Status, string(b)
 }
 
+func isTenantScopeHeaderGo(hdr string) bool {
+	switch strings.ToLower(strings.TrimSpace(hdr)) {
+	case "x-tenant-id", "tenant-id", "x-org-id", "org-id",
+		"x-workspace-id", "workspace-id", "x-account-id", "account-id":
+		return true
+	}
+	return false
+}
+
+func synthesizeAuthzDtoPayloadGo(method string, ep ActiveDastEndpointInput) ([]byte, string) {
+	if method != "POST" && method != "PUT" && method != "PATCH" {
+		return nil, ""
+	}
+	seen := make(map[string]bool)
+	var fields []string
+	for _, src := range [][]string{ep.BodyFields, ep.Params} {
+		for _, raw := range src {
+			f := strings.TrimSpace(raw)
+			if f != "" && !isCsrfSkipParamGo(f) && !seen[f] {
+				seen[f] = true
+				fields = append(fields, f)
+				if len(fields) >= 12 {
+					break
+				}
+			}
+		}
+		if len(fields) > 0 {
+			break
+		}
+	}
+	if len(fields) == 0 {
+		return nil, ""
+	}
+	dto := make(map[string]string, len(fields))
+	for _, f := range fields {
+		if isSchemaIdentifierFieldGo(f) {
+			dto[f] = "1"
+		} else {
+			dto[f] = "spectre_diag"
+		}
+	}
+	jb, err := json.Marshal(dto)
+	if err != nil {
+		return nil, ""
+	}
+	return jb, "application/json"
+}
+
+func hasTenantOrOwnerFieldMatchGo(bodyA, bodyB, expectedTenant string) bool {
+	if hasSharedOwnerFieldGo(bodyA, bodyB) {
+		return true
+	}
+	var mapA, mapB map[string]any
+	if json.Unmarshal([]byte(bodyA), &mapA) != nil || json.Unmarshal([]byte(bodyB), &mapB) != nil {
+		return false
+	}
+	for _, tk := range []string{
+		"tenant_id", "tenantId", "tenant", "org_id", "orgId",
+		"workspace_id", "workspaceId", "account_id", "accountId",
+	} {
+		va, okA := mapA[tk]
+		vb, okB := mapB[tk]
+		if !okA || !okB || va == nil || vb == nil {
+			continue
+		}
+		sa := strings.TrimSpace(toScalarStringAuthzGo(va))
+		sb := strings.TrimSpace(toScalarStringAuthzGo(vb))
+		if sa != "" && sa == sb {
+			if expectedTenant == "" || sa == expectedTenant {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func sessionHeaderValueCI(sess *authzRoleSession, hdrName string) string {
+	if sess == nil {
+		return ""
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	for k, v := range sess.headers {
+		if strings.EqualFold(k, hdrName) && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func (r *statefulAuthzRunner) verifyTenantHeaderIsolationGo(
+	method, targetU string,
+	cal dastSoft200Cal,
+	reqCType string,
+	reqBody []byte,
+	baseHdrs map[string]string,
+	tenantHdr string,
+) {
+	if !r.roleASess.isActive() || !r.roleBSess.isActive() {
+		return
+	}
+	dedupK := "tenant_iso:" + method + ":" + targetU + ":" + strings.ToLower(tenantHdr)
+	if !r.markSeen(dedupK) {
+		return
+	}
+	tenantValA := sessionHeaderValueCI(r.roleASess, tenantHdr)
+	if tenantValA == "" {
+		tenantValA = "1"
+	}
+	hdrsA := make(map[string]string, len(baseHdrs)+1)
+	for k, v := range baseHdrs {
+		hdrsA[k] = v
+	}
+	hdrsA[tenantHdr] = tenantValA
+
+	anonR, errAnon := r.doRoleRequest(method, targetU, reqCType, reqBody, nil, hdrsA, false)
+	if errAnon != nil {
+		return
+	}
+	if anonR.Status != 401 && anonR.Status != 403 && !isAuthzErrorEnvelopeGo(string(anonR.Body)) {
+		return
+	}
+
+	rA1, errA1 := r.doRoleRequest(method, targetU, reqCType, reqBody, r.roleASess, hdrsA, false)
+	if errA1 != nil || (rA1.Status != 200 && rA1.Status != 201) {
+		return
+	}
+	strA1 := string(rA1.Body)
+	if isDastSoft200Clone(cal, rA1.Body) || isDecoyOrStubSnippetGo(strA1, len(rA1.Body)) || isAuthzErrorEnvelopeGo(strA1) {
+		return
+	}
+	baseJit := cal.thresh / 4
+	if method == "GET" {
+		if rA2, errA2 := r.doRoleRequest(method, targetU, reqCType, reqBody, r.roleASess, hdrsA, false); errA2 == nil {
+			if j2 := absIntGo(len(rA1.Body) - len(rA2.Body)); j2 > baseJit {
+				baseJit = j2
+			}
+		}
+	}
+	tol := dualBaselineToleranceGo(len(rA1.Body), baseJit)
+
+	rB, errB := r.doRoleRequest(method, targetU, reqCType, reqBody, r.roleBSess, hdrsA, false)
+	if errB != nil || rB.Status != rA1.Status {
+		return
+	}
+	strB := string(rB.Body)
+	if isDastSoft200Clone(cal, rB.Body) || isDecoyOrStubSnippetGo(strB, len(rB.Body)) || isAuthzErrorEnvelopeGo(strB) {
+		return
+	}
+	hashA := structuralHashWebBfsGo(rA1.Body)
+	hashB := structuralHashWebBfsGo(rB.Body)
+	if hashA == 0 || hashA != hashB || absIntGo(len(rA1.Body)-len(rB.Body)) > tol {
+		return
+	}
+
+	hdrsCtrl := make(map[string]string, len(baseHdrs)+1)
+	for k, v := range baseHdrs {
+		hdrsCtrl[k] = v
+	}
+	hdrsCtrl[tenantHdr] = "sp-ck-tenant-ctrl-99182"
+	rCtrl, errCtrl := r.doRoleRequest(method, targetU, reqCType, reqBody, r.roleBSess, hdrsCtrl, false)
+	ctrlDiffers := errCtrl != nil || rCtrl.Status != rB.Status || strings.TrimSpace(string(rCtrl.Body)) != strings.TrimSpace(strB)
+	if !ctrlDiffers {
+		return
+	}
+	matchedTenant := hasTenantOrOwnerFieldMatchGo(strA1, strB, tenantValA)
+	ctrlRejected := errCtrl == nil && (rCtrl.Status >= 400 || isAuthzErrorEnvelopeGo(string(rCtrl.Body)))
+	if !matchedTenant && !ctrlRejected {
+		return
+	}
+	r.emitFinding(ActiveDastFinding{
+		Agent:       "SPECTRE-Schema",
+		Title:       fmt.Sprintf("[CONFIRMED] Cross-Tenant Header Isolation Discrepancy via '%s' (%s)", tenantHdr, targetU),
+		Category:    "Broken Object / Tenant Level Authorization (BOLA)",
+		Severity:    "High",
+		CVSS:        8.6,
+		Vector:      "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N",
+		CWE:         "CWE-639",
+		OWASP:       "A01:2021 - Broken Access Control",
+		Asset:       targetU,
+		Evidence:    fmt.Sprintf("Anon=%d, Role-A=%d, Role-B+%s:%s=%d (jitter=%dB, DTO=%t)", anonR.Status, rA1.Status, tenantHdr, tenantValA, rB.Status, baseJit, len(reqBody) > 0),
+		RootCause:   fmt.Sprintf("Server Role-B sessiyasida uzatilgan '%s' sarlavhasini foydalanuvchi tenant huquqi bilan solishtirmasdan qabul qilmoqda.", tenantHdr),
+		Remediation: "Tenant identifikatorini mijoz sarlavhasidan emas, imzolangan sessiya/JWT da'volaridan oling va qat'iy ACL tekshiring.",
+		QoD:         95,
+	})
+}
+
 func (r *statefulAuthzRunner) evalSingleRouteRBAC(ep ActiveDastEndpointInput) {
 	targetU := r.resolveRouteTemplateURL(strings.TrimSpace(ep.URL))
 	if targetU == "" {
@@ -881,33 +1068,54 @@ func (r *statefulAuthzRunner) evalSingleRouteRBAC(ep ActiveDastEndpointInput) {
 	if method == "" {
 		method = "GET"
 	}
-	if method != "GET" && !isPrivilegedAdminRouteGo(pu.Path, method) {
+	reqBody, reqCType := synthesizeAuthzDtoPayloadGo(method, ep)
+	custHdrNames := unpackEndpointCustomHeadersGo(ep)
+	baseExtraHdrs := make(map[string]string)
+	var tenantHdrs []string
+	for _, hn := range custHdrNames {
+		if isTenantScopeHeaderGo(hn) {
+			tenantHdrs = append(tenantHdrs, hn)
+		} else if isSchemaIdentifierFieldGo(hn) {
+			baseExtraHdrs[hn] = "1"
+		} else {
+			baseExtraHdrs[hn] = "spectre_diag"
+		}
+	}
+	isPriv := isPrivilegedAdminRouteGo(pu.Path, method)
+	hasDtoOrTenant := len(reqBody) > 0 || len(tenantHdrs) > 0
+	if method != "GET" && !isPriv && !hasDtoOrTenant {
 		return
 	}
 	if !r.markSeen("rbac:" + method + ":" + targetU) {
 		return
 	}
 	cal := r.getOriginSoft200(pu)
-	anonResp, errAnon := r.doRoleRequest(method, targetU, "", nil, nil, nil, false)
+	for _, th := range tenantHdrs {
+		r.verifyTenantHeaderIsolationGo(method, targetU, cal, reqCType, reqBody, baseExtraHdrs, th)
+	}
+	if method != "GET" && !isPriv && !routeHasObjectIdentifierGo(pu.RequestURI()) {
+		return
+	}
+	anonResp, errAnon := r.doRoleRequest(method, targetU, reqCType, reqBody, nil, baseExtraHdrs, false)
 	if errAnon != nil {
 		return
 	}
 	anonSt, anonBody := trimRespForCandidateGo(cal, anonResp)
 	ubSt, ubBody := 0, ""
 	if r.roleBSess.isActive() {
-		if br, e := r.doRoleRequest(method, targetU, "", nil, r.roleBSess, nil, false); e == nil {
+		if br, e := r.doRoleRequest(method, targetU, reqCType, reqBody, r.roleBSess, baseExtraHdrs, false); e == nil {
 			ubSt, ubBody = trimRespForCandidateGo(cal, br)
 		}
 	}
 	uaSt, uaBody := 0, ""
 	if r.roleASess.isActive() {
-		if ur, e := r.doRoleRequest(method, targetU, "", nil, r.roleASess, nil, false); e == nil {
+		if ur, e := r.doRoleRequest(method, targetU, reqCType, reqBody, r.roleASess, baseExtraHdrs, false); e == nil {
 			uaSt, uaBody = trimRespForCandidateGo(cal, ur)
 		}
 	}
 	admSt, admBody := 0, ""
 	if r.adminSess.isActive() {
-		if ar, e := r.doRoleRequest(method, targetU, "", nil, r.adminSess, nil, false); e == nil {
+		if ar, e := r.doRoleRequest(method, targetU, reqCType, reqBody, r.adminSess, baseExtraHdrs, false); e == nil {
 			admSt, admBody = trimRespForCandidateGo(cal, ar)
 		}
 	}

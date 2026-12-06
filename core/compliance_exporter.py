@@ -286,12 +286,21 @@ def build_cyclonedx_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
                     "affects": [{"ref": target_ref}],
                     "description": title,
                 }
-                if "[REACHABLE IN CODE" in seg_ev or "VEX: affected" in seg_ev:
+                conf_f = str(f.get("confidence") or "")
+                has_seg_vex = "VEX:" in seg_ev or "[REACHABLE IN CODE" in seg_ev
+                vex_src = seg_ev if has_seg_vex else f"{seg_ev} {conf_f}"
+                if "[REACHABLE IN CODE" in seg_ev or "VEX: affected" in seg_ev or (not has_seg_vex and "VEX: Reachable" in conf_f):
                     v_entry["analysis"] = {
                         "state": "exploitable",
-                        "detail": "Verified import-reachable in source code via SPECTRE Rust VEX engine.",
+                        "detail": "Verified import/call-site reachable in source code via SPECTRE Rust VEX engine.",
                     }
-                elif "VEX: not_affected" in seg_ev or "code_not_in_execute_path" in seg_ev:
+                elif "code_not_reachable" in vex_src:
+                    v_entry["analysis"] = {
+                        "state": "not_affected",
+                        "justification": "code_not_reachable",
+                        "detail": "Package is imported, but call-site symbol verification confirmed vulnerable API symbols are not invoked.",
+                    }
+                elif "VEX: not_affected" in vex_src or "code_not_in_execute_path" in vex_src:
                     v_entry["analysis"] = {
                         "state": "not_affected",
                         "justification": "code_not_in_execute_path",
@@ -388,6 +397,13 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 GV.SC-07 & ID.RA-01 (Supply-Chain & Vuln Management)"
         soc2 = "SOC 2 CC7.1 & CC3.2 (Vulnerability & Dependency Management)"
         mitre = "MITRE ATT&CK v15 T1195.002 (Compromise Software Supply Chain)"
+    elif cwe == "CWE-525" or "cache key" in cat or "cache configuration" in cat:
+        api_ctrl = "API8:2023 - Security Misconfiguration (Shared Web Cache & Vary Key Hygiene)"
+        pci = "PCI-DSS v4.0 Req 6.4.1 & Req 2.2.4 (CDN/Proxy Cache Key & Header Isolation)"
+        iso = "ISO/IEC 27001:2022 A.8.20 & A.8.9 (Network Proxy & Cache Configuration)"
+        nist = "NIST CSF 2.0 PR.PS-01 & PR.IR-01 (Cache Boundary & Header Key Integrity)"
+        soc2 = "SOC 2 CC6.6 & CC7.1 (Shared Cache Isolation & Header Controls)"
+        mitre = "MITRE ATT&CK v15 T1190 / T1557 (Public-Facing Cache Discrepancy & Delivery Manipulation)"
     elif cwe == "CWE-444" or "framing" in cat or "desync" in cat:
         api_ctrl = "API8:2023 - Security Misconfiguration (HTTP RFC 9112 Framing)"
         pci = "PCI-DSS v4.0 Req 6.4.1 & Req 2.2 (Reverse Proxy Protocol Hygiene)"

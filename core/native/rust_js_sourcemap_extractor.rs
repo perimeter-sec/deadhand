@@ -361,6 +361,13 @@ fn is_static_rhs_expr(src: &[u8], mut pos: usize) -> bool {
 }
 
 #[derive(Default)]
+pub struct JsApiSchema {
+    pub methods: BTreeSet<String>,
+    pub body_keys: BTreeSet<String>,
+    pub headers: BTreeSet<String>,
+}
+
+#[derive(Default)]
 pub struct JsSurfaceAcc {
     pub routes: BTreeSet<String>,
     pub methods: BTreeMap<String, String>,
@@ -369,6 +376,7 @@ pub struct JsSurfaceAcc {
     pub sinks: BTreeSet<String>,
     pub secrets: BTreeSet<String>,
     pub sourcemaps: BTreeSet<String>,
+    pub api_schemas: BTreeMap<String, JsApiSchema>,
 }
 
 fn can_start_regex_js(prev_non_ws: u8, last_ident: &str) -> bool {
@@ -563,6 +571,464 @@ fn extract_object_keys_into_params(src: &[u8], brace_pos: usize, out: &mut BTree
         }
         expect_key = false;
         i += 1;
+    }
+}
+
+fn is_custom_api_header_name(h: &str) -> bool {
+    if h.len() < 3 || h.len() > 64 {
+        return false;
+    }
+    if !h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return false;
+    }
+    let low = h.to_ascii_lowercase();
+    if matches!(
+        low.as_str(),
+        "content-type" | "accept" | "authorization" | "user-agent" | "cache-control"
+            | "pragma" | "accept-language" | "accept-encoding" | "connection" | "cookie"
+            | "origin" | "referer" | "host" | "content-length" | "if-none-match"
+            | "if-modified-since" | "x-requested-with" | "x-csrf-token" | "x-xsrf-token"
+    ) {
+        return false;
+    }
+    low.starts_with("x-")
+        || low.starts_with("tenant-")
+        || low.starts_with("org-")
+        || low.starts_with("workspace-")
+        || low.starts_with("account-")
+        || low.ends_with("-tenant-id")
+        || low.ends_with("-org-id")
+        || low.ends_with("-workspace-id")
+        || low.ends_with("-account-id")
+        || matches!(low.as_str(), "tenant_id" | "org_id" | "workspace_id" | "account_id")
+}
+
+fn skip_js_string_or_comment_at(src: &[u8], pos: usize, end: usize) -> usize {
+    if pos >= end {
+        return end;
+    }
+    let c = src[pos];
+    if c == b'/' && pos + 1 < end && src[pos + 1] == b'/' {
+        let mut i = pos + 2;
+        while i < end && src[i] != b'\n' {
+            i += 1;
+        }
+        return i;
+    }
+    if c == b'/' && pos + 1 < end && src[pos + 1] == b'*' {
+        let mut i = pos + 2;
+        while i + 1 < end && !(src[i] == b'*' && src[i + 1] == b'/') {
+            i += 1;
+        }
+        return (i + 2).min(end);
+    }
+    if c == b'\'' || c == b'"' || c == b'`' {
+        let mut i = pos + 1;
+        while i < end {
+            if src[i] == b'\\' {
+                i = (i + 2).min(end);
+                continue;
+            }
+            if src[i] == c {
+                return i + 1;
+            }
+            i += 1;
+        }
+        return end;
+    }
+    pos + 1
+}
+
+fn read_js_str_or_tpl_at(src: &[u8], pos: usize, end: usize) -> Option<(usize, String)> {
+    let mut i = pos;
+    while i < end && src[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= end {
+        return None;
+    }
+    let q = src[i];
+    if q == b'`' {
+        let (nxt, norm, _) = read_template_literal(&src[..end], i);
+        return Some((nxt.min(end), norm));
+    }
+    if q != b'\'' && q != b'"' {
+        return None;
+    }
+    i += 1;
+    let mut buf = Vec::with_capacity(48);
+    while i < end && src[i] != q {
+        if src[i] == b'\\' && i + 1 < end {
+            i = decode_js_escape_at(&src[..end], i, &mut buf, 280);
+            continue;
+        }
+        if src[i] == b'\n' || src[i] == b'\r' {
+            break;
+        }
+        if buf.len() < 280 {
+            buf.push(src[i]);
+        }
+        i += 1;
+    }
+    if i < end && src[i] == q {
+        i += 1;
+    }
+    Some((i, String::from_utf8_lossy(&buf).into_owned()))
+}
+
+fn extract_custom_headers_from_obj(src: &[u8], brace_pos: usize, end: usize, out: &mut BTreeSet<String>) {
+    if brace_pos >= end || src[brace_pos] != b'{' {
+        return;
+    }
+    let lim = (brace_pos + 420).min(end);
+    let mut i = brace_pos + 1;
+    let mut depth = 1i32;
+    let mut expect_key = true;
+    while i < lim && depth > 0 {
+        let c = src[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == b'/' && i + 1 < lim && (src[i + 1] == b'/' || src[i + 1] == b'*') {
+            i = skip_js_string_or_comment_at(src, i, lim);
+            continue;
+        }
+        if c == b'{' {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if c == b'}' {
+            depth -= 1;
+            i += 1;
+            continue;
+        }
+        if depth == 1 && c == b',' {
+            expect_key = true;
+            i += 1;
+            continue;
+        }
+        if depth == 1 && expect_key && (c == b'"' || c == b'\'') {
+            if let Some((nxt, key_s)) = read_js_str_or_tpl_at(src, i, lim) {
+                let mut ka = nxt;
+                while ka < lim && src[ka].is_ascii_whitespace() {
+                    ka += 1;
+                }
+                if ka < lim && src[ka] == b':' && is_custom_api_header_name(&key_s) {
+                    out.insert(key_s);
+                }
+                expect_key = false;
+                i = nxt.max(i + 1);
+                continue;
+            }
+        }
+        if depth == 1 && expect_key && is_ident_start(c) {
+            let ks = i;
+            while i < lim && (is_ident_continue(src[i]) || src[i] == b'-') {
+                i += 1;
+            }
+            let mut ka = i;
+            while ka < lim && src[ka].is_ascii_whitespace() {
+                ka += 1;
+            }
+            if ka < lim && src[ka] == b':' {
+                if let Ok(key_s) = std::str::from_utf8(&src[ks..i]) {
+                    if is_custom_api_header_name(key_s) {
+                        out.insert(key_s.to_string());
+                    }
+                }
+            }
+            expect_key = false;
+            continue;
+        }
+        if c == b'\'' || c == b'"' || c == b'`' {
+            i = skip_js_string_or_comment_at(src, i, lim);
+        } else {
+            i += 1;
+        }
+        expect_key = false;
+    }
+}
+
+fn extract_body_expr_keys(src: &[u8], mut pos: usize, end: usize, out: &mut BTreeSet<String>) {
+    while pos < end && src[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    if pos >= end {
+        return;
+    }
+    if src[pos] == b'{' {
+        extract_object_keys_into_params(&src[..end], pos, out);
+        return;
+    }
+    let rem = &src[pos..end];
+    if rem.len() >= 15 && rem.get(..14).map(|p| p.eq_ignore_ascii_case(b"json.stringify")).unwrap_or(false) {
+        let mut p = pos + 14;
+        while p < end && src[p].is_ascii_whitespace() {
+            p += 1;
+        }
+        if p < end && src[p] == b'(' {
+            p += 1;
+            while p < end && src[p].is_ascii_whitespace() {
+                p += 1;
+            }
+            if p < end && src[p] == b'{' {
+                extract_object_keys_into_params(&src[..end], p, out);
+            }
+        }
+    }
+}
+
+fn scan_options_obj_schema(
+    src: &[u8],
+    brace_pos: usize,
+    end: usize,
+    route_out: &mut String,
+    method_out: &mut String,
+    body_keys: &mut BTreeSet<String>,
+    cust_headers: &mut BTreeSet<String>,
+) {
+    if brace_pos >= end || src[brace_pos] != b'{' {
+        return;
+    }
+    let lim = (brace_pos + 860).min(end);
+    let mut i = brace_pos + 1;
+    let mut depth = 1i32;
+    let mut p_depth = 0i32;
+    let mut expect_key = true;
+    while i < lim && depth > 0 {
+        let c = src[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == b'/' && i + 1 < lim && (src[i + 1] == b'/' || src[i + 1] == b'*') {
+            i = skip_js_string_or_comment_at(src, i, lim);
+            continue;
+        }
+        if depth == 1 && p_depth == 0 && expect_key && (c == b'\'' || c == b'"' || is_ident_start(c)) {
+            let (after_k, key_name) = if c == b'\'' || c == b'"' {
+                match read_js_str_or_tpl_at(src, i, lim) {
+                    Some((nxt, ks)) => (nxt, ks),
+                    None => (i + 1, String::new()),
+                }
+            } else {
+                let ks = i;
+                let mut ke = i;
+                while ke < lim && is_ident_continue(src[ke]) {
+                    ke += 1;
+                }
+                (ke, std::str::from_utf8(&src[ks..ke]).unwrap_or("").to_string())
+            };
+            i = after_k.max(i + 1);
+            while i < lim && src[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < lim && src[i] == b':' {
+                i += 1;
+                let kl = key_name.to_ascii_lowercase();
+                if matches!(kl.as_str(), "url" | "endpoint" | "path" | "uri") && route_out.is_empty() {
+                    if let Some((nxt, rv)) = read_js_str_or_tpl_at(src, i, lim) {
+                        *route_out = rv;
+                        i = nxt.max(i);
+                    }
+                } else if matches!(kl.as_str(), "method" | "type") {
+                    if let Some((nxt, mv)) = read_js_str_or_tpl_at(src, i, lim) {
+                        let up = mv.trim().to_ascii_uppercase();
+                        if matches!(up.as_str(), "GET" | "POST" | "PUT" | "DELETE" | "PATCH") {
+                            *method_out = up;
+                        }
+                        i = nxt.max(i);
+                    }
+                } else if kl == "headers" {
+                    let mut hp = i;
+                    while hp < lim && src[hp].is_ascii_whitespace() {
+                        hp += 1;
+                    }
+                    if hp + 12 < lim && src.get(hp..hp + 11).map(|p| p.eq_ignore_ascii_case(b"new headers")).unwrap_or(false) {
+                        hp += 11;
+                        while hp < lim && (src[hp].is_ascii_whitespace() || src[hp] == b'(') {
+                            hp += 1;
+                        }
+                    }
+                    if hp < lim && src[hp] == b'{' {
+                        extract_custom_headers_from_obj(src, hp, lim, cust_headers);
+                    }
+                } else if matches!(kl.as_str(), "body" | "data" | "json" | "payload" | "variables") {
+                    extract_body_expr_keys(src, i, lim, body_keys);
+                }
+            }
+            expect_key = false;
+            continue;
+        }
+        if c == b'\'' || c == b'"' || c == b'`' {
+            i = skip_js_string_or_comment_at(src, i, lim);
+            expect_key = false;
+            continue;
+        }
+        match c {
+            b'{' => depth += 1,
+            b'}' => depth -= 1,
+            b'(' | b'[' => p_depth += 1,
+            b')' | b']' => p_depth = (p_depth - 1).max(0),
+            b',' if depth == 1 && p_depth == 0 => {
+                expect_key = true;
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        expect_key = false;
+        i += 1;
+    }
+}
+
+fn normalize_schema_route(raw_lit: &str) -> Option<String> {
+    let t = raw_lit
+        .trim()
+        .trim_end_matches(|c: char| matches!(c, ',' | ';' | ')' | '\'' | '"' | '`'));
+    if t.len() < 4 || t.len() > 260 || t.chars().any(|c| c.is_whitespace()) {
+        return None;
+    }
+    if t.contains("{param}{param}") || t == "/{param}" || t == "/{param}/" || is_static_asset_url(t) {
+        return None;
+    }
+    let low = t.to_ascii_lowercase();
+    if low.starts_with("https://") || low.starts_with("http://") {
+        if is_ignored_external_url(t) {
+            return None;
+        }
+        return Some(t.to_string());
+    }
+    if t.starts_with('/') && !t.starts_with("//") && !t.contains('<') && !t.contains('>')
+        && !low.starts_with("/text/") && !low.starts_with("/application/") && !low.starts_with("/image/")
+    {
+        return Some(t.to_string());
+    }
+    None
+}
+
+fn inspect_http_call_window(src: &[u8], open_paren: usize, hint_verb: &str, acc: &mut JsSurfaceAcc) {
+    let n = src.len();
+    if open_paren >= n || src[open_paren] != b'(' {
+        return;
+    }
+    let max_end = (open_paren + 1024).min(n);
+    let mut i = open_paren + 1;
+    let mut p_depth = 1i32;
+    let mut b_depth = 0i32;
+    let mut k_depth = 0i32;
+    let mut arg_spans: Vec<(usize, usize)> = Vec::new();
+    let mut arg_start = i;
+    while i < max_end && p_depth > 0 {
+        let c = src[i];
+        if (c == b'/' && i + 1 < max_end && (src[i + 1] == b'/' || src[i + 1] == b'*'))
+            || c == b'\'' || c == b'"' || c == b'`'
+        {
+            i = skip_js_string_or_comment_at(src, i, max_end);
+            continue;
+        }
+        if c == b'(' {
+            p_depth += 1;
+        } else if c == b')' {
+            p_depth -= 1;
+            if p_depth == 0 {
+                if arg_spans.len() < 4 {
+                    arg_spans.push((arg_start, i));
+                }
+                break;
+            }
+        } else if c == b'{' {
+            b_depth += 1;
+        } else if c == b'}' {
+            b_depth = (b_depth - 1).max(0);
+        } else if c == b'[' {
+            k_depth += 1;
+        } else if c == b']' {
+            k_depth = (k_depth - 1).max(0);
+        } else if c == b',' && p_depth == 1 && b_depth == 0 && k_depth == 0 {
+            if arg_spans.len() < 4 {
+                arg_spans.push((arg_start, i));
+            }
+            arg_start = i + 1;
+        }
+        i += 1;
+    }
+    if p_depth > 0 && arg_spans.is_empty() && arg_start < max_end {
+        arg_spans.push((arg_start, max_end));
+    }
+    if arg_spans.is_empty() {
+        return;
+    }
+
+    let mut found_route = String::new();
+    let mut found_method = String::new();
+    let mut body_keys: BTreeSet<String> = BTreeSet::new();
+    let mut cust_headers: BTreeSet<String> = BTreeSet::new();
+
+    let (mut a0s, a0e) = arg_spans[0];
+    while a0s < a0e && src[a0s].is_ascii_whitespace() {
+        a0s += 1;
+    }
+    if a0s < a0e && src[a0s] == b'{' {
+        scan_options_obj_schema(
+            src, a0s, a0e, &mut found_route, &mut found_method, &mut body_keys, &mut cust_headers,
+        );
+    } else if let Some((_, r_str)) = read_js_str_or_tpl_at(src, a0s, a0e) {
+        found_route = r_str;
+        let is_body_second = matches!(hint_verb, "POST" | "PUT" | "PATCH");
+        for (idx, &(mut as_i, ae_i)) in arg_spans.iter().enumerate().skip(1) {
+            while as_i < ae_i && src[as_i].is_ascii_whitespace() {
+                as_i += 1;
+            }
+            if as_i >= ae_i {
+                continue;
+            }
+            if idx == 1 && is_body_second {
+                extract_body_expr_keys(src, as_i, ae_i, &mut body_keys);
+                if src[as_i] == b'{' {
+                    scan_options_obj_schema(
+                        src, as_i, ae_i, &mut found_route, &mut found_method, &mut body_keys, &mut cust_headers,
+                    );
+                }
+            } else if src[as_i] == b'{' {
+                scan_options_obj_schema(
+                    src, as_i, ae_i, &mut found_route, &mut found_method, &mut body_keys, &mut cust_headers,
+                );
+            }
+        }
+    }
+
+    let Some(clean_route) = normalize_schema_route(&found_route) else {
+        return;
+    };
+    let eff_method = if !found_method.is_empty() {
+        found_method
+    } else if !hint_verb.is_empty() && hint_verb != "FETCH" && hint_verb != "XHR_OPEN" {
+        hint_verb.to_string()
+    } else if !body_keys.is_empty() {
+        "POST".to_string()
+    } else {
+        "GET".to_string()
+    };
+
+    if !body_keys.is_empty() || !cust_headers.is_empty() || eff_method != "GET" {
+        acc.routes.insert(clean_route.clone());
+        if eff_method != "GET" {
+            acc.methods.insert(clean_route.clone(), eff_method.clone());
+        }
+        for bk in &body_keys {
+            acc.params.insert(bk.clone());
+        }
+        let entry = acc.api_schemas.entry(clean_route).or_default();
+        entry.methods.insert(eff_method);
+        for bk in body_keys {
+            entry.body_keys.insert(bk);
+        }
+        for ch in cust_headers {
+            entry.headers.insert(ch);
+        }
     }
 }
 
@@ -931,12 +1397,18 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
             if prev_was_dot && next_b == b'(' {
                 if matches!(ident_low.as_str(), "get" | "post" | "put" | "delete" | "patch") {
                     call_verb = ident.to_ascii_uppercase();
+                    if !is_vendor {
+                        inspect_http_call_window(src, k, &call_verb, acc);
+                    }
                 } else if ident_low == "open" {
                     call_verb = "XHR_OPEN".to_string();
                 }
             } else if !prev_was_dot && next_b == b'(' {
                 if matches!(ident_low.as_str(), "fetch" | "axios" | "eventsource" | "websocket") {
                     call_verb = "FETCH".to_string();
+                    if !is_vendor && (ident_low == "fetch" || ident_low == "axios") {
+                        inspect_http_call_window(src, k, "FETCH", acc);
+                    }
                 }
             }
 
@@ -1039,6 +1511,24 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
     }
 }
 
+fn write_api_schemas_json(schemas: &BTreeMap<String, JsApiSchema>, out: &mut String) {
+    out.push('{');
+    for (idx, (rk, sch)) in schemas.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        escape_json_str(rk, out);
+        out.push_str(":{\"methods\":");
+        write_json_str_array(&sch.methods, out);
+        out.push_str(",\"body_keys\":");
+        write_json_str_array(&sch.body_keys, out);
+        out.push_str(",\"headers\":");
+        write_json_str_array(&sch.headers, out);
+        out.push('}');
+    }
+    out.push('}');
+}
+
 pub fn serialize_js_surface_acc(acc: &JsSurfaceAcc, is_vendor: bool) -> String {
     let mut out = String::with_capacity(512);
     out.push_str("{\"is_vendor\":");
@@ -1064,6 +1554,8 @@ pub fn serialize_js_surface_acc(acc: &JsSurfaceAcc, is_vendor: bool) -> String {
     write_json_str_array(&acc.secrets, &mut out);
     out.push_str(",\"sourcemaps\":");
     write_json_str_array(&acc.sourcemaps, &mut out);
+    out.push_str(",\"api_schemas\":");
+    write_api_schemas_json(&acc.api_schemas, &mut out);
     out.push('}');
     out
 }
@@ -1459,6 +1951,8 @@ pub fn parse_sourcemap_bundle_json(map_bytes: &[u8]) -> String {
     write_json_str_array(&acc.sinks, &mut out);
     out.push_str(",\"secrets\":");
     write_json_str_array(&acc.secrets, &mut out);
+    out.push_str(",\"api_schemas\":");
+    write_api_schemas_json(&acc.api_schemas, &mut out);
     out.push('}');
     out
 }

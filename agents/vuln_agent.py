@@ -673,6 +673,22 @@ class VulnAssessmentSuperAgent:
                     break
         return defaults
 
+    @staticmethod
+    def _unpack_endpoint_schema_meta(ep: dict) -> tuple[list[str], list[str], list[str], list[str]]:
+        p_list = [str(x) for x in json.loads(ep.get("params_json") or "[]") if x]
+        r_tags = [str(x) for x in json.loads(ep.get("risk_tags_json") or "[]") if x]
+        cust_hdrs: list[str] = []
+        seen_h: set[str] = set()
+        for tg in r_tags:
+            if tg.lower().startswith("hdr:") and len(tg) > 4:
+                hn = tg[4:].strip()
+                if hn and hn.lower() not in seen_h:
+                    seen_h.add(hn.lower())
+                    cust_hdrs.append(hn)
+        m_up = str(ep.get("method") or "GET").upper()
+        body_fields = p_list[:10] if ("JS_AST_DTO" in r_tags or m_up in ("POST", "PUT", "PATCH")) else []
+        return p_list, body_fields, cust_hdrs[:6], r_tags
+
     def _audit_safe_differential_verifiers(self, project_id: int, endpoints: list[dict], log_fn):
         def _ep_prio(item: dict) -> tuple[int, int]:
             cat_s = str(item.get("category") or "")
@@ -705,7 +721,7 @@ class VulnAssessmentSuperAgent:
             hk_n = (p_norm.hostname or "").lower()
             if per_h_nat.get(hk_n, 0) >= 10:
                 continue
-            p_list = json.loads(ep.get("params_json") or "[]")
+            p_list, body_fields, cust_hdrs, r_tags = self._unpack_endpoint_schema_meta(ep)
             if not p_list and p_norm.query:
                 p_list = list(urllib.parse.parse_qs(p_norm.query, keep_blank_values=True).keys())
             if not p_list and "{param}" in raw_u:
@@ -718,6 +734,9 @@ class VulnAssessmentSuperAgent:
                 "method": str(ep.get("method") or "GET").upper(),
                 "category": "API" if str(ep.get("category") or "") == "api_endpoint" else "WEB",
                 "params": [str(x) for x in p_list[:6]],
+                "body_fields": [str(x) for x in body_fields[:8]],
+                "custom_headers": cust_hdrs,
+                "risk_tags": r_tags[:8],
             })
         if native_ep_inputs:
             ctx_base = self._build_native_dast_context(project_id)
@@ -757,16 +776,20 @@ class VulnAssessmentSuperAgent:
         ctx_base = self._build_native_dast_context(project_id)
         b_cur = self.db.get_project_bundle(project_id)
         svc_urls = [str(s.get("url") or "") for s in b_cur.get("http_services", [])[:8] if s.get("url")]
-        ep_inputs = [
-            {
+        ep_inputs: list[dict] = []
+        for e in api_cands:
+            if not e.get("url"):
+                continue
+            p_l, b_f, c_h, r_t = self._unpack_endpoint_schema_meta(e)
+            ep_inputs.append({
                 "url": str(e.get("url") or ""),
                 "method": str(e.get("method") or "GET").upper(),
                 "category": str(e.get("category") or "API"),
-                "risk_tags": json.loads(e.get("risk_tags_json") or "[]"),
-            }
-            for e in api_cands
-            if e.get("url")
-        ]
+                "params": p_l[:10],
+                "body_fields": b_f[:10],
+                "custom_headers": c_h,
+                "risk_tags": r_t[:8],
+            })
         auto_races = list(self.race_candidates or [])
         has_auth_ctx = bool(self.role_a_headers or self.role_a_login_spec or self.admin_headers or self.admin_login_spec)
         if has_auth_ctx and len(auto_races) < 6:

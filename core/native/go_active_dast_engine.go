@@ -24,11 +24,13 @@ import (
 )
 
 type ActiveDastEndpointInput struct {
-	URL      string   `json:"url"`
-	Method   string   `json:"method"`
-	Category string   `json:"category,omitempty"`
-	Params   []string `json:"params,omitempty"`
-	RiskTags []string `json:"risk_tags,omitempty"`
+	URL           string   `json:"url"`
+	Method        string   `json:"method"`
+	Category      string   `json:"category,omitempty"`
+	Params        []string `json:"params,omitempty"`
+	BodyFields    []string `json:"body_fields,omitempty"`
+	CustomHeaders []string `json:"custom_headers,omitempty"`
+	RiskTags      []string `json:"risk_tags,omitempty"`
 }
 
 type ActiveDastRequest struct {
@@ -170,6 +172,7 @@ type activeDastRunner struct {
 	failByOrigin map[string]int
 	softByOrigin map[string]dastSoft200Cal
 	formByHost   map[string]map[string]string
+	epHeaders    map[string]map[string]string
 	seenDedup    map[string]bool
 	findings     []ActiveDastFinding
 	reflections  []ActiveDastReflectionCandidate
@@ -226,6 +229,7 @@ func newActiveDastRunner(req ActiveDastRequest) *activeDastRunner {
 		failByOrigin: make(map[string]int),
 		softByOrigin: make(map[string]dastSoft200Cal),
 		formByHost:   make(map[string]map[string]string),
+		epHeaders:    make(map[string]map[string]string),
 		seenDedup:    make(map[string]bool),
 	}
 }
@@ -512,6 +516,57 @@ func isDastPathParam(p string) bool {
 	return false
 }
 
+func isSchemaIdentifierFieldGo(name string) bool {
+	t := strings.TrimSpace(name)
+	low := strings.ToLower(t)
+	if low == "id" || low == "uuid" || strings.HasSuffix(low, "_id") || strings.HasSuffix(low, "-id") {
+		return true
+	}
+	return len(t) >= 3 && (strings.HasSuffix(t, "Id") || strings.HasSuffix(t, "ID"))
+}
+
+func unpackEndpointCustomHeadersGo(ep ActiveDastEndpointInput) []string {
+	seen := make(map[string]bool)
+	var out []string
+	addH := func(raw string) {
+		h := strings.TrimSpace(raw)
+		if len(h) < 3 || len(h) > 64 || strings.ContainsAny(h, " \t\r\n:") {
+			return
+		}
+		hl := strings.ToLower(h)
+		if hl == "authorization" || hl == "cookie" || hl == "host" || hl == "content-type" || hl == "content-length" {
+			return
+		}
+		if !seen[hl] {
+			seen[hl] = true
+			out = append(out, h)
+		}
+	}
+	for _, h := range ep.CustomHeaders {
+		addH(h)
+	}
+	for _, rt := range ep.RiskTags {
+		if len(rt) > 4 && strings.EqualFold(rt[:4], "hdr:") {
+			addH(rt[4:])
+		}
+	}
+	return out
+}
+
+func (r *activeDastRunner) getEndpointCustomHeaders(pathKey string) map[string]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	src := r.epHeaders[pathKey]
+	if len(src) == 0 {
+		return nil
+	}
+	cp := make(map[string]string, len(src))
+	for k, v := range src {
+		cp[k] = v
+	}
+	return cp
+}
+
 func (r *activeDastRunner) sendParamProbe(
 	method string,
 	isApi bool,
@@ -522,20 +577,25 @@ func (r *activeDastRunner) sendParamProbe(
 	probeVal string,
 	defaultVal string,
 ) (*dastHttpResp, string, error) {
+	custHdrs := r.getEndpointCustomHeaders(baseU.Path)
 	if method == "POST" || method == "PUT" || method == "PATCH" {
 		if isApi {
 			payload := make(map[string]string, len(params))
 			for i, pk := range params {
-				if i >= 6 {
+				if i >= 8 {
 					break
 				}
-				payload[pk] = defaultVal
+				if defaultVal != "" && isSchemaIdentifierFieldGo(pk) {
+					payload[pk] = "1"
+				} else {
+					payload[pk] = defaultVal
+				}
 			}
 			if targetParam != "" {
 				payload[targetParam] = probeVal
 			}
 			jb, _ := json.Marshal(payload)
-			resp, err := r.doRequest(method, baseU.String(), "application/json", jb, nil, true)
+			resp, err := r.doRequest(method, baseU.String(), "application/json", jb, custHdrs, true)
 			return resp, baseU.String(), err
 		}
 		vals := url.Values{}
@@ -543,7 +603,7 @@ func (r *activeDastRunner) sendParamProbe(
 			vals.Set(k, v)
 		}
 		for i, pk := range params {
-			if i >= 6 {
+			if i >= 8 {
 				break
 			}
 			vals.Set(pk, defaultVal)
@@ -552,7 +612,7 @@ func (r *activeDastRunner) sendParamProbe(
 			vals.Set(targetParam, probeVal)
 		}
 		enc := vals.Encode()
-		resp, err := r.doRequest(method, baseU.String(), "application/x-www-form-urlencoded", []byte(enc), nil, true)
+		resp, err := r.doRequest(method, baseU.String(), "application/x-www-form-urlencoded", []byte(enc), custHdrs, true)
 		return resp, baseU.String(), err
 	}
 	uCopy := *baseU
@@ -562,7 +622,7 @@ func (r *activeDastRunner) sendParamProbe(
 	}
 	uCopy.RawQuery = qs.Encode()
 	finalU := uCopy.String()
-	resp, err := r.doRequest("GET", finalU, "", nil, nil, true)
+	resp, err := r.doRequest("GET", finalU, "", nil, custHdrs, true)
 	return resp, finalU, err
 }
 
@@ -850,6 +910,26 @@ func (r *activeDastRunner) probeEndpoint(ep ActiveDastEndpointInput) bool {
 			seenP[k] = true
 			params = append(params, k)
 		}
+	}
+	for _, k := range ep.BodyFields {
+		k = strings.TrimSpace(k)
+		if k != "" && !isCsrfSkipParamGo(k) && !seenP[k] {
+			seenP[k] = true
+			params = append(params, k)
+		}
+	}
+	if chList := unpackEndpointCustomHeadersGo(ep); len(chList) > 0 {
+		hm := make(map[string]string, len(chList))
+		for _, hn := range chList {
+			if isSchemaIdentifierFieldGo(hn) {
+				hm[hn] = "1"
+			} else {
+				hm[hn] = "spectre_diag"
+			}
+		}
+		r.mu.Lock()
+		r.epHeaders[pu.Path] = hm
+		r.mu.Unlock()
 	}
 
 	var formDefs map[string]string

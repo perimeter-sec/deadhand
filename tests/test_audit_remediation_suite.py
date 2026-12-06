@@ -1484,6 +1484,232 @@ def test_op194_1_adversarial_audit2_remediations() -> None:
         srv_1941.server_close()
 
 
+def test_op195_vex_reachability_js_dto_bridge_and_cache_verifier() -> None:
+    import http.server
+    import json
+    import socketserver
+    import threading
+    import urllib.parse
+    from agents import recon_stage36_native
+    from agents.recon_agent import ReconSuperAgent
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+    from core.compliance_exporter import build_cyclonedx_sbom, map_finding_compliance_controls
+    from core.native_bridge import (
+        fast_go_run_web_posture_batch,
+        fast_rust_verify_sca_reachability,
+    )
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+    from core.sca_engine import run_sca_dependency_audit
+
+    # 1) Upgrade 1: Go subpackage, Rust hyphen crate, PyPI aliases & pyyaml safe_load vs yaml.load VEX
+    vex_direct = fast_rust_verify_sca_reachability(
+        [
+            ("Go", "golang.org/x/net"),
+            ("crates.io", "tokio-rustls"),
+            ("PyPI", "pyopenssl"),
+            ("npm", "lodash"),
+        ],
+        [
+            ("cmd/main.go", 'package main\nimport (\n\t"fmt"\n\t"golang.org/x/net/html"\n)\n'),
+            ("src/tls.rs", "use tokio_rustls::TlsAcceptor;\n"),
+            ("app/crypto_io.py", "from OpenSSL import SSL\n"),
+            ("web/util.js", 'const _ = await import("lodash");\nexport const xs = _.map([1, 2], String);\n'),
+        ],
+    )
+    by_pkg = {r["package"]: r for r in vex_direct}
+    assert by_pkg["golang.org/x/net"]["reachable"] is True and by_pkg["golang.org/x/net"]["importing_file"] == "cmd/main.go", by_pkg
+    assert by_pkg["tokio-rustls"]["reachable"] is True and by_pkg["tokio-rustls"]["matched_import"] == "tokio_rustls", by_pkg
+    assert by_pkg["pyopenssl"]["reachable"] is True and by_pkg["pyopenssl"]["matched_import"] == "OpenSSL", by_pkg
+    assert by_pkg["lodash"]["reachable"] is False and by_pkg["lodash"]["justification"] == "code_not_reachable", by_pkg
+
+    with tempfile.TemporaryDirectory() as td_safe, tempfile.TemporaryDirectory() as td_unsafe, tempfile.TemporaryDirectory() as td_unimp:
+        ps = Path(td_safe)
+        (ps / "requirements.txt").write_text("pyyaml==5.3.1\n", encoding="utf-8")
+        (ps / "cfg.py").write_text("import yaml\ncfg = yaml.safe_load('a: 1')\n", encoding="utf-8")
+        db_v = DatabaseManager(":memory:")
+        p_safe = db_v.create_project("VexSafe", "app.corp.local", "app.corp.local", source_code_path=td_safe)
+        run_sca_dependency_audit(db_v, p_safe, [td_safe], lambda _m: None, allow_online_osv=False)
+        b_safe = db_v.get_project_bundle(p_safe)
+        assert "code_not_reachable" in b_safe["findings"][0]["confidence"], b_safe["findings"]
+        sbom_safe = build_cyclonedx_sbom(b_safe)
+        an_safe = sbom_safe["vulnerabilities"][0]["analysis"]
+        assert an_safe["state"] == "not_affected" and an_safe["justification"] == "code_not_reachable", sbom_safe
+
+        pu = Path(td_unsafe)
+        (pu / "requirements.txt").write_text("pyyaml==5.3.1\n", encoding="utf-8")
+        (pu / "cfg.py").write_text("import yaml\ncfg = yaml.load(raw_in, Loader=yaml.Loader)\n", encoding="utf-8")
+        p_unsafe = db_v.create_project("VexUnsafe", "app.corp.local", "app.corp.local", source_code_path=td_unsafe)
+        run_sca_dependency_audit(db_v, p_unsafe, [td_unsafe], lambda _m: None, allow_online_osv=False)
+        b_unsafe = db_v.get_project_bundle(p_unsafe)
+        assert "VEX: Reachable" in b_unsafe["findings"][0]["confidence"], b_unsafe["findings"]
+        sbom_unsafe = build_cyclonedx_sbom(b_unsafe)
+        assert sbom_unsafe["vulnerabilities"][0]["analysis"]["state"] == "exploitable", sbom_unsafe
+
+        pn = Path(td_unimp)
+        (pn / "requirements.txt").write_text("urllib3==1.25.8\n", encoding="utf-8")
+        for idx_f in range(3):
+            (pn / f"mod_{idx_f}.py").write_text(f"def compute_{idx_f}(x: int) -> int:\n    return x + {idx_f}\n", encoding="utf-8")
+        p_unimp = db_v.create_project("VexUnimp", "app.corp.local", "app.corp.local", source_code_path=td_unimp)
+        run_sca_dependency_audit(db_v, p_unimp, [td_unimp], lambda _m: None, allow_online_osv=False)
+        b_unimp = db_v.get_project_bundle(p_unimp)
+        assert b_unimp["findings"][0]["confidence"] == "Manual-Review (QoD: 62% [VEX: code_not_in_execute_path])", b_unimp["findings"]
+
+    # 2 & 3) Upgrade 2 (JS AST DTO + X-Tenant-ID -> Go AuthZ) & Upgrade 3 (Isolated Unkeyed Cache Verifier + Law 21)
+    class _ThrSrv195(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    observed_195: dict[str, list] = {"dto_bodies": [], "cache_queries": [], "cache_req_cc": []}
+
+    class _Op195Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length") or 0)
+            raw_b = self.rfile.read(ln).decode("utf-8", errors="ignore") if ln > 0 else ""
+            auth_h = self.headers.get("Authorization") or ""
+            ten_h = self.headers.get("X-Tenant-ID") or ""
+            try:
+                dto = json.loads(raw_b) if raw_b else {}
+            except Exception:
+                dto = {}
+            if "projectName" not in dto or "ownerId" not in dto:
+                self.send_response(422)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"detail":"missing required DTO schema fields"}')
+                return
+            observed_195["dto_bodies"].append((auth_h, ten_h, dto))
+            if not auth_h.startswith("Bearer "):
+                self.send_response(401)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":"unauthorized"}')
+                return
+            if self.path.startswith("/api/v1/projects-safe"):
+                allowed_t = "1" if auth_h == "Bearer tok-role-a" else "2"
+                if ten_h != allowed_t:
+                    self.send_response(403)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"forbidden_tenant"}')
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"id": f"p-{allowed_t}", "tenantId": allowed_t, "ownerId": allowed_t}).encode())
+                return
+            if self.path.startswith("/api/v1/projects"):
+                if ten_h != "1":
+                    self.send_response(404)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"tenant_not_found"}')
+                    return
+                self.send_response(201)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"id":"prj-101","tenantId":"1","ownerId":"alice-1","projectName":"spectre_diag"}')
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_GET(self):
+            parsed = urllib.parse.urlsplit(self.path)
+            if parsed.path in ("/cached-unkeyed", "/cached-vary-safe", "/private-nostore-safe"):
+                observed_195["cache_queries"].append(parsed.query)
+                observed_195["cache_req_cc"].append(self.headers.get("Cache-Control") or "")
+                xfh = (self.headers.get("X-Forwarded-Host") or "cdn.local").strip()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                if parsed.path == "/cached-unkeyed":
+                    self.send_header("CF-Cache-Status", "HIT")
+                    self.send_header("Cache-Control", "public, max-age=300")
+                    self.send_header("Vary", "Accept-Encoding")
+                elif parsed.path == "/cached-vary-safe":
+                    self.send_header("CF-Cache-Status", "HIT")
+                    self.send_header("Cache-Control", "public, max-age=300")
+                    self.send_header("Vary", "Accept-Encoding, X-Forwarded-Host")
+                else:
+                    self.send_header("CF-Cache-Status", "HIT")
+                    self.send_header("Cache-Control", "private, no-store")
+                self.end_headers()
+                html_doc = f'<html><head><link rel="canonical" href="https://{xfh}/app"></head><body>Portal</body></html>'
+                self.wfile.write(html_doc.encode("utf-8"))
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    srv_195 = _ThrSrv195(("127.0.0.1", 0), _Op195Handler)
+    p_195 = srv_195.server_address[1]
+    threading.Thread(target=srv_195.serve_forever, daemon=True).start()
+    try:
+        base_u = f"http://127.0.0.1:{p_195}"
+        db_az = DatabaseManager(":memory:")
+        pid_az = db_az.create_project("OP195_Bridge", "127.0.0.1", "127.0.0.1")
+        ra_az = ReconSuperAgent(db_az)
+        sc_az = ScopeGuard("127.0.0.1", "")
+        js_bundle = (
+            'async function saveProj(t, projectName, ownerId) {\n'
+            '  return fetch("/api/v1/projects", { method: "POST", headers: {"X-Tenant-ID": t, "Content-Type": "application/json"}, body: JSON.stringify({projectName, ownerId}) });\n'
+            '}\n'
+            'async function saveSafe(t, projectName, ownerId) {\n'
+            '  return fetch("/api/v1/projects-safe", { method: "POST", headers: {"X-Tenant-ID": t}, body: JSON.stringify({projectName, ownerId}) });\n'
+            '}\n'
+        )
+        recon_stage36_native.analyze_js_bundle_with_rust(
+            ra_az, pid_az, f"{base_u}/app.js", js_bundle, base_u, sc_az, lambda _m: None
+        )
+        eps_az = db_az.get_project_bundle(pid_az)["endpoints"]
+        proj_ep = [e for e in eps_az if e["url"].endswith("/api/v1/projects") and e["method"] == "POST"]
+        assert len(proj_ep) == 1, eps_az
+        assert set(json.loads(proj_ep[0]["params_json"])) == {"ownerId", "projectName"}, proj_ep
+        assert "hdr:X-Tenant-ID" in json.loads(proj_ep[0]["risk_tags_json"]), proj_ep
+
+        va_az = VulnAssessmentSuperAgent(db_az)
+        va_az.http_engine.scope = sc_az
+        va_az.configure_context(
+            primary_auth="Authorization: Bearer tok-role-a",
+            secondary_auth="Authorization: Bearer tok-role-b",
+        )
+        va_az._audit_multi_role_access_control(pid_az, eps_az, lambda _m: None)
+        az_finds = db_az.get_project_bundle(pid_az)["findings"]
+        assert any(f["cwe"] == "CWE-639" and f["asset"].endswith("/api/v1/projects") for f in az_finds), az_finds
+        assert not any("projects-safe" in f["asset"] for f in az_finds), az_finds
+        assert any(
+            d == {"ownerId": "1", "projectName": "spectre_diag"} and th == "1"
+            for _, th, d in observed_195["dto_bodies"]
+        ), observed_195["dto_bodies"]
+
+        rep_cache = fast_go_run_web_posture_batch({
+            "targets": [
+                {"url": f"{base_u}/cached-unkeyed", "skip_archive": True},
+                {"url": f"{base_u}/cached-vary-safe", "skip_archive": True},
+                {"url": f"{base_u}/private-nostore-safe", "skip_archive": True},
+            ],
+            "in_scope_hosts": ["127.0.0.1"],
+            "checks": ["cache"],
+            "timeout_ms": 1500,
+        })
+        c_finds = rep_cache.get("findings") or []
+        assert len(c_finds) == 1, c_finds
+        cf0 = c_finds[0]
+        assert cf0["cwe"] == "CWE-525" and cf0["qod"] == 93 and "/cached-unkeyed" in cf0["asset"], cf0
+        assert observed_195["cache_queries"] and all("_spck=" in q for q in observed_195["cache_queries"]), observed_195["cache_queries"]
+        assert all("no-store" in cc.lower() for cc in observed_195["cache_req_cc"]), observed_195["cache_req_cc"]
+
+        repro_525 = build_safe_reproducer(cf0)
+        patch_525 = build_fix_patch_snippet(cf0)
+        comp_525 = map_finding_compliance_controls(cf0)
+        assert "curl -isk --max-time 8" in repro_525 and "Cache-Control: no-store" in repro_525 and "_spck=" in repro_525, repro_525
+        assert "proxy_set_header" in patch_525 and "Vary" in patch_525, patch_525
+        assert len(comp_525) == 7 and "T1190" in comp_525["mitre_attack_v15"] and "PR.PS-01" in comp_525["nist_csf_2"], comp_525
+    finally:
+        srv_195.shutdown()
+        srv_195.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -1510,4 +1736,5 @@ if __name__ == "__main__":
     test_op193_rust_html_lexer_and_go_http_js_batch()
     test_op194_rust_graph_chainer_and_baseline_sast_sinks()
     test_op194_1_adversarial_audit2_remediations()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_25_OF_25")
+    test_op195_vex_reachability_js_dto_bridge_and_cache_verifier()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_26_OF_26")

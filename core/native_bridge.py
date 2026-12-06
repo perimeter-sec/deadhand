@@ -1703,7 +1703,7 @@ def fast_rust_extract_js_surface(
     if not b:
         return {
             "is_vendor": False, "routes": [], "methods": {}, "params": [],
-            "chunks": [], "sinks": [], "secrets": [], "sourcemaps": [],
+            "chunks": [], "sinks": [], "secrets": [], "sourcemaps": [], "api_schemas": {},
         }
     ub = (js_url or "").encode("utf-8", errors="ignore")
     parsed = _call_rust_dual_json_fn("spectre_rust_extract_js_surface_json", b, ub, "{}")

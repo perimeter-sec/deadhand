@@ -52,6 +52,16 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
 
     if asset.startswith(("http://", "https://")):
         q_url = shlex.quote(asset)
+        cwe_u = str(finding.get("cwe") or "").strip().upper()
+        if cwe_u == "CWE-525" or "cache-key discrepancy" in title or "cache key" in cat:
+            sep_c = "&" if "?" in asset else "?"
+            q_cb = shlex.quote(f"{asset}{sep_c}_spck=diag1")
+            return (
+                "curl -isk --max-time 8 "
+                "-H 'Cache-Control: no-store, no-cache, max-age=0, private' "
+                "-H 'X-Forwarded-Host: sp-ck-diag.invalid' "
+                f"-- {q_cb}"
+            )
         if "mcp" in title and "tool server" in title:
             return (
                 f"curl -i -s -k -m 8 -X POST "
@@ -173,6 +183,13 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             )
         )
         if not is_local_manifest and re.match(r"^[a-zA-Z0-9._\-]+\.[a-zA-Z0-9]{2,}$", asset):
+            if str(finding.get("cwe") or "").strip().upper() == "CWE-525":
+                return (
+                    "curl -isk --max-time 8 "
+                    "-H 'Cache-Control: no-store, no-cache, max-age=0, private' "
+                    "-H 'X-Forwarded-Host: sp-ck-diag.invalid' "
+                    f"-- {shlex.quote('https://' + asset.lstrip('-') + '/?_spck=diag1')}"
+                )
             return f"curl -i -s -k -m 8 -- {shlex.quote('https://' + asset.lstrip('-'))}"
         return f"ls -la {shlex.quote(asset)}"
     return "# Passive correlation finding — inspect linked asset telemetry"
@@ -204,6 +221,14 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             f"# RHEL/Rocky/Alma: sudo dnf upgrade --security {pkg_n}"
         )
 
+    if cwe == "CWE-525" or "cache-key discrepancy" in title or "vary: origin" in title or "static suffix" in title:
+        return (
+            "# Pin Canonical Host & Enforce Explicit Cache-Key Vary / Private Directives:\n"
+            "proxy_set_header Host $host;\n"
+            "proxy_set_header X-Forwarded-Host $host;\n"
+            "add_header Vary \"Accept-Encoding, Origin, X-Forwarded-Host\" always;\n"
+            "# Dynamic/authenticated routes: add_header Cache-Control \"private, no-store\" always;"
+        )
     if cwe == "CWE-89" or "sql injection" in title:
         return (
             "# Parameterized Query Fix (Zero SQL Concatenation):\n"

@@ -667,6 +667,10 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 				eng.runCorsChecksForTargetGo(bURL, &hd)
 				hd.ChecksCompleted = append(hd.ChecksCompleted, "cors")
 			}
+			if checkSet["cache"] && !checkSet["web_suite"] {
+				eng.auditUnkeyedCacheDiscrepancyGo(bURL)
+				hd.ChecksCompleted = append(hd.ChecksCompleted, "cache")
+			}
 			if checkSet["web_suite"] {
 				eng.runWebSuiteChecksForTargetGo(tgt, bURL, &hd)
 				hd.ChecksCompleted = append(hd.ChecksCompleted, "web_suite")

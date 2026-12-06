@@ -266,6 +266,28 @@ def analyze_js_bundle_with_rust(
             project_id, ep, base_url, scope, "js_intelligence", method=http_m, extra_params=ep_params,
         )
 
+    api_schemas = rep.get("api_schemas") if isinstance(rep.get("api_schemas"), dict) else {}
+    for raw_rt, sch_obj in api_schemas.items():
+        if not raw_rt or not isinstance(sch_obj, dict):
+            continue
+        verbs = [str(m).upper() for m in (sch_obj.get("methods") or []) if m] or [method_map.get(str(raw_rt), "GET")]
+        body_keys = [str(bk) for bk in (sch_obj.get("body_keys") or []) if bk][:12]
+        cust_hdrs = [str(ch) for ch in (sch_obj.get("headers") or []) if ch][:6]
+        for verb in verbs[:4]:
+            clean_ep = agent._record_discovered_url(
+                project_id, str(raw_rt), base_url, scope, "js_ast_dto", method=verb, extra_params=body_keys,
+            )
+            if clean_ep:
+                agent.db.upsert_endpoint(
+                    project_id,
+                    clean_ep,
+                    method=verb,
+                    params=body_keys,
+                    category="api_endpoint",
+                    risk_tags=["JS_AST_DTO", *(f"hdr:{h}" for h in cust_hdrs[:6])],
+                    source="js_ast_dto",
+                )
+
     if sorted_eps or sinks or secrets:
         log_fn(
             f"  [+] JS Bundle [Rust-AST] ({js_url.split('/')[-1]}): "

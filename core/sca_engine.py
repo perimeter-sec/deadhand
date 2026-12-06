@@ -360,26 +360,125 @@ def match_dependencies_advisories(
 
 
 _VEX_SOURCE_EXTS = {
-    ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
+    ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue",
     ".go", ".java", ".kt", ".rs", ".php", ".rb", ".cs",
 }
+
+_ECO_SOURCE_EXTS: dict[str, frozenset[str]] = {
+    "pypi": frozenset({"py"}),
+    "python": frozenset({"py"}),
+    "npm": frozenset({"js", "jsx", "ts", "tsx", "mjs", "cjs", "vue"}),
+    "go": frozenset({"go"}),
+    "golang": frozenset({"go"}),
+    "maven": frozenset({"java", "kt"}),
+    "crates.io": frozenset({"rs"}),
+    "cargo": frozenset({"rs"}),
+    "packagist": frozenset({"php"}),
+    "rubygems": frozenset({"rb"}),
+    "nuget": frozenset({"cs"}),
+}
+
+
+def _is_test_source_filename(name_low: str) -> bool:
+    return name_low.startswith("test_") or name_low.endswith((
+        "_test.py", "_test.go", ".spec.js", ".test.js",
+        ".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx",
+    ))
 
 
 def _collect_repo_source_samples(root: Path) -> list[tuple[str, str]]:
     samples: list[tuple[str, str]] = []
-    for sf in walk_safe_repo_files(root, max_files=260, max_bytes=262144):
+    skip_d = (
+        ".git", "node_modules", "pnpm", ".pnpm", "__pycache__",
+        ".venv", "venv", ".terraform", "tests", "test", "__tests__", "mocks",
+    )
+    for sf in walk_safe_repo_files(root, max_files=260, max_bytes=262144, skip_dirs=skip_d):
         ext = sf.suffix.lower()
-        if ext not in _VEX_SOURCE_EXTS:
+        if ext not in _VEX_SOURCE_EXTS or _is_test_source_filename(sf.name.lower()):
+            continue
+        rel_s = str(sf.relative_to(root)).replace("\\", "/")
+        if rel_s.startswith(("pnpm/", "node_modules/")):
             continue
         try:
             txt = sf.read_text(encoding="utf-8", errors="ignore")[:32768]
         except Exception:
             continue
         if txt.strip():
-            samples.append((ext.lstrip("."), txt))
+            samples.append((rel_s, txt))
         if len(samples) >= 80:
             break
     return samples
+
+
+def _count_eco_sources(samples: list[tuple[str, str]], eco: str) -> int:
+    allowed = _ECO_SOURCE_EXTS.get((eco or "").strip().lower())
+    if not allowed:
+        return 0
+    cnt = 0
+    for meta_s, _ in samples:
+        ext_s = meta_s.rsplit(".", 1)[-1].lower() if "." in meta_s else meta_s.lower()
+        if ext_s in allowed:
+            cnt += 1
+    return cnt
+
+
+def _evaluate_manifest_vex(
+    vuln_deps: list[dict[str, Any]],
+    repo_sources: list[tuple[str, str]],
+    max_ev_items: int = 12,
+) -> tuple[list[str], str, str]:
+    vex_map: dict[tuple[str, str], dict[str, Any]] = {}
+    if repo_sources and vuln_deps:
+        for vr in fast_rust_verify_sca_reachability([(x["eco"], x["pkg"]) for x in vuln_deps], repo_sources):
+            vk = (str(vr.get("ecosystem") or "").lower(), str(vr.get("package") or "").lower())
+            vex_map[vk] = vr
+    has_reachable = False
+    all_not_affected = bool(vuln_deps)
+    all_symbol_not_reachable = bool(vuln_deps)
+    all_eco_have_3_sources = bool(vuln_deps)
+    ordered_vdeps = sorted(
+        vuln_deps,
+        key=lambda d_it: (
+            0 if (vex_map.get((str(d_it["eco"]).lower(), str(d_it["pkg"]).lower())) or {}).get("reachable") else 1,
+            -float(d_it.get("cvss") or 0.0),
+        ),
+    )
+    ev_items: list[str] = []
+    for idx_v, x in enumerate(ordered_vdeps):
+        eco_l = str(x["eco"]).lower()
+        eco_cnt = _count_eco_sources(repo_sources, eco_l)
+        vr_hit = vex_map.get((eco_l, str(x["pkg"]).lower())) if eco_cnt >= 1 else None
+        is_r = bool(vr_hit and vr_hit.get("reachable"))
+        just_s = str((vr_hit or {}).get("justification") or "code_not_in_execute_path")
+        if is_r:
+            has_reachable = True
+            all_not_affected = False
+            all_symbol_not_reachable = False
+        elif vr_hit is None or str(vr_hit.get("vex_status") or "") != "not_affected":
+            all_not_affected = False
+            all_symbol_not_reachable = False
+        elif just_s != "code_not_reachable":
+            all_symbol_not_reachable = False
+            if eco_cnt < 3:
+                all_eco_have_3_sources = False
+        if idx_v >= max_ev_items:
+            continue
+        base_ev = f"{build_purl(x['eco'], x['pkg'], x['ver'])} ({', '.join(x['cves'][:2])}) [{x['sev']} {x['cvss']:.1f}]"
+        if vr_hit is not None:
+            if is_r:
+                base_ev += f" [REACHABLE IN CODE: import {vr_hit.get('matched_import', '')} | VEX: affected | QoD: 99%]"
+            elif just_s == "code_not_reachable":
+                base_ev += " [VEX: not_affected (code_not_reachable)]"
+            else:
+                base_ev += " [VEX: not_affected (code_not_in_execute_path)]"
+        ev_items.append(base_ev)
+    if has_reachable:
+        return ev_items, "Confirmed-PoC (QoD: 98% [VEX: Reachable])", " [REACHABLE IN CODE]"
+    if all_not_affected and all_symbol_not_reachable:
+        return ev_items, "Manual-Review (QoD: 62% [VEX: code_not_reachable])", ""
+    if all_not_affected and all_eco_have_3_sources:
+        return ev_items, "Manual-Review (QoD: 62% [VEX: code_not_in_execute_path])", ""
+    return ev_items, QoD.HEADER_CONFIG, ""
 
 
 def run_sca_dependency_audit(
@@ -430,38 +529,9 @@ def run_sca_dependency_audit(
             vuln_deps = match_dependencies_advisories(deps, allow_online_osv=allow_online_osv, proxies=proxies)
             if not vuln_deps:
                 continue
-            vex_map: dict[tuple[str, str], dict[str, Any]] = {}
-            if repo_sources:
-                for vr in fast_rust_verify_sca_reachability([(x["eco"], x["pkg"]) for x in vuln_deps], repo_sources):
-                    vk = (str(vr.get("ecosystem") or "").lower(), str(vr.get("package") or "").lower())
-                    vex_map[vk] = vr
-            has_reachable = False
-            ordered_vdeps = sorted(
-                vuln_deps,
-                key=lambda d_it: (
-                    0 if (vex_map.get((str(d_it["eco"]).lower(), str(d_it["pkg"]).lower())) or {}).get("reachable") else 1,
-                    -float(d_it.get("cvss") or 0.0),
-                ),
-            )
-            ev_items: list[str] = []
-            for idx_v, x in enumerate(ordered_vdeps):
-                vr_hit = vex_map.get((str(x["eco"]).lower(), str(x["pkg"]).lower()))
-                is_r = bool(vr_hit and vr_hit.get("reachable"))
-                if is_r and float(x.get("cvss") or 0.0) >= 7.0:
-                    has_reachable = True
-                if idx_v >= 12:
-                    continue
-                base_ev = f"{build_purl(x['eco'], x['pkg'], x['ver'])} ({', '.join(x['cves'][:2])}) [{x['sev']} {x['cvss']:.1f}]"
-                if vr_hit is not None:
-                    if is_r:
-                        base_ev += f" [REACHABLE IN CODE: import {vr_hit.get('matched_import', '')} | VEX: affected | QoD: 99%]"
-                    else:
-                        base_ev += " [VEX: not_affected (code_not_in_execute_path)]"
-                ev_items.append(base_ev)
+            ev_items, conf_sca, reach_tag = _evaluate_manifest_vex(vuln_deps, repo_sources, max_ev_items=12)
             top_cvss = max(x["cvss"] for x in vuln_deps)
             top_sev = "Critical" if top_cvss >= 9.0 else ("High" if top_cvss >= 7.0 else "Medium")
-            conf_sca = "QoD: 99% (Rust Import-Reachable VEX)" if has_reachable else QoD.HEADER_CONFIG
-            reach_tag = " [REACHABLE IN CODE]" if has_reachable else ""
             pkg_lbl = "1 package" if len(vuln_deps) == 1 else f"{len(vuln_deps)} packages"
             db.upsert_finding(
                 project_id,
@@ -486,17 +556,14 @@ def run_sca_dependency_audit(
         if sm_deps:
             sm_vulns = match_dependencies_advisories(sm_deps, allow_online_osv=allow_online_osv, proxies=proxies)
             if sm_vulns:
+                ev_sm, sm_conf, sm_reach_tag = _evaluate_manifest_vex(sm_vulns, repo_sources, max_ev_items=8)
                 top_c = max(x["cvss"] for x in sm_vulns)
                 top_s = "Critical" if top_c >= 9.0 else ("High" if top_c >= 7.0 else "Medium")
-                ev_sm = [
-                    f"{build_purl(x['eco'], x['pkg'], x['ver'])} ({', '.join(x['cves'][:2])})"
-                    for x in sm_vulns[:8]
-                ]
                 sm_pkg_lbl = "1 package" if len(sm_vulns) == 1 else f"{len(sm_vulns)} packages"
                 db.upsert_finding(
                     project_id,
                     "SPECTRE-SCA",
-                    f"Vulnerable Open-Source Dependencies in Unpacked SourceMaps ({sm_pkg_lbl})",
+                    f"Vulnerable Open-Source Dependencies in Unpacked SourceMaps ({sm_pkg_lbl}){sm_reach_tag}",
                     "Software Supply Chain (SCA)",
                     top_s,
                     top_c,
@@ -507,7 +574,7 @@ def run_sca_dependency_audit(
                     f"SourceMap Tree ({len(sm_deps)} packages inspected) | Vulnerable: {' | '.join(ev_sm)}",
                     "SourceMap (.js.map) orqali tiklangan node_modules/.pnpm paketlarida ma'lum CVE zaifliklariga ega versiyalar aniqlandi.",
                     "Ushbu npm paketlarni xavfsiz relizlarga yangilang (`pnpm update` / `npm audit fix`).",
-                    confidence=QoD.HEADER_CONFIG,
+                    confidence=sm_conf,
                 )
                 total_written += 1
     return total_written

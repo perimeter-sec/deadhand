@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 )
 
@@ -74,6 +75,7 @@ func (e *webPostureBatchEngine) runWebSuiteChecksForTargetGo(
 	}
 
 	e.auditStaticSuffixCacheGo(baseURL)
+	e.auditUnkeyedCacheDiscrepancyGo(baseURL)
 	e.auditVcsMetadataGo(baseURL)
 	if !tgt.SkipArchive {
 		e.auditArchiveRangeHeadersGo(tgt, baseURL)
@@ -167,4 +169,166 @@ func (e *webPostureBatchEngine) auditStaticSuffixCacheGo(baseURL string) {
 			break
 		}
 	}
+}
+
+func varyCoversHeaderGo(varyRaw string, targetHdr string) bool {
+	for _, part := range strings.Split(varyRaw, ",") {
+		tok := strings.TrimSpace(part)
+		if tok == "*" || strings.EqualFold(tok, targetHdr) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSharedCacheablePostureGo(hdr http.Header, unkeyedHdr string) (bool, string) {
+	if hdr == nil {
+		return false, ""
+	}
+	ccRaw := hdr.Get("Cache-Control")
+	ccLow := strings.ToLower(ccRaw)
+	if strings.Contains(ccLow, "private") || strings.Contains(ccLow, "no-store") {
+		return false, ""
+	}
+	varyJoined := strings.Join(hdr.Values("Vary"), ",")
+	if varyCoversHeaderGo(varyJoined, unkeyedHdr) {
+		return false, ""
+	}
+	cfSt := strings.ToUpper(strings.TrimSpace(hdr.Get("CF-Cache-Status")))
+	xCache := strings.ToUpper(strings.TrimSpace(hdr.Get("X-Cache")))
+	if strings.Contains(cfSt, "DYNAMIC") || strings.Contains(cfSt, "BYPASS") ||
+		strings.Contains(xCache, "DYNAMIC") || strings.Contains(xCache, "BYPASS") {
+		return false, ""
+	}
+	if hasTrueCacheStateGo(cfSt) {
+		return true, "CF-Cache-Status=" + cfSt
+	}
+	if hasTrueCacheStateGo(xCache) {
+		return true, "X-Cache=" + xCache
+	}
+	if drSt := hdr.Get("X-Drupal-Cache"); hasTrueCacheStateGo(drSt) {
+		return true, "X-Drupal-Cache=" + strings.TrimSpace(drSt)
+	}
+	if xv := strings.TrimSpace(hdr.Get("X-Varnish")); xv != "" {
+		return true, "X-Varnish=" + xv
+	}
+	if age := strings.TrimSpace(hdr.Get("Age")); age != "" {
+		return true, "Age=" + age
+	}
+	if (strings.Contains(ccLow, "s-maxage") && !strings.Contains(ccLow, "s-maxage=0")) ||
+		strings.Contains(ccLow, "public") {
+		return true, "Cache-Control=" + strings.TrimSpace(ccRaw)
+	}
+	return false, ""
+}
+
+func extractCanaryAttrOrLocationGo(status int, hdr http.Header, body []byte, canaryHost string) (bool, string) {
+	if hdr == nil || canaryHost == "" {
+		return false, ""
+	}
+	cLow := strings.ToLower(canaryHost)
+	if status >= 300 && status < 400 {
+		loc := strings.TrimSpace(hdr.Get("Location"))
+		if strings.Contains(strings.ToLower(loc), cLow) {
+			if len(loc) > 96 {
+				loc = loc[:96]
+			}
+			return true, "Location: " + loc
+		}
+	}
+	if status == 200 && len(body) > 0 {
+		lim := len(body)
+		if lim > 65536 {
+			lim = 65536
+		}
+		sample := body[:lim]
+		if !bytes.Contains(bytes.ToLower(sample), []byte(cLow)) {
+			return false, ""
+		}
+		reAttr, err := regexp.Compile(`(?i)\b(?:href|src|action|content)\s*=\s*["'][^"']*` + regexp.QuoteMeta(cLow))
+		if err == nil {
+			if m := reAttr.Find(sample); len(m) > 0 {
+				s := string(m)
+				if len(s) > 96 {
+					s = s[:96]
+				}
+				return true, "HTML attribute: " + s
+			}
+		}
+	}
+	return false, ""
+}
+
+func (e *webPostureBatchEngine) auditUnkeyedCacheDiscrepancyGo(baseURL string) {
+	seqHex := fmt.Sprintf("%s%02x", randomHexNonceGo(4), e.requestsSent.Load()&0xff)
+	sep := "?"
+	if strings.Contains(baseURL, "?") {
+		sep = "&"
+	}
+	uB1 := baseURL + sep + "_spck=" + seqHex + "_b1"
+	uB2 := baseURL + sep + "_spck=" + seqHex + "_b2"
+	uH1 := baseURL + sep + "_spck=" + seqHex + "_h1"
+
+	safeNoStore := map[string]string{
+		"Cache-Control": "no-store, no-cache, max-age=0, private",
+		"Pragma":        "no-cache",
+	}
+	stB1, hdrB1, bodyB1 := e.fetchGo(false, "GET", uB1, safeNoStore, nil, 65536)
+	if stB1 == 0 || hdrB1 == nil {
+		return
+	}
+	okCacheB1, _ := isSharedCacheablePostureGo(hdrB1, "X-Forwarded-Host")
+	if !okCacheB1 {
+		return
+	}
+	stB2, hdrB2, bodyB2 := e.fetchGo(false, "GET", uB2, safeNoStore, nil, 65536)
+	if stB2 != stB1 || hdrB2 == nil {
+		return
+	}
+	baseJitter := absIntGo(len(bodyB1) - len(bodyB2))
+
+	canaryHost := "sp-ck-" + seqHex + ".invalid"
+	canaryBytes := []byte(canaryHost)
+	if bytes.Contains(bytes.ToLower(bodyB1), canaryBytes) ||
+		bytes.Contains(bytes.ToLower(bodyB2), canaryBytes) ||
+		strings.Contains(strings.ToLower(hdrB1.Get("Location")), canaryHost) {
+		return
+	}
+
+	probeHdrs := map[string]string{
+		"Cache-Control":    "no-store, no-cache, max-age=0, private",
+		"Pragma":           "no-cache",
+		"X-Forwarded-Host": canaryHost,
+	}
+	stH1, hdrH1, bodyH1 := e.fetchGo(false, "GET", uH1, probeHdrs, nil, 65536)
+	if stH1 == 0 || hdrH1 == nil {
+		return
+	}
+	okCacheH1, cacheInd := isSharedCacheablePostureGo(hdrH1, "X-Forwarded-Host")
+	if !okCacheH1 {
+		return
+	}
+	reflected, evMatch := extractCanaryAttrOrLocationGo(stH1, hdrH1, bodyH1, canaryHost)
+	if !reflected {
+		return
+	}
+	varyDisp := strings.Join(hdrH1.Values("Vary"), ", ")
+	if varyDisp == "" {
+		varyDisp = "(none)"
+	}
+	e.addFindingGo(WebPostureFindingGo{
+		Agent:       "SPECTRE-Protocol (Cache-Auditor)",
+		Title:       fmt.Sprintf("[CONFIRMED] Unkeyed X-Forwarded-Host Cache-Key Discrepancy (%s)", baseURL),
+		Category:    "Web Cache Key Discrepancy (CWE-525 / CWE-444)",
+		Severity:    "High",
+		CVSS:        7.5,
+		Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
+		CWE:         "CWE-525",
+		OWASP:       "A05:2021 - Security Misconfiguration",
+		Asset:       baseURL,
+		Evidence:    fmt.Sprintf("Shared-Cache (%s | Vary: %s | Jitter: %dB) reflected '%s' in %s", cacheInd, varyDisp, baseJitter, canaryHost, evMatch),
+		Description: "Umumiy kesh qatlami yoqilgan javobda X-Forwarded-Host sarlavhasi Vary kalitiga kiritilmasdan HTML URL atributi yoki Location sarlavhasida aks ettirilmoqda (CWE-525 / CWE-444).",
+		Remediation: "Reverse-proxy da `proxy_set_header Host $host; proxy_set_header X-Forwarded-Host $host;` o'rnating yoki `Vary: X-Forwarded-Host` / `Cache-Control: private, no-store` qo'shing.",
+		QoD:         93,
+	})
 }
