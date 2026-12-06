@@ -765,12 +765,13 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 	)
 	extCli, _ := newExternalPublicVerifyHttpClientGo(rawPx, tMs, req.OutOfScope)
 	tr := &http.Transport{
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
-		MaxIdleConns:        64,
-		MaxIdleConnsPerHost: 16,
-		IdleConnTimeout:     6 * time.Second,
-		ForceAttemptHTTP2:   true,
-		DialContext:         dialFn,
+		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
+		MaxIdleConns:          64,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       6 * time.Second,
+		ResponseHeaderTimeout: tDur,
+		ForceAttemptHTTP2:     true,
+		DialContext:           dialFn,
 	}
 	configureTransportProxyFailClosedGo(tr, rawPx)
 	noRedir := func(_ *http.Request, _ []*http.Request) error {
@@ -890,7 +891,13 @@ func (e *webPostureBatchEngine) fetchGo(
 	if len(reqBody) > 0 {
 		rdr = bytes.NewReader(reqBody)
 	}
-	httpReq, err := http.NewRequest(method, fullURL, rdr)
+	reqDur := e.timeout
+	if reqDur <= 0 {
+		reqDur = 2800 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), reqDur)
+	defer cancel()
+	httpReq, err := http.NewRequestWithContext(ctx, method, fullURL, rdr)
 	if err != nil {
 		return 0, nil, nil
 	}
@@ -913,6 +920,12 @@ func (e *webPostureBatchEngine) fetchGo(
 		return 0, nil, nil
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusSwitchingProtocols ||
+		resp.StatusCode == http.StatusNoContent ||
+		resp.StatusCode == http.StatusNotModified ||
+		strings.EqualFold(method, "HEAD") {
+		return resp.StatusCode, resp.Header.Clone(), nil
+	}
 	buf, _ := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
 	return resp.StatusCode, resp.Header, buf
 }
@@ -1120,6 +1133,10 @@ func (e *webPostureBatchEngine) dispatchChecksForTargetGo(
 		e.auditUnkeyedCacheDiscrepancyGo(bURL)
 		hd.ChecksCompleted = append(hd.ChecksCompleted, "cache")
 	}
+	if checkSet["discovered_exposures"] && !checkSet["web_suite"] {
+		e.auditDiscoveredSensitiveEndpointsGo(tgt, bURL)
+		hd.ChecksCompleted = append(hd.ChecksCompleted, "discovered_exposures")
+	}
 	if checkSet["web_suite"] {
 		e.runWebSuiteChecksForTargetGo(tgt, bURL, hd)
 		hd.ChecksCompleted = append(hd.ChecksCompleted, "web_suite")
@@ -1147,7 +1164,7 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 	}
 
 	hasGroup1Checks := checkSet["cms"] || checkSet["ai_llm"] || checkSet["http_methods"] ||
-		checkSet["cors"] || checkSet["cache"] || checkSet["web_suite"]
+		checkSet["cors"] || checkSet["cache"] || checkSet["discovered_exposures"] || checkSet["web_suite"]
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, workers)
 	apexByURL := make(map[string]string, len(req.Targets))

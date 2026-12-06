@@ -955,7 +955,14 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         {
             g.redirects.push(f.clone());
         }
+        let is_nuclei_non_cve = tl.contains("nuclei:")
+            && !tl.contains("cve-")
+            && !tl.contains("outdated")
+            && !tl.contains("end-of-life")
+            && f.cwe != "CWE-1104"
+            && f.cwe != "CWE-1395";
         if !is_gkey_adv
+            && !is_nuclei_non_cve
             && (tl.contains("cve")
                 || tl.contains("nuclei:")
                 || tl.contains("advisory")
@@ -973,6 +980,8 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
             {
                 g.cves.push(f.clone());
             }
+        } else if is_nuclei_non_cve && f.triage_status != "Manual-Review" && f.qod_score >= 85 {
+            g.proto_debug.push(f.clone());
         }
         if tl.contains("data store")
             || tl.contains("nfsv4")

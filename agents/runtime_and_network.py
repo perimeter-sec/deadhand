@@ -28,6 +28,10 @@ BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
 # 1. HEADLESS CHROME V8 RUNTIME DOM & LAZY-ROUTE INTERCEPTOR
 
+_V8_RENDER_LOCK = threading.Lock()
+_V8_RENDER_COUNTS: dict[int, int] = {}
+
+
 def headless_chrome_dom_and_route_renderer(db, session, project_id: int, base_url: str, js_urls: list[str], log_fn) -> int:
     chrome_bin = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
     if not chrome_bin:
@@ -40,9 +44,29 @@ def headless_chrome_dom_and_route_renderer(db, session, project_id: int, base_ur
     if not target_h or (scope.in_scope and not scope.is_in_scope(base_url)[0]):
         return 0
 
+    with _V8_RENDER_LOCK:
+        used_v8 = _V8_RENDER_COUNTS.get(int(project_id), 0)
+        if used_v8 >= 4:
+            return 0
+        _V8_RENDER_COUNTS[int(project_id)] = used_v8 + 1
+
     resolver_rules = ["MAP 169.254.169.254 0.0.0.0", "MAP 100.100.100.200 0.0.0.0", "MAP [fd00:ec2::254] 0.0.0.0"]
     if target_h not in ("127.0.0.1", "localhost", "::1"):
         resolver_rules.extend(["MAP localhost 0.0.0.0", "MAP 127.0.0.1 0.0.0.0", "MAP [::1] 0.0.0.0"])
+    if re.match(r"^[a-z0-9.-]+$", target_h.lower()) and target_h not in ("127.0.0.1", "localhost", "::1"):
+        try:
+            import ipaddress as _ipa_v8
+            from agents.recon_agent import _lookup_scoped_vhost_ip
+            vh_ip = _lookup_scoped_vhost_ip(target_h)
+            if vh_ip:
+                ip_obj = _ipa_v8.ip_address(vh_ip)
+                allow_priv = bool(ScopeGuard.classify_target(str(proj.get("primary_target") or "")).get("is_private"))
+                if not ip_obj.is_link_local and not ip_obj.is_unspecified and not ip_obj.is_multicast and (
+                    allow_priv or (not ip_obj.is_loopback and not ip_obj.is_private)
+                ):
+                    resolver_rules.append(f"MAP {target_h.lower()} {vh_ip}")
+        except Exception:
+            pass
 
     cmd_args = [
         chrome_bin,
@@ -462,6 +486,8 @@ _SEEN_TIMING_BY_PROJ: dict[int, set[tuple[str, ...]]] = {}
 def clear_project_dedup_state(project_id: int) -> None:
     with _SEEN_TIMING_LOCK:
         _SEEN_TIMING_BY_PROJ.pop(project_id, None)
+    with _V8_RENDER_LOCK:
+        _V8_RENDER_COUNTS.pop(int(project_id), None)
 
 
 def _persist_server_timing_leak(

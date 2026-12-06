@@ -705,20 +705,29 @@ def run_web_and_js_sca_audit(
     if not active_fetch:
         return written
 
+    _web_manifest_suffixes = (
+        "/package.json", "/package-lock.json", "/composer.json", "/composer.lock",
+        "/package.json.bak", "/package-lock.json.bak", "/composer.json.bak", "/composer.lock.bak",
+        "/package.json.old", "/package-lock.json.old", "/yarn.lock", "/pnpm-lock.yaml",
+        "/poetry.lock", "/uv.lock", "/cargo.lock", "/go.mod", "/pom.xml",
+    )
     manifest_eps = [
         str(e.get("url") or "") for e in (endpoints or [])
-        if str(e.get("url") or "").lower().endswith(
-            ("/package.json", "/package-lock.json", "/composer.json", "/composer.lock")
-        )
-    ][:6]
+        if str(e.get("url") or "").lower().split("?", 1)[0].endswith(_web_manifest_suffixes)
+    ][:10]
     for mu in manifest_eps:
         if http_engine.is_host_dead(mu):
             continue
         try:
-            rm = http_engine.request("GET", mu, timeout=(2.2, 3.0), allow_redirects=False, max_bytes=131072)
-            if rm.status_code == 200 and rm.text.lstrip().startswith("{"):
-                mname = mu.rsplit("/", 1)[-1]
-                m_deps = parse_manifest_dependencies(mname, rm.text)
+            rm = http_engine.request("GET", mu, timeout=(2.2, 3.0), allow_redirects=False, max_bytes=262144)
+            body_trim = (rm.text or "").lstrip()
+            low_head = body_trim[:512].lower()
+            if rm.status_code == 200 and body_trim and not low_head.startswith(("<!doctype", "<html", "<head", "<body")):
+                raw_mname = mu.split("?", 1)[0].rsplit("/", 1)[-1]
+                clean_mname = re.sub(r"\.(?:bak|old|orig|save)$", "", raw_mname, flags=re.I)
+                if clean_mname.endswith(".json") and not body_trim.startswith("{"):
+                    continue
+                m_deps = parse_manifest_dependencies(clean_mname, rm.text)
                 m_vulns = match_dependencies_advisories(m_deps, allow_online_osv=allow_online_osv, proxies=sess_px)
                 if m_vulns:
                     tc = max(x["cvss"] for x in m_vulns)
@@ -727,7 +736,7 @@ def run_web_and_js_sca_audit(
                     m_pkg_lbl = "1 package" if len(m_vulns) == 1 else f"{len(m_vulns)} packages"
                     db.upsert_finding(
                         project_id, "SPECTRE-SCA",
-                        f"Vulnerable Dependencies in Exposed {mname} ({m_pkg_lbl})",
+                        f"Vulnerable Dependencies in Exposed {raw_mname} ({m_pkg_lbl})",
                         "Software Composition Analysis (SCA)", ts, tc,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L", "CWE-1395",
                         "A06:2021 - Vulnerable and Outdated Components", mu,

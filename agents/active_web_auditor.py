@@ -32,7 +32,9 @@ def _get_go_web_suite_cache(session: Any, project_id: int, base_url: str) -> dic
     if not isinstance(cache, dict):
         return None
     hit = cache.get((int(project_id), str(base_url or "").rstrip("/")))
-    return hit if isinstance(hit, dict) else None
+    if not isinstance(hit, dict) or hit.get("_failed"):
+        return None
+    return hit
 
 
 def _ensure_go_web_suite_host_data(
@@ -56,12 +58,17 @@ def _ensure_go_web_suite_host_data(
     proj_active = (getattr(session, "_active_ids_by_proj", None) or {}).get(int(project_id))
     if proj_active is not None and "openapi_swagger_builtin" not in proj_active:
         return None
-    cached = _get_go_web_suite_cache(session, project_id, base_url)
-    if cached is not None:
-        return cached
     norm_u = str(base_url or "").rstrip("/")
     if not norm_u:
         return None
+    raw_cache = getattr(session, "_web_posture_cache", None)
+    if isinstance(raw_cache, dict):
+        existing_entry = raw_cache.get((int(project_id), norm_u))
+        if isinstance(existing_entry, dict):
+            return None if existing_entry.get("_failed") else existing_entry
+    cached = _get_go_web_suite_cache(session, project_id, base_url)
+    if cached is not None:
+        return cached
     bundle = (db.get_project_bundle(project_id) if hasattr(db, "get_project_bundle") else None) or {}
     domains_rows = bundle.get("domains", [])
     proxy_str, vhost_map, in_hosts, out_hosts, auth_hdrs, js_cdir = recon_stage36_native.build_session_transport_ctx(
@@ -123,18 +130,24 @@ def _ensure_go_web_suite_host_data(
         },
         timeout_s=26.0,
     )
+    cache = getattr(session, "_web_posture_cache", None)
     if int(rep.get("abi") or 0) != 1000:
+        if isinstance(cache, dict):
+            cache[(int(project_id), norm_u)] = {"_failed": True, "checks_completed": []}
         return None
     persist_go_web_posture_report(db, project_id, rep)
     hd = (rep.get("host_results") or {}).get(norm_u) or {"checks_completed": ["web_suite"]}
-    cache = getattr(session, "_web_posture_cache", None)
     if isinstance(cache, dict):
         cache[(int(project_id), norm_u)] = hd
     return hd
 
 def _get_unauth_session(session: Any) -> requests.Session:
+    from requests.adapters import HTTPAdapter
     unauth = requests.Session()
-    unauth.headers.update({"User-Agent": "SPECTRE-Public-Registry-Check/10.1"})
+    adapter = HTTPAdapter(pool_connections=2, pool_maxsize=4)
+    unauth.mount("http://", adapter)
+    unauth.mount("https://", adapter)
+    unauth.headers.update({"User-Agent": "SPECTRE-Public-Registry-Check/11.0"})
     px_map = dict(getattr(session, "proxies", None) or {})
     if px_map:
         px_u = str(px_map.get("https") or px_map.get("http") or "").strip()

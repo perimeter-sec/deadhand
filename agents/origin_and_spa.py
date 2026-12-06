@@ -282,7 +282,10 @@ def sweep_subnet_neighbors_and_ptr(db, project_id: int, apex_domain: str, scope,
     non_cdn_ips = [
         d.get("ip")
         for d in domains
-        if d.get("ip") and not str(d.get("cdn_waf") or "").strip()
+        if d.get("ip")
+        and not str(d.get("cdn_waf") or "").strip()
+        and not str(d.get("ip")).strip().startswith(("127.", "169.254.", "0."))
+        and str(d.get("ip")).strip() not in ("::1", "0.0.0.0", "localhost")
     ]
     if not non_cdn_ips:
         return 0

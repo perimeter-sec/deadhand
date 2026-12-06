@@ -12,7 +12,12 @@ fi
 export WEBKIT_DISABLE_DMABUF_RENDERER=1
 export WEBKIT_DISABLE_COMPOSITING_MODE=1
 
+ulimit -n 65536 2>/dev/null || true
+
 cd "${SCRIPT_DIR}"
+if [[ $# -gt 0 && "$1" == -* ]]; then
+    exec python3 "${SCRIPT_DIR}/spectre_cli.py" "$@"
+fi
 exec python3 "${SCRIPT_DIR}/apex_gtk_app.py" "$@"
 
 

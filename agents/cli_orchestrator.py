@@ -696,6 +696,10 @@ def _classify_web_posture_checks(cwe: str, title_l: str, cat_l: str, agent_s: st
         return ["oauth_redirects"]
     if "http method" in title_l or "put/delete" in title_l or "trace " in title_l:
         return ["http_methods"]
+    if cwe == "CWE-548" or any(
+        k in title_l for k in ("directory listing", "keepass", "exposed backup / sensitive artifact")
+    ):
+        return ["discovered_exposures"]
     if cwe == "CWE-525" or any(
         k in f"{title_l} {cat_l}" for k in ("cache key", "cache configuration", "graphql", "openapi", "subresource integrity", "server-timing", "websocket")
     ):
@@ -1520,12 +1524,19 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
         non_cdn_ips = non_cdn_ips[:origin_ip_cap]
 
     # 3.1 Naabu Fast Top-1000 Port Scanner FIRST (Unique Non-CDN Origin IPs -> Feeds Nmap Deep NSE!)
+    explicit_port_s2 = ScopeGuard.extract_port(proj_target_raw)
+    all_loopback_s2 = bool(non_cdn_ips) and all(
+        ip_x in ("127.0.0.1", "::1", "localhost") or str(ip_x).startswith("127.")
+        for ip_x in non_cdn_ips
+    )
+    pin_loopback_port_s2 = bool(all_loopback_s2 and explicit_port_s2 and int(explicit_port_s2) > 0)
     alg_false_ports = {2000, 5060}
-    if port_ip_cap > 0 and "naabu" in active_ids and agent._find_binary("naabu") and non_cdn_ips:
+    if port_ip_cap > 0 and not pin_loopback_port_s2 and "naabu" in active_ids and agent._find_binary("naabu") and non_cdn_ips:
         nb_targets = non_cdn_ips[:port_ip_cap]
         nb_joined = ",".join(nb_targets)
         log_fn(f"[Tool 3.1 -> Naabu] {nb_joined} ({len(nb_targets)} ta noyob Origin IP) da Top-1000 portlar tezkor tekshirilmoqda...")
         nb_out = agent._run_cli(f"naabu -host {shlex.quote(nb_joined)} -top-ports 1000 -rate 250 -c 25 -silent", log_fn, timeout=45, project_id=project_id)
+        nb_hits = 0
         for line in nb_out.splitlines():
             if ":" in line:
                 h_part, p_part = line.strip().rsplit(":", 1)
@@ -1537,29 +1548,42 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
                     canon_h = ip_to_primary_host.get(ip_val, h_part)
                     svc_lbl = agent.STANDARD_PORT_SERVICES.get(p_num, "tcp-open")
                     agent.db.upsert_port(project_id, canon_h, p_num, "tcp", ip=ip_val, service=svc_lbl, source="naabu")
+                    nb_hits += 1
+        agent.db.log_task(project_id, "SPECTRE-Recon", "naabu", "COMPLETED", f"naabu -host {nb_joined[:80]}", f"Discovered {nb_hits} open ports across {len(nb_targets)} IPs")
 
-    # 3.2 Nmap Deep NSE Recon Scanner SECOND (Smart Port Chaining on Unique Non-CDN IPs)
+    # 3.2 Nmap Deep NSE Recon Scanner SECOND (Parallel Confirmed-Open Port Chaining on Unique Non-CDN IPs)
     if port_ip_cap > 0 and "nmap" in active_ids and agent._find_binary("nmap") and non_cdn_ips:
         nmap_ips = non_cdn_ips[:min(port_ip_cap, origin_ip_cap)]
         known_ports_rows = agent.db.get_project_bundle(project_id).get("ports", [])
+        has_prior_sweep = any(str(pr.get("source") or "") in ("cpp_epoll_v10", "naabu", "go_socket_v10") for pr in known_ports_rows)
         prof_id_s2 = str(prof_s2.get("id") or "").strip().lower()
         nmap_port_cap = 60 if prof_id_s2 == "enterprise_deep" else (45 if prof_id_s2 in ("internal_lan", "deep_web_dast") else 30)
         nmap_ver_flag = "--version-intensity 7" if prof_id_s2 in ("enterprise_deep", "internal_lan") else "--version-light"
-        nmap_host_to = "55s" if prof_id_s2 == "enterprise_deep" else "30s"
-        nmap_cli_to = 65 if prof_id_s2 == "enterprise_deep" else 38
+        nmap_host_to = "45s" if prof_id_s2 == "enterprise_deep" else "28s"
+        nmap_cli_to = 55 if prof_id_s2 == "enterprise_deep" else 36
 
-        for n_ip in nmap_ips:
+        def _nmap_one_ip(n_ip: str) -> int:
             if project_id in agent.abort_flags:
-                break
+                return 0
             canon_host = ip_to_primary_host.get(n_ip, n_ip)
             safe_t = shlex.quote(n_ip)
-            known_open = set()
-            for pr in known_ports_rows:
-                if pr.get("ip") == n_ip or pr.get("host") in (n_ip, canon_host):
-                    p_int = int(pr.get("port", 0))
-                    if 1 <= p_int <= 65535 and p_int not in alg_false_ports:
-                        known_open.add(p_int)
-            target_ports = (known_open | {80, 443}) if known_open else {21, 22, 80, 443, 445, 3306, 5432, 6379, 8080, 8443}
+            if pin_loopback_port_s2:
+                target_ports = {int(explicit_port_s2)}
+            else:
+                known_open = set()
+                for pr in known_ports_rows:
+                    if str(pr.get("source") or "").lower() == "shodan_internetdb":
+                        continue
+                    if pr.get("ip") == n_ip or pr.get("host") in (n_ip, canon_host):
+                        p_int = int(pr.get("port", 0))
+                        if 1 <= p_int <= 65535 and p_int not in alg_false_ports and str(pr.get("protocol") or "tcp").lower() == "tcp":
+                            known_open.add(p_int)
+                if known_open:
+                    target_ports = known_open
+                elif has_prior_sweep:
+                    return 0
+                else:
+                    target_ports = {21, 22, 80, 443, 445, 3306, 5432, 6379, 8080, 8443}
             port_spec = ",".join(str(p) for p in sorted(target_ports)[:nmap_port_cap])
             nse_scripts = _select_readonly_nse_scripts(target_ports)
             log_fn(f"[Tool 3.2 -> Nmap Deep NSE] {canon_host} ({n_ip} | Portlar: {len(target_ports)} ta) da servis versiyalari va NSE skriptlari ishga tushirilmoqda...")
@@ -1569,6 +1593,7 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
                 timeout=nmap_cli_to,
                 project_id=project_id,
             )
+            parsed_cnt = 0
             if "<nmaprun" in xml_out:
                 try:
                     s = xml_out.find("<nmaprun")
@@ -1603,9 +1628,18 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
                                         )
                                 full_ver = f"{product} {ver} {extra} {' '.join(nse_notes[:2])}".strip()
                                 agent.db.upsert_port(project_id, canon_host, port_id, proto, ip=ip_addr, service=svc_name, version=full_ver[:220], source="nmap_deep_nse")
+                                parsed_cnt += 1
                                 log_fn(f"  [Nmap-Deep] {canon_host} ({n_ip}):{port_id}/{proto} -> {svc_name} | {full_ver[:120]}")
                 except Exception as ex:
                     log_fn(f"  [!] Nmap Deep XML parse ogohlantirish: {ex}")
+            return parsed_cnt
+
+        ex_nm = concurrent.futures.ThreadPoolExecutor(max_workers=min(4, max(1, len(nmap_ips))))
+        futs_nm = [ex_nm.submit(_nmap_one_ip, ip_i) for ip_i in nmap_ips]
+        done_nm, _ = concurrent.futures.wait(futs_nm, timeout=(110 if prof_id_s2 == "enterprise_deep" else 75))
+        nm_total_ports = sum((ft.result() or 0) for ft in done_nm if not ft.exception())
+        ex_nm.shutdown(wait=False, cancel_futures=True)
+        agent.db.log_task(project_id, "SPECTRE-Recon", "nmap", "COMPLETED", f"nmap -sV ({len(nmap_ips)} IPs)", f"Fingerprinted {nm_total_ports} open ports across {len(nmap_ips)} IPs")
 
     # 13.1 NetExec (nxc) SMB (445) & SSH (22) Deep Service / AD Domain Inspector
     nxc_bin = agent._find_binary("nxc") or agent._find_binary("netexec")
@@ -1775,9 +1809,20 @@ def _build_contextual_discovery_wordlist(tmp_web: str, url_sig_w: str, custom_wo
             if added >= cap_n:
                 break
 
+    _push_lines(
+        (
+            "api", "api-docs", "swagger.json", "openapi.json", "openapi.yaml", "docs", "redoc",
+            "v1", "v2", "v3", "graphql", "rest", "ftp", "encryptionkeys", "support/logs",
+            "metrics", "actuator", "actuator/env", "actuator/health", "actuator/prometheus",
+            "health", "status", "version", "admin", "portal", "internal", "config",
+            ".env", ".git/HEAD", "package.json", "package.json.bak", "composer.json",
+            "server-status", "debug/vars",
+        ),
+        40,
+    )
     if custom_wordlist and os.path.isfile(custom_wordlist):
         try:
-            _push_lines(Path(custom_wordlist).read_text(encoding="utf-8", errors="ignore").splitlines(), 400)
+            _push_lines(Path(custom_wordlist).read_text(encoding="utf-8", errors="ignore").splitlines(), 350)
         except Exception:
             pass
     _wl_candidates = (
@@ -1789,14 +1834,10 @@ def _build_contextual_discovery_wordlist(tmp_web: str, url_sig_w: str, custom_wo
     for cand_pf in _wl_candidates:
         if cand_pf.is_file():
             try:
-                _push_lines(cand_pf.read_text(encoding="utf-8", errors="ignore").splitlines(), 2200)
+                _push_lines(cand_pf.read_text(encoding="utf-8", errors="ignore").splitlines(), 1550)
             except Exception:
                 pass
             break
-    _push_lines(
-        ("admin", "api", "v1", "v2", "graphql", "swagger.json", "openapi.json", "actuator", "health", "metrics", "status", "portal", "internal", "config"),
-        20,
-    )
     out_wl = os.path.join(tmp_web, f"wordlist_{url_sig_w}.txt")
     Path(out_wl).write_text("\n".join(words_ord) + "\n", encoding="utf-8")
     return out_wl
@@ -1840,8 +1881,37 @@ def _derive_url_tech_extensions(agent, project_id: int, target_url: str, dom: st
         exts.extend([".aspx", ".ashx", ".config", ".json"])
     if is_ent_deep and not exts:
         exts.extend([".json", ".yaml", ".bak"])
-    dedup = list(dict.fromkeys(exts))[:4]
+    dedup = list(dict.fromkeys(exts))[:2]
     return ",".join(dedup)
+
+
+def _resolve_cli_vhost_transport(dom: str, target_url: str, proxy_u: str) -> tuple[bool, str, str]:
+    import ipaddress as _ipa_vh
+    import socket as _sock_vh
+    from core.scope_guard import ScopeGuard
+    from agents.recon_agent import _lookup_scoped_vhost_ip
+
+    h_clean = (dom or "").strip().lower().strip("[]")
+    if not h_clean or proxy_u:
+        return False, "", target_url
+    try:
+        _ipa_vh.ip_address(h_clean)
+        return False, "", target_url
+    except ValueError:
+        pass
+    vh_ip = _lookup_scoped_vhost_ip(h_clean)
+    if not vh_ip:
+        return False, "", target_url
+    try:
+        if _sock_vh.getaddrinfo(h_clean, None):
+            return False, vh_ip, target_url
+    except Exception:
+        pass
+    pu = urllib.parse.urlparse(target_url)
+    ip_host = ScopeGuard.format_url_host(vh_ip)
+    netloc_ip = f"{ip_host}:{pu.port}" if pu.port else ip_host
+    ip_url = urllib.parse.urlunparse((pu.scheme or "https", netloc_ip, pu.path or "", "", "", ""))
+    return True, vh_ip, ip_url
 
 
 def run_deep_web_and_fuzz_tools(
@@ -1885,9 +1955,11 @@ def run_deep_web_and_fuzz_tools(
     is_ent_deep = prof_id_w == "enterprise_deep"
     is_deep_prof = prof_id_w in ("enterprise_deep", "deep_web_dast")
     is_rep_cluster = (dom == primary_host) or bool(representative_urls and url.rstrip("/") in representative_urls)
+    is_unresolvable_vhost, vh_ip_w, vh_ip_url = _resolve_cli_vhost_transport(dom, url, proxy_u)
+    is_loopback_w = dom.lower() in ("127.0.0.1", "localhost", "::1") or dom.startswith("127.")
 
     def _task_whatweb():
-        if proxy_u and proxy_u.lower().startswith("socks"):
+        if is_unresolvable_vhost or (proxy_u and proxy_u.lower().startswith("socks")):
             return
         if "whatweb" in active_ids and agent._find_binary("whatweb") and is_high_val:
             ww_json_file = os.path.join(tmp_web, f"whatweb_{url_sig_w}.json")
@@ -1932,6 +2004,8 @@ def run_deep_web_and_fuzz_tools(
             agent.db.log_task(project_id, "SPECTRE-Recon", "whatweb", "COMPLETED", f"whatweb -a 3 {url}", (", ".join(ww_techs) or ww_out)[:300])
 
     def _task_katana():
+        if is_unresolvable_vhost:
+            return
         if "katana" in active_ids and agent._find_binary("katana") and is_high_val:
             kt_d = 3 if is_deep_prof else 2
             kt_ct = "28s" if is_deep_prof else "14s"
@@ -1955,28 +2029,35 @@ def run_deep_web_and_fuzz_tools(
                         with js_lock:
                             if len(js_list) < js_cap and u not in js_list:
                                 js_list.append(u)
+            agent.db.log_task(project_id, "SPECTRE-Recon", "katana", "COMPLETED", f"katana -u {url} -d {kt_d}", f"Discovered {kt_cnt} URLs/JS assets")
             log_fn(f"  [+] Katana Deep yakunlandi: {kt_cnt} ta URL/form/JS topildi.")
 
     def _task_httpx():
         if "httpx" in active_ids and agent._find_binary("httpx") and is_high_val:
             hx_bin = agent._find_binary("httpx")
-            hx_cmd = [hx_bin, "-u", url, "-silent", "-title", "-tech-detect", "-status-code", "-server", "-json"]
+            hx_u = vh_ip_url if is_unresolvable_vhost else url
+            hx_cmd = [hx_bin, "-u", hx_u, "-silent", "-title", "-tech-detect", "-status-code", "-server", "-json"]
+            if is_unresolvable_vhost:
+                hx_cmd.extend(["-H", f"Host: {dom}"])
             if proxy_u:
                 hx_cmd.extend(["-http-proxy", proxy_u])
             hx_out = agent._run_cli(hx_cmd, log_fn, timeout=18, project_id=project_id)
+            hx_merged = 0
             for line in hx_out.splitlines():
                 if line.strip().startswith("{"):
                     try:
                         hx_obj = json.loads(line.strip())
                         hx_techs = hx_obj.get("tech", [])
                         if hx_techs:
+                            hx_merged += len(hx_techs)
                             log_fn(f"  [HTTPX-Tech] {url} -> {', '.join(hx_techs[:8])}")
                             agent.db.merge_http_tech_stack(project_id, url, hx_techs)
                     except Exception:
                         pass
+            agent.db.log_task(project_id, "SPECTRE-Recon", "httpx", "COMPLETED", f"httpx -u {url}", f"Fingerprinted {hx_merged} tech signals")
 
     def _task_hakrawler():
-        if proxy_u:
+        if proxy_u or is_unresolvable_vhost:
             return
         if "hakrawler" in active_ids and agent._find_binary("hakrawler") and is_high_val:
             log_fn(f"[Tool 5.6 -> Hakrawler] {url} qo'shimcha endpoint va JS linklari yig'ilmoqda...")
@@ -1992,7 +2073,7 @@ def run_deep_web_and_fuzz_tools(
                             js_list.append(u)
 
     def _task_subjs():
-        if proxy_u:
+        if proxy_u or is_unresolvable_vhost:
             return
         if "subjs" in active_ids and agent._find_binary("subjs") and is_high_val:
             sj_out = agent._run_cli(f"echo {safe_url} | subjs", log_fn, timeout=14, project_id=project_id)
@@ -2005,7 +2086,7 @@ def run_deep_web_and_fuzz_tools(
                                 js_list.append(u)
 
     def _task_wafw00f():
-        if proxy_u and proxy_u.lower().startswith("socks"):
+        if is_unresolvable_vhost or (proxy_u and proxy_u.lower().startswith("socks")):
             return
         if "wafw00f" in active_ids and agent._find_binary("wafw00f") and (dom == primary_host or (is_ent_deep and is_rep_cluster and is_high_val)):
             log_fn(f"[Tool 4.3 -> Wafw00f Deep -a] {url} da barcha WAF qatlamlari tekshirilmoqda...")
@@ -2026,8 +2107,20 @@ def run_deep_web_and_fuzz_tools(
             agent.db.log_task(project_id, "SPECTRE-Recon", "wafw00f", "COMPLETED", f"wafw00f -a {url}", waf_summary)
 
     def _task_history():
-        if not run_arch:
+        if not run_arch or is_loopback_w:
             return
+        from core.scope_guard import ScopeGuard
+        arch_dom = ScopeGuard.extract_apex_domain(dom) or dom
+        safe_arch_dom = shlex.quote(arch_dom)
+        seen_arch = getattr(agent, "_seen_cli_archive_keys", None)
+        if seen_arch is None:
+            agent._seen_cli_archive_keys = set()
+            seen_arch = agent._seen_cli_archive_keys
+        arch_key = (int(project_id), arch_dom.lower())
+        with getattr(agent, "_cache_lock", threading.Lock()):
+            if arch_key in seen_arch:
+                return
+            seen_arch.add(arch_key)
         hist_cap = 650 if is_ent_deep else (400 if is_deep_prof else 250)
         hist_to = 26 if is_ent_deep else 16
         js_arch_cap = 80 if is_deep_prof else 40
@@ -2037,13 +2130,13 @@ def run_deep_web_and_fuzz_tools(
             if hist_bin == "waybackurls":
                 if proxy_u:
                     continue
-                cmd: str | list[str] = f"echo {safe_dom} | waybackurls"
+                cmd: str | list[str] = f"echo {safe_arch_dom} | waybackurls"
             else:
                 gau_bin = agent._find_binary("gau")
-                cmd = [gau_bin, dom, "--subs", "--providers", "otx,urlscan", "--timeout", "5"]
+                cmd = [gau_bin, arch_dom, "--subs", "--providers", "otx,urlscan", "--timeout", "5"]
                 if proxy_u:
                     cmd.extend(["--proxy", proxy_u])
-            log_fn(f"[Tool 5 -> {hist_bin.upper()}] {dom} tarixiy arxiv URL'lari yig'ilmoqda...")
+            log_fn(f"[Tool 5 -> {hist_bin.upper()}] {arch_dom} tarixiy arxiv URL'lari yig'ilmoqda...")
             h_out = agent._run_cli(cmd, log_fn, timeout=hist_to, project_id=project_id)
             h_cnt = 0
             for h_url in h_out.splitlines()[:hist_cap]:
@@ -2054,31 +2147,36 @@ def run_deep_web_and_fuzz_tools(
                         with js_lock:
                             if len(js_list) < js_arch_cap and u not in js_list:
                                 js_list.append(u)
+            agent.db.log_task(project_id, "SPECTRE-Recon", hist_bin, "COMPLETED", f"{hist_bin} {arch_dom}", f"Collected {h_cnt} archived URLs")
             log_fn(f"  [+] {hist_bin.upper()} yakunlandi: {h_cnt} ta tarixiy URL bazaga qo'shildi.")
         if "waymore" in active_ids and agent._find_binary("waymore") and not (proxy_u and proxy_u.lower().startswith("socks")):
             wm_bin = agent._find_binary("waymore")
             wm_out_file = os.path.join(tmp_web, f"waymore_{url_sig_w}.txt")
             wm_lim = "300" if is_ent_deep else "100"
             wm_cap = 350 if is_ent_deep else 120
-            wm_cmd = [wm_bin, "-i", dom, "-mode", "U", "-l", wm_lim, "-oU", wm_out_file]
+            wm_cmd = [wm_bin, "-i", arch_dom, "-mode", "U", "-l", wm_lim, "-oU", wm_out_file]
             if proxy_u:
                 wm_cmd.extend(["-p", proxy_u])
             agent._run_cli(wm_cmd, log_fn, timeout=(30 if is_ent_deep else 20), project_id=project_id)
+            wm_cnt = 0
             if os.path.exists(wm_out_file):
                 try:
                     for w_u in Path(wm_out_file).read_text(encoding="utf-8", errors="ignore").splitlines()[:wm_cap]:
                         u = agent._record_discovered_url(project_id, w_u.strip(), url, scope, "waymore")
-                        if u and u.endswith(".js"):
-                            with js_lock:
-                                if len(js_list) < js_arch_cap and u not in js_list:
-                                    js_list.append(u)
+                        if u:
+                            wm_cnt += 1
+                            if u.endswith(".js"):
+                                with js_lock:
+                                    if len(js_list) < js_arch_cap and u not in js_list:
+                                        js_list.append(u)
                 except Exception:
                     pass
+            agent.db.log_task(project_id, "SPECTRE-Recon", "waymore", "COMPLETED", f"waymore -i {arch_dom}", f"Collected {wm_cnt} archived URLs")
 
     def _task_primary_crawlers():
-        if not (dom == primary_host or (is_ent_deep and is_rep_cluster and is_high_val)):
+        if is_unresolvable_vhost or not (dom == primary_host or (is_ent_deep and is_rep_cluster and is_high_val)):
             return
-        if dom == primary_host and not proxy_u and "httprobe" in active_ids and agent._find_binary("httprobe"):
+        if dom == primary_host and not proxy_u and not is_loopback_w and "httprobe" in active_ids and agent._find_binary("httprobe"):
             hp_out = agent._run_cli(f"echo {safe_dom} | httprobe -c 10 -t 3000", log_fn, timeout=10, project_id=project_id)
             for hp_u in hp_out.splitlines():
                 if hp_u.strip().startswith("http"):
@@ -2089,13 +2187,17 @@ def run_deep_web_and_fuzz_tools(
             log_fn(f"[Tool 5.5 -> GoSpider] {url} chuqur link va JS qidiruvi...")
             px_gs = f" -p {shlex.quote(proxy_u)}" if proxy_u else ""
             gs_out = agent._run_cli(f"gospider -s {safe_url} -d {gs_d} -c 10 -t 5 --js -q{px_gs}", log_fn, timeout=(28 if is_ent_deep else 20), project_id=project_id)
+            gs_cnt = 0
             for gs_line in gs_out.splitlines()[:gs_cap]:
                 for m_u in re.findall(r"https?://[^\s\"'<>]+", gs_line):
                     u = agent._record_discovered_url(project_id, m_u, url, scope, "gospider")
-                    if u and u.endswith(".js"):
-                        with js_lock:
-                            if len(js_list) < (80 if is_deep_prof else 40) and u not in js_list:
-                                js_list.append(u)
+                    if u:
+                        gs_cnt += 1
+                        if u.endswith(".js"):
+                            with js_lock:
+                                if len(js_list) < (80 if is_deep_prof else 40) and u not in js_list:
+                                    js_list.append(u)
+            agent.db.log_task(project_id, "SPECTRE-Recon", "gospider", "COMPLETED", f"gospider -s {url}", f"Discovered {gs_cnt} links/JS assets")
 
     if phase in ("all", "crawl_only"):
         tasks_to_run = []
@@ -2136,14 +2238,20 @@ def run_deep_web_and_fuzz_tools(
     def _discover_ffuf_paths():
         if ff_ready and is_fuzz_target:
             ffuf_json = os.path.join(tmp_web, f"ffuf_{url_sig_w}.json")
-            ff_maxtime = "34" if is_ent_deep else ("26" if is_deep_prof else "20")
-            ff_to = 42 if is_ent_deep else (32 if is_deep_prof else 25)
+            ff_maxtime = "36" if is_ent_deep else ("28" if is_deep_prof else "22")
+            ff_to = 44 if is_ent_deep else (34 if is_deep_prof else 28)
             ff_cap = 180 if is_ent_deep else 80
+            ff_rate = "320" if is_loopback_w else "180"
+            ff_base_u = vh_ip_url.rstrip("/") if is_unresolvable_vhost else url.rstrip("/")
             ff_cmd = [
-                ff_bin_top, "-u", f"{url.rstrip('/')}/FUZZ", "-w", active_wl_file,
-                "-mc", "200,204,301,302,307,401,403,405", "-ac", "-t", "20", "-rate", "120", "-maxtime", ff_maxtime,
+                ff_bin_top, "-u", f"{ff_base_u}/FUZZ", "-w", active_wl_file,
+                "-mc", "200,204,301,302,307,401,403,405", "-ac", "-t", "20", "-rate", ff_rate, "-maxtime", ff_maxtime,
                 "-of", "json", "-o", ffuf_json, "-s",
             ]
+            if is_unresolvable_vhost:
+                ff_cmd.extend(["-H", f"Host: {dom}"])
+                if ff_base_u.lower().startswith("https://"):
+                    ff_cmd.extend(["-sni", dom])
             if tech_exts:
                 ff_cmd.extend(["-e", tech_exts])
             if is_ent_deep:
@@ -2152,18 +2260,23 @@ def run_deep_web_and_fuzz_tools(
                 ff_cmd.extend(["-x", proxy_u])
             log_fn(f"[Tool 6.1 -> FFUF Auto-Calibrated (-ac)] {url.rstrip('/')}/FUZZ da kontekstual katalog kashfiyoti...")
             agent._run_cli(ff_cmd, log_fn, timeout=ff_to, project_id=project_id)
+            ff_hits = 0
             if os.path.exists(ffuf_json):
                 try:
                     f_data = json.loads(Path(ffuf_json).read_text(encoding="utf-8", errors="ignore") or "{}")
                     for res in (f_data.get("results") or [])[:ff_cap]:
                         f_url = str(res.get("url") or "")
+                        if is_unresolvable_vhost and f_url.startswith(ff_base_u):
+                            f_url = url.rstrip("/") + f_url[len(ff_base_u):]
                         f_stat = int(res.get("status") or 0)
                         f_len = int(res.get("length") if res.get("length") is not None else -1)
                         if f_url and not _is_soft200_hit(cal_state, f_stat, f_len):
-                            agent._record_discovered_url(project_id, f_url, url, scope, f"ffuf_ac_{f_stat}")
+                            if agent._record_discovered_url(project_id, f_url, url, scope, f"ffuf_ac_{f_stat}"):
+                                ff_hits += 1
                             log_fn(f"  [FFUF-Hit] HTTP {f_stat} ({f_len}B) -> {f_url}")
                 except Exception as ex:
                     log_fn(f"  [!] FFUF JSON parse ogohlantirish: {ex}")
+            agent.db.log_task(project_id, "SPECTRE-Recon", "ffuf", "COMPLETED", f"ffuf -u {url.rstrip('/')}/FUZZ", f"Discovered {ff_hits} calibrated paths")
 
     def _discover_dirsearch_paths():
         ds_bin = agent._find_binary("dirsearch")
@@ -2174,10 +2287,13 @@ def run_deep_web_and_fuzz_tools(
         ds_wl = _build_compact_config_wordlist(tmp_web, url_sig_w) if ff_ready else active_wl_file
         ds_threads = "8" if ff_ready else "16"
         ds_json = os.path.join(tmp_web, f"dirsearch_{url_sig_w}.json")
+        ds_base_u = vh_ip_url.rstrip("/") if is_unresolvable_vhost else url.rstrip("/")
         ds_cmd = [
-            ds_bin, "-u", url.rstrip("/"), "-w", ds_wl, "-m", "GET",
+            ds_bin, "-u", ds_base_u, "-w", ds_wl, "-m", "GET",
             "-q", "-t", ds_threads, "--timeout=4", "--max-time=22", "--format=json", "-o", ds_json,
         ]
+        if is_unresolvable_vhost:
+            ds_cmd.extend(["-H", f"Host: {dom}"])
         if proxy_u:
             ds_cmd.extend(["--proxy", proxy_u])
         log_fn(f"[Tool 6.2 -> Dirsearch Discovery] {url.rstrip('/')} yo'llari tekshirilmoqda...")
@@ -2191,6 +2307,8 @@ def run_deep_web_and_fuzz_tools(
                     if not isinstance(item, dict):
                         continue
                     h_u = str(item.get("url") or item.get("path") or "").strip()
+                    if is_unresolvable_vhost and h_u.startswith(ds_base_u):
+                        h_u = url.rstrip("/") + h_u[len(ds_base_u):]
                     h_st = int(item.get("status") or 0)
                     h_ln = int(item.get("content-length") if item.get("content-length") is not None else item.get("contentLength", -1))
                     if h_u and h_st not in (0, 404, 400, 429, 502, 503) and not _is_soft200_hit(cal_state, h_st, h_ln):
@@ -2212,7 +2330,7 @@ def run_deep_web_and_fuzz_tools(
 
     def _discover_gobuster_paths():
         gb_bin = agent._find_binary("gobuster")
-        if ff_ready or "gobuster" not in active_ids or not gb_bin or not is_fuzz_target:
+        if is_unresolvable_vhost or ff_ready or "gobuster" not in active_ids or not gb_bin or not is_fuzz_target:
             return
         gb_cmd = [
             gb_bin, "dir", "-u", url.rstrip("/"), "-w", active_wl_file,
@@ -2237,7 +2355,7 @@ def run_deep_web_and_fuzz_tools(
 
     def _discover_wfuzz_paths():
         wf_bin = agent._find_binary("wfuzz")
-        if ff_ready or "wfuzz" not in active_ids or not wf_bin or not is_fuzz_target:
+        if is_unresolvable_vhost or ff_ready or "wfuzz" not in active_ids or not wf_bin or not is_fuzz_target:
             return
         wf_json = os.path.join(tmp_web, f"wfuzz_{url_sig_w}.json")
         wf_cmd = [
@@ -2285,7 +2403,7 @@ def run_deep_web_and_fuzz_tools(
         agent.db.log_task(project_id, "SPECTRE-Recon", "wfuzz", "COMPLETED", f"wfuzz {url}/FUZZ", f"Discovered {wf_hits} calibrated paths")
 
     def _discover_arjun_params():
-        if proxy_u and proxy_u.lower().startswith("socks"):
+        if is_unresolvable_vhost or (proxy_u and proxy_u.lower().startswith("socks")):
             return
         arj_bin = agent._find_binary("arjun")
         arj_cap = int(prof_d.get("arjun_max_endpoints", 3))
@@ -2335,6 +2453,7 @@ def run_deep_web_and_fuzz_tools(
                                 agent._record_discovered_url(project_id, ep_u, url, scope, f"arjun_{m_arj.lower()}", extra_params=params_found)
                     except Exception:
                         pass
+        agent.db.log_task(project_id, "SPECTRE-Recon", "arjun", "COMPLETED", f"arjun -u {url}", f"Probed {len(cands_arj[:arj_cap])} endpoints (JSON runs={json_runs})")
 
     ex_fz = concurrent.futures.ThreadPoolExecutor(max_workers=(3 if ff_ready else 2))
     futs_fz = [
@@ -2367,7 +2486,7 @@ def _collect_dynamic_s3_bucket_candidates(bundle: dict, apex_domain: str) -> lis
         for m_b in s3_rx.findall(str(ep_r.get("url") or "")):
             cands.append(m_b.lower())
     for js_r in bundle.get("js_assets", []):
-        for m_b in s3_rx.findall(f"{js_r.get('url', '')} {js_r.get('endpoints_json', '')}"):
+        for m_b in s3_rx.findall(f"{js_r.get('js_url', '')} {js_r.get('url', '')} {js_r.get('endpoints_json', '')}"):
             cands.append(m_b.lower())
     out: list[str] = []
     seen_b: set[str] = set()
@@ -2404,6 +2523,7 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
             b_file = os.path.join(s3_tmp, "buckets.txt")
             Path(b_file).write_text("\n".join(s3_cands) + "\n", encoding="utf-8")
             s3_out = agent._run_cli(f"s3scanner -bucket-file {shlex.quote(b_file)}", log_fn, timeout=28, project_id=project_id)
+            agent.db.log_task(project_id, "SPECTRE-Recon", "s3scanner", "COMPLETED", f"s3scanner ({len(s3_cands)} buckets)", f"Checked {len(s3_cands)} dynamic bucket candidates")
         for line in s3_out.splitlines():
             low_s3 = line.lower()
             if "exists" in low_s3 and "not_exist" not in low_s3:

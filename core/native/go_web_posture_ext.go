@@ -60,6 +60,22 @@ var publicSafeNpmScopesGo = map[string]bool{
 	"@reduxjs": true, "@apollo": true, "@graphql": true, "@testing-library": true,
 	"@types": true, "@vercel": true, "@next": true, "@nuxt": true, "@vite": true,
 	"@rollup": true, "@tailwindcss": true, "@headlessui": true, "@heroicons": true,
+	"@codemirror": true, "@lezer": true, "@ngx-translate": true, "@ngrx": true,
+	"@ng-bootstrap": true, "@angular-devkit": true, "@schematics": true,
+	"@walletconnect": true, "@ethersproject": true, "@web3modal": true, "@reown": true,
+	"@noble": true, "@scure": true, "@lit": true, "@lit-labs": true, "@polymer": true,
+	"@aws-sdk": true, "@aws-crypto": true, "@smithy": true, "@google-cloud": true,
+	"@firebase": true, "@azure": true, "@octokit": true, "@prisma": true, "@trpc": true,
+	"@playwright": true, "@opentelemetry": true, "@fastify": true, "@nestjs": true,
+	"@hapi": true, "@graphql-tools": true, "@esbuild": true, "@swc": true, "@vitejs": true,
+	"@biomejs": true, "@eslint": true, "@typescript-eslint": true, "@storybook": true,
+	"@rushstack": true, "@microsoft": true, "@ibm": true, "@elastic": true,
+	"@datadog": true, "@newrelic": true, "@supabase": true, "@clerk": true, "@auth0": true,
+	"@paypal": true, "@braintree": true, "@capacitor": true, "@ionic": true,
+	"@shopify": true, "@algolia": true, "@meilisearch": true, "@tiptap": true,
+	"@lexical": true, "@slate": true, "@monaco-editor": true, "@xterm": true,
+	"@d3": true, "@visx": true, "@nivo": true, "@formkit": true, "@hookform": true,
+	"@sinclair": true, "@pnpm": true, "@yarnpkg": true, "@npmcli": true,
 }
 
 var dynamicAnalyticsHostsGo = []string{
@@ -884,19 +900,28 @@ func (e *webPostureBatchEngine) auditDependencyConfusionGo(
 			}
 		}
 	}
-	limJs := len(tgt.JsURLs)
-	if limJs > 15 {
-		limJs = 15
+	isLoopbackHost := false
+	if puBase, errB := url.Parse(baseURL); errB == nil && puBase != nil {
+		bh := strings.ToLower(strings.Trim(puBase.Hostname(), "[]"))
+		if bh == "127.0.0.1" || bh == "localhost" || bh == "::1" {
+			isLoopbackHost = true
+		}
 	}
-	for _, ju := range tgt.JsURLs[:limJs] {
-		if jb := e.readCachedBodyFromDiskGo(ju); len(jb) > 0 {
-			sample := jb
-			if len(sample) > 300000 {
-				sample = sample[:300000]
-			}
-			for _, m := range rePostureScopedNpmGo.FindAllSubmatch(sample, 24) {
-				if len(m) >= 2 {
-					addPkg(string(m[1]))
+	if !isLoopbackHost {
+		limJs := len(tgt.JsURLs)
+		if limJs > 15 {
+			limJs = 15
+		}
+		for _, ju := range tgt.JsURLs[:limJs] {
+			if jb := e.readCachedBodyFromDiskGo(ju); len(jb) > 0 {
+				sample := jb
+				if len(sample) > 300000 {
+					sample = sample[:300000]
+				}
+				for _, m := range rePostureScopedNpmGo.FindAllSubmatch(sample, 24) {
+					if len(m) >= 2 {
+						addPkg(string(m[1]))
+					}
 				}
 			}
 		}
@@ -909,20 +934,38 @@ func (e *webPostureBatchEngine) auditDependencyConfusionGo(
 		pkgs = append(pkgs, p)
 	}
 	sort.Strings(pkgs)
-	if len(pkgs) > 12 {
-		pkgs = pkgs[:12]
+	if len(pkgs) > 8 {
+		pkgs = pkgs[:8]
 	}
-	for _, pkg := range pkgs {
+	deadline := time.Now().Add(5 * time.Second)
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	var dcMu sync.Mutex
+	for _, pkgItem := range pkgs {
+		if time.Now().After(deadline) {
+			break
+		}
+		pkg := pkgItem
 		scPref := strings.TrimPrefix(strings.SplitN(pkg, "/", 2)[0], "@")
 		if scPref == "" {
 			continue
 		}
-		stOrg, _, _ := e.fetchExternalGo("GET", "https://www.npmjs.com/org/"+scPref, nil, 8192)
-		if stOrg == 200 {
-			continue
-		}
-		stNpm, _, _ := e.fetchExternalGo("GET", "https://registry.npmjs.org/"+pkg, nil, 8192)
-		if stNpm == 404 {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if time.Now().After(deadline) {
+				return
+			}
+			stNpm, _, _ := e.fetchExternalGo("GET", "https://registry.npmjs.org/"+pkg, nil, 4096)
+			if stNpm != 404 || time.Now().After(deadline) {
+				return
+			}
+			stOrg, _, _ := e.fetchExternalGo("GET", "https://www.npmjs.com/org/"+scPref, nil, 4096)
+			if stOrg == 200 {
+				return
+			}
 			if e.addFindingGo(WebPostureFindingGo{
 				Agent:       "SPECTRE-Web (Dep-Confusion)",
 				Title:       fmt.Sprintf("[CONFIRMED] Unclaimed Private NPM Package (%s) — Dependency Confusion", pkg),
@@ -938,10 +981,13 @@ func (e *webPostureBatchEngine) auditDependencyConfusionGo(
 				Remediation: "Ichki paket scope nomini (@org) npmjs.com da rasman band qiling va .npmrc faylida scoped registryni qat'iy belgilang.",
 				QoD:         95,
 			}) {
+				dcMu.Lock()
 				hd.DepConfusionCount++
+				dcMu.Unlock()
 			}
-		}
+		}()
 	}
+	wg.Wait()
 }
 
 func (e *webPostureBatchEngine) auditExternalLinksAndSriGo(

@@ -430,7 +430,15 @@ def run_native_cpp_and_go_stage2_ports(
     proxy_u = str(sess_px.get("https") or sess_px.get("http") or "").strip() if isinstance(sess_px, dict) else ""
     proj_raw = str((bundle.get("project") or {}).get("primary_target") or "")
     explicit_p = ScopeGuard.extract_port(primary_target) or ScopeGuard.extract_port(proj_raw)
-    scan_ports = sorted(set(TOP_150_ENTERPRISE_TCP_PORTS + ([explicit_p] if explicit_p else [])))
+    all_loopback_ips = bool(target_ips) and all(
+        ip_s in ("127.0.0.1", "::1", "localhost") or ip_s.startswith("127.")
+        for ip_s in target_ips
+    )
+    pin_single_loopback_port = bool(all_loopback_ips and explicit_p and int(explicit_p) > 0)
+    if pin_single_loopback_port:
+        scan_ports = [int(explicit_p)]
+    else:
+        scan_ports = sorted(set(TOP_150_ENTERPRISE_TCP_PORTS + ([explicit_p] if explicit_p else [])))
     out_hosts = list(scope.out_of_scope) if scope is not None else []
     multi_hits: dict[str, dict[int, bytes]] = {}
     proxied_sock_cache: dict[str, list[dict]] = {}
@@ -498,7 +506,7 @@ def run_native_cpp_and_go_stage2_ports(
 
     for ip_s in (live_ips or target_ips)[:16]:
         host_lbl = ip_to_host.get(ip_s, ip_s)
-        if not proxy_u:
+        if not proxy_u and not pin_single_loopback_port:
             udp_hits = fast_udp_service_probe(ip_s, [53, 123, 137, 161, 500, 623, 1900, 5353, 11211], timeout_ms=420)
             if udp_hits and host_lbl == ip_s:
                 agent.db.upsert_domain(project_id, ip_s, ip=ip_s, source="cpp_cidr_live")

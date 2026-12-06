@@ -2,6 +2,8 @@ import contextlib
 import copy
 import ipaddress
 import json
+import os
+import queue
 import re
 import sqlite3
 import threading
@@ -9,6 +11,19 @@ from datetime import datetime
 from pathlib import Path
 
 from core.models import resolve_writable_runtime_dir
+
+
+def ensure_high_nofile_rlimit(target_soft: int = 65536) -> int:
+    try:
+        import resource
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        desired = target_soft if hard == resource.RLIM_INFINITY else min(int(hard), int(target_soft))
+        if desired > soft:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (desired, hard))
+            return int(desired)
+        return int(soft)
+    except Exception:
+        return 0
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS projects (
@@ -95,11 +110,15 @@ class DatabaseManager:
         self.db_path = Path(":memory:") if self._is_memory else (Path(db_path) if db_path else default_db)
         if not self._is_memory:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        ensure_high_nofile_rlimit(65536)
         self._lock = threading.RLock()
         self._data_rev = 0
+        self._closed = False
         self._read_local = threading.local()
+        self._read_pool_cap = 8
+        self._read_pool: queue.LifoQueue[sqlite3.Connection] = queue.LifoQueue(maxsize=self._read_pool_cap)
         self._read_conns: list[sqlite3.Connection] = []
-        self._bundle_cache: dict[int, tuple[tuple[int, int], dict]] = {}
+        self._bundle_cache: dict[int, tuple[tuple[int, int, int], dict]] = {}
         self._pre_ingest_dropped: dict[int, int] = {}
         if self._is_memory:
             self._conn = sqlite3.connect(":memory:", timeout=60, check_same_thread=False)
@@ -132,35 +151,82 @@ class DatabaseManager:
                 self._conn.execute("ALTER TABLE findings ADD COLUMN canonical_host TEXT DEFAULT ''")
             self._conn.commit()
 
-    def _get_read_conn(self) -> sqlite3.Connection:
-        if self._is_memory:
-            return self._conn
-        rc = getattr(self._read_local, "conn", None)
-        if rc is not None:
-            return rc
+    def _open_new_read_conn(self) -> sqlite3.Connection:
         rc = sqlite3.connect(str(self.db_path), timeout=60, check_same_thread=False)
         rc.row_factory = sqlite3.Row
         rc.execute("PRAGMA query_only=ON;")
         rc.execute("PRAGMA busy_timeout=30000;")
-        self._read_local.conn = rc
-        with self._lock:
-            self._read_conns.append(rc)
+        rc.execute("PRAGMA cache_size=-4096;")
         return rc
+
+    def _get_read_conn(self) -> sqlite3.Connection:
+        if self._is_memory:
+            return self._conn
+        active = getattr(self._read_local, "active_conn", None)
+        if active is not None:
+            return active
+        try:
+            return self._read_pool.get_nowait()
+        except queue.Empty:
+            return self._open_new_read_conn()
 
     @contextlib.contextmanager
     def _read_scope(self):
         if self._is_memory:
             with self._lock:
                 yield self._conn
-        else:
-            yield self._get_read_conn()
+            return
+        depth = int(getattr(self._read_local, "depth", 0) or 0)
+        active = getattr(self._read_local, "active_conn", None)
+        if depth > 0 and active is not None:
+            self._read_local.depth = depth + 1
+            try:
+                yield active
+            finally:
+                self._read_local.depth = depth
+            return
+        pooled = False
+        try:
+            rc = self._read_pool.get_nowait()
+            pooled = True
+        except queue.Empty:
+            rc = self._open_new_read_conn()
+        self._read_local.active_conn = rc
+        self._read_local.depth = 1
+        try:
+            yield rc
+        finally:
+            self._read_local.active_conn = None
+            self._read_local.depth = 0
+            if self._closed:
+                with contextlib.suppress(Exception):
+                    rc.close()
+            else:
+                try:
+                    self._read_pool.put_nowait(rc)
+                    if not pooled:
+                        with self._lock:
+                            if rc not in self._read_conns:
+                                self._read_conns.append(rc)
+                except queue.Full:
+                    with contextlib.suppress(Exception):
+                        rc.close()
 
     def close(self) -> None:
         with self._lock:
+            self._closed = True
+            while True:
+                try:
+                    c_q = self._read_pool.get_nowait()
+                    if c_q not in self._read_conns:
+                        self._read_conns.append(c_q)
+                except queue.Empty:
+                    break
             conns = list(self._read_conns)
             self._read_conns.clear()
-            if getattr(self._read_local, "conn", None) is not None:
-                self._read_local.conn = None
+            if getattr(self._read_local, "active_conn", None) is not None:
+                self._read_local.active_conn = None
+                self._read_local.depth = 0
             for rc in conns:
                 with contextlib.suppress(Exception):
                     rc.close()
@@ -546,7 +612,7 @@ class DatabaseManager:
         with self._lock, self._get_conn() as conn:
             if rule_id.startswith("SEM_") and canonical_host:
                 ex_sem = conn.execute(
-                    "SELECT id, title, cvss_score, triage_status FROM findings WHERE project_id = ? AND rule_id = ? AND canonical_host = ? ORDER BY id ASC LIMIT 1",
+                    "SELECT id, title, cvss_score, qod_score, triage_status FROM findings WHERE project_id = ? AND rule_id = ? AND canonical_host = ? ORDER BY id ASC LIMIT 1",
                     (project_id, rule_id, canonical_host),
                 ).fetchone()
                 if ex_sem is not None:
@@ -554,10 +620,12 @@ class DatabaseManager:
                     ex_t = str(ex_sem["title"] or "").lower()
                     in_t = title.lower()
                     ex_cv = float(ex_sem["cvss_score"] or 0.0)
+                    ex_qod = int(ex_sem["qod_score"] or 0)
                     should_upgrade = (
                         ("[confirmed]" in in_t and "[confirmed]" not in ex_t)
                         or ("across " in in_t and "across " not in ex_t)
-                        or (cvss_val > ex_cv and ("[confirmed]" in in_t or "[confirmed]" not in ex_t))
+                        or (qod_score > ex_qod and ("[confirmed]" in in_t or "[confirmed]" not in ex_t))
+                        or (cvss_val > ex_cv and qod_score >= ex_qod and ("[confirmed]" in in_t or "[confirmed]" not in ex_t))
                     )
                     if should_upgrade:
                         dup_ta = conn.execute(
@@ -840,11 +908,11 @@ class DatabaseManager:
                 )
                 if rule_id.startswith("SEM_") and can_host:
                     conf_b = 1 if "[confirmed]" in new_t.lower() else 0
-                    sem_groups.setdefault((can_host, rule_id), []).append((new_cvss, conf_b, fid))
+                    sem_groups.setdefault((can_host, rule_id), []).append((conf_b, qod_sc, new_cvss, fid))
             for grp_items in sem_groups.values():
                 if len(grp_items) > 1:
-                    grp_items.sort(key=lambda x: (-x[1], -x[0], x[2]))
-                    for _, _, dup_fid in grp_items[1:]:
+                    grp_items.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3]))
+                    for _, _, _, dup_fid in grp_items[1:]:
                         conn.execute("DELETE FROM findings WHERE id = ?", (dup_fid,))
                         removed_findings += 1
             prim_own_ips: set[str] = set()
@@ -927,9 +995,13 @@ class DatabaseManager:
                     )
                     normalized_agents += 1
             ep_rows = conn.execute("SELECT id, url FROM endpoints WHERE project_id = ?", (project_id,)).fetchall()
+            mime_bogus_re = re.compile(
+                r"(?i)^https?://[^/]+/(?:application|image|text|multipart|audio|video|font|zz-application)/"
+                r"|/([^/]{2,32})/\1/\1(?:/|$)"
+            )
             for er in ep_rows:
                 eu = str(er["url"] or "")
-                if "/cdn-cgi/" in eu or "%5c" in eu.lower() or "{param}{param}" in eu:
+                if "/cdn-cgi/" in eu or "%5c" in eu.lower() or "{param}{param}" in eu or mime_bogus_re.search(eu):
                     conn.execute("DELETE FROM endpoints WHERE id = ?", (int(er["id"]),))
                     removed_endpoints += 1
             seen_welcome_srv: set[str] = set()
@@ -951,15 +1023,27 @@ class DatabaseManager:
         }
 
 
+    def _file_wal_signature(self) -> tuple[int, int]:
+        if self._is_memory:
+            return (0, 0)
+        wal_m, wal_sz = 0, 0
+        for p_cand in (str(self.db_path), f"{self.db_path}-wal"):
+            try:
+                st = os.stat(p_cand)
+                wal_m ^= int(st.st_mtime_ns)
+                wal_sz += int(st.st_size)
+            except OSError:
+                pass
+        return (wal_m, wal_sz)
+
     def get_project_bundle(self, project_id: int) -> dict:
+        wal_m, wal_sz = self._file_wal_signature()
+        with self._lock:
+            cache_sig = (self._data_rev, wal_m, wal_sz)
+            cached = self._bundle_cache.get(project_id)
+            if cached is not None and cached[0] == cache_sig:
+                return copy.deepcopy(cached[1])
         with self._read_scope() as rconn:
-            row_dv = rconn.execute("PRAGMA data_version").fetchone()
-            data_ver = int(row_dv[0]) if row_dv else 0
-            with self._lock:
-                cache_sig = (self._data_rev, data_ver)
-                cached = self._bundle_cache.get(project_id)
-                if cached is not None and cached[0] == cache_sig:
-                    return copy.deepcopy(cached[1])
             proj = rconn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
             domains = [dict(r) for r in rconn.execute("SELECT * FROM domains WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
             ports = [dict(r) for r in rconn.execute("SELECT * FROM ports WHERE project_id = ? ORDER BY port ASC", (project_id,)).fetchall()]

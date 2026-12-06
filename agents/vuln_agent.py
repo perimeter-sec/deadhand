@@ -870,11 +870,22 @@ class VulnAssessmentSuperAgent:
         return p_list, body_fields, cust_hdrs[:6], r_tags
 
     def _audit_safe_differential_verifiers(self, project_id: int, endpoints: list[dict], log_fn):
-        def _ep_prio(item: dict) -> tuple[int, int]:
+        hv_route_toks = (
+            "/search", "/redirect", "/login", "/auth", "/rest/", "/api/",
+            "/graphql", "/v1/", "/v2/", "/v3/", "/query", "/filter", "/lookup", "/download",
+        )
+
+        def _ep_prio(item: dict) -> tuple[int, int, int]:
+            u_s = str(item.get("url") or "")
+            u_l = u_s.lower()
             cat_s = str(item.get("category") or "")
             m_s = str(item.get("method") or "GET").upper()
+            has_real_q = "=" in urllib.parse.urlparse(u_s).query or (
+                "{param}" not in u_s and bool(json.loads(item.get("params_json") or "[]"))
+            )
+            route_boost = 0 if (has_real_q and any(t in u_l for t in hv_route_toks)) else (1 if has_real_q else 2)
             p_rank = 0 if cat_s in ("api_endpoint", "high_value_endpoint") else (1 if m_s != "GET" else 2)
-            return (p_rank, len(str(item.get("url") or "")))
+            return (route_boost, p_rank, len(u_s))
 
         cand_eps = sorted(
             [
@@ -892,14 +903,28 @@ class VulnAssessmentSuperAgent:
             key=_ep_prio,
         )
 
+        distinct_dast_hosts = {
+            (urllib.parse.urlparse(str(e.get("url") or "").replace("{param}", "1")).hostname or "").lower()
+            for e in cand_eps
+        } - {""}
+        prof_cur_dast = str(getattr(self, "_profile_id", "") or "").lower()
+        is_deep_dast = prof_cur_dast in ("enterprise_deep", "deep_web_dast")
+        total_dast_cap = 60 if is_deep_dast else 45
+        if len(distinct_dast_hosts) <= 1:
+            per_host_cap = 45 if is_deep_dast else 35
+        elif len(distinct_dast_hosts) == 2:
+            per_host_cap = 28 if is_deep_dast else 20
+        else:
+            per_host_cap = 16 if is_deep_dast else 10
+
         native_ep_inputs: list[dict] = []
         per_h_nat: dict[str, int] = {}
-        for ep in cand_eps[:45]:
+        for ep in cand_eps[:total_dast_cap]:
             raw_u = str(ep.get("url") or "")
             u_norm = raw_u.replace("{param}", "1")
             p_norm = urllib.parse.urlparse(u_norm)
             hk_n = (p_norm.hostname or "").lower()
-            if per_h_nat.get(hk_n, 0) >= 10:
+            if per_h_nat.get(hk_n, 0) >= per_host_cap:
                 continue
             p_list, body_fields, cust_hdrs, r_tags = self._unpack_endpoint_schema_meta(ep)
             if not p_list and p_norm.query:
@@ -1459,6 +1484,22 @@ class VulnAssessmentSuperAgent:
                 if orig_m not in covered_hm:
                     covered_hm.add(orig_m)
                     merged_targets.append({"url": u_m, "skip_cms": True, "skip_ai_llm": True})
+            eps_by_orig: dict[str, list[str]] = {}
+            for ep_c in b_cur.get("endpoints", []):
+                eu_c = str(ep_c.get("url") or "").strip()
+                if not eu_c:
+                    continue
+                pu_ep = urllib.parse.urlparse(eu_c)
+                if pu_ep.scheme and pu_ep.netloc:
+                    ok_ep = f"{pu_ep.scheme.lower()}://{pu_ep.netloc.lower()}"
+                    lst_ep = eps_by_orig.setdefault(ok_ep, [])
+                    if len(lst_ep) < 48:
+                        lst_ep.append(eu_c)
+            for mt_row in merged_targets:
+                pu_mt = urllib.parse.urlparse(str(mt_row.get("url") or ""))
+                orig_mt = f"{pu_mt.scheme.lower()}://{pu_mt.netloc.lower()}" if pu_mt.scheme and pu_mt.netloc else ""
+                if orig_mt and orig_mt in eps_by_orig:
+                    mt_row["endpoints"] = eps_by_orig[orig_mt]
             if not merged_targets:
                 handled_combined = True
             else:
@@ -1471,7 +1512,7 @@ class VulnAssessmentSuperAgent:
                         **ctx_comb,
                         "proxy_url": str(ctx_comb.get("proxy_url") or ""),
                         "targets": merged_targets,
-                        "checks": ["cms", "ai_llm", "http_methods"],
+                        "checks": ["cms", "ai_llm", "http_methods", "discovered_exposures"],
                         "timeout_ms": 2800,
                     },
                     timeout_s=28.0,

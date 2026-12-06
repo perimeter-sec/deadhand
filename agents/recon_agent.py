@@ -1013,6 +1013,20 @@ class ReconSuperAgent:
             return None
         parsed = urllib.parse.urlparse(full_url)
         norm_path = re.sub(r"/{2,}", "/", parsed.path or "/")
+        p_low = norm_path.lower()
+        if (
+            p_low.startswith(("/application/", "/image/", "/text/", "/multipart/", "/audio/", "/video/", "/font/", "/model/", "/chemical/", "/x-shader/", "/zz-application/"))
+            or any(
+                mt in p_low
+                for mt in (
+                    "/x-www-form-urlencoded", "/octet-stream", "/svg+xml", "/xhtml+xml",
+                    "/ld+json", "/manifest+json", "/x-icon", "/vnd.", "/zz-application",
+                    "/image/image/", "/text/text/", "/application/application/",
+                )
+            )
+            or re.search(r"/([^/]{2,32})/\1/\1(?:/|$)", p_low)
+        ):
+            return None
         qs_params = list(urllib.parse.parse_qs(parsed.query).keys())
         all_params = sorted(set(qs_params + (extra_params or [])))
         clean_url = f"{parsed.scheme}://{parsed.netloc}{norm_path}"
@@ -1197,6 +1211,28 @@ class ReconSuperAgent:
             probe_openapi=True, probe_diff_params=False,
         )
 
+    def _probe_api_only_stub_services(self, project_id: int, live_hosts_map: dict, scope: ScopeGuard, log_fn) -> None:
+        svcs_all = self.db.get_project_bundle(project_id).get("http_services", [])
+        checked_n = 0
+        for svc_st in svcs_all:
+            su_st = str(svc_st.get("url") or "").strip()
+            sc_st = int(svc_st.get("status_code") or 0)
+            srv_st = str(svc_st.get("server") or "").lower()
+            cl_st = int(svc_st.get("content_length") or 0)
+            h_st = ScopeGuard.extract_host(su_st).lower()
+            if not su_st or h_st in live_hosts_map or sc_st not in (401, 404, 405):
+                continue
+            is_api_srv = (
+                any(k in srv_st for k in ("uvicorn", "hypercorn", "gunicorn", "werkzeug", "fastapi", "starlette", "ktor", "daphne"))
+                or h_st.startswith(("api.", "rest.", "backend.", "gateway.", "svc."))
+                or (sc_st == 404 and 10 <= cl_st <= 160 and not svc_st.get("waf"))
+            )
+            if is_api_srv:
+                self._stage5_openapi_discovery(project_id, su_st, scope, log_fn)
+                checked_n += 1
+                if checked_n >= 8:
+                    break
+
     def _prefetch_go_web_posture_suite(
         self,
         project_id: int,
@@ -1335,6 +1371,8 @@ class ReconSuperAgent:
             timeout_s=28.0,
         )
         if int(rep.get("abi") or 0) != 1000:
+            with self._cache_lock:
+                self._web_posture_cache[(project_id, norm_u)] = {"_failed": True, "checks_completed": []}
             return
         persist_go_web_posture_report(self.db, project_id, rep)
         hd = (rep.get("host_results") or {}).get(norm_u) or {"checks_completed": ["web_suite"]}
@@ -1676,7 +1714,7 @@ class ReconSuperAgent:
                     self.db.log_task(project_id, "SPECTRE-Recon", "tls_inspector_builtin", "COMPLETED", f"tls_shodan_asn {primary_host}", "TLS SAN + Shodan InternetDB + ASN/ISP completed")
                 _prog(0.55, f"Stage 2/6: Nmap Deep NSE, C++17 Epoll & Network Suite ({primary_host})...")
                 cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, primary_host, active_ids, log_fn)
-            if not has_proxy_recon:
+            if not has_proxy_recon and not (target_kind == "ip" and primary_host.startswith("127.")):
                 run_plugin_safely(self.db, project_id, "r1_subnet_ptr", origin_and_spa.sweep_subnet_neighbors_and_ptr, self.db, project_id, apex_domain, scope, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             if "http_prober_builtin" in active_ids:
                 run_plugin_safely(self.db, project_id, "r1_custom_web_ports", surface_prober.probe_nonstandard_web_ports, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
@@ -1685,7 +1723,7 @@ class ReconSuperAgent:
                     run_plugin_safely(self.db, project_id, "r1_vhost_hunter", surface_prober.hunt_virtual_hosts, self.db, self.session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
                 run_plugin_safely(self.db, project_id, "r1_ipv6_dual_stack", runtime_and_network.resolve_and_probe_ipv6_dual_stack, self.db, self.session, project_id, apex_domain, primary_host, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             has_cpp_udp = any(pt.get("source") == "cpp_udp_v10" for pt in self.db.get_project_bundle(project_id).get("ports", []))
-            if not has_cpp_udp and not has_proxy_recon:
+            if not has_cpp_udp and not has_proxy_recon and not (target_kind == "ip" and explicit_port and primary_host.startswith("127.")):
                 run_plugin_safely(self.db, project_id, "r1_udp_prober", runtime_and_network.probe_udp_services_safe, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
 
 
@@ -1905,6 +1943,8 @@ class ReconSuperAgent:
                         self.db, self.session, project_id, apex_domain, primary_host, log_fn,
                         log_fn=log_fn, phase=ScanPhase.ACT_VERIFY,
                     )
+                    if "openapi_swagger_builtin" in active_ids:
+                        self._probe_api_only_stub_services(project_id, probe_results, scope, log_fn)
 
                 # Phase B: Deep Inspection on top-priority unique live web services (with Smart Clone Deduplication & Tarpit Circuit-Breaker)
                 from core.models import get_scan_profile
@@ -1974,10 +2014,10 @@ class ReconSuperAgent:
                     is_high_val = (_dom_priority(dom) >= 60) and (deep_scanned_count <= max(8, max_deep_cap // 2))
                     collected_html.append(html[:50000])
                     html_by_url[url] = html
-                    archive_cap = int(prof_cfg.get("archive_subdomains_limit") or 5)
-                    allow_archive = (dom == primary_host) or (len(archive_hosts_seen) < archive_cap)
+                    archive_key = apex_domain.lower() if target_kind == "domain" else dom.lower()
+                    allow_archive = archive_key not in archive_hosts_seen
                     if allow_archive:
-                        archive_hosts_seen.add(dom)
+                        archive_hosts_seen.add(archive_key)
                     from core.plugin_runner import ScanPhase, run_plugin_safely
                     js_list = (
                         run_plugin_safely(

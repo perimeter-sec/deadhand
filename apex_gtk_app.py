@@ -88,6 +88,7 @@ class ApexNativeWindow(Gtk.Window):
         self.is_running_job = False
         self._pause_requested = False
         self._last_data_sig = None
+        self._last_polled_rev: tuple[int, int] | None = None
         self._ui_ready = False
         self._pending_js: list[tuple[str, object]] = []
         self._log_lock = threading.Lock()
@@ -398,6 +399,9 @@ class ApexNativeWindow(Gtk.Window):
 
     def _periodic_refresh(self):
         if self.current_project_id and self.is_running_job:
+            cur_rev = (int(self.current_project_id), int(getattr(self.db, "_data_rev", 0)))
+            if self._last_data_sig is not None and self._last_polled_rev == cur_rev:
+                return True
             self.load_bundle(preserve_if_unchanged=True)
         return True
 
@@ -407,12 +411,16 @@ class ApexNativeWindow(Gtk.Window):
             return
         if preserve_if_unchanged and self._bundle_loading:
             return
+        if not preserve_if_unchanged:
+            self._last_polled_rev = None
         pid_req = int(self.current_project_id)
         self._bundle_loading = True
 
         def _bundle_worker():
             try:
+                rev_snap = int(getattr(self.db, "_data_rev", 0))
                 b = self.db.get_project_bundle(pid_req)
+                self._last_polled_rev = (pid_req, rev_snap)
                 doms = b.get("domains", [])
                 ports = b.get("ports", [])
                 https = b.get("http_services", [])

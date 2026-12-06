@@ -199,3 +199,190 @@ func (e *webPostureBatchEngine) auditArchiveRangeHeadersGo(tgt WebPostureTargetG
 		}
 	}
 }
+
+var (
+	reDirListingTitleGo = regexp.MustCompile(`(?is)<(?:title|h1)[^>]*>\s*(?:index\s+of\s+/|listing\s+directory\b|directory\s+listing\s+for\b)`)
+	reDirListingHrefGo  = regexp.MustCompile(`(?is)\bhref\s*=\s*["']([^"'?#]+)["']`)
+)
+
+func (e *webPostureBatchEngine) auditDiscoveredSensitiveEndpointsGo(tgt WebPostureTargetGo, baseURL string) {
+	baseTrim := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseTrim == "" {
+		return
+	}
+	var calProf *postureCalProfileGo
+	getCal := func() postureCalProfileGo {
+		if calProf == nil {
+			c, _ := e.calibrateDualPathGo(baseTrim, "/spectre-nonexistent-99182", "/spectre-nonexistent-44129")
+			calProf = &c
+		}
+		return *calProf
+	}
+
+	seenU := make(map[string]bool)
+	queue := make([]string, 0, 36)
+	pushCand := func(rawU string) {
+		u := strings.TrimSpace(rawU)
+		if u == "" {
+			return
+		}
+		if strings.HasPrefix(u, "/") {
+			u = baseTrim + u
+		}
+		if u == baseTrim || u == baseTrim+"/" || !strings.HasPrefix(strings.ToLower(u), strings.ToLower(baseTrim)+"/") {
+			return
+		}
+		uClean := strings.SplitN(u, "?", 2)[0]
+		if !seenU[uClean] && len(queue) < 40 {
+			seenU[uClean] = true
+			queue = append(queue, uClean)
+		}
+	}
+	for _, ep := range tgt.Endpoints {
+		pushCand(ep)
+	}
+	if len(queue) == 0 {
+		return
+	}
+
+	kdbxMagic := []byte{0x03, 0xd9, 0xa2, 0x9a}
+	rangeHdrs := map[string]string{"Range": "bytes=0-63", "Accept-Encoding": "identity"}
+
+	for idx := 0; idx < len(queue) && idx < 40; idx++ {
+		u := queue[idx]
+		pu, err := url.Parse(u)
+		if err != nil || pu == nil {
+			continue
+		}
+		pRaw := pu.Path
+		pLow := strings.ToLower(pRaw)
+
+		if strings.HasSuffix(pLow, ".kdbx") || strings.HasSuffix(pLow, ".kdb") {
+			stK, hdrK, bK := e.fetchGo(false, "GET", u, rangeHdrs, nil, 64)
+			ctK := strings.ToLower(hdrK.Get("Content-Type"))
+			if (stK == 200 || stK == 206) && len(bK) >= 8 && !strings.Contains(ctK, "text/html") && bytes.HasPrefix(bK, kdbxMagic) {
+				e.addFindingGo(WebPostureFindingGo{
+					Agent:       "SPECTRE-Protocol (MagicByte-Verifier)",
+					Title:       fmt.Sprintf("[CONFIRMED] Binary-Verified Exposed KeePass Database (%s)", pRaw),
+					Category:    "Sensitive Backup Exposure",
+					Severity:    "Critical",
+					CVSS:        9.1,
+					Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+					CWE:         "CWE-530",
+					OWASP:       "A05:2021 - Security Misconfiguration",
+					Asset:       u,
+					Evidence:    fmt.Sprintf("HTTP %d | Content-Type: %s | Verified KDBX Signature: %x", stK, ctK, bK[:8]),
+					Description: "Veb-serverda KeePass parollar bazasi (.kdbx) autentifikatsiyasiz yuklab olish uchun ochiq qoldirilgan.",
+					Remediation: "Maxfiy .kdbx parol bazasini veb-katalogdan darhol o'chiring va ichidagi barcha hisob ma'lumotlarini yangilang.",
+					QoD:         98,
+				})
+			}
+			continue
+		}
+
+		isDirCand := strings.HasSuffix(pLow, "/") ||
+			pLow == "/ftp" || pLow == "/backups" || pLow == "/backup" ||
+			pLow == "/uploads" || pLow == "/files" || pLow == "/logs" ||
+			pLow == "/support/logs" || pLow == "/encryptionkeys"
+		if isDirCand && strings.Count(strings.Trim(pLow, "/"), "/") <= 3 {
+			stD, hdrD, bD := e.fetchGo(false, "GET", u, nil, nil, 32768)
+			sD := string(bD)
+			ctD := strings.ToLower(hdrD.Get("Content-Type"))
+			if stD == 200 && len(bD) >= 32 && !isPostureSoft200Go(stD, sD, getCal()) {
+				isHtmlDir := reDirListingTitleGo.MatchString(sD) || strings.Contains(strings.ToLower(sD), "[to parent directory]")
+				isJsonDir := strings.Contains(ctD, "application/json") && strings.HasPrefix(strings.TrimSpace(sD), "[") &&
+					(strings.Contains(sD, ".bak\"") || strings.Contains(sD, ".kdbx\"") || strings.Contains(sD, ".yml\"") || strings.Contains(sD, ".pem\"") || strings.Contains(sD, ".key\""))
+				if isHtmlDir || isJsonDir {
+					var listed []string
+					for _, hm := range reDirListingHrefGo.FindAllStringSubmatch(sD, 30) {
+						if len(hm) < 2 {
+							continue
+						}
+						href := strings.TrimSpace(hm[1])
+						if href == "" || href == "/" || href == "../" || strings.HasPrefix(href, "?") || strings.HasPrefix(href, "http") {
+							continue
+						}
+						baseDirU := u
+						if !strings.HasSuffix(baseDirU, "/") {
+							baseDirU += "/"
+						}
+						childU := resolvePostureRefURLGo(baseDirU, href)
+						if childU != "" {
+							chLow := strings.ToLower(childU)
+							if len(listed) < 6 {
+								listed = append(listed, href)
+							}
+							if strings.HasSuffix(chLow, ".kdbx") || strings.HasSuffix(chLow, ".kdb") ||
+								strings.HasSuffix(chLow, ".bak") || strings.HasSuffix(chLow, ".old") ||
+								strings.HasSuffix(chLow, ".sql") || strings.HasSuffix(chLow, ".pem") ||
+								strings.HasSuffix(chLow, ".key") {
+								pushCand(childU)
+							}
+						}
+					}
+					evItems := strings.Join(listed, ", ")
+					if evItems == "" {
+						evItems = "verified directory index"
+					}
+					e.addFindingGo(WebPostureFindingGo{
+						Agent:       "SPECTRE-Web (Surface-Auditor)",
+						Title:       fmt.Sprintf("[CONFIRMED] Open Directory Listing Enabled (%s)", pRaw),
+						Category:    "Storage / Bucket Exposure",
+						Severity:    "High",
+						CVSS:        7.5,
+						Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+						CWE:         "CWE-548",
+						OWASP:       "A05:2021 - Security Misconfiguration",
+						Asset:       u,
+						Evidence:    fmt.Sprintf("HTTP 200 Directory Index (%s): %s", pRaw, evItems),
+						Description: "Veb-server katalogida fayllar ro'yxati (Directory Listing / serve-index) ochiq qoldirilgan.",
+						Remediation: "Veb-server yoki Express/serve-index konfiguratsiyasida katalog ko'rishni (autoindex off) o'chiring.",
+						QoD:         95,
+					})
+				}
+			}
+			continue
+		}
+
+		isBakCand := (strings.HasSuffix(pLow, ".bak") || strings.HasSuffix(pLow, ".old") ||
+			strings.HasSuffix(pLow, ".orig") || strings.HasSuffix(pLow, ".save") ||
+			strings.HasSuffix(pLow, ".sql") || strings.HasSuffix(pLow, ".pem") ||
+			strings.HasSuffix(pLow, ".key")) && !strings.HasSuffix(pLow, ".js.map")
+		if isBakCand {
+			stB, hdrB, bB := e.fetchGo(false, "GET", u, nil, nil, 16384)
+			sB := string(bB)
+			if stB == 200 && len(bB) >= 16 && !isHtmlLikeVcsBodyGo(hdrB.Get("Content-Type"), sB) && !isPostureSoft200Go(stB, sB, getCal()) {
+				lowHead := strings.ToLower(strings.TrimSpace(sB))
+				if len(lowHead) < 256 && (strings.Contains(lowHead, "only .md and .pdf") ||
+					strings.Contains(lowHead, "not found") || strings.Contains(lowHead, "forbidden") ||
+					strings.Contains(lowHead, "access denied")) {
+					continue
+				}
+				sevB, cvssB := "High", 7.5
+				if strings.Contains(sB, "PRIVATE KEY-----") || strings.HasPrefix(sB, "SQLite format 3") ||
+					strings.Contains(sB, "-- MySQL dump") || strings.Contains(sB, "-- PostgreSQL database dump") {
+					sevB, cvssB = "Critical", 9.1
+				}
+				snip := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(sB, "\r", " "), "\n", " "))
+				if len(snip) > 96 {
+					snip = snip[:96]
+				}
+				e.addFindingGo(WebPostureFindingGo{
+					Agent:       "SPECTRE-Protocol (Backup-Verifier)",
+					Title:       fmt.Sprintf("[CONFIRMED] Exposed Backup / Sensitive Artifact (%s)", pRaw),
+					Category:    "Sensitive Backup Exposure",
+					Severity:    sevB,
+					CVSS:        cvssB,
+					Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+					CWE:         "CWE-530",
+					OWASP:       "A05:2021 - Security Misconfiguration",
+					Asset:       u,
+					Evidence:    fmt.Sprintf("HTTP 200 (%dB, %s) | Preview: %s", len(bB), hdrB.Get("Content-Type"), snip),
+					Description: "Veb-serverda zaxira yoki kalit fayli (.bak/.old/.sql/.pem) autentifikatsiyasiz ochiq qoldirilgan.",
+					Remediation: "Zaxira va kalit fayllarini ommaviy veb-katalogdan olib tashlang hamda serverda .* / *.bak so'rovlarini bloklang.",
+					QoD:         94,
+				})
+			}
+		}
+	}
+}

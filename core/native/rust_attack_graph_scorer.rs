@@ -876,6 +876,33 @@ pub fn derive_rule_id_and_host_rs(title_l: &str, cwe: &str, asset: &str) -> (Str
     if title_l.contains("graphql introspection enabled") {
         return ("SEM_GRAPHQL_INTROSPECTION".to_string(), a_key);
     }
+    if a_key.contains(":9100")
+        && !title_l.contains("across ")
+        && (title_l.contains("exposed web interface on non-standard port") || title_l.contains("prometheus node exporter"))
+    {
+        return ("SEM_NODE_EXPORTER_9100".to_string(), host_only);
+    }
+    if (a_key.ends_with("/metrics") || a_key.ends_with("/actuator/prometheus"))
+        && (title_l.contains("prometheus") || title_l.contains("openmetrics") || title_l.contains("/metrics"))
+    {
+        return ("SEM_PROMETHEUS_METRICS".to_string(), a_key);
+    }
+    if title_l.contains("open directory") && title_l.contains("listing") {
+        return ("SEM_OPEN_DIR_LISTING".to_string(), a_key);
+    }
+    if title_l.contains("keepass") && (a_key.ends_with(".kdbx") || a_key.ends_with(".kdb")) {
+        return ("SEM_EXPOSED_KEEPASS_DB".to_string(), a_key);
+    }
+    if (a_key.ends_with("/swagger.json")
+        || a_key.ends_with("/openapi.json")
+        || a_key.ends_with("/openapi.yaml")
+        || a_key.ends_with("/api-docs")
+        || a_key.ends_with("/v3/api-docs")
+        || a_key.ends_with("/v2/api-docs"))
+        && (title_l.contains("swagger") || title_l.contains("openapi"))
+    {
+        return ("SEM_OPENAPI_EXPOSED".to_string(), a_key);
+    }
     if title_l.contains("vault seal") || a_key.contains("/v1/sys/seal-status") {
         return ("SEM_VAULT_SEAL_STATUS".to_string(), a_key);
     }
@@ -894,12 +921,6 @@ pub fn derive_rule_id_and_host_rs(title_l: &str, cwe: &str, asset: &str) -> (Str
     }
     if title_l.contains("server-timing header") {
         return ("SEM_SERVER_TIMING_METRICS".to_string(), "project_global".to_string());
-    }
-    if a_key.contains(":9100")
-        && !title_l.contains("across ")
-        && (title_l.contains("exposed web interface on non-standard port") || title_l.contains("prometheus node exporter"))
-    {
-        return ("SEM_NODE_EXPORTER_9100".to_string(), host_only);
     }
     if title_l.starts_with("exposed web interface on non-standard port") {
         return ("SEM_NON_STD_WEB_PORT".to_string(), "project_global".to_string());

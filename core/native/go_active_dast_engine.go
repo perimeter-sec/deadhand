@@ -95,6 +95,7 @@ var (
 	reDastInputNameGo  = regexp.MustCompile(`(?is)\bname=['"]([^'"]{1,64})['"]`)
 	reDastInputValGo   = regexp.MustCompile(`(?is)\bvalue=['"]([^'"]{0,256})['"]`)
 	reDastXfhAttrGo    = regexp.MustCompile(`(?i)(?:href|src|action|content)\s*=\s*["'][^"']*diag-host\.spectre\.invalid`)
+	reDastNodeStackGo  = regexp.MustCompile(`([a-zA-Z0-9_]*(?:Error|Exception):[^\r\n\\]{1,240})(?:\r?\n|\\r\\n|\\n)\s+at\s+[^\r\n\\]+\((?:/|[A-Za-z]:\\|node:|file://)[^\r\n\\]+\)`)
 	dastDebugSigsTable = []dastDebugSig{
 		{"Python Stack Trace", "Traceback (most recent call last):", "Medium"},
 		{"Django DEBUG=True Mode", "You're seeing this error because you have <code>DEBUG = True", "High"},
@@ -132,7 +133,11 @@ var (
 		"SQLite3::SQLException",
 		"sqlite3.OperationalError",
 		"[SQLITE_ERROR]",
+		"SQLITE_ERROR:",
 		"SQLITE_ERROR: near ",
+		"SequelizeDatabaseError",
+		"PrismaClientKnownRequestError",
+		"QueryFailedError",
 		"CLI Driver][DB2",
 		"DB2 SQL error: SQLCODE",
 		"com.ibm.db2.jcc.am.SqlSyntaxErrorException",
@@ -522,11 +527,35 @@ func (r *activeDastRunner) inspectVerboseDebugTrace(urlStr, hostK string, status
 			})
 		}
 	}
+	uLowDbg := strings.ToLower(urlStr)
+	if status >= 400 && !strings.HasSuffix(uLowDbg, ".js") && !strings.HasSuffix(uLowDbg, ".map") {
+		if mSub := reDastNodeStackGo.FindStringSubmatch(sample); len(mSub) >= 2 && r.markSeen("dbg:"+hostK+":Node.js Stack Trace") {
+			firstLine := strings.TrimSpace(mSub[1])
+			if len(firstLine) > 80 {
+				firstLine = firstLine[:80]
+			}
+			r.emitFinding(ActiveDastFinding{
+				Agent:       "SPECTRE-Web",
+				Title:       fmt.Sprintf("[CONFIRMED] Verbose Node.js / Express Stack Trace Disclosed (%s)", hostK),
+				Category:    "Information Disclosure / Debug Mode",
+				Severity:    "Medium",
+				CVSS:        5.3,
+				Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+				CWE:         "CWE-209",
+				OWASP:       "A05:2021 - Security Misconfiguration",
+				Asset:       urlStr,
+				Evidence:    fmt.Sprintf("HTTP %d matched V8 stack trace '%s' on %s", status, firstLine, urlStr),
+				RootCause:   "Server xatolik javobida ichki Node.js/Express fayl yo'llari va V8 call-stack satrlari ochiq qaytarilmoqda.",
+				Remediation: "NODE_ENV=production o'rnating va global error-handler orqali stack trace chiqishini o'chiring.",
+				QoD:         95,
+			})
+		}
+	}
 }
 
 func isDastRedirParam(p string) bool {
 	switch strings.ToLower(strings.TrimSpace(p)) {
-	case "url", "redirect", "redirect_uri", "next", "return", "returnurl", "return_to", "goto", "dest", "destination", "continue":
+	case "url", "redirect", "redirect_uri", "redirect_url", "redirecturl", "next", "return", "returnurl", "return_to", "goto", "dest", "destination", "continue", "to", "target", "forward", "out", "callbackurl":
 		return true
 	}
 	return false

@@ -265,11 +265,38 @@ def resolve_writable_runtime_dir(base_dir: "os.PathLike[str] | str") -> "Path":
             pass
     src_reg = root / "config" / "tools_registry.yaml"
     dst_reg = runtime_root / "config" / "tools_registry.yaml"
-    if src_reg.is_file() and not dst_reg.exists():
-        try:
-            shutil.copy2(src_reg, dst_reg)
-        except OSError:
-            pass
+    if src_reg.is_file():
+        need_sync = not dst_reg.exists()
+        if not need_sync:
+            try:
+                need_sync = (
+                    src_reg.stat().st_mtime > dst_reg.stat().st_mtime + 1.0
+                    or dst_reg.stat().st_size + 512 < src_reg.stat().st_size
+                )
+            except OSError:
+                need_sync = True
+        if need_sync:
+            try:
+                import yaml
+                src_obj = yaml.safe_load(src_reg.read_text(encoding="utf-8")) or {}
+                dst_obj = yaml.safe_load(dst_reg.read_text(encoding="utf-8")) if dst_reg.is_file() else {}
+                user_toggles = {
+                    str(t["id"]): bool(t["enabled"])
+                    for t in ((dst_obj or {}).get("tools") or [])
+                    if isinstance(t, dict) and t.get("id") and "enabled" in t
+                }
+                if user_toggles and isinstance(src_obj.get("tools"), list):
+                    for st_item in src_obj["tools"]:
+                        if isinstance(st_item, dict) and str(st_item.get("id") or "") in user_toggles:
+                            st_item["enabled"] = user_toggles[str(st_item["id"])]
+                    dst_reg.write_text(yaml.safe_dump(src_obj, sort_keys=False, allow_unicode=True), encoding="utf-8")
+                else:
+                    shutil.copy2(src_reg, dst_reg)
+            except Exception:
+                try:
+                    shutil.copy2(src_reg, dst_reg)
+                except OSError:
+                    pass
     return runtime_root
 
 
@@ -279,7 +306,22 @@ _ASSET_EXTS = frozenset({
     "html", "htm", "wasm", "svg", "png", "jpg", "jpeg", "gif", "webp", "ico",
     "woff", "woff2", "ttf", "eot", "otf", "mp4", "mp3", "webm", "m3u8",
     "docx", "xlsx", "pptx", "csv", "txt", "log", "sql", "bak", "gz", "tar",
+    "kdbx", "zip", "old", "orig", "hash", "length", "status", "title", "body",
+    "header", "headers", "cookie", "cookies", "method", "version", "server",
+    "subject", "issuer", "serial", "cipher", "ja3", "mmh3", "sha256", "md5",
+    "sha1", "value", "count", "score", "error", "message", "detail", "props",
 })
+_GENERIC_ROLE_SUBDOMAINS = frozenset({
+    "www", "api", "app", "dev", "stage", "staging", "test", "admin", "portal",
+    "auth", "sso", "id", "my", "mail", "smtp", "imap", "pop", "vpn", "git",
+    "gitlab", "jenkins", "grafana", "harbor", "jira", "cdn", "media", "static",
+    "files", "assets", "docs", "status", "metrics", "m", "sub", "sub1", "sub2",
+    "c0", "c1", "c2", "c3", "ns", "ns1", "ns2", "ns3",
+})
+_DOTTED_TECH_PREFIXES = (
+    "http.favicon.", "ssl.cert.", "os.path.", "sys.argv.", "urllib.parse.",
+    "concurrent.futures.", "socketserver.", "http.server.",
+)
 _IPV4_CIDR_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:/(\d{1,2}))?(?![A-Za-z0-9_.-])"
 )
@@ -303,11 +345,19 @@ def mask_hosts(text: str) -> str:
 
     def _sub_dom(m: re.Match[str]) -> str:
         full_m = m.group(0)
-        ext = full_m.rsplit(".", 1)[-1].lower()
+        low_full = full_m.lower()
+        if low_full.startswith(_DOTTED_TECH_PREFIXES):
+            return full_m
+        ext = low_full.rsplit(".", 1)[-1]
         if ext in _ASSET_EXTS:
             return full_m
-        lbl = (m.group(1) or m.group(2) or "host").lower()
-        return f"{lbl}.<HOST>"
+        parts = low_full.split(".")
+        if len(parts) <= 2 or (len(parts) == 3 and parts[1] in ("com", "co", "org", "net", "gov", "edu", "ac") and len(parts[2]) == 2):
+            return "<HOST>"
+        lbl = parts[0]
+        if lbl in _GENERIC_ROLE_SUBDOMAINS:
+            return f"{lbl}.<HOST>"
+        return "<SUB>.<HOST>"
 
     s = _IPV4_CIDR_RE.sub(_sub_ip, str(text or ""))
     s = _DOM_MASK_RE.sub(_sub_dom, s)

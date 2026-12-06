@@ -592,6 +592,24 @@ func (st *webBfsState) recordDiscoveredURL(
 	if err != nil {
 		return ""
 	}
+	pLowBfs := strings.ToLower(resolvedNorm.Path)
+	for _, mimePref := range []string{
+		"/application/", "/image/", "/text/", "/multipart/", "/audio/",
+		"/video/", "/font/", "/model/", "/chemical/", "/x-shader/", "/zz-application/",
+	} {
+		if strings.HasPrefix(pLowBfs, mimePref) {
+			return ""
+		}
+	}
+	for _, mimeMid := range []string{
+		"/x-www-form-urlencoded", "/octet-stream", "/svg+xml", "/xhtml+xml",
+		"/ld+json", "/manifest+json", "/x-icon", "/vnd.", "/zz-application",
+		"/image/image/", "/text/text/", "/application/application/",
+	} {
+		if strings.Contains(pLowBfs, mimeMid) {
+			return ""
+		}
+	}
 
 	paramSet := make(map[string]struct{})
 	for qk := range resolvedNorm.Query() {
@@ -1029,9 +1047,9 @@ func (st *webBfsState) probeActiveSurface(conc int) []string {
 	baseRoot := strings.TrimRight(st.baseURL.String(), "/")
 	paths := []string{
 		"/robots.txt", "/sitemap.xml", "/.well-known/openid-configuration",
-		"/.well-known/security.txt", "/swagger.json", "/openapi.json",
+		"/.well-known/security.txt", "/swagger.json", "/openapi.json", "/v1/openapi.json",
 		"/v1/api-docs", "/v2/api-docs", "/v3/api-docs", "/api/openapi.json",
-		"/api/swagger.json", "/api-docs", "/swagger-ui.html", "/api/schema/",
+		"/api/swagger.json", "/api-docs", "/swagger-ui.html", "/docs", "/redoc", "/api/schema/",
 		"/.vite/manifest.json", "/asset-manifest.json", "/.git/HEAD", "/.git/config",
 		"/.env", "/config.json", "/settings.json", "/nginx_status",
 		"/actuator", "/actuator/health", "/wp-json/wp/v2/users", "/crossdomain.xml",
@@ -1152,7 +1170,11 @@ func (st *webBfsState) probeActiveSurface(conc int) []string {
 					} else if !isHTML {
 						st.recordDiscoveredURL(u, baseRoot, "GET", "go_api_discovery", nil, 200, false)
 					}
-				} else if !isHTML || relP == "/swagger-ui.html" {
+				} else if !isHTML || relP == "/swagger-ui.html" ||
+					((relP == "/docs" || relP == "/redoc") &&
+						(strings.Contains(strings.ToLower(txt), "swagger-ui") ||
+							strings.Contains(strings.ToLower(txt), "redoc") ||
+							strings.Contains(strings.ToLower(txt), "openapi.json"))) {
 					st.recordDiscoveredURL(u, baseRoot, "GET", "go_api_discovery", nil, 200, false)
 				}
 			}

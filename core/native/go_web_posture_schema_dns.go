@@ -365,7 +365,7 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 	}
 
 	const maxOpenApiBytes int64 = 2097152
-	for _, dp := range []string{"/v3/api-docs", "/v2/api-docs", "/openapi.json", "/swagger.json", "/api/openapi.json"} {
+	for _, dp := range []string{"/v3/api-docs", "/v2/api-docs", "/openapi.json", "/v1/openapi.json", "/swagger.json", "/api/openapi.json", "/api-docs"} {
 		fullD := baseURL + dp
 		stD, _, bD := e.fetchGo(true, "GET", fullD, nil, nil, maxOpenApiBytes+1)
 		if stD == 200 && int64(len(bD)) <= maxOpenApiBytes {
@@ -585,6 +585,10 @@ func (e *webPostureBatchEngine) runApexDnsSuiteGo(apexDomain string, hd *WebPost
 		}
 	}
 	if e.proxyURL != "" || e.hasProxy {
+		return
+	}
+	apexNorm := strings.ToLower(strings.Trim(strings.TrimSpace(apex), "[]"))
+	if apexNorm == "" || apexNorm == "localhost" || strings.HasSuffix(apexNorm, ".local") || net.ParseIP(apexNorm) != nil {
 		return
 	}
 	caaVals, hasDnssec := queryDnsCaaAndDnssecGo(apex, dnsTimeout, e.proxyURL)

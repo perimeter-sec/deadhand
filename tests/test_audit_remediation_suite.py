@@ -5684,6 +5684,241 @@ def test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority() -> 
         srv.server_close()
 
 
+def test_op207_fd_pool_web_suite_dast_exposures_dedup_and_launcher() -> None:
+    import http.server
+    import json
+    import os
+    import socketserver
+    import subprocess
+    import tempfile
+    import threading
+    import urllib.parse
+    from agents import active_web_auditor
+    from agents.recon_agent import ReconSuperAgent
+    from agents.triage_chain_agent import TriageAndChainSuperAgent
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+    from core.http_engine import RateLimitedHttpEngine
+    from core.models import mask_hosts, resolve_writable_runtime_dir
+    from core.native_bridge import fast_go_run_active_dast, fast_go_run_web_posture_batch
+    from core.sca_engine import run_web_and_js_sca_audit
+
+    # 1. Bounded LifoQueue(maxsize=8) SQLite Read Pool + Re-entrant _read_scope (0 FD leak across 48 threads)
+    with tempfile.TemporaryDirectory() as td_db:
+        db_f = DatabaseManager(os.path.join(td_db, "pool_check.db"))
+        try:
+            pid_p = db_f.create_project("PoolCheck", "127.0.0.1:3000", "127.0.0.1")
+            db_f.upsert_domain(pid_p, "127.0.0.1", ip="127.0.0.1")
+            errs_p: list[str] = []
+
+            def _short_reader() -> None:
+                try:
+                    with db_f._read_scope() as rc1:
+                        with db_f._read_scope() as rc2:
+                            assert rc1 is rc2
+                            _ = rc2.execute("SELECT COUNT(*) FROM domains WHERE project_id=?", (pid_p,)).fetchone()
+                except Exception as exc_p:
+                    errs_p.append(str(exc_p))
+
+            for _ in range(48):
+                th = threading.Thread(target=_short_reader)
+                th.start()
+                th.join()
+            assert not errs_p, errs_p
+            assert len(db_f._read_conns) <= 8, len(db_f._read_conns)
+        finally:
+            db_f.close()
+
+    # 2. SPA MIME-URL filter + mask_hosts precision + launch_apex.sh --doctor forwarding + XDG registry sync
+    db_m = DatabaseManager(":memory:")
+    pid_m = db_m.create_project("OP207_Mem", "http://127.0.0.1:3000", "127.0.0.1")
+    ra_m = ReconSuperAgent(db_m)
+    sc_m = ScopeGuard("127.0.0.1", "")
+    for bogus_u in (
+        "/application/x-www-form-urlencoded",
+        "/image/x-icon",
+        "/application/image/image/image/chunk-24EZLZ4I.js",
+        "/zz-application/main.js",
+        "/multipart/form-data",
+    ):
+        assert ra_m._record_discovered_url(pid_m, bogus_u, "http://127.0.0.1:3000", sc_m, "gospider") is None, bogus_u
+    assert ra_m._record_discovered_url(pid_m, "/rest/admin/application-configuration", "http://127.0.0.1:3000", sc_m, "gospider") is not None
+    assert ra_m._record_discovered_url(pid_m, "/application.yml", "http://127.0.0.1:3000", sc_m, "gospider") is not None
+
+    mh_out = mask_hosts("Query http.favicon.hash=-12345 on secretbrand.uz and secretbrand-app.secretbrand.uz")
+    assert "http.favicon.hash" in mh_out and "secretbrand" not in mh_out, mh_out
+
+    doc_proc = subprocess.run(["/bin/bash", str(ROOT / "launch_apex.sh"), "--help"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    assert doc_proc.returncode == 0 and "--doctor" in (doc_proc.stdout or ""), doc_proc.stdout
+
+    # 3. Canonical SEM_PROMETHEUS_METRICS 3-into-1 dedup + Bug Chain label precision
+    db_m.upsert_http_service(pid_m, "http://127.0.0.1:3000", 200, title="Juice Shop", server="express")
+    db_m.upsert_finding(pid_m, "SPECTRE-Web", "[CONFIRMED] Prometheus Node / App Metrics Exposed", "Observability Exposure", "Medium", 5.3, "", "CWE-200", "A05", "http://127.0.0.1:3000/metrics", "YAML-NVT-004", "rc", "rem", confidence="Confirmed-PoC (QoD: 95%)")
+    db_m.upsert_finding(pid_m, "SPECTRE-Web (Infra-Auditor)", "[CONFIRMED] Exposed Prometheus /metrics Telemetry", "Infrastructure Exposure", "Medium", 5.3, "", "CWE-200", "A05", "http://127.0.0.1:3000/metrics", "process_cpu_seconds_total", "rc", "rem", confidence="Confirmed-PoC (QoD: 95%)")
+    db_m.upsert_finding(pid_m, "SPECTRE-Web", "Nuclei: Prometheus Metrics - Detect", "Template Audit", "Medium", 5.3, "", "CWE-200", "A05", "http://127.0.0.1:3000/metrics", "nuclei", "rc", "rem", confidence="Header-Config (QoD: 85%)")
+    prom_finds = [f for f in db_m.get_project_bundle(pid_m)["findings"] if "/metrics" in f["asset"]]
+    assert len(prom_finds) == 1 and prom_finds[0]["rule_id"] == "SEM_PROMETHEUS_METRICS", prom_finds
+    TriageAndChainSuperAgent(db_m).run_triage_and_chaining(pid_m, lambda _m: None)
+    chains_m = db_m.get_project_bundle(pid_m)["bug_chains"]
+    assert not any("Outdated Component Advisory" in c["chain_title"] for c in chains_m), chains_m
+
+    # 4. Negative web_suite cache sentinel + Live Juice-Shop-style DAST, /ftp/ listing, .kdbx magic & .json.bak Web SCA
+    kdbx_bytes = b"\x03\xd9\xa2\x9a\x67\xfb\x4b\xb5" + (b"\x00" * 32)
+
+    class _Op207Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_GET(self):
+            p_split = urllib.parse.urlsplit(self.path)
+            qs = urllib.parse.parse_qs(p_split.query)
+            if p_split.path == "/ws":
+                if "websocket" in str(self.headers.get("Upgrade") or "").lower():
+                    self.send_response(101, "Switching Protocols")
+                    self.send_header("Upgrade", "websocket")
+                    self.send_header("Connection", "Upgrade")
+                    self.send_header("Access-Control-Allow-Origin", "*")
+                    self.end_headers()
+                    self.wfile.flush()
+                    import time as _t_ws
+                    _t_ws.sleep(3.5)
+                    return
+            if p_split.path == "/ftp" or p_split.path == "/ftp/":
+                html_dir = (
+                    b'<html><head><title>listing directory /ftp</title></head><body>'
+                    b'<a href="incident-support.kdbx">incident-support.kdbx</a>'
+                    b'<a href="coupons.bak">coupons.bak</a></body></html>'
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html_dir)))
+                self.end_headers()
+                self.wfile.write(html_dir)
+                return
+            if p_split.path == "/ftp/incident-support.kdbx":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(kdbx_bytes)))
+                self.end_headers()
+                self.wfile.write(kdbx_bytes)
+                return
+            if p_split.path == "/ftp/coupons.bak":
+                msg_403 = b"Only .md and .pdf files are allowed!"
+                self.send_response(403)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(msg_403)))
+                self.end_headers()
+                self.wfile.write(msg_403)
+                return
+            if p_split.path == "/package.json.bak":
+                pkg_bak = b'{"name":"legacy","dependencies":{"lodash":"4.17.15"}}'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(pkg_bak)))
+                self.end_headers()
+                self.wfile.write(pkg_bak)
+                return
+            if p_split.path == "/rest/products/search":
+                q_v = (qs.get("q") or [""])[0]
+                if "'" in q_v or "\"" in q_v:
+                    err_b = (
+                        b'{"error":{"message":"SQLITE_ERROR: incomplete input","name":"SequelizeDatabaseError",'
+                        b'"stack":"SequelizeDatabaseError: SQLITE_ERROR: incomplete input\\n    at Query.formatError (/app/node_modules/sequelize/lib/dialects/sqlite/query.js:415:16)"}}'
+                    )
+                    self.send_response(500)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(err_b)))
+                    self.end_headers()
+                    self.wfile.write(err_b)
+                    return
+                ok_b = b'{"status":"success","data":[]}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(ok_b)))
+                self.end_headers()
+                self.wfile.write(ok_b)
+                return
+            if p_split.path == "/redirect":
+                to_v = (qs.get("to") or [""])[0]
+                if to_v.startswith("http"):
+                    self.send_response(302)
+                    self.send_header("Location", to_v)
+                    self.end_headers()
+                    return
+            nf = b"Not Found"
+            self.send_response(404)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(nf)))
+            self.end_headers()
+            self.wfile.write(nf)
+
+    class _Op207Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv207 = _Op207Srv(("127.0.0.1", 0), _Op207Handler)
+    pt207 = srv207.server_address[1]
+    threading.Thread(target=srv207.serve_forever, daemon=True).start()
+    try:
+        u207 = f"http://127.0.0.1:{pt207}"
+        # 4a. Negative sentinel prevents retry storm
+        ra_m.session._web_posture_cache[(pid_m, u207)] = {"_failed": True, "checks_completed": []}
+        assert active_web_auditor._ensure_go_web_suite_host_data(db_m, ra_m.session, pid_m, u207) is None
+
+        # 4b. Go web_suite does NOT stall on HTTP 101 WebSocket stream & confirms /ftp + .kdbx + Verify-Fix routing
+        import time as _t207
+        from agents import cli_orchestrator as _co207
+        assert _co207._classify_web_posture_checks(
+            "CWE-548", "[confirmed] open directory listing enabled (/ftp)", "directory listing exposure", "SPECTRE-Web", f"{u207}/ftp"
+        ) == ["discovered_exposures"]
+        assert _co207._classify_web_posture_checks(
+            "CWE-530", "[confirmed] binary-verified exposed keepass database (a.kdbx)", "exposed credential vault", "SPECTRE-Web", f"{u207}/a.kdbx"
+        ) == ["discovered_exposures"]
+        t_ws0 = _t207.monotonic()
+        rep_ws = fast_go_run_web_posture_batch({
+            "targets": [{"url": u207, "skip_apex_dns": True, "endpoints": [f"{u207}/ftp"]}],
+            "checks": ["web_suite"],
+            "auth_headers": {"Cookie": "sid=calib_tok"},
+            "in_scope_hosts": ["127.0.0.1"],
+            "timeout_ms": 1500,
+        }, timeout_s=8.0)
+        ws_elapsed = _t207.monotonic() - t_ws0
+        assert int(rep_ws.get("abi") or 0) == 1000 and ws_elapsed < 3.2, (ws_elapsed, rep_ws.get("abi"))
+        ws_cwes = {f["cwe"] for f in (rep_ws.get("findings") or [])}
+        assert {"CWE-1385", "CWE-548", "CWE-530"}.issubset(ws_cwes), ws_cwes
+
+        rep_exp = fast_go_run_web_posture_batch({
+            "targets": [{"url": u207, "endpoints": [f"{u207}/ftp", f"{u207}/ftp/coupons.bak"]}],
+            "checks": ["discovered_exposures"],
+            "in_scope_hosts": ["127.0.0.1"],
+            "timeout_ms": 2000,
+        })
+        exp_cwes = {f["cwe"] for f in (rep_exp.get("findings") or [])}
+        assert "CWE-548" in exp_cwes and "CWE-530" in exp_cwes, rep_exp
+        assert not any("coupons.bak" in f["asset"] for f in (rep_exp.get("findings") or [])), rep_exp
+
+        # 4c. Single-host Active DAST quota >= 35 reaches /rest/products/search & /redirect?to= behind 15 shorter routes
+        pid_d = db_m.create_project("OP207_DAST", u207, "127.0.0.1")
+        for idx_s in range(15):
+            db_m.upsert_endpoint(pid_d, f"{u207}/s{idx_s}", "GET", params=["id"], category="api_endpoint")
+        db_m.upsert_endpoint(pid_d, f"{u207}/rest/products/search", "GET", params=["q"], category="api_endpoint")
+        db_m.upsert_endpoint(pid_d, f"{u207}/redirect", "GET", params=["to"], category="web_page")
+        va_d = VulnAssessmentSuperAgent(db_m)
+        va_d.http_engine.scope = sc_m
+        va_d._profile_id = "external_easm"
+        va_d._audit_safe_differential_verifiers(pid_d, db_m.get_project_bundle(pid_d)["endpoints"], lambda _m: None)
+        dast_cwes = {f["cwe"] for f in db_m.get_project_bundle(pid_d)["findings"]}
+        assert {"CWE-89", "CWE-209", "CWE-601"}.issubset(dast_cwes), db_m.get_project_bundle(pid_d)["findings"]
+
+        # 4d. Web SCA parses exposed /package.json.bak
+        db_m.upsert_endpoint(pid_d, f"{u207}/package.json.bak", "GET", params=[], category="web_page")
+        eng_s = RateLimitedHttpEngine(scope=sc_m)
+        w_sca = run_web_and_js_sca_audit(db_m, eng_s, pid_d, db_m.get_project_bundle(pid_d)["endpoints"], lambda _m: None, allow_online_osv=False)
+        assert w_sca >= 1 and any("package.json.bak" in f["title"] for f in db_m.get_project_bundle(pid_d)["findings"])
+    finally:
+        srv207.shutdown()
+        srv207.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -5729,4 +5964,5 @@ if __name__ == "__main__":
     test_op205b_wave2b_reverify_ci_cookbook_and_dag_regression()
     test_wave3_zero_defect_sqlite_btree_js_regex_socket_reverify_and_repeater()
     test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_44_OF_44")
+    test_op207_fd_pool_web_suite_dast_exposures_dedup_and_launcher()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_45_OF_45")
