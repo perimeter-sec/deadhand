@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type AccessMatrixProbe struct {
@@ -429,9 +430,38 @@ type LiveBolaReplayRequestGo struct {
 }
 
 type LiveBolaReplayReportGo struct {
-	ABI        int                   `json:"abi"`
-	ReportText string                `json:"report_text"`
-	Findings   []AccessMatrixFinding `json:"findings"`
+	ABI         int                   `json:"abi"`
+	Method      string                `json:"method,omitempty"`
+	URL         string                `json:"url,omitempty"`
+	RoleAStatus int                   `json:"role_a_status"`
+	RoleABody   string                `json:"role_a_body,omitempty"`
+	RoleBStatus int                   `json:"role_b_status"`
+	RoleBBody   string                `json:"role_b_body,omitempty"`
+	AnonStatus  int                   `json:"anon_status"`
+	AnonBody    string                `json:"anon_body,omitempty"`
+	BaseJitter  int                   `json:"base_jitter"`
+	ReportText  string                `json:"report_text"`
+	Findings    []AccessMatrixFinding `json:"findings"`
+}
+
+func capUtf8Body16kGo(raw string) string {
+	const maxBytes = 16384
+	s := raw
+	if len(s) > maxBytes {
+		s = s[:maxBytes]
+		for len(s) > 0 && !utf8.ValidString(s) {
+			r, sz := utf8.DecodeLastRuneInString(s)
+			if r == utf8.RuneError && sz == 1 {
+				s = s[:len(s)-1]
+			} else {
+				break
+			}
+		}
+	}
+	if !utf8.ValidString(s) {
+		return strings.ToValidUTF8(s, "\uFFFD")
+	}
+	return s
 }
 
 func injectRoleAuthHeaderGo(h http.Header, rawAuth string) {
@@ -550,9 +580,24 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 		fmt.Fprintf(&rep, "  [Role-B (Peer/Low)]    HTTP %d | %d B | %s\n", stB, len(bodyB), snip(bodyB))
 		fmt.Fprintf(&rep, "  [Anonymous (No-Auth)]  HTTP %d | %d B | %s\n", stAnon, len(bodyAnon), snip(bodyAnon))
 		rep.WriteString("\n  [SKIPPED: Role-A credential required for differential BOLA/BFLA verification]\n")
-		return &LiveBolaReplayReportGo{ABI: 1000, ReportText: rep.String(), Findings: nil}, nil
+		return &LiveBolaReplayReportGo{
+			ABI:         1000,
+			Method:      method,
+			URL:         uParsed.String(),
+			RoleAStatus: stA1,
+			RoleABody:   capUtf8Body16kGo(bodyA1),
+			RoleBStatus: stB,
+			RoleBBody:   capUtf8Body16kGo(bodyB),
+			AnonStatus:  stAnon,
+			AnonBody:    capUtf8Body16kGo(bodyAnon),
+			BaseJitter:  jit,
+			ReportText:  rep.String(),
+			Findings:    nil,
+		}, nil
 	}
 
+	rawAnonStatus := stAnon
+	rawAnonBody := bodyAnon
 	if stAnon == 200 && len(bodyAnon) > 0 {
 		originRoot := uParsed.Scheme + "://" + uParsed.Host
 		calSt1, calB1 := sendTarget(originRoot+"/.spectre-bola-cal-a91f", "GET", "", false)
@@ -602,7 +647,25 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 	} else {
 		rep.WriteString("\n  [SAFE / ENFORCED] Cross-role isolation verified (0 BOLA/BFLA anomalies).\n")
 	}
-	return &LiveBolaReplayReportGo{ABI: 1000, ReportText: rep.String(), Findings: hits}, nil
+	effAnonSt := stAnon
+	effAnonBd := bodyAnon
+	if effAnonSt == 404 && effAnonBd == "" && rawAnonStatus == 200 {
+		effAnonBd = "[Soft-200 SPA Fallback Calibrated as HTTP 404]\n" + rawAnonBody
+	}
+	return &LiveBolaReplayReportGo{
+		ABI:         1000,
+		Method:      method,
+		URL:         uParsed.String(),
+		RoleAStatus: stA1,
+		RoleABody:   capUtf8Body16kGo(bodyA1),
+		RoleBStatus: stB,
+		RoleBBody:   capUtf8Body16kGo(bodyB),
+		AnonStatus:  effAnonSt,
+		AnonBody:    capUtf8Body16kGo(effAnonBd),
+		BaseJitter:  jit,
+		ReportText:  rep.String(),
+		Findings:    hits,
+	}, nil
 }
 
 func RunLiveBolaReplayFromFileGo(jsonPath string) (*LiveBolaReplayReportGo, error) {

@@ -80,7 +80,8 @@ def calculate_cvss31_base_score(vector: str) -> float:
 def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
     findings = [
         f for f in bundle.get("findings", [])
-        if f.get("triage_status") != "False-Positive" and str(f.get("severity") or "Medium").strip().capitalize() != "Info"
+        if f.get("triage_status") not in ("False-Positive", "Remediated")
+        and str(f.get("severity") or "Medium").strip().capitalize() != "Info"
     ]
     rules_map: dict[str, dict[str, Any]] = {}
     results: list[dict[str, Any]] = []
@@ -214,7 +215,7 @@ def build_cyclonedx_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
     sev_score_re = re.compile(r"\[(Critical|High|Medium|Low)\s+(\d+(?:\.\d+)?)\]", re.I)
 
     for f in bundle.get("findings", []):
-        if f.get("triage_status") == "False-Positive":
+        if f.get("triage_status") in ("False-Positive", "Remediated"):
             continue
         sev = str(f.get("severity") or "Medium").strip().capitalize()
         if sev == "Info":
@@ -439,9 +440,12 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
 
 
 def build_compliance_matrix(bundle: dict[str, Any]) -> dict[str, Any]:
+    all_rows = bundle.get("findings", [])
+    remediated_cnt = sum(1 for f in all_rows if f.get("triage_status") == "Remediated")
     findings = [
-        f for f in bundle.get("findings", [])
-        if f.get("triage_status") != "False-Positive" and str(f.get("severity") or "Medium").strip().capitalize() != "Info"
+        f for f in all_rows
+        if f.get("triage_status") not in ("False-Positive", "Remediated")
+        and str(f.get("severity") or "Medium").strip().capitalize() != "Info"
     ]
     by_framework: dict[str, dict[str, list[dict[str, Any]]]] = {
         "owasp_2021": {},
@@ -485,6 +489,7 @@ def build_compliance_matrix(bundle: dict[str, Any]) -> dict[str, Any]:
     return {
         "posture_score": posture_score,
         "total_verified_findings": len(findings),
+        "remediated_findings_count": remediated_cnt,
         "kev_findings_count": kev_cnt,
         "high_epss_count": high_epss_cnt,
         "chokepoint_remediations": chokepoints,
@@ -501,7 +506,8 @@ def build_junit_xml(bundle: dict[str, Any]) -> str:
     target_nm = html.escape(str(proj.get("primary_target") or proj.get("name") or "target"), quote=True)
     findings = [
         f for f in bundle.get("findings", [])
-        if f.get("triage_status") != "False-Positive" and str(f.get("severity") or "Medium").strip().capitalize() != "Info"
+        if f.get("triage_status") not in ("False-Positive", "Remediated")
+        and str(f.get("severity") or "Medium").strip().capitalize() != "Info"
     ]
     fail_sevs = {"Critical", "High", "Medium"}
     failures_n = sum(1 for f in findings if str(f.get("severity") or "Medium").strip().capitalize() in fail_sevs)

@@ -601,6 +601,25 @@ class DatabaseManager:
                 (project_id, agent, tool, status, command, summary, self.now()),
             )
 
+    def get_finding_by_id(self, finding_id: int) -> dict | None:
+        rconn = self._get_read_conn()
+        row = rconn.execute("SELECT * FROM findings WHERE id = ?", (int(finding_id),)).fetchone()
+        return dict(row) if row is not None else None
+
+    def record_finding_reverification(self, finding_id: int, new_status: str, stamp_note: str) -> None:
+        clean_note = str(stamp_note or "").replace("\r", " ").replace("\n", " ").strip()[:180]
+        stamp = f"[RE-VERIFY {self.now()}] {clean_note}"
+        with self._lock, self._get_conn() as conn:
+            row = conn.execute("SELECT evidence FROM findings WHERE id = ?", (int(finding_id),)).fetchone()
+            if row is None:
+                return
+            base_ev = re.sub(r"\s*\|\s*\[RE-VERIFY [^\]]*\].*$", "", str(row["evidence"] or "")).strip()
+            new_ev = f"{base_ev} | {stamp}" if base_ev else stamp
+            conn.execute(
+                "UPDATE findings SET triage_status = ?, evidence = ? WHERE id = ?",
+                (str(new_status), new_ev, int(finding_id)),
+            )
+
     def update_finding_triage(self, finding_id: int, triage_status: str):
         with self._lock, self._get_conn() as conn:
             conn.execute("UPDATE findings SET triage_status = ? WHERE id = ?", (triage_status, int(finding_id)))
@@ -753,6 +772,9 @@ class DatabaseManager:
                 new_cvss = float(can.get("cvss_score") if can.get("cvss_score") is not None else cvss_cur)
                 new_cwe = str(can.get("cwe") or cwe_s)
                 new_ev = str(can.get("evidence") if can.get("evidence") is not None else evid)
+                m_rv_tail = re.search(r"(\|\s*\[RE-VERIFY [^\]]*\].*)$", evid)
+                if m_rv_tail and "[RE-VERIFY " not in new_ev:
+                    new_ev = f"{new_ev.rstrip()} {m_rv_tail.group(1)}"
                 new_rc = str(can.get("root_cause") if can.get("root_cause") is not None else rc_cur)
                 new_conf = str(can.get("confidence") or conf_cur)
                 qod_sc = int(can.get("qod_score") or 90)

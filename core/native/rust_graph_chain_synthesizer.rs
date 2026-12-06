@@ -539,7 +539,7 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
 
     for jf in raw_findings {
         let cur_status = j_str(jf, "triage_status");
-        if cur_status == "False-Positive" {
+        if cur_status == "False-Positive" || cur_status == "Remediated" {
             continue;
         }
         let fid = j_i64(jf, "id");

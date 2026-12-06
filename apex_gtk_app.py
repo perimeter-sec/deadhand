@@ -230,6 +230,15 @@ class ApexNativeWindow(Gtk.Window):
                 auth_a=str(msg.get("auth_a") or ""),
                 auth_b=str(msg.get("auth_b") or ""),
                 proxy_val=str(msg.get("proxy") or ""),
+                finding_id=int(msg.get("finding_id") or 0),
+            )
+        elif act == "reverify_finding":
+            self.on_reverify_finding(
+                None,
+                finding_id=int(msg.get("finding_id") or 0),
+                auth_a=str(msg.get("auth_a") or ""),
+                auth_b=str(msg.get("auth_b") or ""),
+                proxy_val=str(msg.get("proxy") or ""),
             )
         elif act == "toggle_live_proxy":
             self.on_toggle_live_proxy(port=int(msg.get("port") or 8088), mitm=bool(msg.get("mitm", False)))
@@ -416,7 +425,9 @@ class ApexNativeWindow(Gtk.Window):
                 finds = b.get("findings", [])
                 chains = b.get("bug_chains", [])
                 fp_cnt = sum(1 for f in finds if f.get("triage_status") == "False-Positive")
-                sig = (pid_req, len(doms), len(ports), len(https), len(eps), len(js_list), len(finds), fp_cnt, len(chains))
+                rem_cnt = sum(1 for f in finds if f.get("triage_status") == "Remediated")
+                rev_cnt = sum(1 for f in finds if f.get("triage_status") == "Manual-Review")
+                sig = (pid_req, len(doms), len(ports), len(https), len(eps), len(js_list), len(finds), fp_cnt, rem_cnt, rev_cnt, len(chains))
                 if preserve_if_unchanged and sig == self._last_data_sig:
                     return
                 self._last_data_sig = sig
@@ -460,6 +471,7 @@ class ApexNativeWindow(Gtk.Window):
                         "findings": finds[:350],
                         "bug_chains": chains[:100],
                         "posture_score": posture_sc,
+                        "remediated_count": rem_cnt,
                     })
             finally:
                 self._bundle_loading = False
@@ -678,12 +690,27 @@ class ApexNativeWindow(Gtk.Window):
 
         threading.Thread(target=_req_worker, daemon=True).start()
 
-    def on_verify_bola_live(self, method: str = "GET", url: str = "", headers_raw: str = "", req_body: str = "", auth_a: str = "", auth_b: str = "", proxy_val: str = ""):
+    def on_verify_bola_live(
+        self,
+        method: str = "GET",
+        url: str = "",
+        headers_raw: str = "",
+        req_body: str = "",
+        auth_a: str = "",
+        auth_b: str = "",
+        proxy_val: str = "",
+        finding_id: int = 0,
+    ):
         if not url:
             return
         from core.http_engine import is_unsafe_redirect_target
         pid = self.current_project_id
         px_u = (proxy_val or self._proxy_url or "").strip()
+        if px_u and not px_u.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+            err_px = f"[PROXY-FAIL-CLOSED] Ruxsat etilmagan proksi sxemasi: {px_u}"
+            self._js_emit("repeater", {"output": err_px})
+            self.log_msg(err_px)
+            return
         sc_g = ScopeGuard("", "")
         if pid:
             proj_r = self.db.get_project(pid) or {}
@@ -702,10 +729,12 @@ class ApexNativeWindow(Gtk.Window):
             rep = fast_go_verify_bola_live(
                 method or "GET", url, headers_raw=headers_raw, body=req_body,
                 auth_a=auth_a or self._auth_a, auth_b=auth_b or self._auth_b,
-                proxy_url=proxy_val or self._proxy_url,
+                proxy_url=px_u,
             ) or {}
             out_txt = str(rep.get("report_text") or "Go Access Matrix Verifier javob qaytarmadi.")
             self._js_emit("repeater", {"output": out_txt})
+            if rep:
+                self._js_emit("role_diff", {**rep, "finding_id": int(finding_id or 0)})
             hits = rep.get("findings") or []
             if pid and hits:
                 h0 = hits[0]
@@ -864,13 +893,39 @@ class ApexNativeWindow(Gtk.Window):
     def on_copy_reproducer(self, _btn, finding_id: int = 0):
         if not self.current_project_id or not finding_id:
             return
-        finds = self.db.get_project_bundle(self.current_project_id).get("findings", [])
-        f_obj = next((f for f in finds if int(f.get("id", 0)) == finding_id), None)
+        f_obj = self.db.get_finding_by_id(int(finding_id))
         if f_obj:
             from core.remediation_cookbook import build_safe_reproducer
             cmd = build_safe_reproducer(f_obj)
             Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(cmd, -1)
+            self._js_emit("studio_toast", {"kind": "ok", "text": f"Topilma #{finding_id} tekshiruv buyrug'i nusxalandi"})
             self.log_msg(f"[REPRODUCER] Nusxalandi: {cmd}")
+
+    def on_reverify_finding(self, _btn, finding_id: int = 0, auth_a: str = "", auth_b: str = "", proxy_val: str = ""):
+        fid = int(finding_id or 0)
+        if not self.current_project_id or fid <= 0:
+            return
+        eff_a = (auth_a or self._auth_a or "").strip()
+        eff_b = (auth_b or self._auth_b or "").strip()
+        eff_px = (proxy_val or self._proxy_url or "").strip()
+        if eff_px and not eff_px.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+            msg_px = f"[PROXY-FAIL-CLOSED] Ruxsat etilmagan proksi sxemasi: {eff_px}"
+            self._js_emit("reverify_result", {"ok": False, "finding_id": fid, "summary": msg_px, "unreachable": True})
+            self.log_msg(msg_px)
+            return
+
+        def _rv_worker():
+            res = cli_orchestrator.reverify_single_finding(
+                self.db, fid, auth_a=eff_a, auth_b=eff_b, proxy_url=eff_px
+            )
+            if isinstance(res.get("diff"), dict):
+                self._js_emit("role_diff", res["diff"])
+            self._js_emit("reverify_result", res)
+            self._last_data_sig = None
+            GLib.idle_add(self.load_bundle)
+            self.log_msg(f"[RE-VERIFY #{fid}] {res.get('triage_status') or 'UNCHANGED'} — {res.get('summary')}")
+
+        threading.Thread(target=_rv_worker, daemon=True).start()
 
     def on_set_triage(self, status: str, finding_id: int = 0):
         if finding_id > 0:

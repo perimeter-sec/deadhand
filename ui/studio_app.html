@@ -66,7 +66,8 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg);
 .select { -webkit-appearance: none; appearance: none; background-color: #141419; color: #f4f4f5; border: 1px solid var(--border-strong); border-radius: 7px; padding: 6px 28px 6px 10px; font-size: 12.5px; font-family: var(--sans); cursor: pointer; outline: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 9px center; transition: border-color 0.15s, background-color 0.15s; }
 .select:hover { background-color: #1a1a22; border-color: rgba(255,255,255,0.22); }
 .select option { background-color: #141419; color: #f4f4f5; }
-.select:focus, .input:focus { border-color: rgba(56,189,248,0.55); }
+.select:focus, .input:focus { border-color: rgba(56,189,248,0.65); box-shadow: 0 0 0 2px rgba(56,189,248,0.18); }
+.btn:focus-visible, .nav-item:focus-visible, .seg-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(56,189,248,0.38); }
 .search-wrap { position: relative; flex: 1; max-width: 400px; }
 .search-wrap input { width: 100%; padding-left: 30px; padding-right: 42px; background: #101014; }
 .search-wrap svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; color: var(--dim); pointer-events: none; }
@@ -79,6 +80,12 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg);
 .btn-danger { color: var(--rose); border-color: rgba(244,63,94,0.25); background: rgba(244,63,94,0.08); }
 .btn-danger:hover { background: rgba(244,63,94,0.16); }
 .btn-warn { color: var(--amber); border-color: rgba(251,191,36,0.25); background: rgba(251,191,36,0.08); }
+.btn-warn:hover { background: rgba(251,191,36,0.15); }
+.btn-verify { color: var(--emerald); border-color: rgba(52,211,153,0.34); background: rgba(16,185,129,0.11); font-weight: 600; }
+.btn-verify:hover { background: rgba(16,185,129,0.2); border-color: rgba(52,211,153,0.55); }
+.btn-verify[disabled] { opacity: 0.55; cursor: wait; }
+.btn-diff { color: var(--cyan); border-color: rgba(56,189,248,0.32); background: rgba(56,189,248,0.09); font-weight: 600; }
+.btn-diff:hover { background: rgba(56,189,248,0.18); border-color: rgba(56,189,248,0.5); }
 .btn-icon { padding: 6px 8px; }
 .seg-group { display: inline-flex; background: #101014; border: 1px solid var(--border); border-radius: 8px; padding: 2px; gap: 2px; }
 .seg-btn { border: none; background: transparent; color: var(--muted); padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 500; cursor: pointer; transition: all 0.12s; }
@@ -107,15 +114,16 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg);
 .scroll-area { flex: 1; overflow: auto; min-height: 0; }
 
 table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-thead th { position: sticky; top: 0; z-index: 2; background: #131318; color: var(--dim); font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+thead th { position: sticky; top: 0; z-index: 2; background: #131318; color: var(--dim); font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--border-strong); backdrop-filter: blur(6px); }
 tbody tr { border-bottom: 1px solid rgba(255,255,255,0.04); cursor: pointer; transition: background 0.08s; }
 tbody tr:hover { background: var(--hover); }
-tbody tr.selected { background: #1d2230; }
-tbody td { padding: 9px 12px; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #d4d4d8; }
+tbody tr.selected { background: rgba(56,189,248,0.09); box-shadow: inset 3px 0 0 var(--cyan); }
+tbody td { padding: 8px 12px; font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #d4d4d8; }
 .mono { font-family: var(--mono); font-size: 12px; }
 
 .pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 99px; font-size: 11px; font-weight: 600; font-family: var(--mono); border: 1px solid transparent; }
 .pill-ok { background: rgba(16,185,129,0.12); color: var(--emerald); border-color: rgba(16,185,129,0.25); }
+.pill-rem { background: rgba(52,211,153,0.16); color: #6ee7b7; border-color: rgba(52,211,153,0.42); }
 .pill-warn { background: rgba(251,191,36,0.12); color: var(--amber); border-color: rgba(251,191,36,0.25); }
 .pill-high { background: rgba(249,115,22,0.13); color: var(--orange); border-color: rgba(249,115,22,0.28); }
 .pill-crit { background: rgba(244,63,94,0.14); color: var(--rose); border-color: rgba(244,63,94,0.3); }
@@ -143,6 +151,25 @@ tbody td { padding: 9px 12px; font-size: 12.5px; white-space: nowrap; overflow: 
 .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.68); backdrop-filter: blur(4px); display: none; place-items: center; z-index: 50; }
 .modal-backdrop.open { display: grid; }
 .modal-card { width: 520px; background: #141419; border: 1px solid var(--border-strong); border-radius: 12px; padding: 20px; display: flex; flex-direction: column; gap: 13px; box-shadow: 0 24px 48px rgba(0,0,0,0.65); }
+.modal-card-wide { width: min(960px, 94vw); max-height: 88vh; }
+.diff-wrap { display: flex; flex-direction: column; gap: 8px; }
+.diff-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.diff-col-hdr { display: grid; grid-template-columns: 38px minmax(0,1fr) 38px minmax(0,1fr); background: #111116; border: 1px solid var(--border); border-bottom: none; border-radius: 8px 8px 0 0; font-family: var(--mono); font-size: 11px; font-weight: 600; color: var(--muted); }
+.diff-col-hdr > div { padding: 6px 8px; border-right: 1px solid var(--border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.diff-col-hdr > div:last-child { border-right: none; }
+.diff-grid { display: grid; grid-template-columns: 38px minmax(0,1fr) 38px minmax(0,1fr); font-family: var(--mono); font-size: 11.5px; line-height: 1.5; background: #08080b; border: 1px solid var(--border); border-radius: 0 0 8px 8px; overflow: auto; max-height: 360px; }
+.modal-card-wide .diff-grid { max-height: 54vh; }
+.diff-ln { user-select: none; color: var(--dim); text-align: right; padding: 2px 6px; border-right: 1px solid var(--border); border-bottom: 1px solid rgba(255,255,255,0.025); font-variant-numeric: tabular-nums; background: #0b0b0f; }
+.diff-cell { user-select: text; padding: 2px 8px; white-space: pre-wrap; word-break: break-all; border-right: 1px solid var(--border); border-bottom: 1px solid rgba(255,255,255,0.025); color: #d4d4d8; }
+.diff-cell.diff-right { border-right: none; }
+.diff-del { background: rgba(244,63,94,0.12); color: #fecdd3; }
+.diff-add { background: rgba(16,185,129,0.12); color: #a7f3d0; }
+.diff-owner-hit { background: rgba(251,191,36,0.16); color: #fde68a; font-weight: 600; }
+.studio-toast { position: fixed; right: 20px; bottom: 20px; z-index: 80; display: flex; align-items: center; gap: 9px; max-width: 440px; padding: 10px 14px; border-radius: 9px; background: #16161d; border: 1px solid var(--border-strong); color: var(--text); font-size: 12px; font-weight: 500; box-shadow: 0 14px 32px rgba(0,0,0,0.58); opacity: 0; transform: translateY(10px); pointer-events: none; transition: opacity 0.18s ease, transform 0.18s ease; }
+.studio-toast.show { opacity: 1; transform: translateY(0); }
+.studio-toast.toast-ok { border-color: rgba(52,211,153,0.45); }
+.studio-toast.toast-warn { border-color: rgba(251,191,36,0.45); }
+.studio-toast.toast-err { border-color: rgba(244,63,94,0.45); }
 .form-row { display: flex; flex-direction: column; gap: 5px; }
 .form-row label { font-size: 11.5px; font-weight: 600; color: var(--muted); }
 .empty-state { padding: 40px 20px; text-align: center; color: var(--dim); font-size: 12.5px; }
@@ -217,7 +244,7 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
       <div class="search-wrap">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
         <input id="global-q" class="input" placeholder="Qidiruv (host, port, route, CVE, CWE)..." oninput="renderAll()">
-        <span class="kbd-hint">Ctrl+K</span>
+        <span class="kbd-hint">Ctrl+K / /</span>
       </div>
 
       <select id="prof-select" class="select" onchange="ipc('set_profile',{profile:this.value})">
@@ -339,10 +366,14 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
           <div class="panel">
             <div class="panel-hdr">
               <div class="panel-title">HTTP Repeater</div>
-              <div style="display:flex;gap:6px;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
                 <button class="btn" onclick="promoteToAuthA()" title="Tanlangan so'rov Cookie/Auth sarlavhasini Role-A ga o'rnatish">Set Role-A</button>
                 <button class="btn" onclick="promoteToAuthB()" title="Tanlangan so'rov Cookie/Auth sarlavhasini Role-B ga o'rnatish">Set Role-B</button>
                 <button class="btn btn-warn" onclick="verifyBolaLive()" title="Role-A, Role-B va Anonymous rollarini taqqoslab BOLA/BFLA tekshirish">Test BOLA</button>
+                <button class="btn btn-diff" onclick="openRoleDiffModal()" title="Role-A va Role-B / Guest javoblarini yonma-yon solishtirish">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
+                  Diff View
+                </button>
                 <button class="btn btn-primary" onclick="sendRepeater()">Send Request</button>
               </div>
             </div>
@@ -377,6 +408,7 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
                 <button class="seg-btn" onclick="setVulnFilter('crit_high',this)">Critical &amp; High</button>
                 <button class="seg-btn" onclick="setVulnFilter('med_plus',this)">Medium+</button>
                 <button class="seg-btn" onclick="setVulnFilter('confirmed',this)">Confirmed / KEV</button>
+                <button class="seg-btn" onclick="setVulnFilter('remediated',this)">Remediated (<span id="flt-rem-cnt">0</span>)</button>
               </div>
               <button class="btn" title="Eski FP topilmalarni tozalab, zanjirlarni qayta hisoblash" onclick="ipc('retriage_project')">Re-Triage &amp; Clean</button>
             </div>
@@ -386,10 +418,19 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
           <div class="panel">
             <div class="panel-hdr">
               <div class="panel-title">Zaiflik Tahlili va Patch</div>
-              <div style="display:flex;gap:5px;">
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <button class="btn btn-verify" id="btn-reverify-fix" onclick="reverifyCurrentFinding()" title="Tanlangan aktivda faqat-o'qish (Read-Only) qayta tekshiruvni ishga tushirish">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+                  Verify Fix
+                </button>
+                <button class="btn btn-diff" id="btn-finding-diff" onclick="openFindingRoleDiff()" title="Role-A vs Role-B / Live Javob Solishtiruvi">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="12" y1="3" x2="12" y2="21"/></svg>
+                  Role Diff
+                </button>
                 <button class="btn" onclick="copyCurrentReproducer()">Copy Reproducer</button>
                 <button class="btn" onclick="sendFindingToRepeater()">Repeater</button>
                 <button class="btn" style="color:var(--emerald)" onclick="setTriage('Verified')">Verified</button>
+                <button class="btn" style="color:#6ee7b7" onclick="setTriage('Remediated')">Remediated</button>
                 <button class="btn btn-warn" onclick="setTriage('Manual-Review')">Review</button>
                 <button class="btn btn-danger" onclick="setTriage('False-Positive')">FP</button>
               </div>
@@ -556,13 +597,53 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
   </div>
 </div>
 
+<div class="modal-backdrop" id="modal-role-diff" onclick="if(event.target===this)closeModal('modal-role-diff')">
+  <div class="modal-card modal-card-wide">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+      <div>
+        <div style="font-size:15px;font-weight:700;color:#fff;">Side-by-Side Multi-Role &amp; Baseline Diff Viewer</div>
+        <div class="mono" style="font-size:11.5px;color:var(--cyan);margin-top:2px;" id="modal-diff-target">-</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <div class="seg-group">
+          <button class="seg-btn active" id="diff-mode-ab" onclick="setDiffPairMode('ab')">Role-A vs Role-B</button>
+          <button class="seg-btn" id="diff-mode-anon" onclick="setDiffPairMode('anon')">Role-A vs Guest</button>
+        </div>
+        <button class="btn btn-warn" onclick="replayFromDiffModal()">Live Replay</button>
+        <button class="btn btn-icon" onclick="closeModal('modal-role-diff')">&times;</button>
+      </div>
+    </div>
+    <div id="modal-diff-mount" style="min-height:220px;"></div>
+  </div>
+</div>
+
+<div class="studio-toast" id="studio-toast" role="status" aria-live="polite">
+  <span id="studio-toast-ico" style="display:inline-flex;flex-shrink:0;"></span>
+  <span id="studio-toast-txt"></span>
+</div>
+
 <script>
 const S = {
   projects: [], currentProjectId: null, bundle: null, tools: [],
   surfTab: 'web', epTab: 'routes', vulnFilter: 'all',
   selectedHost: '', selectedEp: null, selectedFindId: null,
-  logCount: 0, zoom: 1, panX: 0, panY: 0, briefText: ''
+  logCount: 0, zoom: 1, panX: 0, panY: 0, briefText: '',
+  findingDiffs: {}, lastRoleDiff: null, diffPairMode: 'ab', reverifyingId: 0
 };
+let _toastTimer = null;
+
+function showStudioToast(text, kind = 'info') {
+  const box = document.getElementById('studio-toast');
+  const ico = document.getElementById('studio-toast-ico');
+  const txt = document.getElementById('studio-toast-txt');
+  if (!box || !txt || !ico) return;
+  box.className = 'studio-toast show' + (kind === 'ok' ? ' toast-ok' : kind === 'warn' ? ' toast-warn' : kind === 'err' ? ' toast-err' : '');
+  const stroke = kind === 'ok' ? '#34d399' : kind === 'warn' ? '#fbbf24' : kind === 'err' ? '#fb7185' : '#38bdf8';
+  ico.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${stroke}" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><polyline points="9 12 11 14 15 10"/></svg>`;
+  txt.textContent = String(text || '');
+  if (_toastTimer) clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => { box.classList.remove('show'); }, 3400);
+}
 
 function esc(v) {
   return String(v ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
@@ -633,6 +714,16 @@ function saveAuthConfig() {
     proxy: document.getElementById('cfg-proxy').value
   });
   closeModal('modal-auth');
+  showStudioToast('Auth / Role-A / Role-B va Proksi sozlamalari saqlandi', 'ok');
+}
+
+function triagePill(st) {
+  const v = String(st || 'Open');
+  if (v === 'Remediated') return '<span class="pill pill-rem">Remediated</span>';
+  if (v === 'Verified') return '<span class="pill pill-ok">Verified</span>';
+  if (v === 'False-Positive') return '<span class="pill pill-crit">False-Positive</span>';
+  if (v === 'Manual-Review') return '<span class="pill pill-warn">Manual-Review</span>';
+  return `<span class="pill pill-muted">${esc(v)}</span>`;
 }
 
 function sevPill(sev) {
@@ -680,9 +771,12 @@ function renderKpis() {
   document.getElementById('k-http-sub').textContent = `${ports.length} ochiq tarmoq porti`;
   document.getElementById('k-ep').textContent = eps.length;
   document.getElementById('k-ep-sub').textContent = `${jsb.length} JS bundle tahlil qilindi`;
-  const actFinds = finds.filter(f => f.severity !== 'Info' && f.triage_status !== 'False-Positive');
+  const remCnt = finds.filter(f => f.triage_status === 'Remediated').length;
+  const remBadge = document.getElementById('flt-rem-cnt');
+  if (remBadge) remBadge.textContent = remCnt;
+  const actFinds = finds.filter(f => f.severity !== 'Info' && f.triage_status !== 'False-Positive' && f.triage_status !== 'Remediated');
   document.getElementById('k-find').textContent = actFinds.length;
-  document.getElementById('k-find-sub').textContent = `${chains.length} hujum zanjiri`;
+  document.getElementById('k-find-sub').innerHTML = `${chains.length} zanjir` + (remCnt > 0 ? ` · <span style="color:var(--emerald);font-weight:600">${remCnt} tuzatildi</span>` : '');
 
   document.getElementById('nb-surface').textContent = https.length || doms.length;
   document.getElementById('nb-endpoints').textContent = eps.length;
@@ -754,7 +848,7 @@ function renderDossier() {
   const ports = (b.ports||[]).filter(p => String(p.host||'').toLowerCase()===hLow || (!dom.cdn_waf && dom.ip && p.ip===dom.ip));
   const https = (b.http_services||[]).filter(h => hostOfUrl(h.url)===hLow);
   const eps = (b.endpoints||[]).filter(e => hostOfUrl(e.url)===hLow);
-  const finds = (b.findings||[]).filter(f => assetMatchesHost(f.asset, hLow) && f.triage_status!=='False-Positive');
+  const finds = (b.findings||[]).filter(f => assetMatchesHost(f.asset, hLow) && f.triage_status!=='False-Positive' && f.triage_status!=='Remediated');
   el.innerHTML = `<div class="insp-card"><div class="insp-sec-lbl">DNS va Infratuzilma</div><div class="kv-grid"><div class="kv-k">Hostname</div><div class="kv-v mono">${esc(dom.domain||host)}</div><div class="kv-k">IP Manzil</div><div class="kv-v mono">${esc(dom.ip||'-')}</div><div class="kv-k">WAF / CDN</div><div class="kv-v">${dom.cdn_waf?`<span class="pill pill-warn">${esc(dom.cdn_waf)}</span>`:'<span class="pill pill-ok">Direct Origin (No WAF)</span>'}</div><div class="kv-k">CNAME / Manba</div><div class="kv-v mono">${esc(dom.cname||dom.source||'-')}</div></div></div>` +
     `<div class="insp-card"><div class="insp-sec-lbl">Ochiq Portlar (${ports.length})</div><div class="chip-wrap">${ports.length?ports.slice(0,24).map(p=>`<span class="pill pill-info">${p.port}/${esc(p.service||'tcp')}</span>`).join(''):'<span style="color:var(--dim);font-size:12px">Aniqlanmadi</span>'}</div></div>` +
     `<div class="insp-card"><div class="insp-sec-lbl">Veb-Ilova va Endpointlar (${eps.length})</div>${https.slice(0,3).map(h=>`<div style="font-size:12px">${statusPill(h.status_code)} <span class="mono" style="color:var(--cyan)">${esc(h.url)}</span> <span style="color:var(--muted)">${esc(h.title||'')}</span></div>`).join('')||'<span style="color:var(--dim);font-size:12px">-</span>'}${eps.length?`<div class="code-box" style="max-height:110px;overflow:auto">${eps.slice(0,12).map(e=>`${esc(e.method||'GET')} ${esc(e.url)}`).join('\n')}</div>`:''}</div>` +
@@ -779,6 +873,9 @@ function promoteToAuthA() {
   if (mAuth) {
     document.getElementById('cfg-auth-a').value = mAuth[1].trim();
     saveAuthConfig();
+    showStudioToast('Role-A avtorizatsiya sarlavhasi o‘rnatildi', 'ok');
+  } else {
+    showStudioToast('Custom Headers maydonida Cookie yoki Authorization topilmadi', 'warn');
   }
 }
 function promoteToAuthB() {
@@ -787,6 +884,9 @@ function promoteToAuthB() {
   if (mAuth) {
     document.getElementById('cfg-auth-b').value = mAuth[1].trim();
     saveAuthConfig();
+    showStudioToast('Role-B avtorizatsiya sarlavhasi o‘rnatildi', 'ok');
+  } else {
+    showStudioToast('Custom Headers maydonida Cookie yoki Authorization topilmadi', 'warn');
   }
 }
 function verifyBolaLive() {
@@ -846,7 +946,10 @@ function pickProxyEntry(i) {
 function copySelectedCurl() {
   const m = document.getElementById('rep-method').value || 'GET';
   const u = document.getElementById('rep-url').value.trim();
-  if (u) ipc('copy_curl', { method: m, url: u, auth: document.getElementById('cfg-auth-a').value });
+  if (u) {
+    ipc('copy_curl', { method: m, url: u, auth: document.getElementById('cfg-auth-a').value });
+    showStudioToast('cURL buyrug‘i clipboardga nusxalandi', 'ok');
+  }
 }
 function sendRepeater() {
   const url = document.getElementById('rep-url').value.trim(); if (!url) return;
@@ -859,6 +962,258 @@ function sendRepeater() {
     auth: document.getElementById('cfg-auth-a').value,
     proxy: document.getElementById('cfg-proxy').value
   });
+}
+
+function normalizeDiffText(raw) {
+  let s = String(raw ?? '').replace(/\r\n/g, '\n');
+  const tr = s.trim();
+  if ((tr.startsWith('{') && tr.endsWith('}')) || (tr.startsWith('[') && tr.endsWith(']'))) {
+    try { s = JSON.stringify(JSON.parse(tr), null, 2); } catch (e) {}
+  }
+  const lines = s ? s.split('\n') : ['[Empty payload]'];
+  return lines.length > 220 ? lines.slice(0, 220).concat(['... [truncated for Studio viewport]']) : lines;
+}
+
+function isSensitiveOwnerLine(line) {
+  const s = String(line || '');
+  if (!/\b(?:owner_id|tenant_id|user_id|account_id|org_id|organization_id|customer_id|member_id|created_by|email|iban|ssn|balance|api_key|secret)\b/i.test(s)) return false;
+  return !/:\s*(?:null|""|''|\[\]|\{\})\s*,?\s*$/i.test(s);
+}
+
+function computeLineDiff(leftRaw, rightRaw) {
+  const a = normalizeDiffText(leftRaw);
+  const b = normalizeDiffText(rightRaw);
+  const n = a.length, m = b.length;
+  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i][j] = (a[i] === b[j]) ? (dp[i + 1][j + 1] + 1) : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const ops = [];
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) { ops.push({ t: 'same', lNo: i + 1, lTxt: a[i], rNo: j + 1, rTxt: b[j] }); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { ops.push({ t: 'del', lNo: i + 1, lTxt: a[i] }); i++; }
+    else { ops.push({ t: 'add', rNo: j + 1, rTxt: b[j] }); j++; }
+  }
+  while (i < n) { ops.push({ t: 'del', lNo: i + 1, lTxt: a[i] }); i++; }
+  while (j < m) { ops.push({ t: 'add', rNo: j + 1, rTxt: b[j] }); j++; }
+
+  const rows = [];
+  let sameCount = 0, diffCount = 0, ownerHits = 0, k = 0;
+  while (k < ops.length) {
+    if (ops[k].t === 'same') {
+      const own = isSensitiveOwnerLine(ops[k].lTxt);
+      if (own) ownerHits++;
+      sameCount++;
+      const cls = own ? 'diff-owner-hit' : 'diff-same';
+      rows.push({ lNo: ops[k].lNo, lTxt: ops[k].lTxt, lCls: cls, rNo: ops[k].rNo, rTxt: ops[k].rTxt, rCls: cls });
+      k++;
+    } else {
+      const dels = [], adds = [];
+      while (k < ops.length && ops[k].t !== 'same') {
+        if (ops[k].t === 'del') dels.push(ops[k]); else adds.push(ops[k]);
+        k++;
+      }
+      const mx = Math.max(dels.length, adds.length);
+      for (let p = 0; p < mx; p++) {
+        diffCount++;
+        const d = dels[p], ad = adds[p];
+        rows.push({
+          lNo: d ? d.lNo : '', lTxt: d ? d.lTxt : '', lCls: d ? 'diff-del' : 'diff-same',
+          rNo: ad ? ad.rNo : '', rTxt: ad ? ad.rTxt : '', rCls: ad ? 'diff-add' : 'diff-same'
+        });
+      }
+    }
+  }
+  return { rows, sameCount, diffCount, ownerHits };
+}
+
+function renderSideBySideDiffDom(container, spec) {
+  if (!container) return;
+  container.replaceChildren();
+  const wrap = document.createElement('div');
+  wrap.className = 'diff-wrap';
+
+  const diff = computeLineDiff(spec.leftBody || '', spec.rightBody || '');
+  const hdr = document.createElement('div');
+  hdr.className = 'diff-hdr';
+  const leftGrp = document.createElement('div');
+  leftGrp.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;';
+  const mkPill = (cls, txt) => {
+    const sp = document.createElement('span');
+    sp.className = 'pill ' + cls;
+    sp.textContent = txt;
+    return sp;
+  };
+  leftGrp.appendChild(mkPill('pill-info', spec.leftTitle || 'Role-A'));
+  leftGrp.appendChild(mkPill('pill-warn', spec.rightTitle || 'Role-B'));
+  if (spec.verdictText) leftGrp.appendChild(mkPill(spec.verdictCls || 'pill-muted', spec.verdictText));
+  const rightGrp = document.createElement('div');
+  rightGrp.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;';
+  rightGrp.appendChild(mkPill('pill-muted', diff.sameCount + ' mos qator'));
+  rightGrp.appendChild(mkPill(diff.diffCount > 0 ? 'pill-ok' : 'pill-warn', diff.diffCount + ' farq'));
+  if (diff.ownerHits > 0) rightGrp.appendChild(mkPill('pill-crit', diff.ownerHits + ' shared owner/tenant kalit'));
+  hdr.appendChild(leftGrp);
+  hdr.appendChild(rightGrp);
+  wrap.appendChild(hdr);
+
+  const colHdr = document.createElement('div');
+  colHdr.className = 'diff-col-hdr';
+  ['#', spec.leftTitle || 'Role-A (Primary)', '#', spec.rightTitle || 'Role-B (Peer)'].forEach(lbl => {
+    const d = document.createElement('div');
+    d.textContent = lbl;
+    colHdr.appendChild(d);
+  });
+  wrap.appendChild(colHdr);
+
+  const grid = document.createElement('div');
+  grid.className = 'diff-grid';
+  diff.rows.forEach(r => {
+    const lnL = document.createElement('div'); lnL.className = 'diff-ln'; lnL.textContent = String(r.lNo);
+    const cL = document.createElement('div'); cL.className = 'diff-cell ' + r.lCls; cL.textContent = r.lTxt;
+    const lnR = document.createElement('div'); lnR.className = 'diff-ln'; lnR.textContent = String(r.rNo);
+    const cR = document.createElement('div'); cR.className = 'diff-cell diff-right ' + r.rCls; cR.textContent = r.rTxt;
+    grid.append(lnL, cL, lnR, cR);
+  });
+  wrap.appendChild(grid);
+  container.appendChild(wrap);
+}
+
+function buildDiffSpecFromReport(rep, mode = 'ab') {
+  if (!rep) return null;
+  if (rep.left_label && rep.right_label) {
+    return {
+      leftTitle: rep.left_label,
+      rightTitle: rep.right_label,
+      leftBody: rep.role_a_body || '',
+      rightBody: rep.role_b_body || '',
+      verdictText: (rep.role_b_status ? ('HTTP ' + rep.role_b_status) : 'Live Snapshot'),
+      verdictCls: 'pill-info'
+    };
+  }
+  const stA = parseInt(rep.role_a_status || 0, 10);
+  const stR = mode === 'anon' ? parseInt(rep.anon_status || 0, 10) : parseInt(rep.role_b_status || 0, 10);
+  const bR = mode === 'anon' ? (rep.anon_body || '') : (rep.role_b_body || '');
+  const hits = Array.isArray(rep.findings) ? rep.findings : [];
+  return {
+    leftTitle: `Role-A (HTTP ${stA || '-'})`,
+    rightTitle: mode === 'anon' ? `Guest / Anon (HTTP ${stR || '-'})` : `Role-B (HTTP ${stR || '-'})`,
+    leftBody: rep.role_a_body || (stA === 0 ? '[Role-A Credential Not Configured or Unreachable]' : ''),
+    rightBody: bR || (stR === 0 ? '[Role-B Credential Not Configured or Empty Response]' : ''),
+    verdictText: hits.length ? `BOLA/BFLA Confirmed (${hits[0].cwe || 'CWE-639'})` : 'Isolation Enforced / Safe',
+    verdictCls: hits.length ? 'pill-crit' : 'pill-rem'
+  };
+}
+
+function extractEvidenceDiffFallback(f) {
+  const ev = String(f.evidence || '');
+  if (!ev || (!ev.includes('[RE-VERIFY ') && !/\b(?:Role-[AB]|User[AB]|Anon|Guest|ACAO)\b/i.test(ev))) return null;
+  const parts = ev.split(/\s*\|\s*/);
+  if (parts.length < 2) return null;
+  const mid = Math.ceil(parts.length / 2);
+  return {
+    leftTitle: 'Baseline / Role-A Evidence',
+    rightTitle: ev.includes('[RE-VERIFY ') ? 'Re-Verification / Peer State' : 'Peer / Role-B Evidence',
+    leftBody: parts.slice(0, mid).join('\n'),
+    rightBody: parts.slice(mid).join('\n'),
+    verdictText: String(f.triage_status || 'Open'),
+    verdictCls: f.triage_status === 'Remediated' ? 'pill-rem' : 'pill-warn'
+  };
+}
+
+function renderModalRoleDiff() {
+  const mount = document.getElementById('modal-diff-mount');
+  const tgt = document.getElementById('modal-diff-target');
+  document.getElementById('diff-mode-ab').classList.toggle('active', S.diffPairMode === 'ab');
+  document.getElementById('diff-mode-anon').classList.toggle('active', S.diffPairMode === 'anon');
+  if (!S.lastRoleDiff) {
+    mount.replaceChildren();
+    const emp = document.createElement('div');
+    emp.className = 'empty-state';
+    emp.textContent = 'Role-A va Role-B solishtiruvini ko‘rish uchun "Live Replay" yoki "Test BOLA" tugmasini bosing';
+    mount.appendChild(emp);
+    return;
+  }
+  tgt.textContent = `${S.lastRoleDiff.method || 'GET'} ${S.lastRoleDiff.url || '-'}`;
+  const spec = buildDiffSpecFromReport(S.lastRoleDiff, S.diffPairMode);
+  if (spec) renderSideBySideDiffDom(mount, spec);
+}
+
+function setDiffPairMode(mode) { S.diffPairMode = (mode === 'anon') ? 'anon' : 'ab'; renderModalRoleDiff(); }
+function openRoleDiffModal() {
+  const u = document.getElementById('rep-url').value.trim();
+  if (!S.lastRoleDiff && u) {
+    document.getElementById('modal-diff-target').textContent = `${document.getElementById('rep-method').value || 'GET'} ${u}`;
+  }
+  renderModalRoleDiff();
+  openModal('modal-role-diff');
+}
+function replayFromDiffModal() {
+  const u = (S.lastRoleDiff && S.lastRoleDiff.url) ? S.lastRoleDiff.url : document.getElementById('rep-url').value.trim();
+  const m = (S.lastRoleDiff && S.lastRoleDiff.method) ? S.lastRoleDiff.method : (document.getElementById('rep-method').value || 'GET');
+  if (!u) { showStudioToast('Avval Endpoint URL tanlang', 'warn'); return; }
+  showStudioToast(`Role-A vs Role-B tekshiruvi boshlandi: ${m} ${u}`, 'info');
+  ipc('verify_bola_live', {
+    method: m, url: u,
+    headers: document.getElementById('rep-headers').value,
+    body: document.getElementById('rep-body').value,
+    auth_a: document.getElementById('cfg-auth-a').value,
+    auth_b: document.getElementById('cfg-auth-b').value,
+    proxy: document.getElementById('cfg-proxy').value,
+    finding_id: (S.lastRoleDiff && S.lastRoleDiff.finding_id) ? S.lastRoleDiff.finding_id : 0
+  });
+}
+
+function reverifyCurrentFinding() {
+  if (!S.selectedFindId || S.reverifyingId) return;
+  S.reverifyingId = S.selectedFindId;
+  const btn = document.getElementById('btn-reverify-fix');
+  if (btn) btn.disabled = true;
+  showStudioToast(`Topilma #${S.selectedFindId} faqat-o'qish rejimida qayta tekshirilmoqda...`, 'info');
+  ipc('reverify_finding', {
+    finding_id: S.selectedFindId,
+    auth_a: document.getElementById('cfg-auth-a').value,
+    auth_b: document.getElementById('cfg-auth-b').value,
+    proxy: document.getElementById('cfg-proxy').value
+  });
+}
+
+function openFindingRoleDiff() {
+  const f = S.bundle ? (S.bundle.findings || []).find(x => x.id === S.selectedFindId) : null;
+  if (!f) return;
+  if (S.findingDiffs[f.id]) {
+    S.lastRoleDiff = S.findingDiffs[f.id];
+    renderModalRoleDiff();
+    openModal('modal-role-diff');
+    return;
+  }
+  const m = String(f.asset || '').match(/https?:\/\/[^\s)]+/);
+  const u = m ? m[0] : '';
+  if (u) {
+    const mv = String(f.title + ' ' + f.evidence).match(/\b(GET|POST|PUT|PATCH|DELETE)\b/);
+    const verb = mv ? mv[1] : 'GET';
+    S.lastRoleDiff = { finding_id: f.id, method: verb, url: u, role_a_status: 0, role_b_status: 0, anon_status: 0, role_a_body: 'Yuklanmoqda...', role_b_body: 'Yuklanmoqda...', anon_body: '' };
+    renderModalRoleDiff();
+    openModal('modal-role-diff');
+    ipc('verify_bola_live', {
+      method: verb, url: u, headers: '', body: '',
+      auth_a: document.getElementById('cfg-auth-a').value,
+      auth_b: document.getElementById('cfg-auth-b').value,
+      proxy: document.getElementById('cfg-proxy').value,
+      finding_id: f.id
+    });
+  } else {
+    const fb = extractEvidenceDiffFallback(f);
+    if (fb) {
+      S.lastRoleDiff = { finding_id: f.id, method: 'STATIC', url: f.asset || '-', left_label: fb.leftTitle, right_label: fb.rightTitle, role_a_body: fb.leftBody, role_b_body: fb.rightBody };
+      renderModalRoleDiff();
+      openModal('modal-role-diff');
+    } else {
+      showStudioToast('Ushbu topilma uchun avval "Verify Fix" tugmasini bosing', 'info');
+    }
+  }
 }
 
 function setVulnFilter(f, btn) {
@@ -882,27 +1237,48 @@ function renderVulns() {
   const q = document.getElementById('global-q').value.trim().toLowerCase();
   let rows = (b.findings||[]).slice().sort((a,b2) => (parseFloat(b2.cvss_score)||0) - (parseFloat(a.cvss_score)||0));
   rows = rows.filter(f => {
-    if (S.vulnFilter==='crit_high' && !['Critical','High'].includes(f.severity)) return false;
-    if (S.vulnFilter==='med_plus' && ['Low','Info'].includes(f.severity)) return false;
-    if (S.vulnFilter==='confirmed' && !isConfirmedFinding(f)) return false;
-    return !q || (f.severity+' '+f.title+' '+f.cwe+' '+f.asset+' '+f.evidence).toLowerCase().includes(q);
+    if (S.vulnFilter==='remediated') return f.triage_status === 'Remediated' && (!q || (f.severity+' '+f.title+' '+f.cwe+' '+f.asset+' '+f.evidence).toLowerCase().includes(q));
+    if (S.vulnFilter==='crit_high' && (!['Critical','High'].includes(f.severity) || f.triage_status==='Remediated' || f.triage_status==='False-Positive')) return false;
+    if (S.vulnFilter==='med_plus' && (['Low','Info'].includes(f.severity) || f.triage_status==='Remediated' || f.triage_status==='False-Positive')) return false;
+    if (S.vulnFilter==='confirmed' && (!isConfirmedFinding(f) || f.triage_status==='Remediated' || f.triage_status==='False-Positive')) return false;
+    return !q || (f.severity+' '+f.title+' '+f.cwe+' '+f.asset+' '+f.evidence+' '+(f.triage_status||'')).toLowerCase().includes(q);
   });
-  if (!S.selectedFindId && rows[0]) S.selectedFindId = rows[0].id;
-  wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:94px">Daraja</th><th style="width:58px">CVSS</th><th style="width:38%">Zaiflik Nomi</th><th style="width:28%">Nishon (Asset)</th><th>Holat</th></tr></thead><tbody>` +
-    rows.slice(0,500).map(f => `<tr class="${S.selectedFindId===f.id?'selected':''}" data-select-find="${parseInt(f.id,10)||0}"><td>${sevPill(f.severity)}</td><td class="mono" style="font-weight:700">${esc(f.cvss_score)}</td><td style="color:#fff;font-weight:500">${esc(f.title)}</td><td class="mono" style="color:var(--cyan)">${esc(f.asset)}</td><td><span class="pill ${f.triage_status==='Verified'?'pill-ok':f.triage_status==='False-Positive'?'pill-crit':'pill-muted'}">${esc(f.triage_status||'Open')}</span></td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Tanlangan filtrda zaifliklar topilmadi</div>';
+  S._filteredVulns = rows;
+  if ((!S.selectedFindId || !rows.some(r => r.id === S.selectedFindId)) && rows[0]) S.selectedFindId = rows[0].id;
+  wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:94px">Daraja</th><th style="width:58px">CVSS</th><th style="width:38%">Zaiflik Nomi</th><th style="width:27%">Nishon (Asset)</th><th>Holat</th></tr></thead><tbody>` +
+    rows.slice(0,500).map(f => `<tr class="${S.selectedFindId===f.id?'selected':''}" data-select-find="${parseInt(f.id,10)||0}"><td>${sevPill(f.severity)}</td><td class="mono" style="font-weight:700">${esc(f.cvss_score)}</td><td style="color:#fff;font-weight:500">${esc(f.title)}</td><td class="mono" style="color:var(--cyan)">${esc(f.asset)}</td><td>${triagePill(f.triage_status)}</td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Tanlangan filtrda zaifliklar topilmadi</div>';
   renderFindingDetail();
 }
 function renderFindingDetail() {
   const el = document.getElementById('vuln-insp-body'), b = S.bundle;
   const f = b ? (b.findings||[]).find(x => x.id === S.selectedFindId) : null;
   if (!f) { el.innerHTML = '<div class="empty-state">Tahlil va tuzatish patchini ko‘rish uchun topilmani tanlang</div>'; return; }
-  el.innerHTML = `<div class="insp-card"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${sevPill(f.severity)} <span class="pill pill-info">CVSS ${esc(f.cvss_score)}</span> <span class="pill pill-muted">${esc(f.cwe||'-')}</span> <span class="pill pill-muted">${esc(f.owasp||'-')}</span> <span class="pill pill-muted">${esc(f.agent||'-')}</span></div><div style="font-size:14px;font-weight:700;color:#fff;margin-top:4px">${esc(f.title)}</div><div class="mono" style="color:var(--cyan)">${esc(f.asset)}</div></div>` +
+  el.innerHTML = `<div class="insp-card"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${sevPill(f.severity)} ${triagePill(f.triage_status)} <span class="pill pill-info">CVSS ${esc(f.cvss_score)}</span> <span class="pill pill-muted">${esc(f.cwe||'-')}</span> <span class="pill pill-muted">${esc(f.owasp||'-')}</span> <span class="pill pill-muted">${esc(f.agent||'-')}</span></div><div style="font-size:14px;font-weight:700;color:#fff;margin-top:4px">${esc(f.title)}</div><div class="mono" style="color:var(--cyan)">${esc(f.asset)}</div></div>` +
     `<div class="insp-card"><div class="insp-sec-lbl">Texnik Dalil (Evidence)</div><pre class="code-box">${esc(f.evidence||'-')}</pre></div>` +
     (f.reproducer ? `<div class="insp-card"><div class="insp-sec-lbl">Xavfsiz Tekshiruv (Read-Only Reproducer)</div><pre class="code-box">${esc(f.reproducer)}</pre></div>` : '') +
     `<div class="insp-card"><div class="insp-sec-lbl">Tuzatish va Kod Patchi (${esc(f.compliance_line||'MITRE v15 & NIST CSF 2.0')})</div><div style="font-size:12px;color:var(--muted)">${esc(f.remediation||'-')}</div>${f.patch_snippet?`<pre class="code-box">${esc(f.patch_snippet)}</pre>`:''}</div>`;
+  const diffRep = S.findingDiffs[f.id];
+  const diffSpec = diffRep ? buildDiffSpecFromReport(diffRep, 'ab') : extractEvidenceDiffFallback(f);
+  if (diffSpec) {
+    const dCard = document.createElement('div');
+    dCard.className = 'insp-card';
+    const dLbl = document.createElement('div');
+    dLbl.className = 'insp-sec-lbl';
+    dLbl.textContent = 'Side-by-Side Role & Re-Verification Diff';
+    const dMount = document.createElement('div');
+    dMount.id = 'vuln-diff-mount';
+    dCard.append(dLbl, dMount);
+    el.insertBefore(dCard, el.children[1] || null);
+    renderSideBySideDiffDom(dMount, diffSpec);
+  }
 }
 function copyCurrentReproducer() { if (S.selectedFindId) ipc('copy_reproducer', { finding_id: S.selectedFindId }); }
-function setTriage(st) { if (S.selectedFindId) ipc('set_triage', { finding_id: S.selectedFindId, status: st }); }
+function setTriage(st) {
+  if (S.selectedFindId) {
+    ipc('set_triage', { finding_id: S.selectedFindId, status: st });
+    showStudioToast(`Topilma #${S.selectedFindId} holati "${st}" ga yangilandi`, st === 'Remediated' ? 'ok' : 'info');
+  }
+}
 function sendFindingToRepeater() {
   const f = S.bundle ? (S.bundle.findings||[]).find(x => x.id === S.selectedFindId) : null; if (!f) return;
   const m = String(f.asset||'').match(/https?:\/\/[^\s)]+/);
@@ -929,7 +1305,7 @@ function renderTopology() {
   const doms = (b.domains||[]).slice(0,36), finds = b.findings||[];
   const byIp = {}; doms.forEach(d => { const ip = d.ip || 'Unresolved'; (byIp[ip] = byIp[ip] || []).push(d.domain); });
   const ips = Object.keys(byIp).slice(0,12);
-  const critSet = new Set(finds.filter(f=>['Critical','High'].includes(f.severity)&&f.triage_status!=='False-Positive').map(f=>hostOfUrl(f.asset)||String(f.asset||'').toLowerCase()));
+  const critSet = new Set(finds.filter(f=>['Critical','High'].includes(f.severity)&&f.triage_status!=='False-Positive'&&f.triage_status!=='Remediated').map(f=>hostOfUrl(f.asset)||String(f.asset||'').toLowerCase()));
   const r1 = Math.min(w,h)*0.22, r2 = Math.min(w,h)*0.40;
   let g = `<g transform="translate(${S.panX},${S.panY}) scale(${S.zoom})">`;
   g += `<circle cx="${cx}" cy="${cy}" r="${r1}" fill="none" stroke="rgba(255,255,255,0.06)"/>`;
@@ -1001,6 +1377,20 @@ window.__spectreDispatch = function(ev, data) {
     S.proxyEntries = [data, ...(S.proxyEntries || [])].slice(0, 500);
     document.getElementById('proxy-cnt').textContent = S.proxyEntries.length;
     if (S.epTab === 'proxy') renderEndpoints();
+  } else if (ev === 'role_diff') {
+    S.lastRoleDiff = data || null;
+    if (data && data.finding_id) S.findingDiffs[data.finding_id] = data;
+    if (document.getElementById('modal-role-diff').classList.contains('open')) renderModalRoleDiff();
+    if (data && data.finding_id && data.finding_id === S.selectedFindId) renderFindingDetail();
+  } else if (ev === 'reverify_result') {
+    S.reverifyingId = 0;
+    const btn = document.getElementById('btn-reverify-fix');
+    if (btn) btn.disabled = false;
+    const st = String((data && data.triage_status) || '');
+    const knd = (data && data.unreachable) ? 'warn' : (st === 'Remediated' ? 'ok' : (data && data.ok ? 'warn' : 'err'));
+    showStudioToast((data && data.summary) ? data.summary : 'Qayta tekshiruv yakunlandi', knd);
+  } else if (ev === 'studio_toast') {
+    if (data && data.text) showStudioToast(data.text, data.kind || 'info');
   }
 };
 
@@ -1020,9 +1410,42 @@ document.addEventListener('click', e => {
   const tt = e.target.closest('[data-toggle-tool]');
   if (tt) { ipc('toggle_tool', { id: tt.getAttribute('data-toggle-tool') || '' }); return; }
 });
+function isTypingTarget(el) {
+  if (!el) return false;
+  const tag = (el.tagName || '').toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || !!el.isContentEditable;
+}
 document.addEventListener('keydown', e => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); document.getElementById('global-q').focus(); }
-  if (e.key === 'Escape') { closeModal('modal-new'); closeModal('modal-auth'); }
+  if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'f')) {
+    e.preventDefault();
+    const gq = document.getElementById('global-q');
+    gq.focus(); gq.select();
+    return;
+  }
+  if (e.key === 'Escape') {
+    closeModal('modal-new'); closeModal('modal-auth'); closeModal('modal-role-diff');
+    if (document.activeElement && document.activeElement.id === 'global-q') document.activeElement.blur();
+    return;
+  }
+  if (isTypingTarget(e.target) || document.querySelector('.modal-backdrop.open')) return;
+  if (e.key === '/') {
+    e.preventDefault();
+    const gq = document.getElementById('global-q');
+    gq.focus(); gq.select();
+    return;
+  }
+  if (document.getElementById('page-vulns').classList.contains('active') && (e.key === 'j' || e.key === 'k' || e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    const list = S._filteredVulns || [];
+    if (!list.length) return;
+    e.preventDefault();
+    const curIdx = Math.max(0, list.findIndex(x => x.id === S.selectedFindId));
+    const delta = (e.key === 'j' || e.key === 'ArrowDown') ? 1 : -1;
+    const nextIdx = Math.max(0, Math.min(list.length - 1, curIdx + delta));
+    S.selectedFindId = list[nextIdx].id;
+    renderVulns();
+    const selRow = document.querySelector('#vuln-table-wrap tr.selected');
+    if (selRow && selRow.scrollIntoView) selRow.scrollIntoView({ block: 'nearest' });
+  }
 });
 (function(){
   const wrap = document.getElementById('graph-canvas-wrap');

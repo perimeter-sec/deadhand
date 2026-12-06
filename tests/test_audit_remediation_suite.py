@@ -3427,6 +3427,189 @@ def test_op199_rust_20_format_lockfile_parser_and_supply_chain_parity() -> None:
         assert any("pom.xml" in t for t in titles), titles
 
 
+def test_op200_studio_reverify_fix_and_side_by_side_role_diff():
+    import http.server
+    import json
+    import socket
+    import threading
+    from agents import cli_orchestrator
+    from agents.triage_chain_agent import TriageAndChainSuperAgent
+    from core.compliance_exporter import build_compliance_matrix, build_sarif_report
+    import spectre_cli
+
+    srv_state = {"bola_patched": False, "cors_patched": False}
+
+    class _Op200Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, _fmt, *_args):
+            return
+
+        def do_GET(self):
+            if self.path.startswith("/api/v1/orders/101"):
+                auth = (self.headers.get("Authorization") or "").strip()
+                if auth == "Bearer role_a_tok":
+                    body = json.dumps({"order_id": 101, "owner_id": "alice@corp.uz", "tenant_id": "t-77", "amount": 9500}).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif auth == "Bearer role_b_tok":
+                    if not srv_state["bola_patched"]:
+                        body = json.dumps({"order_id": 101, "owner_id": "alice@corp.uz", "tenant_id": "t-77", "amount": 9500}).encode("utf-8")
+                        self.send_response(200)
+                    else:
+                        body = json.dumps({"error": "forbidden_not_owner"}).encode("utf-8")
+                        self.send_response(403)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    body = b'{"error":"unauthorized"}'
+                    self.send_response(401)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                return
+            if self.path.startswith("/api/v1/profile"):
+                orig = self.headers.get("Origin") or ""
+                body = b'{"status":"ok","service":"profile"}'
+                self.send_response(200)
+                if orig and not srv_state["cors_patched"]:
+                    self.send_header("Access-Control-Allow-Origin", orig)
+                    self.send_header("Access-Control-Allow-Credentials", "true")
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Op200Handler)
+    port = httpd.server_address[1]
+    th = threading.Thread(target=httpd.serve_forever, daemon=True)
+    th.start()
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s_closed:
+        s_closed.bind(("127.0.0.1", 0))
+        closed_port = s_closed.getsockname()[1]
+
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            tp = Path(td)
+            db_path = tp / "op200.db"
+            db = DatabaseManager(str(db_path))
+            pid = db.create_project("OP200_Studio", "127.0.0.1", "127.0.0.1", source_code_path=str(tp))
+
+            bola_url = f"http://127.0.0.1:{port}/api/v1/orders/101"
+            cors_url = f"http://127.0.0.1:{port}/api/v1/profile"
+            db.upsert_finding(
+                pid, "SPECTRE-Schema", "[CONFIRMED] HORIZONTAL_BOLA on GET /api/v1/orders/101",
+                "Broken Object / Function Level Authorization", "High", 8.6,
+                "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N", "CWE-639", "A01:2021",
+                bola_url, "Anon=401, UserB=200 accessed UserA object record",
+                "Missing owner check", "Enforce owner_id check", confidence="Confirmed-PoC (QoD: 95%)",
+            )
+            db.upsert_finding(
+                pid, "SPECTRE-Origin", f"[CONFIRMED] Arbitrary CORS Origin Reflection ({cors_url})",
+                "CORS Origin Reflection", "Critical", 8.8,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:L/A:N", "CWE-942", "A05:2021",
+                cors_url, "Reflected ACAO with ACAC: true",
+                "Wildcard reflection", "Allowlist origins", confidence="Confirmed-PoC (QoD: 96%)",
+            )
+            f_rows = db.get_project_bundle(pid)["findings"]
+            fid_bola = next(int(x["id"]) for x in f_rows if x["cwe"] == "CWE-639")
+            fid_cors = next(int(x["id"]) for x in f_rows if x["cwe"] == "CWE-942")
+
+            # 1) Vulnerable live replay -> stays Verified + returns structured RoleABody / RoleBBody / AnonBody
+            rv1 = cli_orchestrator.reverify_single_finding(
+                db, fid_bola, auth_a="Authorization: Bearer role_a_tok", auth_b="Authorization: Bearer role_b_tok"
+            )
+            assert rv1["ok"] is True and rv1["triage_status"] == "Verified", rv1
+            diff1 = rv1["diff"]
+            assert isinstance(diff1, dict) and diff1["role_a_status"] == 200 and diff1["role_b_status"] == 200 and diff1["anon_status"] == 401, diff1
+            assert "alice@corp.uz" in diff1["role_a_body"] and "alice@corp.uz" in diff1["role_b_body"], diff1
+
+            # 2) Fail-Closed Proxy & Unreachable Target Anti-False-Remediation Guards
+            rv_bad_px = cli_orchestrator.reverify_single_finding(
+                db, fid_bola, auth_a="Bearer role_a_tok", auth_b="Bearer role_b_tok", proxy_url="ftp://127.0.0.1:9999"
+            )
+            assert rv_bad_px["ok"] is False and rv_bad_px["unreachable"] is True and "[PROXY-FAIL-CLOSED]" in rv_bad_px["summary"], rv_bad_px
+            rv_dead_px = cli_orchestrator.reverify_single_finding(
+                db, fid_bola, auth_a="Bearer role_a_tok", auth_b="Bearer role_b_tok", proxy_url=f"http://127.0.0.1:{closed_port}"
+            )
+            assert rv_dead_px["ok"] is False and rv_dead_px["unreachable"] is True and db.get_finding_by_id(fid_bola)["triage_status"] == "Verified", rv_dead_px
+
+            db.upsert_finding(
+                pid, "SPECTRE-Origin", f"[CONFIRMED] Arbitrary CORS Origin Reflection (http://127.0.0.1:{closed_port}/dead)",
+                "CORS Origin Reflection", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N",
+                "CWE-942", "A05:2021", f"http://127.0.0.1:{closed_port}/dead", "Dead port test", "Test", "Test",
+                confidence="Confirmed-PoC (QoD: 95%)",
+            )
+            fid_dead = next(int(x["id"]) for x in db.get_project_bundle(pid)["findings"] if "/dead" in x["asset"])
+            rv_dead_t = cli_orchestrator.reverify_single_finding(db, fid_dead)
+            assert rv_dead_t["ok"] is False and rv_dead_t["unreachable"] is True and db.get_finding_by_id(fid_dead)["triage_status"] == "Verified", rv_dead_t
+            db.delete_finding_by_id(fid_dead)
+
+            # 3) Server patched -> both BOLA and CORS transition to Remediated cleanly
+            srv_state["bola_patched"] = True
+            srv_state["cors_patched"] = True
+            rv2 = cli_orchestrator.reverify_single_finding(
+                db, fid_bola, auth_a="Authorization: Bearer role_a_tok", auth_b="Authorization: Bearer role_b_tok"
+            )
+            assert rv2["ok"] is True and rv2["triage_status"] == "Remediated" and rv2["changed"] is True, rv2
+            assert rv2["diff"]["role_a_status"] == 200 and rv2["diff"]["role_b_status"] == 403, rv2["diff"]
+            rv2_again = cli_orchestrator.reverify_single_finding(
+                db, fid_bola, auth_a="Authorization: Bearer role_a_tok", auth_b="Authorization: Bearer role_b_tok"
+            )
+            assert rv2_again["triage_status"] == "Remediated" and db.get_finding_by_id(fid_bola)["evidence"].count("[RE-VERIFY ") == 1
+
+            rv_c2 = cli_orchestrator.reverify_single_finding(db, fid_cors)
+            assert rv_c2["ok"] is True and rv_c2["triage_status"] == "Remediated", rv_c2
+
+            # 4) Local SAST (.py AST + .js BASELINE_SINKS) & SCA (uv.lock 3-tuple) re-verification
+            py_f = tp / "orders_dao.py"
+            py_f.write_text("def get_u(cur, uid):\n    cur.execute(f\"SELECT * FROM users WHERE id = '{uid}'\")\n", encoding="utf-8")
+            js_f = tp / "widget.js"
+            js_f.write_text("const h = location.hash.slice(1);\ndocument.getElementById('box').innerHTML = h;\n", encoding="utf-8")
+            lk_f = tp / "uv.lock"
+            lk_f.write_text('version = 1\n[[package]]\nname = "pyyaml"\nversion = "5.3.1"\n', encoding="utf-8")
+
+            db.upsert_finding(pid, "SPECTRE-SAST", "Potential SQL Injection (AST Multi-Line Data-Flow)", "Injection (SAST)", "High", 8.6, "", "CWE-89", "A03:2021", f"{py_f}:2", "Line 2", "SQLi", "Param", confidence="Static-AST (QoD: 85%)")
+            db.upsert_finding(pid, "SPECTRE-SAST", "DOM-Based XSS Sink (innerHTML Assignment)", "DOM XSS (SAST)", "High", 7.4, "", "CWE-79", "A03:2021", f"{js_f}:2", "Line 2", "DOM", "textContent", confidence="Static-AST (QoD: 85%)")
+            db.upsert_finding(pid, "SPECTRE-SCA", "[CONFIRMED] Vulnerable PyPI Dependency pyyaml@5.3.1 (CVE-2020-14343)", "SCA", "Critical", 9.8, "", "CWE-1395", "A06:2021", str(lk_f), "pkg:pypi/pyyaml@5.3.1 | CVE-2020-14343", "Old PyYAML", "Upgrade", confidence="Confirmed-PoC (QoD: 95%)")
+            f_map = {x["cwe"]: int(x["id"]) for x in db.get_project_bundle(pid)["findings"] if x["cwe"] in ("CWE-89", "CWE-79", "CWE-1395")}
+
+            assert cli_orchestrator.reverify_single_finding(db, f_map["CWE-89"])["triage_status"] == "Verified"
+            assert cli_orchestrator.reverify_single_finding(db, f_map["CWE-79"])["triage_status"] == "Verified"
+            assert cli_orchestrator.reverify_single_finding(db, f_map["CWE-1395"])["triage_status"] == "Verified"
+
+            py_f.write_text("def get_u(cur, uid):\n    cur.execute(\"SELECT * FROM users WHERE id = ?\", (uid,))\n", encoding="utf-8")
+            js_f.write_text("const h = location.hash.slice(1);\ndocument.getElementById('box').textContent = h;\n", encoding="utf-8")
+            lk_f.write_text('version = 1\n[[package]]\nname = "pyyaml"\nversion = "6.0.2"\n', encoding="utf-8")
+
+            assert cli_orchestrator.reverify_single_finding(db, f_map["CWE-89"])["triage_status"] == "Remediated"
+            assert cli_orchestrator.reverify_single_finding(db, f_map["CWE-79"])["triage_status"] == "Remediated"
+            assert cli_orchestrator.reverify_single_finding(db, f_map["CWE-1395"])["triage_status"] == "Remediated"
+
+            # 5) Phase 3 Re-Triage, Rust Chainer, SARIF, Compliance Posture & CLI --fail-on preserve Remediated
+            db.retriage_and_clean_project(pid)
+            TriageAndChainSuperAgent(db, tp).run_triage_and_chaining(pid, lambda _m: None)
+            bnd_final = db.get_project_bundle(pid)
+            assert all(x["triage_status"] == "Remediated" for x in bnd_final["findings"]), bnd_final["findings"]
+            assert bnd_final["bug_chains"] == [], bnd_final["bug_chains"]
+            assert build_sarif_report(bnd_final)["runs"][0]["results"] == []
+            comp_f = build_compliance_matrix(bnd_final)
+            assert comp_f["posture_score"] == 100 and comp_f["remediated_findings_count"] == 5, comp_f
+            rc_cli = spectre_cli.main(["--db", str(db_path), "--reports-dir", str(tp), "--export-project", str(pid), "--fail-on", "medium"])
+            assert rc_cli == 0, rc_cli
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -3462,4 +3645,5 @@ if __name__ == "__main__":
     test_op195_6_live_telemetry_eight_remediations()
     test_op197b_enterprise_deep_profile_and_49_arsenal_wiring()
     test_op199_rust_20_format_lockfile_parser_and_supply_chain_parity()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_34_OF_34")
+    test_op200_studio_reverify_fix_and_side_by_side_role_diff()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_35_OF_35")

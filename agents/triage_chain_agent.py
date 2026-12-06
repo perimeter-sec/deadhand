@@ -113,7 +113,10 @@ class TriageAndChainSuperAgent:
         ports = bundle.get("ports", [])
         http_svcs = bundle.get("http_services", [])
         endpoints = bundle.get("endpoints", [])
-        findings = [f for f in bundle.get("findings", []) if f.get("triage_status") != "False-Positive" and f.get("severity") != "Info"]
+        findings = [
+            f for f in bundle.get("findings", [])
+            if f.get("triage_status") not in ("False-Positive", "Remediated") and f.get("severity") != "Info"
+        ]
         intel_entries = []
         seen_intel: set[str] = set()
         for lg in bundle.get("task_logs", []):

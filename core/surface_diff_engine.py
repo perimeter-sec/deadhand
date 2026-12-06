@@ -95,12 +95,16 @@ def compute_project_diff(base_bundle: dict[str, Any], curr_bundle: dict[str, Any
     b_finds = {
         _canon_finding_key(f): f
         for f in base_bundle.get("findings", [])
-        if f.get("triage_status") != "False-Positive" and str(f.get("severity") or "").strip().capitalize() != "Info" and _finding_qod(f) >= int(min_qod)
+        if f.get("triage_status") not in ("False-Positive", "Remediated")
+        and str(f.get("severity") or "").strip().capitalize() != "Info"
+        and _finding_qod(f) >= int(min_qod)
     }
     c_finds = {
         _canon_finding_key(f): f
         for f in curr_bundle.get("findings", [])
-        if f.get("triage_status") != "False-Positive" and str(f.get("severity") or "").strip().capitalize() != "Info" and _finding_qod(f) >= int(min_qod)
+        if f.get("triage_status") not in ("False-Positive", "Remediated")
+        and str(f.get("severity") or "").strip().capitalize() != "Info"
+        and _finding_qod(f) >= int(min_qod)
     }
 
     new_findings = [

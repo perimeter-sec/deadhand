@@ -261,7 +261,7 @@ def main(argv: list[str] | None = None) -> int:
             if any(
                 FIND_RANK.get(str(f.get("severity") or ""), 0) >= thresh
                 and _extract_qod_pct(str(f.get("confidence") or ""), str(f.get("title") or ""), f.get("qod_score")) >= int(args.min_qod)
-                for f in finds if f.get("triage_status") != "False-Positive"
+                for f in finds if f.get("triage_status") not in ("False-Positive", "Remediated")
             ):
                 return 2
         return 0
@@ -400,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
         if any(
             FIND_RANK.get(str(f.get("severity") or ""), 0) >= thresh
             and _extract_qod_pct(str(f.get("confidence") or ""), str(f.get("title") or ""), f.get("qod_score")) >= int(args.min_qod)
-            for f in finds if f.get("triage_status") != "False-Positive"
+            for f in finds if f.get("triage_status") not in ("False-Positive", "Remediated")
         ):
             return 2
     return 0

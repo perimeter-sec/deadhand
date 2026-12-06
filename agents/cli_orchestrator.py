@@ -373,6 +373,457 @@ def send_repeater_request(
         return f"[HTTP REPEATER ERROR] So'rov yuborishda xatolik: {e}"
 
 
+def _parse_role_auth_header(raw_auth: str) -> dict[str, str]:
+    s = (raw_auth or "").strip()
+    if not s:
+        return {}
+    if ":" in s:
+        k, v = s.split(":", 1)
+        return {k.strip(): v.strip()} if k.strip() else {}
+    if s.lower().startswith(("bearer ", "basic ")):
+        return {"Authorization": s}
+    return {"Cookie": s}
+
+
+def _reverify_local_file_finding(f_obj: dict, proj: dict) -> tuple[bool, str, str]:
+    cwe = str(f_obj.get("cwe") or "").strip().upper()
+    cur_st = str(f_obj.get("triage_status") or "Verified")
+    raw_asset = str(f_obj.get("asset") or "").strip().split()[0]
+    fp_str = raw_asset.rsplit(":", 1)[0] if (":" in raw_asset and raw_asset.rsplit(":", 1)[1].isdigit()) else raw_asset
+    p_loc = Path(fp_str)
+    if not p_loc.is_file() and proj.get("source_code_path"):
+        root_s = str(proj.get("source_code_path") or "").splitlines()[0].strip()
+        if root_s:
+            p_loc = Path(root_s) / fp_str
+    if not p_loc.is_file() or p_loc.is_symlink():
+        return False, cur_st, f"Local file not accessible ({fp_str}) — status unchanged"
+    src_txt = p_loc.read_text(encoding="utf-8", errors="ignore")
+    fname, ext = p_loc.name, p_loc.suffix.lower()
+    found_cwes: set[str] = set()
+    from core.native_bridge import fast_rust_sast_polyglot
+    from core import cicd_workflow_auditor as _cicd, iac_auditor as _iac, sast_ast_engine as _sast, sca_engine as _sca
+
+    for r_sc in _sca.audit_supply_chain_manifest_risks(fname, src_txt):
+        found_cwes.add(str(r_sc[3] if isinstance(r_sc, tuple) else r_sc.get("cwe", "")).upper())
+    deps = _sca.parse_manifest_dependencies(fname, src_txt)
+    if deps:
+        advs = _sca.match_dependencies_advisories(deps, allow_online_osv=False)
+        if advs:
+            f_cves = {m.upper() for m in re.findall(r"\b(?:CVE-\d{4}-\d{4,7}|GHSA-[A-Za-z0-9\-]{10,})\b", f"{f_obj.get('title', '')} {f_obj.get('evidence', '')}", re.I)}
+            adv_cves = {str(cv).upper() for ad in advs if isinstance(ad, dict) for cv in (ad.get("cves") or [])}
+            if not f_cves or (f_cves & adv_cves):
+                found_cwes.add("CWE-1395")
+                found_cwes.add("CWE-1104")
+    fl_low = fname.lower()
+    if fl_low.startswith("dockerfile") or ext == ".dockerfile":
+        found_cwes.update(str(x[3]).upper() for x in _iac.audit_dockerfile_text(src_txt))
+    elif ext in (".tf", ".hcl"):
+        found_cwes.update(str(x[3]).upper() for x in _iac.audit_terraform_hcl(src_txt))
+    elif ext in (".yml", ".yaml", ".json", ".toml", ".npmrc", ".pypirc"):
+        for fn_i in (_iac.audit_k8s_yaml, _iac.audit_compose_yaml, _cicd.audit_github_workflow_yaml):
+            found_cwes.update(str(x[3]).upper() for x in fn_i(src_txt))
+        found_cwes.update(str(x[3]).upper() for x in _iac.audit_helm_or_ansible_yaml(fname, src_txt))
+        found_cwes.update(str(x[3]).upper() for x in _cicd.audit_cicd_and_app_configs(fname, src_txt))
+    elif ext == ".conf":
+        found_cwes.update(str(x[3]).upper() for x in _iac.audit_nginx_conf_text(src_txt))
+    if ext == ".py":
+        ast_flows, safe_lns = _sast.analyze_python_ast_taint(src_txt)
+    elif ext in (".js", ".jsx", ".ts", ".tsx"):
+        ast_flows, safe_lns = _sast.analyze_js_ts_taint_flow(src_txt)
+    elif ext in (".go", ".java"):
+        ast_flows, safe_lns = _sast.analyze_go_java_taint_flow(src_txt, ext)
+    elif ext in (".php", ".cs"):
+        ast_flows, safe_lns = _sast.analyze_php_csharp_taint_flow(src_txt, ext)
+    else:
+        ast_flows, safe_lns = ([], set())
+    for h in ast_flows:
+        if isinstance(h, dict):
+            found_cwes.add(str(h.get("cwe") or "").upper())
+    base_sinks = fast_rust_sast_polyglot("BASELINE_SINKS", fname, src_txt)
+    for bh in (base_sinks if isinstance(base_sinks, list) else []):
+        if isinstance(bh, dict):
+            b_ln = int(bh.get("lineno") or 0)
+            b_tit = str(bh.get("title") or "")
+            if b_ln in safe_lns and ("SQL Injection" in b_tit or "DOM-Based XSS" in b_tit):
+                continue
+            found_cwes.add(str(bh.get("cwe") or "").upper())
+    for fn_s in (
+        lambda: _sast.analyze_fail_open_defaults(src_txt, ext),
+        lambda: _sast.analyze_sharp_edges_and_timing(fname, src_txt),
+        lambda: _sast.analyze_unauthenticated_entry_points(fname, src_txt),
+        lambda: _sast.analyze_toctou_race_patterns(fname, src_txt),
+    ):
+        for h in fn_s():
+            if isinstance(h, dict):
+                found_cwes.add(str(h.get("cwe") or "").upper())
+    if cwe and cwe in found_cwes:
+        return True, "Verified", f"Local static verifier: {cwe} still present in {fname}"
+    return True, "Remediated", f"Local static verifier: {cwe or 'issue'} resolved in {fname}"
+
+
+def _probe_single_http_live(
+    target_url: str,
+    in_hosts: list[str],
+    out_hosts: list[str],
+    px_u: str,
+    auth_map: dict[str, str],
+) -> tuple[int, dict, dict]:
+    from core.native_bridge import fast_go_probe_http_batch
+
+    pu = urllib.parse.urlparse(target_url)
+    sch = (pu.scheme or "http").lower()
+    host_only = (pu.hostname or "").lower()
+    eff_port = int(pu.port or (443 if sch == "https" else 80))
+    rep = fast_go_probe_http_batch(
+        {
+            "hosts": [{
+                "domain": host_only,
+                "is_hv": True,
+                "candidates": [{"scheme": sch, "url": target_url, "port": eff_port, "known_live": True}],
+            }],
+            "primary_host": host_only,
+            "in_scope_hosts": in_hosts,
+            "out_of_scope": out_hosts,
+            "vhost_ip_map": {},
+            "proxy_url": px_u,
+            "custom_headers": auth_map,
+            "concurrency": 2,
+            "timeout_ms": 3500,
+        },
+        timeout_s=10.0,
+    )
+    svcs = rep.get("services") or []
+    svc0 = svcs[0] if svcs and isinstance(svcs[0], dict) else {}
+    h_st = rep.get("host_statuses") or {}
+    ext_r = rep.get("external_redirects") or []
+    live_sc = int(svc0.get("status_code") or 0)
+    if live_sc <= 0 and isinstance(h_st, dict) and h_st:
+        live_sc = max(int(v or 0) for v in h_st.values())
+    if live_sc <= 0 and ext_r and isinstance(ext_r[0], dict):
+        live_sc = int(ext_r[0].get("status_code") or 302)
+    return live_sc, svc0, rep
+
+
+def _classify_web_posture_checks(cwe: str, title_l: str, cat_l: str, agent_s: str, target_url: str) -> list[str]:
+    if cwe == "CWE-942" or "cors" in title_l or "cors" in cat_l:
+        return ["cors"]
+    if agent_s == "SPECTRE-AI-Security" or any(
+        k in title_l for k in ("mcp", "ollama", "litellm", "mlflow", "ray ", "gradio", "qdrant", "chromadb", "weaviate", "triton", "vllm", "langserve", "comfyui")
+    ):
+        return ["ai_llm"]
+    if "oidc" in title_l or ".well-known" in target_url.lower():
+        return ["well_known"]
+    if "oauth" in title_l and "redirect" in title_l:
+        return ["oauth_redirects"]
+    if "http method" in title_l or "put/delete" in title_l or "trace " in title_l:
+        return ["http_methods"]
+    if cwe == "CWE-525" or any(
+        k in f"{title_l} {cat_l}" for k in ("cache key", "cache configuration", "graphql", "openapi", "subresource integrity", "server-timing", "websocket")
+    ):
+        return ["web_suite"]
+    if "cms" in cat_l or any(
+        k in title_l for k in ("wordpress", "drupal", "joomla", "actuator", "laravel", ".git", ".env", "phpinfo", "jenkins", "grafana", "prometheus", "keycloak", "harbor", "sonarqube")
+    ):
+        return ["cms"]
+    return []
+
+
+def _reverify_http_authz_or_bola(
+    f_obj: dict,
+    method: str,
+    target_url: str,
+    origin_url: str,
+    in_hosts: list[str],
+    out_hosts: list[str],
+    auth_a: str,
+    auth_b: str,
+    px_u: str,
+) -> tuple[bool, str, str, bool, dict | None]:
+    from core.native_bridge import fast_go_run_stateful_authz, fast_go_verify_bola_live
+
+    cwe = str(f_obj.get("cwe") or "").strip().upper()
+    cur_st = str(f_obj.get("triage_status") or "Verified")
+    title_l = str(f_obj.get("title") or "").lower()
+    evid_l = str(f_obj.get("evidence") or "").lower()
+    bola_rep = fast_go_verify_bola_live(
+        method, target_url, auth_a=auth_a, auth_b=auth_b, proxy_url=px_u, timeout_ms=4500
+    ) or {}
+    st_a = int(bola_rep.get("role_a_status") or 0)
+    st_b = int(bola_rep.get("role_b_status") or 0)
+    st_an = int(bola_rep.get("anon_status") or 0)
+    if st_a <= 0 and st_b <= 0 and st_an <= 0:
+        return False, cur_st, "Target/Proxy Unreachable — status unchanged", True, None
+    diff_obj = {
+        "finding_id": int(f_obj.get("id") or 0),
+        "method": str(bola_rep.get("method") or method),
+        "url": str(bola_rep.get("url") or target_url),
+        "role_a_status": st_a,
+        "role_a_body": str(bola_rep.get("role_a_body") or ""),
+        "role_b_status": st_b,
+        "role_b_body": str(bola_rep.get("role_b_body") or ""),
+        "anon_status": st_an,
+        "anon_body": str(bola_rep.get("anon_body") or ""),
+        "base_jitter": int(bola_rep.get("base_jitter") or 0),
+        "findings": list(bola_rep.get("findings") or []),
+    }
+    repro_hits = list(bola_rep.get("findings") or [])
+    is_rpc = any(k in f"{title_l} {evid_l} {target_url.lower()}" for k in ("next-action", "server action", "/trpc/", "trpc", "grpc-web", "cross-tenant"))
+    if is_rpc:
+        r_tags: list[str] = []
+        m_na = re.search(r"next-action:\s*([A-Za-z0-9_\-]{16,64})", str(f_obj.get("evidence") or ""), re.I)
+        if m_na:
+            r_tags.extend(["NEXT_SERVER_ACTION", f"next-action:{m_na.group(1)}"])
+        if "/trpc/" in target_url.lower() or "trpc" in title_l:
+            r_tags.append("TRPC_PROCEDURE")
+        if "grpc-web" in title_l:
+            r_tags.append("GRPC_WEB_ENDPOINT")
+        az_rep = fast_go_run_stateful_authz({
+            "vhost_ip_map": {},
+            "proxy_url": px_u,
+            "in_scope_hosts": in_hosts,
+            "out_of_scope": out_hosts,
+            "admin_auth": {},
+            "role_a_auth": _parse_role_auth_header(auth_a),
+            "role_b_auth": _parse_role_auth_header(auth_b),
+            "http_services": [origin_url],
+            "max_endpoints": 4,
+            "endpoints": [{"url": target_url, "method": method, "category": "API", "params": ["id"], "body_fields": [], "custom_headers": [], "risk_tags": r_tags}],
+        }, timeout_s=15.0)
+        for h_az in (az_rep.get("findings") or []):
+            if not cwe or str(h_az.get("cwe") or "").upper() == cwe:
+                repro_hits.append(h_az)
+    if repro_hits:
+        return True, "Verified", f"AuthZ/BOLA verifier: {cwe or 'issue'} still reproducible (Role-A={st_a}, Role-B={st_b}, Guest={st_an})", False, diff_obj
+    needs_b = cwe == "CWE-639" or any(k in f"{title_l} {evid_l}" for k in ("role-b", "userb", "cross-role", "horizontal_bola"))
+    if (cwe in ("CWE-639", "CWE-285", "CWE-863") or "bola" in title_l or "bfla" in title_l) and (not auth_a.strip() or (needs_b and not auth_b.strip())):
+        return False, cur_st, "Configure Role-A and Role-B credentials in Auth/Proxy to confirm BOLA remediation — status unchanged", False, diff_obj
+    if cwe in ("CWE-862", "CWE-306") and not auth_a.strip() and not is_rpc and st_an == 200 and len(diff_obj["anon_body"].strip()) > 2:
+        return True, "Verified", f"Unauthenticated access still returned HTTP 200 ({len(diff_obj['anon_body'])} B)", False, diff_obj
+    return True, "Remediated", f"AuthZ/BOLA isolation enforced (Role-A={st_a}, Role-B={st_b}, Guest={st_an})", False, diff_obj
+
+
+def _reverify_http_posture_or_dast(
+    f_obj: dict,
+    method: str,
+    target_url: str,
+    origin_url: str,
+    in_hosts: list[str],
+    out_hosts: list[str],
+    auth_a_map: dict[str, str],
+    px_u: str,
+) -> tuple[bool, str, str, bool, dict | None]:
+    from core.native_bridge import fast_go_run_active_dast, fast_go_run_web_posture_batch, fast_rust_audit_http_posture
+
+    cwe = str(f_obj.get("cwe") or "").strip().upper()
+    cur_st = str(f_obj.get("triage_status") or "Verified")
+    title = str(f_obj.get("title") or "")
+    title_l = title.lower()
+    cat_l = str(f_obj.get("category") or "").lower()
+    agent_s = str(f_obj.get("agent") or "")
+    evid = str(f_obj.get("evidence") or "")
+
+    live_sc, svc0, probe_rep = _probe_single_http_live(target_url, in_hosts, out_hosts, px_u, auth_a_map)
+    if live_sc <= 0:
+        return False, cur_st, "Target/Proxy Unreachable — status unchanged", True, None
+    hdrs_live = "\n".join(f"{k}: {v}" for k, v in sorted((svc0.get("headers") or {}).items()))
+    diff_hdr = {
+        "finding_id": int(f_obj.get("id") or 0),
+        "method": method,
+        "url": target_url,
+        "role_a_status": 200,
+        "role_a_body": re.sub(r"\s*\|\s*\[RE-VERIFY [^\]]*\].*$", "", evid).strip(),
+        "role_b_status": live_sc,
+        "role_b_body": f"HTTP {live_sc}\n{hdrs_live}".strip(),
+        "anon_status": live_sc,
+        "anon_body": str(svc0.get("body") or "")[:4096],
+        "left_label": "Prior Recorded Evidence",
+        "right_label": f"Live Re-Probe (HTTP {live_sc})",
+    }
+    checks = _classify_web_posture_checks(cwe, title_l, cat_l, agent_s, target_url)
+    if checks:
+        probe_u = target_url if checks == ["cors"] else origin_url
+        wp_rep = fast_go_run_web_posture_batch({
+            "targets": [{"url": probe_u, "skip_apex_dns": True, "endpoints": [target_url]}],
+            "checks": checks,
+            "in_scope_hosts": in_hosts,
+            "out_of_scope": out_hosts,
+            "vhost_ip_map": {},
+            "auth_headers": auth_a_map,
+            "proxy_url": px_u,
+            "timeout_ms": 3000,
+        }, timeout_s=14.0)
+        still_hit = any(not cwe or str(x.get("cwe") or "").upper() == cwe for x in (wp_rep.get("findings") or []))
+        st_out = "Verified" if still_hit else "Remediated"
+        msg = f"Web posture ({','.join(checks)}, HTTP {live_sc}): {cwe or 'issue'} {'still reproducible' if still_hit else 'resolved'}"
+        return True, st_out, msg, False, diff_hdr
+
+    if cwe in ("CWE-79", "CWE-89", "CWE-1336", "CWE-601", "CWE-93", "CWE-444", "CWE-22", "CWE-78", "CWE-918") or any(
+        k in title_l for k in ("xss", "sql injection", "ssti", "open redirect", "crlf", "desync", "smuggling")
+    ):
+        pu = urllib.parse.urlparse(target_url)
+        p_keys = list(urllib.parse.parse_qs(pu.query, keep_blank_values=True).keys())
+        for mp in re.findall(r"'([A-Za-z0-9_\-\[\]]{1,40})'", f"{title} {evid}"):
+            if mp not in p_keys:
+                p_keys.append(mp)
+        is_frm = cwe == "CWE-444" or "framing" in cat_l or "desync" in title_l
+        ep_in = [] if is_frm else [{
+            "url": target_url,
+            "method": method,
+            "category": "API" if "/api/" in target_url.lower() else "WEB",
+            "params": (p_keys or ["id"])[:6],
+            "body_fields": (p_keys or ["id"])[:6] if method in ("POST", "PUT", "PATCH") else [],
+            "custom_headers": [],
+            "risk_tags": [],
+        }]
+        rep_d = fast_go_run_active_dast({
+            "vhost_ip_map": {},
+            "proxy_url": px_u,
+            "in_scope_hosts": in_hosts,
+            "out_of_scope": out_hosts,
+            "auth_headers": auth_a_map,
+            "endpoints": ep_in,
+            "http_services": [origin_url] if is_frm else [],
+        }, timeout_s=16.0)
+        still_d = any(not cwe or str(x.get("cwe") or "").upper() == cwe for x in (rep_d.get("findings") or []))
+        st_out = "Verified" if still_d else "Remediated"
+        return True, st_out, f"Active DAST (HTTP {live_sc}): {cwe or 'issue'} {'still reproducible' if still_d else 'resolved'}", False, diff_hdr
+
+    svc_row = {
+        "url": str(svc0.get("url") or target_url),
+        "status_code": live_sc,
+        "title": str(svc0.get("title") or ""),
+        "server": str(svc0.get("server") or ""),
+        "headers_json": json.dumps(svc0.get("headers") or {}),
+        "security_headers_json": json.dumps(svc0.get("security_headers") or {}),
+        "cookies_json": json.dumps(svc0.get("cookies") or []),
+        "tls_json": json.dumps(svc0.get("tls_info") or {}),
+    }
+    mode_p = "TLS" if ("tls" in cat_l or "ssl" in cat_l or cwe in ("CWE-295", "CWE-326", "CWE-327")) else "HTTP"
+    post_res = fast_rust_audit_http_posture([svc_row], mode=mode_p)
+    still_p = any(not cwe or str(x.get("cwe") or "").upper() == cwe for x in (post_res.get("findings") or []))
+    if "private ip" in title_l and (probe_rep.get("private_ip_leaks") or []):
+        still_p = True
+    if not still_p and cwe in ("CWE-200", "CWE-538", "CWE-548", "CWE-284") and live_sc == 200 and not svc0.get("is_stub_or_redirect"):
+        still_p = True
+    st_out = "Verified" if still_p else "Remediated"
+    return True, st_out, f"HTTP posture verifier (HTTP {live_sc}): {cwe or 'issue'} {'still reproducible' if still_p else 'resolved'}", False, diff_hdr
+
+
+def reverify_single_finding(
+    db,
+    finding_id: int,
+    auth_a: str = "",
+    auth_b: str = "",
+    proxy_url: str = "",
+) -> dict:
+    from agents.recon_stage36_native import serialize_scope_lists
+    from core.http_engine import is_unsafe_redirect_target
+    from core.native_bridge import fast_go_probe_sockets, fast_go_probe_udp_sockets
+    from core.scope_guard import ScopeGuard
+
+    fid = int(finding_id or 0)
+    f_obj = db.get_finding_by_id(fid) if hasattr(db, "get_finding_by_id") else None
+    if not f_obj:
+        return {"ok": False, "finding_id": fid, "triage_status": "", "changed": False, "summary": "Finding not found", "unreachable": False, "diff": None}
+    pid = int(f_obj.get("project_id") or 0)
+    cur_st = str(f_obj.get("triage_status") or "Verified")
+    px_u = str(proxy_url or "").strip()
+    if px_u and not px_u.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+        return {
+            "ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False,
+            "summary": f"[PROXY-FAIL-CLOSED] Unsupported proxy scheme: {px_u}", "unreachable": True, "diff": None,
+        }
+    proj = db.get_project(pid) or {}
+    sc_g = ScopeGuard(str(proj.get("in_scope") or ""), str(proj.get("out_of_scope") or ""))
+    in_hosts, out_hosts = serialize_scope_lists(sc_g)
+
+    cwe = str(f_obj.get("cwe") or "").strip().upper()
+    title = str(f_obj.get("title") or "")
+    title_l = title.lower()
+    cat_l = str(f_obj.get("category") or "").lower()
+    agent_s = str(f_obj.get("agent") or "")
+    evid = str(f_obj.get("evidence") or "")
+    asset = str(f_obj.get("asset") or "").strip()
+
+    is_net_url = asset.lower().startswith(("http://", "https://", "ws://", "wss://"))
+    is_local_cls = not is_net_url and (
+        agent_s in ("SPECTRE-SAST", "SPECTRE-IaC", "SPECTRE-CICD", "SPECTRE-SCA")
+        or any(k in cat_l for k in ("sast", "iac", "ci/cd", "workflow", "dockerfile", "terraform", "kubernetes"))
+    )
+    if is_local_cls:
+        ok_loc, new_st, note = _reverify_local_file_finding(f_obj, proj)
+        if not ok_loc:
+            return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": note, "unreachable": True, "diff": None}
+        db.record_finding_reverification(fid, new_st, note)
+        return {"ok": True, "finding_id": fid, "triage_status": new_st, "changed": new_st != cur_st, "summary": note, "unreachable": False, "diff": None}
+
+    if px_u and not _verify_proxy_fail_closed(px_u):
+        return {
+            "ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False,
+            "summary": f"[PROXY-FAIL-CLOSED] Target/Proxy Unreachable ({px_u}) — status unchanged", "unreachable": True, "diff": None,
+        }
+
+    if not is_net_url and (agent_s == "SPECTRE-Socket-NVT" or re.match(r"^[A-Za-z0-9.\-\[\]:]+:\d+(?:/(?:tcp|udp))?(?:\s|$)", asset)):
+        hp_tok = asset.split()[0]
+        is_udp = hp_tok.lower().endswith("/udp")
+        hp_clean = re.sub(r"/(?:tcp|udp)$", "", hp_tok, flags=re.I)
+        if ":" in hp_clean:
+            h_part, p_part = hp_clean.rsplit(":", 1)
+            if p_part.isdigit():
+                port_n = int(p_part)
+                if sc_g.in_scope and not sc_g.is_in_scope(h_part)[0]:
+                    return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": f"[SCOPE-BLOCKED] {h_part} out of scope", "unreachable": False, "diff": None}
+                if is_unsafe_redirect_target(f"http://{h_part}:{port_n}/", sc_g, proxy_active=bool(px_u)):
+                    return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": f"[SSRF-BLOCKED] {h_part}:{port_n} blocked", "unreachable": False, "diff": None}
+                s_res = (
+                    fast_go_probe_udp_sockets(h_part, h_part, [(port_n, port_n)], timeout_ms=2000, proxy_url=px_u)
+                    if is_udp
+                    else fast_go_probe_sockets(h_part, h_part, [(port_n, port_n)], timeout_ms=2600, proxy_url=px_u)
+                )
+                if s_res is None:
+                    return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": "Target/Proxy Unreachable — status unchanged", "unreachable": True, "diff": None}
+                still_s = any(not cwe or str(x.get("cwe") or "").upper() == cwe for x in s_res)
+                new_st = "Verified" if still_s else "Remediated"
+                note = f"Socket NVT ({h_part}:{port_n}): {cwe or 'service exposure'} {'still reproducible' if still_s else 'resolved'}"
+                db.record_finding_reverification(fid, new_st, note)
+                return {"ok": True, "finding_id": fid, "triage_status": new_st, "changed": new_st != cur_st, "summary": note, "unreachable": False, "diff": None}
+
+    m_u = re.search(r"https?://[^\s)|\"'>]+", asset) or re.search(r"https?://[^\s)|\"'>]+", evid)
+    target_url = m_u.group(0) if m_u else (f"https://{asset.split()[0]}" if "." in asset else "")
+    if target_url.lower().startswith(("ws://", "wss://")):
+        target_url = ("https://" if target_url.lower().startswith("wss://") else "http://") + target_url.split("://", 1)[1]
+    if not target_url:
+        return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": "Unsupported asset format for live re-verification", "unreachable": False, "diff": None}
+    if sc_g.in_scope and not sc_g.is_in_scope(target_url)[0]:
+        return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": f"[SCOPE-BLOCKED] {target_url} out of scope", "unreachable": False, "diff": None}
+    if is_unsafe_redirect_target(target_url, sc_g, proxy_active=bool(px_u)):
+        return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": f"[SSRF-BLOCKED] {target_url} blocked", "unreachable": False, "diff": None}
+
+    m_verb = re.search(r"\b(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)\b", f"{title} {evid}")
+    method = m_verb.group(1).upper() if m_verb else "GET"
+    pu = urllib.parse.urlparse(target_url)
+    origin_url = f"{pu.scheme}://{pu.netloc}"
+    wp_checks = _classify_web_posture_checks(cwe, title_l, cat_l, agent_s, target_url)
+    is_authz_cls = not wp_checks and (
+        cwe in ("CWE-639", "CWE-285", "CWE-862", "CWE-863")
+        or (cwe == "CWE-306" and agent_s in ("SPECTRE-Schema", "SPECTRE-Web"))
+        or bool(re.search(r"\b(?:bola|idor|bfla)\b", f"{title_l} {cat_l}"))
+        or any(k in f"{title_l} {evid.lower()}" for k in ("server action", "trpc", "grpc-web", "cross-tenant", "horizontal_bola"))
+    )
+    if is_authz_cls:
+        ok_p, new_st, note, unr, diff_obj = _reverify_http_authz_or_bola(
+            f_obj, method, target_url, origin_url, in_hosts, out_hosts, auth_a, auth_b, px_u
+        )
+    else:
+        ok_p, new_st, note, unr, diff_obj = _reverify_http_posture_or_dast(
+            f_obj, method, target_url, origin_url, in_hosts, out_hosts, _parse_role_auth_header(auth_a), px_u
+        )
+    if not ok_p:
+        return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": note, "unreachable": unr, "diff": diff_obj}
+    db.record_finding_reverification(fid, new_st, note)
+    return {"ok": True, "finding_id": fid, "triage_status": new_st, "changed": new_st != cur_st, "summary": note, "unreachable": False, "diff": diff_obj}
+
+
 def generate_ai_tactical_analysis(db, project_id: int, selected_domain: str = "") -> str:
     b = db.get_project_bundle(project_id)
     domains = b.get("domains", [])
