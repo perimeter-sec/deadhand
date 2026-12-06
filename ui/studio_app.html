@@ -380,7 +380,7 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
             <div class="insp-body">
               <div style="display:flex;gap:6px;">
                 <select id="rep-method" class="select" style="width:92px;font-weight:700;">
-                  <option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option><option>PATCH</option><option>OPTIONS</option><option>HEAD</option>
+                  <option>GET</option><option>HEAD</option><option>OPTIONS</option><option>POST</option>
                 </select>
                 <input id="rep-url" class="input mono" style="flex:1;" placeholder="https://target.example/api/v1/item/1">
               </div>
@@ -961,12 +961,14 @@ function renderEndpoints() {
 function pickEndpoint(i) {
   const e = (S._filteredEps||[])[i]; if (!e) return;
   S.selectedEp = e;
-  document.getElementById('rep-method').value = e.method || 'GET';
+  const em = String(e.method || 'GET').toUpperCase();
+  document.getElementById('rep-method').value = ['GET', 'HEAD', 'OPTIONS', 'POST'].includes(em) ? em : 'GET';
   document.getElementById('rep-url').value = e.url || '';
 }
 function pickProxyEntry(i) {
   const p = (S._filteredProxy||[])[i]; if (!p) return;
-  if (p.method && p.method !== 'CONNECT') document.getElementById('rep-method').value = p.method;
+  const pm = String(p.method || 'GET').toUpperCase();
+  if (pm && pm !== 'CONNECT') document.getElementById('rep-method').value = ['GET', 'HEAD', 'OPTIONS', 'POST'].includes(pm) ? pm : 'GET';
   document.getElementById('rep-url').value = p.url || '';
   document.getElementById('rep-headers').value = p.req_headers || '';
   document.getElementById('rep-body').value = p.req_body || '';
@@ -982,12 +984,21 @@ function copySelectedCurl() {
 }
 function sendRepeater() {
   const url = document.getElementById('rep-url').value.trim(); if (!url) return;
-  document.getElementById('rep-out').textContent = `So'rov yuborilmoqda: ${document.getElementById('rep-method').value} ${url} ...`;
+  const m = String(document.getElementById('rep-method').value || 'GET').trim().toUpperCase();
+  const bodyVal = document.getElementById('rep-body').value;
+  const unsafePost = m === 'POST' && (bodyVal.length > 4096 || /\b(?:mutation|drop\s+table|truncate\s+table|delete\s+from|insert\s+into)\b|"method"\s*:\s*"(?:delete|remove|drop|destroy|create|update|write|exec|eval|reset|grant|revoke)/i.test(bodyVal));
+  if (!['GET', 'HEAD', 'OPTIONS', 'POST'].includes(m) || unsafePost) {
+    const msg = '[READ-ONLY-GUARD] Mutating HTTP verb or payload (' + m + ') blocked by SPECTRE defensive read-only policy.';
+    document.getElementById('rep-out').textContent = msg;
+    showStudioToast(msg, 'warn');
+    return;
+  }
+  document.getElementById('rep-out').textContent = `So'rov yuborilmoqda: ${m} ${url} ...`;
   ipc('send_repeater', {
-    method: document.getElementById('rep-method').value,
+    method: m,
     url,
     headers: document.getElementById('rep-headers').value,
-    body: document.getElementById('rep-body').value,
+    body: bodyVal,
     auth: document.getElementById('cfg-auth-a').value,
     proxy: document.getElementById('cfg-proxy').value
   });

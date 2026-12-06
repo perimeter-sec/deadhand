@@ -11,6 +11,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -19,10 +20,22 @@ import time
 from pathlib import Path
 from typing import Any
 
+from core.models import resolve_writable_runtime_dir
 from core.native_bridge import fast_fnv1a64_ci, fast_tech_fingerprint_mask, get_go_indexer_bin
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-INTEL_DIR = ROOT_DIR / "intel"
+
+
+def _resolve_intel_dir(root_dir: Path) -> Path:
+    base_intel = root_dir / "intel"
+    if (base_intel / "spectre_intel.db").is_file():
+        return base_intel
+    if os.access(root_dir, os.W_OK) and (not base_intel.exists() or os.access(base_intel, os.W_OK)):
+        return base_intel
+    return resolve_writable_runtime_dir(root_dir) / "intel"
+
+
+INTEL_DIR = _resolve_intel_dir(ROOT_DIR)
 INTEL_DB_PATH = INTEL_DIR / "spectre_intel.db"
 INTEL_WORDLISTS_DIR = INTEL_DIR / "wordlists"
 INTEL_NVT_PACK_PATH = INTEL_DIR / "cleanroom_kev_nvt_pack.json"
@@ -237,7 +250,11 @@ _RUST_STR_LIT_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
 
 
 def _extract_rust_str_field(rec_body: str, field_name: str) -> str:
-    m = re.search(rf'\b{re.escape(field_name)}:\s*(concat!\(.*?\)|"(?:\\.|[^"\\])*")', rec_body, re.S)
+    m = re.search(
+        rf'\b{re.escape(field_name)}:\s*(concat!\((?:\s*"(?:\\.|[^"\\])*"\s*,?)+\s*\)|"(?:\\.|[^"\\])*")',
+        rec_body,
+        re.S,
+    )
     if not m:
         return ""
     parts: list[str] = []

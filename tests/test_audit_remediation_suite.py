@@ -5175,6 +5175,369 @@ def test_op205b_wave2b_reverify_ci_cookbook_and_dag_regression() -> None:
             srv.server_close()
 
 
+def _enc_sqlite_varint_py(val: int) -> bytes:
+    if val < 0 or val > 0xFFFFFFFFFFFFFFFF:
+        raise ValueError("out of range")
+    if val <= 0x7F:
+        return bytes([val])
+    chunks: list[int] = []
+    for _ in range(8):
+        chunks.append(val & 0x7F)
+        val >>= 7
+        if val == 0:
+            break
+    chunks.reverse()
+    return bytes(((b | 0x80) if idx < len(chunks) - 1 else b) for idx, b in enumerate(chunks))
+
+
+def test_wave3_zero_defect_sqlite_btree_js_regex_socket_reverify_and_repeater() -> None:
+    import datetime
+    import http.server
+    import json
+    import socket
+    import socketserver
+    import ssl
+    import struct
+    import subprocess
+    import threading
+    import time
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    from agents import cli_orchestrator
+    from core.native_bridge import fast_go_probe_http_batch, get_go_indexer_bin
+    from core.sca_engine import extract_js_bundle_libraries
+    from core.threat_intel_pack import _load_cleanroom_rust_kev_shards, _resolve_intel_dir
+
+    # 1. Defect #1 & #5: Crafted rpmdb.sqlite with 0xfffffffffffffffe 9-byte varint + 1,000 dup cell offsets + cyclic overflow
+    gobin = get_go_indexer_bin()
+    assert gobin is not None
+    with tempfile.TemporaryDirectory() as td_sq:
+        lsc_dir = Path(td_sq) / "rootfs"
+        rpm_dir = lsc_dir / "usr" / "lib" / "sysimage" / "rpm"
+        rpm_dir.mkdir(parents=True, exist_ok=True)
+        sq_pf = rpm_dir / "rpmdb.sqlite"
+        page1 = bytearray(4096)
+        page1[0:16] = b"SQLite format 3\x00"
+        struct.pack_into(">H", page1, 16, 4096)
+        page1[18] = 1
+        page1[19] = 1
+        struct.pack_into(">I", page1, 28, 3)
+
+        # Bad schema cells with 9-byte varints 0xfffffffffffffffe & 0xfffffffffffffffc (int64 slice-overflow trap)
+        bad_hdr_body = bytes([23]) + b"\xff\xff\xff\xff\xff\xff\xff\xff\xfe" + bytes([15, 1, 0])
+        bad_rec = bytes([len(bad_hdr_body) + 1]) + bad_hdr_body + b"tableX\x02"
+        bad_cell = _enc_sqlite_varint_py(len(bad_rec)) + b"\x01" + bad_rec
+
+        ovf_hdr_body = bytes([23]) + b"\xff\xff\xff\xff\xff\xff\xff\xff\xfc" + bytes([15, 1, 0])
+        ovf_rec = bytes([len(ovf_hdr_body) + 1]) + ovf_hdr_body + b"tableY\x02"
+        ovf_cell = _enc_sqlite_varint_py(len(ovf_rec)) + b"\x03" + ovf_rec
+
+        # Valid schema cell pointing to rootpage=2
+        ok_hdr_body = bytes([23, 29, 29, 1, 0])
+        ok_rec = bytes([len(ok_hdr_body) + 1]) + ok_hdr_body + b"tablePackagesPackages\x02"
+        ok_cell = _enc_sqlite_varint_py(len(ok_rec)) + b"\x02" + ok_rec
+
+        c0_off, c1_off, c2_off = 3700, 3800, 3900
+        page1[c0_off : c0_off + len(ovf_cell)] = ovf_cell
+        page1[c1_off : c1_off + len(bad_cell)] = bad_cell
+        page1[c2_off : c2_off + len(ok_cell)] = ok_cell
+        page1[100] = 0x0D
+        struct.pack_into(">H", page1, 103, 3)
+        struct.pack_into(">H", page1, 105, c0_off)
+        struct.pack_into(">H", page1, 108, c0_off)
+        struct.pack_into(">H", page1, 110, c1_off)
+        struct.pack_into(">H", page1, 112, c2_off)
+
+        # Page 2: 0x0d leaf with 1,000 duplicate pointers to one overflow cell -> cyclic page 3 -> 3
+        page2 = bytearray(4096)
+        page2[0] = 0x0D
+        dup_cnt = 1000
+        struct.pack_into(">H", page2, 3, dup_cnt)
+        ov_cell_off = 2400
+        struct.pack_into(">H", page2, 5, ov_cell_off)
+        for ci in range(dup_cnt):
+            struct.pack_into(">H", page2, 8 + ci * 2, ov_cell_off)
+        usable = 4096
+        m_val = ((usable - 12) * 32 // 255) - 23
+        big_p = m_val + (usable - 4) * 200
+        vh = _enc_sqlite_varint_py(big_p) + b"\x01"
+        k_val = m_val
+        page2[ov_cell_off : ov_cell_off + len(vh)] = vh
+        struct.pack_into(">I", page2, ov_cell_off + len(vh) + k_val, 3)
+
+        page3 = bytearray(4096)
+        struct.pack_into(">I", page3, 0, 3)  # cyclic overflow pointer 3 -> 3
+        sq_pf.write_bytes(bytes(page1) + bytes(page2) + bytes(page3))
+
+        t0_sq = time.perf_counter()
+        pr_sq = subprocess.run([str(gobin), "-collect-local-lsc", str(lsc_dir)], capture_output=True, text=True, timeout=5)
+        dt_sq = time.perf_counter() - t0_sq
+        assert pr_sq.returncode == 0 and dt_sq < 0.5, (pr_sq.returncode, dt_sq, pr_sq.stderr)
+
+    # 2. Defect #2: DatabaseManager(":memory:") 6-thread write+read+retriage storm + disk reader handle tracking
+    db_m6 = DatabaseManager(":memory:")
+    pid_m6 = db_m6.create_project("Wave3Mem", "127.0.0.1", "127.0.0.1")
+    m6_errs: list[str] = []
+
+    def _m6_worker(tid: int) -> None:
+        for step in range(25):
+            try:
+                if tid % 2 == 0:
+                    db_m6.upsert_finding(
+                        pid_m6, "SPECTRE-Web", f"[CONFIRMED] Header Issue #{tid}-{step % 6}",
+                        "HTTP Posture", "Medium", 5.3, "", "CWE-693", "A05",
+                        f"http://127.0.0.1:8080/p/{tid}/{step % 6}", "ev", "rc", "rem",
+                    )
+                    if step % 5 == 0:
+                        db_m6.save_scan_checkpoint(pid_m6, "vuln", ["recon"])
+                    if step % 8 == 0:
+                        db_m6.retriage_and_clean_project(pid_m6)
+                else:
+                    bnd = db_m6.get_project_bundle(pid_m6)
+                    _ = len(bnd["findings"]), len(db_m6.get_projects()), db_m6.get_project(pid_m6)
+            except Exception as exc:
+                m6_errs.append(f"T{tid}:{exc!r}")
+
+    th_list = [threading.Thread(target=_m6_worker, args=(i,)) for i in range(6)]
+    for t in th_list:
+        t.start()
+    for t in th_list:
+        t.join(timeout=15.0)
+    assert not m6_errs, m6_errs
+    db_m6.close()
+
+    with tempfile.TemporaryDirectory() as td_db:
+        db_dsk = DatabaseManager(Path(td_db) / "track.db")
+        pid_dsk = db_dsk.create_project("DiskTrack", "127.0.0.1", "127.0.0.1")
+        r_th = threading.Thread(target=lambda: db_dsk.get_project_bundle(pid_dsk))
+        r_th.start()
+        r_th.join(timeout=5.0)
+        assert len(db_dsk._read_conns) >= 1
+        db_dsk.close()
+        assert len(db_dsk._read_conns) == 0
+
+    # 3. Defect #4: JS regex-literal & template ${...} lexing in extract_js_bundle_libraries
+    pad_512 = "var a=1;" * 80
+    js_rx1 = f"const r=/https?:\\/\\//g;{pad_512}/*! jQuery v2.1.4 | (c) JS Foundation */"
+    assert ("npm", "jquery", "2.1.4") in extract_js_bundle_libraries(js_rx1)
+    js_rx2 = 'const r=/"/g; /*! @license Lodash 4.17.15 */ const s="x";'
+    assert ("npm", "lodash", "4.17.15") in extract_js_bundle_libraries(js_rx2)
+    js_rx3 = 'const r=/"/g; const fake="/*! @license vue 2.6.14 */";'
+    assert extract_js_bundle_libraries(js_rx3) == []
+    js_tpl = 'const t = `${fn("`")} / ${1+1}`; /*! @license Lodash 4.17.15 */ const f = `/*! @license vue 2.6.14 */`;'
+    assert extract_js_bundle_libraries(js_tpl) == [("npm", "lodash", "4.17.15")]
+
+    # 4. Defect #8: Quote-aware concat!(...) Rust KEV shard parser & _resolve_intel_dir fallback
+    kev_rs, non_kev_rs = _load_cleanroom_rust_kev_shards()
+    all_rs = kev_rs + non_kev_rs
+    assert len(kev_rs) >= 1000
+    empty_or_cid = [x["cveID"] for x in all_rs if not x.get("shortDescription") or x["shortDescription"] == x["cveID"]]
+    assert not empty_or_cid, empty_or_cid[:10]
+    assert any("(DoS)" in x["shortDescription"] or "(RSH)" in x["shortDescription"] for x in all_rs)
+    with tempfile.TemporaryDirectory() as td_ro:
+        ro_root = Path(td_ro) / "opt_ro"
+        ro_root.mkdir(parents=True, exist_ok=True)
+        os.chmod(ro_root, 0o555)
+        try:
+            fb_intel = _resolve_intel_dir(ro_root)
+            assert fb_intel != ro_root / "intel" and fb_intel.name == "intel"
+        finally:
+            os.chmod(ro_root, 0o755)
+
+    # 5. Defects #3, #6, #7, #9: HTTP-on-socket Docker :2375 reverify, Repeater guards, ALPN h2 & HTTP->HTTPS 400 early return
+    docker_state = {"auth_required": False, "del_hits": 0, "seen_hosts": []}
+
+    class _DockerAndRepHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_DELETE(self):
+            docker_state["del_hits"] += 1
+            self.send_response(200)
+            self.end_headers()
+
+        def do_POST(self):
+            docker_state["del_hits"] += 1
+            self.send_response(200)
+            self.end_headers()
+
+        def do_GET(self):
+            docker_state["seen_hosts"].append(str(self.headers.get("Host") or ""))
+            if self.path == "/version":
+                if docker_state["auth_required"]:
+                    self.send_response(401)
+                    self.end_headers()
+                    self.wfile.write(b'{"message":"unauthorized"}')
+                    return
+                body = b'{"Version":"24.0.7","ApiVersion":"1.43","Os":"linux"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Api-Version", "1.43")
+                self.send_header("Ostype", "linux")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            body404 = b'{"message":"page not found"}'
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body404)))
+            self.end_headers()
+            self.wfile.write(body404)
+
+    class _ThrSrv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    dk_srv = _ThrSrv(("127.0.0.1", 0), _DockerAndRepHandler)
+    p_dk = dk_srv.server_address[1]
+    threading.Thread(target=dk_srv.serve_forever, daemon=True).start()
+
+    mtls_stop = threading.Event()
+    mtls_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    mtls_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    mtls_sock.bind(("127.0.0.1", 0))
+    mtls_sock.listen(8)
+    p_mtls = mtls_sock.getsockname()[1]
+
+    def _serve_http400_and_mtls() -> None:
+        while not mtls_stop.is_set():
+            try:
+                cs, _ = mtls_sock.accept()
+            except OSError:
+                break
+            try:
+                cs.settimeout(1.0)
+                peek = cs.recv(1, socket.MSG_PEEK)
+                if peek == b"\x16":
+                    cs.close()  # Simulate failed mTLS handshake
+                else:
+                    _ = cs.recv(1024)
+                    cs.sendall(
+                        b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                        b"<html><body>400 The plain HTTP request was sent to HTTPS port</body></html>"
+                    )
+                    cs.close()
+            except OSError:
+                cs.close()
+
+    threading.Thread(target=_serve_http400_and_mtls, daemon=True).start()
+    try:
+        db_dk = DatabaseManager(":memory:")
+        pid_dk = db_dk.create_project("Wave3Sock", "127.0.0.1", "127.0.0.1")
+        dk_asset = f"http://127.0.0.1:{p_dk}/version"
+        db_dk.upsert_finding(
+            pid_dk, "SPECTRE-Socket-NVT",
+            f"[CONFIRMED] Unauthenticated Docker Daemon API Exposure (127.0.0.1:{p_dk})",
+            "Container / Infrastructure Exposure", "Critical", 9.8, "", "CWE-306", "A05:2021",
+            dk_asset, "HTTP 200 /version", "Docker Engine open", "Enable mTLS",
+        )
+        fid_dk = db_dk.get_project_bundle(pid_dk)["findings"][0]["id"]
+        rv_open = cli_orchestrator.reverify_single_finding(db_dk, fid_dk)
+        assert rv_open["ok"] is True and rv_open["triage_status"] == "Verified", rv_open
+
+        docker_state["auth_required"] = True
+        rv_rem = cli_orchestrator.reverify_single_finding(db_dk, fid_dk)
+        assert rv_rem["ok"] is True and rv_rem["triage_status"] == "Remediated" and rv_rem["changed"] is True, rv_rem
+
+        # Repeater Law 28 verb/payload guard, empty-host proxy fail-closed, and vhost_ip_map via RateLimitedHttpEngine
+        sc_rep = ScopeGuard("127.0.0.1,vhost.corp.local", "")
+        out_del = cli_orchestrator.send_repeater_request("DELETE", dk_asset, scope=sc_rep)
+        assert "[READ-ONLY-GUARD]" in out_del and docker_state["del_hits"] == 0, out_del
+        out_mut = cli_orchestrator.send_repeater_request("POST", dk_asset, req_body='{"method":"delete"}', scope=sc_rep)
+        assert "[READ-ONLY-GUARD]" in out_mut and docker_state["del_hits"] == 0, out_mut
+        out_px = cli_orchestrator.send_repeater_request("GET", dk_asset, proxy_url="http://:8080", scope=sc_rep)
+        assert "[PROXY-FAIL-CLOSED]" in out_px, out_px
+        docker_state["auth_required"] = False
+        out_vh = cli_orchestrator.send_repeater_request(
+            "GET", f"http://vhost.corp.local:{p_dk}/version", scope=sc_rep, vhost_ip_map={"vhost.corp.local": "127.0.0.1"}
+        )
+        assert "200" in out_vh and any("vhost.corp.local" in h for h in docker_state["seen_hosts"]), out_vh
+
+        html_ui = (ROOT / "ui" / "studio_app.html").read_text(encoding="utf-8")
+        m_sel = re.search(r'<select id="rep-method"[^>]*>(.*?)</select>', html_ui, re.S)
+        assert m_sel and "DELETE" not in m_sel.group(1) and "PUT" not in m_sel.group(1), m_sel.group(1) if m_sel else ""
+
+        # Defect #9: Plain HTTP -> HTTPS 400 with failed mTLS appends 0 bogus 400 services and 0 clone_counts poison
+        pr_400 = fast_go_probe_http_batch({
+            "hosts": [{
+                "domain": "127.0.0.1", "ip": "127.0.0.1", "is_hv": True,
+                "candidates": [
+                    {"scheme": "http", "url": f"http://127.0.0.1:{p_mtls}", "port": p_mtls},
+                    {"scheme": "https", "url": f"https://127.0.0.1:{p_mtls}", "port": p_mtls},
+                ],
+            }],
+            "in_scope_hosts": ["127.0.0.1"],
+            "timeout_ms": 1200,
+        })
+        assert (pr_400.get("services") or []) == [], pr_400
+        assert not any("stub_code:400" in k for k in (pr_400.get("clone_counts") or {})), pr_400
+    finally:
+        mtls_stop.set()
+        mtls_sock.close()
+        dk_srv.shutdown()
+        dk_srv.server_close()
+
+    # Defect #7: buildNvtBatchHttpClientGo offers ALPN h2 and deterministic sorted SNI under per-conn VHostIPMap
+    with tempfile.TemporaryDirectory() as td_h2:
+        key = ec.generate_private_key(ec.SECP256R1())
+        now_u = datetime.datetime.now(datetime.timezone.utc)
+        subj = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "alpha.corp.local")])
+        cert = (
+            x509.CertificateBuilder().subject_name(subj).issuer_name(subj).public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now_u - datetime.timedelta(hours=1))
+            .not_valid_after(now_u + datetime.timedelta(hours=2))
+            .sign(key, hashes.SHA256())
+        )
+        cp_f, kp_f = Path(td_h2) / "c.pem", Path(td_h2) / "k.pem"
+        cp_f.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        kp_f.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
+        ctx_h2 = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx_h2.load_cert_chain(certfile=str(cp_f), keyfile=str(kp_f))
+        ctx_h2.set_alpn_protocols(["h2", "http/1.1"])
+        obs_sni: list[str] = []
+        obs_alpn: list[str] = []
+        ctx_h2.sni_callback = lambda _s, name, _c: obs_sni.append(str(name or ""))
+
+        h2_stop = threading.Event()
+        h2_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        h2_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        h2_sock.bind(("127.0.0.1", 0))
+        h2_sock.listen(8)
+        p_h2 = h2_sock.getsockname()[1]
+
+        def _serve_alpn_check() -> None:
+            while not h2_stop.is_set():
+                try:
+                    rc_s, _ = h2_sock.accept()
+                except OSError:
+                    break
+                try:
+                    rc_s.settimeout(1.5)
+                    with ctx_h2.wrap_socket(rc_s, server_side=True) as ts:
+                        obs_alpn.append(str(ts.selected_alpn_protocol() or ""))
+                except Exception:
+                    rc_s.close()
+
+        threading.Thread(target=_serve_alpn_check, daemon=True).start()
+        try:
+            nvt_in = json.dumps({
+                "targets": [{"url": f"https://127.0.0.1:{p_h2}"}, {"url": f"https://other.corp.local:{p_h2}"}],
+                "rules": [{"id": "R-H2", "title": "H2", "cvss": 5.0, "cwe": "CWE-200", "path": "/", "status": 200, "match_all": ["ok"]}],
+                "vhost_ip_map": {"zeta.corp.local": "127.0.0.1", "alpha.corp.local": "127.0.0.1"},
+                "in_scope_hosts": ["127.0.0.1", "alpha.corp.local", "zeta.corp.local", "other.corp.local"],
+                "timeout_ms": 800,
+            })
+            subprocess.run([str(gobin), "-run-nvt-batch", "-"], input=nvt_in, text=True, capture_output=True, timeout=8)
+            assert "alpha.corp.local" in obs_sni and "h2" in obs_alpn, (obs_sni, obs_alpn)
+        finally:
+            h2_stop.set()
+            h2_sock.close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -5218,4 +5581,5 @@ if __name__ == "__main__":
     test_op204_binary_jar_distroless_rpm_artifact_sca_and_monorepo_sast()
     test_op205a_wave2a_native_kernel_hardening_regression()
     test_op205b_wave2b_reverify_ci_cookbook_and_dag_regression()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_42_OF_42")
+    test_wave3_zero_defect_sqlite_btree_js_regex_socket_reverify_and_repeater()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_43_OF_43")

@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::rust_sast_lexer_engine::{strip_comments_for_lang, SourceLang};
+use super::rust_sast_lexer_engine::{can_start_js_regex, strip_comments_for_lang, SourceLang};
 
 pub struct SastFinding {
     pub lineno: usize,
@@ -2833,6 +2833,29 @@ fn scan_js_banner_block(
     }
 }
 
+fn consume_js_banner_tpl_segment(
+    src: &[u8],
+    mut i: usize,
+    tpl_brace_stack: &mut Vec<usize>,
+) -> (usize, bool) {
+    let n = src.len();
+    while i < n {
+        if src[i] == b'\\' {
+            i = (i + 2).min(n);
+            continue;
+        }
+        if src[i] == b'$' && i + 1 < n && src[i + 1] == b'{' {
+            tpl_brace_stack.push(0);
+            return (i + 2, true);
+        }
+        if src[i] == b'`' {
+            return (i + 1, false);
+        }
+        i += 1;
+    }
+    (i, false)
+}
+
 pub fn extract_js_bundle_banners_json(js_text: &str) -> String {
     let bytes = js_text.as_bytes();
     let n = bytes.len().min(4_194_304);
@@ -2840,6 +2863,9 @@ pub fn extract_js_bundle_banners_json(js_text: &str) -> String {
     let mut found: Vec<(&'static str, String)> = Vec::new();
     let mut seen: HashSet<(&'static str, String)> = HashSet::new();
     let mut saw_code_token = false;
+    let mut prev_non_ws: u8 = 0;
+    let mut last_ident: Vec<u8> = Vec::with_capacity(16);
+    let mut tpl_brace_stack: Vec<usize> = Vec::new();
     let mut i = 0usize;
     if n >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF {
         i = 3;
@@ -2853,23 +2879,6 @@ pub fn extract_js_bundle_banners_json(js_text: &str) -> String {
         let ch = src[i];
         if ch.is_ascii_whitespace() {
             i += 1;
-            continue;
-        }
-        if matches!(ch, b'\'' | b'"' | b'`') {
-            saw_code_token = true;
-            let q = ch;
-            i += 1;
-            while i < n {
-                if src[i] == b'\\' {
-                    i = (i + 2).min(n);
-                    continue;
-                }
-                if src[i] == q {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
             continue;
         }
         if i + 1 < n && ch == b'/' && src[i + 1] == b'*' {
@@ -2905,7 +2914,115 @@ pub fn extract_js_bundle_banners_json(js_text: &str) -> String {
             i = if k < n { k + 1 } else { n };
             continue;
         }
+        if matches!(ch, b'\'' | b'"') {
+            saw_code_token = true;
+            let q = ch;
+            i += 1;
+            while i < n {
+                if src[i] == b'\\' {
+                    if i + 1 < n && src[i + 1] == b'\r' && i + 2 < n && src[i + 2] == b'\n' {
+                        i += 3;
+                    } else {
+                        i = (i + 2).min(n);
+                    }
+                    continue;
+                }
+                if src[i] == b'\n' {
+                    break;
+                }
+                if src[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            prev_non_ws = q;
+            last_ident.clear();
+            continue;
+        }
+        if ch == b'`' {
+            saw_code_token = true;
+            let (nxt, entered_expr) = consume_js_banner_tpl_segment(src, i + 1, &mut tpl_brace_stack);
+            i = nxt;
+            prev_non_ws = if entered_expr { b'{' } else { b'`' };
+            last_ident.clear();
+            continue;
+        }
+        if ch == b'{' && !tpl_brace_stack.is_empty() {
+            if let Some(top) = tpl_brace_stack.last_mut() {
+                *top = top.saturating_add(1);
+            }
+            saw_code_token = true;
+            prev_non_ws = b'{';
+            last_ident.clear();
+            i += 1;
+            continue;
+        }
+        if ch == b'}' && !tpl_brace_stack.is_empty() {
+            saw_code_token = true;
+            let resume_tpl = match tpl_brace_stack.last_mut() {
+                Some(top) if *top == 0 => true,
+                Some(top) => {
+                    *top -= 1;
+                    false
+                }
+                None => false,
+            };
+            if resume_tpl {
+                let _ = tpl_brace_stack.pop();
+                let (nxt, entered_expr) = consume_js_banner_tpl_segment(src, i + 1, &mut tpl_brace_stack);
+                i = nxt;
+                prev_non_ws = if entered_expr { b'{' } else { b'`' };
+                last_ident.clear();
+                continue;
+            }
+            prev_non_ws = b'}';
+            last_ident.clear();
+            i += 1;
+            continue;
+        }
+        if ch == b'/' && can_start_js_regex(prev_non_ws, &last_ident) {
+            saw_code_token = true;
+            i += 1;
+            let mut in_class = false;
+            while i < n && src[i] != b'\n' && src[i] != b'\r' {
+                if src[i] == b'\\' {
+                    i = (i + 2).min(n);
+                    continue;
+                }
+                if src[i] == b'[' {
+                    in_class = true;
+                } else if src[i] == b']' {
+                    in_class = false;
+                } else if src[i] == b'/' && !in_class {
+                    i += 1;
+                    while i < n && src[i].is_ascii_alphabetic() {
+                        i += 1;
+                    }
+                    break;
+                }
+                i += 1;
+            }
+            prev_non_ws = b'/';
+            last_ident.clear();
+            continue;
+        }
+        if ch.is_ascii_alphabetic() || ch == b'_' || ch == b'$' {
+            saw_code_token = true;
+            let was_dot = prev_non_ws == b'.';
+            last_ident.clear();
+            while i < n && (src[i].is_ascii_alphanumeric() || src[i] == b'_' || src[i] == b'$') {
+                if !was_dot && last_ident.len() < 16 {
+                    last_ident.push(src[i]);
+                }
+                prev_non_ws = src[i];
+                i += 1;
+            }
+            continue;
+        }
         saw_code_token = true;
+        prev_non_ws = ch;
+        last_ident.clear();
         i += 1;
     }
     let mut out = String::from("[");

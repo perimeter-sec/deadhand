@@ -299,9 +299,26 @@ def send_repeater_request(
     req_body: str = "",
     scope=None,
     verify_tls: bool = True,
+    vhost_ip_map: dict[str, str] | None = None,
 ) -> str:
-    from core.http_engine import is_unsafe_redirect_target
+    import ipaddress
+    import threading
+    from agents.recon_agent import (
+        _ACTIVE_VHOST_SCOPE,
+        _SCOPED_VHOST_MAPS,
+        _VHOST_MAP_LOCK,
+        _lookup_scoped_vhost_ip,
+        set_virtual_host_scope,
+    )
+    from core.http_engine import RateLimitedHttpEngine, is_unsafe_redirect_target
+    from core.nvt_declarative_engine import _is_safe_readonly_step_py
     from core.scope_guard import ScopeGuard
+
+    m_up = (method or "GET").strip().upper()
+    if m_up not in ("GET", "HEAD", "OPTIONS", "POST") or (
+        m_up == "POST" and req_body and not _is_safe_readonly_step_py("POST", "/", req_body)
+    ):
+        return f"[READ-ONLY-GUARD] Mutating HTTP verb or payload ({m_up}) blocked by SPECTRE defensive read-only policy."
 
     clean_url = (url or "").strip()
     host = ScopeGuard.extract_host(clean_url)
@@ -309,14 +326,52 @@ def send_repeater_request(
         return "[HTTP REPEATER BLOCKED] Noto'g'ri yoki xavfsizlik talablariga zid URL manzili."
     if scope is not None and scope.in_scope and not scope.is_in_scope(clean_url)[0]:
         return f"[HTTP REPEATER SCOPE BLOCK] '{host}' joriy loyiha In-Scope ro'yxatiga kirmaydi."
-    if is_unsafe_redirect_target(clean_url, scope, proxy_active=bool((proxy_url or "").strip())):
+
+    px_u = (proxy_url or "").strip()
+    if px_u:
+        px_p = urllib.parse.urlparse(px_u)
+        if (px_p.scheme or "").lower() not in ("http", "https", "socks5", "socks5h") or not (px_p.hostname or "").strip():
+            return f"[PROXY-FAIL-CLOSED] Noto'g'ri proksi manzili: {px_u}"
+        if not _verify_proxy_fail_closed(px_u):
+            return f"[PROXY-FAIL-CLOSED] Proksi ulanib bo'lmadi: {px_u}"
+
+    eff_scope = scope if scope is not None else ScopeGuard("", "")
+    host_l = host.lower().strip("[]")
+    mapped_ip = ""
+    if vhost_ip_map:
+        mapped_ip = str(vhost_ip_map.get(host_l) or vhost_ip_map.get(host) or "").strip().strip("[]")
+    if not mapped_ip:
+        mapped_ip = _lookup_scoped_vhost_ip(host_l)
+    is_ip_lit = True
+    try:
+        ipaddress.ip_address(host_l)
+    except ValueError:
+        is_ip_lit = False
+
+    pinned_ip = ""
+    if not px_u and not is_ip_lit and mapped_ip:
+        try:
+            eff_scope._resolved_ip_cache[host_l] = [ipaddress.ip_address(mapped_ip)]
+            pinned_ip = mapped_ip
+        except ValueError:
+            return f"[HTTP REPEATER BLOCKED] Noto'g'ri vhost IP xaritasi: {mapped_ip}"
+
+    if is_unsafe_redirect_target(clean_url, eff_scope, proxy_active=bool(px_u)):
         return f"[HTTP REPEATER BLOCKED] Ichki/loopback/metadata manziliga ({host}) ruxsatsiz ulanish bloklandi."
 
-    headers = {"User-Agent": "SPECTRE-Studio-Repeater/9.5", "Accept": "*/*"}
+    if not px_u and not is_ip_lit and not pinned_ip:
+        res_ips = eff_scope._resolved_ip_cache.get(host_l) or eff_scope._resolve_host_ips(host_l)
+        if not res_ips:
+            return f"[HTTP REPEATER ERROR] DNS aniqlanmadi: {host}"
+        pinned_ip = str(res_ips[0])
+
+    headers = {"User-Agent": "SPECTRE-Studio-Repeater/10.1", "Accept": "*/*"}
     if auth_header.strip():
         if ":" in auth_header:
             k, v = auth_header.split(":", 1)
             headers[k.strip()] = v.strip()
+        elif auth_header.strip().lower().startswith(("bearer ", "basic ")):
+            headers["Authorization"] = auth_header.strip()
         else:
             headers["Cookie"] = auth_header.strip()
 
@@ -325,35 +380,37 @@ def send_repeater_request(
             hk, hv = line.split(":", 1)
             headers[hk.strip()] = hv.strip()
 
-    body_data = req_body.encode("utf-8") if req_body and method.upper() in ("POST", "PUT", "PATCH", "DELETE") else None
+    body_data = req_body.encode("utf-8") if req_body and m_up == "POST" else None
     if body_data and "Content-Type" not in headers and req_body.lstrip().startswith(("{", "[")):
         headers["Content-Type"] = "application/json"
 
-    proxies = {"http": proxy_url.strip(), "https": proxy_url.strip()} if proxy_url.strip() else None
+    sess = requests.Session()
+    if px_u:
+        sess.proxies.update({"http": px_u, "https": px_u})
+    eng = RateLimitedHttpEngine(
+        session=sess,
+        scope=(scope if (scope is not None and scope.in_scope) else None),
+        max_response_bytes=262144,
+    )
+    rep_scope_id = f"repeater_{threading.get_ident()}_{time.monotonic_ns()}"
+    tok = None
     try:
+        if pinned_ip:
+            with _VHOST_MAP_LOCK:
+                _SCOPED_VHOST_MAPS[rep_scope_id] = {host_l: pinned_ip}
+            tok = set_virtual_host_scope(rep_scope_id)
         t0 = datetime.datetime.now()
-        r = requests.request(
-            method.upper(),
+        r = eng.request(
+            m_up,
             clean_url,
             headers=headers,
             data=body_data,
-            proxies=proxies,
-            timeout=10,
+            timeout=(4.0, 8.0),
             verify=verify_tls,
             allow_redirects=False,
-            stream=True,
+            max_bytes=262144,
         )
-        buf_rep = bytearray()
-        try:
-            for chunk in r.iter_content(chunk_size=16384):
-                if not chunk:
-                    break
-                buf_rep.extend(chunk)
-                if len(buf_rep) >= 262144:
-                    break
-        finally:
-            r.close()
-        body_bytes = bytes(buf_rep[:262144])
+        body_bytes = bytes(r.content or b"")[:262144]
         elapsed_ms = int((datetime.datetime.now() - t0).total_seconds() * 1000)
         hdr_lines = "\n".join(f"{k}: {v}" for k, v in r.headers.items())
         body_text = body_bytes.decode("utf-8", errors="ignore")
@@ -363,7 +420,7 @@ def send_repeater_request(
             pass
         return (
             f"--- SPECTRE INTERACTIVE REPEATER ({elapsed_ms} ms) ---\n"
-            f"> REQUEST: {method.upper()} {clean_url}\n"
+            f"> REQUEST: {m_up} {clean_url}\n"
             f"< STATUS : HTTP/1.1 {r.status_code} {r.reason}\n"
             f"{hdr_lines}\n\n"
             f"--- RESPONSE BODY ({len(body_bytes)} bytes) ---\n"
@@ -371,6 +428,13 @@ def send_repeater_request(
         )
     except Exception as e:
         return f"[HTTP REPEATER ERROR] So'rov yuborishda xatolik: {e}"
+    finally:
+        if tok is not None:
+            _ACTIVE_VHOST_SCOPE.reset(tok)
+        if pinned_ip:
+            with _VHOST_MAP_LOCK:
+                _SCOPED_VHOST_MAPS.pop(rep_scope_id, None)
+        sess.close()
 
 
 def _parse_role_auth_header(raw_auth: str) -> dict[str, str]:
@@ -870,11 +934,13 @@ def reverify_single_finding(
     pid = int(f_obj.get("project_id") or 0)
     cur_st = str(f_obj.get("triage_status") or "Verified")
     px_u = str(proxy_url or "").strip()
-    if px_u and not px_u.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
-        return {
-            "ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False,
-            "summary": f"[PROXY-FAIL-CLOSED] Unsupported proxy scheme: {px_u}", "unreachable": True, "diff": None,
-        }
+    if px_u:
+        px_p_rv = urllib.parse.urlparse(px_u)
+        if (px_p_rv.scheme or "").lower() not in ("http", "https", "socks5", "socks5h") or not (px_p_rv.hostname or "").strip():
+            return {
+                "ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False,
+                "summary": f"[PROXY-FAIL-CLOSED] Unsupported proxy scheme: {px_u}", "unreachable": True, "diff": None,
+            }
     proj = db.get_project(pid) or {}
     sc_g = ScopeGuard(str(proj.get("in_scope") or ""), str(proj.get("out_of_scope") or ""))
     in_hosts, out_hosts = serialize_scope_lists(sc_g)
@@ -912,36 +978,64 @@ def reverify_single_finding(
             "summary": f"[PROXY-FAIL-CLOSED] Target/Proxy Unreachable ({px_u}) — status unchanged", "unreachable": True, "diff": None,
         }
 
-    if not is_net_url and (agent_s == "SPECTRE-Socket-NVT" or re.match(r"^[A-Za-z0-9.\-\[\]:]+:\d+(?:/(?:tcp|udp))?(?:\s|$)", asset)):
-        hp_tok = asset.split()[0]
-        is_udp = hp_tok.lower().endswith("/udp")
-        if is_udp and px_u:
-            return {
-                "ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False,
-                "summary": "[OPSEC-Proxy] UDP re-verification requires direct transport — status unchanged",
-                "unreachable": False, "diff": None,
-            }
-        hp_clean = re.sub(r"/(?:tcp|udp)$", "", hp_tok, flags=re.I)
-        if ":" in hp_clean:
-            h_part, p_part = hp_clean.rsplit(":", 1)
-            if p_part.isdigit():
-                port_n = int(p_part)
-                if sc_g.in_scope and not sc_g.is_in_scope(h_part)[0]:
-                    return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": f"[SCOPE-BLOCKED] {h_part} out of scope", "unreachable": False, "diff": None}
-                if is_unsafe_redirect_target(f"http://{h_part}:{port_n}/", sc_g, proxy_active=bool(px_u)):
-                    return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": f"[SSRF-BLOCKED] {h_part}:{port_n} blocked", "unreachable": False, "diff": None}
-                s_res = (
-                    fast_go_probe_udp_sockets(h_part, h_part, [(port_n, port_n)], timeout_ms=2000, proxy_url=px_u)
-                    if is_udp
-                    else fast_go_probe_sockets(h_part, h_part, [(port_n, port_n)], timeout_ms=2600, proxy_url=px_u, out_of_scope=out_hosts)
-                )
-                if s_res is None:
-                    return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": "Target/Proxy Unreachable — status unchanged", "unreachable": True, "diff": None}
-                still_s = any(not cwe or str(x.get("cwe") or "").upper() == cwe for x in s_res)
-                new_st = "Verified" if still_s else "Remediated"
-                note = f"Socket NVT ({h_part}:{port_n}): {cwe or 'service exposure'} {'still reproducible' if still_s else 'resolved'}"
-                db.record_finding_reverification(fid, new_st, note)
-                return {"ok": True, "finding_id": fid, "triage_status": new_st, "changed": new_st != cur_st, "summary": note, "unreachable": False, "diff": None}
+    if agent_s == "SPECTRE-Socket-NVT" or (
+        not is_net_url and re.match(r"^[A-Za-z0-9.\-\[\]:]+:\d+(?:/(?:tcp|udp))?(?:\s|$)", asset)
+    ):
+        raw_hp = asset.split()[0]
+        is_udp = False
+        h_part = ""
+        port_n = 0
+        check_url = ""
+        if raw_hp.lower().startswith(("http://", "https://", "ws://", "wss://")):
+            pu_s = urllib.parse.urlparse(raw_hp)
+            h_part = (pu_s.hostname or "").strip()
+            sch_s = (pu_s.scheme or "http").lower()
+            is_tls_sch = sch_s in ("https", "wss")
+            try:
+                port_n = int(pu_s.port or (443 if is_tls_sch else 80))
+            except ValueError:
+                port_n = 0
+            check_url = ("https://" if is_tls_sch else "http://") + raw_hp.split("://", 1)[1]
+        else:
+            is_udp = raw_hp.lower().endswith("/udp")
+            if is_udp and px_u:
+                return {
+                    "ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False,
+                    "summary": "[OPSEC-Proxy] UDP re-verification requires direct transport — status unchanged",
+                    "unreachable": False, "diff": None,
+                }
+            hp_clean = re.sub(r"/(?:tcp|udp)$", "", raw_hp, flags=re.I)
+            if ":" in hp_clean:
+                rh_s, rp_s = hp_clean.rsplit(":", 1)
+                if rp_s.isdigit():
+                    h_part = rh_s.strip("[]")
+                    port_n = int(rp_s)
+                    h_url = f"[{h_part}]" if ":" in h_part else h_part
+                    check_url = f"http://{h_url}:{port_n}/"
+        if h_part and 1 <= port_n <= 65535:
+            scope_target = check_url if is_net_url else h_part
+            if sc_g.in_scope and not sc_g.is_in_scope(scope_target)[0]:
+                return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": f"[SCOPE-BLOCKED] {h_part} out of scope", "unreachable": False, "diff": None}
+            if is_unsafe_redirect_target(check_url, sc_g, proxy_active=bool(px_u)):
+                return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": f"[SSRF-BLOCKED] {h_part}:{port_n} blocked", "unreachable": False, "diff": None}
+            bnd_s = db.get_project_bundle(pid) if hasattr(db, "get_project_bundle") else {}
+            vh_s = _build_reverify_vhost_map(bnd_s)
+            conn_h = (vh_s.get(h_part.lower()) if not px_u else None) or h_part
+            s_res = (
+                fast_go_probe_udp_sockets(conn_h, h_part, [(port_n, port_n)], timeout_ms=2000, proxy_url=px_u)
+                if is_udp
+                else fast_go_probe_sockets(conn_h, h_part, [(port_n, port_n)], timeout_ms=2600, proxy_url=px_u, out_of_scope=out_hosts)
+            )
+            if s_res is None:
+                return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": "Target/Proxy Unreachable — status unchanged", "unreachable": True, "diff": None}
+            still_s = any(
+                bool(x.get("has_finding")) and (not cwe or str(x.get("cwe") or "").upper() == cwe)
+                for x in s_res
+            )
+            new_st = "Verified" if still_s else "Remediated"
+            note = f"Socket NVT ({h_part}:{port_n}): {cwe or 'service exposure'} {'still reproducible' if still_s else 'resolved'}"
+            db.record_finding_reverification(fid, new_st, note)
+            return {"ok": True, "finding_id": fid, "triage_status": new_st, "changed": new_st != cur_st, "summary": note, "unreachable": False, "diff": None}
 
     m_u = re.search(r"https?://[^\s)|\"'>]+", asset) or re.search(r"https?://[^\s)|\"'>]+", evid)
     target_url = m_u.group(0) if m_u else (f"https://{asset.split()[0]}" if "." in asset else "")

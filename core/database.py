@@ -1,7 +1,6 @@
 import contextlib
 import copy
 import ipaddress
-import itertools
 import json
 import re
 import sqlite3
@@ -87,9 +86,6 @@ CREATE INDEX IF NOT EXISTS idx_snaps_proj ON scan_snapshots(project_id, id DESC)
 
 
 
-_MEM_DB_SEQ = itertools.count(1)
-
-
 class DatabaseManager:
     def __init__(self, db_path: str | Path | None = None):
         rt_dir = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent)
@@ -102,16 +98,11 @@ class DatabaseManager:
         self._lock = threading.RLock()
         self._data_rev = 0
         self._read_local = threading.local()
-        self._bundle_cache: dict[int, tuple[int, dict]] = {}
+        self._read_conns: list[sqlite3.Connection] = []
+        self._bundle_cache: dict[int, tuple[tuple[int, int], dict]] = {}
         self._pre_ingest_dropped: dict[int, int] = {}
-        self._mem_uri = ""
         if self._is_memory:
-            cand_uri = f"file:spectre_mem_{id(self)}_{threading.get_ident()}_{next(_MEM_DB_SEQ)}?mode=memory&cache=shared"
-            try:
-                self._conn = sqlite3.connect(cand_uri, uri=True, timeout=60, check_same_thread=False)
-                self._mem_uri = cand_uri
-            except sqlite3.Error:
-                self._conn = sqlite3.connect(":memory:", timeout=60, check_same_thread=False)
+            self._conn = sqlite3.connect(":memory:", timeout=60, check_same_thread=False)
         else:
             self._conn = sqlite3.connect(str(self.db_path), timeout=60, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -142,29 +133,40 @@ class DatabaseManager:
             self._conn.commit()
 
     def _get_read_conn(self) -> sqlite3.Connection:
+        if self._is_memory:
+            return self._conn
         rc = getattr(self._read_local, "conn", None)
         if rc is not None:
             return rc
-        if self._is_memory:
-            if self._mem_uri:
-                try:
-                    rc = sqlite3.connect(self._mem_uri, uri=True, timeout=60, check_same_thread=False)
-                    rc.row_factory = sqlite3.Row
-                    rc.execute("PRAGMA query_only=ON;")
-                    rc.execute("PRAGMA read_uncommitted=ON;")
-                    rc.execute("PRAGMA busy_timeout=30000;")
-                    self._read_local.conn = rc
-                    return rc
-                except sqlite3.Error:
-                    pass
-            with self._lock:
-                return self._conn
         rc = sqlite3.connect(str(self.db_path), timeout=60, check_same_thread=False)
         rc.row_factory = sqlite3.Row
         rc.execute("PRAGMA query_only=ON;")
         rc.execute("PRAGMA busy_timeout=30000;")
         self._read_local.conn = rc
+        with self._lock:
+            self._read_conns.append(rc)
         return rc
+
+    @contextlib.contextmanager
+    def _read_scope(self):
+        if self._is_memory:
+            with self._lock:
+                yield self._conn
+        else:
+            yield self._get_read_conn()
+
+    def close(self) -> None:
+        with self._lock:
+            conns = list(self._read_conns)
+            self._read_conns.clear()
+            if getattr(self._read_local, "conn", None) is not None:
+                self._read_local.conn = None
+            for rc in conns:
+                with contextlib.suppress(Exception):
+                    rc.close()
+            if self._conn is not None:
+                with contextlib.suppress(Exception):
+                    self._conn.close()
 
     @contextlib.contextmanager
     def _get_conn(self, bump_rev: bool = True):
@@ -202,13 +204,13 @@ class DatabaseManager:
             return int(cur.lastrowid)
 
     def get_projects(self) -> list[dict]:
-        rconn = self._get_read_conn()
-        return [dict(r) for r in rconn.execute("SELECT * FROM projects ORDER BY id DESC").fetchall()]
+        with self._read_scope() as rconn:
+            return [dict(r) for r in rconn.execute("SELECT * FROM projects ORDER BY id DESC").fetchall()]
 
     def get_project(self, project_id: int) -> dict | None:
-        rconn = self._get_read_conn()
-        row = rconn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
-        return dict(row) if row else None
+        with self._read_scope() as rconn:
+            row = rconn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+            return dict(row) if row else None
 
     def update_project_status(self, project_id: int, status: str):
         with self._lock, self._get_conn() as conn:
@@ -297,9 +299,9 @@ class DatabaseManager:
             )
 
     def get_latest_snapshot(self, project_id: int) -> dict | None:
-        rconn = self._get_read_conn()
-        row = rconn.execute("SELECT * FROM scan_snapshots WHERE project_id = ? ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
-        return dict(row) if row else None
+        with self._read_scope() as rconn:
+            row = rconn.execute("SELECT * FROM scan_snapshots WHERE project_id = ? ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
+            return dict(row) if row else None
 
 
 
@@ -639,9 +641,9 @@ class DatabaseManager:
             )
 
     def get_finding_by_id(self, finding_id: int) -> dict | None:
-        rconn = self._get_read_conn()
-        row = rconn.execute("SELECT * FROM findings WHERE id = ?", (int(finding_id),)).fetchone()
-        return dict(row) if row is not None else None
+        with self._read_scope() as rconn:
+            row = rconn.execute("SELECT * FROM findings WHERE id = ?", (int(finding_id),)).fetchone()
+            return dict(row) if row is not None else None
 
     def record_finding_reverification(self, finding_id: int, new_status: str, stamp_note: str) -> None:
         clean_note = str(stamp_note or "").replace("\r", " ").replace("\n", " ").strip()[:180]
@@ -950,23 +952,23 @@ class DatabaseManager:
 
 
     def get_project_bundle(self, project_id: int) -> dict:
-        rconn = self._get_read_conn()
-        row_dv = rconn.execute("PRAGMA data_version").fetchone()
-        data_ver = int(row_dv[0]) if row_dv else 0
-        with self._lock:
-            cache_sig = (self._data_rev, data_ver)
-            cached = self._bundle_cache.get(project_id)
-            if cached is not None and cached[0] == cache_sig:
-                return copy.deepcopy(cached[1])
-        proj = rconn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
-        domains = [dict(r) for r in rconn.execute("SELECT * FROM domains WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
-        ports = [dict(r) for r in rconn.execute("SELECT * FROM ports WHERE project_id = ? ORDER BY port ASC", (project_id,)).fetchall()]
-        http_svcs = [dict(r) for r in rconn.execute("SELECT * FROM http_services WHERE project_id = ? ORDER BY priority_score DESC, id DESC", (project_id,)).fetchall()]
-        endpoints = [dict(r) for r in rconn.execute("SELECT * FROM endpoints WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
-        js_assets = [dict(r) for r in rconn.execute("SELECT * FROM js_assets WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
-        findings = [dict(r) for r in rconn.execute("SELECT * FROM findings WHERE project_id = ? ORDER BY cvss_score DESC, id DESC", (project_id,)).fetchall()]
-        chains = [dict(r) for r in rconn.execute("SELECT * FROM bug_chains WHERE project_id = ? ORDER BY cvss_score DESC", (project_id,)).fetchall()]
-        logs = [dict(r) for r in rconn.execute("SELECT * FROM task_logs WHERE project_id = ? ORDER BY id DESC LIMIT 250", (project_id,)).fetchall()]
+        with self._read_scope() as rconn:
+            row_dv = rconn.execute("PRAGMA data_version").fetchone()
+            data_ver = int(row_dv[0]) if row_dv else 0
+            with self._lock:
+                cache_sig = (self._data_rev, data_ver)
+                cached = self._bundle_cache.get(project_id)
+                if cached is not None and cached[0] == cache_sig:
+                    return copy.deepcopy(cached[1])
+            proj = rconn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+            domains = [dict(r) for r in rconn.execute("SELECT * FROM domains WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
+            ports = [dict(r) for r in rconn.execute("SELECT * FROM ports WHERE project_id = ? ORDER BY port ASC", (project_id,)).fetchall()]
+            http_svcs = [dict(r) for r in rconn.execute("SELECT * FROM http_services WHERE project_id = ? ORDER BY priority_score DESC, id DESC", (project_id,)).fetchall()]
+            endpoints = [dict(r) for r in rconn.execute("SELECT * FROM endpoints WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
+            js_assets = [dict(r) for r in rconn.execute("SELECT * FROM js_assets WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
+            findings = [dict(r) for r in rconn.execute("SELECT * FROM findings WHERE project_id = ? ORDER BY cvss_score DESC, id DESC", (project_id,)).fetchall()]
+            chains = [dict(r) for r in rconn.execute("SELECT * FROM bug_chains WHERE project_id = ? ORDER BY cvss_score DESC", (project_id,)).fetchall()]
+            logs = [dict(r) for r in rconn.execute("SELECT * FROM task_logs WHERE project_id = ? ORDER BY id DESC LIMIT 250", (project_id,)).fetchall()]
         res = {
             "project": dict(proj) if proj else {},
             "domains": domains,
@@ -979,8 +981,9 @@ class DatabaseManager:
             "task_logs": logs,
         }
         with self._lock:
-            if len(self._bundle_cache) > 16:
-                self._bundle_cache.clear()
-            self._bundle_cache[project_id] = (cache_sig, copy.deepcopy(res))
+            if self._data_rev == cache_sig[0]:
+                if len(self._bundle_cache) > 16:
+                    self._bundle_cache.clear()
+                self._bundle_cache[project_id] = (cache_sig, copy.deepcopy(res))
         return res
 

@@ -1305,12 +1305,20 @@ func buildNvtBatchHttpClientGo(req *NvtBatchRequestGo, tDur time.Duration) *http
 		}
 	}
 	ipToVhost := make(map[string]string, len(req.VHostIPMap))
-	for vhName, vhIP := range req.VHostIPMap {
-		nName := resolveTlsServerNameForProbeGo("", vhName)
-		nIP := normalizeHostTokenGo(vhIP)
-		if nName != "" && nIP != "" {
-			if _, exists := ipToVhost[nIP]; !exists {
-				ipToVhost[nIP] = nName
+	if len(req.VHostIPMap) > 0 {
+		vhKeys := make([]string, 0, len(req.VHostIPMap))
+		for k := range req.VHostIPMap {
+			vhKeys = append(vhKeys, k)
+		}
+		sort.Strings(vhKeys)
+		for _, vhName := range vhKeys {
+			vhIP := req.VHostIPMap[vhName]
+			nName := resolveTlsServerNameForProbeGo("", vhName)
+			nIP := normalizeHostTokenGo(vhIP)
+			if nName != "" && nIP != "" {
+				if _, exists := ipToVhost[nIP]; !exists {
+					ipToVhost[nIP] = nName
+				}
 			}
 		}
 	}
@@ -1348,6 +1356,7 @@ func buildNvtBatchHttpClientGo(req *NvtBatchRequestGo, tDur time.Duration) *http
 
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true, ServerName: singleSni},
+		TLSHandshakeTimeout: tDur,
 		MaxIdleConns:        64,
 		MaxIdleConnsPerHost: 12,
 		IdleConnTimeout:     6 * time.Second,
@@ -1368,9 +1377,11 @@ func buildNvtBatchHttpClientGo(req *NvtBatchRequestGo, tDur time.Duration) *http
 			tc := tls.Client(rawConn, &tls.Config{
 				InsecureSkipVerify: true,
 				ServerName:         sni,
-				NextProtos:         []string{"http/1.1"},
+				NextProtos:         []string{"h2", "http/1.1"},
 			})
-			if hErr := tc.HandshakeContext(ctx); hErr != nil {
+			hCtx, cancel := context.WithTimeout(ctx, tDur)
+			defer cancel()
+			if hErr := tc.HandshakeContext(hCtx); hErr != nil {
 				_ = rawConn.Close()
 				return nil, hErr
 			}

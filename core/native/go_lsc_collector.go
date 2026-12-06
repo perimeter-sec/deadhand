@@ -525,6 +525,9 @@ func readSqliteVarintGo(b []byte, off int) (uint64, int) {
 }
 
 func sqliteSerialTypeLenGo(st uint64) int {
+	if st > 16*1024*1024 {
+		return -1
+	}
 	switch st {
 	case 0, 8, 9:
 		return 0
@@ -553,7 +556,7 @@ func sqliteSerialTypeLenGo(st uint64) int {
 
 func extractSchemaTableRootPageGo(rec []byte) uint32 {
 	hdrLen, n0 := readSqliteVarintGo(rec, 0)
-	if n0 <= 0 || int(hdrLen) <= n0 || int(hdrLen) > len(rec) {
+	if n0 <= 0 || hdrLen > uint64(len(rec)) || int(hdrLen) <= n0 {
 		return 0
 	}
 	pos := n0
@@ -571,13 +574,13 @@ func extractSchemaTableRootPageGo(rec []byte) uint32 {
 	}
 	dPos := int(hdrLen)
 	l0 := sqliteSerialTypeLenGo(sts[0])
-	if l0 <= 0 || dPos+l0 > len(rec) || !strings.EqualFold(string(rec[dPos:dPos+l0]), "table") {
+	if l0 <= 0 || l0 > len(rec)-dPos || !strings.EqualFold(string(rec[dPos:dPos+l0]), "table") {
 		return 0
 	}
 	dPos += l0
 	for c := 1; c <= 2; c++ {
 		lc := sqliteSerialTypeLenGo(sts[c])
-		if lc < 0 || dPos+lc > len(rec) {
+		if lc < 0 || lc > len(rec)-dPos {
 			return 0
 		}
 		dPos += lc
@@ -589,7 +592,7 @@ func extractSchemaTableRootPageGo(rec []byte) uint32 {
 	if sts[3] == 9 {
 		return 1
 	}
-	if l3 <= 0 || l3 > 8 || dPos+l3 > len(rec) {
+	if l3 <= 0 || l3 > 8 || l3 > len(rec)-dPos {
 		return 0
 	}
 	var root uint64
@@ -697,7 +700,18 @@ func parseSqliteRpmDbGo(f *os.File, fileSize int64, maxPkgs int) ([]string, bool
 		return buf
 	}
 
-	extractCellPayload := func(page []byte, cellOff int, maxPay int) []byte {
+	usedOv := make(map[uint32]bool)
+	var order []string
+	var scannedBytes int64
+	maxScanBytes := fileSize * 2
+	if maxScanBytes < 16*1024*1024 {
+		maxScanBytes = 16 * 1024 * 1024
+	}
+	stopWalk := func() bool {
+		return (maxPkgs > 0 && len(order) >= maxPkgs*2) || scannedBytes >= maxScanBytes
+	}
+
+	extractCellPayload := func(page []byte, cellOff int, maxPay int, visited map[uint32]bool) []byte {
 		pSize, n1 := readSqliteVarintGo(page, cellOff)
 		if n1 <= 0 || pSize == 0 || pSize > uint64(maxPay) {
 			return nil
@@ -731,7 +745,11 @@ func parseSqliteRpmDbGo(f *os.File, fileSize int64, maxPkgs int) ([]string, bool
 		ovPg := binary.BigEndian.Uint32(page[payOff+K : payOff+K+4])
 		ovBuf := make([]byte, pageSize)
 		maxHops := (P / (usable - 4)) + 4
-		for hops := 0; len(out) < P && ovPg >= 1 && ovPg <= totalPages && !freePages[ovPg] && hops < maxHops; hops++ {
+		for hops := 0; len(out) < P && ovPg >= 2 && ovPg <= totalPages && !freePages[ovPg] && hops < maxHops; hops++ {
+			if usedOv[ovPg] || visited[ovPg] {
+				return nil
+			}
+			usedOv[ovPg] = true
 			if _, rErr := f.ReadAt(ovBuf, int64(ovPg-1)*int64(pageSize)); rErr != nil {
 				return nil
 			}
@@ -752,7 +770,7 @@ func parseSqliteRpmDbGo(f *os.File, fileSize int64, maxPkgs int) ([]string, bool
 
 	var walkTableBTree func(pgNo uint32, depth int, visited map[uint32]bool, onCell func([]byte))
 	walkTableBTree = func(pgNo uint32, depth int, visited map[uint32]bool, onCell func([]byte)) {
-		if depth > 24 || pgNo < 1 || pgNo > totalPages || freePages[pgNo] || visited[pgNo] {
+		if stopWalk() || depth > 24 || pgNo < 1 || pgNo > totalPages || freePages[pgNo] || visited[pgNo] {
 			return
 		}
 		visited[pgNo] = true
@@ -775,21 +793,32 @@ func parseSqliteRpmDbGo(f *os.File, fileSize int64, maxPkgs int) ([]string, bool
 			}
 			rightChild := binary.BigEndian.Uint32(page[bOff+8 : bOff+12])
 			for ci := 0; ci < cellCnt; ci++ {
+				if stopWalk() {
+					return
+				}
 				cOff := int(binary.BigEndian.Uint16(page[bOff+12+ci*2 : bOff+14+ci*2]))
-				if cOff >= bOff+12 && cOff+4 <= usable {
+				if cOff >= bOff+12+cellCnt*2 && cOff+4 <= usable {
 					leftChild := binary.BigEndian.Uint32(page[cOff : cOff+4])
 					walkTableBTree(leftChild, depth+1, visited, onCell)
 				}
 			}
-			walkTableBTree(rightChild, depth+1, visited, onCell)
+			if !stopWalk() {
+				walkTableBTree(rightChild, depth+1, visited, onCell)
+			}
 		} else if pType == 0x0d {
 			if bOff+8+cellCnt*2 > usable {
 				return
 			}
+			seenOff := make(map[int]bool, cellCnt)
 			for ci := 0; ci < cellCnt; ci++ {
+				if stopWalk() {
+					return
+				}
 				cOff := int(binary.BigEndian.Uint16(page[bOff+8+ci*2 : bOff+10+ci*2]))
-				if cOff >= bOff+8 && cOff < usable {
-					if pay := extractCellPayload(page, cOff, 1100*1024); len(pay) > 0 {
+				if cOff >= bOff+8+cellCnt*2 && cOff < usable && !seenOff[cOff] {
+					seenOff[cOff] = true
+					if pay := extractCellPayload(page, cOff, 1100*1024, visited); len(pay) > 0 {
+						scannedBytes += int64(len(pay))
 						onCell(pay)
 					}
 				}
@@ -807,9 +836,11 @@ func parseSqliteRpmDbGo(f *os.File, fileSize int64, maxPkgs int) ([]string, bool
 	})
 
 	best := make(map[string]rpmParsedRecGo, 256)
-	var order []string
 	visitedData := make(map[uint32]bool)
 	for _, rootPg := range tableRoots {
+		if stopWalk() {
+			break
+		}
 		walkTableBTree(rootPg, 0, visitedData, func(rec []byte) {
 			if len(rec) >= 24 {
 				scanRpmHeadersToMapGo(rec, best, &order)

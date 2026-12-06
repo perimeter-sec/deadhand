@@ -745,7 +745,10 @@ func probeSingleCandidateReconGo(
 	if err != nil || status <= 0 {
 		return 0, ""
 	}
-	acc.lastHttpToHttps400 = isPlainHttpSentToHttpsPortGo(cand.Scheme, status, bodyBytes)
+	if isPlainHttpSentToHttpsPortGo(cand.Scheme, status, bodyBytes) {
+		acc.lastHttpToHttps400 = true
+		return 0, ""
+	}
 
 	redirectNote := ""
 	isCrossHostRedirect := false

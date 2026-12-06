@@ -100,7 +100,7 @@ fn is_js_regex_keyword(ident: &[u8]) -> bool {
 }
 
 #[inline]
-fn can_start_js_regex(prev_non_ws: u8, last_ident: &[u8]) -> bool {
+pub fn can_start_js_regex(prev_non_ws: u8, last_ident: &[u8]) -> bool {
     if matches!(
         prev_non_ws,
         0 | b'(' | b',' | b'=' | b':' | b'[' | b'!' | b'&' | b'|' | b'?' | b'{' | b'}' | b';' | b'\n' | b'+' | b'-' | b'*' | b'%' | b'~' | b'^' | b'<' | b'>'
