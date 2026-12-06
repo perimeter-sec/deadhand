@@ -586,11 +586,13 @@ class ApexNativeWindow(Gtk.Window):
 
         def worker():
             cur_phase = "init"
+            eff_enable_cli = bool(prof_spec.get("enable_cli", True))
+            active_tool_ids = self.recon_agent.resolve_active_tool_ids(enable_cli=eff_enable_cli)
             try:
                 if agent_type in ("recon", "all") and not cancel_event.is_set() and "recon" not in done_phases:
                     cur_phase = "recon"
                     self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="RUNNING_RECON")
-                    self.recon_agent.run_full_recon(pid, None, self.log_msg, recon_mode=rec_mode or "full", progress_fn=update_prog)
+                    self.recon_agent.run_full_recon(pid, active_tool_ids, self.log_msg, recon_mode=rec_mode or "full", progress_fn=update_prog)
                     if not cancel_event.is_set():
                         done_phases.append("recon")
                         self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="RECON_COMPLETED")
@@ -599,9 +601,10 @@ class ApexNativeWindow(Gtk.Window):
                     self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="RUNNING_VULN_AUDIT")
                     update_prog(0.89, "Phase 2: Vulnerability, NVT, AI/MCP, SCA & SAST Audit...")
                     self.vuln_agent.run_assessment(
-                        pid, self.log_msg, progress_fn=update_prog, cancel_event=cancel_event,
+                        pid, self.log_msg, enable_cli=eff_enable_cli, progress_fn=update_prog, cancel_event=cancel_event,
                         active_dast=bool(prof_spec.get("active_dast", True)),
                         socket_audit=bool(prof_spec.get("socket_audit", True)),
+                        active_tool_ids=active_tool_ids,
                     )
                     if not cancel_event.is_set():
                         done_phases.append("vuln")

@@ -3055,6 +3055,196 @@ def test_op195_6_live_telemetry_eight_remediations() -> None:
         assert kept in m1, (kept, m1)
 
 
+def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
+    """OP-197B Test 33: 6-Profile Sync (enterprise_deep), Builtin Toggles, DOM-Cluster Dedup & Full 49-Arsenal Wiring."""
+    import http.server, json, os, socketserver, stat, subprocess, threading
+    from agents import cli_orchestrator, schema_and_iam
+    from agents.recon_agent import ReconSuperAgent
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+    from core.models import SCAN_PROFILES, get_scan_profile, resolve_writable_runtime_dir
+    from core.native_bridge import get_go_indexer_bin
+    from core.scope_guard import ScopeGuard
+    from spectre_cli import build_parser
+
+    # 1) 6-Profile TRAP159 Parity across models.py, studio_app.html, CLI parser & Go MCP server
+    expected_6 = {"passive_light", "external_easm", "internal_lan", "deep_web_dast", "credentialed_compliance", "enterprise_deep"}
+    assert set(SCAN_PROFILES.keys()) == expected_6, list(SCAN_PROFILES.keys())
+    req_gov_keys = {
+        "enable_cli", "max_origin_ips", "port_scan_ips_limit", "archive_subdomains_limit",
+        "max_deep_hosts", "max_bola_endpoints", "max_nuclei_targets", "nuclei_timeout_s", "arjun_max_endpoints",
+    }
+    for pk, pv in SCAN_PROFILES.items():
+        assert req_gov_keys.issubset(pv.keys()), (pk, pv.keys())
+    ed = get_scan_profile("enterprise_deep")
+    assert int(ed["max_deep_hosts"]) >= 60 and int(ed["max_nuclei_targets"]) >= 40 and int(ed["port_scan_ips_limit"]) >= 20
+    html_txt = (ROOT / "ui" / "studio_app.html").read_text(encoding="utf-8")
+    assert '<option value="enterprise_deep">' in html_txt
+    parsed_cli = build_parser().parse_args(["-t", "corp.local", "--profile", "enterprise_deep", "--no-cli"])
+    assert parsed_cli.profile == "enterprise_deep" and parsed_cli.no_cli is True
+
+    gobin = get_go_indexer_bin()
+    assert gobin is not None
+    mcp_in = (
+        '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}\n'
+        '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"spectre_list_scan_profiles","arguments":{}}}\n'
+    )
+    mcp_p = subprocess.run([str(gobin), "-mcp-server"], input=mcp_in, capture_output=True, text=True, timeout=8)
+    mcp_lines = [json.loads(x) for x in (mcp_p.stdout or "").splitlines() if x.strip().startswith("{")]
+    assert len(mcp_lines) == 2 and "List 6 canonical" in json.dumps(mcp_lines[0]), mcp_lines
+    mcp_profs = json.loads(mcp_lines[1]["result"]["content"][0]["text"])
+    assert {p["id"] for p in mcp_profs} == expected_6, mcp_profs
+
+    # 2) --no-cli builtin preservation + honest *_builtin toggles in run_full_recon
+    db_t = DatabaseManager(":memory:")
+    ra_t = ReconSuperAgent(db_t)
+    no_cli_ids = set(ra_t.resolve_active_tool_ids(enable_cli=False))
+    expected_builtins = {
+        "crtsh_builtin", "dns_enum_builtin", "tls_inspector_builtin", "http_prober_builtin",
+        "wayback_builtin", "openapi_swagger_builtin", "js_intelligence_builtin",
+    }
+    assert no_cli_ids == expected_builtins, no_cli_ids
+
+    # 3) DOM-cluster representative deduplication (3 parked clones + 1 unique API app -> 2 representatives)
+    pid_cl = db_t.create_project("OP197B_Cluster", "api.corp.local", "corp.local\n*.corp.local")
+    clone_html = "<html><head><title>Parked</title></head><body><main><section><p>Coming soon</p></section></main></body></html>"
+    api_html = "<html><head><title>Gateway</title></head><body><nav><a>Docs</a></nav><table><tr><td>v2</td></tr></table><form><input></form></body></html>"
+    html_map = {}
+    for idx_h, h_nm in enumerate(("c1.corp.local", "c2.corp.local", "c3.corp.local")):
+        u_c = f"https://{h_nm}"
+        db_t.upsert_http_service(pid_cl, u_c, 200, title=f"Parked {idx_h}", server="nginx", priority_score=50)
+        html_map[u_c] = clone_html
+    db_t.upsert_http_service(pid_cl, "https://api.corp.local", 200, title="Gateway", server="envoy", priority_score=95)
+    html_map["https://api.corp.local"] = api_html
+    reps = schema_and_iam.cluster_subdomains_by_dom_structure(db_t, None, pid_cl, lambda _m: None, html_by_url=html_map)
+    assert len(reps) == 2 and "https://api.corp.local" in reps, reps
+
+    # 4) Live loopback server for *_builtin toggles, soft-200 Dual-Baseline calibration & mock 49-Arsenal tools
+    hit_paths: list[str] = []
+    soft_body = (b"<html><head><title>SPA Catchall</title></head><body><div>" + (b"S" * 900) + b"</div></body></html>")
+
+    class _Op197bHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_GET(self):
+            hit_paths.append(self.path)
+            if self.path == "/swagger.json":
+                body = b'{"openapi":"3.0.0","paths":{"/api/v1/billing":{"get":{}}}}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+            else:
+                body = soft_body
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class _Op197bSrv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv = _Op197bSrv(("127.0.0.1", 0), _Op197bHandler)
+    pt = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    orig_path = os.environ.get("PATH", "")
+    mock_dir = resolve_writable_runtime_dir(ROOT) / "workspaces" / "tmp" / f"mock_197b_{os.getpid()}"
+    mock_dir.mkdir(parents=True, exist_ok=True)
+    inv_log = mock_dir / "invocations.log"
+    inv_log.write_text("", encoding="utf-8")
+
+    def _mk_bin(name: str, body_py: str) -> None:
+        pf = mock_dir / name
+        pf.write_text("#!/usr/bin/env python3\nimport json, sys\n" + body_py, encoding="utf-8")
+        pf.chmod(pf.stat().st_mode | stat.S_IXUSR)
+
+    _mk_bin("mapcidr", f'open({str(inv_log)!r},"a").write("mapcidr\\n")\n_ = sys.stdin.read()\nprint("198.51.100.0/24")\n')
+    _mk_bin(
+        "dirsearch",
+        f'open({str(inv_log)!r},"a").write("dirsearch:"+" ".join(sys.argv[1:])+"\\n")\n'
+        'u = sys.argv[sys.argv.index("-u")+1]; out = sys.argv[sys.argv.index("-o")+1]\n'
+        f'json.dump({{"results":[{{"url":u+"/soft-trap","status":200,"content-length":{len(soft_body)}}},{{"url":u+"/ds-admin","status":200,"content-length":4120}}]}}, open(out,"w"))\n',
+    )
+    _mk_bin(
+        "gobuster",
+        f'open({str(inv_log)!r},"a").write("gobuster:"+" ".join(sys.argv[1:])+"\\n")\n'
+        f'print("/gb-clone (Status: 200) [Size: {len(soft_body)}]")\nprint("/gb-portal (Status: 200) [Size: 3980]")\n',
+    )
+    _mk_bin(
+        "wfuzz",
+        f'open({str(inv_log)!r},"a").write("wfuzz:"+" ".join(sys.argv[1:])+"\\n")\n'
+        'farg = sys.argv[sys.argv.index("-f")+1].split(",")[0]; base = sys.argv[-1].replace("/FUZZ","")\n'
+        f'json.dump([{{"url":base+"/wf-clone","code":200,"chars":{len(soft_body)},"payload":"wf-clone"}},{{"url":base+"/wf-metrics","code":200,"chars":5100,"payload":"wf-metrics"}}], open(farg,"w"))\n',
+    )
+    _mk_bin(
+        "dalfox",
+        f'open({str(inv_log)!r},"a").write("dalfox:"+" ".join(sys.argv[1:])+"\\n")\n'
+        'urls = [x.strip() for x in sys.stdin.read().splitlines() if x.strip()]\n'
+        'print(json.dumps([{"type":"R","data":urls[0],"param":"q","inject_type":"inHTML-none"}]))\n',
+    )
+
+    try:
+        # 4a) *_builtin toggle behavior inside run_full_recon
+        pid_tog = db_t.create_project("OP197B_Toggle", f"http://127.0.0.1:{pt}", "127.0.0.1", scan_profile="deep_web_dast")
+        ra_t.run_full_recon(pid_tog, [], lambda _m: None, recon_mode="web_js")
+        assert hit_paths == [], hit_paths
+        ra_t.run_full_recon(pid_tog, ["http_prober_builtin"], lambda _m: None, recon_mode="web_js")
+        assert "/" in hit_paths and "/swagger.json" not in hit_paths, hit_paths
+
+        # 4b) Mock-binary CLI wiring + Dual-Baseline soft-200 suppression + fail-closed --proxy
+        os.environ["PATH"] = f"{mock_dir}:{orig_path}"
+        ra_t.EXTRA_PATHS = [str(mock_dir)]
+        base_u = f"http://127.0.0.1:{pt}"
+        sg_loc = ScopeGuard("127.0.0.1\ncorp.local\n*.corp.local", "")
+
+        pid_mc = db_t.create_project("OP197B_MapCIDR", "corp.local", "corp.local\n*.corp.local", scan_profile="enterprise_deep")
+        db_t.upsert_domain(pid_mc, "a.corp.local", ip="198.51.100.11")
+        db_t.upsert_domain(pid_mc, "b.corp.local", ip="198.51.100.22")
+        cli_orchestrator.run_deep_network_and_ad_tools(ra_t, pid_mc, "corp.local", {"mapcidr"}, lambda _m: None)
+        assert "mapcidr\n" in inv_log.read_text(encoding="utf-8")
+        mc_logs = [t for t in db_t.get_project_bundle(pid_mc)["task_logs"] if t["tool"] == "mapcidr"]
+        assert mc_logs and "198.51.100.0/24" in mc_logs[-1]["summary"], mc_logs
+
+        pid_fz = db_t.create_project("OP197B_Fuzz", f"127.0.0.1:{pt}", "127.0.0.1", scan_profile="enterprise_deep")
+        cli_orchestrator.run_deep_web_and_fuzz_tools(
+            ra_t, pid_fz, base_u, "127.0.0.1", "127.0.0.1", True, sg_loc,
+            {"dirsearch", "gobuster", "wfuzz"}, [], lambda _m: None,
+            phase="fuzz_only", representative_urls={base_u}, prof_spec=ed,
+        )
+        ep_urls = {e["url"] for e in db_t.get_project_bundle(pid_fz)["endpoints"]}
+        assert f"{base_u}/ds-admin" in ep_urls and f"{base_u}/gb-portal" in ep_urls and f"{base_u}/wf-metrics" in ep_urls, ep_urls
+        assert f"{base_u}/soft-trap" not in ep_urls and f"{base_u}/gb-clone" not in ep_urls and f"{base_u}/wf-clone" not in ep_urls, ep_urls
+
+        db_t.upsert_endpoint(pid_fz, f"{base_u}/search", "GET", params=["q"], category="web_page")
+        va_t = VulnAssessmentSuperAgent(db_t)
+        va_t.http_engine.scope = sg_loc
+        tags_str = va_t._derive_nuclei_tech_tags([{"tech_stack": "WordPress 6.5, GraphQL", "server": "nginx"}])
+        assert "wordpress" in tags_str and "graphql" in tags_str and "nginx" in tags_str, tags_str
+        va_t._run_cli_vuln_scanners(pid_fz, db_t.get_project_bundle(pid_fz), lambda _m: None, enable_cli=True, active_tool_ids=["dalfox"])
+        inv_txt = inv_log.read_text(encoding="utf-8")
+        assert "dalfox:" in inv_txt and "--only-discovery" in inv_txt, inv_txt
+        df_finds = [f for f in db_t.get_project_bundle(pid_fz)["findings"] if "Dalfox" in f["title"]]
+        assert len(df_finds) == 1 and df_finds[0]["cwe"] == "CWE-79", df_finds
+
+        # Fail-closed --proxy check across web discovery, dalfox & offline mapcidr
+        inv_log.write_text("", encoding="utf-8")
+        ra_t.session.proxies.update({"http": "http://127.0.0.1:1", "https": "http://127.0.0.1:1"})
+        cli_orchestrator.run_deep_web_and_fuzz_tools(
+            ra_t, pid_fz, base_u, "127.0.0.1", "127.0.0.1", True, sg_loc,
+            {"dirsearch", "gobuster", "wfuzz"}, [], lambda _m: None, phase="fuzz_only", prof_spec=ed,
+        )
+        cli_orchestrator.run_deep_network_and_ad_tools(ra_t, pid_mc, "corp.local", {"mapcidr"}, lambda _m: None)
+        va_t.configure_context(proxy_url="http://127.0.0.1:1")
+        va_t._run_cli_vuln_scanners(pid_fz, db_t.get_project_bundle(pid_fz), lambda _m: None, enable_cli=True, active_tool_ids=["dalfox"])
+        assert inv_log.read_text(encoding="utf-8") == "", inv_log.read_text(encoding="utf-8")
+        mc_off = [t for t in db_t.get_project_bundle(pid_mc)["task_logs"] if t["command"] == "offline:cidr_aggregate"]
+        assert len(mc_off) == 1, mc_off
+    finally:
+        os.environ["PATH"] = orig_path
+        srv.shutdown()
+        srv.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -3088,4 +3278,5 @@ if __name__ == "__main__":
     test_op197_rust_cross_file_interprocedural_sast_graph()
     test_op198_stateful_token_refresh_and_modern_spa_rpc_authz()
     test_op195_6_live_telemetry_eight_remediations()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_32_OF_32")
+    test_op197b_enterprise_deep_profile_and_49_arsenal_wiring()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_33_OF_33")

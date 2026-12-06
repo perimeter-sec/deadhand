@@ -396,6 +396,14 @@ class ReconSuperAgent:
             result.append(t_copy)
         return result
 
+    def resolve_active_tool_ids(self, enable_cli: bool = True, explicit_ids: list[str] | None = None) -> list[str]:
+        if explicit_ids is not None:
+            return list(dict.fromkeys(explicit_ids))
+        tools = self.get_tools_status()
+        if not enable_cli:
+            return [t["id"] for t in tools if t.get("binary") == "builtin" and t.get("enabled", True)]
+        return [t["id"] for t in tools if t.get("enabled", True) and t.get("installed")]
+
     def save_custom_tool(self, tool_data: dict):
         data = yaml.safe_load(self.registry_path.read_text(encoding="utf-8")) or {"version": "2.0", "tools": []}
         tools = [t for t in data.get("tools", []) if t.get("id") != tool_data.get("id")]
@@ -1125,7 +1133,17 @@ class ReconSuperAgent:
         return same_host_links
 
 
-    def _stage4_html_and_wayback(self, project_id: int, base_url: str, html_body: str, domain: str, scope: ScopeGuard, log_fn) -> list[str]:
+    def _stage4_html_and_wayback(
+        self,
+        project_id: int,
+        base_url: str,
+        html_body: str,
+        domain: str,
+        scope: ScopeGuard,
+        log_fn,
+        enable_wayback: bool = True,
+        probe_openapi: bool = True,
+    ) -> list[str]:
         from agents import recon_stage36_native
         js_urls: set[str] = set()
         live_js_list: list[str] = []
@@ -1135,14 +1153,14 @@ class ReconSuperAgent:
 
         go_js, _ = recon_stage36_native.run_native_go_stage45_crawler(
             self, project_id, base_url, html_body, domain, scope, log_fn,
-            seen_comment_hosts=seen_comment_hosts, probe_openapi=True, probe_diff_params=True,
+            seen_comment_hosts=seen_comment_hosts, probe_openapi=probe_openapi, probe_diff_params=True,
         )
         for gju in go_js:
             if gju not in live_js_list:
                 live_js_list.append(gju)
 
         d_cls = ScopeGuard.classify_target(domain)
-        if d_cls.get("kind") == "domain" and not bool(d_cls.get("is_private")):
+        if enable_wayback and d_cls.get("kind") == "domain" and not bool(d_cls.get("is_private")):
             wb_url = f"https://web.archive.org/cdx/search/cdx?url={urllib.parse.quote(domain, safe='')}/*&output=json&fl=original&collapse=urlkey&limit=60"
             try:
                 r = self.osint_session.get(wb_url, timeout=6)
@@ -1477,13 +1495,22 @@ class ReconSuperAgent:
                 return
             primary_host = self._active_cidr_ips[0]
 
-        tools = self.get_tools_status()
-        if selected_tools is not None:
-            active_ids = set(selected_tools) | {
-                t["id"] for t in tools if t.get("binary") == "builtin" and t.get("enabled", True)
-            }
-        else:
-            active_ids = {t["id"] for t in tools if t.get("enabled") and t.get("installed")}
+        from core.models import get_scan_profile
+        stored_prof_init = str(proj.get("scan_profile") or "").strip().lower()
+        prof_cfg = get_scan_profile(
+            stored_prof_init
+            or ("deep_web_dast" if recon_mode == "web_js" else ("internal_lan" if recon_mode == "ports" else "external_easm"))
+        )
+        active_ids = set(
+            self.resolve_active_tool_ids(
+                enable_cli=bool(prof_cfg.get("enable_cli", True)),
+                explicit_ids=selected_tools,
+            )
+        )
+        if not hasattr(self, "_active_ids_by_proj"):
+            self._active_ids_by_proj = {}
+        self._active_ids_by_proj[project_id] = set(active_ids)
+        self.session._active_ids_by_proj = self._active_ids_by_proj
 
         self.abort_flags.discard(project_id)
         active_web_auditor.clear_project_dedup_state(project_id)
@@ -1613,9 +1640,11 @@ class ReconSuperAgent:
                 cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, primary_host, active_ids, log_fn)
             if not has_proxy_recon:
                 run_plugin_safely(self.db, project_id, "r1_subnet_ptr", origin_and_spa.sweep_subnet_neighbors_and_ptr, self.db, project_id, apex_domain, scope, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-            run_plugin_safely(self.db, project_id, "r1_custom_web_ports", surface_prober.probe_nonstandard_web_ports, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
+            if "http_prober_builtin" in active_ids:
+                run_plugin_safely(self.db, project_id, "r1_custom_web_ports", surface_prober.probe_nonstandard_web_ports, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
             if target_kind == "domain":
-                run_plugin_safely(self.db, project_id, "r1_vhost_hunter", surface_prober.hunt_virtual_hosts, self.db, self.session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
+                if "http_prober_builtin" in active_ids:
+                    run_plugin_safely(self.db, project_id, "r1_vhost_hunter", surface_prober.hunt_virtual_hosts, self.db, self.session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
                 run_plugin_safely(self.db, project_id, "r1_ipv6_dual_stack", runtime_and_network.resolve_and_probe_ipv6_dual_stack, self.db, self.session, project_id, apex_domain, primary_host, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             has_cpp_udp = any(pt.get("source") == "cpp_udp_v10" for pt in self.db.get_project_bundle(project_id).get("ports", []))
             if not has_cpp_udp and not has_proxy_recon:
@@ -1648,6 +1677,9 @@ class ReconSuperAgent:
             tarpitted_ips: set[str] = set()
             ip_clone_tracker: dict[tuple[str, str], int] = {}
             go_clone_counts: dict[str, int] = {}
+            html_by_url: dict[str, str] = {}
+            fuzz_candidates: list[tuple[str, str, bool, list[str], float]] = []
+            archive_hosts_seen: set[str] = set()
             for pass_num in (1, 2):
                 if pass_num == 2 and recon_mode == "full" and target_kind == "domain":
                     self._stage1_dns_enum(project_id, primary_host, scope, log_fn, only_unresolved=True)
@@ -1762,38 +1794,39 @@ class ReconSuperAgent:
                     probed_domains.add(d_p)
 
                 used_go_batch = False
-                if batch_to_probe and project_id not in self.abort_flags and is_native_eligible_session(self.session) and get_go_indexer_bin() is not None:
-                    from agents import recon_stage36_native
-                    go_host_specs: list[dict] = []
-                    for d_i in batch_to_probe:
-                        built_g = _build_host_candidates(d_i)
-                        if built_g is None:
-                            continue
-                        dip_g, is_hv_g, live_pts_g, cands_g = built_g
-                        go_host_specs.append({
-                            "domain": d_i,
-                            "ip": dip_g,
-                            "is_hv": is_hv_g,
-                            "tls_info": tls_info if d_i == primary_host else {},
-                            "candidates": [
-                                {"scheme": s_g, "url": u_g, "port": p_g, "known_live": (p_g in live_pts_g)}
-                                for s_g, u_g, p_g in cands_g
-                            ],
-                        })
-                    go_live = recon_stage36_native.run_native_go_stage3_batch(
-                        self, project_id, go_host_specs, primary_host, scope,
-                        get_project_js_cache_dir(project_id), go_clone_counts, log_fn,
-                    )
-                    if go_live is not None:
-                        used_go_batch = True
-                        with probe_results_lock:
-                            probe_results.update(go_live)
-                            go_fresh_probed.update(go_live.keys())
-                if not used_go_batch:
-                    ex_p = concurrent.futures.ThreadPoolExecutor(max_workers=12)
-                    futs_p = [ex_p.submit(_fast_probe_host, d_i) for d_i in batch_to_probe]
-                    concurrent.futures.wait(futs_p, timeout=35)
-                    ex_p.shutdown(wait=False, cancel_futures=True)
+                if "http_prober_builtin" in active_ids:
+                    if batch_to_probe and project_id not in self.abort_flags and is_native_eligible_session(self.session) and get_go_indexer_bin() is not None:
+                        from agents import recon_stage36_native
+                        go_host_specs: list[dict] = []
+                        for d_i in batch_to_probe:
+                            built_g = _build_host_candidates(d_i)
+                            if built_g is None:
+                                continue
+                            dip_g, is_hv_g, live_pts_g, cands_g = built_g
+                            go_host_specs.append({
+                                "domain": d_i,
+                                "ip": dip_g,
+                                "is_hv": is_hv_g,
+                                "tls_info": tls_info if d_i == primary_host else {},
+                                "candidates": [
+                                    {"scheme": s_g, "url": u_g, "port": p_g, "known_live": (p_g in live_pts_g)}
+                                    for s_g, u_g, p_g in cands_g
+                                ],
+                            })
+                        go_live = recon_stage36_native.run_native_go_stage3_batch(
+                            self, project_id, go_host_specs, primary_host, scope,
+                            get_project_js_cache_dir(project_id), go_clone_counts, log_fn,
+                        )
+                        if go_live is not None:
+                            used_go_batch = True
+                            with probe_results_lock:
+                                probe_results.update(go_live)
+                                go_fresh_probed.update(go_live.keys())
+                    if not used_go_batch:
+                        ex_p = concurrent.futures.ThreadPoolExecutor(max_workers=12)
+                        futs_p = [ex_p.submit(_fast_probe_host, d_i) for d_i in batch_to_probe]
+                        concurrent.futures.wait(futs_p, timeout=35)
+                        ex_p.shutdown(wait=False, cancel_futures=True)
 
                 if pass_num == 1:
                     from core.plugin_runner import ScanPhase, run_plugin_safely
@@ -1871,48 +1904,97 @@ class ReconSuperAgent:
                     host_t0 = time.monotonic()
                     is_high_val = (_dom_priority(dom) >= 60) and (deep_scanned_count <= max(8, max_deep_cap // 2))
                     collected_html.append(html[:50000])
+                    html_by_url[url] = html
+                    archive_cap = int(prof_cfg.get("archive_subdomains_limit") or 5)
+                    allow_archive = (dom == primary_host) or (len(archive_hosts_seen) < archive_cap)
+                    if allow_archive:
+                        archive_hosts_seen.add(dom)
                     from core.plugin_runner import ScanPhase, run_plugin_safely
-                    js_list = (run_plugin_safely(self.db, project_id, "r1_stage4_html_bfs", self._stage4_html_and_wayback, project_id, url, html, dom, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO) or [])[:35]
-                    cli_orchestrator.run_deep_web_and_fuzz_tools(self, project_id, url, dom, primary_host, is_high_val, scope, active_ids, js_list, log_fn, phase="crawl_only")
-                    js_list = (run_plugin_safely(self.db, project_id, "r1_stage6_js_deconstruct", self._stage6_js_analyzer, project_id, js_list[:35], url, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO) or js_list)
+                    js_list = (
+                        run_plugin_safely(
+                            self.db, project_id, "r1_stage4_html_bfs", self._stage4_html_and_wayback,
+                            project_id, url, html, dom, scope, log_fn,
+                            ("wayback_builtin" in active_ids), ("openapi_swagger_builtin" in active_ids),
+                            log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO,
+                        ) or []
+                    )[:35]
+                    cli_orchestrator.run_deep_web_and_fuzz_tools(
+                        self, project_id, url, dom, primary_host, is_high_val, scope, active_ids, js_list, log_fn,
+                        phase="crawl_only", allow_archive=allow_archive, prof_spec=prof_cfg,
+                    )
+                    if "js_intelligence_builtin" in active_ids:
+                        js_list = (
+                            run_plugin_safely(
+                                self.db, project_id, "r1_stage6_js_deconstruct", self._stage6_js_analyzer,
+                                project_id, js_list[:35], url, scope, log_fn,
+                                log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO,
+                            ) or js_list
+                        )
                     if is_high_val:
                         _prog(base_frac + step_span * 0.45, f"Host {deep_scanned_count}/{total_deep_cap} ({dom}): Parallel OpenAPI, ActiveWeb, Protocol, Schema & Runtime Suites...")
-                        self._prefetch_go_web_posture_suite(project_id, apex_domain, url, html, scope, log_fn, js_urls=list(js_list))
-                        suite_jobs = [
-                            ("r1_stage5_openapi", self._stage5_openapi_discovery, (project_id, url, scope, log_fn), ScanPhase.ACT_GATHER_INFO),
-                            ("r1_active_web_suite", active_web_auditor.run_active_web_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
+                        if "openapi_swagger_builtin" in active_ids:
+                            self._prefetch_go_web_posture_suite(project_id, apex_domain, url, html, scope, log_fn, js_urls=list(js_list))
+                        suite_jobs = []
+                        if "openapi_swagger_builtin" in active_ids:
+                            suite_jobs.append(("r1_stage5_openapi", self._stage5_openapi_discovery, (project_id, url, scope, log_fn), ScanPhase.ACT_GATHER_INFO))
+                            suite_jobs.append(("r1_active_web_suite", active_web_auditor.run_active_web_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY))
+                        suite_jobs.extend([
                             ("r1_protocol_suite", protocol_and_client.run_protocol_client_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
                             ("r1_schema_iam_suite", schema_and_iam.run_schema_iam_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_GATHER_INFO),
                             ("r1_runtime_suite", runtime_and_network.run_runtime_network_suite, (self, project_id, apex_domain, primary_host, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
-                        ]
+                        ])
                         ex_hs = concurrent.futures.ThreadPoolExecutor(max_workers=4)
                         futs_hs = [ex_hs.submit(run_plugin_safely, self.db, project_id, j_nm, j_fn, *j_args, log_fn=log_fn, phase=j_ph) for j_nm, j_fn, j_args, j_ph in suite_jobs]
                         concurrent.futures.wait(futs_hs, timeout=34.0)
                         ex_hs.shutdown(wait=False, cancel_futures=True)
-                    if dom == primary_host or (time.monotonic() - host_t0) < 90.0:
-                        _prog(base_frac + step_span * 0.85, f"Host {deep_scanned_count}/{total_deep_cap} ({dom}): Deep FFUF & Arjun Parameter Discovery...")
-                        cli_orchestrator.run_deep_web_and_fuzz_tools(
-                            self, project_id, url, dom, primary_host, is_high_val, scope, active_ids, js_list, log_fn, phase="fuzz_only"
-                        )
-                    else:
-                        log_fn(f"  [Time-Budget-Guard] {dom} da tahlil 90s dan oshdi — ortiqcha fuzzing o'tkazib yuborildi.")
+                    fuzz_candidates.append((dom, url, is_high_val, list(js_list), host_t0))
 
-            _prog(0.90, "Stage 6/6: Adaptive Brain, SPA Manifests, Secrets, OSINT & DOM Clustering...")
+            _prog(0.86, "Stage 6A/6: DOM Clone Clustering & Custom Project Vocabulary Synthesis...")
             from core.plugin_runner import ScanPhase, run_plugin_safely
+            max_cluster_cap = int(prof_cfg.get("max_deep_hosts") or 16)
+            rep_urls_list = run_plugin_safely(
+                self.db, project_id, "r1_dom_clustering",
+                schema_and_iam.cluster_subdomains_by_dom_structure,
+                self.db, self.session, project_id, log_fn, html_by_url, max_cluster_cap,
+                log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO,
+            ) or []
+            rep_url_set = {str(u).rstrip("/") for u in rep_urls_list if isinstance(u, str) and u.strip()}
+            custom_wl_path = run_plugin_safely(
+                self.db, project_id, "r1_custom_wordlist",
+                surface_prober.build_custom_wordlist_and_params,
+                self.db, project_id, apex_domain, log_fn,
+                log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO,
+            ) or ""
+
+            for fz_dom, fz_url, fz_hv, fz_js, fz_t0 in fuzz_candidates:
+                if project_id in self.abort_flags:
+                    break
+                if rep_url_set and fz_url.rstrip("/") not in rep_url_set and fz_dom != primary_host:
+                    log_fn(f"  [DOM-Cluster-Dedup] {fz_dom} ({fz_url}) -> klon shablon vakili emas, takroriy CLI kashfiyot o'tkazib yuborildi.")
+                    continue
+                if fz_dom == primary_host or (time.monotonic() - fz_t0) < 90.0:
+                    cli_orchestrator.run_deep_web_and_fuzz_tools(
+                        self, project_id, fz_url, fz_dom, primary_host, fz_hv, scope, active_ids, fz_js, log_fn,
+                        phase="fuzz_only", custom_wordlist=str(custom_wl_path), representative_urls=rep_url_set, prof_spec=prof_cfg,
+                    )
+                else:
+                    log_fn(f"  [Time-Budget-Guard] {fz_dom} da tahlil 90s dan oshdi — ortiqcha kashfiyot o'tkazib yuborildi.")
+
+            _prog(0.92, "Stage 6B/6: Adaptive Brain, SPA Manifests, Secrets & OSINT...")
             run_plugin_safely(self.db, project_id, "r1_adaptive_brain", origin_and_spa.run_adaptive_brain_strategy, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-            run_plugin_safely(self.db, project_id, "r1_spa_manifests", origin_and_spa.deconstruct_spa_manifests_and_ssr_state, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-            run_plugin_safely(self.db, project_id, "r1_deep_secrets", origin_and_spa.hunt_deep_secrets_and_uz_ecosystem, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+            if "js_intelligence_builtin" in active_ids:
+                run_plugin_safely(self.db, project_id, "r1_spa_manifests", origin_and_spa.deconstruct_spa_manifests_and_ssr_state, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+                run_plugin_safely(self.db, project_id, "r1_deep_secrets", origin_and_spa.hunt_deep_secrets_and_uz_ecosystem, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_well_known", origin_and_spa.mine_well_known_and_mobile_links, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_oauth_redirects", origin_and_spa.trace_redirect_chains_and_oauth_flows, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
             run_plugin_safely(self.db, project_id, "r1_doc_metadata", origin_and_spa.extract_document_metadata_osint, self.db, self.session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-            run_plugin_safely(self.db, project_id, "r1_ghost_apis", surface_prober.probe_api_versions_and_ghost_endpoints, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
+            if "wayback_builtin" in active_ids:
+                run_plugin_safely(self.db, project_id, "r1_ghost_apis", surface_prober.probe_api_versions_and_ghost_endpoints, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
             run_plugin_safely(self.db, project_id, "r1_auth_portals", surface_prober.classify_auth_portals_and_schema, self.db, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_badsecrets", surface_prober.analyze_badsecrets_and_cookies, self.db, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_ssl_deep", cli_orchestrator.audit_ssl_certificates_deep, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_osint_emails", surface_prober.harvest_emails_and_osint, self.db, project_id, apex_domain, collected_html, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_END)
-            run_plugin_safely(self.db, project_id, "r1_custom_wordlist", surface_prober.build_custom_wordlist_and_params, self.db, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_END)
             run_plugin_safely(self.db, project_id, "r1_cloud_vuln_cli", cli_orchestrator.run_deep_cloud_osint_and_vuln_tools, self, project_id, apex_domain, primary_host, active_ids, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-            run_plugin_safely(self.db, project_id, "r1_dom_clustering", schema_and_iam.cluster_subdomains_by_dom_structure, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_END)
 
         surface_prober.log_incremental_diff(before_snap, self.db, project_id, log_fn)
         _prog(1.0, "Recon Completed.")

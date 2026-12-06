@@ -334,25 +334,54 @@ def resolve_openapi_schema_refs(db, session, project_id: int, base_url: str, log
 
 # 3. STRUCTURAL DOM FINGERPRINTING & SUBDOMAIN CLUSTERING
 
-def cluster_subdomains_by_dom_structure(db, session, project_id: int, log_fn) -> dict[str, list[str]]:
+def cluster_subdomains_by_dom_structure(
+    db,
+    session,
+    project_id: int,
+    log_fn,
+    html_by_url: dict[str, str] | None = None,
+    max_hosts: int = 40,
+) -> list[str]:
     bundle = db.get_project_bundle(project_id)
     services = bundle.get("http_services", [])
-    if len(services) < 2:
-        return {}
+    if not services:
+        return []
+    if len(services) == 1:
+        only_u = str(services[0].get("url") or "").strip()
+        return [only_u] if only_u else []
 
     from core.native_bridge import fast_hamming64, fast_simhash64
+
+    proj_row = db.get_project(project_id) or {}
+    prim_raw = str(proj_row.get("primary_target") or "").strip().lower()
+    ordered_svcs = sorted(
+        enumerate(services),
+        key=lambda it: (
+            0 if (prim_raw and prim_raw in str(it[1].get("url") or "").lower()) else 1,
+            -int(it[1].get("priority_score") or 0),
+            it[0],
+        ),
+    )
 
     tag_re = re.compile(r"<([a-zA-Z0-9]+)")
     clusters: dict[str, list[str]] = {}
     sim_reps: list[tuple[int, str]] = []
-    for svc in services[:25]:
-        u = svc.get("url", "")
+    html_map = html_by_url or {}
+    cap_n = max(2, int(max_hosts or 40))
+    for _, svc in ordered_svcs[:cap_n]:
+        u = str(svc.get("url") or "").strip()
         if not u:
             continue
         try:
-            r = session.get(u, timeout=4.5, verify=False)
-            tags = tag_re.findall(r.text[:60000].lower())[:160]
-            sig_str = f"{r.status_code}:{svc.get('server', '')}:{' '.join(tags)}"
+            body_txt = html_map.get(u) or html_map.get(u.rstrip("/")) or ""
+            if not body_txt and session is not None:
+                body_txt = fetch_cached_text(session, project_id, u, timeout=4.5, max_chars=80000)
+            st_code = int(svc.get("status_code") or 200)
+            tags = tag_re.findall(body_txt[:60000].lower())[:160] if body_txt else []
+            if tags:
+                sig_str = f"{st_code}:{svc.get('server', '')}:{' '.join(tags)}"
+            else:
+                sig_str = f"{st_code}:{svc.get('server', '')}:{svc.get('title', '')}:{int(svc.get('content_length') or 0) // 128}"
             sh_val = fast_simhash64(sig_str)
             matched_fp = ""
             for rep_sh, rep_fp in sim_reps:
@@ -366,10 +395,11 @@ def cluster_subdomains_by_dom_structure(db, session, project_id: int, log_fn) ->
         except Exception:
             pass
 
+    representatives = [urls[0] for urls in clusters.values() if urls]
     if clusters:
         unique_apps = [urls[0] for urls in clusters.values() if len(urls) == 1]
         cloned_groups = [f"[{fp}: {len(urls)} hosts ({', '.join(urls[:3])})]" for fp, urls in clusters.items() if len(urls) > 1]
-        summary = f"Total Clusters: {len(clusters)} | Unique Apps ({len(unique_apps)}): {', '.join(unique_apps[:6])}"
+        summary = f"Total Clusters: {len(clusters)} | Representatives: {len(representatives)} | Unique Apps ({len(unique_apps)}): {', '.join(unique_apps[:6])}"
         if cloned_groups:
             summary += f" | Shared Templates: {' ; '.join(cloned_groups[:4])}"
         db.log_task(
@@ -380,8 +410,8 @@ def cluster_subdomains_by_dom_structure(db, session, project_id: int, log_fn) ->
             f"project:{project_id}",
             summary[:240],
         )
-        log_fn(f"  [DOM-CLUSTER] {len(services[:25])} ta servis {len(clusters)} ta noyob klasterga ajratildi!")
-    return clusters
+        log_fn(f"  [DOM-CLUSTER] {len(ordered_svcs[:cap_n])} ta servis {len(clusters)} ta noyob klaster vakiliga ajratildi!")
+    return representatives
 
 
 # 4. WEBPACK / VITE LAZY-LOADED CHUNK HASH PREDICTOR
@@ -721,11 +751,17 @@ def run_schema_iam_suite(agent, project_id: int, apex_domain: str, base_url: str
         if run_sis:
             proj_done.add("sister_domains")
 
+    proj_active = (getattr(agent, "_active_ids_by_proj", None) or {}).get(project_id)
+    allow_openapi = (proj_active is None) or ("openapi_swagger_builtin" in proj_active)
+    allow_js_intel = (proj_active is None) or ("js_intelligence_builtin" in proj_active)
+
     run_plugin_safely(db, project_id, "si_iam_keycloak", map_iam_and_keycloak_realms, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-    run_plugin_safely(db, project_id, "si_openapi_refs", resolve_openapi_schema_refs, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-    run_plugin_safely(db, project_id, "si_graphql_batch", audit_graphql_batching_and_suggestions, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
+    if allow_openapi:
+        run_plugin_safely(db, project_id, "si_openapi_refs", resolve_openapi_schema_refs, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+        run_plugin_safely(db, project_id, "si_graphql_batch", audit_graphql_batching_and_suggestions, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     run_plugin_safely(db, project_id, "si_jwt_hdr_posture", audit_discovered_jwt_headers_in_bundle, db, project_id, base_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-    run_plugin_safely(db, project_id, "si_webpack_chunks", predict_and_fetch_webpack_chunks, db, session, project_id, base_url, js_urls, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+    if allow_js_intel:
+        run_plugin_safely(db, project_id, "si_webpack_chunks", predict_and_fetch_webpack_chunks, db, session, project_id, base_url, js_urls, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "si_i18n_miner", mine_i18n_translation_dictionaries, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "si_lb_etag", fingerprint_load_balancer_and_etag, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "si_cors_preflight", harvest_cors_preflight_capabilities, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)

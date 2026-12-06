@@ -334,7 +334,8 @@ def main(argv: list[str] | None = None) -> int:
 
     cur_phase = "init"
     try:
-        active_override = [] if args.no_cli else None
+        eff_enable_cli = (not args.no_cli) and bool(prof_spec.get("enable_cli", True))
+        active_override = recon.resolve_active_tool_ids(enable_cli=eff_enable_cli)
         if bool(prof_spec.get("run_recon", True)) and "recon" not in completed_phases:
             cur_phase = "recon"
             db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="RUNNING_RECON")
@@ -359,10 +360,11 @@ def main(argv: list[str] | None = None) -> int:
             vuln.run_assessment(
                 pid,
                 _log,
-                enable_cli=not args.no_cli,
+                enable_cli=eff_enable_cli,
                 progress_fn=lambda f, m: _log(f"[PROGRESS {int(f * 100)}%] {m}"),
                 active_dast=bool(prof_spec.get("active_dast", True)),
                 socket_audit=bool(prof_spec.get("socket_audit", True)),
+                active_tool_ids=active_override,
             )
             completed_phases.append("vuln")
             db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="VULN_AUDIT_COMPLETED")

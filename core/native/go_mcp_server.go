@@ -134,6 +134,7 @@ func handleMcpToolCallGo(params mcpCallParams, intelHint string) (any, *mcpError
 			{"id": "internal_lan", "title": "Internal LAN / Lab Subnet", "recon_mode": "ports", "active_dast": true, "socket_audit": true},
 			{"id": "deep_web_dast", "title": "Deep Web, API & Stateful AuthZ", "recon_mode": "web_js", "active_dast": true, "socket_audit": false},
 			{"id": "credentialed_compliance", "title": "Credentialed LSC, SAST/SCA & 7-Framework Compliance", "recon_mode": "full", "active_dast": false, "socket_audit": true},
+			{"id": "enterprise_deep", "title": "Enterprise Deep Full-Spectrum (49-Arsenal)", "recon_mode": "full", "active_dast": true, "socket_audit": true},
 		}
 		b, _ := json.Marshal(profiles)
 		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}}}, nil
@@ -274,7 +275,7 @@ func RunLocalMcpStdioServerGo(intelHintPath string) error {
 					},
 					{
 						"name":        "spectre_list_scan_profiles",
-						"description": "List 5 canonical SPECTRE Enterprise Scan Profiles",
+						"description": "List 6 canonical SPECTRE Enterprise Scan Profiles",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
 					{
