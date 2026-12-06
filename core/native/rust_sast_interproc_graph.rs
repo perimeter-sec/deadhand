@@ -2460,7 +2460,10 @@ fn extract_code_and_interpolations(expr: &str, lang: InterprocLang) -> String {
             out.push_str("\"\"");
             while i < n {
                 if b[i] == b'\\' {
-                    i += 2;
+                    i += 1;
+                    if let Some(ec) = expr.get(i..).and_then(|s| s.chars().next()) {
+                        i += ec.len_utf8();
+                    }
                     continue;
                 }
                 if b[i] == q {
@@ -2471,8 +2474,15 @@ fn extract_code_and_interpolations(expr: &str, lang: InterprocLang) -> String {
             }
             continue;
         }
-        out.push(ch as char);
-        i += 1;
+        if ch < 0x80 {
+            out.push(ch as char);
+            i += 1;
+        } else if let Some(c) = expr.get(i..).and_then(|s| s.chars().next()) {
+            out.push(c);
+            i += c.len_utf8();
+        } else {
+            i += 1;
+        }
     }
     out
 }
@@ -2616,7 +2626,10 @@ fn eval_expr_taint(
             i += 1;
             while i < b.len() {
                 if b[i] == b'\\' {
-                    i += 2;
+                    i += 1;
+                    if let Some(ec) = trimmed.get(i..).and_then(|s| s.chars().next()) {
+                        i += ec.len_utf8();
+                    }
                     continue;
                 }
                 if b[i] == q {
@@ -2723,8 +2736,15 @@ fn eval_expr_taint(
             stripped_expr.push_str(chain);
             continue;
         }
-        stripped_expr.push(b[i] as char);
-        i += 1;
+        if b[i] < 0x80 {
+            stripped_expr.push(b[i] as char);
+            i += 1;
+        } else if let Some(c) = trimmed.get(i..).and_then(|s| s.chars().next()) {
+            stripped_expr.push(c);
+            i += c.len_utf8();
+        } else {
+            i += 1;
+        }
     }
 
     if expr_contains_http_source(&stripped_expr) {

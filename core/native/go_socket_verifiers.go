@@ -17,11 +17,33 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
 
-var socketProxyUrlGo string
+var (
+	socketProxyMu    sync.RWMutex
+	socketProxyUrlGo string
+)
+
+func getSocketProxyUrlGo() string {
+	socketProxyMu.RLock()
+	v := socketProxyUrlGo
+	socketProxyMu.RUnlock()
+	return strings.TrimSpace(v)
+}
+
+func setSocketProxyUrlGo(v string) {
+	socketProxyMu.Lock()
+	socketProxyUrlGo = strings.TrimSpace(v)
+	socketProxyMu.Unlock()
+}
+
+func joinDispHostPortGo(disp string, port int) string {
+	clean := strings.Trim(strings.TrimSpace(disp), "[]")
+	return net.JoinHostPort(clean, strconv.Itoa(port))
+}
 
 type SocketProbeSpec struct {
 	LogicalPort int    `json:"logical_port"`
@@ -93,32 +115,81 @@ var SupportedUdpPorts = []int{
 	53, 123, 161, 623, 1900, 11211,
 }
 
+func stripBracketsAndZoneGo(raw string) string {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return ""
+	}
+	if strings.Contains(t, ":") && parseNormalizedIPGo(t) == nil {
+		if hOnly, _, err := net.SplitHostPort(t); err == nil {
+			t = hOnly
+		}
+	}
+	s := strings.Trim(strings.TrimSpace(t), "[]")
+	if idx := strings.IndexByte(s, '%'); idx >= 0 {
+		s = s[:idx]
+	}
+	return strings.TrimRight(strings.TrimSpace(s), ".")
+}
+
 func resolveTlsServerNameForProbeGo(host string, dispHost string) string {
-	d := strings.TrimSpace(dispHost)
-	if d != "" && net.ParseIP(d) == nil {
+	d := stripBracketsAndZoneGo(dispHost)
+	if d != "" && parseNormalizedIPGo(d) == nil {
 		return d
 	}
-	h := strings.TrimSpace(host)
-	if h != "" && net.ParseIP(h) == nil {
+	h := stripBracketsAndZoneGo(host)
+	if h != "" && parseNormalizedIPGo(h) == nil {
 		return h
 	}
 	return ""
 }
 
+func parseValidatedProxyUrlGo(rawProxy string) (*url.URL, string, string, bool) {
+	pRaw := strings.TrimSpace(rawProxy)
+	if pRaw == "" {
+		return nil, "", "", false
+	}
+	pu, err := url.Parse(pRaw)
+	if err != nil || pu == nil || pu.Host == "" {
+		return nil, "", "", false
+	}
+	sch := strings.ToLower(strings.TrimSpace(pu.Scheme))
+	if sch != "http" && sch != "https" && sch != "socks5" && sch != "socks5h" {
+		return nil, "", "", false
+	}
+	hostOnly := strings.Trim(strings.TrimSpace(pu.Hostname()), "[]")
+	if hostOnly == "" || isCloudMetadataAddrGo(hostOnly) {
+		return nil, "", "", false
+	}
+	defPort := "1080"
+	if sch == "https" {
+		defPort = "443"
+	} else if sch == "http" {
+		defPort = "80"
+	}
+	portStr := pu.Port()
+	if portStr != "" {
+		pn, pErr := strconv.Atoi(portStr)
+		if pErr != nil || pn < 1 || pn > 65535 {
+			return nil, "", "", false
+		}
+		defPort = strconv.Itoa(pn)
+	} else if strings.HasSuffix(strings.TrimSpace(pu.Host), ":") {
+		return nil, "", "", false
+	}
+	return pu, sch, net.JoinHostPort(hostOnly, defPort), true
+}
+
 func configureTransportProxyFailClosedGo(tr *http.Transport, rawProxy string) {
 	pRaw := strings.TrimSpace(rawProxy)
 	if pRaw == "" {
-		pRaw = strings.TrimSpace(socketProxyUrlGo)
+		pRaw = getSocketProxyUrlGo()
 	}
 	if pRaw == "" {
 		return
 	}
-	pu, err := url.Parse(pRaw)
-	sch := ""
-	if pu != nil {
-		sch = strings.ToLower(pu.Scheme)
-	}
-	if err != nil || pu == nil || pu.Host == "" || (sch != "http" && sch != "https" && sch != "socks5" && sch != "socks5h") {
+	pu, _, _, ok := parseValidatedProxyUrlGo(pRaw)
+	if !ok {
 		tr.Proxy = func(_ *http.Request) (*url.URL, error) {
 			return nil, errors.New("invalid proxy_url (fail-closed)")
 		}
@@ -137,24 +208,23 @@ func dialExplicitOrGlobalProxyTcpGo(addr string, proxyOverride string, dur time.
 	}
 	pRaw := strings.TrimSpace(proxyOverride)
 	if pRaw == "" {
-		pRaw = strings.TrimSpace(socketProxyUrlGo)
+		pRaw = getSocketProxyUrlGo()
 	}
 	if pRaw == "" {
 		d := net.Dialer{Timeout: dur}
 		return d.Dial("tcp", addr)
 	}
-	pu, err := url.Parse(pRaw)
-	if err != nil || pu.Host == "" {
+	pu, sch, pHost, ok := parseValidatedProxyUrlGo(pRaw)
+	if !ok {
 		return nil, errors.New("invalid socket proxy url")
 	}
-	sch := strings.ToLower(pu.Scheme)
-	defProxyPort := "1080"
-	if sch == "https" {
-		defProxyPort = "443"
-	} else if sch == "http" {
-		defProxyPort = "80"
+	if (sch == "socks5" || sch == "socks5h") && pu.User != nil {
+		uChk := pu.User.Username()
+		pChk, _ := pu.User.Password()
+		if len(uChk) > 255 || len(pChk) > 255 {
+			return nil, errors.New("socks5 credentials exceed 255 bytes")
+		}
 	}
-	pHost := ensureHostPortGo(pu.Host, defProxyPort)
 	rawConn, err := (&net.Dialer{Timeout: dur}).Dial("tcp", pHost)
 	if err != nil {
 		return nil, err
@@ -172,6 +242,10 @@ func dialExplicitOrGlobalProxyTcpGo(addr string, proxyOverride string, dur time.
 		if pu.User != nil {
 			uName = pu.User.Username()
 			uPass, _ = pu.User.Password()
+		}
+		if len(uName) > 255 || len(uPass) > 255 {
+			_ = rawConn.Close()
+			return nil, errors.New("socks5 credentials exceed 255 bytes")
 		}
 		greet := []byte{0x05, 0x01, 0x00}
 		if uName != "" {
@@ -307,7 +381,8 @@ func dialSocketTargetGo(host string, dispHost string, port int, timeoutMs int, u
 		return nil, errors.New("cloud metadata target blocked")
 	}
 	dur := time.Duration(timeoutMs) * time.Millisecond
-	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	cleanHost := strings.Trim(strings.TrimSpace(host), "[]")
+	addr := net.JoinHostPort(cleanHost, strconv.Itoa(port))
 	rawConn, err := dialRawOrProxyTcpGo(addr, dur)
 	if err != nil {
 		return nil, err
@@ -403,12 +478,13 @@ func httpSocketProbeWithHdrSniGo(
 			return http.ErrUseLastResponse
 		},
 	}
-	hostPort := net.JoinHostPort(host, strconv.Itoa(port))
+	cleanHost := strings.Trim(strings.TrimSpace(host), "[]")
+	hostPort := net.JoinHostPort(cleanHost, strconv.Itoa(port))
 	if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
-		if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
-			hostPort = "[" + host + "]"
+		if strings.Contains(cleanHost, ":") {
+			hostPort = "[" + cleanHost + "]"
 		} else {
-			hostPort = host
+			hostPort = cleanHost
 		}
 	}
 	urlStr := fmt.Sprintf("%s://%s%s", scheme, hostPort, path)
@@ -416,7 +492,7 @@ func httpSocketProbeWithHdrSniGo(
 	if err != nil {
 		return 0, nil, "", err
 	}
-	if sni != "" && sni != host {
+	if sni != "" && !strings.EqualFold(sni, cleanHost) {
 		req.Host = normalizeHttpHostHeaderGo(sni, scheme, port)
 	}
 	req.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
@@ -533,7 +609,7 @@ func makeFindingGo(host string, port int, svc, ver, banner, title, cat, sev stri
 }
 
 func verifyRedisSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("PING\r\n"), []byte("INFO server\r\n")}, tms, false, useTLS)
 	if err != nil {
 		return nil
@@ -563,7 +639,7 @@ func verifyRedisSocketGo(host string, disp string, port int, cp int, tms int, us
 }
 
 func verifyMemcachedSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("stats\r\n"), []byte("quit\r\n")}, tms, false, useTLS)
 	if err == nil && (bytes.Contains(raw, []byte("STAT pid")) || bytes.Contains(raw, []byte("STAT version"))) {
 		ver := "Memcached"
@@ -583,7 +659,7 @@ func verifyMemcachedSocketGo(host string, disp string, port int, cp int, tms int
 }
 
 func verifySshSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	conn, err := dialSocketTargetGo(host, disp, cp, tms, false)
 	if err != nil {
 		return nil

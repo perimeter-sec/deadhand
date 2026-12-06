@@ -651,12 +651,24 @@ func isNonContentStatusReconGo(sc int) bool {
 }
 
 type reconHostProbeAccGo struct {
-	lastStatus int
-	services   []ReconProbedServiceGo
-	liveHit    *ReconLiveHostHitGo
-	redirDoms  []ReconDiscoveredDomainGo
-	extRedirs  []ReconExternalRedirectGo
-	privLeaks  []ReconPrivateIPLeakGo
+	lastStatus         int
+	lastHttpToHttps400 bool
+	services           []ReconProbedServiceGo
+	liveHit            *ReconLiveHostHitGo
+	redirDoms          []ReconDiscoveredDomainGo
+	extRedirs          []ReconExternalRedirectGo
+	privLeaks          []ReconPrivateIPLeakGo
+}
+
+func isPlainHttpSentToHttpsPortGo(scheme string, status int, bodyBytes []byte) bool {
+	if !strings.EqualFold(scheme, "http") || status != 400 || len(bodyBytes) == 0 {
+		return false
+	}
+	low := strings.ToLower(string(bodyBytes))
+	return strings.Contains(low, "https port") ||
+		strings.Contains(low, "https server") ||
+		strings.Contains(low, "speaking http to an https") ||
+		strings.Contains(low, "ssl-enabled server port")
 }
 
 func hostHasHttpsCandidateReconGo(host *ReconHttpHostInputGo) bool {
@@ -716,6 +728,7 @@ func probeSingleCandidateReconGo(
 	cloneCounts map[string]int,
 	acc *reconHostProbeAccGo,
 ) (int, string) {
+	acc.lastHttpToHttps400 = false
 	if isUnsafeTargetReconGo(cand.URL, req.InScopeHosts, req.OutOfScope, allowLoopback, hasProxy) {
 		return 0, ""
 	}
@@ -732,6 +745,7 @@ func probeSingleCandidateReconGo(
 	if err != nil || status <= 0 {
 		return 0, ""
 	}
+	acc.lastHttpToHttps400 = isPlainHttpSentToHttpsPortGo(cand.Scheme, status, bodyBytes)
 
 	redirectNote := ""
 	isCrossHostRedirect := false
@@ -1211,10 +1225,20 @@ func RunReconHttpProbeBatchGo(req *ReconHttpBatchReqGo) (*ReconHttpBatchReportGo
 				)
 				if st > 0 {
 					acc.lastStatus = st
-					isHttpToHttps400 := strings.EqualFold(cand.Scheme, "http") && st == 400 &&
-						len(acc.services) > 0 && strings.Contains(strings.ToLower(acc.services[len(acc.services)-1].Body), "https port")
-					if cand.Port > 0 && !isHttpToHttps400 {
+					if cand.Port > 0 && !acc.lastHttpToHttps400 {
 						respondedPorts[cand.Port] = true
+					}
+					if strings.EqualFold(cand.Scheme, "https") && len(acc.services) > 1 {
+						httpTwin := "http://" + strings.TrimPrefix(strings.ToLower(cand.URL), "https://")
+						httpTwinTrim := strings.TrimRight(httpTwin, "/")
+						kept := acc.services[:0]
+						for _, prevSvc := range acc.services {
+							if prevSvc.StatusCode == 400 && strings.EqualFold(strings.TrimRight(prevSvc.URL, "/"), httpTwinTrim) {
+								continue
+							}
+							kept = append(kept, prevSvc)
+						}
+						acc.services = kept
 					}
 				}
 				if htmlBody != "" {

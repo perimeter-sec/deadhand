@@ -9,7 +9,6 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -489,6 +488,51 @@ func extractHtmlTitleGo(body string) string {
 	return ""
 }
 
+func normalizePlainTokenShapeGo(rawTok string) string {
+	t := strings.ToLower(strings.TrimSpace(rawTok))
+	if t == "" {
+		return ""
+	}
+	if strings.HasPrefix(t, "/") {
+		return "/#"
+	}
+	var out strings.Builder
+	i := 0
+	for i < len(t) {
+		c := t[i]
+		isAlnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'
+		if !isAlnum {
+			out.WriteByte(c)
+			i++
+			continue
+		}
+		st := i
+		hasDigit := false
+		allHex := true
+		for i < len(t) {
+			ch := t[i]
+			if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' {
+				if ch >= '0' && ch <= '9' {
+					hasDigit = true
+				}
+				if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
+					allHex = false
+				}
+				i++
+			} else {
+				break
+			}
+		}
+		seg := t[st:i]
+		if hasDigit || (allHex && len(seg) >= 6) {
+			out.WriteByte('#')
+		} else {
+			out.WriteString(seg)
+		}
+	}
+	return out.String()
+}
+
 func structuralHashGo(body string) uint64 {
 	s := strings.TrimSpace(body)
 	if s == "" {
@@ -512,7 +556,25 @@ func structuralHashGo(body string) uint64 {
 		}
 		return h.Sum64()
 	}
-	return 0
+	_, _ = h.Write([]byte("text:"))
+	lines := strings.Split(s, "\n")
+	lineCap := len(lines)
+	if lineCap > 64 {
+		lineCap = 64
+	}
+	_, _ = h.Write([]byte(strconv.Itoa(len(lines)) + ":"))
+	tokCount := 0
+	for li := 0; li < lineCap && tokCount < 96; li++ {
+		for _, rawTok := range strings.Fields(lines[li]) {
+			if tokCount >= 96 {
+				break
+			}
+			tokCount++
+			_, _ = h.Write([]byte(normalizePlainTokenShapeGo(rawTok) + ","))
+		}
+		_, _ = h.Write([]byte(";"))
+	}
+	return h.Sum64()
 }
 
 func kbExprMatchesSingleGo(expr string, kb map[string]string) bool {
@@ -647,6 +709,20 @@ func flattenHeadersLowGo(hdrs http.Header) string {
 	return flat.String()
 }
 
+func flattenHeadersRawGo(hdrs http.Header) string {
+	if len(hdrs) == 0 {
+		return ""
+	}
+	var flat strings.Builder
+	for hk, hv := range hdrs {
+		flat.WriteString(hk)
+		flat.WriteString(": ")
+		flat.WriteString(strings.Join(hv, ", "))
+		flat.WriteByte('\n')
+	}
+	return flat.String()
+}
+
 type baselineProfileGo struct {
 	code      int
 	length    int
@@ -737,6 +813,10 @@ func evalRuleOnClusteredRespGo(
 			return false
 		}
 	}
+	hRawBlob := ""
+	if len(r.compiledNegRegex) > 0 {
+		hRawBlob = flattenHeadersRawGo(hdrs)
+	}
 	for idx, nrx := range r.compiledNegRegex {
 		nlit := ""
 		if idx < len(r.compiledNegLit) {
@@ -745,7 +825,7 @@ func evalRuleOnClusteredRespGo(
 		if (nlit == "" || strings.Contains(body, nlit)) && nrx.MatchString(body) {
 			return false
 		}
-		if hBlob != "" && (nlit == "" || strings.Contains(hBlob, nlit)) && nrx.MatchString(hBlob) {
+		if hRawBlob != "" && (nlit == "" || strings.Contains(hRawBlob, nlit)) && nrx.MatchString(hRawBlob) {
 			return false
 		}
 	}
@@ -917,6 +997,12 @@ func RunClusteredYamlPluginsGo(
 	timeoutMs int,
 ) (*YamlPluginRunReport, error) {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return &YamlPluginRunReport{ABI: 1000}, nil
+	}
+	if pu, uErr := url.Parse(base); uErr != nil || pu == nil || (pu.Scheme != "http" && pu.Scheme != "https") || isCloudMetadataAddrGo(pu.Hostname()) {
+		return &YamlPluginRunReport{ABI: 1000}, nil
+	}
 	if timeoutMs <= 0 {
 		timeoutMs = 3500
 	}
@@ -954,14 +1040,18 @@ func RunClusteredYamlPluginsGo(
 		ck := r.Method + "\t" + r.Path + "\t" + canonicalHeadersSigGo(r.Headers)
 		clusters[ck] = append(clusters[ck], r)
 	}
+	tDur := time.Duration(timeoutMs) * time.Millisecond
+	dialer := &net.Dialer{Timeout: tDur, KeepAlive: 6 * time.Second}
+	pxURL := getSocketProxyUrlGo()
+	dialFn, _, _, _, _ := buildScopedSafeDialContextGo(dialer, pxURL, nil, nil, []string{base}, nil)
 	tr := &http.Transport{
-		Proxy:           http.ProxyFromEnvironment,
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		DialContext:     dialFn,
 	}
-	configureTransportProxyFailClosedGo(tr, socketProxyUrlGo)
+	configureTransportProxyFailClosedGo(tr, pxURL)
 	cli := &http.Client{
 		Transport: tr,
-		Timeout:   time.Duration(timeoutMs) * time.Millisecond,
+		Timeout:   tDur,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -973,7 +1063,13 @@ func RunClusteredYamlPluginsGo(
 		}
 		req.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
 		for hk, hv := range extraHdrs {
-			req.Header.Set(hk, hv)
+			if hk != "" {
+				if strings.EqualFold(strings.TrimSpace(hk), "Host") {
+					req.Host = strings.TrimSpace(hv)
+				} else {
+					req.Header.Set(hk, hv)
+				}
+			}
 		}
 		resp, derr := cli.Do(req)
 		if derr != nil {
@@ -1188,57 +1284,100 @@ func isCloudMetadataAddrGo(hostStr string) bool {
 func buildNvtBatchHttpClientGo(req *NvtBatchRequestGo, tDur time.Duration) *http.Client {
 	rawPx := strings.TrimSpace(req.ProxyURL)
 	if rawPx == "" {
-		rawPx = strings.TrimSpace(socketProxyUrlGo)
+		rawPx = getSocketProxyUrlGo()
 	}
-	hasProxy := rawPx != ""
-	proxyHostPort := resolveProxyHostPortGo(rawPx)
-	vh := make(map[string]string, len(req.VHostIPMap))
-	for k, v := range req.VHostIPMap {
-		kl := normalizeHostTokenGo(k)
-		vl := normalizeHostTokenGo(v)
-		if kl != "" && vl != "" {
-			vh[kl] = vl
+	targetURLs := make([]string, 0, len(req.Targets))
+	for i := range req.Targets {
+		if u := strings.TrimSpace(req.Targets[i].URL); u != "" {
+			targetURLs = append(targetURLs, u)
 		}
 	}
 	dialer := &net.Dialer{Timeout: tDur, KeepAlive: 6 * time.Second}
+	dialFn, effPx, hasProxy, _, _ := buildScopedSafeDialContextGo(
+		dialer, rawPx, nil, req.OutOfScope, targetURLs, req.VHostIPMap,
+	)
+
+	extraHost := ""
+	for hk, hv := range req.ExtraHeaders {
+		if strings.EqualFold(strings.TrimSpace(hk), "Host") && strings.TrimSpace(hv) != "" {
+			extraHost = strings.TrimSpace(hv)
+			break
+		}
+	}
+	ipToVhost := make(map[string]string, len(req.VHostIPMap))
+	for vhName, vhIP := range req.VHostIPMap {
+		nName := resolveTlsServerNameForProbeGo("", vhName)
+		nIP := normalizeHostTokenGo(vhIP)
+		if nName != "" && nIP != "" {
+			if _, exists := ipToVhost[nIP]; !exists {
+				ipToVhost[nIP] = nName
+			}
+		}
+	}
+	singleSni := resolveTlsServerNameForProbeGo("", extraHost)
+	needPerConnVhostSni := false
+	if singleSni == "" && len(ipToVhost) > 0 {
+		var mappedSni string
+		hasOtherDomain := false
+		ipMappedCount := 0
+		for _, rawU := range targetURLs {
+			if pu, uErr := url.Parse(rawU); uErr == nil && pu != nil {
+				uh := normalizeHostTokenGo(pu.Hostname())
+				if parseNormalizedIPGo(uh) != nil {
+					if mv, ok := ipToVhost[uh]; ok {
+						ipMappedCount++
+						if mappedSni == "" {
+							mappedSni = mv
+						} else if !strings.EqualFold(mappedSni, mv) {
+							needPerConnVhostSni = true
+						}
+					}
+				} else if uh != "" {
+					hasOtherDomain = true
+				}
+			}
+		}
+		if ipMappedCount > 0 {
+			if !needPerConnVhostSni && !hasOtherDomain {
+				singleSni = mappedSni
+			} else {
+				needPerConnVhostSni = true
+			}
+		}
+	}
+
 	tr := &http.Transport{
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
+		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true, ServerName: singleSni},
 		MaxIdleConns:        64,
 		MaxIdleConnsPerHost: 12,
 		IdleConnTimeout:     6 * time.Second,
 		ForceAttemptHTTP2:   true,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if hasProxy {
-				if proxyHostPort == "" || !sameCanonicalHostPortGo(addr, proxyHostPort) {
-					return nil, errors.New("proxy dial mismatch blocked (fail-closed)")
-				}
-				return dialer.DialContext(ctx, network, addr)
-			}
-			h, p, err := net.SplitHostPort(addr)
-			if err == nil {
-				if isCloudMetadataAddrGo(h) {
-					return nil, errors.New("cloud metadata address blocked")
-				}
-				hl := normalizeHostTokenGo(h)
-				if ip, ok := vh[hl]; ok {
-					if isCloudMetadataAddrGo(ip) {
-						return nil, errors.New("cloud metadata vhost ip blocked")
-					}
-					addr = net.JoinHostPort(ip, p)
-				} else if parseNormalizedIPGo(hl) == nil {
-					if ips, rErr := net.DefaultResolver.LookupIPAddr(ctx, hl); rErr == nil {
-						for _, ipa := range ips {
-							if isCloudMetadataAddrGo(ipa.IP.String()) {
-								return nil, errors.New("dns rebinding to cloud metadata blocked")
-							}
-						}
-					}
-				}
-			}
-			return dialer.DialContext(ctx, network, addr)
-		},
+		DialContext:         dialFn,
 	}
-	configureTransportProxyFailClosedGo(tr, rawPx)
+	if !hasProxy && singleSni == "" && needPerConnVhostSni {
+		tr.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			rawConn, dErr := dialFn(ctx, network, addr)
+			if dErr != nil {
+				return nil, dErr
+			}
+			hOnly, _, sErr := net.SplitHostPort(addr)
+			if sErr != nil {
+				hOnly = addr
+			}
+			sni := resolveTlsServerNameForProbeGo(hOnly, ipToVhost[normalizeHostTokenGo(hOnly)])
+			tc := tls.Client(rawConn, &tls.Config{
+				InsecureSkipVerify: true,
+				ServerName:         sni,
+				NextProtos:         []string{"http/1.1"},
+			})
+			if hErr := tc.HandshakeContext(ctx); hErr != nil {
+				_ = rawConn.Close()
+				return nil, hErr
+			}
+			return tc, nil
+		}
+	}
+	configureTransportProxyFailClosedGo(tr, effPx)
 	return &http.Client{
 		Transport: tr,
 		Timeout:   tDur,
@@ -1320,7 +1459,8 @@ func RunClusteredNvtBatchGo(req *NvtBatchRequestGo) (*NvtBatchReportGo, error) {
 		if base == "" {
 			return
 		}
-		if pu, uErr := url.Parse(base); uErr != nil || isCloudMetadataAddrGo(pu.Hostname()) {
+		if pu, uErr := url.Parse(base); uErr != nil || pu == nil || (pu.Scheme != "http" && pu.Scheme != "https") ||
+			isCloudMetadataAddrGo(pu.Hostname()) || isRedirectTargetOutOfScopeGo(pu, req.OutOfScope) {
 			return
 		}
 		kb := tgt.KB
@@ -1376,12 +1516,20 @@ func RunClusteredNvtBatchGo(req *NvtBatchRequestGo) (*NvtBatchReportGo, error) {
 			httpReq.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
 			for ek, ev := range req.ExtraHeaders {
 				if ek != "" && ev != "" {
-					httpReq.Header.Set(ek, ev)
+					if strings.EqualFold(strings.TrimSpace(ek), "Host") {
+						httpReq.Host = strings.TrimSpace(ev)
+					} else {
+						httpReq.Header.Set(ek, ev)
+					}
 				}
 			}
 			for hk, hv := range ruleHdrs {
 				if hk != "" {
-					httpReq.Header.Set(hk, hv)
+					if strings.EqualFold(strings.TrimSpace(hk), "Host") {
+						httpReq.Host = strings.TrimSpace(hv)
+					} else {
+						httpReq.Header.Set(hk, hv)
+					}
 				}
 			}
 			totalFetches.Add(1)
@@ -1436,9 +1584,10 @@ func RunClusteredNvtBatchGo(req *NvtBatchRequestGo) (*NvtBatchReportGo, error) {
 							Evidence:    evStr,
 							Remediation: rl.Remediation, Confidence: conf,
 						}
+						dedupKey := probeAsset + "#" + rl.ID
 						hostMu.Lock()
-						if prev, exists := bestByProbeURL[probeAsset]; !exists || cand.CVSS > prev.CVSS {
-							bestByProbeURL[probeAsset] = cand
+						if prev, exists := bestByProbeURL[dedupKey]; !exists || cand.CVSS > prev.CVSS {
+							bestByProbeURL[dedupKey] = cand
 						}
 						hostMu.Unlock()
 					}

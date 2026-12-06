@@ -862,6 +862,10 @@ func evalStepResponseV2Go(
 			return false, ""
 		}
 	}
+	hRawBlob := ""
+	if len(st.compiledNegRegex) > 0 {
+		hRawBlob = flattenHeadersRawGo(hdrs)
+	}
 	for idx, nrx := range st.compiledNegRegex {
 		nlit := ""
 		if idx < len(st.compiledNegLit) {
@@ -870,13 +874,13 @@ func evalStepResponseV2Go(
 		if (nlit == "" || strings.Contains(body, nlit)) && nrx.MatchString(body) {
 			return false, ""
 		}
-		if hBlob != "" && (nlit == "" || strings.Contains(hBlob, nlit)) && nrx.MatchString(hBlob) {
+		if hRawBlob != "" && (nlit == "" || strings.Contains(hRawBlob, nlit)) && nrx.MatchString(hRawBlob) {
 			return false, ""
 		}
 	}
 
-	// Law 2 Dual-Baseline Soft-200 clone rejection on 200 OK responses
-	if code == 200 && bp.code == 200 {
+	// Law 2 Dual-Baseline Soft-200 / catch-all clone rejection
+	if code == bp.code {
 		if isSoft200BaselineCloneV2Go(body, st.MatchAll, st.MatchAny, bp) {
 			return false, ""
 		}
@@ -969,7 +973,7 @@ func evalStepResponseV2Go(
 		groupsDefined++
 		vcOk := true
 		var baseVars map[string]string
-		if code == 200 && bp.code == 200 && baseBody1 != "" && len(st.Extractors) > 0 {
+		if code == bp.code && baseBody1 != "" && len(st.Extractors) > 0 {
 			baseVars = make(map[string]string)
 			runExtractorsOnResponseGo(st.Extractors, nil, baseBody1, nil, baseVars)
 		}
@@ -1018,6 +1022,7 @@ func isRedirectTargetOutOfScopeGo(targetURL *url.URL, outOfScope []string) bool 
 	if h == "" || isCloudMetadataAddrGo(h) {
 		return true
 	}
+	parsedIP := parseNormalizedIPGo(h)
 	fullLow := strings.ToLower(targetURL.String())
 	pathLow := strings.ToLower(targetURL.Path)
 	for _, rawOos := range outOfScope {
@@ -1038,7 +1043,7 @@ func isRedirectTargetOutOfScopeGo(targetURL *url.URL, outOfScope []string) bool 
 			if strings.HasPrefix(fullLow, pat) {
 				return true
 			}
-		} else if h == pat || strings.HasSuffix(h, "."+pat) {
+		} else if h == pat || strings.HasSuffix(h, "."+pat) || matchScopeRuleReconGo(h, parsedIP, rawOos) {
 			return true
 		}
 	}
@@ -1097,12 +1102,20 @@ func doStatefulStepFetchGo(
 		httpReq.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
 		for ek, ev := range extraHdrs {
 			if ek != "" && ev != "" {
-				httpReq.Header.Set(ek, ev)
+				if strings.EqualFold(strings.TrimSpace(ek), "Host") {
+					httpReq.Host = strings.TrimSpace(ev)
+				} else {
+					httpReq.Header.Set(ek, ev)
+				}
 			}
 		}
 		for hk, hv := range hdrs {
 			if hk != "" {
-				httpReq.Header.Set(hk, hv)
+				if strings.EqualFold(strings.TrimSpace(hk), "Host") {
+					httpReq.Host = strings.TrimSpace(hv)
+				} else {
+					httpReq.Header.Set(hk, hv)
+				}
 			}
 		}
 		if cookieReuse && cookiesByOrigin != nil {

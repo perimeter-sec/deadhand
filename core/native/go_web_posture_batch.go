@@ -235,25 +235,11 @@ func isLoopbackHostOrIPGo(h string) bool {
 }
 
 func resolveProxyHostPortGo(rawProxy string) string {
-	px := strings.TrimSpace(rawProxy)
-	if px == "" {
+	_, _, hp, ok := parseValidatedProxyUrlGo(rawProxy)
+	if !ok {
 		return ""
 	}
-	pu, err := url.Parse(px)
-	if err != nil || pu == nil || pu.Host == "" {
-		return ""
-	}
-	sch := strings.ToLower(strings.TrimSpace(pu.Scheme))
-	switch sch {
-	case "http":
-		return ensureHostPortGo(pu.Host, "80")
-	case "https":
-		return ensureHostPortGo(pu.Host, "443")
-	case "socks5", "socks5h":
-		return ensureHostPortGo(pu.Host, "1080")
-	default:
-		return ""
-	}
+	return hp
 }
 
 func buildScopedSafeDialContextGo(
@@ -266,7 +252,7 @@ func buildScopedSafeDialContextGo(
 ) (func(ctx context.Context, network, addr string) (net.Conn, error), string, bool, bool, bool) {
 	px := strings.TrimSpace(rawProxy)
 	if px == "" {
-		px = strings.TrimSpace(socketProxyUrlGo)
+		px = getSocketProxyUrlGo()
 	}
 	hasProxy := px != ""
 	proxyHostPort := resolveProxyHostPortGo(px)
@@ -641,7 +627,7 @@ func (rt *externalPublicVerifyRoundTripperGo) RoundTrip(r *http.Request) (*http.
 func newExternalPublicVerifyHttpClientGo(proxyURL string, timeoutMs int, outOfScope []string) (*http.Client, bool) {
 	px := strings.TrimSpace(proxyURL)
 	if px == "" {
-		px = strings.TrimSpace(socketProxyUrlGo)
+		px = getSocketProxyUrlGo()
 	}
 	hasProxy := px != ""
 	proxyHostPort := resolveProxyHostPortGo(px)

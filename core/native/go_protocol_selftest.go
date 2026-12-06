@@ -626,8 +626,16 @@ func runClusteredNvtNegativeMatcherCheckGo() (bool, string) {
 		},
 		TimeoutMs: 1500,
 	})
-	if rErr == nil && rep != nil && cfgHits.Load() == 1 && elmahHits.Load() == 0 && len(rep.Findings) == 1 && rep.Findings[0].PluginID == "R-HIGH" {
-		return true, "3-into-1 HTTP clustering + NegativeWords/NegativeHeaderAny veto + Linux->IIS skip OK"
+	gotIDs := make(map[string]bool)
+	if rep != nil {
+		for _, f := range rep.Findings {
+			gotIDs[f.PluginID] = true
+		}
+	}
+	if rErr == nil && rep != nil && cfgHits.Load() == 1 && elmahHits.Load() == 0 &&
+		len(rep.Findings) == 2 && gotIDs["R-LOW"] && gotIDs["R-HIGH"] &&
+		!gotIDs["R-NEG-WORD"] && !gotIDs["R-NEG-HDR"] && !gotIDs["R-IIS-SKIP"] {
+		return true, "3-into-1 HTTP clustering + multi-rule retention + NegativeWords/NegativeHeaderAny veto + Linux->IIS skip OK"
 	}
 	return false, fmt.Sprintf("clustered nvt mismatch err=%v cfgHits=%d elmah=%d findings=%v", rErr, cfgHits.Load(), elmahHits.Load(), rep)
 }
@@ -697,11 +705,11 @@ func runSocks5SocketProxyCheckGo() (bool, string) {
 		_, _ = io.Copy(c, upC)
 	}()
 
-	prevPx := socketProxyUrlGo
-	defer func() { socketProxyUrlGo = prevPx }()
-	socketProxyUrlGo = fmt.Sprintf("socks5h://127.0.0.1:%d", pxPort)
+	prevPx := getSocketProxyUrlGo()
+	defer setSocketProxyUrlGo(prevPx)
+	setSocketProxyUrlGo(fmt.Sprintf("socks5h://127.0.0.1:%d", pxPort))
 	rOk := ProbeSingleSocketPortEx("127.0.0.1", "jvm.corp.internal", 5005, upPort, 1500)
-	socketProxyUrlGo = "socks5h://127.0.0.1:1"
+	setSocketProxyUrlGo("socks5h://127.0.0.1:1")
 	rClosed := ProbeSingleSocketPortEx("127.0.0.1", "jvm.corp.internal", 5005, upPort, 500)
 	if proxied.Load() && rOk != nil && rOk.HasFinding && rOk.CWE == "CWE-489" && rClosed == nil {
 		return true, "SOCKS5h tunnel + Fail-Closed dead-proxy isolation verified"

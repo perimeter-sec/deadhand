@@ -26,7 +26,7 @@ var (
 )
 
 func verifyFtpSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	raw, err := tcpExchangeMultiSniGo(
 		host, disp, cp,
 		[][]byte{[]byte("USER anonymous\r\n"), []byte("PASS anonymous@example.org\r\n"), []byte("QUIT\r\n")},
@@ -55,7 +55,7 @@ func verifyFtpSocketGo(host string, disp string, port int, cp int, tms int, useT
 }
 
 func verifySmtpSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("EHLO spectre.local\r\n"), []byte("QUIT\r\n")}, tms, true, useTLS)
 	if err != nil {
 		return nil
@@ -81,7 +81,7 @@ func verifySmtpSocketGo(host string, disp string, port int, cp int, tms int, use
 }
 
 func verifyPop3SocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("CAPA\r\n"), []byte("QUIT\r\n")}, tms, true, useTLS)
 	if err != nil {
 		return nil
@@ -105,7 +105,7 @@ func verifyPop3SocketGo(host string, disp string, port int, cp int, tms int, use
 }
 
 func verifyImapSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("a01 CAPABILITY\r\n"), []byte("a02 LOGOUT\r\n")}, tms, true, useTLS)
 	if err != nil {
 		return nil
@@ -129,7 +129,7 @@ func verifyImapSocketGo(host string, disp string, port int, cp int, tms int, use
 }
 
 func verifyRsyncSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("\n")}, tms, true, false)
 	if err == nil && bytes.Contains(raw, []byte("@RSYNCD:")) {
 		var mods []string
@@ -195,7 +195,7 @@ func verifyMysqlSocketGo(host string, disp string, port int, cp int, tms int) *S
 }
 
 func verifyPostgresSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	body := []byte("user\x00postgres\x00database\x00postgres\x00\x00")
 	pkt := make([]byte, 8+len(body))
 	binary.BigEndian.PutUint32(pkt[0:4], uint32(8+len(body)))
@@ -229,7 +229,7 @@ func verifyPostgresSocketGo(host string, disp string, port int, cp int, tms int,
 }
 
 func verifyMongoSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	helloBson := []byte("\x1f\x00\x00\x00\x10hello\x00\x01\x00\x00\x00\x02$db\x00\x06\x00\x00\x00admin\x00\x00")
 	binary.LittleEndian.PutUint32(helloBson[0:4], uint32(len(helloBson)))
 	opMsg := buildMongoOpMsgGo(1, helloBson)
@@ -266,7 +266,7 @@ func verifyMongoSocketGo(host string, disp string, port int, cp int, tms int, us
 }
 
 func verifyVncSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	conn, err := dialSocketTargetGo(host, disp, cp, tms, false)
 	if err == nil {
 		defer conn.Close()

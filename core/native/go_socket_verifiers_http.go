@@ -19,7 +19,7 @@ func httpSchemeGo(useTLS bool) string {
 }
 
 func verifyElasticsearchSocketGo(host string, disp string, port int, cp int, tms int, tlsKnown bool, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	schemes := []string{"http", "https"}
 	if tlsKnown {
 		schemes = []string{httpSchemeGo(useTLS)}
@@ -50,7 +50,7 @@ func verifyElasticsearchSocketGo(host string, disp string, port int, cp int, tms
 }
 
 func verifyPrometheusSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
 	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/metrics", tms)
 	if err == nil && code == 200 && (strings.Contains(body, "node_uname_info") || strings.Contains(body, "process_cpu_seconds_total") || strings.Contains(body, "go_goroutines")) {
@@ -67,7 +67,7 @@ func verifyPrometheusSocketGo(host string, disp string, port int, cp int, tms in
 }
 
 func verifyDockerSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
 	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/version", tms)
 	if err == nil && code == 200 && strings.Contains(body, `"ApiVersion"`) && strings.Contains(body, `"Version"`) {
@@ -85,7 +85,7 @@ func verifyDockerSocketGo(host string, disp string, port int, cp int, tms int, u
 }
 
 func verifyKubeletSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
 	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/pods", tms)
 	if err == nil && code == 200 && strings.Contains(body, `"items"`) && strings.Contains(body, `"metadata"`) {
@@ -111,7 +111,7 @@ func verifyK8sApiSocketGo(host string, disp string, port int, cp int, tms int, u
 }
 
 func verifyEtcdSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
 	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/version", tms)
 	if err == nil && code == 200 && strings.Contains(body, `"etcdserver"`) {
@@ -128,7 +128,7 @@ func verifyEtcdSocketGo(host string, disp string, port int, cp int, tms int, use
 }
 
 func verifyConsulSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
 	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/v1/agent/self", tms)
 	if err == nil && code == 200 && strings.Contains(body, `"Config"`) && strings.Contains(body, `"Datacenter"`) {
@@ -165,7 +165,7 @@ func probeHttpClusterEndpointsGo(host string, disp string, port int, cp int, tms
 }
 
 func verifyRabbitmqMgmtSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
 	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/api/overview", tms)
 	if err == nil && code == 200 && strings.Contains(body, `"rabbitmq_version"`) {
@@ -182,7 +182,7 @@ func verifyRabbitmqMgmtSocketGo(host string, disp string, port int, cp int, tms 
 }
 
 func verifyInfluxdbSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
 	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/query?q=SHOW+DATABASES", tms)
 	if err == nil {
@@ -205,7 +205,7 @@ func verifyInfluxdbSocketGo(host string, disp string, port int, cp int, tms int,
 }
 
 func verifyClickhouseSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
 	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/?query=SELECT%20version()", tms)
 	if err == nil && code == 200 && hdr.Get("X-Clickhouse-Summary") != "" && reChVer.MatchString(strings.TrimSpace(body)) {
@@ -223,7 +223,7 @@ func verifyClickhouseSocketGo(host string, disp string, port int, cp int, tms in
 }
 
 func probeHttpTsdbAndMgmtGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	switch port {
 	case 15672:
 		return verifyRabbitmqMgmtSocketGo(host, disp, port, cp, tms, false)

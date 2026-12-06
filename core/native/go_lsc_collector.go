@@ -171,6 +171,7 @@ func parseApkInstalledFileGo(apkPath string, maxPkgs int) []string {
 	var out []string
 	var pName, pVer string
 	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
 		ln := sc.Text()
 		if strings.TrimSpace(ln) == "" {
@@ -291,9 +292,139 @@ func readCStringBoundedGo(store []byte, off uint32, maxLen int) string {
 	return string(rem[:nul])
 }
 
-func scanRpmHeadersInBufGo(buf []byte, maxPkgs int, seen map[string]struct{}, out *[]string) {
+type rpmParsedRecGo struct {
+	name string
+	evr  string
+}
+
+func rpmSegCmpGo(a, b string) int {
+	ia, ib := 0, 0
+	na, nb := len(a), len(b)
+	isAlnum := func(c byte) bool {
+		return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+	}
+	isDigit := func(c byte) bool { return c >= '0' && c <= '9' }
+	for ia < na || ib < nb {
+		for ia < na && !isAlnum(a[ia]) && a[ia] != '~' && a[ia] != '^' {
+			ia++
+		}
+		for ib < nb && !isAlnum(b[ib]) && b[ib] != '~' && b[ib] != '^' {
+			ib++
+		}
+		if (ia < na && a[ia] == '~') || (ib < nb && b[ib] == '~') {
+			if ia >= na || a[ia] != '~' {
+				return 1
+			}
+			if ib >= nb || b[ib] != '~' {
+				return -1
+			}
+			ia++
+			ib++
+			continue
+		}
+		if (ia < na && a[ia] == '^') || (ib < nb && b[ib] == '^') {
+			if ia >= na {
+				return -1
+			}
+			if ib >= nb {
+				return 1
+			}
+			if a[ia] != '^' {
+				return 1
+			}
+			if b[ib] != '^' {
+				return -1
+			}
+			ia++
+			ib++
+			continue
+		}
+		if ia >= na || ib >= nb {
+			break
+		}
+		sa, sb := ia, ib
+		numSeg := isDigit(a[ia])
+		if numSeg {
+			if !isDigit(b[ib]) {
+				return 1
+			}
+			for ia < na && isDigit(a[ia]) {
+				ia++
+			}
+			for ib < nb && isDigit(b[ib]) {
+				ib++
+			}
+			da := strings.TrimLeft(a[sa:ia], "0")
+			db := strings.TrimLeft(b[sb:ib], "0")
+			if len(da) != len(db) {
+				if len(da) > len(db) {
+					return 1
+				}
+				return -1
+			}
+			if da != db {
+				if da > db {
+					return 1
+				}
+				return -1
+			}
+		} else {
+			if isDigit(b[ib]) {
+				return -1
+			}
+			for ia < na && isAlnum(a[ia]) && !isDigit(a[ia]) {
+				ia++
+			}
+			for ib < nb && isAlnum(b[ib]) && !isDigit(b[ib]) {
+				ib++
+			}
+			aa, ab := a[sa:ia], b[sb:ib]
+			if aa != ab {
+				if aa > ab {
+					return 1
+				}
+				return -1
+			}
+		}
+	}
+	if ia == na && ib == nb {
+		return 0
+	}
+	if ia == na {
+		return -1
+	}
+	return 1
+}
+
+func splitRpmEvrGo(evr string) (uint64, string, string) {
+	var epoch uint64
+	rest := evr
+	if col := strings.IndexByte(rest, ':'); col > 0 {
+		if ep, err := strconv.ParseUint(rest[:col], 10, 64); err == nil {
+			epoch = ep
+			rest = rest[col+1:]
+		}
+	}
+	if dash := strings.LastIndexByte(rest, '-'); dash >= 0 {
+		return epoch, rest[:dash], rest[dash+1:]
+	}
+	return epoch, rest, ""
+}
+
+func rpmEvrGreaterGo(evrA, evrB string) bool {
+	epA, vA, rA := splitRpmEvrGo(evrA)
+	epB, vB, rB := splitRpmEvrGo(evrB)
+	if epA != epB {
+		return epA > epB
+	}
+	if vc := rpmSegCmpGo(vA, vB); vc != 0 {
+		return vc > 0
+	}
+	return rpmSegCmpGo(rA, rB) > 0
+}
+func scanRpmHeadersToMapGo(buf []byte, best map[string]rpmParsedRecGo, order *[]string) {
 	n := len(buf)
-	for i := 0; i+24 <= n && len(*out) < maxPkgs; i++ {
+	for i := 0; i+24 <= n; i++ {
 		if buf[i] != 0 || buf[i+1] != 0 || buf[i+2] > 2 || buf[i+4] != 0 || buf[i+5] > 16 {
 			continue
 		}
@@ -308,8 +439,8 @@ func scanRpmHeadersInBufGo(buf []byte, maxPkgs int, seen map[string]struct{}, ou
 		}
 		idxBase := i + 8
 		dataBase := idxBase + int(il)*16
-		var nameOff, verOff, relOff, epochVal uint32
-		var hasName, hasVer, hasRel, hasEpoch bool
+		var nameOff, verOff, relOff, archOff, epochVal uint32
+		var hasName, hasVer, hasRel, hasArch, hasEpoch bool
 		validIdx := true
 		for j := 0; j < int(il); j++ {
 			entOff := idxBase + j*16
@@ -339,6 +470,10 @@ func scanRpmHeadersInBufGo(buf []byte, maxPkgs int, seen map[string]struct{}, ou
 					epochVal = binary.BigEndian.Uint32(buf[dataBase+int(doff) : dataBase+int(doff)+4])
 					hasEpoch = true
 				}
+			case 1022:
+				if dtype == 6 && cnt == 1 {
+					archOff, hasArch = doff, true
+				}
 			}
 		}
 		if !validIdx || !hasName || !hasVer || !hasRel {
@@ -348,6 +483,10 @@ func scanRpmHeadersInBufGo(buf []byte, maxPkgs int, seen map[string]struct{}, ou
 		pName := readCStringBoundedGo(store, nameOff, 128)
 		pVer := readCStringBoundedGo(store, verOff, 64)
 		pRel := readCStringBoundedGo(store, relOff, 64)
+		pArch := ""
+		if hasArch {
+			pArch = readCStringBoundedGo(store, archOff, 32)
+		}
 		if !isValidRpmPkgTokenGo(pName) || !isValidRpmVerTokenGo(pVer) || !isValidRpmVerTokenGo(pRel) {
 			continue
 		}
@@ -355,13 +494,329 @@ func scanRpmHeadersInBufGo(buf []byte, maxPkgs int, seen map[string]struct{}, ou
 		if hasEpoch && epochVal > 0 && epochVal < 100 {
 			fullVer = strconv.FormatUint(uint64(epochVal), 10) + ":" + fullVer
 		}
-		rec := pName + " " + fullVer
+		naKey := pName + "\x00" + pArch
+		if prev, exists := best[naKey]; !exists {
+			best[naKey] = rpmParsedRecGo{name: pName, evr: fullVer}
+			*order = append(*order, naKey)
+		} else if rpmEvrGreaterGo(fullVer, prev.evr) {
+			best[naKey] = rpmParsedRecGo{name: pName, evr: fullVer}
+		}
+		i += totalLen - 1
+	}
+}
+
+func readSqliteVarintGo(b []byte, off int) (uint64, int) {
+	if off < 0 || off >= len(b) {
+		return 0, 0
+	}
+	var v uint64
+	for i := 0; i < 8 && off+i < len(b); i++ {
+		c := b[off+i]
+		v = (v << 7) | uint64(c&0x7f)
+		if (c & 0x80) == 0 {
+			return v, i + 1
+		}
+	}
+	if off+8 < len(b) {
+		v = (v << 8) | uint64(b[off+8])
+		return v, 9
+	}
+	return 0, 0
+}
+
+func sqliteSerialTypeLenGo(st uint64) int {
+	switch st {
+	case 0, 8, 9:
+		return 0
+	case 1:
+		return 1
+	case 2:
+		return 2
+	case 3:
+		return 3
+	case 4:
+		return 4
+	case 5:
+		return 6
+	case 6, 7:
+		return 8
+	default:
+		if st >= 12 && st%2 == 0 {
+			return int((st - 12) / 2)
+		}
+		if st >= 13 && st%2 == 1 {
+			return int((st - 13) / 2)
+		}
+		return -1
+	}
+}
+
+func extractSchemaTableRootPageGo(rec []byte) uint32 {
+	hdrLen, n0 := readSqliteVarintGo(rec, 0)
+	if n0 <= 0 || int(hdrLen) <= n0 || int(hdrLen) > len(rec) {
+		return 0
+	}
+	pos := n0
+	var sts [5]uint64
+	for c := 0; c < 5; c++ {
+		if pos >= int(hdrLen) {
+			return 0
+		}
+		st, nb := readSqliteVarintGo(rec, pos)
+		if nb <= 0 {
+			return 0
+		}
+		sts[c] = st
+		pos += nb
+	}
+	dPos := int(hdrLen)
+	l0 := sqliteSerialTypeLenGo(sts[0])
+	if l0 <= 0 || dPos+l0 > len(rec) || !strings.EqualFold(string(rec[dPos:dPos+l0]), "table") {
+		return 0
+	}
+	dPos += l0
+	for c := 1; c <= 2; c++ {
+		lc := sqliteSerialTypeLenGo(sts[c])
+		if lc < 0 || dPos+lc > len(rec) {
+			return 0
+		}
+		dPos += lc
+	}
+	l3 := sqliteSerialTypeLenGo(sts[3])
+	if sts[3] == 8 {
+		return 0
+	}
+	if sts[3] == 9 {
+		return 1
+	}
+	if l3 <= 0 || l3 > 8 || dPos+l3 > len(rec) {
+		return 0
+	}
+	var root uint64
+	for b := 0; b < l3; b++ {
+		root = (root << 8) | uint64(rec[dPos+b])
+	}
+	if root == 0 || root > 0x7fffffff {
+		return 0
+	}
+	return uint32(root)
+}
+func scanRpmHeadersInBufGo(buf []byte, maxPkgs int, seen map[string]struct{}, out *[]string) {
+	best := make(map[string]rpmParsedRecGo, 32)
+	var order []string
+	scanRpmHeadersToMapGo(buf, best, &order)
+	for _, rec := range finalizeRpmBestGo(best, order, maxPkgs) {
+		if len(*out) >= maxPkgs {
+			break
+		}
 		if _, dup := seen[rec]; !dup {
 			seen[rec] = struct{}{}
 			*out = append(*out, rec)
 		}
-		i += totalLen - 1
 	}
+}
+
+func finalizeRpmBestGo(best map[string]rpmParsedRecGo, order []string, maxPkgs int) []string {
+	out := make([]string, 0, len(order))
+	seenOut := make(map[string]struct{}, len(order))
+	for _, k := range order {
+		if len(out) >= maxPkgs {
+			break
+		}
+		rec := best[k]
+		line := rec.name + " " + rec.evr
+		if _, dup := seenOut[line]; !dup {
+			seenOut[line] = struct{}{}
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func parseSqliteRpmDbGo(f *os.File, fileSize int64, maxPkgs int) ([]string, bool) {
+	if fileSize < 100 {
+		return nil, false
+	}
+	var hdr100 [100]byte
+	if _, err := f.ReadAt(hdr100[:], 0); err != nil {
+		return nil, false
+	}
+	if !bytes.Equal(hdr100[:16], []byte("SQLite format 3\x00")) {
+		return nil, false
+	}
+	pageSize := int(binary.BigEndian.Uint16(hdr100[16:18]))
+	if pageSize == 1 {
+		pageSize = 65536
+	}
+	if pageSize < 512 || pageSize > 65536 || (pageSize&(pageSize-1)) != 0 {
+		return nil, true
+	}
+	usable := pageSize - int(hdr100[20])
+	if usable < 480 {
+		return nil, true
+	}
+	totalPages := uint32(fileSize / int64(pageSize))
+	if totalPages == 0 {
+		return nil, true
+	}
+
+	freePages := make(map[uint32]bool)
+	trunkPg := binary.BigEndian.Uint32(hdr100[32:36])
+	trunkBuf := make([]byte, pageSize)
+	for steps := uint32(0); trunkPg >= 1 && trunkPg <= totalPages && steps < totalPages; steps++ {
+		if freePages[trunkPg] {
+			break
+		}
+		freePages[trunkPg] = true
+		if _, rErr := f.ReadAt(trunkBuf, int64(trunkPg-1)*int64(pageSize)); rErr != nil {
+			break
+		}
+		nextTrunk := binary.BigEndian.Uint32(trunkBuf[0:4])
+		leafCnt := binary.BigEndian.Uint32(trunkBuf[4:8])
+		maxLeaves := uint32((usable - 8) / 4)
+		if leafCnt > maxLeaves {
+			leafCnt = maxLeaves
+		}
+		for li := uint32(0); li < leafCnt; li++ {
+			lp := binary.BigEndian.Uint32(trunkBuf[8+li*4 : 12+li*4])
+			if lp >= 1 && lp <= totalPages {
+				freePages[lp] = true
+			}
+		}
+		trunkPg = nextTrunk
+	}
+
+	readPage := func(pgNo uint32) []byte {
+		if pgNo < 1 || pgNo > totalPages || freePages[pgNo] {
+			return nil
+		}
+		buf := make([]byte, pageSize)
+		if _, rErr := f.ReadAt(buf, int64(pgNo-1)*int64(pageSize)); rErr != nil {
+			return nil
+		}
+		return buf
+	}
+
+	extractCellPayload := func(page []byte, cellOff int, maxPay int) []byte {
+		pSize, n1 := readSqliteVarintGo(page, cellOff)
+		if n1 <= 0 || pSize == 0 || pSize > uint64(maxPay) {
+			return nil
+		}
+		_, n2 := readSqliteVarintGo(page, cellOff+n1)
+		if n2 <= 0 {
+			return nil
+		}
+		payOff := cellOff + n1 + n2
+		if payOff >= usable {
+			return nil
+		}
+		P := int(pSize)
+		X := usable - 35
+		if P <= X {
+			if payOff+P > usable {
+				return nil
+			}
+			return append([]byte(nil), page[payOff:payOff+P]...)
+		}
+		M := ((usable-12)*32/255) - 23
+		K := M + ((P - M) % (usable - 4))
+		if K > X {
+			K = M
+		}
+		if K < 0 || payOff+K+4 > usable {
+			return nil
+		}
+		out := make([]byte, 0, P)
+		out = append(out, page[payOff:payOff+K]...)
+		ovPg := binary.BigEndian.Uint32(page[payOff+K : payOff+K+4])
+		ovBuf := make([]byte, pageSize)
+		maxHops := (P / (usable - 4)) + 4
+		for hops := 0; len(out) < P && ovPg >= 1 && ovPg <= totalPages && !freePages[ovPg] && hops < maxHops; hops++ {
+			if _, rErr := f.ReadAt(ovBuf, int64(ovPg-1)*int64(pageSize)); rErr != nil {
+				return nil
+			}
+			nextOv := binary.BigEndian.Uint32(ovBuf[0:4])
+			rem := P - len(out)
+			chunk := usable - 4
+			if rem < chunk {
+				chunk = rem
+			}
+			out = append(out, ovBuf[4:4+chunk]...)
+			ovPg = nextOv
+		}
+		if len(out) < P {
+			return nil
+		}
+		return out
+	}
+
+	var walkTableBTree func(pgNo uint32, depth int, visited map[uint32]bool, onCell func([]byte))
+	walkTableBTree = func(pgNo uint32, depth int, visited map[uint32]bool, onCell func([]byte)) {
+		if depth > 24 || pgNo < 1 || pgNo > totalPages || freePages[pgNo] || visited[pgNo] {
+			return
+		}
+		visited[pgNo] = true
+		page := readPage(pgNo)
+		if page == nil {
+			return
+		}
+		bOff := 0
+		if pgNo == 1 {
+			bOff = 100
+		}
+		if bOff+8 > usable {
+			return
+		}
+		pType := page[bOff]
+		cellCnt := int(binary.BigEndian.Uint16(page[bOff+3 : bOff+5]))
+		if pType == 0x05 {
+			if bOff+12+cellCnt*2 > usable {
+				return
+			}
+			rightChild := binary.BigEndian.Uint32(page[bOff+8 : bOff+12])
+			for ci := 0; ci < cellCnt; ci++ {
+				cOff := int(binary.BigEndian.Uint16(page[bOff+12+ci*2 : bOff+14+ci*2]))
+				if cOff >= bOff+12 && cOff+4 <= usable {
+					leftChild := binary.BigEndian.Uint32(page[cOff : cOff+4])
+					walkTableBTree(leftChild, depth+1, visited, onCell)
+				}
+			}
+			walkTableBTree(rightChild, depth+1, visited, onCell)
+		} else if pType == 0x0d {
+			if bOff+8+cellCnt*2 > usable {
+				return
+			}
+			for ci := 0; ci < cellCnt; ci++ {
+				cOff := int(binary.BigEndian.Uint16(page[bOff+8+ci*2 : bOff+10+ci*2]))
+				if cOff >= bOff+8 && cOff < usable {
+					if pay := extractCellPayload(page, cOff, 1100*1024); len(pay) > 0 {
+						onCell(pay)
+					}
+				}
+			}
+		}
+	}
+
+	var tableRoots []uint32
+	seenRoots := make(map[uint32]bool)
+	walkTableBTree(1, 0, make(map[uint32]bool), func(rec []byte) {
+		if rp := extractSchemaTableRootPageGo(rec); rp >= 2 && rp <= totalPages && !seenRoots[rp] {
+			seenRoots[rp] = true
+			tableRoots = append(tableRoots, rp)
+		}
+	})
+
+	best := make(map[string]rpmParsedRecGo, 256)
+	var order []string
+	visitedData := make(map[uint32]bool)
+	for _, rootPg := range tableRoots {
+		walkTableBTree(rootPg, 0, visitedData, func(rec []byte) {
+			if len(rec) >= 24 {
+				scanRpmHeadersToMapGo(rec, best, &order)
+			}
+		})
+	}
+	return finalizeRpmBestGo(best, order, maxPkgs), true
 }
 
 func parseOfflineRpmHeadersGo(rpmPath string, maxPkgs int) []string {
@@ -374,19 +829,25 @@ func parseOfflineRpmHeadersGo(rpmPath string, maxPkgs int) []string {
 		return nil
 	}
 	defer f.Close()
+	if sqOut, isSqlite := parseSqliteRpmDbGo(f, fi.Size(), maxPkgs); isSqlite {
+		return sqOut
+	}
+	if _, errSk := f.Seek(0, io.SeekStart); errSk != nil {
+		return nil
+	}
 	const chunkSize = 8 * 1024 * 1024
 	const overlapSize = 1100 * 1024
-	var out []string
-	seen := make(map[string]struct{}, 256)
+	best := make(map[string]rpmParsedRecGo, 256)
+	var order []string
 	var carry []byte
 	readBuf := make([]byte, chunkSize)
-	for len(out) < maxPkgs {
+	for len(order) < maxPkgs*2 {
 		n, rErr := f.Read(readBuf)
 		if n > 0 {
 			work := make([]byte, len(carry)+n)
 			copy(work, carry)
 			copy(work[len(carry):], readBuf[:n])
-			scanRpmHeadersInBufGo(work, maxPkgs, seen, &out)
+			scanRpmHeadersToMapGo(work, best, &order)
 			if len(work) > overlapSize {
 				carry = append(carry[:0], work[len(work)-overlapSize:]...)
 			} else {
@@ -397,7 +858,7 @@ func parseOfflineRpmHeadersGo(rpmPath string, maxPkgs int) []string {
 			break
 		}
 	}
-	return out
+	return finalizeRpmBestGo(best, order, maxPkgs)
 }
 
 func CollectLocalLscSnapshotGo(rootPrefix string) LocalLscSnapshot {
@@ -470,6 +931,9 @@ func CollectLocalLscSnapshotGo(rootPrefix string) LocalLscSnapshot {
 			addUniqPkgs(parseApkInstalledFileGo(akPath, 5000))
 		}
 	}
+	if len(pkgs) == 0 && absRoot == "/" {
+		addUniqPkgs(collectRpmHostFallbackGo(5000))
+	}
 	if len(pkgs) == 0 {
 		rpmCandidates := []string{
 			"/usr/lib/sysimage/rpm/rpmdb.sqlite",
@@ -485,9 +949,6 @@ func CollectLocalLscSnapshotGo(rootPrefix string) LocalLscSnapshot {
 				}
 			}
 		}
-	}
-	if len(pkgs) == 0 && absRoot == "/" {
-		pkgs = collectRpmHostFallbackGo(5000)
 	}
 	snap.PackageCount = len(pkgs)
 	snap.PackagesText = strings.Join(pkgs, "\n")

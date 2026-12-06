@@ -146,7 +146,7 @@ func downloadTempZipFileGo(urlStr string) (*os.File, int64, error) {
 		Proxy:             http.ProxyFromEnvironment,
 		ForceAttemptHTTP2: true,
 	}
-	configureTransportProxyFailClosedGo(tr, socketProxyUrlGo)
+	configureTransportProxyFailClosedGo(tr, getSocketProxyUrlGo())
 	cli := &http.Client{
 		Transport: tr,
 		Timeout:   120 * time.Second,

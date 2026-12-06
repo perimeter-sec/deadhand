@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -484,6 +485,30 @@ func injectRoleAuthHeaderGo(h http.Header, rawAuth string) {
 	}
 }
 
+func isAllowedReadOnlyBolaRequestGo(method string, rawHeaders string, bodyStr string, reqURL *url.URL) bool {
+	switch method {
+	case "GET", "HEAD", "OPTIONS":
+		return true
+	case "POST":
+		bodyTrim := strings.TrimSpace(bodyStr)
+		if bodyTrim == "" {
+			return true
+		}
+		bodyLow := strings.ToLower(bodyTrim)
+		hdrLow := strings.ToLower(rawHeaders)
+		pathLow := ""
+		if reqURL != nil {
+			pathLow = strings.ToLower(reqURL.Path)
+		}
+		isReadOnlyGql := (strings.Contains(pathLow, "graphql") || strings.Contains(bodyLow, `"query"`)) &&
+			!strings.Contains(bodyLow, "mutation")
+		isDiagRpc := strings.Contains(hdrLow, "next-action:") || strings.Contains(hdrLow, "application/grpc-web")
+		return isReadOnlyGql || isDiagRpc
+	default:
+		return false
+	}
+}
+
 func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo, error) {
 	if req == nil || strings.TrimSpace(req.URL) == "" {
 		return nil, errors.New("missing replay url")
@@ -492,25 +517,34 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 	if err != nil || (uParsed.Scheme != "http" && uParsed.Scheme != "https") || isCloudMetadataAddrGo(uParsed.Hostname()) {
 		return nil, errors.New("unsafe or invalid replay url")
 	}
+	method := strings.ToUpper(strings.TrimSpace(req.Method))
+	if method == "" {
+		method = "GET"
+	}
+	if !isAllowedReadOnlyBolaRequestGo(method, req.HeadersRaw, req.Body, uParsed) {
+		return nil, errors.New("state-mutating HTTP verb blocked by defensive read-only policy")
+	}
 	tMs := req.TimeoutMs
 	if tMs <= 0 {
 		tMs = 5000
 	}
+	tDur := time.Duration(tMs) * time.Millisecond
+	dialer := &net.Dialer{Timeout: tDur, KeepAlive: 4 * time.Second}
+	dialFn, effPx, _, _, _ := buildScopedSafeDialContextGo(
+		dialer, req.ProxyURL, nil, nil, []string{uParsed.String()}, nil,
+	)
 	tr := &http.Transport{
 		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
 		ForceAttemptHTTP2: true,
+		DialContext:       dialFn,
 	}
-	configureTransportProxyFailClosedGo(tr, req.ProxyURL)
+	configureTransportProxyFailClosedGo(tr, effPx)
 	cli := &http.Client{
 		Transport: tr,
-		Timeout:   time.Duration(tMs) * time.Millisecond,
+		Timeout:   tDur,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
-	}
-	method := strings.ToUpper(strings.TrimSpace(req.Method))
-	if method == "" {
-		method = "GET"
 	}
 
 	sendTarget := func(targetU string, mVerb string, roleAuth string, withBody bool) (int, string) {

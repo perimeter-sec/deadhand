@@ -379,7 +379,7 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 }
 
 func (e *webPostureBatchEngine) runApexDnsSuiteGo(apexDomain string, hd *WebPostureHostDataGo) {
-	if e.hasProxy || strings.TrimSpace(e.proxyURL) != "" || strings.TrimSpace(socketProxyUrlGo) != "" {
+	if e.hasProxy || strings.TrimSpace(e.proxyURL) != "" || getSocketProxyUrlGo() != "" {
 		return
 	}
 	apex := normalizeHostTokenGo(apexDomain)
@@ -670,7 +670,7 @@ func queryDnsWireTypeCountGo(domain string, qtype uint16, timeout time.Duration)
 }
 
 func queryDnsCaaAndDnssecGo(apex string, timeout time.Duration, proxyURL string) ([]string, bool) {
-	if strings.TrimSpace(proxyURL) != "" || strings.TrimSpace(socketProxyUrlGo) != "" {
+	if strings.TrimSpace(proxyURL) != "" || getSocketProxyUrlGo() != "" {
 		return nil, false
 	}
 	_, caaRaw := queryDnsWireTypeCountGo(apex, 257, timeout)

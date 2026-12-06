@@ -4546,6 +4546,446 @@ def test_op204_binary_jar_distroless_rpm_artifact_sca_and_monorepo_sast() -> Non
         assert any(f["cwe"] == "CWE-89" and "z_routes/order_controller.py" in f["evidence"] for f in m_finds), m_finds
 
 
+def _patch_zip_uncompressed_sizes_to_one(zip_bytes: bytes, target_prefix: str) -> bytes:
+    import struct
+
+    buf = bytearray(zip_bytes)
+    pos = 0
+    while True:
+        idx = buf.find(b"PK\x03\x04", pos)
+        if idx < 0 or idx + 30 > len(buf):
+            break
+        fn_len = struct.unpack_from("<H", buf, idx + 26)[0]
+        ex_len = struct.unpack_from("<H", buf, idx + 28)[0]
+        fn = bytes(buf[idx + 30 : idx + 30 + fn_len]).decode("utf-8", errors="ignore")
+        if fn.startswith(target_prefix):
+            struct.pack_into("<I", buf, idx + 22, 1)
+        pos = idx + 30 + fn_len + ex_len
+    pos = 0
+    while True:
+        idx = buf.find(b"PK\x01\x02", pos)
+        if idx < 0 or idx + 46 > len(buf):
+            break
+        fn_len = struct.unpack_from("<H", buf, idx + 28)[0]
+        ex_len = struct.unpack_from("<H", buf, idx + 30)[0]
+        cm_len = struct.unpack_from("<H", buf, idx + 32)[0]
+        fn = bytes(buf[idx + 46 : idx + 46 + fn_len]).decode("utf-8", errors="ignore")
+        if fn.startswith(target_prefix):
+            struct.pack_into("<I", buf, idx + 24, 1)
+        pos = idx + 46 + fn_len + ex_len + cm_len
+    return bytes(buf)
+
+
+def test_op205a_wave2a_native_kernel_hardening_regression() -> None:
+    import datetime
+    import http.server
+    import json
+    import socket
+    import socketserver
+    import sqlite3
+    import ssl
+    import subprocess
+    import threading
+    import zipfile
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    from core.native_bridge import (
+        fast_go_catalog_artifacts_sca,
+        fast_go_verify_bola_live,
+        fast_rust_analyze_cross_file_sast,
+        get_go_indexer_bin,
+    )
+    from core.sca_engine import extract_js_bundle_libraries
+
+    gobin = get_go_indexer_bin()
+    assert gobin is not None and gobin.is_file()
+
+    def _run_go_json(flag_name: str, payload: dict, expect_ok: bool = True) -> tuple[int, dict, str]:
+        proc = subprocess.run(
+            [str(gobin), flag_name, "-"],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if not expect_ok:
+            return proc.returncode, {}, proc.stderr
+        assert proc.returncode == 0, f"{flag_name} rc={proc.returncode} err={proc.stderr}"
+        return proc.returncode, json.loads(proc.stdout.strip() or "{}"), proc.stderr
+
+    # 1. JS Banner String-Aware Lexing & Strict Banner Gating (DEF-05) + UTF-8 Interproc SAST (DEF-10)
+    assert extract_js_bundle_libraries('const u = "https://cdn.example.com/next/12.0.1/app.js"; /* migrated from vue 2.6.14 */') == []
+    assert extract_js_bundle_libraries("/* migrated from vue 2.6.14 */") == []
+    assert extract_js_bundle_libraries("// workaround for lodash 4.17.15 issue") == []
+    valid_banners = extract_js_bundle_libraries(
+        "/*! jQuery v2.1.4 | (c) JS Foundation */\n"
+        "/** @license Lodash 4.17.15 */\n"
+        "const x = 'https://cdn.example.com/vue/2.6.14/vue.js';\n"
+        "/*! axios v1.6.0 */\n"
+    )
+    assert ("npm", "jquery", "2.1.4") in valid_banners, valid_banners
+    assert ("npm", "lodash", "4.17.15") in valid_banners, valid_banners
+    assert ("npm", "axios", "1.6.0") in valid_banners, valid_banners
+    assert all(p != "vue" for _, p, _ in valid_banners), valid_banners
+
+    utf8_hits = fast_rust_analyze_cross_file_sast([
+        {
+            "path": "ctrl.py",
+            "content": (
+                "from repo import run_q\n"
+                "@app.get('/u')\n"
+                "def h(request):\n"
+                "    q = request.args.get('q') + ' — Oʻzbekiston'\n"
+                "    return run_q(q)\n"
+            ),
+        },
+        {
+            "path": "repo.py",
+            "content": (
+                "def run_q(val):\n"
+                "    sql = f\"SELECT * FROM t WHERE k = '{val}'\"\n"
+                "    return cursor.execute(sql)\n"
+            ),
+        },
+    ])
+    assert any(h.get("cwe") == "CWE-89" for h in utf8_hits), utf8_hits
+
+    # 2. Fat-JAR >1,200 .class entries, Spoofed UncompressedSize=1 32MB Budget, Symlink Root & SQLite RPM (DEF-06 & DEF-09)
+    with tempfile.TemporaryDirectory() as td_jar, tempfile.TemporaryDirectory() as td_lsc:
+        j_root = Path(td_jar)
+        rel_dir = j_root / "releases" / "20261206"
+        rel_dir.mkdir(parents=True, exist_ok=True)
+        fat_jar = rel_dir / "app-uber.jar"
+        with zipfile.ZipFile(fat_jar, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for ci in range(1260):
+                zf.writestr(f"BOOT-INF/classes/com/acme/C{ci:04d}.class", b"\xca\xfe\xba\xbe\x00\x00\x00\x3d")
+            zf.writestr(
+                "META-INF/maven/org.springframework/spring-web/pom.properties",
+                "groupId=org.springframework\nartifactId=spring-web\nversion=5.3.18\n",
+            )
+        (rel_dir / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n", encoding="utf-8")
+        ws_nm = rel_dir / "packages" / "ui" / "node_modules" / "left-pad"
+        ws_nm.mkdir(parents=True, exist_ok=True)
+        (ws_nm / "package.json").write_text('{"name":"left-pad","version":"1.3.0"}', encoding="utf-8")
+        sym_cur = j_root / "current"
+        sym_cur.symlink_to(rel_dir)
+
+        rep_sym = fast_go_catalog_artifacts_sca([str(sym_cur)], include_node_modules=True)
+        sym_deps = {(d["ecosystem"], d["package"], d["version"]) for d in (rep_sym.get("dependencies") or [])}
+        assert ("Maven", "org.springframework:spring-web", "5.3.18") in sym_deps, sym_deps
+        assert ("npm", "left-pad", "1.3.0") not in sym_deps, sym_deps
+
+        import io as _io
+        tail_buf = _io.BytesIO()
+        with zipfile.ZipFile(tail_buf, "w", compression=zipfile.ZIP_DEFLATED) as tzf:
+            tzf.writestr(
+                "META-INF/maven/com.acme/tail-after-bomb/pom.properties",
+                "groupId=com.acme\nartifactId=tail-after-bomb\nversion=1.0.0\n",
+            )
+        raw_outer = _io.BytesIO()
+        big_zeros = b"\x00" * (8 * 1024 * 1024 + 4096)
+        with zipfile.ZipFile(raw_outer, "w", compression=zipfile.ZIP_DEFLATED) as ozf:
+            for bi in range(6):
+                ozf.writestr(f"BOOT-INF/lib/bomb_{bi}.jar", big_zeros)
+            ozf.writestr("BOOT-INF/lib/z_tail.jar", tail_buf.getvalue())
+        bomb_jar = j_root / "spoofed-bomb.jar"
+        bomb_jar.write_bytes(_patch_zip_uncompressed_sizes_to_one(raw_outer.getvalue(), "BOOT-INF/lib/bomb_"))
+        rep_bomb = fast_go_catalog_artifacts_sca([str(bomb_jar)])
+        bomb_deps = {(d["ecosystem"], d["package"], d["version"]) for d in (rep_bomb.get("dependencies") or [])}
+        assert ("Maven", "com.acme:tail-after-bomb", "1.0.0") not in bomb_deps, bomb_deps
+
+        lsc_rpm = Path(td_lsc) / "rhel"
+        (lsc_rpm / "usr" / "lib" / "sysimage" / "rpm").mkdir(parents=True, exist_ok=True)
+        sq_path = lsc_rpm / "usr" / "lib" / "sysimage" / "rpm" / "rpmdb.sqlite"
+        sq_c = sqlite3.connect(str(sq_path))
+        try:
+            sq_c.execute("PRAGMA page_size = 4096")
+            sq_c.execute("PRAGMA secure_delete = OFF")
+            sq_c.execute("CREATE TABLE Packages (hnum INTEGER PRIMARY KEY, blob BLOB NOT NULL)")
+            sq_c.execute("INSERT INTO Packages (hnum, blob) VALUES (1, ?)", (_build_synth_rpm_v4_blob_py("openssl", "3.0.1", "1.el9"),))
+            sq_c.commit()
+            sq_c.execute("DELETE FROM Packages WHERE hnum = 1")
+            sq_c.execute("INSERT INTO Packages (hnum, blob) VALUES (2, ?)", (_build_synth_rpm_v4_blob_py("openssl", "3.0.7", "27.el9"),))
+            sq_c.commit()
+        finally:
+            sq_c.close()
+        pr_rpm = subprocess.run([str(gobin), "-collect-local-lsc", str(lsc_rpm)], capture_output=True, text=True, timeout=10)
+        rpm_txt = json.loads(pr_rpm.stdout.strip()).get("packages_text", "")
+        assert "openssl 3.0.7-27.el9" in rpm_txt and "3.0.1-1.el9" not in rpm_txt, rpm_txt
+
+        lsc_apk = Path(td_lsc) / "alpine"
+        (lsc_apk / "lib" / "apk" / "db").mkdir(parents=True, exist_ok=True)
+        long_provides = "p:" + ("cmd:busybox_" + "x" * 120 + " ") * 1600
+        (lsc_apk / "lib" / "apk" / "db" / "installed").write_text(
+            f"P:busybox\nV:1.36.1-r15\n{long_provides}\n\nP:curl\nV:8.5.0-r0\n\n", encoding="utf-8",
+        )
+        pr_apk = subprocess.run([str(gobin), "-collect-local-lsc", str(lsc_apk)], capture_output=True, text=True, timeout=10)
+        apk_txt = json.loads(pr_apk.stdout.strip()).get("packages_text", "")
+        assert "busybox 1.36.1-r15" in apk_txt and "curl 8.5.0-r0" in apk_txt, apk_txt
+
+    # 3. Empty-Host Proxy Fail-Closed, OutOfScope, Host/SNI, Soft-200, Demux Precision, IPv6 [::1], BOLA DELETE & HTTP->HTTPS 400
+    with tempfile.TemporaryDirectory() as td_tls:
+        key = ec.generate_private_key(ec.SECP256R1())
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        subj = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "vhost.corp.local")])
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(subj)
+            .issuer_name(subj)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now_utc - datetime.timedelta(hours=1))
+            .not_valid_after(now_utc + datetime.timedelta(hours=2))
+            .sign(key, hashes.SHA256())
+        )
+        c_pf, k_pf = Path(td_tls) / "c.pem", Path(td_tls) / "k.pem"
+        c_pf.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        k_pf.write_bytes(
+            key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption())
+        )
+        srv_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        srv_ctx.load_cert_chain(certfile=str(c_pf), keyfile=str(k_pf))
+        seen_sni: list[str | None] = []
+
+        def _on_sni(_sock: ssl.SSLSocket, sni_name: str | None, _ctx: ssl.SSLContext) -> None:
+            seen_sni.append(sni_name)
+
+        srv_ctx.sni_callback = _on_sni
+        seen_hosts: list[str] = []
+        bola_del_hits = 0
+
+        class _NvtAndFpHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                pass
+
+            def do_DELETE(self):
+                nonlocal bola_del_hits
+                bola_del_hits += 1
+                self.send_response(200)
+                self.end_headers()
+
+            def do_GET(self):
+                seen_hosts.append(self.headers.get("Host", ""))
+                if self.path.startswith("/.spectre-baseline-") or self.path == "/soft200":
+                    rid = "9f81c201" if "a91f" in self.path else ("deadbeef" if "b73c" in self.path else "33aabb11")
+                    body = f"Not Found ReqID: {rid}".encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain")
+                    self.end_headers()
+                    self.wfile.write(body)
+                elif self.path == "/probe":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("X-Edge-Node", "ProdShield")
+                    self.end_headers()
+                    self.wfile.write(b'{"secret_token":"live_ok","env":"stage"}')
+                elif self.path == "/":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Api-Version", "2024-01-01")
+                    self.end_headers()
+                    self.wfile.write(b'{"data":null,"errors":[{"message":"graphql auth required"}]}')
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        class _ThrHTTP(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        nvt_srv = _ThrHTTP(("127.0.0.1", 0), _NvtAndFpHandler)
+        p_nvt = nvt_srv.server_address[1]
+        threading.Thread(target=nvt_srv.serve_forever, daemon=True).start()
+
+        mysql_fp_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        mysql_fp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        mysql_fp_sock.bind(("127.0.0.1", 0))
+        mysql_fp_sock.listen(8)
+        p_mysql_fp = mysql_fp_sock.getsockname()[1]
+
+        dual_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        dual_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        dual_sock.bind(("127.0.0.1", 0))
+        dual_sock.listen(8)
+        p_dual = dual_sock.getsockname()[1]
+
+        stop_flag = threading.Event()
+
+        def _serve_mysql_fp() -> None:
+            while not stop_flag.is_set():
+                try:
+                    cs, _ = mysql_fp_sock.accept()
+                except OSError:
+                    break
+                try:
+                    cs.sendall(b"\n500 Internal Error\r\n")
+                except OSError:
+                    pass
+                finally:
+                    cs.close()
+
+        def _serve_dual_tls() -> None:
+            while not stop_flag.is_set():
+                try:
+                    cs, _ = dual_sock.accept()
+                except OSError:
+                    break
+                try:
+                    cs.settimeout(2.0)
+                    first_b = cs.recv(1, socket.MSG_PEEK)
+                    if first_b == b"\x16":
+                        with srv_ctx.wrap_socket(cs, server_side=True) as tc:
+                            _ = tc.recv(2048)
+                            tc.sendall(
+                                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                                b"<html><head><title>Secure Custom TLS Portal</title></head><body>Ready</body></html>"
+                            )
+                    else:
+                        _ = cs.recv(2048)
+                        cs.sendall(
+                            b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n"
+                            b"<html><body>400 The plain HTTP request was sent to HTTPS port</body></html>"
+                        )
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        cs.close()
+                    except OSError:
+                        pass
+
+        threading.Thread(target=_serve_mysql_fp, daemon=True).start()
+        threading.Thread(target=_serve_dual_tls, daemon=True).start()
+
+        v6_srv = None
+        p_v6 = 0
+        try:
+            class _ThrHTTP6(_ThrHTTP):
+                address_family = socket.AF_INET6
+
+            class _Prom6Handler(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *_a):
+                    pass
+
+                def do_GET(self):
+                    if self.path == "/metrics":
+                        self.send_response(200)
+                        self.end_headers()
+                        self.wfile.write(b"# HELP node_uname_info\nnode_uname_info 1\n")
+                    else:
+                        self.send_response(200)
+                        self.end_headers()
+                        self.wfile.write(b"Node Exporter")
+
+            v6_srv = _ThrHTTP6(("::1", 0), _Prom6Handler)
+            p_v6 = v6_srv.server_address[1]
+            threading.Thread(target=v6_srv.serve_forever, daemon=True).start()
+        except OSError:
+            v6_srv = None
+
+        try:
+            u_nvt = f"http://127.0.0.1:{p_nvt}"
+            base_rules = [
+                {"id": "R-A", "title": "Rule A", "cvss": 5.0, "cwe": "CWE-200", "path": "/probe", "status": 200, "match_all": ["secret_token"]},
+                {"id": "R-B", "title": "Rule B", "cvss": 8.0, "cwe": "CWE-200", "path": "/probe", "status": 200, "match_all": ["live_ok"]},
+                {"id": "R-CASE-NEG", "title": "Case Neg", "cvss": 9.0, "cwe": "CWE-200", "path": "/probe", "status": 200, "match_all": ["secret_token"], "negative_regex": ["X-Edge-Node: ProdShield"]},
+                {"id": "R-SOFT", "title": "Soft200", "cvss": 7.5, "cwe": "CWE-200", "path": "/soft200", "status": 200, "match_regex": ["ReqID:\\s+[0-9a-f]+"]},
+            ]
+            # Empty-hostname proxies http://:8080 & socks5h://:1080 MUST fail closed (DEF-02)
+            for bad_px in ("http://:8080", "socks5h://:1080"):
+                _, rep_px, _ = _run_go_json("-run-nvt-batch", {"targets": [{"url": u_nvt}], "rules": base_rules, "proxy_url": bad_px, "timeout_ms": 800})
+                assert not (rep_px.get("findings") or []), (bad_px, rep_px)
+                _, dem_px, _ = _run_go_json("-classify-sockets", {"host": "127.0.0.1", "ports": [{"logical_port": p_nvt, "connect_port": p_nvt}], "proxy_url": bad_px, "timeout_ms": 800})
+                assert not (dem_px.get("results") or []), (bad_px, dem_px)
+            assert len(seen_hosts) == 0, seen_hosts
+
+            # OutOfScope guard in RunClusteredNvtBatchGo (DEF-01)
+            _, rep_oos, _ = _run_go_json("-run-nvt-batch", {"targets": [{"url": u_nvt}], "rules": base_rules, "out_of_scope": ["127.0.0.1"], "timeout_ms": 800})
+            assert not (rep_oos.get("findings") or []) and len(seen_hosts) == 0, rep_oos
+
+            # Host override + Plain-Text Soft-200 + Case-Preserving negative_regex + Multi-Rule retention (DEF-03 & DEF-08)
+            _, rep_ok, _ = _run_go_json("-run-nvt-batch", {
+                "targets": [{"url": u_nvt}],
+                "rules": base_rules,
+                "extra_headers": {"Host": "vhost.corp.local"},
+                "timeout_ms": 1500,
+            })
+            f_ids = {f["plugin_id"] for f in (rep_ok.get("findings") or [])}
+            assert f_ids == {"R-A", "R-B"}, f_ids
+            assert "vhost.corp.local" in seen_hosts, seen_hosts
+
+            # IP+VHost TLS SNI propagation on https://127.0.0.1:<p_dual> (DEF-03)
+            seen_sni.clear()
+            _, _rep_sni, _ = _run_go_json("-run-nvt-batch", {
+                "targets": [{"url": f"https://127.0.0.1:{p_dual}"}],
+                "rules": [{"id": "R-TLS", "title": "TLS Check", "cvss": 5.0, "cwe": "CWE-200", "path": "/", "status": 200, "match_all": ["Ready"]}],
+                "extra_headers": {"Host": "vhost.corp.local"},
+                "timeout_ms": 1500,
+            })
+            assert "vhost.corp.local" in seen_sni, seen_sni
+
+            # Demux precision: \n500 != mysql, generic Api-Version != docker, GraphQL "errors":[ != vault (DEF-07)
+            _, dem_fp, _ = _run_go_json("-classify-sockets", {
+                "host": "127.0.0.1",
+                "ports": [
+                    {"logical_port": p_mysql_fp, "connect_port": p_mysql_fp},
+                    {"logical_port": p_nvt, "connect_port": p_nvt},
+                ],
+                "timeout_ms": 1500,
+            })
+            cls_list = dem_fp.get("classified_services") or []
+            assert all(c.get("protocol") != "mysql" for c in cls_list), cls_list
+            assert all(c.get("sub_service") not in ("docker", "vault", "clickhouse") for c in cls_list), cls_list
+
+            # Bracketed IPv6 [::1] demux/SNI & joinDispHostPortGo formatting (DEF-04)
+            if v6_srv is not None and p_v6 > 0:
+                _, dem_v6, _ = _run_go_json("-classify-sockets", {
+                    "host": "[::1]",
+                    "disp_host": "[::1]",
+                    "ports": [{"logical_port": 9100, "connect_port": p_v6}],
+                    "timeout_ms": 1500,
+                })
+                res_v6 = dem_v6.get("results") or []
+                assert len(res_v6) == 1 and res_v6[0].get("asset") == "http://[::1]:9100/metrics", res_v6
+                assert "[::1]:9100" in str(res_v6[0].get("title", "")) and "[[::1]]" not in str(res_v6[0]), res_v6
+
+            # RunLiveBolaReplayGo blocks DELETE verb per Law 28 (Wave 2B #2)
+            rc_del, _, err_del = _run_go_json("-verify-bola-live", {"method": "DELETE", "url": f"{u_nvt}/api/v1/users/1", "auth_a": "Bearer a"}, expect_ok=False)
+            assert rc_del != 0 and bola_del_hits == 0, (rc_del, err_del, bola_del_hits)
+            assert fast_go_verify_bola_live("DELETE", f"{u_nvt}/api/v1/users/1", auth_a="Bearer a") is None
+            assert bola_del_hits == 0
+
+            # go_recon_http_prober recovers https:// on custom port when http:// returns 400 plain HTTP sent to HTTPS port (Wave 2B #4)
+            _, pr_rec, _ = _run_go_json("-probe-http-batch", {
+                "hosts": [{
+                    "domain": "127.0.0.1",
+                    "ip": "127.0.0.1",
+                    "is_hv": True,
+                    "candidates": [
+                        {"url": f"http://127.0.0.1:{p_dual}", "scheme": "http", "port": p_dual, "known_live": True},
+                        {"url": f"https://127.0.0.1:{p_dual}", "scheme": "https", "port": p_dual, "known_live": True},
+                    ],
+                }],
+                "primary_host": "127.0.0.1",
+                "in_scope_hosts": ["127.0.0.1"],
+                "timeout_ms": 2000,
+            })
+            svcs_rec = pr_rec.get("services") or []
+            assert len(svcs_rec) == 1 and svcs_rec[0]["url"] == f"https://127.0.0.1:{p_dual}" and svcs_rec[0]["status_code"] == 200, svcs_rec
+            assert "Secure Custom TLS Portal" in svcs_rec[0].get("title", ""), svcs_rec
+        finally:
+            stop_flag.set()
+            nvt_srv.shutdown()
+            nvt_srv.server_close()
+            mysql_fp_sock.close()
+            dual_sock.close()
+            if v6_srv is not None:
+                v6_srv.shutdown()
+                v6_srv.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -4587,4 +5027,5 @@ if __name__ == "__main__":
     test_op202_stateful_multistep_yaml_nvt_v2_and_kev_version_extractors()
     test_op203_six_signal_cpe_consolidator_and_314k_intel_btree()
     test_op204_binary_jar_distroless_rpm_artifact_sca_and_monorepo_sast()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_40_OF_40")
+    test_op205a_wave2a_native_kernel_hardening_regression()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_41_OF_41")

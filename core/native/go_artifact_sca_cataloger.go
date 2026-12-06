@@ -12,6 +12,7 @@ import (
 	"debug/macho"
 	"debug/pe"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -369,9 +370,10 @@ func parseMavenPomPropertiesBytesGo(data []byte, artifactPath string) *Cataloged
 func inspectZipEntriesMavenGo(files []*zip.File, artifactPath string, allowNested bool) []CatalogedDependencyGo {
 	var out []CatalogedDependencyGo
 	limit := len(files)
-	if limit > 1024 {
-		limit = 1024
+	if limit > 65536 {
+		limit = 65536
 	}
+	pomOpens := 0
 	nestedBytesBudget := 32 * 1024 * 1024
 	nestedCount := 0
 	for i := 0; i < limit; i++ {
@@ -381,6 +383,10 @@ func inspectZipEntriesMavenGo(files []*zip.File, artifactPath string, allowNeste
 		}
 		norm := strings.TrimLeft(strings.ReplaceAll(zf.Name, "\\", "/"), "/")
 		if strings.HasPrefix(norm, "META-INF/maven/") && strings.HasSuffix(norm, "/pom.properties") && strings.Count(norm, "/") >= 4 {
+			if pomOpens >= 512 {
+				continue
+			}
+			pomOpens++
 			rc, err := zf.Open()
 			if err != nil {
 				continue
@@ -394,22 +400,33 @@ func inspectZipEntriesMavenGo(files []*zip.File, artifactPath string, allowNeste
 			}
 			continue
 		}
-		if allowNested && nestedCount < 48 &&
+		if allowNested && nestedCount < 64 && nestedBytesBudget > 0 &&
 			(strings.HasPrefix(norm, "BOOT-INF/lib/") || strings.HasPrefix(norm, "WEB-INF/lib/")) &&
 			strings.HasSuffix(strings.ToLower(norm), ".jar") &&
-			zf.UncompressedSize64 > 0 && zf.UncompressedSize64 <= 8*1024*1024 &&
-			int(zf.UncompressedSize64) <= nestedBytesBudget {
+			zf.UncompressedSize64 <= 8*1024*1024 &&
+			int64(zf.UncompressedSize64) <= int64(nestedBytesBudget) {
+			maxRead := 8 * 1024 * 1024
+			if nestedBytesBudget < maxRead {
+				maxRead = nestedBytesBudget
+			}
 			rc, err := zf.Open()
 			if err != nil {
 				continue
 			}
-			innerBuf, rErr := io.ReadAll(io.LimitReader(rc, 8*1024*1024+1))
+			innerBuf, rErr := io.ReadAll(io.LimitReader(rc, int64(maxRead)+1))
 			_ = rc.Close()
-			if rErr != nil || len(innerBuf) == 0 || len(innerBuf) > 8*1024*1024 {
+			charged := len(innerBuf)
+			if errors.Is(rErr, zip.ErrFormat) && charged < maxRead {
+				charged = maxRead
+			}
+			nestedBytesBudget -= charged
+			if nestedBytesBudget < 0 {
+				nestedBytesBudget = 0
+			}
+			nestedCount++
+			if rErr != nil || len(innerBuf) == 0 || len(innerBuf) > maxRead || len(innerBuf) > 8*1024*1024 {
 				continue
 			}
-			nestedBytesBudget -= len(innerBuf)
-			nestedCount++
 			if innerZr, zErr := zip.NewReader(bytes.NewReader(innerBuf), int64(len(innerBuf))); zErr == nil {
 				out = append(out, inspectZipEntriesMavenGo(innerZr.File, artifactPath, false)...)
 			}
@@ -461,12 +478,27 @@ func parsePythonDistMetadataGo(filePath string) *CatalogedDependencyGo {
 	}
 }
 
-func hasCoveringNodeLockfileGo(parentDir string) bool {
-	for _, lf := range nodeLockfilesGo {
-		cand := filepath.Join(parentDir, lf)
-		if fi, err := os.Lstat(cand); err == nil && fi.Mode().IsRegular() {
-			return true
+func hasCoveringNodeLockfileGo(absRoot string, startDir string) bool {
+	cleanRoot := filepath.Clean(absRoot)
+	cur := filepath.Clean(startDir)
+	for depth := 0; depth < 32; depth++ {
+		if !isContainedInRootGo(cleanRoot, cur) {
+			break
 		}
+		for _, lf := range nodeLockfilesGo {
+			cand := filepath.Join(cur, lf)
+			if fi, err := os.Lstat(cand); err == nil && fi.Mode().IsRegular() {
+				return true
+			}
+		}
+		if cur == cleanRoot {
+			break
+		}
+		next := filepath.Dir(cur)
+		if next == cur {
+			break
+		}
+		cur = next
 	}
 	return false
 }
@@ -504,7 +536,7 @@ func catalogNodeModulesDirGo(
 	addDep func(CatalogedDependencyGo),
 ) {
 	parentDir := filepath.Dir(nmDir)
-	if hasCoveringNodeLockfileGo(parentDir) {
+	if hasCoveringNodeLockfileGo(absRoot, parentDir) {
 		return
 	}
 	entries, err := os.ReadDir(nmDir)
@@ -800,20 +832,24 @@ func CatalogArtifactsScaGo(req ArtifactScaCatalogReqGo) ArtifactScaCatalogReport
 		if errAbs != nil {
 			continue
 		}
-		fi, errSt := os.Lstat(absP)
+		realRoot, errReal := filepath.EvalSymlinks(absP)
+		if errReal != nil || realRoot == "" {
+			continue
+		}
+		fi, errSt := os.Lstat(realRoot)
 		if errSt != nil || (fi.Mode()&os.ModeSymlink) != 0 {
 			continue
 		}
 		if fi.Mode().IsRegular() {
-			inspectSingleFile(absP, fi, req.IncludeSitePackages)
+			inspectSingleFile(realRoot, fi, req.IncludeSitePackages)
 			continue
 		}
 		if fi.IsDir() {
-			baseLow := strings.ToLower(filepath.Base(absP))
+			baseLow := strings.ToLower(filepath.Base(realRoot))
 			if baseLow == "node_modules" && req.IncludeNodeModules {
-				catalogNodeModulesDirGo(absP, absP, maxFiles, &rep.InspectedFiles, addDep)
+				catalogNodeModulesDirGo(realRoot, realRoot, maxFiles, &rep.InspectedFiles, addDep)
 			} else {
-				walkDir(absP, absP, 0, req.IncludeSitePackages || baseLow == "site-packages" || baseLow == "dist-packages")
+				walkDir(realRoot, realRoot, 0, req.IncludeSitePackages || baseLow == "site-packages" || baseLow == "dist-packages")
 			}
 		}
 	}

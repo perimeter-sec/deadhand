@@ -2717,12 +2717,42 @@ fn parse_semver3_bytes(b: &[u8], mut idx: usize) -> Option<(u32, u32, u32, Strin
     Some((maj, min_v, pat_v, ver_s))
 }
 
+fn is_preserved_js_banner_bytes(blk: &[u8], is_bang: bool) -> bool {
+    is_bang
+        || blk.windows(8).any(|w| w.eq_ignore_ascii_case(b"@license"))
+        || blk.windows(9).any(|w| w.eq_ignore_ascii_case(b"@preserve"))
+        || blk.windows(9).any(|w| w.eq_ignore_ascii_case(b"copyright"))
+        || blk.windows(3).any(|w| w.eq_ignore_ascii_case(b"(c)"))
+        || blk.windows(7).any(|w| w.eq_ignore_ascii_case(b"license"))
+        || blk.windows(14).any(|w| w.eq_ignore_ascii_case(b"released under"))
+        || blk.windows(11).any(|w| w.eq_ignore_ascii_case(b"mit license"))
+}
+
+fn has_clean_banner_line_prefix(b_low: &[u8], kw_idx: usize) -> bool {
+    let mut p = kw_idx;
+    while p > 0 {
+        let ch = b_low[p - 1];
+        if ch == b'\n' || ch == b'\r' {
+            break;
+        }
+        if !(ch.is_ascii_whitespace() || matches!(ch, b'*' | b'!' | b'/' | b'-')) {
+            return false;
+        }
+        p -= 1;
+    }
+    true
+}
+
 fn scan_js_banner_block(
     block: &[u8],
     is_preserved: bool,
+    is_leading_header: bool,
     found: &mut Vec<(&'static str, String)>,
     seen: &mut HashSet<(&'static str, String)>,
 ) {
+    if !is_preserved && !is_leading_header {
+        return;
+    }
     const SPECS: &[(&str, &[u8], bool, &[u32])] = &[
         ("jquery", b"jquery", true, &[1, 2, 3]),
         ("bootstrap", b"bootstrap", true, &[2, 3, 4, 5]),
@@ -2767,9 +2797,13 @@ fn scan_js_banner_block(
             }
             let left_ok = i == 0
                 || (!b_low[i - 1].is_ascii_alphanumeric() && b_low[i - 1] != b'-' && b_low[i - 1] != b'_');
+            let kw_pos = i;
             let mut k = i + kw.len();
             i = k;
             if !left_ok {
+                continue;
+            }
+            if !is_preserved && !has_clean_banner_line_prefix(&b_low, kw_pos) {
                 continue;
             }
             if *allow_dot_js {
@@ -2805,11 +2839,41 @@ pub fn extract_js_bundle_banners_json(js_text: &str) -> String {
     let src = &bytes[..n];
     let mut found: Vec<(&'static str, String)> = Vec::new();
     let mut seen: HashSet<(&'static str, String)> = HashSet::new();
-    let mut saw_comment = false;
+    let mut saw_code_token = false;
     let mut i = 0usize;
-    while i + 1 < n {
-        if src[i] == b'/' && src[i + 1] == b'*' {
-            saw_comment = true;
+    if n >= 3 && src[0] == 0xEF && src[1] == 0xBB && src[2] == 0xBF {
+        i = 3;
+    }
+    if i + 1 < n && src[i] == b'#' && src[i + 1] == b'!' {
+        while i < n && src[i] != b'\n' {
+            i += 1;
+        }
+    }
+    while i < n {
+        let ch = src[i];
+        if ch.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if matches!(ch, b'\'' | b'"' | b'`') {
+            saw_code_token = true;
+            let q = ch;
+            i += 1;
+            while i < n {
+                if src[i] == b'\\' {
+                    i = (i + 2).min(n);
+                    continue;
+                }
+                if src[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < n && ch == b'/' && src[i + 1] == b'*' {
+            let is_leading = !saw_code_token;
             let is_bang = i + 2 < n && src[i + 2] == b'!';
             let c_start = i + 2;
             let mut k = c_start;
@@ -2818,38 +2882,31 @@ pub fn extract_js_bundle_banners_json(js_text: &str) -> String {
             }
             let slice_end = k.min(c_start + 4096);
             let blk = &src[c_start..slice_end];
-            let is_pres = is_bang
-                || blk.windows(8).any(|w| w.eq_ignore_ascii_case(b"@license"))
-                || blk.windows(9).any(|w| w.eq_ignore_ascii_case(b"@preserve"))
-                || blk.windows(9).any(|w| w.eq_ignore_ascii_case(b"copyright"))
-                || blk.windows(3).any(|w| w.eq_ignore_ascii_case(b"(c)"))
-                || blk.windows(7).any(|w| w.eq_ignore_ascii_case(b"license"));
-            scan_js_banner_block(blk, is_pres, &mut found, &mut seen);
+            let is_pres = is_preserved_js_banner_bytes(blk, is_bang);
+            if is_pres || is_leading {
+                scan_js_banner_block(blk, is_pres, is_leading, &mut found, &mut seen);
+            }
             i = if k + 1 < n { k + 2 } else { n };
             continue;
         }
-        if src[i] == b'/' && src[i + 1] == b'/' {
-            saw_comment = true;
+        if i + 1 < n && ch == b'/' && src[i + 1] == b'/' {
+            let is_leading = !saw_code_token;
             let c_start = i + 2;
             let mut k = c_start;
             while k < n && src[k] != b'\n' {
                 k += 1;
             }
             let blk = &src[c_start..k.min(c_start + 512)];
-            let is_pres = (c_start < n && src[c_start] == b'!')
-                || blk.windows(8).any(|w| w.eq_ignore_ascii_case(b"@license"))
-                || blk.windows(9).any(|w| w.eq_ignore_ascii_case(b"copyright"))
-                || blk.windows(3).any(|w| w.eq_ignore_ascii_case(b"(c)"));
-            if is_pres || i < 4096 {
-                scan_js_banner_block(blk, is_pres, &mut found, &mut seen);
+            let is_bang = c_start < n && src[c_start] == b'!';
+            let is_pres = is_preserved_js_banner_bytes(blk, is_bang);
+            if is_pres || is_leading {
+                scan_js_banner_block(blk, is_pres, is_leading, &mut found, &mut seen);
             }
             i = if k < n { k + 1 } else { n };
             continue;
         }
+        saw_code_token = true;
         i += 1;
-    }
-    if !saw_comment && n > 0 && n <= 512 {
-        scan_js_banner_block(src, false, &mut found, &mut seen);
     }
     let mut out = String::from("[");
     for (idx, (pkg, ver)) in found.iter().enumerate() {

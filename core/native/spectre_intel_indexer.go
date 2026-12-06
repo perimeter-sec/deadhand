@@ -175,10 +175,10 @@ func main() {
 	proxyMitm := flag.Bool("proxy-mitm", false, "Enable local ECDSA P-256 CA TLS inspection on -live-proxy")
 	proxyCaDir := flag.String("proxy-ca-dir", "", "Directory to store spectre_proxy_ca.crt / .key")
 	flag.Parse()
-	socketProxyUrlGo = strings.TrimSpace(*socketProxyFlag)
+	setSocketProxyUrlGo(*socketProxyFlag)
 
 	if *liveProxy != "" {
-		if err := RunLiveHttpProxyGo(*liveProxy, *proxyMitm, *proxyCaDir, socketProxyUrlGo); err != nil {
+		if err := RunLiveHttpProxyGo(*liveProxy, *proxyMitm, *proxyCaDir, getSocketProxyUrlGo()); err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			os.Exit(1)
 		}

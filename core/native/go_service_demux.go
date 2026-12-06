@@ -155,22 +155,6 @@ func classifyGreetingBytesGo(raw []byte, port int) *ClassifiedPortServiceGo {
 			}
 		}
 	}
-	if raw[0] == 0x0a && len(raw) >= 4 && raw[1] >= '3' && raw[1] <= '9' {
-		endV := bytes.IndexByte(raw[1:], 0)
-		vs := strings.TrimSpace(string(raw[1:]))
-		if endV > 0 {
-			vs = strings.TrimSpace(string(raw[1 : 1+endV]))
-		}
-		vs = truncStrGo(vs, 48)
-		lbl := "MySQL " + vs
-		if strings.Contains(strings.ToLower(vs), "mariadb") {
-			lbl = "MariaDB " + vs
-		}
-		return &ClassifiedPortServiceGo{
-			Port: port, Transport: "tcp", Protocol: "mysql",
-			Version: lbl, Banner: lbl, QoD: 92,
-		}
-	}
 	if bytes.Contains(raw, []byte("ActiveMQ")) {
 		av := "Apache ActiveMQ"
 		if m := reAmqVer.FindSubmatch(raw); len(m) > 1 {
@@ -277,19 +261,20 @@ func httpDemuxProbeGo(
 			return http.ErrUseLastResponse
 		},
 	}
-	hostPort := net.JoinHostPort(host, strconv.Itoa(port))
+	cleanHost := strings.Trim(strings.TrimSpace(host), "[]")
+	hostPort := net.JoinHostPort(cleanHost, strconv.Itoa(port))
 	if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
-		if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
-			hostPort = "[" + host + "]"
+		if strings.Contains(cleanHost, ":") {
+			hostPort = "[" + cleanHost + "]"
 		} else {
-			hostPort = host
+			hostPort = cleanHost
 		}
 	}
 	req, err := http.NewRequest("GET", fmt.Sprintf("%s://%s%s", scheme, hostPort, path), nil)
 	if err != nil {
 		return 0, nil, "", err
 	}
-	if sni != "" && sni != host {
+	if sni != "" && !strings.EqualFold(sni, cleanHost) {
 		req.Host = normalizeHttpHostHeaderGo(sni, scheme, port)
 	}
 	req.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
@@ -328,7 +313,6 @@ func probeAndClassifyHttpServiceGo(
 	srvLow := strings.ToLower(srv)
 	title := extractHtmlTitleReconGo([]byte(body))
 	titleLow := strings.ToLower(title)
-	bodyTrim := strings.TrimSpace(body)
 
 	if strings.HasPrefix(ctLow, "application/grpc") {
 		return &ClassifiedPortServiceGo{
@@ -348,13 +332,16 @@ func probeAndClassifyHttpServiceGo(
 	case hdr.Get("X-Influxdb-Version") != "":
 		subSvc = "influxdb"
 		ver = "InfluxDB " + hdr.Get("X-Influxdb-Version")
-	case hdr.Get("X-Clickhouse-Summary") != "" || hdr.Get("X-Clickhouse-Server-Display-Name") != "" || bodyTrim == "Ok.":
+	case hdr.Get("X-Clickhouse-Summary") != "" || hdr.Get("X-Clickhouse-Server-Display-Name") != "":
 		subSvc = "clickhouse"
-	case hdr.Get("Api-Version") != "" || strings.HasPrefix(srvLow, "docker/"):
+	case (hdr.Get("Api-Version") != "" && (hdr.Get("Ostype") != "" || strings.Contains(srvLow, "docker"))) || strings.HasPrefix(srvLow, "docker/"):
 		subSvc = "docker"
 	case hdr.Get("X-Consul-Index") != "" || (strings.Contains(body, "Consul") && strings.Contains(body, "HashiCorp")):
 		subSvc = "consul"
-	case strings.Contains(body, `"errors":[`) || strings.Contains(strings.ToLower(hdr.Get("Location")), "/ui/vault"):
+	case strings.Contains(strings.ToLower(hdr.Get("Location")), "/ui/vault") ||
+		(hdr.Get("Cache-Control") != "" && (strings.Contains(body, `"vault_sealed"`) || strings.Contains(body, `"cluster_id"`))) ||
+		strings.Contains(body, `"vault_sealed"`) ||
+		(strings.Contains(body, `"initialized"`) && strings.Contains(body, `"sealed"`) && strings.Contains(body, `"standby"`)):
 		subSvc = "vault"
 	case strings.Contains(titleLow, "node exporter") || strings.Contains(body, "node_uname_info"):
 		subSvc = "prometheus-node-exporter"
@@ -966,11 +953,9 @@ func RunSocketDemuxBatchFromFileGo(jsonPath string) (*SocketDemuxBatchReportGo, 
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, err
 	}
-	prevPx := socketProxyUrlGo
-	if strings.TrimSpace(req.ProxyURL) != "" {
-		socketProxyUrlGo = strings.TrimSpace(req.ProxyURL)
-	}
-	defer func() { socketProxyUrlGo = prevPx }()
+	prevPx := getSocketProxyUrlGo()
+	setSocketProxyUrlGo(strings.TrimSpace(req.ProxyURL))
+	defer setSocketProxyUrlGo(prevPx)
 
 	if isCloudMetadataAddrGo(req.Host) || isCloudMetadataAddrGo(req.DispHost) {
 		return &SocketDemuxBatchReportGo{ABI: 1000}, nil

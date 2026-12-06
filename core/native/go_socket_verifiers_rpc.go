@@ -13,7 +13,7 @@ import (
 )
 
 func verifyMqttSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("\x10\x10\x00\x04MQTT\x04\x02\x00\x1e\x00\x04spct")}, tms, false, useTLS)
 	if err == nil && len(raw) >= 4 && raw[0] == 0x20 && raw[1] == 0x02 {
 		svc := "mqtt"
@@ -36,7 +36,7 @@ func verifyMqttSocketGo(host string, disp string, port int, cp int, tms int, use
 }
 
 func verifyZookeeperSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("envi")}, tms, false, useTLS)
 	if err == nil && (bytes.Contains(raw, []byte("Environment:")) || bytes.Contains(raw, []byte("zookeeper.version="))) {
 		zv := "Apache ZooKeeper"
@@ -56,7 +56,7 @@ func verifyZookeeperSocketGo(host string, disp string, port int, cp int, tms int
 }
 
 func verifyNatsSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, nil, tms, true, useTLS)
 	if err == nil && bytes.HasPrefix(raw, []byte("INFO {")) {
 		ln := strings.Split(string(raw)[5:], "\n")[0]
@@ -80,7 +80,7 @@ func verifyNatsSocketGo(host string, disp string, port int, cp int, tms int, use
 }
 
 func verifyRdpSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	req := []byte("\x03\x00\x00\x13\x0e\xe0\x00\x00\x00\x00\x00\x01\x00\x08\x00\x03\x00\x00\x00")
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{req}, tms, false, false)
 	if err == nil && len(raw) >= 11 && raw[0] == 0x03 && raw[5] == 0xD0 {
@@ -99,7 +99,7 @@ func verifyRdpSocketGo(host string, disp string, port int, cp int, tms int) *Soc
 }
 
 func verifyJdwpSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("JDWP-Handshake")}, tms, false, false)
 	if err == nil && bytes.HasPrefix(raw, []byte("JDWP-Handshake")) {
 		return makeFindingGo(disp, port, "jdwp", "Java Debug Wire Protocol", "JDWP-Handshake",
@@ -113,7 +113,7 @@ func verifyJdwpSocketGo(host string, disp string, port int, cp int, tms int) *So
 }
 
 func verifyActivemqSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, nil, tms, true, false)
 	if err == nil && bytes.Contains(raw, []byte("ActiveMQ")) {
 		av := "OpenWire"
@@ -131,7 +131,7 @@ func verifyActivemqSocketGo(host string, disp string, port int, cp int, tms int)
 }
 
 func probeBrokersAndRpcGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	switch port {
 	case 1883, 8883:
 		return verifyMqttSocketGo(host, disp, port, cp, tms, port == 8883)
@@ -172,7 +172,7 @@ func probeBrokersAndRpcGo(host string, disp string, port int, cp int, tms int) *
 }
 
 func probeEnterpriseRpcMiddlewareGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	switch port {
 	case 1099:
 		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{[]byte("JRMI\x00\x02\x4b")}, tms, false, false)
@@ -213,7 +213,7 @@ func probeEnterpriseRpcMiddlewareGo(host string, disp string, port int, cp int, 
 }
 
 func probeOracleNfsSipWeblogicGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	switch port {
 	case 1521:
 		cmd := []byte("(DESCRIPTION=(CONNECT_DATA=(COMMAND=ping)))")
@@ -286,7 +286,7 @@ func probeOracleNfsSipWeblogicGo(host string, disp string, port int, cp int, tms
 }
 
 func probeWeblogicZabbixActivemqGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	switch port {
 	case 7001:
 		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{[]byte("t3 12.2.1\nAS:255\nHL:19\nMS:10000000\n\n")}, tms, false, false)
@@ -467,10 +467,11 @@ func ProbePortsConcurrentGo(host string, dispHost string, specs []SocketProbeSpe
 		if it.HasFinding && it.CWE == "CWE-300" && (it.Port == 445 || it.Port == 139 || it.Port == 137) {
 			smbPorts = append(smbPorts, fmt.Sprintf("%d", it.Port))
 			if smbHit == nil || it.CVSS > smbHit.CVSS || it.Port == 445 {
+				smb445 := joinDispHostPortGo(dispHost, 445)
 				cpIt := it
 				cpIt.Port = 445
-				cpIt.Asset = fmt.Sprintf("%s:445", dispHost)
-				cpIt.Title = fmt.Sprintf("[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 (%s:445)", dispHost)
+				cpIt.Asset = smb445
+				cpIt.Title = fmt.Sprintf("[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 (%s)", smb445)
 				if smbHit != nil && smbHit.CVSS > cpIt.CVSS {
 					cpIt.Severity = smbHit.Severity
 					cpIt.CVSS = smbHit.CVSS

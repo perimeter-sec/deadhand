@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"regexp"
@@ -115,7 +116,7 @@ func probeLdapAndRootDseGo(host string, disp string, port int, cp int, tms int) 
 }
 
 func probeLdapAndRootDseWithTlsGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	svc := "ldap"
 	if port == 636 || (useTLS && port != 3269) {
 		svc = "ldaps"
@@ -253,8 +254,8 @@ func probeSmbDialectAndSigningGo(host string, disp string, port int, cp int, tms
 	if port == 139 || port == 445 {
 		canonPort = 445
 	}
-	smbAsset := fmt.Sprintf("%s:%d", disp, canonPort)
-	smbTitle := fmt.Sprintf("[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 (%s:%d)", disp, canonPort)
+	smbAsset := joinDispHostPortGo(disp, canonPort)
+	smbTitle := fmt.Sprintf("[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 (%s)", smbAsset)
 	raw2, err2 := exchangeSmbOnPortGo(host, cp, port, buildSmb2NegotiatePacketGo(), tms)
 	smb1Accepted := false
 	if raw1, err1 := exchangeSmbOnPortGo(host, cp, port, buildSmb1NegotiateCheckGo(), tms); err1 == nil && len(raw1) >= 36 {
@@ -324,7 +325,7 @@ func probeSmbDialectAndSigningGo(host string, disp string, port int, cp int, tms
 }
 
 func probeAdAndCloudNativeSocketsGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	switch port {
 	case 445, 139:
 		return probeSmbDialectAndSigningGo(host, disp, port, cp, tms)
@@ -395,7 +396,7 @@ func probeAdAndCloudNativeSocketsGo(host string, disp string, port int, cp int, 
 }
 
 func verifyCouchdbSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
 	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/_all_dbs", tms)
 	if err == nil && code == 200 && strings.HasPrefix(strings.TrimSpace(body), "[") && !strings.Contains(strings.ToLower(body), `"error"`) {
@@ -415,7 +416,7 @@ func verifyCouchdbSocketGo(host string, disp string, port int, cp int, tms int, 
 }
 
 func verifyVaultSocketGo(host string, disp string, port int, cp int, tms int, tlsKnown bool, useTLS bool) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	schemes := []string{"http", "https"}
 	if tlsKnown {
 		schemes = []string{httpSchemeGo(useTLS)}
@@ -443,7 +444,7 @@ func verifyVaultSocketGo(host string, disp string, port int, cp int, tms int, tl
 }
 
 func probeCloudNativeDbAndGrpcGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	switch port {
 	case 5984:
 		return verifyCouchdbSocketGo(host, disp, port, cp, tms, false)
@@ -486,7 +487,7 @@ func probeCloudNativeDbAndGrpcGo(host string, disp string, port int, cp int, tms
 }
 
 func probeVaultTraefikMilvusGrpcGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	ap := joinDispHostPortGo(disp, port)
 	switch port {
 	case 8081:
 		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/api/overview", tms)
@@ -521,11 +522,15 @@ func probeVaultTraefikMilvusGrpcGo(host string, disp string, port int, cp int, t
 }
 
 func udpExchangeSingleGo(host string, port int, payload []byte, timeoutMs int) ([]byte, error) {
-	if strings.TrimSpace(socketProxyUrlGo) != "" {
+	if getSocketProxyUrlGo() != "" {
 		return nil, fmt.Errorf("udp_blocked_under_proxy")
 	}
+	cleanHost := strings.Trim(strings.TrimSpace(host), "[]")
+	if isCloudMetadataAddrGo(cleanHost) {
+		return nil, errors.New("cloud metadata target blocked")
+	}
 	dur := time.Duration(timeoutMs) * time.Millisecond
-	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	addr := net.JoinHostPort(cleanHost, strconv.Itoa(port))
 	conn, err := net.DialTimeout("udp", addr, dur)
 	if err != nil {
 		return nil, err
@@ -547,7 +552,7 @@ func probeSingleUdpPortGo(host string, disp string, logicalPort int, connectPort
 	if connectPort <= 0 {
 		connectPort = logicalPort
 	}
-	ap := fmt.Sprintf("%s:%d/udp", disp, logicalPort)
+	ap := joinDispHostPortGo(disp, logicalPort) + "/udp"
 	switch logicalPort {
 	case 161:
 		snmpGet := []byte{
@@ -582,7 +587,7 @@ func probeSingleUdpPortGo(host string, disp string, logicalPort int, connectPort
 }
 
 func probeUdpAmpAndDiscoveryGo(host string, disp string, logicalPort int, connectPort int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d/udp", disp, logicalPort)
+	ap := joinDispHostPortGo(disp, logicalPort) + "/udp"
 	switch logicalPort {
 	case 11211:
 		mcUdp := []byte{0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 's', 't', 'a', 't', 's', '\r', '\n'}

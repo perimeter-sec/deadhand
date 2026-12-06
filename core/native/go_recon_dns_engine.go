@@ -783,7 +783,7 @@ func MatchTakeoverSignatureGo(sub string, cname string, isNxdomain bool, httpBod
 }
 
 func VerifyDanglingCnameTakeoverGo(sub string, cname string, isNxdomain bool, timeoutMs int) *CnameTakeoverHitGo {
-	return VerifyDanglingCnameTakeoverWithProxyGo(sub, cname, isNxdomain, timeoutMs, socketProxyUrlGo)
+	return VerifyDanglingCnameTakeoverWithProxyGo(sub, cname, isNxdomain, timeoutMs, getSocketProxyUrlGo())
 }
 
 func VerifyDanglingCnameTakeoverWithProxyGo(
@@ -796,7 +796,7 @@ func VerifyDanglingCnameTakeoverWithProxyGo(
 	if hit := MatchTakeoverSignatureGo(sub, cname, isNxdomain, ""); hit != nil {
 		return hit
 	}
-	if strings.TrimSpace(proxyURL) != "" || strings.TrimSpace(socketProxyUrlGo) != "" {
+	if strings.TrimSpace(proxyURL) != "" || getSocketProxyUrlGo() != "" {
 		return nil
 	}
 	cn := normalizeHostTokenGo(cname)
@@ -822,7 +822,7 @@ func VerifyDanglingCnameTakeoverWithProxyGo(
 	trTk := &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 	}
-	configureTransportProxyFailClosedGo(trTk, socketProxyUrlGo)
+	configureTransportProxyFailClosedGo(trTk, getSocketProxyUrlGo())
 	client := &http.Client{
 		Timeout:   to,
 		Transport: trTk,
@@ -1063,10 +1063,12 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 		ABI:        1000,
 		ApexDomain: apex,
 	}
+	prevPx := getSocketProxyUrlGo()
 	if strings.TrimSpace(req.ProxyURL) != "" {
-		socketProxyUrlGo = strings.TrimSpace(req.ProxyURL)
+		setSocketProxyUrlGo(strings.TrimSpace(req.ProxyURL))
 	}
-	hasProxy := strings.TrimSpace(socketProxyUrlGo) != ""
+	defer setSocketProxyUrlGo(prevPx)
+	hasProxy := getSocketProxyUrlGo() != ""
 	var pool []*net.Resolver
 	if !hasProxy {
 		pool = buildResolverPoolGo(req.Resolvers, timeoutMs)
