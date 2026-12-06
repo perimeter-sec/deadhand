@@ -4,68 +4,69 @@
 
 # SPECTRE (`spectre` / `spectre-recon`) v10.1.0
 
-**Polyglot Rust + Go + C++17 + Python Enterprise ASM (`>75%` Compiled Native Systems Code, ABI v1000), Offline WebKit2 Desktop Studio, Built-In Go Live HTTP/HTTPS Proxy (`127.0.0.1:8088` + Local ECDSA CA), `O(log N)` `.rodata` CVE/CPE/PSL/OUI/NVT Kernels, 314k+ Offline Threat-Intel DB, 402k+ MIT SecLists Pack, KB-Gated 2,010-Rule NVT, 50-Port Active Socket NVT, Local MCP Server, 7-Gate Refuting Triage, 6-Language SAST, 18-Format SCA & 7-Framework (+MITRE ATT&CK v15) Platform**
+**Polyglot Rust + Go + C++17 + Python Enterprise AppSec, EASM & Compliance Workstation (`>76%` Compiled Native Systems Code, `ABI v1000`, `43` Rust FFI Exports, `19/19` Go Wire Self-Tests) — Offline WebKit2 + GTK3 Zinc-Obsidian Desktop Studio (`1-Click Verify Fix`, `Side-by-Side Role Diff` & Loopback `:8088` Live Proxy), `2,014` Declarative & Stateful Multi-Step YAML v2 NVTs, `251` NIST CPE 2.3 Products, `64` Active Socket Verifiers + 2-Phase Port-Agnostic TLS/Service Demux, `314k+` Offline Threat-Intel B-Tree, `402,249` MIT SecLists Entries, `25-Manifest` + Binary/Container SCA VEX, `6-Language` Cross-File Inter-Procedural SAST & `7-Framework` Compliance Platform**
 
 [![Platform](https://img.shields.io/badge/Platform-Ubuntu%20%7C%20Kali%20%7C%20Debian-0ea5e9?style=for-the-badge&logo=linux)](https://github.com/AmaQi701/spectre-recon)
-[![Engine](https://img.shields.io/badge/Native%20Code-Rust%20%2B%20Go%20%2B%20C%2B%2B17%20(%3E73%25)-ef4444?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
+[![Engine](https://img.shields.io/badge/Native%20Code-Rust%20%2B%20Go%20%2B%20C%2B%2B17%20(%3E76%25)-ef4444?style=for-the-badge&logo=rust)](https://www.rust-lang.org/)
 [![AI_Security](https://img.shields.io/badge/AI%20%26%20MCP%20Audit-Ollama%20%7C%20vLLM%20%7C%20Qdrant%20%7C%20MCP-8b5cf6?style=for-the-badge)](https://github.com/AmaQi701/spectre-recon)
-[![GUI](https://img.shields.io/badge/Desktop%20GUI-Native%20WebKit2%20%2B%20GTK3-6366f1?style=for-the-badge&logo=gnome)](https://gtk.org/)
+[![GUI](https://img.shields.io/badge/Desktop%20Studio-Offline%20WebKit2%20%2B%20GTK3-6366f1?style=for-the-badge&logo=gnome)](https://gtk.org/)
 [![License](https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge)](LICENSE)
 
 </div>
 
 ---
 
-## Why SPECTRE v10.0 Over Legacy Scanners?
+## Why SPECTRE v10.1.0 Over Legacy Scanners?
 
-| Capability | **SPECTRE v10.0 (OSS)** | Nessus Pro | OpenVAS / Greenbone | Nuclei | Trivy |
+| Capability | **SPECTRE v10.1.0 (OSS)** | Nessus Pro | OpenVAS / Greenbone | Nuclei | Trivy |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **100% Free & Open-Source** | **Yes (MIT)** | Paid Commercial | Yes | Yes | Yes |
-| **Polyglot Rust + Go + C++17 Native Kernels (`>73%`)** | **Yes (`>520–3670 MB/s`, ABI v1000)** | Proprietary C/NASL | C / Rust / NASL | Go | Go |
+| **Polyglot Rust + Go + C++17 Native Kernels (`>76%`)** | **Yes (`ABI v1000`, `43` FFI, `19/19` Self-Tests)** | Proprietary C/NASL | C / Rust / NASL | Go | Go |
 | **AI/LLM, RAG Vector DB & MCP `tools/list` Audit** | **Built-in (`Ollama/vLLM/Qdrant/Chroma/Ray/MCP`)** | Partial | No | Community YAML | No |
-| **Active Read-Only Binary/Text Socket NVTs** | **50 Protocols** | Yes | Yes | Limited TCP | No |
-| **KB-Gated Declarative NVTs + Custom YAML SDK** | **2,000 Built-in (`250 Core + 1,750 KEV`) + YAML** | NASL Only | NASL Only | YAML | No |
-| **Offline Threat-Intel DB + MIT SecLists Wordlists** | **314k+ Records (`256k+` Advisories) + 402k+ Wordlists (`SPDX Verified`)** | Proprietary Feed | Community Feed | Separate | Separate |
-| **6-Language Multi-Line Taint-Flow SAST** | **Py / JS / TS / Go / Java / PHP / C#** | No | No | No | No |
+| **Read-Only Socket Verifiers + Port-Agnostic Demux** | **64 Protocols + 2-Phase TLS/Service Demux** | Yes | Yes | Limited TCP | No |
+| **KB-Gated Declarative & Stateful YAML v2 NVTs** | **2,014 Rules (`250 Core + 1,750 KEV + 14 YAML v2`)** | NASL Only | NASL Only | YAML | No |
+| **Offline Threat-Intel B-Tree + MIT SecLists Pack** | **314,516 Records (`314,291+` Base) + 402,249 Wordlists** | Proprietary Feed | Community Feed | Separate | Separate |
+| **6-Language 2-Pass Cross-File Inter-Procedural SAST** | **Py / JS / TS / Go / Java / PHP / C#** | No | No | No | No |
 | **SourceMap (`.js.map`) Unpack -> White-Box SAST** | **Automatic** | No | No | No | No |
-| **Polyglot Lockfile SCA + CycloneDX 1.5 VEX SBOM** | **18 Formats (`256k+` Offline B-Tree + OSV.dev)** | Basic | No | No | Yes |
-| **Cloud/IaC (`Dockerfile`, K8s RBAC/Ingress, Helm, TF, Nginx, Ansible)** | **Built-in** | Compliance Only | No | Partial | Yes |
-| **Multi-Role BOLA / Authz Differential Matrix** | **Guest vs Role-A vs Role-B** | No | No | Manual | No |
-| **1-Click Safe `curl` Reproducer + Ready Fix Patch** | **Every Finding** | No | No | curl Only | No |
-| **Interactive SVG Kill-Chain + 7 Compliance Frameworks** | **OWASP / API / PCI v4 / ISO / NIST CSF 2 / SOC 2 / MITRE v15** | Paid Add-on | Basic | Paid Cloud | Partial |
-| **Native Linux GTK3 + Cairo 2D Topology Studio + CLI** | **Both Included** | Web UI | Web UI | CLI Only | CLI Only |
+| **Polyglot Lockfile + Binary/Container SCA + VEX** | **25 Manifests (`20-Format` Rust) + `.go.buildinfo` / `.dep-v0` / `.jar` / `dpkg` / `rpmdb.sqlite`** | Basic | No | No | Yes |
+| **Cloud/IaC & Agentic CI/CD JSON-AST Posture** | **Dockerfile, K8s, Helm, TF, Nginx, GHA/GitLab** | Compliance Only | No | Partial | Yes |
+| **4-Role BOLA/AuthZ + Singleflight Token Refresh** | **Admin / Role-A / Role-B / Guest + Next.js/tRPC/gRPC-Web** | No | No | Manual | No |
+| **1-Click Verify Fix + Side-by-Side Role Diff + Patch** | **Every Finding (`curl` Reproducer + Code Patch)** | No | No | curl Only | No |
+| **Interactive Kill-Chain + 7 Compliance Frameworks** | **OWASP / API / PCI v4 / ISO / NIST CSF 2 / SOC 2 / MITRE v15** | Paid Add-on | Basic | Paid Cloud | Partial |
+| **Offline WebKit2 + GTK3 Desktop Studio + CI CLI** | **Both Included (`:8088` Live Proxy + `6` Scan Profiles)** | Web UI | Web UI | CLI Only | CLI Only |
 
 ---
 
 ## Overview
 
-**SPECTRE (`spectre-recon`)** is a native Linux **GTK3 Desktop Reconnaissance & Application Security Audit Platform** built for penetration testers, AppSec engineers, and red-team operators.
+**SPECTRE (`spectre` / `spectre-recon`)** is an enterprise Linux **Defensive Application Security, External Attack Surface Management (EASM), SAST/SCA/IaC Static Analysis, and Multi-Framework Compliance Platform** built for AppSec teams, DevSecOps pipelines, and authorized security auditors.
 
-Instead of chaining fragile shell scripts or running heavy browser-bound wrappers, **SPECTRE** combines a thread-safe **SQLite WAL Asset Graph**, a deterministic **NASL-style Knowledge-Base (`ScanContextKB`) Orchestrator**, calibrated **Soft-404 / Catch-All VHost isolation**, **NIST CPE 2.3 semantic version advisory matching**, and an interactive **Cairo 2D Topology & HTTP Repeater Studio**.
+Instead of chaining brittle shell scripts or cloud-dependent wrappers, **SPECTRE v10.1.0** unifies three compiled native security kernels (**Rust `libspectre_rust_core.so`**, **Go `spectre-intel-indexer`**, and **C++17 `libspectre_accel.so`** — `>76%` native systems code, `ABI v1000`), a concurrent **SQLite WAL Asset Graph**, a deterministic **Knowledge-Base (`ScanContextKB`) Wave DAG Orchestrator**, **Dual-Baseline Soft-200 Jitter Calibration**, and an offline **WebKit2 + GTK3 Zinc-Obsidian Desktop Studio** alongside a standalone **CI/CD CLI**.
 
 ---
 
 ## Core Architecture
 
-### 1. Strict Scope & RoE Enforcement (`core/scope_guard.py`)
-- RFC-1123 hostname validation, multi-level ccTLD apex resolution, CIDR/IPv4/IPv6 matching, explicit Out-of-Scope blocking, and automatic third-party CDN/Analytics exclusion.
+### 1. Strict Scope, Proxy OPSEC & 6 Scan Profiles (`core/scope_guard.py`, `core/models.py`)
+- RFC-1123 hostname validation, Mozilla PSL multi-level apex resolution, IPv4/IPv6 CIDR matching, explicit Out-of-Scope blocking, wire-level DNS-rebinding/IMDS SSRF isolation, fail-closed `SOCKS5h` / `HTTP CONNECT` proxy routing, and **6 Scan Profiles** (`external_easm`, `passive_light`, `internal_lan`, `deep_web_dast`, `credentialed_compliance`, `enterprise_deep`).
 
-### 2. Phase 1 — Multi-Stage Autonomous Recon (`agents/recon_agent.py`)
-- **DNS & Passive OSINT (`cli_orchestrator.py`, `protocol_and_client.py`):** Certificate Transparency (`crt.sh`), wildcard DNS pre-filtering, recursive SPF/DMARC evaluation, and parallel CLI orchestration (`subfinder`, `amass`, `puredns`, `dnsx`, etc.).
-- **Network, TLS & Dual-Stack Surface (`surface_prober.py`, `runtime_and_network.py`):** TLS SAN extraction, Nmap XML service/NSE parsing, Shodan InternetDB enrichment, ASN/subnet mapping, IPv6 dual-stack probing, non-standard web port discovery, and safe UDP service checks (`161/SNMP`, `123/NTP`).
-- **Calibrated Web & API Discovery (`active_web_auditor.py`, `schema_and_iam.py`):** Soft-404 SHA-256 baseline calibration, reverse-proxy ACL bypass checks, OpenAPI `$ref` DTO synthesis, GraphQL field-suggestion introspection, Keycloak/OIDC realm mapping, and hidden parameter discovery.
-- **SPA, SourceMap & Runtime Analysis (`origin_and_spa.py`, `runtime_and_network.py`):** Deep JS bundle & Webpack lazy-chunk extraction, `.js.map` SourceMap reconstruction, Headless Chromium V8 DOM route interception, `postMessage` receiver analysis, and WebAssembly (`.wasm`) endpoint extraction.
+### 2. Phase 1 — Native-Accelerated Multi-Stage EASM & Recon (`agents/recon_agent.py`)
+- **DNS, TLS & Passive OSINT (`recon_stage12_native.py`, `go_osint_pivot_graph.go`):** Certificate Transparency, wildcard DNS pre-filtering, RFC-5936 AXFR checks, recursive SPF/DMARC/CAA evaluation, ASN/BGP correlation, and 49-tool arsenal orchestration.
+- **2-Phase Port-Agnostic TLS/Service Demux & Surface Probing (`go_service_demux.go`, `go_recon_http_prober.go`):** C++17 `epoll` pre-flight, dynamic TLS vs cleartext protocol demultiplexing on arbitrary ports, HTTP/2 BFS crawling, Dual-Baseline Soft-200 & WAF detection, and non-root UDP checks (`53`, `123`, `161`, `500`, `1900`, `5353`).
+- **SPA, SourceMap & Modern RPC Extraction (`rust_html_surface_lexer.rs`, `origin_and_spa.py`):** Zero-copy Rust HTML5/JS/SourceMap lexing, hex/unicode/Base64 string deobfuscation, Next.js RSC / tRPC / gRPC-Web / GraphQL route & DTO extraction, and Headless V8 DOM route discovery.
 
-### 3. Phase 2 — Polyglot Rust / Go / C++17 v5 & KB-Gated Vulnerability Assessment (`agents/vuln_agent.py`)
-- **Polyglot Native Kernels (`core/native/`, `core/native_bridge.py` — ABI v1000):** Multi-module Rust FFI (`spectre_rust_core.rs`, `rust_attack_graph_scorer.rs`, `rust_k8s_posture_auditor.rs`, `rust_cpe_advisory_engine.rs`, `rust_kev_cve_part1..3.rs` -> `libspectre_rust_core.so`: Multi-Hop Attack Graph Scorer, 7-Gate Refuting Triage, Taint v2, K8s Admission/eBPF Auditor, Kahn Topological Wave DAG, Debian/RPM LSC, FIRST.org CVSS v3.1, `.rodata` O(log N) CVE/CPE lookup), multi-file Go concurrency engine (`spectre_intel_indexer.go`, `go_osint_pivot_graph.go`, `go_access_matrix_verifier.go`, `go_cloud_posture_auditor.go`, `go_http_rfc_framing_auditor.go`, `go_socket_verifiers.go` -> `spectre-intel-indexer`: Passive OSINT Pivot Graph, Cross-Role Access Matrix, Cloud IAM/Storage Posture, RFC 9112 Framing Auditor, 402k+ MIT SecLists stream indexer, 50-port socket verifier, local MCP server), and C++17 (`spectre_accel.cpp`, `spectre_concurrency_barrier.cpp`, `spectre_nvt_part1..2.cpp` -> `libspectre_accel.so`: Linux `epoll`, OpenSSL `HMAC`, Modified Z-Score Chronos Jitter Barrier, `spectre_structural_hash`, `.rodata` Favicon MMH3 & 2,000-NVT table).
-- **50-Port Active Socket Protocol NVTs (`core/protocol_verifiers.py`):** Direct read-only TCP & TLS protocol handshakes across 50 services (`RFC 4253 SSH_MSG_KEXINIT`, `MySQL/MariaDB`, `PostgreSQL`, `MongoDB`, `LDAP/LDAPS`, `Redis/Redis-TLS`, `Memcached`, `Elasticsearch`, `etcd`, `Consul`, `RabbitMQ`, `AMQP`, `MQTT/MQTTS`, `ZooKeeper`, `NATS`, `Kafka`, `InfluxDB`, `ClickHouse`, `Prometheus`, `Docker API`, `Docker Registry v2`, `Kubernetes Kubelet`, `VNC`, `RDP X.224 NLA`, `WinRM`, `Java RMI`, `JDWP`, `FastCGI`, `MSSQL`, `Cassandra`, `WebLogic T3`, `ActiveMQ OpenWire`, `SOCKS5`, `Hadoop HDFS`, `Oracle TNS`, `NFSv4 RPC`, `SIP`, `Zabbix`, `Rsync`, `FTP`, `POP3`, `IMAP`, and `SMTP`).
-- **AI/LLM, RAG Vector DB, Agent Config & MCP Security Auditor (`core/ai_llm_auditor.py`):** Read-only exposure verification across `Ollama` (`/api/tags`), `vLLM` / `LiteLLM` (`/v1/models`), `Qdrant` (`/collections`), `ChromaDB`, `Ray Dashboard`, and `Model Context Protocol (MCP)` JSON-RPC `tools/list` endpoints, plus `.claude/.gemini/.cursor` agent permission hardening and hidden indirect prompt-override detection.
-- **2,000-Rule KB-Gated Declarative, Custom YAML & CMS NVT Engine (`core/nvt_declarative_engine.py`, `config/nvt_catalog.json`, `core/threat_intel_pack.py`, `core/cms_enterprise_nvts.py`):** C++17 structural-hash calibrated checks across 250 core enterprise rules + 1,750 `key=regex` KB-gated CISA KEV exposure rules across enterprise gateways, AI/ML & Vector DB servers, Zero-Trust/VPN appliances, IAM providers, observability control planes, databases, and CMS platforms, plus user-extensible YAML / Nuclei-compatible rules (`plugins/`).
-- **250-Product CPE 2.3, Cloud/IaC v3, Agentic CI/CD Auditor, CISA KEV + EPSS & 18-Format SCA Engine (`core/advisory_kb.py`, `core/iac_auditor.py`, `core/cicd_workflow_auditor.py`, `core/sca_engine.py`, `core/feed_updater.py`):** Deterministic SemVer advisory matching across 250 products, `Dockerfile` / `docker-compose` / Kubernetes Pod, RBAC & Ingress / Helm `values.yaml` / Ansible / `nginx.conf` / Terraform IaC checks, GitHub Actions (including AI Agent actions `run-gemini-cli`, `claude-code-action`, `codex-action`, `ai-inference`) / GitLab CI / Jenkinsfile / `.npmrc` / Spring config hygiene, 18-format lockfile/manifest SCA (`90` offline CVEs + OSV.dev + `purl` + VEX across npm, PyPI, Packagist, Go, Maven, Gradle, NuGet, RubyGems, Cargo, Dart/Flutter, Elixir), and CISA `KEV` + `EPSS` correlation.
-- **Differential Access Control & 6-Language Taint + Fail-Open SAST (`agents/vuln_agent.py`, `core/sast_ast_engine.py`):** Compares `Guest`, `Role A`, and `Role B` responses across API routes to confirm Broken Object Level Authorization (`CWE-639`) and unauthenticated API exposure (`CWE-306`), alongside OAuth2 PKCE, JWT header (`jku`/`x5u`/`kid`) & key-confusion checks, GraphQL batching/field-suggestion checks, and 6-language multi-line taint-flow + Fail-Open fallback secret/switch SAST (`CWE-1188` / `CWE-636` across `Python`, `JS/TS`, `Go`, `Java`, `PHP`, `C#`).
+### 3. Phase 2 — Polyglot Rust / Go / C++17 (`ABI v1000`) & KB-Gated Posture Verification (`agents/vuln_agent.py`)
+- **Compiled Native Kernels (`core/native/`, `core/native_bridge.py`):**
+  - **Rust (`libspectre_rust_core.so`, `43` FFI exports):** Single Canonical Finding Ingest Funnel, 6-Language 2-Pass Cross-File Inter-Procedural SAST & Sharp-Edges, 20-Format Lockfile Parser & Call-Site Symbol-Aware SCA VEX, JSON-AST Kubernetes / Compose / Helm / GitHub Actions / GitLab CI / Terraform / Dockerfile / Nginx Auditor, 6-Signal `251`-Product CPE 2.3 Consolidator, Debian/RPM Distro LSC Comparator, Kahn Wave DAG, 7-Gate Refuting Triage, and Multi-Hop Attack-Graph Scorer & Chain Synthesizer.
+  - **Go (`spectre-intel-indexer`, `19/19` wire self-tests):** 2-Phase Port-Agnostic TLS/Service Demux (`-classify-sockets`), Stateful Multi-Step YAML NVT v2 Engine (`go_plugin_runner_v2.go`), Clustered Web-Posture & Request-Clustered NVT Batch (`-run-web-posture-batch`, `-run-nvt-batch`), Compiled Binary & Container Rootfs SCA (`-scan-artifact-sca`), 4-Role BOLA/AuthZ + Singleflight OAuth2/JWT Refresh + Next.js/tRPC/gRPC-Web Verifier (`-verify-bola-live`), 64-Port Active Socket & AD/Kerberos/NTLMSSP Verifier, Loopback Live HTTP/MITM Proxy (`127.0.0.1:8088`), and JSON-RPC 2.0 MCP Server.
+  - **C++17 (`libspectre_accel.so`):** Hardened Linux `epoll` TCP/CIDR prober, OpenSSL X.509/HMAC (`OPENSSL_cleanse`), Modified Z-Score Chronos Jitter Barrier, `spectre_structural_hash`, and `O(log N)` `.rodata` Favicon MMH3 & NVT binary-search tables.
+- **`2,014` Declarative & Stateful Multi-Step YAML v2 NVTs (`core/nvt_declarative_engine.py`, `plugins/*.yaml`):** `250` Core Enterprise Rules + `1,750` `key=regex` KB-gated CISA KEV Rules + `14` Stateful Multi-Step YAML v2 plugins with per-origin cookie jar, typed regex/JSON/header extractors, and SemVer range comparators.
+- **`25-Manifest` + Binary/Container SCA & `314k+` Offline Threat-Intel Pack (`core/sca_engine.py`, `core/threat_intel_pack.py`):** `25` supported manifest/lockfile filenames (`20-format` Rust parser across npm/pnpm/yarn/bun, PyPI/uv/Poetry/Pipfile, Go, Maven/Gradle, Cargo, NuGet, Packagist, RubyGems, Pub, Mix, Swift, Conan) plus compiled Go `.go.buildinfo`, Rust `.dep-v0`, Java `.jar`/Spring Boot uber-JARs, Distroless `dpkg/status.d/*`, and RHEL9 `rpmdb.sqlite` B-Tree inspection backed by `314,516` (`314,291+`) offline CVE/KEV/EPSS/OSV/OUI/PSL records and `402,249` MIT SecLists entries.
+- **`6-Language` Cross-File SAST & `4-Role` BOLA/AuthZ Matrix (`core/sast_ast_engine.py`, `agents/schema_and_iam.py`):** 2-pass cross-file inter-procedural source-to-sink taint tracking across `Python`, `JS`, `TS`, `Go`, `Java`, `PHP`, and `C#`, plus `Admin / Role-A / Role-B / Guest` differential capability verification.
 
-### 4. Phase 3 — Attack-Graph Correlation, Reproducer Cookbook & 7-Framework Compliance (`agents/triage_chain_agent.py`, `core/remediation_cookbook.py`, `core/compliance_exporter.py`, `core/surface_diff_engine.py`)
-- Host-exact correlation of findings, session flags, AI/MCP & Cloud Ingress exposures, dangling CNAMEs, data stores, and API routes into interactive **SVG Kill-Chain Graphs**, 1-click safe `curl`/`openssl` verification reproducers and ready-to-apply fix patches, continuous **EASM Attack-Surface Drift**, and automated **OASIS SARIF 2.1.0, CycloneDX 1.5 VEX SBOM, JUnit XML, and 7-Framework Compliance (`OWASP Top 10:2021`, `OWASP API:2023`, `PCI-DSS v4.0`, `ISO/IEC 27001:2022`, `NIST CSF 2.0`, `AICPA SOC 2 TSC`, `MITRE ATT&CK Enterprise v15`)** exports.
+### 4. Phase 3 — Desktop Studio Re-Verification, Attack-Graph Chaining & 7-Framework Compliance (`apex_gtk_app.py`, `ui/studio_app.html`, `core/compliance_exporter.py`)
+- **Offline WebKit2 + GTK3 Zinc-Obsidian Desktop Studio:** `1-Click Verify Fix` read-only remediation re-verification across HTTP, Socket, YAML v2, SAST, and Binary/Lockfile SCA findings, `Side-by-Side Role Diff` LCS viewer, `1-Click Copy Patch`, Interactive SVG Topology, and built-in `:8088` Live Proxy.
+- **Automated DevSecOps Exports:** OASIS **SARIF 2.1.0**, **CycloneDX 1.5 VEX SBOM**, **JUnit XML**, Continuous **EASM Attack-Surface Drift**, and **7-Framework Compliance** (`OWASP Top 10:2021`, `OWASP API:2023`, `PCI-DSS v4.0`, `ISO/IEC 27001:2022`, `NIST CSF 2.0`, `AICPA SOC 2 TSC`, `MITRE ATT&CK Enterprise v15`).
 
 ---
 
@@ -73,68 +74,47 @@ Instead of chaining fragile shell scripts or running heavy browser-bound wrapper
 
 ```text
 spectre-recon/
-├── apex_gtk_app.py               # Native Linux GTK3 + Cairo 2D Topology & Posture Studio
-├── spectre_cli.py                # Headless CI/CD CLI (--benchmark, --doctor, --export-project, --diff-project)
-├── launch_apex.sh                # Portable desktop launcher (Snap-safe GTK environment)
-├── build_deb.sh                  # Debian (.deb) package builder
-├── THIRD_PARTY_LICENSES.md       # SPDX-compliant third-party & public-domain provenance manifest
+├── apex_gtk_app.py               # Native Linux GTK3 + Offline WebKit2 Zinc-Obsidian Studio
+├── spectre_cli.py                # Headless CI/CD CLI (--doctor, --benchmark, --export-project, --diff-project, --retriage)
+├── launch_apex.sh                # Portable desktop launcher (WebKit2 DMABUF-safe GTK3 environment)
+├── build_deb.sh                  # Debian (.deb) package builder (spectre_10.1.0_amd64.deb)
+├── install_apt_repo.sh           # RSA-4096 signed APT repository bootstrap script
+├── THIRD_PARTY_LICENSES.md       # SPDX-compliant open-data & public-domain provenance manifest
 ├── ui/
-│   ├── apex-icon.svg             # SPECTRE vector desktop icon
-│   └── gtk_dark.css              # Native GTK3 dark theme stylesheet
-├── plugins/                      # Declarative YAML posture plugins executed by Go runner
+│   ├── studio_app.html           # Offline CSP-hardened WebKit2 Studio UI (Verify Fix, Role Diff, SVG Topology)
+│   ├── gtk_dark.css              # Native GTK3 Zinc-Obsidian chrome stylesheet
+│   └── apex-icon.svg             # SPECTRE vector desktop icon
+├── plugins/                      # Stateful multi-step YAML v2 posture plugins executed by Go runner
 │   └── *.yaml
 ├── config/
 │   ├── nvt_catalog.json          # 250 core declarative enterprise, AI/LLM, Zero-Trust & DB NVT rules
-│   ├── advisory_catalog.json     # 250-product CPE 2.3 & SemVer advisory data snapshot
+│   ├── advisory_catalog.json     # 251-product CPE 2.3 & SemVer advisory data snapshot
 │   ├── sca_catalog.json          # Offline polyglot SCA advisory catalog
 │   ├── intel_signatures.json     # Favicon MMH3 & header/cookie technology signatures
-│   └── tools_registry.yaml       # Configurable external CLI & built-in tool registry
+│   └── tools_registry.yaml       # 49-tool external CLI & built-in engine registry
 ├── core/
 │   ├── native/
-│   │   ├── spectre_rust_core.rs          # Rust FFI kernel (ABI v950: Wave DAG, Distro LSC, CVSS v3.1, SAST)
-│   │   ├── rust_cpe_advisory_engine.rs   # Rust 250-product CPE 2.3 & SemVer binary-search engine
+│   │   ├── spectre_rust_core.rs          # Rust FFI kernel (ABI v1000, 43 exports: Ingest, Cross-File SAST, SCA VEX, IaC)
+│   │   ├── rust_cpe_advisory_engine.rs   # Rust 251-product 6-signal CPE 2.3 & SemVer binary-search engine
 │   │   ├── rust_kev_cve_part1..3.rs      # Rust .rodata CISA KEV & CVE O(log N) lookup shards
-│   │   ├── spectre_intel_indexer.go      # Go concurrent 402k+ MIT SecLists & MCP/YAML/Feed CLI
-│   │   ├── go_socket_verifiers.go        # Go 50-port goroutine TCP/TLS/Binary/SSH KEXINIT verifier
-│   │   ├── go_psl_registry.go            # Go .rodata Mozilla Public Suffix List binary-search engine
-│   │   ├── go_oui_registry.go            # Go .rodata IEEE OUI & SCA binary-search engine
-│   │   ├── spectre_accel.cpp             # C++17 v5 epoll, secret prefilter, structural hash & OpenSSL HMAC
-│   │   └── spectre_nvt_part1..2.cpp      # C++17 .rodata Favicon MMH3 & 2,000-NVT binary-search shards
-│   ├── native_bridge.py          # Auto-compiling Rust/Go/C++17 FFI bridge with Python fallbacks
-│   ├── threat_intel_pack.py      # Offline SQLite Threat-Intel builder (KEV, PSL, OUI, IANA, Wordlists)
-│   ├── ai_llm_auditor.py         # Ollama, vLLM/LiteLLM, Qdrant, ChromaDB, Ray & MCP JSON-RPC auditor
+│   │   ├── spectre_intel_indexer.go      # Go concurrent engine (ABI v1000, 19/19 wire self-tests, MCP, SecLists)
+│   │   ├── go_service_demux.go           # Go 2-phase port-agnostic dynamic TLS & protocol demultiplexer
+│   │   ├── go_plugin_runner_v2.go        # Go stateful multi-step YAML NVT v2 runner
+│   │   ├── go_socket_verifiers*.go       # Go 64-port active TCP/UDP/TLS/AD/Kerberos/NTLMSSP verifiers
+│   │   ├── go_stateful_auth_engine.go    # Go 4-role BOLA, singleflight token refresh & Next.js/tRPC/gRPC-Web verifier
+│   │   ├── go_live_http_proxy.go         # Go loopback HTTP/HTTPS MITM proxy (127.0.0.1:8088 + ECDSA P-256 CA)
+│   │   ├── spectre_accel.cpp             # C++17 epoll, secret prefilter, structural hash & OpenSSL HMAC
+│   │   └── spectre_nvt_part1..2.cpp      # C++17 .rodata Favicon MMH3 & NVT binary-search shards
+│   ├── native_bridge.py          # Auto-scaling Rust/Go/C++17 FFI & stdin-JSON IPC bridge
+│   ├── threat_intel_pack.py      # Offline SQLite WAL Threat-Intel builder (314k+ records, 402k+ SecLists)
 │   ├── remediation_cookbook.py   # 1-Click safe curl/openssl reproducers & ready-to-apply fix patches
-│   ├── nvt_declarative_engine.py # Dual-baseline JSON + Custom YAML NVT runner
-│   ├── protocol_verifiers.py     # 50-port read-only TCP/TLS/binary & SSH KEXINIT verifiers
-│   ├── sast_ast_engine.py        # 6-language multi-line taint-flow SAST (Py, JS/TS, Go, Java, PHP, C#)
-│   ├── iac_auditor.py            # Dockerfile, Compose, K8s Pod/RBAC/Ingress, Helm, Ansible, Nginx & Terraform
-│   ├── cicd_workflow_auditor.py  # GitHub Actions, GitLab CI, Jenkinsfile, .npmrc & Spring config auditor
-│   ├── sca_engine.py             # 18-format lockfile/manifest SCA (90 offline CVEs + OSV.dev + purl)
 │   ├── compliance_exporter.py    # SARIF 2.1.0, CycloneDX 1.5 VEX, JUnit & 7-Framework (+MITRE v15) exporter
-│   ├── surface_diff_engine.py    # Continuous EASM attack-surface & posture drift comparator
-│   ├── credentialed_auditor.py   # Agentless read-only SSH CIS & distro package security auditor
-│   ├── cms_enterprise_nvts.py    # Tech-gated CMS, framework & DevOps panel verifiers
-│   ├── feed_updater.py           # CISA KEV + FIRST.org EPSS exploit probability enricher
-│   ├── advisory_kb.py            # 250-product NIST CPE 2.3 & SemVer advisory catalog
-│   ├── database.py               # Thread-safe SQLite WAL Asset Graph manager
-│   ├── http_engine.py            # Zero-refetch cached, adaptive-backoff HTTP pool
-│   ├── models.py                 # Strict TypedDict schema contracts
-│   ├── plugin_runner.py          # ScanContextKB & PhaseOrchestrator engine
-│   └── scope_guard.py            # Rules of Engagement (RoE) scope enforcer
-├── agents/
-│   ├── recon_agent.py            # Phase 1: 6-stage autonomous OSINT, DNS, TLS & web surface mapper
-│   ├── active_web_auditor.py     # Soft-404 calibrated ACL, SourceMap, GraphQL, JWT & parameter auditor
-│   ├── origin_and_spa.py         # Origin IP unmasking, SPA manifest & JS bundle route/secret extractor
-│   ├── protocol_and_client.py    # SPF/DMARC, Web Cache Deception, VCS & CORS verification
-│   ├── runtime_and_network.py    # Chromium V8 DOM, IPv6 dual-stack, CSP nonce, UDP & WASM analyzer
-│   ├── schema_and_iam.py         # OpenAPI DTO synthesis, OAuth2 PKCE, JWT header & OIDC realm auditor
-│   ├── surface_prober.py         # Non-standard web ports, VHost hunter & target dossier builder
-│   ├── cli_orchestrator.py       # External CLI wrappers, HTTP repeater & multi-format exporter
-│   ├── vuln_agent.py             # Phase 2: KB-gated NVT, 50-port socket, AI/MCP, SAST, IaC, SCA & BOLA
-│   └── triage_chain_agent.py     # Phase 3: SVG Kill-Chain correlation & 7-framework report studio
+│   └── database.py               # Per-thread read-only SQLite WAL Asset Graph manager
+├── agents/                       # Autonomous 3-phase EASM, Vulnerability Posture & Attack-Graph agents
 └── tests/
-    ├── test_integrity_gate.py    # AST, schema, signature & deterministic runtime gate
-    └── test_local_benchmark.py   # Full loopback E2E multi-protocol & multi-language benchmark
+    ├── test_integrity_gate.py            # AST, schema, signature & deterministic runtime gate
+    ├── test_local_benchmark.py           # Full loopback E2E multi-protocol & multi-language benchmark
+    └── test_audit_remediation_suite.py   # 43-suite P0-P3 security, concurrency, FFI, SAST/SCA & UI regression suite
 ```
 
 ---
@@ -152,11 +132,11 @@ echo "deb [arch=amd64 signed-by=/usr/share/keyrings/spectre-archive-keyring.gpg]
 sudo apt update && sudo apt install -y spectre
 ```
 
-Once registered, installing or upgrading on any configured machine is a single command:
+Once registered, launching Desktop Studio or running headless CLI checks is a single command:
 
 ```bash
 sudo apt install spectre
-spectre              # Launch SPECTRE Desktop Studio (WebKit2 + GTK3)
+spectre              # Launch SPECTRE Desktop Studio (Offline WebKit2 + GTK3)
 spectre-cli --doctor # Headless CLI & native kernel health check
 ```
 
@@ -164,7 +144,7 @@ spectre-cli --doctor # Headless CLI & native kernel health check
 
 ```bash
 sudo apt update
-sudo apt install -y python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 python3-requests python3-yaml python3-dnspython python3-bs4 g++ rustc golang-go libssl-dev nmap whois bind9-dnsutils
+sudo apt install -y python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0 gir1.2-webkit2-4.1 python3-requests python3-yaml python3-dnspython python3-bs4 python3-cryptography g++ rustc golang-go libssl-dev nmap whois bind9-dnsutils curl ca-certificates
 
 git clone https://github.com/AmaQi701/spectre-recon.git
 cd spectre-recon
@@ -174,17 +154,17 @@ cd spectre-recon
 ### Option 3: Headless Server & CI/CD CLI Mode (`spectre_cli.py`)
 
 ```bash
-# Verify Rust/Go/C++17 ABI v950 kernels, 2,000-NVT / 250-CPE catalogs, Offline Threat Intel & DB health:
+# Verify Rust/Go/C++17 ABI v1000 kernels, 2,014-NVT / 251-CPE catalogs, 64-port verifiers & Threat Intel DB:
 python3 spectre_cli.py --doctor
 # Run live 1 MB polyglot native throughput micro-benchmark:
 python3 spectre_cli.py --benchmark
 # Start local read-only JSON-RPC 2.0 MCP server on stdio:
 python3 spectre_cli.py --mcp-server
-# Full headless enterprise scan + CI/CD QoD gate:
-python3 spectre_cli.py --target example.org --mode full --fail-on high --min-qod 90
+# Full headless enterprise scan with Scan Profile + CI/CD QoD gate:
+python3 spectre_cli.py --target example.org --profile enterprise_deep --mode full --fail-on high --min-qod 90
 # Compare Attack-Surface & Vulnerability Drift vs Baseline Project #1:
 python3 spectre_cli.py --target example.org --diff-project 1 --fail-on-drift
-# Fast offline artifact re-export (HTML v10.0 SVG, SARIF 2.1.0, CycloneDX 1.5 VEX, 7-Framework Matrix):
+# Fast offline artifact re-export (HTML v10.1.0 SVG, SARIF 2.1.0, CycloneDX 1.5 VEX, 7-Framework Matrix):
 python3 spectre_cli.py --export-project 1
 ```
 
@@ -193,7 +173,7 @@ python3 spectre_cli.py --export-project 1
 ```bash
 chmod +x build_deb.sh
 ./build_deb.sh
-sudo apt install -y ./dist/spectre_10.0.0_amd64.deb
+sudo apt install -y ./dist/spectre_10.1.0_amd64.deb
 spectre
 ```
 
@@ -202,18 +182,17 @@ spectre
 ```bash
 python3 tests/test_integrity_gate.py
 python3 tests/test_local_benchmark.py
+python3 tests/test_audit_remediation_suite.py
 ```
 
 ---
 
 ## Legal Disclaimer
 
-This software is intended strictly for **authorized security assessments, penetration testing, and defensive attack-surface auditing**. Always obtain explicit written authorization (Rules of Engagement) before testing any target.
+This software is engineered strictly for **authorized defensive security assessments, enterprise AppSec/EASM auditing, SAST/SCA/IaC static analysis, and DevSecOps compliance verification**. Always obtain explicit written authorization (Rules of Engagement) before auditing any environment.
 
 ---
 
 ## Author
 
-**AmaQi701** — Security Auditor & Penetration Tester
-
-
+**AmaQi701** — Enterprise AppSec & Systems Security Engineer

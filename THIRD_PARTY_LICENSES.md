@@ -1,4 +1,4 @@
-# THIRD-PARTY OPEN DATA & SOFTWARE LICENSES (`SPECTRE v9.5.0+`)
+# THIRD-PARTY OPEN DATA & SOFTWARE LICENSES (`SPECTRE v10.1.0+`)
 
 SPECTRE (`spectre-recon`) strictly enforces clean-room engineering and open-data copyright compliance. Every offline threat-intelligence table, wordlist, domain suffix registry, hardware vendor prefix table, and declarative NVT template distributed with or compiled by SPECTRE originates exclusively from **U.S. Government Public Domain (`17 U.S.C. § 105`)**, **MIT**, **Apache-2.0**, **CC-BY-4.0**, **MPL-2.0**, **Public Standards Registries**, or **100% SPECTRE Clean-Room Original IP**.
 
@@ -66,6 +66,6 @@ SOFTWARE.
 ---
 
 ## 6. SPECTRE Clean-Room Declarative NVT Pack & Technology Fingerprint Catalog
-- **Source:** Authored in clean-room declarative JSON/Python format by SPECTRE R&D (`core/threat_intel_pack.py`, `config/nvt_catalog.json`)
+- **Source:** Authored in clean-room declarative JSON/YAML/Python format by SPECTRE R&D (`core/threat_intel_pack.py`, `config/nvt_catalog.json`, `plugins/*.yaml`)
 - **SPDX Identifier:** `SPECTRE-Clean-Room` (`MIT`)
 - **Notice:** Synthesized strictly from public CVE identifiers, vendor product names, and HTTP RFC specifications with `key=regex` Host Posture KB pre-flight gating and dual-baseline jitter calibration.

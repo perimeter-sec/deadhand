@@ -20,9 +20,9 @@ scrollbar slider:hover {
 
 headerbar {
     background-image: none;
-    background-color: #0c0c0f;
+    background-color: #09090b;
     color: #f4f4f5;
-    border-bottom: 1px solid #22222c;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.075);
     padding: 4px 14px;
     box-shadow: none;
 }

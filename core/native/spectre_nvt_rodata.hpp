@@ -1,4 +1,4 @@
-// SPECTRE C++17 v9.0 Static .rodata NVT & Favicon Header
+// SPECTRE C++17 ABI v1000 Static .rodata NVT & Favicon Header
 #pragma once
 #include <cstddef>
 #include <cstdint>

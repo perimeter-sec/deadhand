@@ -1,4 +1,4 @@
-// SPECTRE Clean-Room 2-Phase Port-Agnostic Dynamic Protocol & TLS Demultiplexer (OP-201)
+// SPECTRE Clean-Room 2-Phase Port-Agnostic Dynamic Protocol & TLS Demultiplexer (ABI=1000)
 // SPDX-License-Identifier: Apache-2.0
 package main
 

@@ -1242,7 +1242,7 @@ def query_offline_cpe_advisories(
     banner_context: str = "",
     max_results: int = 5,
 ) -> list[dict[str, Any]]:
-    """Queries `intel/spectre_intel.db` B-Tree (`idx_cve_cpe23` / `idx_cve_eco_pkg_ci`) with strict SemVer & Law 10 QoD."""
+    """Queries `intel/spectre_intel.db` B-Tree (`idx_cve_cpe23` / `idx_cve_eco_pkg_ci`) with strict SemVer & distro-backport QoD."""
     v_str = str(version or "").strip()
     p_raw = str(product or "").strip().lower()
     vend_raw = str(vendor or "").strip().lower()

@@ -106,7 +106,7 @@ class ApexNativeWindow(Gtk.Window):
         self._build_ui()
         self.refresh_projects()
         self.refresh_tools()
-        self.log_msg("[SPECTRE v10.1.0 Workstation] Polyglot Rust + Go + C++17 Native Systems (>73% Native Code, ABI 1000, Live Proxy :8088) initialized.")
+        self.log_msg("[SPECTRE v10.1.0 Workstation] Polyglot Rust + Go + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
         GLib.timeout_add(220, self._flush_log_queue)
         GLib.timeout_add(2500, self._periodic_refresh)
 
@@ -122,9 +122,6 @@ class ApexNativeWindow(Gtk.Window):
                 self.webview.run_javascript(js_code, None, None, None)
             return False
         GLib.idle_add(_send)
-
-
-
 
     def _build_ui(self):
         hb = Gtk.HeaderBar()
@@ -288,14 +285,6 @@ class ApexNativeWindow(Gtk.Window):
             self.on_audit_jwt(None, token=str(msg.get("token") or ""))
         elif act == "sync_kev":
             self.on_sync_kev_feed(None)
-
-
-
-
-
-
-
-
 
     def log_msg(self, msg: str):
         import time as _time
@@ -484,17 +473,6 @@ class ApexNativeWindow(Gtk.Window):
                 self._bundle_loading = False
 
         threading.Thread(target=_bundle_worker, daemon=True).start()
-
-
-
-
-
-
-
-
-
-
-
 
     def on_pause_resume(self):
         if not self.current_project_id:
@@ -986,8 +964,6 @@ class ApexNativeWindow(Gtk.Window):
             self.load_bundle()
             self.log_msg(f"[TRIAGE] Topilma #{finding_id} statusi '{status}' ga o'zgartirildi.")
 
-
-
     def on_add_manual(self, _btn, data: dict | None = None):
         if not self.current_project_id:
             return
@@ -1064,16 +1040,10 @@ class ApexNativeWindow(Gtk.Window):
         threading.Thread(target=_worker, daemon=True).start()
 
 
-
-
 if __name__ == "__main__":
     win = ApexNativeWindow()
     win.connect("destroy", Gtk.main_quit)
     win.show_all()
     win.present()
     Gtk.main()
-
-
-
-
 

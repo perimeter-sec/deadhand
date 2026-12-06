@@ -1,6 +1,6 @@
 // SPECTRE v10.0 Native Go Passive OSINT Pivot Graph & Origin Unmasking Engine (ABI=1000)
 // Correlates passive EASM signals (TLS Cert Serial, SANs, Favicon MMH3, ETag, Title Hash)
-// while strictly isolating CDN/WAF edge IPs (Law 11) to uncover true direct-origin hosts.
+// while strictly isolating CDN/WAF edge IPs to uncover true direct-origin hosts.
 package main
 
 import (

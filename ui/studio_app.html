@@ -61,17 +61,24 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg);
 .pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
 
 .main-col { display: flex; flex-direction: column; height: 100vh; min-width: 0; overflow: hidden; }
-.topbar { height: 54px; border-bottom: 1px solid var(--border); background: var(--rail); display: flex; align-items: center; gap: 8px; padding: 0 16px; flex-shrink: 0; }
+.topbar { height: 54px; border-bottom: 1px solid var(--border); background: var(--rail); display: flex; align-items: center; gap: 6px; padding: 0 12px; flex-shrink: 0; }
 .input { background: #141419; color: var(--text); border: 1px solid var(--border-strong); border-radius: 7px; padding: 6px 10px; font-size: 12.5px; font-family: var(--sans); outline: none; transition: border-color 0.15s; }
 .select { -webkit-appearance: none; appearance: none; background-color: #141419; color: #f4f4f5; border: 1px solid var(--border-strong); border-radius: 7px; padding: 6px 28px 6px 10px; font-size: 12.5px; font-family: var(--sans); cursor: pointer; outline: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 9px center; transition: border-color 0.15s, background-color 0.15s; }
 .select:hover { background-color: #1a1a22; border-color: rgba(255,255,255,0.22); }
 .select option { background-color: #141419; color: #f4f4f5; }
 .select:focus, .input:focus { border-color: rgba(56,189,248,0.65); box-shadow: 0 0 0 2px rgba(56,189,248,0.18); }
 .btn:focus-visible, .nav-item:focus-visible, .seg-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(56,189,248,0.38); }
-.search-wrap { position: relative; flex: 1; max-width: 400px; }
+#proj-select { width: 188px; max-width: 205px; font-weight: 600; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+#prof-select { max-width: 175px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.search-wrap { position: relative; flex: 1 1 195px; min-width: 180px; max-width: 340px; }
 .search-wrap input { width: 100%; padding-left: 30px; padding-right: 42px; background: #101014; }
 .search-wrap svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; color: var(--dim); pointer-events: none; }
 .kbd-hint { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font-size: 10px; font-family: var(--mono); color: var(--dim); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; pointer-events: none; }
+.search-wrap:focus-within .kbd-hint { display: none; }
+.search-wrap:focus-within input { padding-right: 10px; }
+@media (max-width: 1480px) { .kbd-hint { display: none; } .search-wrap input { padding-right: 10px; } }
+.auth-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 7px rgba(52,211,153,0.75); display: none; flex-shrink: 0; }
+.auth-dot.on { display: inline-block; }
 
 .btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 7px; font-size: 12px; font-weight: 500; border: 1px solid var(--border); background: var(--card-alt); color: var(--text); cursor: pointer; white-space: nowrap; transition: all 0.12s; }
 .btn:hover { background: var(--hover); border-color: var(--border-strong); }
@@ -170,6 +177,14 @@ tbody td { padding: 8px 12px; font-size: 12.5px; font-variant-numeric: tabular-n
 .studio-toast.toast-ok { border-color: rgba(52,211,153,0.45); }
 .studio-toast.toast-warn { border-color: rgba(251,191,36,0.45); }
 .studio-toast.toast-err { border-color: rgba(244,63,94,0.45); }
+.studio-toast.toast-info { border-color: rgba(56,189,248,0.42); }
+.triage-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 14px; border-bottom: 1px solid var(--border); background: #0e0e13; flex-shrink: 0; }
+.triage-lbl { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--dim); }
+.triage-btns { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.triage-btn { padding: 3px 9px; font-size: 11.5px; border-radius: 6px; }
+.triage-btn.is-active { box-shadow: inset 0 0 0 1px currentColor; background: rgba(255,255,255,0.09); font-weight: 700; }
+.topo-legend { position: absolute; left: 12px; bottom: 12px; display: flex; align-items: center; gap: 12px; padding: 6px 11px; border-radius: 8px; background: rgba(12,12,15,0.88); border: 1px solid var(--border); font-size: 11px; color: var(--muted); pointer-events: none; }
+.topo-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 5px; vertical-align: middle; }
 .form-row { display: flex; flex-direction: column; gap: 5px; }
 .form-row label { font-size: 11.5px; font-weight: 600; color: var(--muted); }
 .empty-state { padding: 40px 20px; text-align: center; color: var(--dim); font-size: 12.5px; }
@@ -236,7 +251,7 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
   </aside>
   <main class="main-col">
     <header class="topbar">
-      <select id="proj-select" class="select" style="width:220px;font-weight:600;" onchange="onSelectProject(this.value)"></select>
+      <select id="proj-select" class="select" onchange="onSelectProject(this.value)"></select>
       <button class="btn btn-icon btn-danger" title="Loyihani o'chirish" onclick="ipc('delete_project')">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
       </button>
@@ -259,6 +274,7 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
       <button class="btn" onclick="openModal('modal-auth')">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
         Auth / Proksi
+        <span class="auth-dot" id="auth-cfg-dot" title="Auth yoki Proksi faol"></span>
       </button>
 
       <div style="margin-left:auto;display:flex;align-items:center;gap:6px;">
@@ -429,10 +445,15 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
                 </button>
                 <button class="btn" onclick="copyCurrentReproducer()">Copy Reproducer</button>
                 <button class="btn" onclick="sendFindingToRepeater()">Repeater</button>
-                <button class="btn" style="color:var(--emerald)" onclick="setTriage('Verified')">Verified</button>
-                <button class="btn" style="color:#6ee7b7" onclick="setTriage('Remediated')">Remediated</button>
-                <button class="btn btn-warn" onclick="setTriage('Manual-Review')">Review</button>
-                <button class="btn btn-danger" onclick="setTriage('False-Positive')">FP</button>
+              </div>
+            </div>
+            <div class="triage-bar" id="vuln-triage-bar">
+              <span class="triage-lbl">Triage Holati</span>
+              <div class="triage-btns">
+                <button class="btn triage-btn" data-triage-val="Verified" style="color:var(--emerald)" onclick="setTriage('Verified')">Verified</button>
+                <button class="btn triage-btn" data-triage-val="Remediated" style="color:#6ee7b7" onclick="setTriage('Remediated')">Remediated</button>
+                <button class="btn btn-warn triage-btn" data-triage-val="Manual-Review" onclick="setTriage('Manual-Review')">Review</button>
+                <button class="btn btn-danger triage-btn" data-triage-val="False-Positive" onclick="setTriage('False-Positive')">FP</button>
               </div>
             </div>
             <div class="insp-body selectable" id="vuln-insp-body"></div>
@@ -457,6 +478,12 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
           </div>
           <div style="flex:1;overflow:hidden;position:relative;background:#08080b;" id="graph-canvas-wrap">
             <svg id="topo-svg" width="100%" height="100%"></svg>
+            <div class="topo-legend">
+              <span><i class="topo-dot" style="background:#38bdf8"></i>Asosiy Nishon</span>
+              <span><i class="topo-dot" style="background:#818cf8"></i>IP Klaster</span>
+              <span><i class="topo-dot" style="background:#10b981"></i>Xavfsiz Xost</span>
+              <span><i class="topo-dot" style="background:#f43f5e"></i>Critical / High</span>
+            </div>
           </div>
         </div>
       </section>
@@ -637,9 +664,14 @@ function showStudioToast(text, kind = 'info') {
   const ico = document.getElementById('studio-toast-ico');
   const txt = document.getElementById('studio-toast-txt');
   if (!box || !txt || !ico) return;
-  box.className = 'studio-toast show' + (kind === 'ok' ? ' toast-ok' : kind === 'warn' ? ' toast-warn' : kind === 'err' ? ' toast-err' : '');
+  box.className = 'studio-toast show' + (kind === 'ok' ? ' toast-ok' : kind === 'warn' ? ' toast-warn' : kind === 'err' ? ' toast-err' : ' toast-info');
   const stroke = kind === 'ok' ? '#34d399' : kind === 'warn' ? '#fbbf24' : kind === 'err' ? '#fb7185' : '#38bdf8';
-  ico.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${stroke}" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><polyline points="9 12 11 14 15 10"/></svg>`;
+  const glyph = kind === 'ok'
+    ? '<circle cx="12" cy="12" r="10"/><polyline points="9 12 11 14 15 10"/>'
+    : (kind === 'warn' || kind === 'err')
+      ? '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>'
+      : '<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>';
+  ico.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="${stroke}" stroke-width="2.2">${glyph}</svg>`;
   txt.textContent = String(text || '');
   if (_toastTimer) clearTimeout(_toastTimer);
   _toastTimer = setTimeout(() => { box.classList.remove('show'); }, 3400);
@@ -688,6 +720,16 @@ function onChangeProfile(val) {
   syncProfileSelects(val);
   ipc('set_profile', { profile: val, recon_mode: document.getElementById('cfg-mode').value });
 }
+function syncAuthDot() {
+  const dot = document.getElementById('auth-cfg-dot');
+  if (!dot) return;
+  const active = !!(
+    document.getElementById('cfg-auth-a').value.trim() ||
+    document.getElementById('cfg-auth-b').value.trim() ||
+    document.getElementById('cfg-proxy').value.trim()
+  );
+  dot.classList.toggle('on', active);
+}
 function onSelectProject(val) {
   const pid = parseInt(val, 10);
   if (pid && pid !== S.currentProjectId) {
@@ -697,6 +739,7 @@ function onSelectProject(val) {
     document.getElementById('cfg-auth-b').value = '';
     document.getElementById('cfg-proxy').value = '';
     document.getElementById('rep-headers').value = '';
+    syncAuthDot();
     const pObj = (S.projects || []).find(x => x.id === pid);
     if (pObj && pObj.scan_profile) syncProfileSelects(pObj.scan_profile);
     ipc('select_project', { project_id: pid });
@@ -735,6 +778,7 @@ function saveAuthConfig() {
     auth_b: document.getElementById('cfg-auth-b').value,
     proxy: document.getElementById('cfg-proxy').value
   });
+  syncAuthDot();
   closeModal('modal-auth');
   showStudioToast('Auth / Role-A / Role-B va Proksi sozlamalari saqlandi', 'ok');
 }
@@ -776,8 +820,14 @@ function setSurfTab(t) {
 function renderProjects() {
   const sel = document.getElementById('proj-select');
   const dsel = document.getElementById('drift-select');
-  sel.innerHTML = S.projects.map(p => `<option value="${p.id}" ${p.id===S.currentProjectId?'selected':''}>#${p.id} · ${esc(p.name)} (${esc(p.primary_target)})</option>`).join('');
-  dsel.innerHTML = S.projects.filter(p => p.id !== S.currentProjectId).map(p => `<option value="${p.id}">#${p.id} · ${esc(p.name)} (${esc(p.primary_target)})</option>`).join('');
+  const list = S.projects || [];
+  sel.innerHTML = list.length
+    ? list.map(p => `<option value="${p.id}" ${p.id===S.currentProjectId?'selected':''}>#${p.id} · ${esc(p.name)} (${esc(p.primary_target)})</option>`).join('')
+    : '<option value="">Loyihalar yo‘q — &quot;+ Yangi Nishon&quot; bosing</option>';
+  const peers = list.filter(p => p.id !== S.currentProjectId);
+  dsel.innerHTML = peers.length
+    ? peers.map(p => `<option value="${p.id}">#${p.id} · ${esc(p.name)} (${esc(p.primary_target)})</option>`).join('')
+    : '<option value="">Solishtirish uchun ikkinchi loyiha yo‘q</option>';
 }
 
 function hostOfUrl(u) { try { return (String(u||'').split('/')[2]||'').split(':')[0].toLowerCase(); } catch(e){ return ''; } }
@@ -836,16 +886,16 @@ function renderSurface() {
         const host = hostOfUrl(h.url);
         const waf = h.waf || (domMap[host]||{}).cdn_waf || '';
         const tech = [h.server, ...jarr(h.tech_stack).slice(0,3)].filter(Boolean).join(' · ') || '-';
-        return `<tr class="${S.selectedHost===host?'selected':''}" data-select-host="${esc(host)}"><td>${statusPill(h.status_code)}</td><td class="mono" style="color:var(--cyan)">${esc(h.url)}</td><td>${esc(h.title||'-')}</td><td>${waf?`<span class="pill pill-warn">${esc(waf)}</span> `:''}${esc(tech)}</td></tr>`;
+        return `<tr class="${S.selectedHost===host?'selected':''}" data-select-host="${esc(host)}"><td>${statusPill(h.status_code)}</td><td class="mono" style="color:var(--cyan)" title="${esc(h.url)}">${esc(h.url)}</td><td title="${esc(h.title||'-')}">${esc(h.title||'-')}</td><td title="${esc((waf?waf+' · ':'')+tech)}">${waf?`<span class="pill pill-warn">${esc(waf)}</span> `:''}${esc(tech)}</td></tr>`;
       }).join('') + `</tbody></table>` : '<div class="empty-state">Veb-servislar topilmadi</div>';
   } else if (S.surfTab === 'dns') {
     const rows = (b.domains||[]).filter(d => !q || (d.domain+' '+d.ip+' '+d.cname+' '+d.cdn_waf+' '+d.source).toLowerCase().includes(q));
     wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:34%">Subdomen</th><th style="width:22%">IP Manzil</th><th style="width:16%">WAF / CDN</th><th>CNAME / Manba</th></tr></thead><tbody>` +
-      rows.slice(0,500).map(d => `<tr class="${S.selectedHost===d.domain?'selected':''}" data-select-host="${esc(d.domain)}"><td class="mono" style="color:#fff">${esc(d.domain)}</td><td class="mono">${esc(d.ip||'-')}</td><td>${d.cdn_waf?`<span class="pill pill-warn">${esc(d.cdn_waf)}</span>`:'<span class="pill pill-ok">Direct</span>'}</td><td>${esc(d.cname||d.source||'-')}</td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Subdomenlar yo‘q</div>';
+      rows.slice(0,500).map(d => `<tr class="${S.selectedHost===d.domain?'selected':''}" data-select-host="${esc(d.domain)}"><td class="mono" style="color:#fff" title="${esc(d.domain)}">${esc(d.domain)}</td><td class="mono">${esc(d.ip||'-')}</td><td>${d.cdn_waf?`<span class="pill pill-warn">${esc(d.cdn_waf)}</span>`:'<span class="pill pill-ok">Direct</span>'}</td><td title="${esc(d.cname||d.source||'-')}">${esc(d.cname||d.source||'-')}</td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Subdomenlar yo‘q</div>';
   } else {
     const rows = (b.ports||[]).filter(p => !q || (p.host+' '+p.ip+' '+p.port+' '+p.service+' '+p.version).toLowerCase().includes(q));
     wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:34%">Xost / IP</th><th style="width:92px">Port</th><th style="width:18%">Servis</th><th>Versiya / Banner</th></tr></thead><tbody>` +
-      rows.slice(0,500).map(p => `<tr class="${S.selectedHost===(p.host||p.ip)?'selected':''}" data-select-host="${esc(p.host||p.ip)}"><td class="mono">${esc(p.host||p.ip)}</td><td><span class="pill pill-info">${p.port}/${esc(p.protocol||'tcp')}</span></td><td>${esc(p.service||'-')}</td><td class="mono">${esc(((p.version||'')+' '+(p.banner||'')).trim()||'-')}</td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Ochiq portlar yo‘q</div>';
+      rows.slice(0,500).map(p => `<tr class="${S.selectedHost===(p.host||p.ip)?'selected':''}" data-select-host="${esc(p.host||p.ip)}"><td class="mono" title="${esc(p.host||p.ip)}">${esc(p.host||p.ip)}</td><td><span class="pill pill-info">${p.port}/${esc(p.protocol||'tcp')}</span></td><td>${esc(p.service||'-')}</td><td class="mono" title="${esc(((p.version||'')+' '+(p.banner||'')).trim()||'-')}">${esc(((p.version||'')+' '+(p.banner||'')).trim()||'-')}</td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Ochiq portlar yo‘q</div>';
   }
   renderDossier();
 }
@@ -938,24 +988,28 @@ function renderEndpoints() {
   if (S.epTab === 'proxy') {
     const pRows = (S.proxyEntries || []).filter(p => !q || (p.method+' '+p.url+' '+(p.content_type||'')).toLowerCase().includes(q));
     wrap.innerHTML = pRows.length ? `<table><thead><tr><th style="width:62px"># / Vaqt</th><th style="width:70px">Method</th><th style="width:62px">Status</th><th style="width:46%">URL</th><th>Hajm / Vaqt</th></tr></thead><tbody>` +
-      pRows.slice(0,400).map((p,i) => `<tr data-pick-proxy="${i}"><td class="mono" style="color:var(--dim)">#${p.seq||i+1} ${esc(p.ts||'')}</td><td><span class="pill ${p.method==='GET'?'pill-ok':p.method==='CONNECT'?'pill-info':'pill-warn'}">${esc(p.method||'GET')}</span></td><td>${statusPill(p.status||0)}</td><td class="mono" style="color:var(--cyan)">${esc(p.url)}</td><td class="mono">${p.length||0}B · ${p.duration_ms||0}ms</td></tr>`).join('') + `</tbody></table>`
+      pRows.slice(0,400).map((p,i) => `<tr data-pick-proxy="${i}"><td class="mono" style="color:var(--dim)">#${p.seq||i+1} ${esc(p.ts||'')}</td><td><span class="pill ${p.method==='GET'?'pill-ok':p.method==='CONNECT'?'pill-info':'pill-warn'}">${esc(p.method||'GET')}</span></td><td>${statusPill(p.status||0)}</td><td class="mono" style="color:var(--cyan)" title="${esc(p.url)}">${esc(p.url)}</td><td class="mono">${p.length||0}B · ${p.duration_ms||0}ms</td></tr>`).join('') + `</tbody></table>`
       : '<div class="empty-state">Brauzer yoki curl HTTP proksisini 127.0.0.1:8088 ga sozlang va "Proxy: OFF (:8088)" tugmasini yoqing</div>';
     S._filteredProxy = pRows;
     return;
   }
-  if (!b) return;
+  if (!b) { wrap.innerHTML = '<div class="empty-state">Endpointlarni ko‘rish uchun loyiha tanlang yoki &quot;+ Yangi Nishon&quot; yarating</div>'; return; }
   if (S.epTab === 'routes') {
     const rows = (b.endpoints||[]).filter(e => !q || (e.method+' '+e.url+' '+e.params_json+' '+e.category).toLowerCase().includes(q));
     wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:74px">Method</th><th style="width:48%">Endpoint URL</th><th style="width:24%">Parametrlar</th><th>Kategoriya</th></tr></thead><tbody>` +
       rows.slice(0,500).map((e,i) => {
         const prm = jarr(e.params_json).join(', '), rsk = jarr(e.risk_tags_json).join(', ');
-        return `<tr data-pick-ep="${i}"><td><span class="pill ${e.method==='GET'?'pill-ok':'pill-warn'}">${esc(e.method||'GET')}</span></td><td class="mono" style="color:var(--cyan)">${esc(e.url)}</td><td class="mono">${esc(prm||'-')}</td><td>${rsk?`<span class="pill pill-crit">${esc(rsk)}</span> `:''}${esc(e.category||e.source||'-')}</td></tr>`;
+        return `<tr data-pick-ep="${i}"><td><span class="pill ${e.method==='GET'?'pill-ok':'pill-warn'}">${esc(e.method||'GET')}</span></td><td class="mono" style="color:var(--cyan)" title="${esc(e.url)}">${esc(e.url)}</td><td class="mono" title="${esc(prm||'-')}">${esc(prm||'-')}</td><td>${rsk?`<span class="pill pill-crit">${esc(rsk)}</span> `:''}${esc(e.category||e.source||'-')}</td></tr>`;
       }).join('') + `</tbody></table>` : '<div class="empty-state">Endpointlar topilmadi</div>';
     S._filteredEps = rows;
   } else {
     const rows = (b.js_assets||[]).filter(j => !q || (j.js_url+' '+j.endpoints_json+' '+j.sinks_json).toLowerCase().includes(q));
     wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:30%">JS Fayl</th><th style="width:38%">API Yo‘llar</th><th>DOM Sinklar va Sirlar</th></tr></thead><tbody>` +
-      rows.slice(0,500).map(j => `<tr><td class="mono" style="color:var(--cyan)">${esc(String(j.js_url||'').split('/').pop())}</td><td class="mono">${esc(jarr(j.endpoints_json).slice(0,6).join(', ')||'-')}</td><td style="color:var(--rose)">${esc([...jarr(j.sinks_json),...jarr(j.secrets_hints_json)].join(', ')||'-')}</td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">JS paketlar topilmadi</div>';
+      rows.slice(0,500).map(j => {
+        const apiPaths = jarr(j.endpoints_json).slice(0,6).join(', ') || '-';
+        const sinks = [...jarr(j.sinks_json),...jarr(j.secrets_hints_json)].join(', ') || '-';
+        return `<tr><td class="mono" style="color:var(--cyan)" title="${esc(j.js_url||'')}">${esc(String(j.js_url||'').split('/').pop())}</td><td class="mono" title="${esc(apiPaths)}">${esc(apiPaths)}</td><td style="color:var(--rose)" title="${esc(sinks)}">${esc(sinks)}</td></tr>`;
+      }).join('') + `</tbody></table>` : '<div class="empty-state">JS paketlar topilmadi</div>';
   }
 }
 function pickEndpoint(i) {
@@ -1299,7 +1353,8 @@ function isConfirmedFinding(f) {
   return m ? parseInt(m[1], 10) >= 90 : false;
 }
 function renderVulns() {
-  const wrap = document.getElementById('vuln-table-wrap'), b = S.bundle; if (!b) return;
+  const wrap = document.getElementById('vuln-table-wrap'), b = S.bundle;
+  if (!b) { wrap.innerHTML = '<div class="empty-state">Zaifliklarni ko‘rish uchun loyiha tanlang yoki skan boshlang</div>'; renderFindingDetail(); return; }
   const q = document.getElementById('global-q').value.trim().toLowerCase();
   let rows = (b.findings||[]).slice().sort((a,b2) => (parseFloat(b2.cvss_score)||0) - (parseFloat(a.cvss_score)||0));
   rows = rows.filter(f => {
@@ -1312,17 +1367,22 @@ function renderVulns() {
   S._filteredVulns = rows;
   if ((!S.selectedFindId || !rows.some(r => r.id === S.selectedFindId)) && rows[0]) S.selectedFindId = rows[0].id;
   wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:94px">Daraja</th><th style="width:58px">CVSS</th><th style="width:38%">Zaiflik Nomi</th><th style="width:27%">Nishon (Asset)</th><th>Holat</th></tr></thead><tbody>` +
-    rows.slice(0,500).map(f => `<tr class="${S.selectedFindId===f.id?'selected':''}" data-select-find="${parseInt(f.id,10)||0}"><td>${sevPill(f.severity)}</td><td class="mono" style="font-weight:700">${esc(f.cvss_score)}</td><td style="color:#fff;font-weight:500">${esc(f.title)}</td><td class="mono" style="color:var(--cyan)">${esc(f.asset)}</td><td>${triagePill(f.triage_status)}</td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Tanlangan filtrda zaifliklar topilmadi</div>';
+    rows.slice(0,500).map(f => `<tr class="${S.selectedFindId===f.id?'selected':''}" data-select-find="${parseInt(f.id,10)||0}"><td>${sevPill(f.severity)}</td><td class="mono" style="font-weight:700">${esc(f.cvss_score)}</td><td style="color:#fff;font-weight:500" title="${esc(f.title)}">${esc(f.title)}</td><td class="mono" style="color:var(--cyan)" title="${esc(f.asset)}">${esc(f.asset)}</td><td>${triagePill(f.triage_status)}</td></tr>`).join('') + `</tbody></table>` : '<div class="empty-state">Tanlangan filtrda zaifliklar topilmadi</div>';
   renderFindingDetail();
 }
 function renderFindingDetail() {
   const el = document.getElementById('vuln-insp-body'), b = S.bundle;
   const f = b ? (b.findings||[]).find(x => x.id === S.selectedFindId) : null;
+  const curTr = f ? String(f.triage_status || 'Open') : '';
+  document.querySelectorAll('#vuln-triage-bar [data-triage-val]').forEach(btn => {
+    btn.classList.toggle('is-active', btn.getAttribute('data-triage-val') === curTr);
+  });
   if (!f) { el.innerHTML = '<div class="empty-state">Tahlil va tuzatish patchini ko‘rish uchun topilmani tanlang</div>'; return; }
+  const hasPatch = !!(f.patch_snippet || f.remediation);
   el.innerHTML = `<div class="insp-card"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${sevPill(f.severity)} ${triagePill(f.triage_status)} <span class="pill pill-info">CVSS ${esc(f.cvss_score)}</span> <span class="pill pill-muted">${esc(f.cwe||'-')}</span> <span class="pill pill-muted">${esc(f.owasp||'-')}</span> <span class="pill pill-muted">${esc(f.agent||'-')}</span></div><div style="font-size:14px;font-weight:700;color:#fff;margin-top:4px">${esc(f.title)}</div><div class="mono" style="color:var(--cyan)">${esc(f.asset)}</div></div>` +
     `<div class="insp-card"><div class="insp-sec-lbl">Texnik Dalil (Evidence)</div><pre class="code-box">${esc(f.evidence||'-')}</pre></div>` +
     (f.reproducer ? `<div class="insp-card"><div class="insp-sec-lbl">Xavfsiz Tekshiruv (Read-Only Reproducer)</div><pre class="code-box">${esc(f.reproducer)}</pre></div>` : '') +
-    `<div class="insp-card"><div class="insp-sec-lbl">Tuzatish va Kod Patchi (${esc(f.compliance_line||'MITRE v15 & NIST CSF 2.0')})</div><div style="font-size:12px;color:var(--muted)">${esc(f.remediation||'-')}</div>${f.patch_snippet?`<pre class="code-box">${esc(f.patch_snippet)}</pre>`:''}</div>`;
+    `<div class="insp-card"><div class="insp-sec-lbl"><span>Tuzatish va Kod Patchi (${esc(f.compliance_line||'MITRE v15 & NIST CSF 2.0')})</span>${hasPatch?'<button class="btn" style="padding:2px 8px;font-size:11px;" data-copy-patch="1">Copy Patch</button>':''}</div><div style="font-size:12px;color:var(--muted)">${esc(f.remediation||'-')}</div>${f.patch_snippet?`<pre class="code-box">${esc(f.patch_snippet)}</pre>`:''}</div>`;
   const diffRep = S.findingDiffs[f.id];
   const diffSpec = diffRep ? buildDiffSpecFromReport(diffRep, 'ab') : extractEvidenceDiffFallback(f);
   if (diffSpec) {
@@ -1337,6 +1397,27 @@ function renderFindingDetail() {
     el.insertBefore(dCard, el.children[1] || null);
     renderSideBySideDiffDom(dMount, diffSpec);
   }
+}
+function copyTextLocal(str) {
+  if (!str) return false;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(str).catch(() => {});
+    return true;
+  }
+  const ta = document.createElement('textarea');
+  ta.value = str;
+  ta.style.cssText = 'position:fixed;opacity:0;pointer-events:none;';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); } catch (e) {}
+  ta.remove();
+  return true;
+}
+function copyCurrentPatch() {
+  const f = S.bundle ? (S.bundle.findings || []).find(x => x.id === S.selectedFindId) : null;
+  const txt = f ? String(f.patch_snippet || f.remediation || '').trim() : '';
+  if (txt && copyTextLocal(txt)) showStudioToast('Tuzatish patch kodi clipboardga nusxalandi', 'ok');
+  else showStudioToast('Nusxalash uchun patch kodi topilmadi', 'warn');
 }
 function copyCurrentReproducer() { if (S.selectedFindId) ipc('copy_reproducer', { finding_id: S.selectedFindId }); }
 function setTriage(st) {
@@ -1365,8 +1446,12 @@ function renderChains() {
 
 function resetGraphTransform() { S.zoom = 1; S.panX = 0; S.panY = 0; renderTopology(); }
 function renderTopology() {
-  const svg = document.getElementById('topo-svg'), b = S.bundle; if (!b) return;
+  const svg = document.getElementById('topo-svg'), b = S.bundle;
   const w = svg.clientWidth || 980, h = svg.clientHeight || 560, cx = w/2, cy = h/2;
+  if (!b) {
+    svg.innerHTML = `<text x="${cx}" y="${cy}" text-anchor="middle" fill="#71717a" font-size="12.5">Topologiyani ko‘rish uchun loyiha tanlang</text>`;
+    return;
+  }
   const target = (b.project||{}).primary_target || 'Target';
   const doms = (b.domains||[]).slice(0,36), finds = b.findings||[];
   const byIp = {}; doms.forEach(d => { const ip = d.ip || 'Unresolved'; (byIp[ip] = byIp[ip] || []).push(d.domain); });
@@ -1401,7 +1486,16 @@ function addManualPoc() {
   ipc('add_manual', { title: document.getElementById('m-title').value, severity: document.getElementById('m-sev').value, cvss: document.getElementById('m-cvss').value, asset: document.getElementById('m-asset').value, evidence: document.getElementById('m-evid').value, remediation: document.getElementById('m-rem').value });
 }
 function compareDrift() { const b = document.getElementById('drift-select').value; if (b) ipc('compare_drift', { base_id: parseInt(b,10) }); }
-function auditJwt() { const t = document.getElementById('jwt-in').value.trim(); if (t) ipc('audit_jwt', { token: t }); }
+function auditJwt() {
+  const t = document.getElementById('jwt-in').value.trim();
+  if (!t) {
+    showStudioToast('Tekshirish uchun JWT token kiriting (eyJhbGciOi...)', 'warn');
+    return;
+  }
+  document.getElementById('console-drawer').classList.add('open');
+  ipc('audit_jwt', { token: t });
+  showStudioToast('JWT kriptografik tahlili Jonli Konsolga chiqarildi', 'info');
+}
 
 function renderAll() { renderKpis(); renderSurface(); renderEndpoints(); renderVulns(); renderChains(); }
 
@@ -1458,7 +1552,7 @@ window.__spectreDispatch = function(ev, data) {
   } else if (ev === 'profile_sync') {
     if (data && data.profile) syncProfileSelects(data.profile);
     if (data && data.recon_mode) { const cm = document.getElementById('cfg-mode'); if (cm) cm.value = data.recon_mode; }
-    if (data && data.clear_proxy) { const cp = document.getElementById('cfg-proxy'); if (cp) cp.value = ''; }
+    if (data && data.clear_proxy) { const cp = document.getElementById('cfg-proxy'); if (cp) cp.value = ''; syncAuthDot(); }
   } else if (ev === 'studio_toast') {
     if (data && data.text) showStudioToast(data.text, data.kind || 'info');
   }
@@ -1479,6 +1573,8 @@ document.addEventListener('click', e => {
   if (pp) { pickProxyEntry(parseInt(pp.getAttribute('data-pick-proxy') || '0', 10)); return; }
   const tt = e.target.closest('[data-toggle-tool]');
   if (tt) { ipc('toggle_tool', { id: tt.getAttribute('data-toggle-tool') || '' }); return; }
+  const cp = e.target.closest('[data-copy-patch]');
+  if (cp) { copyCurrentPatch(); return; }
 });
 function isTypingTarget(el) {
   if (!el) return false;
@@ -1529,5 +1625,4 @@ window.addEventListener('DOMContentLoaded', () => ipc('ready'));
 </script>
 </body>
 </html>
-
 

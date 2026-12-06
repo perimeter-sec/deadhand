@@ -1,4 +1,4 @@
-// SPECTRE Native Go Clean-Room Multi-Step Stateful YAML NVT v2 Engine (OP-202)
+// SPECTRE Native Go Clean-Room Multi-Step Stateful YAML NVT v2 Engine (ABI=1000)
 // Features: Defensive Read-Only HTTP Guard, Per-Rule/Per-Origin Cookie Jar,
 // Same-Origin Redirect Guard (<=2 hops), Typed Extractors (regex/json/header/cookie),
 // Safe {{var}} Interpolation, Deterministic 5-Segment+PatchLetter SemVer Comparator,
@@ -879,7 +879,7 @@ func evalStepResponseV2Go(
 		}
 	}
 
-	// Law 2 Dual-Baseline Soft-200 / catch-all clone rejection
+	// Dual-Baseline Soft-200 / catch-all clone rejection
 	if code == bp.code {
 		if isSoft200BaselineCloneV2Go(body, st.MatchAll, st.MatchAny, bp) {
 			return false, ""

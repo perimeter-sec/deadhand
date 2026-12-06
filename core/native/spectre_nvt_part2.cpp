@@ -1,4 +1,4 @@
-// SPECTRE C++17 v9.5 Static .rodata Shard 2
+// SPECTRE C++17 ABI v1000 Static .rodata Shard 2
 #include "spectre_nvt_rodata.hpp"
 #include <algorithm>
 #include <cstring>

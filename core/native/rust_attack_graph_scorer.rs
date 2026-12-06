@@ -450,7 +450,7 @@ pub fn refute_triage_seven_gates_json(tsv_finding: &str) -> String {
     if sev_l == "info" || sev_l == "informational" || asset.is_empty() || ev_l.contains("content-length: 0") {
         return "{\"verdict\":\"REFUTED_FALSE_POSITIVE\",\"adjusted_qod\":0,\"gates_passed\":0,\"reason\":\"G1_STUB_OR_INFO_NOISE\"}".to_string();
     }
-    // Gate 2: Non-Decoy / Non-Default Stub Origin (Law 5)
+    // Gate 2: Non-Decoy / Non-Default Stub Origin
     for decoy in &[
         "welcome to nginx!",
         "apache2 ubuntu default page",
@@ -500,7 +500,7 @@ pub fn refute_triage_seven_gates_json(tsv_finding: &str) -> String {
             return "{\"verdict\":\"REFUTED_FALSE_POSITIVE\",\"adjusted_qod\":0,\"gates_passed\":5,\"reason\":\"G5_HEX_DIGEST_OR_IDENTIFIER_FP\"}".to_string();
         }
     }
-    // Gate 6: Distro Backport Guard (Law 10)
+    // Gate 6: Distro Backport Guard
     let is_banner_cve = ev_l.contains("banner") && !ev_l.contains("confirmed") && !ev_l.contains("lockfile");
     let has_backport_os = distro_hint.contains("debian")
         || distro_hint.contains("ubuntu")

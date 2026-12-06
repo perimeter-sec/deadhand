@@ -280,7 +280,7 @@ def build_corporate_org_and_backend_correlation_graph(db, session, project_id: i
     domains = bundle.get("domains", [])
     services = bundle.get("http_services", [])
 
-    # Part A: Multi-Signal Backend Server Correlation (Direct Origin IP + Server + WAF, excluding CDN Anycast edges per Law 11)
+    # Part A: Multi-Signal Backend Server Correlation (Direct Origin IP + Server + WAF, excluding CDN Anycast edges)
     cdn_edge_kw = ("cloudflare", "cloudfront", "akamai", "fastly", "imperva", "incapsula", "qrator", "ddos-guard", "sucuri", "gcore")
     ip_by_host = {
         d["domain"]: d.get("ip", "")

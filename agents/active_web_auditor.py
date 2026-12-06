@@ -831,7 +831,7 @@ def mine_hidden_query_parameters(db, session, project_id: int, base_url: str, lo
             return False
         if not reflects_query_url and any(cv in r_test.text for cv in canaries.values()):
             return True
-        # Law 2: Dual-Baseline Jitter Calibration max(500, base_jitter * 4, int(base_len * 0.12))
+        # Dual-Baseline Jitter Calibration max(500, base_jitter * 4, int(base_len * 0.12))
         thresh = max(500, max_jitter * 4, int(base_len * 0.12), fast_dual_baseline_threshold(base_len, max_jitter))
         len_diff = abs(len(r_test.text) - base_len)
         if r_test.status_code != base_status:
