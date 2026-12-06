@@ -2,7 +2,7 @@
 
 <img src="ui/apex-icon.svg" width="105" alt="SPECTRE Logo" />
 
-# SPECTRE (`spectre` / `spectre-recon`) v10.1.0
+# SPECTRE (`spectre` / `spectre-recon`) v11.0.0
 
 **Polyglot Rust + Go + C++17 + Python Enterprise AppSec, EASM & Compliance Workstation (`>76%` Compiled Native Systems Code, `ABI v1000`, `43` Rust FFI Exports, `19/19` Go Wire Self-Tests) — Offline WebKit2 + GTK3 Zinc-Obsidian Desktop Studio (`1-Click Verify Fix`, `Side-by-Side Role Diff` & Loopback `:8088` Live Proxy), `2,014` Declarative & Stateful Multi-Step YAML v2 NVTs, `251` NIST CPE 2.3 Products, `64` Active Socket Verifiers + 2-Phase Port-Agnostic TLS/Service Demux, `314k+` Offline Threat-Intel B-Tree, `402,249` MIT SecLists Entries, `25-Manifest` + Binary/Container SCA VEX, `6-Language` Cross-File Inter-Procedural SAST & `7-Framework` Compliance Platform**
 
@@ -16,9 +16,9 @@
 
 ---
 
-## Why SPECTRE v10.1.0 Over Legacy Scanners?
+## Why SPECTRE v11.0.0 Over Legacy Scanners?
 
-| Capability | **SPECTRE v10.1.0 (OSS)** | Nessus Pro | OpenVAS / Greenbone | Nuclei | Trivy |
+| Capability | **SPECTRE v11.0.0 (OSS)** | Nessus Pro | OpenVAS / Greenbone | Nuclei | Trivy |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **100% Free & Open-Source** | **Yes (MIT)** | Paid Commercial | Yes | Yes | Yes |
 | **Polyglot Rust + Go + C++17 Native Kernels (`>76%`)** | **Yes (`ABI v1000`, `43` FFI, `19/19` Self-Tests)** | Proprietary C/NASL | C / Rust / NASL | Go | Go |
@@ -41,7 +41,7 @@
 
 **SPECTRE (`spectre` / `spectre-recon`)** is an enterprise Linux **Defensive Application Security, External Attack Surface Management (EASM), SAST/SCA/IaC Static Analysis, and Multi-Framework Compliance Platform** built for AppSec teams, DevSecOps pipelines, and authorized security auditors.
 
-Instead of chaining brittle shell scripts or cloud-dependent wrappers, **SPECTRE v10.1.0** unifies three compiled native security kernels (**Rust `libspectre_rust_core.so`**, **Go `spectre-intel-indexer`**, and **C++17 `libspectre_accel.so`** — `>76%` native systems code, `ABI v1000`), a concurrent **SQLite WAL Asset Graph**, a deterministic **Knowledge-Base (`ScanContextKB`) Wave DAG Orchestrator**, **Dual-Baseline Soft-200 Jitter Calibration**, and an offline **WebKit2 + GTK3 Zinc-Obsidian Desktop Studio** alongside a standalone **CI/CD CLI**.
+Instead of chaining brittle shell scripts or cloud-dependent wrappers, **SPECTRE v11.0.0** unifies three compiled native security kernels (**Rust `libspectre_rust_core.so`**, **Go `spectre-intel-indexer`**, and **C++17 `libspectre_accel.so`** — `>76%` native systems code, `ABI v1000`), a concurrent **SQLite WAL Asset Graph**, a deterministic **Knowledge-Base (`ScanContextKB`) Wave DAG Orchestrator**, **Dual-Baseline Soft-200 Jitter Calibration**, and an offline **WebKit2 + GTK3 Zinc-Obsidian Desktop Studio** alongside a standalone **CI/CD CLI**.
 
 ---
 
@@ -77,7 +77,7 @@ spectre-recon/
 ├── apex_gtk_app.py               # Native Linux GTK3 + Offline WebKit2 Zinc-Obsidian Studio
 ├── spectre_cli.py                # Headless CI/CD CLI (--doctor, --benchmark, --export-project, --diff-project, --retriage)
 ├── launch_apex.sh                # Portable desktop launcher (WebKit2 DMABUF-safe GTK3 environment)
-├── build_deb.sh                  # Debian (.deb) package builder (spectre_10.1.0_amd64.deb)
+├── build_deb.sh                  # Debian (.deb) package builder (spectre_11.0.0_amd64.deb)
 ├── install_apt_repo.sh           # RSA-4096 signed APT repository bootstrap script
 ├── THIRD_PARTY_LICENSES.md       # SPDX-compliant open-data & public-domain provenance manifest
 ├── ui/
@@ -164,7 +164,7 @@ python3 spectre_cli.py --mcp-server
 python3 spectre_cli.py --target example.org --profile enterprise_deep --mode full --fail-on high --min-qod 90
 # Compare Attack-Surface & Vulnerability Drift vs Baseline Project #1:
 python3 spectre_cli.py --target example.org --diff-project 1 --fail-on-drift
-# Fast offline artifact re-export (HTML v10.1.0 SVG, SARIF 2.1.0, CycloneDX 1.5 VEX, 7-Framework Matrix):
+# Fast offline artifact re-export (HTML v11.0.0 SVG, SARIF 2.1.0, CycloneDX 1.5 VEX, 7-Framework Matrix):
 python3 spectre_cli.py --export-project 1
 ```
 
@@ -173,7 +173,7 @@ python3 spectre_cli.py --export-project 1
 ```bash
 chmod +x build_deb.sh
 ./build_deb.sh
-sudo apt install -y ./dist/spectre_10.1.0_amd64.deb
+sudo apt install -y ./dist/spectre_11.0.0_amd64.deb
 spectre
 ```
 

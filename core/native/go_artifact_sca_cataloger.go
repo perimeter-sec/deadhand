@@ -1,4 +1,4 @@
-// SPECTRE v10.1.0 Pure-Go Binary BuildInfo, Archive & Deployed Package SCA Cataloger (ABI=1000)
+// SPECTRE v11.0.0 Pure-Go Binary BuildInfo, Archive & Deployed Package SCA Cataloger (ABI=1000)
 // SPDX-License-Identifier: Apache-2.0
 package main
 

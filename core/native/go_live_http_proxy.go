@@ -1,4 +1,4 @@
-// SPECTRE Native Local HTTP/HTTPS Intercepting Proxy Engine (v10.1.0, ABI=1000)
+// SPECTRE Native Local HTTP/HTTPS Intercepting Proxy Engine (v11.0.0, ABI=1000)
 // Loopback-only (127.0.0.1) diagnostic proxy with optional local ECDSA P-256 CA TLS inspection.
 package main
 
