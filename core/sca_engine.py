@@ -12,6 +12,7 @@ from core.advisory_kb import version_in_range
 from core.http_engine import get_project_js_cache_dir
 from core.models import resolve_writable_runtime_dir, walk_safe_repo_files
 from core.native_bridge import (
+    fast_go_catalog_artifacts_sca,
     fast_rust_lookup_cve,
     fast_rust_parse_lockfiles,
     fast_rust_sast_polyglot,
@@ -369,6 +370,26 @@ def _evaluate_manifest_vex(
     return ev_items, QoD.HEADER_CONFIG, ""
 
 
+def _group_artifact_sca_target(art_path_str: str, art_kind: str) -> tuple[str, str]:
+    pf = Path(art_path_str)
+    if art_kind == "node_module":
+        parts_low = [p.lower() for p in pf.parts]
+        if "node_modules" in parts_low:
+            idx = len(parts_low) - 1 - parts_low[::-1].index("node_modules")
+            nm_pf = Path(*pf.parts[: idx + 1])
+            return str(nm_pf), "node_modules"
+        return str(pf.parent), "node_modules"
+    if art_kind == "dist_info":
+        parent = pf.parent
+        if parent.name.lower().endswith((".dist-info", ".egg-info")):
+            sp_pf = parent.parent
+            return str(sp_pf), sp_pf.name or "site-packages"
+        return str(parent), parent.name or "site-packages"
+    if art_kind == "gemspec":
+        return str(pf.parent), pf.parent.name or "specifications"
+    return str(pf), pf.name or "artifact"
+
+
 def run_sca_dependency_audit(
     db: Any,
     project_id: int,
@@ -376,6 +397,7 @@ def run_sca_dependency_audit(
     log_fn: Any,
     allow_online_osv: bool = True,
     proxies: dict[str, str] | None = None,
+    include_site_packages: bool = False,
 ) -> int:
     manifest_names = SUPPORTED_MANIFEST_NAMES
     total_written = 0
@@ -387,6 +409,7 @@ def run_sca_dependency_audit(
         if not root.is_dir() or root.is_symlink():
             continue
         repo_sources = _collect_repo_source_samples(root)
+        seen_lockfile_deps: set[tuple[str, str, str]] = set()
         for mf in walk_safe_repo_files(root, max_files=400, max_bytes=8_388_608):
             fn_low = mf.name.lower()
             if (
@@ -425,6 +448,8 @@ def run_sca_dependency_audit(
                 for d in (parsed_mf.get("dependencies") or [])
                 if isinstance(d, dict) and d.get("ecosystem") and d.get("name") and d.get("version")
             ]
+            for e_it, n_it, v_it in deps:
+                seen_lockfile_deps.add((e_it.lower(), n_it.lower(), v_it))
             vuln_deps = match_dependencies_advisories(deps, allow_online_osv=allow_online_osv, proxies=proxies)
             if not vuln_deps:
                 continue
@@ -451,6 +476,79 @@ def run_sca_dependency_audit(
             total_written += 1
             if log_fn:
                 log_fn(f"  [SCA-ENGINE] {mf.name} -> {len(vuln_deps)} ta zaif kutubxona aniqlandi: {', '.join(ev_items[:4])}")
+        art_rep = fast_go_catalog_artifacts_sca(
+            [str(root)],
+            include_node_modules=True,
+            include_site_packages=include_site_packages,
+        )
+        art_groups: dict[str, tuple[str, str, list[tuple[str, str, str]]]] = {}
+        all_art_tuples: list[tuple[str, str, str]] = []
+        seen_art_tuples: set[tuple[str, str, str]] = set()
+        for raw_d in art_rep.get("dependencies") or []:
+            if not isinstance(raw_d, dict):
+                continue
+            eco_a = str(raw_d.get("ecosystem") or "").strip()
+            pkg_a = str(raw_d.get("package") or "").strip()
+            ver_a = str(raw_d.get("version") or "").strip()
+            art_p = str(raw_d.get("artifact_path") or str(root)).strip()
+            art_k = str(raw_d.get("artifact_kind") or "artifact").strip()
+            if not eco_a or not pkg_a or not ver_a:
+                continue
+            low_key = (eco_a.lower(), pkg_a.lower(), ver_a)
+            if low_key in seen_lockfile_deps:
+                continue
+            grp_asset, grp_lbl = _group_artifact_sca_target(art_p, art_k)
+            if grp_asset not in art_groups:
+                art_groups[grp_asset] = (grp_lbl, art_k, [])
+            art_groups[grp_asset][2].append((eco_a, pkg_a, ver_a))
+            if (eco_a, pkg_a, ver_a) not in seen_art_tuples:
+                seen_art_tuples.add((eco_a, pkg_a, ver_a))
+                all_art_tuples.append((eco_a, pkg_a, ver_a))
+        if all_art_tuples:
+            art_vuln_list = match_dependencies_advisories(
+                all_art_tuples, allow_online_osv=allow_online_osv, proxies=proxies
+            )
+            vuln_by_key = {
+                (str(v["eco"]).lower(), str(v["pkg"]).lower(), str(v["ver"])): v
+                for v in art_vuln_list
+            }
+            for grp_asset, (grp_lbl, grp_kind, grp_deps) in art_groups.items():
+                grp_vulns: list[dict[str, Any]] = []
+                seen_gv: set[tuple[str, str, str]] = set()
+                for ge, gp, gv in grp_deps:
+                    gk = (ge.lower(), gp.lower(), gv)
+                    if gk in vuln_by_key and gk not in seen_gv:
+                        seen_gv.add(gk)
+                        grp_vulns.append(vuln_by_key[gk])
+                if not grp_vulns:
+                    continue
+                grp_vulns.sort(key=lambda it: -float(it.get("cvss") or 0.0))
+                ev_art = [
+                    f"{build_purl(x['eco'], x['pkg'], x['ver'])} ({', '.join(x['cves'][:2])}) [{x['sev']} {x['cvss']:.1f}]"
+                    for x in grp_vulns[:12]
+                ]
+                top_ac = max(float(x["cvss"]) for x in grp_vulns)
+                top_as = "Critical" if top_ac >= 9.0 else ("High" if top_ac >= 7.0 else "Medium")
+                art_pkg_lbl = "1 package" if len(grp_vulns) == 1 else f"{len(grp_vulns)} packages"
+                db.upsert_finding(
+                    project_id,
+                    "SPECTRE-SCA",
+                    f"Vulnerable Dependencies in Artifact {grp_lbl} ({art_pkg_lbl})",
+                    "Software Composition Analysis (SCA)",
+                    top_as,
+                    top_ac,
+                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
+                    "CWE-1395",
+                    "A06:2021 - Vulnerable and Outdated Components",
+                    grp_asset,
+                    f"Artifact ({grp_kind}): {grp_lbl} | Vulnerable Packages: {' | '.join(ev_art)}",
+                    f"`{grp_lbl}` kompilyatsiya qilingan binar/arxiv yoki joylashtirilgan paket metama'lumotlarida CVE zaifliklariga ega komponentlar aniqlandi.",
+                    "Zaif kutubxonalarni xavfsiz LTS relizlarga yangilab artefakt yoki konteyner qatlamini qayta yig'ing.",
+                    confidence="High (QoD: 95% [Binary/Artifact Metadata])",
+                )
+                total_written += 1
+                if log_fn:
+                    log_fn(f"  [ARTIFACT-SCA] {grp_lbl} ({grp_kind}) -> {len(grp_vulns)} ta zaif komponent: {', '.join(ev_art[:3])}")
         sm_deps = extract_sourcemap_tree_dependencies(root)
         if sm_deps:
             sm_vulns = match_dependencies_advisories(sm_deps, allow_online_osv=allow_online_osv, proxies=proxies)

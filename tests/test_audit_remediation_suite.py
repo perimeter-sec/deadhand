@@ -4308,6 +4308,244 @@ def test_op203_six_signal_cpe_consolidator_and_314k_intel_btree() -> None:
     assert gf_row and "QoD: 75%" in gf_row[0]["confidence"] and gf_row[0]["qod_score"] == 75, gf_row
 
 
+def _build_synth_elf64_dep_v0_py(zlib_payload: bytes) -> bytes:
+    import struct
+
+    shstr = b"\x00.shstrtab\x00.dep-v0\x00"
+    shstr_off = 64
+    dep_off = shstr_off + len(shstr)
+    raw_end = dep_off + len(zlib_payload)
+    pad = (8 - (raw_end % 8)) % 8
+    sh_off = raw_end + pad
+    ehdr = struct.pack(
+        "<4sBBBB8xHHIQQQIHHHHHH",
+        b"\x7fELF", 2, 1, 1, 0,
+        2, 62, 1, 0, 0, sh_off, 0, 64, 0, 0, 64, 3, 1,
+    )
+    sh_null = b"\x00" * 64
+    sh_str = struct.pack("<IIQQQQIIQQ", 1, 3, 0, 0, shstr_off, len(shstr), 0, 0, 1, 0)
+    sh_dep = struct.pack("<IIQQQQIIQQ", 11, 1, 0, 0, dep_off, len(zlib_payload), 0, 0, 1, 0)
+    return ehdr + shstr + zlib_payload + (b"\x00" * pad) + sh_null + sh_str + sh_dep
+
+
+def _build_synth_rpm_v4_blob_py(name: str, ver: str, rel: str, epoch: int = 0, pad_bytes: int = 0) -> bytes:
+    import struct
+
+    nb = name.encode("utf-8") + b"\x00"
+    vb = ver.encode("utf-8") + b"\x00"
+    rb = rel.encode("utf-8") + b"\x00"
+    store = bytearray(nb + vb + rb)
+    idx_entries: list[bytes] = [
+        struct.pack(">IIII", 1000, 6, 0, 1),
+        struct.pack(">IIII", 1001, 6, len(nb), 1),
+        struct.pack(">IIII", 1002, 6, len(nb) + len(vb), 1),
+    ]
+    if epoch > 0:
+        while len(store) % 4 != 0:
+            store.append(0)
+        ep_off = len(store)
+        store.extend(struct.pack(">I", int(epoch)))
+        idx_entries.append(struct.pack(">IIII", 1003, 4, ep_off, 1))
+    if pad_bytes > 0:
+        pad_off = len(store)
+        store.extend(b"A" * pad_bytes + b"\x00")
+        idx_entries.append(struct.pack(">IIII", 1004, 6, pad_off, 1))
+    while len(store) < 16:
+        store.append(0)
+    hdr = b"\x8e\xad\xe8\x01\x00\x00\x00\x00" + struct.pack(">II", len(idx_entries), len(store))
+    return hdr + b"".join(idx_entries) + bytes(store)
+
+
+def test_op204_binary_jar_distroless_rpm_artifact_sca_and_monorepo_sast() -> None:
+    import json
+    import sqlite3
+    import subprocess
+    import zipfile
+    import zlib
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+    from core.compliance_exporter import build_cyclonedx_sbom
+    from core.credentialed_auditor import run_local_or_rootfs_lsc_audit
+    from core.native_bridge import fast_go_catalog_artifacts_sca, get_go_indexer_bin
+    from core.sca_engine import run_sca_dependency_audit
+
+    gobin = get_go_indexer_bin()
+    assert gobin is not None and gobin.is_file()
+    gs = subprocess.run([str(gobin), "-selftest-sockets"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+    gs_obj = json.loads(gs.stdout.strip())
+    assert gs_obj.get("all_passed") is True and int(gs_obj.get("checks_passed", 0)) >= 19, gs_obj
+    assert "PASS:" in str((gs_obj.get("details") or {}).get("artifact_buildinfo_sca_cataloger", "")), gs_obj
+
+    # a) Go debug/buildinfo stdlib extraction directly on spectre-intel-indexer ELF binary
+    rep_gobin = fast_go_catalog_artifacts_sca([str(gobin)])
+    assert int(rep_gobin.get("abi") or 0) == 1000, rep_gobin
+    assert any(
+        d.get("ecosystem") == "Go"
+        and d.get("package") == "stdlib"
+        and d.get("artifact_kind") == "go_binary"
+        and str(d.get("purl", "")).startswith("pkg:golang/stdlib@")
+        for d in (rep_gobin.get("dependencies") or [])
+    ), rep_gobin
+
+    # b/c/d/e) Rust .dep-v0 ELF + Java .jar + Lockfile-less node_modules + Python .dist-info + Composer/Gemspec
+    with tempfile.TemporaryDirectory() as td_art, tempfile.TemporaryDirectory() as td_dist, tempfile.TemporaryDirectory() as td_rhel:
+        art_root = Path(td_art)
+        rust_bin = art_root / "bin" / "edge-proxy"
+        rust_bin.parent.mkdir(parents=True, exist_ok=True)
+        dep_json = json.dumps({
+            "packages": [
+                {"name": "hyper", "version": "0.14.20", "root": False},
+                {"name": "cc", "version": "1.0.79", "kind": "build"},
+            ]
+        }).encode("utf-8")
+        rust_bin.write_bytes(_build_synth_elf64_dep_v0_py(zlib.compress(dep_json)))
+
+        jar_pf = art_root / "lib" / "billing-fat.jar"
+        jar_pf.parent.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(jar_pf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(
+                "META-INF/maven/org.apache.logging.log4j/log4j-core/pom.properties",
+                "groupId=org.apache.logging.log4j\nartifactId=log4j-core\nversion=2.14.1\n",
+            )
+
+        nm_lodash = art_root / "node_modules" / "lodash"
+        nm_lodash.mkdir(parents=True, exist_ok=True)
+        (nm_lodash / "package.json").write_text('{"name":"lodash","version":"4.17.15"}', encoding="utf-8")
+
+        sp_wz = art_root / "site-packages" / "werkzeug-2.2.2.dist-info"
+        sp_wz.mkdir(parents=True, exist_ok=True)
+        (sp_wz / "METADATA").write_text("Metadata-Version: 2.1\nName: Werkzeug\nVersion: 2.2.2\n\nBody\n", encoding="utf-8")
+
+        comp_dir = art_root / "vendor" / "composer"
+        comp_dir.mkdir(parents=True, exist_ok=True)
+        (comp_dir / "installed.json").write_text(
+            '{"packages":[{"name":"guzzlehttp/guzzle","version":"v7.4.1"}]}', encoding="utf-8",
+        )
+        spec_dir = art_root / "specifications"
+        spec_dir.mkdir(parents=True, exist_ok=True)
+        (spec_dir / "rails-7.0.2.gemspec").write_text(
+            'Gem::Specification.new do |s|\n  s.name = "rails".freeze\n  s.version = "7.0.2"\nend\n',
+            encoding="utf-8",
+        )
+
+        rep_all = fast_go_catalog_artifacts_sca([str(art_root)], include_node_modules=True, include_site_packages=True)
+        dep_set = {(d["ecosystem"], d["package"], d["version"]) for d in (rep_all.get("dependencies") or [])}
+        assert ("crates.io", "hyper", "0.14.20") in dep_set, dep_set
+        assert ("crates.io", "cc", "1.0.79") not in dep_set, dep_set
+        assert ("Maven", "org.apache.logging.log4j:log4j-core", "2.14.1") in dep_set, dep_set
+        assert ("npm", "lodash", "4.17.15") in dep_set, dep_set
+        assert ("PyPI", "werkzeug", "2.2.2") in dep_set, dep_set
+        assert ("Packagist", "guzzlehttp/guzzle", "7.4.1") in dep_set, dep_set
+        assert ("RubyGems", "rails", "7.0.2") in dep_set, dep_set
+
+        db_sca = DatabaseManager(":memory:")
+        pid_sca = db_sca.create_project("OP204_SCA", "app.corp.local", "app.corp.local")
+        written_sca = run_sca_dependency_audit(
+            db_sca, pid_sca, [str(art_root)], lambda _m: None, allow_online_osv=False, include_site_packages=True,
+        )
+        assert written_sca >= 4, written_sca
+        b_sca = db_sca.get_project_bundle(pid_sca)
+        ev_blob = "\n".join(str(f.get("evidence") or "") for f in b_sca["findings"])
+        assert "CVE-2021-44228" in ev_blob and "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1" in ev_blob, ev_blob
+        assert all(int(f.get("qod_score") or 0) == 95 for f in b_sca["findings"]), b_sca["findings"]
+        sbom = build_cyclonedx_sbom(b_sca)
+        sbom_purls = {str(c.get("purl") or "") for c in (sbom.get("components") or [])}
+        assert "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1" in sbom_purls, sbom_purls
+        assert "pkg:cargo/hyper@0.14.20" in sbom_purls, sbom_purls
+        assert "pkg:npm/lodash@4.17.15" in sbom_purls, sbom_purls
+        assert "pkg:pypi/werkzeug@2.2.2" in sbom_purls, sbom_purls
+
+        # Distroless /var/lib/dpkg/status.d/openssl (no Status: line) + embedded site-packages wheel
+        dist_root = Path(td_dist)
+        (dist_root / "etc").mkdir(parents=True, exist_ok=True)
+        (dist_root / "etc" / "os-release").write_text(
+            'PRETTY_NAME="Distroless"\nID=debian\nVERSION_ID="12"\n', encoding="utf-8",
+        )
+        dp_d = dist_root / "var" / "lib" / "dpkg" / "status.d"
+        dp_d.mkdir(parents=True, exist_ok=True)
+        (dp_d / "openssl").write_text("Package: openssl\nVersion: 3.0.11-1~deb12u1\nArchitecture: amd64\n", encoding="utf-8")
+        (dp_d / "openssl.md5sums").write_text("deadbeef  usr/bin/openssl\n", encoding="utf-8")
+        dist_sp = dist_root / "usr" / "lib" / "python3" / "dist-packages" / "werkzeug-2.2.2.dist-info"
+        dist_sp.mkdir(parents=True, exist_ok=True)
+        (dist_sp / "METADATA").write_text("Metadata-Version: 2.1\nName: werkzeug\nVersion: 2.2.2\n\n", encoding="utf-8")
+
+        # Offline RHEL9 /usr/lib/sysimage/rpm/rpmdb.sqlite (multi-page overflow blob, PATH="")
+        rhel_root = Path(td_rhel)
+        (rhel_root / "etc").mkdir(parents=True, exist_ok=True)
+        (rhel_root / "etc" / "os-release").write_text(
+            'NAME="Red Hat Enterprise Linux"\nID="rhel"\nVERSION_ID="9.3"\n', encoding="utf-8",
+        )
+        rpm_dir = rhel_root / "usr" / "lib" / "sysimage" / "rpm"
+        rpm_dir.mkdir(parents=True, exist_ok=True)
+        rpmdb_pf = rpm_dir / "rpmdb.sqlite"
+        conn_r = sqlite3.connect(str(rpmdb_pf))
+        try:
+            conn_r.execute("PRAGMA page_size = 4096")
+            conn_r.execute("CREATE TABLE Packages (hnum INTEGER PRIMARY KEY, blob BLOB NOT NULL)")
+            conn_r.execute(
+                "INSERT INTO Packages (hnum, blob) VALUES (1, ?), (2, ?)",
+                (
+                    _build_synth_rpm_v4_blob_py("glibc", "2.34", "83.el9_3.1", pad_bytes=12000),
+                    _build_synth_rpm_v4_blob_py("openssl", "3.0.7", "20.el9", epoch=1),
+                ),
+            )
+            conn_r.commit()
+        finally:
+            conn_r.close()
+
+        old_path = os.environ.get("PATH", "")
+        try:
+            os.environ["PATH"] = ""
+            db_lsc = DatabaseManager(":memory:")
+            pid_dist = db_lsc.create_project("OP204_DIST", "127.0.0.1", "127.0.0.1")
+            cnt_dist = run_local_or_rootfs_lsc_audit(db_lsc, pid_dist, str(dist_root), "distroless-c1")
+            assert cnt_dist >= 2, cnt_dist
+            f_dist = db_lsc.get_project_bundle(pid_dist)["findings"]
+            assert any("CVE-2023-5678" in f["title"] and "openssl" in f["evidence"] for f in f_dist), f_dist
+            assert any(f["agent"] == "SPECTRE-SCA" and "CVE-2024-34069" in f["evidence"] for f in f_dist), f_dist
+
+            pid_rhel = db_lsc.create_project("OP204_RHEL", "127.0.0.1", "127.0.0.1")
+            cnt_rhel = run_local_or_rootfs_lsc_audit(db_lsc, pid_rhel, str(rhel_root), "rhel9-c1")
+            assert cnt_rhel >= 2, cnt_rhel
+            f_rhel = db_lsc.get_project_bundle(pid_rhel)["findings"]
+            assert any("CVE-2023-6246" in f["title"] and "glibc" in f["evidence"] for f in f_rhel), f_rhel
+            assert any("CVE-2023-5678" in f["title"] and "1:3.0.7-20.el9" in f["evidence"] for f in f_rhel), f_rhel
+        finally:
+            os.environ["PATH"] = old_path
+
+    # Monorepo SAST scaling (250 filler models before z_routes -> z_services -> z_repos 2-hop SQLi)
+    with tempfile.TemporaryDirectory() as td_mono:
+        m_root = Path(td_mono)
+        (m_root / "models").mkdir(parents=True, exist_ok=True)
+        for idx_m in range(250):
+            (m_root / "models" / f"m_{idx_m:03d}.py").write_text(f"MODEL_{idx_m} = {idx_m}\n", encoding="utf-8")
+        (m_root / "z_routes").mkdir(parents=True, exist_ok=True)
+        (m_root / "z_services").mkdir(parents=True, exist_ok=True)
+        (m_root / "z_repos").mkdir(parents=True, exist_ok=True)
+        (m_root / "z_routes" / "order_controller.py").write_text(
+            "from z_services.order_service import load_order\n"
+            "@app.get('/orders')\n"
+            "def get_order(request):\n"
+            "    return load_order(request.args.get('id'))\n",
+            encoding="utf-8",
+        )
+        (m_root / "z_services" / "order_service.py").write_text(
+            "from z_repos.order_repo import run_sql\n"
+            "def load_order(oid):\n"
+            "    return run_sql(oid)\n",
+            encoding="utf-8",
+        )
+        (m_root / "z_repos" / "order_repo.py").write_text(
+            "def run_sql(oid):\n"
+            "    cursor.execute(f\"SELECT * FROM orders WHERE id = '{oid}'\")\n",
+            encoding="utf-8",
+        )
+        db_m = DatabaseManager(":memory:")
+        pid_m = db_m.create_project("OP204_MONO", "app.corp.local", "app.corp.local", source_code_path=str(m_root))
+        VulnAssessmentSuperAgent(db_m)._run_sast_scan(pid_m, str(m_root), lambda _m: None)
+        m_finds = db_m.get_project_bundle(pid_m)["findings"]
+        assert any(f["cwe"] == "CWE-89" and "z_routes/order_controller.py" in f["evidence"] for f in m_finds), m_finds
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -4348,4 +4586,5 @@ if __name__ == "__main__":
     test_op201_port_agnostic_service_tls_demux_and_web_promotion()
     test_op202_stateful_multistep_yaml_nvt_v2_and_kev_version_extractors()
     test_op203_six_signal_cpe_consolidator_and_314k_intel_btree()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_39_OF_39")
+    test_op204_binary_jar_distroless_rpm_artifact_sca_and_monorepo_sast()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_40_OF_40")

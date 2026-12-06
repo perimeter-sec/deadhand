@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -20,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -990,6 +992,143 @@ func runStatefulMultiStepYamlNvtV2CheckGo() (bool, string) {
 	return true, "2-step Set-Cookie+CSRF+JSON SemVer (16.5.1 TP QoD=95%, 16.8.0 0-FP, Soft-200 0-FP, DELETE blocked)"
 }
 
+func buildSynthElfDepV0Go(zlibPayload []byte) []byte {
+	shstr := []byte("\x00.shstrtab\x00.dep-v0\x00")
+	shstrOff := uint64(64)
+	depOff := shstrOff + uint64(len(shstr))
+	rawEnd := depOff + uint64(len(zlibPayload))
+	pad := (8 - (rawEnd % 8)) % 8
+	shOff := rawEnd + pad
+
+	var buf bytes.Buffer
+	var ehdr [64]byte
+	copy(ehdr[0:4], []byte{0x7f, 'E', 'L', 'F'})
+	ehdr[4] = 2 // ELFCLASS64
+	ehdr[5] = 1 // ELFDATA2LSB
+	ehdr[6] = 1 // EV_CURRENT
+	binary.LittleEndian.PutUint16(ehdr[16:18], 2)  // ET_EXEC
+	binary.LittleEndian.PutUint16(ehdr[18:20], 62) // EM_X86_64
+	binary.LittleEndian.PutUint32(ehdr[20:24], 1)
+	binary.LittleEndian.PutUint64(ehdr[40:48], shOff)
+	binary.LittleEndian.PutUint16(ehdr[52:54], 64)
+	binary.LittleEndian.PutUint16(ehdr[58:60], 64)
+	binary.LittleEndian.PutUint16(ehdr[60:62], 3)
+	binary.LittleEndian.PutUint16(ehdr[62:64], 1)
+	buf.Write(ehdr[:])
+	buf.Write(shstr)
+	buf.Write(zlibPayload)
+	if pad > 0 {
+		buf.Write(make([]byte, pad))
+	}
+
+	writeShdr := func(nameIdx, shType uint32, off, sz uint64) {
+		var sh [64]byte
+		binary.LittleEndian.PutUint32(sh[0:4], nameIdx)
+		binary.LittleEndian.PutUint32(sh[4:8], shType)
+		binary.LittleEndian.PutUint64(sh[24:32], off)
+		binary.LittleEndian.PutUint64(sh[32:40], sz)
+		binary.LittleEndian.PutUint64(sh[48:56], 1)
+		buf.Write(sh[:])
+	}
+	var nullSh [64]byte
+	buf.Write(nullSh[:])
+	writeShdr(1, 3, shstrOff, uint64(len(shstr)))
+	writeShdr(11, 1, depOff, uint64(len(zlibPayload)))
+	return buf.Bytes()
+}
+
+func buildSynthRpmHeaderGo(name, ver, rel string) []byte {
+	var store bytes.Buffer
+	nOff := uint32(store.Len())
+	store.WriteString(name)
+	store.WriteByte(0)
+	vOff := uint32(store.Len())
+	store.WriteString(ver)
+	store.WriteByte(0)
+	rOff := uint32(store.Len())
+	store.WriteString(rel)
+	store.WriteByte(0)
+	for store.Len() < 16 {
+		store.WriteByte(0)
+	}
+	var hdr bytes.Buffer
+	hdr.Write([]byte{0x8e, 0xad, 0xe8, 0x01, 0x00, 0x00, 0x00, 0x00})
+	var counts [8]byte
+	binary.BigEndian.PutUint32(counts[0:4], 3)
+	binary.BigEndian.PutUint32(counts[4:8], uint32(store.Len()))
+	hdr.Write(counts[:])
+	putIdx := func(tag, dtype, off, cnt uint32) {
+		var ent [16]byte
+		binary.BigEndian.PutUint32(ent[0:4], tag)
+		binary.BigEndian.PutUint32(ent[4:8], dtype)
+		binary.BigEndian.PutUint32(ent[8:12], off)
+		binary.BigEndian.PutUint32(ent[12:16], cnt)
+		hdr.Write(ent[:])
+	}
+	putIdx(1000, 6, nOff, 1)
+	putIdx(1001, 6, vOff, 1)
+	putIdx(1002, 6, rOff, 1)
+	hdr.Write(store.Bytes())
+	return hdr.Bytes()
+}
+
+func runArtifactBuildInfoScaCatalogerCheckGo() (bool, string) {
+	exePath, err := os.Executable()
+	if err != nil || exePath == "" {
+		return false, "os.Executable failed"
+	}
+	rep := CatalogArtifactsScaGo(ArtifactScaCatalogReqGo{
+		RootPaths: []string{exePath},
+		MaxFiles:  16,
+	})
+	hasStdlib := false
+	for _, d := range rep.Dependencies {
+		if d.Ecosystem == "Go" && d.Package == "stdlib" && d.ArtifactKind == "go_binary" && strings.HasPrefix(d.Purl, "pkg:golang/stdlib@") {
+			hasStdlib = true
+			break
+		}
+	}
+	if !hasStdlib {
+		return false, fmt.Sprintf("Go debug/buildinfo stdlib missing from executable: %+v", rep)
+	}
+
+	var zbuf bytes.Buffer
+	zw := zlib.NewWriter(&zbuf)
+	_, _ = zw.Write([]byte(`{"packages":[{"name":"hyper","version":"0.14.20"},{"name":"cc","version":"1.0.79","kind":"build"}]}`))
+	_ = zw.Close()
+	elfBytes := buildSynthElfDepV0Go(zbuf.Bytes())
+	depSec := extractRustDepV0FromReaderAtGo(bytes.NewReader(elfBytes), "elf")
+	rsDeps := parseRustAuditableZlibGo(depSec, "synth-rust-bin")
+	if len(rsDeps) != 1 || rsDeps[0].Ecosystem != "crates.io" || rsDeps[0].Package != "hyper" || rsDeps[0].Version != "0.14.20" {
+		return false, fmt.Sprintf("Rust .dep-v0 parse mismatch: %+v", rsDeps)
+	}
+
+	stRoot := filepath.Join(os.TempDir(), "spectre_selftest_op204")
+	stDir := filepath.Join(stRoot, "var", "lib", "dpkg", "status.d")
+	if err := os.MkdirAll(stDir, 0o755); err != nil {
+		return false, err.Error()
+	}
+	_ = os.WriteFile(filepath.Join(stDir, "openssl"), []byte("Package: openssl\nVersion: 3.0.11-1~deb12u1\nArchitecture: amd64\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(stDir, "openssl.md5sums"), []byte("d41d8cd98f00b204e9800998ecf8427e  usr/bin/openssl\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(stDir, "purged"), []byte("Package: oldpkg\nStatus: deinstall ok config-files\nVersion: 1.0\n"), 0o644)
+	snap := CollectLocalLscSnapshotGo(stRoot)
+	if snap.PackageCount != 1 || strings.TrimSpace(snap.PackagesText) != "openssl 3.0.11-1~deb12u1" {
+		return false, fmt.Sprintf("Distroless status.d mismatch: %+v", snap)
+	}
+
+	noise := make([]byte, 4096)
+	_, _ = rand.Read(noise)
+	var noiseHits []string
+	scanRpmHeadersInBufGo(noise, 100, map[string]struct{}{}, &noiseHits)
+	var rpmHits []string
+	scanRpmHeadersInBufGo(buildSynthRpmHeaderGo("glibc", "2.34", "83.el9_3.1"), 100, map[string]struct{}{}, &rpmHits)
+	if len(noiseHits) != 0 || len(rpmHits) != 1 || rpmHits[0] != "glibc 2.34-83.el9_3.1" {
+		return false, fmt.Sprintf("RPM header scanner mismatch noise=%v hits=%v", noiseHits, rpmHits)
+	}
+
+	return true, "Go debug/buildinfo stdlib + ELF .dep-v0 zlib + Distroless status.d + RPM v4 header verified"
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -1015,6 +1154,7 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"scoped_dial_corp_and_ssrf_guard", runScopedDialCorpAndSsrfCheckGo},
 		{"dynamic_port_tls_demux", runDynamicPortTlsDemuxCheckGo},
 		{"stateful_multistep_yaml_nvt_v2", runStatefulMultiStepYamlNvtV2CheckGo},
+		{"artifact_buildinfo_sca_cataloger", runArtifactBuildInfoScaCatalogerCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

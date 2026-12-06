@@ -1212,6 +1212,31 @@ def fast_go_collect_local_lsc(root_prefix: str = "/") -> dict:
     return {}
 
 
+def fast_go_catalog_artifacts_sca(
+    root_paths: list[str],
+    include_node_modules: bool = True,
+    include_site_packages: bool = False,
+    max_files: int = 4000,
+) -> dict[str, Any]:
+    empty: dict[str, Any] = {"abi": 1000, "inspected_files": 0, "dependencies": []}
+    clean_roots = [str(p).strip() for p in (root_paths or []) if str(p).strip()]
+    if not clean_roots:
+        return empty
+    res = _call_go_json_mode(
+        "-catalog-artifacts-sca",
+        {
+            "root_paths": clean_roots,
+            "include_node_modules": bool(include_node_modules),
+            "include_site_packages": bool(include_site_packages),
+            "max_files": max(1, int(max_files)),
+        },
+        timeout_s=25.0,
+    )
+    if isinstance(res, dict) and isinstance(res.get("dependencies"), list):
+        return res
+    return empty
+
+
 def fast_go_run_yaml_plugins(
     base_url: str,
     plugins_dir: str,

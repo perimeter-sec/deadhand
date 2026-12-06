@@ -8,7 +8,10 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import sqlite3
+import struct
 import subprocess
+import urllib.parse
 from typing import Any
 
 from core.advisory_kb import evaluate_distro_lsc_inventory, match_version_advisories
@@ -119,6 +122,101 @@ def _is_kernel_pkg_name(pkg_or_prod: str) -> bool:
     return low.startswith(("linux-image", "linux-headers", "linux-modules", "kernel", "linux_kernel"))
 
 
+_RPM_NAME_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._+\-]{0,127}$")
+_RPM_VER_RE = re.compile(r"^[0-9A-Za-z][A-Za-z0-9._+\-~^]{0,63}$")
+
+
+def _decode_rpm_v4_header_blob(blob: bytes | memoryview) -> str | None:
+    raw = bytes(blob) if isinstance(blob, memoryview) else blob
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) < 24:
+        return None
+    off = 8 if raw[:4] == b"\x8e\xad\xe8\x01" else 0
+    if len(raw) < off + 8:
+        return None
+    il, dl = struct.unpack_from(">II", raw, off)
+    if not (1 <= il <= 4096 and 1 <= dl <= 16_777_216):
+        return None
+    idx_base = off + 8
+    data_base = idx_base + il * 16
+    if data_base + dl > len(raw):
+        return None
+    p_name = ""
+    p_ver = ""
+    p_rel = ""
+    p_epoch = 0
+    for i in range(il):
+        tag, dtype, doff, cnt = struct.unpack_from(">IIII", raw, idx_base + i * 16)
+        if doff >= dl or dtype < 1 or dtype > 9:
+            continue
+        if tag in (1000, 1001, 1002) and dtype == 6:
+            end_nul = raw.find(b"\x00", data_base + doff, data_base + dl)
+            if end_nul <= data_base + doff:
+                continue
+            val = raw[data_base + doff : end_nul].decode("utf-8", errors="ignore").strip()
+            if tag == 1000:
+                p_name = val
+            elif tag == 1001:
+                p_ver = val
+            elif tag == 1002:
+                p_rel = val
+        elif tag == 1003 and dtype == 4 and cnt >= 1 and doff + 4 <= dl:
+            (ep_val,) = struct.unpack_from(">I", raw, data_base + doff)
+            if 0 < ep_val < 100:
+                p_epoch = int(ep_val)
+    if (
+        not p_name
+        or p_name == "gpg-pubkey"
+        or not _RPM_NAME_RE.match(p_name)
+        or not _RPM_VER_RE.match(p_ver)
+        or not _RPM_VER_RE.match(p_rel)
+    ):
+        return None
+    full_v = f"{p_epoch}:{p_ver}-{p_rel}" if p_epoch > 0 else f"{p_ver}-{p_rel}"
+    return f"{p_name} {full_v}"
+
+
+def _extract_rootfs_rpmdb_sqlite_pkgs(root_prefix: str, max_pkgs: int = 5000) -> list[str]:
+    root_pf = Path(root_prefix)
+    if not root_pf.is_dir() or root_pf.is_symlink():
+        return []
+    real_root = root_pf.resolve()
+    for rel in ("usr/lib/sysimage/rpm/rpmdb.sqlite", "var/lib/rpm/rpmdb.sqlite"):
+        cand = root_pf / rel
+        if cand.is_symlink() or not cand.is_file():
+            continue
+        try:
+            real_cand = cand.resolve()
+            real_cand.relative_to(real_root)
+            fsize = real_cand.stat().st_size
+        except (OSError, ValueError):
+            continue
+        if not (0 < fsize <= 134_217_728):
+            continue
+        q_path = urllib.parse.quote(str(real_cand))
+        out: list[str] = []
+        seen: set[str] = set()
+        for uri_s in (f"file:{q_path}?mode=ro", f"file:{q_path}?mode=ro&immutable=1"):
+            conn = None
+            try:
+                conn = sqlite3.connect(uri_s, uri=True, timeout=3.0)
+                for (blob_val,) in conn.execute(f"SELECT blob FROM Packages LIMIT {int(max_pkgs)}"):
+                    if blob_val:
+                        rec = _decode_rpm_v4_header_blob(blob_val)
+                        if rec and rec not in seen:
+                            seen.add(rec)
+                            out.append(rec)
+                break
+            except sqlite3.Error:
+                continue
+            finally:
+                if conn is not None:
+                    with contextlib.suppress(Exception):
+                        conn.close()
+        if out:
+            return out
+    return []
+
+
 def _store_cis_fs_findings(
     db: Any,
     project_id: int,
@@ -193,6 +291,17 @@ def run_local_or_rootfs_lsc_audit(
     os_rel = str(snap.get("os_release") or "")
     sshd_txt = str(snap.get("sshd_config") or "")
     pkgs_txt = str(snap.get("packages_text") or "")
+    is_rootfs = os.path.abspath(root_prefix or "/") != "/"
+    if is_rootfs:
+        rpm_extra = _extract_rootfs_rpmdb_sqlite_pkgs(root_prefix)
+        if rpm_extra:
+            existing_lines = [ln.strip() for ln in pkgs_txt.splitlines() if ln.strip()]
+            seen_p = set(existing_lines)
+            for rx in rpm_extra:
+                if rx not in seen_p:
+                    seen_p.add(rx)
+                    existing_lines.append(rx)
+            pkgs_txt = "\n".join(existing_lines)
     livepatch_on = bool(snap.get("livepatch_active"))
     pretty_m = re.search(r'PRETTY_NAME="?([^"\n]+)"?', os_rel)
     os_name = pretty_m.group(1) if pretty_m else (uname_s or "Linux")
@@ -249,6 +358,16 @@ def run_local_or_rootfs_lsc_audit(
             adv["remediation"], confidence=QoD.ACTIVE_VERIFIED,
         )
         written += 1
+    if is_rootfs:
+        from core.sca_engine import run_sca_dependency_audit
+        written += run_sca_dependency_audit(
+            db,
+            project_id,
+            [root_prefix],
+            log_fn,
+            allow_online_osv=False,
+            include_site_packages=True,
+        )
     if log_fn:
         log_fn(f"  [CREDENTIALED-LSC] {host_label} ({os_name}) Pure-Go tekshirildi -> {written} ta CIS/paket topilmasi.")
     return written

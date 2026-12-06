@@ -147,6 +147,7 @@ func main() {
 	probeUdpPorts := flag.String("probe-udp", "", "Comma-separated UDP port or logical:connect specs")
 	socketProxyFlag := flag.String("proxy-url", "", "Optional SOCKS5 or HTTP CONNECT proxy URL for socket verifiers")
 	collectLocalLsc := flag.String("collect-local-lsc", "", "Root prefix (e.g. '/') for standalone pure-Go Linux CIS & dpkg/apk LSC collector")
+	catalogArtifactsSca := flag.String("catalog-artifacts-sca", "", "JSON input path (or '-') for Pure-Go Binary, Archive & Deployed Package SCA Cataloger")
 	timeoutMs := flag.Int("timeout-ms", 2400, "Socket/HTTP timeout in milliseconds")
 	syncFeeds := flag.String("sync-feeds", "", "Stream OSV + Clean-Room advisories into TSV path")
 	syncEcos := flag.String("ecosystems", "npm,PyPI,Go,Maven,Packagist,RubyGems,crates.io,NuGet,Pub,Hex,Debian,Ubuntu,Alpine,AlmaLinux,Rocky Linux,Wolfi,Bitnami,Linux,GitHub Actions", "OSV ecosystems to sync")
@@ -371,6 +372,15 @@ func main() {
 	if *collectLocalLsc != "" {
 		snap := CollectLocalLscSnapshotGo(*collectLocalLsc)
 		b, _ := json.Marshal(snap)
+		fmt.Println(string(b))
+		return
+	}
+	if *catalogArtifactsSca != "" {
+		rep, err := RunArtifactScaCatalogFromFileGo(*catalogArtifactsSca)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(rep)
 		fmt.Println(string(b))
 		return
 	}

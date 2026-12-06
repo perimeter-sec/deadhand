@@ -573,10 +573,33 @@ class VulnAssessmentSuperAgent:
             return
         log_fn(f"[SAST] White-box Source Code tahlili boshlandi: {root}")
         exts = {".py", ".php", ".cs", ".js", ".ts", ".tsx", ".jsx", ".vue", ".go", ".java", ".rb", ".env"}
-        files = [
-            p for p in walk_safe_repo_files(root, max_files=360)
+        entry_kw = (
+            "controller", "handler", "route", "router", "api", "auth",
+            "endpoint", "view", "servlet", "action", "webhook", "graphql",
+            "rpc", "main.", "app.", "server.", "index.",
+        )
+        service_kw = (
+            "service", "repo", "dao", "query", "db", "store",
+            "client", "exec", "runner", "fetch", "util", "helper", "middleware",
+        )
+
+        def _sast_file_priority(pf: Path) -> tuple[int, str]:
+            try:
+                rel_l = str(pf.relative_to(root)).replace("\\", "/").lower()
+            except ValueError:
+                rel_l = pf.name.lower()
+            if any(k in rel_l for k in entry_kw):
+                return (0, rel_l)
+            if any(k in rel_l for k in service_kw):
+                return (1, rel_l)
+            return (2, rel_l)
+
+        cand_files = [
+            p for p in walk_safe_repo_files(root, max_files=1400)
             if p.suffix.lower() in exts and not p.name.endswith((".spec.js", ".test.js", ".spec.ts", ".test.ts"))
-        ][:180]
+        ]
+        cand_files.sort(key=_sast_file_priority)
+        files = cand_files[:600]
         hits = 0
         rule_counts: dict[str, int] = {}
         xf_verified_keys: set[tuple[str, int, str]] = set()
