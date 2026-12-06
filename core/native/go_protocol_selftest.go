@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -705,6 +706,31 @@ func runSocks5SocketProxyCheckGo() (bool, string) {
 	return false, "socks5 socket proxy check mismatch"
 }
 
+func runScopedDialCorpAndSsrfCheckGo() (bool, string) {
+	dialer := &net.Dialer{Timeout: 400 * time.Millisecond}
+	corpDial, _, _, corpLo, corpPriv := buildScopedSafeDialContextGo(
+		dialer, "", []string{"corp.local", "*.corp.local"}, nil, []string{"https://portal.corp.local"}, nil,
+	)
+	pubDial, _, _, pubLo, pubPriv := buildScopedSafeDialContextGo(
+		dialer, "", []string{"example.com", "*.example.com"}, nil, []string{"https://app.example.com"}, nil,
+	)
+	if !corpPriv || corpLo || pubPriv || pubLo || isInternalCorpOrLabHostGo("metadata.google.internal") {
+		return false, fmt.Sprintf("scope flags mismatch corpPriv=%v corpLo=%v pubPriv=%v pubLo=%v", corpPriv, corpLo, pubPriv, pubLo)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := corpDial(ctx, "tcp", "127.0.0.1:80"); err == nil {
+		return false, "corp.local scope unexpectedly allowed loopback dial"
+	}
+	if _, err := corpDial(ctx, "tcp", "169.254.169.254:80"); err == nil {
+		return false, "corp.local scope unexpectedly allowed cloud metadata dial"
+	}
+	if _, err := pubDial(ctx, "tcp", "10.10.20.30:80"); err == nil {
+		return false, "public example.com scope unexpectedly allowed private rfc1918 dial"
+	}
+	return true, "corp.local->RFC1918 allowed + loopback/IMDS/public-rebind blocked"
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -727,6 +753,7 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"ntlmssp_krb5_ad_wire", runNtlmAndKrb5WireCheckGo},
 		{"clustered_nvt_negative_matcher", runClusteredNvtNegativeMatcherCheckGo},
 		{"socks5_socket_proxy_opsec", runSocks5SocketProxyCheckGo},
+		{"scoped_dial_corp_and_ssrf_guard", runScopedDialCorpAndSsrfCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

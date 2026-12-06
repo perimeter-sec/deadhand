@@ -225,7 +225,7 @@ func buildScopedSafeDialContextGo(
 			if isLoopbackHostOrIPGo(nh) {
 				allowLoopback = true
 			}
-			if isPrivateRFC1918OrULAGo(nh) {
+			if isPrivateRFC1918OrULAGo(nh) || isInternalCorpOrLabHostGo(nh) {
 				allowPrivate = true
 			}
 		}

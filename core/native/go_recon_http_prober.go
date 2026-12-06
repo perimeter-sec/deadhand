@@ -216,6 +216,25 @@ func isLoopbackExplicitlyAllowedReconGo(inScope []string) bool {
 	return false
 }
 
+func isInternalCorpOrLabHostGo(raw string) bool {
+	h := normalizeHostTokenGo(raw)
+	if h == "" || isLoopbackHostOrIPGo(h) || isCloudMetadataAddrGo(h) || strings.Contains(h, "/") {
+		return false
+	}
+	if parseNormalizedIPGo(h) != nil {
+		return false
+	}
+	for _, suf := range []string{
+		".local", ".corp", ".internal", ".lan", ".htb",
+		".ad", ".home", ".intranet", ".localdomain",
+	} {
+		if strings.HasSuffix(h, suf) {
+			return true
+		}
+	}
+	return !strings.Contains(h, ".")
+}
+
 func isPrivateExplicitlyAllowedReconGo(inScope []string) bool {
 	privProbes := []net.IP{
 		net.ParseIP("10.0.0.1"),
@@ -228,7 +247,7 @@ func isPrivateExplicitlyAllowedReconGo(inScope []string) bool {
 		if r == "" {
 			continue
 		}
-		if isPrivateRFC1918OrULAGo(r) {
+		if isPrivateRFC1918OrULAGo(r) || isInternalCorpOrLabHostGo(r) {
 			return true
 		}
 		if strings.Contains(r, "/") {

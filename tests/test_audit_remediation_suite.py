@@ -1948,6 +1948,106 @@ def test_op195_1_audit3_zero_defect_verifications() -> None:
             assert (v_it.get("analysis") or {}).get("state") != "not_affected", v_it
 
 
+def test_op195_2_internal_corp_dns_private_scope_and_selftest16() -> None:
+    import http.server
+    import ipaddress
+    import json
+    import socket
+    import socketserver
+    import subprocess
+    import threading
+    from core.native_bridge import fast_go_run_web_posture_batch, get_go_indexer_bin
+
+    go_bin = get_go_indexer_bin()
+    assert go_bin is not None
+    st_proc = subprocess.run(
+        [str(go_bin), "-selftest-sockets"],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, check=True,
+    )
+    st_obj = json.loads(st_proc.stdout.strip())
+    assert st_obj.get("all_passed") is True and int(st_obj.get("checks_passed", 0)) >= 16, st_obj
+    assert "PASS:" in str((st_obj.get("details") or {}).get("scoped_dial_corp_and_ssrf_guard", "")), st_obj
+
+    priv_ip = ""
+    try:
+        s_udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s_udp.connect(("10.255.255.254", 80))
+            cand_ip = s_udp.getsockname()[0]
+            if ipaddress.ip_address(cand_ip).is_private and not ipaddress.ip_address(cand_ip).is_loopback:
+                priv_ip = cand_ip
+        finally:
+            s_udp.close()
+    except Exception:
+        priv_ip = ""
+
+    if priv_ip:
+        class _PrivHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                return
+
+            def do_GET(self):
+                if self.path == "/actuator/env":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"activeProfiles":["corp"],"propertySources":[{"name":"systemProperties"}]}')
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<html><head><title>Corp Portal</title></head><body>ok</body></html>")
+
+        class _PrivSrv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        srv_p = _PrivSrv((priv_ip, 0), _PrivHandler)
+        p_priv = srv_p.server_address[1]
+        threading.Thread(target=srv_p.serve_forever, daemon=True).start()
+        try:
+            corp_u = f"http://portal.corp.local:{p_priv}"
+            rep_corp = fast_go_run_web_posture_batch({
+                "targets": [{"url": corp_u, "tech_stack": "Spring Java", "status_code": 200}],
+                "in_scope_hosts": ["corp.local", "*.corp.local"],
+                "vhost_ip_map": {"portal.corp.local": priv_ip},
+                "checks": ["cms"],
+                "timeout_ms": 1800,
+            })
+            assert any("Spring Boot Actuator" in str(f.get("title") or "") for f in (rep_corp.get("findings") or [])), rep_corp
+        finally:
+            srv_p.shutdown()
+            srv_p.server_close()
+
+    skills_dir = ROOT / "workspaces" / "skills"
+    if skills_dir.is_dir():
+        import importlib.util
+
+        def _load_sk(mod_name: str):
+            sp = importlib.util.spec_from_file_location(mod_name, skills_dir / f"{mod_name}.py")
+            assert sp is not None and sp.loader is not None
+            mod = importlib.util.module_from_spec(sp)
+            sp.loader.exec_module(mod)
+            return mod
+
+        g7 = _load_sk("senior_antijunior_skill")
+        tmp_ws = ROOT / "workspaces" / "tmp"
+        tmp_ws.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=str(tmp_ws)) as td_g7:
+            decoy_pf = Path(td_g7) / "decoy_batch_no_proxy.py"
+            decoy_pf.write_text(
+                "from core.native_bridge import fast_go_run_web_posture_batch\n"
+                "rep = fast_go_run_web_posture_batch({'targets': []})\n",
+                encoding="utf-8",
+            )
+            v_decoy = g7.audit_file(decoy_pf)
+            assert any("[GO_BATCH_PROXY_BYPASS]" in v for v in v_decoy), v_decoy
+
+        g31 = _load_sk("rust_ffi_and_panic_safety_gate")
+        all_ex, strict_js = g31._discover_rust_exports_and_strict_json_syms(sorted((ROOT / "core" / "native").glob("*.rs")))
+        assert len(all_ex) >= 41 and len(strict_js) >= 17, (len(all_ex), len(strict_js))
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -1976,4 +2076,5 @@ if __name__ == "__main__":
     test_op194_1_adversarial_audit2_remediations()
     test_op195_vex_reachability_js_dto_bridge_and_cache_verifier()
     test_op195_1_audit3_zero_defect_verifications()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_27_OF_27")
+    test_op195_2_internal_corp_dns_private_scope_and_selftest16()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_28_OF_28")
