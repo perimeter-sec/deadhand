@@ -3,12 +3,18 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"crypto/tls"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func hasTrueCacheStateGo(rawStatus string) bool {
@@ -369,4 +375,227 @@ func (e *webPostureBatchEngine) auditUnkeyedCacheDiscrepancyGo(baseURL string) {
 		Remediation: "Reverse-proxy da `proxy_set_header Host $host; proxy_set_header X-Forwarded-Host $host;` o'rnating yoki `Vary: X-Forwarded-Host` / `Cache-Control: private, no-store` qo'shing.",
 		QoD:         93,
 	})
+}
+
+func (e *webPostureBatchEngine) emitRfc9112FindingsGo(asset string, hostK string, statusCode int, hdrMap map[string][]string) {
+	if len(hdrMap) == 0 {
+		return
+	}
+	for _, ff := range AuditHttpRfc9112FramingGo([]HttpFramingInput{{
+		Asset:      asset,
+		RawHeaders: hdrMap,
+		StatusCode: statusCode,
+	}}) {
+		cvss := 7.5
+		sev := ff.Severity
+		if sev == "" {
+			sev = "High"
+		} else if sev == "Medium" {
+			cvss = 5.3
+		}
+		qod := ff.ConfidenceQoD
+		if qod <= 0 {
+			qod = 92
+		}
+		e.addFindingGo(WebPostureFindingGo{
+			Agent:       "SPECTRE-Protocol",
+			Title:       fmt.Sprintf("[CONFIRMED] HTTP/1.1 RFC 9112 Framing Ambiguity %s (%s)", ff.RuleID, hostK),
+			Category:    "HTTP/1.1 RFC 9112 Framing Anomaly",
+			Severity:    sev,
+			CVSS:        cvss,
+			Vector:      "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:C/C:H/I:H/A:N",
+			CWE:         "CWE-444",
+			OWASP:       "A05:2021 - Security Misconfiguration",
+			Asset:       asset,
+			Evidence:    ff.Detail,
+			Description: "Reverse-proxy yoki origin server RFC 9112 framing sarlavhalarini (CL/TE) ziddiyatli uzatmoqda.",
+			Remediation: "RFC 9112 §6.3 ga muvofiq bitta javobda Content-Length va Transfer-Encoding birga yuborilishini bloklang.",
+			QoD:         qod,
+		})
+	}
+}
+
+func (e *webPostureBatchEngine) inspectRawWireRfc9112PostureGo(pu *url.URL, baseURL string, hostK string) {
+	if e.dialFn == nil || e.hasProxy || e.proxyURL != "" {
+		return
+	}
+	port := effectivePortWebBfsGo(pu)
+	if port == "" {
+		if strings.EqualFold(pu.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), e.timeout)
+	defer cancel()
+	rawConn, err := e.dialFn(ctx, "tcp", net.JoinHostPort(hostK, port))
+	if err != nil {
+		return
+	}
+	conn := rawConn
+	if strings.EqualFold(pu.Scheme, "https") {
+		tlsConn := tls.Client(rawConn, &tls.Config{InsecureSkipVerify: true, ServerName: hostK})
+		_ = rawConn.SetDeadline(time.Now().Add(e.timeout))
+		if hErr := tlsConn.Handshake(); hErr != nil {
+			_ = rawConn.Close()
+			return
+		}
+		conn = tlsConn
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(e.timeout))
+	reqPath := pu.RequestURI()
+	if reqPath == "" {
+		reqPath = "/"
+	}
+	hostHdr := pu.Host
+	if hostHdr == "" {
+		hostHdr = hostK
+	}
+	wireReq := fmt.Sprintf(
+		"HEAD %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SPECTRE-Framing-Audit/10.1\r\nConnection: close\r\n\r\n",
+		reqPath, hostHdr,
+	)
+	if _, wErr := conn.Write([]byte(wireReq)); wErr != nil {
+		return
+	}
+	e.requestsSent.Add(1)
+	br := bufio.NewReaderSize(conn, 16384)
+	statusLine, rErr := br.ReadString('\n')
+	if rErr != nil || !strings.HasPrefix(statusLine, "HTTP/") {
+		return
+	}
+	statusCode := 0
+	if stParts := strings.Fields(statusLine); len(stParts) >= 2 {
+		_, _ = fmt.Sscanf(stParts[1], "%d", &statusCode)
+	}
+	hdrMap := make(map[string][]string)
+	for i := 0; i < 96; i++ {
+		ln, lErr := br.ReadString('\n')
+		ln = strings.TrimRight(ln, "\r\n")
+		if ln == "" {
+			break
+		}
+		if idx := strings.IndexByte(ln, ':'); idx > 0 {
+			hdrMap[ln[:idx]] = append(hdrMap[ln[:idx]], strings.TrimSpace(ln[idx+1:]))
+		}
+		if lErr != nil {
+			break
+		}
+	}
+	e.emitRfc9112FindingsGo(baseURL, hostK, statusCode, hdrMap)
+}
+
+func (e *webPostureBatchEngine) runHttpMethodsChecksForTargetGo(
+	_ WebPostureTargetGo,
+	baseURL string,
+	_ *WebPostureHostDataGo,
+) {
+	pu, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || pu == nil || pu.Hostname() == "" {
+		return
+	}
+	orig := canonicalOriginKeyGo(pu)
+	if orig == "" {
+		orig = strings.ToLower(baseURL)
+	}
+	e.mu.Lock()
+	if e.seenMethodOrigins[orig] {
+		e.mu.Unlock()
+		return
+	}
+	e.seenMethodOrigins[orig] = true
+	e.mu.Unlock()
+
+	hostK := strings.ToLower(strings.Trim(pu.Hostname(), "[]"))
+	stOpt, hdrOpt, _ := e.fetchGo(false, "OPTIONS", baseURL, nil, nil, 8192)
+	if hdrOpt != nil {
+		allow := strings.ToUpper(hdrOpt.Get("Allow") + "," + hdrOpt.Get("Public"))
+		if strings.Contains(allow, "TRACE") || stOpt == 405 {
+			traceToken := "spdiag-" + randomHexNonceGo(4)
+			stTr, _, bTr := e.fetchGo(false, "TRACE", baseURL, map[string]string{"X-Spectre-Diag": traceToken}, nil, 16384)
+			if stTr == 200 && bytes.Contains(bTr, []byte(traceToken)) {
+				e.addFindingGo(WebPostureFindingGo{
+					Agent:       "SPECTRE-Protocol",
+					Title:       fmt.Sprintf("[CONFIRMED] HTTP TRACE Method Active (%s)", hostK),
+					Category:    "HTTP Method Misconfiguration",
+					Severity:    "Low",
+					CVSS:        3.7,
+					Vector:      "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:N/A:N",
+					CWE:         "CWE-693",
+					OWASP:       "A05:2021 - Security Misconfiguration",
+					Asset:       baseURL,
+					Evidence:    fmt.Sprintf("TRACE %s returned HTTP 200 echoing X-Spectre-Diag header", baseURL),
+					Description: "Veb-server TRACE diagnostika metodiga so'rov sarlavhalarini tanada aks ettirishga ruxsat bermoqda.",
+					Remediation: "Web server konfiguratsiyasida TRACE/TRACK metodlarini o'chiring (`TraceEnable Off`).",
+					QoD:         95,
+				})
+			}
+		}
+		if e.hasProxy || e.proxyURL != "" {
+			rawHdrMap := make(map[string][]string, len(hdrOpt))
+			for k, vals := range hdrOpt {
+				rawHdrMap[k] = vals
+			}
+			e.emitRfc9112FindingsGo(baseURL, hostK, stOpt, rawHdrMap)
+		}
+	}
+
+	uCb := *pu
+	if uCb.Path == "" {
+		uCb.Path = "/"
+	}
+	qCb := uCb.Query()
+	qCb.Set("_spcb", randomHexNonceGo(5))
+	uCb.RawQuery = qCb.Encode()
+	cbURL := uCb.String()
+
+	stXfh, hdrXfh, bXfh := e.fetchGo(false, "GET", cbURL, map[string]string{"X-Forwarded-Host": "diag-host.spectre.invalid"}, nil, 65536)
+	if stXfh > 0 && hdrXfh != nil {
+		if hit, ev := extractCanaryAttrOrLocationGo(stXfh, hdrXfh, bXfh, "diag-host.spectre.invalid"); hit {
+			persisted := false
+			stCl, hdrCl, bCl := e.fetchGo(false, "GET", cbURL, nil, nil, 65536)
+			if stCl > 0 && hdrCl != nil {
+				if pHit, _ := extractCanaryAttrOrLocationGo(stCl, hdrCl, bCl, "diag-host.spectre.invalid"); pHit {
+					persisted = true
+				}
+			}
+			if persisted {
+				e.addFindingGo(WebPostureFindingGo{
+					Agent:       "SPECTRE-Protocol",
+					Title:       fmt.Sprintf("[CONFIRMED] Persistent Web Cache Poisoning via X-Forwarded-Host (%s)", hostK),
+					Category:    "Web Cache Poisoning (Unkeyed Header)",
+					Severity:    "High",
+					CVSS:        8.1,
+					Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:H/A:H",
+					CWE:         "CWE-444",
+					OWASP:       "A05:2021 - Security Misconfiguration",
+					Asset:       cbURL,
+					Evidence:    fmt.Sprintf("Clean follow-up GET served poisoned response without X-Forwarded-Host (%s).", ev),
+					Description: "Kesh qatlami X-Forwarded-Host sarlavhasini kesh kalitiga kiritmasdan HTML/Redirect javobini keshlagan.",
+					Remediation: "X-Forwarded-Host ni faqat ishonchli proksidan qabul qiling yoki Vary sarlavhasi / qat'iy canonical host o'rnating.",
+					QoD:         99,
+				})
+			} else {
+				e.addFindingGo(WebPostureFindingGo{
+					Agent:       "SPECTRE-Web",
+					Title:       fmt.Sprintf("[CONFIRMED] Unvalidated X-Forwarded-Host Link/Redirect Generation (%s)", hostK),
+					Category:    "Host Header / Cache-Poisoning Candidate",
+					Severity:    "Medium",
+					CVSS:        6.5,
+					Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:L/A:N",
+					CWE:         "CWE-644",
+					OWASP:       "A05:2021 - Security Misconfiguration",
+					Asset:       baseURL,
+					Evidence:    ev + " on X-Forwarded-Host: diag-host.spectre.invalid",
+					Description: "Ilova X-Forwarded-Host qiymatini tekshirmasdan havola yoki Location sarlavhasida ishlatmoqda.",
+					Remediation: "Canonical SERVER_NAME / ALLOWED_HOSTS oq-ro'yxatini majburiy qiling.",
+					QoD:         95,
+				})
+			}
+		}
+	}
+
+	e.inspectRawWireRfc9112PostureGo(pu, baseURL, hostK)
 }

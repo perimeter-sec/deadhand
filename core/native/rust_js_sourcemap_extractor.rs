@@ -80,10 +80,54 @@ pub fn shannon_entropy_bytes(data: &[u8]) -> f64 {
     ent
 }
 
+fn has_vendor_stem_token(fname: &str, tok: &str) -> bool {
+    let fb = fname.as_bytes();
+    let mut start = 0usize;
+    while let Some(rel) = fname.get(start..).and_then(|s| s.find(tok)) {
+        let pos = start + rel;
+        let end = pos + tok.len();
+        let left_ok = pos == 0 || matches!(fb[pos - 1], b'-' | b'.' | b'_');
+        let right_ok = end == fb.len() || matches!(fb[end], b'.' | b'-' | b'_');
+        if left_ok && right_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
+}
+
 pub fn is_vendor_js_asset(js_url: &str) -> bool {
-    let low = js_url.to_ascii_lowercase();
-    let path_part = low.split('?').next().unwrap_or(&low);
+    let norm = js_url.trim().replace('\\', "/").to_ascii_lowercase();
+    let mut path_part = norm.split('?').next().unwrap_or(&norm);
+    path_part = path_part.split('#').next().unwrap_or(path_part);
+    for pref in [
+        "webpack-internal:///", "webpack:///", "webpack://",
+        "turbopack:///", "turbopack://", "vite://", "ng://", "file://",
+    ] {
+        if let Some(rest) = path_part.strip_prefix(pref) {
+            path_part = rest;
+            break;
+        }
+    }
+    let rel_clean = path_part.trim_start_matches("./");
+    let mut rel_trim = rel_clean;
+    while let Some(rest) = rel_trim.strip_prefix("../") {
+        rel_trim = rest;
+    }
+    const VENDOR_PATH_SEGS: &[&str] = &[
+        "/vendor/", "/vendors/", "/node_modules/", "/.pnpm/", "/wp-includes/",
+        "/wp-admin/js/", "/lib/", "/libs/", "/bower_components/", "/.s/src/", "/livewire/",
+    ];
+    for seg in VENDOR_PATH_SEGS {
+        let bare = seg.trim_start_matches('/');
+        if path_part.contains(seg) || rel_trim.starts_with(bare) {
+            return true;
+        }
+    }
     let fname = path_part.rsplit('/').next().unwrap_or(path_part);
+    if fname.ends_with(".vue") {
+        return false;
+    }
     for pref in [
         "vendor-", "vendor.", "vendors-", "vendors.", "chunk-vendors",
         "runtime-", "runtime.", "polyfills-", "polyfills.",
@@ -99,15 +143,21 @@ pub fn is_vendor_js_asset(js_url: &str) -> bool {
             }
         }
     }
-    const VENDOR_MARKERS: &[&str] = &[
-        "jquery", "bootstrap", "popper", "modernizr", "lodash", "swiper",
-        "polyfill", "require.min", "uwnd.min", "/.s/src/", "video.min",
-        "videojs", "hls.min", "playerjs", "jwplayer", "plyr", "shaka-player",
-        "dash.all", "clappr", "dplayer", "moment.min", "chart.min",
-        "fontawesome", "owl.carousel", "select2", "fancybox", "gsap",
+    const VENDOR_STEMS: &[&str] = &[
+        "livewire", "jquery", "bootstrap", "alpine", "alpinejs", "vue", "vue-router",
+        "react-dom", "axios", "popper", "popperjs", "swiper", "chart", "chartjs",
+        "lodash", "moment", "sweetalert", "sweetalert2", "select2", "datatables",
+        "tinymce", "ckeditor", "ckeditor5", "polyfill", "polyfills", "htmx",
+        "modernizr", "videojs", "playerjs", "jwplayer", "plyr", "shaka-player",
+        "clappr", "dplayer", "fontawesome", "fancybox", "gsap",
     ];
-    for vk in VENDOR_MARKERS {
-        if fname.contains(vk) || path_part.contains(&format!("/{}", vk)) {
+    for tok in VENDOR_STEMS {
+        if has_vendor_stem_token(fname, tok) {
+            return true;
+        }
+    }
+    for sub in ["require.min", "uwnd.min", "video.min", "hls.min", "dash.all", "owl.carousel"] {
+        if fname.contains(sub) {
             return true;
         }
     }
@@ -1848,9 +1898,12 @@ pub fn serialize_js_surface_acc(acc: &JsSurfaceAcc, is_vendor: bool) -> String {
 
 pub fn extract_js_surface_json(src: &[u8], js_url: &str) -> String {
     let is_vendor = is_vendor_js_asset(js_url);
+    if is_vendor {
+        return serialize_js_surface_acc(&JsSurfaceAcc::default(), true);
+    }
     let mut acc = JsSurfaceAcc::default();
-    extract_js_surface_into(src, is_vendor, &mut acc);
-    serialize_js_surface_acc(&acc, is_vendor)
+    extract_js_surface_into(src, false, &mut acc);
+    serialize_js_surface_acc(&acc, false)
 }
 
 pub fn sanitize_sourcemap_rel_path(raw: &str, fallback_idx: usize) -> String {
@@ -2182,15 +2235,25 @@ pub fn parse_sourcemap_bundle_json(map_bytes: &[u8]) -> String {
     let mut safe_sources: Vec<String> = Vec::new();
     let mut pnpm_pkgs: BTreeSet<(String, String)> = BTreeSet::new();
     let mut acc = JsSurfaceAcc::default();
+    let mut non_empty_sources = 0usize;
+    let mut all_sources_vendor = true;
 
     for (idx, opt_s) in raw_sources.iter().enumerate() {
         let raw_s = opt_s.as_deref().unwrap_or("");
-        if !raw_s.is_empty() {
+        let src_is_vendor = if !raw_s.is_empty() {
+            non_empty_sources += 1;
             extract_pnpm_packages_from_path(raw_s, &mut pnpm_pkgs);
-        }
+            let v = is_vendor_js_asset(raw_s);
+            if !v {
+                all_sources_vendor = false;
+            }
+            v
+        } else {
+            false
+        };
         let safe_p = sanitize_sourcemap_rel_path(raw_s, idx);
         safe_sources.push(safe_p);
-        if idx < 60 && !raw_s.contains("node_modules") && !raw_s.contains(".pnpm") {
+        if idx < 60 && !src_is_vendor && !raw_s.contains("node_modules") && !raw_s.contains(".pnpm") {
             if let Some(Some(code_s)) = raw_contents.get(idx) {
                 if !code_s.is_empty() {
                     extract_js_surface_into(code_s.as_bytes(), false, &mut acc);
@@ -2198,9 +2261,12 @@ pub fn parse_sourcemap_bundle_json(map_bytes: &[u8]) -> String {
             }
         }
     }
+    let vendor_only = non_empty_sources > 0 && all_sources_vendor;
 
     let mut out = String::with_capacity(1024);
-    out.push_str("{\"valid\":true,\"sources_count\":");
+    out.push_str("{\"valid\":true,\"vendor_only\":");
+    out.push_str(if vendor_only { "true" } else { "false" });
+    out.push_str(",\"sources_count\":");
     out.push_str(&raw_sources.len().to_string());
     out.push_str(",\"safe_sources\":[");
     for (idx, sp) in safe_sources.iter().take(120).enumerate() {

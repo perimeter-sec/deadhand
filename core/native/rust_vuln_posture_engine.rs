@@ -839,30 +839,78 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
         let wb = if b.0.starts_with("www.") { 1u8 } else { 0u8 };
         (wa, a.0.len(), &a.0).cmp(&(wb, b.0.len(), &b.0))
     });
+    let mut any_dom_ip: HashMap<String, String> = HashMap::new();
     let mut non_cdn_dom_ip: HashMap<String, String> = HashMap::new();
     let mut ip_to_primary_dom: HashMap<String, String> = HashMap::new();
     for (dom, dip, cdn) in doms {
+        any_dom_ip.insert(dom.clone(), dip.clone());
         ip_to_primary_dom.entry(dip.clone()).or_insert_with(|| dom.clone());
         if cdn.trim().is_empty() {
             non_cdn_dom_ip.insert(dom, dip);
         }
+    }
+    let mut port_hosts_sorted: Vec<(&str, &str)> = ports
+        .iter()
+        .filter(|p| !p.pt_ip.is_empty() && !p.raw_h.is_empty() && p.raw_h != p.pt_ip)
+        .map(|p| (p.raw_h.as_str(), p.pt_ip.as_str()))
+        .collect();
+    port_hosts_sorted.sort_by(|a, b| {
+        let wa = if a.0.starts_with("www.") { 1u8 } else { 0u8 };
+        let wb = if b.0.starts_with("www.") { 1u8 } else { 0u8 };
+        (wa, a.0.len(), a.0).cmp(&(wb, b.0.len(), b.0))
+    });
+    for (rh, pip) in port_hosts_sorted {
+        ip_to_primary_dom.entry(pip.to_string()).or_insert_with(|| rh.to_string());
     }
 
     let mut findings: Vec<String> = Vec::new();
     let mut seen_checks: HashSet<(String, String, i32, String)> = HashSet::new();
     let mut seen_ssh_disp: HashSet<(String, i32, String)> = HashSet::new();
     let mut ssh_items: Vec<(String, i32, String, String)> = Vec::new();
+    let mut weak_ssh_items: Vec<(String, i32, String)> = Vec::new();
     let mut cleartext_order: Vec<String> = Vec::new();
     let mut cleartext_by_proto: HashMap<String, Vec<(String, i32, String, String)>> = HashMap::new();
+    let mut seen_cleartext_disp: HashSet<(String, String, i32)> = HashSet::new();
+    let mut smb_weak_keys: HashSet<String> = HashSet::new();
+    for pt_pre in &ports {
+        if matches!(pt_pre.pnum, 137 | 139 | 445) {
+            let b_pre = pt_pre.b_full.to_ascii_lowercase();
+            let weak_smb_pre = ["signing:false", "message signing enabled but not required", "smbv1", "nt lm 0.12"];
+            if weak_smb_pre.iter().any(|sk| b_pre.contains(sk)) {
+                let r_ip = non_cdn_dom_ip
+                    .get(&pt_pre.raw_h)
+                    .cloned()
+                    .or_else(|| any_dom_ip.get(&pt_pre.raw_h).cloned())
+                    .or_else(|| if !pt_pre.pt_ip.is_empty() { Some(pt_pre.pt_ip.clone()) } else { None })
+                    .unwrap_or_default();
+                let d_h = if !r_ip.is_empty() {
+                    ip_to_primary_dom.get(&r_ip).cloned().unwrap_or_else(|| pt_pre.raw_h.clone())
+                } else {
+                    ip_to_primary_dom.get(&pt_pre.raw_h).cloned().unwrap_or_else(|| pt_pre.raw_h.clone())
+                };
+                smb_weak_keys.insert(if !r_ip.is_empty() { r_ip } else { d_h.to_ascii_lowercase() });
+            }
+        }
+    }
 
     for pt in &ports {
-        let disp_host = ip_to_primary_dom.get(&pt.raw_h).cloned().unwrap_or_else(|| pt.raw_h.clone());
-        let dedup_k = non_cdn_dom_ip
+        let resolved_ip = non_cdn_dom_ip
             .get(&pt.raw_h)
             .cloned()
             .filter(|s| !s.is_empty())
+            .or_else(|| any_dom_ip.get(&pt.raw_h).cloned().filter(|s| !s.is_empty()))
             .or_else(|| if !pt.pt_ip.is_empty() { Some(pt.pt_ip.clone()) } else { None })
-            .unwrap_or_else(|| disp_host.clone());
+            .unwrap_or_default();
+        let disp_host = if !resolved_ip.is_empty() {
+            ip_to_primary_dom.get(&resolved_ip).cloned().unwrap_or_else(|| pt.raw_h.clone())
+        } else {
+            ip_to_primary_dom.get(&pt.raw_h).cloned().unwrap_or_else(|| pt.raw_h.clone())
+        };
+        let dedup_k = if !resolved_ip.is_empty() {
+            resolved_ip.clone()
+        } else {
+            disp_host.to_ascii_lowercase()
+        };
         let b_low = pt.b_full.to_ascii_lowercase();
         let pnum = pt.pnum;
         let proto = if pt.proto.is_empty() { "tcp" } else { pt.proto.as_str() };
@@ -887,28 +935,23 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
         }
 
         if pnum == 22 || pnum == 1022 {
-            if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ssh_exposed".to_string()))
+            if seen_checks.insert((dedup_k.clone(), proto.to_string(), 22, "ssh_exposed".to_string()))
                 && seen_ssh_disp.insert((disp_host.to_ascii_lowercase(), pnum, proto.to_string()))
             {
                 ssh_items.push((disp_host.clone(), pnum, proto.to_string(), trunc_chars(&pt.b_full, 120)));
             }
+            let has_ssh_snvt = socket_nvt_hp.contains(&(disp_host.clone(), pnum))
+                || socket_nvt_hp.contains(&(pt.raw_h.clone(), pnum))
+                || socket_nvt_hp.contains(&(dedup_k.to_ascii_lowercase(), pnum));
             let weak_ssh = [
                 "ssh-1.99", "ssh-1.5", "arcfour", "diffie-hellman-group1-sha1",
                 "diffie-hellman-group14-sha1", "ssh-dss", "3des-cbc", "hmac-md5",
             ];
-            if weak_ssh.iter().any(|wk| b_low.contains(wk))
-                && seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ssh_weak_algo".to_string()))
+            if !has_ssh_snvt
+                && weak_ssh.iter().any(|wk| b_low.contains(wk))
+                && seen_checks.insert((dedup_k.clone(), proto.to_string(), 22, "ssh_weak_algo".to_string()))
             {
-                findings.push(make_finding_json(
-                    "SPECTRE-Socket-NVT",
-                    &format!("[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm ({}:{})", disp_host, pnum),
-                    "Cryptographic Failure", "Medium", 5.9, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
-                    "CWE-327", "A02:2021 - Cryptographic Failures", &format!("{}:{}", disp_host, pnum),
-                    &format!("SSH Banner / Negotiated Info: {}", trunc_chars(&pt.b_full, 160)),
-                    "SSH xizmatida eskirgan protokol yoki zaif shifrlash algoritmi yoqilgan.",
-                    "sshd_config ichida zamonaviy Curve25519 KEX va ChaCha20-Poly1305 / AES-GCM shifrlarini qoldiring.",
-                    QOD_PROTO,
-                ));
+                weak_ssh_items.push((disp_host.clone(), pnum, trunc_chars(&pt.b_full, 160)));
             }
             continue;
         }
@@ -958,9 +1001,12 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             continue;
         }
 
-        if (pnum == 139 || pnum == 445)
-            && (socket_nvt_hp.contains(&(disp_host.clone(), pnum)) || socket_nvt_hp.contains(&(pt.raw_h.clone(), pnum)))
-        {
+        let has_smb_snvt = [137, 139, 445].iter().any(|sp| {
+            socket_nvt_hp.contains(&(disp_host.clone(), *sp))
+                || socket_nvt_hp.contains(&(pt.raw_h.clone(), *sp))
+                || socket_nvt_hp.contains(&(dedup_k.to_ascii_lowercase(), *sp))
+        });
+        if matches!(pnum, 137 | 139 | 445) && has_smb_snvt {
             continue;
         }
 
@@ -988,7 +1034,9 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                     QOD_ACTIVE,
                 ));
             }
-            if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "cleartext_legacy".to_string())) {
+            if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "cleartext_legacy".to_string()))
+                && seen_cleartext_disp.insert((pr_name.to_string(), disp_host.to_ascii_lowercase(), pnum))
+            {
                 if !cleartext_by_proto.contains_key(pr_name) {
                     cleartext_order.push(pr_name.to_string());
                 }
@@ -1044,12 +1092,17 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                 QOD_PROTO,
             ));
         } else if matches!(pnum, 137 | 139 | 445 | 3389 | 5900) {
-            if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "mgmt_smb_exposed".to_string())) {
+            let is_smb_port = matches!(pnum, 137 | 139 | 445);
+            let exp_port = if is_smb_port { 445 } else { pnum };
+            let disp_port = if is_smb_port && pnum == 137 { 137 } else if is_smb_port { 445 } else { pnum };
+            if !(is_smb_port && smb_weak_keys.contains(&dedup_k))
+                && seen_checks.insert((dedup_k.clone(), proto.to_string(), exp_port, "mgmt_smb_exposed".to_string()))
+            {
                 findings.push(make_finding_json(
                     "SPECTRE-Socket-NVT",
-                    &format!("Exposed Critical Management / SMB Port ({}:{})", disp_host, pnum),
+                    &format!("Exposed Critical Management / SMB Port ({}:{})", disp_host, disp_port),
                     "Network Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-                    "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, pnum),
+                    "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, disp_port),
                     &format!("Port {}/{} open | Service: {}", pnum, proto, trunc_chars(&pt.b_full, 160)),
                     "SMB/RDP/VNC boshqaruv porti tashqi internet uchun ochiq qoldirilgan.",
                     "Ushbu portni tashqi interfeysdan Firewall orqali yoping (faqat VPN orqali ruxsat bering).",
@@ -1059,16 +1112,17 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             let weak_smb = [
                 "signing:false", "message signing enabled but not required", "smbv1", "nt lm 0.12",
             ];
-            if (pnum == 139 || pnum == 445)
+            if is_smb_port
                 && weak_smb.iter().any(|sk| b_low.contains(sk))
-                && seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "smb_signing_weak".to_string()))
+                && seen_checks.insert((dedup_k.clone(), "tcp".to_string(), 445, "smb_signing_weak".to_string()))
             {
+                let ip_p = if !resolved_ip.is_empty() { format!("IP: {} | ", resolved_ip) } else { String::new() };
                 findings.push(make_finding_json(
                     "SPECTRE-Socket-NVT",
-                    &format!("[CONFIRMED] SMB Signing Not Required or Legacy SMBv1 ({}:{})", disp_host, pnum),
+                    &format!("[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 ({}:445)", disp_host),
                     "Network Protocol Misconfiguration", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-                    "CWE-300", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, pnum),
-                    &format!("SMB Protocol Info: {}", trunc_chars(&pt.b_full, 160)),
+                    "CWE-300", "A05:2021 - Security Misconfiguration", &format!("{}:445", disp_host),
+                    &format!("{}SMB Protocol Info (Port {}): {}", ip_p, pnum, trunc_chars(&pt.b_full, 160)),
                     "SMB xizmatida raqamli imzo (Signing) majburiy emas yoki eskirgan SMBv1 yoqilgan.",
                     "`server signing = mandatory` o'rnating va SMBv1 protokolini o'chiring.",
                     QOD_PROTO,
@@ -1077,6 +1131,35 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
         }
     }
 
+    if weak_ssh_items.len() == 1 {
+        let (dh, pn, bf) = &weak_ssh_items[0];
+        findings.push(make_finding_json(
+            "SPECTRE-Socket-NVT",
+            &format!("[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm ({}:{})", dh, pn),
+            "Cryptographic Failure", "Medium", 5.9, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
+            "CWE-327", "A02:2021 - Cryptographic Failures", &format!("{}:{}", dh, pn),
+            &format!("SSH Banner / Negotiated Info: {}", bf),
+            "SSH xizmatida eskirgan protokol yoki zaif shifrlash algoritmi yoqilgan.",
+            "sshd_config ichida zamonaviy Curve25519 KEX va ChaCha20-Poly1305 / AES-GCM shifrlarini qoldiring.",
+            QOD_PROTO,
+        ));
+    } else if weak_ssh_items.len() > 1 {
+        weak_ssh_items.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+        let (dh0, pn0, bf0) = &weak_ssh_items[0];
+        let hosts_w: Vec<String> = weak_ssh_items.iter().take(10).map(|(dh, pn, _)| format!("{}:{}", dh, pn)).collect();
+        findings.push(make_finding_json(
+            "SPECTRE-Socket-NVT",
+            &format!("[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm (Across {} Hosts)", weak_ssh_items.len()),
+            "Cryptographic Failure", "Medium", 5.9, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
+            "CWE-327", "A02:2021 - Cryptographic Failures", &format!("{}:{} (+{} hosts)", dh0, pn0, weak_ssh_items.len() - 1),
+            &format!("Affected SSH Hosts ({}): {} | Sample Info: {}", weak_ssh_items.len(), hosts_w.join(", "), bf0),
+            "Bir nechta serverlarda SSH eskirgan protokol yoki zaif shifrlash algoritmi yoqilgan.",
+            "sshd_config ichida zamonaviy Curve25519 KEX va ChaCha20-Poly1305 / AES-GCM shifrlarini qoldiring.",
+            QOD_PROTO,
+        ));
+    }
+
+    ssh_items.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
     if ssh_items.len() == 1 {
         let (dh, pn, pr, bf) = &ssh_items[0];
         findings.push(make_finding_json(
@@ -1105,10 +1188,11 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
     }
 
     for pr_name in cleartext_order {
-        if let Some(c_items) = cleartext_by_proto.get(&pr_name) {
+        if let Some(c_items) = cleartext_by_proto.get_mut(&pr_name) {
             if c_items.is_empty() {
                 continue;
             }
+            c_items.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
             let (dh0, pn0, pr0, bf0) = &c_items[0];
             let (c_title, c_ev) = if c_items.len() == 1 {
                 (

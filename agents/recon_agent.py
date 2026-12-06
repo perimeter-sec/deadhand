@@ -1,4 +1,4 @@
-import collections, concurrent.futures, contextlib, contextvars, hashlib, ipaddress, os, re
+import collections, concurrent.futures, contextlib, contextvars, datetime, hashlib, ipaddress, os, re
 import shlex, shutil, signal, socket, ssl, subprocess, threading, time, urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -13,7 +13,12 @@ from core.native_bridge import (
     fast_rust_extract_html_surface,
     get_go_indexer_bin,
     is_native_eligible_session,
+    is_vendor_js_or_map_py,
 )
+
+
+def _is_vendor_js_or_map(url_or_path: str) -> bool:
+    return is_vendor_js_or_map_py(url_or_path)
 from core.scope_guard import ScopeGuard
 from agents import (
     active_web_auditor, cli_orchestrator, origin_and_spa, protocol_and_client,
@@ -616,6 +621,11 @@ class ReconSuperAgent:
                 return 2
             return 1
 
+        cve_re = re.compile(r"^CVE-(1999|20[0-2]\d)-\d{4,7}$")
+        max_cve_year = datetime.date.today().year
+        shodan_cve_hits: list[tuple[str, str, list[str], list[str]]] = []
+        shodan_lock = threading.Lock()
+
         def _query_one_ip(item: tuple[str, list[str]]):
             ip, hosts = item
             try:
@@ -624,8 +634,14 @@ class ReconSuperAgent:
                     return
                 data = r.json()
                 ports = data.get("ports", [])
-                cpes = data.get("cpes", [])
-                vulns = data.get("vulns", [])
+                cpes = [str(c) for c in (data.get("cpes") or []) if c]
+                raw_vulns = data.get("vulns", [])
+                valid_vulns: list[str] = []
+                for rv in (raw_vulns or []):
+                    cv_u = str(rv or "").strip().upper()
+                    m_cv = cve_re.match(cv_u)
+                    if m_cv and int(m_cv.group(1)) <= max_cve_year and cv_u not in valid_vulns:
+                        valid_vulns.append(cv_u)
                 hostnames = data.get("hostnames", [])
                 sorted_h = sorted(hosts, key=lambda x: (-_host_rank(x), len(x)))
                 primary_h = sorted_h[0]
@@ -648,17 +664,10 @@ class ReconSuperAgent:
                 for hn in hostnames:
                     if scope.is_in_scope(hn)[0]:
                         self.db.upsert_domain(project_id, hn, ip=ip, source="shodan_rdns")
-                if vulns:
-                    self.db.upsert_finding(
-                        project_id, "SPECTRE-Recon", f"Passive Host IP CVE Inventory on {ip} ({len(vulns)} Advisories)",
-                        "Vulnerable Components (CVE)", "Medium", 6.5, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:L",
-                        "CWE-1104", "A06:2021 - Vulnerable and Outdated Components", f"{primary_h} ({ip})",
-                        f"CVEs: {', '.join(vulns[:10])} | CPEs: {', '.join(cpes[:4])}",
-                        "Shodan InternetDB passiv indeksiga ko'ra ushbu IP dagi xizmat versiyalarida ehtimoliy CVE yozuvlari qayd etilgan (jonli xizmat banneri bilan solishtirish tavsiya etiladi).",
-                        "Servis versiyalarini tekshiring, xavfsizlik yamoqlarini o'rnating va keraksiz tashqi portlarni Firewall orqali cheklang.",
-                        confidence="Manual-Review (QoD: 60% [Passive Shodan Cache])",
-                    )
-                log_fn(f"  [+] Shodan InternetDB ({ip} -> {primary_h}): Ports={ports} | CPEs={len(cpes)} | CVEs={len(vulns)}")
+                if valid_vulns:
+                    with shodan_lock:
+                        shodan_cve_hits.append((ip, primary_h, valid_vulns, cpes))
+                log_fn(f"  [+] Shodan InternetDB ({ip} -> {primary_h}): Ports={ports} | CPEs={len(cpes)} | CVEs={len(valid_vulns)}")
             except Exception:
                 pass
 
@@ -666,6 +675,28 @@ class ReconSuperAgent:
         futs_sh = [ex_sh.submit(_query_one_ip, item) for item in list(ip_to_hosts.items())[:40]]
         concurrent.futures.wait(futs_sh, timeout=18)
         ex_sh.shutdown(wait=False, cancel_futures=True)
+
+        if shodan_cve_hits:
+            shodan_cve_hits.sort(key=lambda x: x[0])
+            if len(shodan_cve_hits) == 1:
+                ip0, ph0, vulns0, cpes0 = shodan_cve_hits[0]
+                sh_title = f"Passive Host IP CVE Inventory on {ip0} ({len(vulns0)} Advisories)"
+                sh_asset = f"{ph0} ({ip0})"
+                sh_ev = f"CVEs: {', '.join(vulns0[:10])} | CPEs: {', '.join(cpes0[:4])}"
+            else:
+                uniq_cves = list(dict.fromkeys(cv for _, _, vs, _ in shodan_cve_hits for cv in vs))
+                per_ip_s = " ; ".join(f"{ph} ({ip_s}): {', '.join(vs[:5])}" for ip_s, ph, vs, _ in shodan_cve_hits[:8])
+                sh_title = f"Passive Host IP CVE Inventory (Across {len(shodan_cve_hits)} Origin IPs)"
+                sh_asset = f"{shodan_cve_hits[0][1]} (+{len(shodan_cve_hits) - 1} origin IPs)"
+                sh_ev = f"Origin IPs ({len(shodan_cve_hits)}), Unique CVEs ({len(uniq_cves)}): {per_ip_s}"
+            self.db.upsert_finding(
+                project_id, "SPECTRE-Recon", sh_title,
+                "Vulnerable Components (CVE)", "Medium", 6.5, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:L",
+                "CWE-1104", "A06:2021 - Vulnerable and Outdated Components", sh_asset, sh_ev,
+                "Shodan InternetDB passiv indeksiga ko'ra ushbu IP dagi xizmat versiyalarida ehtimoliy CVE yozuvlari qayd etilgan (jonli xizmat banneri bilan solishtirish tavsiya etiladi).",
+                "Servis versiyalarini tekshiring, xavfsizlik yamoqlarini o'rnating va keraksiz tashqi portlarni Firewall orqali cheklang.",
+                confidence="Manual-Review (QoD: 60% [Passive Shodan Cache])",
+            )
 
     # --- STAGE 2: NETWORK, PORT & TLS ---
     def _stage2_tls_inspect(self, project_id: int, host: str, scope: ScopeGuard, log_fn, tls_port: int | None = None, single_host_only: bool = False) -> dict:
@@ -908,15 +939,18 @@ class ReconSuperAgent:
     @staticmethod
     def _classify_endpoint_risk(url: str, params: list[str]) -> tuple[str, list[str]]:
         u_l = url.lower()
-        if any(u_l.endswith(ext) for ext in (".webp", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".css", ".woff", ".woff2", ".ttf", ".mp4", ".m3u8", ".ts", ".mpd", ".m4s", ".mp3", ".aac")):
+        u_path = u_l.split("?", 1)[0].split("#", 1)[0]
+        if _is_vendor_js_or_map(u_l) or _is_vendor_js_or_map(u_path):
             return "static_asset", []
+        if any(u_path.endswith(ext) for ext in (".webp", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".css", ".map", ".woff", ".woff2", ".ttf", ".eot", ".mp4", ".m3u8", ".ts", ".mpd", ".m4s", ".mp3", ".aac", ".pdf", ".zip", ".gz")):
+            return "static_asset", []
+        if u_path.endswith((".js", ".mjs", ".cjs")):
+            return "javascript", []
         p_l = [p.lower() for p in params]
         risks = []
         cat = "web_page"
         if "/api/" in u_l or "/v1/" in u_l or "/v2/" in u_l or "graphql" in u_l or "api." in u_l:
             cat = "api_endpoint"
-        elif u_l.endswith(".js"):
-            cat = "javascript"
         elif any(x in u_l for x in ("admin", "dashboard", "internal", "config", "actuator", "swagger", "api-docs")):
             cat = "high_value_endpoint"
             risks.append("Sensitive/Admin Route")
@@ -1288,7 +1322,7 @@ class ReconSuperAgent:
         clean_js_urls = []
         for u in js_urls:
             cu = u.replace("/assets/assets/", "/assets/").replace("/static/static/", "/static/")
-            if cu not in clean_js_urls:
+            if not _is_vendor_js_or_map(cu) and cu not in clean_js_urls:
                 clean_js_urls.append(cu)
 
         log_fn(f"[Stage 6] {len(clean_js_urls[:40])} ta JavaScript bundle fayllarini Rust AST/Lexical dvigateli orqali dekonstruksiya qilish boshlandi...")

@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::rust_attack_graph_scorer::{refute_triage_seven_gates_json, score_attack_graph_json};
+use crate::rust_js_sourcemap_extractor::is_vendor_js_asset;
 use crate::rust_k8s_posture_auditor::{parse_j_val, JsonVal};
 use crate::rust_vuln_posture_engine::is_exempt_cookie_name_rs;
 
@@ -402,7 +403,16 @@ struct FindingRow {
     remediation: String,
     confidence: String,
     triage_status: String,
+    rule_id: String,
     qod_score: i32,
+}
+
+fn is_google_browser_key_advisory(f: &FindingRow) -> bool {
+    if f.rule_id == "SEM_GOOGLE_BROWSER_API_KEY" {
+        return true;
+    }
+    let tl = f.title.to_ascii_lowercase();
+    tl.contains("restriction advisory") && tl.contains("google")
 }
 
 #[derive(Default)]
@@ -413,6 +423,7 @@ struct HostPostureNode {
     bola_authz: Vec<FindingRow>,
     redirects: Vec<FindingRow>,
     cves: Vec<FindingRow>,
+    cloud_keys: Vec<FindingRow>,
     open_ports: Vec<String>,
     api_routes: Vec<String>,
     state_routes: Vec<String>,
@@ -542,6 +553,7 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         let rc_s = j_str(jf, "root_cause");
         let cat_s = j_str(jf, "category");
         let ag_s = j_str(jf, "agent");
+        let rule_id_s = j_str(jf, "rule_id");
         let can_host_s = j_str(jf, "canonical_host");
         let cvss_v = j_f64(jf, "cvss_score", 0.0);
 
@@ -622,6 +634,7 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
             remediation: rem_s,
             confidence: conf_val.clone(),
             triage_status: cur_status.clone(),
+            rule_id: rule_id_s,
             qod_score: qod_num,
         };
 
@@ -788,6 +801,9 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
 
     for ep in endpoints {
         let ep_url = j_str(ep, "url");
+        if is_vendor_js_asset(&ep_url) {
+            continue;
+        }
         let h = extract_asset_host(&ep_url, &known_hosts, &sorted_known, &ip_to_host);
         if h.is_empty() {
             continue;
@@ -808,6 +824,9 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
 
     for js in js_assets {
         let js_u = j_str(js, "js_url");
+        if is_vendor_js_asset(&js_u) {
+            continue;
+        }
         let h = extract_asset_host(&js_u, &known_hosts, &sorted_known, &ip_to_host);
         let sinks_arr = j_nested_arr(js, "sinks_json", "sinks");
         let sinks: Vec<String> = sinks_arr
@@ -912,7 +931,12 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
             g.ad_surface.push(f.title.clone());
         }
         let agent_l = f.agent.to_ascii_lowercase();
-        if cat_l != "hidden attack surface"
+        let is_gkey_adv = is_google_browser_key_advisory(f);
+        if !is_gkey_adv && (cat_l.contains("cloud") || tl.contains("aws ") || tl.contains("gcp ")) {
+            g.cloud_keys.push(f.clone());
+        }
+        if !is_gkey_adv
+            && cat_l != "hidden attack surface"
             && !tl.contains("cors")
             && !cat_l.starts_with("cors")
             && !agent_l.contains("manualtestguide")
@@ -931,10 +955,11 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         {
             g.redirects.push(f.clone());
         }
-        if tl.contains("cve")
-            || tl.contains("nuclei:")
-            || tl.contains("advisory")
-            || tl.contains("end-of-life")
+        if !is_gkey_adv
+            && (tl.contains("cve")
+                || tl.contains("nuclei:")
+                || tl.contains("advisory")
+                || tl.contains("end-of-life"))
         {
             if f.triage_status != "Manual-Review"
                 && ![
@@ -1180,7 +1205,10 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
             let fh = &finding_hosts[idx_f];
             let f_cat_l = f_it.category.to_ascii_lowercase();
             let f_tl_l = f_it.title.to_ascii_lowercase();
-            if fh == host && (f_cat_l.contains("cloud") || f_tl_l.contains("bucket")) {
+            if fh == host
+                && !is_google_browser_key_advisory(f_it)
+                && (f_cat_l.contains("cloud") || f_tl_l.contains("bucket"))
+            {
                 has_cloud_h = 1;
             }
             if (fh == host || fh == &pt_host || (fh.is_empty() && host == &pt_host))
@@ -1680,8 +1708,9 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         .iter()
         .filter_map(|e| {
             let cat = j_str(e, "category");
-            if matches!(cat.as_str(), "api_endpoint" | "high_value_endpoint") {
-                Some(j_str(e, "url"))
+            let u_s = j_str(e, "url");
+            if matches!(cat.as_str(), "api_endpoint" | "high_value_endpoint") && !is_vendor_js_asset(&u_s) {
+                Some(u_s)
             } else {
                 None
             }
@@ -1689,10 +1718,10 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         .collect();
 
     if !all_api_eps.is_empty() {
-        if let Some((sf0, _)) = active_findings
-            .iter()
-            .find(|(f, _)| f.title.to_ascii_lowercase().contains("exposed javascript sourcemap"))
-        {
+        if let Some((sf0, _)) = active_findings.iter().find(|(f, _)| {
+            f.title.to_ascii_lowercase().contains("exposed javascript sourcemap")
+                && !is_vendor_js_asset(&f.asset)
+        }) {
             push_chain(
                 &mut chains,
                 &mut seen_titles,
@@ -1800,13 +1829,14 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
     }
 
     let ai_first = active_findings.iter().map(|(f, _)| f).find(|f| {
-        matches!(f.agent.as_str(), "SPECTRE-AI-Security" | "Agent-2 (AI-Posture)") || {
-            let cl = f.category.to_ascii_lowercase();
-            cl.contains("ai /")
-                || has_ascii_word(&cl, b"llm")
-                || has_ascii_word(&cl, b"mcp")
-                || has_ascii_word(&cl, b"rag")
-        }
+        !is_google_browser_key_advisory(f)
+            && (matches!(f.agent.as_str(), "SPECTRE-AI-Security" | "Agent-2 (AI-Posture)") || {
+                let cl = f.category.to_ascii_lowercase();
+                cl.contains("ai /")
+                    || has_ascii_word(&cl, b"llm")
+                    || has_ascii_word(&cl, b"mcp")
+                    || has_ascii_word(&cl, b"rag")
+            })
     });
     if let Some(af0) = ai_first {
         if !all_api_eps.is_empty() || iac_sca_first.is_some() {

@@ -2836,6 +2836,225 @@ def test_op198_stateful_token_refresh_and_modern_spa_rpc_authz() -> None:
     assert "policy.can_access" in build_fix_patch_snippet({"cwe": "CWE-862", "title": "Missing Authz"})
 
 
+def test_op195_6_live_telemetry_eight_remediations() -> None:
+    """OP-195.6 Test 32: End-to-end verification of all 8 real-target live EASM telemetry remediations."""
+    import http.server, json, requests, socketserver, tempfile, threading
+    from agents import active_web_auditor, cli_orchestrator, origin_and_spa, recon_stage36_native, schema_and_iam, surface_prober
+    from agents.recon_agent import ReconSuperAgent
+    from agents.triage_chain_agent import TriageAndChainSuperAgent
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+    from core.ai_llm_auditor import audit_ai_code_and_mcp_configs
+    from core.compliance_exporter import map_finding_compliance_controls
+    from core.native_bridge import (
+        fast_is_authentic_secret,
+        fast_rust_audit_open_ports,
+        fast_rust_extract_js_surface,
+        fast_rust_refute_triage_7gate,
+        fast_rust_sast_polyglot,
+    )
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+    from core.scope_guard import ScopeGuard
+    from workspaces.live_telemetry_skill import mask_hosts as mask_hosts_root
+    from workspaces.skills.live_telemetry_skill import mask_hosts as mask_hosts_skill
+
+    # 1) Gitleaks generic-api-key JS identifier FP rejection + raw secret Python redaction
+    for ident_fp in ("handleS3PresignedUrl", "oauth2RedirectHandler", "UserProfileController", "fetchUserConfig", "API_BASE_URL_KEY"):
+        assert not fast_is_authentic_secret(ident_fp), ident_fp
+    aiza_key = "AIza" + "Sy" + "D9mK8vQ2pL4wX7zN1cR5tY3bH6jF0gAeU"
+    assert fast_is_authentic_secret(aiza_key)
+    assert fast_rust_refute_triage_7gate(
+        "High", "CWE-798", "bundle.js", 'Rule: generic-api-key | Match: "oauth2RedirectHandler"', "rem", qod=90
+    ).get("verdict") == "REFUTED_FALSE_POSITIVE"
+    gl_src = Path(cli_orchestrator.__file__).read_text(encoding="utf-8")
+    assert "--redact=50" not in gl_src and "_redact_secret_preview" in gl_src
+
+    # 2) 4x AIza consolidation (SEM_GOOGLE_BROWSER_API_KEY) + TruffleHog Gemini drop + 0 [JS->Cloud] chains
+    db_k = DatabaseManager(":memory:")
+    pid_k = db_k.create_project("OP1956_Key", "corp.local\n*.corp.local", "corp.local")
+    db_k.upsert_http_service(pid_k, "https://corp.local", 200, title="Portal")
+    db_k.upsert_finding(pid_k, "SPECTRE-SAST", "[CONFIRMED] Gitleaks Secret Leak (generic-api-key)", "Secret", "High", 8.5, "", "CWE-798", "A07", "app.js", 'Rule: generic-api-key | Match: "handleS3PresignedUrl"', "rc", "rem")
+    db_k.upsert_finding(pid_k, "SPECTRE-Recon", "TruffleHog Candidate Secret Pattern: GoogleGeminiAPIKey", "Secret", "Medium", 5.3, "", "CWE-798", "A07", "https://corp.local/app.js", "Detector: GoogleGeminiAPIKey | Verified: False", "rc", "rem")
+    db_k.upsert_finding(pid_k, "SPECTRE-SAST", "[CONFIRMED] Gitleaks Secret Leak (gcp-api-key)", "Secret", "High", 8.5, "", "CWE-798", "A07", "https://corp.local/app.js", f'Rule: gcp-api-key | Match: "{aiza_key}"', "rc", "rem")
+    db_k.upsert_finding(pid_k, "SPECTRE-Origin", "Exposed Google Cloud / Firebase API Key in app.js", "Secret", "Medium", 6.5, "", "CWE-798", "A07", "https://corp.local/app.js", f"Matched key: {aiza_key}", "rc", "rem")
+    with tempfile.TemporaryDirectory() as td_ai:
+        (Path(td_ai) / "config.js").write_text(f'export const FIREBASE_KEY = "{aiza_key}";\n', encoding="utf-8")
+        audit_ai_code_and_mcp_configs(db_k, pid_k, [td_ai], lambda _m: None)
+    sast_aiza = fast_rust_sast_polyglot("BASELINE_SINKS", "src/config.js", f'const api_key = "{aiza_key}";\n')
+    assert sast_aiza and sast_aiza[0]["cwe"] == "CWE-284" and sast_aiza[0]["severity"] == "Low", sast_aiza
+    db_k.upsert_finding(pid_k, "SPECTRE-SAST", sast_aiza[0]["title"], "API Key", sast_aiza[0]["severity"], sast_aiza[0]["cvss"], "", sast_aiza[0]["cwe"], "A05", "src/config.js", f"Key: {aiza_key[:20]}...", "rc", "rem")
+    fk_rows = db_k.get_project_bundle(pid_k)["findings"]
+    assert len(fk_rows) == 1 and fk_rows[0]["rule_id"] == "SEM_GOOGLE_BROWSER_API_KEY" and fk_rows[0]["severity"] == "Low", fk_rows
+    TriageAndChainSuperAgent(db_k).run_triage_and_chaining(pid_k, lambda _m: None)
+    assert not any("JS->Cloud" in c["chain_title"] for c in db_k.get_project_bundle(pid_k)["bug_chains"])
+
+    # 3) 23 Vendor JS libraries & SourceMap vendor_only exclusion + app.js.map preservation + Livewire IDOR exclusion
+    for m_mod in (active_web_auditor, schema_and_iam):
+        assert m_mod._is_vendor_js_or_map("https://corp.local/livewire/livewire.js?id=02b08710")
+        assert m_mod._is_vendor_js_or_map("https://corp.local/wp-includes/js/jquery/jquery.min.js")
+        assert not m_mod._is_vendor_js_or_map("https://corp.local/assets/app.js.map")
+        assert not m_mod._is_vendor_js_or_map("https://corp.local/assets/index-9f2a1b.js.map")
+    v_surf = fast_rust_extract_js_surface("fetch('/api/v1/internal'); el.innerHTML = x;", "https://corp.local/js/htmx.min.js")
+    assert v_surf.get("is_vendor") is True and not v_surf.get("routes") and not v_surf.get("sinks"), v_surf
+    sm_vend = recon_stage36_native.inspect_sourcemap_with_rust(
+        json.dumps({"version": 3, "sources": ["../../vendor/livewire/livewire/dist/livewire.esm.js", "../../node_modules/alpinejs/src/index.js"]}).encode()
+    )
+    sm_app = recon_stage36_native.inspect_sourcemap_with_rust(
+        json.dumps({"version": 3, "sources": ["../../node_modules/vue/dist/vue.runtime.esm-bundler.js", "src/App.vue"]}).encode()
+    )
+    assert sm_vend and sm_vend.get("vendor_only") is True and sm_app and sm_app.get("vendor_only") is False
+    cat_lw, rsk_lw = ReconSuperAgent._classify_endpoint_risk("https://corp.local/livewire/livewire.js?id=02b08710", ["id"])
+    assert cat_lw == "static_asset" and not rsk_lw, (cat_lw, rsk_lw)
+
+    # 4 & 5) SMB 8->1 consolidation, SSH Weak Algo clustering & Passive Shodan CVE validation/clustering
+    db_net = DatabaseManager(":memory:")
+    pid_n = db_net.create_project("OP1956_Net", "corp.local\n*.corp.local", "corp.local")
+    for dh in ("sub1.corp.local", "sub2.corp.local"):
+        db_net.upsert_domain(pid_n, dh, ip="203.0.113.10")
+        db_net.upsert_port(pid_n, dh, 139, "tcp", ip="203.0.113.10", service="netbios-ssn", banner="signing:false")
+        db_net.upsert_port(pid_n, dh, 445, "tcp", ip="203.0.113.10", service="microsoft-ds", banner="SMBv1 signing:false")
+    db_net.upsert_finding(
+        pid_n, "SPECTRE-NetExec", "[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 (sub1.corp.local:445)",
+        "Network Protocol Misconfiguration", "Medium", 6.5, "", "CWE-300", "A05",
+        "sub1.corp.local:445", "IP: 203.0.113.10 | signing:False", "rc", "rem",
+    )
+    db_net.upsert_finding(
+        pid_n, "SPECTRE-Socket-NVT", "[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 (sub2.corp.local:445)",
+        "Network Protocol Misconfiguration", "Medium", 6.5, "", "CWE-300", "A05",
+        "sub2.corp.local:445", "IP: 203.0.113.10 | Port 445/tcp | SMBv3.1.1", "rc", "rem",
+    )
+    b_net = db_net.get_project_bundle(pid_n)
+    op_posture = fast_rust_audit_open_ports(b_net["ports"], domains=b_net["domains"], existing_findings=b_net["findings"])
+    VulnAssessmentSuperAgent(db_net)._store_rust_posture_findings(pid_n, op_posture)
+    smb_final = [f for f in db_net.get_project_bundle(pid_n)["findings"] if "SMB" in f["title"]]
+    assert len(smb_final) == 1 and smb_final[0]["rule_id"] == "SEM_SMB_SIGNING", smb_final
+
+    db_sh = DatabaseManager(":memory:")
+    pid_sh = db_sh.create_project("OP1956_Shodan", "example.com\n*.example.com", "example.com")
+    db_sh.upsert_domain(pid_sh, "a.example.com", ip="8.8.4.4")
+    db_sh.upsert_domain(pid_sh, "b.example.com", ip="1.0.0.1")
+    ra = ReconSuperAgent(db_sh)
+
+    class _MockShodanSess:
+        def get(self, url, timeout=7):
+            class _R:
+                status_code = 200
+                def json(self_inner):
+                    if "8.8.4.4" in url:
+                        return {"ports": [80], "cpes": [], "vulns": ["CVE-2023-44487", "CVE-2099-9999", "CVE-2024-12"], "hostnames": []}
+                    return {"ports": [443], "cpes": [], "vulns": ["CVE-2024-6387", "CVE-2029-1111"], "hostnames": []}
+            return _R()
+
+    ra.osint_session = _MockShodanSess()
+    ra._stage2_shodan_internetdb(pid_sh, ScopeGuard("example.com\n*.example.com", ""), lambda _m: None)
+    sh_f = db_sh.get_project_bundle(pid_sh)["findings"]
+    assert len(sh_f) == 1 and "Across 2 Origin IPs" in sh_f[0]["title"] and "CVE-2099" not in sh_f[0]["evidence"] and "CVE-2029" not in sh_f[0]["evidence"], sh_f
+
+    # 6 & 7) PDF UTF-16BE / Octal / Cyrillic Across N Documents + Go -run-web-posture-batch http_methods
+    pdf1 = b"%PDF-1.7\n1 0 obj\n<< /Producer (\\376\\377\\000M\\000i\\000c\\000r\\000o\\000s\\000o\\000f\\000t\\000 \\000W\\000o\\000r\\000d) /Author (\\004\\030\\004\\062\\004\\060\\004\\075) >>\nendobj\n"
+    pdf2 = b"%PDF-1.7\n1 0 obj\n<< /Creator (\xff\xfeL\x00i\x00b\x00r\x00e\x00O\x00f\x00f\x00i\x00c\x00e\x00) >>\nendobj\n"
+
+    class _Op1956Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_OPTIONS(self):
+            self.send_response(200)
+            self.send_header("Allow", "GET, POST, OPTIONS, TRACE")
+            self.end_headers()
+
+        def do_TRACE(self):
+            diag = self.headers.get("X-Spectre-Diag", "")
+            body = f"TRACE / HTTP/1.1\r\nX-Spectre-Diag: {diag}\r\n".encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "message/http")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_HEAD(self):
+            self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nContent-Length: 42\r\nConnection: close\r\n\r\n")
+
+        def do_GET(self):
+            if self.path.endswith("/doc1.pdf"):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.end_headers()
+                self.wfile.write(pdf1)
+                return
+            if self.path.endswith("/doc2.pdf"):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.end_headers()
+                self.wfile.write(pdf2)
+                return
+            xfh = self.headers.get("X-Forwarded-Host", "")
+            body = (f"<html><head><title>App Console</title></head><body><a href='https://{xfh}/reset'>Reset</a>" + ("x" * 80) + "</body></html>").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Server", "CustomAdmin/2.1")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class _Op1956Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv1 = _Op1956Srv(("127.0.0.1", 0), _Op1956Handler)
+    srv2 = _Op1956Srv(("127.0.0.1", 0), _Op1956Handler)
+    p1, p2 = srv1.server_address[1], srv2.server_address[1]
+    threading.Thread(target=srv1.serve_forever, daemon=True).start()
+    threading.Thread(target=srv2.serve_forever, daemon=True).start()
+    try:
+        db_hm = DatabaseManager(":memory:")
+        pid_hm = db_hm.create_project("OP1956_Web", f"127.0.0.1:{p1}", "127.0.0.1")
+        u1 = f"http://127.0.0.1:{p1}"
+        db_hm.upsert_http_service(pid_hm, u1, 200, title="App Console")
+        db_hm.upsert_endpoint(pid_hm, f"{u1}/files/doc1.pdf", "GET")
+        db_hm.upsert_endpoint(pid_hm, f"{u1}/files/doc2.pdf", "GET")
+        sess_hm = requests.Session()
+        origin_and_spa.extract_document_metadata_osint(db_hm, sess_hm, pid_hm, "127.0.0.1", lambda _m: None)
+        tlogs = [t for t in db_hm.get_project_bundle(pid_hm)["task_logs"] if t["tool"] == "doc_metadata_osint"]
+        assert len(tlogs) == 1 and "Across 2 Documents" in tlogs[0]["summary"], tlogs
+        assert "Microsoft Word" in tlogs[0]["summary"] and "\u0418\u0432\u0430\u043d" in tlogs[0]["summary"] and "LibreOffice" in tlogs[0]["summary"], tlogs
+
+        va_hm = VulnAssessmentSuperAgent(db_hm)
+        va_hm.http_engine.scope = ScopeGuard("127.0.0.1", "")
+        va_hm._audit_http_methods_and_overrides(pid_hm, db_hm.get_project_bundle(pid_hm)["http_services"], lambda _m: None)
+        hm_cwes = {f["cwe"] for f in db_hm.get_project_bundle(pid_hm)["findings"]}
+        assert {"CWE-693", "CWE-644", "CWE-444"}.issubset(hm_cwes), db_hm.get_project_bundle(pid_hm)["findings"]
+
+        surface_prober.WEB_CANDIDATE_PORTS.update({p1, p2})
+        try:
+            db_sp = DatabaseManager(":memory:")
+            pid_sp = db_sp.create_project("OP1956_SP", "127.0.0.1", "127.0.0.1")
+            db_sp.upsert_port(pid_sp, "127.0.0.1", p1, "tcp", ip="127.0.0.1", service="http-alt")
+            db_sp.upsert_port(pid_sp, "127.0.0.1", p2, "tcp", ip="127.0.0.1", service="http-alt")
+            surface_prober.probe_nonstandard_web_ports(db_sp, sess_hm, pid_sp, lambda _m: None)
+            sp_f = db_sp.get_project_bundle(pid_sp)["findings"]
+            assert len(sp_f) == 1 and "Across 2 Non-Standard Services" in sp_f[0]["title"], sp_f
+        finally:
+            surface_prober.WEB_CANDIDATE_PORTS.difference_update({p1, p2})
+    finally:
+        srv1.shutdown()
+        srv1.server_close()
+        srv2.shutdown()
+        srv2.server_close()
+
+    # Law 21 Triad for CWE-644 & CWE-693 + 8) Dual live_telemetry_skill mask_hosts parity
+    for cwe_id in ("CWE-644", "CWE-693"):
+        c_map = map_finding_compliance_controls({"cwe": cwe_id, "category": "HTTP Method"})
+        assert c_map["mitre_attack_v15"] and c_map["nist_csf_2"]
+        f_sample = {"cwe": cwe_id, "title": "HTTP TRACE Method Active" if cwe_id == "CWE-693" else "Unvalidated X-Forwarded-Host", "asset": "https://corp.local"}
+        assert "curl " in build_safe_reproducer(f_sample) and build_fix_patch_snippet(f_sample)
+
+    raw_tel = "Assets app.js, vendor.min.js, app.js.map, style.css, doc.pdf, spec.json, ui.wasm on api.target.uz and sub.example.com (203.0.113.5, 10.0.0.0/8)"
+    m1, m2 = mask_hosts_skill(raw_tel), mask_hosts_root(raw_tel)
+    assert m1 == m2 and "target.uz" not in m1 and "example.com" not in m1 and "203.0.113.5" not in m1 and "<CIDR>" in m1
+    for kept in ("app.js", "vendor.min.js", "app.js.map", "style.css", "doc.pdf", "spec.json", "ui.wasm"):
+        assert kept in m1, (kept, m1)
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -2868,4 +3087,5 @@ if __name__ == "__main__":
     test_op196_go_network_offload_and_per_host_scoped_dial()
     test_op197_rust_cross_file_interprocedural_sast_graph()
     test_op198_stateful_token_refresh_and_modern_spa_rpc_authz()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_31_OF_31")
+    test_op195_6_live_telemetry_eight_remediations()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_32_OF_32")

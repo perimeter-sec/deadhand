@@ -246,7 +246,8 @@ func buildSmb1NegotiateCheckGo() []byte {
 }
 
 func probeSmbDialectAndSigningGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
-	ap := fmt.Sprintf("%s:%d", disp, port)
+	smbAsset := fmt.Sprintf("%s:445", disp)
+	smbTitle := fmt.Sprintf("[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 (%s:445)", disp)
 	raw2, err2 := exchangeSmbOnPortGo(host, cp, port, buildSmb2NegotiatePacketGo(), tms)
 	smb1Accepted := false
 	if raw1, err1 := exchangeSmbOnPortGo(host, cp, port, buildSmb1NegotiateCheckGo(), tms); err1 == nil && len(raw1) >= 36 {
@@ -292,11 +293,11 @@ func probeSmbDialectAndSigningGo(host string, disp string, port int, cp int, tms
 					cvss = 8.1
 					reasons = append(reasons, "Legacy SMBv1 (NT LM 0.12) Accepted")
 				}
-				ev := dName + " | " + strings.Join(reasons, " + ")
+				ev := fmt.Sprintf("Port %d/tcp | %s | %s", port, dName, strings.Join(reasons, " + "))
 				return makeFindingGo(disp, port, "microsoft-ds", dName, ev,
-					fmt.Sprintf("[CONFIRMED] SMB Signing Not Required or Legacy SMBv1 (%s)", ap),
+					smbTitle,
 					"Network Protocol Misconfiguration", sev, cvss, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N",
-					"CWE-300", "A05:2021 - Security Misconfiguration", ap, ev,
+					"CWE-300", "A05:2021 - Security Misconfiguration", smbAsset, ev,
 					"SMB fayl xizmatida paket imzolash majburiy emas (NTLM Relay xavfi) yoki eskirgan SMBv1 protokoli yoqilgan.",
 					"GPO (`Microsoft network server: Digitally sign communications (always) = Enabled`) yoki `server signing = mandatory` va `SMB1 = Disabled` o'rnating.", 99)
 			}
@@ -304,10 +305,11 @@ func probeSmbDialectAndSigningGo(host string, disp string, port int, cp int, tms
 		}
 	}
 	if smb1Accepted {
+		ev1 := fmt.Sprintf("Port %d/tcp | SMBv1 NT LM 0.12 Dialect Selected", port)
 		return makeFindingGo(disp, port, "microsoft-ds", "SMBv1 (NT LM 0.12)", "SMBv1 Negotiate OK",
-			fmt.Sprintf("[CONFIRMED] SMB Signing Not Required or Legacy SMBv1 (%s)", ap),
+			smbTitle,
 			"Network Protocol Misconfiguration", "High", 8.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-			"CWE-300", "A05:2021 - Security Misconfiguration", ap, "SMBv1 NT LM 0.12 Dialect Selected",
+			"CWE-300", "A05:2021 - Security Misconfiguration", smbAsset, ev1,
 			"Serverda kriptografik jihatdan eskirgan SMBv1 (`NT LM 0.12`) protokoli yoqib qo'yilgan.",
 			"SMBv1 protokolini o'chiring va `SMBv3 + Signing Required` siyosatini o'rnating.", 99)
 	}
@@ -600,6 +602,7 @@ func ProbeUdpPortsConcurrentGo(host string, dispHost string, specs []SocketProbe
 	if dispHost == "" {
 		dispHost = host
 	}
+	specs = dedupSocketProbeSpecsGo(specs)
 	var out []SocketProbeResult
 	var mu sync.Mutex
 	var wg sync.WaitGroup

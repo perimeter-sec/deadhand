@@ -5,6 +5,7 @@ import hmac
 import json
 import re
 import socket
+import threading
 import time
 import urllib.parse
 import warnings
@@ -51,14 +52,17 @@ def probe_nonstandard_web_ports(db, session, project_id: int, log_fn, target_hos
 
     sorted_doms = sorted(
         domains,
-        key=lambda d: (1 if str(d.get("domain") or "").lower().startswith("www.") else 0, len(str(d.get("domain") or ""))),
+        key=lambda d: (1 if str(d.get("domain") or "").lower().startswith("www.") else 0, len(str(d.get("domain") or "")), str(d.get("domain") or "")),
     )
+    dom_to_ip: dict[str, str] = {}
     ip_to_canon_host: dict[str, str] = {}
     cdn_ips: set[str] = set()
     for d in sorted_doms:
         dip = str(d.get("ip") or "").strip()
         dom = str(d.get("domain") or "").strip()
         cw = str(d.get("cdn_waf") or "").strip()
+        if dom and dip:
+            dom_to_ip[dom.lower()] = dip
         if dip and cw:
             cdn_ips.add(dip)
         if dip and dom and not cw:
@@ -67,12 +71,14 @@ def probe_nonstandard_web_ports(db, session, project_id: int, log_fn, target_hos
     for pt in ports:
         pnum = int(pt.get("port", 0))
         host = (pt.get("host") or pt.get("ip") or "").strip()
-        ip_key = (pt.get("ip") or host).strip()
+        res_ip = (str(pt.get("ip") or "").strip() or dom_to_ip.get(host.lower(), ""))
+        ip_key = res_ip or host.lower()
         if ip_key in cdn_ips and pnum in (2053, 2082, 2083, 2086, 2087, 2095, 2096, 8080, 8443, 8880):
             continue
         if pnum in WEB_CANDIDATE_PORTS and host and (ip_key, pnum) not in seen_ip_port:
             seen_ip_port.add((ip_key, pnum))
-            targets.append((host, pnum))
+            canon_h = ip_to_canon_host.get(res_ip, host) if res_ip else host
+            targets.append((canon_h, pnum, res_ip))
 
     from core.scope_guard import ScopeGuard
     sess_px = getattr(session, "proxies", None) or {}
@@ -93,14 +99,16 @@ def probe_nonstandard_web_ports(db, session, project_id: int, log_fn, target_hos
                 seen_ip_port.add((dip, op_p))
                 ban_s = raw_ban.decode("utf-8", errors="ignore").strip()[:120] if raw_ban else ""
                 db.upsert_port(project_id, canon_h, op_p, "tcp", ip=dip, service="http-alt", banner=ban_s, source="cpp_epoll")
-                targets.append((canon_h, op_p))
+                targets.append((canon_h, op_p, dip))
 
     if not targets:
         return
     log_fn(f"[SPECTRE Non-Standard Web Prober] {len(targets)} ta nostandart ochiq portda HTTP/HTTPS panellar tekshirilmoqda...")
+    found_hits: list[dict] = []
+    hits_lock = threading.Lock()
 
     def check_port(item):
-        host, pnum = item
+        host, pnum, res_ip = item
         url_host = ScopeGuard.format_url_host(host)
         schemes = ("https", "http") if pnum in (1500, 2083, 2087, 4443, 8006, 8443, 8444, 9443, 10000) else ("http", "https")
         for sch in schemes:
@@ -139,26 +147,71 @@ def probe_nonstandard_web_ports(db, session, project_id: int, log_fn, target_hos
                     log_fn(f"  [PORT-WEB] {url} -> Prometheus Node Exporter surface queued for Socket-NVT verification.")
                     break
                 is_std_hosting = pnum in (1500, 2082, 2083, 2086, 2087, 2095, 2096) or "login" in t_low
-                sev_pw = "Low" if is_std_hosting else "Medium"
-                cvss_pw = 3.7 if is_std_hosting else 6.5
-                db.upsert_finding(
-                    project_id, "SPECTRE-Recon", f"Exposed Web Interface on Non-Standard Port ({url})",
-                    "Exposed Management / Web Port", sev_pw, cvss_pw, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
-                    "CWE-284", "A05:2021 - Security Misconfiguration", url,
-                    f"HTTP {code} | Title: '{title[:60]}' | Server: {srv} | Size: {len(r.content)}B",
-                    f"Nostandart {pnum}-portda ochiq HTTP/HTTPS servis yoki boshqaruv paneli aniqlandi.",
-                    f"{pnum}-portni tashqi internetdan Firewall orqali cheklang.",
-                )
+                with hits_lock:
+                    found_hits.append({
+                        "url": url,
+                        "host": host,
+                        "res_ip": res_ip or dom_to_ip.get(host.lower(), "") or host.lower(),
+                        "port": pnum,
+                        "code": code,
+                        "title": title[:60],
+                        "server": srv,
+                        "size": len(r.content),
+                        "sev": "Low" if is_std_hosting else "Medium",
+                        "cvss": 3.7 if is_std_hosting else 6.5,
+                    })
                 log_fn(f"  [PORT-WEB] {url} -> HTTP {code} | Title: '{title[:45]}' | Server: {srv}")
                 break
             except Exception:
                 pass
 
-
     ex_pw = concurrent.futures.ThreadPoolExecutor(max_workers=8)
     futs_pw = [ex_pw.submit(check_port, t_item) for t_item in targets]
     concurrent.futures.wait(futs_pw, timeout=12)
     ex_pw.shutdown(wait=False, cancel_futures=True)
+
+    if not found_hits:
+        return
+    found_hits.sort(key=lambda h: (str(h["host"]).lower().startswith("www."), len(str(h["host"])), h["url"]))
+    merged_clones: dict[tuple[str, int, int, str], dict] = {}
+    for h_it in found_hits:
+        ck = (str(h_it["res_ip"]), int(h_it["port"]), int(h_it["code"]), str(h_it["server"]).strip().lower())
+        cur = merged_clones.get(ck)
+        if cur is None:
+            merged_clones[ck] = {**h_it, "aliases": []}
+        elif h_it["host"] != cur["host"] and h_it["host"] not in cur["aliases"]:
+            cur["aliases"].append(h_it["host"])
+
+    distinct_svcs = sorted(merged_clones.values(), key=lambda x: (x["url"], int(x["port"])))
+    if len(distinct_svcs) == 1:
+        sv = distinct_svcs[0]
+        als_note = f" | VHost Clones: {', '.join(sv['aliases'][:5])}" if sv["aliases"] else ""
+        db.upsert_finding(
+            project_id, "SPECTRE-Recon", f"Exposed Web Interface on Non-Standard Port ({sv['url']})",
+            "Exposed Management / Web Port", sv["sev"], sv["cvss"], "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
+            "CWE-284", "A05:2021 - Security Misconfiguration", sv["url"],
+            f"HTTP {sv['code']} | Title: '{sv['title']}' | Server: {sv['server']} | Size: {sv['size']}B{als_note}",
+            f"Nostandart {sv['port']}-portda ochiq HTTP/HTTPS servis yoki boshqaruv paneli aniqlandi.",
+            f"{sv['port']}-portni tashqi internetdan Firewall orqali cheklang.",
+        )
+    else:
+        top_cvss = max(float(s["cvss"]) for s in distinct_svcs)
+        top_sev = "Medium" if top_cvss >= 6.0 else "Low"
+        svc_summaries = [
+            f"{s['url']} [HTTP {s['code']}, Title='{s['title'][:32]}', Server={s['server'] or 'n/a'}]"
+            for s in distinct_svcs[:8]
+        ]
+        ports_csv = ", ".join(sorted({str(s["port"]) for s in distinct_svcs}, key=int))
+        db.upsert_finding(
+            project_id, "SPECTRE-Recon",
+            f"Exposed Web Interface on Non-Standard Port (Across {len(distinct_svcs)} Non-Standard Services)",
+            "Exposed Management / Web Port", top_sev, top_cvss, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
+            "CWE-284", "A05:2021 - Security Misconfiguration",
+            f"{distinct_svcs[0]['url']} (+{len(distinct_svcs) - 1} services)",
+            f"Non-Standard Web Services ({len(distinct_svcs)}): {' ; '.join(svc_summaries)}",
+            f"Bir nechta nostandart portlarda ({ports_csv}) ochiq HTTP/HTTPS servislar yoki boshqaruv panellari aniqlandi.",
+            f"Nostandart veb portlarni ({ports_csv}) tashqi internetdan Firewall orqali cheklang.",
+        )
 
 
 # ---   ---

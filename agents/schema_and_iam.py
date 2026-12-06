@@ -13,9 +13,13 @@ import threading
 import urllib.parse
 from typing import Any
 from core.http_engine import fetch_cached_text
-from core.native_bridge import is_native_eligible_session
+from core.native_bridge import is_native_eligible_session, is_vendor_js_or_map_py
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _is_vendor_js_or_map(url_or_path: str) -> bool:
+    return is_vendor_js_or_map_py(url_or_path)
 
 
 def _get_go_web_suite_cache(session: Any, project_id: int, base_url: str) -> dict[str, Any] | None:
@@ -391,6 +395,8 @@ def predict_and_fetch_webpack_chunks(db, session, project_id: int, base_url: str
     found_chunks: list[str] = []
 
     for ju in list(js_urls[:15]):
+        if _is_vendor_js_or_map(ju):
+            continue
         try:
             txt_slice = fetch_cached_text(session, project_id, ju, timeout=5.0, max_chars=250000)
             if not txt_slice:
@@ -400,7 +406,7 @@ def predict_and_fetch_webpack_chunks(db, session, project_id: int, base_url: str
             direct_rel_cands = set(vite_dyn_re.findall(txt_slice)) | set(nextjs_chunk_re.findall(txt_slice))
             for rel_c in list(direct_rel_cands)[:12]:
                 cand_u = urllib.parse.urljoin(ju if rel_c.startswith(".") else base_url, rel_c)
-                if cand_u not in js_urls and cand_u not in found_chunks:
+                if not _is_vendor_js_or_map(cand_u) and cand_u not in js_urls and cand_u not in found_chunks:
                     rc = session.get(cand_u, timeout=3.5, verify=False)
                     if rc.status_code == 200 and "javascript" in rc.headers.get("Content-Type", "").lower():
                         found_chunks.append(cand_u)

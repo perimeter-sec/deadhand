@@ -28,6 +28,27 @@ type SocketProbeSpec struct {
 	ConnectPort int
 }
 
+func dedupSocketProbeSpecsGo(specs []SocketProbeSpec) []SocketProbeSpec {
+	if len(specs) <= 1 {
+		return specs
+	}
+	seen := make(map[[2]int]bool, len(specs))
+	out := make([]SocketProbeSpec, 0, len(specs))
+	for _, sp := range specs {
+		cp := sp.ConnectPort
+		if cp <= 0 {
+			cp = sp.LogicalPort
+		}
+		k := [2]int{sp.LogicalPort, cp}
+		if sp.LogicalPort <= 0 || seen[k] {
+			continue
+		}
+		seen[k] = true
+		out = append(out, SocketProbeSpec{LogicalPort: sp.LogicalPort, ConnectPort: cp})
+	}
+	return out
+}
+
 type SocketProbeResult struct {
 	Host        string  `json:"host"`
 	Port        int     `json:"port"`

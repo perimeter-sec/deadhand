@@ -31,8 +31,22 @@ from core.native_bridge import (
     fast_rust_analyze_cross_file_sast, fast_rust_audit_http_posture, fast_rust_audit_jwt_and_oidc,
     fast_rust_audit_open_ports, fast_rust_consolidate_cpe, fast_rust_consolidate_js_surface,
     fast_rust_sast_polyglot, fast_rust_verify_reflection_context, fast_sast_prefilter_mask,
-    get_go_indexer_bin, is_native_eligible_engine, persist_go_web_posture_report,
+    get_go_indexer_bin, is_native_eligible_engine, is_vendor_js_or_map_py, persist_go_web_posture_report,
 )
+
+
+def _is_vendor_js_or_map(url_or_path: str) -> bool:
+    return is_vendor_js_or_map_py(url_or_path)
+
+
+def _is_static_or_vendor_endpoint(url_or_path: str) -> bool:
+    if _is_vendor_js_or_map(url_or_path):
+        return True
+    p = str(url_or_path or "").lower().split("?", 1)[0].split("#", 1)[0]
+    return p.endswith((
+        ".js", ".mjs", ".cjs", ".map", ".css", ".png", ".jpg", ".jpeg", ".gif",
+        ".svg", ".ico", ".webp", ".woff", ".woff2", ".ttf", ".eot", ".mp4", ".mp3", ".pdf",
+    ))
 from core.nvt_declarative_engine import run_declarative_nvt_catalog
 from core.plugin_runner import PhaseOrchestrator, QoD, ScanContextKB, ScanPhase
 from core.protocol_verifiers import run_active_protocol_verifiers
@@ -510,9 +524,11 @@ class VulnAssessmentSuperAgent:
         biz_by_host: dict[str, list[str]] = {}
 
         for ep in endpoints:
+            url = str(ep.get("url") or "")
+            if not url or _is_static_or_vendor_endpoint(url) or ep.get("category") in ("static_asset", "javascript"):
+                continue
             tags = json.loads(ep.get("risk_tags_json") or "[]")
             params = json.loads(ep.get("params_json") or "[]")
-            url = ep["url"]
             host = urllib.parse.urlparse(url).hostname or url
             entry_str = f"[{ep['method']}] {url}" + (f" (params: {', '.join(params[:5])})" if params else "")
             if "IDOR_Candidate" in tags:
@@ -735,12 +751,42 @@ class VulnAssessmentSuperAgent:
             log_fn(f"  [NATIVE-DAST] {f['title']} (QoD: {qod_v}%)")
 
     def _audit_http_methods_and_overrides(self, project_id: int, http_services: list[dict], log_fn):
-        svc_urls = [str(s["url"]) for s in http_services[:12] if s.get("url")]
-        if svc_urls:
-            ctx_base = self._build_native_dast_context(project_id)
-            rep_go = fast_go_run_active_dast({**ctx_base, "endpoints": [], "http_services": svc_urls})
-            if rep_go.get("services_probed", 0) >= 1:
-                self._store_native_dast_findings(project_id, rep_go.get("findings") or [], log_fn)
+        done_origs = getattr(self, "_coalesced_http_methods_by_proj", {}).get(project_id, set())
+        svc_urls: list[str] = []
+        seen_origs: set[str] = set(done_origs)
+        for s in (http_services or [])[:12]:
+            u_s = str(s.get("url") or "").strip().rstrip("/")
+            if not u_s or self.http_engine.is_host_dead(u_s):
+                continue
+            pu = urllib.parse.urlparse(u_s)
+            orig_k = f"{pu.scheme.lower()}://{pu.netloc.lower()}" if pu.scheme and pu.netloc else u_s.lower()
+            if orig_k in seen_origs:
+                continue
+            seen_origs.add(orig_k)
+            svc_urls.append(u_s)
+        if not svc_urls:
+            return
+        if is_native_eligible_engine(self.http_engine) and get_go_indexer_bin() is not None:
+            ctx_hm = build_engine_posture_transport_ctx(
+                self.db, self.http_engine, project_id, extra_auth_headers=self.role_a_headers
+            )
+            rep_hm = fast_go_run_web_posture_batch(
+                {
+                    **ctx_hm,
+                    "proxy_url": str(ctx_hm.get("proxy_url") or ""),
+                    "targets": [{"url": u} for u in svc_urls],
+                    "checks": ["http_methods"],
+                    "timeout_ms": 2800,
+                },
+                timeout_s=22.0,
+            )
+            if int(rep_hm.get("abi") or 0) == 1000:
+                persist_go_web_posture_report(self.db, project_id, rep_hm)
+                return
+        ctx_base = self._build_native_dast_context(project_id)
+        rep_go = fast_go_run_active_dast({**ctx_base, "endpoints": [], "http_services": svc_urls})
+        if rep_go.get("services_probed", 0) >= 1:
+            self._store_native_dast_findings(project_id, rep_go.get("findings") or [], log_fn)
 
     @staticmethod
     def _extract_hidden_form_defaults(html_body: str) -> dict[str, str]:
@@ -848,6 +894,8 @@ class VulnAssessmentSuperAgent:
         api_cands = [
             e for e in endpoints
             if str(e.get("method") or "GET").upper() in ("GET", "DELETE", "PUT", "PATCH", "POST")
+            and e.get("category") not in ("static_asset", "javascript")
+            and not _is_static_or_vendor_endpoint(str(e.get("url") or ""))
             and (
                 e.get("category") in ("api_endpoint", "high_value_endpoint")
                 or "IDOR_Candidate" in (e.get("risk_tags_json") or "")
@@ -1048,13 +1096,17 @@ class VulnAssessmentSuperAgent:
             ai_cands = select_ai_llm_origin_targets(svcs_cur, self.http_engine)[:12]
             ai_orig_set = {orig for orig, _ in ai_cands}
             covered_ai: set[str] = set()
+            covered_hm: set[str] = set()
             merged_targets: list[dict] = []
             for u_c, _, svc_c in cms_cands:
                 pu_c = urllib.parse.urlparse(u_c)
-                orig_c = f"{pu_c.scheme}://{pu_c.netloc}" if pu_c.scheme and pu_c.netloc else u_c
+                orig_c = f"{pu_c.scheme.lower()}://{pu_c.netloc.lower()}" if pu_c.scheme and pu_c.netloc else u_c.lower()
                 do_ai = orig_c in ai_orig_set and orig_c not in covered_ai
                 if do_ai:
                     covered_ai.add(orig_c)
+                do_hm = orig_c not in covered_hm
+                if do_hm:
+                    covered_hm.add(orig_c)
                 merged_targets.append({
                     "url": u_c,
                     "title": str(svc_c.get("title") or ""),
@@ -1062,11 +1114,25 @@ class VulnAssessmentSuperAgent:
                     "tech_stack": str(svc_c.get("tech_stack") or ""),
                     "status_code": int(svc_c.get("status_code") or 200),
                     "skip_ai_llm": not do_ai,
+                    "skip_http_methods": not do_hm,
                 })
             for orig_a, _ in ai_cands:
+                orig_al = orig_a.lower()
                 if orig_a not in covered_ai:
                     covered_ai.add(orig_a)
-                    merged_targets.append({"url": orig_a, "skip_cms": True})
+                    do_hm = orig_al not in covered_hm
+                    if do_hm:
+                        covered_hm.add(orig_al)
+                    merged_targets.append({"url": orig_a, "skip_cms": True, "skip_http_methods": not do_hm})
+            for svc_m in svcs_cur[:12]:
+                u_m = str(svc_m.get("url") or "").strip().rstrip("/")
+                if not u_m or self.http_engine.is_host_dead(u_m):
+                    continue
+                pu_m = urllib.parse.urlparse(u_m)
+                orig_m = f"{pu_m.scheme.lower()}://{pu_m.netloc.lower()}" if pu_m.scheme and pu_m.netloc else u_m.lower()
+                if orig_m not in covered_hm:
+                    covered_hm.add(orig_m)
+                    merged_targets.append({"url": u_m, "skip_cms": True, "skip_ai_llm": True})
             if not merged_targets:
                 handled_combined = True
             else:
@@ -1077,14 +1143,20 @@ class VulnAssessmentSuperAgent:
                 rep_comb = fast_go_run_web_posture_batch(
                     {
                         **ctx_comb,
+                        "proxy_url": str(ctx_comb.get("proxy_url") or ""),
                         "targets": merged_targets,
-                        "checks": ["cms", "ai_llm"],
+                        "checks": ["cms", "ai_llm", "http_methods"],
                         "timeout_ms": 2800,
                     },
                     timeout_s=28.0,
                 )
                 if int(rep_comb.get("abi") or 0) == 1000:
                     comb_hits = persist_go_web_posture_report(self.db, project_id, rep_comb)
+                    hm_map = getattr(self, "_coalesced_http_methods_by_proj", None)
+                    if hm_map is None:
+                        self._coalesced_http_methods_by_proj = {}
+                        hm_map = self._coalesced_http_methods_by_proj
+                    hm_map.setdefault(project_id, set()).update(covered_hm)
                     if comb_hits and log_fn:
                         log_fn(f"  [CMS/AI-POSTURE-BATCH] Go klasterlangan tekshiruv: {comb_hits} ta tasdiqlangan CMS/Enterprise/AI holati topildi.")
                     handled_combined = True
@@ -1131,6 +1203,8 @@ class VulnAssessmentSuperAgent:
         self.http_engine.scope = sg_cur
         self.http_engine.extra_auth_headers = dict(self.role_a_headers or {})
         self.http_engine.reset()
+        if hasattr(self, "_coalesced_http_methods_by_proj"):
+            self._coalesced_http_methods_by_proj.pop(project_id, None)
         from agents.recon_agent import register_virtual_host_ip
         for d_row in bundle.get("domains", []):
             d_host = str(d_row.get("domain") or "").strip().lower()

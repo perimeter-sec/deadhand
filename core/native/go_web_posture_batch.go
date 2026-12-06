@@ -32,9 +32,10 @@ type WebPostureTargetGo struct {
 	ContentLength  int      `json:"content_length,omitempty"`
 	SkipCms        bool     `json:"skip_cms,omitempty"`
 	SkipAiLlm      bool     `json:"skip_ai_llm,omitempty"`
-	SkipArchive    bool     `json:"skip_archive,omitempty"`
-	SkipApexDns    bool     `json:"skip_apex_dns,omitempty"`
-	SkipMulticloud bool     `json:"skip_multicloud,omitempty"`
+	SkipArchive     bool     `json:"skip_archive,omitempty"`
+	SkipApexDns     bool     `json:"skip_apex_dns,omitempty"`
+	SkipMulticloud  bool     `json:"skip_multicloud,omitempty"`
+	SkipHttpMethods bool     `json:"skip_http_methods,omitempty"`
 	Endpoints      []string `json:"endpoints,omitempty"`
 	JsURLs         []string `json:"js_urls,omitempty"`
 	WasmURLs       []string `json:"wasm_urls,omitempty"`
@@ -180,6 +181,7 @@ type webPostureBatchEngine struct {
 	authClient        *http.Client
 	unauthClient      *http.Client
 	extClient         *http.Client
+	dialFn            func(ctx context.Context, network, addr string) (net.Conn, error)
 	timeout           time.Duration
 	proxyURL          string
 	hasProxy          bool
@@ -195,6 +197,7 @@ type webPostureBatchEngine struct {
 	emittedRecKeys    map[string]bool
 	emittedDomKeys    map[string]bool
 	seenFirebaseBrand map[string]bool
+	seenMethodOrigins map[string]bool
 	findings          []WebPostureFindingGo
 	taskLogs          []WebPostureTaskLogGo
 	endpoints         []WebPostureEndpointGo
@@ -809,6 +812,7 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 		authClient:        authCli,
 		unauthClient:      unauthCli,
 		extClient:         extCli,
+		dialFn:            dialFn,
 		timeout:           tDur,
 		proxyURL:          rawPx,
 		hasProxy:          hasProxy,
@@ -822,6 +826,7 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 		emittedRecKeys:    make(map[string]bool),
 		emittedDomKeys:    make(map[string]bool),
 		seenFirebaseBrand: make(map[string]bool),
+		seenMethodOrigins: make(map[string]bool),
 		hostResults:       make(map[string]WebPostureHostDataGo),
 	}
 }
@@ -1076,6 +1081,41 @@ func (e *webPostureBatchEngine) cacheBodyToDiskGo(rawURL string, body []byte) {
 	_ = os.WriteFile(outFile, body, 0o600)
 }
 
+func (e *webPostureBatchEngine) dispatchChecksForTargetGo(
+	tgt WebPostureTargetGo,
+	bURL string,
+	checkSet map[string]bool,
+	hd *WebPostureHostDataGo,
+) {
+	if checkSet["cms"] && !tgt.SkipCms {
+		e.runCmsChecksForTargetGo(tgt, bURL, hd)
+		hd.ChecksCompleted = append(hd.ChecksCompleted, "cms")
+	}
+	if checkSet["ai_llm"] && !tgt.SkipAiLlm {
+		e.runAiLlmChecksForTargetGo(tgt, bURL)
+		hd.ChecksCompleted = append(hd.ChecksCompleted, "ai_llm")
+	}
+	if checkSet["http_methods"] && !tgt.SkipHttpMethods {
+		e.runHttpMethodsChecksForTargetGo(tgt, bURL, hd)
+		hd.ChecksCompleted = append(hd.ChecksCompleted, "http_methods")
+	}
+	if checkSet["cors"] && !checkSet["web_suite"] {
+		e.runCorsChecksForTargetGo(bURL, hd)
+		hd.ChecksCompleted = append(hd.ChecksCompleted, "cors")
+	}
+	if checkSet["cache"] && !checkSet["web_suite"] {
+		e.auditUnkeyedCacheDiscrepancyGo(bURL)
+		hd.ChecksCompleted = append(hd.ChecksCompleted, "cache")
+	}
+	if checkSet["web_suite"] {
+		e.runWebSuiteChecksForTargetGo(tgt, bURL, hd)
+		hd.ChecksCompleted = append(hd.ChecksCompleted, "web_suite")
+		if checkSet["cors"] {
+			hd.ChecksCompleted = append(hd.ChecksCompleted, "cors")
+		}
+	}
+}
+
 func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, error) {
 	if req == nil || (len(req.Targets) == 0 && len(req.Domains) == 0 &&
 		len(req.ShadowPairs) == 0 && len(req.WaybackURLs) == 0 &&
@@ -1093,7 +1133,8 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 		workers = 10
 	}
 
-	hasGroup1Checks := checkSet["cms"] || checkSet["ai_llm"] || checkSet["cors"] || checkSet["cache"] || checkSet["web_suite"]
+	hasGroup1Checks := checkSet["cms"] || checkSet["ai_llm"] || checkSet["http_methods"] ||
+		checkSet["cors"] || checkSet["cache"] || checkSet["web_suite"]
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, workers)
 	apexByURL := make(map[string]string, len(req.Targets))
@@ -1127,29 +1168,7 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 					OIDCConfigs:  make(map[string]string),
 					OpenAPISpecs: make(map[string]string),
 				}
-				if checkSet["cms"] && !tgt.SkipCms {
-					eng.runCmsChecksForTargetGo(tgt, bURL, &hd)
-					hd.ChecksCompleted = append(hd.ChecksCompleted, "cms")
-				}
-				if checkSet["ai_llm"] && !tgt.SkipAiLlm {
-					eng.runAiLlmChecksForTargetGo(tgt, bURL)
-					hd.ChecksCompleted = append(hd.ChecksCompleted, "ai_llm")
-				}
-				if checkSet["cors"] && !checkSet["web_suite"] {
-					eng.runCorsChecksForTargetGo(bURL, &hd)
-					hd.ChecksCompleted = append(hd.ChecksCompleted, "cors")
-				}
-				if checkSet["cache"] && !checkSet["web_suite"] {
-					eng.auditUnkeyedCacheDiscrepancyGo(bURL)
-					hd.ChecksCompleted = append(hd.ChecksCompleted, "cache")
-				}
-				if checkSet["web_suite"] {
-					eng.runWebSuiteChecksForTargetGo(tgt, bURL, &hd)
-					hd.ChecksCompleted = append(hd.ChecksCompleted, "web_suite")
-					if checkSet["cors"] {
-						hd.ChecksCompleted = append(hd.ChecksCompleted, "cors")
-					}
-				}
+				eng.dispatchChecksForTargetGo(tgt, bURL, checkSet, &hd)
 				eng.mu.Lock()
 				eng.hostResults[bURL] = hd
 				eng.mu.Unlock()

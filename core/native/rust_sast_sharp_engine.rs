@@ -3261,7 +3261,7 @@ fn match_baseline_cwe502(unq: &str, line: &str) -> bool {
     false
 }
 
-fn match_baseline_cwe798(unq: &str, line: &str) -> bool {
+fn match_baseline_cwe798<'a>(unq: &str, line: &'a str) -> Option<&'a str> {
     let ub = unq.as_bytes();
     let lb = line.as_bytes();
     for key in ["api_key", "secret_key", "jwt_secret", "password", "private_key"] {
@@ -3319,7 +3319,7 @@ fn match_baseline_cwe798(unq: &str, line: &str) -> bool {
                                 .iter()
                                 .any(|d| low_v.contains(d));
                             if !is_dummy {
-                                return true;
+                                return Some(secret_v);
                             }
                         }
                     }
@@ -3328,7 +3328,7 @@ fn match_baseline_cwe798(unq: &str, line: &str) -> bool {
             i += 1;
         }
     }
-    false
+    None
 }
 
 fn starts_with_ext_req_source(s: &str) -> bool {
@@ -3890,11 +3890,16 @@ pub fn analyze_baseline_sinks(target: &str, src: &str) -> Vec<SastFinding> {
             if in_safe && (r_idx == 0 || r_idx == 8) {
                 continue;
             }
+            let cwe798_val = if r_idx == 3 {
+                match_baseline_cwe798(&unq, line)
+            } else {
+                None
+            };
             let matched = match r_idx {
                 0 => match_baseline_cwe89(&unq, line),
                 1 => match_baseline_cwe78(&unq, line),
                 2 => match_baseline_cwe502(&unq, line),
-                3 => match_baseline_cwe798(&unq, line),
+                3 => cwe798_val.is_some(),
                 4 => match_baseline_cwe918(&unq),
                 5 => match_baseline_cwe22(&unq),
                 6 => match_baseline_cwe1336(&unq, line),
@@ -3906,18 +3911,45 @@ pub fn analyze_baseline_sinks(target: &str, src: &str) -> Vec<SastFinding> {
             };
             if matched {
                 rule_counts[r_idx] += 1;
-                let meta = &BASELINE_RULES_META[r_idx];
-                findings.push(SastFinding {
-                    lineno,
-                    title: meta.title.to_string(),
-                    category: meta.category,
-                    severity: meta.severity,
-                    cvss: meta.cvss,
-                    vector: meta.vector,
-                    cwe: meta.cwe,
-                    owasp: meta.owasp,
-                    remediation: meta.remediation.to_string(),
+                let is_frontend_ext = matches!(ext.as_str(), "js" | "jsx" | "ts" | "tsx" | "vue" | "html" | "htm")
+                    || contains_ci(target, "sourcemaps");
+                let aiza_hit = cwe798_val.filter(|sv| {
+                    is_frontend_ext
+                        && sv.len() == 39
+                        && sv.starts_with("AIza")
+                        && sv
+                            .as_bytes()
+                            .get(4..)
+                            .map(|r| r.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_'))
+                            .unwrap_or(false)
                 });
+                if let Some(ak) = aiza_hit {
+                    let k12 = ak.get(..12).unwrap_or(ak);
+                    findings.push(SastFinding {
+                        lineno,
+                        title: format!("Client-Side Google Browser API Key Restriction Advisory ({k12}...)"),
+                        category: "Cloud / API Key Restriction Posture",
+                        severity: "Low",
+                        cvss: 3.7,
+                        vector: "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+                        cwe: "CWE-284",
+                        owasp: "A05:2021 - Security Misconfiguration",
+                        remediation: "Google Cloud Console -> Credentials bo'limida ushbu API kalit uchun qat'iy HTTP Referrer va API xizmat cheklovlarini yoqing.".to_string(),
+                    });
+                } else {
+                    let meta = &BASELINE_RULES_META[r_idx];
+                    findings.push(SastFinding {
+                        lineno,
+                        title: meta.title.to_string(),
+                        category: meta.category,
+                        severity: meta.severity,
+                        cvss: meta.cvss,
+                        vector: meta.vector,
+                        cwe: meta.cwe,
+                        owasp: meta.owasp,
+                        remediation: meta.remediation.to_string(),
+                    });
+                }
             }
         }
     }

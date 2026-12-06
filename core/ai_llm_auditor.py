@@ -344,7 +344,7 @@ def audit_ai_llm_web_surface(
 def audit_ai_code_and_mcp_configs(db: Any, project_id: int, code_paths: list[str], log_fn: Any) -> int:
     hits = 0
     seen_keys: set[str] = set()
-    exts = {".json", ".env", ".py", ".js", ".ts", ".yaml", ".yml", ".toml"}
+    exts = {".json", ".env", ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".html", ".map", ".yaml", ".yml", ".toml"}
     for cp in (code_paths or []):
         root = Path(cp)
         if not root.exists():
@@ -365,16 +365,29 @@ def audit_ai_code_and_mcp_configs(db: Any, project_id: int, code_paths: list[str
                         if any(dm in tok.lower() for dm in _DUMMY_MARKERS) or tok in seen_keys:
                             continue
                         seen_keys.add(tok)
-                        masked = f"{tok[:10]}...{tok[-4:]}"
-                        db.upsert_finding(
-                            project_id, "SPECTRE-AI-Security", f"Hardcoded {label} in Source/Config ({fp.name})",
-                            "AI Credential Exposure", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-                            "CWE-798", "LLM06:2025 - Sensitive Information Disclosure", str(fp),
-                            f"Matched {label}: {masked}",
-                            f"`{fp.name}` faylida ochiq AI provayder API kaliti saqlangan.",
-                            "API kalitni darhol bekor qiling (revoke) va Vault / KMS muhit o'zgaruvchisiga o'tkazing.",
-                            confidence=QoD.HEADER_CONFIG,
-                        )
+                        if tok.startswith("AIza"):
+                            db.upsert_finding(
+                                project_id, "SPECTRE-AI-Security",
+                                f"Client-Side Google Browser API Key Restriction Advisory ({tok[:12]}...)",
+                                "API Key Restriction Posture", "Low", 3.7,
+                                "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-284",
+                                "A05:2021 - Security Misconfiguration", str(fp),
+                                f"Client-Side Google Browser API Key ({fp.name}): {tok[:20]}...{tok[-4:]}",
+                                f"`{fp.name}` faylida ochiq Google Browser API kaliti (`AIza...`) topildi; HTTP Referrer va API kvota cheklovlari tekshirilishi zarur.",
+                                "Google Cloud Console -> Credentials bo'limida ushbu `AIza...` kalit uchun HTTP Referrer allowlist va faqat kerakli API xizmatlari cheklovini o'rnating.",
+                                confidence=QoD.HEADER_CONFIG,
+                            )
+                        else:
+                            masked = f"{tok[:10]}...{tok[-4:]}"
+                            db.upsert_finding(
+                                project_id, "SPECTRE-AI-Security", f"Hardcoded {label} in Source/Config ({fp.name})",
+                                "AI Credential Exposure", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+                                "CWE-798", "LLM06:2025 - Sensitive Information Disclosure", str(fp),
+                                f"Matched {label}: {masked}",
+                                f"`{fp.name}` faylida ochiq AI provayder API kaliti saqlangan.",
+                                "API kalitni darhol bekor qiling (revoke) va Vault / KMS muhit o'zgaruvchisiga o'tkazing.",
+                                confidence=QoD.HEADER_CONFIG,
+                            )
                         hits += 1
             rel_parts_l = [pt.lower() for pt in fp.parts]
             if fp.name in ("settings.json", "settings.local.json") and any(d in rel_parts_l for d in (".claude", ".gemini", ".cursor")):

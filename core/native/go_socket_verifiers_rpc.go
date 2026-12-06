@@ -362,7 +362,11 @@ func ProbePortsConcurrentGo(host string, dispHost string, specs []SocketProbeSpe
 	if timeoutMs <= 0 {
 		timeoutMs = 2400
 	}
-	var out []SocketProbeResult
+	if dispHost == "" {
+		dispHost = host
+	}
+	specs = dedupSocketProbeSpecsGo(specs)
+	var rawOut []SocketProbeResult
 	var mu sync.Mutex
 	var nonSimultMu sync.Mutex
 	var wg sync.WaitGroup
@@ -391,11 +395,39 @@ func ProbePortsConcurrentGo(host string, dispHost string, specs []SocketProbeSpe
 			rtt.record(elapsed, hostAlive)
 			if r != nil {
 				mu.Lock()
-				out = append(out, *r)
+				rawOut = append(rawOut, *r)
 				mu.Unlock()
 			}
 		}(sp)
 	}
 	wg.Wait()
+	var out []SocketProbeResult
+	var smbHit *SocketProbeResult
+	var smbPorts []string
+	for i := range rawOut {
+		it := rawOut[i]
+		if it.HasFinding && it.CWE == "CWE-300" && (it.Port == 445 || it.Port == 139 || it.Port == 137) {
+			smbPorts = append(smbPorts, fmt.Sprintf("%d", it.Port))
+			if smbHit == nil || it.CVSS > smbHit.CVSS || it.Port == 445 {
+				cpIt := it
+				cpIt.Port = 445
+				cpIt.Asset = fmt.Sprintf("%s:445", dispHost)
+				cpIt.Title = fmt.Sprintf("[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 (%s:445)", dispHost)
+				if smbHit != nil && smbHit.CVSS > cpIt.CVSS {
+					cpIt.Severity = smbHit.Severity
+					cpIt.CVSS = smbHit.CVSS
+				}
+				smbHit = &cpIt
+			}
+			continue
+		}
+		out = append(out, it)
+	}
+	if smbHit != nil {
+		if len(smbPorts) > 1 {
+			smbHit.Evidence = fmt.Sprintf("SMB Ports (%s) | %s", strings.Join(smbPorts, ", "), smbHit.Evidence)
+		}
+		out = append(out, *smbHit)
+	}
 	return out
 }

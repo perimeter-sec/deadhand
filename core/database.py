@@ -497,6 +497,7 @@ class DatabaseManager:
         title = str(can.get("title") or title)
         severity = str(can.get("severity") or severity)
         cvss_val = float(can.get("cvss_score") if can.get("cvss_score") is not None else (cvss_score or 0.0))
+        cwe = str(can.get("cwe") or cwe or "")
         evidence = str(can.get("evidence") if can.get("evidence") is not None else (evidence or ""))
         root_cause = str(can.get("root_cause") if can.get("root_cause") is not None else (root_cause or ""))
         confidence = str(can.get("confidence") or self.normalize_confidence_label(confidence))
@@ -504,6 +505,55 @@ class DatabaseManager:
         qod_score = int(can.get("qod_score") or 90)
         canonical_host = str(can.get("canonical_host") or "")
         with self._lock, self._get_conn() as conn:
+            if rule_id.startswith("SEM_") and canonical_host:
+                ex_sem = conn.execute(
+                    "SELECT id, title, cvss_score, triage_status FROM findings WHERE project_id = ? AND rule_id = ? AND canonical_host = ? ORDER BY id ASC LIMIT 1",
+                    (project_id, rule_id, canonical_host),
+                ).fetchone()
+                if ex_sem is not None:
+                    ex_id = int(ex_sem["id"])
+                    ex_t = str(ex_sem["title"] or "").lower()
+                    in_t = title.lower()
+                    ex_cv = float(ex_sem["cvss_score"] or 0.0)
+                    should_upgrade = (
+                        ("[confirmed]" in in_t and "[confirmed]" not in ex_t)
+                        or ("across " in in_t and "across " not in ex_t)
+                        or (cvss_val > ex_cv and ("[confirmed]" in in_t or "[confirmed]" not in ex_t))
+                    )
+                    if should_upgrade:
+                        dup_ta = conn.execute(
+                            "SELECT id FROM findings WHERE project_id = ? AND title = ? AND asset = ? AND id != ?",
+                            (project_id, title, asset, ex_id),
+                        ).fetchone()
+                        if dup_ta:
+                            conn.execute("DELETE FROM findings WHERE id = ?", (int(dup_ta["id"]),))
+                        eff_st = (
+                            "False-Positive"
+                            if str(ex_sem["triage_status"] or "") == "False-Positive"
+                            else (triage_status or "Verified")
+                        )
+                        conn.execute(
+                            """UPDATE findings SET agent = ?, title = ?, category = ?, severity = ?, cvss_score = ?,
+                            cvss_vector = CASE WHEN ? != '' THEN ? ELSE cvss_vector END,
+                            cwe = CASE WHEN ? != '' THEN ? ELSE cwe END,
+                            owasp = CASE WHEN ? != '' THEN ? ELSE owasp END,
+                            asset = ?, evidence = ?,
+                            root_cause = CASE WHEN ? != '' THEN ? ELSE root_cause END,
+                            remediation = CASE WHEN ? != '' THEN ? ELSE remediation END,
+                            confidence = ?, triage_status = ?, rule_id = ?, qod_score = ?, canonical_host = ?
+                            WHERE id = ?""",
+                            (
+                                agent, title, category, severity, cvss_val,
+                                cvss_vector or "", cvss_vector or "",
+                                cwe, cwe,
+                                owasp or "", owasp or "",
+                                asset, evidence,
+                                root_cause, root_cause,
+                                remediation or "", remediation or "",
+                                confidence or "High", eff_st, rule_id, qod_score, canonical_host, ex_id,
+                            ),
+                        )
+                    return
             conn.execute(
                 """INSERT INTO findings (project_id, agent, title, category, severity, cvss_score, cvss_vector, cwe, owasp, asset, evidence, root_cause, remediation, confidence, triage_status, rule_id, qod_score, canonical_host, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -701,6 +751,7 @@ class DatabaseManager:
                 new_t = str(can.get("title") or title)
                 new_sev = str(can.get("severity") or sev_cur)
                 new_cvss = float(can.get("cvss_score") if can.get("cvss_score") is not None else cvss_cur)
+                new_cwe = str(can.get("cwe") or cwe_s)
                 new_ev = str(can.get("evidence") if can.get("evidence") is not None else evid)
                 new_rc = str(can.get("root_cause") if can.get("root_cause") is not None else rc_cur)
                 new_conf = str(can.get("confidence") or conf_cur)
@@ -723,8 +774,8 @@ class DatabaseManager:
                     removed_findings += 1
                     continue
                 conn.execute(
-                    "UPDATE findings SET agent = ?, title = ?, severity = ?, cvss_score = ?, evidence = ?, root_cause = ?, confidence = ?, rule_id = ?, qod_score = ?, canonical_host = ? WHERE id = ?",
-                    (new_ag, new_t, new_sev, new_cvss, new_ev, new_rc, new_conf, rule_id, qod_sc, can_host, fid),
+                    "UPDATE findings SET agent = ?, title = ?, severity = ?, cvss_score = ?, cwe = ?, evidence = ?, root_cause = ?, confidence = ?, rule_id = ?, qod_score = ?, canonical_host = ? WHERE id = ?",
+                    (new_ag, new_t, new_sev, new_cvss, new_cwe, new_ev, new_rc, new_conf, rule_id, qod_sc, can_host, fid),
                 )
                 if rule_id.startswith("SEM_") and can_host:
                     conf_b = 1 if "[confirmed]" in new_t.lower() else 0

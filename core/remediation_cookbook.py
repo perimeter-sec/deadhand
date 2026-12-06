@@ -79,8 +79,10 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             return f"curl -sI -k -m 8 -H 'Cache-Control: no-cache' -- {q_url}"
         if "cors" in title:
             return f"curl -i -s -k -m 8 -H 'Origin: https://audit-check.example.org' -- {q_url}"
-        if "x-forwarded-host" in title:
+        if "x-forwarded-host" in title or cwe_u == "CWE-644":
             return f"curl -i -s -k -m 8 -H 'X-Forwarded-Host: audit-check.example.org' -- {q_url}"
+        if cwe_u in ("CWE-693", "CWE-749") or "http trace" in title:
+            return f"curl -i -s -k -m 8 -X TRACE -H 'X-Spectre-Diag: verify' -- {q_url}"
         if "graphql" in title and "batch" in title:
             return (
                 f"curl -i -s -k -m 8 -X POST "
@@ -428,12 +430,18 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "# Replace Unsafe Native Object Deserialization with Schema-Validated Safe Parsers:\n"
             "payload = yaml.safe_load(untrusted_stream)  # Or json.loads(...) with strict DTO validation"
         )
-    if cwe in ("CWE-1385", "CWE-346") or "websocket" in title or "x-forwarded-host" in title:
+    if cwe in ("CWE-1385", "CWE-346", "CWE-644") or "websocket" in title or "x-forwarded-host" in title:
         return (
             "# Enforce Strict Origin & Host Allowlist on Handshake / Proxy Layer:\n"
             "if request.headers.get('Origin') not in ALLOWED_ORIGINS:\n"
             "    return Response(status=403)\n"
             "USE_X_FORWARDED_HOST = False"
+        )
+    if cwe in ("CWE-693", "CWE-749") or "http trace" in title:
+        return (
+            "# Disable Diagnostic HTTP TRACE/TRACK Methods on Web Server / Proxy:\n"
+            "TraceEnable Off  # Apache\n"
+            "if ($request_method = TRACE) { return 405; }  # Nginx"
         )
     if cwe == "CWE-444" or "framing" in title or "transfer-encoding" in title or "cache poisoning" in title:
         return (

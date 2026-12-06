@@ -1904,8 +1904,44 @@ def fast_threat_bt_score(
     return round(min(10.0, max(0.1, raw)), 1)
 
 
+_REAL_TOKEN_PFX_PY = (
+    "AIza", "AKIA", "ASIA", "ABIA", "ACCA", "sk-", "rk-", "pk_live_", "sk_live_",
+    "rk_live_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-",
+    "xoxb-", "xoxp-", "xoxa-", "SG.", "AQ.", "hf_", "gsk_", "eyJ",
+)
+_JS_ID_PFX_PY = (
+    "get", "set", "handle", "on", "use", "is", "has", "should",
+    "fetch", "load", "render", "update", "create",
+)
+_JS_ID_SFX_PY = (
+    "Controller", "Service", "Provider", "Component", "Manager", "Handler",
+    "Config", "Options", "Callback", "Listener", "Selector", "Request", "Response",
+)
+
+
+def _is_code_identifier_fp_py(raw_s: str) -> bool:
+    s = (raw_s or "").strip().strip("\"'`")
+    if s.endswith("..."):
+        s = s[:-3]
+    if not s or s.startswith(_REAL_TOKEN_PFX_PY):
+        return False
+    digits = sum(1 for c in s if "0" <= c <= "9")
+    humps = 1 if (len(s) >= 2 and "A" <= s[0] <= "Z" and "a" <= s[1] <= "z") else 0
+    for idx in range(1, len(s)):
+        if "A" <= s[idx] <= "Z" and ("a" <= s[idx - 1] <= "z" or "0" <= s[idx - 1] <= "9"):
+            humps += 1
+    has_affix = s.startswith(_JS_ID_PFX_PY) or s.endswith(_JS_ID_SFX_PY)
+    if all(("A" <= c <= "Z") or ("a" <= c <= "z") for c in s) and (len(s) < 40 or humps >= 2 or has_affix):
+        return True
+    if digits == 0 and all(("A" <= c <= "Z") or ("a" <= c <= "z") or c in "_$-" for c in s):
+        return True
+    if all(("A" <= c <= "Z") or ("a" <= c <= "z") or ("0" <= c <= "9") or c in "_$" for c in s) and digits <= 2 and humps >= 2:
+        return True
+    return False
+
+
 def fast_is_authentic_secret(raw_secret: str | bytes) -> bool:
-    """Heuristic Shannon entropy + placeholder/UUID suppressor for candidate secrets via Rust FFI."""
+    """Heuristic Shannon entropy + placeholder/UUID/identifier suppressor for candidate secrets via Rust FFI."""
     b = _as_bytes(raw_secret)
     if len(b) < 8:
         return False
@@ -1913,6 +1949,8 @@ def fast_is_authentic_secret(raw_secret: str | bytes) -> bool:
     if rlib is not None and hasattr(rlib, "spectre_rust_is_authentic_secret"):
         return int(rlib.spectre_rust_is_authentic_secret(b, len(b))) == 1
     s = b.decode("utf-8", errors="ignore").strip().strip("\"'`")
+    if _is_code_identifier_fp_py(s):
+        return False
     low = s.lower()
     if any(p in low for p in ("example", "changeme", "your_", "placeholder", "dummy", "sample", "xxxx", "000000", "123456", "test_key", "undefined", "null")):
         return False
@@ -2278,29 +2316,61 @@ def fast_rust_audit_open_ports(
     domains: list[dict] | None = None,
     existing_findings: list[dict] | None = None,
 ) -> list[dict]:
+    import re as _re_op
     import urllib.parse as _up
     if not ports:
         return []
     lines: list[str] = []
+    dom_to_ip: dict[str, str] = {}
+    ip_to_doms: dict[str, set[str]] = {}
     for d in domains or []:
         if isinstance(d, dict):
             dom = str(d.get("domain") or "").replace("\t", "").replace("\n", "").strip().lower()
             dip = str(d.get("ip") or "").replace("\t", "").replace("\n", "").strip()
             if dom and dip:
                 lines.append(f"DOM\t{dom}\t{dip}\t{_b64u_col(d.get('cdn_waf') or '')}")
+                dom_to_ip[dom] = dip
+                ip_to_doms.setdefault(dip, set()).add(dom)
+    seen_snvt: set[tuple[str, int]] = set()
+
+    def _emit_snvt_pair(h_val: str, p_val: int) -> None:
+        hk = (h_val or "").strip().lower()
+        if hk and p_val > 0 and (hk, p_val) not in seen_snvt:
+            seen_snvt.add((hk, p_val))
+            lines.append(f"SNVT\t{hk}\t{p_val}")
+
     for ex_f in existing_findings or []:
         if isinstance(ex_f, dict) and str(ex_f.get("agent") or "") in ("SPECTRE-Socket-NVT", "Agent-2 (Socket-NVT)"):
             a_raw = str(ex_f.get("asset") or "").strip()
+            ev_s = str(ex_f.get("evidence") or "")
+            tit_l = str(ex_f.get("title") or "").lower()
+            can_h = str(ex_f.get("canonical_host") or "").strip().lower()
+            ah, ap = "", 0
             if a_raw.startswith(("http://", "https://")):
                 pu = _up.urlparse(a_raw)
                 if pu.hostname and pu.port:
-                    lines.append(f"SNVT\t{pu.hostname.lower()}\t{int(pu.port)}")
+                    ah, ap = pu.hostname.lower(), int(pu.port)
             else:
-                cl_a = a_raw[:-4] if a_raw.endswith("/udp") else a_raw
+                cl_a = a_raw.split()[0] if a_raw else ""
+                cl_a = cl_a[:-4] if cl_a.endswith("/udp") else cl_a
                 if ":" in cl_a:
-                    ah, ap = cl_a.rsplit(":", 1)
-                    if ap.isdigit():
-                        lines.append(f"SNVT\t{ah.strip().lower()}\t{int(ap)}")
+                    h_part, p_part = cl_a.rsplit(":", 1)
+                    if p_part.isdigit():
+                        ah, ap = h_part.strip().lower(), int(p_part)
+            if ah and ap > 0:
+                res_ip = dom_to_ip.get(ah, "")
+                if not res_ip:
+                    m_ip = _re_op.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", f"{can_h} {a_raw} {ev_s}")
+                    if m_ip:
+                        res_ip = m_ip.group(0)
+                port_set = (137, 139, 445) if (ap in (137, 139, 445) or "smb signing" in tit_l) else (ap,)
+                host_set = {ah}
+                if res_ip:
+                    host_set.add(res_ip.lower())
+                    host_set.update(ip_to_doms.get(res_ip, set()))
+                for h_it in sorted(host_set):
+                    for p_it in port_set:
+                        _emit_snvt_pair(h_it, p_it)
     for pt in ports:
         if not isinstance(pt, dict):
             continue
@@ -2418,6 +2488,54 @@ def fast_rust_analyze_cross_file_sast(files_payload: list[dict[str, str]]) -> li
     raw = _json.dumps(cleaned, ensure_ascii=False).encode("utf-8", errors="ignore")
     res = _call_rust_json_fn("spectre_rust_analyze_cross_file_sast_json", raw)
     return res if isinstance(res, list) else []
+
+
+_VENDOR_JS_PATH_SEGS: tuple[str, ...] = (
+    "/vendor/", "/vendors/", "/node_modules/", "/.pnpm/", "/wp-includes/",
+    "/wp-admin/js/", "/lib/", "/libs/", "/bower_components/", "/.s/src/", "/livewire/",
+)
+_VENDOR_JS_STEM_RE = None
+
+
+def is_vendor_js_or_map_py(url_or_path: str) -> bool:
+    import re as _re
+
+    global _VENDOR_JS_STEM_RE
+    if _VENDOR_JS_STEM_RE is None:
+        _VENDOR_JS_STEM_RE = _re.compile(
+            r"(?:^|[\-._])(?:livewire|jquery|bootstrap|alpine|alpinejs|vue|vue-router|"
+            r"react-dom|axios|popper|popperjs|swiper|chart|chartjs|lodash|moment|"
+            r"sweetalert|sweetalert2|select2|datatables|tinymce|ckeditor|ckeditor5|"
+            r"polyfill|polyfills|htmx|modernizr|videojs|playerjs|jwplayer|plyr|"
+            r"shaka-player|clappr|dplayer|fontawesome|fancybox|gsap)(?:$|[\-._])"
+        )
+    norm = str(url_or_path or "").strip().replace("\\", "/").lower()
+    if not norm:
+        return False
+    path_part = norm.split("?", 1)[0].split("#", 1)[0]
+    for pref in (
+        "webpack-internal:///", "webpack:///", "webpack://",
+        "turbopack:///", "turbopack://", "vite://", "ng://", "file://",
+    ):
+        if path_part.startswith(pref):
+            path_part = path_part[len(pref):]
+            break
+    rel_trim = path_part.lstrip("./")
+    while rel_trim.startswith("../"):
+        rel_trim = rel_trim[3:]
+    for seg in _VENDOR_JS_PATH_SEGS:
+        if seg in path_part or rel_trim.startswith(seg[1:]):
+            return True
+    fname = path_part.rsplit("/", 1)[-1]
+    if fname.endswith(".vue"):
+        return False
+    if fname.startswith(("vendor-", "vendor.", "vendors-", "vendors.", "chunk-vendors", "runtime-", "runtime.", "polyfills-", "polyfills.")):
+        return True
+    if "/_next/static/chunks/" in path_part and fname.startswith(("framework-", "framework.", "main-", "main.", "webpack-", "webpack.", "polyfills-", "polyfills.")):
+        return True
+    if _VENDOR_JS_STEM_RE.search(fname):
+        return True
+    return any(sub in fname for sub in ("require.min", "uwnd.min", "video.min", "hls.min", "dash.all", "owl.carousel"))
 
 
 

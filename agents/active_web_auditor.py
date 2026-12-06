@@ -392,6 +392,11 @@ def clear_project_dedup_state(project_id: int) -> None:
         _SEEN_SRI_BY_PROJ.pop(project_id, None)
 
 
+def _is_vendor_js_or_map(url_or_path: str) -> bool:
+    from core.native_bridge import is_vendor_js_or_map_py
+    return is_vendor_js_or_map_py(url_or_path)
+
+
 def unpack_js_sourcemaps(
     db,
     session,
@@ -411,11 +416,6 @@ def unpack_js_sourcemaps(
     out_dir = resolve_writable_runtime_dir(BASE_DIR) / "workspaces" / "sourcemaps" / f"project_{project_id}"
     out_root = out_dir.resolve()
 
-    vendor_skip = (
-        "bootstrap", "jquery", "popper", "swiper", "lodash", "moment", "chart.", "chartjs",
-        "axios", "fontawesome", "tailwind", "owl.carousel", "select2", "fancybox", "aos.", "gsap",
-        "uwnd.min", "/.s/src/", "require.min", "polyfill", "modernizr",
-    )
     pnpm_pkg_re = re.compile(r"(?:\.pnpm|node_modules)/(@?[a-zA-Z0-9._\-]+(?:/[a-zA-Z0-9._\-]+)?)@(\d+\.\d+\.\d+(?:-[a-zA-Z0-9._\-]+)?)")
     from core.scope_guard import ScopeGuard
     proj_sm = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
@@ -423,8 +423,7 @@ def unpack_js_sourcemaps(
     px_sm = bool(getattr(session, "proxies", None))
     candidate_jobs: list[list[str]] = []
     for js_u in js_urls[:25]:
-        js_fname = js_u.split("/")[-1].split("?")[0].lower()
-        if any(vk in js_fname or vk in js_u.lower() for vk in vendor_skip):
+        if _is_vendor_js_or_map(js_u):
             continue
         map_candidates = [js_u + ".map"]
         try:
@@ -435,7 +434,7 @@ def unpack_js_sourcemaps(
                     ref_map = m_dir.group(1).strip()
                     if not ref_map.startswith("data:"):
                         nxt = urllib.parse.urljoin(js_u, ref_map)
-                        if not is_unsafe_redirect_target(nxt, sm_scope, proxy_active=px_sm):
+                        if not _is_vendor_js_or_map(nxt) and not is_unsafe_redirect_target(nxt, sm_scope, proxy_active=px_sm):
                             map_candidates.insert(0, nxt)
         except Exception:
             pass
@@ -443,7 +442,7 @@ def unpack_js_sourcemaps(
     base_origin = f"{urllib.parse.urlparse(base_url).scheme}://{urllib.parse.urlparse(base_url).netloc}".lower()
     seen_flat_cands = {u for grp in candidate_jobs for u in grp}
     for em_u in (extra_map_urls or [])[:20]:
-        if em_u and em_u.lower().startswith(base_origin) and em_u not in seen_flat_cands:
+        if em_u and not _is_vendor_js_or_map(em_u) and em_u.lower().startswith(base_origin) and em_u not in seen_flat_cands:
             seen_flat_cands.add(em_u)
             candidate_jobs.append([em_u])
 
@@ -547,6 +546,13 @@ def unpack_js_sourcemaps(
             contents = [str(c) for c in (data.get("sourcesContent") or []) if c]
             from agents import recon_stage36_native
             rust_sm = recon_stage36_native.inspect_sourcemap_with_rust(rm_content)
+            is_vendor_only_map = (
+                _is_vendor_js_or_map(map_u)
+                or bool((rust_sm or {}).get("vendor_only"))
+                or (bool(sources) and all(_is_vendor_js_or_map(s) for s in sources))
+            )
+            if is_vendor_only_map:
+                continue
             rust_safe_paths: list[str] = list((rust_sm or {}).get("safe_sources") or [])
             if rust_sm:
                 rs_methods = {

@@ -533,6 +533,27 @@ def hunt_deep_secrets_and_uz_ecosystem(db, session: requests.Session, project_id
                         continue
                     seen_hits.add(hit_key)
 
+                    if val.startswith("AIza"):
+                        short_asset = t_url.split("/")[-1] or t_url
+                        log_fn(f"  [API-KEY-ADVISORY] Google Browser API Key: {val[:12]}... ({t_url})")
+                        db.upsert_finding(
+                            project_id,
+                            "SPECTRE-Origin (Secret-Scanner)",
+                            f"Client-Side Google Browser API Key Restriction Advisory ({val[:12]}...)",
+                            "API Key Restriction Posture",
+                            "Low",
+                            3.7,
+                            "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+                            "CWE-284",
+                            "A05:2021 - Security Misconfiguration",
+                            t_url,
+                            f"Client-Side Google Browser API Key in {short_asset}: {val[:20]}...{val[-4:]}",
+                            "Ochiq JS/HTML ichida mijoz tomonidagi Google Browser API kaliti (`AIza...`) topildi; HTTP Referrer va API kvota cheklovlari tekshirilishi zarur.",
+                            "Google Cloud Console -> Credentials bo'limida ushbu `AIza...` kalit uchun HTTP Referrer allowlist va faqat kerakli API xizmatlari cheklovini o'rnating.",
+                            confidence="Header-Config (QoD: 80%)",
+                        )
+                        continue
+
                     log_fn(f"  [SECRET-DETECTED] {label}: {val[:45]}... ({t_url}){extra_note}")
                     db.upsert_finding(
                         project_id,
@@ -787,29 +808,117 @@ def trace_redirect_chains_and_oauth_flows(db, session: requests.Session, project
 
 
 # --- (PDF / DOCX / XLSX) OSINT EXTRACTOR ---
+def _unescape_pdf_literal_bytes(buf: bytes) -> bytes:
+    out = bytearray()
+    i, n = 0, len(buf)
+    while i < n:
+        b = buf[i]
+        if b != 0x5C:
+            out.append(b)
+            i += 1
+            continue
+        if i + 1 >= n:
+            break
+        nxt = buf[i + 1]
+        if 0x30 <= nxt <= 0x37:
+            oct_end = i + 2
+            while oct_end < min(i + 4, n) and 0x30 <= buf[oct_end] <= 0x37:
+                oct_end += 1
+            out.append(int(buf[i + 1 : oct_end].decode("ascii"), 8) & 0xFF)
+            i = oct_end
+        elif nxt == 0x0D:
+            i += 3 if (i + 2 < n and buf[i + 2] == 0x0A) else 2
+        elif nxt == 0x0A:
+            i += 2
+        elif nxt in (ord("n"), ord("r"), ord("t"), ord("b"), ord("f")):
+            out.append({ord("n"): 0x0A, ord("r"): 0x0D, ord("t"): 0x09, ord("b"): 0x08, ord("f"): 0x0C}[nxt])
+            i += 2
+        else:
+            out.append(nxt)
+            i += 2
+    return bytes(out)
+
+
+def _decode_pdf_meta_bytes(raw_b: bytes) -> str:
+    if not raw_b:
+        return ""
+    if raw_b.startswith(b"\xfe\xff"):
+        txt = raw_b[2 : 2 + ((len(raw_b) - 2) // 2) * 2].decode("utf-16-be", errors="ignore")
+    elif raw_b.startswith(b"\xff\xfe"):
+        txt = raw_b[2 : 2 + ((len(raw_b) - 2) // 2) * 2].decode("utf-16-le", errors="ignore")
+    elif raw_b.startswith(b"\xef\xbb\xbf"):
+        txt = raw_b[3:].decode("utf-8", errors="ignore")
+    else:
+        n_pairs = len(raw_b) // 2
+        even_hi = sum(1 for x in raw_b[0 : n_pairs * 2 : 2] if x in (0x00, 0x04)) if n_pairs >= 2 else 0
+        odd_hi = sum(1 for x in raw_b[1 : n_pairs * 2 : 2] if x in (0x00, 0x04)) if n_pairs >= 2 else 0
+        thresh = max(2, int(n_pairs * 0.6))
+        if n_pairs >= 2 and even_hi >= thresh and even_hi > odd_hi:
+            txt = raw_b[: n_pairs * 2].decode("utf-16-be", errors="ignore")
+        elif n_pairs >= 2 and odd_hi >= thresh and odd_hi > even_hi:
+            txt = raw_b[: n_pairs * 2].decode("utf-16-le", errors="ignore")
+        else:
+            try:
+                txt = raw_b.decode("utf-8", errors="strict")
+            except UnicodeDecodeError:
+                txt = raw_b.decode("latin-1", errors="ignore")
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]+", " ", txt)).strip()
+
+
+def _extract_pdf_info_field(raw: bytes, key: str) -> str:
+    kb = key.encode("ascii")
+    for m in re.finditer(rb"/" + kb + rb"\s*\(", raw):
+        pos, depth, buf = m.end(), 1, bytearray()
+        while pos < len(raw) and len(buf) < 512:
+            b = raw[pos]
+            if b == 0x5C:
+                buf.append(b)
+                if pos + 1 < len(raw):
+                    buf.append(raw[pos + 1])
+                    pos += 2
+                    continue
+                break
+            if b == 0x28:
+                depth += 1
+            elif b == 0x29:
+                depth -= 1
+                if depth == 0:
+                    break
+            buf.append(b)
+            pos += 1
+        val = _decode_pdf_meta_bytes(_unescape_pdf_literal_bytes(bytes(buf)))
+        if len(val) >= 2:
+            return val[:120]
+    for mh in re.finditer(rb"/" + kb + rb"\s*<([0-9A-Fa-f\s]{4,1024})>", raw):
+        hx = re.sub(rb"\s+", b"", mh.group(1)).decode("ascii")
+        if len(hx) % 2 == 1:
+            hx += "0"
+        val = _decode_pdf_meta_bytes(bytes.fromhex(hx))
+        if len(val) >= 2:
+            return val[:120]
+    return ""
 def extract_document_metadata_osint(db, session: requests.Session, project_id: int, apex_domain: str, log_fn):
     bundle = db.get_project_bundle(project_id)
-    doc_urls = [
+    doc_urls = list(dict.fromkeys(
         e["url"]
         for e in bundle.get("endpoints", [])
         if any(e["url"].lower().split("?")[0].endswith(ext) for ext in (".pdf", ".docx", ".xlsx", ".pptx"))
-    ]
+    ))
     if not doc_urls:
         return
 
-    log_fn(f"[SPECTRE Document Metadata OSINT] {len(doc_urls[:8])} ta PDF/DOCX/XLSX hujjat ichidan muallif va dastur metadatasi o'qilmoqda...")
-    for d_url in doc_urls[:8]:
+    log_fn(f"[SPECTRE Document Metadata OSINT] {len(doc_urls[:12])} ta PDF/DOCX/XLSX hujjat ichidan muallif va dastur metadatasi o'qilmoqda...")
+    host_docs: dict[str, list[tuple[str, str, list[str]]]] = {}
+    for d_url in doc_urls[:12]:
         try:
             with session.get(d_url, timeout=6, verify=False, stream=True) as r:
                 raw = r.raw.read(262144, decode_content=True)
             meta_hits = []
             if raw.startswith(b"%PDF"):
                 for k in ("Author", "Creator", "Producer", "Title"):
-                    m = re.search(rb"/" + k.encode() + rb"\s*\(([^)]{2,80})\)", raw)
-                    if m:
-                        val = m.group(1).decode("utf-8", errors="ignore").strip()
-                        if val:
-                            meta_hits.append(f"{k}: {val}")
+                    val = _extract_pdf_info_field(raw, k)
+                    if val:
+                        meta_hits.append(f"{k}: {val}")
             elif raw.startswith(b"PK\x03\x04"):
                 with zipfile.ZipFile(io.BytesIO(raw)) as zf:
                     if "docProps/core.xml" in zf.namelist():
@@ -820,19 +929,32 @@ def extract_document_metadata_osint(db, session: requests.Session, project_id: i
                             for tag in ("dc:creator", "cp:lastModifiedBy"):
                                 m = re.search(f"<{tag}>([^<]{{1,120}})</{tag}>", xml_txt)
                                 if m:
-                                    meta_hits.append(f"{tag}: {m.group(1)}")
+                                    meta_hits.append(f"{tag}: {m.group(1).strip()}")
             if meta_hits:
                 log_fn(f"  [Document-Metadata] {d_url} -> {' | '.join(meta_hits)}")
-                db.log_task(
-                    project_id,
-                    "SPECTRE-Intel",
-                    "doc_metadata_osint",
-                    "COMPLETED",
-                    d_url,
-                    f"Document Metadata ({d_url.split('/')[-1]}): {' | '.join(meta_hits)[:220]}",
-                )
+                host_k = (urllib.parse.urlparse(d_url).hostname or apex_domain or "unknown").lower()
+                doc_name = d_url.split("?", 1)[0].rstrip("/").split("/")[-1] or d_url
+                host_docs.setdefault(host_k, []).append((d_url, doc_name, meta_hits))
         except Exception:
             pass
+
+    for host_k, docs_list in host_docs.items():
+        if len(docs_list) == 1:
+            d_url0, doc_name0, m_hits0 = docs_list[0]
+            summary = f"Document Metadata ({doc_name0}): {' | '.join(m_hits0)[:220]}"
+        else:
+            doc_names = list(dict.fromkeys(dn for _, dn, _ in docs_list))
+            uniq_meta = list(dict.fromkeys(mh for _, _, mhs in docs_list for mh in mhs))
+            names_preview = ", ".join(doc_names[:4])
+            summary = f"Document Metadata (Across {len(docs_list)} Documents on {host_k}: {names_preview}): {' | '.join(uniq_meta[:8])[:180]}"
+        db.log_task(
+            project_id,
+            "SPECTRE-Intel",
+            "doc_metadata_osint",
+            "COMPLETED",
+            docs_list[0][0],
+            summary[:260],
+        )
 
 
 # --- -AWARE ADAPTIVE BRAIN (OBSERVE -> THINK -> ACT) ---

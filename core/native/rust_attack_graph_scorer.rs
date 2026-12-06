@@ -6,6 +6,7 @@
 //   3. 6-Language Intra-Procedural Multi-Hop Source-to-Sink Taint Engine v2
 
 use std::collections::{HashMap, HashSet};
+use crate::rust_js_sourcemap_extractor::is_vendor_js_asset;
 use crate::rust_sast_lexer_engine::{strip_comments_for_lang, SourceLang};
 use crate::rust_vuln_posture_engine::is_exempt_cookie_name_rs;
 
@@ -139,6 +140,74 @@ pub fn is_distro_pkg_comparable_notus(installed: &[u8], fixed: &[u8]) -> bool {
     true
 }
 
+pub(crate) fn is_code_identifier_fp_rs(raw: &str) -> bool {
+    let s = raw
+        .trim()
+        .trim_matches(|c: char| matches!(c, '\'' | '"' | '`'))
+        .trim_end_matches("...");
+    if s.is_empty() {
+        return false;
+    }
+    const REAL_TOKEN_PREFIXES: &[&str] = &[
+        "AIza", "AKIA", "ASIA", "ABIA", "ACCA", "sk-", "rk-", "pk_live_", "sk_live_",
+        "rk_live_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-",
+        "xoxb-", "xoxp-", "xoxa-", "SG.", "AQ.", "hf_", "gsk_", "eyJ",
+    ];
+    if REAL_TOKEN_PREFIXES.iter().any(|p| s.starts_with(p)) {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    let mut digits = 0usize;
+    let mut humps = 0usize;
+    if bytes[0].is_ascii_uppercase()
+        && bytes.get(1).map(|b| b.is_ascii_lowercase()).unwrap_or(false)
+    {
+        humps += 1;
+    }
+    for i in 0..bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            digits += 1;
+        }
+        if i > 0
+            && bytes[i].is_ascii_uppercase()
+            && (bytes[i - 1].is_ascii_lowercase() || bytes[i - 1].is_ascii_digit())
+        {
+            humps += 1;
+        }
+    }
+    const ID_PREFIXES: &[&str] = &[
+        "get", "set", "handle", "on", "use", "is", "has", "should",
+        "fetch", "load", "render", "update", "create",
+    ];
+    const ID_SUFFIXES: &[&str] = &[
+        "Controller", "Service", "Provider", "Component", "Manager", "Handler",
+        "Config", "Options", "Callback", "Listener", "Selector", "Request", "Response",
+    ];
+    let has_id_affix = ID_PREFIXES.iter().any(|p| s.starts_with(p))
+        || ID_SUFFIXES.iter().any(|sfx| s.ends_with(sfx));
+    if bytes.iter().all(|b| b.is_ascii_alphabetic())
+        && (bytes.len() < 40 || humps >= 2 || has_id_affix)
+    {
+        return true;
+    }
+    if digits == 0
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphabetic() || matches!(*b, b'_' | b'$' | b'-'))
+    {
+        return true;
+    }
+    if bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'_' | b'$'))
+        && digits <= 2
+        && humps >= 2
+    {
+        return true;
+    }
+    false
+}
+
 pub fn is_authentic_secret_token(raw_val: &[u8]) -> bool {
     let Ok(s_raw) = std::str::from_utf8(raw_val) else {
         return false;
@@ -160,6 +229,9 @@ pub fn is_authentic_secret_token(raw_val: &[u8]) -> bool {
     s = s.trim_matches(|c| c == '\'' || c == '"' || c == '`');
     let n = s.len();
     if n < 8 || n > 512 || s.bytes().any(|b| b.is_ascii_whitespace()) {
+        return false;
+    }
+    if is_code_identifier_fp_rs(s) {
         return false;
     }
     let low = s.to_ascii_lowercase();
@@ -414,6 +486,9 @@ pub fn refute_triage_seven_gates_json(tsv_finding: &str) -> String {
     if (!cwe_up.starts_with("CWE-") && !cwe_up.starts_with("CVE-")) || remediation.len() < 8 {
         return "{\"verdict\":\"REFUTED_FALSE_POSITIVE\",\"adjusted_qod\":30,\"gates_passed\":4,\"reason\":\"G5_MISSING_CWE_OR_REMEDIATION\"}".to_string();
     }
+    if cwe_up == "CWE-540" && is_vendor_js_asset(asset) {
+        return "{\"verdict\":\"REFUTED_FALSE_POSITIVE\",\"adjusted_qod\":0,\"gates_passed\":5,\"reason\":\"G5_VENDOR_SOURCEMAP_FP\"}".to_string();
+    }
     if cwe_up == "CWE-798" {
         if ["sitekey", "site_key", "recaptcha", "hcaptcha", "turnstile", "data-cf-beacon"]
             .iter()
@@ -421,17 +496,8 @@ pub fn refute_triage_seven_gates_json(tsv_finding: &str) -> String {
         {
             return "{\"verdict\":\"REFUTED_FALSE_POSITIVE\",\"adjusted_qod\":0,\"gates_passed\":5,\"reason\":\"G5_PUBLIC_WIDGET_SITEKEY\"}".to_string();
         }
-        if ev_l.contains("generic-api-key") {
-            let tail = if let Some((_, rhs)) = evidence.split_once("Match:") { rhs } else { evidence };
-            for seg in tail.split(['"', '\'']) {
-                let tok = seg.trim().trim_end_matches("...");
-                if (matches!(tok.len(), 32 | 40 | 64 | 128) && tok.bytes().all(|b| b.is_ascii_hexdigit()))
-                    || (tok.len() >= 20 && tok.starts_with("6L") && tok.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
-                    || tok.starts_with("0x4AAAA")
-                {
-                    return "{\"verdict\":\"REFUTED_FALSE_POSITIVE\",\"adjusted_qod\":0,\"gates_passed\":5,\"reason\":\"G5_HEX_DIGEST_OR_WIDGET_KEY\"}".to_string();
-                }
-            }
+        if ev_l.contains("generic-api-key") && has_generic_api_key_fp_rs(evidence) {
+            return "{\"verdict\":\"REFUTED_FALSE_POSITIVE\",\"adjusted_qod\":0,\"gates_passed\":5,\"reason\":\"G5_HEX_DIGEST_OR_IDENTIFIER_FP\"}".to_string();
         }
     }
     // Gate 6: Distro Backport Guard (Law 10)
@@ -697,32 +763,110 @@ pub fn normalize_confidence_and_qod_rs(confidence: &str) -> (String, i32) {
     (label, qod)
 }
 
+fn is_hex_or_widget_fp_tok(tok: &str) -> bool {
+    let clean = tok.trim().trim_end_matches("...");
+    ((16..=128).contains(&clean.len()) && clean.bytes().all(|b| b.is_ascii_hexdigit()))
+        || (clean.len() >= 20
+            && clean.starts_with("6L")
+            && clean.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+        || clean.starts_with("0x4AAAA")
+}
+
+fn has_generic_api_key_fp_rs(evid: &str) -> bool {
+    let tail = if let Some((_, rhs)) = evid.split_once("Match:") { rhs } else { evid };
+    let mut found_fp = false;
+    let mut found_real = false;
+    let mut saw_quoted = false;
+    for (idx, seg) in tail.split(['"', '\'']).enumerate() {
+        if idx % 2 == 1 {
+            let clean = seg.trim().trim_end_matches("...");
+            if clean.len() >= 8 {
+                saw_quoted = true;
+                if is_hex_or_widget_fp_tok(clean) || is_code_identifier_fp_rs(clean) {
+                    found_fp = true;
+                } else {
+                    found_real = true;
+                }
+            }
+        }
+    }
+    if !saw_quoted {
+        let rhs_raw = tail
+            .rsplit_once('=')
+            .map(|(_, r)| r)
+            .or_else(|| tail.rsplit_once(':').map(|(_, r)| r))
+            .unwrap_or(tail)
+            .trim()
+            .trim_end_matches("...");
+        if rhs_raw.len() >= 8 && (is_hex_or_widget_fp_tok(rhs_raw) || is_code_identifier_fp_rs(rhs_raw)) {
+            found_fp = true;
+        }
+    }
+    found_fp && !found_real
+}
+
 fn has_recaptcha_or_hex_fp_rs(title_l: &str, evid: &str) -> bool {
     for tok in evid.split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-') {
         if tok.len() >= 22 && tok.starts_with("6L") {
             return true;
         }
     }
-    if title_l.contains("generic-api-key") {
-        let mut found_hex = false;
-        let mut found_non_hex = false;
-        for (idx, seg) in evid.split(['"', '\'']).enumerate() {
-            if idx % 2 == 1 {
-                let clean = seg.trim().trim_end_matches("...");
-                if (16..=128).contains(&clean.len()) {
-                    if clean.bytes().all(|b| b.is_ascii_hexdigit()) {
-                        found_hex = true;
-                    } else {
-                        found_non_hex = true;
-                    }
-                }
-            }
-        }
-        if found_hex && !found_non_hex {
+    if title_l.contains("generic-api-key") || evid.to_ascii_lowercase().contains("generic-api-key") {
+        if has_generic_api_key_fp_rs(evid) {
             return true;
         }
     }
     false
+}
+
+pub(crate) fn extract_aiza_key_rs(raw: &str, case_sensitive: bool, min_tail: usize) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let is_kch = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    let mut i = 0usize;
+    while i + 4 + min_tail <= bytes.len() {
+        let pfx_ok = if case_sensitive {
+            bytes.get(i..i + 4) == Some(b"AIza")
+        } else {
+            bytes.get(i..i + 4).map(|w| w.eq_ignore_ascii_case(b"aiza")).unwrap_or(false)
+        };
+        if pfx_ok && (i == 0 || !is_kch(bytes[i - 1])) {
+            let mut end = i + 4;
+            while end < bytes.len() && (end - (i + 4)) < 39 && is_kch(bytes[end]) {
+                end += 1;
+            }
+            let tail_len = end - (i + 4);
+            let right_ok = end >= bytes.len() || !is_kch(bytes[end]);
+            if (min_tail..=39).contains(&tail_len) && right_ok {
+                if let Some(tok) = raw.get(i..end) {
+                    if !is_authentic_placeholder_aiza(tok) {
+                        return Some(tok.to_string());
+                    }
+                }
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_authentic_placeholder_aiza(tok: &str) -> bool {
+    let low = tok.to_ascii_lowercase();
+    ["example", "sample", "placeholder", "your_", "xxxx", "000000", "testkey", "dummy"]
+        .iter()
+        .any(|d| low.contains(d))
+}
+
+fn extract_first_ipv4_rs(raw: &str) -> Option<String> {
+    for seg in raw.split(|c: char| !c.is_ascii_digit() && c != '.') {
+        let t = seg.trim_matches('.');
+        let parts: Vec<&str> = t.split('.').collect();
+        if parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.parse::<u8>().is_ok()) {
+            return Some(t.to_string());
+        }
+    }
+    None
 }
 
 pub fn derive_rule_id_and_host_rs(title_l: &str, cwe: &str, asset: &str) -> (String, String) {
@@ -744,13 +888,41 @@ pub fn derive_rule_id_and_host_rs(title_l: &str, cwe: &str, asset: &str) -> (Str
     if title_l.contains("wordpress rest api user") || a_key.ends_with("/wp-json/wp/v2/users") {
         return ("SEM_WP_USERS_ENUM".to_string(), a_key);
     }
+    if let Some(k_low) = extract_aiza_key_rs(title_l, false, 8) {
+        let k16 = k_low.get(..k_low.len().min(16)).unwrap_or(&k_low);
+        return ("SEM_GOOGLE_BROWSER_API_KEY".to_string(), format!("aiza:{}", k16));
+    }
     if title_l.contains("server-timing header") {
         return ("SEM_SERVER_TIMING_METRICS".to_string(), "project_global".to_string());
     }
-    if a_key.contains(":9100") && (title_l.contains("exposed web interface on non-standard port") || title_l.contains("prometheus node exporter")) {
+    if a_key.contains(":9100")
+        && !title_l.contains("across ")
+        && (title_l.contains("exposed web interface on non-standard port") || title_l.contains("prometheus node exporter"))
+    {
         return ("SEM_NODE_EXPORTER_9100".to_string(), host_only);
     }
+    if title_l.starts_with("exposed web interface on non-standard port") {
+        return ("SEM_NON_STD_WEB_PORT".to_string(), "project_global".to_string());
+    }
+    if title_l.starts_with("passive host ip cve inventory") {
+        return ("SEM_PASSIVE_SHODAN_CVE".to_string(), "project_global".to_string());
+    }
+    if title_l.contains("weak / legacy ssh protocol or algorithm") {
+        return ("SEM_SSH_WEAK_ALGO".to_string(), "project_global".to_string());
+    }
     let eff_h = if host_only.is_empty() { a_key.clone() } else { host_only };
+    if title_l.contains("smb signing not required") || title_l.contains("legacy smbv1") {
+        let smb_raw = eff_h.split_whitespace().next().unwrap_or(&eff_h);
+        let smb_h = if smb_raw.starts_with('[') {
+            smb_raw.split(']').next().unwrap_or(smb_raw).trim_start_matches('[')
+        } else {
+            smb_raw.split(':').next().unwrap_or(smb_raw)
+        };
+        return (
+            "SEM_SMB_SIGNING".to_string(),
+            if smb_h.is_empty() { eff_h } else { smb_h.to_string() },
+        );
+    }
     if title_l.starts_with("publicly exposed ssh service") {
         return ("SSH_EXPOSED_PORT".to_string(), eff_h);
     }
@@ -795,15 +967,40 @@ pub fn canonicalize_finding_tsv_json(tsv_in: &str) -> String {
     if title.is_empty() || severity.eq_ignore_ascii_case("info") || severity.eq_ignore_ascii_case("informational") || tl.starts_with("unlinked lazy-loaded webpack chunks reconstructed (") {
         return "{\"verdict\":\"DROP\",\"reason\":\"INFO_OR_EMPTY\"}".to_string();
     }
-    if title.contains("Gitleaks Secret Leak") && (
+    let mut eff_cwe = cwe.to_string();
+    if (title.contains("Gitleaks Secret Leak") || tl.contains("generic-api-key")) && (
         asset.ends_with(".cache")
         || ["data-cf-beacon", "<html", "sitekey", "site_key", "recaptcha", "hcaptcha", "turnstile", "0x4aaaa"].iter().any(|k| ev_l.contains(k))
         || has_recaptcha_or_hex_fp_rs(&tl, &evid)
     ) {
         return "{\"verdict\":\"DROP\",\"reason\":\"GITLEAKS_CACHE_OR_HEX_FP\"}".to_string();
     }
-    if tl.starts_with("trufflehog candidate secret pattern:") && ev_l.contains("verified: false") && [": box", ": generic", ": uri", ": url", ": slackwebhook"].iter().any(|s| tl.ends_with(s)) {
-        return "{\"verdict\":\"DROP\",\"reason\":\"TRUFFLEHOG_UNVERIFIED_FP\"}".to_string();
+    if tl.starts_with("trufflehog candidate secret pattern:") && ev_l.contains("verified: false") {
+        let det_part = tl
+            .trim_start_matches("trufflehog candidate secret pattern:")
+            .split('(')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if matches!(
+            det_part,
+            "box" | "generic" | "uri" | "url" | "slackwebhook"
+                | "gcp" | "firebase" | "googlegeminiapikey" | "googlegemini"
+        ) {
+            return "{\"verdict\":\"DROP\",\"reason\":\"TRUFFLEHOG_UNVERIFIED_FP\"}".to_string();
+        }
+    }
+    if tl.contains("exposed javascript sourcemap") {
+        let map_in_title = title
+            .split_once('(')
+            .and_then(|(_, r)| r.split_once(')'))
+            .map(|(m, _)| m.trim())
+            .unwrap_or("");
+        if is_vendor_js_asset(asset)
+            || (!map_in_title.is_empty() && !map_in_title.contains(' ') && is_vendor_js_asset(map_in_title))
+        {
+            return "{\"verdict\":\"DROP\",\"reason\":\"VENDOR_SOURCEMAP_FP\"}".to_string();
+        }
     }
     if tl.starts_with("exposed web interface on non-standard port (") && ev_l.contains("http 403") && ev_l.contains("title: '403 forbidden'") {
         return "{\"verdict\":\"DROP\",\"reason\":\"PORT_403_STUB_FP\"}".to_string();
@@ -851,16 +1048,47 @@ pub fn canonicalize_finding_tsv_json(tsv_in: &str) -> String {
         norm_conf = "High (QoD: 90%)".to_string();
         qod_score = 90;
     }
+    let aiza_cand = extract_aiza_key_rs(&evid, true, 10)
+        .or_else(|| extract_aiza_key_rs(&title, true, 10))
+        .or_else(|| {
+            if tl.contains("google browser api key restriction advisory") {
+                extract_aiza_key_rs(&title, true, 8)
+            } else {
+                None
+            }
+        });
+    let mut aiza_canon_host = String::new();
+    if let Some(k) = aiza_cand {
+        if !ev_l.contains("verified: true") {
+            let k12 = k.get(..k.len().min(12)).unwrap_or(&k);
+            let k16 = k.get(..k.len().min(16)).unwrap_or(&k);
+            title = format!("Client-Side Google Browser API Key Restriction Advisory ({}...)", k12);
+            severity = "Low".to_string();
+            cvss = 3.7;
+            eff_cwe = "CWE-284".to_string();
+            norm_conf = "Header-Config (QoD: 80%)".to_string();
+            qod_score = 80;
+            aiza_canon_host = format!("aiza:{}", k16);
+        }
+    }
     let norm_agent = normalize_agent_tag_rs(raw_agent, category, asset);
-    let (rule_id, canonical_host) = derive_rule_id_and_host_rs(&title.to_ascii_lowercase(), cwe, asset);
+    let (mut rule_id, mut canonical_host) = derive_rule_id_and_host_rs(&title.to_ascii_lowercase(), &eff_cwe, asset);
+    if !aiza_canon_host.is_empty() {
+        rule_id = "SEM_GOOGLE_BROWSER_API_KEY".to_string();
+        canonical_host = aiza_canon_host;
+    } else if rule_id == "SEM_SMB_SIGNING" {
+        if let Some(ip4) = extract_first_ipv4_rs(&evid).or_else(|| extract_first_ipv4_rs(asset)) {
+            canonical_host = ip4;
+        }
+    }
     format!(
         concat!(
             "{{\"verdict\":\"KEEP\",\"agent\":\"{}\",\"title\":\"{}\",\"severity\":\"{}\",",
-            "\"cvss_score\":{:.1},\"evidence\":\"{}\",\"root_cause\":\"{}\",",
+            "\"cvss_score\":{:.1},\"cwe\":\"{}\",\"evidence\":\"{}\",\"root_cause\":\"{}\",",
             "\"confidence\":\"{}\",\"qod_score\":{},\"rule_id\":\"{}\",\"canonical_host\":\"{}\"}}"
         ),
         json_escape_rs(&norm_agent), json_escape_rs(&title), json_escape_rs(&severity),
-        cvss, json_escape_rs(&evid), json_escape_rs(&root_cause),
+        cvss, json_escape_rs(&eff_cwe), json_escape_rs(&evid), json_escape_rs(&root_cause),
         json_escape_rs(&norm_conf), qod_score, json_escape_rs(&rule_id), json_escape_rs(&canonical_host),
     )
 }

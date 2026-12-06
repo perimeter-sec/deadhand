@@ -771,11 +771,12 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
                 agent.db.upsert_port(project_id, canon_h, 445, "tcp", ip=sip, service="microsoft-ds", version=clean_line[:200], source="netexec_smb")
                 if "signing:false" in clean_line.lower():
                     agent.db.upsert_finding(
-                        project_id, "SPECTRE-Socket-NVT", f"SMB Signing Not Required on {canon_h} ({sip}:445) (NTLM Relay Vector)",
+                        project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 ({canon_h}:445)",
                         "Network Protocol Misconfiguration", "Medium", 6.5, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N",
-                        "CWE-300", "A05:2021 - Security Misconfiguration", f"{canon_h}:445 ({sip})",
-                        clean_line, "SMB serverda raqamli imzo (SMB Signing) majburiy emas — bu NTLM Relay hujumlariga yo'l ochadi.",
+                        "CWE-300", "A05:2021 - Security Misconfiguration", f"{canon_h}:445",
+                        f"IP: {sip} | {clean_line}", "SMB serverda raqamli imzo (SMB Signing) majburiy emas — bu NTLM Relay hujumlariga yo'l ochadi.",
                         "GPO yoki smb.conf orqali SMB Signing'ni majburiy (server signing = mandatory) qiling.",
+                        confidence="Confirmed-PoC (QoD: 95%)",
                     )
         ssh_ips = sorted({
             p.get("ip") or p.get("host") for p in ports_now
@@ -1167,11 +1168,23 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
     from core.native_bridge import fast_is_authentic_secret
     th_grouped: dict[tuple[str, bool], list[tuple[str, str]]] = {}
     gl_grouped: dict[str, list[tuple[str, str]]] = {}
-    noisy_unverified_js_dets = {"box", "generic", "uri", "url", "slackwebhook"}
+    noisy_unverified_js_dets = {
+        "box", "generic", "uri", "url", "slackwebhook",
+        "gcp", "firebase", "googlegeminiapikey", "googlegemini",
+    }
+    aiza_key_re = re.compile(r"\b(AIza[0-9A-Za-z\-_]{35})\b")
+
+    def _redact_secret_preview(val: str) -> str:
+        v = (val or "").strip()
+        if len(v) > 12:
+            return f"{v[:6]}***{v[-4:]}"
+        if len(v) > 4:
+            return f"{v[:3]}***"
+        return "***"
 
     for scan_dir in scan_dirs:
         safe_dir = shlex.quote(scan_dir)
-        is_js_cache_scan = "spectre_js_cache" in scan_dir
+        is_js_cache_scan = "spectre_js_cache" in scan_dir or "sourcemaps" in scan_dir
         if "trufflehog" in active_ids and agent._find_binary("trufflehog"):
             th_out = agent._run_cli(f"trufflehog filesystem {safe_dir} --no-update --json", log_fn, timeout=25, project_id=project_id)
             for tl in th_out.splitlines()[:30]:
@@ -1185,14 +1198,21 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                             continue
                         th_fs = (((tobj.get("SourceMetadata") or {}).get("Data") or {}).get("Filesystem") or {})
                         th_file = str(th_fs.get("file") or "") if isinstance(th_fs, dict) else ""
+                        det_low = det.lower()
                         if not is_verified_th:
-                            if (is_js_cache_scan or th_file.endswith((".js", ".cache"))) and det.lower() in noisy_unverified_js_dets:
+                            if det_low in ("googlegeminiapikey", "googlegemini"):
+                                continue
+                            if (
+                                is_js_cache_scan
+                                or th_file.endswith((".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue", ".html", ".map", ".cache"))
+                            ) and det_low in noisy_unverified_js_dets:
                                 continue
                             if not fast_is_authentic_secret(raw_s):
                                 continue
                         seen_secret_vals.add(raw_s[:48])
+                        raw_red = _redact_secret_preview(raw_s)
                         th_asset = _resolve_secret_asset_path(th_file, scan_dir)
-                        th_grouped.setdefault((det, is_verified_th), []).append((th_asset, raw_s[:24]))
+                        th_grouped.setdefault((det, is_verified_th), []).append((th_asset, raw_red))
                     except Exception:
                         pass
         if "gitleaks" in active_ids and agent._find_binary("gitleaks"):
@@ -1202,7 +1222,7 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
             try:
                 import signal as _sig_gl
                 gl_proc = subprocess.Popen(
-                    [gl_bin, "detect", "--no-git", "--no-banner", "--redact=50", "-f", "json", "-r", "-", "-s", scan_dir],
+                    [gl_bin, "detect", "--no-git", "--no-banner", "-f", "json", "-r", "-", "-s", scan_dir],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
@@ -1255,7 +1275,7 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                             for fp_tok in ("data-cf-beacon", "cloudflareinsights", "sentry_key", "gtag", "sitekey", "site_key", "recaptcha", "hcaptcha", "turnstile", "publickey", "public_key")
                         ) or pub_captcha_re.match(sec_val):
                             continue
-                        if rule_id == "generic-api-key" and not fast_is_authentic_secret(sec_val):
+                        if not fast_is_authentic_secret(sec_val):
                             continue
                         if sec_val and sec_val[:48] in seen_secret_vals:
                             continue
@@ -1264,7 +1284,24 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                         mapped_u = cache_url_map.get(base_fn) or (cache_url_map.get(base_fn[:10]) if re.match(r"^[0-9a-f]{10}_", base_fn) else "")
                         is_tmp_cache_fn = bool(base_fn.endswith(".cache") or re.match(r"^u_[0-9a-f]{16,}\.", base_fn) or re.match(r"^[0-9a-f]{10}_", base_fn))
                         f_path = mapped_u or (f"https://{primary_host}" if is_tmp_cache_fn else base_fn)
-                        gl_grouped.setdefault(rule_id, []).append((f_path, match_s[:90]))
+                        m_aiza = aiza_key_re.search(sec_val) or aiza_key_re.search(match_s)
+                        if m_aiza:
+                            ak = m_aiza.group(1)
+                            agent.db.upsert_finding(
+                                project_id, "SPECTRE-Web",
+                                f"Client-Side Google Browser API Key Restriction Advisory ({ak[:12]}...)",
+                                "Cloud / API Key Restriction Posture", "Low", 3.7,
+                                "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+                                "CWE-284", "A05:2021 - Security Misconfiguration", f_path,
+                                f"Client-Side Google Browser API Key: {ak[:20]}...{ak[-4:]} (Rule: {rule_id})",
+                                "Frontend/JS kodida Google Browser API kaliti ochiq joylashtirilgan; HTTP Referrer va xizmat cheklovlarini tekshirish talab etiladi.",
+                                "Google Cloud Console -> Credentials bo'limida HTTP Referrer va API xizmat cheklovlarini o'rnating.",
+                                confidence="Header-Config (QoD: 80%)",
+                            )
+                            continue
+                        red_sec = _redact_secret_preview(sec_val)
+                        safe_match = match_s.replace(sec_val, red_sec) if (sec_val and sec_val in match_s) else red_sec
+                        gl_grouped.setdefault(rule_id, []).append((f_path, safe_match[:90]))
                 except Exception:
                     pass
 
