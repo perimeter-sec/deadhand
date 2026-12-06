@@ -1542,6 +1542,11 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
     if port_ip_cap > 0 and "nmap" in active_ids and agent._find_binary("nmap") and non_cdn_ips:
         nmap_ips = non_cdn_ips[:min(port_ip_cap, origin_ip_cap)]
         known_ports_rows = agent.db.get_project_bundle(project_id).get("ports", [])
+        prof_id_s2 = str(prof_s2.get("id") or "").strip().lower()
+        nmap_port_cap = 60 if prof_id_s2 == "enterprise_deep" else (45 if prof_id_s2 in ("internal_lan", "deep_web_dast") else 30)
+        nmap_ver_flag = "--version-intensity 7" if prof_id_s2 in ("enterprise_deep", "internal_lan") else "--version-light"
+        nmap_host_to = "55s" if prof_id_s2 == "enterprise_deep" else "30s"
+        nmap_cli_to = 65 if prof_id_s2 == "enterprise_deep" else 38
 
         for n_ip in nmap_ips:
             if project_id in agent.abort_flags:
@@ -1555,13 +1560,13 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
                     if 1 <= p_int <= 65535 and p_int not in alg_false_ports:
                         known_open.add(p_int)
             target_ports = (known_open | {80, 443}) if known_open else {21, 22, 80, 443, 445, 3306, 5432, 6379, 8080, 8443}
-            port_spec = ",".join(str(p) for p in sorted(target_ports)[:30])
+            port_spec = ",".join(str(p) for p in sorted(target_ports)[:nmap_port_cap])
             nse_scripts = _select_readonly_nse_scripts(target_ports)
             log_fn(f"[Tool 3.2 -> Nmap Deep NSE] {canon_host} ({n_ip} | Portlar: {len(target_ports)} ta) da servis versiyalari va NSE skriptlari ishga tushirilmoqda...")
             xml_out = agent._run_cli(
-                f"nmap -Pn -sV --version-light -T4 --max-retries 1 --host-timeout 30s --script-timeout 8s -p {port_spec} --script={nse_scripts} -oX - {safe_t}",
+                f"nmap -Pn -sV {nmap_ver_flag} -T4 --max-retries 1 --host-timeout {nmap_host_to} --script-timeout 8s -p {port_spec} --script={nse_scripts} -oX - {safe_t}",
                 log_fn,
-                timeout=38,
+                timeout=nmap_cli_to,
                 project_id=project_id,
             )
             if "<nmaprun" in xml_out:
@@ -1797,6 +1802,48 @@ def _build_contextual_discovery_wordlist(tmp_web: str, url_sig_w: str, custom_wo
     return out_wl
 
 
+def _build_compact_config_wordlist(tmp_web: str, url_sig_w: str) -> str:
+    import os
+
+    cfg_paths = (
+        ".env.local", ".env.production", ".env.staging", ".env.backup", ".git/HEAD", ".git/config",
+        "docker-compose.yml", "docker-compose.prod.yml", "application.yml", "application-prod.yml",
+        "appsettings.json", "appsettings.Production.json", "web.config.bak", "config.php.bak",
+        "wp-config.php.bak", "composer.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
+        "poetry.lock", "Cargo.lock", "go.mod", "pom.xml", "swagger/v1/swagger.json", "v3/api-docs",
+        "api-docs", "openapi.yaml", "actuator/env", "actuator/configprops", "actuator/mappings",
+        "actuator/prometheus", "actuator/threaddump", "server-status", "nginx_status", "phpinfo.php",
+        "info.php", "backup.zip", "backup.sql", "db.sql", "dump.sql", ".well-known/openid-configuration",
+        ".well-known/jwks.json", ".well-known/security.txt", "graphql/schema.json", "admin/config",
+        "internal/health", "debug/vars", "debug/pprof/", "metrics", "version", "api/version",
+    )
+    out_cfg = os.path.join(tmp_web, f"cfg_wordlist_{url_sig_w}.txt")
+    Path(out_cfg).write_text("\n".join(cfg_paths) + "\n", encoding="utf-8")
+    return out_cfg
+
+
+def _derive_url_tech_extensions(agent, project_id: int, target_url: str, dom: str, is_ent_deep: bool) -> str:
+    svcs = agent.db.get_project_bundle(project_id).get("http_services", [])
+    clean_u = target_url.rstrip("/").lower()
+    blob_parts: list[str] = []
+    for row in svcs:
+        ru = str(row.get("url") or "").rstrip("/").lower()
+        if ru == clean_u or (dom and f"://{dom.lower()}" in ru):
+            blob_parts.append(f"{row.get('tech_stack', '')} {row.get('server', '')}".lower())
+    blob = " ".join(blob_parts)
+    exts: list[str] = []
+    if any(k in blob for k in ("php", "wordpress", "laravel", "drupal", "joomla", "symfony", "yii")):
+        exts.extend([".php", ".json", ".bak"])
+    if any(k in blob for k in ("spring", "tomcat", "java", "jetty", "jboss", "wildfly")):
+        exts.extend([".json", ".jsp", ".yaml"])
+    if any(k in blob for k in ("iis", "asp.net", "microsoft-httpapi")):
+        exts.extend([".aspx", ".ashx", ".config", ".json"])
+    if is_ent_deep and not exts:
+        exts.extend([".json", ".yaml", ".bak"])
+    dedup = list(dict.fromkeys(exts))[:4]
+    return ",".join(dedup)
+
+
 def run_deep_web_and_fuzz_tools(
     agent,
     project_id: int,
@@ -1833,6 +1880,11 @@ def run_deep_web_and_fuzz_tools(
     os.makedirs(tmp_web, mode=0o700, exist_ok=True)
     url_sig_w = _hl_ww.sha256(url.encode("utf-8", errors="ignore")).hexdigest()[:12]
     run_arch = (dom == primary_host) if allow_archive is None else bool(allow_archive)
+    prof_d = prof_spec or {}
+    prof_id_w = str(prof_d.get("id") or "").strip().lower()
+    is_ent_deep = prof_id_w == "enterprise_deep"
+    is_deep_prof = prof_id_w in ("enterprise_deep", "deep_web_dast")
+    is_rep_cluster = (dom == primary_host) or bool(representative_urls and url.rstrip("/") in representative_urls)
 
     def _task_whatweb():
         if proxy_u and proxy_u.lower().startswith("socks"):
@@ -1881,22 +1933,27 @@ def run_deep_web_and_fuzz_tools(
 
     def _task_katana():
         if "katana" in active_ids and agent._find_binary("katana") and is_high_val:
-            log_fn(f"[Tool 5.1 -> Katana Deep -d 2 -jc -fs rdn] {url} chuqur crawl qilinmoqda...")
+            kt_d = 3 if is_deep_prof else 2
+            kt_ct = "28s" if is_deep_prof else "14s"
+            kt_to = 36 if is_deep_prof else 22
+            kt_cap = 500 if is_ent_deep else (320 if is_deep_prof else 180)
+            js_cap = 80 if is_deep_prof else 40
+            log_fn(f"[Tool 5.1 -> Katana Deep -d {kt_d} -jc -fs rdn] {url} chuqur crawl qilinmoqda...")
             px_k = f" -proxy {shlex.quote(proxy_u)}" if proxy_u else ""
             kt_out = agent._run_cli(
-                f"katana -u {safe_url} -d 2 -jc -kf robotstxt -fs rdn -fx -timeout 5 -ct 14s -silent -ef woff,woff2,ttf,css,png,jpg,jpeg,gif,svg,ico -c 15{px_k}",
+                f"katana -u {safe_url} -d {kt_d} -jc -kf robotstxt -fs rdn -fx -timeout 5 -ct {kt_ct} -silent -ef woff,woff2,ttf,css,png,jpg,jpeg,gif,svg,ico -c 15{px_k}",
                 log_fn,
-                timeout=22,
+                timeout=kt_to,
                 project_id=project_id,
             )
             kt_cnt = 0
-            for k_url in kt_out.splitlines()[:180]:
+            for k_url in kt_out.splitlines()[:kt_cap]:
                 u = agent._record_discovered_url(project_id, k_url, url, scope, "katana_deep")
                 if u:
                     kt_cnt += 1
                     if u.endswith(".js"):
                         with js_lock:
-                            if len(js_list) < 40 and u not in js_list:
+                            if len(js_list) < js_cap and u not in js_list:
                                 js_list.append(u)
             log_fn(f"  [+] Katana Deep yakunlandi: {kt_cnt} ta URL/form/JS topildi.")
 
@@ -1950,7 +2007,7 @@ def run_deep_web_and_fuzz_tools(
     def _task_wafw00f():
         if proxy_u and proxy_u.lower().startswith("socks"):
             return
-        if "wafw00f" in active_ids and agent._find_binary("wafw00f") and dom == primary_host:
+        if "wafw00f" in active_ids and agent._find_binary("wafw00f") and (dom == primary_host or (is_ent_deep and is_rep_cluster and is_high_val)):
             log_fn(f"[Tool 4.3 -> Wafw00f Deep -a] {url} da barcha WAF qatlamlari tekshirilmoqda...")
             px_wf = f" -p {shlex.quote(proxy_u)}" if proxy_u else ""
             wf_out = agent._run_cli(f"wafw00f --no-colors -a{px_wf} {safe_url}", log_fn, timeout=22, project_id=project_id)
@@ -1971,6 +2028,9 @@ def run_deep_web_and_fuzz_tools(
     def _task_history():
         if not run_arch:
             return
+        hist_cap = 650 if is_ent_deep else (400 if is_deep_prof else 250)
+        hist_to = 26 if is_ent_deep else 16
+        js_arch_cap = 80 if is_deep_prof else 40
         for hist_bin in ("waybackurls", "gau"):
             if hist_bin not in active_ids or not agent._find_binary(hist_bin):
                 continue
@@ -1984,53 +2044,57 @@ def run_deep_web_and_fuzz_tools(
                 if proxy_u:
                     cmd.extend(["--proxy", proxy_u])
             log_fn(f"[Tool 5 -> {hist_bin.upper()}] {dom} tarixiy arxiv URL'lari yig'ilmoqda...")
-            h_out = agent._run_cli(cmd, log_fn, timeout=16, project_id=project_id)
+            h_out = agent._run_cli(cmd, log_fn, timeout=hist_to, project_id=project_id)
             h_cnt = 0
-            for h_url in h_out.splitlines()[:250]:
+            for h_url in h_out.splitlines()[:hist_cap]:
                 u = agent._record_discovered_url(project_id, h_url, url, scope, hist_bin)
                 if u:
                     h_cnt += 1
                     if u.endswith(".js"):
                         with js_lock:
-                            if len(js_list) < 40 and u not in js_list:
+                            if len(js_list) < js_arch_cap and u not in js_list:
                                 js_list.append(u)
             log_fn(f"  [+] {hist_bin.upper()} yakunlandi: {h_cnt} ta tarixiy URL bazaga qo'shildi.")
         if "waymore" in active_ids and agent._find_binary("waymore") and not (proxy_u and proxy_u.lower().startswith("socks")):
             wm_bin = agent._find_binary("waymore")
             wm_out_file = os.path.join(tmp_web, f"waymore_{url_sig_w}.txt")
-            wm_cmd = [wm_bin, "-i", dom, "-mode", "U", "-l", "100", "-oU", wm_out_file]
+            wm_lim = "300" if is_ent_deep else "100"
+            wm_cap = 350 if is_ent_deep else 120
+            wm_cmd = [wm_bin, "-i", dom, "-mode", "U", "-l", wm_lim, "-oU", wm_out_file]
             if proxy_u:
                 wm_cmd.extend(["-p", proxy_u])
-            agent._run_cli(wm_cmd, log_fn, timeout=20, project_id=project_id)
+            agent._run_cli(wm_cmd, log_fn, timeout=(30 if is_ent_deep else 20), project_id=project_id)
             if os.path.exists(wm_out_file):
                 try:
-                    for w_u in Path(wm_out_file).read_text(encoding="utf-8", errors="ignore").splitlines()[:120]:
+                    for w_u in Path(wm_out_file).read_text(encoding="utf-8", errors="ignore").splitlines()[:wm_cap]:
                         u = agent._record_discovered_url(project_id, w_u.strip(), url, scope, "waymore")
                         if u and u.endswith(".js"):
                             with js_lock:
-                                if len(js_list) < 40 and u not in js_list:
+                                if len(js_list) < js_arch_cap and u not in js_list:
                                     js_list.append(u)
                 except Exception:
                     pass
 
     def _task_primary_crawlers():
-        if dom != primary_host:
+        if not (dom == primary_host or (is_ent_deep and is_rep_cluster and is_high_val)):
             return
-        if not proxy_u and "httprobe" in active_ids and agent._find_binary("httprobe"):
+        if dom == primary_host and not proxy_u and "httprobe" in active_ids and agent._find_binary("httprobe"):
             hp_out = agent._run_cli(f"echo {safe_dom} | httprobe -c 10 -t 3000", log_fn, timeout=10, project_id=project_id)
             for hp_u in hp_out.splitlines():
                 if hp_u.strip().startswith("http"):
                     agent._record_discovered_url(project_id, hp_u.strip(), url, scope, "httprobe")
         if "gospider" in active_ids and agent._find_binary("gospider"):
+            gs_d = 3 if is_ent_deep else 2
+            gs_cap = 260 if is_ent_deep else 120
             log_fn(f"[Tool 5.5 -> GoSpider] {url} chuqur link va JS qidiruvi...")
             px_gs = f" -p {shlex.quote(proxy_u)}" if proxy_u else ""
-            gs_out = agent._run_cli(f"gospider -s {safe_url} -d 2 -c 10 -t 5 --js -q{px_gs}", log_fn, timeout=20, project_id=project_id)
-            for gs_line in gs_out.splitlines()[:120]:
+            gs_out = agent._run_cli(f"gospider -s {safe_url} -d {gs_d} -c 10 -t 5 --js -q{px_gs}", log_fn, timeout=(28 if is_ent_deep else 20), project_id=project_id)
+            for gs_line in gs_out.splitlines()[:gs_cap]:
                 for m_u in re.findall(r"https?://[^\s\"'<>]+", gs_line):
                     u = agent._record_discovered_url(project_id, m_u, url, scope, "gospider")
                     if u and u.endswith(".js"):
                         with js_lock:
-                            if len(js_list) < 40 and u not in js_list:
+                            if len(js_list) < (80 if is_deep_prof else 40) and u not in js_list:
                                 js_list.append(u)
 
     if phase in ("all", "crawl_only"):
@@ -2039,12 +2103,12 @@ def run_deep_web_and_fuzz_tools(
             tasks_to_run.extend([_task_whatweb, _task_katana, _task_httpx, _task_hakrawler, _task_subjs])
         if run_arch:
             tasks_to_run.append(_task_history)
-        if dom == primary_host and is_high_val:
+        if is_high_val and (dom == primary_host or (is_ent_deep and is_rep_cluster)):
             tasks_to_run.extend([_task_wafw00f, _task_primary_crawlers])
         if tasks_to_run:
             ex_w = concurrent.futures.ThreadPoolExecutor(max_workers=6)
             futs_w = [ex_w.submit(fn) for fn in tasks_to_run]
-            concurrent.futures.wait(futs_w, timeout=34)
+            concurrent.futures.wait(futs_w, timeout=(46 if is_deep_prof else 34))
             ex_w.shutdown(wait=False, cancel_futures=True)
         if phase == "crawl_only":
             return
@@ -2059,32 +2123,39 @@ def run_deep_web_and_fuzz_tools(
         log_fn(f"  [PROXY-FAIL-CLOSED] {url}: Dual-Baseline kalibratsiya proksi orqali o'tmadi — kashfiyot to'xtatildi.")
         return
     active_wl_file = _build_contextual_discovery_wordlist(tmp_web, url_sig_w, custom_wordlist)
-    prof_d = prof_spec or {}
-    is_ent_deep = str(prof_d.get("id") or "") == "enterprise_deep"
     is_fuzz_target = (
         is_ent_deep
         or bool(representative_urls and url.rstrip("/") in representative_urls)
         or (dom == primary_host)
         or any(k in dom.split(".")[0].lower() for k in ("api", "admin", "my", "id", "auth", "sso", "portal"))
     )
+    ff_bin_top = agent._find_binary("ffuf")
+    ff_ready = ("ffuf" in active_ids) and bool(ff_bin_top) and os.path.exists(active_wl_file)
+    tech_exts = _derive_url_tech_extensions(agent, project_id, url, dom, is_ent_deep)
 
     def _discover_ffuf_paths():
-        ff_bin = agent._find_binary("ffuf")
-        if "ffuf" in active_ids and ff_bin and os.path.exists(active_wl_file) and is_fuzz_target:
+        if ff_ready and is_fuzz_target:
             ffuf_json = os.path.join(tmp_web, f"ffuf_{url_sig_w}.json")
+            ff_maxtime = "34" if is_ent_deep else ("26" if is_deep_prof else "20")
+            ff_to = 42 if is_ent_deep else (32 if is_deep_prof else 25)
+            ff_cap = 180 if is_ent_deep else 80
             ff_cmd = [
-                ff_bin, "-u", f"{url.rstrip('/')}/FUZZ", "-w", active_wl_file,
-                "-mc", "200,204,301,302,307,401,403,405", "-ac", "-t", "20", "-rate", "120", "-maxtime", "20",
+                ff_bin_top, "-u", f"{url.rstrip('/')}/FUZZ", "-w", active_wl_file,
+                "-mc", "200,204,301,302,307,401,403,405", "-ac", "-t", "20", "-rate", "120", "-maxtime", ff_maxtime,
                 "-of", "json", "-o", ffuf_json, "-s",
             ]
+            if tech_exts:
+                ff_cmd.extend(["-e", tech_exts])
+            if is_ent_deep:
+                ff_cmd.extend(["-recursion", "-recursion-depth", "1"])
             if proxy_u:
                 ff_cmd.extend(["-x", proxy_u])
             log_fn(f"[Tool 6.1 -> FFUF Auto-Calibrated (-ac)] {url.rstrip('/')}/FUZZ da kontekstual katalog kashfiyoti...")
-            agent._run_cli(ff_cmd, log_fn, timeout=25, project_id=project_id)
+            agent._run_cli(ff_cmd, log_fn, timeout=ff_to, project_id=project_id)
             if os.path.exists(ffuf_json):
                 try:
                     f_data = json.loads(Path(ffuf_json).read_text(encoding="utf-8", errors="ignore") or "{}")
-                    for res in (f_data.get("results") or [])[:80]:
+                    for res in (f_data.get("results") or [])[:ff_cap]:
                         f_url = str(res.get("url") or "")
                         f_stat = int(res.get("status") or 0)
                         f_len = int(res.get("length") if res.get("length") is not None else -1)
@@ -2098,10 +2169,14 @@ def run_deep_web_and_fuzz_tools(
         ds_bin = agent._find_binary("dirsearch")
         if "dirsearch" not in active_ids or not ds_bin or not is_fuzz_target:
             return
+        if ff_ready and not is_ent_deep:
+            return
+        ds_wl = _build_compact_config_wordlist(tmp_web, url_sig_w) if ff_ready else active_wl_file
+        ds_threads = "8" if ff_ready else "16"
         ds_json = os.path.join(tmp_web, f"dirsearch_{url_sig_w}.json")
         ds_cmd = [
-            ds_bin, "-u", url.rstrip("/"), "-w", active_wl_file, "-m", "GET",
-            "-q", "-t", "16", "--timeout=4", "--max-time=22", "--format=json", "-o", ds_json,
+            ds_bin, "-u", url.rstrip("/"), "-w", ds_wl, "-m", "GET",
+            "-q", "-t", ds_threads, "--timeout=4", "--max-time=22", "--format=json", "-o", ds_json,
         ]
         if proxy_u:
             ds_cmd.extend(["--proxy", proxy_u])
@@ -2137,7 +2212,7 @@ def run_deep_web_and_fuzz_tools(
 
     def _discover_gobuster_paths():
         gb_bin = agent._find_binary("gobuster")
-        if "gobuster" not in active_ids or not gb_bin or not is_fuzz_target:
+        if ff_ready or "gobuster" not in active_ids or not gb_bin or not is_fuzz_target:
             return
         gb_cmd = [
             gb_bin, "dir", "-u", url.rstrip("/"), "-w", active_wl_file,
@@ -2162,7 +2237,7 @@ def run_deep_web_and_fuzz_tools(
 
     def _discover_wfuzz_paths():
         wf_bin = agent._find_binary("wfuzz")
-        if "wfuzz" not in active_ids or not wf_bin or not is_fuzz_target:
+        if ff_ready or "wfuzz" not in active_ids or not wf_bin or not is_fuzz_target:
             return
         wf_json = os.path.join(tmp_web, f"wfuzz_{url_sig_w}.json")
         wf_cmd = [
@@ -2217,41 +2292,93 @@ def run_deep_web_and_fuzz_tools(
         if "arjun" not in active_ids or not arj_bin or arj_cap <= 0 or not is_fuzz_target:
             return
         cands_arj = [url]
-        for ep_row in agent.db.get_project_bundle(project_id).get("endpoints", []):
+        ep_rows_arj = [
+            ep_r for ep_r in agent.db.get_project_bundle(project_id).get("endpoints", [])
+            if ep_r.get("category") in ("api_endpoint", "high_value_endpoint")
+            and dom in str(ep_r.get("url") or "").lower()
+        ]
+        ep_rows_arj.sort(key=lambda r: (0 if (r.get("params_json") or "[]") == "[]" else 1, str(r.get("url") or "")))
+        for ep_row in ep_rows_arj:
             eu = str(ep_row.get("url") or "").strip()
-            if eu and dom in eu.lower() and (ep_row.get("params_json") or "[]") == "[]" and ep_row.get("category") in ("api_endpoint", "high_value_endpoint"):
-                if eu not in cands_arj:
-                    cands_arj.append(eu)
+            try:
+                cur_p_len = len(json.loads(ep_row.get("params_json") or "[]"))
+            except Exception:
+                cur_p_len = 0
+            if eu and cur_p_len <= (6 if is_deep_prof else 0) and eu not in cands_arj:
+                cands_arj.append(eu)
             if len(cands_arj) >= arj_cap:
                 break
         custom_p_pf = rt_cli / "workspaces" / f"project_{project_id}_custom_params.txt"
+        json_runs = 0
         for idx_a, a_target in enumerate(cands_arj[:arj_cap]):
-            arjun_json = os.path.join(tmp_web, f"arjun_{url_sig_w}_{idx_a}.json")
-            arj_cmd = [arj_bin, "-u", a_target, "-oJ", arjun_json, "-q", "-t", "8"]
-            if custom_p_pf.is_file() and custom_p_pf.stat().st_size > 0:
-                arj_cmd.extend(["-w", str(custom_p_pf)])
-            if proxy_u:
-                arj_cmd.extend(["--proxy", proxy_u])
-            log_fn(f"[Tool 5.8 -> Arjun Parameter Miner] {a_target} da yashirin GET parametrlar qidirilmoqda...")
-            agent._run_cli(arj_cmd, log_fn, timeout=24, project_id=project_id)
-            if os.path.exists(arjun_json):
-                try:
-                    a_data = json.loads(Path(arjun_json).read_text(encoding="utf-8", errors="ignore") or "{}")
-                    for ep_u, ep_info in (a_data.items() if isinstance(a_data, dict) else ()):
-                        params_found = ep_info.get("params", []) if isinstance(ep_info, dict) else []
-                        if params_found:
-                            log_fn(f"  [Arjun-Params] {ep_u} -> {params_found}")
-                            agent._record_discovered_url(project_id, ep_u, url, scope, "arjun_miner", extra_params=params_found)
-                except Exception:
-                    pass
+            is_api_ep = any(tok in a_target.lower() for tok in ("/api/", "/v1/", "/v2/", "/v3/", "/graphql", "/rest/"))
+            modes_arj: list[str] = ["GET"]
+            if is_deep_prof and is_api_ep and json_runs < min(4, arj_cap):
+                modes_arj.append("JSON")
+                json_runs += 1
+            for m_arj in modes_arj:
+                arjun_json = os.path.join(tmp_web, f"arjun_{url_sig_w}_{idx_a}_{m_arj.lower()}.json")
+                arj_cmd = [arj_bin, "-u", a_target, "-m", m_arj, "-oJ", arjun_json, "-q", "-t", "8"]
+                if custom_p_pf.is_file() and custom_p_pf.stat().st_size > 0:
+                    arj_cmd.extend(["-w", str(custom_p_pf)])
+                if proxy_u:
+                    arj_cmd.extend(["--proxy", proxy_u])
+                log_fn(f"[Tool 5.8 -> Arjun Parameter Miner ({m_arj})] {a_target} da yashirin parametrlar qidirilmoqda...")
+                agent._run_cli(arj_cmd, log_fn, timeout=24, project_id=project_id)
+                if os.path.exists(arjun_json):
+                    try:
+                        a_data = json.loads(Path(arjun_json).read_text(encoding="utf-8", errors="ignore") or "{}")
+                        for ep_u, ep_info in (a_data.items() if isinstance(a_data, dict) else ()):
+                            params_found = ep_info.get("params", []) if isinstance(ep_info, dict) else []
+                            if params_found:
+                                log_fn(f"  [Arjun-Params:{m_arj}] {ep_u} -> {params_found}")
+                                agent._record_discovered_url(project_id, ep_u, url, scope, f"arjun_{m_arj.lower()}", extra_params=params_found)
+                    except Exception:
+                        pass
 
-    ex_fz = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+    ex_fz = concurrent.futures.ThreadPoolExecutor(max_workers=(3 if ff_ready else 2))
     futs_fz = [
         ex_fz.submit(fn)
         for fn in (_discover_ffuf_paths, _discover_dirsearch_paths, _discover_gobuster_paths, _discover_wfuzz_paths, _discover_arjun_params)
     ]
-    concurrent.futures.wait(futs_fz, timeout=36)
+    concurrent.futures.wait(futs_fz, timeout=(56 if is_ent_deep else (44 if is_deep_prof else 36)))
     ex_fz.shutdown(wait=False, cancel_futures=True)
+
+
+def _collect_dynamic_s3_bucket_candidates(bundle: dict, apex_domain: str) -> list[str]:
+    import re
+
+    base_w = re.sub(r"[^a-z0-9-]", "", (apex_domain.split(".")[0] or "").lower()).strip("-")
+    if not base_w:
+        return []
+    cands: list[str] = [
+        base_w, f"{base_w}-media", f"{base_w}-static", f"{base_w}-backup",
+        f"{base_w}-dev", f"{base_w}-prod", f"{base_w}-assets", f"{base_w}-uploads",
+    ]
+    interesting_lbls = {"api", "cdn", "media", "files", "storage", "assets", "portal", "docs", "stage", "staging", "app"}
+    for d_row in bundle.get("domains", []):
+        dn = str(d_row.get("domain") or "").strip().lower()
+        lbl = re.sub(r"[^a-z0-9-]", "", (dn.split(".")[0] if dn else "")).strip("-")
+        if lbl and lbl != base_w and (lbl in interesting_lbls or any(k in lbl for k in ("cdn", "media", "static", "file", "asset", "s3"))):
+            cands.append(f"{base_w}-{lbl}")
+            cands.append(f"{lbl}-{base_w}")
+    s3_rx = re.compile(r"(?:https?://)?([a-z0-9][a-z0-9.-]{2,61})\.(?:s3[.-][a-z0-9.-]*amazonaws\.com|digitaloceanspaces\.com)", re.I)
+    for ep_r in bundle.get("endpoints", []):
+        for m_b in s3_rx.findall(str(ep_r.get("url") or "")):
+            cands.append(m_b.lower())
+    for js_r in bundle.get("js_assets", []):
+        for m_b in s3_rx.findall(f"{js_r.get('url', '')} {js_r.get('endpoints_json', '')}"):
+            cands.append(m_b.lower())
+    out: list[str] = []
+    seen_b: set[str] = set()
+    for b_nm in cands:
+        clean_b = b_nm.strip(".-").lower()
+        if 3 <= len(clean_b) <= 63 and clean_b not in seen_b:
+            seen_b.add(clean_b)
+            out.append(clean_b)
+        if len(out) >= 24:
+            break
+    return out
 
 
 def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str, primary_host: str, active_ids: set, log_fn):
@@ -2268,13 +2395,15 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
 
     # 9.1 S3Scanner Cloud Bucket Auditor
     if proxy_ok and "s3scanner" in active_ids and agent._find_binary("s3scanner") and not (proxy_u and proxy_u.lower().startswith("socks")):
-        base_w = apex_domain.split(".")[0]
-        rt_s3 = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent)
-        s3_tmp = str(rt_s3 / "workspaces" / "tmp" / f"s3_{project_id}_{os.getpid()}")
-        os.makedirs(s3_tmp, mode=0o700, exist_ok=True)
-        b_file = os.path.join(s3_tmp, "buckets.txt")
-        Path(b_file).write_text("\n".join([base_w, f"{base_w}-media", f"{base_w}-static", f"{base_w}-backup", f"{base_w}-dev"]) + "\n", encoding="utf-8")
-        s3_out = agent._run_cli(f"s3scanner -bucket-file {shlex.quote(b_file)}", log_fn, timeout=20, project_id=project_id)
+        s3_out = ""
+        s3_cands = _collect_dynamic_s3_bucket_candidates(bundle, apex_domain)
+        if s3_cands:
+            rt_s3 = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent)
+            s3_tmp = str(rt_s3 / "workspaces" / "tmp" / f"s3_{project_id}_{os.getpid()}")
+            os.makedirs(s3_tmp, mode=0o700, exist_ok=True)
+            b_file = os.path.join(s3_tmp, "buckets.txt")
+            Path(b_file).write_text("\n".join(s3_cands) + "\n", encoding="utf-8")
+            s3_out = agent._run_cli(f"s3scanner -bucket-file {shlex.quote(b_file)}", log_fn, timeout=28, project_id=project_id)
         for line in s3_out.splitlines():
             low_s3 = line.lower()
             if "exists" in low_s3 and "not_exist" not in low_s3:

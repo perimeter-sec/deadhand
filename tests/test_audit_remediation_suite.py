@@ -5538,6 +5538,152 @@ def test_wave3_zero_defect_sqlite_btree_js_regex_socket_reverify_and_repeater() 
             h2_sock.close()
 
 
+def test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority() -> None:
+    import http.server
+    import json
+    import os
+    import socketserver
+    import stat
+    import threading
+    from agents import cli_orchestrator
+    from agents.recon_agent import ReconSuperAgent
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+    from core.models import get_scan_profile, resolve_writable_runtime_dir
+
+    # 1. Dynamic S3 bucket candidate extraction from subdomains + JS S3 endpoints
+    s3_list = cli_orchestrator._collect_dynamic_s3_bucket_candidates(
+        {
+            "domains": [{"domain": "cdn.acme.org"}, {"domain": "media.acme.org"}],
+            "endpoints": [{"url": "https://acme-exports.s3.amazonaws.com/2026/report.csv"}],
+            "js_assets": [{"url": "https://acme.org/app.js", "endpoints_json": '["https://acme-stage-vault.digitaloceanspaces.com/k"]'}],
+        },
+        "acme.org",
+    )
+    assert "acme-cdn" in s3_list and "acme-exports" in s3_list and "acme-stage-vault" in s3_list, s3_list
+
+    # 2. Tiered Fuzzer Anti-WAF-Ban + FFUF tech extensions/recursion + Arjun GET+JSON + Katana -d 3
+    class _Op206Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_GET(self):
+            body = b"Not Found"
+            self.send_response(404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class _Op206Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv = _Op206Srv(("127.0.0.1", 0), _Op206Handler)
+    pt = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    orig_path = os.environ.get("PATH", "")
+    mock_dir = resolve_writable_runtime_dir(ROOT) / "workspaces" / "tmp" / f"mock_206_{os.getpid()}"
+    mock_dir.mkdir(parents=True, exist_ok=True)
+    inv_pf = mock_dir / "inv206.log"
+    inv_pf.write_text("", encoding="utf-8")
+
+    def _mk_tool(name: str, body_py: str) -> None:
+        pf = mock_dir / name
+        pf.write_text("#!/usr/bin/env python3\nimport json, pathlib, sys\n" + body_py, encoding="utf-8")
+        pf.chmod(pf.stat().st_mode | stat.S_IXUSR)
+
+    _mk_tool(
+        "ffuf",
+        f'open({str(inv_pf)!r},"a").write("ffuf:"+" ".join(sys.argv[1:])+"\\n")\n'
+        'out = sys.argv[sys.argv.index("-o")+1]; u = sys.argv[sys.argv.index("-u")+1].replace("/FUZZ","")\n'
+        'json.dump({"results":[{"url":u+"/wp-json","status":200,"length":640}]}, open(out,"w"))\n',
+    )
+    _mk_tool(
+        "dirsearch",
+        f'wl = sys.argv[sys.argv.index("-w")+1]; n_lines = len(pathlib.Path(wl).read_text().splitlines())\n'
+        f'open({str(inv_pf)!r},"a").write(f"dirsearch:wl={{n_lines}}\\n")\n'
+        'out = sys.argv[sys.argv.index("-o")+1]; u = sys.argv[sys.argv.index("-u")+1]\n'
+        'json.dump({"results":[{"url":u+"/actuator/env","status":200,"content-length":520}]}, open(out,"w"))\n',
+    )
+    _mk_tool("gobuster", f'open({str(inv_pf)!r},"a").write("gobuster\\n")\n')
+    _mk_tool("wfuzz", f'open({str(inv_pf)!r},"a").write("wfuzz\\n")\n')
+    _mk_tool(
+        "arjun",
+        f'm = sys.argv[sys.argv.index("-m")+1]; u = sys.argv[sys.argv.index("-u")+1]; out = sys.argv[sys.argv.index("-oJ")+1]\n'
+        f'open({str(inv_pf)!r},"a").write(f"arjun:{{m}}:{{u}}\\n")\n'
+        'json.dump({u:{"params":["tenant_id" if m=="JSON" else "debug"]}}, open(out,"w"))\n',
+    )
+    _mk_tool("katana", f'open({str(inv_pf)!r},"a").write("katana:"+" ".join(sys.argv[1:])+"\\n")\n')
+    _mk_tool(
+        "nuclei",
+        f'tf = sys.argv[sys.argv.index("-l")+1]; tgts = pathlib.Path(tf).read_text().strip().splitlines()\n'
+        f'open({str(inv_pf)!r},"a").write("nuclei:"+" ".join(sys.argv[1:])+"|TGTS="+",".join(tgts)+"\\n")\n',
+    )
+
+    try:
+        os.environ["PATH"] = f"{mock_dir}:{orig_path}"
+        db_z = DatabaseManager(":memory:")
+        ra_z = ReconSuperAgent(db_z)
+        ra_z.EXTRA_PATHS = [str(mock_dir)]
+        base_u = f"http://127.0.0.1:{pt}"
+        sg_z = ScopeGuard("127.0.0.1\ncorp.local\n*.corp.local", "")
+
+        pid_z = db_z.create_project("OP206_Tiered", f"127.0.0.1:{pt}", "127.0.0.1", scan_profile="external_easm")
+        db_z.upsert_http_service(pid_z, base_u, 200, title="WP Portal", server="nginx", tech_stack=["WordPress 6.5", "PHP"])
+        db_z.upsert_endpoint(pid_z, f"{base_u}/api/v1/orders", "GET", params=[], category="api_endpoint")
+
+        # 2a. external_easm: ONLY ffuf + GET arjun run; dirsearch/gobuster/wfuzz DO NOT duplicate-storm!
+        cli_orchestrator.run_deep_web_and_fuzz_tools(
+            ra_z, pid_z, base_u, "127.0.0.1", "127.0.0.1", True, sg_z,
+            {"ffuf", "dirsearch", "gobuster", "wfuzz", "arjun"}, [], lambda _m: None,
+            phase="fuzz_only", representative_urls={base_u}, prof_spec=get_scan_profile("external_easm"),
+        )
+        log_easm = inv_pf.read_text(encoding="utf-8")
+        assert "ffuf:" in log_easm and ".php" in log_easm, log_easm
+        assert "dirsearch:" not in log_easm and "gobuster" not in log_easm and "wfuzz" not in log_easm, log_easm
+        assert "arjun:GET:" in log_easm and "arjun:JSON:" not in log_easm, log_easm
+
+        # 2b. enterprise_deep: katana -d 3, ffuf -recursion, dirsearch compact <=60-word micro-list, arjun GET+JSON, 0 gobuster/wfuzz!
+        inv_pf.write_text("", encoding="utf-8")
+        ed_prof = get_scan_profile("enterprise_deep")
+        cli_orchestrator.run_deep_web_and_fuzz_tools(
+            ra_z, pid_z, base_u, "127.0.0.1", "127.0.0.1", True, sg_z,
+            {"katana", "ffuf", "dirsearch", "gobuster", "wfuzz", "arjun"}, [], lambda _m: None,
+            phase="all", representative_urls={base_u}, prof_spec=ed_prof,
+        )
+        log_ed = inv_pf.read_text(encoding="utf-8")
+        assert "katana:" in log_ed and " -d 3 " in log_ed, log_ed
+        assert "ffuf:" in log_ed and "-recursion" in log_ed, log_ed
+        assert "gobuster" not in log_ed and "wfuzz" not in log_ed, log_ed
+        m_ds_wl = [ln for ln in log_ed.splitlines() if ln.startswith("dirsearch:wl=")]
+        assert len(m_ds_wl) == 1 and int(m_ds_wl[0].split("=")[1]) <= 60, log_ed
+        assert f"arjun:JSON:{base_u}/api/v1/orders" in log_ed, log_ed
+        ep_params = {
+            e["url"]: json.loads(e.get("params_json") or "[]")
+            for e in db_z.get_project_bundle(pid_z)["endpoints"]
+        }
+        assert "tenant_id" in ep_params.get(f"{base_u}/api/v1/orders", []), ep_params
+
+        # 3. Smart Nuclei non-standard management ports (:8443, :8086) + API cluster beat 10 identical :443 clones
+        inv_pf.write_text("", encoding="utf-8")
+        pid_n = db_z.create_project("OP206_Nuclei", "127.0.0.1", "127.0.0.1\ncorp.local\n*.corp.local", scan_profile="enterprise_deep")
+        for idx_c in range(10):
+            db_z.upsert_http_service(pid_n, f"https://c{idx_c}.corp.local", 200, title="Same Clone Portal", server="nginx", priority_score=50)
+        db_z.upsert_http_service(pid_n, "https://admin.corp.local:8443", 401, title="Harbor Admin", server="nginx", tech_stack=["Harbor"], priority_score=70)
+        db_z.upsert_http_service(pid_n, "http://metrics.corp.local:8086", 200, title="Grafana Console", server="grafana", tech_stack=["Grafana"], priority_score=65)
+        va_z = VulnAssessmentSuperAgent(db_z)
+        va_z._profile_id = "enterprise_deep"
+        va_z._profile_max_nuclei = 4
+        va_z._profile_nuclei_timeout = 15.0
+        va_z._run_cli_vuln_scanners(pid_n, db_z.get_project_bundle(pid_n), lambda _m: None, enable_cli=True, active_tool_ids=["nuclei"])
+        nuc_log = inv_pf.read_text(encoding="utf-8")
+        assert "https://admin.corp.local:8443" in nuc_log and "http://metrics.corp.local:8086" in nuc_log, nuc_log
+        assert " -as" in nuc_log and "cve" in nuc_log and "default-login" in nuc_log and "harbor" in nuc_log, nuc_log
+    finally:
+        os.environ["PATH"] = orig_path
+        srv.shutdown()
+        srv.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -5582,4 +5728,5 @@ if __name__ == "__main__":
     test_op205a_wave2a_native_kernel_hardening_regression()
     test_op205b_wave2b_reverify_ci_cookbook_and_dag_regression()
     test_wave3_zero_defect_sqlite_btree_js_regex_socket_reverify_and_repeater()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_43_OF_43")
+    test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_44_OF_44")

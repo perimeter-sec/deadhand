@@ -197,7 +197,7 @@ SCAN_PROFILES: dict[str, dict[str, object]] = {
         "max_deep_hosts": 32,
         "max_bola_endpoints": 128,
         "max_nuclei_targets": 16,
-        "nuclei_timeout_s": 45.0,
+        "nuclei_timeout_s": 75.0,
         "arjun_max_endpoints": 8,
     },
     "credentialed_compliance": {
@@ -233,7 +233,7 @@ SCAN_PROFILES: dict[str, dict[str, object]] = {
         "max_deep_hosts": 60,
         "max_bola_endpoints": 160,
         "max_nuclei_targets": 40,
-        "nuclei_timeout_s": 60.0,
+        "nuclei_timeout_s": 150.0,
         "arjun_max_endpoints": 12,
     },
 }

@@ -1018,8 +1018,10 @@ class VulnAssessmentSuperAgent:
                 log_fn(f"  [CPP-TELEMETRY] Authz Matrix MAD Latency Spread: {mad_v:.1f} us")
 
     @staticmethod
-    def _derive_nuclei_tech_tags(http_services: list[dict]) -> str:
-        tags: list[str] = ["exposure", "misconfig", "panel", "token"]
+    def _derive_nuclei_tech_tags(http_services: list[dict], deep_mode: bool = False) -> str:
+        tags: list[str] = ["exposure", "misconfig", "panel", "token", "cve"]
+        if deep_mode:
+            tags.extend(["default-login", "takeover"])
         tech_map = (
             (("wordpress", "wp-"), "wordpress"),
             (("laravel",), "laravel"),
@@ -1031,7 +1033,14 @@ class VulnAssessmentSuperAgent:
             (("gitlab",), "gitlab"),
             (("jenkins",), "jenkins"),
             (("grafana",), "grafana"),
+            (("harbor",), "harbor"),
+            (("keycloak",), "keycloak"),
+            (("minio",), "minio"),
+            (("proxmox",), "proxmox"),
+            (("roundcube",), "roundcube"),
+            (("sonarqube",), "sonarqube"),
             (("jira", "confluence", "atlassian"), "atlassian"),
+            (("elastic", "kibana"), "elasticsearch"),
             (("nginx",), "nginx"),
             (("apache",), "apache"),
             (("iis", "asp.net"), "iis"),
@@ -1039,15 +1048,40 @@ class VulnAssessmentSuperAgent:
             (("graphql",), "graphql"),
         )
         blob = " ".join(
-            f"{s.get('tech_stack', '')} {s.get('server', '')}".lower()
+            f"{s.get('tech_stack', '')} {s.get('server', '')} {s.get('title', '')}".lower()
             for s in (http_services or [])
         )
+        max_tags = 20 if deep_mode else 16
         for needles, tag_v in tech_map:
             if any(nd in blob for nd in needles) and tag_v not in tags:
                 tags.append(tag_v)
-            if len(tags) >= 12:
+            if len(tags) >= max_tags:
                 break
         return ",".join(tags)
+
+    @staticmethod
+    def _rank_nuclei_service(svc: dict, primary_target: str, seen_titles: dict[str, int]) -> tuple[int, int, str]:
+        raw_u = str(svc.get("url") or "").strip()
+        pu = urllib.parse.urlparse(raw_u)
+        hn = (pu.hostname or "").lower()
+        pt = pu.port or (443 if (pu.scheme or "").lower() == "https" else 80)
+        score = int(svc.get("priority_score") or 50)
+        if pt not in (80, 443):
+            score += 45
+        first_lbl = hn.split(".")[0] if hn else ""
+        hv_tokens = ("api", "admin", "portal", "auth", "sso", "id", "git", "gitlab", "jenkins", "grafana", "harbor", "jira", "vpn", "panel", "console")
+        if (primary_target and hn == primary_target) or any(tok in first_lbl for tok in hv_tokens):
+            score += 25
+        if str(svc.get("tech_stack") or "").strip():
+            score += 12
+        if int(svc.get("status_code") or 0) == 401:
+            score += 8
+        norm_title = " ".join(str(svc.get("title") or "").strip().lower().split())
+        if norm_title and seen_titles.get(norm_title, 0) >= 1 and pt in (80, 443):
+            score -= 35
+        if len(first_lbl) == 2 and first_lbl.isalpha() and pt in (80, 443):
+            score -= 20
+        return (-score, 0 if pt not in (80, 443) else 1, raw_u)
 
     @staticmethod
     def _resolve_vuln_active_tool_ids(active_tool_ids: list[str] | set[str] | None) -> set[str]:
@@ -1089,11 +1123,23 @@ class VulnAssessmentSuperAgent:
         nuc_bin = shutil.which("nuclei", path=env["PATH"]) if "nuclei" in active_ids else None
         svcs: list[str] = []
         seen_nuc_origins: set[tuple[str, str, int]] = set()
-        prim_tgt = str((self.db.get_project(project_id) or {}).get("primary_target") or "").lower()
+        prim_tgt = str((self.db.get_project(project_id) or {}).get("primary_target") or "").lower().strip()
+        prim_host_clean = (urllib.parse.urlparse(prim_tgt).hostname or prim_tgt.split("/")[0].split(":")[0]).lower()
         allow_loopback = ("127.0.0.1" in prim_tgt) or ("localhost" in prim_tgt)
-        for s in bundle.get("http_services", []):
-            if int(s.get("status_code") or 0) not in (200, 401, 403) or self.http_engine.is_host_dead(s["url"]):
-                continue
+        prof_id_cur = str(getattr(self, "_profile_id", "") or "").lower()
+        is_deep_nuc = prof_id_cur in ("enterprise_deep", "deep_web_dast")
+        raw_svcs = [
+            s for s in bundle.get("http_services", [])
+            if int(s.get("status_code") or 0) in (200, 401, 403) and not self.http_engine.is_host_dead(s["url"])
+        ]
+        seen_titles_nuc: dict[str, int] = {}
+        ordered_svcs: list[dict] = []
+        for s_cand in sorted(raw_svcs, key=lambda item: self._rank_nuclei_service(item, prim_host_clean, {})):
+            nt = " ".join(str(s_cand.get("title") or "").strip().lower().split())
+            ordered_svcs.append((self._rank_nuclei_service(s_cand, prim_host_clean, seen_titles_nuc), s_cand))
+            if nt:
+                seen_titles_nuc[nt] = seen_titles_nuc.get(nt, 0) + 1
+        for _, s in sorted(ordered_svcs, key=lambda pair: pair[0]):
             pu = urllib.parse.urlparse(s["url"])
             hn = (pu.hostname or "").lower()
             if not hn or (hn in ("127.0.0.1", "localhost") and not allow_loopback):
@@ -1105,8 +1151,8 @@ class VulnAssessmentSuperAgent:
             if len(svcs) >= int(getattr(self, "_profile_max_nuclei", 8) or 8):
                 break
         if nuc_bin and svcs:
-            nuc_tags = self._derive_nuclei_tech_tags(bundle.get("http_services", []))
-            log_fn(f"[SPECTRE-Web -> Nuclei Audit] {len(svcs)} ta faol veb-servisda ({nuc_tags}) shablonlari tekshirilmoqda...")
+            nuc_tags = self._derive_nuclei_tech_tags(bundle.get("http_services", []), deep_mode=is_deep_nuc)
+            log_fn(f"[SPECTRE-Web -> Nuclei Audit] {len(svcs)} ta saralangan veb-servisda ({nuc_tags}) shablonlari tekshirilmoqda...")
             proc = None
             timer_nuc = None
             rt_nuc = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent)
@@ -1124,6 +1170,8 @@ class VulnAssessmentSuperAgent:
                     "-timeout", "3", "-retries", "0", "-max-host-error", "8",
                     "-c", "30", "-bs", "25", "-rl", "120",
                 ]
+                if prof_id_cur == "enterprise_deep":
+                    nuc_cmd.append("-as")
                 if prx_u:
                     nuc_cmd.extend(["-p", prx_u])
                 proc = subprocess.Popen(
@@ -1495,6 +1543,7 @@ class VulnAssessmentSuperAgent:
         stored_prof = str(proj.get("scan_profile") or "").strip().lower()
         fallback_prof = "deep_web_dast" if (active_dast and not socket_audit) else ("external_easm" if active_dast else "credentialed_compliance")
         prof_v = get_scan_profile(stored_prof if (stored_prof and active_dast == bool(get_scan_profile(stored_prof).get("active_dast", True))) else fallback_prof)
+        self._profile_id = str(prof_v.get("id") or "external_easm")
         self._profile_max_bola = int(prof_v.get("max_bola_endpoints") or 48)
         self._profile_max_nuclei = int(prof_v.get("max_nuclei_targets") or 8)
         self._profile_nuclei_timeout = float(prof_v.get("nuclei_timeout_s") or 24.0)
