@@ -20,8 +20,19 @@ import dns.resolver
 import requests
 from bs4 import BeautifulSoup
 from core.http_engine import fetch_cached_text, is_unsafe_redirect_target
+from core.native_bridge import is_native_eligible_session
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _get_go_web_suite_cache(session: Any, project_id: int, base_url: str) -> dict[str, Any] | None:
+    if session is None or not is_native_eligible_session(session):
+        return None
+    cache = getattr(session, "_web_posture_cache", None)
+    if not isinstance(cache, dict):
+        return None
+    hit = cache.get((int(project_id), str(base_url or "").rstrip("/")))
+    return hit if isinstance(hit, dict) else None
 
 def _get_unauth_session(session: Any) -> requests.Session:
     unauth = requests.Session()
@@ -462,6 +473,8 @@ def unpack_js_sourcemaps(
 # 3. 401/403 REVERSE-PROXY & PATH NORMALIZATION ACL AUDITOR
 
 def audit_reverse_proxy_acl_misconfigs(db, session, project_id: int, base_url: str, log_fn) -> int:
+    if _get_go_web_suite_cache(session, project_id, base_url) is not None:
+        return 0
     candidate_paths = ["/admin", "/api/admin", "/actuator", "/metrics", "/swagger-ui.html", "/internal", "/console", "/debug"]
     bundle = db.get_project_bundle(project_id)
     for u in bundle.get("endpoints", []):
@@ -864,6 +877,9 @@ def introspect_graphql_field_suggestions(db, session, project_id: int, base_url:
     When GraphQL Introspection is disabled, probes short field prefixes ({usr}, {adm}, {cfg}, {pay}, {tok})
     to extract hidden schema field names from Apollo/GraphQL-js "Did you mean ...?" error messages.
     """
+    go_hd = _get_go_web_suite_cache(session, project_id, base_url)
+    if isinstance(go_hd, dict):
+        return sorted({str(x) for x in (go_hd.get("graphql_suggestions") or []) if x})
     gql_paths = ("/graphql", "/api/graphql", "/v1/graphql", "/query")
     suggestion_re = re.compile(r'Did you mean\s+([^?]+)\?', re.IGNORECASE)
     quoted_re = re.compile(r'\\?"([a-zA-Z0-9_]+)\\?"')

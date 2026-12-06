@@ -13,16 +13,26 @@ from pathlib import Path
 import requests
 
 from core.advisory_kb import extract_cpe_inventory, match_version_advisories
-from core.ai_llm_auditor import audit_ai_code_and_mcp_configs, audit_ai_llm_web_surface
-from core.cms_enterprise_nvts import run_cms_and_enterprise_nvts
+from core.ai_llm_auditor import (
+    audit_ai_code_and_mcp_configs,
+    audit_ai_llm_web_surface,
+    select_ai_llm_origin_targets,
+)
+from core.cms_enterprise_nvts import (
+    build_engine_posture_transport_ctx,
+    run_cms_and_enterprise_nvts,
+    select_cms_nvt_candidates,
+)
 from core.database import DatabaseManager
 from core.feed_updater import enrich_project_findings_with_kev
 from core.http_engine import RateLimitedHttpEngine
 from core.models import resolve_writable_runtime_dir, walk_safe_repo_files
 from core.native_bridge import (
-    fast_go_run_active_dast, fast_go_run_stateful_authz, fast_rust_audit_http_posture,
-    fast_rust_audit_jwt_and_oidc, fast_rust_audit_open_ports, fast_rust_consolidate_cpe,
-    fast_rust_consolidate_js_surface, fast_rust_verify_reflection_context, fast_sast_prefilter_mask,
+    fast_go_run_active_dast, fast_go_run_stateful_authz, fast_go_run_web_posture_batch,
+    fast_rust_audit_http_posture, fast_rust_audit_jwt_and_oidc, fast_rust_audit_open_ports,
+    fast_rust_consolidate_cpe, fast_rust_consolidate_js_surface, fast_rust_verify_reflection_context,
+    fast_sast_prefilter_mask, get_go_indexer_bin, is_native_eligible_engine,
+    persist_go_web_posture_report,
 )
 from core.nvt_declarative_engine import run_declarative_nvt_catalog
 from core.plugin_runner import PhaseOrchestrator, QoD, ScanContextKB, ScanPhase
@@ -226,18 +236,49 @@ class VulnAssessmentSuperAgent:
             http_services,
             key=lambda s: (1 if (urllib.parse.urlparse(str(s.get("url") or "")).hostname or "").lower().startswith("www.") else 0),
         )
+        ctx_cors = build_engine_posture_transport_ctx(self.db, self.http_engine, project_id)
+        vh_cors = ctx_cors.get("vhost_ip_map") or {}
+        px_cors = bool(ctx_cors.get("proxy_url"))
+        cors_candidates: list[str] = []
         for svc in ordered_svcs:
             url = svc["url"]
             scode = int(svc.get("status_code") or 0)
             if scode in (301, 302, 303, 307, 308):
                 continue
-
-            # Active Dynamic Origin Reflection Probe (preserve unique hostnames when <title> is empty on JSON APIs)
-            host_only = re.sub(r"^https?://", "", url).split("/")[0].split(":")[0].lower()
+            host_only = (urllib.parse.urlparse(url).hostname or "").lower()
+            if not host_only:
+                continue
+            if not px_cors and host_only not in vh_cors and (
+                host_only in ("example.org", "example.com", "example.net")
+                or host_only.endswith((".example.org", ".example.com", ".example.net", ".invalid", ".test", ".corp.local"))
+            ):
+                continue
             raw_title_c = str(svc.get("title") or "").strip()[:50]
             cors_tpl = (str(svc.get("server") or ""), raw_title_c or f"api:{host_only}", int(svc.get("content_length") or 0) // 2048)
             if cors_tpl not in seen_cors_templates and host_only not in cors_dead_hosts and not self.http_engine.is_host_dead(url):
                 seen_cors_templates.add(cors_tpl)
+                cors_candidates.append(url)
+
+        handled_cors_go = False
+        if cors_candidates and is_native_eligible_engine(self.http_engine) and get_go_indexer_bin() is not None:
+            rep_cors = fast_go_run_web_posture_batch(
+                {
+                    **ctx_cors,
+                    "targets": [{"url": u_c} for u_c in cors_candidates],
+                    "checks": ["cors"],
+                    "timeout_ms": 2200,
+                },
+                timeout_s=16.0,
+            )
+            if int(rep_cors.get("abi") or 0) == 1000:
+                persist_go_web_posture_report(self.db, project_id, rep_cors)
+                handled_cors_go = True
+
+        if not handled_cors_go:
+            for url in cors_candidates:
+                host_only = (urllib.parse.urlparse(url).hostname or "").lower()
+                if host_only in cors_dead_hosts or self.http_engine.is_host_dead(url):
+                    continue
                 try:
                     r_cors = self.http_engine.request(
                         "GET", url, headers={"Origin": "https://cors-check.example.org"}, timeout=(2.5, 3.5), allow_redirects=False
@@ -913,9 +954,54 @@ class VulnAssessmentSuperAgent:
             s for s in b_cur.get("http_services", [])
             if sc_g is None or not sc_g.in_scope or sc_g.is_in_scope(str(s.get("url") or ""))[0]
         ]
-        run_cms_and_enterprise_nvts(self.db, self.http_engine, project_id, svcs_cur, log_fn)
+        handled_combined = False
+        if svcs_cur and is_native_eligible_engine(self.http_engine) and get_go_indexer_bin() is not None:
+            cms_cands = select_cms_nvt_candidates(svcs_cur, self.http_engine)[:10]
+            ai_cands = select_ai_llm_origin_targets(svcs_cur, self.http_engine)[:12]
+            ai_orig_set = {orig for orig, _ in ai_cands}
+            covered_ai: set[str] = set()
+            merged_targets: list[dict] = []
+            for u_c, _, svc_c in cms_cands:
+                pu_c = urllib.parse.urlparse(u_c)
+                orig_c = f"{pu_c.scheme}://{pu_c.netloc}" if pu_c.scheme and pu_c.netloc else u_c
+                do_ai = orig_c in ai_orig_set and orig_c not in covered_ai
+                if do_ai:
+                    covered_ai.add(orig_c)
+                merged_targets.append({
+                    "url": u_c,
+                    "title": str(svc_c.get("title") or ""),
+                    "server": str(svc_c.get("server") or ""),
+                    "tech_stack": str(svc_c.get("tech_stack") or ""),
+                    "status_code": int(svc_c.get("status_code") or 200),
+                    "skip_ai_llm": not do_ai,
+                })
+            for orig_a, _ in ai_cands:
+                if orig_a not in covered_ai:
+                    covered_ai.add(orig_a)
+                    merged_targets.append({"url": orig_a, "skip_cms": True})
+            if not merged_targets:
+                handled_combined = True
+            else:
+                ctx_comb = build_engine_posture_transport_ctx(self.db, self.http_engine, project_id)
+                rep_comb = fast_go_run_web_posture_batch(
+                    {
+                        **ctx_comb,
+                        "targets": merged_targets,
+                        "checks": ["cms", "ai_llm"],
+                        "timeout_ms": 2800,
+                    },
+                    timeout_s=28.0,
+                )
+                if int(rep_comb.get("abi") or 0) == 1000:
+                    comb_hits = persist_go_web_posture_report(self.db, project_id, rep_comb)
+                    if comb_hits and log_fn:
+                        log_fn(f"  [CMS/AI-POSTURE-BATCH] Go klasterlangan tekshiruv: {comb_hits} ta tasdiqlangan CMS/Enterprise/AI holati topildi.")
+                    handled_combined = True
+
+        if not handled_combined:
+            run_cms_and_enterprise_nvts(self.db, self.http_engine, project_id, svcs_cur, log_fn)
+            audit_ai_llm_web_surface(self.db, self.http_engine, project_id, svcs_cur, log_fn)
         run_declarative_nvt_catalog(self.db, self.http_engine, project_id, svcs_cur, log_fn)
-        audit_ai_llm_web_surface(self.db, self.http_engine, project_id, svcs_cur, log_fn)
 
     def _audit_active_socket_protocols(self, project_id: int, log_fn):
         b_cur = self.db.get_project_bundle(project_id)

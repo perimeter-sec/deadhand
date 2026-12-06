@@ -152,6 +152,8 @@ class ReconSuperAgent:
         self._ran_apex_suites: dict[int, set[str]] = {}
         self._apex_suite_lock = threading.Lock()
         self._seen_js_by_proj: dict[int, set[str]] = {}
+        self._web_posture_cache: dict[tuple[int, str], dict] = {}
+        self.session._web_posture_cache = self._web_posture_cache
         _orig_get = self.session.get
         _orig_post = self.session.post
         _orig_head = self.session.head
@@ -167,6 +169,7 @@ class ReconSuperAgent:
                         prep.headers.pop(hk, None)
             return prep
 
+        _guarded_prepare._spectre_unpatched = True
         self.session.prepare_request = _guarded_prepare
 
         def _guard_call(fn, url, **kwargs):
@@ -308,11 +311,23 @@ class ReconSuperAgent:
                 resp.encoding = "utf-8"
             return resp
 
+        def _guarded_post(url, **kw):
+            return _guard_call(_orig_post, url, **kw)
+
+        def _guarded_head(url, **kw):
+            return _guard_call(_orig_head, url, **kw)
+
+        def _guarded_options(url, **kw):
+            return _guard_call(_orig_options, url, **kw)
+
         _cached_session_get._spectre_unpatched = True
+        _guarded_post._spectre_unpatched = True
+        _guarded_head._spectre_unpatched = True
+        _guarded_options._spectre_unpatched = True
         self.session.get = _cached_session_get
-        self.session.post = lambda url, **kw: _guard_call(_orig_post, url, **kw)
-        self.session.head = lambda url, **kw: _guard_call(_orig_head, url, **kw)
-        self.session.options = lambda url, **kw: _guard_call(_orig_options, url, **kw)
+        self.session.post = _guarded_post
+        self.session.head = _guarded_head
+        self.session.options = _guarded_options
         self.active_procs: dict[int, list[subprocess.Popen]] = {}
         self._proc_lock = threading.Lock()
         self.abort_flags: set[int] = set()
@@ -1337,6 +1352,98 @@ class ReconSuperAgent:
             probe_openapi=True, probe_diff_params=False,
         )
 
+    def _prefetch_go_web_posture_suite(
+        self,
+        project_id: int,
+        apex_domain: str,
+        base_url: str,
+        html_body: str,
+        scope: ScopeGuard,
+        log_fn,
+    ) -> None:
+        from core.native_bridge import (
+            fast_go_run_web_posture_batch,
+            get_go_indexer_bin,
+            is_native_eligible_session,
+            persist_go_web_posture_report,
+        )
+        from agents import recon_stage36_native
+
+        if not is_native_eligible_session(self.session) or get_go_indexer_bin() is None:
+            return
+        norm_u = str(base_url or "").rstrip("/")
+        if not norm_u:
+            return
+        with self._cache_lock:
+            if (project_id, norm_u) in self._web_posture_cache:
+                return
+        js_cdir = get_project_js_cache_dir(project_id)
+        if html_body and project_id > 0:
+            try:
+                js_cdir.mkdir(parents=True, exist_ok=True)
+                for u_var in dict.fromkeys([base_url, norm_u]):
+                    uh20 = hashlib.sha256(str(u_var).encode("utf-8", errors="ignore")).hexdigest()[:20]
+                    cf = js_cdir / f"u_{uh20}.cache"
+                    if not cf.is_symlink():
+                        cf.write_text(html_body[:350000], encoding="utf-8", errors="ignore")
+            except Exception:
+                pass
+        px_map = getattr(self.session, "proxies", None) or {}
+        proxy_str = str(px_map.get("https") or px_map.get("http") or "").strip() if isinstance(px_map, dict) else ""
+        vhost_map: dict[str, str] = {}
+        with _VHOST_MAP_LOCK:
+            vhost_map.update(_VIRTUAL_HOST_IP_MAP)
+        with self._cache_lock:
+            for hk, hip in self._host_to_ip.items():
+                if hk and hip:
+                    vhost_map.setdefault(hk.lower(), hip)
+            need_apex_dns = (not proxy_str) and bool(apex_domain) and ((project_id, f"apex:{apex_domain.lower()}") not in self._web_posture_cache)
+
+        b_cur = self.db.get_project_bundle(project_id)
+        host_eps = [
+            str(e.get("url") or "")
+            for e in b_cur.get("endpoints", [])[:120]
+            if str(e.get("url") or "").startswith(norm_u)
+        ][:40]
+        dom_inputs = []
+        if need_apex_dns:
+            for d_r in b_cur.get("domains", [])[:80]:
+                if d_r.get("domain") and d_r.get("cname"):
+                    dom_inputs.append({
+                        "domain": str(d_r["domain"]),
+                        "ip": str(d_r.get("ip") or ""),
+                        "cname": str(d_r["cname"]),
+                    })
+        in_hosts = [str(s).lstrip("*.") for s in (getattr(scope, "in_scope", None) or []) if s][:60]
+        out_hosts = [str(s).lstrip("*.") for s in (getattr(scope, "out_of_scope", None) or []) if s][:60]
+        rep = fast_go_run_web_posture_batch(
+            {
+                "targets": [{
+                    "url": norm_u,
+                    "apex_domain": apex_domain if need_apex_dns else "",
+                    "endpoints": host_eps,
+                }],
+                "checks": ["web_suite"],
+                "domains": dom_inputs,
+                "in_scope_hosts": in_hosts,
+                "out_of_scope": out_hosts,
+                "vhost_ip_map": vhost_map,
+                "auth_headers": recon_stage36_native.collect_session_auth_headers(self.session),
+                "proxy_url": proxy_str,
+                "js_cache_dir": str(js_cdir) if project_id > 0 else "",
+                "timeout_ms": 2800,
+            },
+            timeout_s=24.0,
+        )
+        if int(rep.get("abi") or 0) != 1000:
+            return
+        persist_go_web_posture_report(self.db, project_id, rep)
+        hd = (rep.get("host_results") or {}).get(norm_u) or {"checks_completed": ["web_suite"]}
+        with self._cache_lock:
+            self._web_posture_cache[(project_id, norm_u)] = hd
+            if need_apex_dns:
+                self._web_posture_cache[(project_id, f"apex:{apex_domain.lower()}")] = hd
+
     def _stage6_js_analyzer(self, project_id: int, js_urls: list[str], base_url: str, scope: ScopeGuard, log_fn):
         clean_js_urls = []
         for u in js_urls:
@@ -1505,6 +1612,8 @@ class ReconSuperAgent:
             self._host_fail_counts.clear()
             self._dead_hosts.clear()
             self._host_to_ip.clear()
+            for wp_k in [k for k in self._web_posture_cache if k[0] == project_id]:
+                self._web_posture_cache.pop(wp_k, None)
             for sd in seed_doms:
                 s_nm = (sd.get("domain") or "").strip().lower()
                 s_ip = (sd.get("ip") or "").strip()
@@ -1842,6 +1951,7 @@ class ReconSuperAgent:
                     js_list = (run_plugin_safely(self.db, project_id, "r1_stage6_js_deconstruct", self._stage6_js_analyzer, project_id, js_list[:35], url, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO) or js_list)
                     if is_high_val:
                         _prog(base_frac + step_span * 0.45, f"Host {deep_scanned_count}/{total_deep_cap} ({dom}): Parallel OpenAPI, ActiveWeb, Protocol, Schema & Runtime Suites...")
+                        self._prefetch_go_web_posture_suite(project_id, apex_domain, url, html, scope, log_fn)
                         suite_jobs = [
                             ("r1_stage5_openapi", self._stage5_openapi_discovery, (project_id, url, scope, log_fn), ScanPhase.ACT_GATHER_INFO),
                             ("r1_active_web_suite", active_web_auditor.run_active_web_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
@@ -1926,6 +2036,8 @@ class ReconSuperAgent:
                 self._dead_hosts.discard(k_dead)
             for k_fc in [k for k in self._host_fail_counts if target_host.lower() in k]:
                 self._host_fail_counts.pop(k_fc, None)
+            for wp_k in [k for k in self._web_posture_cache if k[0] == project_id and target_host.lower() in k[1].lower()]:
+                self._web_posture_cache.pop(wp_k, None)
             for sd in dom_bundle:
                 if sd.get("domain") and sd.get("ip"):
                     self._host_to_ip[sd["domain"].lower()] = sd["ip"]
@@ -1965,6 +2077,7 @@ class ReconSuperAgent:
                     self, project_id, url, target_host, target_host, True, scope, active_ids, js_list, log_fn, phase="crawl_only"
                 )
                 js_list = (run_plugin_safely(self.db, project_id, "r1_single_stage6_js", self._stage6_js_analyzer, project_id, js_list, url, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO) or js_list)
+                self._prefetch_go_web_posture_suite(project_id, apex_domain, url, html, scope, log_fn)
                 s_jobs = [
                     ("r1_single_openapi", self._stage5_openapi_discovery, (project_id, url, scope, log_fn), ScanPhase.ACT_GATHER_INFO),
                     ("r1_single_active_web", active_web_auditor.run_active_web_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),

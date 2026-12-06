@@ -14,13 +14,26 @@ from typing import Any
 
 import dns.resolver
 from core.http_engine import fetch_cached_text
+from core.native_bridge import is_native_eligible_session
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _get_go_web_suite_cache(session: Any, project_id: int, key: str) -> dict[str, Any] | None:
+    if session is None or not is_native_eligible_session(session):
+        return None
+    cache = getattr(session, "_web_posture_cache", None)
+    if not isinstance(cache, dict):
+        return None
+    hit = cache.get((int(project_id), str(key or "").rstrip("/")))
+    return hit if isinstance(hit, dict) else None
 
 
 # 1. VCS (.git/config & .git/logs/HEAD) METADATA & COMMIT HISTORY PARSER
 
 def audit_vcs_metadata_exposure(db, session, project_id: int, base_url: str, log_fn) -> int:
+    if _get_go_web_suite_cache(session, project_id, base_url) is not None:
+        return 0
     hits = 0
     cfg_url = urllib.parse.urljoin(base_url, "/.git/config")
     logs_url = urllib.parse.urljoin(base_url, "/.git/logs/HEAD")
@@ -91,6 +104,8 @@ def audit_static_routing_headers(db, session, project_id: int, base_url: str, lo
                 log_fn(f"  [DIR-LISTING] {u} katalogida fayllar ro'yxati ochiq ({len(files_listed)} ta fayl)!")
         except Exception:
             pass
+    if _get_go_web_suite_cache(session, project_id, base_url) is not None:
+        return issues
     try:
         from core.native_bridge import fast_go_audit_http_framing
         r_root = session.get(base_url, timeout=4.5, verify=False, allow_redirects=False)
@@ -207,6 +222,8 @@ def analyze_postmessage_handlers(db, session, project_id: int, base_url: str, js
 # 5. WEB CACHE POLICY, VARY HEADER & STATIC-EXTENSION CACHE AUDITOR
 
 def audit_cache_policy_and_headers(db, session, project_id: int, base_url: str, log_fn) -> int:
+    if _get_go_web_suite_cache(session, project_id, base_url) is not None:
+        return 0
     issues = 0
     try:
         r = session.get(base_url, timeout=5, verify=False)
@@ -267,6 +284,12 @@ def audit_cache_policy_and_headers(db, session, project_id: int, base_url: str, 
 def validate_spf_dmarc_recursive(db, project_id: int, apex_domain: str, log_fn, session=None) -> dict[str, Any]:
     if session is not None and getattr(session, "proxies", None):
         return {"spf_lookups": 0, "issues": []}
+    cached_apex = _get_go_web_suite_cache(session, project_id, f"apex:{str(apex_domain or '').lower()}")
+    if cached_apex is not None:
+        return {
+            "spf_lookups": int(cached_apex.get("spf_lookups") or 0),
+            "issues": [str(x) for x in (cached_apex.get("spf_issues") or [])],
+        }
     from core.scope_guard import ScopeGuard
     t_cls = ScopeGuard.classify_target(apex_domain)
     if t_cls.get("kind") != "domain" or bool(t_cls.get("is_private")):
@@ -556,6 +579,8 @@ def clear_project_dedup_state(project_id: int) -> None:
 
 
 def verify_archive_magic_bytes_range(db, session, project_id: int, apex_domain: str, base_url: str, log_fn) -> int:
+    if _get_go_web_suite_cache(session, project_id, base_url) is not None:
+        return 0
     parsed_b = urllib.parse.urlparse(base_url)
     host_b = (parsed_b.hostname or "").lower()
     bundle = db.get_project_bundle(project_id)
@@ -734,6 +759,8 @@ CLOUD_CNAME_SIGNATURES: tuple[tuple[str, str], ...] = (
 
 def audit_dangling_cname_and_dns_caa(db, session, project_id: int, apex_domain: str, log_fn) -> int:
     if session is not None and getattr(session, "proxies", None):
+        return 0
+    if _get_go_web_suite_cache(session, project_id, f"apex:{str(apex_domain or '').lower()}") is not None:
         return 0
     bundle = db.get_project_bundle(project_id)
     resolver = dns.resolver.Resolver()

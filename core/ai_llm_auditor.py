@@ -9,7 +9,14 @@ from pathlib import Path
 from typing import Any
 
 from core.models import walk_safe_repo_files
-from core.native_bridge import SEC_MASK_AI_LLM, fast_secret_prefilter_mask
+from core.native_bridge import (
+    SEC_MASK_AI_LLM,
+    fast_go_run_web_posture_batch,
+    fast_secret_prefilter_mask,
+    get_go_indexer_bin,
+    is_native_eligible_engine,
+    persist_go_web_posture_report,
+)
 from core.plugin_runner import QoD
 
 _AI_KEY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -152,15 +159,10 @@ def _safe_json(resp: Any) -> Any:
         return None
 
 
-def audit_ai_llm_web_surface(
-    db: Any,
-    http_engine: Any,
-    project_id: int,
+def select_ai_llm_origin_targets(
     http_services: list[dict[str, Any]],
-    log_fn: Any,
-) -> int:
-    import concurrent.futures
-
+    http_engine: Any = None,
+) -> list[tuple[str, str]]:
     seen_origins: set[str] = set()
     origin_targets: list[tuple[str, str]] = []
     for svc in (http_services or []):
@@ -175,15 +177,45 @@ def audit_ai_llm_web_surface(
         if not p.scheme or not p.netloc:
             continue
         origin = f"{p.scheme}://{p.netloc}"
-        if origin in seen_origins or http_engine.is_host_dead(origin):
+        if origin in seen_origins or (http_engine is not None and hasattr(http_engine, "is_host_dead") and http_engine.is_host_dead(origin)):
             continue
         seen_origins.add(origin)
         origin_targets.append((origin, p.netloc))
         if len(origin_targets) >= 12:
             break
+    return origin_targets
 
+
+def audit_ai_llm_web_surface(
+    db: Any,
+    http_engine: Any,
+    project_id: int,
+    http_services: list[dict[str, Any]],
+    log_fn: Any,
+) -> int:
+    import concurrent.futures
+
+    origin_targets = select_ai_llm_origin_targets(http_services, http_engine)
     if not origin_targets:
         return 0
+
+    if is_native_eligible_engine(http_engine) and get_go_indexer_bin() is not None:
+        from core.cms_enterprise_nvts import build_engine_posture_transport_ctx
+        ctx = build_engine_posture_transport_ctx(db, http_engine, project_id)
+        rep = fast_go_run_web_posture_batch(
+            {
+                **ctx,
+                "targets": [{"url": orig} for orig, _ in origin_targets],
+                "checks": ["ai_llm"],
+                "timeout_ms": 2800,
+            },
+            timeout_s=22.0,
+        )
+        if int(rep.get("abi") or 0) == 1000:
+            go_hits = persist_go_web_posture_report(db, project_id, rep)
+            if go_hits and log_fn:
+                log_fn(f"  [AI-POSTURE] {go_hits} ta ochiq AI/LLM, RAG Vector DB yoki MCP nuqtasi tasdiqlandi.")
+            return go_hits
 
     def _emit_ai(title: str, cat: str, sev: str, score: float, vec: str, cwe: str, owasp: str, asset: str, ev: str, rc: str, rem: str) -> int:
         db.upsert_finding(project_id, "SPECTRE-AI-Security", title, cat, sev, score, vec, cwe, owasp, asset, ev, rc, rem, confidence=QoD.ACTIVE_VERIFIED)

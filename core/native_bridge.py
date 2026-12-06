@@ -169,7 +169,7 @@ def is_native_eligible_session(session: object) -> bool:
         "request", "get", "post", "put", "delete", "head",
         "options", "patch", "send", "prepare_request", "merge_environment_settings",
     ):
-        if m_name in inst_dict:
+        if m_name in inst_dict and not getattr(inst_dict[m_name], "_spectre_unpatched", False):
             return False
         cls_fn = getattr(requests.Session, m_name, None)
         if cls_fn is None or hasattr(cls_fn, "_mock_name") or not str(getattr(cls_fn, "__module__", "")).startswith("requests."):
@@ -1559,6 +1559,64 @@ def fast_go_recon_dns(req_payload: dict, timeout_s: float = 35.0) -> dict:
 def fast_go_crawl_bfs(req_payload: dict, timeout_s: float = 26.0) -> dict:
     res = _call_go_json_mode("-crawl-bfs", req_payload, timeout_s=timeout_s)
     return res if isinstance(res, dict) else {}
+
+
+def fast_go_run_web_posture_batch(payload: dict, timeout_s: float = 28.0) -> dict:
+    res = _call_go_json_mode("-run-web-posture-batch", payload, timeout_s=timeout_s)
+    return res if isinstance(res, dict) else {}
+
+
+def persist_go_web_posture_report(db: object, project_id: int, report: dict) -> int:
+    if not isinstance(report, dict) or db is None:
+        return 0
+    from core.plugin_runner import QoD
+    host_res = report.get("host_results")
+    if isinstance(host_res, dict) and hasattr(db, "merge_http_tech_stack"):
+        for h_url, h_obj in host_res.items():
+            if isinstance(h_obj, dict):
+                techs = [str(t) for t in (h_obj.get("tech_additions") or []) if t]
+                if techs:
+                    db.merge_http_tech_stack(project_id, str(h_url), techs)
+    if hasattr(db, "log_task"):
+        for t_lg in (report.get("task_logs") or []):
+            if isinstance(t_lg, dict) and t_lg.get("tool"):
+                db.log_task(
+                    project_id,
+                    str(t_lg.get("agent") or "SPECTRE-Intel"),
+                    str(t_lg["tool"]),
+                    str(t_lg.get("status") or "COMPLETED"),
+                    str(t_lg.get("command") or ""),
+                    str(t_lg.get("summary") or ""),
+                )
+    written = 0
+    if hasattr(db, "upsert_finding"):
+        for f in (report.get("findings") or []):
+            if not isinstance(f, dict) or not f.get("title"):
+                continue
+            qod_n = int(f.get("qod") or 95)
+            conf_s = (
+                QoD.ACTIVE_VERIFIED
+                if qod_n >= 95
+                else (QoD.PROTOCOL_VERIFIED if qod_n >= 90 else QoD.HEADER_CONFIG)
+            )
+            db.upsert_finding(
+                project_id,
+                str(f.get("agent") or "SPECTRE-Web"),
+                str(f["title"]),
+                str(f.get("category") or "Security Misconfiguration"),
+                str(f.get("severity") or "Medium"),
+                float(f.get("cvss") or 5.3),
+                str(f.get("vector") or "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"),
+                str(f.get("cwe") or "CWE-200"),
+                str(f.get("owasp") or "A05:2021 - Security Misconfiguration"),
+                str(f.get("asset") or ""),
+                str(f.get("evidence") or ""),
+                str(f.get("description") or ""),
+                str(f.get("remediation") or ""),
+                confidence=conf_s,
+            )
+            written += 1
+    return written
 
 
 def fast_soft200_is_clone(

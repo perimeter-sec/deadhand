@@ -13,13 +13,26 @@ import threading
 import urllib.parse
 from typing import Any
 from core.http_engine import fetch_cached_text
+from core.native_bridge import is_native_eligible_session
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
+
+
+def _get_go_web_suite_cache(session: Any, project_id: int, base_url: str) -> dict[str, Any] | None:
+    if session is None or not is_native_eligible_session(session):
+        return None
+    cache = getattr(session, "_web_posture_cache", None)
+    if not isinstance(cache, dict):
+        return None
+    hit = cache.get((int(project_id), str(base_url or "").rstrip("/")))
+    return hit if isinstance(hit, dict) else None
 
 
 # 1. KEYCLOAK / OIDC IAM REALM & DISCOVERY MAPPER
 
 def map_iam_and_keycloak_realms(db, session, project_id: int, base_url: str, log_fn) -> int:
+    go_hd = _get_go_web_suite_cache(session, project_id, base_url)
+    go_oidc_map = (go_hd.get("oidc_configs") or {}) if isinstance(go_hd, dict) else None
     bundle = db.get_project_bundle(project_id)
     realm_candidates: set[tuple[str, str]] = set()
     realm_re = re.compile(r"(https?://[^/]+(?:/auth)?/realms/([a-zA-Z0-9_\-]+))")
@@ -37,14 +50,29 @@ def map_iam_and_keycloak_realms(db, session, project_id: int, base_url: str, log
     for r_name in ("master", "smart-realm", "main", "public"):
         if any(k in base_url for k in ("id.", "sso.", "auth.", "keycloak.")):
             realm_candidates.add((urllib.parse.urljoin(base_url, f"/realms/{r_name}"), r_name))
+    if isinstance(go_oidc_map, dict):
+        for ou_k in go_oidc_map:
+            m_o = realm_re.search(str(ou_k))
+            if m_o:
+                realm_candidates.add((m_o.group(1), m_o.group(2)))
+            else:
+                realm_candidates.add((base_url.rstrip("/"), "default"))
 
     mapped = 0
     for realm_url, realm_name in sorted(realm_candidates)[:6]:
         oidc_url = f"{realm_url.rstrip('/')}/.well-known/openid-configuration"
         try:
-            r = session.get(oidc_url, timeout=5, verify=False)
-            if r.status_code == 200 and '"issuer"' in r.text:
-                data = r.json()
+            raw_oidc_txt = ""
+            if isinstance(go_oidc_map, dict):
+                raw_oidc_txt = str(go_oidc_map.get(oidc_url) or "")
+                if not raw_oidc_txt:
+                    continue
+            else:
+                r = session.get(oidc_url, timeout=5, verify=False)
+                if r.status_code == 200 and '"issuer"' in r.text:
+                    raw_oidc_txt = r.text
+            if raw_oidc_txt and '"issuer"' in raw_oidc_txt:
+                data = json.loads(raw_oidc_txt)
                 grants = data.get("grant_types_supported", [])
                 for k in ("authorization_endpoint", "token_endpoint", "userinfo_endpoint", "end_session_endpoint", "jwks_uri", "registration_endpoint"):
                     ep_val = str(data.get(k) or "").strip()
@@ -56,7 +84,7 @@ def map_iam_and_keycloak_realms(db, session, project_id: int, base_url: str, log
                 pkce_methods = data.get("code_challenge_methods_supported") or []
                 missing_pkce = ("authorization_code" in grants) and ("S256" not in pkce_methods)
                 from core.native_bridge import fast_rust_audit_jwt_and_oidc
-                rs_oidc = fast_rust_audit_jwt_and_oidc([{"kind": "OIDC", "asset": oidc_url, "value": r.text}])
+                rs_oidc = fast_rust_audit_jwt_and_oidc([{"kind": "OIDC", "asset": oidc_url, "value": raw_oidc_txt}])
                 cleartext_hits = [h for h in rs_oidc if h.get("rule") == "OIDC_CLEARTEXT_ENDPOINT"]
                 has_cleartext_oidc = bool(cleartext_hits)
                 if has_reg or has_direct_grant or missing_pkce or has_cleartext_oidc:
@@ -178,13 +206,24 @@ def resolve_openapi_schema_refs(db, session, project_id: int, base_url: str, log
             props.extend(_extract_schema_props(spec, schema_obj["items"], depth + 1))
         return sorted(set(props))
 
-    for dp in doc_paths:
-        u = urllib.parse.urljoin(base_url, dp)
+    go_hd = _get_go_web_suite_cache(session, project_id, base_url)
+    prefetched_specs: dict[str, str] | None = (go_hd.get("openapi_specs") or {}) if isinstance(go_hd, dict) else None
+    if prefetched_specs is not None and not prefetched_specs:
+        return 0
+    cand_urls = list(prefetched_specs.keys()) if prefetched_specs is not None else [urllib.parse.urljoin(base_url, dp) for dp in doc_paths]
+
+    for u in cand_urls:
         try:
-            r = session.get(u, timeout=6, verify=False)
-            if r.status_code != 200 or not r.text.lstrip().startswith("{"):
-                continue
-            spec = r.json()
+            if prefetched_specs is not None:
+                raw_spec_txt = str(prefetched_specs.get(u) or "")
+                if not raw_spec_txt.lstrip().startswith("{"):
+                    continue
+                spec = json.loads(raw_spec_txt)
+            else:
+                r = session.get(u, timeout=6, verify=False)
+                if r.status_code != 200 or not r.text.lstrip().startswith("{"):
+                    continue
+                spec = r.json()
             paths = spec.get("paths") or {}
             if not isinstance(paths, dict) or not paths:
                 continue
@@ -482,6 +521,21 @@ def fingerprint_load_balancer_and_etag(db, session, project_id: int, base_url: s
 # 7. CORS PREFLIGHT (OPTIONS) ALLOWED-METHODS & CUSTOM-HEADERS HARVESTER
 
 def harvest_cors_preflight_capabilities(db, session, project_id: int, base_url: str, log_fn) -> dict[str, list[str]]:
+    go_hd = _get_go_web_suite_cache(session, project_id, base_url)
+    if isinstance(go_hd, dict):
+        ch_list = sorted({str(x) for x in (go_hd.get("preflight_headers") or []) if x})
+        m_list = sorted({str(x) for x in (go_hd.get("preflight_methods") or []) if x})
+        if ch_list:
+            db.log_task(
+                project_id,
+                "SPECTRE-Intel",
+                "cors_preflight_headers",
+                "COMPLETED",
+                base_url,
+                f"Custom Allowed Headers ({len(ch_list)}): {', '.join(ch_list[:12])} | Methods: {', '.join(m_list)}",
+            )
+            log_fn(f"  [PREFLIGHT-HEADERS] {base_url} -> Custom Headers: {', '.join(ch_list[:8])}")
+        return {"custom_headers": ch_list, "methods": m_list}
     custom_headers: set[str] = set()
     allowed_methods: set[str] = set()
     standard_hdrs = {
@@ -581,6 +635,8 @@ def audit_jwt_header_posture(token: str, asset_url: str = "") -> list[tuple[str,
 
 
 def audit_graphql_batching_and_suggestions(db, session, project_id: int, base_url: str, log_fn) -> int:
+    if _get_go_web_suite_cache(session, project_id, base_url) is not None:
+        return 0
     from core.plugin_runner import QoD
     hits = 0
     existing_cwe770 = {

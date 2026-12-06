@@ -15,7 +15,13 @@ import re
 import urllib.parse
 from typing import Any
 
-from core.native_bridge import fast_structural_hash
+from core.native_bridge import (
+    fast_go_run_web_posture_batch,
+    fast_structural_hash,
+    get_go_indexer_bin,
+    is_native_eligible_engine,
+    persist_go_web_posture_report,
+)
 from core.plugin_runner import QoD
 
 
@@ -293,14 +299,11 @@ def _audit_enterprise_panels(
     return hits
 
 
-def run_cms_and_enterprise_nvts(
-    db: Any,
-    http_engine: Any,
-    project_id: int,
+def select_cms_nvt_candidates(
     http_services: list[dict[str, Any]],
-    log_fn: Any,
-) -> int:
-    candidates: list[tuple[str, str]] = []
+    http_engine: Any = None,
+) -> list[tuple[str, str, dict[str, Any]]]:
+    candidates: list[tuple[str, str, dict[str, Any]]] = []
     seen_tpl: set[tuple[str, str, int]] = set()
     for svc in (http_services or []):
         sc = int(svc.get("status_code") or 0)
@@ -319,18 +322,101 @@ def run_cms_and_enterprise_nvts(
         ):
             continue
         url = str(svc.get("url") or "").rstrip("/")
-        if not url or http_engine.is_host_dead(url):
+        if not url or (http_engine is not None and hasattr(http_engine, "is_host_dead") and http_engine.is_host_dead(url)):
             continue
         tpl = (str(svc.get("server") or ""), title_s[:50], clen // 2048)
         if tpl in seen_tpl and len(candidates) >= 1:
             continue
         seen_tpl.add(tpl)
         t_blob = f"{title_s} {svc.get('server', '')} {svc.get('tech_stack', '')}".lower()
-        candidates.append((url, t_blob))
+        candidates.append((url, t_blob, svc))
+    return candidates
 
-    if not candidates:
+
+def build_engine_posture_transport_ctx(db: Any, http_engine: Any, project_id: int) -> dict[str, Any]:
+    sess = getattr(http_engine, "session", None)
+    px_map = getattr(sess, "proxies", None) or {}
+    proxy_url = str(px_map.get("https") or px_map.get("http") or "").strip() if isinstance(px_map, dict) else ""
+    auth_hdrs: dict[str, str] = {}
+    for hk, hv in (getattr(sess, "headers", None) or {}).items():
+        if str(hk).lower() in ("authorization", "cookie", "x-api-key") and hv:
+            auth_hdrs[str(hk)] = str(hv)
+    jar = getattr(sess, "cookies", None)
+    if jar and "Cookie" not in auth_hdrs and "cookie" not in auth_hdrs:
+        try:
+            pairs = [f"{c.name}={c.value}" for c in jar if getattr(c, "name", None)]
+            if pairs:
+                auth_hdrs["Cookie"] = "; ".join(pairs[:25])
+        except Exception:
+            pass
+    scope_obj = getattr(http_engine, "scope", None)
+    in_scope_hosts: list[str] = []
+    out_of_scope: list[str] = []
+    if scope_obj is not None:
+        in_scope_hosts = [str(s).lstrip("*.") for s in (getattr(scope_obj, "in_scope", None) or []) if s]
+        out_of_scope = [str(s).lstrip("*.") for s in (getattr(scope_obj, "out_of_scope", None) or []) if s]
+
+    existing_confirmed: list[str] = []
+    vhost_ip_map: dict[str, str] = {}
+    if db is not None and hasattr(db, "get_project_bundle"):
+        try:
+            bnd = db.get_project_bundle(project_id)
+            for ex_f in bnd.get("findings", []):
+                if "[CONFIRMED]" in str(ex_f.get("title") or ""):
+                    ex_u = str(ex_f.get("asset") or "").split("?", 1)[0].rstrip("/").lower()
+                    if ex_u:
+                        existing_confirmed.append(ex_u)
+            for d_row in bnd.get("domains", []):
+                dn = str(d_row.get("domain") or "").strip().lower()
+                dip = str(d_row.get("ip") or "").strip()
+                if dn and dip:
+                    vhost_ip_map[dn] = dip
+        except Exception:
+            pass
+    return {
+        "existing_confirmed": sorted(set(existing_confirmed)),
+        "vhost_ip_map": vhost_ip_map,
+        "auth_headers": auth_hdrs,
+        "proxy_url": proxy_url,
+        "in_scope_hosts": in_scope_hosts[:60],
+        "out_of_scope": out_of_scope[:60],
+    }
+
+
+def run_cms_and_enterprise_nvts(
+    db: Any,
+    http_engine: Any,
+    project_id: int,
+    http_services: list[dict[str, Any]],
+    log_fn: Any,
+) -> int:
+    cand_full = select_cms_nvt_candidates(http_services, http_engine)
+    if not cand_full:
         return 0
 
+    if is_native_eligible_engine(http_engine) and get_go_indexer_bin() is not None:
+        ctx = build_engine_posture_transport_ctx(db, http_engine, project_id)
+        go_targets = [
+            {
+                "url": u,
+                "title": str(svc.get("title") or ""),
+                "server": str(svc.get("server") or ""),
+                "tech_stack": str(svc.get("tech_stack") or ""),
+                "status_code": int(svc.get("status_code") or 200),
+            }
+            for u, _, svc in cand_full[:10]
+        ]
+        rep = fast_go_run_web_posture_batch(
+            {**ctx, "targets": go_targets, "checks": ["cms"], "timeout_ms": 2800},
+            timeout_s=24.0,
+        )
+        if int(rep.get("abi") or 0) == 1000:
+            total_go = persist_go_web_posture_report(db, project_id, rep)
+            if total_go and log_fn:
+                log_fn(f"  [CMS/ENTERPRISE-NVT] Kalibratsiyalangan dasturiy tekshiruv: {total_go} ta tasdiqlangan holat topildi.")
+            return total_go
+
+    candidates = [(u, tb) for u, tb, _ in cand_full]
     existing_confirmed: set[str] = set()
     if hasattr(db, "get_project_bundle"):
         try:
