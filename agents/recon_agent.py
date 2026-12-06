@@ -1058,6 +1058,16 @@ class ReconSuperAgent:
         if not html_body:
             return same_host_links
         surf = fast_rust_extract_html_surface(html_body)
+        html_tech_adds: list[str] = []
+        gen_full_s = str(surf.get("generator_full") or "").strip()
+        if gen_full_s:
+            html_tech_adds.append(gen_full_s)
+        for dtv in surf.get("dom_tech_versions") or []:
+            dtv_s = str(dtv or "").strip()
+            if dtv_s and dtv_s not in html_tech_adds:
+                html_tech_adds.append(dtv_s)
+        if html_tech_adds and hasattr(self.db, "merge_http_tech_stack"):
+            self.db.merge_http_tech_stack(project_id, page_url, html_tech_adds)
         parsed_page = urllib.parse.urlparse(page_url)
         page_host = (parsed_page.hostname or "").lower()
         page_port = parsed_page.port

@@ -513,6 +513,175 @@ fn finalize_form(mut f: FormItem) -> FormItem {
     f
 }
 
+fn sanitize_meta_text(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut prev_ws = true;
+    let mut count = 0usize;
+    for ch in raw.trim().chars() {
+        if (ch as u32) < 0x20 || ch == '<' || ch == '>' {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !prev_ws && count < max_chars {
+                out.push(' ');
+                count += 1;
+                prev_ws = true;
+            }
+            continue;
+        }
+        if count >= max_chars {
+            break;
+        }
+        out.push(ch);
+        count += 1;
+        prev_ws = false;
+    }
+    out.trim().to_string()
+}
+
+fn find_ascii_ci_from(hay: &[u8], needle: &[u8], start: usize) -> Option<usize> {
+    if needle.is_empty() || start + needle.len() > hay.len() {
+        return None;
+    }
+    let sub = &hay[start..];
+    for off in 0..=(sub.len() - needle.len()) {
+        if eq_ascii_ci(&sub[off..off + needle.len()], needle) {
+            return Some(start + off);
+        }
+    }
+    None
+}
+
+fn parse_dom_semver_digits(
+    hay: &[u8],
+    mut idx: usize,
+    require_patch: bool,
+    allow_jenkins_weekly: bool,
+) -> Option<String> {
+    while idx < hay.len() && (hay[idx].is_ascii_whitespace() || matches!(hay[idx], b'"' | b'\'' | b'=' | b':')) {
+        idx += 1;
+    }
+    if idx < hay.len() && (hay[idx] == b'v' || hay[idx] == b'V') {
+        idx += 1;
+    }
+    let v_start = idx;
+    let s1 = idx;
+    while idx < hay.len() && hay[idx].is_ascii_digit() && idx - s1 <= 4 {
+        idx += 1;
+    }
+    if idx == s1 || idx - s1 > 4 || idx >= hay.len() || hay[idx] != b'.' {
+        return None;
+    }
+    idx += 1;
+    let s2 = idx;
+    while idx < hay.len() && hay[idx].is_ascii_digit() && idx - s2 <= 4 {
+        idx += 1;
+    }
+    let min_digits = idx - s2;
+    if min_digits == 0 || min_digits > 4 {
+        return None;
+    }
+    let mut has_patch = false;
+    if idx + 1 < hay.len() && hay[idx] == b'.' && hay[idx + 1].is_ascii_digit() {
+        idx += 1;
+        let s3 = idx;
+        while idx < hay.len() && hay[idx].is_ascii_digit() && idx - s3 <= 4 {
+            idx += 1;
+        }
+        if idx == s3 || idx - s3 > 4 {
+            return None;
+        }
+        has_patch = true;
+    }
+    if idx < hay.len() && (hay[idx] == b'.' || hay[idx].is_ascii_digit()) {
+        return None;
+    }
+    if require_patch && !has_patch && !(allow_jenkins_weekly && min_digits >= 3) {
+        return None;
+    }
+    std::str::from_utf8(&hay[v_start..idx]).ok().map(|s| s.to_string())
+}
+
+fn push_unique_dom_tech(out: &mut Vec<String>, val: String) {
+    if !val.is_empty() && out.len() < 24 && !out.iter().any(|x| x == &val) {
+        out.push(val);
+    }
+}
+
+fn extract_dom_tech_versions(no_title: &[u8], ajs_ver: &str, out: &mut Vec<String>) {
+    if !ajs_ver.is_empty() {
+        let lbl = if contains_ascii_ci(no_title, b"jira") { "Jira" } else { "Confluence" };
+        push_unique_dom_tech(out, format!("{}/{}", lbl, ajs_ver));
+    }
+    let mut pos = 0usize;
+    while let Some(hit) = find_ascii_ci_from(no_title, b"grafanabootdata", pos) {
+        let win_end = (hit + 1600).min(no_title.len());
+        let win = &no_title[hit..win_end];
+        for v_kw in [&b"\"version\""[..], &b"'version'"[..]] {
+            if let Some(vp) = find_ascii_ci_from(win, v_kw, 0) {
+                if let Some(v) = parse_dom_semver_digits(win, vp + v_kw.len(), true, false) {
+                    push_unique_dom_tech(out, format!("Grafana/{}", v));
+                    break;
+                }
+            }
+        }
+        pos = hit + 15;
+    }
+    pos = 0;
+    while let Some(hit) = find_ascii_ci_from(no_title, b"gon.version", pos) {
+        if let Some(v) = parse_dom_semver_digits(no_title, hit + 11, true, false) {
+            push_unique_dom_tech(out, format!("GitLab/{}", v));
+        }
+        pos = hit + 11;
+    }
+    pos = 0;
+    while let Some(hit) = find_ascii_ci_from(no_title, b"window.gon", pos) {
+        let win_end = (hit + 600).min(no_title.len());
+        let win = &no_title[hit..win_end];
+        if let Some(vp) = find_ascii_ci_from(win, b"\"version\"", 0) {
+            if let Some(v) = parse_dom_semver_digits(win, vp + 9, true, false) {
+                push_unique_dom_tech(out, format!("GitLab/{}", v));
+            }
+        }
+        pos = hit + 10;
+    }
+    if contains_ascii_ci(no_title, b"jenkins") || contains_ascii_ci(no_title, b"hudson") {
+        pos = 0;
+        while let Some(hit) = find_ascii_ci_from(no_title, b"data-version=", pos) {
+            if let Some(v) = parse_dom_semver_digits(no_title, hit + 13, true, true) {
+                push_unique_dom_tech(out, format!("Jenkins/{}", v));
+            }
+            pos = hit + 13;
+        }
+        for j_kw in [&b"jenkins ver."[..], &b"jenkins ver "[..]] {
+            let mut jp = 0usize;
+            while let Some(hit) = find_ascii_ci_from(no_title, j_kw, jp) {
+                if let Some(v) = parse_dom_semver_digits(no_title, hit + j_kw.len(), true, true) {
+                    push_unique_dom_tech(out, format!("Jenkins/{}", v));
+                }
+                jp = hit + j_kw.len();
+            }
+        }
+    }
+    for (kw, prefix, req_patch) in [
+        (&b"roundcube webmail"[..], "Roundcube/", true),
+        (&b"zabbix "[..], "Zabbix/", true),
+        (&b"proxmox virtual environment"[..], "Proxmox VE ", false),
+        (&b"routeros "[..], "RouterOS ", false),
+    ] {
+        let mut kp = 0usize;
+        while let Some(hit) = find_ascii_ci_from(no_title, kw, kp) {
+            let left_ok = hit == 0 || !is_word_byte(no_title[hit - 1]);
+            if left_ok {
+                if let Some(v) = parse_dom_semver_digits(no_title, hit + kw.len(), req_patch, false) {
+                    push_unique_dom_tech(out, format!("{}{}", prefix, v));
+                }
+            }
+            kp = hit + kw.len();
+        }
+    }
+}
+
 pub fn extract_html_surface_json(html_s: &str) -> String {
     let mut cap_len = html_s.len().min(80_000);
     while cap_len > 0 && !html_s.is_char_boundary(cap_len) {
@@ -523,6 +692,9 @@ pub fn extract_html_surface_json(html_s: &str) -> String {
 
     let mut title = String::new();
     let mut generator = String::new();
+    let mut generator_full = String::new();
+    let mut ajs_ver = String::new();
+    let mut title_spans: Vec<(usize, usize)> = Vec::new();
     let mut norm_scripts_set: BTreeSet<String> = BTreeSet::new();
     let mut anchors: Vec<AnchorItem> = Vec::new();
     let mut preload_scripts: Vec<String> = Vec::new();
@@ -605,6 +777,9 @@ pub fn extract_html_surface_json(html_s: &str) -> String {
             b"title" => {
                 if !self_closing {
                     let (b_end, next_i) = find_rawtext_close(bytes, i, b"title", true);
+                    if b_end > i {
+                        title_spans.push((i, b_end.min(n)));
+                    }
                     if title.is_empty() && b_end >= i {
                         let decoded = decode_html_entities(&bytes[i..b_end]);
                         let trimmed = decoded.trim();
@@ -669,13 +844,22 @@ pub fn extract_html_surface_json(html_s: &str) -> String {
             }
             b"meta" => {
                 if let Some(content_val) = get_attr(&attrs, "content") {
-                    if generator.is_empty() {
-                        let m_name = get_attr(&attrs, "name").unwrap_or("");
-                        if eq_ascii_ci(m_name.trim().as_bytes(), b"generator") {
+                    let m_name = get_attr(&attrs, "name").unwrap_or("").trim();
+                    if eq_ascii_ci(m_name.as_bytes(), b"generator") {
+                        if generator.is_empty() {
                             let c_low = content_val.trim().to_lowercase();
                             if let Some(first_w) = c_low.split_whitespace().next() {
                                 generator = first_w.chars().take(24).collect::<String>();
                             }
+                        }
+                        if generator_full.is_empty() {
+                            generator_full = sanitize_meta_text(content_val, 96);
+                        }
+                    } else if ajs_ver.is_empty()
+                        && eq_ascii_ci(m_name.as_bytes(), b"ajs-version-number")
+                    {
+                        if let Some(v) = parse_dom_semver_digits(content_val.as_bytes(), 0, true, false) {
+                            ajs_ver = v;
                         }
                     }
                     if meta_refreshes.len() < 16 {
@@ -757,12 +941,25 @@ pub fn extract_html_surface_json(html_s: &str) -> String {
         }
     }
 
+    let mut no_title = bytes.to_vec();
+    for (ts, te) in title_spans {
+        for slot in &mut no_title[ts..te] {
+            *slot = b' ';
+        }
+    }
+    let mut dom_tech_versions: Vec<String> = Vec::new();
+    extract_dom_tech_versions(&no_title, &ajs_ver, &mut dom_tech_versions);
+
     let norm_scripts: Vec<String> = norm_scripts_set.into_iter().take(4).collect();
-    let mut out = String::with_capacity(512 + anchors.len() * 48 + scripts.len() * 32);
+    let mut out = String::with_capacity(560 + anchors.len() * 48 + scripts.len() * 32);
     out.push_str("{\"title\":");
     push_json_str(&mut out, &title);
     out.push_str(",\"generator\":");
     push_json_str(&mut out, &generator);
+    out.push_str(",\"generator_full\":");
+    push_json_str(&mut out, &generator_full);
+    out.push_str(",\"dom_tech_versions\":");
+    push_json_str_array(&mut out, &dom_tech_versions);
     out.push_str(",\"norm_scripts\":");
     push_json_str_array(&mut out, &norm_scripts);
     out.push_str(",\"anchors\":[");

@@ -402,6 +402,11 @@ class VulnAssessmentSuperAgent:
                 hdrs_l.get("x-powered-by", ""),
                 hdrs_l.get("x-generator", ""),
                 hdrs_l.get("x-aspnet-version", ""),
+                f"Jenkins/{hdrs_l['x-jenkins']}" if hdrs_l.get("x-jenkins") else "",
+                f"Gitea/{hdrs_l['x-gitea-version']}" if hdrs_l.get("x-gitea-version") else "",
+                f"InfluxDB/{hdrs_l['x-influxdb-version']}" if hdrs_l.get("x-influxdb-version") else "",
+                f"SonarQube/{hdrs_l['x-sonarqube-version']}" if hdrs_l.get("x-sonarqube-version") else "",
+                f"Plesk/{hdrs_l['x-plesk-version']}" if hdrs_l.get("x-plesk-version") else "",
                 hdrs_l.get("via", ""),
                 *[str(t) for t in json.loads(svc.get("tech_stack") or "[]")],
             ]

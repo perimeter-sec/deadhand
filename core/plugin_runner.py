@@ -136,9 +136,11 @@ class ScanContextKB:
                 self.add_fact("Services/www", str(svc["url"]).strip())
             if svc.get("server"):
                 self.add_fact("Tech/detected", str(svc["server"]).strip())
+                self.add_fact("tech/stack", str(svc["server"]).strip())
             for t_item in json.loads(svc.get("tech_stack") or "[]"):
                 if t_item:
                     self.add_fact("Tech/detected", str(t_item))
+                    self.add_fact("tech/stack", str(t_item))
         for ep in bundle.get("endpoints", []):
             u = str(ep.get("url") or "").strip()
             if not u:

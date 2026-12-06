@@ -151,6 +151,14 @@ var (
 	reReconPrivIPGo     = regexp.MustCompile(
 		`\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b`,
 	)
+	reReconTitleBlockGo  = regexp.MustCompile(`(?is)<title\b[^>]*>.*?</title>`)
+	reReconMetaGen1Go    = regexp.MustCompile(`(?is)<meta\b[^>]*name=["']?generator["']?[^>]*content=["']([^"'<>]{2,96})["']`)
+	reReconMetaGen2Go    = regexp.MustCompile(`(?is)<meta\b[^>]*content=["']([^"'<>]{2,96})["'][^>]*name=["']?generator["']?`)
+	reReconJsonVerGo     = regexp.MustCompile(`(?i)["']version["']\s*:\s*["']v?(\d+\.\d+\.\d+)["']`)
+	reReconGitlabGonGo   = regexp.MustCompile(`(?i)gon\.version\s*=\s*["']v?(\d+\.\d+\.\d+)["']`)
+	reReconJenkinsDomGo  = regexp.MustCompile(`(?is)(?:data-version=["']v?(\d+\.\d+(?:\.\d+)?)["']|jenkins\s+ver\.?\s+v?(\d+\.\d+(?:\.\d+)?))`)
+	reReconAjsVerGo      = regexp.MustCompile(`(?is)<meta\b[^>]*name=["']?ajs-version-number["']?[^>]*content=["']v?(\d+\.\d+\.\d+)["']`)
+	reReconHdrVerGo      = regexp.MustCompile(`(?i)\bv?(\d+\.\d+(?:\.\d+)?(?:[-+~][a-z0-9._]+)?)\b`)
 )
 
 const defaultReconChromeUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -905,11 +913,16 @@ func probeSingleCandidateReconGo(
 	}
 	addTech(server)
 	addTech(powered)
-	techLim := len(bodyBytes)
+	domLim := len(bodyBytes)
+	if domLim > 80000 {
+		domLim = 80000
+	}
+	noTitleBytes := reReconTitleBlockGo.ReplaceAll(bodyBytes[:domLim], []byte(" "))
+	techLim := len(noTitleBytes)
 	if techLim > 40000 {
 		techLim = 40000
 	}
-	bodyLow := strings.ToLower(string(bodyBytes[:techLim]))
+	bodyLow := strings.ToLower(string(noTitleBytes[:techLim]))
 	for _, pair := range [][2]string{
 		{"wp-content", "WordPress"},
 		{"laravel", "Laravel"},
@@ -981,6 +994,7 @@ func probeSingleCandidateReconGo(
 		}
 		return false
 	}
+	extractEnterpriseHeaderCookieTechGo(headersLow, ckNamesLow, hasCookiePrefix, noTitleBytes, addTech)
 
 	tLow := strings.ToLower(title)
 	serverLow := strings.ToLower(server)
@@ -1439,4 +1453,176 @@ func RunReconJsFetchBatchFromFileGo(jsonPath string) (*ReconJsFetchBatchReportGo
 		return nil, err
 	}
 	return RunReconJsFetchBatchGo(&req)
+}
+
+func sanitizeMetaTextReconGo(raw string, maxRunes int) string {
+	var b strings.Builder
+	prevWS := true
+	count := 0
+	for _, r := range strings.TrimSpace(raw) {
+		if r < 0x20 || r == '<' || r == '>' {
+			continue
+		}
+		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			if !prevWS && count < maxRunes {
+				b.WriteByte(' ')
+				count++
+				prevWS = true
+			}
+			continue
+		}
+		if count >= maxRunes {
+			break
+		}
+		b.WriteRune(r)
+		count++
+		prevWS = false
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func extractEnterpriseHeaderCookieTechGo(
+	headersLow map[string]string,
+	ckNamesLow map[string]bool,
+	hasCookiePrefix func(...string) bool,
+	noTitleBody []byte,
+	addTech func(string),
+) {
+	for _, vp := range [][2]string{
+		{"x-jenkins", "Jenkins"},
+		{"x-gitea-version", "Gitea"},
+		{"x-gogs-version", "Gogs"},
+		{"x-influxdb-version", "InfluxDB"},
+		{"x-aspnet-version", "ASP.NET"},
+		{"x-aspnetmvc-version", "ASP.NET-MVC"},
+		{"x-plesk-version", "Plesk"},
+		{"x-sonarqube-version", "SonarQube"},
+		{"x-strapi-version", "Strapi"},
+		{"x-umbraco-version", "Umbraco"},
+	} {
+		if hv := strings.TrimSpace(headersLow[vp[0]]); hv != "" {
+			if m := reReconHdrVerGo.FindStringSubmatch(hv); len(m) >= 2 && m[1] != "" {
+				addTech(vp[1] + "/" + m[1])
+			} else {
+				addTech(vp[1])
+			}
+		}
+	}
+	if genH := sanitizeMetaTextReconGo(headersLow["x-generator"], 96); genH != "" {
+		addTech(genH)
+	}
+	if cmsH := sanitizeMetaTextReconGo(headersLow["x-powered-cms"], 80); cmsH != "" {
+		addTech(cmsH)
+	}
+	for _, hp := range [][2]string{
+		{"x-hudson", "Jenkins"},
+		{"x-drupal-cache", "Drupal"},
+		{"x-drupal-dynamic-cache", "Drupal"},
+		{"x-confluence-request-time", "Confluence"},
+		{"x-asen", "Confluence"},
+		{"x-arequestid", "Jira"},
+		{"x-ausername", "Jira"},
+		{"x-harbor-csrf-token", "Harbor"},
+		{"x-clickhouse-summary", "ClickHouse"},
+		{"x-clickhouse-query-id", "ClickHouse"},
+		{"x-varnish", "Varnish"},
+		{"x-kong-upstream-latency", "Kong"},
+		{"x-kong-proxy-latency", "Kong"},
+		{"x-envoy-upstream-service-time", "Envoy"},
+		{"x-minio-deployment-id", "MinIO"},
+		{"x-ghost-cache-status", "Ghost"},
+		{"x-nextjs-cache", "Next.js"},
+		{"x-nextjs-matched-path", "Next.js"},
+		{"x-metabase-anti-csrf-token", "Metabase"},
+		{"x-teamcity-node-id", "TeamCity"},
+		{"x-artifactory-id", "Artifactory"},
+	} {
+		if strings.TrimSpace(headersLow[hp[0]]) != "" {
+			addTech(hp[1])
+		}
+	}
+	for hk := range headersLow {
+		if strings.HasPrefix(hk, "x-keycloak-") {
+			addTech("Keycloak")
+		} else if strings.HasPrefix(hk, "x-sonar-") {
+			addTech("SonarQube")
+		}
+	}
+	for _, cp := range [][2]string{
+		{"_gitlab_session", "GitLab"},
+		{"keycloak_identity", "Keycloak"},
+		{"keycloak_session", "Keycloak"},
+		{"kc_restart", "Keycloak"},
+		{"zbx_session", "Zabbix"},
+		{"zbx_sessionid", "Zabbix"},
+		{"pveauthcookie", "Proxmox"},
+		{"roundcube_sessid", "Roundcube"},
+		{"grafana_session", "Grafana"},
+		{"moodlesession", "Moodle"},
+		{"plesksessid", "Plesk"},
+		{"svpncookie", "FortiOS"},
+		{"i_like_gitea", "Gitea"},
+		{"argocd.token", "ArgoCD"},
+		{"metabase.session", "Metabase"},
+		{"metabase.device", "Metabase"},
+		{"nc_samesitecookielax", "Nextcloud"},
+		{"oc_sessionpassphrase", "Nextcloud"},
+		{"laravel_session", "Laravel"},
+		{"phpsessid", "PHP"},
+		{"jsessionid", "Java-Servlet"},
+	} {
+		if ckNamesLow[cp[0]] {
+			addTech(cp[1])
+		}
+	}
+	if hasCookiePrefix("bitrix_sm_") {
+		addTech("1C-Bitrix")
+	}
+	if len(noTitleBody) == 0 {
+		return
+	}
+	if mg := reReconMetaGen1Go.FindSubmatch(noTitleBody); len(mg) >= 2 {
+		addTech(sanitizeMetaTextReconGo(html.UnescapeString(string(mg[1])), 96))
+	} else if mg2 := reReconMetaGen2Go.FindSubmatch(noTitleBody); len(mg2) >= 2 {
+		addTech(sanitizeMetaTextReconGo(html.UnescapeString(string(mg2[1])), 96))
+	}
+	ntLow := strings.ToLower(string(noTitleBody))
+	if gIdx := strings.Index(ntLow, "grafanabootdata"); gIdx >= 0 {
+		gEnd := gIdx + 1600
+		if gEnd > len(noTitleBody) {
+			gEnd = len(noTitleBody)
+		}
+		if gb := reReconJsonVerGo.FindSubmatch(noTitleBody[gIdx:gEnd]); len(gb) >= 2 {
+			addTech("Grafana/" + string(gb[1]))
+		}
+	}
+	if gl := reReconGitlabGonGo.FindSubmatch(noTitleBody); len(gl) >= 2 {
+		addTech("GitLab/" + string(gl[1]))
+	} else if wIdx := strings.Index(ntLow, "window.gon"); wIdx >= 0 {
+		wEnd := wIdx + 600
+		if wEnd > len(noTitleBody) {
+			wEnd = len(noTitleBody)
+		}
+		if gv := reReconJsonVerGo.FindSubmatch(noTitleBody[wIdx:wEnd]); len(gv) >= 2 {
+			addTech("GitLab/" + string(gv[1]))
+		}
+	}
+	if aj := reReconAjsVerGo.FindSubmatch(noTitleBody); len(aj) >= 2 {
+		if strings.Contains(ntLow, "jira") {
+			addTech("Jira/" + string(aj[1]))
+		} else {
+			addTech("Confluence/" + string(aj[1]))
+		}
+	}
+	if strings.Contains(ntLow, "jenkins") || strings.Contains(ntLow, "hudson") {
+		if jk := reReconJenkinsDomGo.FindSubmatch(noTitleBody); len(jk) >= 3 {
+			jv := string(jk[1])
+			if jv == "" {
+				jv = string(jk[2])
+			}
+			if jv != "" {
+				addTech("Jenkins/" + jv)
+			}
+		}
+	}
 }

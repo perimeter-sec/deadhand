@@ -15,6 +15,7 @@ _SEMVER_RE = re.compile(
     r"(?i)^(?:\d+:)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:p(\d+)|([a-z]{1,3})(?![a-z0-9]))?(?:[-~](rc|alpha|beta|pre|dev)(\d*))?"
 )
 _NOISE_BRACKETS_RE = re.compile(r"(?i)\[(?:http-title|ssl-cert|http-robots\.txt|http-favicon):[^\]]*\]")
+_HTML_TITLE_TAG_RE = re.compile(r"(?is)<title\b[^>]*>.*?</title>")
 _RAW_CAT = json.loads((Path(__file__).resolve().parent.parent / "config" / "advisory_catalog.json").read_text(encoding="utf-8"))
 _PRODUCT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple((str(p), re.compile(str(pat))) for p, pat in _RAW_CAT["product_patterns"])
 _CPE_VENDOR_PRODUCT: dict[str, tuple[str, str]] = {str(k): (str(v[0]), str(v[1])) for k, v in _RAW_CAT["cpe_vendor_product"].items()}
@@ -90,7 +91,8 @@ def sanitize_banner_text(raw_text: str) -> str:
     """Strips untrusted HTML `<title>` and SSL CN NSE bracket blocks so page titles never trigger CVEs."""
     if not raw_text:
         return ""
-    return _NOISE_BRACKETS_RE.sub(" ", raw_text).strip()
+    no_title = _HTML_TITLE_TAG_RE.sub(" ", raw_text)
+    return _NOISE_BRACKETS_RE.sub(" ", no_title).strip()
 
 
 def _extract_with_local_context(raw_text: str) -> list[tuple[str, str, str]]:
@@ -168,15 +170,23 @@ def match_version_advisories(raw_text: str, host_os_hint: str = "") -> list[dict
         return []
 
     os_family = _infer_os_family_from_hint(host_os_hint)
-    by_product: dict[str, list[tuple[str, str, dict[str, Any]]]] = {}
+    by_product: dict[str, list[tuple[str, str, dict[str, Any], bool]]] = {}
+    try:
+        from core.threat_intel_pack import query_offline_cpe_advisories
+    except Exception:
+        query_offline_cpe_advisories = None
+
     for prod, ver, local_win in extracted:
         if os_family == "linux" and prod in _WINDOWS_ONLY_PRODUCTS:
             continue
         if os_family == "windows" and prod in _LINUX_ONLY_PRODUCTS:
             continue
+        minor_only_srv = prod in ("apache", "nginx") and ver.count(".") < 2
         ssh_bp = is_openssh_cve_2024_6387_backported(local_win)
         for adv in CURATED_CVE_ADVISORIES:
             if adv["product"] != prod:
+                continue
+            if minor_only_srv and not str(adv.get("cve") or "").startswith("EOL-"):
                 continue
             req_os = str(adv.get("os_family") or "").lower()
             if req_os and os_family and req_os != os_family:
@@ -184,17 +194,35 @@ def match_version_advisories(raw_text: str, host_os_hint: str = "") -> list[dict
             if prod == "openssh" and adv["cve"] == "CVE-2024-6387" and ssh_bp:
                 continue
             if version_in_range(ver, adv["min"], adv["max"]):
-                by_product.setdefault(prod, []).append((ver, local_win, adv))
+                by_product.setdefault(prod, []).append((ver, local_win, adv, True))
+        if query_offline_cpe_advisories is not None and not minor_only_srv:
+            vend_s, _ = _CPE_VENDOR_PRODUCT.get(prod, (prod, prod))
+            for db_adv in query_offline_cpe_advisories(vend_s, prod, ver, banner_context=local_win, max_results=5):
+                by_product.setdefault(prod, []).append((ver, local_win, db_adv, False))
 
     matches: list[dict[str, Any]] = []
     for prod, ver_adv_list in by_product.items():
-        best_ver, best_win, best_adv = max(ver_adv_list, key=lambda x: float(x[2]["cvss"]))
+        best_ver, best_win, best_adv, _ = max(ver_adv_list, key=lambda x: (float(x[2]["cvss"]), 1 if x[3] else 0))
         best = dict(best_adv)
-        all_cves = list(dict.fromkeys(a["cve"] for v, _, a in ver_adv_list if v == best_ver))
+        all_cves: list[str] = []
+        covered_tokens: set[str] = set()
+        same_ver_items = sorted(
+            [it for it in ver_adv_list if it[0] == best_ver],
+            key=lambda x: (1 if x[3] else 0, float(x[2]["cvss"])),
+            reverse=True,
+        )
+        for _, _, a, _ in same_ver_items:
+            raw_c = str(a.get("cve") or "").strip()
+            toks = [t.strip().upper() for t in re.split(r"[/,]+", raw_c) if t.strip()]
+            if not toks or all(t in covered_tokens for t in toks):
+                continue
+            if len(all_cves) < 5:
+                all_cves.append(raw_c)
+                covered_tokens.update(toks)
         best["cve"] = ", ".join(all_cves)
         best["detected_version"] = best_ver
         best["cpe23"] = build_cpe23(prod, best_ver)
-        for cid in all_cves:
+        for cid in list(covered_tokens):
             rs_meta = fast_rust_lookup_cve(cid)
             if rs_meta and rs_meta.get("is_kev"):
                 best["is_kev"] = True
@@ -215,7 +243,7 @@ def match_version_advisories(raw_text: str, host_os_hint: str = "") -> list[dict
             and not ssh_bp_best
             and (_UBUNTU_2404_SSH_RE.search(best_win) or _UBUNTU_2204_SSH_RE.search(best_win) or _DEBIAN_12_SSH_RE.search(best_win))
         )
-        is_pure_eol = all(c.startswith("EOL-") for c in all_cves)
+        is_pure_eol = bool(covered_tokens) and all(c.startswith("EOL-") for c in covered_tokens)
         best["distro_backport_likely"] = bool(
             local_distro
             and not is_pure_eol
@@ -223,6 +251,7 @@ def match_version_advisories(raw_text: str, host_os_hint: str = "") -> list[dict
             and prod in (
                 "apache", "nginx", "openssh", "php", "openssl", "postfix", "exim",
                 "postgresql", "mariadb", "mysql", "redis", "memcached", "proftpd", "vsftpd", "dovecot",
+                "bind", "squid", "varnish", "haproxy", "lighttpd", "tomcat", "roundcube", "zabbix",
             )
             and "2.4.49" not in best_ver
             and "2.4.50" not in best_ver

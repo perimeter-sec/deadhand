@@ -4152,6 +4152,162 @@ def test_op202_stateful_multistep_yaml_nvt_v2_and_kev_version_extractors() -> No
         srv_safe.server_close()
 
 
+def test_op203_six_signal_cpe_consolidator_and_314k_intel_btree() -> None:
+    import http.server
+    import json
+    import threading
+    from agents.active_web_auditor import _persist_favicon_observation
+    from agents.recon_agent import ReconSuperAgent
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+    from core.native_bridge import (
+        fast_go_probe_http_batch,
+        fast_rust_extract_html_surface,
+        persist_go_web_posture_report,
+    )
+    from core.plugin_runner import ScanContextKB
+    from core.sca_engine import extract_js_bundle_libraries, match_dependencies_advisories
+    from core.threat_intel_pack import query_offline_cpe_advisories
+
+    # 1. Signal 1 & Zero-FP <title> Guard + Major-Only Trap Guard
+    wp_html = (
+        '<html><head><title>WordPress 4.0 Vulnerability Blog</title>'
+        '<meta name="generator" content="WordPress 6.4.1">'
+        '<meta name="ajs-version-number" content="8.5.1"></head>'
+        '<body><h1>Security Research</h1></body></html>'
+    )
+    surf_wp = fast_rust_extract_html_surface(wp_html)
+    assert surf_wp["generator"] == "wordpress", surf_wp
+    assert surf_wp["generator_full"] == "WordPress 6.4.1", surf_wp
+    assert "Confluence/8.5.1" in surf_wp["dom_tech_versions"], surf_wp
+
+    title_only_html = (
+        "<html><head><title>WordPress 4.0 Vulnerability Blog & Grafana 8.2.0 Advisory</title></head>"
+        "<body><p>Blog article text.</p></body></html>"
+    )
+    surf_decoy = fast_rust_extract_html_surface(title_only_html)
+    assert surf_decoy["generator_full"] == "" and surf_decoy["dom_tech_versions"] == [], surf_decoy
+    assert match_version_advisories("<title>WordPress 4.0 Vulnerability Blog</title>") == []
+    assert match_version_advisories("Server: Microsoft-IIS/10.0\nServer: Apache/2\nServer: Apache/2.4") == []
+
+    db_s1 = DatabaseManager(":memory:")
+    pid_s1 = db_s1.create_project("OP203_S1", "127.0.0.1", "127.0.0.1")
+    db_s1.upsert_http_service(pid_s1, "http://127.0.0.1:8080", 200, title="Blog", server="nginx", tech_stack=[])
+    ra_s1 = ReconSuperAgent(db_s1)
+    ra_s1._extract_html_surface(pid_s1, "http://127.0.0.1:8080/", wp_html, "127.0.0.1", ScopeGuard("127.0.0.1"), [], set())
+    st1_stack = json.loads(db_s1.get_project_bundle(pid_s1)["http_services"][0]["tech_stack"])
+    assert "WordPress 6.4.1" in st1_stack and "Confluence/8.5.1" in st1_stack, st1_stack
+    wp_adv = match_version_advisories("\n".join(st1_stack))
+    assert any(a["product"] == "wordpress" and a["detected_version"] == "6.4.1" for a in wp_adv), wp_adv
+
+    # 2. Signal 2 & Signal 3 in Go Stage 3 (X-Jenkins: 2.426.1, _gitlab_session, grafanaBootData 10.2.0)
+    class _Op203Stage3Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = (
+                b'<html><head><title>WordPress 4.0 Decoy Title</title></head>'
+                b'<body><script>window.grafanaBootData = {"settings":{"buildInfo":{"version":"10.2.0"}}};</script>'
+                b'<div>Portal Ready</div></body></html>'
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("X-Jenkins", "2.426.1")
+            self.send_header("Set-Cookie", "_gitlab_session=deadbeef12345; HttpOnly; Path=/")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, _fmt, *_args):
+            return
+
+    srv_s2 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Op203Stage3Handler)
+    th_s2 = threading.Thread(target=srv_s2.serve_forever, daemon=True)
+    th_s2.start()
+    try:
+        u_s2 = f"http://127.0.0.1:{srv_s2.server_address[1]}"
+        rep_s2 = fast_go_probe_http_batch({
+            "hosts": [{
+                "domain": "127.0.0.1",
+                "ip": "127.0.0.1",
+                "is_hv": True,
+                "candidates": [{"scheme": "http", "url": u_s2, "port": srv_s2.server_address[1], "known_live": True}],
+            }],
+            "primary_host": "127.0.0.1",
+            "in_scope_hosts": ["127.0.0.1"],
+            "concurrency": 2,
+            "timeout_ms": 3000,
+        })
+        svcs_s2 = rep_s2.get("services") or []
+        assert len(svcs_s2) == 1, rep_s2
+        ts_s2 = svcs_s2[0].get("tech_stack") or []
+        assert "Jenkins/2.426.1" in ts_s2 and "GitLab" in ts_s2 and "Grafana/10.2.0" in ts_s2, ts_s2
+        assert not any("wordpress" in str(x).lower() for x in ts_s2), ts_s2
+    finally:
+        srv_s2.shutdown()
+        srv_s2.server_close()
+
+    # 3. Signal 4: Favicon MMH3 resolution merges product into http_services.tech_stack & ScanContextKB
+    db_s4 = DatabaseManager(":memory:")
+    pid_s4 = db_s4.create_project("OP203_S4", "127.0.0.1", "127.0.0.1")
+    db_s4.upsert_http_service(pid_s4, "https://127.0.0.1:8443", 200, title="Sign In", server="nginx", tech_stack=[])
+    persist_go_web_posture_report(
+        db_s4,
+        pid_s4,
+        {"abi": 1000, "host_results": {"https://127.0.0.1:8443": {"favicon_found": True, "favicon_mmh3": 1278323681}}},
+    )
+    _persist_favicon_observation(
+        db_s4, pid_s4, "https://127.0.0.1:8443", "https://127.0.0.1:8443/favicon.ico", 81586312, [], lambda _m: None,
+    )
+    ts_s4 = json.loads(db_s4.get_project_bundle(pid_s4)["http_services"][0]["tech_stack"])
+    assert any("gitlab" in x.lower() for x in ts_s4) and any("jenkins" in x.lower() for x in ts_s4), ts_s4
+    kb_s4 = ScanContextKB(pid_s4, "127.0.0.1")
+    kb_s4.hydrate_from_bundle(db_s4.get_project_bundle(pid_s4))
+    assert kb_s4.matches_key_expr("tech/stack=gitlab") and kb_s4.matches_key_expr("tech/stack=jenkins")
+
+    # 4. Signal 5: JS bundle > 64 KB with /*! axios v1.6.1 */ at offset 40,000 -> CVE-2023-45857 (< 1.6.2)
+    pad_40k = "var a=1;\n" * 4445  # 40,005 bytes
+    tail_30k = "\nvar b=2;" * 3400  # > 30,000 bytes (total > 70 KB)
+    big_js = pad_40k[:40000] + "/*! axios v1.6.1 | (c) Matt Zabriskie */" + tail_30k
+    assert len(big_js) > 65536
+    js_libs = extract_js_bundle_libraries(big_js)
+    assert ("npm", "axios", "1.6.1") in js_libs, js_libs
+    js_adv = match_dependencies_advisories(js_libs, allow_online_osv=False)
+    assert any(h["pkg"] == "axios" and "CVE-2023-45857" in h["cves"] for h in js_adv), js_adv
+
+    # 5. Signal 6: Direct 314k intel/spectre_intel.db B-Tree query + Law 10 Distro Backport QoD: 60%
+    gf_db = query_offline_cpe_advisories("grafana", "grafana", "10.2.0")
+    assert any("CVE-2024-9264" in h["cve"] and h["qod"] == 88 for h in gf_db), gf_db
+    assert query_offline_cpe_advisories("grafana", "grafana", "99.0.0") == []
+    assert query_offline_cpe_advisories("microsoft", "internet_information_services", "10.0") == []
+    pma_db = query_offline_cpe_advisories("phpmyadmin", "phpmyadmin", "4.9.4")
+    assert any(h["cve"].startswith("CVE-") for h in pma_db), pma_db
+    assert any(h["product"] == "phpmyadmin" for h in match_version_advisories("X-Powered-By: phpMyAdmin/4.9.4"))
+    assert query_offline_cpe_advisories("phpmyadmin", "phpmyadmin", "5.2.9") == []
+
+    ap_bp = query_offline_cpe_advisories("apache", "apache", "2.4.52", banner_context="Server: Apache/2.4.52 (Ubuntu)")
+    assert ap_bp and all(
+        h["distro_backport_likely"] is True and h["qod"] == 60 and "OS Distro Backport Possible" in h["confidence"]
+        for h in ap_bp
+    ), ap_bp
+
+    db_s6 = DatabaseManager(":memory:")
+    pid_s6 = db_s6.create_project("OP203_S6", "127.0.0.1", "127.0.0.1")
+    db_s6.upsert_http_service(
+        pid_s6, "http://127.0.0.1:8088", 200, title="Default", server="Apache/2.4.52 (Ubuntu)", tech_stack=["Grafana/10.2.0"],
+    )
+    VulnAssessmentSuperAgent(db_s6)._audit_version_cve_advisories(
+        pid_s6, db_s6.get_project_bundle(pid_s6)["http_services"], [], lambda _m: None,
+    )
+    f_s6 = db_s6.get_project_bundle(pid_s6)["findings"]
+    ap_row = [f for f in f_s6 if "Apache" in f["title"]]
+    gf_row = [f for f in f_s6 if "Grafana" in f["title"]]
+    assert (
+        ap_row
+        and "QoD: 60%" in ap_row[0]["confidence"]
+        and ap_row[0]["qod_score"] == 60
+        and "OS Distro Backport Possible" in ap_row[0]["evidence"]
+    ), ap_row
+    assert gf_row and "QoD: 75%" in gf_row[0]["confidence"] and gf_row[0]["qod_score"] == 75, gf_row
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -4191,4 +4347,5 @@ if __name__ == "__main__":
     test_op200_1_adversarial_audit_wave1_remediations()
     test_op201_port_agnostic_service_tls_demux_and_web_promotion()
     test_op202_stateful_multistep_yaml_nvt_v2_and_kev_version_extractors()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_38_OF_38")
+    test_op203_six_signal_cpe_consolidator_and_314k_intel_btree()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_39_OF_39")

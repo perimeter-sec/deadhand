@@ -482,7 +482,7 @@ def run_sca_dependency_audit(
 
 
 def extract_js_bundle_libraries(js_text: str) -> list[tuple[str, str, str]]:
-    res = fast_rust_sast_polyglot("JS_BANNERS", "bundle.js", (js_text or "")[:16384])
+    res = fast_rust_sast_polyglot("JS_BANNERS", "bundle.js", (js_text or "")[:4194304])
     if not isinstance(res, list):
         return []
     return [
@@ -551,7 +551,7 @@ def run_web_and_js_sca_audit(
             if jf.is_symlink():
                 continue
             try:
-                js_deps.extend(extract_js_bundle_libraries(jf.read_text(encoding="utf-8", errors="ignore")[:16384]))
+                js_deps.extend(extract_js_bundle_libraries(jf.read_text(encoding="utf-8", errors="ignore")[:4194304]))
             except Exception:
                 pass
     sm_dir = js_cache.parent.parent / "sourcemaps" / f"project_{project_id}"

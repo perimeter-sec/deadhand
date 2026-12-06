@@ -377,17 +377,24 @@ class DatabaseManager:
             )
 
     def merge_http_tech_stack(self, project_id: int, url: str, new_techs: list[str]):
-        if not new_techs:
+        if not new_techs or not url:
             return
+        norm_u = str(url).strip()
+        alt_u = norm_u[:-1] if norm_u.endswith("/") else f"{norm_u}/"
         with self._lock, self._get_conn() as conn:
-            row = conn.execute("SELECT tech_stack FROM http_services WHERE project_id = ? AND url = ?", (project_id, url)).fetchone()
+            target_u = norm_u
+            row = conn.execute("SELECT tech_stack FROM http_services WHERE project_id = ? AND url = ?", (project_id, target_u)).fetchone()
+            if not row and alt_u != norm_u:
+                row = conn.execute("SELECT tech_stack FROM http_services WHERE project_id = ? AND url = ?", (project_id, alt_u)).fetchone()
+                if row:
+                    target_u = alt_u
             if row:
                 try:
                     cur_t = json.loads(row["tech_stack"] or "[]")
                 except Exception:
                     cur_t = []
                 merged = list(dict.fromkeys([str(x) for x in (cur_t + list(new_techs)) if x]))
-                conn.execute("UPDATE http_services SET tech_stack = ? WHERE project_id = ? AND url = ?", (json.dumps(merged), project_id, url))
+                conn.execute("UPDATE http_services SET tech_stack = ? WHERE project_id = ? AND url = ?", (json.dumps(merged), project_id, target_u))
 
     def upsert_endpoint(self, project_id: int, url: str, method: str = "GET", params: list | None = None, category: str = "general", risk_tags: list | None = None, status_code: int = 0, source: str = "crawler"):
         if not url:

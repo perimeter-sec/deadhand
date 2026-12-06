@@ -367,7 +367,7 @@ def fingerprint_technologies_offline(
         ck_blob = "; ".join(f"{k}={v}" for k, v in cookies.items())
     else:
         ck_blob = str(cookies or "")
-    body_win = (html_body or "")[:80000]
+    body_win = re.sub(r"(?is)<title\b[^>]*>.*?</title>", " ", (html_body or "")[:80000])
     combined_probe = f"{hdr_blob}\n{ck_blob}\n{body_win}"
     _ = fast_fnv1a64_ci(combined_probe[:2048])
     # Rust byte automaton fast-path for subsets covered by prefilter
@@ -951,6 +951,14 @@ def get_offline_intel_status(
 
 
 _STRICT_SCA_SEMVER_RE = re.compile(r"^v?\d+\.\d+(?:\.\d+)?(?:[-.](?:alpha|beta|rc|pre|dev)[.\-]?\d*)?$", re.I)
+_STRICT_CPE_PATCH_VER_RE = re.compile(
+    r"^(?:\d+:)?v?\d+\.\d+(?:\.\d+|p\d+)(?:[a-z]{1,2})?(?:[-.~+][a-z0-9._\-]+)?$", re.I
+)
+_GIT_PSEUDO_VER_RE = re.compile(r"(?:-\d{12,}-[0-9a-f]{7,40}$|^[0-9a-f]{7,40}$)", re.I)
+_OSS_ECOSYSTEM_VENDORS = frozenset({
+    "npm", "pypi", "go", "maven", "packagist", "rubygems", "crates.io",
+    "nuget", "pub", "hex", "linux", "wolfi", "chainguard", "github actions",
+})
 _PRERELEASE_TAG_RE = re.compile(r"(?i)[-.](?:alpha|beta|rc|pre|dev)")
 _DISTRO_VENDOR_MAP: dict[str, tuple[str, ...]] = {
     "debian:11": ("Debian:11",),
@@ -1061,6 +1069,160 @@ def query_offline_sca_advisories(
     finally:
         conn.close()
     return hits
+
+
+def _check_cpe_semver_bounds(ver_str: str, raw_min: str, raw_max: str) -> tuple[bool, str, str]:
+    from core.advisory_kb import parse_semver
+    s_min = str(raw_min or "").strip()
+    s_max = str(raw_max or "").strip()
+    if not s_max or s_max == "*" or _GIT_PSEUDO_VER_RE.search(s_max):
+        return False, "", ""
+    min_exc = False
+    if s_min.startswith(">="):
+        s_min = s_min[2:].strip()
+    elif s_min.startswith(">"):
+        min_exc = True
+        s_min = s_min[1:].strip()
+    eff_min = "0.0.0" if s_min in ("", "*", "0") else s_min
+    if _GIT_PSEUDO_VER_RE.search(eff_min):
+        return False, "", ""
+    max_inc = False
+    if s_max.startswith("<="):
+        max_inc = True
+        s_max = s_max[2:].strip()
+    elif s_max.startswith("<"):
+        s_max = s_max[1:].strip()
+    if s_min in ("", "*", "0") and _PRERELEASE_TAG_RE.search(s_max) and not _PRERELEASE_TAG_RE.search(ver_str):
+        return False, "", ""
+    cur_t = parse_semver(ver_str)
+    min_t = parse_semver(eff_min)
+    max_t = parse_semver(s_max)
+    if cur_t is None or min_t is None or max_t is None:
+        return False, "", ""
+    if (min_t > max_t) if max_inc else (min_t >= max_t):
+        return False, "", ""
+    low_ok = (cur_t > min_t) if min_exc else (cur_t >= min_t)
+    high_ok = (cur_t <= max_t) if max_inc else (cur_t < max_t)
+    return bool(low_ok and high_ok), eff_min, s_max
+
+
+def query_offline_cpe_advisories(
+    vendor: str,
+    product: str,
+    version: str,
+    db_path: Path | None = None,
+    banner_context: str = "",
+    max_results: int = 5,
+) -> list[dict[str, Any]]:
+    """Queries `intel/spectre_intel.db` B-Tree (`idx_cve_cpe23` / `idx_cve_eco_pkg_ci`) with strict SemVer & Law 10 QoD."""
+    v_str = str(version or "").strip()
+    p_raw = str(product or "").strip().lower()
+    vend_raw = str(vendor or "").strip().lower()
+    if not p_raw or not v_str or "*" in v_str or _GIT_PSEUDO_VER_RE.search(v_str):
+        return []
+    if not _STRICT_CPE_PATCH_VER_RE.match(v_str):
+        return []
+    from core.advisory_kb import (
+        _CPE_VENDOR_PRODUCT,
+        _DISTRO_MARKER_RE,
+        build_cpe23,
+        is_openssh_cve_2024_6387_backported,
+        parse_semver,
+    )
+    if parse_semver(v_str) is None:
+        return []
+    target_db = db_path or INTEL_DB_PATH
+    if not Path(target_db).is_file():
+        return []
+    cpe_vend, cpe_slug = _CPE_VENDOR_PRODUCT.get(p_raw, (vend_raw or p_raw, p_raw))
+    ctx_blob = f"{v_str} {banner_context}".strip()
+    ssh_bp = is_openssh_cve_2024_6387_backported(ctx_blob)
+    is_bp = bool(
+        _DISTRO_MARKER_RE.search(ctx_blob)
+        and "2.4.49" not in v_str
+        and "2.4.50" not in v_str
+        and "2.3.4" not in v_str
+    )
+    sql_cpe = (
+        "SELECT cve_id, vendor, product, cpe23, min_ver, max_ver, cvss, severity, cwe, is_kev, epss, summary, remediation "
+        "FROM cve_advisories WHERE cpe23 = ? AND max_ver != '*' ORDER BY is_kev DESC, cvss DESC LIMIT 120"
+    )
+    sql_vp = (
+        "SELECT cve_id, vendor, product, cpe23, min_ver, max_ver, cvss, severity, cwe, is_kev, epss, summary, remediation "
+        "FROM cve_advisories WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE AND max_ver != '*' "
+        "ORDER BY is_kev DESC, cvss DESC LIMIT 120"
+    )
+    conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
+    try:
+        conn.execute("PRAGMA cache_size = -4096")
+        conn.execute("PRAGMA temp_store = MEMORY")
+        raw_rows: list[tuple[Any, ...]] = []
+        cpe_templates: list[str] = []
+        for cv, cs in ((vend_raw, p_raw), (cpe_vend, cpe_slug)):
+            if cv and cv != "*" and cs and cs != "*":
+                tpl = f"cpe:2.3:a:{cv}:{cs}:*:*:*:*:*:*:*:*"
+                if tpl not in cpe_templates:
+                    cpe_templates.append(tpl)
+        for tpl in cpe_templates:
+            raw_rows.extend(conn.execute(sql_cpe, (tpl,)).fetchall())
+        vp_pairs: list[tuple[str, str]] = []
+        for vv, pp in ((vend_raw, p_raw), (cpe_vend, p_raw), (cpe_vend, cpe_slug)):
+            if vv and vv != "*" and pp and (vv not in _OSS_ECOSYSTEM_VENDORS or vv == vend_raw) and ":" not in vv:
+                if (vv, pp) not in vp_pairs:
+                    vp_pairs.append((vv, pp))
+        for vv, pp in vp_pairs:
+            raw_rows.extend(conn.execute(sql_vp, (vv, pp)).fetchall())
+        canonical_count = len(raw_rows)
+        seen_cves: dict[str, dict[str, Any]] = {}
+
+        def _collect(rows: list[tuple[Any, ...]]) -> None:
+            for r in rows:
+                cid = str(r[0] or "").strip().upper()
+                if not cid or (p_raw == "openssh" and cid == "CVE-2024-6387" and ssh_bp):
+                    continue
+                ok_b, min_clean, max_clean = _check_cpe_semver_bounds(v_str, str(r[4]), str(r[5]))
+                if not ok_b or cid in seen_cves:
+                    continue
+                cvss_f = float(r[6] or 7.5)
+                sev_s = str(r[7] or ("Critical" if cvss_f >= 9.0 else ("High" if cvss_f >= 7.0 else "Medium")))
+                pure_eol = cid.startswith("EOL-")
+                bp_flag = bool(is_bp and not pure_eol)
+                qod_v = 60 if bp_flag else 88
+                rem_clean = re.sub(r"\s*\(Bitnami\)", "", str(r[12] or ""), flags=re.I).strip()
+                seen_cves[cid] = {
+                    "cve": cid,
+                    "vendor": cpe_vend,
+                    "product": p_raw,
+                    "cpe23": build_cpe23(p_raw, v_str),
+                    "detected_version": v_str,
+                    "min": min_clean,
+                    "max": max_clean,
+                    "cvss": cvss_f,
+                    "severity": sev_s,
+                    "cwe": _normalize_triad_cwe(str(r[8] or "CWE-1104")),
+                    "is_kev": bool(r[9]),
+                    "epss": float(r[10] or 0.0),
+                    "title": str(r[11] or f"Outdated {p_raw} ({cid}) Security Advisory"),
+                    "remediation": rem_clean or f"Upgrade {p_raw} to >= {max_clean}",
+                    "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" if cvss_f >= 9.0 else "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
+                    "owasp": "A06:2021 - Vulnerable and Outdated Components",
+                    "distro_backport_likely": bp_flag,
+                    "qod": qod_v,
+                    "confidence": "Heuristic-Match (QoD: 60% [OS Distro Backport Possible])" if bp_flag else "Version-Banner (QoD: 80%)",
+                }
+
+        _collect(raw_rows)
+        if vend_raw not in _OSS_ECOSYSTEM_VENDORS and canonical_count == 0:
+            for bp_prod in dict.fromkeys((p_raw, p_raw.replace("_", "-"), cpe_slug.replace("_", "-"))):
+                _collect(conn.execute(sql_vp, ("Bitnami", bp_prod)).fetchall())
+        ranked = sorted(
+            seen_cves.values(),
+            key=lambda x: (1 if x["is_kev"] else 0, float(x["cvss"]), x["cve"]),
+            reverse=True,
+        )
+        return ranked[: max(1, int(max_results))]
+    finally:
+        conn.close()
 
 
 def query_offline_distro_advisories(

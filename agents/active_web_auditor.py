@@ -194,6 +194,30 @@ def compute_shodan_favicon_hash(raw_bytes: bytes) -> int:
     return murmurhash3_32_signed(codecs.encode(raw_bytes, "base64"))
 
 
+def _merge_offline_tech_fingerprints(db, project_id: int, base_url: str, html_body: str = "") -> None:
+    if not hasattr(db, "get_project_bundle") or not hasattr(db, "merge_http_tech_stack"):
+        return
+    try:
+        from core.threat_intel_pack import fingerprint_technologies_offline
+        bundle = db.get_project_bundle(project_id) or {}
+        norm_u = str(base_url or "").rstrip("/")
+        svc_row = next(
+            (s for s in (bundle.get("http_services") or []) if str(s.get("url") or "").rstrip("/") == norm_u),
+            None,
+        )
+        hdrs = json.loads((svc_row or {}).get("headers_json") or "{}") if svc_row else {}
+        ck_arr = json.loads((svc_row or {}).get("cookies_json") or "[]") if svc_row else []
+        ck_blob = "; ".join(str(c.get("raw") or c.get("name") or "") for c in ck_arr if isinstance(c, dict))
+        if not hdrs and not ck_blob and not html_body:
+            return
+        hits = fingerprint_technologies_offline(headers=hdrs, cookies=ck_blob, html_body=html_body)
+        names = [str(h.get("name") or "").strip() for h in hits if h.get("name")]
+        if names:
+            db.merge_http_tech_stack(project_id, base_url, names)
+    except Exception:
+        pass
+
+
 def _persist_favicon_observation(
     db,
     project_id: int,
@@ -205,12 +229,18 @@ def _persist_favicon_observation(
     run_origin_probe_fn=None,
 ) -> dict[str, Any]:
     from core.native_bridge import fast_cpp_lookup_favicon_mmh3
+    from core.threat_intel_pack import lookup_favicon_mmh3_offline
 
-    matched_tech = KNOWN_FAVICON_HASHES.get(fav_hash) or fast_cpp_lookup_favicon_mmh3(fav_hash) or ""
+    matched_tech = (
+        KNOWN_FAVICON_HASHES.get(fav_hash)
+        or fast_cpp_lookup_favicon_mmh3(fav_hash)
+        or lookup_favicon_mmh3_offline(fav_hash)
+        or ""
+    )
     shodan_dork = f"http.favicon.hash:{fav_hash}"
     log_fn(f"  [FAVICON-MMH3] {used_fav_url} -> Hash: {fav_hash} ({shodan_dork})" + (f" [{matched_tech}]" if matched_tech else ""))
-    if matched_tech:
-        db.merge_http_tech_stack(project_id, base_url, [f"Favicon:{matched_tech}"])
+    if matched_tech and hasattr(db, "merge_http_tech_stack"):
+        db.merge_http_tech_stack(project_id, base_url, [matched_tech, f"Favicon:{matched_tech}"])
 
     with _DEDUP_LOCK:
         seen_favs = _SEEN_FAVICONS_BY_PROJ.setdefault(project_id, set())
@@ -249,6 +279,7 @@ def _persist_favicon_observation(
 
 
 def fingerprint_favicon_hash_and_tech(db, session, project_id: int, base_url: str, log_fn) -> dict[str, Any]:
+    _merge_offline_tech_fingerprints(db, project_id, base_url)
     go_hd = _ensure_go_web_suite_host_data(db, session, project_id, base_url)
     if go_hd is not None:
         if not go_hd.get("favicon_found"):
@@ -266,6 +297,8 @@ def fingerprint_favicon_hash_and_tech(db, session, project_id: int, base_url: st
     fav_urls = [urllib.parse.urljoin(base_url, "/favicon.ico")]
     try:
         r_home = session.get(base_url, timeout=6, verify=False)
+        if r_home.status_code == 200:
+            _merge_offline_tech_fingerprints(db, project_id, base_url, html_body=r_home.text[:80000])
         if r_home.status_code == 200 and "<link" in r_home.text.lower():
             soup = BeautifulSoup(r_home.text, "html.parser")
             for link in soup.find_all("link", href=True):

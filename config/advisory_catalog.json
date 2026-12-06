@@ -146,7 +146,7 @@
     ],
     [
       "gitlab",
-      "(?i)\\bgitlab(?:[\\s\\-_]+(?:ce|ee))?[:/\\s=\\-_(]+v?(\\d+\\.\\d+(?:\\.\\d+)?)(?![.\\d])"
+      "(?i)\\bgitlab(?:[\\s\\-_]+(?:ce|ee|(?:enterprise|community)[\\s\\-_]+edition))?[:/\\s=\\-_(]+v?(\\d+\\.\\d+(?:\\.\\d+)?)(?![.\\d])"
     ],
     [
       "jenkins",
@@ -302,7 +302,7 @@
     ],
     [
       "roundcube",
-      "(?i)\\broundcube[:/\\s=\\-_(]+v?(\\d+\\.\\d+(?:\\.\\d+)?)(?![.\\d])"
+      "(?i)\\broundcube(?:[\\s\\-_]+webmail)?[:/\\s=\\-_(]+v?(\\d+\\.\\d+(?:\\.\\d+)?)(?![.\\d])"
     ],
     [
       "plesk",
@@ -318,7 +318,11 @@
     ],
     [
       "proxmox",
-      "(?i)\\b(?:proxmox[\\s\\-_]+ve|pve[\\s\\-_]+manager)[:/\\s=\\-_(]+v?(\\d+\\.\\d+(?:\\.\\d+)?)(?![.\\d])"
+      "(?i)\\b(?:proxmox(?:[\\s\\-_]+(?:ve|virtual[\\s\\-_]+environment))?|pve[\\s\\-_]+manager)[:/\\s=\\-_(]+v?(\\d+\\.\\d+(?:\\.\\d+)?)(?![.\\d])"
+    ],
+    [
+      "phpmyadmin",
+      "(?i)\\bphpmyadmin[:/\\s=\\-_(]+v?(\\d+\\.\\d+(?:\\.\\d+)?)(?![.\\d])"
     ],
     [
       "portainer",
@@ -1010,6 +1014,10 @@
     ]
   ],
   "cpe_vendor_product": {
+    "phpmyadmin": [
+      "phpmyadmin",
+      "phpmyadmin"
+    ],
     "apache": [
       "apache",
       "http_server"

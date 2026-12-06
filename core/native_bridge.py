@@ -1647,6 +1647,8 @@ def fast_rust_extract_html_surface(html_body: str | bytes) -> dict:
     empty = {
         "title": "",
         "generator": "",
+        "generator_full": "",
+        "dom_tech_versions": [],
         "norm_scripts": [],
         "anchors": [],
         "preload_scripts": [],
@@ -1681,9 +1683,33 @@ def persist_go_web_posture_report(db: object, project_id: int, report: dict) -> 
     from core.plugin_runner import QoD
     host_res = report.get("host_results")
     if isinstance(host_res, dict) and hasattr(db, "merge_http_tech_stack"):
+        try:
+            from core.threat_intel_pack import (
+                fingerprint_technologies_offline,
+                lookup_favicon_mmh3_offline,
+            )
+        except Exception:
+            fingerprint_technologies_offline = None
+            lookup_favicon_mmh3_offline = None
         for h_url, h_obj in host_res.items():
             if isinstance(h_obj, dict):
                 techs = [str(t) for t in (h_obj.get("tech_additions") or []) if t]
+                fav_mmh3_raw = h_obj.get("favicon_mmh3")
+                if bool(h_obj.get("favicon_found")) or (fav_mmh3_raw is not None and int(fav_mmh3_raw or 0) != 0):
+                    fav_val = int(fav_mmh3_raw or 0)
+                    fav_prod = fast_cpp_lookup_favicon_mmh3(fav_val) or (
+                        lookup_favicon_mmh3_offline(fav_val) if lookup_favicon_mmh3_offline is not None else None
+                    ) or ""
+                    if fav_prod:
+                        for ft in (fav_prod, f"Favicon:{fav_prod}"):
+                            if ft not in techs:
+                                techs.append(ft)
+                root_hdrs = h_obj.get("root_headers")
+                if isinstance(root_hdrs, dict) and root_hdrs and fingerprint_technologies_offline is not None:
+                    for th in fingerprint_technologies_offline(headers=root_hdrs):
+                        tn = str(th.get("name") or "").strip()
+                        if tn and tn not in techs:
+                            techs.append(tn)
                 if techs:
                     db.merge_http_tech_stack(project_id, str(h_url), techs)
     if hasattr(db, "upsert_domain"):

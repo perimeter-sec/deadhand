@@ -142,6 +142,18 @@ def run_native_go_stage45_crawler(
         "probe_openapi": bool(probe_openapi),
         "probe_diff_params": bool(probe_diff_params),
     }
+    if html_body and hasattr(agent.db, "merge_http_tech_stack"):
+        surf_st4 = fast_rust_extract_html_surface(html_body)
+        st4_techs: list[str] = []
+        gf_st4 = str(surf_st4.get("generator_full") or "").strip()
+        if gf_st4:
+            st4_techs.append(gf_st4)
+        for dtv_st4 in surf_st4.get("dom_tech_versions") or []:
+            dtv_s = str(dtv_st4 or "").strip()
+            if dtv_s and dtv_s not in st4_techs:
+                st4_techs.append(dtv_s)
+        if st4_techs:
+            agent.db.merge_http_tech_stack(project_id, base_url, st4_techs)
     rep = fast_go_crawl_bfs(req_payload, timeout_s=24.0)
     if not rep or not isinstance(rep, dict):
         return [], False
@@ -543,6 +555,15 @@ def run_native_go_stage3_batch(
         if body_txt:
             s_url_live = str(hit["url"])
             live_out[str(dom_k)] = (s_url_live, body_txt)
+            if hasattr(agent.db, "merge_http_tech_stack"):
+                surf_st3 = fast_rust_extract_html_surface(body_txt[:80000])
+                st3_techs = [
+                    str(x).strip()
+                    for x in ([surf_st3.get("generator_full")] + list(surf_st3.get("dom_tech_versions") or []))
+                    if str(x or "").strip()
+                ]
+                if st3_techs:
+                    agent.db.merge_http_tech_stack(project_id, s_url_live, st3_techs)
             svc_meta = svc_by_url.get(s_url_live) or svc_by_url.get(s_url_live.rstrip("/")) or {}
             hit_sc = int(hit.get("status_code") or svc_meta.get("status_code") or 0)
             if hit_sc == 200 and len(body_txt) < 1800000:
@@ -689,12 +710,17 @@ def probe_single_http_python_fallback(
                     if scope.is_in_scope(meta_full)[0]:
                         agent.db.upsert_domain(project_id, meta_host, source="meta_refresh")
 
-        raw_title = str(fast_rust_extract_html_surface(resp.text[:80000]).get("title") or "").strip()
+        surf_fb = fast_rust_extract_html_surface(resp.text[:80000])
+        raw_title = str(surf_fb.get("title") or "").strip()
         title = redirect_note if is_cross_host_redirect and redirect_note else (raw_title or redirect_note)
         server = headers_l.get("server", "")
         powered = headers_l.get("x-powered-by", "")
 
         tech = [x for x in (server, powered) if x]
+        for extra_t in ([surf_fb.get("generator_full")] + list(surf_fb.get("dom_tech_versions") or [])):
+            et_s = str(extra_t or "").strip()
+            if et_s and et_s not in tech:
+                tech.append(et_s)
         body_l = resp.text[:40000].lower()
         for sig, label in (
             ("wp-content", "WordPress"), ("laravel", "Laravel"), ("django", "Django"),

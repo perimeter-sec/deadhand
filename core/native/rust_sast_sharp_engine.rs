@@ -2677,75 +2677,118 @@ pub fn audit_supply_chain_manifest_json(filename: &str, content: &str) -> String
     out
 }
 
-fn parse_semver3_at(s: &str, mut idx: usize) -> Option<(u32, u32, String)> {
-    let b = s.as_bytes();
-    while idx < b.len() && b[idx].is_ascii_whitespace() {
+fn parse_semver3_bytes(b: &[u8], mut idx: usize) -> Option<(u32, u32, u32, String)> {
+    while idx < b.len() && (b[idx].is_ascii_whitespace() || matches!(b[idx], b'@' | b'/' | b':' | b'=')) {
         idx += 1;
     }
     if idx < b.len() && (b[idx] == b'v' || b[idx] == b'V') {
         idx += 1;
     }
     let s1 = idx;
-    while idx < b.len() && b[idx].is_ascii_digit() {
+    while idx < b.len() && b[idx].is_ascii_digit() && idx - s1 <= 4 {
         idx += 1;
     }
-    if idx == s1 || idx >= b.len() || b[idx] != b'.' {
+    if idx == s1 || idx - s1 > 4 || idx >= b.len() || b[idx] != b'.' {
         return None;
     }
-    let maj: u32 = s[s1..idx].parse().ok()?;
+    let maj: u32 = std::str::from_utf8(&b[s1..idx]).ok()?.parse().ok()?;
     idx += 1;
     let s2 = idx;
-    while idx < b.len() && b[idx].is_ascii_digit() {
+    while idx < b.len() && b[idx].is_ascii_digit() && idx - s2 <= 4 {
         idx += 1;
     }
-    if idx == s2 || idx >= b.len() || b[idx] != b'.' {
+    if idx == s2 || idx - s2 > 4 || idx >= b.len() || b[idx] != b'.' {
         return None;
     }
-    let min_v: u32 = s[s2..idx].parse().ok()?;
+    let min_v: u32 = std::str::from_utf8(&b[s2..idx]).ok()?.parse().ok()?;
     idx += 1;
     let s3 = idx;
-    while idx < b.len() && b[idx].is_ascii_digit() {
+    while idx < b.len() && b[idx].is_ascii_digit() && idx - s3 <= 4 {
         idx += 1;
     }
-    if idx == s3 {
+    if idx == s3 || idx - s3 > 4 {
         return None;
     }
-    Some((maj, min_v, s[s1..idx].to_string()))
+    if idx < b.len() && (b[idx] == b'.' || b[idx].is_ascii_digit()) {
+        return None;
+    }
+    let pat_v: u32 = std::str::from_utf8(&b[s3..idx]).ok()?.parse().ok()?;
+    let ver_s = std::str::from_utf8(&b[s1..idx]).ok()?.to_string();
+    Some((maj, min_v, pat_v, ver_s))
 }
 
-pub fn extract_js_bundle_banners_json(js_text: &str) -> String {
-    let mut cap_end = js_text.len().min(16384);
-    while cap_end > 0 && !js_text.is_char_boundary(cap_end) {
-        cap_end -= 1;
-    }
-    let head_low = js_text[..cap_end].to_ascii_lowercase();
-    const SPECS: &[(&str, &str, bool, &[u32])] = &[
-        ("jquery", "jquery", false, &[1, 2, 3]),
-        ("bootstrap", "bootstrap", false, &[2, 3, 4]),
-        ("lodash", "lodash", true, &[4]),
-        ("underscore", "underscore", true, &[1]),
-        ("handlebars", "handlebars", true, &[1, 2, 3, 4]),
-        ("dompurify", "dompurify", false, &[1, 2]),
-        ("moment", "moment", true, &[2]),
-        ("angular", "angularjs", false, &[1]),
-        ("axios", "axios", false, &[0, 1]),
+fn scan_js_banner_block(
+    block: &[u8],
+    is_preserved: bool,
+    found: &mut Vec<(&'static str, String)>,
+    seen: &mut HashSet<(&'static str, String)>,
+) {
+    const SPECS: &[(&str, &[u8], bool, &[u32])] = &[
+        ("jquery", b"jquery", true, &[1, 2, 3]),
+        ("bootstrap", b"bootstrap", true, &[2, 3, 4, 5]),
+        ("lodash", b"lodash", true, &[3, 4]),
+        ("underscore", b"underscore", true, &[1]),
+        ("handlebars", b"handlebars", true, &[1, 2, 3, 4]),
+        ("dompurify", b"dompurify", true, &[0, 1, 2, 3]),
+        ("moment", b"moment", true, &[1, 2]),
+        ("angular", b"angularjs", false, &[1]),
+        ("angular", b"angular.js", false, &[1]),
+        ("axios", b"axios", true, &[0, 1]),
+        ("vue", b"vue.js", false, &[2, 3]),
+        ("vue", b"vue", false, &[2, 3]),
+        ("react-dom", b"react-dom", true, &[15, 16, 17, 18, 19]),
+        ("next", b"next.js", false, &[9, 10, 11, 12, 13, 14, 15]),
+        ("next", b"next", false, &[9, 10, 11, 12, 13, 14, 15]),
+        ("tinymce", b"tinymce", true, &[4, 5, 6, 7]),
+        ("ckeditor", b"ckeditor", true, &[3, 4, 5, 40, 41, 42, 43]),
+        ("mermaid", b"mermaid", true, &[8, 9, 10, 11]),
+        ("marked", b"marked", true, &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]),
+        ("chart.js", b"chart.js", false, &[2, 3, 4]),
+        ("chart.js", b"chartjs", false, &[2, 3, 4]),
+        ("swagger-ui", b"swagger-ui-bundle", true, &[2, 3, 4, 5]),
+        ("swagger-ui", b"swagger-ui", true, &[2, 3, 4, 5]),
     ];
-    let mut found: Vec<(&'static str, String)> = Vec::new();
-    let mut seen: HashSet<(&'static str, String)> = HashSet::new();
+    if block.len() < 5 {
+        return;
+    }
+    let mut b_low = Vec::with_capacity(block.len());
+    for &ch in block {
+        b_low.push(ch.to_ascii_lowercase());
+    }
     for (pkg_nm, kw, allow_dot_js, majors) in SPECS {
-        let mut from = 0usize;
-        while let Some(rel) = head_low[from..].find(kw) {
-            let pos = from + rel + kw.len();
-            from = pos;
-            let mut k = pos;
-            if *allow_dot_js && head_low[k..].starts_with(".js") {
-                k += 3;
-            }
-            if k >= head_low.len() || !head_low.as_bytes()[k].is_ascii_whitespace() {
+        if b_low.len() < kw.len() + 2 {
+            continue;
+        }
+        let mut i = 0usize;
+        while i + kw.len() <= b_low.len() {
+            if &b_low[i..i + kw.len()] != *kw {
+                i += 1;
                 continue;
             }
-            if let Some((maj, min_v, ver_s)) = parse_semver3_at(&head_low, k) {
-                if majors.contains(&maj) && !(*pkg_nm == "axios" && maj == 1 && min_v > 5) {
+            let left_ok = i == 0
+                || (!b_low[i - 1].is_ascii_alphanumeric() && b_low[i - 1] != b'-' && b_low[i - 1] != b'_');
+            let mut k = i + kw.len();
+            i = k;
+            if !left_ok {
+                continue;
+            }
+            if *allow_dot_js {
+                for sfx in [&b".production.min.js"[..], &b".development.js"[..], &b".min.js"[..], &b".js"[..]] {
+                    if k + sfx.len() <= b_low.len() && &b_low[k..k + sfx.len()] == sfx {
+                        k += sfx.len();
+                        break;
+                    }
+                }
+            }
+            if k >= b_low.len() || !(b_low[k].is_ascii_whitespace() || matches!(b_low[k], b'@' | b'/' | b':' | b'=')) {
+                continue;
+            }
+            if let Some((maj, min_v, pat_v, ver_s)) = parse_semver3_bytes(&b_low, k) {
+                let axios_blocked = *pkg_nm == "axios"
+                    && !is_preserved
+                    && maj == 1
+                    && (min_v > 6 || (min_v == 6 && pat_v >= 2));
+                if majors.contains(&maj) && !axios_blocked {
                     if seen.insert((*pkg_nm, ver_s.clone())) {
                         found.push((*pkg_nm, ver_s));
                     }
@@ -2754,9 +2797,63 @@ pub fn extract_js_bundle_banners_json(js_text: &str) -> String {
             }
         }
     }
+}
+
+pub fn extract_js_bundle_banners_json(js_text: &str) -> String {
+    let bytes = js_text.as_bytes();
+    let n = bytes.len().min(4_194_304);
+    let src = &bytes[..n];
+    let mut found: Vec<(&'static str, String)> = Vec::new();
+    let mut seen: HashSet<(&'static str, String)> = HashSet::new();
+    let mut saw_comment = false;
+    let mut i = 0usize;
+    while i + 1 < n {
+        if src[i] == b'/' && src[i + 1] == b'*' {
+            saw_comment = true;
+            let is_bang = i + 2 < n && src[i + 2] == b'!';
+            let c_start = i + 2;
+            let mut k = c_start;
+            while k + 1 < n && !(src[k] == b'*' && src[k + 1] == b'/') {
+                k += 1;
+            }
+            let slice_end = k.min(c_start + 4096);
+            let blk = &src[c_start..slice_end];
+            let is_pres = is_bang
+                || blk.windows(8).any(|w| w.eq_ignore_ascii_case(b"@license"))
+                || blk.windows(9).any(|w| w.eq_ignore_ascii_case(b"@preserve"))
+                || blk.windows(9).any(|w| w.eq_ignore_ascii_case(b"copyright"))
+                || blk.windows(3).any(|w| w.eq_ignore_ascii_case(b"(c)"))
+                || blk.windows(7).any(|w| w.eq_ignore_ascii_case(b"license"));
+            scan_js_banner_block(blk, is_pres, &mut found, &mut seen);
+            i = if k + 1 < n { k + 2 } else { n };
+            continue;
+        }
+        if src[i] == b'/' && src[i + 1] == b'/' {
+            saw_comment = true;
+            let c_start = i + 2;
+            let mut k = c_start;
+            while k < n && src[k] != b'\n' {
+                k += 1;
+            }
+            let blk = &src[c_start..k.min(c_start + 512)];
+            let is_pres = (c_start < n && src[c_start] == b'!')
+                || blk.windows(8).any(|w| w.eq_ignore_ascii_case(b"@license"))
+                || blk.windows(9).any(|w| w.eq_ignore_ascii_case(b"copyright"))
+                || blk.windows(3).any(|w| w.eq_ignore_ascii_case(b"(c)"));
+            if is_pres || i < 4096 {
+                scan_js_banner_block(blk, is_pres, &mut found, &mut seen);
+            }
+            i = if k < n { k + 1 } else { n };
+            continue;
+        }
+        i += 1;
+    }
+    if !saw_comment && n > 0 && n <= 512 {
+        scan_js_banner_block(src, false, &mut found, &mut seen);
+    }
     let mut out = String::from("[");
-    for (i, (pkg, ver)) in found.iter().enumerate() {
-        if i > 0 {
+    for (idx, (pkg, ver)) in found.iter().enumerate() {
+        if idx > 0 {
             out.push(',');
         }
         out.push_str("{\"pkg\":\"");
