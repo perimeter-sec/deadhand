@@ -503,6 +503,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_extract_html_surface_json",
                     "spectre_rust_correlate_and_build_chains_json",
                     "spectre_rust_analyze_cross_file_sast_json",
+                    "spectre_rust_parse_lockfiles_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -2488,6 +2489,23 @@ def fast_rust_analyze_cross_file_sast(files_payload: list[dict[str, str]]) -> li
     raw = _json.dumps(cleaned, ensure_ascii=False).encode("utf-8", errors="ignore")
     res = _call_rust_json_fn("spectre_rust_analyze_cross_file_sast_json", raw)
     return res if isinstance(res, list) else []
+
+
+def fast_rust_parse_lockfiles(filename: str, content: str) -> dict[str, Any]:
+    empty: dict[str, Any] = {
+        "dependencies": [],
+        "lifecycle_scripts": [],
+        "registry_urls": [],
+        "risks": [],
+    }
+    f_clean = str(filename or "").replace("\t", "").replace("\r", "").replace("\n", "").strip()
+    if not f_clean or not content:
+        return empty
+    payload = f"LOCKFILE\t{f_clean}\n{content}".encode("utf-8", errors="ignore")
+    res = _call_rust_json_fn("spectre_rust_parse_lockfiles_json", payload)
+    if isinstance(res, dict) and "dependencies" in res:
+        return res
+    return empty
 
 
 _VENDOR_JS_PATH_SEGS: tuple[str, ...] = (

@@ -13,6 +13,7 @@ from core.http_engine import get_project_js_cache_dir
 from core.models import resolve_writable_runtime_dir, walk_safe_repo_files
 from core.native_bridge import (
     fast_rust_lookup_cve,
+    fast_rust_parse_lockfiles,
     fast_rust_sast_polyglot,
     fast_rust_verify_sca_reachability,
 )
@@ -26,13 +27,11 @@ OSV_BATCH_URL = "https://api.osv.dev/v1/querybatch"
 
 OFFLINE_SCA_RULES: tuple[dict[str, Any], ...] = tuple(json.loads((ROOT_DIR / "config" / "sca_catalog.json").read_text(encoding="utf-8"))["offline_sca_rules"])
 
-_CLEAN_VER_RE = re.compile(r"(\d+\.\d+(?:\.\d+)?)")
-
 
 SUPPORTED_MANIFEST_NAMES = {
     "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
     "composer.json", "composer.lock",
-    "requirements.txt", "pipfile.lock", "poetry.lock", "pyproject.toml",
+    "requirements.txt", "pipfile.lock", "poetry.lock", "uv.lock", "pyproject.toml",
     "go.mod", "cargo.lock", "gemfile.lock", "pom.xml",
     "build.gradle", "build.gradle.kts", "packages.lock.json",
     "pubspec.lock", "mix.lock", ".npmrc", "pip.conf",
@@ -44,10 +43,12 @@ CISA_KEV_CVES: frozenset[str] = frozenset({
     "CVE-2024-1597", "CVE-2024-27198", "CVE-2024-3400",
 })
 
+
 def audit_supply_chain_manifest_risks(filename: str, content: str) -> list[tuple[str, str, float, str, str]]:
     """Supply-Chain Risk Auditor (`CWE-506/427/1104`) delegated to Rust FFI."""
-    res = fast_rust_sast_polyglot("SUPPLY_MANIFEST", filename or "", content or "")
-    if not isinstance(res, list):
+    rep = fast_rust_parse_lockfiles(filename or "", content or "")
+    risks = rep.get("risks") if isinstance(rep, dict) else None
+    if not isinstance(risks, list):
         return []
     return [
         (
@@ -57,7 +58,7 @@ def audit_supply_chain_manifest_risks(filename: str, content: str) -> list[tuple
             str(it.get("cwe") or "CWE-1104"),
             str(it.get("remediation") or ""),
         )
-        for it in res
+        for it in risks
         if isinstance(it, dict) and it.get("title")
     ]
 
@@ -78,133 +79,18 @@ def build_purl(eco: str, pkg: str, ver: str) -> str:
     return f"pkg:{p_type}/{clean_p}@{ver}"
 
 
-def _parse_extra_lockfiles(fname: str, content: str, _add: Any) -> None:
-    if fname == "package-lock.json":
-        obj = json.loads(content)
-        for p_key, meta in (obj.get("packages") or {}).items():
-            if p_key and isinstance(meta, dict):
-                mv = _CLEAN_VER_RE.search(str(meta.get("version") or ""))
-                if mv:
-                    _add("npm", str(p_key).rsplit("node_modules/", 1)[-1], mv.group(1))
-        for pkg_nm, meta in (obj.get("dependencies") or {}).items():
-            if isinstance(meta, dict):
-                mv = _CLEAN_VER_RE.search(str(meta.get("version") or ""))
-                if mv:
-                    _add("npm", str(pkg_nm), mv.group(1))
-    elif fname == "yarn.lock":
-        for m in re.finditer(r'(?m)^"?(@?[a-zA-Z0-9._\-/]+)@[^":\n]+"?:\s*\n\s+version[:\s]+"?(\d+\.\d+\.\d+)"?', content):
-            _add("npm", m.group(1), m.group(2))
-    elif fname == "pnpm-lock.yaml":
-        for m in re.finditer(r"(?m)^\s*['\"]?/?(@?[a-zA-Z0-9._\-/]+)@(\d+\.\d+\.\d+)['\"(]?\s*:", content):
-            _add("npm", m.group(1), m.group(2))
-    elif fname == "composer.lock":
-        obj = json.loads(content)
-        for item in (obj.get("packages") or []):
-            if isinstance(item, dict) and item.get("name"):
-                mv = _CLEAN_VER_RE.search(str(item.get("version") or ""))
-                if mv:
-                    _add("Packagist", str(item["name"]), mv.group(1))
-    elif fname == "pipfile.lock":
-        obj = json.loads(content)
-        for sec_k in ("default", "develop"):
-            for pkg_nm, meta in (obj.get(sec_k) or {}).items():
-                if isinstance(meta, dict):
-                    mv = _CLEAN_VER_RE.search(str(meta.get("version") or ""))
-                    if mv:
-                        _add("PyPI", str(pkg_nm).lower(), mv.group(1))
-    elif fname in ("poetry.lock", "cargo.lock"):
-        eco = "PyPI" if fname == "poetry.lock" else "crates.io"
-        for blk in content.split("[[package]]")[1:]:
-            mn = re.search(r'(?m)^name\s*=\s*"([^"]+)"', blk)
-            mv = re.search(r'(?m)^version\s*=\s*"(\d+\.\d+(?:\.\d+)?)"', blk)
-            if mn and mv:
-                _add(eco, mn.group(1).lower() if eco == "PyPI" else mn.group(1), mv.group(1))
-    elif fname == "gemfile.lock":
-        for m in re.finditer(r"(?m)^\s{4}([a-zA-Z0-9_\-]+)\s+\((\d+\.\d+(?:\.\d+)?)\)\s*$", content):
-            _add("RubyGems", m.group(1), m.group(2))
-    elif fname == "pom.xml":
-        for dep_blk in re.findall(r"<dependency>(.*?)</dependency>", content, re.S | re.I):
-            mg = re.search(r"<groupId>\s*([^<\s]+)\s*</groupId>", dep_blk, re.I)
-            ma = re.search(r"<artifactId>\s*([^<\s]+)\s*</artifactId>", dep_blk, re.I)
-            mv = re.search(r"<version>\s*(\d+\.\d+(?:\.\d+)?)\s*</version>", dep_blk, re.I)
-            if mg and ma and mv:
-                _add("Maven", f"{mg.group(1)}:{ma.group(1)}", mv.group(1))
-    elif fname in ("build.gradle", "build.gradle.kts"):
-        for m in re.finditer(r"""(?:implementation|api|compileOnly|runtimeOnly)\s*\(?\s*['"]([a-zA-Z0-9._\-]+:[a-zA-Z0-9._\-]+):(\d+\.\d+(?:\.\d+)?)['"]""", content):
-            _add("Maven", m.group(1), m.group(2))
-    elif fname.endswith(".csproj"):
-        for m in re.finditer(r"""<PackageReference\s+[^>]*Include=["']([^"']+)["'][^>]*Version=["'](\d+\.\d+(?:\.\d+)?)["']""", content, re.I):
-            _add("NuGet", m.group(1), m.group(2))
-    elif fname == "packages.lock.json":
-        obj = json.loads(content)
-        for _fw, pkgs in (obj.get("dependencies") or {}).items():
-            if isinstance(pkgs, dict):
-                for p_nm, meta in pkgs.items():
-                    mv = _CLEAN_VER_RE.search(str((meta or {}).get("resolved") or "")) if isinstance(meta, dict) else None
-                    if mv:
-                        _add("NuGet", str(p_nm), mv.group(1))
-    elif fname == "pubspec.lock":
-        for m in re.finditer(r'(?ms)^\s{2}([a-zA-Z0-9_]+):\s*\n(?:.*?\n)*?\s{4}version:\s*"(\d+\.\d+(?:\.\d+)?)"', content):
-            _add("Pub", m.group(1), m.group(2))
-    elif fname == "mix.lock":
-        for m in re.finditer(r'"([a-zA-Z0-9_]+)"\s*:\s*\{:hex,\s*:[a-zA-Z0-9_]+,\s*"(\d+\.\d+(?:\.\d+)?)"', content):
-            _add("Hex", m.group(1), m.group(2))
-
 
 def parse_manifest_dependencies(filename: str, content: str) -> list[tuple[str, str, str]]:
-    """Extracts `(ecosystem, package_name, clean_version)` tuples from 14 manifest & lockfile formats."""
-    fname = filename.lower().split("/")[-1]
-    deps: list[tuple[str, str, str]] = []
-    seen: set[tuple[str, str, str]] = set()
-
-    def _add(eco: str, pkg: str, ver: str) -> None:
-        pk = pkg.strip()
-        pk_k = pk.lower() if eco in ("PyPI", "npm", "RubyGems", "crates.io", "NuGet", "Pub", "Hex") else pk
-        v_clean = ver.strip()
-        if pk and v_clean and (eco, pk_k, v_clean) not in seen:
-            seen.add((eco, pk_k, v_clean))
-            deps.append((eco, pk, v_clean))
-
-    if fname in ("package.json", "composer.json"):
-        eco = "npm" if fname == "package.json" else "Packagist"
-        try:
-            obj = json.loads(content)
-        except Exception:
-            return deps
-        keys = ("dependencies", "devDependencies") if eco == "npm" else ("require",)
-        for k in keys:
-            sec = obj.get(k)
-            if isinstance(sec, dict):
-                for pkg, raw_v in sec.items():
-                    if pkg == "php" or str(pkg).startswith("ext-"):
-                        continue
-                    mv = _CLEAN_VER_RE.search(str(raw_v))
-                    if mv:
-                        _add(eco, str(pkg), mv.group(1))
-    elif fname in ("requirements.txt", "pyproject.toml"):
-        for ln in content.splitlines():
-            s = ln.split("#", 1)[0].strip().strip('"\',')
-            if not s or s.lower().startswith(("python ", "python=")):
-                continue
-            m = re.match(r"^([a-zA-Z0-9._\-]+)(?:\[[a-zA-Z0-9,._\-\s]+\])?\s*(?:==|~=)\s*(\d+\.\d+(?:\.\d+)?)", s)
-            if m:
-                _add("PyPI", m.group(1).lower(), m.group(2))
-                continue
-            mp = re.match(
-                r'^([a-zA-Z0-9._\-]+)\s*=\s*(?:["\'][\^~>=<]*(\d+\.\d+(?:\.\d+)?)|\{[^}]*version\s*=\s*["\'][\^~>=<]*(\d+\.\d+(?:\.\d+)?))',
-                s,
-            )
-            if mp and mp.group(1).lower() not in ("python", "version", "target-version"):
-                _add("PyPI", mp.group(1).lower(), mp.group(2) or mp.group(3))
-    elif fname == "go.mod":
-        for m in re.finditer(r"^\s*([a-zA-Z0-9./_\-]+\.[a-zA-Z0-9./_\-]+)\s+v(\d+\.\d+\.\d+)", content, re.M):
-            _add("Go", m.group(1), m.group(2))
-    else:
-        try:
-            _parse_extra_lockfiles(fname, content, _add)
-        except Exception:
-            pass
-    return deps
+    """Extracts `(ecosystem, package_name, clean_version)` tuples across 20 manifest & lockfile formats via Rust FFI."""
+    rep = fast_rust_parse_lockfiles(filename or "", content or "")
+    deps = rep.get("dependencies") if isinstance(rep, dict) else None
+    if not isinstance(deps, list):
+        return []
+    return [
+        (str(d["ecosystem"]), str(d["name"]), str(d["version"]))
+        for d in deps
+        if isinstance(d, dict) and d.get("ecosystem") and d.get("name") and d.get("version")
+    ]
 
 
 def _load_osv_cache() -> dict[str, list[str]]:
@@ -508,25 +394,32 @@ def run_sca_dependency_audit(
                 raw_txt = mf.read_text(encoding="utf-8", errors="ignore")[:300000]
             except Exception:
                 continue
-            for sc_title, sc_sev, sc_cvss, sc_cwe, sc_rem in audit_supply_chain_manifest_risks(mf.name, raw_txt):
+            parsed_mf = fast_rust_parse_lockfiles(mf.name, raw_txt)
+            for rk in parsed_mf.get("risks") or []:
+                if not isinstance(rk, dict) or not rk.get("title"):
+                    continue
                 db.upsert_finding(
                     project_id,
                     "SPECTRE-SCA",
-                    sc_title,
+                    str(rk.get("title") or ""),
                     "Software Supply-Chain Security",
-                    sc_sev,
-                    sc_cvss,
+                    str(rk.get("severity") or "Medium"),
+                    float(rk.get("cvss") or 6.5),
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-                    sc_cwe,
+                    str(rk.get("cwe") or "CWE-1104"),
                     "A08:2021 - Software and Data Integrity Failures",
                     str(mf),
                     f"Manifest: {mf.name} | Supply-chain posture rule matched",
                     f"`{mf.name}` paket manifestida ta'minot zanjiri (Supply-Chain) xavfsizligi kamchiligi aniqlandi.",
-                    sc_rem,
+                    str(rk.get("remediation") or ""),
                     confidence=QoD.HEADER_CONFIG,
                 )
                 total_written += 1
-            deps = parse_manifest_dependencies(mf.name, raw_txt)
+            deps = [
+                (str(d["ecosystem"]), str(d["name"]), str(d["version"]))
+                for d in (parsed_mf.get("dependencies") or [])
+                if isinstance(d, dict) and d.get("ecosystem") and d.get("name") and d.get("version")
+            ]
             vuln_deps = match_dependencies_advisories(deps, allow_online_osv=allow_online_osv, proxies=proxies)
             if not vuln_deps:
                 continue
