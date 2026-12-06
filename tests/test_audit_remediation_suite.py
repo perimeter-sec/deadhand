@@ -1077,6 +1077,172 @@ def test_op193_rust_html_lexer_and_go_http_js_batch() -> None:
         srv_live.server_close()
 
 
+def test_op194_rust_graph_chainer_and_baseline_sast_sinks() -> None:
+    from agents.triage_chain_agent import TriageAndChainSuperAgent
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+    from core.native_bridge import (
+        fast_rust_correlate_and_build_chains,
+        fast_rust_sast_polyglot,
+    )
+
+    # 1) Word-boundary guard: 'bolalarim' & 'koridor' -> 0 BOLA chains; 'BOLA' -> valid chain
+    fp_bola_bundle = {
+        "project": {"id": 1, "name": "BolaGuard", "primary_target": "portal.corp.local"},
+        "domains": [{"domain": "portal.corp.local", "ip": "10.20.1.5", "cdn_waf": ""}],
+        "http_services": [{"url": "https://portal.corp.local", "status_code": 200, "title": "Corp Portal", "server": "nginx"}],
+        "endpoints": [{"url": "https://portal.corp.local/api/v1/notes", "method": "POST", "category": "api_endpoint"}],
+        "findings": [
+            {
+                "id": 10,
+                "agent": "SPECTRE-Web",
+                "title": "Parameter Surface Review (/media/bolalarim-koridor-view)",
+                "category": "Application Surface",
+                "severity": "Low",
+                "cvss_score": 3.7,
+                "cwe": "CWE-200",
+                "asset": "https://portal.corp.local/media/bolalarim-koridor-view",
+                "evidence": "Observed query parameter: page=1",
+                "remediation": "Validate query parameter bounds on backend.",
+            }
+        ],
+    }
+    res_fp_bola = fast_rust_correlate_and_build_chains(fp_bola_bundle)
+    assert not any("BOLA" in c["chain_title"] for c in res_fp_bola["chains"]), res_fp_bola
+
+    tp_bola_bundle = dict(fp_bola_bundle)
+    tp_bola_bundle["findings"] = [
+        {
+            "id": 11,
+            "agent": "SPECTRE-Schema",
+            "title": "[CONFIRMED] Cross-Account BOLA on /api/v1/notes",
+            "category": "API Security",
+            "severity": "High",
+            "cvss_score": 8.6,
+            "cwe": "CWE-639",
+            "asset": "https://portal.corp.local/api/v1/notes",
+            "evidence": "Role-A and Role-B object parity mismatch verified",
+            "remediation": "Enforce strict per-tenant ownership check on every object ID.",
+        }
+    ]
+    res_tp_bola = fast_rust_correlate_and_build_chains(tp_bola_bundle)
+    assert any("Verified Access Control / BOLA Weakness" in c["chain_title"] for c in res_tp_bola["chains"]), res_tp_bola
+
+    # 2) HttpOnly cookie + XSS sink -> 0 ATO chains; non-HttpOnly session cookie + XSS sink -> ATO chain
+    httponly_bundle = {
+        "project": {"id": 2, "name": "CookieGuard", "primary_target": "app.corp.local"},
+        "domains": [{"domain": "app.corp.local", "ip": "10.20.1.6", "cdn_waf": ""}],
+        "http_services": [
+            {
+                "url": "https://app.corp.local",
+                "status_code": 200,
+                "title": "App Home",
+                "server": "nginx",
+                "cookies": [{"name": "PHPSESSID", "httponly": True, "secure": False}],
+            }
+        ],
+        "js_assets": [{"js_url": "https://app.corp.local/bundle.js", "sinks": ["innerHTML"]}],
+        "findings": [
+            {
+                "id": 21,
+                "agent": "SPECTRE-Web",
+                "title": "Insecure Cookie Flags (PHPSESSID)",
+                "category": "Session Management",
+                "severity": "Medium",
+                "cvss_score": 5.3,
+                "cwe": "CWE-614",
+                "asset": "https://app.corp.local",
+                "evidence": "Set-Cookie: PHPSESSID=abc; Path=/; HttpOnly",
+                "root_cause": "Secure flag missing (HttpOnly mavjud).",
+                "remediation": "Enable Secure attribute on session cookie.",
+            }
+        ],
+    }
+    res_ho = fast_rust_correlate_and_build_chains(httponly_bundle)
+    assert not any("Session Hijacking" in c["chain_title"] for c in res_ho["chains"]), res_ho
+
+    weak_ck_bundle = {
+        "project": {"id": 3, "name": "WeakCookie", "primary_target": "app.corp.local"},
+        "domains": [{"domain": "app.corp.local", "ip": "10.20.1.6", "cdn_waf": ""}],
+        "http_services": [
+            {
+                "url": "https://app.corp.local",
+                "status_code": 200,
+                "title": "App Home",
+                "server": "nginx",
+                "cookies": [{"name": "sid_auth", "httponly": False, "secure": False}],
+            }
+        ],
+        "js_assets": [{"js_url": "https://app.corp.local/bundle.js", "sinks": ["innerHTML"]}],
+        "findings": [],
+    }
+    res_wk = fast_rust_correlate_and_build_chains(weak_ck_bundle)
+    assert any("Non-HttpOnly Cookie -> Session Hijacking" in c["chain_title"] for c in res_wk["chains"]), res_wk
+
+    # 3) [CI/CD->Infra], Agentic RAG & Model Exposure Chain, and Backend Risk Chain in Rust + DB persistence
+    db = DatabaseManager(":memory:")
+    pid = db.create_project("OP194_Chains", "core.corp.local", "core.corp.local")
+    db.upsert_domain(pid, "core.corp.local", ip="10.20.2.10")
+    db.upsert_http_service(pid, "https://core.corp.local", 200, title="Core Platform", server="nginx")
+    db.upsert_endpoint(pid, "https://core.corp.local/api/v1/search", method="GET", category="api_endpoint")
+    db.upsert_finding(
+        pid, "SPECTRE-CICD", "GitHub Actions pull_request_target Checkout Posture", "CI/CD Workflow",
+        "Critical", 9.3, "", "CWE-829", "A08", ".github/workflows/build.yml",
+        "actions/checkout with untrusted ref", "rc", "Pin immutable commit SHA and isolate workflow.",
+    )
+    db.upsert_finding(
+        pid, "SPECTRE-IaC", "Privileged Container SecurityContext Enabled", "IaC / Container",
+        "Critical", 9.0, "", "CWE-250", "A05", "k8s/deploy.yaml",
+        "securityContext.privileged: true", "rc", "Disable privileged container execution.",
+    )
+    db.upsert_finding(
+        pid, "SPECTRE-AI-Security", "[CONFIRMED] Unauthenticated MCP Tool Server Exposed", "AI / MCP Posture",
+        "Critical", 9.4, "", "CWE-306", "A05", "https://core.corp.local/mcp",
+        "jsonrpc 2.0 tools/list returned 2 tools", "rc", "Require OAuth 2.1 / mTLS on MCP endpoint.",
+    )
+    db.upsert_finding(
+        pid, "SPECTRE-Socket-NVT", "[CONFIRMED] Exposed NFSv4 ONC-RPC File Service (core.corp.local:2049)",
+        "Network File Share Exposure", "High", 7.5, "", "CWE-284", "A05", "core.corp.local:2049",
+        "ONC-RPC MSG_ACCEPTED reply verified", "rc", "Restrict port 2049 to internal storage VLAN.",
+    )
+    TriageAndChainSuperAgent(db).run_triage_and_chaining(pid, lambda _m: None)
+    ch_titles = [c["chain_title"] for c in db.get_project_bundle(pid)["bug_chains"]]
+    assert any("[CI/CD->Infra]" in t for t in ch_titles), ch_titles
+    assert any("Agentic RAG & Model Exposure Chain" in t for t in ch_titles), ch_titles
+    assert any("Backend Risk Chain" in t for t in ch_titles), ch_titles
+
+    # 4) Rust BASELINE_SINKS: exact line numbers on CWE-89/78/1336/611 & 0 FPs on parameterized SQL, static innerHTML & Cyrillic/Uzbek comments
+    py_sample = (
+        "# Ўзбекча изоҳ: cursor.execute(f\"SELECT * FROM accounts WHERE id={uid}\")\n"
+        "# Кирилл комментарий: os.system(user_arg) va render_template_string(tpl)\n"
+        "cursor.execute('SELECT id FROM accounts WHERE id = %s', (uid,))\n"
+        "cursor.execute(f'SELECT * FROM accounts WHERE id = {uid}')\n"
+        "subprocess.run(dynamic_cmd, shell=True)\n"
+        "render_template_string(user_tpl)\n"
+        "parser = etree.XMLParser(resolve_entities=True)\n"
+    )
+    py_hits = fast_rust_sast_polyglot("BASELINE_SINKS", "handler.py", py_sample)
+    by_cwe = {h["cwe"]: h["lineno"] for h in py_hits}
+    assert by_cwe == {"CWE-89": 4, "CWE-78": 5, "CWE-1336": 6, "CWE-611": 7}, py_hits
+
+    js_clean = (
+        "// Ўзбекча изоҳ: el.innerHTML = rawInput;\n"
+        "/* Кирилл блок изоҳ: document.write(untrusted); */\n"
+        'panel.innerHTML = "<b>ok</b>";\n'
+        "panel.innerHTML = DOMPurify.sanitize(dynamicHtml);\n"
+        "pool.query('SELECT id FROM items WHERE id = $1', [req.query.id]);\n"
+    )
+    assert fast_rust_sast_polyglot("BASELINE_SINKS", "widget.js", js_clean) == []
+
+    with tempfile.TemporaryDirectory() as tmp_sast:
+        sp = Path(tmp_sast)
+        (sp / "service.py").write_text(py_sample, encoding="utf-8")
+        (sp / "widget.js").write_text(js_clean, encoding="utf-8")
+        pid_s = db.create_project("OP194_SAST", "core.corp.local", "core.corp.local", source_code_path=str(sp))
+        VulnAssessmentSuperAgent(db)._run_sast_scan(pid_s, str(sp), lambda _m: None)
+        sast_assets = {f["cwe"]: f["asset"].rsplit(":", 1)[-1] for f in db.get_project_bundle(pid_s)["findings"]}
+        assert sast_assets.get("CWE-89") == "4" and sast_assets.get("CWE-611") == "7", sast_assets
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -1101,4 +1267,5 @@ if __name__ == "__main__":
     test_op191_2_full_audit_remediations()
     test_op192_go_web_posture_cms_ai_cors_cache_and_proxy_batch()
     test_op193_rust_html_lexer_and_go_http_js_batch()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_23_OF_23")
+    test_op194_rust_graph_chainer_and_baseline_sast_sinks()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_24_OF_24")

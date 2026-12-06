@@ -199,8 +199,8 @@ pub fn clean_source_by_ext(src: &str, ext_or_name: &str) -> String {
         .trim_start_matches('.')
         .to_ascii_lowercase();
     let lang = match ext.as_str() {
-        "py" | "python" => SourceLang::Python,
-        "js" | "jsx" | "ts" | "tsx" => SourceLang::JsTs,
+        "py" | "python" | "rb" | "env" => SourceLang::Python,
+        "js" | "jsx" | "ts" | "tsx" | "vue" => SourceLang::JsTs,
         "go" => SourceLang::Go,
         "java" | "cs" => SourceLang::Java,
         "php" => SourceLang::Php,
@@ -2379,6 +2379,7 @@ pub fn analyze_sast_polyglot_payload_json(payload: &str) -> String {
         "SHARP" => serialize_findings_json(&analyze_sharp_edges(target, src)),
         "ENTRYPOINT" => serialize_findings_json(&analyze_entry_points(target, src)),
         "TOCTOU" => serialize_findings_json(&analyze_toctou(target, src)),
+        "BASELINE_SINKS" => serialize_findings_json(&analyze_baseline_sinks(target, src)),
         "SUPPLY_MANIFEST" => audit_supply_chain_manifest_json(target, src),
         "JS_BANNERS" => extract_js_bundle_banners_json(src),
         _ => "[]".to_string(),
@@ -2696,6 +2697,1078 @@ pub fn extract_js_bundle_banners_json(js_text: &str) -> String {
     out.push(']');
     out
 }
+
+fn is_test_or_fixture_target(target: &str) -> bool {
+    let norm = target.replace('\\', "/").to_ascii_lowercase();
+    let padded = format!("/{}", norm.trim_start_matches('/'));
+    for seg in ["/tests/", "/__tests__/", "/fixtures/", "/testdata/"] {
+        if padded.contains(seg) {
+            return true;
+        }
+    }
+    for sfx in ["_test.go", ".spec.ts", ".test.ts", ".spec.js", ".test.js"] {
+        if norm.ends_with(sfx) {
+            return true;
+        }
+    }
+    false
+}
+
+fn strip_html_comments_preserve_lines(src: &str) -> String {
+    if !src.contains("<!--") {
+        return src.to_string();
+    }
+    let b = src.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0usize;
+    while i < b.len() {
+        if b.get(i..i + 4) == Some(b"<!--") {
+            out.extend_from_slice(b"    ");
+            i += 4;
+            while i < b.len() {
+                if b.get(i..i + 3) == Some(b"-->") {
+                    out.extend_from_slice(b"   ");
+                    i += 3;
+                    break;
+                }
+                out.push(if b[i] == b'\n' { b'\n' } else { b' ' });
+                i += 1;
+            }
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn blank_py_non_f_triple_quotes(src: &str) -> String {
+    if !src.contains("\"\"\"") && !src.contains("'''") {
+        return src.to_string();
+    }
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        let ch = b[i];
+        if (ch == b'"' || ch == b'\'') && i + 2 < n && b[i + 1] == ch && b[i + 2] == ch {
+            let mut is_f = false;
+            if i >= 1 && matches!(b[i - 1], b'f' | b'F') {
+                is_f = true;
+            } else if i >= 2
+                && matches!(b[i - 1], b'r' | b'R')
+                && matches!(b[i - 2], b'f' | b'F')
+            {
+                is_f = true;
+            }
+            let q = ch;
+            out.extend_from_slice(&b[i..i + 3]);
+            i += 3;
+            while i < n {
+                if b[i] == b'\\' && i + 1 < n {
+                    if is_f {
+                        out.push(b[i]);
+                        out.push(b[i + 1]);
+                    } else {
+                        out.push(if b[i] == b'\n' { b'\n' } else { b' ' });
+                        out.push(if b[i + 1] == b'\n' { b'\n' } else { b' ' });
+                    }
+                    i += 2;
+                    continue;
+                }
+                if i + 2 < n && b[i] == q && b[i + 1] == q && b[i + 2] == q {
+                    out.extend_from_slice(&b[i..i + 3]);
+                    i += 3;
+                    break;
+                }
+                if is_f || b[i] == b'\n' {
+                    out.push(b[i]);
+                } else {
+                    out.push(b' ');
+                }
+                i += 1;
+            }
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn mask_unquoted_line(line: &str) -> String {
+    let b = line.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0usize;
+    while i < b.len() {
+        let ch = b[i];
+        if matches!(ch, b'\'' | b'"' | b'`') {
+            let q = ch;
+            out.push(q);
+            i += 1;
+            while i < b.len() {
+                if b[i] == b'\\' && i + 1 < b.len() {
+                    out.push(b' ');
+                    out.push(b' ');
+                    i += 2;
+                    continue;
+                }
+                if b[i] == q {
+                    out.push(q);
+                    i += 1;
+                    break;
+                }
+                out.push(b' ');
+                i += 1;
+            }
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn find_word_call_open_paren(
+    unq: &str,
+    from: usize,
+    word_low: &str,
+    forbid_dot_prefix: bool,
+) -> Option<usize> {
+    let ub = unq.as_bytes();
+    let wb = word_low.as_bytes();
+    if wb.is_empty() || from + wb.len() > ub.len() {
+        return None;
+    }
+    let mut i = from;
+    while i + wb.len() <= ub.len() {
+        if ub[i..i + wb.len()].eq_ignore_ascii_case(wb) {
+            let left_ok = i == 0
+                || (!is_word_byte(ub[i - 1]) && (!forbid_dot_prefix || ub[i - 1] != b'.'));
+            let right_idx = i + wb.len();
+            let right_ok = right_idx == ub.len() || !is_word_byte(ub[right_idx]);
+            if left_ok && right_ok {
+                let mut k = right_idx;
+                while k < ub.len() && ub[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < ub.len() && ub[k] == b'(' {
+                    return Some(k);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn is_static_first_arg_call(line: &str, open_paren: usize, allow_comma_tail: bool) -> bool {
+    let b = line.as_bytes();
+    let mut k = open_paren + 1;
+    while k < b.len() && b[k].is_ascii_whitespace() {
+        k += 1;
+    }
+    if k < b.len() && matches!(b[k], b'b' | b'B' | b'r' | b'R') {
+        if k + 1 < b.len() && matches!(b[k + 1], b'\'' | b'"') {
+            k += 1;
+        }
+    }
+    if k >= b.len() || !matches!(b[k], b'\'' | b'"') {
+        return false;
+    }
+    let q = b[k];
+    k += 1;
+    while k < b.len() {
+        if b[k] == b'\\' && k + 1 < b.len() {
+            k += 2;
+            continue;
+        }
+        if b[k] == q {
+            k += 1;
+            while k < b.len() && b[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k >= b.len() {
+                return false;
+            }
+            if b[k] == b')' {
+                let mut t = k + 1;
+                while t < b.len() && b[t].is_ascii_whitespace() {
+                    t += 1;
+                }
+                if t < b.len() && matches!(b[t], b'+' | b'%') {
+                    return false;
+                }
+                if b.get(t..t + 7).map(|s| s.eq_ignore_ascii_case(b".format")).unwrap_or(false) {
+                    return false;
+                }
+                return true;
+            }
+            if allow_comma_tail && b[k] == b',' {
+                return true;
+            }
+            return false;
+        }
+        if q == b'"' && matches!(b[k], b'$' | b'{') {
+            return false;
+        }
+        k += 1;
+    }
+    false
+}
+
+fn is_parameterized_sql_line(unq: &str, line: &str) -> bool {
+    if contains_ci(unq, "preparedstatement")
+        || contains_ci(unq, "->prepare(")
+        || contains_ci(unq, "parameters.addwithvalue")
+        || contains_ci(unq, "sqlparameter")
+    {
+        return true;
+    }
+    for fn_w in ["execute", "query"] {
+        if let Some(open_p) = find_word_call_open_paren(unq, 0, fn_w, false) {
+            let b = line.as_bytes();
+            let mut k = open_p + 1;
+            while k < b.len() && b[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k >= b.len() || !matches!(b[k], b'\'' | b'"' | b'`') {
+                continue;
+            }
+            let q = b[k];
+            k += 1;
+            let lit_start = k;
+            let mut has_brace_or_plus = false;
+            let mut close_q: Option<usize> = None;
+            while k < b.len() {
+                if b[k] == b'\\' && k + 1 < b.len() {
+                    k += 2;
+                    continue;
+                }
+                if b[k] == q {
+                    close_q = Some(k);
+                    break;
+                }
+                if matches!(b[k], b'{' | b'}') {
+                    has_brace_or_plus = true;
+                }
+                k += 1;
+            }
+            let Some(end_q) = close_q else {
+                continue;
+            };
+            if has_brace_or_plus {
+                continue;
+            }
+            let lit = line.get(lit_start..end_q).unwrap_or("");
+            let lb = lit.as_bytes();
+            let has_placeholder = contains_ci(lit, "%s")
+                || lb.contains(&b'?')
+                || lb.windows(2).any(|w| w[0] == b'$' && w[1].is_ascii_digit());
+            if !has_placeholder {
+                continue;
+            }
+            let mut m = end_q + 1;
+            while m < b.len() && b[m].is_ascii_whitespace() {
+                m += 1;
+            }
+            if m < b.len() && b[m] == b',' {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn match_baseline_cwe89(unq: &str, line: &str) -> bool {
+    if is_parameterized_sql_line(unq, line) {
+        return false;
+    }
+    for fn_w in ["execute", "query", "raw"] {
+        let mut from = 0usize;
+        while let Some(open_p) = find_word_call_open_paren(unq, from, fn_w, false) {
+            from = open_p + 1;
+            let b = line.as_bytes();
+            let mut k = open_p + 1;
+            while k < b.len() && b[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < b.len() && matches!(b[k], b'f' | b'F') {
+                k += 1;
+            }
+            if k >= b.len() || !matches!(b[k], b'\'' | b'"' | b'`') {
+                continue;
+            }
+            k += 1;
+            while k < b.len() && b[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            let kw_end = {
+                let mut e = k;
+                while e < b.len() && b[e].is_ascii_alphabetic() {
+                    e += 1;
+                }
+                e
+            };
+            let kw = line.get(k..kw_end).unwrap_or("");
+            if !matches!(
+                kw.to_ascii_uppercase().as_str(),
+                "SELECT" | "INSERT" | "UPDATE" | "DELETE"
+            ) {
+                continue;
+            }
+            let tail = line.get(kw_end..).unwrap_or("");
+            let tb = tail.as_bytes();
+            let has_interp = tb.contains(&b'{')
+                || tb.contains(&b'+')
+                || contains_ci(tail, "%s")
+                || tb
+                    .windows(2)
+                    .any(|w| w[0] == b'$' && (w[1].is_ascii_alphabetic() || w[1] == b'_'));
+            if has_interp {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn match_baseline_cwe78(unq: &str, line: &str) -> bool {
+    if contains_ci(unq, "shlex.quote(") {
+        return false;
+    }
+    if let Some(op) = find_word_call_open_paren(unq, 0, "os.system", false) {
+        if !is_static_first_arg_call(line, op, false) {
+            return true;
+        }
+    }
+    for sub_fn in ["subprocess.popen", "subprocess.call", "subprocess.run"] {
+        if let Some(op) = find_word_call_open_paren(unq, 0, sub_fn, false) {
+            let tail = unq.get(op..).unwrap_or("");
+            let tb = tail.as_bytes();
+            let mut i = 0usize;
+            let mut has_shell_true = false;
+            while i + 5 <= tb.len() {
+                if tb[i..i + 5].eq_ignore_ascii_case(b"shell")
+                    && (i == 0 || !is_word_byte(tb[i - 1]))
+                {
+                    let mut m = i + 5;
+                    while m < tb.len() && tb[m].is_ascii_whitespace() {
+                        m += 1;
+                    }
+                    if m < tb.len() && tb[m] == b'=' {
+                        m += 1;
+                        while m < tb.len() && tb[m].is_ascii_whitespace() {
+                            m += 1;
+                        }
+                        if tb.get(m..m + 4).map(|s| s.eq_ignore_ascii_case(b"true")).unwrap_or(false)
+                            && (m + 4 == tb.len() || !is_word_byte(tb[m + 4]))
+                        {
+                            has_shell_true = true;
+                            break;
+                        }
+                    }
+                }
+                i += 1;
+            }
+            if has_shell_true && !is_static_first_arg_call(line, op, true) {
+                return true;
+            }
+        }
+    }
+    if let Some(op) = find_word_call_open_paren(unq, 0, "exec", true) {
+        if !is_static_first_arg_call(line, op, false) {
+            return true;
+        }
+    }
+    if let Some(op) = find_word_call_open_paren(unq, 0, "shell_exec", false) {
+        if !is_static_first_arg_call(line, op, false) {
+            return true;
+        }
+    }
+    if contains_ci(unq, "child_process.exec") {
+        return true;
+    }
+    false
+}
+
+fn match_baseline_cwe502(unq: &str, line: &str) -> bool {
+    if contains_ci(unq, "pickle.loads") {
+        let b = unq.as_bytes();
+        for i in 0..=(b.len().saturating_sub(12)) {
+            if b.get(i..i + 12).map(|s| s.eq_ignore_ascii_case(b"pickle.loads")).unwrap_or(false) {
+                let l_ok = i == 0 || !is_word_byte(b[i - 1]);
+                let r_ok = i + 12 == b.len() || !is_word_byte(b[i + 12]);
+                if l_ok && r_ok {
+                    return true;
+                }
+            }
+        }
+    }
+    if let Some(op) = find_word_call_open_paren(unq, 0, "yaml.load", false) {
+        let rest = unq.get(op + 1..).unwrap_or("");
+        if let Some(close_rel) = rest.find(')') {
+            let inside = rest.get(..close_rel).unwrap_or("");
+            if !inside.contains(',') && !inside.trim().is_empty() {
+                return true;
+            }
+        }
+    }
+    if find_word_call_open_paren(unq, 0, "unserialize", false).is_some() {
+        return true;
+    }
+    if let Some(op) = find_word_call_open_paren(unq, 0, "eval", true) {
+        if !is_static_first_arg_call(line, op, false) {
+            return true;
+        }
+    }
+    false
+}
+
+fn match_baseline_cwe798(unq: &str, line: &str) -> bool {
+    let ub = unq.as_bytes();
+    let lb = line.as_bytes();
+    for key in ["api_key", "secret_key", "jwt_secret", "password", "private_key"] {
+        let kb = key.as_bytes();
+        if ub.len() <= kb.len() {
+            continue;
+        }
+        let mut i = 0usize;
+        while i + kb.len() < ub.len() {
+            if ub[i..i + kb.len()].eq_ignore_ascii_case(kb) {
+                let mut m = i + kb.len();
+                while m < ub.len() && ub[m].is_ascii_whitespace() {
+                    m += 1;
+                }
+                if m < ub.len()
+                    && ub[m] == b'='
+                    && (m + 1 >= ub.len() || ub[m + 1] != b'=')
+                {
+                    let mut v = m + 1;
+                    while v < lb.len() && lb[v].is_ascii_whitespace() {
+                        v += 1;
+                    }
+                    if v < lb.len() && matches!(lb[v], b'\'' | b'"') {
+                        let q = lb[v];
+                        let s_start = v + 1;
+                        let mut s_end = s_start;
+                        let ok_char = |c: u8| {
+                            c.is_ascii_alphanumeric()
+                                || matches!(
+                                    c,
+                                    b'_' | b'-' | b'.' | b'!' | b'@' | b'#' | b'$' | b'%' | b'^'
+                                        | b'&' | b'*'
+                                )
+                        };
+                        while s_end < lb.len() && ok_char(lb[s_end]) {
+                            s_end += 1;
+                        }
+                        if s_end >= s_start + 10 && s_end < lb.len() && lb[s_end] == q {
+                            let secret_v = line.get(s_start..s_end).unwrap_or("");
+                            let low_v = secret_v.to_ascii_lowercase();
+                            let is_dummy = secret_v.starts_with('$')
+                                || [
+                                    "example",
+                                    "placeholder",
+                                    "changeme",
+                                    "your_",
+                                    "your-",
+                                    "dummy",
+                                    "000000",
+                                    "replace_me",
+                                    "test_key",
+                                    "test_secret",
+                                    "password123",
+                                ]
+                                .iter()
+                                .any(|d| low_v.contains(d));
+                            if !is_dummy {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
+fn starts_with_ext_req_source(s: &str) -> bool {
+    let t = s.trim_start();
+    let b = t.as_bytes();
+    for pfx in [
+        b"request.".as_slice(),
+        b"req.".as_slice(),
+        b"$_get".as_slice(),
+        b"$_post".as_slice(),
+        b"$_request".as_slice(),
+        b"params[".as_slice(),
+    ] {
+        if b.get(..pfx.len()).map(|w| w.eq_ignore_ascii_case(pfx)).unwrap_or(false) {
+            return true;
+        }
+    }
+    false
+}
+
+fn contains_ext_req_source(s: &str) -> bool {
+    for pfx in ["request.", "req.", "$_get", "$_post", "$_request"] {
+        if contains_ci(s, pfx) {
+            return true;
+        }
+    }
+    false
+}
+
+fn match_baseline_cwe918(unq: &str) -> bool {
+    for fn_nm in [
+        "requests.get",
+        "requests.post",
+        "requests.request",
+        "urllib.request.urlopen",
+        "curl_exec",
+        "file_get_contents",
+        "http.get",
+    ] {
+        let mut from = 0usize;
+        while let Some(op) = find_word_call_open_paren(unq, from, fn_nm, false) {
+            from = op + 1;
+            if let Some(after) = unq.get(op + 1..) {
+                if starts_with_ext_req_source(after) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn match_baseline_cwe22(unq: &str) -> bool {
+    if contains_ci(unq, "basename(") || contains_ci(unq, "realpath(") {
+        return false;
+    }
+    for fn_nm in [
+        "send_file",
+        "open",
+        "include",
+        "require",
+        "include_once",
+        "require_once",
+        "readfilesync",
+    ] {
+        let mut from = 0usize;
+        while let Some(op) = find_word_call_open_paren(unq, from, fn_nm, false) {
+            from = op + 1;
+            if let Some(after) = unq.get(op + 1..) {
+                if contains_ext_req_source(after) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn match_baseline_cwe1336(unq: &str, line: &str) -> bool {
+    if contains_word_ci(unq, "render_template_string") {
+        if let Some(op) = find_word_call_open_paren(unq, 0, "render_template_string", false) {
+            if !is_static_first_arg_call(line, op, false) {
+                return true;
+            }
+        } else {
+            return true;
+        }
+    }
+    if let Some(op) = find_word_call_open_paren(unq, 0, "template", false) {
+        let after = unq.get(op + 1..).unwrap_or("").trim_start();
+        let ab = after.as_bytes();
+        if ab.get(..8).map(|s| s.eq_ignore_ascii_case(b"request.")).unwrap_or(false)
+            || ab.get(..4).map(|s| s.eq_ignore_ascii_case(b"req.")).unwrap_or(false)
+        {
+            return true;
+        }
+    }
+    contains_word_ci(unq, "twig_loader_string")
+}
+
+fn match_baseline_cwe328(unq: &str, line: &str) -> bool {
+    if contains_ci(unq, "usedforsecurity") && contains_ci(unq, "false") {
+        return false;
+    }
+    for hf in ["hashlib.md5", "hashlib.sha1"] {
+        if let Some(op) = find_word_call_open_paren(unq, 0, hf, false) {
+            if !is_static_first_arg_call(line, op, false) {
+                return true;
+            }
+        }
+    }
+    if let Some(op) = find_word_call_open_paren(unq, 0, "md5", false) {
+        let after = unq.get(op + 1..).unwrap_or("").trim_start();
+        let ab = after.as_bytes();
+        for sg in [b"$_post".as_slice(), b"$_get".as_slice(), b"$_request".as_slice()] {
+            if ab.get(..sg.len()).map(|w| w.eq_ignore_ascii_case(sg)).unwrap_or(false) {
+                return true;
+            }
+        }
+    }
+    if let Some(op) = find_word_call_open_paren(unq, 0, "sha1", false) {
+        let after = unq.get(op + 1..).unwrap_or("").trim_start();
+        if after.starts_with("$_") {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_static_dom_literal_rhs(rhs: &str) -> bool {
+    let t = rhs.trim_start();
+    let b = t.as_bytes();
+    if b.is_empty() || !matches!(b[0], b'\'' | b'"' | b'`') {
+        return false;
+    }
+    let q = b[0];
+    let mut k = 1usize;
+    while k < b.len() {
+        if b[k] == b'\\' && k + 1 < b.len() {
+            k += 2;
+            continue;
+        }
+        if b[k] == q {
+            let tail = t.get(k + 1..).unwrap_or("").trim();
+            if tail.is_empty() {
+                return true;
+            }
+            let tb = tail.as_bytes();
+            return matches!(tb[0], b';' | b',' | b')' | b'}') && !tb.contains(&b'+');
+        }
+        if matches!(b[k], b'$' | b'+' | b'{') {
+            return false;
+        }
+        k += 1;
+    }
+    false
+}
+
+fn match_baseline_cwe79(unq: &str, line: &str) -> bool {
+    if has_dom_sanitizer(line) {
+        return false;
+    }
+    let ub = unq.as_bytes();
+    for prop in [b".innerhtml".as_slice(), b".outerhtml".as_slice()] {
+        if ub.len() >= prop.len() {
+            let mut i = 0usize;
+            while i + prop.len() <= ub.len() {
+                if ub[i..i + prop.len()].eq_ignore_ascii_case(prop) {
+                    let right_idx = i + prop.len();
+                    if right_idx == ub.len() || !is_word_byte(ub[right_idx]) {
+                        let mut k = right_idx;
+                        while k < ub.len() && ub[k].is_ascii_whitespace() {
+                            k += 1;
+                        }
+                        let eq_pos = if k + 1 < ub.len() && ub[k] == b'+' && ub[k + 1] == b'=' {
+                            Some(k + 1)
+                        } else if k < ub.len()
+                            && ub[k] == b'='
+                            && (k + 1 >= ub.len() || ub[k + 1] != b'=')
+                        {
+                            Some(k)
+                        } else {
+                            None
+                        };
+                        if let Some(ep) = eq_pos {
+                            let rhs = line.get(ep + 1..).unwrap_or("");
+                            if !is_static_dom_literal_rhs(rhs) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+    if contains_word_ci(unq, "dangerouslysetinnerhtml") {
+        return true;
+    }
+    if let Some(op) = find_word_call_open_paren(unq, 0, "document.write", false) {
+        let arg_tail = line.get(op + 1..).unwrap_or("");
+        if !is_static_dom_literal_rhs(arg_tail) {
+            return true;
+        }
+    }
+    if ub.len() >= 6 {
+        let mut i = 0usize;
+        while i + 6 <= ub.len() {
+            if ub[i..i + 6].eq_ignore_ascii_case(b"v-html")
+                && (i == 0 || !is_word_byte(ub[i - 1]))
+            {
+                let mut k = i + 6;
+                while k < ub.len() && ub[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < ub.len() && ub[k] == b'=' {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+    }
+    for ng in [
+        "bypasssecuritytrusthtml",
+        "bypasssecuritytrustscript",
+        "bypasssecuritytrustresourceurl",
+    ] {
+        if contains_word_ci(unq, ng) {
+            return true;
+        }
+    }
+    false
+}
+
+fn match_baseline_cwe295(unq: &str, line: &str) -> bool {
+    let ub = unq.as_bytes();
+    let lb = line.as_bytes();
+    let isv = b"insecureskipverify";
+    if ub.len() >= isv.len() {
+        let mut i = 0usize;
+        while i + isv.len() <= ub.len() {
+            if ub[i..i + isv.len()].eq_ignore_ascii_case(isv)
+                && (i == 0 || !is_word_byte(ub[i - 1]))
+            {
+                let mut k = i + isv.len();
+                while k < ub.len() && ub[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < ub.len() && ub[k] == b':' {
+                    k += 1;
+                    while k < ub.len() && ub[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if ub.get(k..k + 4).map(|s| s.eq_ignore_ascii_case(b"true")).unwrap_or(false)
+                        && (k + 4 == ub.len() || !is_word_byte(ub[k + 4]))
+                    {
+                        return true;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    let ntls = b"node_tls_reject_unauthorized";
+    if ub.len() >= ntls.len() {
+        let mut i = 0usize;
+        while i + ntls.len() <= ub.len() {
+            if ub[i..i + ntls.len()].eq_ignore_ascii_case(ntls) {
+                let mut k = i + ntls.len();
+                while k < ub.len() && ub[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < ub.len() && ub[k] == b'=' {
+                    k += 1;
+                    while k < lb.len() && lb[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if lb.get(k..k + 3) == Some(b"'0'") || lb.get(k..k + 3) == Some(b"\"0\"") {
+                        return true;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    let copt = b"curlopt_ssl_verifypeer";
+    if ub.len() >= copt.len() {
+        let mut i = 0usize;
+        while i + copt.len() <= ub.len() {
+            if ub[i..i + copt.len()].eq_ignore_ascii_case(copt) {
+                let mut k = i + copt.len();
+                while k < ub.len() && ub[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < ub.len() && ub[k] == b',' {
+                    k += 1;
+                    while k < ub.len() && ub[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if (ub.get(k..k + 5).map(|s| s.eq_ignore_ascii_case(b"false")).unwrap_or(false)
+                        && (k + 5 == ub.len() || !is_word_byte(ub[k + 5])))
+                        || (k < ub.len()
+                            && ub[k] == b'0'
+                            && (k + 1 == ub.len() || !is_word_byte(ub[k + 1])))
+                    {
+                        return true;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    false
+}
+
+fn match_baseline_cwe611(unq: &str, line: &str, file_has_defusedxml: bool) -> bool {
+    if file_has_defusedxml {
+        return false;
+    }
+    let ub = unq.as_bytes();
+    let re_tok = b"resolve_entities";
+    if ub.len() >= re_tok.len() {
+        let mut i = 0usize;
+        while i + re_tok.len() <= ub.len() {
+            if ub[i..i + re_tok.len()].eq_ignore_ascii_case(re_tok)
+                && (i == 0 || !is_word_byte(ub[i - 1]))
+            {
+                let mut k = i + re_tok.len();
+                while k < ub.len() && ub[k].is_ascii_whitespace() {
+                    k += 1;
+                }
+                if k < ub.len() && ub[k] == b'=' {
+                    k += 1;
+                    while k < ub.len() && ub[k].is_ascii_whitespace() {
+                        k += 1;
+                    }
+                    if ub.get(k..k + 5).map(|s| s.eq_ignore_ascii_case(b"false")).unwrap_or(false) {
+                        return false;
+                    }
+                    if ub.get(k..k + 4).map(|s| s.eq_ignore_ascii_case(b"true")).unwrap_or(false)
+                        && (k + 4 == ub.len() || !is_word_byte(ub[k + 4]))
+                    {
+                        return true;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    if contains_word_ci(unq, "libxml_noent") {
+        return true;
+    }
+    if let Some(op) = find_word_call_open_paren(unq, 0, "setfeature", false) {
+        let call_tail = line.get(op + 1..).unwrap_or("");
+        if let Some(close_p) = call_tail.find(')') {
+            let inside = call_tail.get(..close_p).unwrap_or("");
+            if contains_ci(inside, "disallow-doctype-decl") && contains_word_ci(inside, "false") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+struct BaselineRuleMeta {
+    title: &'static str,
+    category: &'static str,
+    severity: &'static str,
+    cvss: f64,
+    vector: &'static str,
+    cwe: &'static str,
+    owasp: &'static str,
+    remediation: &'static str,
+}
+
+const BASELINE_RULES_META: [BaselineRuleMeta; 11] = [
+    BaselineRuleMeta {
+        title: "Potential SQL Injection (Raw Query Concatenation)",
+        category: "Injection (SAST)",
+        severity: "High",
+        cvss: 8.6,
+        vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
+        cwe: "CWE-89",
+        owasp: "A03:2021 - Injection",
+        remediation: "Parametrlangan so'rovlar (Prepared Statements / ORM parameter binding) ishlating.",
+    },
+    BaselineRuleMeta {
+        title: "Potential OS Command Injection Sink",
+        category: "RCE / Command Injection (SAST)",
+        severity: "Critical",
+        cvss: 9.8,
+        vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        cwe: "CWE-78",
+        owasp: "A03:2021 - Injection",
+        remediation: "shell=True ishlatmang; foydalanuvchi kiritmasini argumentlar ro'yxati sifatida uzating va oq ro'yxat (allowlist) bilan tekshiring.",
+    },
+    BaselineRuleMeta {
+        title: "Unsafe Deserialization / Code Eval Sink",
+        category: "Insecure Deserialization (SAST)",
+        severity: "High",
+        cvss: 8.8,
+        vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:L",
+        cwe: "CWE-502",
+        owasp: "A08:2021 - Software and Data Integrity Failures",
+        remediation: "yaml.safe_load() yoki JSON formatidan foydalaning; ishonchsiz ma'lumotlarda eval/pickle ishlatmang.",
+    },
+    BaselineRuleMeta {
+        title: "Hardcoded Credential or Secret Key in Source",
+        category: "Cryptographic / Secret Exposure (SAST)",
+        severity: "High",
+        cvss: 7.5,
+        vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        cwe: "CWE-798",
+        owasp: "A07:2021 - Identification and Authentication Failures",
+        remediation: "Maxfiy kalitlarni kod ichida emas, Environment Variables (.env / Vault) orqali yuklang.",
+    },
+    BaselineRuleMeta {
+        title: "Potential Server-Side Request Forgery (SSRF) Sink",
+        category: "SSRF (SAST)",
+        severity: "High",
+        cvss: 8.2,
+        vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:L/A:N",
+        cwe: "CWE-918",
+        owasp: "A10:2021 - Server-Side Request Forgery",
+        remediation: "Foydalanuvchi kiritgan URL manzillarini oq ro'yxat (allowlist) bilan tekshiring va ichki IP (127.0.0.1, 169.254.169.254, RFC1918) manzillarni bloklang.",
+    },
+    BaselineRuleMeta {
+        title: "Potential Local File Inclusion / Path Traversal Sink",
+        category: "LFI / Path Traversal (SAST)",
+        severity: "High",
+        cvss: 7.8,
+        vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        cwe: "CWE-22",
+        owasp: "A01:2021 - Broken Access Control",
+        remediation: "Fayl yo'llarini os.path.basename() yoki realpath() orqali asosiy katalog ichida ekanligini tekshiring.",
+    },
+    BaselineRuleMeta {
+        title: "Server-Side Template Injection (SSTI) Sink",
+        category: "Injection / SSTI (SAST)",
+        severity: "Critical",
+        cvss: 9.3,
+        vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        cwe: "CWE-1336",
+        owasp: "A03:2021 - Injection",
+        remediation: "Foydalanuvchi kiritmasini shablon kodi sifatida kompilatsiya qilmang; statik shablon fayllariga kontekst o'zgaruvchisi sifatida uzating.",
+    },
+    BaselineRuleMeta {
+        title: "Weak Cryptographic Hash Algorithm (MD5 / SHA1) for Security",
+        category: "Cryptographic Failure (SAST)",
+        severity: "Medium",
+        cvss: 5.3,
+        vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+        cwe: "CWE-328",
+        owasp: "A02:2021 - Cryptographic Failures",
+        remediation: "Parollar uchun Argon2id yoki bcrypt, xeshlar uchun SHA-256 / SHA-3 ishlating.",
+    },
+    BaselineRuleMeta {
+        title: "DOM-Based XSS Sink in Source Code (innerHTML / dangerouslySetInnerHTML)",
+        category: "Cross-Site Scripting (SAST)",
+        severity: "High",
+        cvss: 7.5,
+        vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+        cwe: "CWE-79",
+        owasp: "A03:2021 - Injection",
+        remediation: "innerHTML o'rniga textContent ishlating yoki DOMPurify orqali HTML kiritmani sanitizatsiya qiling.",
+    },
+    BaselineRuleMeta {
+        title: "Disabled TLS Certificate Verification in Application Code",
+        category: "Cryptographic Failure (SAST)",
+        severity: "Medium",
+        cvss: 5.9,
+        vector: "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:L/A:N",
+        cwe: "CWE-295",
+        owasp: "A02:2021 - Cryptographic Failures",
+        remediation: "Chiquvchi HTTPS ulanishlarda sertifikat tekshiruvini o'chirmang; xususiy CA sertifikat zanjirini yuklang.",
+    },
+    BaselineRuleMeta {
+        title: "Unsafe XML External Entity (XXE) Parser Configuration",
+        category: "XXE / Parser Configuration (SAST)",
+        severity: "High",
+        cvss: 7.5,
+        vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+        cwe: "CWE-611",
+        owasp: "A05:2021 - Security Misconfiguration",
+        remediation: "XML parserda tashqi entity (`resolve_entities=False`) va DTD yuklashni o'chiring (`defusedxml` ishlating).",
+    },
+];
+
+pub fn analyze_baseline_sinks(target: &str, src: &str) -> Vec<SastFinding> {
+    if src.is_empty() || is_test_or_fixture_target(target) {
+        return Vec::new();
+    }
+    let ext = target
+        .rsplit('.')
+        .next()
+        .unwrap_or(target)
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    let safe_lines: HashSet<usize> = match ext.as_str() {
+        "js" | "jsx" | "ts" | "tsx" | "vue" => analyze_js_ts_taint(src).1,
+        "go" => analyze_go_java_taint(src, true).1,
+        "java" => analyze_go_java_taint(src, false).1,
+        "php" => analyze_php_cs_taint(src, true).1,
+        "cs" => analyze_php_cs_taint(src, false).1,
+        _ => HashSet::new(),
+    };
+
+    let html_cleaned = strip_html_comments_preserve_lines(src);
+    let comment_cleaned = clean_source_by_ext(&html_cleaned, target);
+    let effective_src = if matches!(ext.as_str(), "py" | "python") {
+        blank_py_non_f_triple_quotes(&comment_cleaned)
+    } else {
+        comment_cleaned
+    };
+    let file_has_defusedxml = contains_ci(&effective_src, "defusedxml");
+
+    let mut findings: Vec<SastFinding> = Vec::new();
+    let mut rule_counts = [0usize; 11];
+
+    for (idx0, line) in effective_src.lines().enumerate() {
+        let lineno = idx0 + 1;
+        let s_line = line.trim();
+        if s_line.is_empty()
+            || s_line.len() > 900
+            || s_line.starts_with("//")
+            || s_line.starts_with('#')
+            || s_line.starts_with("/*")
+            || s_line.starts_with('*')
+        {
+            continue;
+        }
+        let unq = mask_unquoted_line(line);
+        let in_safe = safe_lines.contains(&lineno);
+
+        for r_idx in 0..11usize {
+            if rule_counts[r_idx] >= 5 {
+                continue;
+            }
+            if in_safe && (r_idx == 0 || r_idx == 8) {
+                continue;
+            }
+            let matched = match r_idx {
+                0 => match_baseline_cwe89(&unq, line),
+                1 => match_baseline_cwe78(&unq, line),
+                2 => match_baseline_cwe502(&unq, line),
+                3 => match_baseline_cwe798(&unq, line),
+                4 => match_baseline_cwe918(&unq),
+                5 => match_baseline_cwe22(&unq),
+                6 => match_baseline_cwe1336(&unq, line),
+                7 => match_baseline_cwe328(&unq, line),
+                8 => match_baseline_cwe79(&unq, line),
+                9 => match_baseline_cwe295(&unq, line),
+                10 => match_baseline_cwe611(&unq, line, file_has_defusedxml),
+                _ => false,
+            };
+            if matched {
+                rule_counts[r_idx] += 1;
+                let meta = &BASELINE_RULES_META[r_idx];
+                findings.push(SastFinding {
+                    lineno,
+                    title: meta.title.to_string(),
+                    category: meta.category,
+                    severity: meta.severity,
+                    cvss: meta.cvss,
+                    vector: meta.vector,
+                    cwe: meta.cwe,
+                    owasp: meta.owasp,
+                    remediation: meta.remediation.to_string(),
+                });
+            }
+        }
+    }
+    findings
+}
+
 
 
 

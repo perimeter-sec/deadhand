@@ -1,4 +1,3 @@
-import ast
 import base64
 import json
 import os
@@ -30,9 +29,9 @@ from core.models import resolve_writable_runtime_dir, walk_safe_repo_files
 from core.native_bridge import (
     fast_go_run_active_dast, fast_go_run_stateful_authz, fast_go_run_web_posture_batch,
     fast_rust_audit_http_posture, fast_rust_audit_jwt_and_oidc, fast_rust_audit_open_ports,
-    fast_rust_consolidate_cpe, fast_rust_consolidate_js_surface, fast_rust_verify_reflection_context,
-    fast_sast_prefilter_mask, get_go_indexer_bin, is_native_eligible_engine,
-    persist_go_web_posture_report,
+    fast_rust_consolidate_cpe, fast_rust_consolidate_js_surface, fast_rust_sast_polyglot,
+    fast_rust_verify_reflection_context, fast_sast_prefilter_mask, get_go_indexer_bin,
+    is_native_eligible_engine, persist_go_web_posture_report,
 )
 from core.nvt_declarative_engine import run_declarative_nvt_catalog
 from core.plugin_runner import PhaseOrchestrator, QoD, ScanContextKB, ScanPhase
@@ -43,7 +42,7 @@ from core.iac_auditor import run_iac_security_audit
 from core.sast_ast_engine import (
     analyze_go_java_taint_flow, analyze_js_ts_taint_flow, analyze_php_csharp_taint_flow,
     analyze_python_ast_taint, analyze_sharp_edges_and_timing, analyze_toctou_race_patterns,
-    analyze_unauthenticated_entry_points, is_sanitized_sast_line,
+    analyze_unauthenticated_entry_points,
 )
 from core.sca_engine import run_sca_dependency_audit, run_web_and_js_sca_audit
 
@@ -58,19 +57,10 @@ class VulnAssessmentSuperAgent:
     5. JWT Token strukturasini tekshiradi.
     """
 
-    SAST_RULES = [
-        {"title": "Potential SQL Injection (Raw Query Concatenation)", "category": "Injection (SAST)", "severity": "High", "cvss": 8.6, "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L", "cwe": "CWE-89", "owasp": "A03:2021 - Injection", "pattern": re.compile(r"""(?i)(execute|query|raw)\s*\(\s*f?['"`]\s*(SELECT|INSERT|UPDATE|DELETE).*(\{|\+|\%s|\$[a-zA-Z_])"""), "remediation": "Parametrlangan so'rovlar (Prepared Statements / ORM parameter binding) ishlating."},
-        {"title": "Potential OS Command Injection Sink", "category": "RCE / Command Injection (SAST)", "severity": "Critical", "cvss": 9.8, "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "cwe": "CWE-78", "owasp": "A03:2021 - Injection", "pattern": re.compile(r"""(?i)(os\.system|subprocess\.(?:popen|call|run).*shell\s*=\s*True|(?<!\.)\bexec\s*\(|shell_exec\s*\(|child_process\.exec)"""), "remediation": "shell=True ishlatmang; foydalanuvchi kiritmasini argumentlar ro'yxati sifatida uzating va oq ro'yxat (allowlist) bilan tekshiring."},
-        {"title": "Unsafe Deserialization / Code Eval Sink", "category": "Insecure Deserialization (SAST)", "severity": "High", "cvss": 8.8, "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:L", "cwe": "CWE-502", "owasp": "A08:2021 - Software and Data Integrity Failures", "pattern": re.compile(r"""(?i)(pickle\.loads|yaml\.load\s*\([^,)]*\)|unserialize\s*\(|(?<!\.)\beval\s*\()"""), "remediation": "yaml.safe_load() yoki JSON formatidan foydalaning; ishonchsiz ma'lumotlarda eval/pickle ishlatmang."},
-        {"title": "Hardcoded Credential or Secret Key in Source", "category": "Cryptographic / Secret Exposure (SAST)", "severity": "High", "cvss": 7.5, "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "cwe": "CWE-798", "owasp": "A07:2021 - Identification and Authentication Failures", "pattern": re.compile(r"""(?i)(api_key|secret_key|jwt_secret|password|private_key)\s*=\s*['"][a-zA-Z0-9_\-\.!@#\$%\^&\*]{10,}['"]"""), "remediation": "Maxfiy kalitlarni kod ichida emas, Environment Variables (.env / Vault) orqali yuklang."},
-        {"title": "Potential Server-Side Request Forgery (SSRF) Sink", "category": "SSRF (SAST)", "severity": "High", "cvss": 8.2, "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:L/A:N", "cwe": "CWE-918", "owasp": "A10:2021 - Server-Side Request Forgery", "pattern": re.compile(r"""(?i)(requests\.(?:get|post|request)|urllib\.request\.urlopen|curl_exec|file_get_contents|http\.Get)\s*\(\s*(?:request\.|req\.|\$_(?:GET|POST|REQUEST)|params\[)"""), "remediation": "Foydalanuvchi kiritgan URL manzillarini oq ro'yxat (allowlist) bilan tekshiring va ichki IP (127.0.0.1, 169.254.169.254, RFC1918) manzillarni bloklang."},
-        {"title": "Potential Local File Inclusion / Path Traversal Sink", "category": "LFI / Path Traversal (SAST)", "severity": "High", "cvss": 7.8, "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "cwe": "CWE-22", "owasp": "A01:2021 - Broken Access Control", "pattern": re.compile(r"""(?i)(send_file|open|include|require|include_once|require_once|readFileSync)\s*\(\s*.*(?:request\.|req\.|\$_(?:GET|POST|REQUEST))"""), "remediation": "Fayl yo'llarini os.path.basename() yoki realpath() orqali asosiy katalog ichida ekanligini tekshiring."},
-        {"title": "Server-Side Template Injection (SSTI) Sink", "category": "Injection / SSTI (SAST)", "severity": "Critical", "cvss": 9.3, "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "cwe": "CWE-1336", "owasp": "A03:2021 - Injection", "pattern": re.compile(r"""(?i)(render_template_string|Template\s*\(\s*(?:request\.|req\.)|Twig_Loader_String)"""), "remediation": "Foydalanuvchi kiritmasini shablon kodi sifatida kompilatsiya qilmang; statik shablon fayllariga kontekst o'zgaruvchisi sifatida uzating."},
-        {"title": "Weak Cryptographic Hash Algorithm (MD5 / SHA1) for Security", "category": "Cryptographic Failure (SAST)", "severity": "Medium", "cvss": 5.3, "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "cwe": "CWE-328", "owasp": "A02:2021 - Cryptographic Failures", "pattern": re.compile(r"""(?i)(hashlib\.(?:md5|sha1)\s*\(|md5\s*\(\s*\$_(?:POST|GET|REQUEST)|sha1\s*\(\s*\$_)"""), "remediation": "Parollar uchun Argon2id yoki bcrypt, xeshlar uchun SHA-256 / SHA-3 ishlating."},
-        {"title": "DOM-Based XSS Sink in Source Code (innerHTML / dangerouslySetInnerHTML)", "category": "Cross-Site Scripting (SAST)", "severity": "High", "cvss": 7.5, "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", "cwe": "CWE-79", "owasp": "A03:2021 - Injection", "pattern": re.compile(r"""(?i)(\.(?:innerHTML|outerHTML)\s*=(?!\s*['"`][^$+{<]*['"`]\s*[;,\r\n])|dangerouslySetInnerHTML|document\.write\s*\((?!\s*['"`][^$+{<]*['"`]\s*\))|v-html\s*=|bypassSecurityTrust(?:Html|Script|ResourceUrl))"""), "remediation": "innerHTML o'rniga textContent ishlating yoki DOMPurify orqali HTML kiritmani sanitizatsiya qiling."},
-        {"title": "Disabled TLS Certificate Verification in Application Code", "category": "Cryptographic Failure (SAST)", "severity": "Medium", "cvss": 5.9, "vector": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:L/A:N", "cwe": "CWE-295", "owasp": "A02:2021 - Cryptographic Failures", "pattern": re.compile(r"""(?i)(InsecureSkipVerify\s*:\s*true|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]0['"]|CURLOPT_SSL_VERIFYPEER\s*,\s*(?:false|0))"""), "remediation": "Chiquvchi HTTPS ulanishlarda sertifikat tekshiruvini o'chirmang; xususiy CA sertifikat zanjirini yuklang."},
-        {"title": "Unsafe XML External Entity (XXE) Parser Configuration", "category": "XXE / Parser Configuration (SAST)", "severity": "High", "cvss": 7.5, "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "cwe": "CWE-611", "owasp": "A05:2021 - Security Misconfiguration", "pattern": re.compile(r"""(?i)(resolve_entities\s*=\s*True|LIBXML_NOENT|setFeature\([^)]*disallow-doctype-decl[^)]*false)"""), "remediation": "XML parserda tashqi entity (`resolve_entities=False`) va DTD yuklashni o'chiring (`defusedxml` ishlating)."},
-    ]
+    SAST_RULES = (
+        "CWE-89", "CWE-78", "CWE-502", "CWE-798", "CWE-918", "CWE-22",
+        "CWE-1336", "CWE-328", "CWE-79", "CWE-295", "CWE-611",
+    )
 
     def __init__(self, db: DatabaseManager, shared_session: requests.Session | None = None):
         self.db = db
@@ -527,24 +517,6 @@ class VulnAssessmentSuperAgent:
         self._store_rust_posture_findings(project_id, rs_js_findings)
 
 
-    @staticmethod
-    def _py_ast_dynamic_sink_lines(src_text: str) -> set[int]:
-        """Returns 1-based line numbers in Python source where sink calls receive dynamic (non-constant) arguments."""
-        try:
-            tree = ast.parse(src_text)
-        except Exception:
-            return set(range(1, len(src_text.splitlines()) + 1))
-        dyn_lines: set[int] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                if node.args and all(isinstance(a, ast.Constant) for a in node.args):
-                    continue
-                dyn_lines.add(node.lineno)
-            elif isinstance(node, ast.Assign):
-                if not isinstance(node.value, ast.Constant) or isinstance(node.value.value, str) and len(node.value.value) >= 10:
-                    dyn_lines.add(node.lineno)
-        return dyn_lines
-
     def _run_sast_scan(self, project_id: int, code_path_str: str, log_fn):
         if not code_path_str:
             return
@@ -554,7 +526,6 @@ class VulnAssessmentSuperAgent:
             return
         log_fn(f"[SAST] White-box Source Code tahlili boshlandi: {root}")
         exts = {".py", ".php", ".cs", ".js", ".ts", ".tsx", ".jsx", ".vue", ".go", ".java", ".rb", ".env"}
-        static_dom_re = re.compile(r"""\.(?:inner|outer)HTML\s*\+?=\s*(?:""|''|``|"[^"$+{]*"|'[^'$+{]*')\s*(?:[;,\)\}\n]|$)""")
         files = [
             p for p in walk_safe_repo_files(root, max_files=360)
             if p.suffix.lower() in exts and not p.name.endswith((".spec.js", ".test.js", ".spec.ts", ".test.ts"))
@@ -565,9 +536,7 @@ class VulnAssessmentSuperAgent:
             try:
                 raw_src = fpath.read_text(encoding="utf-8", errors="ignore")
                 sfx = fpath.suffix.lower()
-                is_py = sfx == ".py"
-                py_dyn = self._py_ast_dynamic_sink_lines(raw_src) if is_py else None
-                if is_py:
+                if sfx == ".py":
                     ast_flows, safe_sast_lns = analyze_python_ast_taint(raw_src)
                 elif sfx in (".js", ".jsx", ".ts", ".tsx"):
                     ast_flows, safe_sast_lns = analyze_js_ts_taint_flow(raw_src)
@@ -604,34 +573,25 @@ class VulnAssessmentSuperAgent:
                         confidence=QoD.STATIC_SAST,
                     )
                     hits += 1
-                for idx, line in enumerate(lines, start=1):
-                    s_line = line.strip()
-                    if not s_line or len(s_line) > 900 or s_line.startswith(("//", "#", "/*", "*")) or idx in ast_reported_lines:
+                base_hits = fast_rust_sast_polyglot("BASELINE_SINKS", fpath.name, raw_src)
+                for bh in (base_hits if isinstance(base_hits, list) else []):
+                    b_ln = int(bh.get("lineno") or 0)
+                    r_title = str(bh.get("title") or "")
+                    if not r_title or rule_counts.get(r_title, 0) >= 5 or not (1 <= b_ln <= len(lines)) or b_ln in ast_reported_lines:
                         continue
-                    if py_dyn is not None and idx not in py_dyn:
+                    if b_ln in safe_sast_lns and ("SQL Injection" in r_title or "DOM-Based XSS" in r_title):
                         continue
-                    for rule in self.SAST_RULES:
-                        r_title = rule["title"]
-                        if rule_counts.get(r_title, 0) >= 5:
-                            continue
-                        if idx in safe_sast_lns and ("SQL Injection" in r_title or "DOM-Based XSS" in r_title):
-                            continue
-                        if "DOM-Based XSS" in r_title and static_dom_re.search(line):
-                            continue
-                        if is_sanitized_sast_line(line, r_title):
-                            continue
-                        if rule["pattern"].search(line):
-                            rule_counts[r_title] = rule_counts.get(r_title, 0) + 1
-                            self.db.upsert_finding(
-                                project_id, "SPECTRE-SAST", r_title,
-                                rule["category"], rule["severity"], rule["cvss"], rule["vector"],
-                                rule["cwe"], rule["owasp"], f"{fpath}:{idx}",
-                                f"Line {idx}: {line.strip()[:160]}",
-                                f"Kodning {idx}-qatorida dinamik o'zgaruvchi qatnashgan xavfli konstruksiya aniqlandi.",
-                                rule["remediation"],
-                                confidence=QoD.STATIC_SAST,
-                            )
-                            hits += 1
+                    rule_counts[r_title] = rule_counts.get(r_title, 0) + 1
+                    self.db.upsert_finding(
+                        project_id, "SPECTRE-SAST", r_title,
+                        bh["category"], bh["severity"], float(bh["cvss"]), bh["vector"],
+                        bh["cwe"], bh["owasp"], f"{fpath}:{b_ln}",
+                        f"Line {b_ln}: {lines[b_ln - 1].strip()[:160]}",
+                        f"Kodning {b_ln}-qatorida dinamik o'zgaruvchi qatnashgan xavfli konstruksiya aniqlandi.",
+                        bh["remediation"],
+                        confidence=QoD.STATIC_SAST,
+                    )
+                    hits += 1
             except Exception:
                 pass
         log_fn(f"  [+] SAST yakunlandi: {len(files)} ta fayl tekshirildi, {hits} ta xavfli qator topildi.")

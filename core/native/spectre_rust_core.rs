@@ -25,6 +25,7 @@ pub mod rust_supply_chain_vex;
 pub mod rust_vuln_posture_engine;
 pub mod rust_sast_sharp_engine;
 pub mod rust_html_surface_lexer;
+pub mod rust_graph_chain_synthesizer;
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -1495,6 +1496,33 @@ pub extern "C" fn spectre_rust_extract_html_surface_json(
         };
         let json_s = rust_html_surface_lexer::extract_html_surface_json(html_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) { 1 } else { -2 }
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_correlate_and_build_chains_json(
+    json_ptr: *const u8,
+    json_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if out_ptr.is_null() || out_cap < 4 {
+        return -2;
+    }
+    unsafe {
+        *out_ptr = 0;
+    }
+    if json_ptr.is_null() || json_len == 0 {
+        return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let raw = unsafe { slice::from_raw_parts(json_ptr, json_len) };
+        let Ok(json_s) = std::str::from_utf8(raw) else {
+            return -1;
+        };
+        let out_s = rust_graph_chain_synthesizer::correlate_and_build_chains_json(json_s);
+        if write_c_buf(out_s.as_bytes(), out_ptr, out_cap) { 1 } else { -2 }
     }))
     .unwrap_or(-1)
 }

@@ -861,7 +861,7 @@ fn audit_nginx_rs(content: &str, out: &mut Vec<String>) {
     }
 }
 #[derive(Clone, Debug)]
-enum JsonVal {
+pub(crate) enum JsonVal {
     Null,
     Bool(bool),
     Str(String),
@@ -870,7 +870,7 @@ enum JsonVal {
 }
 
 impl JsonVal {
-    fn get(&self, key: &str) -> Option<&JsonVal> {
+    pub(crate) fn get(&self, key: &str) -> Option<&JsonVal> {
         if let JsonVal::Obj(entries) = self {
             for (k, v) in entries {
                 if k == key {
@@ -880,25 +880,25 @@ impl JsonVal {
         }
         None
     }
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             JsonVal::Str(s) => Some(s.as_str()),
             _ => None,
         }
     }
-    fn as_bool(&self) -> Option<bool> {
+    pub(crate) fn as_bool(&self) -> Option<bool> {
         match self {
             JsonVal::Bool(b) => Some(*b),
             _ => None,
         }
     }
-    fn as_arr(&self) -> Option<&[JsonVal]> {
+    pub(crate) fn as_arr(&self) -> Option<&[JsonVal]> {
         match self {
             JsonVal::Arr(a) => Some(a.as_slice()),
             _ => None,
         }
     }
-    fn as_obj(&self) -> Option<&[(String, JsonVal)]> {
+    pub(crate) fn as_obj(&self) -> Option<&[(String, JsonVal)]> {
         match self {
             JsonVal::Obj(o) => Some(o.as_slice()),
             _ => None,
@@ -963,7 +963,7 @@ fn parse_j_str(b: &[u8], mut i: usize) -> Option<(String, usize)> {
     }
     None
 }
-fn parse_j_val(b: &[u8], idx: usize, depth: usize) -> Option<(JsonVal, usize)> {
+pub(crate) fn parse_j_val(b: &[u8], idx: usize, depth: usize) -> Option<(JsonVal, usize)> {
     if depth > 64 {
         return None;
     }

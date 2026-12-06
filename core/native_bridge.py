@@ -500,6 +500,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_analyze_sast_polyglot_json",
                     "spectre_rust_audit_iac_and_cicd_json",
                     "spectre_rust_extract_html_surface_json",
+                    "spectre_rust_correlate_and_build_chains_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -2340,6 +2341,28 @@ def fast_rust_audit_iac_and_cicd(mode: str, filename: str, body_text: str) -> li
     f_clean = str(filename or "").replace("\t", "").replace("\n", "").strip()
     payload = f"{m_clean}\t{f_clean}\n{body_text}".encode("utf-8", errors="ignore")
     return _call_rust_json_fn("spectre_rust_audit_iac_and_cicd_json", payload)
+
+
+def fast_rust_correlate_and_build_chains(bundle: dict) -> dict:
+    import json as _json
+
+    empty = {"abi": 1000, "verified_count": 0, "manual_count": 0, "triage_updates": [], "chains": []}
+    if not isinstance(bundle, dict) or not bundle:
+        return empty
+    payload_obj = {
+        "project": bundle.get("project") or {},
+        "domains": bundle.get("domains") or [],
+        "ports": bundle.get("ports") or [],
+        "http_services": bundle.get("http_services") or [],
+        "endpoints": bundle.get("endpoints") or [],
+        "js_assets": bundle.get("js_assets") or [],
+        "findings": bundle.get("findings") or [],
+    }
+    raw = _json.dumps(payload_obj, ensure_ascii=False).encode("utf-8", errors="ignore")
+    res = _call_rust_json_fn("spectre_rust_correlate_and_build_chains_json", raw)
+    if isinstance(res, dict) and "chains" in res:
+        return res
+    return empty
 
 
 
