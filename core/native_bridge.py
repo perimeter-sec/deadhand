@@ -499,6 +499,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_canonicalize_finding_json",
                     "spectre_rust_analyze_sast_polyglot_json",
                     "spectre_rust_audit_iac_and_cicd_json",
+                    "spectre_rust_extract_html_surface_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -1559,6 +1560,43 @@ def fast_go_recon_dns(req_payload: dict, timeout_s: float = 35.0) -> dict:
 def fast_go_crawl_bfs(req_payload: dict, timeout_s: float = 26.0) -> dict:
     res = _call_go_json_mode("-crawl-bfs", req_payload, timeout_s=timeout_s)
     return res if isinstance(res, dict) else {}
+
+
+def fast_go_probe_http_batch(req_payload: dict, timeout_s: float = 38.0) -> dict:
+    res = _call_go_json_mode("-probe-http-batch", req_payload, timeout_s=timeout_s)
+    return res if isinstance(res, dict) else {}
+
+
+def fast_go_fetch_js_batch(req_payload: dict, timeout_s: float = 25.0) -> dict:
+    res = _call_go_json_mode("-fetch-js-batch", req_payload, timeout_s=timeout_s)
+    return res if isinstance(res, dict) else {}
+
+
+def fast_rust_extract_html_surface(html_body: str | bytes) -> dict:
+    empty = {
+        "title": "",
+        "generator": "",
+        "norm_scripts": [],
+        "anchors": [],
+        "preload_scripts": [],
+        "meta_refreshes": [],
+        "forms": [],
+        "hidden_inputs": [],
+        "scripts": [],
+        "inline_routes": [],
+        "comments": [],
+    }
+    if not html_body:
+        return empty
+    if isinstance(html_body, str):
+        b = html_body[:80000].encode("utf-8", errors="ignore")
+    else:
+        s_dec = _as_bytes(html_body).decode("utf-8", errors="ignore")
+        b = s_dec[:80000].encode("utf-8", errors="ignore")
+    if not b:
+        return empty
+    res = _call_rust_json_fn("spectre_rust_extract_html_surface_json", b)
+    return res if isinstance(res, dict) and "anchors" in res else empty
 
 
 def fast_go_run_web_posture_batch(payload: dict, timeout_s: float = 28.0) -> dict:

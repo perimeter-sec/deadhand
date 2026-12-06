@@ -1,0 +1,1168 @@
+// SPECTRE Native Go Stage 3 Concurrent HTTP/2 Prober & Stage 6 JS Fetcher (ABI=1000)
+// SPDX-License-Identifier: Apache-2.0
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+)
+
+type ReconHttpCandidateGo struct {
+	Scheme    string `json:"scheme"`
+	URL       string `json:"url"`
+	Port      int    `json:"port"`
+	KnownLive bool   `json:"known_live"`
+}
+
+type ReconHttpHostInputGo struct {
+	Domain     string                 `json:"domain"`
+	IP         string                 `json:"ip,omitempty"`
+	IsHV       bool                   `json:"is_hv"`
+	TLSInfo    map[string]interface{} `json:"tls_info,omitempty"`
+	Candidates []ReconHttpCandidateGo `json:"candidates"`
+}
+
+type ReconHttpBatchReqGo struct {
+	Hosts         []ReconHttpHostInputGo `json:"hosts"`
+	PrimaryHost   string                 `json:"primary_host"`
+	InScopeHosts  []string               `json:"in_scope_hosts,omitempty"`
+	OutOfScope    []string               `json:"out_of_scope,omitempty"`
+	VHostIPMap    map[string]string      `json:"vhost_ip_map,omitempty"`
+	ProxyURL      string                 `json:"proxy_url,omitempty"`
+	CustomHeaders map[string]string      `json:"custom_headers,omitempty"`
+	JsCacheDir    string                 `json:"js_cache_dir,omitempty"`
+	CloneCounts   map[string]int         `json:"clone_counts,omitempty"`
+	Concurrency   int                    `json:"concurrency,omitempty"`
+	TimeoutMs     int                    `json:"timeout_ms,omitempty"`
+}
+
+type ReconCookieInfoGo struct {
+	Name     string `json:"name"`
+	HttpOnly bool   `json:"httponly"`
+	Secure   bool   `json:"secure"`
+	SameSite bool   `json:"samesite"`
+	Raw      string `json:"raw"`
+}
+
+type ReconProbedServiceGo struct {
+	Domain           string                 `json:"domain"`
+	URL              string                 `json:"url"`
+	StatusCode       int                    `json:"status_code"`
+	Title            string                 `json:"title"`
+	Server           string                 `json:"server"`
+	TechStack        []string               `json:"tech_stack"`
+	ContentLength    int                    `json:"content_length"`
+	Headers          map[string]string      `json:"headers"`
+	SecurityHeaders  map[string]string      `json:"security_headers"`
+	Cookies          []ReconCookieInfoGo    `json:"cookies"`
+	TLSInfo          map[string]interface{} `json:"tls_info,omitempty"`
+	WAF              string                 `json:"waf"`
+	CdnWAF           string                 `json:"cdn_waf,omitempty"`
+	PriorityScore    int                    `json:"priority_score"`
+	IsStubOrRedirect bool                   `json:"is_stub_or_redirect"`
+	CacheFile        string                 `json:"cache_file,omitempty"`
+	Body             string                 `json:"body,omitempty"`
+}
+
+type ReconLiveHostHitGo struct {
+	URL       string `json:"url"`
+	CacheFile string `json:"cache_file,omitempty"`
+	Body      string `json:"body,omitempty"`
+}
+
+type ReconDiscoveredDomainGo struct {
+	Domain string `json:"domain"`
+	Source string `json:"source"`
+}
+
+type ReconExternalRedirectGo struct {
+	URL        string `json:"url"`
+	Target     string `json:"target"`
+	HostKey    string `json:"host_key"`
+	StatusCode int    `json:"status_code"`
+}
+
+type ReconPrivateIPLeakGo struct {
+	URL string `json:"url"`
+	IP  string `json:"ip"`
+}
+
+type ReconHttpBatchReportGo struct {
+	ABI               int                           `json:"abi"`
+	Services          []ReconProbedServiceGo        `json:"services"`
+	LiveHosts         map[string]ReconLiveHostHitGo `json:"live_hosts"`
+	HostStatuses      map[string]int                `json:"host_statuses,omitempty"`
+	RedirectDomains   []ReconDiscoveredDomainGo     `json:"redirect_domains,omitempty"`
+	ExternalRedirects []ReconExternalRedirectGo     `json:"external_redirects,omitempty"`
+	PrivateIPLeaks    []ReconPrivateIPLeakGo        `json:"private_ip_leaks,omitempty"`
+	CloneCounts       map[string]int                `json:"clone_counts,omitempty"`
+}
+
+type ReconJsFetchBatchReqGo struct {
+	URLs          []string          `json:"urls"`
+	JsCacheDir    string            `json:"js_cache_dir,omitempty"`
+	VHostIPMap    map[string]string `json:"vhost_ip_map,omitempty"`
+	ProxyURL      string            `json:"proxy_url,omitempty"`
+	CustomHeaders map[string]string `json:"custom_headers,omitempty"`
+	InScopeHosts  []string          `json:"in_scope_hosts,omitempty"`
+	OutOfScope    []string          `json:"out_of_scope,omitempty"`
+	Concurrency   int               `json:"concurrency,omitempty"`
+	TimeoutMs     int               `json:"timeout_ms,omitempty"`
+}
+
+type ReconFetchedJsItemGo struct {
+	URL       string `json:"url"`
+	CacheFile string `json:"cache_file,omitempty"`
+	Size      int    `json:"size"`
+	Body      string `json:"body,omitempty"`
+}
+
+type ReconJsFetchBatchReportGo struct {
+	ABI     int                    `json:"abi"`
+	Fetched []ReconFetchedJsItemGo `json:"fetched"`
+}
+
+var (
+	reReconMetaRefresh1Go = regexp.MustCompile(
+		`(?is)<meta[^>]+http-equiv=["']?refresh["']?[^>]*content=["']?\s*\d+\s*;\s*url=([^"'\s>;]+)`,
+	)
+	reReconMetaRefresh2Go = regexp.MustCompile(
+		`(?is)<meta[^>]+content=["']?\s*\d+\s*;\s*url=([^"'\s>;]+)[^>]*http-equiv=["']?refresh["']?`,
+	)
+	reReconHeaderHostGo = regexp.MustCompile(`(?:[a-zA-Z0-9\-]+\.)+[a-zA-Z]{2,10}`)
+	reReconPrivIPGo     = regexp.MustCompile(
+		`\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b`,
+	)
+)
+
+const defaultReconChromeUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+
+func sha256Hex20ReconGo(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])[:20]
+}
+
+func cleanScopeRuleHostReconGo(rawRule string) string {
+	r := strings.ToLower(strings.TrimSpace(rawRule))
+	if r == "" {
+		return ""
+	}
+	if strings.Contains(r, "://") {
+		if pu, err := url.Parse(r); err == nil && pu.Hostname() != "" {
+			r = strings.ToLower(pu.Hostname())
+		}
+	}
+	r = strings.TrimPrefix(r, "*.")
+	if !strings.Contains(r, "/") {
+		if hOnly, _, err := net.SplitHostPort(r); err == nil && hOnly != "" {
+			r = hOnly
+		}
+	}
+	return strings.Trim(r, "[]")
+}
+
+func matchScopeRuleReconGo(hostClean string, parsedIP net.IP, rawRule string) bool {
+	r := cleanScopeRuleHostReconGo(rawRule)
+	if r == "" {
+		return false
+	}
+	if strings.Contains(r, "/") {
+		if _, ipNet, err := net.ParseCIDR(r); err == nil && parsedIP != nil {
+			return ipNet.Contains(parsedIP)
+		}
+	}
+	if ruleIP := net.ParseIP(r); ruleIP != nil && parsedIP != nil {
+		return ruleIP.Equal(parsedIP)
+	}
+	return hostClean == r || strings.HasSuffix(hostClean, "."+r)
+}
+
+func isLoopbackExplicitlyAllowedReconGo(inScope []string) bool {
+	loV4 := net.ParseIP("127.0.0.1")
+	loV6 := net.ParseIP("::1")
+	for _, raw := range inScope {
+		r := cleanScopeRuleHostReconGo(raw)
+		if r == "" {
+			continue
+		}
+		if isLoopbackHostOrIPGo(r) {
+			return true
+		}
+		if strings.Contains(r, "/") {
+			if _, ipNet, err := net.ParseCIDR(r); err == nil {
+				if ipNet.Contains(loV4) || ipNet.Contains(loV6) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func isHostInScopeReconGo(hostRaw string, inScope []string, outScope []string) bool {
+	h := strings.ToLower(strings.Trim(strings.TrimSpace(hostRaw), "[]"))
+	if h == "" {
+		return false
+	}
+	parsedIP := net.ParseIP(h)
+	for _, oos := range outScope {
+		if matchScopeRuleReconGo(h, parsedIP, oos) {
+			return false
+		}
+	}
+	if len(inScope) == 0 {
+		return true
+	}
+	for _, ins := range inScope {
+		if matchScopeRuleReconGo(h, parsedIP, ins) {
+			return true
+		}
+	}
+	return false
+}
+
+func isURLInScopeReconGo(rawURL string, inScope []string, outScope []string) bool {
+	pu, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || pu == nil {
+		return false
+	}
+	sch := strings.ToLower(pu.Scheme)
+	if sch != "http" && sch != "https" {
+		return false
+	}
+	return isHostInScopeReconGo(pu.Hostname(), inScope, outScope)
+}
+
+func isUnsafeTargetReconGo(
+	rawURL string,
+	inScope []string,
+	outScope []string,
+	allowLoopback bool,
+	hasProxy bool,
+) bool {
+	pu, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || pu == nil {
+		return true
+	}
+	sch := strings.ToLower(pu.Scheme)
+	if sch != "http" && sch != "https" {
+		return true
+	}
+	host := strings.ToLower(strings.Trim(pu.Hostname(), "[]"))
+	if host == "" {
+		return true
+	}
+	if len(inScope) > 0 && !isHostInScopeReconGo(host, inScope, outScope) {
+		return true
+	}
+	for _, oos := range outScope {
+		if matchScopeRuleReconGo(host, net.ParseIP(host), oos) {
+			return true
+		}
+	}
+	if isCloudMetadataAddrGo(host) {
+		return true
+	}
+	if strings.HasSuffix(host, ".internal") {
+		if len(inScope) == 0 || !isHostInScopeReconGo(host, inScope, outScope) {
+			return true
+		}
+	}
+	if isLoopbackHostOrIPGo(host) {
+		if !allowLoopback || len(inScope) == 0 || !isHostInScopeReconGo(host, inScope, outScope) {
+			return true
+		}
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+			return true
+		}
+	} else if !hasProxy {
+		return false
+	}
+	return false
+}
+
+func newReconBatchHttpClientGo(
+	vhostRaw map[string]string,
+	rawProxy string,
+	inScope []string,
+	timeoutMs int,
+	defaultMs int,
+) (*http.Client, bool, bool) {
+	tMs := timeoutMs
+	if tMs < 300 || tMs > 20000 {
+		tMs = defaultMs
+	}
+	tDur := time.Duration(tMs) * time.Millisecond
+	px := strings.TrimSpace(rawProxy)
+	if px == "" {
+		px = strings.TrimSpace(socketProxyUrlGo)
+	}
+	hasProxy := px != ""
+	var proxyHostPort string
+	if hasProxy {
+		if pu, err := url.Parse(px); err == nil && pu != nil && pu.Host != "" {
+			defP := "1080"
+			switch strings.ToLower(pu.Scheme) {
+			case "http":
+				defP = "80"
+			case "https":
+				defP = "443"
+			}
+			proxyHostPort = strings.ToLower(ensureHostPortGo(pu.Host, defP))
+		}
+	}
+	allowLoopback := isLoopbackExplicitlyAllowedReconGo(inScope)
+	vh := make(map[string]string, len(vhostRaw))
+	for k, v := range vhostRaw {
+		kl := strings.ToLower(strings.Trim(strings.TrimSpace(k), "[]"))
+		vl := strings.Trim(strings.TrimSpace(v), "[]")
+		if kl != "" && vl != "" {
+			vh[kl] = vl
+		}
+	}
+	dialTimeout := tDur
+	if dialTimeout > 4500*time.Millisecond {
+		dialTimeout = 4500 * time.Millisecond
+	}
+	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 10 * time.Second}
+	tr := &http.Transport{
+		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          96,
+		MaxIdleConnsPerHost:   16,
+		IdleConnTimeout:       12 * time.Second,
+		TLSHandshakeTimeout:   dialTimeout,
+		ResponseHeaderTimeout: tDur,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if hasProxy && proxyHostPort != "" && strings.EqualFold(addr, proxyHostPort) {
+				return dialer.DialContext(ctx, network, addr)
+			}
+			h, p, err := net.SplitHostPort(addr)
+			if err == nil {
+				if isCloudMetadataAddrGo(h) {
+					return nil, errors.New("cloud metadata address blocked")
+				}
+				hl := strings.ToLower(strings.Trim(h, "[]"))
+				if !allowLoopback && isLoopbackHostOrIPGo(hl) {
+					return nil, errors.New("loopback address blocked")
+				}
+				if ip, ok := vh[hl]; ok && ip != "" {
+					if isCloudMetadataAddrGo(ip) || (!allowLoopback && isLoopbackHostOrIPGo(ip)) {
+						return nil, errors.New("unsafe vhost ip blocked")
+					}
+					addr = net.JoinHostPort(ip, p)
+				} else if !hasProxy && net.ParseIP(hl) == nil {
+					if ips, rErr := net.DefaultResolver.LookupIPAddr(ctx, hl); rErr == nil {
+						for _, ipa := range ips {
+							ipS := ipa.IP.String()
+							if isCloudMetadataAddrGo(ipS) || (!allowLoopback && isLoopbackHostOrIPGo(ipS)) {
+								return nil, errors.New("dns rebinding to unsafe address blocked")
+							}
+						}
+					}
+				}
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
+	}
+	configureTransportProxyFailClosedGo(tr, px)
+	cli := &http.Client{
+		Transport: tr,
+		Timeout:   tDur + 1500*time.Millisecond,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return cli, allowLoopback, hasProxy
+}
+
+func isSensitiveAuthHeaderReconGo(hKey string) bool {
+	switch strings.ToLower(strings.TrimSpace(hKey)) {
+	case "authorization", "proxy-authorization", "cookie", "x-api-key", "x-auth-token", "x-access-token", "api-key":
+		return true
+	}
+	return false
+}
+
+func doSingleHttpGetReconGo(
+	cli *http.Client,
+	targetURL string,
+	customHeaders map[string]string,
+	stripAuth bool,
+	maxBytes int64,
+) (int, http.Header, []byte, error) {
+	req, err := http.NewRequest("GET", targetURL, nil)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	req.Header.Set("User-Agent", defaultReconChromeUA)
+	for k, v := range customHeaders {
+		if k == "" || v == "" {
+			continue
+		}
+		if stripAuth && isSensitiveAuthHeaderReconGo(k) {
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == 204 || resp.StatusCode == 304 ||
+		resp.StatusCode == 301 || resp.StatusCode == 302 ||
+		resp.StatusCode == 303 || resp.StatusCode == 307 || resp.StatusCode == 308 {
+		return resp.StatusCode, resp.Header, nil, nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	return resp.StatusCode, resp.Header, body, nil
+}
+
+func writeCacheFileSafeReconGo(cacheDir string, fileName string, content []byte) string {
+	dir := strings.TrimSpace(cacheDir)
+	if dir == "" || len(content) == 0 {
+		return ""
+	}
+	if dInfo, err := os.Lstat(dir); err == nil {
+		if (dInfo.Mode() & os.ModeSymlink) != 0 {
+			return ""
+		}
+	} else if os.MkdirAll(dir, 0o700) != nil {
+		return ""
+	}
+	fullPath := filepath.Join(dir, fileName)
+	if fInfo, err := os.Lstat(fullPath); err == nil && (fInfo.Mode()&os.ModeSymlink) != 0 {
+		return ""
+	}
+	if os.WriteFile(fullPath, content, 0o600) != nil {
+		return ""
+	}
+	return fullPath
+}
+
+func extractHtmlTitleReconGo(body []byte) string {
+	lim := len(body)
+	if lim > 80000 {
+		lim = 80000
+	}
+	m := reWebTitleGo.FindSubmatch(body[:lim])
+	if len(m) >= 2 {
+		unesc := html.UnescapeString(string(m[1]))
+		return truncateValidUTF8Go(strings.TrimSpace(unesc), 150)
+	}
+	return ""
+}
+
+func containsAnySubstrGo(hay string, needles ...string) bool {
+	for _, nd := range needles {
+		if strings.Contains(hay, nd) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNonContentStatusReconGo(sc int) bool {
+	switch sc {
+	case 301, 302, 303, 307, 308, 400, 404, 410, 429, 500, 502, 503, 504:
+		return true
+	}
+	return false
+}
+
+type reconHostProbeAccGo struct {
+	lastStatus int
+	services   []ReconProbedServiceGo
+	liveHit    *ReconLiveHostHitGo
+	redirDoms  []ReconDiscoveredDomainGo
+	extRedirs  []ReconExternalRedirectGo
+	privLeaks  []ReconPrivateIPLeakGo
+}
+
+func probeSingleCandidateReconGo(
+	cli *http.Client,
+	req *ReconHttpBatchReqGo,
+	host *ReconHttpHostInputGo,
+	cand *ReconHttpCandidateGo,
+	pHost string,
+	allowLoopback bool,
+	hasProxy bool,
+	cloneMu *sync.Mutex,
+	cloneCounts map[string]int,
+	acc *reconHostProbeAccGo,
+) (int, string) {
+	if isUnsafeTargetReconGo(cand.URL, req.InScopeHosts, req.OutOfScope, allowLoopback, hasProxy) {
+		return 0, ""
+	}
+	baseU, err := url.Parse(strings.TrimSpace(cand.URL))
+	if err != nil || baseU == nil || baseU.Hostname() == "" {
+		return 0, ""
+	}
+	origHost := strings.ToLower(strings.Trim(baseU.Hostname(), "[]"))
+	initOrig := strings.ToLower(baseU.Scheme + "://" + baseU.Host)
+
+	status, respHdr, bodyBytes, err := doSingleHttpGetReconGo(cli, cand.URL, req.CustomHeaders, false, 655360)
+	if err != nil || status <= 0 {
+		return 0, ""
+	}
+
+	redirectNote := ""
+	isCrossHostRedirect := false
+	if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
+		loc := strings.TrimSpace(respHdr.Get("Location"))
+		if loc != "" {
+			if locRef, lErr := url.Parse(loc); lErr == nil {
+				locFullU := baseU.ResolveReference(locRef)
+				locFull := locFullU.String()
+				locHost := strings.ToLower(strings.Trim(locFullU.Hostname(), "[]"))
+				if isURLInScopeReconGo(locFull, req.InScopeHosts, req.OutOfScope) {
+					if locHost != "" && locHost != origHost {
+						acc.redirDoms = append(acc.redirDoms, ReconDiscoveredDomainGo{
+							Domain: locHost, Source: "http_redirect",
+						})
+					}
+					sameOrWww := locHost == origHost || locHost == "www."+origHost || origHost == "www."+locHost
+					if sameOrWww {
+						curURL := locFull
+						followedOK := false
+						finalURLStr := locFull
+						var fStatus int
+						var fHdr http.Header
+						var fBody []byte
+						for hop := 1; hop <= 4; hop++ {
+							if isUnsafeTargetReconGo(curURL, req.InScopeHosts, req.OutOfScope, allowLoopback, hasProxy) {
+								break
+							}
+							curU, pErr := url.Parse(curURL)
+							if pErr != nil || curU == nil {
+								break
+							}
+							curOrig := strings.ToLower(curU.Scheme + "://" + curU.Host)
+							scH, hdrH, bH, hErr := doSingleHttpGetReconGo(
+								cli, curURL, req.CustomHeaders, curOrig != initOrig, 655360,
+							)
+							if hErr != nil || scH <= 0 {
+								break
+							}
+							finalURLStr = curURL
+							if (scH == 301 || scH == 302 || scH == 303 || scH == 307 || scH == 308) && hop < 4 {
+								nxtLoc := strings.TrimSpace(hdrH.Get("Location"))
+								if nxtLoc != "" {
+									if nxtRef, nErr := url.Parse(nxtLoc); nErr == nil {
+										curURL = curU.ResolveReference(nxtRef).String()
+										continue
+									}
+								}
+							}
+							finalH := strings.ToLower(strings.Trim(curU.Hostname(), "[]"))
+							if finalH == origHost || finalH == locHost {
+								fStatus, fHdr, fBody = scH, hdrH, bH
+								followedOK = true
+							}
+							break
+						}
+						if followedOK {
+							status, respHdr, bodyBytes = fStatus, fHdr, fBody
+						} else {
+							isCrossHostRedirect = true
+							redirectNote = fmt.Sprintf(
+								"Redirect (%d) -> %s", status, truncateValidUTF8Go(finalURLStr, 80),
+							)
+						}
+					} else {
+						isCrossHostRedirect = true
+						redirectNote = fmt.Sprintf(
+							"Redirect (%d) -> %s", status, truncateValidUTF8Go(locFull, 80),
+						)
+					}
+				} else {
+					isCrossHostRedirect = true
+					redirectNote = fmt.Sprintf(
+						"External Redirect (%d) -> %s", status, truncateValidUTF8Go(locFull, 80),
+					)
+					hk := locHost
+					if hk == "" {
+						hk = truncateValidUTF8Go(locFull, 60)
+					}
+					acc.extRedirs = append(acc.extRedirs, ReconExternalRedirectGo{
+						URL:        cand.URL,
+						Target:     truncateValidUTF8Go(locFull, 180),
+						HostKey:    hk,
+						StatusCode: status,
+					})
+				}
+			}
+		}
+	}
+
+	headersMap := make(map[string]string, len(respHdr))
+	headersLow := make(map[string]string, len(respHdr))
+	var hdrBlobParts []string
+	for k, vals := range respHdr {
+		joined := strings.Join(vals, ", ")
+		headersMap[k] = joined
+		headersLow[strings.ToLower(k)] = joined
+		hdrBlobParts = append(hdrBlobParts, k+": "+joined)
+	}
+
+	if !isCrossHostRedirect && status == 200 && len(bodyBytes) < 12000 {
+		metaLim := len(bodyBytes)
+		if metaLim > 8000 {
+			metaLim = 8000
+		}
+		mMeta := reReconMetaRefresh1Go.FindSubmatch(bodyBytes[:metaLim])
+		if len(mMeta) < 2 {
+			mMeta = reReconMetaRefresh2Go.FindSubmatch(bodyBytes[:metaLim])
+		}
+		if len(mMeta) >= 2 {
+			if mRef, mErr := url.Parse(strings.TrimSpace(string(mMeta[1]))); mErr == nil {
+				metaFullU := baseU.ResolveReference(mRef)
+				metaFull := metaFullU.String()
+				metaHost := strings.ToLower(strings.Trim(metaFullU.Hostname(), "[]"))
+				if metaHost != "" && metaHost != origHost &&
+					!(pHost != "" && origHost == pHost && metaHost == "www."+origHost) {
+					isCrossHostRedirect = true
+					redirectNote = "Meta-Refresh -> " + truncateValidUTF8Go(metaFull, 80)
+					if isURLInScopeReconGo(metaFull, req.InScopeHosts, req.OutOfScope) {
+						acc.redirDoms = append(acc.redirDoms, ReconDiscoveredDomainGo{
+							Domain: metaHost, Source: "meta_refresh",
+						})
+					}
+				}
+			}
+		}
+	}
+
+	rawTitle := extractHtmlTitleReconGo(bodyBytes)
+	title := rawTitle
+	if isCrossHostRedirect && redirectNote != "" {
+		title = redirectNote
+	} else if title == "" {
+		title = redirectNote
+	}
+	server := headersLow["server"]
+	powered := headersLow["x-powered-by"]
+
+	var tech []string
+	addTech := func(lbl string) {
+		if lbl == "" {
+			return
+		}
+		for _, ex := range tech {
+			if ex == lbl {
+				return
+			}
+		}
+		tech = append(tech, lbl)
+	}
+	addTech(server)
+	addTech(powered)
+	techLim := len(bodyBytes)
+	if techLim > 40000 {
+		techLim = 40000
+	}
+	bodyLow := strings.ToLower(string(bodyBytes[:techLim]))
+	for _, pair := range [][2]string{
+		{"wp-content", "WordPress"},
+		{"laravel", "Laravel"},
+		{"django", "Django"},
+		{"react", "React"},
+		{"vue", "Vue.js"},
+		{"angular", "Angular"},
+		{"next/static", "Next.js"},
+		{"nuxt", "Nuxt.js"},
+		{"graphql", "GraphQL"},
+		{"swagger", "Swagger UI"},
+		{"jquery", "jQuery"},
+		{"bootstrap", "Bootstrap"},
+	} {
+		if strings.Contains(bodyLow, pair[0]) {
+			addTech(pair[1])
+		}
+	}
+
+	secHeaders := map[string]string{
+		"Strict-Transport-Security":        headersLow["strict-transport-security"],
+		"Content-Security-Policy":          headersLow["content-security-policy"],
+		"X-Frame-Options":                  headersLow["x-frame-options"],
+		"X-Content-Type-Options":           headersLow["x-content-type-options"],
+		"Access-Control-Allow-Origin":      headersLow["access-control-allow-origin"],
+		"Access-Control-Allow-Credentials": headersLow["access-control-allow-credentials"],
+	}
+
+	headerBlob := strings.Join(hdrBlobParts, " ")
+	for _, ch := range reReconHeaderHostGo.FindAllString(headerBlob, 60) {
+		chLow := strings.Trim(strings.ToLower(ch), ".")
+		if chLow != "" && isHostInScopeReconGo(chLow, req.InScopeHosts, req.OutOfScope) {
+			acc.redirDoms = append(acc.redirDoms, ReconDiscoveredDomainGo{
+				Domain: chLow, Source: "http_header_csp",
+			})
+		}
+	}
+	for _, pip := range reReconPrivIPGo.FindAllString(headerBlob, 16) {
+		if net.ParseIP(pip) != nil {
+			acc.privLeaks = append(acc.privLeaks, ReconPrivateIPLeakGo{
+				URL: cand.URL, IP: pip,
+			})
+		}
+	}
+
+	var cookiesList []ReconCookieInfoGo
+	ckNamesLow := make(map[string]bool)
+	for _, sc := range respHdr.Values("Set-Cookie") {
+		scLow := strings.ToLower(sc)
+		cName := strings.TrimSpace(strings.SplitN(sc, "=", 2)[0])
+		if cName != "" {
+			ckNamesLow[strings.ToLower(cName)] = true
+		}
+		cookiesList = append(cookiesList, ReconCookieInfoGo{
+			Name:     cName,
+			HttpOnly: strings.Contains(scLow, "httponly"),
+			Secure:   strings.Contains(scLow, "secure"),
+			SameSite: strings.Contains(scLow, "samesite"),
+			Raw:      truncateValidUTF8Go(sc, 200),
+		})
+	}
+	hasCookiePrefix := func(prefixes ...string) bool {
+		for cn := range ckNamesLow {
+			for _, pfx := range prefixes {
+				if strings.HasPrefix(cn, pfx) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	tLow := strings.ToLower(title)
+	serverLow := strings.ToLower(server)
+	viaLow := strings.ToLower(headersLow["via"])
+	isIspBlock := containsAnySubstrGo(
+		tLow, "fortinet secure dns", "fortiguard", "web page blocked", "cisco umbrella", "opendns",
+	)
+	isExtParking := strings.HasPrefix(redirectNote, "External Redirect") && containsAnySubstrGo(
+		strings.ToLower(redirectNote), "/parking", "sedoparking", "parked", "domainparking",
+	)
+	waf := ""
+	switch {
+	case isIspBlock:
+		waf = "FortiGuard / DNS Filter"
+	case isExtParking:
+		waf = "External-Parking-Redirect"
+	case headersLow["cf-ray"] != "" || strings.Contains(serverLow, "cloudflare") || hasCookiePrefix("__cf_bm", "cf_clearance"):
+		waf = "Cloudflare"
+	case headersLow["x-amz-cf-id"] != "" || strings.Contains(serverLow, "cloudfront") || strings.Contains(viaLow, "cloudfront"):
+		waf = "Amazon CloudFront"
+	case headersLow["x-sucuri-id"] != "" || strings.Contains(serverLow, "sucuri"):
+		waf = "Sucuri"
+	case headersLow["x-iinfo"] != "" || strings.Contains(serverLow, "imperva") || strings.Contains(serverLow, "incapsula") || hasCookiePrefix("incap_ses_", "visid_incap_"):
+		waf = "Imperva Incapsula"
+	case strings.Contains(serverLow, "akamai") || headersLow["x-akamai-transformed"] != "" || ckNamesLow["ak_bmsc"] || ckNamesLow["bm_sz"]:
+		waf = "Akamai"
+	case headersLow["x-fastly-request-id"] != "" || strings.Contains(viaLow, "fastly"):
+		waf = "Fastly"
+	case strings.Contains(serverLow, "ddos-guard") || hasCookiePrefix("__ddg"):
+		waf = "DDoS-Guard"
+	case strings.Contains(serverLow, "qrator") || hasCookiePrefix("qrator_"):
+		waf = "Qrator"
+	}
+	cdnWaf := ""
+	if waf != "" && !isIspBlock && !isExtParking && waf != "Sucuri" {
+		cdnWaf = waf
+	}
+
+	isWelcomeStub := containsAnySubstrGo(
+		tLow,
+		"welcome to nginx!",
+		"apache2 debian default page",
+		"apache2 ubuntu default page",
+		"test page for the http server",
+	)
+	ipOrServer := host.IP
+	if ipOrServer == "" {
+		ipOrServer = server
+	}
+	if origHost != pHost && !isCrossHostRedirect && status == 200 && (isWelcomeStub || !host.IsHV) {
+		ck := fmt.Sprintf(
+			"%s|%s:%d",
+			ipOrServer,
+			strings.ToLower(truncateValidUTF8Go(title, 60)),
+			len(bodyBytes)/2048,
+		)
+		cloneMu.Lock()
+		cloneCounts[ck]++
+		seenC := cloneCounts[ck]
+		cloneMu.Unlock()
+		capC := 2
+		if isWelcomeStub {
+			capC = 1
+		}
+		if seenC > capC {
+			return status, ""
+		}
+	}
+
+	prio := 50
+	if isIspBlock || isCrossHostRedirect || isWelcomeStub {
+		prio = 15
+	} else {
+		uLow := strings.ToLower(cand.URL)
+		if containsAnySubstrGo(uLow, "admin", "dev", "stage", "test", "api", "internal", "portal", "auth") {
+			prio += 30
+		}
+		if status == 200 || status == 401 || status == 403 {
+			prio += 15
+		}
+		if prio > 100 {
+			prio = 100
+		}
+	}
+
+	if origHost != pHost && (status == 400 || status == 404 || status == 410 || (status == 200 && len(bodyBytes) < 64)) {
+		if !cand.KnownLive {
+			return status, ""
+		}
+		ipOrHost := host.IP
+		if ipOrHost == "" {
+			ipOrHost = origHost
+		}
+		errCk := fmt.Sprintf("%s|stub_code:%d", ipOrHost, status)
+		cloneMu.Lock()
+		cloneCounts[errCk]++
+		seenEC := cloneCounts[errCk]
+		cloneMu.Unlock()
+		if seenEC > 1 {
+			return status, ""
+		}
+	}
+
+	if origHost != pHost && isCrossHostRedirect && (status == 301 || status == 302 || status == 307 || status == 308) {
+		redirCk := fmt.Sprintf("%s|redir:%d", ipOrServer, status)
+		cloneMu.Lock()
+		cloneCounts[redirCk]++
+		seenRC := cloneCounts[redirCk]
+		cloneMu.Unlock()
+		if seenRC > 3 {
+			return status, ""
+		}
+	}
+
+	isDefaultStub := len(bodyBytes) < 64 ||
+		(status == 403 && ((len(bodyBytes) < 2048 && (!strings.Contains(bodyLow, "<script") || strings.Contains(strings.ToLower(waf), "cloudflare"))) ||
+			containsAnySubstrGo(tLow, "attention required", "just a moment", "not your business", "403 forbidden", "access denied"))) ||
+		(origHost != pHost && isWelcomeStub)
+	isStubOrRedir := isIspBlock || isCrossHostRedirect || isDefaultStub || isNonContentStatusReconGo(status)
+
+	cachePath := ""
+	liveBody := ""
+	if !isStubOrRedir && len(bodyBytes) > 0 {
+		if strings.TrimSpace(req.JsCacheDir) != "" {
+			cName := "u_" + sha256Hex20ReconGo(cand.URL) + ".cache"
+			cachePath = writeCacheFileSafeReconGo(req.JsCacheDir, cName, bodyBytes)
+			trimmedU := strings.TrimRight(cand.URL, "/")
+			if trimmedU != "" && trimmedU != cand.URL {
+				_ = writeCacheFileSafeReconGo(req.JsCacheDir, "u_"+sha256Hex20ReconGo(trimmedU)+".cache", bodyBytes)
+			}
+		}
+		liveBody = string(bodyBytes)
+	}
+
+	svc := ReconProbedServiceGo{
+		Domain:           host.Domain,
+		URL:              cand.URL,
+		StatusCode:       status,
+		Title:            truncateValidUTF8Go(title, 150),
+		Server:           server,
+		TechStack:        tech,
+		ContentLength:    len(bodyBytes),
+		Headers:          headersMap,
+		SecurityHeaders:  secHeaders,
+		Cookies:          cookiesList,
+		TLSInfo:          host.TLSInfo,
+		WAF:              waf,
+		CdnWAF:           cdnWaf,
+		PriorityScore:    prio,
+		IsStubOrRedirect: isStubOrRedir,
+		CacheFile:        cachePath,
+	}
+	if cachePath == "" && !isStubOrRedir {
+		svc.Body = liveBody
+	}
+	acc.services = append(acc.services, svc)
+	if isStubOrRedir {
+		return status, ""
+	}
+	return status, liveBody
+}
+
+func RunReconHttpProbeBatchGo(req *ReconHttpBatchReqGo) (*ReconHttpBatchReportGo, error) {
+	if req == nil {
+		return &ReconHttpBatchReportGo{ABI: 1000, LiveHosts: map[string]ReconLiveHostHitGo{}}, nil
+	}
+	conc := req.Concurrency
+	if conc < 1 || conc > 32 {
+		conc = 16
+	}
+	cli, allowLoopback, hasProxy := newReconBatchHttpClientGo(
+		req.VHostIPMap, req.ProxyURL, req.InScopeHosts, req.TimeoutMs, 4500,
+	)
+	pHost := strings.ToLower(strings.Trim(strings.TrimSpace(req.PrimaryHost), "[]"))
+	cloneCounts := make(map[string]int, len(req.CloneCounts)+32)
+	for k, v := range req.CloneCounts {
+		cloneCounts[k] = v
+	}
+	var cloneMu sync.Mutex
+
+	accs := make([]reconHostProbeAccGo, len(req.Hosts))
+	sem := make(chan struct{}, conc)
+	var wg sync.WaitGroup
+
+	for idx := range req.Hosts {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			hItem := &req.Hosts[i]
+			acc := &accs[i]
+			respondedPorts := make(map[int]bool)
+			for cIdx := range hItem.Candidates {
+				cand := &hItem.Candidates[cIdx]
+				if cand.Port > 0 && respondedPorts[cand.Port] {
+					continue
+				}
+				st, htmlBody := probeSingleCandidateReconGo(
+					cli, req, hItem, cand, pHost, allowLoopback, hasProxy,
+					&cloneMu, cloneCounts, acc,
+				)
+				if st > 0 {
+					acc.lastStatus = st
+					if cand.Port > 0 {
+						respondedPorts[cand.Port] = true
+					}
+				}
+				if htmlBody != "" {
+					cPath := ""
+					if len(acc.services) > 0 {
+						cPath = acc.services[len(acc.services)-1].CacheFile
+					}
+					hit := ReconLiveHostHitGo{URL: cand.URL, CacheFile: cPath}
+					if cPath == "" {
+						hit.Body = htmlBody
+					}
+					acc.liveHit = &hit
+					break
+				}
+				if strings.EqualFold(cand.Scheme, "https") && cand.Port == 443 {
+					switch st {
+					case 200, 201, 204, 301, 302, 303, 307, 308, 401, 403:
+						return
+					}
+				}
+			}
+		}(idx)
+	}
+	wg.Wait()
+
+	rep := &ReconHttpBatchReportGo{
+		ABI:          1000,
+		Services:     make([]ReconProbedServiceGo, 0, len(req.Hosts)),
+		LiveHosts:    make(map[string]ReconLiveHostHitGo),
+		HostStatuses: make(map[string]int, len(req.Hosts)),
+		CloneCounts:  cloneCounts,
+	}
+	seenRedirDoms := make(map[string]bool)
+	seenPrivLeaks := make(map[string]bool)
+	for i := range accs {
+		acc := &accs[i]
+		if acc.lastStatus > 0 && req.Hosts[i].Domain != "" {
+			rep.HostStatuses[req.Hosts[i].Domain] = acc.lastStatus
+		}
+		rep.Services = append(rep.Services, acc.services...)
+		if acc.liveHit != nil && req.Hosts[i].Domain != "" {
+			rep.LiveHosts[req.Hosts[i].Domain] = *acc.liveHit
+		}
+		for _, rd := range acc.redirDoms {
+			dk := rd.Domain + "|" + rd.Source
+			if !seenRedirDoms[dk] {
+				seenRedirDoms[dk] = true
+				rep.RedirectDomains = append(rep.RedirectDomains, rd)
+			}
+		}
+		rep.ExternalRedirects = append(rep.ExternalRedirects, acc.extRedirs...)
+		for _, pl := range acc.privLeaks {
+			pk := pl.URL + "|" + pl.IP
+			if !seenPrivLeaks[pk] {
+				seenPrivLeaks[pk] = true
+				rep.PrivateIPLeaks = append(rep.PrivateIPLeaks, pl)
+			}
+		}
+	}
+	return rep, nil
+}
+
+func RunReconHttpProbeBatchFromFileGo(jsonPath string) (*ReconHttpBatchReportGo, error) {
+	raw, err := readJsonFileOrStdinGo(jsonPath)
+	if err != nil {
+		return nil, err
+	}
+	var req ReconHttpBatchReqGo
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, err
+	}
+	return RunReconHttpProbeBatchGo(&req)
+}
+
+func fetchSingleJsBundleReconGo(
+	cli *http.Client,
+	req *ReconJsFetchBatchReqGo,
+	jsURL string,
+	allowLoopback bool,
+	hasProxy bool,
+) *ReconFetchedJsItemGo {
+	curURL := strings.TrimSpace(jsURL)
+	if curURL == "" {
+		return nil
+	}
+	initU, err := url.Parse(curURL)
+	if err != nil || initU == nil {
+		return nil
+	}
+	initOrig := strings.ToLower(initU.Scheme + "://" + initU.Host)
+
+	var finalStatus int
+	var finalHdr http.Header
+	var rawBytes []byte
+	for hop := 0; hop <= 4; hop++ {
+		if isUnsafeTargetReconGo(curURL, req.InScopeHosts, req.OutOfScope, allowLoopback, hasProxy) {
+			return nil
+		}
+		curU, pErr := url.Parse(curURL)
+		if pErr != nil || curU == nil {
+			return nil
+		}
+		curOrig := strings.ToLower(curU.Scheme + "://" + curU.Host)
+		sc, hdr, body, hErr := doSingleHttpGetReconGo(
+			cli, curURL, req.CustomHeaders, hop > 0 && curOrig != initOrig, 1800000,
+		)
+		if hErr != nil || sc <= 0 {
+			return nil
+		}
+		if (sc == 301 || sc == 302 || sc == 303 || sc == 307 || sc == 308) && hop < 4 {
+			loc := strings.TrimSpace(hdr.Get("Location"))
+			if loc == "" {
+				return nil
+			}
+			locRef, lErr := url.Parse(loc)
+			if lErr != nil {
+				return nil
+			}
+			curURL = curU.ResolveReference(locRef).String()
+			continue
+		}
+		finalStatus, finalHdr, rawBytes = sc, hdr, body
+		break
+	}
+
+	if finalStatus != 200 || len(rawBytes) == 0 {
+		return nil
+	}
+	ctypeLow := strings.ToLower(finalHdr.Get("Content-Type"))
+	if strings.Contains(ctypeLow, "html") {
+		return nil
+	}
+	content := string(rawBytes)
+	if len(content) > 1500000 {
+		head := truncateValidUTF8Go(content, 1000000)
+		tailIdx := len(content) - 65536
+		for tailIdx < len(content) && !utf8.RuneStart(content[tailIdx]) {
+			tailIdx++
+		}
+		content = head + "\n" + content[tailIdx:]
+	}
+	cPath := ""
+	if strings.TrimSpace(req.JsCacheDir) != "" {
+		fName := "u_" + sha256Hex20ReconGo(jsURL) + ".js"
+		cPath = writeCacheFileSafeReconGo(req.JsCacheDir, fName, []byte(content))
+	}
+	item := &ReconFetchedJsItemGo{
+		URL:       jsURL,
+		CacheFile: cPath,
+		Size:      len(content),
+	}
+	if cPath == "" {
+		item.Body = content
+	}
+	return item
+}
+
+func RunReconJsFetchBatchGo(req *ReconJsFetchBatchReqGo) (*ReconJsFetchBatchReportGo, error) {
+	if req == nil || len(req.URLs) == 0 {
+		return &ReconJsFetchBatchReportGo{ABI: 1000, Fetched: []ReconFetchedJsItemGo{}}, nil
+	}
+	conc := req.Concurrency
+	if conc < 1 || conc > 24 {
+		conc = 10
+	}
+	cli, allowLoopback, hasProxy := newReconBatchHttpClientGo(
+		req.VHostIPMap, req.ProxyURL, req.InScopeHosts, req.TimeoutMs, 7500,
+	)
+	urls := req.URLs
+	if len(urls) > 40 {
+		urls = urls[:40]
+	}
+	slots := make([]*ReconFetchedJsItemGo, len(urls))
+	sem := make(chan struct{}, conc)
+	var wg sync.WaitGroup
+	for idx := range urls {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			slots[i] = fetchSingleJsBundleReconGo(cli, req, urls[i], allowLoopback, hasProxy)
+		}(idx)
+	}
+	wg.Wait()
+
+	out := make([]ReconFetchedJsItemGo, 0, len(urls))
+	for _, it := range slots {
+		if it != nil {
+			out = append(out, *it)
+		}
+	}
+	return &ReconJsFetchBatchReportGo{ABI: 1000, Fetched: out}, nil
+}
+
+func RunReconJsFetchBatchFromFileGo(jsonPath string) (*ReconJsFetchBatchReportGo, error) {
+	raw, err := readJsonFileOrStdinGo(jsonPath)
+	if err != nil {
+		return nil, err
+	}
+	var req ReconJsFetchBatchReqGo
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, err
+	}
+	return RunReconJsFetchBatchGo(&req)
+}

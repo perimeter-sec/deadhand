@@ -24,6 +24,7 @@ pub mod rust_authz_jwt_analyzer;
 pub mod rust_supply_chain_vex;
 pub mod rust_vuln_posture_engine;
 pub mod rust_sast_sharp_engine;
+pub mod rust_html_surface_lexer;
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -1466,6 +1467,33 @@ pub extern "C" fn spectre_rust_audit_iac_and_cicd_json(
             return -1;
         };
         let json_s = rust_k8s_posture_auditor::audit_iac_and_cicd_payload_json(tsv_s);
+        if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) { 1 } else { -2 }
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_extract_html_surface_json(
+    html_ptr: *const u8,
+    html_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if out_ptr.is_null() || out_cap < 4 {
+        return -2;
+    }
+    unsafe {
+        *out_ptr = 0;
+    }
+    if html_ptr.is_null() || html_len == 0 {
+        return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let raw = unsafe { slice::from_raw_parts(html_ptr, html_len) };
+        let Ok(html_s) = std::str::from_utf8(raw) else {
+            return -1;
+        };
+        let json_s = rust_html_surface_lexer::extract_html_surface_json(html_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) { 1 } else { -2 }
     }))
     .unwrap_or(-1)

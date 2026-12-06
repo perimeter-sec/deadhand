@@ -6,10 +6,14 @@ from pathlib import Path
 import dns.resolver
 import requests
 import yaml
-from bs4 import BeautifulSoup, Comment
 
 from core.database import DatabaseManager
 from core.http_engine import _SENSITIVE_AUTH_HEADERS, get_project_js_cache_dir, is_unsafe_redirect_target
+from core.native_bridge import (
+    fast_rust_extract_html_surface,
+    get_go_indexer_bin,
+    is_native_eligible_session,
+)
 from core.scope_guard import ScopeGuard
 from agents import (
     active_web_auditor, cli_orchestrator, origin_and_spa, protocol_and_client,
@@ -859,252 +863,46 @@ class ReconSuperAgent:
         primary_host: str = "", ip_clone_tracker: dict[tuple[str, str], int] | None = None,
         domain_ip: str = "", is_hv_host: bool = True, known_port_live: bool = False,
     ) -> str:
+        from agents import recon_stage36_native
+
         self._probe_tls.last_status = 0
         if self._active_scope is None and scope is not None:
             self._active_scope = scope
-        ok, reason = scope.is_in_scope(url)
+        ok, _ = scope.is_in_scope(url)
         if not ok:
             return ""
-        orig_host = ScopeGuard.extract_host(url).lower()
-        p_host = (primary_host or "").strip().lower()
-        try:
-            resp = self.session.get(url, timeout=(3.5, 5.5), verify=False, allow_redirects=False)
-            redirect_note = ""
-            is_cross_host_redirect = False
-            if resp.status_code in (301, 302, 303, 307, 308):
-                loc = resp.headers.get("Location", "").strip()
-                if loc:
-                    loc_full = urllib.parse.urljoin(url, loc)
-                    loc_host = ScopeGuard.extract_host(loc_full).lower()
-                    if scope.is_in_scope(loc_full)[0]:
-                        if loc_host and loc_host != orig_host:
-                            self.db.upsert_domain(project_id, loc_host, source="http_redirect")
-                        same_or_canonical_www = (
-                            loc_host == orig_host
-                            or loc_host == f"www.{orig_host}"
-                            or orig_host == f"www.{loc_host}"
-                        )
-                        if same_or_canonical_www:
-                            try:
-                                resp_f = self.session.get(url, timeout=(3.5, 5.5), verify=False, allow_redirects=True)
-                                final_h = ScopeGuard.extract_host(getattr(resp_f, "url", url)).lower()
-                                if final_h == orig_host or final_h == loc_host:
-                                    resp = resp_f
-                                else:
-                                    is_cross_host_redirect = True
-                                    redirect_note = f"Redirect ({resp.status_code}) -> {getattr(resp_f, 'url', loc_full)[:80]}"
-                            except Exception:
-                                redirect_note = f"Redirect ({resp.status_code}) -> {loc_full[:80]}"
-                                is_cross_host_redirect = True
-                        else:
-                            is_cross_host_redirect = True
-                            redirect_note = f"Redirect ({resp.status_code}) -> {loc_full[:80]}"
-                    else:
-                        is_cross_host_redirect = True
-                        redirect_note = f"External Redirect ({resp.status_code}) -> {loc_full[:80]}"
-                        ext_key = (project_id, loc_host or loc_full[:60])
-                        with self._cache_lock:
-                            first_ext = ext_key not in self._seen_ext_redirects
-                            if first_ext:
-                                self._seen_ext_redirects.add(ext_key)
-                        if first_ext:
-                            log_fn(f"  [EXTERNAL-REDIRECT] {url} -> {loc_full} (Scope tashqarisidagi domenga yo'naltirilgan)")
-                            self.db.log_task(
-                                project_id,
-                                "SPECTRE-Intel",
-                                "external_redirect",
-                                "COMPLETED",
-                                url,
-                                f"External Redirect ({resp.status_code}) -> {loc_full[:180]}",
-                            )
-            self._probe_tls.last_status = resp.status_code
-            headers = {k: v for k, v in resp.headers.items()}
-            headers_l = {k.lower(): v for k, v in headers.items()}
-
-            if not is_cross_host_redirect and resp.status_code == 200 and len(resp.text) < 12000:
-                m_meta = re.search(
-                    r'<meta[^>]+http-equiv=["\']?refresh["\']?[^>]*content=["\']?\s*\d+\s*;\s*url=([^"\'\s>;]+)',
-                    resp.text[:8000],
-                    re.I,
-                )
-                if m_meta:
-                    meta_full = urllib.parse.urljoin(url, m_meta.group(1).strip())
-                    meta_host = ScopeGuard.extract_host(meta_full).lower()
-                    if meta_host and meta_host != orig_host and not (p_host and orig_host == p_host and meta_host == f"www.{orig_host}"):
-                        is_cross_host_redirect = True
-                        redirect_note = f"Meta-Refresh -> {meta_full[:80]}"
-                        if scope.is_in_scope(meta_full)[0]:
-                            self.db.upsert_domain(project_id, meta_host, source="meta_refresh")
-
-            soup = BeautifulSoup(resp.text[:80000], "html.parser")
-            raw_title = soup.title.string.strip() if (soup.title and soup.title.string) else ""
-            title = redirect_note if is_cross_host_redirect and redirect_note else (raw_title or redirect_note)
-            server = headers_l.get("server", "")
-            powered = headers_l.get("x-powered-by", "")
-
-            tech = []
-            if server:
-                tech.append(server)
-            if powered:
-                tech.append(powered)
-            body_l = resp.text[:40000].lower()
-            for sig, label in [
-                ("wp-content", "WordPress"), ("laravel", "Laravel"), ("django", "Django"),
-                ("react", "React"), ("vue", "Vue.js"), ("angular", "Angular"),
-                ("next/static", "Next.js"), ("nuxt", "Nuxt.js"), ("graphql", "GraphQL"),
-                ("swagger", "Swagger UI"), ("jquery", "jQuery"), ("bootstrap", "Bootstrap"),
-            ]:
-                if sig in body_l and label not in tech:
-                    tech.append(label)
-
-            sec_headers = {
-                "Strict-Transport-Security": headers_l.get("strict-transport-security", ""),
-                "Content-Security-Policy": headers_l.get("content-security-policy", ""),
-                "X-Frame-Options": headers_l.get("x-frame-options", ""),
-                "X-Content-Type-Options": headers_l.get("x-content-type-options", ""),
-                "Access-Control-Allow-Origin": headers_l.get("access-control-allow-origin", ""),
-                "Access-Control-Allow-Credentials": headers_l.get("access-control-allow-credentials", ""),
-            }
-
-            # SPECTRE CSP & Header Infrastructure Miner
-            header_blob = " ".join(f"{k}: {v}" for k, v in headers.items())
-            for cand_host in re.findall(r"(?:[a-zA-Z0-9\-]+\.)+[a-zA-Z]{2,10}", header_blob):
-                ch_low = cand_host.lower().strip(".")
-                if scope.is_in_scope(ch_low)[0]:
-                    self.db.upsert_domain(project_id, ch_low, source="http_header_csp")
-            for priv_ip in re.findall(r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b", header_blob):
-                self.db.upsert_finding(
-                    project_id, "SPECTRE-Recon", f"Internal Private IP Leaked in HTTP Headers ({priv_ip})",
-                    "Information Disclosure", "Low", 3.7, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
-                    "CWE-200", "A05:2021 - Security Misconfiguration", url,
-                    f"Leaked RFC1918 Private IP in Response Header: {priv_ip}",
-                    "HTTP javob headerlarida ichki tarmoq IP manzili oshkor qilingan.",
-                    "Reverse-proxy (Nginx/HAProxy) da X-Upstream, Via va X-Backend-Server headerlarini tozalang.",
-                )
-
-
-            cookies_list = []
-            raw_set_cookie = resp.raw.headers.getlist("Set-Cookie") if hasattr(resp.raw, "headers") and hasattr(resp.raw.headers, "getlist") else []
-            if not raw_set_cookie and "set-cookie" in headers_l:
-                raw_set_cookie = [headers_l["set-cookie"]]
-            for sc in raw_set_cookie:
-                sc_l = sc.lower()
-                c_name = sc.split("=", 1)[0].strip()
-                cookies_list.append({
-                    "name": c_name,
-                    "httponly": "httponly" in sc_l,
-                    "secure": "secure" in sc_l,
-                    "samesite": "samesite" in sc_l,
-                    "raw": sc[:200],
-                })
-
-            waf = ""
-            t_low_probe = title.lower()
-            ck_names_l = {str(c.get("name") or "").lower() for c in cookies_list}
-            is_isp_or_fw_block = any(
-                blk in t_low_probe
-                for blk in ("fortinet secure dns", "fortiguard", "web page blocked", "cisco umbrella", "opendns")
-            )
-            is_ext_parking = redirect_note.startswith("External Redirect") and any(
-                pk in redirect_note.lower() for pk in ("/parking", "sedoparking", "parked", "domainparking")
-            )
-            if is_isp_or_fw_block:
-                waf = "FortiGuard / DNS Filter"
-            elif is_ext_parking:
-                waf = "External-Parking-Redirect"
-            elif "cf-ray" in headers_l or "cloudflare" in server.lower() or any(cn.startswith(("__cf_bm", "cf_clearance")) for cn in ck_names_l):
-                waf = "Cloudflare"
-            elif "x-amz-cf-id" in headers_l or "cloudfront" in server.lower() or "cloudfront" in headers_l.get("via", "").lower():
-                waf = "Amazon CloudFront"
-            elif "x-sucuri-id" in headers_l or "sucuri" in server.lower():
-                waf = "Sucuri"
-            elif "x-iinfo" in headers_l or "imperva" in server.lower() or "incapsula" in server.lower() or any(cn.startswith(("incap_ses_", "visid_incap_")) for cn in ck_names_l):
-                waf = "Imperva Incapsula"
-            elif "akamai" in server.lower() or "x-akamai-transformed" in headers_l or bool({"ak_bmsc", "bm_sz"} & ck_names_l):
-                waf = "Akamai"
-            elif "x-fastly-request-id" in headers_l or "fastly" in headers_l.get("via", "").lower():
-                waf = "Fastly"
-            elif "ddos-guard" in server.lower() or any(cn.startswith("__ddg") for cn in ck_names_l):
-                waf = "DDoS-Guard"
-            elif "qrator" in server.lower() or any(cn.startswith("qrator_") for cn in ck_names_l):
-                waf = "Qrator"
-
-            if waf and not is_isp_or_fw_block and orig_host:
-                self.db.upsert_domain(project_id, orig_host, cdn_waf=waf)
-
-            is_welcome_stub = any(
-                ds in t_low_probe
-                for ds in ("welcome to nginx!", "apache2 debian default page", "apache2 ubuntu default page", "test page for the http server")
-            )
-            # Suppress wildcard/catch-all vhost clones and duplicate default server stubs on the same IP
-            if (
-                ip_clone_tracker is not None
-                and orig_host != p_host
-                and not is_cross_host_redirect
-                and resp.status_code == 200
-                and (is_welcome_stub or not is_hv_host)
-            ):
-                clone_key = (domain_ip or server, f"{title[:60].lower()}:{len(resp.content) // 2048}")
+        if is_native_eligible_session(self.session) and get_go_indexer_bin() is not None:
+            orig_host = ScopeGuard.extract_host(url).lower()
+            p_u = urllib.parse.urlparse(url)
+            sch = (p_u.scheme or "https").lower()
+            port_n = int(p_u.port or (443 if sch == "https" else 80))
+            go_counts: dict[str, int] = {}
+            if ip_clone_tracker is not None:
                 with self._cache_lock:
-                    seen_c = ip_clone_tracker.get(clone_key, 0) + 1
-                    ip_clone_tracker[clone_key] = seen_c
-                if seen_c > (1 if is_welcome_stub else 2):
-                    return ""
-
-            # High-Value Target priority score
-            prio = 15 if (is_isp_or_fw_block or is_cross_host_redirect or is_welcome_stub) else 50
-            if not is_isp_or_fw_block and not is_cross_host_redirect and not is_welcome_stub:
-                if any(k in url.lower() for k in ("admin", "dev", "stage", "test", "api", "internal", "portal", "auth")):
-                    prio += 30
-                if resp.status_code in (200, 401, 403):
-                    prio += 15
-
-            if orig_host != p_host and (
-                resp.status_code in (400, 404, 410)
-                or (resp.status_code == 200 and len(resp.content) < 64)
-            ):
-                if not known_port_live:
-                    return ""
+                    go_counts = {f"{k[0]}|{k[1]}": int(v) for k, v in ip_clone_tracker.items()}
+            go_live = recon_stage36_native.run_native_go_stage3_batch(
+                self, project_id,
+                [{
+                    "domain": orig_host, "ip": domain_ip, "is_hv": bool(is_hv_host), "tls_info": tls_info or {},
+                    "candidates": [{"scheme": sch, "url": url, "port": port_n, "known_live": bool(known_port_live)}],
+                }],
+                primary_host, scope, get_project_js_cache_dir(project_id), go_counts, log_fn,
+                concurrency=1, timeout_s=12.0,
+            )
+            if go_live is not None:
                 if ip_clone_tracker is not None:
-                    err_ck = (domain_ip or orig_host, f"stub_code:{resp.status_code}")
                     with self._cache_lock:
-                        seen_ec = ip_clone_tracker.get(err_ck, 0) + 1
-                        ip_clone_tracker[err_ck] = seen_ec
-                    if seen_ec > 1:
-                        return ""
-
-            if ip_clone_tracker is not None and orig_host != p_host and is_cross_host_redirect and resp.status_code in (301, 302, 307, 308):
-                redir_ck = (domain_ip or server, f"redir:{resp.status_code}")
-                with self._cache_lock:
-                    seen_rc = ip_clone_tracker.get(redir_ck, 0) + 1
-                    ip_clone_tracker[redir_ck] = seen_rc
-                if seen_rc > 3:
-                    return ""
-
-            self.db.upsert_http_service(
-                project_id=project_id, url=url, status_code=resp.status_code, title=title[:150],
-                server=server, tech_stack=tech, content_length=len(resp.content), headers=headers,
-                security_headers=sec_headers, cookies=cookies_list, tls_info=tls_info, waf=waf,
-                priority_score=min(prio, 100), source="http_prober",
-            )
-            log_fn(f"  [+] HTTP {resp.status_code} | {url} | Title: '{title[:45]}' | Tech: {', '.join(tech) or 'N/A'}")
-            is_default_stub = (
-                len(resp.content) < 64
-                or (
-                    resp.status_code == 403
-                    and (
-                        (len(resp.content) < 2048 and ("<script" not in body_l or "cloudflare" in waf.lower()))
-                        or any(bk in t_low_probe for bk in ("attention required", "just a moment", "not your business", "403 forbidden", "access denied"))
-                    )
-                )
-                or (orig_host != p_host and any(ds in t_low_probe for ds in ("welcome to nginx!", "apache2 debian default page", "apache2 ubuntu default page", "test page for the http server")))
-            )
-            if is_isp_or_fw_block or is_cross_host_redirect or is_default_stub or resp.status_code in (301, 302, 303, 307, 308, 400, 404, 410, 429, 500, 502, 503, 504):
-                return ""
-            return resp.text
-        except Exception as e:
-            log_fn(f"  [-] HTTP probe javob bermadi ({url}): {e}")
-            return ""
+                        for gk, gv in go_counts.items():
+                            if "|" in gk:
+                                ga, gb = gk.split("|", 1)
+                                ip_clone_tracker[(ga, gb)] = int(gv)
+                hit = go_live.get(orig_host)
+                return hit[1] if hit else ""
+        return recon_stage36_native.probe_single_http_python_fallback(
+            self, project_id, url, tls_info, scope, log_fn,
+            primary_host=primary_host, ip_clone_tracker=ip_clone_tracker,
+            domain_ip=domain_ip, is_hv_host=is_hv_host, known_port_live=known_port_live,
+        )
 
     @staticmethod
     def _classify_endpoint_risk(url: str, params: list[str]) -> tuple[str, list[str]]:
@@ -1216,18 +1014,19 @@ class ReconSuperAgent:
         same_host_links: list[str] = []
         if not html_body:
             return same_host_links
-        page_host = (urllib.parse.urlparse(page_url).hostname or "").lower()
-        page_port = urllib.parse.urlparse(page_url).port
-        soup = BeautifulSoup(html_body[:80000], "html.parser")
+        surf = fast_rust_extract_html_surface(html_body)
+        parsed_page = urllib.parse.urlparse(page_url)
+        page_host = (parsed_page.hostname or "").lower()
+        page_port = parsed_page.port
         static_skip_exts = (
             ".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".woff", ".woff2",
             ".ttf", ".eot", ".pdf", ".zip", ".rar", ".7z", ".tar", ".gz", ".mp4", ".mp3", ".webm", ".avi",
             ".mkv", ".xml", ".json", ".map", ".wasm",
         )
-        for a in soup.find_all(["a", "link"], href=True)[:180]:
-            raw_href = a["href"]
+        for a in (surf.get("anchors") or [])[:180]:
+            raw_href = str(a.get("href") or "")
             rec_u = self._record_discovered_url(project_id, raw_href, page_url, scope, "html_crawler")
-            if a.name == "a" and rec_u:
+            if a.get("tag") == "a" and rec_u:
                 full_cand = urllib.parse.urljoin(page_url, raw_href.strip()).split("#")[0]
                 pu = urllib.parse.urlparse(full_cand)
                 if (
@@ -1239,35 +1038,25 @@ class ReconSuperAgent:
                 ):
                     same_host_links.append(full_cand)
 
-        for meta in soup.find_all("meta", content=True):
-            m_ref = re.search(r"url\s*=\s*['\"]?([^'\"\s;>]+)", str(meta.get("content", "")), re.IGNORECASE)
-            if m_ref:
-                self._record_discovered_url(project_id, m_ref.group(1), page_url, scope, "meta_refresh")
+        for m_ref in surf.get("meta_refreshes") or []:
+            self._record_discovered_url(project_id, str(m_ref), page_url, scope, "meta_refresh")
 
-        for form in soup.find_all("form"):
-            action = form.get("action") or page_url
-            method = (form.get("method") or "GET").upper()
-            inputs = [inp.get("name") for inp in form.find_all(["input", "select", "textarea"]) if inp.get("name")]
-            for btn_fa in form.find_all(["button", "input"], formaction=True):
-                self._record_discovered_url(project_id, btn_fa["formaction"], page_url, scope, "html_formaction", method=method, extra_params=inputs)
+        for form in surf.get("forms") or []:
+            action = str(form.get("action") or "") or page_url
+            method = str(form.get("method") or "GET").upper()
+            inputs = [str(x) for x in (form.get("inputs") or []) if x]
+            for btn_fa in form.get("formactions") or []:
+                self._record_discovered_url(project_id, str(btn_fa), page_url, scope, "html_formaction", method=method, extra_params=inputs)
             clean_f_url = self._record_discovered_url(project_id, action, page_url, scope, "html_form", method=method, extra_params=inputs)
-            if clean_f_url and method == "POST" and inputs:
-                csrf_markers = ("csrf", "xsrf", "_token", "authenticity_token", "requestverificationtoken", "nonce")
-                has_csrf_field = any(any(cm in str(in_n).lower() for cm in csrf_markers) for in_n in inputs)
-                if not has_csrf_field:
-                    self.db.upsert_endpoint(project_id, clean_f_url, method="POST", params=inputs, risk_tags=["CSRF_Review_Candidate"], source="html_form")
+            if clean_f_url and form.get("csrf_missing") and method == "POST" and inputs:
+                self.db.upsert_endpoint(project_id, clean_f_url, method="POST", params=inputs, risk_tags=["CSRF_Review_Candidate"], source="html_form")
 
-        hidden_inputs = [inp.get("name") for inp in soup.find_all("input", {"type": "hidden"}) if inp.get("name")]
+        hidden_inputs = [str(x) for x in (surf.get("hidden_inputs") or []) if x]
         if hidden_inputs:
             self._record_discovered_url(project_id, page_url, page_url, scope, "hidden_inputs", method="POST", extra_params=hidden_inputs)
 
         if domain not in seen_comment_hosts:
-            comment_kw_re = re.compile(r"\b(?:todo|fixme|hack|xxx|api_key|apikey|secret|token|password|passwd|debug|staging|internal|decommissioned|legacy)\b", re.IGNORECASE)
-            comments = [str(c).strip() for c in soup.find_all(string=lambda text: isinstance(text, Comment))]
-            interesting_comments = [
-                c[:140] for c in comments
-                if len(c.strip()) > 6 and "social" not in c.lower() and comment_kw_re.search(c)
-            ]
+            interesting_comments = [str(c) for c in (surf.get("comments") or []) if c]
             if interesting_comments:
                 seen_comment_hosts.add(domain)
                 self.db.upsert_finding(
@@ -1290,21 +1079,14 @@ class ReconSuperAgent:
                 if not any(ag in u_in.lower() for ag in analytics_ignore):
                     live_js_list.append(u_in)
 
-        for sc in soup.find_all("script", src=True):
-            _collect_script_src(sc["src"], "script_tag")
+        for sc in surf.get("scripts") or []:
+            _collect_script_src(str(sc.get("src") if isinstance(sc, dict) else sc), "script_tag")
 
-        for lnk in soup.find_all("link", href=True):
-            rel_s = " ".join(lnk.get("rel") or []).lower()
-            href_v = lnk["href"].strip()
-            if ("modulepreload" in rel_s or "preload" in rel_s or href_v.endswith(".js")) and ".js" in href_v:
-                _collect_script_src(href_v, "modulepreload_js")
+        for p_src in surf.get("preload_scripts") or []:
+            _collect_script_src(str(p_src), "modulepreload_js")
 
-        inline_ep_re = re.compile(r"""['"`]((?:/api/v\d+/|/api/|/v1/|/v2/|/v3/|/graphql|/auth/|/admin/|/internal/)[a-zA-Z0-9_\-/\.?=&{}]+)['"`]""")
-        for isc in soup.find_all("script", src=False):
-            stxt = isc.string or isc.get_text() or ""
-            if len(stxt) > 15:
-                for iep in inline_ep_re.findall(stxt[:60000]):
-                    self._record_discovered_url(project_id, iep, page_url, scope, "inline_script")
+        for iep in surf.get("inline_routes") or []:
+            self._record_discovered_url(project_id, str(iep), page_url, scope, "inline_script")
         return same_host_links
 
 
@@ -1445,6 +1227,8 @@ class ReconSuperAgent:
                 self._web_posture_cache[(project_id, f"apex:{apex_domain.lower()}")] = hd
 
     def _stage6_js_analyzer(self, project_id: int, js_urls: list[str], base_url: str, scope: ScopeGuard, log_fn):
+        from agents import recon_stage36_native
+
         clean_js_urls = []
         for u in js_urls:
             cu = u.replace("/assets/assets/", "/assets/").replace("/static/static/", "/static/")
@@ -1453,64 +1237,77 @@ class ReconSuperAgent:
 
         log_fn(f"[Stage 6] {len(clean_js_urls[:40])} ta JavaScript bundle fayllarini Rust AST/Lexical dvigateli orqali dekonstruksiya qilish boshlandi...")
         discovered_chunks = set()
-
         js_cache_dir = get_project_js_cache_dir(project_id)
         if not hasattr(self, "_seen_js_by_proj"):
             self._seen_js_by_proj: dict[int, set[str]] = {}
         seen_js_names = self._seen_js_by_proj.setdefault(project_id, set())
 
-        def analyze_one_js(js_url: str):
-            try:
-                safe_jname = re.sub(r"[^a-zA-Z0-9_\-\.]", "_", js_url.split("/")[-1].split("?")[0])[-60:] or "bundle.js"
-                url_h = hashlib.sha256(js_url.encode("utf-8", errors="ignore")).hexdigest()[:10]
-                dedup_jkey = f"{url_h}_{safe_jname}"
+        def _record_rust_js_result(u_item: str, content: str) -> None:
+            rust_chunks, rust_maps, handled_rs = recon_stage36_native.analyze_js_bundle_with_rust(
+                self, project_id, u_item, content, base_url, scope, log_fn,
+            )
+            if handled_rs:
                 with self._cache_lock:
-                    if dedup_jkey in seen_js_names:
-                        return
-                    seen_js_names.add(dedup_jkey)
-                r = self.session.get(js_url, timeout=8, verify=False)
+                    for rc_u in rust_chunks:
+                        if rc_u not in clean_js_urls:
+                            discovered_chunks.add(rc_u)
+                    if rust_maps:
+                        sm_store = getattr(self, "_rust_sourcemaps_by_proj", None)
+                        if sm_store is None:
+                            self._rust_sourcemaps_by_proj = {}
+                            sm_store = self._rust_sourcemaps_by_proj
+                        sm_store.setdefault(project_id, set()).update(rust_maps)
+
+        def _fetch_one_fallback(u_item: str) -> None:
+            try:
+                r = self.session.get(u_item, timeout=8, verify=False)
                 if r.status_code != 200 or "html" in r.headers.get("Content-Type", "").lower():
                     return
                 raw_js = r.text or ""
                 content = raw_js if len(raw_js) <= 1500000 else (raw_js[:1000000] + "\n" + raw_js[-65536:])
-                try:
-                    (js_cache_dir / f"{url_h}_{safe_jname}").write_text(content, encoding="utf-8", errors="ignore")
-                except Exception:
-                    pass
-                from agents import recon_stage36_native
-                rust_chunks, rust_maps, handled_rs = recon_stage36_native.analyze_js_bundle_with_rust(
-                    self, project_id, js_url, content, base_url, scope, log_fn,
-                )
-                if handled_rs:
-                    with self._cache_lock:
-                        for rc_u in rust_chunks:
-                            if rc_u not in clean_js_urls:
-                                discovered_chunks.add(rc_u)
-                        if rust_maps:
-                            sm_store = getattr(self, "_rust_sourcemaps_by_proj", None)
-                            if sm_store is None:
-                                self._rust_sourcemaps_by_proj = {}
-                                sm_store = self._rust_sourcemaps_by_proj
-                            sm_store.setdefault(project_id, set()).update(rust_maps)
-                    return
-
+                if project_id > 0:
+                    try:
+                        uh20 = hashlib.sha256(u_item.encode("utf-8", errors="ignore")).hexdigest()[:20]
+                        cf = js_cache_dir / f"u_{uh20}.js"
+                        if not cf.is_symlink():
+                            cf.write_text(content, encoding="utf-8", errors="ignore")
+                    except Exception:
+                        pass
+                _record_rust_js_result(u_item, content)
             except Exception:
                 pass
 
-        ex = concurrent.futures.ThreadPoolExecutor(max_workers=8)
-        futs = [ex.submit(analyze_one_js, u) for u in clean_js_urls[:40]]
-        concurrent.futures.wait(futs, timeout=18.0)
-        ex.shutdown(wait=False, cancel_futures=True)
+        def _run_js_batch(batch_urls: list[str], timeout_s: float) -> None:
+            todo_urls: list[str] = []
+            with self._cache_lock:
+                for u_cand in batch_urls:
+                    uh20 = hashlib.sha256(u_cand.encode("utf-8", errors="ignore")).hexdigest()[:20]
+                    dk = f"u_{uh20}.js"
+                    if dk not in seen_js_names:
+                        seen_js_names.add(dk)
+                        todo_urls.append(u_cand)
+            if not todo_urls:
+                return
+            if is_native_eligible_session(self.session) and get_go_indexer_bin() is not None:
+                fetched_pairs = recon_stage36_native.fetch_js_batch_with_go(
+                    self, project_id, todo_urls, scope, js_cache_dir, timeout_s=timeout_s + 4.0,
+                )
+                if fetched_pairs is not None:
+                    for u_got, js_txt in fetched_pairs:
+                        _record_rust_js_result(u_got, js_txt)
+                    return
+            ex = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+            futs = [ex.submit(_fetch_one_fallback, u_it) for u_it in todo_urls]
+            concurrent.futures.wait(futs, timeout=timeout_s)
+            ex.shutdown(wait=False, cancel_futures=True)
 
+        _run_js_batch(clean_js_urls[:40], 18.0)
         all_analyzed_js = list(clean_js_urls[:40])
         if discovered_chunks:
             new_chunks = sorted(discovered_chunks - set(clean_js_urls))[:20]
             if new_chunks:
                 log_fn(f"[SPECTRE Chunk Hunter] JS ichidan {len(new_chunks)} ta yashirin (unlinked) JS chunk topildi, tahlil qilinmoqda...")
-                ex2 = concurrent.futures.ThreadPoolExecutor(max_workers=8)
-                futs2 = [ex2.submit(analyze_one_js, u) for u in new_chunks]
-                concurrent.futures.wait(futs2, timeout=12.0)
-                ex2.shutdown(wait=False, cancel_futures=True)
+                _run_js_batch(new_chunks, 12.0)
                 all_analyzed_js.extend(new_chunks)
         return all_analyzed_js
 
@@ -1758,6 +1555,7 @@ class ReconSuperAgent:
             scanned_app_sigs: dict[tuple, str] = {}
             tarpitted_ips: set[str] = set()
             ip_clone_tracker: dict[tuple[str, str], int] = {}
+            go_clone_counts: dict[str, int] = {}
             for pass_num in (1, 2):
                 if pass_num == 2 and recon_mode == "full" and target_kind == "domain":
                     self._stage1_dns_enum(project_id, primary_host, scope, log_fn, only_unresolved=True)
@@ -1777,6 +1575,7 @@ class ReconSuperAgent:
                 # Phase A: Fast parallel HTTP/HTTPS probe across up to 60 unprobed live subdomains
                 probe_results: dict[str, tuple[str, str]] = {}
                 probe_results_lock = threading.Lock()
+                go_fresh_probed: set[str] = set()
                 with self._cache_lock:
                     for dm_k, dm_ip in dom_ip_map.items():
                         if dm_ip:
@@ -1785,9 +1584,7 @@ class ReconSuperAgent:
 
                 web_port_candidates = {80, 443, 3000, 5000, 8000, 8008, 8080, 8443, 8888, 9000, 9443, 10000}
 
-                def _fast_probe_host(dom_item: str):
-                    if project_id in self.abort_flags:
-                        return
+                def _build_host_candidates(dom_item: str) -> tuple[str, bool, set[int], list[tuple[str, str, int]]] | None:
                     dip = dom_ip_map.get(dom_item, "")
                     url_host = ScopeGuard.format_url_host(dom_item)
                     is_hv_dom = _dom_priority(dom_item) >= 90
@@ -1806,7 +1603,7 @@ class ReconSuperAgent:
                             seen_dw = ip_clone_tracker.get(dead_ck, 0) + 1
                             ip_clone_tracker[dead_ck] = seen_dw
                         if seen_dw > 1:
-                            return
+                            return None
                     cand_urls: list[tuple[str, str, int]] = []
                     if dom_item == primary_host and explicit_port:
                         exp_schemes = (
@@ -1825,7 +1622,15 @@ class ReconSuperAgent:
                         if p_alt != explicit_port:
                             alt_sch = "https" if p_alt in (8443, 9443) else "http"
                             cand_urls.append((alt_sch, f"{alt_sch}://{url_host}:{p_alt}", int(p_alt)))
+                    return dip, is_hv_dom, live_pts, cand_urls
 
+                def _fast_probe_host(dom_item: str):
+                    if project_id in self.abort_flags:
+                        return
+                    built = _build_host_candidates(dom_item)
+                    if built is None:
+                        return
+                    dip, is_hv_dom, live_pts, cand_urls = built
                     responded_ports: set[int] = set()
                     for sch, u_cand, p_cand in cand_urls:
                         if p_cand in responded_ports:
@@ -1863,10 +1668,40 @@ class ReconSuperAgent:
                     batch_to_probe.extend(deferred_wildcard[: 60 - len(batch_to_probe)])
                 for d_p in batch_to_probe:
                     probed_domains.add(d_p)
-                ex_p = concurrent.futures.ThreadPoolExecutor(max_workers=12)
-                futs_p = [ex_p.submit(_fast_probe_host, d_i) for d_i in batch_to_probe]
-                concurrent.futures.wait(futs_p, timeout=35)
-                ex_p.shutdown(wait=False, cancel_futures=True)
+
+                used_go_batch = False
+                if batch_to_probe and project_id not in self.abort_flags and is_native_eligible_session(self.session) and get_go_indexer_bin() is not None:
+                    from agents import recon_stage36_native
+                    go_host_specs: list[dict] = []
+                    for d_i in batch_to_probe:
+                        built_g = _build_host_candidates(d_i)
+                        if built_g is None:
+                            continue
+                        dip_g, is_hv_g, live_pts_g, cands_g = built_g
+                        go_host_specs.append({
+                            "domain": d_i,
+                            "ip": dip_g,
+                            "is_hv": is_hv_g,
+                            "tls_info": tls_info if d_i == primary_host else {},
+                            "candidates": [
+                                {"scheme": s_g, "url": u_g, "port": p_g, "known_live": (p_g in live_pts_g)}
+                                for s_g, u_g, p_g in cands_g
+                            ],
+                        })
+                    go_live = recon_stage36_native.run_native_go_stage3_batch(
+                        self, project_id, go_host_specs, primary_host, scope,
+                        get_project_js_cache_dir(project_id), go_clone_counts, log_fn,
+                    )
+                    if go_live is not None:
+                        used_go_batch = True
+                        with probe_results_lock:
+                            probe_results.update(go_live)
+                            go_fresh_probed.update(go_live.keys())
+                if not used_go_batch:
+                    ex_p = concurrent.futures.ThreadPoolExecutor(max_workers=12)
+                    futs_p = [ex_p.submit(_fast_probe_host, d_i) for d_i in batch_to_probe]
+                    concurrent.futures.wait(futs_p, timeout=35)
+                    ex_p.shutdown(wait=False, cancel_futures=True)
 
                 if pass_num == 1:
                     from core.plugin_runner import ScanPhase, run_plugin_safely
@@ -1901,18 +1736,19 @@ class ReconSuperAgent:
                     if cb_ip_origin and cb_ip_origin in tarpitted_ips:
                         log_fn(f"  [Firewall-Circuit-Breaker] {dom} ({cb_ip_origin}) origin avvalgi bosqichda tarpit/ban qilingan — ortiqcha kutish o'tkazib yuborildi.")
                         continue
-                    try:
-                        r_alive = self._raw_session_get(url, timeout=(2.5, 3.5), verify=False, allow_redirects=False, stream=True)
-                        r_alive.close()
-                    except requests.exceptions.RequestException:
-                        with self._cache_lock:
-                            self._dead_hosts.add(cb_origin)
-                        if cb_ip_origin:
-                            tarpitted_ips.add(cb_ip_origin)
-                        log_fn(f"  [Firewall-Circuit-Breaker] {dom} ({url}) ulanishni uzdi yoki javob bermayapti (WAF/CSF IP-ban) — sekin modullar o'tkazib yuborildi.")
-                        continue
-                    m_title = re.search(r"<title[^>]*>(.*?)</title>", html[:80000], re.I | re.S)
-                    t_sig = (m_title.group(1).strip().lower()[:60] if m_title else "")
+                    if dom not in go_fresh_probed:
+                        try:
+                            r_alive = self._raw_session_get(url, timeout=(2.5, 3.5), verify=False, allow_redirects=False, stream=True)
+                            r_alive.close()
+                        except requests.exceptions.RequestException:
+                            with self._cache_lock:
+                                self._dead_hosts.add(cb_origin)
+                            if cb_ip_origin:
+                                tarpitted_ips.add(cb_ip_origin)
+                            log_fn(f"  [Firewall-Circuit-Breaker] {dom} ({url}) ulanishni uzdi yoki javob bermayapti (WAF/CSF IP-ban) — sekin modullar o'tkazib yuborildi.")
+                            continue
+                    surf_sig = fast_rust_extract_html_surface(html)
+                    t_sig = str(surf_sig.get("title") or "").strip().lower()[:60]
                     if dom != primary_host and t_sig == "telegram web" and "telegram" not in apex_domain.lower() and 10000 <= len(html) <= 25000:
                         if ("reality_decoy", "telegram_web") not in scanned_app_sigs:
                             scanned_app_sigs[("reality_decoy", "telegram_web")] = dom
@@ -1926,10 +1762,8 @@ class ReconSuperAgent:
                             )
                         log_fn(f"  [Decoy-Proxy-Skip] {dom} ({url}) -> 'Telegram Web' TLS maskirovka tuguni, begona JS skan o'tkazib yuborildi.")
                         continue
-                    m_gen = re.search(r'<meta[^>]+name=["\']?generator["\']?[^>]*content=["\']([^"\']+)', html[:40000], re.I)
-                    gen_fam = (m_gen.group(1).strip().lower().split()[0][:24] if m_gen and m_gen.group(1).strip() else "")
-                    raw_scripts = [s.split("/")[-1].split("?")[0] for s in re.findall(r'src=["\']([^"\']+\.js)', html[:80000])]
-                    sc_names = tuple(sorted({re.sub(r"[-_.][A-Za-z0-9_-]{6,16}(?=\.js$)", "", fn) for fn in raw_scripts})[:4])
+                    gen_fam = str(surf_sig.get("generator") or "").strip().lower()[:24]
+                    sc_names = tuple(str(x) for x in (surf_sig.get("norm_scripts") or [])[:4])
                     norm_chunk = re.sub(r'nonce=["\'][^"\']*["\']|[0-9a-fA-F]{16,}', "", html[:8192])
                     body_sig = "" if (t_sig or sc_names) else hashlib.md5(norm_chunk.encode("utf-8", errors="ignore")).hexdigest()[:10]
                     app_sig = (f"gen:{gen_fam}", sc_names, "") if gen_fam else (t_sig, sc_names, body_sig)
@@ -2068,29 +1902,53 @@ class ReconSuperAgent:
                 cand_single_urls.append(f"{s_c}://{url_host}:{explicit_port}")
         for s_std in ("https", "http"):
             cand_single_urls.append(f"{s_std}://{url_host}")
-        for url in dict.fromkeys(cand_single_urls):
-            html = self._stage3_http_probe(project_id, url, tls_info, scope, log_fn)
-            if html:
-                from core.plugin_runner import ScanPhase, run_plugin_safely
-                js_list = run_plugin_safely(self.db, project_id, "r1_single_stage4_bfs", self._stage4_html_and_wayback, project_id, url, html, target_host, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO) or []
-                cli_orchestrator.run_deep_web_and_fuzz_tools(
-                    self, project_id, url, target_host, target_host, True, scope, active_ids, js_list, log_fn, phase="crawl_only"
-                )
-                js_list = (run_plugin_safely(self.db, project_id, "r1_single_stage6_js", self._stage6_js_analyzer, project_id, js_list, url, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO) or js_list)
-                self._prefetch_go_web_posture_suite(project_id, apex_domain, url, html, scope, log_fn)
-                s_jobs = [
-                    ("r1_single_openapi", self._stage5_openapi_discovery, (project_id, url, scope, log_fn), ScanPhase.ACT_GATHER_INFO),
-                    ("r1_single_active_web", active_web_auditor.run_active_web_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
-                    ("r1_single_protocol", protocol_and_client.run_protocol_client_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
-                    ("r1_single_schema_iam", schema_and_iam.run_schema_iam_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_GATHER_INFO),
-                    ("r1_single_runtime", runtime_and_network.run_runtime_network_suite, (self, project_id, apex_domain, target_host, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
-                ]
-                ex_s1 = concurrent.futures.ThreadPoolExecutor(max_workers=4)
-                futs_s1 = [ex_s1.submit(run_plugin_safely, self.db, project_id, j_nm, j_fn, *j_a, log_fn=log_fn, phase=j_p) for j_nm, j_fn, j_a, j_p in s_jobs]
-                concurrent.futures.wait(futs_s1, timeout=34.0)
-                ex_s1.shutdown(wait=False, cancel_futures=True)
-                cli_orchestrator.run_deep_web_and_fuzz_tools(self, project_id, url, target_host, target_host, True, scope, active_ids, js_list, log_fn, phase="fuzz_only")
-                break
+        dedup_single_urls = list(dict.fromkeys(cand_single_urls))
+        single_hit: tuple[str, str] | None = None
+        if dedup_single_urls and is_native_eligible_session(self.session) and get_go_indexer_bin() is not None:
+            from agents import recon_stage36_native
+            s_cands = []
+            for u_s in dedup_single_urls:
+                p_u = urllib.parse.urlparse(u_s)
+                s_cands.append({
+                    "scheme": p_u.scheme or "https",
+                    "url": u_s,
+                    "port": int(p_u.port or (443 if p_u.scheme == "https" else 80)),
+                    "known_live": True,
+                })
+            s_live = recon_stage36_native.run_native_go_stage3_batch(
+                self, project_id,
+                [{"domain": target_host, "ip": self._host_to_ip.get(target_host.lower(), ""), "is_hv": True, "tls_info": tls_info, "candidates": s_cands}],
+                target_host, scope, get_project_js_cache_dir(project_id), {}, log_fn, concurrency=2, timeout_s=18.0,
+            )
+            if s_live is not None:
+                single_hit = s_live.get(target_host)
+        else:
+            for u_cand_s in dedup_single_urls:
+                h_cand_s = self._stage3_http_probe(project_id, u_cand_s, tls_info, scope, log_fn)
+                if h_cand_s:
+                    single_hit = (u_cand_s, h_cand_s)
+                    break
+        if single_hit:
+            url, html = single_hit
+            from core.plugin_runner import ScanPhase, run_plugin_safely
+            js_list = run_plugin_safely(self.db, project_id, "r1_single_stage4_bfs", self._stage4_html_and_wayback, project_id, url, html, target_host, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO) or []
+            cli_orchestrator.run_deep_web_and_fuzz_tools(
+                self, project_id, url, target_host, target_host, True, scope, active_ids, js_list, log_fn, phase="crawl_only"
+            )
+            js_list = (run_plugin_safely(self.db, project_id, "r1_single_stage6_js", self._stage6_js_analyzer, project_id, js_list, url, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO) or js_list)
+            self._prefetch_go_web_posture_suite(project_id, apex_domain, url, html, scope, log_fn)
+            s_jobs = [
+                ("r1_single_openapi", self._stage5_openapi_discovery, (project_id, url, scope, log_fn), ScanPhase.ACT_GATHER_INFO),
+                ("r1_single_active_web", active_web_auditor.run_active_web_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
+                ("r1_single_protocol", protocol_and_client.run_protocol_client_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
+                ("r1_single_schema_iam", schema_and_iam.run_schema_iam_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_GATHER_INFO),
+                ("r1_single_runtime", runtime_and_network.run_runtime_network_suite, (self, project_id, apex_domain, target_host, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
+            ]
+            ex_s1 = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+            futs_s1 = [ex_s1.submit(run_plugin_safely, self.db, project_id, j_nm, j_fn, *j_a, log_fn=log_fn, phase=j_p) for j_nm, j_fn, j_a, j_p in s_jobs]
+            concurrent.futures.wait(futs_s1, timeout=34.0)
+            ex_s1.shutdown(wait=False, cancel_futures=True)
+            cli_orchestrator.run_deep_web_and_fuzz_tools(self, project_id, url, target_host, target_host, True, scope, active_ids, js_list, log_fn, phase="fuzz_only")
 
         _prog(0.85, f"Single-Host Adaptive Brain, SPA Manifest & SecretHunter: {target_host}...")
         from core.plugin_runner import ScanPhase, run_plugin_safely

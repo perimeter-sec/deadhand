@@ -877,6 +877,206 @@ def test_op192_go_web_posture_cms_ai_cors_cache_and_proxy_batch() -> None:
         srv.server_close()
 
 
+def test_op193_rust_html_lexer_and_go_http_js_batch() -> None:
+    import hashlib
+    import http.server
+    import socketserver
+    import threading
+    from agents.recon_agent import ReconSuperAgent, register_virtual_host_ip
+    from core.http_engine import fetch_cached_text, get_project_js_cache_dir
+    from core.native_bridge import (
+        fast_go_fetch_js_batch,
+        fast_go_probe_http_batch,
+        fast_rust_extract_html_surface,
+    )
+
+    # 1) Rust HTML5 surface lexer: entities, Uzbek/Cyrillic UTF-8, CSRF form, scripts, inline route, comments & malformed HTML
+    rich_html = (
+        "<!DOCTYPE html><html><head>"
+        "<title>  Ўзбекистон &amp; O&#x2BB;zbekiston Portal  </title>"
+        '<meta content="WordPress 6.5.2" name="generator">'
+        '<meta http-equiv="refresh" content="5; url=/sso/callback">'
+        '<link rel="modulepreload" href="/assets/vendor-9f8e7d6c.js">'
+        "</head><body>"
+        "<!-- social share widget token -->"
+        "<!-- TODO: internal staging debug note Ўзбек -->"
+        '<a href="/dashboard?tab=1&amp;view=summary">Dashboard</a>'
+        '<form method="post" action="/portal/transfer">'
+        '<input type="text" name="amount"><select name="currency"></select>'
+        '<textarea name="memo">text</textarea>'
+        '<button formaction="/portal/preview">Preview</button>'
+        "</form>"
+        '<input type="hidden" name="tenant_uuid" value="1">'
+        '<script src="/assets/index-CffFlUId.js?v=2"></script>'
+        '<script>const usersApi = "/api/v2/users";</script>'
+        '<div id="unclosed"<form method="POST" action="/broken_form"><input name="orphan_param">'
+    )
+    surf = fast_rust_extract_html_surface(rich_html)
+    assert "Ўзбекистон &" in surf["title"] and "zbekiston Portal" in surf["title"], surf
+    assert surf["generator"] == "wordpress", surf
+    assert surf["norm_scripts"] == ["index.js"], surf
+    assert "/sso/callback" in surf["meta_refreshes"], surf
+    assert "/assets/vendor-9f8e7d6c.js" in surf["preload_scripts"], surf
+    assert any(a["href"] == "/dashboard?tab=1&view=summary" for a in surf["anchors"]), surf
+    assert len(surf["forms"]) == 2, surf
+    f0 = surf["forms"][0]
+    assert (
+        f0["action"] == "/portal/transfer"
+        and f0["method"] == "POST"
+        and f0["inputs"] == ["amount", "currency", "memo"]
+        and f0["formactions"] == ["/portal/preview"]
+        and f0["csrf_missing"] is True
+    ), f0
+    assert surf["forms"][1]["action"] == "/broken_form" and surf["forms"][1]["csrf_missing"] is True, surf["forms"][1]
+    assert "tenant_uuid" in surf["hidden_inputs"], surf
+    assert any(s.get("src") == "/assets/index-CffFlUId.js?v=2" for s in surf["scripts"]), surf
+    assert "/api/v2/users" in surf["inline_routes"], surf
+    assert len(surf["comments"]) == 1 and "TODO:" in surf["comments"][0], surf
+
+    # 2) Ephemeral loopback servers for Go -probe-http-batch & -fetch-js-batch
+    class _ThrSrv193(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    class _Port404Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_GET(self):
+            self.send_response(404)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(b"Not Found")
+
+    class _LiveReconHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_GET(self):
+            host_h = (self.headers.get("Host") or "").split(":")[0].lower()
+            if host_h == "redir.corp.local":
+                self.send_response(301)
+                self.send_header("Location", "http://other.corp.local/welcome")
+                self.end_headers()
+                return
+            if self.path == "/":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Server", "nginx/1.24.0")
+                self.send_header("X-Upstream-Backend", "10.24.8.15:8080")
+                self.end_headers()
+                self.wfile.write(
+                    b"<html><head><title>Corp Live App</title></head>"
+                    b"<body><script src='/static/main.js'></script><div>Portal Ready</div></body></html>"
+                )
+            elif self.path == "/static/main.js":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript")
+                self.end_headers()
+                self.wfile.write(
+                    b"const r1 = '/api/v2/users';\n"
+                    b"import('/assets/billing-chunk.js');\n"
+                    b"document.getElementById('app').innerHTML = window.name;\n"
+                )
+            elif self.path == "/assets/billing-chunk.js":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript")
+                self.end_headers()
+                self.wfile.write(b"fetch('/api/v2/billing/invoices?org_id=1');\n")
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+    srv_404 = _ThrSrv193(("127.0.0.1", 0), _Port404Handler)
+    srv_live = _ThrSrv193(("127.0.0.1", 0), _LiveReconHandler)
+    p_404 = srv_404.server_address[1]
+    p_live = srv_live.server_address[1]
+    threading.Thread(target=srv_404.serve_forever, daemon=True).start()
+    threading.Thread(target=srv_live.serve_forever, daemon=True).start()
+    try:
+        with tempfile.TemporaryDirectory() as tmp_cdir:
+            vhost_map = {
+                "portal.corp.local": "127.0.0.1",
+                "redir.corp.local": "127.0.0.1",
+                "other.corp.local": "127.0.0.1",
+            }
+            in_scope = ["127.0.0.1", "corp.local", "portal.corp.local", "redir.corp.local", "other.corp.local"]
+            live_u = f"http://portal.corp.local:{p_live}"
+            redir_u = f"http://redir.corp.local:{p_live}"
+            rep_p = fast_go_probe_http_batch({
+                "hosts": [
+                    {
+                        "domain": "portal.corp.local",
+                        "ip": "127.0.0.1",
+                        "is_hv": True,
+                        "candidates": [
+                            {"scheme": "https", "url": f"https://portal.corp.local:{p_404}", "port": 443, "known_live": False},
+                            {"scheme": "http", "url": f"http://portal.corp.local:{p_404}", "port": p_404, "known_live": False},
+                            {"scheme": "http", "url": live_u, "port": p_live, "known_live": True},
+                        ],
+                    },
+                    {
+                        "domain": "redir.corp.local",
+                        "ip": "127.0.0.1",
+                        "is_hv": False,
+                        "candidates": [
+                            {"scheme": "http", "url": redir_u, "port": p_live, "known_live": True},
+                        ],
+                    },
+                ],
+                "primary_host": "portal.corp.local",
+                "in_scope_hosts": in_scope,
+                "vhost_ip_map": vhost_map,
+                "js_cache_dir": tmp_cdir,
+                "timeout_ms": 2500,
+            })
+            assert int(rep_p.get("abi") or 0) == 1000, rep_p
+            assert "portal.corp.local" in (rep_p.get("live_hosts") or {}), rep_p
+            assert "redir.corp.local" not in (rep_p.get("live_hosts") or {}), rep_p
+            svcs_by_dom = {s["domain"]: s for s in (rep_p.get("services") or [])}
+            assert svcs_by_dom["redir.corp.local"]["is_stub_or_redirect"] is True, svcs_by_dom["redir.corp.local"]
+            assert svcs_by_dom["redir.corp.local"]["status_code"] == 301, svcs_by_dom["redir.corp.local"]
+            assert any(pl["ip"] == "10.24.8.15" for pl in (rep_p.get("private_ip_leaks") or [])), rep_p
+            exp_h20 = hashlib.sha256(live_u.encode()).hexdigest()[:20]
+            assert (Path(tmp_cdir) / f"u_{exp_h20}.cache").is_file(), list(Path(tmp_cdir).iterdir())
+
+            # 3) Go -fetch-js-batch + ReconSuperAgent._stage6_js_analyzer (Pass 1 + Pass 2 chunk hunter + cache hit)
+            db = DatabaseManager(":memory:")
+            pid = db.create_project("OP193", "portal.corp.local", "127.0.0.1\ncorp.local\n*.corp.local")
+            for h_k, h_ip in vhost_map.items():
+                register_virtual_host_ip(h_k, h_ip)
+            ra = ReconSuperAgent(db)
+            sc_obj = ScopeGuard("127.0.0.1\ncorp.local\n*.corp.local", "")
+            main_js_u = f"{live_u}/static/main.js"
+            chunk_js_u = f"{live_u}/assets/billing-chunk.js"
+            rep_js = fast_go_fetch_js_batch({
+                "urls": [main_js_u],
+                "js_cache_dir": tmp_cdir,
+                "vhost_ip_map": vhost_map,
+                "in_scope_hosts": in_scope,
+                "timeout_ms": 2500,
+            })
+            js_h20 = hashlib.sha256(main_js_u.encode()).hexdigest()[:20]
+            assert int(rep_js.get("abi") or 0) == 1000 and (Path(tmp_cdir) / f"u_{js_h20}.js").is_file(), rep_js
+
+            analyzed = ra._stage6_js_analyzer(pid, [main_js_u], live_u, sc_obj, lambda _m: None)
+            assert main_js_u in analyzed and chunk_js_u in analyzed, analyzed
+            proj_cdir = get_project_js_cache_dir(pid)
+            assert (proj_cdir / f"u_{js_h20}.js").is_file()
+            # Verify fetch_cached_text serves from disk cache without touching network
+            ra.session.get = lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("unexpected network fetch"))
+            assert "/api/v2/users" in fetch_cached_text(ra.session, pid, main_js_u)
+            b_out = db.get_project_bundle(pid)
+            ep_urls = {e["url"] for e in b_out["endpoints"]}
+            assert f"{live_u}/api/v2/users" in ep_urls and f"{live_u}/api/v2/billing/invoices" in ep_urls, ep_urls
+            assert len(b_out["js_assets"]) == 2, b_out["js_assets"]
+    finally:
+        srv_404.shutdown()
+        srv_404.server_close()
+        srv_live.shutdown()
+        srv_live.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -900,4 +1100,5 @@ if __name__ == "__main__":
     test_op191_utf8_dockerfile_ffi_rc_minus1_terraform_fmt_and_cicd_dedup()
     test_op191_2_full_audit_remediations()
     test_op192_go_web_posture_cms_ai_cors_cache_and_proxy_batch()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_22_OF_22")
+    test_op193_rust_html_lexer_and_go_http_js_batch()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_23_OF_23")

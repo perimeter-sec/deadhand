@@ -164,6 +164,8 @@ func main() {
 	cloudPosture := flag.String("audit-cloud-posture", "", "JSON input path for Cloud IAM/Storage/IMDS posture auditor")
 	httpFraming := flag.String("audit-http-framing", "", "JSON input path for RFC 9112 HTTP/1.1 framing auditor")
 	reconDns := flag.String("recon-dns", "", "JSON input path for Standalone Go DNS/Wildcard/AXFR/TLS/CDN/VHost Recon Engine")
+	probeHttpBatch := flag.String("probe-http-batch", "", "JSON input path (or '-') for Go Stage 3 HTTP/2 batch prober")
+	fetchJsBatch := flag.String("fetch-js-batch", "", "JSON input path (or '-') for Go Stage 6 concurrent JS bundle fetcher")
 	crawlBfs := flag.String("crawl-bfs", "", "JSON input path for Standalone Go HTTP/2 Smart BFS Web/OpenAPI/GraphQL Crawler")
 	dastVerify := flag.String("dast-verify", "", "JSON input path for Standalone Go Dual-Baseline Active DAST & RFC 6455 Engine")
 	authzVerify := flag.String("authz-verify", "", "JSON input path for Standalone Go Stateful Auth, Multi-Role BOLA & Barrier Engine")
@@ -213,6 +215,26 @@ func main() {
 
 	if *reconDns != "" {
 		res, err := RunStandaloneReconDnsFromFileGo(*reconDns)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *probeHttpBatch != "" {
+		res, err := RunReconHttpProbeBatchFromFileGo(*probeHttpBatch)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *fetchJsBatch != "" {
+		res, err := RunReconJsFetchBatchFromFileGo(*fetchJsBatch)
 		if err != nil {
 			os.Exit(1)
 		}

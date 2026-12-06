@@ -8,13 +8,51 @@ Go (`spectre-intel-indexer -crawl-bfs`) and Rust (`libspectre_rust_core.so`) ker
 
 from __future__ import annotations
 
+from pathlib import Path
+import re
 import urllib.parse
+import requests
 from core.native_bridge import (
     fast_go_crawl_bfs,
+    fast_go_fetch_js_batch,
+    fast_go_probe_http_batch,
+    fast_rust_extract_html_surface,
     fast_rust_extract_js_surface,
     fast_rust_parse_sourcemap,
 )
 from core.scope_guard import ScopeGuard
+
+
+def _collect_vhost_and_proxy(agent) -> tuple[dict[str, str], str]:
+    proxy_map = getattr(agent.session, "proxies", None) or {}
+    proxy_str = str(proxy_map.get("https") or proxy_map.get("http") or "").strip() if isinstance(proxy_map, dict) else ""
+    from agents.recon_agent import _VHOST_MAP_LOCK, _VIRTUAL_HOST_IP_MAP
+
+    vhost_map: dict[str, str] = {}
+    with _VHOST_MAP_LOCK:
+        vhost_map.update(_VIRTUAL_HOST_IP_MAP)
+    with agent._cache_lock:
+        for hk, hip in getattr(agent, "_host_to_ip", {}).items():
+            if hk and hip:
+                vhost_map.setdefault(hk.lower(), hip)
+    return vhost_map, proxy_str
+
+
+def serialize_scope_lists(scope: ScopeGuard) -> tuple[list[str], list[str]]:
+    def _norm_scope_item(raw_item: str) -> str:
+        s_it = (raw_item or "").strip()
+        if not s_it:
+            return ""
+        if s_it.startswith("*."):
+            s_it = s_it[2:]
+        info = ScopeGuard.classify_target(s_it)
+        if info.get("kind") == "cidr":
+            return str(info.get("cidr") or s_it)
+        return str(info.get("host") or s_it).lower().strip("[]")
+
+    in_hosts = [x for x in (_norm_scope_item(s) for s in getattr(scope, "in_scope", [])) if x]
+    out_hosts = [x for x in (_norm_scope_item(s) for s in getattr(scope, "out_of_scope", [])) if x]
+    return in_hosts[:120], out_hosts[:120]
 
 
 def collect_session_auth_headers(session) -> dict[str, str]:
@@ -47,32 +85,9 @@ def run_native_go_stage45_crawler(
     probe_openapi: bool = True,
     probe_diff_params: bool = True,
 ) -> tuple[list[str], bool]:
-    proxy_map = getattr(agent.session, "proxies", None) or {}
-    proxy_str = str(proxy_map.get("https") or proxy_map.get("http") or "").strip()
-    from agents.recon_agent import _VHOST_MAP_LOCK, _VIRTUAL_HOST_IP_MAP
-
-    vhost_map: dict[str, str] = {}
-    with _VHOST_MAP_LOCK:
-        vhost_map.update(_VIRTUAL_HOST_IP_MAP)
-    with agent._cache_lock:
-        for hk, hip in getattr(agent, "_host_to_ip", {}).items():
-            if hk and hip:
-                vhost_map.setdefault(hk.lower(), hip)
-
-    def _norm_scope_item(raw_item: str) -> str:
-        s_it = (raw_item or "").strip()
-        if not s_it:
-            return ""
-        if s_it.startswith("*."):
-            s_it = s_it[2:]
-        info = ScopeGuard.classify_target(s_it)
-        if info.get("kind") == "cidr":
-            return str(info.get("cidr") or s_it)
-        return str(info.get("host") or s_it).lower().strip("[]")
-
+    vhost_map, proxy_str = _collect_vhost_and_proxy(agent)
     apex_dom = ScopeGuard.extract_apex_domain(domain)
-    in_hosts = [x for x in (_norm_scope_item(s) for s in getattr(scope, "in_scope", [])) if x]
-    out_hosts = [x for x in (_norm_scope_item(s) for s in getattr(scope, "out_of_scope", [])) if x]
+    in_hosts, out_hosts = serialize_scope_lists(scope)
 
     req_payload = {
         "base_url": base_url,
@@ -265,5 +280,420 @@ def inspect_sourcemap_with_rust(map_bytes: bytes | str) -> dict | None:
     if isinstance(rep, dict) and rep.get("valid"):
         return rep
     return None
+
+
+def run_native_go_stage3_batch(
+    agent,
+    project_id: int,
+    host_specs: list[dict],
+    primary_host: str,
+    scope: ScopeGuard,
+    js_cache_dir: Path,
+    clone_counts: dict[str, int],
+    log_fn,
+    concurrency: int = 16,
+    timeout_ms: int = 4500,
+    timeout_s: float = 38.0,
+) -> dict[str, tuple[str, str]] | None:
+    if not host_specs:
+        return {}
+    vhost_map, proxy_str = _collect_vhost_and_proxy(agent)
+    in_hosts, out_hosts = serialize_scope_lists(scope)
+    req_payload = {
+        "hosts": host_specs,
+        "primary_host": primary_host,
+        "in_scope_hosts": in_hosts,
+        "out_of_scope": out_hosts,
+        "vhost_ip_map": vhost_map,
+        "proxy_url": proxy_str,
+        "custom_headers": collect_session_auth_headers(agent.session),
+        "js_cache_dir": str(js_cache_dir) if project_id > 0 else "",
+        "clone_counts": dict(clone_counts),
+        "concurrency": int(concurrency),
+        "timeout_ms": int(timeout_ms),
+    }
+    rep = fast_go_probe_http_batch(req_payload, timeout_s=timeout_s)
+    if not isinstance(rep, dict) or int(rep.get("abi") or 0) != 1000:
+        return None
+    if isinstance(rep.get("clone_counts"), dict):
+        clone_counts.clear()
+        for ck, cv in rep["clone_counts"].items():
+            clone_counts[str(ck)] = int(cv)
+    for rd in rep.get("redirect_domains") or []:
+        if isinstance(rd, dict) and rd.get("domain"):
+            d_s = str(rd["domain"]).strip().lower()
+            if d_s and scope.is_in_scope(d_s)[0]:
+                agent.db.upsert_domain(project_id, d_s, source=str(rd.get("source") or "http_redirect"))
+    for ext in rep.get("external_redirects") or []:
+        if not isinstance(ext, dict) or not ext.get("url"):
+            continue
+        ext_key = (project_id, str(ext.get("host_key") or ext.get("target") or "")[:60])
+        with agent._cache_lock:
+            first_ext = ext_key not in agent._seen_ext_redirects
+            if first_ext:
+                agent._seen_ext_redirects.add(ext_key)
+        if first_ext:
+            t_str = str(ext.get("target") or "")
+            sc_i = int(ext.get("status_code") or 301)
+            log_fn(f"  [EXTERNAL-REDIRECT] {ext['url']} -> {t_str} (Scope tashqarisidagi domenga yo'naltirilgan)")
+            agent.db.log_task(
+                project_id,
+                "SPECTRE-Intel",
+                "external_redirect",
+                "COMPLETED",
+                str(ext["url"]),
+                f"External Redirect ({sc_i}) -> {t_str[:180]}",
+            )
+    for pl in rep.get("private_ip_leaks") or []:
+        if isinstance(pl, dict) and pl.get("ip") and pl.get("url"):
+            pip = str(pl["ip"])
+            agent.db.upsert_finding(
+                project_id,
+                "SPECTRE-Recon",
+                f"Internal Private IP Leaked in HTTP Headers ({pip})",
+                "Information Disclosure",
+                "Low",
+                3.7,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+                "CWE-200",
+                "A05:2021 - Security Misconfiguration",
+                str(pl["url"]),
+                f"Leaked RFC1918 Private IP in Response Header: {pip}",
+                "HTTP javob headerlarida ichki tarmoq IP manzili oshkor qilingan.",
+                "Reverse-proxy (Nginx/HAProxy) da X-Upstream, Via va X-Backend-Server headerlarini tozalang.",
+            )
+    if isinstance(rep.get("host_statuses"), dict):
+        for h_st_v in rep["host_statuses"].values():
+            agent._probe_tls.last_status = int(h_st_v or 0)
+    svc_headers_by_url: dict[str, dict] = {}
+    for svc in rep.get("services") or []:
+        if not isinstance(svc, dict) or not svc.get("url"):
+            continue
+        s_url = str(svc["url"])
+        svc_headers_by_url[s_url] = dict(svc.get("headers") or {})
+        cdn_w = str(svc.get("cdn_waf") or "")
+        orig_h = ScopeGuard.extract_host(s_url).lower()
+        if cdn_w and orig_h:
+            agent.db.upsert_domain(project_id, orig_h, cdn_waf=cdn_w)
+        tech_l = [str(t) for t in (svc.get("tech_stack") or []) if t]
+        title_s = str(svc.get("title") or "")
+        sc_code = int(svc.get("status_code") or 0)
+        agent.db.upsert_http_service(
+            project_id=project_id,
+            url=s_url,
+            status_code=sc_code,
+            title=title_s[:150],
+            server=str(svc.get("server") or ""),
+            tech_stack=tech_l,
+            content_length=int(svc.get("content_length") or 0),
+            headers=dict(svc.get("headers") or {}),
+            security_headers=dict(svc.get("security_headers") or {}),
+            cookies=list(svc.get("cookies") or []),
+            tls_info=dict(svc.get("tls_info") or {}),
+            waf=str(svc.get("waf") or ""),
+            priority_score=min(int(svc.get("priority_score") or 50), 100),
+            source="http_prober",
+        )
+        log_fn(f"  [+] HTTP {sc_code} | {s_url} | Title: '{title_s[:45]}' | Tech: {', '.join(tech_l) or 'N/A'}")
+    live_out: dict[str, tuple[str, str]] = {}
+    for dom_k, hit in (rep.get("live_hosts") or {}).items():
+        if not isinstance(hit, dict) or not hit.get("url"):
+            continue
+        body_txt = ""
+        cf_path = str(hit.get("cache_file") or "")
+        if cf_path:
+            try:
+                p_cf = Path(cf_path)
+                if p_cf.is_file() and not p_cf.is_symlink():
+                    body_txt = p_cf.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                body_txt = ""
+        if not body_txt:
+            body_txt = str(hit.get("body") or "")
+        if body_txt:
+            s_url_live = str(hit["url"])
+            live_out[str(dom_k)] = (s_url_live, body_txt)
+            if len(body_txt) < 1800000:
+                resp_c = requests.Response()
+                resp_c.status_code = 200
+                resp_c.url = s_url_live
+                resp_c.encoding = "utf-8"
+                resp_c._content = body_txt.encode("utf-8", errors="ignore")
+                resp_c.headers.update(svc_headers_by_url.get(s_url_live) or {})
+                with agent._cache_lock:
+                    for redir_flag in (True, False):
+                        ck = (s_url_live, redir_flag)
+                        agent._http_get_cache[ck] = resp_c
+                        agent._http_get_cache.move_to_end(ck)
+                    while len(agent._http_get_cache) > 1200:
+                        agent._http_get_cache.popitem(last=False)
+    return live_out
+
+
+def fetch_js_batch_with_go(
+    agent,
+    project_id: int,
+    urls: list[str],
+    scope: ScopeGuard,
+    js_cache_dir: Path,
+    timeout_s: float = 22.0,
+) -> list[tuple[str, str]] | None:
+    if not urls:
+        return []
+    vhost_map, proxy_str = _collect_vhost_and_proxy(agent)
+    in_hosts, out_hosts = serialize_scope_lists(scope)
+    rep = fast_go_fetch_js_batch(
+        {
+            "urls": urls[:40],
+            "js_cache_dir": str(js_cache_dir) if project_id > 0 else "",
+            "vhost_ip_map": vhost_map,
+            "proxy_url": proxy_str,
+            "custom_headers": collect_session_auth_headers(agent.session),
+            "in_scope_hosts": in_hosts,
+            "out_of_scope": out_hosts,
+            "concurrency": 10,
+            "timeout_ms": 7500,
+        },
+        timeout_s=timeout_s,
+    )
+    if not isinstance(rep, dict) or int(rep.get("abi") or 0) != 1000:
+        return None
+    out_pairs: list[tuple[str, str]] = []
+    for item in rep.get("fetched") or []:
+        if not isinstance(item, dict) or not item.get("url"):
+            continue
+        txt = ""
+        cf = str(item.get("cache_file") or "")
+        if cf:
+            try:
+                p_js = Path(cf)
+                if p_js.is_file() and not p_js.is_symlink():
+                    txt = p_js.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                txt = ""
+        if not txt:
+            txt = str(item.get("body") or "")
+        if txt:
+            out_pairs.append((str(item["url"]), txt))
+    return out_pairs
+
+
+def probe_single_http_python_fallback(
+    agent,
+    project_id: int,
+    url: str,
+    tls_info: dict,
+    scope: ScopeGuard,
+    log_fn,
+    primary_host: str = "",
+    ip_clone_tracker: dict[tuple[str, str], int] | None = None,
+    domain_ip: str = "",
+    is_hv_host: bool = True,
+    known_port_live: bool = False,
+) -> str:
+    orig_host = ScopeGuard.extract_host(url).lower()
+    p_host = (primary_host or "").strip().lower()
+    try:
+        resp = agent.session.get(url, timeout=(3.5, 5.5), verify=False, allow_redirects=False)
+        redirect_note = ""
+        is_cross_host_redirect = False
+        if resp.status_code in (301, 302, 303, 307, 308):
+            loc = resp.headers.get("Location", "").strip()
+            if loc:
+                loc_full = urllib.parse.urljoin(url, loc)
+                loc_host = ScopeGuard.extract_host(loc_full).lower()
+                if scope.is_in_scope(loc_full)[0]:
+                    if loc_host and loc_host != orig_host:
+                        agent.db.upsert_domain(project_id, loc_host, source="http_redirect")
+                    same_or_canonical_www = (
+                        loc_host == orig_host
+                        or loc_host == f"www.{orig_host}"
+                        or orig_host == f"www.{loc_host}"
+                    )
+                    if same_or_canonical_www:
+                        try:
+                            resp_f = agent.session.get(url, timeout=(3.5, 5.5), verify=False, allow_redirects=True)
+                            final_h = ScopeGuard.extract_host(getattr(resp_f, "url", url)).lower()
+                            if final_h == orig_host or final_h == loc_host:
+                                resp = resp_f
+                            else:
+                                is_cross_host_redirect = True
+                                redirect_note = f"Redirect ({resp.status_code}) -> {getattr(resp_f, 'url', loc_full)[:80]}"
+                        except Exception:
+                            redirect_note = f"Redirect ({resp.status_code}) -> {loc_full[:80]}"
+                            is_cross_host_redirect = True
+                    else:
+                        is_cross_host_redirect = True
+                        redirect_note = f"Redirect ({resp.status_code}) -> {loc_full[:80]}"
+                else:
+                    is_cross_host_redirect = True
+                    redirect_note = f"External Redirect ({resp.status_code}) -> {loc_full[:80]}"
+                    ext_key = (project_id, loc_host or loc_full[:60])
+                    with agent._cache_lock:
+                        first_ext = ext_key not in agent._seen_ext_redirects
+                        if first_ext:
+                            agent._seen_ext_redirects.add(ext_key)
+                    if first_ext:
+                        log_fn(f"  [EXTERNAL-REDIRECT] {url} -> {loc_full} (Scope tashqarisidagi domenga yo'naltirilgan)")
+                        agent.db.log_task(
+                            project_id, "SPECTRE-Intel", "external_redirect", "COMPLETED",
+                            url, f"External Redirect ({resp.status_code}) -> {loc_full[:180]}",
+                        )
+        agent._probe_tls.last_status = resp.status_code
+        headers = {k: v for k, v in resp.headers.items()}
+        headers_l = {k.lower(): v for k, v in headers.items()}
+
+        if not is_cross_host_redirect and resp.status_code == 200 and len(resp.text) < 12000:
+            m_meta = re.search(
+                r'<meta[^>]+http-equiv=["\']?refresh["\']?[^>]*content=["\']?\s*\d+\s*;\s*url=([^"\'\s>;]+)',
+                resp.text[:8000], re.I,
+            )
+            if m_meta:
+                meta_full = urllib.parse.urljoin(url, m_meta.group(1).strip())
+                meta_host = ScopeGuard.extract_host(meta_full).lower()
+                if meta_host and meta_host != orig_host and not (p_host and orig_host == p_host and meta_host == f"www.{orig_host}"):
+                    is_cross_host_redirect = True
+                    redirect_note = f"Meta-Refresh -> {meta_full[:80]}"
+                    if scope.is_in_scope(meta_full)[0]:
+                        agent.db.upsert_domain(project_id, meta_host, source="meta_refresh")
+
+        raw_title = str(fast_rust_extract_html_surface(resp.text[:80000]).get("title") or "").strip()
+        title = redirect_note if is_cross_host_redirect and redirect_note else (raw_title or redirect_note)
+        server = headers_l.get("server", "")
+        powered = headers_l.get("x-powered-by", "")
+
+        tech = [x for x in (server, powered) if x]
+        body_l = resp.text[:40000].lower()
+        for sig, label in (
+            ("wp-content", "WordPress"), ("laravel", "Laravel"), ("django", "Django"),
+            ("react", "React"), ("vue", "Vue.js"), ("angular", "Angular"),
+            ("next/static", "Next.js"), ("nuxt", "Nuxt.js"), ("graphql", "GraphQL"),
+            ("swagger", "Swagger UI"), ("jquery", "jQuery"), ("bootstrap", "Bootstrap"),
+        ):
+            if sig in body_l and label not in tech:
+                tech.append(label)
+
+        sec_headers = {
+            "Strict-Transport-Security": headers_l.get("strict-transport-security", ""),
+            "Content-Security-Policy": headers_l.get("content-security-policy", ""),
+            "X-Frame-Options": headers_l.get("x-frame-options", ""),
+            "X-Content-Type-Options": headers_l.get("x-content-type-options", ""),
+            "Access-Control-Allow-Origin": headers_l.get("access-control-allow-origin", ""),
+            "Access-Control-Allow-Credentials": headers_l.get("access-control-allow-credentials", ""),
+        }
+        header_blob = " ".join(f"{k}: {v}" for k, v in headers.items())
+        for cand_host in re.findall(r"(?:[a-zA-Z0-9\-]+\.)+[a-zA-Z]{2,10}", header_blob):
+            ch_low = cand_host.lower().strip(".")
+            if scope.is_in_scope(ch_low)[0]:
+                agent.db.upsert_domain(project_id, ch_low, source="http_header_csp")
+        for priv_ip in re.findall(r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b", header_blob):
+            agent.db.upsert_finding(
+                project_id, "SPECTRE-Recon", f"Internal Private IP Leaked in HTTP Headers ({priv_ip})",
+                "Information Disclosure", "Low", 3.7, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+                "CWE-200", "A05:2021 - Security Misconfiguration", url,
+                f"Leaked RFC1918 Private IP in Response Header: {priv_ip}",
+                "HTTP javob headerlarida ichki tarmoq IP manzili oshkor qilingan.",
+                "Reverse-proxy (Nginx/HAProxy) da X-Upstream, Via va X-Backend-Server headerlarini tozalang.",
+            )
+
+        cookies_list = []
+        raw_set_cookie = resp.raw.headers.getlist("Set-Cookie") if hasattr(resp.raw, "headers") and hasattr(resp.raw.headers, "getlist") else []
+        if not raw_set_cookie and "set-cookie" in headers_l:
+            raw_set_cookie = [headers_l["set-cookie"]]
+        for sc in raw_set_cookie:
+            sc_l = sc.lower()
+            cookies_list.append({
+                "name": sc.split("=", 1)[0].strip(),
+                "httponly": "httponly" in sc_l, "secure": "secure" in sc_l,
+                "samesite": "samesite" in sc_l, "raw": sc[:200],
+            })
+
+        waf = ""
+        t_low_probe = title.lower()
+        ck_names_l = {str(c.get("name") or "").lower() for c in cookies_list}
+        is_isp_or_fw_block = any(blk in t_low_probe for blk in ("fortinet secure dns", "fortiguard", "web page blocked", "cisco umbrella", "opendns"))
+        is_ext_parking = redirect_note.startswith("External Redirect") and any(pk in redirect_note.lower() for pk in ("/parking", "sedoparking", "parked", "domainparking"))
+        if is_isp_or_fw_block:
+            waf = "FortiGuard / DNS Filter"
+        elif is_ext_parking:
+            waf = "External-Parking-Redirect"
+        elif "cf-ray" in headers_l or "cloudflare" in server.lower() or any(cn.startswith(("__cf_bm", "cf_clearance")) for cn in ck_names_l):
+            waf = "Cloudflare"
+        elif "x-amz-cf-id" in headers_l or "cloudfront" in server.lower() or "cloudfront" in headers_l.get("via", "").lower():
+            waf = "Amazon CloudFront"
+        elif "x-sucuri-id" in headers_l or "sucuri" in server.lower():
+            waf = "Sucuri"
+        elif "x-iinfo" in headers_l or "imperva" in server.lower() or "incapsula" in server.lower() or any(cn.startswith(("incap_ses_", "visid_incap_")) for cn in ck_names_l):
+            waf = "Imperva Incapsula"
+        elif "akamai" in server.lower() or "x-akamai-transformed" in headers_l or bool({"ak_bmsc", "bm_sz"} & ck_names_l):
+            waf = "Akamai"
+        elif "x-fastly-request-id" in headers_l or "fastly" in headers_l.get("via", "").lower():
+            waf = "Fastly"
+        elif "ddos-guard" in server.lower() or any(cn.startswith("__ddg") for cn in ck_names_l):
+            waf = "DDoS-Guard"
+        elif "qrator" in server.lower() or any(cn.startswith("qrator_") for cn in ck_names_l):
+            waf = "Qrator"
+        if waf and not is_isp_or_fw_block and not is_ext_parking and waf != "Sucuri" and orig_host:
+            agent.db.upsert_domain(project_id, orig_host, cdn_waf=waf)
+
+        is_welcome_stub = any(ds in t_low_probe for ds in ("welcome to nginx!", "apache2 debian default page", "apache2 ubuntu default page", "test page for the http server"))
+        if ip_clone_tracker is not None and orig_host != p_host and not is_cross_host_redirect and resp.status_code == 200 and (is_welcome_stub or not is_hv_host):
+            clone_key = (domain_ip or server, f"{title[:60].lower()}:{len(resp.content) // 2048}")
+            with agent._cache_lock:
+                seen_c = ip_clone_tracker.get(clone_key, 0) + 1
+                ip_clone_tracker[clone_key] = seen_c
+            if seen_c > (1 if is_welcome_stub else 2):
+                return ""
+
+        prio = 15 if (is_isp_or_fw_block or is_cross_host_redirect or is_welcome_stub) else 50
+        if not is_isp_or_fw_block and not is_cross_host_redirect and not is_welcome_stub:
+            if any(k in url.lower() for k in ("admin", "dev", "stage", "test", "api", "internal", "portal", "auth")):
+                prio += 30
+            if resp.status_code in (200, 401, 403):
+                prio += 15
+
+        if orig_host != p_host and (resp.status_code in (400, 404, 410) or (resp.status_code == 200 and len(resp.content) < 64)):
+            if not known_port_live:
+                return ""
+            if ip_clone_tracker is not None:
+                err_ck = (domain_ip or orig_host, f"stub_code:{resp.status_code}")
+                with agent._cache_lock:
+                    seen_ec = ip_clone_tracker.get(err_ck, 0) + 1
+                    ip_clone_tracker[err_ck] = seen_ec
+                if seen_ec > 1:
+                    return ""
+
+        if ip_clone_tracker is not None and orig_host != p_host and is_cross_host_redirect and resp.status_code in (301, 302, 307, 308):
+            redir_ck = (domain_ip or server, f"redir:{resp.status_code}")
+            with agent._cache_lock:
+                seen_rc = ip_clone_tracker.get(redir_ck, 0) + 1
+                ip_clone_tracker[redir_ck] = seen_rc
+            if seen_rc > 3:
+                return ""
+
+        agent.db.upsert_http_service(
+            project_id=project_id, url=url, status_code=resp.status_code, title=title[:150],
+            server=server, tech_stack=tech, content_length=len(resp.content), headers=headers,
+            security_headers=sec_headers, cookies=cookies_list, tls_info=tls_info, waf=waf,
+            priority_score=min(prio, 100), source="http_prober",
+        )
+        log_fn(f"  [+] HTTP {resp.status_code} | {url} | Title: '{title[:45]}' | Tech: {', '.join(tech) or 'N/A'}")
+        is_default_stub = (
+            len(resp.content) < 64
+            or (
+                resp.status_code == 403
+                and (
+                    (len(resp.content) < 2048 and ("<script" not in body_l or "cloudflare" in waf.lower()))
+                    or any(bk in t_low_probe for bk in ("attention required", "just a moment", "not your business", "403 forbidden", "access denied"))
+                )
+            )
+            or (orig_host != p_host and is_welcome_stub)
+        )
+        if is_isp_or_fw_block or is_cross_host_redirect or is_default_stub or resp.status_code in (301, 302, 303, 307, 308, 400, 404, 410, 429, 500, 502, 503, 504):
+            return ""
+        return resp.text
+    except Exception as e:
+        log_fn(f"  [-] HTTP probe javob bermadi ({url}): {e}")
+        return ""
 
 
