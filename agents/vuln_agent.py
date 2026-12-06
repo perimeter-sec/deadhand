@@ -74,6 +74,9 @@ class VulnAssessmentSuperAgent:
         self.admin_login_spec: dict | None = None
         self.role_a_login_spec: dict | None = None
         self.role_b_login_spec: dict | None = None
+        self.admin_refresh_spec: dict | None = None
+        self.role_a_refresh_spec: dict | None = None
+        self.role_b_refresh_spec: dict | None = None
         self.race_candidates: list[dict] = []
         self.abort_flags: set[int] = set()
         self.cancel_events: dict[int, threading.Event] = {}
@@ -122,6 +125,12 @@ class VulnAssessmentSuperAgent:
         role_a_login: dict | None = None,
         role_b_login: dict | None = None,
         race_candidates: list[dict] | None = None,
+        admin_refresh: dict | None = None,
+        role_a_refresh: dict | None = None,
+        role_b_refresh: dict | None = None,
+        admin_refresh_spec: dict | None = None,
+        role_a_refresh_spec: dict | None = None,
+        role_b_refresh_spec: dict | None = None,
     ) -> None:
         self.admin_headers = self._parse_auth_header(admin_auth)
         self.role_a_headers = self._parse_auth_header(primary_auth)
@@ -130,6 +139,12 @@ class VulnAssessmentSuperAgent:
         self.admin_login_spec = dict(admin_login) if isinstance(admin_login, dict) else None
         self.role_a_login_spec = dict(role_a_login) if isinstance(role_a_login, dict) else None
         self.role_b_login_spec = dict(role_b_login) if isinstance(role_b_login, dict) else None
+        adm_ref = admin_refresh if isinstance(admin_refresh, dict) else admin_refresh_spec
+        ra_ref = role_a_refresh if isinstance(role_a_refresh, dict) else role_a_refresh_spec
+        rb_ref = role_b_refresh if isinstance(role_b_refresh, dict) else role_b_refresh_spec
+        self.admin_refresh_spec = dict(adm_ref) if isinstance(adm_ref, dict) else None
+        self.role_a_refresh_spec = dict(ra_ref) if isinstance(ra_ref, dict) else None
+        self.role_b_refresh_spec = dict(rb_ref) if isinstance(rb_ref, dict) else None
         self.race_candidates = list(race_candidates) if isinstance(race_candidates, list) else []
         self.proxy_url = proxy_url.strip()
         self.session.proxies.clear()
@@ -745,7 +760,7 @@ class VulnAssessmentSuperAgent:
     @staticmethod
     def _unpack_endpoint_schema_meta(ep: dict) -> tuple[list[str], list[str], list[str], list[str]]:
         p_list = [str(x) for x in json.loads(ep.get("params_json") or "[]") if x]
-        r_tags = [str(x) for x in json.loads(ep.get("risk_tags_json") or "[]") if x]
+        r_tags = [str(x) for x in json.loads(ep.get("risk_tags_json") or "[]") if x][:24]
         cust_hdrs: list[str] = []
         seen_h: set[str] = set()
         for tg in r_tags:
@@ -805,7 +820,7 @@ class VulnAssessmentSuperAgent:
                 "params": [str(x) for x in p_list[:6]],
                 "body_fields": [str(x) for x in body_fields[:8]],
                 "custom_headers": cust_hdrs,
-                "risk_tags": r_tags[:8],
+                "risk_tags": r_tags[:24],
             })
         if native_ep_inputs:
             ctx_base = self._build_native_dast_context(project_id)
@@ -836,6 +851,9 @@ class VulnAssessmentSuperAgent:
             and (
                 e.get("category") in ("api_endpoint", "high_value_endpoint")
                 or "IDOR_Candidate" in (e.get("risk_tags_json") or "")
+                or "NEXT_SERVER_ACTION" in (e.get("risk_tags_json") or "")
+                or "TRPC_PROCEDURE" in (e.get("risk_tags_json") or "")
+                or "GRPC_WEB_ENDPOINT" in (e.get("risk_tags_json") or "")
                 or "race_candidate" in (e.get("risk_tags_json") or "").lower()
             )
         ][:max_bola_cap]
@@ -857,10 +875,13 @@ class VulnAssessmentSuperAgent:
                 "params": p_l[:10],
                 "body_fields": b_f[:10],
                 "custom_headers": c_h,
-                "risk_tags": r_t[:8],
+                "risk_tags": r_t[:24],
             })
         auto_races = list(self.race_candidates or [])
-        has_auth_ctx = bool(self.role_a_headers or self.role_a_login_spec or self.admin_headers or self.admin_login_spec)
+        has_auth_ctx = bool(
+            self.role_a_headers or self.role_a_login_spec or self.role_a_refresh_spec
+            or self.admin_headers or self.admin_login_spec or self.admin_refresh_spec
+        )
         if has_auth_ctx and len(auto_races) < 6:
             seen_rc = {str(r.get("url") or "") for r in auto_races if isinstance(r, dict)}
             for e_rc in endpoints:
@@ -884,6 +905,9 @@ class VulnAssessmentSuperAgent:
             "admin_login": self.admin_login_spec,
             "role_a_login": self.role_a_login_spec,
             "role_b_login": self.role_b_login_spec,
+            "admin_refresh": self.admin_refresh_spec,
+            "role_a_refresh": self.role_a_refresh_spec,
+            "role_b_refresh": self.role_b_refresh_spec,
             "race_candidates": auto_races,
             "http_services": svc_urls,
             "max_endpoints": max_bola_cap,

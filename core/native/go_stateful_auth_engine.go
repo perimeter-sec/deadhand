@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,11 +16,22 @@ import (
 	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
 )
+
+type AuthRefreshSpecGo struct {
+	RefreshURL   string            `json:"refresh_url"`
+	Method       string            `json:"method,omitempty"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	Body         string            `json:"body,omitempty"`
+	TokenJSONKey string            `json:"token_json_key,omitempty"`
+	HeaderName   string            `json:"header_name,omitempty"`
+	HeaderPrefix string            `json:"header_prefix,omitempty"`
+}
 
 type AuthzSessionLoginSpec struct {
 	LoginURL         string            `json:"login_url"`
@@ -49,6 +61,9 @@ type AuthzEngineRequest struct {
 	AdminLogin     *AuthzSessionLoginSpec    `json:"admin_login,omitempty"`
 	RoleALogin     *AuthzSessionLoginSpec    `json:"role_a_login,omitempty"`
 	RoleBLogin     *AuthzSessionLoginSpec    `json:"role_b_login,omitempty"`
+	AdminRefresh   *AuthRefreshSpecGo        `json:"admin_refresh,omitempty"`
+	RoleARefresh   *AuthRefreshSpecGo        `json:"role_a_refresh,omitempty"`
+	RoleBRefresh   *AuthRefreshSpecGo        `json:"role_b_refresh,omitempty"`
 	RaceCandidates []AuthzRaceCandidate      `json:"race_candidates,omitempty"`
 	InScopeHosts   []string                  `json:"in_scope_hosts,omitempty"`
 	OutOfScope     []string                  `json:"out_of_scope,omitempty"`
@@ -94,6 +109,7 @@ type AuthzEngineReport struct {
 	EndpointsProbed     int                       `json:"endpoints_probed"`
 	SkippedLogoutRoutes int                       `json:"skipped_logout_routes"`
 	SessionsBootstraped int                       `json:"sessions_bootstrapped"`
+	TokensRefreshed     int                       `json:"tokens_refreshed"`
 	LatencySamplesUs    []int64                   `json:"latency_samples_us,omitempty"`
 	Findings            []ActiveDastFinding       `json:"findings"`
 	OwnershipCandidates []AuthzOwnershipCandidate `json:"ownership_candidates,omitempty"`
@@ -102,14 +118,18 @@ type AuthzEngineReport struct {
 }
 
 type authzRoleSession struct {
-	mu             sync.Mutex
-	label          string
-	headers        map[string]string
-	cookies        map[string]string
-	csrfToken      string
-	csrfFieldName  string
-	csrfBootstrapU string
-	active         bool
+	mu              sync.Mutex
+	refreshMu       sync.Mutex
+	label           string
+	headers         map[string]string
+	cookies         map[string]string
+	csrfToken       string
+	csrfFieldName   string
+	csrfBootstrapU  string
+	refreshSpec     *AuthRefreshSpecGo
+	refreshGen      uint64
+	refreshAttempts int
+	active          bool
 }
 
 func (s *authzRoleSession) isActive() bool {
@@ -119,6 +139,24 @@ func (s *authzRoleSession) isActive() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.active
+}
+
+func (s *authzRoleSession) hasRefreshSpec() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refreshSpec != nil && strings.TrimSpace(s.refreshSpec.RefreshURL) != ""
+}
+
+func sessionRefreshGen(s *authzRoleSession) uint64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refreshGen
 }
 
 var (
@@ -148,9 +186,10 @@ type statefulAuthzRunner struct {
 	seenDedup       map[string]bool
 	seenJwtTokens map[string]bool
 	latSamplesUs  []int64
-	skippedLogout int
-	sessionsReady int
-	findings      []ActiveDastFinding
+	skippedLogout   int
+	sessionsReady   int
+	tokensRefreshed int
+	findings        []ActiveDastFinding
 	candidates    []AuthzOwnershipCandidate
 	observedItems []AuthzObservedItem
 	raceStats     []AuthzRaceTelemetry
@@ -246,6 +285,11 @@ func newStatefulAuthzRunner(req AuthzEngineRequest) *statefulAuthzRunner {
 			}
 		}
 	}
+	for _, rs := range []*AuthRefreshSpecGo{req.AdminRefresh, req.RoleARefresh, req.RoleBRefresh} {
+		if rs != nil && strings.TrimSpace(rs.RefreshURL) != "" {
+			explicitTargets = append(explicitTargets, strings.TrimSpace(rs.RefreshURL))
+		}
+	}
 	dialer := &net.Dialer{Timeout: tDur, KeepAlive: 6 * time.Second}
 	dialFn, rawPx, hasProxy, allowLoopback, allowPrivate := buildScopedSafeDialContextGo(
 		dialer, req.ProxyURL, req.InScopeHosts, req.OutOfScope, explicitTargets, req.VHostIPMap,
@@ -284,6 +328,19 @@ func newStatefulAuthzRunner(req AuthzEngineRequest) *statefulAuthzRunner {
 		cachedRecordIDs: make(map[string]string),
 		seenDedup:       make(map[string]bool),
 		seenJwtTokens: make(map[string]bool),
+	}
+	for _, pair := range []struct {
+		sess *authzRoleSession
+		spec *AuthRefreshSpecGo
+	}{
+		{r.adminSess, req.AdminRefresh},
+		{r.roleASess, req.RoleARefresh},
+		{r.roleBSess, req.RoleBRefresh},
+	} {
+		if pair.spec != nil && strings.TrimSpace(pair.spec.RefreshURL) != "" {
+			pair.sess.refreshSpec = pair.spec
+			pair.sess.active = true
+		}
 	}
 	for _, s := range []*authzRoleSession{r.adminSess, r.roleASess, r.roleBSess} {
 		for _, hv := range s.headers {
@@ -425,9 +482,26 @@ func (r *statefulAuthzRunner) doRoleRequest(
 	if r.isOriginDead(orig) {
 		return nil, fmt.Errorf("origin_dead")
 	}
+	var obsGen uint64
+	if sess != nil && !allowLoginBootstrap {
+		obsGen = sessionRefreshGen(sess)
+		if sess.hasRefreshSpec() && isRoleJwtExpiredGo(sess, time.Now().Unix()) {
+			if r.tryRefreshRoleSession(sess, obsGen) {
+				obsGen = sessionRefreshGen(sess)
+			}
+		}
+	}
 	respObj, err := r.execSingleRoleHttp(method, targetURL, orig, contentType, body, sess, extraHeaders, allowLoginBootstrap)
 	if err != nil {
 		return nil, err
+	}
+	if sess != nil && !allowLoginBootstrap && sess.hasRefreshSpec() &&
+		(respObj.Status == 401 || (respObj.Status == 403 && isExpiredToken403BodyGo(respObj.Body))) {
+		if r.tryRefreshRoleSession(sess, obsGen) {
+			if retryResp, retryErr := r.execSingleRoleHttp(method, targetURL, orig, contentType, body, sess, extraHeaders, false); retryErr == nil {
+				respObj = retryResp
+			}
+		}
 	}
 	mUp := strings.ToUpper(method)
 	if respObj.Status == 403 && mUp != "GET" && mUp != "HEAD" && sess != nil && !allowLoginBootstrap {
@@ -581,6 +655,117 @@ func (r *statefulAuthzRunner) refreshSessionCsrf(sess *authzRoleSession, fallbac
 	return hasCk
 }
 
+func isRoleJwtExpiredGo(sess *authzRoleSession, nowUnix int64) bool {
+	if sess == nil {
+		return false
+	}
+	sess.mu.Lock()
+	vals := make([]string, 0, len(sess.headers)+len(sess.cookies))
+	for _, hv := range sess.headers {
+		if strings.Contains(hv, "eyJ") {
+			vals = append(vals, hv)
+		}
+	}
+	for _, cv := range sess.cookies {
+		if strings.Contains(cv, "eyJ") {
+			vals = append(vals, cv)
+		}
+	}
+	sess.mu.Unlock()
+	for _, raw := range vals {
+		for _, tok := range reAuthzJwtScanGo.FindAllString(raw, 3) {
+			parts := strings.Split(tok, ".")
+			if len(parts) < 2 {
+				continue
+			}
+			dec, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(parts[1], "="))
+			if err != nil || len(dec) == 0 {
+				continue
+			}
+			var claims map[string]any
+			if json.Unmarshal(dec, &claims) != nil {
+				continue
+			}
+			rawExp, hasExp := claims["exp"]
+			if !hasExp || rawExp == nil {
+				continue
+			}
+			var expUnix int64
+			switch ev := rawExp.(type) {
+			case float64:
+				expUnix = int64(ev)
+			case string:
+				if pInt, errI := strconv.ParseInt(strings.TrimSpace(ev), 10, 64); errI == nil {
+					expUnix = pInt
+				}
+			}
+			if expUnix > 0 && expUnix <= nowUnix+5 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isExpiredToken403BodyGo(body []byte) bool {
+	if len(body) == 0 || len(body) > 16384 {
+		return false
+	}
+	low := strings.ToLower(string(body))
+	for _, kw := range []string{
+		"token expired", "token_expired", "jwt expired", "jwt_expired",
+		"expired token", "expired_token", "session expired", "access token has expired",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractTokenByDotPathGo(body []byte, dotKey string) string {
+	dk := strings.TrimSpace(dotKey)
+	if dk == "" || len(body) == 0 {
+		return ""
+	}
+	var cur any
+	if json.Unmarshal(body, &cur) != nil || cur == nil {
+		return ""
+	}
+	for _, seg := range strings.Split(dk, ".") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		if m, ok := cur.(map[string]any); ok {
+			if nxt, exists := m[seg]; exists {
+				cur = nxt
+				continue
+			}
+			foundCI := false
+			for mk, mv := range m {
+				if strings.EqualFold(mk, seg) {
+					cur = mv
+					foundCI = true
+					break
+				}
+			}
+			if !foundCI {
+				return ""
+			}
+		} else if arr, okA := cur.([]any); okA {
+			idx, errI := strconv.Atoi(seg)
+			if errI != nil || idx < 0 || idx >= len(arr) {
+				return ""
+			}
+			cur = arr[idx]
+		} else {
+			return ""
+		}
+	}
+	return strings.TrimSpace(toScalarStringAuthzGo(cur))
+}
+
 func extractBearerTokenFromLoginJSONGo(body []byte) string {
 	var jObj map[string]any
 	if json.Unmarshal(body, &jObj) != nil {
@@ -606,6 +791,151 @@ func extractBearerTokenFromLoginJSONGo(body []byte) string {
 		}
 	}
 	return ""
+}
+
+func (r *statefulAuthzRunner) tryRefreshRoleSession(sess *authzRoleSession, observedGen uint64) bool {
+	if sess == nil {
+		return false
+	}
+	sess.refreshMu.Lock()
+	defer sess.refreshMu.Unlock()
+
+	sess.mu.Lock()
+	if sess.refreshGen > observedGen {
+		sess.mu.Unlock()
+		return true
+	}
+	if sess.refreshSpec == nil || strings.TrimSpace(sess.refreshSpec.RefreshURL) == "" || sess.refreshAttempts >= 2 {
+		sess.mu.Unlock()
+		return false
+	}
+	sess.refreshAttempts++
+	spec := *sess.refreshSpec
+	specHdrs := make(map[string]string, len(sess.refreshSpec.Headers))
+	for hk, hv := range sess.refreshSpec.Headers {
+		specHdrs[hk] = hv
+	}
+	ckSnap := make(map[string]string, len(sess.cookies))
+	for ck, cv := range sess.cookies {
+		ckSnap[ck] = cv
+	}
+	sess.mu.Unlock()
+
+	refURL := strings.TrimSpace(spec.RefreshURL)
+	if isSessionDestructiveRouteGo(refURL) {
+		return false
+	}
+	pu, err := url.Parse(refURL)
+	if err != nil || pu == nil || pu.Scheme == "" || pu.Host == "" || !r.isAllowedScope(pu) {
+		return false
+	}
+	orig := dastOriginKey(pu)
+	method := strings.ToUpper(strings.TrimSpace(spec.Method))
+	if method == "" {
+		method = "POST"
+	}
+	var bodyRdr io.Reader
+	if spec.Body != "" {
+		bodyRdr = strings.NewReader(spec.Body)
+	}
+	hReq, err := http.NewRequest(method, refURL, bodyRdr)
+	if err != nil {
+		return false
+	}
+	hReq.Header.Set("User-Agent", "SPECTRE-AuthzEngine/10.0")
+	hReq.Header.Set("Accept", "application/json,*/*;q=0.5")
+	if spec.Body != "" {
+		trimB := strings.TrimSpace(spec.Body)
+		if strings.HasPrefix(trimB, "{") || strings.HasPrefix(trimB, "[") {
+			hReq.Header.Set("Content-Type", "application/json")
+		} else {
+			hReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+	}
+	if len(ckSnap) > 0 {
+		parts := make([]string, 0, len(ckSnap))
+		for ckK, ckV := range ckSnap {
+			parts = append(parts, ckK+"="+ckV)
+		}
+		sort.Strings(parts)
+		hReq.Header.Set("Cookie", strings.Join(parts, "; "))
+	}
+	for hk, hv := range specHdrs {
+		if strings.TrimSpace(hk) != "" && strings.TrimSpace(hv) != "" {
+			hReq.Header.Set(strings.TrimSpace(hk), strings.TrimSpace(hv))
+		}
+	}
+
+	t0 := time.Now()
+	resp, err := r.client.Do(hReq)
+	elapsedUs := time.Since(t0).Microseconds()
+	if err != nil {
+		r.recordOriginResult(orig, false, 0)
+		return false
+	}
+	defer resp.Body.Close()
+	r.recordOriginResult(orig, true, elapsedUs)
+	rawBody, _ := io.ReadAll(io.LimitReader(resp.Body, 131072))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return false
+	}
+	hasSetCookie := len(resp.Header.Values("Set-Cookie")) > 0
+	r.absorbSetCookiesIntoSession(sess, resp.Header, refURL, true)
+
+	rawTok := extractTokenByDotPathGo(rawBody, spec.TokenJSONKey)
+	if rawTok == "" {
+		rawTok = extractBearerTokenFromLoginJSONGo(rawBody)
+	}
+	cleanTok := strings.TrimSpace(rawTok)
+	hdrName := strings.TrimSpace(spec.HeaderName)
+	if hdrName == "" {
+		hdrName = "Authorization"
+	}
+	hdrPref := spec.HeaderPrefix
+	if len(cleanTok) > 7 && strings.EqualFold(cleanTok[:7], "Bearer ") &&
+		(strings.EqualFold(hdrName, "Authorization") || strings.EqualFold(strings.TrimSpace(hdrPref), "Bearer")) {
+		cleanTok = strings.TrimSpace(cleanTok[7:])
+	}
+	if cleanTok == "" && !hasSetCookie {
+		return false
+	}
+	var hdrVal string
+	if cleanTok != "" {
+		if hdrPref == "" && strings.EqualFold(hdrName, "Authorization") {
+			hdrVal = "Bearer " + cleanTok
+		} else if hdrPref != "" {
+			if strings.HasSuffix(hdrPref, " ") {
+				hdrVal = hdrPref + cleanTok
+			} else if strings.EqualFold(hdrPref, "Bearer") || strings.EqualFold(hdrPref, "Token") || strings.EqualFold(hdrPref, "JWT") {
+				hdrVal = hdrPref + " " + cleanTok
+			} else {
+				hdrVal = hdrPref + cleanTok
+			}
+		} else {
+			hdrVal = cleanTok
+		}
+	}
+
+	sess.mu.Lock()
+	if cleanTok != "" {
+		for exK := range sess.headers {
+			if strings.EqualFold(exK, hdrName) && exK != hdrName {
+				delete(sess.headers, exK)
+			}
+		}
+		sess.headers[hdrName] = hdrVal
+	}
+	sess.active = true
+	sess.refreshGen++
+	sess.mu.Unlock()
+
+	if cleanTok != "" {
+		r.scanJwtInText(refURL, cleanTok)
+	}
+	r.mu.Lock()
+	r.tokensRefreshed++
+	r.mu.Unlock()
+	return true
 }
 
 func (r *statefulAuthzRunner) bootstrapRoleSessionLogin(sess *authzRoleSession, spec *AuthzSessionLoginSpec) bool {
@@ -1162,6 +1492,9 @@ func (r *statefulAuthzRunner) verifyTenantHeaderIsolationGo(
 }
 
 func (r *statefulAuthzRunner) evalSingleRouteRBAC(ep ActiveDastEndpointInput) {
+	if r.dispatchModernRpcEndpointGo(ep) {
+		return
+	}
 	targetU := r.resolveRouteTemplateURL(strings.TrimSpace(ep.URL))
 	if targetU == "" {
 		return
@@ -1514,6 +1847,7 @@ func RunStandaloneAuthzEngineGo(req AuthzEngineRequest) AuthzEngineReport {
 		if strings.TrimSpace(s) != "" && !svcSeen[s] && len(svcSeen) < 12 {
 			svcSeen[s] = true
 			runner.verifyOidcAndAuthorizeSurface(s)
+			runner.verifyGrpcWebOriginReflectionGo(s)
 		}
 	}
 	for _, ep := range req.Endpoints {
@@ -1522,6 +1856,7 @@ func RunStandaloneAuthzEngineGo(req AuthzEngineRequest) AuthzEngineReport {
 			if !svcSeen[orig] && len(svcSeen) < 12 {
 				svcSeen[orig] = true
 				runner.verifyOidcAndAuthorizeSurface(orig)
+				runner.verifyGrpcWebOriginReflectionGo(orig)
 			}
 		}
 	}
@@ -1548,6 +1883,7 @@ func RunStandaloneAuthzEngineGo(req AuthzEngineRequest) AuthzEngineReport {
 		EndpointsProbed:     epCap,
 		SkippedLogoutRoutes: runner.skippedLogout,
 		SessionsBootstraped: runner.sessionsReady,
+		TokensRefreshed:     runner.tokensRefreshed,
 		LatencySamplesUs:    runner.latSamplesUs,
 		Findings:            runner.findings,
 		OwnershipCandidates: runner.candidates,

@@ -280,16 +280,34 @@ def analyze_js_bundle_with_rust(
         elif ep.startswith("/"):
             valid_eps.add(ep)
 
+    next_actions = sorted({str(a).strip().lower() for a in (rep.get("next_actions") or []) if a})
+    trpc_procs = rep.get("trpc_procedures") if isinstance(rep.get("trpc_procedures"), dict) else {}
+    grpc_routes = sorted({str(g).strip() for g in (rep.get("grpc_web_routes") or []) if g})
+
+    rpc_asset_eps: set[str] = set()
+    for aid in next_actions[:16]:
+        rpc_asset_eps.add(f"next-action:{aid}")
+    for proc_n in list(trpc_procs.keys())[:32]:
+        pc = str(proc_n).strip().lstrip("/")
+        if pc:
+            rpc_asset_eps.add(("/" + pc) if pc.startswith(("api/trpc/", "trpc/")) else f"/api/trpc/{pc}")
+    for gr in grpc_routes[:32]:
+        if gr:
+            rpc_asset_eps.add(gr)
+
     sorted_eps = sorted(valid_eps)
+    all_js_eps = sorted(valid_eps | rpc_asset_eps)
     agent.db.upsert_js_asset(
         project_id,
         js_url,
-        endpoints=sorted_eps,
+        endpoints=all_js_eps,
         params=extracted_params,
         sinks=sinks,
         secrets_hints=secrets,
     )
     for ep in sorted_eps:
+        if ep in rpc_asset_eps:
+            continue
         ep_params: list[str] = []
         if "{param}" in ep:
             ep_params.append("id")
@@ -302,6 +320,59 @@ def analyze_js_bundle_with_rust(
         agent._record_discovered_url(
             project_id, ep, base_url, scope, "js_intelligence", method=http_m, extra_params=ep_params,
         )
+
+    if next_actions:
+        p_base = urllib.parse.urlsplit(base_url)
+        act_url = urllib.parse.urlunsplit((p_base.scheme, p_base.netloc, p_base.path or "/", "", ""))
+        if act_url and scope.is_in_scope(act_url)[0]:
+            agent.db.upsert_endpoint(
+                project_id,
+                act_url,
+                method="POST",
+                params=[],
+                category="api_endpoint",
+                risk_tags=["NEXT_SERVER_ACTION", *(f"next-action:{aid}" for aid in next_actions[:16])],
+                source="js_next_action",
+            )
+
+    for proc_name, proc_verb in sorted(trpc_procs.items())[:32]:
+        p_clean = str(proc_name).strip().lstrip("/")
+        if not p_clean:
+            continue
+        trpc_rt = ("/" + p_clean) if p_clean.startswith(("api/trpc/", "trpc/")) else f"/api/trpc/{p_clean}"
+        full_tu = urllib.parse.urljoin(base_url, trpc_rt)
+        p_tu = urllib.parse.urlsplit(full_tu)
+        clean_tu = urllib.parse.urlunsplit((p_tu.scheme, p_tu.netloc, p_tu.path or "/", "", ""))
+        if clean_tu and scope.is_in_scope(clean_tu)[0]:
+            verb_u = "POST" if str(proc_verb).upper() == "POST" else "GET"
+            agent.db.upsert_endpoint(
+                project_id,
+                clean_tu,
+                method=verb_u,
+                params=["input"] if verb_u == "GET" else [],
+                category="api_endpoint",
+                risk_tags=["TRPC_PROCEDURE"],
+                source="js_trpc",
+            )
+
+    for gr in grpc_routes[:32]:
+        full_gu = gr if gr.lower().startswith(("http://", "https://")) else urllib.parse.urljoin(base_url, gr)
+        p_gu = urllib.parse.urlsplit(full_gu)
+        clean_gu = urllib.parse.urlunsplit((p_gu.scheme, p_gu.netloc, p_gu.path or "/", "", ""))
+        if clean_gu and scope.is_in_scope(clean_gu)[0]:
+            if gr.lower().startswith(("http://", "https://")):
+                host_g = ScopeGuard.extract_host(clean_gu)
+                if host_g:
+                    agent.db.upsert_domain(project_id, host_g, source="js_bundle")
+            agent.db.upsert_endpoint(
+                project_id,
+                clean_gu,
+                method="POST",
+                params=[],
+                category="api_endpoint",
+                risk_tags=["GRPC_WEB_ENDPOINT"],
+                source="js_grpc_web",
+            )
 
     api_schemas = rep.get("api_schemas") if isinstance(rep.get("api_schemas"), dict) else {}
     for raw_rt, sch_obj in api_schemas.items():
@@ -325,10 +396,10 @@ def analyze_js_bundle_with_rust(
                     source="js_ast_dto",
                 )
 
-    if sorted_eps or sinks or secrets:
+    if all_js_eps or sinks or secrets:
         log_fn(
             f"  [+] JS Bundle [Rust-AST] ({js_url.split('/')[-1]}): "
-            f"{len(sorted_eps)} API route, {len(extracted_params)} param, "
+            f"{len(all_js_eps)} API/RPC route, {len(extracted_params)} param, "
             f"{len(sinks)} sink, {len(secrets)} config."
         )
     return discovered_chunks, sourcemap_urls, True

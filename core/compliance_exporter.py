@@ -338,7 +338,7 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.DS-01 & PR.AA-05 (Cloud Data-at-Rest & ACL Protection)"
         soc2 = "SOC 2 CC6.1 & CC6.7 (Object Storage Confidentiality)"
         mitre = "MITRE ATT&CK v15 T1530 (Data from Cloud Storage)"
-    elif cwe in ("CWE-639", "CWE-284", "CWE-285", "CWE-269", "CWE-1385", "CWE-346") or "bola" in cat or "access control" in cat or "websocket" in cat:
+    elif cwe in ("CWE-639", "CWE-862", "CWE-863", "CWE-284", "CWE-285", "CWE-269", "CWE-1385", "CWE-346") or "bola" in cat or "access control" in cat or "authorization" in cat or "websocket" in cat:
         api_ctrl = "API1:2023 - Broken Object Level Authorization" if "bola" in cat or cwe == "CWE-639" else "API5:2023 - Broken Function Level Authorization"
         pci = "PCI-DSS v4.0 Req 6.2.4 & Req 7.2.2 (Access Control)"
         iso = "ISO/IEC 27001:2022 A.8.3 (Information Access Restriction)"

@@ -48,6 +48,19 @@ fn write_json_str_array(items: &BTreeSet<String>, out: &mut String) {
     out.push(']');
 }
 
+fn write_json_str_map(items: &BTreeMap<String, String>, out: &mut String) {
+    out.push('{');
+    for (idx, (rk, mv)) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        escape_json_str(rk, out);
+        out.push(':');
+        escape_json_str(mv, out);
+    }
+    out.push('}');
+}
+
 pub fn shannon_entropy_bytes(data: &[u8]) -> f64 {
     if data.is_empty() {
         return 0.0;
@@ -377,6 +390,9 @@ pub struct JsSurfaceAcc {
     pub secrets: BTreeSet<String>,
     pub sourcemaps: BTreeSet<String>,
     pub api_schemas: BTreeMap<String, JsApiSchema>,
+    pub next_actions: BTreeSet<String>,
+    pub trpc_procedures: BTreeMap<String, String>,
+    pub grpc_web_routes: BTreeSet<String>,
 }
 
 fn can_start_regex_js(prev_non_ws: u8, last_ident: &str) -> bool {
@@ -600,7 +616,171 @@ fn is_custom_api_header_name(h: &str) -> bool {
         || low.ends_with("-org-id")
         || low.ends_with("-workspace-id")
         || low.ends_with("-account-id")
-        || matches!(low.as_str(), "tenant_id" | "org_id" | "workspace_id" | "account_id")
+        || matches!(
+            low.as_str(),
+            "tenant_id" | "org_id" | "workspace_id" | "account_id"
+                | "next-action" | "x-grpc-web" | "grpc-timeout" | "connect-protocol-version"
+        )
+}
+
+fn is_valid_next_action_hex(s: &str) -> bool {
+    let t = s.trim();
+    (32..=64).contains(&t.len()) && t.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn extract_action_id_dollar_lit(s: &str, out: &mut BTreeSet<String>) {
+    let mut rem = s;
+    while let Some(idx) = rem.find("$ACTION_ID_") {
+        let Some(after) = rem.get(idx + 11..) else {
+            break;
+        };
+        let hex_len = after.bytes().take_while(|b| b.is_ascii_hexdigit()).count();
+        let next_ok = after
+            .as_bytes()
+            .get(hex_len)
+            .map(|b| !b.is_ascii_alphanumeric())
+            .unwrap_or(true);
+        if (32..=64).contains(&hex_len) && next_ok {
+            if let Some(hid) = after.get(..hex_len) {
+                out.insert(hid.to_ascii_lowercase());
+            }
+        }
+        rem = after.get(hex_len.max(1)..).unwrap_or("");
+    }
+}
+
+fn is_valid_trpc_proc_name(s: &str) -> bool {
+    let t = s.trim();
+    if !(2..=96).contains(&t.len()) || t.starts_with('.') || t.ends_with('.') || t.contains("..") {
+        return false;
+    }
+    t.split('.').all(|seg| {
+        !seg.is_empty()
+            && seg
+                .as_bytes()
+                .first()
+                .map(|b| b.is_ascii_alphabetic() || *b == b'_')
+                .unwrap_or(false)
+            && seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
+}
+
+fn record_trpc_procedure(trpc_map: &mut BTreeMap<String, String>, proc_name: &str, verb: &str) {
+    let clean = proc_name.trim();
+    if !is_valid_trpc_proc_name(clean) {
+        return;
+    }
+    if verb == "POST" || !trpc_map.contains_key(clean) {
+        trpc_map.insert(clean.to_string(), verb.to_string());
+    }
+}
+
+fn extract_trpc_from_route_lit(lit: &str, eff_verb: &str, trpc_map: &mut BTreeMap<String, String>) {
+    let trimmed = lit.trim();
+    let low = trimmed.to_ascii_lowercase();
+    if (low.starts_with("http://") || low.starts_with("https://")) && is_ignored_external_url(trimmed) {
+        return;
+    }
+    let no_q = trimmed
+        .split('?')
+        .next()
+        .unwrap_or(trimmed)
+        .split('#')
+        .next()
+        .unwrap_or(trimmed);
+    let no_q_low = no_q.to_ascii_lowercase();
+    let tail_opt = if let Some(idx) = no_q_low.find("/api/trpc/") {
+        no_q.get(idx + 10..)
+    } else if no_q_low.starts_with("/trpc/") {
+        no_q.get(6..)
+    } else {
+        None
+    };
+    let Some(tail) = tail_opt else {
+        return;
+    };
+    let verb = if eff_verb == "POST" { "POST" } else { "GET" };
+    for item in tail.split(',') {
+        let p = item.trim().trim_matches('/');
+        if !p.is_empty() && !p.contains('/') && !p.contains('{') {
+            record_trpc_procedure(trpc_map, p, verb);
+        }
+    }
+}
+
+pub fn is_grpc_web_service_path(s: &str) -> bool {
+    let t = s.trim();
+    if !(8..=180).contains(&t.len()) || !t.starts_with('/') || t.starts_with("//") {
+        return false;
+    }
+    if t.bytes()
+        .any(|b| b.is_ascii_whitespace() || matches!(b, b'?' | b'#' | b'{' | b'}' | b'<' | b'>'))
+    {
+        return false;
+    }
+    if is_static_asset_url(t) {
+        return false;
+    }
+    let Some(body) = t.get(1..) else {
+        return false;
+    };
+    let mut sp = body.split('/');
+    let (Some(svc), Some(meth), None) = (sp.next(), sp.next(), sp.next()) else {
+        return false;
+    };
+    if !(5..=120).contains(&svc.len()) || !svc.contains('.') || !(3..=65).contains(&meth.len()) {
+        return false;
+    }
+    let svc_low = svc.to_ascii_lowercase();
+    const BAD_SVC_PREFS: &[&str] = &[
+        "application", "text", "image", "audio", "video", "font", "multipart",
+        "_next", "_nuxt", "static", "assets", "public", "dist", "build",
+        "chunks", "node_modules", "webpack", "vite",
+    ];
+    if BAD_SVC_PREFS
+        .iter()
+        .any(|p| svc_low == *p || svc_low.starts_with(&format!("{}.", p)))
+    {
+        return false;
+    }
+    let valid_svc = svc.split('.').all(|seg| {
+        !seg.is_empty()
+            && seg.as_bytes().first().map(|b| b.is_ascii_alphabetic()).unwrap_or(false)
+            && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    });
+    if !valid_svc {
+        return false;
+    }
+    let mb = meth.as_bytes();
+    let valid_meth = mb.first().map(|b| b.is_ascii_uppercase()).unwrap_or(false)
+        && mb
+            .get(1..)
+            .map(|r| (2..=64).contains(&r.len()) && r.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_'))
+            .unwrap_or(false);
+    valid_meth
+}
+
+fn extract_grpc_web_from_lit(lit: &str, out: &mut BTreeSet<String>) {
+    let t = lit.trim();
+    if t.starts_with('/') && is_grpc_web_service_path(t) {
+        out.insert(t.to_string());
+        return;
+    }
+    let low = t.to_ascii_lowercase();
+    if (low.starts_with("https://") || low.starts_with("http://")) && !is_ignored_external_url(t) {
+        if let Some((_, after_sch)) = t.split_once("://") {
+            if let Some(slash_i) = after_sch.find('/') {
+                if let Some(path_s) = after_sch.get(slash_i..) {
+                    let path_no_q = path_s.split('?').next().unwrap_or(path_s);
+                    if is_grpc_web_service_path(path_no_q) {
+                        out.insert(path_no_q.to_string());
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn skip_js_string_or_comment_at(src: &[u8], pos: usize, end: usize) -> usize {
@@ -1233,6 +1413,45 @@ fn read_template_literal(src: &[u8], start_bt: usize) -> (usize, String, Vec<Str
     (i, String::from_utf8_lossy(&norm_bytes).into_owned(), tpl_params)
 }
 
+fn scan_server_reference_call(src: &[u8], open_paren: usize, out: &mut BTreeSet<String>) {
+    let n = src.len();
+    if open_paren >= n || src[open_paren] != b'(' {
+        return;
+    }
+    let lim = (open_paren + 320).min(n);
+    let mut p = open_paren + 1;
+    let mut depth = 1i32;
+    while p < lim && depth > 0 {
+        let c = src[p];
+        if c.is_ascii_whitespace() {
+            p += 1;
+            continue;
+        }
+        if c == b'/' && p + 1 < lim && (src[p + 1] == b'/' || src[p + 1] == b'*') {
+            p = skip_js_string_or_comment_at(src, p, lim);
+            continue;
+        }
+        if c == b'\'' || c == b'"' || c == b'`' {
+            if let Some((nxt, lit_s)) = read_js_str_or_tpl_at(src, p, lim) {
+                if is_valid_next_action_hex(&lit_s) {
+                    out.insert(lit_s.trim().to_ascii_lowercase());
+                }
+                p = nxt.max(p + 1);
+                continue;
+            }
+        }
+        if c == b'(' {
+            depth += 1;
+        } else if c == b')' {
+            depth -= 1;
+            if depth == 0 {
+                break;
+            }
+        }
+        p += 1;
+    }
+}
+
 pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceAcc) {
     let n = src.len();
     let mut i = 0usize;
@@ -1243,6 +1462,7 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
     let mut assign_key = String::new();
     let mut call_verb = String::new();
     let mut obj_method_hint = String::new();
+    let mut dot_chain: Vec<String> = Vec::with_capacity(6);
 
     while i < n {
         let c = src[i];
@@ -1274,6 +1494,7 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
             prev_non_ws = b'/';
             prev_was_dot = false;
             last_ident.clear();
+            dot_chain.clear();
             continue;
         }
         if c == b'\'' || c == b'"' {
@@ -1313,6 +1534,7 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
                 prev_non_ws = q;
                 prev_was_dot = false;
                 last_ident.clear();
+                dot_chain.clear();
                 continue;
             }
             if matches!(assign_key.to_ascii_lowercase().as_str(), "method" | "type") {
@@ -1328,6 +1550,7 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
                     prev_non_ws = q;
                     prev_was_dot = false;
                     last_ident.clear();
+                    dot_chain.clear();
                     continue;
                 }
             }
@@ -1342,9 +1565,19 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
             let is_atob = last_ident.eq_ignore_ascii_case("atob");
             if let Some(dec_s) = try_decode_b64_route_js(&lit, is_atob) {
                 classify_chunk_or_route(&dec_s, eff_verb, &mut acc.routes, &mut acc.methods, &mut acc.chunks, &mut acc.params);
+                if !is_vendor {
+                    extract_trpc_from_route_lit(&dec_s, eff_verb, &mut acc.trpc_procedures);
+                    extract_grpc_web_from_lit(&dec_s, &mut acc.grpc_web_routes);
+                }
             }
             if !is_vendor {
                 check_secret_candidate(&assign_key, &lit, &mut acc.secrets);
+                if assign_key.eq_ignore_ascii_case("next-action") && is_valid_next_action_hex(&lit) {
+                    acc.next_actions.insert(lit.trim().to_ascii_lowercase());
+                }
+                extract_action_id_dollar_lit(&lit, &mut acc.next_actions);
+                extract_trpc_from_route_lit(&lit, eff_verb, &mut acc.trpc_procedures);
+                extract_grpc_web_from_lit(&lit, &mut acc.grpc_web_routes);
             }
             assign_key.clear();
             if k >= n || src[k] != b',' {
@@ -1353,6 +1586,7 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
             prev_non_ws = q;
             prev_was_dot = false;
             last_ident.clear();
+            dot_chain.clear();
             continue;
         }
         if c == b'`' {
@@ -1371,14 +1605,23 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
                     acc.params.insert(tp.clone());
                 }
             }
-            if !is_vendor && tpl_params.is_empty() {
-                check_secret_candidate(&assign_key, &norm_tpl, &mut acc.secrets);
+            if !is_vendor {
+                if tpl_params.is_empty() {
+                    check_secret_candidate(&assign_key, &norm_tpl, &mut acc.secrets);
+                    if assign_key.eq_ignore_ascii_case("next-action") && is_valid_next_action_hex(&norm_tpl) {
+                        acc.next_actions.insert(norm_tpl.trim().to_ascii_lowercase());
+                    }
+                }
+                extract_action_id_dollar_lit(&norm_tpl, &mut acc.next_actions);
+                extract_trpc_from_route_lit(&norm_tpl, eff_verb, &mut acc.trpc_procedures);
+                extract_grpc_web_from_lit(&norm_tpl, &mut acc.grpc_web_routes);
             }
             assign_key.clear();
             call_verb.clear();
             prev_non_ws = b'`';
             prev_was_dot = false;
             last_ident.clear();
+            dot_chain.clear();
             continue;
         }
         if is_ident_start(c) {
@@ -1388,13 +1631,49 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
             }
             let ident = std::str::from_utf8(&src[s_idx..i]).unwrap_or("");
             let ident_low = ident.to_ascii_lowercase();
+            if prev_was_dot {
+                if dot_chain.len() < 8 {
+                    dot_chain.push(ident.to_string());
+                }
+            } else {
+                dot_chain.clear();
+                dot_chain.push(ident.to_string());
+            }
             let mut k = i;
             while k < n && src[k].is_ascii_whitespace() {
                 k += 1;
             }
             let next_b = if k < n { src[k] } else { 0 };
 
+            if !is_vendor && next_b == b'(' && (ident == "createServerReference" || ident == "registerServerReference") {
+                scan_server_reference_call(src, k, &mut acc.next_actions);
+            }
+
             if prev_was_dot && next_b == b'(' {
+                if !is_vendor && dot_chain.len() >= 3 {
+                    let root_low = dot_chain[0].to_ascii_lowercase();
+                    let is_trpc_root = matches!(root_low.as_str(), "trpc" | "api" | "client" | "rpc")
+                        || root_low.ends_with("trpc");
+                    let trpc_verb = match ident {
+                        "useQuery" | "useSuspenseQuery" | "useInfiniteQuery" => Some("GET"),
+                        "query" if root_low.contains("trpc") || dot_chain.len() >= 4 => Some("GET"),
+                        "useMutation" | "mutate" | "mutateAsync" => Some("POST"),
+                        _ => None,
+                    };
+                    if is_trpc_root {
+                        if let Some(tv) = trpc_verb {
+                            let proc_name = dot_chain[1..dot_chain.len() - 1].join(".");
+                            record_trpc_procedure(&mut acc.trpc_procedures, &proc_name, tv);
+                            let mut qa = k + 1;
+                            while qa < n && src[qa].is_ascii_whitespace() {
+                                qa += 1;
+                            }
+                            if qa < n && src[qa] == b'{' {
+                                extract_object_keys_into_params(src, qa, &mut acc.params);
+                            }
+                        }
+                    }
+                }
                 if matches!(ident_low.as_str(), "get" | "post" | "put" | "delete" | "patch") {
                     call_verb = ident.to_ascii_uppercase();
                     if !is_vendor {
@@ -1499,6 +1778,7 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
         }
         prev_was_dot = false;
         last_ident.clear();
+        dot_chain.clear();
         if c == b'}' || c == b';' {
             obj_method_hint.clear();
         }
@@ -1556,6 +1836,12 @@ pub fn serialize_js_surface_acc(acc: &JsSurfaceAcc, is_vendor: bool) -> String {
     write_json_str_array(&acc.sourcemaps, &mut out);
     out.push_str(",\"api_schemas\":");
     write_api_schemas_json(&acc.api_schemas, &mut out);
+    out.push_str(",\"next_actions\":");
+    write_json_str_array(&acc.next_actions, &mut out);
+    out.push_str(",\"trpc_procedures\":");
+    write_json_str_map(&acc.trpc_procedures, &mut out);
+    out.push_str(",\"grpc_web_routes\":");
+    write_json_str_array(&acc.grpc_web_routes, &mut out);
     out.push('}');
     out
 }
@@ -1953,6 +2239,12 @@ pub fn parse_sourcemap_bundle_json(map_bytes: &[u8]) -> String {
     write_json_str_array(&acc.secrets, &mut out);
     out.push_str(",\"api_schemas\":");
     write_api_schemas_json(&acc.api_schemas, &mut out);
+    out.push_str(",\"next_actions\":");
+    write_json_str_array(&acc.next_actions, &mut out);
+    out.push_str(",\"trpc_procedures\":");
+    write_json_str_map(&acc.trpc_procedures, &mut out);
+    out.push_str(",\"grpc_web_routes\":");
+    write_json_str_array(&acc.grpc_web_routes, &mut out);
     out.push('}');
     out
 }

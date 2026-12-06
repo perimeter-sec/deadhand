@@ -2542,6 +2542,300 @@ def test_op197_rust_cross_file_interprocedural_sast_graph() -> None:
     assert "safe_load" in build_fix_patch_snippet({"cwe": "CWE-502", "title": "Deserialization"})
 
 
+def test_op198_stateful_token_refresh_and_modern_spa_rpc_authz() -> None:
+    import base64
+    import http.server
+    import json
+    import socketserver
+    import struct
+    import threading
+    import time
+    import urllib.parse
+    from agents import recon_stage36_native
+    from agents.recon_agent import ReconSuperAgent
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+    from core.compliance_exporter import map_finding_compliance_controls
+    from core.native_bridge import (
+        fast_go_run_stateful_authz,
+        fast_rust_extract_js_surface,
+        fast_rust_parse_sourcemap,
+    )
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+    from core.scope_guard import ScopeGuard
+
+    # 1) Rust JS & SourceMap extraction of Next.js Server Actions, tRPC procedures, and gRPC-Web routes
+    act_hex_1 = "7f9a1b2c3d4e5f60718293a4b5c6d7e8f9012345"
+    act_hex_2 = "abcdef0123456789abcdef0123456789abcdef01"
+    js_src = (
+        f'const act1 = createServerReference("{act_hex_1}", callServer, void 0, void 0, "loadTenantInvoice");\n'
+        f'const actTag = "$ACTION_ID_{act_hex_2}";\n'
+        'const q1 = trpc.billing.getInvoice.useQuery({ invoiceId: "inv-1" });\n'
+        'const m1 = api.admin.rotateKey.useMutation();\n'
+        'const g1 = grpcClient.unary("/acme.v1.AdminService/ListSecrets", req);\n'
+        'const decoy1 = "/application/json";\n'
+        'const decoy2 = "/_next/StaticChunk";\n'
+        'const decoy3 = "/assets/Logo.png";\n'
+    )
+    js_rep = fast_rust_extract_js_surface(js_src, "https://portal.corp.local/_next/static/chunks/page-991.js")
+    assert isinstance(js_rep, dict), js_rep
+    assert act_hex_1 in js_rep["next_actions"] and act_hex_2 in js_rep["next_actions"], js_rep
+    assert js_rep["trpc_procedures"].get("billing.getInvoice") == "GET", js_rep
+    assert js_rep["trpc_procedures"].get("admin.rotateKey") == "POST", js_rep
+    assert js_rep["grpc_web_routes"] == ["/acme.v1.AdminService/ListSecrets"], js_rep
+
+    smap_doc = json.dumps({
+        "version": 3,
+        "sources": ["src/app/actions.ts"],
+        "sourcesContent": [js_src],
+        "mappings": "AAAA",
+    })
+    sm_rep = fast_rust_parse_sourcemap(smap_doc)
+    assert isinstance(sm_rep, dict) and sm_rep.get("valid") is True, sm_rep
+    assert act_hex_1 in sm_rep["next_actions"] and "/acme.v1.AdminService/ListSecrets" in sm_rep["grpc_web_routes"], sm_rep
+    assert sm_rep["trpc_procedures"].get("billing.getInvoice") == "GET", sm_rep
+
+    db_js = DatabaseManager(":memory:")
+    pid_js = db_js.create_project("OP198_JS", "portal.corp.local", "portal.corp.local")
+    ra_js = ReconSuperAgent(db_js)
+    sg_js = ScopeGuard("portal.corp.local", "")
+    recon_stage36_native.analyze_js_bundle_with_rust(
+        ra_js, pid_js, "https://portal.corp.local/app.js", js_src, "https://portal.corp.local/dashboard", sg_js, lambda _m: None
+    )
+    saved_eps = db_js.get_project_bundle(pid_js)["endpoints"]
+    by_u_m = {(e["url"], e["method"]): json.loads(e["risk_tags_json"] or "[]") for e in saved_eps}
+    assert "NEXT_SERVER_ACTION" in by_u_m[("https://portal.corp.local/dashboard", "POST")], by_u_m
+    assert f"next-action:{act_hex_1}" in by_u_m[("https://portal.corp.local/dashboard", "POST")], by_u_m
+    assert "TRPC_PROCEDURE" in by_u_m[("https://portal.corp.local/api/trpc/billing.getInvoice", "GET")], by_u_m
+    assert "GRPC_WEB_ENDPOINT" in by_u_m[("https://portal.corp.local/acme.v1.AdminService/ListSecrets", "POST")], by_u_m
+    many_tags_ep = {"params_json": "[]", "risk_tags_json": json.dumps([f"next-action:{i:040x}" for i in range(18)]), "method": "POST"}
+    _, _, _, unpacked_rt = VulnAssessmentSuperAgent._unpack_endpoint_schema_meta(many_tags_ep)
+    assert len(unpacked_rt) == 18, len(unpacked_rt)
+
+    # 2) Live Go Singleflight AuthRefreshSpecGo + Next.js RSC / tRPC / gRPC-Web AuthZ + 0-FP Traps
+    b64u = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+    exp_jwt = f"{b64u({'alg': 'HS256', 'typ': 'JWT'})}.{b64u({'sub': 'alice', 'exp': 1700000000})}.sig198"
+    fresh_tok = "fresh-role-a-jwt-198"
+    role_b_tok = "valid-role-b-jwt-198"
+    state_198 = {"refresh_hits": 0, "lock": threading.Lock()}
+
+    def _grpc_frame(payload: bytes) -> bytes:
+        return b"\x00" + struct.pack(">I", len(payload)) + payload
+
+    class _Op198Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_GET(self):
+            parsed = urllib.parse.urlsplit(self.path)
+            auth_h = (self.headers.get("Authorization") or "").strip()
+            if parsed.path.startswith("/api/v1/orders/"):
+                if auth_h not in (f"Bearer {fresh_tok}", f"Bearer {role_b_tok}"):
+                    self.send_response(401)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"token_expired"}')
+                    return
+                oid = parsed.path.rsplit("/", 1)[-1]
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"id": oid, "ownerId": "alice", "amount": 4800}).encode())
+                return
+            if parsed.path == "/api/trpc/billing.getInvoice":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                if auth_h not in (f"Bearer {fresh_tok}", f"Bearer {role_b_tok}"):
+                    self.wfile.write(b'{"error":{"message":"UNAUTHORIZED","code":-32001,"data":{"code":"UNAUTHORIZED","httpStatus":401}}}')
+                else:
+                    self.wfile.write(b'{"result":{"data":{"invoiceId":"inv-77","ownerId":"alice","total":9900}}}')
+                return
+            if parsed.path == "/api/trpc/admin.lockedTrap":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":{"message":"UNAUTHORIZED","code":-32001,"data":{"code":"UNAUTHORIZED","httpStatus":401}}}')
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self):
+            clen = int(self.headers.get("Content-Length") or 0)
+            _ = self.rfile.read(clen) if clen > 0 else b""
+            auth_h = (self.headers.get("Authorization") or "").strip()
+            next_act = (self.headers.get("Next-Action") or "").strip().lower()
+            if self.path == "/auth/refresh":
+                time.sleep(0.03)
+                with state_198["lock"]:
+                    state_198["refresh_hits"] += 1
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"data": {"session": {"accessToken": fresh_tok}}}).encode())
+                return
+            if self.path == "/dashboard":
+                if next_act == act_hex_1:
+                    if auth_h not in (f"Bearer {fresh_tok}", f"Bearer {role_b_tok}"):
+                        self.send_response(401)
+                        self.end_headers()
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/x-component")
+                    self.end_headers()
+                    self.wfile.write(b'0:["$@1",["b198",null]]\n1:{"invoiceId":"inv-77","ownerId":"alice","secret":"sk_1"}\n')
+                    return
+                if next_act == act_hex_2:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/x-component")
+                    self.send_header("X-Action-Redirect", "/login")
+                    self.end_headers()
+                    self.wfile.write(b'0:["$@1",["b198",null]]\n1:E{"digest":"NEXT_REDIRECT;/login"}\n')
+                    return
+                self.send_response(404)
+                self.send_header("Content-Type", "text/x-component")
+                self.end_headers()
+                self.wfile.write(b'0:E{"message":"Server action not found"}\n')
+                return
+            if self.path == "/soft200-rsc":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/x-component")
+                self.end_headers()
+                self.wfile.write(b'0:["$@1",["b198",null]]\n1:{"status":"static_shell_fallback"}\n')
+                return
+            if self.path == "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/grpc-web+proto")
+                self.send_header("Grpc-Status", "0")
+                self.end_headers()
+                self.wfile.write(_grpc_frame(b"\x0a\x14acme.v1.AdminService"))
+                return
+            if self.path == "/acme.v1.AdminService/ListSecrets":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/grpc-web+proto")
+                if auth_h not in (f"Bearer {fresh_tok}", f"Bearer {role_b_tok}"):
+                    self.send_header("Grpc-Status", "16")
+                    self.end_headers()
+                else:
+                    self.send_header("Grpc-Status", "0")
+                    self.end_headers()
+                    self.wfile.write(_grpc_frame(b"\x0a\x10vault_master_key"))
+                return
+            if self.path in ("/acme.v1.AdminService/LockedTrap", "/spectre.Diag991/Ping"):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/grpc-web+proto")
+                self.send_header("Grpc-Status", "16" if "LockedTrap" in self.path else "12")
+                self.end_headers()
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    class _Op198Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv = _Op198Srv(("127.0.0.1", 0), _Op198Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base_u = f"http://127.0.0.1:{port}"
+        refresh_spec = {
+            "refresh_url": f"{base_u}/auth/refresh",
+            "method": "POST",
+            "body": json.dumps({"grant_type": "refresh_token", "refresh_token": "rt_role_a"}),
+            "token_json_key": "data.session.accessToken",
+            "header_name": "Authorization",
+            "header_prefix": "Bearer ",
+        }
+
+        # Fail-closed invalid proxy guard: zero refresh or target hits may leak past broken proxy
+        rep_bad_px = fast_go_run_stateful_authz({
+            "http_services": [base_u],
+            "endpoints": [{"url": f"{base_u}/api/v1/orders/101", "method": "GET"}],
+            "role_a_auth": {"Authorization": f"Bearer {exp_jwt}"},
+            "role_b_auth": {"Authorization": f"Bearer {role_b_tok}"},
+            "role_a_refresh": refresh_spec,
+            "proxy_url": "http://127.0.0.1:1",
+            "in_scope_hosts": ["127.0.0.1"],
+            "timeout_ms": 900,
+        })
+        assert state_198["refresh_hits"] == 0, state_198
+        assert int(rep_bad_px.get("tokens_refreshed", 0)) == 0 and not (rep_bad_px.get("findings") or []), rep_bad_px
+
+        # Concurrent singleflight refresh (expired JWT + 6 endpoints across 4 workers -> tokens_refreshed == 1)
+        rep_live = fast_go_run_stateful_authz({
+            "http_services": [base_u],
+            "endpoints": [
+                {"url": f"{base_u}/api/v1/orders/101", "method": "GET"},
+                {"url": f"{base_u}/api/v1/orders/102", "method": "GET"},
+                {"url": f"{base_u}/api/v1/orders/103", "method": "GET"},
+                {"url": f"{base_u}/api/v1/orders/104", "method": "GET"},
+                {
+                    "url": f"{base_u}/dashboard",
+                    "method": "POST",
+                    "risk_tags": ["NEXT_SERVER_ACTION", f"next-action:{act_hex_1}", f"next-action:{act_hex_2}"],
+                },
+                {
+                    "url": f"{base_u}/soft200-rsc",
+                    "method": "POST",
+                    "risk_tags": ["NEXT_SERVER_ACTION", "next-action:1111111122222222333333334444444455555555"],
+                },
+                {"url": f"{base_u}/api/trpc/billing.getInvoice", "method": "GET", "risk_tags": ["TRPC_PROCEDURE"]},
+                {"url": f"{base_u}/api/trpc/admin.lockedTrap", "method": "GET", "risk_tags": ["TRPC_PROCEDURE"]},
+                {"url": f"{base_u}/acme.v1.AdminService/ListSecrets", "method": "POST", "risk_tags": ["GRPC_WEB_ENDPOINT"]},
+                {"url": f"{base_u}/acme.v1.AdminService/LockedTrap", "method": "POST", "risk_tags": ["GRPC_WEB_ENDPOINT"]},
+            ],
+            "role_a_auth": {"Authorization": f"Bearer {exp_jwt}"},
+            "role_b_auth": {"Authorization": f"Bearer {role_b_tok}"},
+            "role_a_refresh": refresh_spec,
+            "in_scope_hosts": ["127.0.0.1"],
+            "concurrency": 4,
+            "timeout_ms": 2000,
+        })
+        assert int(rep_live.get("tokens_refreshed", 0)) == 1 and state_198["refresh_hits"] == 1, (rep_live, state_198)
+        finds = rep_live.get("findings") or []
+        titles = [str(f.get("title") or "") for f in finds]
+        assets = [str(f.get("asset") or "") for f in finds]
+        assert any("Orders/101" in t or "/api/v1/orders/101" in a for t, a in zip(titles, assets)), finds
+        assert any("Next.js Server Action BOLA" in t and act_hex_1[:12] in t for t in titles), titles
+        assert not any(act_hex_2[:12] in t or "soft200-rsc" in a for t, a in zip(titles, assets)), finds
+        assert any("tRPC Procedure BOLA (billing.getInvoice)" in t for t in titles), titles
+        assert not any("lockedTrap" in t or "LockedTrap" in t for t in titles), titles
+        assert any("gRPC-Web ServerReflection Exposed" in t for t in titles), titles
+        assert any("gRPC-Web Service BOLA (/acme.v1.AdminService/ListSecrets)" in t for t in titles), titles
+
+        # Concurrent post-401 opaque token singleflight refresh + VulnAssessmentSuperAgent wiring
+        state_198["refresh_hits"] = 0
+        db_va = DatabaseManager(":memory:")
+        pid_va = db_va.create_project("OP198_VA", f"127.0.0.1:{port}", "127.0.0.1")
+        for idx_o in (201, 202, 203, 204):
+            db_va.upsert_endpoint(pid_va, f"{base_u}/api/v1/orders/{idx_o}", "GET", category="api_endpoint")
+        va = VulnAssessmentSuperAgent(db_va)
+        va.configure_context(
+            primary_auth="Authorization: Bearer stale-opaque-token-198",
+            secondary_auth=f"Authorization: Bearer {role_b_tok}",
+            role_a_refresh=refresh_spec,
+        )
+        va._audit_multi_role_access_control(pid_va, db_va.get_project_bundle(pid_va)["endpoints"], lambda _m: None)
+        assert state_198["refresh_hits"] == 1, state_198
+        va_finds = db_va.get_project_bundle(pid_va)["findings"]
+        assert any(f["cwe"] == "CWE-639" for f in va_finds), va_finds
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # 3) Law 21 Triad (Reproducer + Fix Patch + Compliance Crosswalk for CWE-862/863 & Modern RPC)
+    for cwe_chk in ("CWE-862", "CWE-863"):
+        ctrl = map_finding_compliance_controls({"cwe": cwe_chk, "category": "Missing Authorization"})
+        assert "PR.AA-05" in ctrl["nist_csf_2"] and "T1078" in ctrl["mitre_attack_v15"], ctrl
+    na_f = {"cwe": "CWE-639", "title": "[CONFIRMED] Cross-Role Next.js Server Action BOLA", "asset": "https://app.corp.local/dashboard", "evidence": f"Next-Action: {act_hex_1}"}
+    assert f"Next-Action: {act_hex_1}" in build_safe_reproducer(na_f) and "'use server'" in build_fix_patch_snippet(na_f)
+    trpc_f = {"cwe": "CWE-862", "title": "[CONFIRMED] Unauthenticated tRPC Procedure Access (admin.keys)", "asset": "https://app.corp.local/api/trpc/admin.keys"}
+    assert "api/trpc/admin.keys" in build_safe_reproducer(trpc_f) and "protectedProcedure" in build_fix_patch_snippet(trpc_f)
+    grpc_f = {"cwe": "CWE-200", "title": "[CONFIRMED] Unauthenticated gRPC-Web ServerReflection Exposed", "asset": "https://app.corp.local/grpc.reflection.v1.ServerReflection/ServerReflectionInfo"}
+    assert "AAAAAAM6ASo=" in build_safe_reproducer(grpc_f) and "UnaryInterceptor" in build_fix_patch_snippet(grpc_f)
+    assert "policy.can_access" in build_fix_patch_snippet({"cwe": "CWE-862", "title": "Missing Authz"})
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -2573,4 +2867,5 @@ if __name__ == "__main__":
     test_op195_2_internal_corp_dns_private_scope_and_selftest16()
     test_op196_go_network_offload_and_per_host_scoped_dial()
     test_op197_rust_cross_file_interprocedural_sast_graph()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_30_OF_30")
+    test_op198_stateful_token_refresh_and_modern_spa_rpc_authz()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_31_OF_31")

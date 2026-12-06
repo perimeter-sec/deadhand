@@ -1727,17 +1727,29 @@ def fast_rust_extract_js_surface(
         return {
             "is_vendor": False, "routes": [], "methods": {}, "params": [],
             "chunks": [], "sinks": [], "secrets": [], "sourcemaps": [], "api_schemas": {},
+            "next_actions": [], "trpc_procedures": {}, "grpc_web_routes": [],
         }
     ub = (js_url or "").encode("utf-8", errors="ignore")
     parsed = _call_rust_dual_json_fn("spectre_rust_extract_js_surface_json", b, ub, "{}")
-    return parsed if isinstance(parsed, dict) else None
+    if isinstance(parsed, dict):
+        parsed.setdefault("next_actions", [])
+        parsed.setdefault("trpc_procedures", {})
+        parsed.setdefault("grpc_web_routes", [])
+        return parsed
+    return None
 
 
 def fast_rust_parse_sourcemap(
     map_or_bytes: str | bytes | bytearray | memoryview,
 ) -> dict | None:
     res = _call_rust_json_fn("spectre_rust_parse_sourcemap_json", _as_bytes(map_or_bytes))
-    return res if isinstance(res, dict) else None
+    if isinstance(res, dict):
+        if res.get("valid"):
+            res.setdefault("next_actions", [])
+            res.setdefault("trpc_procedures", {})
+            res.setdefault("grpc_web_routes", [])
+        return res
+    return None
 
 
 def fast_rust_verify_reflection_context(

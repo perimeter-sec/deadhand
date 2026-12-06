@@ -88,10 +88,40 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
                 "-d '[{\"query\":\"{__typename}\"},{\"query\":\"{__typename}\"}]' "
                 f"-- {q_url}"
             )
+        if "next.js server action" in title or "next-action" in title or "next.js server action" in cat:
+            ev_s = str(finding.get("evidence") or "")
+            m_na = re.search(r"Next-Action:\s*([0-9a-fA-F]{32,64})", ev_s, re.I) or re.search(
+                r"#([0-9a-fA-F]{8,64})\b", str(finding.get("title") or "")
+            )
+            act_id = m_na.group(1) if m_na else "<NEXT_ACTION_ID>"
+            auth_h = "-H 'Authorization: Bearer <ROLE_B_TOKEN>' " if ("bola" in title or cwe_u == "CWE-639") else ""
+            return (
+                "curl -i -s -k -m 8 -X POST -H 'Accept: text/x-component' "
+                f"-H 'Content-Type: text/plain;charset=UTF-8' -H 'Next-Action: {act_id}' "
+                f"{auth_h}-d '[]' -- {q_url}"
+            )
+        if "trpc" in title or "trpc" in cat:
+            auth_h = "-H 'Authorization: Bearer <ROLE_B_TOKEN>' " if ("bola" in title or cwe_u == "CWE-639") else ""
+            return f"curl -i -s -k -m 8 -H 'Accept: application/json' {auth_h}-- {q_url}"
+        if "grpc-web" in title or "grpc-web" in cat:
+            if "reflection" in title:
+                return (
+                    "curl -i -s -k -m 8 -X POST -H 'X-Grpc-Web: 1' "
+                    "-H 'Content-Type: application/grpc-web-text' "
+                    f"-H 'Accept: application/grpc-web-text' -d 'AAAAAAM6ASo=' -- {q_url}"
+                )
+            auth_h = "-H 'Authorization: Bearer <ROLE_B_TOKEN>' " if ("bola" in title or cwe_u == "CWE-639") else ""
+            return (
+                "curl -i -s -k -m 8 -X POST -H 'X-Grpc-Web: 1' "
+                "-H 'Content-Type: application/grpc-web-text' "
+                f"-H 'Accept: application/grpc-web-text' {auth_h}-d 'AAAAAAA=' -- {q_url}"
+            )
         if "bola" in title or "idor" in title:
             return (
                 f"curl -i -s -k -m 8 -H 'Authorization: Bearer <ROLE_B_TOKEN>' -- {q_url}"
             )
+        if cwe_u == "CWE-862":
+            return f"curl -i -s -k -m 8 -H 'Accept: application/json' -- {q_url}"
         if "bfla" in title or "privilege escalation" in title:
             return (
                 f"curl -i -s -k -m 8 -H 'Authorization: Bearer <LOW_PRIV_TOKEN>' -- {q_url}"
@@ -247,6 +277,26 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "# Safe Subprocess Array Execution (No Shell Interpolation):\n"
             "subprocess.run(['/usr/bin/tool', '--id', str(safe_id)], shell=False, check=True)"
         )
+    if "next.js server action" in title or "next-action" in title or "next.js server action" in cat:
+        return (
+            "// Enforce Session & Object Ownership Inside Every 'use server' Action (Next-Action Guard):\n"
+            "'use server';\n"
+            "const session = await auth();\n"
+            "if (!session?.user) throw new Error('Unauthorized');\n"
+            "const record = await db.resource.findFirst({ where: { id: inputId, ownerId: session.user.id } });"
+        )
+    if "trpc" in title or "trpc" in cat:
+        return (
+            "// Replace publicProcedure with Session-Verified protectedProcedure & Tenant Filter:\n"
+            "export const getInvoice = protectedProcedure.input(z.object({ id: z.string() }))\n"
+            "  .query(({ ctx, input }) => ctx.db.invoice.findFirstOrThrow({ where: { id: input.id, userId: ctx.session.user.id } }));"
+        )
+    if "grpc-web" in title or "grpc-web" in cat:
+        return (
+            "// Enforce gRPC Unary Auth Interceptor & Disable ServerReflection in Production:\n"
+            "grpc.NewServer(grpc.UnaryInterceptor(requireAuthAndTenantInterceptor))\n"
+            "// Remove reflection.Register(grpcServer) outside local development environments"
+        )
     if cwe == "CWE-79" or "xss" in title or "reflection" in title:
         return (
             "/* Contextual Output Encoding + CSP */\n"
@@ -391,6 +441,12 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "ignore_invalid_headers on;\n"
             "proxy_http_version 1.1;\n"
             "proxy_set_header Connection \"\";"
+        )
+    if cwe == "CWE-862":
+        return (
+            "# Enforce Explicit Server-Side Authorization & Policy Check (CWE-862):\n"
+            "if not current_user.is_authenticated or not policy.can_access(current_user, resource):\n"
+            "    raise PermissionError('403 Forbidden: Missing required authorization')"
         )
     if cwe in ("CWE-639", "CWE-285", "CWE-863") or "bola" in title or "bfla" in title:
         return (
