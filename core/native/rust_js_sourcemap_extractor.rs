@@ -433,6 +433,13 @@ fn skip_js_regex_literal(src: &[u8], mut i: usize) -> usize {
     i
 }
 
+fn utf8_valid_prefix(bytes: &[u8]) -> &str {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s,
+        Err(e) => std::str::from_utf8(&bytes[..e.valid_up_to()]).unwrap_or(""),
+    }
+}
+
 fn sniff_fetch_options_method(src: &[u8], mut pos: usize) -> Option<&'static str> {
     let end = (pos + 220).min(src.len());
     while pos < end && src[pos].is_ascii_whitespace() {
@@ -441,7 +448,7 @@ fn sniff_fetch_options_method(src: &[u8], mut pos: usize) -> Option<&'static str
     if pos >= end || src[pos] != b',' {
         return None;
     }
-    let slice_s = std::str::from_utf8(&src[pos..end]).unwrap_or("");
+    let slice_s = utf8_valid_prefix(&src[pos..end]);
     let low = slice_s.to_ascii_lowercase();
     if let Some(m_idx) = low.find("method") {
         let after = low[m_idx + 6..].trim_start();
@@ -978,15 +985,14 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
                     }
                 } else if ident == "dangerouslySetInnerHTML" {
                     let win_end = (i + 100).min(n);
-                    if let Ok(win_s) = std::str::from_utf8(&src[i..win_end]) {
-                        if let Some(h_pos) = win_s.find("__html") {
-                            let mut hc = i + h_pos + 6;
-                            while hc < win_end && src[hc].is_ascii_whitespace() {
-                                hc += 1;
-                            }
-                            if hc < win_end && src[hc] == b':' && !is_static_rhs_expr(src, hc + 1) {
-                                acc.sinks.insert("dangerouslySetInnerHTML".to_string());
-                            }
+                    let win_s = utf8_valid_prefix(&src[i..win_end]);
+                    if let Some(h_pos) = win_s.find("__html") {
+                        let mut hc = i + h_pos + 6;
+                        while hc < win_end && src[hc].is_ascii_whitespace() {
+                            hc += 1;
+                        }
+                        if hc < win_end && src[hc] == b':' && !is_static_rhs_expr(src, hc + 1) {
+                            acc.sinks.insert("dangerouslySetInnerHTML".to_string());
                         }
                     }
                 } else if (ident == "setTimeout" || ident == "setInterval") && next_b == b'(' {

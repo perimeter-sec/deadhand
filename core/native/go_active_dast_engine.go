@@ -6,7 +6,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/tls"
@@ -184,31 +183,33 @@ func newActiveDastRunner(req ActiveDastRequest) *activeDastRunner {
 	tDur := time.Duration(tMs) * time.Millisecond
 	vh := make(map[string]string, len(req.VHostIPMap))
 	for k, v := range req.VHostIPMap {
-		kl := strings.ToLower(strings.Trim(strings.TrimSpace(k), "[]"))
-		vl := strings.Trim(strings.TrimSpace(v), "[]")
+		kl := normalizeHostTokenGo(k)
+		vl := normalizeHostTokenGo(v)
 		if kl != "" && vl != "" {
 			vh[kl] = vl
 		}
 	}
+	var explicitTargets []string
+	explicitTargets = append(explicitTargets, req.HttpServices...)
+	explicitTargets = append(explicitTargets, req.WebSocketURLs...)
+	for _, ep := range req.Endpoints {
+		if ep.URL != "" {
+			explicitTargets = append(explicitTargets, ep.URL)
+		}
+	}
 	dialer := &net.Dialer{Timeout: tDur, KeepAlive: 4 * time.Second}
+	dialFn, rawPx, _, _, _ := buildScopedSafeDialContextGo(
+		dialer, req.ProxyURL, req.InScopeHosts, req.OutOfScope, explicitTargets, req.VHostIPMap,
+	)
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		MaxIdleConns:        32,
 		MaxIdleConnsPerHost: 6,
 		IdleConnTimeout:     4 * time.Second,
 		DisableKeepAlives:   false,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			h, p, err := net.SplitHostPort(addr)
-			if err == nil {
-				hl := strings.ToLower(strings.Trim(h, "[]"))
-				if ip, ok := vh[hl]; ok {
-					addr = net.JoinHostPort(ip, p)
-				}
-			}
-			return dialer.DialContext(ctx, network, addr)
-		},
+		DialContext:         dialFn,
 	}
-	configureTransportProxyFailClosedGo(tr, req.ProxyURL)
+	configureTransportProxyFailClosedGo(tr, rawPx)
 	cli := &http.Client{
 		Transport: tr,
 		Timeout:   tDur,

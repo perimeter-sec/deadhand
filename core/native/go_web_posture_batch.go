@@ -23,15 +23,16 @@ import (
 )
 
 type WebPostureTargetGo struct {
-	URL        string   `json:"url"`
-	ApexDomain string   `json:"apex_domain,omitempty"`
-	TechStack  string   `json:"tech_stack,omitempty"`
-	Server     string   `json:"server,omitempty"`
-	Title      string   `json:"title,omitempty"`
-	StatusCode int      `json:"status_code,omitempty"`
-	SkipCms    bool     `json:"skip_cms,omitempty"`
-	SkipAiLlm  bool     `json:"skip_ai_llm,omitempty"`
-	Endpoints  []string `json:"endpoints,omitempty"`
+	URL         string   `json:"url"`
+	ApexDomain  string   `json:"apex_domain,omitempty"`
+	TechStack   string   `json:"tech_stack,omitempty"`
+	Server      string   `json:"server,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	StatusCode  int      `json:"status_code,omitempty"`
+	SkipCms     bool     `json:"skip_cms,omitempty"`
+	SkipAiLlm   bool     `json:"skip_ai_llm,omitempty"`
+	SkipArchive bool     `json:"skip_archive,omitempty"`
+	Endpoints   []string `json:"endpoints,omitempty"`
 }
 
 type WebPostureDomainGo struct {
@@ -117,8 +118,10 @@ type webPostureBatchEngine struct {
 	authClient      *http.Client
 	unauthClient    *http.Client
 	timeout         time.Duration
+	proxyURL        string
 	hasProxy        bool
 	allowLoopback   bool
+	allowPrivate    bool
 	inScopeOrigins  map[string]bool
 	existingConf    map[string]bool
 	requestsSent    atomic.Int64
@@ -134,50 +137,238 @@ type postureRoundTripperGo struct {
 	userAgent      string
 	attachAuth     bool
 	authHeaders    map[string]string
+	proxyURL       string
 	inScopeOrigins map[string]bool
+	inScopeHosts   []string
+	outOfScope     []string
 	allowLoopback  bool
+	allowPrivate   bool
 }
 
 func isLoopbackHostOrIPGo(h string) bool {
-	cl := strings.ToLower(strings.Trim(strings.TrimSpace(h), "[]"))
+	cl := normalizeHostTokenGo(h)
+	if cl == "" {
+		return false
+	}
 	if cl == "localhost" || strings.HasSuffix(cl, ".localhost") {
 		return true
 	}
-	if ip := net.ParseIP(cl); ip != nil {
+	if ip := parseNormalizedIPGo(cl); ip != nil {
 		return ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast()
 	}
 	return false
+}
+
+func resolveProxyHostPortGo(rawProxy string) string {
+	px := strings.TrimSpace(rawProxy)
+	if px == "" {
+		return ""
+	}
+	pu, err := url.Parse(px)
+	if err != nil || pu == nil || pu.Host == "" {
+		return ""
+	}
+	sch := strings.ToLower(strings.TrimSpace(pu.Scheme))
+	switch sch {
+	case "http":
+		return ensureHostPortGo(pu.Host, "80")
+	case "https":
+		return ensureHostPortGo(pu.Host, "443")
+	case "socks5", "socks5h":
+		return ensureHostPortGo(pu.Host, "1080")
+	default:
+		return ""
+	}
+}
+
+func buildScopedSafeDialContextGo(
+	dialer *net.Dialer,
+	rawProxy string,
+	inScope []string,
+	outScope []string,
+	explicitTargetURLs []string,
+	vhostRaw map[string]string,
+) (func(ctx context.Context, network, addr string) (net.Conn, error), string, bool, bool, bool) {
+	px := strings.TrimSpace(rawProxy)
+	if px == "" {
+		px = strings.TrimSpace(socketProxyUrlGo)
+	}
+	hasProxy := px != ""
+	proxyHostPort := resolveProxyHostPortGo(px)
+
+	vh := make(map[string]string, len(vhostRaw))
+	for k, v := range vhostRaw {
+		kl := normalizeHostTokenGo(k)
+		vl := normalizeHostTokenGo(v)
+		if kl != "" && vl != "" {
+			vh[kl] = vl
+		}
+	}
+
+	explicitHosts := make(map[string]bool, len(explicitTargetURLs))
+	allowLoopback := false
+	allowPrivate := false
+	for _, rawU := range explicitTargetURLs {
+		pu, err := url.Parse(strings.TrimSpace(rawU))
+		if err != nil || pu == nil {
+			continue
+		}
+		rawH := strings.Trim(strings.TrimSpace(pu.Hostname()), "[]")
+		if rawH == "" || strings.HasSuffix(rawH, ".") {
+			continue
+		}
+		nh := normalizeHostTokenGo(rawH)
+		if nh != "" {
+			explicitHosts[nh] = true
+		}
+		if len(inScope) == 0 {
+			if isLoopbackHostOrIPGo(nh) {
+				allowLoopback = true
+			}
+			if isPrivateRFC1918OrULAGo(nh) {
+				allowPrivate = true
+			}
+		}
+	}
+	if len(inScope) > 0 {
+		allowLoopback = isLoopbackExplicitlyAllowedReconGo(inScope)
+		allowPrivate = isPrivateExplicitlyAllowedReconGo(inScope)
+	}
+
+	dialFn := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if hasProxy {
+			if proxyHostPort == "" || !sameCanonicalHostPortGo(addr, proxyHostPort) {
+				return nil, errors.New("proxy dial mismatch blocked (fail-closed)")
+			}
+			return dialer.DialContext(ctx, network, addr)
+		}
+		h, p, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, errors.New("invalid dial target host:port")
+		}
+		rawH := strings.Trim(strings.TrimSpace(h), "[]")
+		hl := normalizeHostTokenGo(rawH)
+		if hl == "" {
+			return nil, errors.New("empty dial host")
+		}
+		if isCloudMetadataAddrGo(hl) {
+			return nil, errors.New("cloud metadata address blocked")
+		}
+		if strings.HasSuffix(rawH, ".") &&
+			(isLoopbackHostOrIPGo(hl) || isPrivateRFC1918OrULAGo(hl) || strings.HasSuffix(hl, ".internal")) {
+			return nil, errors.New("trailing-dot internal or loopback host blocked")
+		}
+		if len(outScope) > 0 || len(inScope) > 0 {
+			if !isHostInScopeReconGo(hl, inScope, outScope) {
+				return nil, errors.New("dial host out of scope")
+			}
+		}
+		if ip, ok := vh[hl]; ok && ip != "" {
+			if isCloudMetadataAddrGo(ip) {
+				return nil, errors.New("cloud metadata vhost ip blocked")
+			}
+			parsedVhIP := parseNormalizedIPGo(ip)
+			for _, oos := range outScope {
+				if matchScopeRuleReconGo(ip, parsedVhIP, oos) {
+					return nil, errors.New("out-of-scope vhost ip blocked")
+				}
+			}
+			if len(inScope) == 0 && len(explicitHosts) > 0 && !explicitHosts[hl] {
+				if (!allowLoopback && isLoopbackHostOrIPGo(ip)) || (!allowPrivate && isPrivateRFC1918OrULAGo(ip)) {
+					return nil, errors.New("unscoped vhost private/loopback ip blocked")
+				}
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(ip, p))
+		}
+		if !allowLoopback && isLoopbackHostOrIPGo(hl) {
+			return nil, errors.New("loopback address blocked")
+		}
+		if !allowPrivate && isPrivateRFC1918OrULAGo(hl) {
+			return nil, errors.New("private rfc1918 address blocked")
+		}
+		if parseNormalizedIPGo(hl) == nil {
+			ips, rErr := net.DefaultResolver.LookupIPAddr(ctx, hl)
+			if rErr != nil || len(ips) == 0 {
+				return nil, errors.New("dns resolution failed")
+			}
+			safeIP := ""
+			for _, ipa := range ips {
+				ipS := ipa.IP.String()
+				if isCloudMetadataAddrGo(ipS) {
+					return nil, errors.New("dns rebinding to cloud metadata blocked")
+				}
+				if !allowLoopback && isLoopbackHostOrIPGo(ipS) {
+					return nil, errors.New("dns rebinding to loopback blocked")
+				}
+				if !allowPrivate && isPrivateRFC1918OrULAGo(ipS) {
+					return nil, errors.New("dns rebinding to private ip blocked")
+				}
+				if safeIP == "" {
+					if v4 := ipa.IP.To4(); v4 != nil {
+						safeIP = v4.String()
+					} else {
+						safeIP = ipS
+					}
+				}
+			}
+			if safeIP != "" {
+				return dialer.DialContext(ctx, network, net.JoinHostPort(safeIP, p))
+			}
+		}
+		return dialer.DialContext(ctx, network, net.JoinHostPort(hl, p))
+	}
+	return dialFn, px, hasProxy, allowLoopback, allowPrivate
 }
 
 func (rt *postureRoundTripperGo) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r == nil || r.URL == nil {
 		return nil, errors.New("nil request")
 	}
-	host := strings.ToLower(strings.Trim(r.URL.Hostname(), "[]"))
-	if isCloudMetadataAddrGo(host) || strings.HasSuffix(host, ".internal") {
-		if !rt.inScopeOrigins[strings.ToLower(r.URL.Scheme+"://"+r.URL.Host)] {
-			return nil, errors.New("metadata or internal host blocked")
+	rawHost := strings.Trim(strings.TrimSpace(r.URL.Hostname()), "[]")
+	host := normalizeHostTokenGo(rawHost)
+	if host == "" {
+		return nil, errors.New("empty request host")
+	}
+	if isCloudMetadataAddrGo(host) {
+		return nil, errors.New("cloud metadata blocked")
+	}
+	if strings.HasSuffix(rawHost, ".") &&
+		(isLoopbackHostOrIPGo(host) || isPrivateRFC1918OrULAGo(host) || strings.HasSuffix(host, ".internal")) {
+		return nil, errors.New("trailing-dot internal or loopback target blocked")
+	}
+	origKey := canonicalOriginKeyGo(r.URL)
+	if len(rt.outOfScope) > 0 || len(rt.inScopeHosts) > 0 {
+		if !isURLInScopeReconGo(r.URL.String(), rt.inScopeHosts, rt.outOfScope) {
+			return nil, errors.New("target url out of scope")
 		}
-		if isCloudMetadataAddrGo(host) {
-			return nil, errors.New("cloud metadata blocked")
-		}
+	} else if !rt.inScopeOrigins[origKey] {
+		return nil, errors.New("target origin not in batch scope")
+	}
+	if strings.HasSuffix(host, ".internal") && !rt.inScopeOrigins[origKey] {
+		return nil, errors.New("internal host blocked")
 	}
 	if !rt.allowLoopback && isLoopbackHostOrIPGo(host) {
-		return nil, errors.New("loopback target not in scope")
+		if _, ok := rt.inScopeOrigins[origKey]; !ok || len(rt.inScopeHosts) == 0 {
+			return nil, errors.New("loopback target not in scope")
+		}
+	}
+	if !rt.allowPrivate && isPrivateRFC1918OrULAGo(host) {
+		return nil, errors.New("private rfc1918 target not in scope")
 	}
 	clone := r.Clone(r.Context())
 	if clone.Header.Get("User-Agent") == "" {
 		clone.Header.Set("User-Agent", rt.userAgent)
 	}
-	origKey := strings.ToLower(clone.URL.Scheme + "://" + clone.URL.Host)
-	if rt.attachAuth && rt.inScopeOrigins[origKey] {
+	cloneOrig := canonicalOriginKeyGo(clone.URL)
+	if rt.attachAuth && rt.inScopeOrigins[cloneOrig] {
 		for k, v := range rt.authHeaders {
 			if k != "" && v != "" && clone.Header.Get(k) == "" {
 				clone.Header.Set(k, v)
 			}
 		}
-	} else if !rt.attachAuth {
+	} else {
 		clone.Header.Del("Authorization")
+		clone.Header.Del("Proxy-Authorization")
 		clone.Header.Del("Cookie")
 		clone.Header.Del("X-Api-Key")
 	}
@@ -190,88 +381,44 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 		tMs = 2800
 	}
 	tDur := time.Duration(tMs) * time.Millisecond
-	rawPx := strings.TrimSpace(req.ProxyURL)
-	if rawPx == "" {
-		rawPx = strings.TrimSpace(socketProxyUrlGo)
-	}
-	hasProxy := rawPx != ""
-	var proxyHostPort string
-	if hasProxy {
-		if pu, err := url.Parse(rawPx); err == nil && pu != nil && pu.Host != "" {
-			defP := "1080"
-			switch strings.ToLower(pu.Scheme) {
-			case "http":
-				defP = "80"
-			case "https":
-				defP = "443"
-			}
-			proxyHostPort = strings.ToLower(ensureHostPortGo(pu.Host, defP))
-		}
-	}
 
 	inScopeOrigins := make(map[string]bool)
-	allowLoopback := false
+	var targetURLs []string
 	for _, tgt := range req.Targets {
-		if pu, err := url.Parse(strings.TrimSpace(tgt.URL)); err == nil && pu.Host != "" {
-			inScopeOrigins[strings.ToLower(pu.Scheme+"://"+pu.Host)] = true
-			if isLoopbackHostOrIPGo(pu.Hostname()) {
-				allowLoopback = true
+		uTrim := strings.TrimSpace(tgt.URL)
+		if pu, err := url.Parse(uTrim); err == nil && pu != nil && pu.Host != "" {
+			rawH := strings.Trim(strings.TrimSpace(pu.Hostname()), "[]")
+			nh := normalizeHostTokenGo(rawH)
+			if strings.HasSuffix(rawH, ".") &&
+				(isLoopbackHostOrIPGo(nh) || isPrivateRFC1918OrULAGo(nh) || strings.HasSuffix(nh, ".internal")) {
+				continue
 			}
-		}
-	}
-	for _, scH := range req.InScopeHosts {
-		if isLoopbackHostOrIPGo(scH) {
-			allowLoopback = true
-		}
-	}
-
-	vh := make(map[string]string, len(req.VHostIPMap))
-	for k, v := range req.VHostIPMap {
-		kl := strings.ToLower(strings.Trim(strings.TrimSpace(k), "[]"))
-		vl := strings.Trim(strings.TrimSpace(v), "[]")
-		if kl != "" && vl != "" {
-			vh[kl] = vl
+			if isCloudMetadataAddrGo(nh) {
+				continue
+			}
+			if (len(req.InScopeHosts) > 0 || len(req.OutOfScope) > 0) &&
+				!isURLInScopeReconGo(uTrim, req.InScopeHosts, req.OutOfScope) {
+				continue
+			}
+			targetURLs = append(targetURLs, uTrim)
+			origK := canonicalOriginKeyGo(pu)
+			if origK != "" {
+				inScopeOrigins[origK] = true
+			}
 		}
 	}
 
 	dialer := &net.Dialer{Timeout: tDur, KeepAlive: 6 * time.Second}
+	dialFn, rawPx, hasProxy, allowLoopback, allowPrivate := buildScopedSafeDialContextGo(
+		dialer, req.ProxyURL, req.InScopeHosts, req.OutOfScope, targetURLs, req.VHostIPMap,
+	)
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		MaxIdleConns:        64,
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     6 * time.Second,
 		ForceAttemptHTTP2:   true,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if hasProxy && proxyHostPort != "" && strings.EqualFold(addr, proxyHostPort) {
-				return dialer.DialContext(ctx, network, addr)
-			}
-			h, p, err := net.SplitHostPort(addr)
-			if err == nil {
-				if isCloudMetadataAddrGo(h) {
-					return nil, errors.New("cloud metadata address blocked")
-				}
-				hl := strings.ToLower(strings.Trim(h, "[]"))
-				if !allowLoopback && isLoopbackHostOrIPGo(hl) {
-					return nil, errors.New("loopback address blocked")
-				}
-				if ip, ok := vh[hl]; ok {
-					if isCloudMetadataAddrGo(ip) || (!allowLoopback && isLoopbackHostOrIPGo(ip)) {
-						return nil, errors.New("unsafe vhost ip blocked")
-					}
-					addr = net.JoinHostPort(ip, p)
-				} else if !hasProxy && net.ParseIP(hl) == nil {
-					if ips, rErr := net.DefaultResolver.LookupIPAddr(ctx, hl); rErr == nil {
-						for _, ipa := range ips {
-							ipS := ipa.IP.String()
-							if isCloudMetadataAddrGo(ipS) || (!allowLoopback && isLoopbackHostOrIPGo(ipS)) {
-								return nil, errors.New("dns rebinding to unsafe address blocked")
-							}
-						}
-					}
-				}
-			}
-			return dialer.DialContext(ctx, network, addr)
-		},
+		DialContext:         dialFn,
 	}
 	configureTransportProxyFailClosedGo(tr, rawPx)
 	noRedir := func(_ *http.Request, _ []*http.Request) error {
@@ -285,8 +432,12 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 			userAgent:      "Mozilla/5.0 SPECTRE-Posture/10.1",
 			attachAuth:     true,
 			authHeaders:    req.AuthHeaders,
+			proxyURL:       rawPx,
 			inScopeOrigins: inScopeOrigins,
+			inScopeHosts:   req.InScopeHosts,
+			outOfScope:     req.OutOfScope,
 			allowLoopback:  allowLoopback,
+			allowPrivate:   allowPrivate,
 		},
 	}
 	unauthCli := &http.Client{
@@ -296,8 +447,12 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 			base:           tr,
 			userAgent:      "SPECTRE-Audit/10.1",
 			attachAuth:     false,
+			proxyURL:       rawPx,
 			inScopeOrigins: inScopeOrigins,
+			inScopeHosts:   req.InScopeHosts,
+			outOfScope:     req.OutOfScope,
 			allowLoopback:  allowLoopback,
+			allowPrivate:   allowPrivate,
 		},
 	}
 	exConf := make(map[string]bool, len(req.ExistingConfirmed))
@@ -312,8 +467,10 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 		authClient:     authCli,
 		unauthClient:   unauthCli,
 		timeout:        tDur,
+		proxyURL:       rawPx,
 		hasProxy:       hasProxy,
 		allowLoopback:  allowLoopback,
+		allowPrivate:   allowPrivate,
 		inScopeOrigins: inScopeOrigins,
 		existingConf:   exConf,
 		emittedKeys:    make(map[string]bool),
@@ -469,13 +626,23 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 		workers = 10
 	}
 
-	var apexDnsOnce sync.Once
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, workers)
+	apexByURL := make(map[string]string, len(req.Targets))
+	uniqueApex := make([]string, 0, 4)
+	seenApex := make(map[string]bool)
 	for _, target := range req.Targets {
 		baseURL := strings.TrimRight(strings.TrimSpace(target.URL), "/")
 		if baseURL == "" {
 			continue
+		}
+		ap := normalizeHostTokenGo(target.ApexDomain)
+		if ap != "" {
+			apexByURL[baseURL] = ap
+			if !seenApex[ap] {
+				seenApex[ap] = true
+				uniqueApex = append(uniqueApex, ap)
+			}
 		}
 		wg.Add(1)
 		go func(tgt WebPostureTargetGo, bURL string) {
@@ -483,9 +650,9 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 			sem <- struct{}{}
 			defer func() { <-sem }()
 			hd := WebPostureHostDataGo{
-				URL:         bURL,
-				RootHeaders: make(map[string]string),
-				OIDCConfigs: make(map[string]string),
+				URL:          bURL,
+				RootHeaders:  make(map[string]string),
+				OIDCConfigs:  make(map[string]string),
 				OpenAPISpecs: make(map[string]string),
 			}
 			if checkSet["cms"] && !tgt.SkipCms {
@@ -496,17 +663,15 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 				eng.runAiLlmChecksForTargetGo(tgt, bURL)
 				hd.ChecksCompleted = append(hd.ChecksCompleted, "ai_llm")
 			}
-			if checkSet["cors"] {
+			if checkSet["cors"] && !checkSet["web_suite"] {
 				eng.runCorsChecksForTargetGo(bURL, &hd)
 				hd.ChecksCompleted = append(hd.ChecksCompleted, "cors")
 			}
 			if checkSet["web_suite"] {
 				eng.runWebSuiteChecksForTargetGo(tgt, bURL, &hd)
 				hd.ChecksCompleted = append(hd.ChecksCompleted, "web_suite")
-				if !eng.hasProxy && strings.TrimSpace(tgt.ApexDomain) != "" {
-					apexDnsOnce.Do(func() {
-						eng.runApexDnsSuiteGo(strings.TrimSpace(tgt.ApexDomain), &hd)
-					})
+				if checkSet["cors"] {
+					hd.ChecksCompleted = append(hd.ChecksCompleted, "cors")
 				}
 			}
 			eng.mu.Lock()
@@ -515,6 +680,32 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 		}(target, baseURL)
 	}
 	wg.Wait()
+
+	if (checkSet["web_suite"] || checkSet["dns_caa"]) && !eng.hasProxy && eng.proxyURL == "" {
+		type spfStatGo struct {
+			lookups int
+			issues  []string
+		}
+		spfByApex := make(map[string]spfStatGo, len(uniqueApex))
+		for _, ap := range uniqueApex {
+			var tmpHd WebPostureHostDataGo
+			eng.runApexDnsSuiteGo(ap, &tmpHd)
+			spfByApex[ap] = spfStatGo{lookups: tmpHd.SpfLookups, issues: tmpHd.SpfIssues}
+		}
+		for bURL, ap := range apexByURL {
+			if st, ok := spfByApex[ap]; ok {
+				if hdCur, exists := eng.hostResults[bURL]; exists {
+					hdCur.SpfLookups = st.lookups
+					if len(st.issues) > 0 {
+						cpIss := make([]string, len(st.issues))
+						copy(cpIss, st.issues)
+						hdCur.SpfIssues = cpIss
+					}
+					eng.hostResults[bURL] = hdCur
+				}
+			}
+		}
+	}
 
 	if eng.findings == nil {
 		eng.findings = []WebPostureFindingGo{}

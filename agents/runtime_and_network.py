@@ -557,7 +557,8 @@ def run_runtime_network_suite(agent, project_id: int, apex_domain: str, primary_
     run_plugin_safely(db, project_id, "rt_csp_nonce", audit_csp_deep_and_static_nonce, db, session, project_id, base_url, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     run_plugin_safely(db, project_id, "rt_semantic_rest", predict_and_verify_semantic_rest_endpoints, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     run_plugin_safely(db, project_id, "rt_wasm_timing", analyze_wasm_binaries_and_server_timing, db, session, project_id, base_url, js_urls, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-    if urllib.parse.urlparse(base_url).hostname == primary_host.split(":")[0].lower():
+    from core.scope_guard import ScopeGuard
+    if ScopeGuard.extract_host(base_url).lower() == ScopeGuard.extract_host(primary_host).lower():
         run_plugin_safely(db, project_id, "rt_backend_correlator", build_corporate_org_and_backend_correlation_graph, db, session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_END)
     db.log_task(project_id, "SPECTRE-Runtime", "runtime_network_suite", "COMPLETED", f"runtime_suite {base_url}", f"Executed Runtime & Network Suite on {base_url}")
 

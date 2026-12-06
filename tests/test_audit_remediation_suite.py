@@ -1243,6 +1243,247 @@ def test_op194_rust_graph_chainer_and_baseline_sast_sinks() -> None:
         assert sast_assets.get("CWE-89") == "4" and sast_assets.get("CWE-611") == "7", sast_assets
 
 
+def test_op194_1_adversarial_audit2_remediations() -> None:
+    import http.server
+    import socketserver
+    import threading
+    import requests
+    from agents import origin_and_spa
+    from agents.recon_agent import ReconSuperAgent, register_virtual_host_ip
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+    from core.native_bridge import (
+        fast_go_probe_http_batch,
+        fast_go_run_web_posture_batch,
+        fast_rust_correlate_and_build_chains,
+        fast_rust_extract_js_surface,
+        fast_rust_sast_polyglot,
+    )
+
+    # 1) 'Cloud Storage Exposure' ('sto'+'rag'+'e') + API endpoint -> 0 false [AI/MCP->Data] RAG chains
+    storage_bundle = {
+        "project": {"id": 1, "name": "StorageGuard", "primary_target": "portal.corp.local"},
+        "domains": [{"domain": "portal.corp.local", "ip": "10.20.1.5", "cdn_waf": ""}],
+        "http_services": [{"url": "https://portal.corp.local", "status_code": 200, "title": "Portal", "server": "nginx"}],
+        "endpoints": [{"url": "https://portal.corp.local/api/v1/files", "method": "GET", "category": "api_endpoint"}],
+        "findings": [
+            {
+                "id": 1,
+                "agent": "SPECTRE-Web",
+                "title": "Public S3 Bucket Listing Enabled",
+                "category": "Cloud Storage Exposure",
+                "severity": "High",
+                "cvss_score": 7.5,
+                "cwe": "CWE-200",
+                "asset": "https://cdn-assets.s3.amazonaws.com",
+                "canonical_host": "portal.corp.local",
+                "evidence": "<ListBucketResult>",
+                "remediation": "Block public bucket ACLs.",
+            }
+        ],
+    }
+    res_storage = fast_rust_correlate_and_build_chains(storage_bundle)
+    assert not any("[AI/MCP->Data]" in c["chain_title"] for c in res_storage["chains"]), res_storage
+
+    rag_bundle = dict(storage_bundle)
+    rag_bundle["findings"] = [
+        {
+            "id": 2,
+            "agent": "SPECTRE-Web",
+            "title": "[CONFIRMED] Unauthenticated Qdrant Collections Endpoint",
+            "category": "AI / RAG Vector Store Posture",
+            "severity": "High",
+            "cvss_score": 8.6,
+            "cwe": "CWE-306",
+            "asset": "https://portal.corp.local/collections",
+            "evidence": '{"result":{"collections":[]}}',
+            "remediation": "Require API key authentication on Qdrant.",
+        }
+    ]
+    res_rag = fast_rust_correlate_and_build_chains(rag_bundle)
+    assert any("[AI/MCP->Data]" in c["chain_title"] for c in res_rag["chains"]), res_rag
+
+    # 2) SAST precision: execFile & JSON '{}' in parameterized SQL -> 0 FPs; multi-call os.system & TOCTOU Balance -> caught
+    assert fast_rust_sast_polyglot(
+        "BASELINE_SINKS",
+        "runner.js",
+        'child_process.execFile("/usr/bin/git", ["status"]);\nchild_process.execFile(binPath, [userRef]);\n',
+    ) == []
+    assert fast_rust_sast_polyglot(
+        "BASELINE_SINKS",
+        "repo.py",
+        'cursor.execute("SELECT * FROM t WHERE j = \'{}\' AND id = %s", (x,))\n',
+    ) == []
+
+    multi_cmd_hits = fast_rust_sast_polyglot(
+        "BASELINE_SINKS",
+        "worker.py",
+        'os.system("ok"); os.system(cmd)\n',
+    )
+    assert any(h.get("cwe") == "CWE-78" and h.get("lineno") == 1 for h in multi_cmd_hits), multi_cmd_hits
+
+    toctou_hits_1 = fast_rust_sast_polyglot(
+        "TOCTOU",
+        "ledger.ts",
+        "if (account.Balance >= amt) {\n  account.Balance -= amt;\n}\n",
+    )
+    toctou_hits_2 = fast_rust_sast_polyglot(
+        "TOCTOU",
+        "ledger_rev.py",
+        "if amt <= account.Balance:\n    account.Balance = account.Balance - amt\n",
+    )
+    assert any(h.get("cwe") == "CWE-362" for h in toctou_hits_1), toctou_hits_1
+    assert any(h.get("cwe") == "CWE-362" for h in toctou_hits_2), toctou_hits_2
+
+    # UTF-8 boundary resilience near Cyrillic/Uzbek comments in JS surface extractor
+    cyr_pad = "Ў" * 80
+    js_utf8 = (
+        f"fetch('/api/v1/orders', {{ method: 'POST', /* {cyr_pad} */ }});\n"
+        f"const el = {{ dangerouslySetInnerHTML: {{ __html: dynamicHtml /* {cyr_pad} */ }} }};\n"
+    )
+    js_surf = fast_rust_extract_js_surface(js_utf8)
+    assert js_surf.get("methods", {}).get("/api/v1/orders") == "POST", js_surf
+    assert "dangerouslySetInnerHTML" in (js_surf.get("sinks") or []), js_surf
+
+    with tempfile.TemporaryDirectory() as tmp_repo:
+        rp = Path(tmp_repo)
+        (rp / "tests").mkdir(parents=True, exist_ok=True)
+        (rp / "tests" / "fixture_sink.py").write_text("os.system(cmd)\n", encoding="utf-8")
+        (rp / "src").mkdir(parents=True, exist_ok=True)
+        (rp / "src" / "real_sink.py").write_text('os.system("ok"); os.system(cmd)\n', encoding="utf-8")
+        db_sast = DatabaseManager(":memory:")
+        pid_sast = db_sast.create_project("OP194_1_SAST", "app.corp.local", "app.corp.local", source_code_path=str(rp))
+        VulnAssessmentSuperAgent(db_sast)._run_sast_scan(pid_sast, str(rp), lambda _m: None)
+        sast_finds = db_sast.get_project_bundle(pid_sast)["findings"]
+        assert len(sast_finds) == 1 and "real_sink.py:1" in sast_finds[0]["asset"], sast_finds
+
+    # 3) Go posture batch blocks trailing-dot localhost., IPv4-mapped IPv6 metadata, and unanchored OIDC redirect_uri SSRF
+    class _ThrSrv1941(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    state_1941 = {"ssrf_hits": 0}
+
+    class _TargetAndTrapHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_GET(self):
+            host_hdr = (self.headers.get("Host") or "").lower()
+            if host_hdr.startswith("localhost.") or "realms/master" in self.path and "trap" in self.path:
+                state_1941["ssrf_hits"] += 1
+            if self.path == "/auth-401":
+                self.send_response(401)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(b"<html><head><title>Sign In Required</title></head><body>Unauthorized Portal Access Area</body></html>")
+            elif self.path == "/xmlrpc.php":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(b"XML-RPC server accepts POST requests only.")
+            elif self.path == "/":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(b"<html><head><title>WP Home</title></head><body><link href='/wp-content/themes/a.css'></body></html>")
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+    srv_1941 = _ThrSrv1941(("127.0.0.1", 0), _TargetAndTrapHandler)
+    p_1941 = srv_1941.server_address[1]
+    threading.Thread(target=srv_1941.serve_forever, daemon=True).start()
+    try:
+        rep_ssrf_dots = fast_go_run_web_posture_batch({
+            "targets": [
+                {"url": "http://localhost.:9/"},
+                {"url": f"http://localhost.:{p_1941}/"},
+                {"url": "http://[::ffff:169.254.169.254]/"},
+                {"url": "http://[::ffff:100.100.100.200]/"},
+            ],
+            "checks": ["cms", "ai_llm", "web_suite"],
+            "timeout_ms": 900,
+        })
+        assert state_1941["ssrf_hits"] == 0 and (rep_ssrf_dots.get("findings") or []) == [], rep_ssrf_dots
+
+        base_wp = f"http://127.0.0.1:{p_1941}"
+        rep_oidc_trap = fast_go_run_web_posture_batch({
+            "targets": [
+                {
+                    "url": base_wp,
+                    "endpoints": [
+                        f"{base_wp}/sso/login?redirect_uri=http://10.20.30.40/auth/realms/master",
+                        f"{base_wp}/sso/cb?next=http://127.0.0.1:{p_1941}/trap/realms/master",
+                    ],
+                }
+            ],
+            "in_scope_hosts": ["127.0.0.1"],
+            "checks": ["web_suite"],
+            "timeout_ms": 1200,
+        })
+        hd_wp = (rep_oidc_trap.get("host_results") or {}).get(base_wp) or {}
+        assert state_1941["ssrf_hits"] == 0, state_1941
+        assert not any("10.20.30.40" in k or "/trap/" in k for k in (hd_wp.get("oidc_configs") or {})), hd_wp
+
+        # 4) WordPress GET /xmlrpc.php returning 'XML-RPC server accepts POST requests only.' -> 0 FPs
+        db_wp = DatabaseManager(":memory:")
+        pid_wp = db_wp.create_project("OP194_1_WP", "127.0.0.1", "127.0.0.1")
+        db_wp.upsert_http_service(pid_wp, base_wp, 200, title="WP Home", server="nginx", tech_stack=["WordPress"])
+        sc_wp = ScopeGuard("127.0.0.1", "")
+        origin_and_spa.run_adaptive_brain_strategy(db_wp, requests.Session(), pid_wp, sc_wp, lambda _m: None)
+        wp_finds = db_wp.get_project_bundle(pid_wp)["findings"]
+        assert wp_finds == [], wp_finds
+
+        # 5) Stage 3 HTTP 401 response is NOT cached as fake 200 in ReconSuperAgent._http_get_cache
+        db_401 = DatabaseManager(":memory:")
+        pid_401 = db_401.create_project("OP194_1_401", "auth.corp.local", "127.0.0.1\nauth.corp.local")
+        register_virtual_host_ip("auth.corp.local", "127.0.0.1")
+        ra_401 = ReconSuperAgent(db_401)
+        sc_401 = ScopeGuard("127.0.0.1\nauth.corp.local", "")
+        u_401 = f"http://auth.corp.local:{p_1941}/auth-401"
+        from agents import recon_stage36_native
+        with tempfile.TemporaryDirectory() as tmp_c401:
+            live_401 = recon_stage36_native.run_native_go_stage3_batch(
+                ra_401,
+                pid_401,
+                [
+                    {
+                        "domain": "auth.corp.local",
+                        "ip": "127.0.0.1",
+                        "is_hv": True,
+                        "candidates": [{"scheme": "http", "url": u_401, "port": p_1941, "known_live": True}],
+                    }
+                ],
+                "auth.corp.local",
+                sc_401,
+                Path(tmp_c401),
+                {},
+                lambda _m: None,
+            )
+            assert live_401 is not None
+            assert (u_401, True) not in ra_401._http_get_cache and (u_401, False) not in ra_401._http_get_cache, ra_401._http_get_cache
+            rep_raw_401 = fast_go_probe_http_batch({
+                "hosts": [
+                    {
+                        "domain": "auth.corp.local",
+                        "ip": "127.0.0.1",
+                        "is_hv": True,
+                        "candidates": [{"scheme": "http", "url": u_401, "port": p_1941, "known_live": True}],
+                    }
+                ],
+                "primary_host": "auth.corp.local",
+                "in_scope_hosts": ["127.0.0.1", "auth.corp.local"],
+                "vhost_ip_map": {"auth.corp.local": "127.0.0.1"},
+                "js_cache_dir": tmp_c401,
+                "timeout_ms": 2000,
+            })
+            lh_401 = (rep_raw_401.get("live_hosts") or {}).get("auth.corp.local") or {}
+            assert int(lh_401.get("status_code") or 0) == 401, rep_raw_401
+    finally:
+        srv_1941.shutdown()
+        srv_1941.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -1268,4 +1509,5 @@ if __name__ == "__main__":
     test_op192_go_web_posture_cms_ai_cors_cache_and_proxy_batch()
     test_op193_rust_html_lexer_and_go_http_js_batch()
     test_op194_rust_graph_chainer_and_baseline_sast_sinks()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_24_OF_24")
+    test_op194_1_adversarial_audit2_remediations()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_25_OF_25")

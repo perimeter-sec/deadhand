@@ -351,8 +351,9 @@ def deconstruct_spa_manifests_and_ssr_state(db, session: requests.Session, proje
     for svc in services[:8]:
         base_url = svc["url"]
         try:
-            r = session.get(base_url, timeout=6, verify=False)
-            html = r.text[:120000]
+            html = fetch_cached_text(session, project_id, base_url, timeout=6.0, max_chars=120000)
+            if not html:
+                continue
 
             # 1. Next.js __NEXT_DATA__ SSR extraction
             m_next = re.search(r'<script[^>]+id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>', html, re.I | re.S)
@@ -364,9 +365,9 @@ def deconstruct_spa_manifests_and_ssr_state(db, session: requests.Session, proje
                     log_fn(f"  [Next.js-SSR] {base_url} -> buildId={build_id} | runtimeConfig keys={list(runtime_cfg.keys())}")
                     if build_id:
                         bm_url = urllib.parse.urljoin(base_url, f"/_next/static/{build_id}/_buildManifest.js")
-                        rbm = session.get(bm_url, timeout=5, verify=False)
-                        if rbm.status_code == 200:
-                            routes = re.findall(r'["\'](/[a-zA-Z0-9_\-\[\]/\.]+)["\']', rbm.text)
+                        bm_txt = fetch_cached_text(session, project_id, bm_url, timeout=5.0, max_chars=350000)
+                        if bm_txt:
+                            routes = re.findall(r'["\'](/[a-zA-Z0-9_\-\[\]/\.]+)["\']', bm_txt)
                             for rt in set(routes):
                                 if not rt.endswith(".js") and not rt.endswith(".css") and record_url_fn:
                                     record_url_fn(project_id, rt, base_url, scope, "nextjs_build_manifest")
@@ -732,11 +733,53 @@ TECH_PLAYBOOKS = {
 }
 
 
+def _extract_title_tag_low(html_text: str) -> str:
+    m = re.search(r"<title[^>]*>(.*?)</title>", (html_text or "")[:16384], re.I | re.S)
+    return re.sub(r"\s+", " ", m.group(1)).strip().lower() if m else ""
+
+
+def _verify_playbook_sensitive_body(clean_p: str, body_txt: str, ctype_low: str) -> bool:
+    if not body_txt or "text/html" in ctype_low:
+        return False
+    low = body_txt[:16384].strip().lower()
+    if not low or low.startswith(("<!doctype", "<html", "<head", "<body")) or "<html" in low[:512]:
+        return False
+    if "accepts post requests only" in low:
+        return False
+    if clean_p.endswith("/users") or "wp/v2/users" in clean_p:
+        if not low.startswith("["):
+            return False
+        try:
+            arr = json.loads(body_txt)
+            return isinstance(arr, list) and len(arr) > 0 and isinstance(arr[0], dict) and ("slug" in arr[0] or "username" in arr[0])
+        except Exception:
+            return False
+    if "debug.log" in clean_p:
+        return any(sig in low for sig in ("php notice", "php warning", "php fatal error", "php parse error", "stack trace:"))
+    if "laravel.log" in clean_p:
+        return any(sig in low for sig in (".error:", "[stacktrace]", "illuminate\\", "production.error", "local.error"))
+    if "actuator/env" in clean_p:
+        return "propertysources" in low or "activeprofiles" in low
+    if "_ignition" in clean_p:
+        return '"can_execute_commands"' in low
+    if clean_p == "/.env":
+        return bool(re.search(r"(?m)^(?:APP_KEY|DB_PASSWORD|AWS_SECRET_ACCESS_KEY|JWT_SECRET|SECRET_KEY)\s*=\s*\S+", body_txt[:4096]))
+    return False
+
+
 def run_adaptive_brain_strategy(db, session: requests.Session, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
+    from core.native_bridge import fast_structural_hash
+
     bundle = db.get_project_bundle(project_id)
     services = [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)]
     if not services:
         return
+
+    existing_confirmed: set[str] = {
+        str(f.get("asset") or "").split("?", 1)[0].rstrip("/").lower()
+        for f in bundle.get("findings", [])
+        if "[CONFIRMED]" in str(f.get("title") or "") and f.get("asset")
+    }
 
     log_fn("[SPECTRE Context-Aware Playbook Engine] Aniqlangan texnologiyalarga moslashtirilgan chuqur tekshiruv boshlandi...")
 
@@ -744,8 +787,9 @@ def run_adaptive_brain_strategy(db, session: requests.Session, project_id: int, 
         base_url = svc["url"]
         tech_blob = f"{svc.get('tech_stack', '')} {svc.get('server', '')} {svc.get('cookies_json', '')} {svc.get('headers_json', '')}".lower()
         try:
-            r_home = session.get(base_url, timeout=5, verify=False)
-            tech_blob += " " + r_home.text[:40000].lower()
+            home_txt = fetch_cached_text(session, project_id, base_url, timeout=5.0, max_chars=40000)
+            if home_txt:
+                tech_blob += " " + home_txt.lower()
         except Exception:
             pass
 
@@ -754,27 +798,49 @@ def run_adaptive_brain_strategy(db, session: requests.Session, project_id: int, 
                 log_fn(f"  [TECH-PLAYBOOK] {base_url} da '{pb['label']}' aniqlandi -> Maxsus {len(pb['paths'])} ta vektor tekshirilmoqda!")
                 cal_len = -1
                 cal_jitter = 0
+                cal_sig = ""
+                cal_skel = 0
+                cal_title = ""
                 try:
                     rc_pb1 = session.get(urllib.parse.urljoin(base_url, "/spectre-pb-nonexistent-99182"), timeout=3.5, verify=False, allow_redirects=False)
                     rc_pb2 = session.get(urllib.parse.urljoin(base_url, "/spectre-pb-nonexistent-88271"), timeout=3.5, verify=False, allow_redirects=False)
                     if rc_pb1.status_code == 200:
                         cal_len = len(rc_pb1.content)
                         cal_jitter = abs(cal_len - len(rc_pb2.content))
+                        cal_sig = hashlib.sha256((rc_pb1.text or "")[:4096].encode("utf-8", errors="ignore")).hexdigest()[:16]
+                        cal_skel = fast_structural_hash(rc_pb1.content[:16384])
+                        cal_title = _extract_title_tag_low(rc_pb1.text or "")
                 except Exception:
                     pass
                 for clean_p in pb["paths"]:
                     target_u = urllib.parse.urljoin(base_url, clean_p)
+                    norm_target_u = target_u.split("?", 1)[0].rstrip("/").lower()
                     try:
                         rp = session.get(target_u, timeout=4.5, verify=False, allow_redirects=False)
-                        if cal_len >= 0 and rp.status_code == 200 and abs(len(rp.content) - cal_len) < max(64, cal_jitter * 4, int(cal_len * 0.12)):
-                            continue
+                        if cal_len >= 0 and rp.status_code == 200:
+                            rp_txt = rp.text or ""
+                            rp_sig = hashlib.sha256(rp_txt[:4096].encode("utf-8", errors="ignore")).hexdigest()[:16]
+                            tol = max(500, cal_jitter * 4, int(cal_len * 0.12))
+                            if (
+                                rp_sig == cal_sig
+                                or abs(len(rp.content) - cal_len) < tol
+                                or (cal_skel and fast_structural_hash(rp.content[:16384]) == cal_skel)
+                                or (cal_title and _extract_title_tag_low(rp_txt) == cal_title)
+                            ):
+                                continue
                         if rp.status_code in (200, 401, 403, 405) and len(rp.content) > 15:
                             if record_url_fn:
                                 record_url_fn(project_id, target_u, base_url, scope, f"adaptive_{pb_key}_{rp.status_code}")
-                            if rp.status_code == 200 and any(x in clean_p for x in ("users", "debug.log", "laravel.log", "actuator/env", "_ignition", "xmlrpc.php")):
+                            if (
+                                rp.status_code == 200
+                                and norm_target_u not in existing_confirmed
+                                and any(x in clean_p for x in ("users", "debug.log", "laravel.log", "actuator/env", "_ignition", ".env"))
+                            ):
                                 ctype_pb = rp.headers.get("Content-Type", "").lower()
-                                body_sample = rp.text[:220].replace("\n", " ")
-                                if "text/html" not in ctype_pb and "<!doctype html" not in body_sample.lower() and "<html" not in body_sample.lower():
+                                rp_text = rp.text or ""
+                                if _verify_playbook_sensitive_body(clean_p, rp_text, ctype_pb):
+                                    existing_confirmed.add(norm_target_u)
+                                    body_sample = rp_text[:220].replace("\n", " ")
                                     db.upsert_finding(
                                         project_id, "SPECTRE-Origin (Tech-Playbook)", f"[CONFIRMED] Exposed {pb['label']} Sensitive Endpoint ({clean_p})",
                                         "Technology-Specific Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",

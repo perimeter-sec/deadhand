@@ -365,12 +365,12 @@ def run_native_go_stage3_batch(
     if isinstance(rep.get("host_statuses"), dict):
         for h_st_v in rep["host_statuses"].values():
             agent._probe_tls.last_status = int(h_st_v or 0)
-    svc_headers_by_url: dict[str, dict] = {}
+    svc_by_url: dict[str, dict] = {}
     for svc in rep.get("services") or []:
         if not isinstance(svc, dict) or not svc.get("url"):
             continue
         s_url = str(svc["url"])
-        svc_headers_by_url[s_url] = dict(svc.get("headers") or {})
+        svc_by_url[s_url] = svc
         cdn_w = str(svc.get("cdn_waf") or "")
         orig_h = ScopeGuard.extract_host(s_url).lower()
         if cdn_w and orig_h:
@@ -413,13 +413,15 @@ def run_native_go_stage3_batch(
         if body_txt:
             s_url_live = str(hit["url"])
             live_out[str(dom_k)] = (s_url_live, body_txt)
-            if len(body_txt) < 1800000:
+            svc_meta = svc_by_url.get(s_url_live) or svc_by_url.get(s_url_live.rstrip("/")) or {}
+            hit_sc = int(hit.get("status_code") or svc_meta.get("status_code") or 0)
+            if hit_sc == 200 and len(body_txt) < 1800000:
                 resp_c = requests.Response()
                 resp_c.status_code = 200
                 resp_c.url = s_url_live
                 resp_c.encoding = "utf-8"
                 resp_c._content = body_txt.encode("utf-8", errors="ignore")
-                resp_c.headers.update(svc_headers_by_url.get(s_url_live) or {})
+                resp_c.headers.update(dict(svc_meta.get("headers") or {}))
                 with agent._cache_lock:
                     for redir_flag in (True, False):
                         ck = (s_url_live, redir_flag)

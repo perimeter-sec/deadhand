@@ -19,7 +19,7 @@ import (
 var (
 	reGqlSuggestMsgGo  = regexp.MustCompile(`(?i)Did you mean\s+([^?]+)\?`)
 	reGqlQuotedFieldGo = regexp.MustCompile(`\\?"([a-zA-Z0-9_]+)\\?"`)
-	reKeycloakRealmGo  = regexp.MustCompile(`(https?://[^/]+(?:/auth)?/realms/([a-zA-Z0-9_\-]+))`)
+	reKeycloakRealmGo  = regexp.MustCompile(`^(https?://[^/?#\s]+(?:/auth)?/realms/([a-zA-Z0-9_\-]+))`)
 )
 
 func fullSha256HexGo(b []byte) string {
@@ -93,6 +93,9 @@ func (e *webPostureBatchEngine) auditProxyNormalizationGo(
 		}
 		variants = append(variants,
 			aclVariantGo{"Header: X-Forwarded-For", fullU, map[string]string{"X-Forwarded-For": "127.0.0.1"}},
+			aclVariantGo{"Header: X-Real-IP", fullU, map[string]string{"X-Real-IP": "127.0.0.1"}},
+			aclVariantGo{"Path: /%2e/" + cleanP, baseURL + "/%2e/" + cleanP, nil},
+			aclVariantGo{"Path: /" + cleanP + "/..;/", baseURL + "/" + cleanP + "/..;/", nil},
 			aclVariantGo{"Path: /" + cleanP + ".json", baseURL + "/" + cleanP + ".json", nil},
 		)
 		homeTol := 40
@@ -148,9 +151,10 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 		[]byte(`{"query":"mutation { log reg upd del pay rst tok adm }"}`),
 	}
 
-	sugSet := make(map[string]bool)
+	allSugSet := make(map[string]bool)
 	batchReported := false
 	for _, gp := range []string{"/graphql", "/api/graphql", "/v1/graphql", "/query"} {
+		sugSet := make(map[string]bool)
 		gurl := baseURL + gp
 		stChk, _, bChk := e.fetchGo(true, "POST", gurl, jsonHdr, typeReq, 16384)
 		sChk := string(bChk)
@@ -290,11 +294,13 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 		}
 
 		if len(sugSet) > 0 {
+			epSugs := make([]string, 0, len(sugSet))
 			for k := range sugSet {
-				hd.GraphQLSuggestions = append(hd.GraphQLSuggestions, k)
+				epSugs = append(epSugs, k)
+				allSugSet[k] = true
 			}
-			sort.Strings(hd.GraphQLSuggestions)
-			shownF := hd.GraphQLSuggestions
+			sort.Strings(epSugs)
+			shownF := epSugs
 			if len(shownF) > 18 {
 				shownF = shownF[:18]
 			}
@@ -308,13 +314,18 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 				CWE:         "CWE-209",
 				OWASP:       "A05:2021 - Security Misconfiguration",
 				Asset:       gurl,
-				Evidence:    fmt.Sprintf("Reconstructed GraphQL Fields (%d): %s", len(hd.GraphQLSuggestions), strings.Join(shownF, ", ")),
+				Evidence:    fmt.Sprintf("Reconstructed GraphQL Fields (%d): %s", len(epSugs), strings.Join(shownF, ", ")),
 				Description: "GraphQL serverida 'Did you mean...?' xatolik xabarlari orqali sxema maydonlari ochiqlanmoqda.",
 				Remediation: "Apollo/GraphQL serverda field suggestion xususiyatini production muhitida o'chirib qo'ying.",
 				QoD:         95,
 			})
-			break
 		}
+	}
+	if len(allSugSet) > 0 {
+		for k := range allSugSet {
+			hd.GraphQLSuggestions = append(hd.GraphQLSuggestions, k)
+		}
+		sort.Strings(hd.GraphQLSuggestions)
 	}
 
 	oidcURLs := []string{baseURL + "/.well-known/openid-configuration"}
@@ -325,11 +336,27 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 		}
 	}
 	for _, ep := range tgt.Endpoints {
-		if m := reKeycloakRealmGo.FindStringSubmatch(ep); len(m) > 1 && len(oidcURLs) < 7 {
-			oidcURLs = append(oidcURLs, strings.TrimRight(m[1], "/")+"/.well-known/openid-configuration")
+		if m := reKeycloakRealmGo.FindStringSubmatch(strings.TrimSpace(ep)); len(m) > 1 && len(oidcURLs) < 7 {
+			candOidc := strings.TrimRight(m[1], "/") + "/.well-known/openid-configuration"
+			if isURLInScopeReconGo(candOidc, e.req.InScopeHosts, e.req.OutOfScope) {
+				if ouU, uErr := url.Parse(candOidc); uErr == nil && ouU != nil {
+					if len(e.req.InScopeHosts) > 0 || e.inScopeOrigins[canonicalOriginKeyGo(ouU)] {
+						oidcURLs = append(oidcURLs, candOidc)
+					}
+				}
+			}
 		}
 	}
 	for _, ou := range oidcURLs {
+		if (len(e.req.InScopeHosts) > 0 || len(e.req.OutOfScope) > 0) &&
+			!isURLInScopeReconGo(ou, e.req.InScopeHosts, e.req.OutOfScope) {
+			continue
+		}
+		if len(e.req.InScopeHosts) == 0 {
+			if ouU, uErr := url.Parse(ou); uErr != nil || ouU == nil || !e.inScopeOrigins[canonicalOriginKeyGo(ouU)] {
+				continue
+			}
+		}
 		stO, _, bO := e.fetchGo(true, "GET", ou, nil, nil, 65536)
 		sO := string(bO)
 		if stO == 200 && strings.Contains(sO, `"issuer"`) {
@@ -337,20 +364,26 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 		}
 	}
 
+	const maxOpenApiBytes int64 = 2097152
 	for _, dp := range []string{"/v3/api-docs", "/v2/api-docs", "/openapi.json", "/swagger.json", "/api/openapi.json"} {
 		fullD := baseURL + dp
-		stD, _, bD := e.fetchGo(true, "GET", fullD, nil, nil, 262144)
-		sD := string(bD)
-		if stD == 200 && strings.HasPrefix(strings.TrimSpace(sD), "{") && strings.Contains(sD, `"paths"`) {
-			hd.OpenAPISpecs[fullD] = sD
-			break
+		stD, _, bD := e.fetchGo(true, "GET", fullD, nil, nil, maxOpenApiBytes+1)
+		if stD == 200 && int64(len(bD)) <= maxOpenApiBytes {
+			sD := string(bD)
+			if strings.HasPrefix(strings.TrimSpace(sD), "{") && strings.Contains(sD, `"paths"`) && json.Valid(bD) {
+				hd.OpenAPISpecs[fullD] = sD
+				break
+			}
 		}
 	}
 }
 
 func (e *webPostureBatchEngine) runApexDnsSuiteGo(apexDomain string, hd *WebPostureHostDataGo) {
-	apex := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(apexDomain), "."))
-	if apex == "" || net.ParseIP(apex) != nil || isInternalOrLabDomainGo(apex) {
+	if e.hasProxy || strings.TrimSpace(e.proxyURL) != "" || strings.TrimSpace(socketProxyUrlGo) != "" {
+		return
+	}
+	apex := normalizeHostTokenGo(apexDomain)
+	if apex == "" || parseNormalizedIPGo(apex) != nil || isInternalOrLabDomainGo(apex) {
 		return
 	}
 	dnsTimeout := 2200 * time.Millisecond
@@ -531,25 +564,30 @@ func (e *webPostureBatchEngine) runApexDnsSuiteGo(apexDomain string, hd *WebPost
 			})
 			continue
 		}
-		if hit := VerifyDanglingCnameTakeoverGo(dom, cn, false, 2000); hit != nil {
-			e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Protocol (DNS-CNAME)",
-				Title:       fmt.Sprintf("[CONFIRMED] Unclaimed Cloud CNAME Resource (%s)", dom),
-				Category:    "Subdomain CNAME Misconfiguration",
-				Severity:    "High",
-				CVSS:        8.6,
-				Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:N",
-				CWE:         "CWE-350",
-				OWASP:       "A05:2021 - Security Misconfiguration",
-				Asset:       "https://" + dom,
-				Evidence:    hit.Evidence,
-				Description: "Subdomen CNAME yozuvi bulutli provayderdagi band qilinmagan resursga ulangan.",
-				Remediation: fmt.Sprintf("DNS zonasidan `%s` CNAME yozuvini o'chiring yoki provayder panelida resursni qayta biriktiring.", dom),
-				QoD:         99,
-			})
+		if e.proxyURL == "" && !e.hasProxy {
+			if hit := VerifyDanglingCnameTakeoverWithProxyGo(dom, cn, false, 2000, e.proxyURL); hit != nil {
+				e.addFindingGo(WebPostureFindingGo{
+					Agent:       "SPECTRE-Protocol (DNS-CNAME)",
+					Title:       fmt.Sprintf("[CONFIRMED] Unclaimed Cloud CNAME Resource (%s)", dom),
+					Category:    "Subdomain CNAME Misconfiguration",
+					Severity:    "High",
+					CVSS:        8.6,
+					Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:N",
+					CWE:         "CWE-350",
+					OWASP:       "A05:2021 - Security Misconfiguration",
+					Asset:       "https://" + dom,
+					Evidence:    hit.Evidence,
+					Description: "Subdomen CNAME yozuvi bulutli provayderdagi band qilinmagan resursga ulangan.",
+					Remediation: fmt.Sprintf("DNS zonasidan `%s` CNAME yozuvini o'chiring yoki provayder panelida resursni qayta biriktiring.", dom),
+					QoD:         99,
+				})
+			}
 		}
 	}
-	caaVals, hasDnssec := queryDnsCaaAndDnssecGo(apex, dnsTimeout)
+	if e.proxyURL != "" || e.hasProxy {
+		return
+	}
+	caaVals, hasDnssec := queryDnsCaaAndDnssecGo(apex, dnsTimeout, e.proxyURL)
 	caaDisp := strings.Join(caaVals, ", ")
 	if caaDisp == "" {
 		caaDisp = "Not Configured"
@@ -631,7 +669,10 @@ func queryDnsWireTypeCountGo(domain string, qtype uint16, timeout time.Duration)
 	return 0, nil
 }
 
-func queryDnsCaaAndDnssecGo(apex string, timeout time.Duration) ([]string, bool) {
+func queryDnsCaaAndDnssecGo(apex string, timeout time.Duration, proxyURL string) ([]string, bool) {
+	if strings.TrimSpace(proxyURL) != "" || strings.TrimSpace(socketProxyUrlGo) != "" {
+		return nil, false
+	}
 	_, caaRaw := queryDnsWireTypeCountGo(apex, 257, timeout)
 	var caaVals []string
 	for _, rd := range caaRaw {

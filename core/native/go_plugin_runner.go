@@ -1021,16 +1021,116 @@ type NvtBatchReportGo struct {
 	Findings         []YamlPluginFinding `json:"findings"`
 }
 
+func normalizeHostTokenGo(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = strings.Trim(s, "[]")
+	if idx := strings.IndexByte(s, '%'); idx >= 0 {
+		s = s[:idx]
+	}
+	s = strings.TrimRight(s, ".")
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func parseNormalizedIPGo(raw string) net.IP {
+	cl := normalizeHostTokenGo(raw)
+	if cl == "" {
+		return nil
+	}
+	ip := net.ParseIP(cl)
+	if ip == nil {
+		return nil
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4
+	}
+	return ip
+}
+
+func isPrivateRFC1918OrULAGo(raw string) bool {
+	ip := parseNormalizedIPGo(raw)
+	if ip == nil {
+		return false
+	}
+	return ip.IsPrivate()
+}
+
+func sameCanonicalHostPortGo(a, b string) bool {
+	ha, pa, errA := net.SplitHostPort(strings.TrimSpace(a))
+	hb, pb, errB := net.SplitHostPort(strings.TrimSpace(b))
+	if errA != nil || errB != nil || pa == "" || pa != pb {
+		return false
+	}
+	na := normalizeHostTokenGo(ha)
+	nb := normalizeHostTokenGo(hb)
+	if na == "" || nb == "" {
+		return false
+	}
+	if na == nb {
+		return true
+	}
+	ipa := parseNormalizedIPGo(na)
+	ipb := parseNormalizedIPGo(nb)
+	if ipa != nil && ipb != nil {
+		return ipa.Equal(ipb)
+	}
+	return false
+}
+
+func canonicalOriginKeyGo(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	sch := strings.ToLower(strings.TrimSpace(u.Scheme))
+	host := normalizeHostTokenGo(u.Hostname())
+	if sch == "" || host == "" {
+		return ""
+	}
+	port := u.Port()
+	if (sch == "http" && port == "80") || (sch == "https" && port == "443") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		return sch + "://" + host + ":" + port
+	}
+	return sch + "://" + host
+}
+
 func isCloudMetadataAddrGo(hostStr string) bool {
-	h := strings.ToLower(strings.Trim(strings.TrimSpace(hostStr), "[]"))
-	return h == "169.254.169.254" || h == "100.100.100.200" || h == "fd00:ec2::254" || h == "metadata.google.internal"
+	h := normalizeHostTokenGo(hostStr)
+	if h == "" {
+		return false
+	}
+	if h == "169.254.169.254" || h == "100.100.100.200" || h == "fd00:ec2::254" ||
+		h == "metadata.google.internal" || strings.HasSuffix(h, ".metadata.google.internal") ||
+		h == "metadata.azure.internal" {
+		return true
+	}
+	if ip := parseNormalizedIPGo(h); ip != nil {
+		s := ip.String()
+		if s == "169.254.169.254" || s == "100.100.100.200" || s == "fd00:ec2::254" {
+			return true
+		}
+	}
+	return false
 }
 
 func buildNvtBatchHttpClientGo(req *NvtBatchRequestGo, tDur time.Duration) *http.Client {
+	rawPx := strings.TrimSpace(req.ProxyURL)
+	if rawPx == "" {
+		rawPx = strings.TrimSpace(socketProxyUrlGo)
+	}
+	hasProxy := rawPx != ""
+	proxyHostPort := resolveProxyHostPortGo(rawPx)
 	vh := make(map[string]string, len(req.VHostIPMap))
 	for k, v := range req.VHostIPMap {
-		kl := strings.ToLower(strings.Trim(strings.TrimSpace(k), "[]"))
-		vl := strings.Trim(strings.TrimSpace(v), "[]")
+		kl := normalizeHostTokenGo(k)
+		vl := normalizeHostTokenGo(v)
 		if kl != "" && vl != "" {
 			vh[kl] = vl
 		}
@@ -1043,18 +1143,24 @@ func buildNvtBatchHttpClientGo(req *NvtBatchRequestGo, tDur time.Duration) *http
 		IdleConnTimeout:     6 * time.Second,
 		ForceAttemptHTTP2:   true,
 		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if hasProxy {
+				if proxyHostPort == "" || !sameCanonicalHostPortGo(addr, proxyHostPort) {
+					return nil, errors.New("proxy dial mismatch blocked (fail-closed)")
+				}
+				return dialer.DialContext(ctx, network, addr)
+			}
 			h, p, err := net.SplitHostPort(addr)
 			if err == nil {
 				if isCloudMetadataAddrGo(h) {
 					return nil, errors.New("cloud metadata address blocked")
 				}
-				hl := strings.ToLower(strings.Trim(h, "[]"))
+				hl := normalizeHostTokenGo(h)
 				if ip, ok := vh[hl]; ok {
 					if isCloudMetadataAddrGo(ip) {
 						return nil, errors.New("cloud metadata vhost ip blocked")
 					}
 					addr = net.JoinHostPort(ip, p)
-				} else if net.ParseIP(hl) == nil {
+				} else if parseNormalizedIPGo(hl) == nil {
 					if ips, rErr := net.DefaultResolver.LookupIPAddr(ctx, hl); rErr == nil {
 						for _, ipa := range ips {
 							if isCloudMetadataAddrGo(ipa.IP.String()) {
@@ -1067,7 +1173,7 @@ func buildNvtBatchHttpClientGo(req *NvtBatchRequestGo, tDur time.Duration) *http
 			return dialer.DialContext(ctx, network, addr)
 		},
 	}
-	configureTransportProxyFailClosedGo(tr, req.ProxyURL)
+	configureTransportProxyFailClosedGo(tr, rawPx)
 	return &http.Client{
 		Transport: tr,
 		Timeout:   tDur,

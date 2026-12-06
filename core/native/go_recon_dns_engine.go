@@ -780,10 +780,23 @@ func MatchTakeoverSignatureGo(sub string, cname string, isNxdomain bool, httpBod
 }
 
 func VerifyDanglingCnameTakeoverGo(sub string, cname string, isNxdomain bool, timeoutMs int) *CnameTakeoverHitGo {
+	return VerifyDanglingCnameTakeoverWithProxyGo(sub, cname, isNxdomain, timeoutMs, socketProxyUrlGo)
+}
+
+func VerifyDanglingCnameTakeoverWithProxyGo(
+	sub string,
+	cname string,
+	isNxdomain bool,
+	timeoutMs int,
+	proxyURL string,
+) *CnameTakeoverHitGo {
 	if hit := MatchTakeoverSignatureGo(sub, cname, isNxdomain, ""); hit != nil {
 		return hit
 	}
-	cn := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(cname), "."))
+	if strings.TrimSpace(proxyURL) != "" || strings.TrimSpace(socketProxyUrlGo) != "" {
+		return nil
+	}
+	cn := normalizeHostTokenGo(cname)
 	if cn == "" {
 		return nil
 	}

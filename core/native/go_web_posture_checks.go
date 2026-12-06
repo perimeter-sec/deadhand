@@ -306,7 +306,10 @@ func (e *webPostureBatchEngine) runEnterprisePanelChecksGo(
 			}
 			stDs, _, bDs := e.fetchGo(false, "GET", baseURL+"/api/datasources", nil, nil, 16384)
 			sDs := string(bDs)
-			if stDs == 200 && strings.HasPrefix(strings.TrimSpace(sDs), "[") && strings.Contains(sDs, `"type"`) {
+			if !isPostureSoft200Go(stDs, sDs, cal) &&
+				strings.HasPrefix(strings.TrimSpace(sDs), "[") &&
+				strings.Contains(sDs, `"type"`) &&
+				json.Valid(bDs) {
 				e.addFindingGo(WebPostureFindingGo{
 					Agent:       "SPECTRE-Web",
 					Title:       fmt.Sprintf("[CONFIRMED] Anonymous Grafana Datasource API Access (%s)", netlocLbl),

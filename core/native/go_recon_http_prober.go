@@ -3,12 +3,10 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -82,9 +80,10 @@ type ReconProbedServiceGo struct {
 }
 
 type ReconLiveHostHitGo struct {
-	URL       string `json:"url"`
-	CacheFile string `json:"cache_file,omitempty"`
-	Body      string `json:"body,omitempty"`
+	URL        string `json:"url"`
+	StatusCode int    `json:"status_code"`
+	CacheFile  string `json:"cache_file,omitempty"`
+	Body       string `json:"body,omitempty"`
 }
 
 type ReconDiscoveredDomainGo struct {
@@ -174,6 +173,7 @@ func cleanScopeRuleHostReconGo(rawRule string) string {
 		if hOnly, _, err := net.SplitHostPort(r); err == nil && hOnly != "" {
 			r = hOnly
 		}
+		return normalizeHostTokenGo(r)
 	}
 	return strings.Trim(r, "[]")
 }
@@ -188,7 +188,7 @@ func matchScopeRuleReconGo(hostClean string, parsedIP net.IP, rawRule string) bo
 			return ipNet.Contains(parsedIP)
 		}
 	}
-	if ruleIP := net.ParseIP(r); ruleIP != nil && parsedIP != nil {
+	if ruleIP := parseNormalizedIPGo(r); ruleIP != nil && parsedIP != nil {
 		return ruleIP.Equal(parsedIP)
 	}
 	return hostClean == r || strings.HasSuffix(hostClean, "."+r)
@@ -216,12 +216,43 @@ func isLoopbackExplicitlyAllowedReconGo(inScope []string) bool {
 	return false
 }
 
+func isPrivateExplicitlyAllowedReconGo(inScope []string) bool {
+	privProbes := []net.IP{
+		net.ParseIP("10.0.0.1"),
+		net.ParseIP("172.16.0.1"),
+		net.ParseIP("192.168.0.1"),
+		net.ParseIP("fd00::1"),
+	}
+	for _, raw := range inScope {
+		r := cleanScopeRuleHostReconGo(raw)
+		if r == "" {
+			continue
+		}
+		if isPrivateRFC1918OrULAGo(r) {
+			return true
+		}
+		if strings.Contains(r, "/") {
+			if _, ipNet, err := net.ParseCIDR(r); err == nil {
+				if ipNet.IP != nil && ipNet.IP.IsPrivate() {
+					return true
+				}
+				for _, pp := range privProbes {
+					if pp != nil && ipNet.Contains(pp) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 func isHostInScopeReconGo(hostRaw string, inScope []string, outScope []string) bool {
-	h := strings.ToLower(strings.Trim(strings.TrimSpace(hostRaw), "[]"))
+	h := normalizeHostTokenGo(hostRaw)
 	if h == "" {
 		return false
 	}
-	parsedIP := net.ParseIP(h)
+	parsedIP := parseNormalizedIPGo(h)
 	for _, oos := range outScope {
 		if matchScopeRuleReconGo(h, parsedIP, oos) {
 			return false
@@ -265,20 +296,26 @@ func isUnsafeTargetReconGo(
 	if sch != "http" && sch != "https" {
 		return true
 	}
-	host := strings.ToLower(strings.Trim(pu.Hostname(), "[]"))
+	rawHost := strings.Trim(strings.TrimSpace(pu.Hostname()), "[]")
+	host := normalizeHostTokenGo(rawHost)
 	if host == "" {
+		return true
+	}
+	if isCloudMetadataAddrGo(host) {
+		return true
+	}
+	if strings.HasSuffix(rawHost, ".") &&
+		(isLoopbackHostOrIPGo(host) || isPrivateRFC1918OrULAGo(host) || strings.HasSuffix(host, ".internal")) {
 		return true
 	}
 	if len(inScope) > 0 && !isHostInScopeReconGo(host, inScope, outScope) {
 		return true
 	}
+	parsedIP := parseNormalizedIPGo(host)
 	for _, oos := range outScope {
-		if matchScopeRuleReconGo(host, net.ParseIP(host), oos) {
+		if matchScopeRuleReconGo(host, parsedIP, oos) {
 			return true
 		}
-	}
-	if isCloudMetadataAddrGo(host) {
-		return true
 	}
 	if strings.HasSuffix(host, ".internal") {
 		if len(inScope) == 0 || !isHostInScopeReconGo(host, inScope, outScope) {
@@ -290,8 +327,11 @@ func isUnsafeTargetReconGo(
 			return true
 		}
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() {
+	if parsedIP != nil {
+		if parsedIP.IsMulticast() || parsedIP.IsLinkLocalUnicast() || parsedIP.IsUnspecified() {
+			return true
+		}
+		if parsedIP.IsPrivate() && len(inScope) > 0 && !isPrivateExplicitlyAllowedReconGo(inScope) {
 			return true
 		}
 	} else if !hasProxy {
@@ -304,6 +344,8 @@ func newReconBatchHttpClientGo(
 	vhostRaw map[string]string,
 	rawProxy string,
 	inScope []string,
+	outScope []string,
+	explicitTargetURLs []string,
 	timeoutMs int,
 	defaultMs int,
 ) (*http.Client, bool, bool) {
@@ -312,38 +354,14 @@ func newReconBatchHttpClientGo(
 		tMs = defaultMs
 	}
 	tDur := time.Duration(tMs) * time.Millisecond
-	px := strings.TrimSpace(rawProxy)
-	if px == "" {
-		px = strings.TrimSpace(socketProxyUrlGo)
-	}
-	hasProxy := px != ""
-	var proxyHostPort string
-	if hasProxy {
-		if pu, err := url.Parse(px); err == nil && pu != nil && pu.Host != "" {
-			defP := "1080"
-			switch strings.ToLower(pu.Scheme) {
-			case "http":
-				defP = "80"
-			case "https":
-				defP = "443"
-			}
-			proxyHostPort = strings.ToLower(ensureHostPortGo(pu.Host, defP))
-		}
-	}
-	allowLoopback := isLoopbackExplicitlyAllowedReconGo(inScope)
-	vh := make(map[string]string, len(vhostRaw))
-	for k, v := range vhostRaw {
-		kl := strings.ToLower(strings.Trim(strings.TrimSpace(k), "[]"))
-		vl := strings.Trim(strings.TrimSpace(v), "[]")
-		if kl != "" && vl != "" {
-			vh[kl] = vl
-		}
-	}
 	dialTimeout := tDur
 	if dialTimeout > 4500*time.Millisecond {
 		dialTimeout = 4500 * time.Millisecond
 	}
 	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 10 * time.Second}
+	dialFn, px, hasProxy, allowLoopback, _ := buildScopedSafeDialContextGo(
+		dialer, rawProxy, inScope, outScope, explicitTargetURLs, vhostRaw,
+	)
 	tr := &http.Transport{
 		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
 		ForceAttemptHTTP2:     true,
@@ -352,37 +370,7 @@ func newReconBatchHttpClientGo(
 		IdleConnTimeout:       12 * time.Second,
 		TLSHandshakeTimeout:   dialTimeout,
 		ResponseHeaderTimeout: tDur,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			if hasProxy && proxyHostPort != "" && strings.EqualFold(addr, proxyHostPort) {
-				return dialer.DialContext(ctx, network, addr)
-			}
-			h, p, err := net.SplitHostPort(addr)
-			if err == nil {
-				if isCloudMetadataAddrGo(h) {
-					return nil, errors.New("cloud metadata address blocked")
-				}
-				hl := strings.ToLower(strings.Trim(h, "[]"))
-				if !allowLoopback && isLoopbackHostOrIPGo(hl) {
-					return nil, errors.New("loopback address blocked")
-				}
-				if ip, ok := vh[hl]; ok && ip != "" {
-					if isCloudMetadataAddrGo(ip) || (!allowLoopback && isLoopbackHostOrIPGo(ip)) {
-						return nil, errors.New("unsafe vhost ip blocked")
-					}
-					addr = net.JoinHostPort(ip, p)
-				} else if !hasProxy && net.ParseIP(hl) == nil {
-					if ips, rErr := net.DefaultResolver.LookupIPAddr(ctx, hl); rErr == nil {
-						for _, ipa := range ips {
-							ipS := ipa.IP.String()
-							if isCloudMetadataAddrGo(ipS) || (!allowLoopback && isLoopbackHostOrIPGo(ipS)) {
-								return nil, errors.New("dns rebinding to unsafe address blocked")
-							}
-						}
-					}
-				}
-			}
-			return dialer.DialContext(ctx, network, addr)
-		},
+		DialContext:           dialFn,
 	}
 	configureTransportProxyFailClosedGo(tr, px)
 	cli := &http.Client{
@@ -499,6 +487,51 @@ type reconHostProbeAccGo struct {
 	privLeaks  []ReconPrivateIPLeakGo
 }
 
+func hostHasHttpsCandidateReconGo(host *ReconHttpHostInputGo) bool {
+	if host == nil {
+		return false
+	}
+	for _, c := range host.Candidates {
+		if strings.EqualFold(c.Scheme, "https") {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldStripAuthReconGo(
+	rawURL string,
+	pHost string,
+	vhostMap map[string]string,
+	singleHttpTarget bool,
+) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u == nil {
+		return true
+	}
+	h := normalizeHostTokenGo(u.Hostname())
+	if h == "" {
+		return true
+	}
+	pClean := normalizeHostTokenGo(pHost)
+	if pClean != "" {
+		sameOrWww := h == pClean || h == "www."+pClean || pClean == "www."+h
+		if !sameOrWww {
+			return true
+		}
+	}
+	if strings.EqualFold(u.Scheme, "http") {
+		mappedIP := ""
+		if vhostMap != nil {
+			mappedIP = vhostMap[h]
+		}
+		if !isLoopbackHostOrIPGo(h) && !isLoopbackHostOrIPGo(mappedIP) && !singleHttpTarget {
+			return true
+		}
+	}
+	return false
+}
+
 func probeSingleCandidateReconGo(
 	cli *http.Client,
 	req *ReconHttpBatchReqGo,
@@ -518,10 +551,12 @@ func probeSingleCandidateReconGo(
 	if err != nil || baseU == nil || baseU.Hostname() == "" {
 		return 0, ""
 	}
-	origHost := strings.ToLower(strings.Trim(baseU.Hostname(), "[]"))
-	initOrig := strings.ToLower(baseU.Scheme + "://" + baseU.Host)
+	origHost := normalizeHostTokenGo(baseU.Hostname())
+	initOrig := canonicalOriginKeyGo(baseU)
+	singleHttpTarget := len(req.Hosts) == 1 && !hostHasHttpsCandidateReconGo(host)
+	initStripAuth := shouldStripAuthReconGo(cand.URL, pHost, req.VHostIPMap, singleHttpTarget)
 
-	status, respHdr, bodyBytes, err := doSingleHttpGetReconGo(cli, cand.URL, req.CustomHeaders, false, 655360)
+	status, respHdr, bodyBytes, err := doSingleHttpGetReconGo(cli, cand.URL, req.CustomHeaders, initStripAuth, 655360)
 	if err != nil || status <= 0 {
 		return 0, ""
 	}
@@ -534,7 +569,7 @@ func probeSingleCandidateReconGo(
 			if locRef, lErr := url.Parse(loc); lErr == nil {
 				locFullU := baseU.ResolveReference(locRef)
 				locFull := locFullU.String()
-				locHost := strings.ToLower(strings.Trim(locFullU.Hostname(), "[]"))
+				locHost := normalizeHostTokenGo(locFullU.Hostname())
 				if isURLInScopeReconGo(locFull, req.InScopeHosts, req.OutOfScope) {
 					if locHost != "" && locHost != origHost {
 						acc.redirDoms = append(acc.redirDoms, ReconDiscoveredDomainGo{
@@ -557,9 +592,11 @@ func probeSingleCandidateReconGo(
 							if pErr != nil || curU == nil {
 								break
 							}
-							curOrig := strings.ToLower(curU.Scheme + "://" + curU.Host)
+							curOrig := canonicalOriginKeyGo(curU)
+							hopStripAuth := curOrig != initOrig ||
+								shouldStripAuthReconGo(curURL, pHost, req.VHostIPMap, singleHttpTarget)
 							scH, hdrH, bH, hErr := doSingleHttpGetReconGo(
-								cli, curURL, req.CustomHeaders, curOrig != initOrig, 655360,
+								cli, curURL, req.CustomHeaders, hopStripAuth, 655360,
 							)
 							if hErr != nil || scH <= 0 {
 								break
@@ -569,12 +606,39 @@ func probeSingleCandidateReconGo(
 								nxtLoc := strings.TrimSpace(hdrH.Get("Location"))
 								if nxtLoc != "" {
 									if nxtRef, nErr := url.Parse(nxtLoc); nErr == nil {
-										curURL = curU.ResolveReference(nxtRef).String()
+										nxtFullU := curU.ResolveReference(nxtRef)
+										nxtFull := nxtFullU.String()
+										nxtHost := normalizeHostTokenGo(nxtFullU.Hostname())
+										inScopeNxt := isURLInScopeReconGo(nxtFull, req.InScopeHosts, req.OutOfScope)
+										if inScopeNxt && nxtHost != "" && nxtHost != origHost {
+											acc.redirDoms = append(acc.redirDoms, ReconDiscoveredDomainGo{
+												Domain: nxtHost, Source: "http_redirect",
+											})
+										}
+										nxtSameOrWww := nxtHost == origHost || nxtHost == "www."+origHost || origHost == "www."+nxtHost
+										if !inScopeNxt || !nxtSameOrWww ||
+											isUnsafeTargetReconGo(nxtFull, req.InScopeHosts, req.OutOfScope, allowLoopback, hasProxy) {
+											finalURLStr = nxtFull
+											if !inScopeNxt {
+												hk := nxtHost
+												if hk == "" {
+													hk = truncateValidUTF8Go(nxtFull, 60)
+												}
+												acc.extRedirs = append(acc.extRedirs, ReconExternalRedirectGo{
+													URL:        cand.URL,
+													Target:     truncateValidUTF8Go(nxtFull, 180),
+													HostKey:    hk,
+													StatusCode: scH,
+												})
+											}
+											break
+										}
+										curURL = nxtFull
 										continue
 									}
 								}
 							}
-							finalH := strings.ToLower(strings.Trim(curU.Hostname(), "[]"))
+							finalH := normalizeHostTokenGo(curU.Hostname())
 							if finalH == origHost || finalH == locHost {
 								fStatus, fHdr, fBody = scH, hdrH, bH
 								followedOK = true
@@ -876,7 +940,7 @@ func probeSingleCandidateReconGo(
 	cachePath := ""
 	liveBody := ""
 	if !isStubOrRedir && len(bodyBytes) > 0 {
-		if strings.TrimSpace(req.JsCacheDir) != "" {
+		if status == 200 && strings.TrimSpace(req.JsCacheDir) != "" {
 			cName := "u_" + sha256Hex20ReconGo(cand.URL) + ".cache"
 			cachePath = writeCacheFileSafeReconGo(req.JsCacheDir, cName, bodyBytes)
 			trimmedU := strings.TrimRight(cand.URL, "/")
@@ -923,10 +987,16 @@ func RunReconHttpProbeBatchGo(req *ReconHttpBatchReqGo) (*ReconHttpBatchReportGo
 	if conc < 1 || conc > 32 {
 		conc = 16
 	}
+	var explicitCandURLs []string
+	for idx := range req.Hosts {
+		for cIdx := range req.Hosts[idx].Candidates {
+			explicitCandURLs = append(explicitCandURLs, req.Hosts[idx].Candidates[cIdx].URL)
+		}
+	}
 	cli, allowLoopback, hasProxy := newReconBatchHttpClientGo(
-		req.VHostIPMap, req.ProxyURL, req.InScopeHosts, req.TimeoutMs, 4500,
+		req.VHostIPMap, req.ProxyURL, req.InScopeHosts, req.OutOfScope, explicitCandURLs, req.TimeoutMs, 4500,
 	)
-	pHost := strings.ToLower(strings.Trim(strings.TrimSpace(req.PrimaryHost), "[]"))
+	pHost := normalizeHostTokenGo(req.PrimaryHost)
 	cloneCounts := make(map[string]int, len(req.CloneCounts)+32)
 	for k, v := range req.CloneCounts {
 		cloneCounts[k] = v
@@ -967,7 +1037,7 @@ func RunReconHttpProbeBatchGo(req *ReconHttpBatchReqGo) (*ReconHttpBatchReportGo
 					if len(acc.services) > 0 {
 						cPath = acc.services[len(acc.services)-1].CacheFile
 					}
-					hit := ReconLiveHostHitGo{URL: cand.URL, CacheFile: cPath}
+					hit := ReconLiveHostHitGo{URL: cand.URL, StatusCode: st, CacheFile: cPath}
 					if cPath == "" {
 						hit.Body = htmlBody
 					}
@@ -1049,7 +1119,7 @@ func fetchSingleJsBundleReconGo(
 	if err != nil || initU == nil {
 		return nil
 	}
-	initOrig := strings.ToLower(initU.Scheme + "://" + initU.Host)
+	initOrig := canonicalOriginKeyGo(initU)
 
 	var finalStatus int
 	var finalHdr http.Header
@@ -1062,9 +1132,19 @@ func fetchSingleJsBundleReconGo(
 		if pErr != nil || curU == nil {
 			return nil
 		}
-		curOrig := strings.ToLower(curU.Scheme + "://" + curU.Host)
+		curOrig := canonicalOriginKeyGo(curU)
+		curHost := normalizeHostTokenGo(curU.Hostname())
+		mappedIP := ""
+		if req.VHostIPMap != nil {
+			mappedIP = req.VHostIPMap[curHost]
+		}
+		stripAuth := (hop > 0 && curOrig != initOrig) ||
+			(strings.EqualFold(curU.Scheme, "http") &&
+				!isLoopbackHostOrIPGo(curHost) &&
+				!isLoopbackHostOrIPGo(mappedIP) &&
+				len(req.InScopeHosts) > 1)
 		sc, hdr, body, hErr := doSingleHttpGetReconGo(
-			cli, curURL, req.CustomHeaders, hop > 0 && curOrig != initOrig, 1800000,
+			cli, curURL, req.CustomHeaders, stripAuth, 1800000,
 		)
 		if hErr != nil || sc <= 0 {
 			return nil
@@ -1078,7 +1158,12 @@ func fetchSingleJsBundleReconGo(
 			if lErr != nil {
 				return nil
 			}
-			curURL = curU.ResolveReference(locRef).String()
+			nxtURL := curU.ResolveReference(locRef).String()
+			if !isURLInScopeReconGo(nxtURL, req.InScopeHosts, req.OutOfScope) ||
+				isUnsafeTargetReconGo(nxtURL, req.InScopeHosts, req.OutOfScope, allowLoopback, hasProxy) {
+				return nil
+			}
+			curURL = nxtURL
 			continue
 		}
 		finalStatus, finalHdr, rawBytes = sc, hdr, body
@@ -1126,7 +1211,7 @@ func RunReconJsFetchBatchGo(req *ReconJsFetchBatchReqGo) (*ReconJsFetchBatchRepo
 		conc = 10
 	}
 	cli, allowLoopback, hasProxy := newReconBatchHttpClientGo(
-		req.VHostIPMap, req.ProxyURL, req.InScopeHosts, req.TimeoutMs, 7500,
+		req.VHostIPMap, req.ProxyURL, req.InScopeHosts, req.OutOfScope, req.URLs, req.TimeoutMs, 7500,
 	)
 	urls := req.URLs
 	if len(urls) > 40 {

@@ -2232,15 +2232,48 @@ fn has_toctou_check(raw_ln: &str) -> bool {
                     continue;
                 }
                 for p in 0..=(sb.len() - tb.len()) {
-                    if &sb[p..p + tb.len()] == tb {
+                    if sb[p..p + tb.len()].eq_ignore_ascii_case(tb) {
                         let l_ok = p == 0 || !is_word_byte(sb[p - 1]);
                         let r_ok = p + tb.len() == sb.len() || !is_word_byte(sb[p + tb.len()]);
                         if l_ok && r_ok {
                             let mut k = p + tb.len();
-                            while k < sb.len() && sb[k].is_ascii_whitespace() {
+                            while k < sb.len() && (sb[k].is_ascii_whitespace() || sb[k] == b')') {
                                 k += 1;
                             }
                             if k < sb.len() && (sb[k] == b'>' || sb[k] == b'<') {
+                                return true;
+                            }
+                            let mut m = p;
+                            loop {
+                                while m > 0 && sb[m - 1].is_ascii_whitespace() {
+                                    m -= 1;
+                                }
+                                if m > 0 && sb[m - 1] == b'.' {
+                                    m -= 1;
+                                } else if m >= 2 && &sb[m - 2..m] == b"->" {
+                                    m -= 2;
+                                } else {
+                                    break;
+                                }
+                                while m > 0 && sb[m - 1].is_ascii_whitespace() {
+                                    m -= 1;
+                                }
+                                let id_end = m;
+                                while m > 0 && (is_word_byte(sb[m - 1]) || sb[m - 1] == b'$') {
+                                    m -= 1;
+                                }
+                                if m == id_end {
+                                    break;
+                                }
+                            }
+                            while m > 0 && (sb[m - 1].is_ascii_whitespace() || sb[m - 1] == b'(') {
+                                m -= 1;
+                            }
+                            if (m > 0 && (sb[m - 1] == b'<' || sb[m - 1] == b'>'))
+                                || (m >= 2
+                                    && sb[m - 1] == b'='
+                                    && (sb[m - 2] == b'<' || sb[m - 2] == b'>'))
+                            {
                                 return true;
                             }
                         }
@@ -2262,7 +2295,7 @@ fn has_toctou_mutate(win: &str) -> bool {
         let tb = tok.as_bytes();
         if lb.len() >= tb.len() {
             for i in 0..=(lb.len() - tb.len()) {
-                if &lb[i..i + tb.len()] == tb {
+                if lb[i..i + tb.len()].eq_ignore_ascii_case(tb) {
                     let l_ok = i == 0 || !is_word_byte(lb[i - 1]);
                     let r_ok = i + tb.len() == lb.len() || !is_word_byte(lb[i + tb.len()]);
                     if l_ok && r_ok {
@@ -2272,6 +2305,38 @@ fn has_toctou_mutate(win: &str) -> bool {
                         }
                         if k + 2 <= lb.len() && &lb[k..k + 2] == b"-=" {
                             return true;
+                        }
+                        if k < lb.len()
+                            && lb[k] == b'='
+                            && (k + 1 >= lb.len() || lb[k + 1] != b'=')
+                        {
+                            let mut rhs_end = k + 1;
+                            while rhs_end < lb.len() && lb[rhs_end] != b'\n' && lb[rhs_end] != b';'
+                            {
+                                rhs_end += 1;
+                            }
+                            let rhs = &lb[k + 1..rhs_end];
+                            if rhs.len() >= tb.len() {
+                                for r in 0..=(rhs.len() - tb.len()) {
+                                    if rhs[r..r + tb.len()].eq_ignore_ascii_case(tb) {
+                                        let rl_ok = r == 0 || !is_word_byte(rhs[r - 1]);
+                                        let rr_ok = r + tb.len() == rhs.len()
+                                            || !is_word_byte(rhs[r + tb.len()]);
+                                        if rl_ok && rr_ok {
+                                            let mut s = r + tb.len();
+                                            while s < rhs.len() && rhs[s].is_ascii_whitespace() {
+                                                s += 1;
+                                            }
+                                            if s < rhs.len()
+                                                && rhs[s] == b'-'
+                                                && (s + 1 >= rhs.len() || rhs[s + 1] != b'>')
+                                            {
+                                                return true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2918,19 +2983,87 @@ fn is_static_first_arg_call(line: &str, open_paren: usize, allow_comma_tail: boo
     false
 }
 
-fn is_parameterized_sql_line(unq: &str, line: &str) -> bool {
+fn is_parameterized_sql_call_at(line: &str, open_p: usize) -> bool {
+    let b = line.as_bytes();
+    let mut k = open_p + 1;
+    while k < b.len() && b[k].is_ascii_whitespace() {
+        k += 1;
+    }
+    if k >= b.len() || !matches!(b[k], b'\'' | b'"' | b'`') {
+        return false;
+    }
+    let q = b[k];
+    k += 1;
+    let lit_start = k;
+    let mut has_unsafe_interp = false;
+    let mut close_q: Option<usize> = None;
+    while k < b.len() {
+        if b[k] == b'\\' && k + 1 < b.len() {
+            k += 2;
+            continue;
+        }
+        if b[k] == q {
+            close_q = Some(k);
+            break;
+        }
+        if q == b'`' && b[k] == b'$' && k + 1 < b.len() && b[k + 1] == b'{' {
+            has_unsafe_interp = true;
+        } else if q == b'"'
+            && ((b[k] == b'$'
+                && k + 1 < b.len()
+                && (b[k + 1].is_ascii_alphabetic() || b[k + 1] == b'_' || b[k + 1] == b'{'))
+                || (b[k] == b'{' && k + 1 < b.len() && b[k + 1] == b'$'))
+        {
+            has_unsafe_interp = true;
+        }
+        k += 1;
+    }
+    let Some(end_q) = close_q else {
+        return false;
+    };
+    if has_unsafe_interp {
+        return false;
+    }
+    let lit = line.get(lit_start..end_q).unwrap_or("");
+    let lb = lit.as_bytes();
+    let has_placeholder = contains_ci(lit, "%s")
+        || lb.contains(&b'?')
+        || lb.windows(2).any(|w| w[0] == b'$' && w[1].is_ascii_digit());
+    if !has_placeholder {
+        return false;
+    }
+    let mut m = end_q + 1;
+    while m < b.len() && b[m].is_ascii_whitespace() {
+        m += 1;
+    }
+    m < b.len() && b[m] == b','
+}
+
+fn match_baseline_cwe89(unq: &str, line: &str) -> bool {
     if contains_ci(unq, "preparedstatement")
         || contains_ci(unq, "->prepare(")
         || contains_ci(unq, "parameters.addwithvalue")
         || contains_ci(unq, "sqlparameter")
     {
-        return true;
+        return false;
     }
-    for fn_w in ["execute", "query"] {
-        if let Some(open_p) = find_word_call_open_paren(unq, 0, fn_w, false) {
+    for fn_w in ["execute", "query", "raw"] {
+        let mut from = 0usize;
+        while let Some(open_p) = find_word_call_open_paren(unq, from, fn_w, false) {
+            from = open_p + 1;
+            if is_parameterized_sql_call_at(line, open_p) {
+                continue;
+            }
             let b = line.as_bytes();
             let mut k = open_p + 1;
             while k < b.len() && b[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            let mut is_prefixed_interp = false;
+            while k < b.len() && matches!(b[k], b'f' | b'F' | b'r' | b'R' | b'$' | b'@') {
+                if matches!(b[k], b'f' | b'F' | b'$') {
+                    is_prefixed_interp = true;
+                }
                 k += 1;
             }
             if k >= b.len() || !matches!(b[k], b'\'' | b'"' | b'`') {
@@ -2939,68 +3072,6 @@ fn is_parameterized_sql_line(unq: &str, line: &str) -> bool {
             let q = b[k];
             k += 1;
             let lit_start = k;
-            let mut has_brace_or_plus = false;
-            let mut close_q: Option<usize> = None;
-            while k < b.len() {
-                if b[k] == b'\\' && k + 1 < b.len() {
-                    k += 2;
-                    continue;
-                }
-                if b[k] == q {
-                    close_q = Some(k);
-                    break;
-                }
-                if matches!(b[k], b'{' | b'}') {
-                    has_brace_or_plus = true;
-                }
-                k += 1;
-            }
-            let Some(end_q) = close_q else {
-                continue;
-            };
-            if has_brace_or_plus {
-                continue;
-            }
-            let lit = line.get(lit_start..end_q).unwrap_or("");
-            let lb = lit.as_bytes();
-            let has_placeholder = contains_ci(lit, "%s")
-                || lb.contains(&b'?')
-                || lb.windows(2).any(|w| w[0] == b'$' && w[1].is_ascii_digit());
-            if !has_placeholder {
-                continue;
-            }
-            let mut m = end_q + 1;
-            while m < b.len() && b[m].is_ascii_whitespace() {
-                m += 1;
-            }
-            if m < b.len() && b[m] == b',' {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn match_baseline_cwe89(unq: &str, line: &str) -> bool {
-    if is_parameterized_sql_line(unq, line) {
-        return false;
-    }
-    for fn_w in ["execute", "query", "raw"] {
-        let mut from = 0usize;
-        while let Some(open_p) = find_word_call_open_paren(unq, from, fn_w, false) {
-            from = open_p + 1;
-            let b = line.as_bytes();
-            let mut k = open_p + 1;
-            while k < b.len() && b[k].is_ascii_whitespace() {
-                k += 1;
-            }
-            if k < b.len() && matches!(b[k], b'f' | b'F') {
-                k += 1;
-            }
-            if k >= b.len() || !matches!(b[k], b'\'' | b'"' | b'`') {
-                continue;
-            }
-            k += 1;
             while k < b.len() && b[k].is_ascii_whitespace() {
                 k += 1;
             }
@@ -3018,15 +3089,54 @@ fn match_baseline_cwe89(unq: &str, line: &str) -> bool {
             ) {
                 continue;
             }
+            let mut scan = lit_start;
+            let mut close_q: Option<usize> = None;
+            while scan < b.len() {
+                if b[scan] == b'\\' && scan + 1 < b.len() {
+                    scan += 2;
+                    continue;
+                }
+                if b[scan] == q {
+                    close_q = Some(scan);
+                    break;
+                }
+                scan += 1;
+            }
             let tail = line.get(kw_end..).unwrap_or("");
-            let tb = tail.as_bytes();
-            let has_interp = tb.contains(&b'{')
-                || tb.contains(&b'+')
-                || contains_ci(tail, "%s")
-                || tb
+            let lit_slice = match close_q {
+                Some(eq) if eq >= kw_end => line.get(kw_end..eq).unwrap_or(""),
+                _ => tail,
+            };
+            let lit_b = lit_slice.as_bytes();
+            let after_q_raw = match close_q {
+                Some(eq) => line.get(eq + 1..).unwrap_or(""),
+                None => "",
+            };
+            let after_q = after_q_raw.split(';').next().unwrap_or("");
+            let after_b = after_q.as_bytes();
+            let has_format_call = contains_ci(after_q, ".format(");
+            let brace_is_interp = if is_prefixed_interp || has_format_call {
+                lit_b.contains(&b'{')
+            } else if q == b'`' {
+                lit_b.windows(2).any(|w| w == b"${")
+            } else if q == b'"' {
+                lit_b.windows(2).any(|w| {
+                    (w[0] == b'$' && (w[1].is_ascii_alphabetic() || w[1] == b'_' || w[1] == b'{'))
+                        || (w[0] == b'{' && w[1] == b'$')
+                })
+            } else {
+                false
+            };
+            let has_php_var = (q == b'"'
+                && lit_b
+                    .windows(2)
+                    .any(|w| w[0] == b'$' && (w[1].is_ascii_alphabetic() || w[1] == b'_')))
+                || after_b
                     .windows(2)
                     .any(|w| w[0] == b'$' && (w[1].is_ascii_alphabetic() || w[1] == b'_'));
-            if has_interp {
+            let has_concat_or_pct = after_b.contains(&b'+')
+                || (contains_ci(lit_slice, "%s") && after_b.contains(&b'%'));
+            if brace_is_interp || has_php_var || has_concat_or_pct {
                 return true;
             }
         }
@@ -3038,14 +3148,19 @@ fn match_baseline_cwe78(unq: &str, line: &str) -> bool {
     if contains_ci(unq, "shlex.quote(") {
         return false;
     }
-    if let Some(op) = find_word_call_open_paren(unq, 0, "os.system", false) {
+    let mut os_from = 0usize;
+    while let Some(op) = find_word_call_open_paren(unq, os_from, "os.system", false) {
+        os_from = op + 1;
         if !is_static_first_arg_call(line, op, false) {
             return true;
         }
     }
     for sub_fn in ["subprocess.popen", "subprocess.call", "subprocess.run"] {
-        if let Some(op) = find_word_call_open_paren(unq, 0, sub_fn, false) {
-            let tail = unq.get(op..).unwrap_or("");
+        let mut sub_from = 0usize;
+        while let Some(op) = find_word_call_open_paren(unq, sub_from, sub_fn, false) {
+            sub_from = op + 1;
+            let tail_all = unq.get(op..).unwrap_or("");
+            let tail = tail_all.split(';').next().unwrap_or("");
             let tb = tail.as_bytes();
             let mut i = 0usize;
             let mut has_shell_true = false;
@@ -3077,18 +3192,28 @@ fn match_baseline_cwe78(unq: &str, line: &str) -> bool {
             }
         }
     }
-    if let Some(op) = find_word_call_open_paren(unq, 0, "exec", true) {
+    let mut exec_from = 0usize;
+    while let Some(op) = find_word_call_open_paren(unq, exec_from, "exec", true) {
+        exec_from = op + 1;
         if !is_static_first_arg_call(line, op, false) {
             return true;
         }
     }
-    if let Some(op) = find_word_call_open_paren(unq, 0, "shell_exec", false) {
+    let mut sh_from = 0usize;
+    while let Some(op) = find_word_call_open_paren(unq, sh_from, "shell_exec", false) {
+        sh_from = op + 1;
         if !is_static_first_arg_call(line, op, false) {
             return true;
         }
     }
-    if contains_ci(unq, "child_process.exec") {
-        return true;
+    for cp_fn in ["child_process.exec", "child_process.execsync"] {
+        let mut cp_from = 0usize;
+        while let Some(op) = find_word_call_open_paren(unq, cp_from, cp_fn, false) {
+            cp_from = op + 1;
+            if !is_static_first_arg_call(line, op, false) {
+                return true;
+            }
+        }
     }
     false
 }
@@ -3106,7 +3231,9 @@ fn match_baseline_cwe502(unq: &str, line: &str) -> bool {
             }
         }
     }
-    if let Some(op) = find_word_call_open_paren(unq, 0, "yaml.load", false) {
+    let mut yl_from = 0usize;
+    while let Some(op) = find_word_call_open_paren(unq, yl_from, "yaml.load", false) {
+        yl_from = op + 1;
         let rest = unq.get(op + 1..).unwrap_or("");
         if let Some(close_rel) = rest.find(')') {
             let inside = rest.get(..close_rel).unwrap_or("");
@@ -3118,7 +3245,9 @@ fn match_baseline_cwe502(unq: &str, line: &str) -> bool {
     if find_word_call_open_paren(unq, 0, "unserialize", false).is_some() {
         return true;
     }
-    if let Some(op) = find_word_call_open_paren(unq, 0, "eval", true) {
+    let mut ev_from = 0usize;
+    while let Some(op) = find_word_call_open_paren(unq, ev_from, "eval", true) {
+        ev_from = op + 1;
         if !is_static_first_arg_call(line, op, false) {
             return true;
         }
@@ -3274,15 +3403,24 @@ fn match_baseline_cwe22(unq: &str) -> bool {
 
 fn match_baseline_cwe1336(unq: &str, line: &str) -> bool {
     if contains_word_ci(unq, "render_template_string") {
-        if let Some(op) = find_word_call_open_paren(unq, 0, "render_template_string", false) {
+        let mut rts_from = 0usize;
+        let mut saw_call = false;
+        while let Some(op) =
+            find_word_call_open_paren(unq, rts_from, "render_template_string", false)
+        {
+            saw_call = true;
+            rts_from = op + 1;
             if !is_static_first_arg_call(line, op, false) {
                 return true;
             }
-        } else {
+        }
+        if !saw_call {
             return true;
         }
     }
-    if let Some(op) = find_word_call_open_paren(unq, 0, "template", false) {
+    let mut tpl_from = 0usize;
+    while let Some(op) = find_word_call_open_paren(unq, tpl_from, "template", false) {
+        tpl_from = op + 1;
         let after = unq.get(op + 1..).unwrap_or("").trim_start();
         let ab = after.as_bytes();
         if ab.get(..8).map(|s| s.eq_ignore_ascii_case(b"request.")).unwrap_or(false)
@@ -3299,13 +3437,17 @@ fn match_baseline_cwe328(unq: &str, line: &str) -> bool {
         return false;
     }
     for hf in ["hashlib.md5", "hashlib.sha1"] {
-        if let Some(op) = find_word_call_open_paren(unq, 0, hf, false) {
+        let mut hf_from = 0usize;
+        while let Some(op) = find_word_call_open_paren(unq, hf_from, hf, false) {
+            hf_from = op + 1;
             if !is_static_first_arg_call(line, op, false) {
                 return true;
             }
         }
     }
-    if let Some(op) = find_word_call_open_paren(unq, 0, "md5", false) {
+    let mut md5_from = 0usize;
+    while let Some(op) = find_word_call_open_paren(unq, md5_from, "md5", false) {
+        md5_from = op + 1;
         let after = unq.get(op + 1..).unwrap_or("").trim_start();
         let ab = after.as_bytes();
         for sg in [b"$_post".as_slice(), b"$_get".as_slice(), b"$_request".as_slice()] {
@@ -3314,7 +3456,9 @@ fn match_baseline_cwe328(unq: &str, line: &str) -> bool {
             }
         }
     }
-    if let Some(op) = find_word_call_open_paren(unq, 0, "sha1", false) {
+    let mut sha1_from = 0usize;
+    while let Some(op) = find_word_call_open_paren(unq, sha1_from, "sha1", false) {
+        sha1_from = op + 1;
         let after = unq.get(op + 1..).unwrap_or("").trim_start();
         if after.starts_with("$_") {
             return true;
@@ -3393,8 +3537,11 @@ fn match_baseline_cwe79(unq: &str, line: &str) -> bool {
     if contains_word_ci(unq, "dangerouslysetinnerhtml") {
         return true;
     }
-    if let Some(op) = find_word_call_open_paren(unq, 0, "document.write", false) {
-        let arg_tail = line.get(op + 1..).unwrap_or("");
+    let mut dw_from = 0usize;
+    while let Some(op) = find_word_call_open_paren(unq, dw_from, "document.write", false) {
+        dw_from = op + 1;
+        let arg_tail_all = line.get(op + 1..).unwrap_or("");
+        let arg_tail = arg_tail_all.split(';').next().unwrap_or("");
         if !is_static_dom_literal_rhs(arg_tail) {
             return true;
         }
@@ -3546,7 +3693,9 @@ fn match_baseline_cwe611(unq: &str, line: &str, file_has_defusedxml: bool) -> bo
     if contains_word_ci(unq, "libxml_noent") {
         return true;
     }
-    if let Some(op) = find_word_call_open_paren(unq, 0, "setfeature", false) {
+    let mut sf_from = 0usize;
+    while let Some(op) = find_word_call_open_paren(unq, sf_from, "setfeature", false) {
+        sf_from = op + 1;
         let call_tail = line.get(op + 1..).unwrap_or("");
         if let Some(close_p) = call_tail.find(')') {
             let inside = call_tail.get(..close_p).unwrap_or("");

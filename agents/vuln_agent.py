@@ -126,6 +126,7 @@ class VulnAssessmentSuperAgent:
         self.admin_headers = self._parse_auth_header(admin_auth)
         self.role_a_headers = self._parse_auth_header(primary_auth)
         self.role_b_headers = self._parse_auth_header(secondary_auth)
+        self.http_engine.extra_auth_headers = dict(self.role_a_headers)
         self.admin_login_spec = dict(admin_login) if isinstance(admin_login, dict) else None
         self.role_a_login_spec = dict(role_a_login) if isinstance(role_a_login, dict) else None
         self.role_b_login_spec = dict(role_b_login) if isinstance(role_b_login, dict) else None
@@ -226,12 +227,21 @@ class VulnAssessmentSuperAgent:
             http_services,
             key=lambda s: (1 if (urllib.parse.urlparse(str(s.get("url") or "")).hostname or "").lower().startswith("www.") else 0),
         )
-        ctx_cors = build_engine_posture_transport_ctx(self.db, self.http_engine, project_id)
+        ctx_cors = build_engine_posture_transport_ctx(
+            self.db, self.http_engine, project_id, extra_auth_headers=self.role_a_headers
+        )
+        existing_cors_conf = {str(x).rstrip("/").lower() for x in (ctx_cors.get("existing_confirmed") or []) if x}
         vh_cors = ctx_cors.get("vhost_ip_map") or {}
         px_cors = bool(ctx_cors.get("proxy_url"))
         cors_candidates: list[str] = []
+        seen_cors_urls: set[str] = set()
         for svc in ordered_svcs:
-            url = svc["url"]
+            url = str(svc.get("url") or "").strip().rstrip("/")
+            if not url:
+                continue
+            url_key = url.split("?", 1)[0].lower()
+            if url_key in seen_cors_urls or url_key in existing_cors_conf:
+                continue
             scode = int(svc.get("status_code") or 0)
             if scode in (301, 302, 303, 307, 308):
                 continue
@@ -247,6 +257,7 @@ class VulnAssessmentSuperAgent:
             cors_tpl = (str(svc.get("server") or ""), raw_title_c or f"api:{host_only}", int(svc.get("content_length") or 0) // 2048)
             if cors_tpl not in seen_cors_templates and host_only not in cors_dead_hosts and not self.http_engine.is_host_dead(url):
                 seen_cors_templates.add(cors_tpl)
+                seen_cors_urls.add(url_key)
                 cors_candidates.append(url)
 
         handled_cors_go = False
@@ -573,7 +584,8 @@ class VulnAssessmentSuperAgent:
                         confidence=QoD.STATIC_SAST,
                     )
                     hits += 1
-                base_hits = fast_rust_sast_polyglot("BASELINE_SINKS", fpath.name, raw_src)
+                rel_fname = str(fpath.relative_to(root)).replace("\\", "/")
+                base_hits = fast_rust_sast_polyglot("BASELINE_SINKS", rel_fname, raw_src)
                 for bh in (base_hits if isinstance(base_hits, list) else []):
                     b_ln = int(bh.get("lineno") or 0)
                     r_title = str(bh.get("title") or "")
@@ -942,7 +954,10 @@ class VulnAssessmentSuperAgent:
             if not merged_targets:
                 handled_combined = True
             else:
-                ctx_comb = build_engine_posture_transport_ctx(self.db, self.http_engine, project_id)
+                self.http_engine.extra_auth_headers = dict(self.role_a_headers or {})
+                ctx_comb = build_engine_posture_transport_ctx(
+                    self.db, self.http_engine, project_id, extra_auth_headers=self.role_a_headers
+                )
                 rep_comb = fast_go_run_web_posture_batch(
                     {
                         **ctx_comb,
@@ -959,6 +974,7 @@ class VulnAssessmentSuperAgent:
                     handled_combined = True
 
         if not handled_combined:
+            self.http_engine.extra_auth_headers = dict(self.role_a_headers or {})
             run_cms_and_enterprise_nvts(self.db, self.http_engine, project_id, svcs_cur, log_fn)
             audit_ai_llm_web_surface(self.db, self.http_engine, project_id, svcs_cur, log_fn)
         run_declarative_nvt_catalog(self.db, self.http_engine, project_id, svcs_cur, log_fn)
@@ -997,7 +1013,14 @@ class VulnAssessmentSuperAgent:
             return
         sg_cur = ScopeGuard(str(proj.get("in_scope", "")), str(proj.get("out_of_scope", "")))
         self.http_engine.scope = sg_cur
+        self.http_engine.extra_auth_headers = dict(self.role_a_headers or {})
         self.http_engine.reset()
+        from agents.recon_agent import register_virtual_host_ip
+        for d_row in bundle.get("domains", []):
+            d_host = str(d_row.get("domain") or "").strip().lower()
+            d_ip = str(d_row.get("ip") or "").split(",")[0].strip()
+            if d_host and d_ip and not d_row.get("cdn_waf"):
+                register_virtual_host_ip(d_host, d_ip)
         from core.models import get_scan_profile
         stored_prof = str(proj.get("scan_profile") or "").strip().lower()
         fallback_prof = "deep_web_dast" if (active_dast and not socket_audit) else ("external_easm" if active_dast else "credentialed_compliance")

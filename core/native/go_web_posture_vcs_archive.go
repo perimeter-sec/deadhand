@@ -17,11 +17,41 @@ var (
 	reVcsReflogRowGo = regexp.MustCompile(`\s([0-9a-f]{40})\s+([^\r\n<]+<[^>]+>)`)
 )
 
+func isHtmlLikeVcsBodyGo(contentType string, body string) bool {
+	ctLow := strings.ToLower(contentType)
+	if strings.Contains(ctLow, "html") {
+		return true
+	}
+	head := body
+	if len(head) > 2048 {
+		head = head[:2048]
+	}
+	low := strings.ToLower(strings.TrimSpace(head))
+	return strings.HasPrefix(low, "<!doctype") ||
+		strings.HasPrefix(low, "<html") ||
+		strings.Contains(low, "<html") ||
+		strings.Contains(low, "<head") ||
+		strings.Contains(low, "<body")
+}
+
 func (e *webPostureBatchEngine) auditVcsMetadataGo(baseURL string) {
+	var vcsCal *postureCalProfileGo
+	getCal := func() postureCalProfileGo {
+		if vcsCal == nil {
+			c, _ := e.calibrateDualPathGo(baseURL, "/.git/spectre-nonexistent-99182", "/.git/spectre-nonexistent-44129")
+			vcsCal = &c
+		}
+		return *vcsCal
+	}
+
 	cfgURL := baseURL + "/.git/config"
-	stCfg, _, bCfg := e.fetchGo(false, "GET", cfgURL, nil, nil, 16384)
+	stCfg, hdrCfg, bCfg := e.fetchGo(false, "GET", cfgURL, nil, nil, 16384)
 	sCfg := string(bCfg)
-	if stCfg == 200 && strings.Contains(sCfg, "[core]") && strings.Contains(sCfg, "repositoryformatversion") {
+	if stCfg == 200 &&
+		!isHtmlLikeVcsBodyGo(hdrCfg.Get("Content-Type"), sCfg) &&
+		strings.Contains(sCfg, "[core]") &&
+		strings.Contains(sCfg, "repositoryformatversion") &&
+		!isPostureSoft200Go(stCfg, sCfg, getCal()) {
 		var remotes, branches []string
 		for _, m := range reVcsRemoteUrlGo.FindAllStringSubmatch(sCfg, 4) {
 			if len(m) > 1 {
@@ -55,9 +85,12 @@ func (e *webPostureBatchEngine) auditVcsMetadataGo(baseURL string) {
 	}
 
 	logsURL := baseURL + "/.git/logs/HEAD"
-	stLog, _, bLog := e.fetchGo(false, "GET", logsURL, nil, nil, 24576)
+	stLog, hdrLog, bLog := e.fetchGo(false, "GET", logsURL, nil, nil, 24576)
 	sLog := string(bLog)
-	if stLog == 200 && reVcsReflogShaGo.MatchString(sLog) {
+	if stLog == 200 &&
+		!isHtmlLikeVcsBodyGo(hdrLog.Get("Content-Type"), sLog) &&
+		reVcsReflogShaGo.MatchString(sLog) &&
+		!isPostureSoft200Go(stLog, sLog, getCal()) {
 		matches := reVcsReflogRowGo.FindAllStringSubmatch(sLog, 32)
 		var samples []string
 		for i := 0; i < len(matches) && i < 4; i++ {

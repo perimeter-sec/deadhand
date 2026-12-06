@@ -156,6 +156,7 @@ class ReconSuperAgent:
         self._ran_apex_suites: dict[int, set[str]] = {}
         self._apex_suite_lock = threading.Lock()
         self._seen_js_by_proj: dict[int, set[str]] = {}
+        self._seen_archive_ips: set[tuple[int, str]] = set()
         self._web_posture_cache: dict[tuple[int, str], dict] = {}
         self.session._web_posture_cache = self._web_posture_cache
         _orig_get = self.session.get
@@ -1160,7 +1161,14 @@ class ReconSuperAgent:
             if (project_id, norm_u) in self._web_posture_cache:
                 return
         js_cdir = get_project_js_cache_dir(project_id)
-        if html_body and project_id > 0:
+        b_cur = self.db.get_project_bundle(project_id)
+        svc_sc = 200
+        for s_it in b_cur.get("http_services", []):
+            s_it_u = str(s_it.get("url") or "").rstrip("/")
+            if s_it_u == norm_u:
+                svc_sc = int(s_it.get("status_code") or 200)
+                break
+        if html_body and project_id > 0 and svc_sc == 200:
             try:
                 js_cdir.mkdir(parents=True, exist_ok=True)
                 for u_var in dict.fromkeys([base_url, norm_u]):
@@ -1175,18 +1183,34 @@ class ReconSuperAgent:
         vhost_map: dict[str, str] = {}
         with _VHOST_MAP_LOCK:
             vhost_map.update(_VIRTUAL_HOST_IP_MAP)
+        host_only = ScopeGuard.extract_host(norm_u).lower()
+        dom_cdn_waf = ""
+        dom_ip = ""
+        for d_r in b_cur.get("domains", []):
+            if str(d_r.get("domain") or "").strip().lower() == host_only:
+                dom_cdn_waf = str(d_r.get("cdn_waf") or "").strip()
+                dom_ip = str(d_r.get("ip") or "").split(",")[0].strip()
+                break
         with self._cache_lock:
             for hk, hip in self._host_to_ip.items():
                 if hk and hip:
                     vhost_map.setdefault(hk.lower(), hip)
             need_apex_dns = (not proxy_str) and bool(apex_domain) and ((project_id, f"apex:{apex_domain.lower()}") not in self._web_posture_cache)
+            orig_ip = (dom_ip or vhost_map.get(host_only, "")).split(",")[0].strip()
+            skip_archive = False
+            if orig_ip and not dom_cdn_waf:
+                if (project_id, orig_ip) in self._seen_archive_ips:
+                    skip_archive = True
+                else:
+                    self._seen_archive_ips.add((project_id, orig_ip))
 
-        b_cur = self.db.get_project_bundle(project_id)
-        host_eps = [
-            str(e.get("url") or "")
-            for e in b_cur.get("endpoints", [])[:120]
-            if str(e.get("url") or "").startswith(norm_u)
-        ][:40]
+        host_eps: list[str] = []
+        for e in b_cur.get("endpoints", []):
+            ep_u = str(e.get("url") or "")
+            if ep_u == norm_u or ep_u.startswith(norm_u + "/") or ep_u.startswith(norm_u + "?"):
+                host_eps.append(ep_u)
+                if len(host_eps) >= 80:
+                    break
         dom_inputs = []
         if need_apex_dns:
             for d_r in b_cur.get("domains", [])[:80]:
@@ -1203,6 +1227,7 @@ class ReconSuperAgent:
                 "targets": [{
                     "url": norm_u,
                     "apex_domain": apex_domain if need_apex_dns else "",
+                    "skip_archive": skip_archive,
                     "endpoints": host_eps,
                 }],
                 "checks": ["web_suite"],
@@ -1411,6 +1436,8 @@ class ReconSuperAgent:
             self._host_to_ip.clear()
             for wp_k in [k for k in self._web_posture_cache if k[0] == project_id]:
                 self._web_posture_cache.pop(wp_k, None)
+            for ar_k in [k for k in self._seen_archive_ips if k[0] == project_id]:
+                self._seen_archive_ips.discard(ar_k)
             for sd in seed_doms:
                 s_nm = (sd.get("domain") or "").strip().lower()
                 s_ip = (sd.get("ip") or "").strip()

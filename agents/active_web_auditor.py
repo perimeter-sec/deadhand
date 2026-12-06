@@ -120,6 +120,7 @@ def fingerprint_favicon_hash_and_tech(db, session, project_id: int, base_url: st
     proj_fav = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
     fav_scope = ScopeGuard(proj_fav.get("in_scope") or "", proj_fav.get("out_of_scope") or "")
     px_fav = bool(getattr(session, "proxies", None))
+    matched_origins: list[str] = []
     with _get_unauth_session(session) as ext_sess:
         for fu in fav_urls[:3]:
             try:
@@ -136,87 +137,89 @@ def fingerprint_favicon_hash_and_tech(db, session, project_id: int, base_url: st
             except Exception:
                 pass
 
-    if fav_hash is None:
-        return {}
+        if fav_hash is None:
+            return {}
 
-    matched_tech = KNOWN_FAVICON_HASHES.get(fav_hash, "")
-    shodan_dork = f"http.favicon.hash:{fav_hash}"
-    log_fn(f"  [FAVICON-MMH3] {used_fav_url} -> Hash: {fav_hash} ({shodan_dork})" + (f" [{matched_tech}]" if matched_tech else ""))
-    if matched_tech:
-        db.merge_http_tech_stack(project_id, base_url, [f"Favicon:{matched_tech}"])
+        matched_tech = KNOWN_FAVICON_HASHES.get(fav_hash, "")
+        shodan_dork = f"http.favicon.hash:{fav_hash}"
+        log_fn(f"  [FAVICON-MMH3] {used_fav_url} -> Hash: {fav_hash} ({shodan_dork})" + (f" [{matched_tech}]" if matched_tech else ""))
+        if matched_tech:
+            db.merge_http_tech_stack(project_id, base_url, [f"Favicon:{matched_tech}"])
 
-    with _DEDUP_LOCK:
-        seen_favs = _SEEN_FAVICONS_BY_PROJ.setdefault(project_id, set())
-        is_new_fav = str(fav_hash) not in seen_favs
-        if is_new_fav:
-            seen_favs.add(str(fav_hash))
-    if not is_new_fav:
-        return {"hash": fav_hash, "tech": matched_tech, "matched_origins": []}
+        with _DEDUP_LOCK:
+            seen_favs = _SEEN_FAVICONS_BY_PROJ.setdefault(project_id, set())
+            is_new_fav = str(fav_hash) not in seen_favs
+            if is_new_fav:
+                seen_favs.add(str(fav_hash))
+        if not is_new_fav:
+            return {"hash": fav_hash, "tech": matched_tech, "matched_origins": []}
 
-    bundle = db.get_project_bundle(project_id)
-    cdn_keywords = (
-        "cloudflare", "akamai", "fastly", "cloudfront", "incapsula", "imperva",
-        "ddos-guard", "servicepipe", "stormwall", "variti", "gcore", "sucuri", "qrator", "external-parking",
-    )
-    domains_rows = bundle.get("domains", [])
-    base_dom_row = next((d for d in domains_rows if str(d.get("domain") or "").lower() == base_h), {})
-    base_dom_ip = str(base_dom_row.get("ip") or "").strip()
-    base_is_cdn = any(k in (base_dom_row.get("cdn_waf") or "").lower() for k in cdn_keywords)
-    if not base_is_cdn:
-        for svc_r in bundle.get("http_services", []):
-            if (urllib.parse.urlparse(str(svc_r.get("url") or "")).hostname or "").lower() == base_h:
-                if any(k in f"{svc_r.get('waf', '')} {svc_r.get('server', '')}".lower() for k in cdn_keywords):
-                    base_is_cdn = True
-                break
-    candidate_ips = sorted({
-        (d.get("ip") or "").strip()
-        for d in domains_rows
-        if base_is_cdn
-        and (d.get("ip") or "").strip()
-        and (d.get("ip") or "").strip() != base_dom_ip
-        and "." in (d.get("ip") or "")
-        and not any(k in (d.get("cdn_waf") or "").lower() for k in cdn_keywords)
-    })[:8]
+        bundle = db.get_project_bundle(project_id)
+        cdn_keywords = (
+            "cloudflare", "akamai", "fastly", "cloudfront", "incapsula", "imperva",
+            "ddos-guard", "servicepipe", "stormwall", "variti", "gcore", "sucuri", "qrator", "external-parking",
+        )
+        domains_rows = bundle.get("domains", [])
+        base_dom_row = next((d for d in domains_rows if str(d.get("domain") or "").lower() == base_h), {})
+        base_dom_ip = str(base_dom_row.get("ip") or "").strip()
+        base_is_cdn = any(k in (base_dom_row.get("cdn_waf") or "").lower() for k in cdn_keywords)
+        if not base_is_cdn:
+            for svc_r in bundle.get("http_services", []):
+                if (urllib.parse.urlparse(str(svc_r.get("url") or "")).hostname or "").lower() == base_h:
+                    if any(k in f"{svc_r.get('waf', '')} {svc_r.get('server', '')}".lower() for k in cdn_keywords):
+                        base_is_cdn = True
+                    break
+        candidate_ips = sorted({
+            (d.get("ip") or "").strip()
+            for d in domains_rows
+            if base_is_cdn
+            and (d.get("ip") or "").strip()
+            and (d.get("ip") or "").strip() != base_dom_ip
+            and "." in (d.get("ip") or "")
+            and not any(k in (d.get("cdn_waf") or "").lower() for k in cdn_keywords)
+        })[:8]
 
-    matched_origins: list[str] = []
-    fav_path = urllib.parse.urlparse(used_fav_url).path or "/favicon.ico"
+        fav_path = urllib.parse.urlparse(used_fav_url).path or "/favicon.ico"
 
-    def _probe_fav_ip(ip_addr: str) -> str:
-        for scheme in ("https", "http"):
-            try:
-                rip = ext_sess.get(
-                    f"{scheme}://{ip_addr}{fav_path}",
-                    headers={"Host": base_h} if base_h else None,
-                    timeout=2.5,
-                    verify=False,
-                    allow_redirects=False,
-                )
-                rip_ct = rip.headers.get("Content-Type", "").lower()
-                if (
-                    rip.status_code == 200
-                    and len(rip.content) > 32
-                    and "text/html" not in rip_ct
-                    and "image/svg" not in rip_ct
-                    and compute_shodan_favicon_hash(rip.content) == fav_hash
-                ):
-                    return ip_addr
-            except Exception:
-                pass
-        return ""
-
-    if candidate_ips:
-        ex_fav = concurrent.futures.ThreadPoolExecutor(max_workers=6)
-        futs_fav = [ex_fav.submit(_probe_fav_ip, ip_c) for ip_c in candidate_ips]
-        concurrent.futures.wait(futs_fav, timeout=4.0)
-        for ft in futs_fav:
-            if ft.done() and not ft.cancelled():
+        def _probe_fav_ip(ip_addr: str) -> str:
+            for scheme in ("https", "http"):
+                probe_u = f"{scheme}://{ip_addr}{fav_path}"
+                if is_unsafe_redirect_target(probe_u, fav_scope, proxy_active=px_fav):
+                    continue
                 try:
-                    res_ip = ft.result()
-                    if res_ip:
-                        matched_origins.append(res_ip)
+                    rip = ext_sess.get(
+                        probe_u,
+                        headers={"Host": base_h} if base_h else None,
+                        timeout=2.5,
+                        verify=False,
+                        allow_redirects=False,
+                    )
+                    rip_ct = rip.headers.get("Content-Type", "").lower()
+                    if (
+                        rip.status_code == 200
+                        and len(rip.content) > 32
+                        and "text/html" not in rip_ct
+                        and "image/svg" not in rip_ct
+                        and compute_shodan_favicon_hash(rip.content) == fav_hash
+                    ):
+                        return ip_addr
                 except Exception:
                     pass
-        ex_fav.shutdown(wait=False, cancel_futures=True)
+            return ""
+
+        if candidate_ips:
+            ex_fav = concurrent.futures.ThreadPoolExecutor(max_workers=6)
+            futs_fav = [ex_fav.submit(_probe_fav_ip, ip_c) for ip_c in candidate_ips]
+            concurrent.futures.wait(futs_fav, timeout=4.0)
+            for ft in futs_fav:
+                if ft.done() and not ft.cancelled():
+                    try:
+                        res_ip = ft.result()
+                        if res_ip:
+                            matched_origins.append(res_ip)
+                    except Exception:
+                        pass
+            ex_fav.shutdown(wait=False, cancel_futures=True)
 
     desc_extra = f" | Origin IP Match: {', '.join(matched_origins)}" if matched_origins else ""
     if matched_origins:
@@ -1029,31 +1032,31 @@ def hunt_dependency_confusion_risks(db, session, project_id: int, js_urls: list[
         except Exception:
             pass
 
-    ext_sess = _get_unauth_session(session)
     unclaimed = 0
-    for pkg in sorted(scoped_pkgs)[:12]:
-        scope_prefix = pkg.split("/")[0]
-        if scope_prefix in PUBLIC_SAFE_SCOPES:
-            continue
-        try:
-            r_org = ext_sess.get(f"https://www.npmjs.com/org/{scope_prefix.lstrip('@')}", timeout=4.5, allow_redirects=False)
-            if r_org.status_code == 200:
+    with _get_unauth_session(session) as ext_sess:
+        for pkg in sorted(scoped_pkgs)[:12]:
+            scope_prefix = pkg.split("/")[0]
+            if scope_prefix in PUBLIC_SAFE_SCOPES:
                 continue
-            r_npm = ext_sess.get(f"https://registry.npmjs.org/{pkg}", timeout=5, allow_redirects=False)
-            if r_npm.status_code == 404:
-                unclaimed += 1
-                db.upsert_finding(
-                    project_id, "SPECTRE-Web (Dep-Confusion)",
-                    f"[CONFIRMED] Unclaimed Private NPM Package ({pkg}) — Dependency Confusion",
-                    "Supply-Chain / Dependency Confusion", "Critical", 9.8,
-                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H", "CWE-427", "A08:2021 - Software and Data Integrity Failures",
-                    base_url, f"Package '{pkg}' referenced in client bundle returned HTTP 404 on https://registry.npmjs.org/{pkg}",
-                    "Loyiha ichida ishlatilgan xususiy (private) NPM paketi ommaviy NPM reestrida band qilinmagan (Dependency Confusion xavfi).",
-                    "Ichki paket scope nomini (@org) npmjs.com da rasman band qiling va .npmrc faylida scoped registryni qat'iy belgilang.",
-                )
-                log_fn(f"  [DEPENDENCY-CONFUSION] Ommaviy reestrda bo'sh qolgan paket topildi: {pkg}!")
-        except Exception:
-            pass
+            try:
+                r_org = ext_sess.get(f"https://www.npmjs.com/org/{scope_prefix.lstrip('@')}", timeout=4.5, allow_redirects=False)
+                if r_org.status_code == 200:
+                    continue
+                r_npm = ext_sess.get(f"https://registry.npmjs.org/{pkg}", timeout=5, allow_redirects=False)
+                if r_npm.status_code == 404:
+                    unclaimed += 1
+                    db.upsert_finding(
+                        project_id, "SPECTRE-Web (Dep-Confusion)",
+                        f"[CONFIRMED] Unclaimed Private NPM Package ({pkg}) — Dependency Confusion",
+                        "Supply-Chain / Dependency Confusion", "Critical", 9.8,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H", "CWE-427", "A08:2021 - Software and Data Integrity Failures",
+                        base_url, f"Package '{pkg}' referenced in client bundle returned HTTP 404 on https://registry.npmjs.org/{pkg}",
+                        "Loyiha ichida ishlatilgan xususiy (private) NPM paketi ommaviy NPM reestrida band qilinmagan (Dependency Confusion xavfi).",
+                        "Ichki paket scope nomini (@org) npmjs.com da rasman band qiling va .npmrc faylida scoped registryni qat'iy belgilang.",
+                    )
+                    log_fn(f"  [DEPENDENCY-CONFUSION] Ommaviy reestrda bo'sh qolgan paket topildi: {pkg}!")
+            except Exception:
+                pass
     return unclaimed
 
 

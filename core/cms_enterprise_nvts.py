@@ -333,7 +333,12 @@ def select_cms_nvt_candidates(
     return candidates
 
 
-def build_engine_posture_transport_ctx(db: Any, http_engine: Any, project_id: int) -> dict[str, Any]:
+def build_engine_posture_transport_ctx(
+    db: Any,
+    http_engine: Any,
+    project_id: int,
+    extra_auth_headers: dict[str, str] | None = None,
+) -> dict[str, Any]:
     sess = getattr(http_engine, "session", None)
     px_map = getattr(sess, "proxies", None) or {}
     proxy_url = str(px_map.get("https") or px_map.get("http") or "").strip() if isinstance(px_map, dict) else ""
@@ -349,6 +354,11 @@ def build_engine_posture_transport_ctx(db: Any, http_engine: Any, project_id: in
                 auth_hdrs["Cookie"] = "; ".join(pairs[:25])
         except Exception:
             pass
+    for src_auth in (getattr(http_engine, "extra_auth_headers", None), extra_auth_headers):
+        if isinstance(src_auth, dict):
+            for ak, av in src_auth.items():
+                if ak and av:
+                    auth_hdrs[str(ak)] = str(av)
     scope_obj = getattr(http_engine, "scope", None)
     in_scope_hosts: list[str] = []
     out_of_scope: list[str] = []
@@ -361,6 +371,13 @@ def build_engine_posture_transport_ctx(db: Any, http_engine: Any, project_id: in
     if db is not None and hasattr(db, "get_project_bundle"):
         try:
             bnd = db.get_project_bundle(project_id)
+            if scope_obj is None:
+                proj_row = bnd.get("project") or {}
+                if proj_row.get("in_scope") or proj_row.get("out_of_scope"):
+                    from core.scope_guard import ScopeGuard
+                    sg_fb = ScopeGuard(str(proj_row.get("in_scope") or ""), str(proj_row.get("out_of_scope") or ""))
+                    in_scope_hosts = [str(s).lstrip("*.") for s in (sg_fb.in_scope or []) if s]
+                    out_of_scope = [str(s).lstrip("*.") for s in (sg_fb.out_of_scope or []) if s]
             for ex_f in bnd.get("findings", []):
                 if "[CONFIRMED]" in str(ex_f.get("title") or ""):
                     ex_u = str(ex_f.get("asset") or "").split("?", 1)[0].rstrip("/").lower()
@@ -368,8 +385,8 @@ def build_engine_posture_transport_ctx(db: Any, http_engine: Any, project_id: in
                         existing_confirmed.append(ex_u)
             for d_row in bnd.get("domains", []):
                 dn = str(d_row.get("domain") or "").strip().lower()
-                dip = str(d_row.get("ip") or "").strip()
-                if dn and dip:
+                dip = str(d_row.get("ip") or "").split(",")[0].strip()
+                if dn and dip and not d_row.get("cdn_waf"):
                     vhost_ip_map[dn] = dip
         except Exception:
             pass

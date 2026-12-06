@@ -75,7 +75,9 @@ func (e *webPostureBatchEngine) runWebSuiteChecksForTargetGo(
 
 	e.auditStaticSuffixCacheGo(baseURL)
 	e.auditVcsMetadataGo(baseURL)
-	e.auditArchiveRangeHeadersGo(tgt, baseURL)
+	if !tgt.SkipArchive {
+		e.auditArchiveRangeHeadersGo(tgt, baseURL)
+	}
 	e.auditProxyNormalizationGo(tgt, baseURL, stRoot, bRoot)
 	e.auditGraphqlAndSchemasGo(tgt, baseURL, hd)
 	e.runCorsChecksForTargetGo(baseURL, hd)

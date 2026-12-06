@@ -355,6 +355,10 @@ func (e *webPostureBatchEngine) runAiLlmChecksForTargetGo(_ WebPostureTargetGo, 
 }
 
 func (e *webPostureBatchEngine) runCorsChecksForTargetGo(baseURL string, hd *WebPostureHostDataGo) {
+	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if baseURL == "" {
+		return
+	}
 	stC, hdrC, _ := e.fetchGo(
 		true, "GET", baseURL,
 		map[string]string{"Origin": "https://cors-check.example.org"}, nil, 4096,

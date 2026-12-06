@@ -441,7 +441,7 @@ class ApexNativeWindow(Gtk.Window):
                     }
                     for j in js_list[:400]
                 ]
-                for f in finds[:250]:
+                for f in finds[:350]:
                     try:
                         cc = map_finding_compliance_controls(f)
                         f["reproducer"] = build_safe_reproducer(f)

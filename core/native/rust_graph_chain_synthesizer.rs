@@ -314,6 +314,29 @@ fn has_semicolon_httponly_word(ev_low: &str) -> bool {
     false
 }
 
+fn has_ascii_word(s: &str, word: &[u8]) -> bool {
+    if word.is_empty() {
+        return false;
+    }
+    let b = s.as_bytes();
+    if b.len() < word.len() {
+        return false;
+    }
+    let is_w = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let mut i = 0usize;
+    while i + word.len() <= b.len() {
+        if b[i..i + word.len()].eq_ignore_ascii_case(word) {
+            let l_ok = i == 0 || !is_w(b[i - 1]);
+            let r_ok = i + word.len() == b.len() || !is_w(b[i + word.len()]);
+            if l_ok && r_ok {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 fn has_bola_bfla_idor_word(tl: &str) -> bool {
     let chars: Vec<char> = tl.chars().collect();
     let is_w = |c: char| c.is_alphanumeric() || c == '_';
@@ -836,7 +859,7 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
                 }
             }
         }
-        finding_hosts.push(direct_h);
+        finding_hosts.push(h.clone());
         if h.is_empty() {
             continue;
         }
@@ -1160,7 +1183,7 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
             if fh == host && (f_cat_l.contains("cloud") || f_tl_l.contains("bucket")) {
                 has_cloud_h = 1;
             }
-            if (fh == host || fh == &pt_host)
+            if (fh == host || fh == &pt_host || (fh.is_empty() && host == &pt_host))
                 && (f_tl_l.contains("kubernetes") || f_tl_l.contains("k8s"))
             {
                 has_k8s_h = 1;
@@ -1779,7 +1802,10 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
     let ai_first = active_findings.iter().map(|(f, _)| f).find(|f| {
         matches!(f.agent.as_str(), "SPECTRE-AI-Security" | "Agent-2 (AI-Posture)") || {
             let cl = f.category.to_ascii_lowercase();
-            cl.contains("ai /") || cl.contains("llm") || cl.contains("mcp") || cl.contains("rag")
+            cl.contains("ai /")
+                || has_ascii_word(&cl, b"llm")
+                || has_ascii_word(&cl, b"mcp")
+                || has_ascii_word(&cl, b"rag")
         }
     });
     if let Some(af0) = ai_first {
