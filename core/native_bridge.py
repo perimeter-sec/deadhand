@@ -20,6 +20,7 @@ import signal
 import subprocess
 import threading
 from pathlib import Path
+from typing import Any
 
 NATIVE_DIR = Path(__file__).resolve().parent / "native"
 CPP_SRC = NATIVE_DIR / "spectre_accel.cpp"
@@ -501,6 +502,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_audit_iac_and_cicd_json",
                     "spectre_rust_extract_html_surface_json",
                     "spectre_rust_correlate_and_build_chains_json",
+                    "spectre_rust_analyze_cross_file_sast_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -2384,6 +2386,26 @@ def fast_rust_correlate_and_build_chains(bundle: dict) -> dict:
     if isinstance(res, dict) and "chains" in res:
         return res
     return empty
+
+
+def fast_rust_analyze_cross_file_sast(files_payload: list[dict[str, str]]) -> list[dict[str, Any]]:
+    import json as _json
+
+    if not isinstance(files_payload, list) or len(files_payload) < 2:
+        return []
+    cleaned: list[dict[str, str]] = []
+    for item in files_payload:
+        if not isinstance(item, dict):
+            continue
+        p = str(item.get("path") or "").strip()
+        c = str(item.get("content") or "")
+        if p and c:
+            cleaned.append({"path": p, "content": c})
+    if len(cleaned) < 2:
+        return []
+    raw = _json.dumps(cleaned, ensure_ascii=False).encode("utf-8", errors="ignore")
+    res = _call_rust_json_fn("spectre_rust_analyze_cross_file_sast_json", raw)
+    return res if isinstance(res, list) else []
 
 
 

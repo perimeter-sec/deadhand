@@ -359,6 +359,25 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "# Pass Untrusted Input as Bound Template Context, Never Template Source:\n"
             "render_template('profile.html', display_name=untrusted_input)"
         )
+    if cwe == "CWE-918" or "ssrf" in title or "request forgery" in title:
+        return (
+            "# Enforce Outbound Host Allowlist & Block Private / Link-Local / IMDS IPs:\n"
+            "parsed = urllib.parse.urlsplit(target_url)\n"
+            "if parsed.scheme != 'https' or parsed.hostname not in ALLOWED_UPSTREAM_HOSTS:\n"
+            "    raise PermissionError('Untrusted outbound SSRF destination')"
+        )
+    if cwe == "CWE-22" or "path traversal" in title or "file inclusion" in title:
+        return (
+            "# Canonicalize & Confine File Path Strictly Within Base Directory:\n"
+            "safe_path = (BASE_STORAGE_DIR / os.path.basename(untrusted_name)).resolve()\n"
+            "if not safe_path.is_relative_to(BASE_STORAGE_DIR.resolve()):\n"
+            "    raise PermissionError('Path traversal blocked')"
+        )
+    if cwe == "CWE-502" or "deserialization" in title:
+        return (
+            "# Replace Unsafe Native Object Deserialization with Schema-Validated Safe Parsers:\n"
+            "payload = yaml.safe_load(untrusted_stream)  # Or json.loads(...) with strict DTO validation"
+        )
     if cwe in ("CWE-1385", "CWE-346") or "websocket" in title or "x-forwarded-host" in title:
         return (
             "# Enforce Strict Origin & Host Allowlist on Handshake / Proxy Layer:\n"

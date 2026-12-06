@@ -12,6 +12,7 @@ use crate::rust_cpe_consolidator::{consolidate_cpe_and_audit_json, evaluate_seve
 use crate::rust_authz_jwt_analyzer::{audit_jwt_and_oidc_tsv_json, verify_authz_ownership_tsv_json};
 use crate::rust_dast_context_analyzer::analyze_reflection_context_json;
 use crate::rust_k8s_posture_auditor::audit_k8s_posture_json;
+use crate::rust_sast_interproc_graph::analyze_cross_file_sast_json;
 use crate::rust_sast_lexer_engine::{lexical_scope_metrics, strip_comments_for_lang, SourceLang};
 use crate::rust_supply_chain_vex::{
     compute_chokepoint_remediations_tsv_json, crc32_ieee_bytes, encode_base62_u32_6,
@@ -470,7 +471,39 @@ pub fn run_all_rust_kernel_selftests() -> i32 {
     if verify_supply_chain_vex_and_tokens() {
         passed += 1;
     }
-    if passed == 13 { 13 } else { -passed }
+    if verify_cross_file_interproc_sast_graph() {
+        passed += 1;
+    }
+    if passed == 14 { 14 } else { -passed }
+}
+
+fn verify_cross_file_interproc_sast_graph() -> bool {
+    let tp_payload = concat!(
+        "[{\"path\":\"controllers/order_ctrl.py\",\"content\":",
+        "\"from services.order_svc import get_order\\n@app.get('/orders')\\n",
+        "def read_order(request):\\n    oid = request.args.get('id')\\n    return get_order(oid)\\n\"},",
+        "{\"path\":\"services/order_svc.py\",\"content\":",
+        "\"from repos.order_repo import query_raw\\ndef get_order(oid):\\n    return query_raw(oid)\\n\"},",
+        "{\"path\":\"repos/order_repo.py\",\"content\":",
+        "\"def query_raw(cursor_id):\\n",
+        "    cursor.execute(f\\\"SELECT * FROM orders WHERE id = {cursor_id}\\\")\\n\"}]",
+    );
+    let fp_payload = concat!(
+        "[{\"path\":\"controllers/order_ctrl.py\",\"content\":",
+        "\"from services.order_svc import get_safe\\n@app.get('/orders')\\n",
+        "def read_order(request):\\n    oid = int(request.args.get('id'))\\n    return get_safe(oid)\\n\"},",
+        "{\"path\":\"services/order_svc.py\",\"content\":",
+        "\"from repos.order_repo import query_param\\ndef get_safe(oid):\\n    return query_param(oid)\\n\"},",
+        "{\"path\":\"repos/order_repo.py\",\"content\":",
+        "\"def query_param(oid):\\n",
+        "    cursor.execute(\\\"SELECT * FROM orders WHERE oid = %s\\\", (oid,))\\n\"}]",
+    );
+    let tp_out = analyze_cross_file_sast_json(tp_payload);
+    let fp_out = analyze_cross_file_sast_json(fp_payload);
+    tp_out.contains("\"cwe\":\"CWE-89\"")
+        && tp_out.contains("\"hop_count\":2")
+        && tp_out.contains("controllers/order_ctrl.py:5 -> services/order_svc.py:3 -> repos/order_repo.py:2")
+        && fp_out == "[]"
 }
 
 fn verify_supply_chain_vex_and_tokens() -> bool {

@@ -2268,6 +2268,280 @@ def test_op196_go_network_offload_and_per_host_scoped_dial() -> None:
         srv.server_close()
 
 
+def test_op197_rust_cross_file_interprocedural_sast_graph() -> None:
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+    from core.native_bridge import fast_rust_analyze_cross_file_sast
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+
+    # 1) 3-file Python (controller.py -> service.py -> repo.py CWE-89 f-string SQLi vs %s tuple 0 FP)
+    py_vuln_files = [
+        {
+            "path": "controllers/controller.py",
+            "content": (
+                "from services.service import fetch_account_order\n"
+                "@app.get('/api/orders')\n"
+                "def order_endpoint(request):\n"
+                "    oid = request.args.get('order_id')\n"
+                "    return fetch_account_order(oid)\n"
+            ),
+        },
+        {
+            "path": "services/service.py",
+            "content": (
+                "from repos.repo import query_order_row\n"
+                "def fetch_account_order(order_id):\n"
+                "    return query_order_row(order_id)\n"
+            ),
+        },
+        {
+            "path": "repos/repo.py",
+            "content": (
+                "def query_order_row(order_id):\n"
+                "    sql = f\"SELECT id, total FROM orders WHERE id = '{order_id}'\"\n"
+                "    return cursor.execute(sql)\n"
+            ),
+        },
+    ]
+    py_tp = fast_rust_analyze_cross_file_sast(py_vuln_files)
+    assert len(py_tp) == 1, py_tp
+    assert py_tp[0]["cwe"] == "CWE-89" and py_tp[0]["cross_file"] is True and py_tp[0]["hop_count"] == 2, py_tp
+    assert py_tp[0]["call_chain"] == "controllers/controller.py:5 -> services/service.py:3 -> repos/repo.py:3", py_tp
+
+    py_safe_files = [
+        py_vuln_files[0],
+        py_vuln_files[1],
+        {
+            "path": "repos/repo.py",
+            "content": (
+                "def query_order_row(order_id):\n"
+                "    return cursor.execute('SELECT id, total FROM orders WHERE order_id = %s', (order_id,))\n"
+            ),
+        },
+    ]
+    assert fast_rust_analyze_cross_file_sast(py_safe_files) == []
+
+    # 2) TypeScript/Express (routes/exec.ts -> utils/runner.ts CWE-78 vs DOMPurify.sanitize / parseInt helper 0 FP)
+    ts_vuln_files = [
+        {
+            "path": "routes/exec.ts",
+            "content": (
+                "import { runDiagnostic } from '../utils/runner';\n"
+                "router.get('/diag', (req, res) => {\n"
+                "  const { target } = req.query;\n"
+                "  runDiagnostic(target as string);\n"
+                "});\n"
+            ),
+        },
+        {
+            "path": "utils/runner.ts",
+            "content": (
+                "import { exec } from 'child_process';\n"
+                "export function runDiagnostic(hostArg: string) {\n"
+                "  exec(`ping -c 1 ${hostArg}`);\n"
+                "}\n"
+            ),
+        },
+    ]
+    ts_tp = fast_rust_analyze_cross_file_sast(ts_vuln_files)
+    assert len(ts_tp) == 1 and ts_tp[0]["cwe"] == "CWE-78" and ts_tp[0]["hop_count"] == 1, ts_tp
+    assert ts_tp[0]["call_chain"] == "routes/exec.ts:4 -> utils/runner.ts:3", ts_tp
+
+    ts_safe_files = [
+        {
+            "path": "utils/sanitizer.ts",
+            "content": (
+                "export const toSafeId = (v: string) => parseInt(v, 10);\n"
+                "export function cleanMarkup(v: string) { return DOMPurify.sanitize(v); }\n"
+            ),
+        },
+        {
+            "path": "routes/exec.ts",
+            "content": (
+                "import { toSafeId, cleanMarkup } from '../utils/sanitizer';\n"
+                "import { runDiagnostic, renderPreview } from '../utils/runner';\n"
+                "router.get('/diag', (req, res) => {\n"
+                "  const safeId = toSafeId(req.query.id as string);\n"
+                "  runDiagnostic(String(safeId));\n"
+                "  renderPreview(cleanMarkup(req.query.bio as string));\n"
+                "});\n"
+            ),
+        },
+        {
+            "path": "utils/runner.ts",
+            "content": (
+                "import { exec } from 'child_process';\n"
+                "export function runDiagnostic(idStr: string) { exec(`id ${idStr}`); }\n"
+                "export function renderPreview(html: string) { rootEl.innerHTML = html; }\n"
+            ),
+        },
+    ]
+    assert fast_rust_analyze_cross_file_sast(ts_safe_files) == []
+
+    # 3) 2-file Go & Java (handler.go -> db.go fmt.Sprintf SQLi vs $1 parameterized 0 FP; Java @Autowired DI)
+    go_vuln = [
+        {
+            "path": "handler.go",
+            "content": (
+                "package main\n"
+                "import \"net/http\"\n"
+                "func HandleOrder(w http.ResponseWriter, r *http.Request) {\n"
+                "\tid := r.URL.Query().Get(\"id\")\n"
+                "\tRunOrderLookup(id)\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "db.go",
+            "content": (
+                "package main\n"
+                "import \"fmt\"\n"
+                "func RunOrderLookup(id string) {\n"
+                "\tq := fmt.Sprintf(\"SELECT * FROM orders WHERE id = '%s'\", id)\n"
+                "\tconn.Query(q)\n"
+                "}\n"
+            ),
+        },
+    ]
+    go_tp = fast_rust_analyze_cross_file_sast(go_vuln)
+    assert len(go_tp) == 1 and go_tp[0]["cwe"] == "CWE-89" and "handler.go:5 -> db.go:5" in go_tp[0]["call_chain"], go_tp
+
+    go_safe = [
+        go_vuln[0],
+        {
+            "path": "db.go",
+            "content": (
+                "package main\n"
+                "func RunOrderLookup(id string) {\n"
+                "\tconn.Query(\"SELECT * FROM orders WHERE id = $1\", id)\n"
+                "}\n"
+            ),
+        },
+    ]
+    assert fast_rust_analyze_cross_file_sast(go_safe) == []
+
+    java_vuln = [
+        {
+            "path": "com/corp/OrderController.java",
+            "content": (
+                "package com.corp;\n"
+                "public class OrderController {\n"
+                "    @Autowired\n"
+                "    private OrderService orderService;\n"
+                "    @GetMapping(\"/orders\")\n"
+                "    public void getOrder(@RequestParam String id) {\n"
+                "        orderService.loadById(id);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "com/corp/OrderService.java",
+            "content": (
+                "package com.corp;\n"
+                "public class OrderService {\n"
+                "    public void loadById(String id) {\n"
+                "        stmt.executeQuery(String.format(\"SELECT * FROM orders WHERE id = '%s'\", id));\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+    ]
+    java_tp = fast_rust_analyze_cross_file_sast(java_vuln)
+    assert len(java_tp) == 1 and java_tp[0]["cwe"] == "CWE-89", java_tp
+
+    php_vuln = [
+        {
+            "path": "app/Controllers/WebhookController.php",
+            "content": (
+                "<?php\nnamespace App\\Controllers;\nuse App\\Services\\HttpFetcher;\n"
+                "class WebhookController {\n"
+                "    private HttpFetcher $fetcher;\n"
+                "    public function trigger($request) {\n"
+                "        $u = $_GET['callback'];\n"
+                "        $this->fetcher->pull($u);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "app/Services/HttpFetcher.php",
+            "content": (
+                "<?php\nnamespace App\\Services;\n"
+                "class HttpFetcher {\n"
+                "    public function pull($targetUrl) {\n"
+                "        curl_init($targetUrl);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+    ]
+    php_tp = fast_rust_analyze_cross_file_sast(php_vuln)
+    assert len(php_tp) == 1 and php_tp[0]["cwe"] == "CWE-918", php_tp
+
+    cs_vuln = [
+        {
+            "path": "Controllers/DocController.cs",
+            "content": (
+                "namespace Corp.Controllers;\nusing Corp.Services;\n"
+                "public class DocController {\n"
+                "    private readonly IDocService _svc;\n"
+                "    [HttpGet]\n"
+                "    public string Read([FromQuery] string name) {\n"
+                "        return _svc.LoadDoc(name);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "Services/DocService.cs",
+            "content": (
+                "namespace Corp.Services;\n"
+                "public class DocService : IDocService {\n"
+                "    public string LoadDoc(string relPath) {\n"
+                "        return File.ReadAllText(relPath);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+    ]
+    cs_tp = fast_rust_analyze_cross_file_sast(cs_vuln)
+    assert len(cs_tp) == 1 and cs_tp[0]["cwe"] == "CWE-22", cs_tp
+
+    # 4) End-to-end VulnAssessmentSuperAgent._run_sast_scan + Cookbook CWE-918/22/502 snippets
+    with tempfile.TemporaryDirectory() as td_xf, tempfile.TemporaryDirectory() as td_single:
+        rx = Path(td_xf)
+        for item in py_vuln_files:
+            fp = rx / item["path"]
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(item["content"], encoding="utf-8")
+        (rx / "tests").mkdir(parents=True, exist_ok=True)
+        (rx / "tests" / "test_ignore.py").write_text("os.system(x)\n", encoding="utf-8")
+
+        db_x = DatabaseManager(":memory:")
+        pid_x = db_x.create_project("OP197_XF", "app.corp.local", "app.corp.local", source_code_path=str(rx))
+        VulnAssessmentSuperAgent(db_x)._run_sast_scan(pid_x, str(rx), lambda _m: None)
+        xf_finds = db_x.get_project_bundle(pid_x)["findings"]
+        assert len(xf_finds) == 1, xf_finds
+        f0 = xf_finds[0]
+        assert f0["cwe"] == "CWE-89" and int(f0["qod_score"]) == 95 and f0["asset"].endswith("repos/repo.py:3"), f0
+        assert "controllers/controller.py:5 -> services/service.py:3 -> repos/repo.py:3" in f0["evidence"], f0
+        assert "sed -n" in build_safe_reproducer(f0)
+
+        rs = Path(td_single)
+        (rs / "single_handler.py").write_text(
+            "def run_one(request):\n    cmd = request.args.get('c')\n    os.system(cmd)\n",
+            encoding="utf-8",
+        )
+        pid_s = db_x.create_project("OP197_SINGLE", "app.corp.local", "app.corp.local", source_code_path=str(rs))
+        VulnAssessmentSuperAgent(db_x)._run_sast_scan(pid_s, str(rs), lambda _m: None)
+        s_finds = db_x.get_project_bundle(pid_s)["findings"]
+        assert len(s_finds) == 1, s_finds
+
+    assert "ALLOWED_UPSTREAM_HOSTS" in build_fix_patch_snippet({"cwe": "CWE-918", "title": "SSRF"})
+    assert "is_relative_to" in build_fix_patch_snippet({"cwe": "CWE-22", "title": "Path Traversal"})
+    assert "safe_load" in build_fix_patch_snippet({"cwe": "CWE-502", "title": "Deserialization"})
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -2298,4 +2572,5 @@ if __name__ == "__main__":
     test_op195_1_audit3_zero_defect_verifications()
     test_op195_2_internal_corp_dns_private_scope_and_selftest16()
     test_op196_go_network_offload_and_per_host_scoped_dial()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_29_OF_29")
+    test_op197_rust_cross_file_interprocedural_sast_graph()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_30_OF_30")

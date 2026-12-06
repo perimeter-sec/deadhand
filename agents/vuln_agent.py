@@ -28,10 +28,10 @@ from core.http_engine import RateLimitedHttpEngine
 from core.models import resolve_writable_runtime_dir, walk_safe_repo_files
 from core.native_bridge import (
     fast_go_run_active_dast, fast_go_run_stateful_authz, fast_go_run_web_posture_batch,
-    fast_rust_audit_http_posture, fast_rust_audit_jwt_and_oidc, fast_rust_audit_open_ports,
-    fast_rust_consolidate_cpe, fast_rust_consolidate_js_surface, fast_rust_sast_polyglot,
-    fast_rust_verify_reflection_context, fast_sast_prefilter_mask, get_go_indexer_bin,
-    is_native_eligible_engine, persist_go_web_posture_report,
+    fast_rust_analyze_cross_file_sast, fast_rust_audit_http_posture, fast_rust_audit_jwt_and_oidc,
+    fast_rust_audit_open_ports, fast_rust_consolidate_cpe, fast_rust_consolidate_js_surface,
+    fast_rust_sast_polyglot, fast_rust_verify_reflection_context, fast_sast_prefilter_mask,
+    get_go_indexer_bin, is_native_eligible_engine, persist_go_web_posture_report,
 )
 from core.nvt_declarative_engine import run_declarative_nvt_catalog
 from core.plugin_runner import PhaseOrchestrator, QoD, ScanContextKB, ScanPhase
@@ -543,10 +543,68 @@ class VulnAssessmentSuperAgent:
         ][:180]
         hits = 0
         rule_counts: dict[str, int] = {}
+        xf_verified_keys: set[tuple[str, int, str]] = set()
+        reported_lines_by_path: dict[str, set[int]] = {}
+        files_batch: list[dict[str, str]] = []
+        raw_files_data: list[tuple[Path, str, str, str, list[str]]] = []
+        by_rel: dict[str, tuple[Path, list[str]]] = {}
+
         for fpath in files:
             try:
                 raw_src = fpath.read_text(encoding="utf-8", errors="ignore")
                 sfx = fpath.suffix.lower()
+                lines = raw_src.splitlines()
+                rel_fname = str(fpath.relative_to(root)).replace("\\", "/")
+                norm_rel = rel_fname.lstrip("./").lstrip("/")
+                reported_lines_by_path[str(fpath)] = set()
+                raw_files_data.append((fpath, sfx, rel_fname, raw_src, lines))
+                if sfx in (".py", ".js", ".jsx", ".ts", ".tsx", ".vue", ".go", ".java", ".php", ".cs"):
+                    files_batch.append({"path": norm_rel, "content": raw_src})
+                    by_rel[norm_rel] = (fpath, lines)
+            except Exception:
+                pass
+
+        if len(files_batch) >= 2:
+            try:
+                xf_hits = fast_rust_analyze_cross_file_sast(files_batch)
+                for xh in xf_hits:
+                    sink_rel = str(xh.get("sink_file") or "").replace("\\", "/").lstrip("./").lstrip("/")
+                    sink_ln = int(xh.get("sink_line") or 0)
+                    cwe_s = str(xh.get("cwe") or "").upper()
+                    r_title = str(xh.get("title") or "")
+                    rec = by_rel.get(sink_rel)
+                    if not r_title or rec is None:
+                        continue
+                    sink_fpath, sink_lines = rec
+                    if not (1 <= sink_ln <= len(sink_lines)):
+                        continue
+                    sink_abs_path = str(sink_fpath)
+                    if (sink_abs_path, sink_ln, cwe_s) in xf_verified_keys or rule_counts.get(r_title, 0) >= 5:
+                        continue
+                    rule_counts[r_title] = rule_counts.get(r_title, 0) + 1
+                    xf_verified_keys.add((sink_abs_path, sink_ln, cwe_s))
+                    reported_lines_by_path.setdefault(sink_abs_path, set()).add(sink_ln)
+                    hop_n = int(xh.get("hop_count") or 1)
+                    call_chain = str(xh.get("call_chain") or f"{xh.get('entry_file')}:{xh.get('entry_line')} -> {sink_rel}:{sink_ln}")
+                    ev_txt = f"Call Chain ({hop_n}-hop): {call_chain} | Line {sink_ln}: {sink_lines[sink_ln - 1].strip()[:140]}"
+                    rc_txt = (
+                        f"2-bosqichli fayllararo (cross-file) ma'lumotlar oqimi tahlili "
+                        f"{xh.get('entry_file')}:{xh.get('entry_line')} kirish nuqtasidan "
+                        f"{sink_rel}:{sink_ln} xavfli chaqiruvigacha ({hop_n}-hop) tozalanmagan oqimni tasdiqladi."
+                    )
+                    self.db.upsert_finding(
+                        project_id, "SPECTRE-SAST", r_title,
+                        xh["category"], xh["severity"], float(xh["cvss"]), xh["vector"],
+                        cwe_s, xh["owasp"], f"{sink_abs_path}:{sink_ln}",
+                        ev_txt, rc_txt, xh["remediation"],
+                        confidence=QoD.SAST_TAINT,
+                    )
+                    hits += 1
+            except Exception:
+                pass
+
+        for fpath, sfx, rel_fname, raw_src, lines in raw_files_data:
+            try:
                 if sfx == ".py":
                     ast_flows, safe_sast_lns = analyze_python_ast_taint(raw_src)
                 elif sfx in (".js", ".jsx", ".ts", ".tsx"):
@@ -565,12 +623,17 @@ class VulnAssessmentSuperAgent:
                         + analyze_unauthenticated_entry_points(fpath.name, raw_src, prefilter_mask=sast_mask)
                         + analyze_toctou_race_patterns(fpath.name, raw_src, prefilter_mask=sast_mask)
                     )
-                lines = raw_src.splitlines()
-                ast_reported_lines: set[int] = set()
+                f_abs = str(fpath)
+                ast_reported_lines = reported_lines_by_path.setdefault(f_abs, set())
                 for af in ast_flows:
                     a_ln = int(af["lineno"])
                     r_title = af["title"]
-                    if rule_counts.get(r_title, 0) >= 5 or not (1 <= a_ln <= len(lines)):
+                    af_cwe = str(af.get("cwe") or "").upper()
+                    if (
+                        (f_abs, a_ln, af_cwe) in xf_verified_keys
+                        or rule_counts.get(r_title, 0) >= 5
+                        or not (1 <= a_ln <= len(lines))
+                    ):
                         continue
                     rule_counts[r_title] = rule_counts.get(r_title, 0) + 1
                     ast_reported_lines.add(a_ln)
@@ -584,12 +647,18 @@ class VulnAssessmentSuperAgent:
                         confidence=QoD.STATIC_SAST,
                     )
                     hits += 1
-                rel_fname = str(fpath.relative_to(root)).replace("\\", "/")
                 base_hits = fast_rust_sast_polyglot("BASELINE_SINKS", rel_fname, raw_src)
                 for bh in (base_hits if isinstance(base_hits, list) else []):
                     b_ln = int(bh.get("lineno") or 0)
                     r_title = str(bh.get("title") or "")
-                    if not r_title or rule_counts.get(r_title, 0) >= 5 or not (1 <= b_ln <= len(lines)) or b_ln in ast_reported_lines:
+                    bh_cwe = str(bh.get("cwe") or "").upper()
+                    if (
+                        not r_title
+                        or (f_abs, b_ln, bh_cwe) in xf_verified_keys
+                        or rule_counts.get(r_title, 0) >= 5
+                        or not (1 <= b_ln <= len(lines))
+                        or b_ln in ast_reported_lines
+                    ):
                         continue
                     if b_ln in safe_sast_lns and ("SQL Injection" in r_title or "DOM-Based XSS" in r_title):
                         continue

@@ -40,6 +40,7 @@ class QoD:
 
     ACTIVE_VERIFIED = "Confirmed-PoC (QoD: 99%)"
     PROTOCOL_VERIFIED = "Confirmed-PoC (QoD: 95%)"
+    SAST_TAINT = "Confirmed-PoC (QoD: 95%)"
     HEADER_CONFIG = "High (QoD: 90%)"
     BANNER_CVE = "Banner-CVE (QoD: 75%)"
     STATIC_SAST = "Static-SAST (QoD: 70%)"
