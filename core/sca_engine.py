@@ -177,9 +177,9 @@ def match_dependencies_advisories(
             else:
                 hits_map[key_t] = dict(db_item)
 
+    cache = _load_osv_cache()
     if allow_online_osv:
         px_ok, clean_px = _valid_requests_proxies(proxies)
-        cache = _load_osv_cache()
         uncached = [
             (e, p, v) for e, p, v in deps[:250]
             if px_ok
@@ -200,6 +200,7 @@ def match_dependencies_advisories(
                     OSV_CACHE_PATH.write_text(json.dumps(cache), encoding="utf-8")
             except Exception:
                 pass
+    if cache:
         for eco, pkg, ver in deps[:250]:
             cached_ids = cache.get(f"{eco}:{pkg}:{ver}") or []
             if cached_ids:
@@ -280,7 +281,13 @@ def _collect_repo_source_samples(root: Path) -> list[tuple[str, str]]:
         ".git", "node_modules", "pnpm", ".pnpm", "__pycache__",
         ".venv", "venv", ".terraform", "tests", "test", "__tests__", "mocks",
     )
-    for sf in walk_safe_repo_files(root, max_files=260, max_bytes=262144, skip_dirs=skip_d):
+    for sf in walk_safe_repo_files(
+        root,
+        max_files=260,
+        max_bytes=262144,
+        skip_dirs=skip_d,
+        match_fn=lambda pf: pf.suffix.lower() in _VEX_SOURCE_EXTS and not _is_test_source_filename(pf.name.lower()),
+    ):
         ext = sf.suffix.lower()
         if ext not in _VEX_SOURCE_EXTS or _is_test_source_filename(sf.name.lower()):
             continue
@@ -390,6 +397,12 @@ def _group_artifact_sca_target(art_path_str: str, art_kind: str) -> tuple[str, s
     return str(pf), pf.name or "artifact"
 
 
+def _norm_sca_dep_key(eco: str, pkg: str, ver: str) -> tuple[str, str, str]:
+    el = (eco or "").strip().lower()
+    pl = re.sub(r"[-_.]+", "-", (pkg or "").strip().lower()) if el == "pypi" else (pkg or "").strip().lower()
+    return (el, pl, (ver or "").strip())
+
+
 def run_sca_dependency_audit(
     db: Any,
     project_id: int,
@@ -402,22 +415,26 @@ def run_sca_dependency_audit(
     manifest_names = SUPPORTED_MANIFEST_NAMES
     total_written = 0
 
+    def _is_sca_manifest(pf: Path) -> bool:
+        fl = pf.name.lower()
+        return (
+            fl in manifest_names
+            or fl.endswith(".csproj")
+            or (fl.startswith("requirements") and fl.endswith(".txt"))
+        )
+
     for cp in code_paths:
         if not cp:
             continue
-        root = Path(cp)
-        if not root.is_dir() or root.is_symlink():
+        try:
+            root = Path(cp).resolve()
+        except OSError:
+            continue
+        if not root.is_dir():
             continue
         repo_sources = _collect_repo_source_samples(root)
         seen_lockfile_deps: set[tuple[str, str, str]] = set()
-        for mf in walk_safe_repo_files(root, max_files=400, max_bytes=8_388_608):
-            fn_low = mf.name.lower()
-            if (
-                fn_low not in manifest_names
-                and not fn_low.endswith(".csproj")
-                and not (fn_low.startswith("requirements") and fn_low.endswith(".txt"))
-            ):
-                continue
+        for mf in walk_safe_repo_files(root, max_files=400, max_bytes=8_388_608, match_fn=_is_sca_manifest):
             try:
                 raw_txt = mf.read_text(encoding="utf-8", errors="ignore")[:8_388_608]
             except Exception:
@@ -449,7 +466,7 @@ def run_sca_dependency_audit(
                 if isinstance(d, dict) and d.get("ecosystem") and d.get("name") and d.get("version")
             ]
             for e_it, n_it, v_it in deps:
-                seen_lockfile_deps.add((e_it.lower(), n_it.lower(), v_it))
+                seen_lockfile_deps.add(_norm_sca_dep_key(e_it, n_it, v_it))
             vuln_deps = match_dependencies_advisories(deps, allow_online_osv=allow_online_osv, proxies=proxies)
             if not vuln_deps:
                 continue
@@ -494,8 +511,7 @@ def run_sca_dependency_audit(
             art_k = str(raw_d.get("artifact_kind") or "artifact").strip()
             if not eco_a or not pkg_a or not ver_a:
                 continue
-            low_key = (eco_a.lower(), pkg_a.lower(), ver_a)
-            if low_key in seen_lockfile_deps:
+            if _norm_sca_dep_key(eco_a, pkg_a, ver_a) in seen_lockfile_deps:
                 continue
             grp_asset, grp_lbl = _group_artifact_sca_target(art_p, art_k)
             if grp_asset not in art_groups:

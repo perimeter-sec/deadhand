@@ -497,7 +497,7 @@ def test_op188_csrf_cookie_waf_sibling_hex_hash_and_parallel_speed() -> None:
     from agents.triage_chain_agent import TriageAndChainSuperAgent
     from core.database import DatabaseManager
     from core.native_bridge import fast_rust_audit_http_posture, fast_rust_refute_triage_7gate
-    from workspaces.live_telemetry_skill import mask_hosts
+    from core.models import mask_hosts
 
     cks = json.dumps([
         {"name": "xsrf-token", "httponly": False, "secure": False, "raw": "xsrf-token=t1; Path=/"},
@@ -2854,8 +2854,13 @@ def test_op195_6_live_telemetry_eight_remediations() -> None:
     )
     from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
     from core.scope_guard import ScopeGuard
-    from workspaces.live_telemetry_skill import mask_hosts as mask_hosts_root
-    from workspaces.skills.live_telemetry_skill import mask_hosts as mask_hosts_skill
+    from core.models import mask_hosts as mask_hosts_core
+    try:
+        from workspaces.live_telemetry_skill import mask_hosts as mask_hosts_root
+        from workspaces.skills.live_telemetry_skill import mask_hosts as mask_hosts_skill
+    except ModuleNotFoundError:
+        mask_hosts_root = mask_hosts_core
+        mask_hosts_skill = mask_hosts_core
 
     # 1) Gitleaks generic-api-key JS identifier FP rejection + raw secret Python redaction
     for ident_fp in ("handleS3PresignedUrl", "oauth2RedirectHandler", "UserProfileController", "fetchUserConfig", "API_BASE_URL_KEY"):
@@ -4986,6 +4991,190 @@ def test_op205a_wave2a_native_kernel_hardening_regression() -> None:
                 v6_srv.server_close()
 
 
+def test_op205b_wave2b_reverify_ci_cookbook_and_dag_regression() -> None:
+    import http.server
+    import json
+    import socketserver
+    import threading
+    import zipfile
+    from agents.cli_orchestrator import reverify_single_finding
+    from core.compliance_exporter import map_finding_compliance_controls
+    from core.database import DatabaseManager
+    from core.models import walk_safe_repo_files
+    from core.remediation_cookbook import build_fix_patch_snippet
+    from core.sca_engine import run_sca_dependency_audit
+    from core.threat_intel_pack import generate_cleanroom_kev_nvts
+
+    assert len(generate_cleanroom_kev_nvts()) >= 1200
+
+    # 1. Cookbook non-shadowed patches + CWE-942 compliance mapping
+    p_gl = build_fix_patch_snippet({
+        "title": "[CONFIRMED] Outdated GitLab Instance Verified via Stateful CSRF-Session Version Probe (CVE-2023-7028)",
+        "category": "Enterprise DevSecOps Posture", "cwe": "CWE-287", "asset": "https://git.corp.local/api/v4/version",
+    })
+    assert ">= 16.7.2" in p_gl and "@require_authenticated_role" not in p_gl, p_gl
+    p_hb = build_fix_patch_snippet({
+        "title": "[CONFIRMED] Outdated Harbor Container Registry Verified via Stateful SystemInfo SemVer Probe (CVE-2024-22278)",
+        "category": "Container Registry Posture", "cwe": "CWE-200", "asset": "https://reg.corp.local/api/v2.0/systeminfo",
+    })
+    assert ">= 2.10.2" in p_hb and "runAsNonRoot" not in p_hb, p_hb
+    p_adcs = build_fix_patch_snippet({
+        "title": "Exposed Microsoft ADCS Web Enrollment Interface (ESC8 NTLM Relay Surface)",
+        "category": "Directory / PKI Misconfiguration", "cwe": "CWE-300", "asset": "http://dc01.corp.local/certsrv/certfnsh.asp",
+    })
+    assert "extendedProtection.tokenChecking" in p_adcs and "Set-SmbServerConfiguration" not in p_adcs, p_adcs
+    p_shd = build_fix_patch_snippet({
+        "title": "[CONFIRMED] World-Readable /etc/shadow Password Hash File (localhost)",
+        "category": "CIS File Permission Audit", "cwe": "CWE-732", "asset": "ssh://localhost:22",
+    })
+    assert "chmod 0640 /etc/shadow" in p_shd and "put-public-access-block" not in p_shd, p_shd
+    c942 = map_finding_compliance_controls({"cwe": "CWE-942", "category": "CORS Origin Reflection"})
+    assert "PR.AA-05" in c942["nist_csf_2"] and "T1078" in c942["mitre_attack_v15"], c942
+
+    # 2. DatabaseManager(":memory:") concurrent reader + writer stress (200+ ops, 0 sqlite3 errors)
+    db_mem = DatabaseManager(":memory:")
+    pid_m = db_mem.create_project("MemConc", "127.0.0.1", "127.0.0.1")
+    mem_errs: list[str] = []
+
+    def _mem_writer() -> None:
+        for idx in range(100):
+            try:
+                db_mem.upsert_domain(pid_m, f"n{idx}.corp.local", ip="10.0.0.5", source="test")
+                db_mem.upsert_port(pid_m, "10.0.0.5", 8000 + (idx % 20), "tcp", ip="10.0.0.5", service="http")
+            except Exception as ex:
+                mem_errs.append(f"W:{ex}")
+
+    def _mem_reader() -> None:
+        for _ in range(100):
+            try:
+                b_m = db_mem.get_project_bundle(pid_m)
+                _ = len(b_m["domains"]), len(db_mem.get_projects())
+            except Exception as ex:
+                mem_errs.append(f"R:{ex}")
+
+    t_workers = [threading.Thread(target=_mem_writer) for _ in range(2)] + [threading.Thread(target=_mem_reader) for _ in range(2)]
+    for tw in t_workers:
+        tw.start()
+    for tw in t_workers:
+        tw.join(timeout=15.0)
+    assert not mem_errs, mem_errs
+
+    # 3. walk_safe_repo_files with match_fn behind 500 filler .txt files + symlinked root SCA
+    with tempfile.TemporaryDirectory() as td_w2b:
+        w_root = Path(td_w2b) / "real_repo"
+        (w_root / "a_filler").mkdir(parents=True, exist_ok=True)
+        for fi in range(500):
+            (w_root / "a_filler" / f"doc_{fi:03d}.txt").write_text("filler\n", encoding="utf-8")
+        sub_mf = w_root / "z_subproject" / "package-lock.json"
+        sub_mf.parent.mkdir(parents=True, exist_ok=True)
+        sub_mf.write_text(json.dumps({"name": "sub", "lockfileVersion": 2, "dependencies": {"lodash": {"version": "4.17.15"}}}), encoding="utf-8")
+        matched_mfs = walk_safe_repo_files(w_root, max_files=20, match_fn=lambda pf: pf.name == "package-lock.json")
+        assert len(matched_mfs) == 1 and matched_mfs[0].name == "package-lock.json", matched_mfs
+        sym_root = Path(td_w2b) / "srv_current"
+        sym_root.symlink_to(w_root)
+        db_rv = DatabaseManager(":memory:")
+        pid_sym = db_rv.create_project("SymRoot", "127.0.0.1", "127.0.0.1")
+        assert run_sca_dependency_audit(db_rv, pid_sym, [str(sym_root)], None, allow_online_osv=False) >= 1
+
+        # 4. .jar binary SCA + 2-hop Cross-File SAST + DELETE block + UDP proxy + ssh:// LSC + YAML-NVT-013 re-verify
+        jar_p = Path(td_w2b) / "svc.jar"
+        with zipfile.ZipFile(jar_p, "w", compression=zipfile.ZIP_DEFLATED) as zj:
+            zj.writestr("META-INF/maven/org.apache.logging.log4j/log4j-core/pom.properties", "groupId=org.apache.logging.log4j\nartifactId=log4j-core\nversion=2.14.1\n")
+        xf_dir = Path(td_w2b) / "xf_app"
+        (xf_dir / "routes").mkdir(parents=True, exist_ok=True)
+        (xf_dir / "services").mkdir(parents=True, exist_ok=True)
+        (xf_dir / "repos").mkdir(parents=True, exist_ok=True)
+        (xf_dir / "routes" / "ctrl.py").write_text("from services.svc import fetch_acct\n@app.get('/acct')\ndef get_a(request):\n    return fetch_acct(request.args.get('id'))\n", encoding="utf-8")
+        (xf_dir / "services" / "svc.py").write_text("from repos.db_repo import run_q\ndef fetch_acct(aid):\n    return run_q(aid)\n", encoding="utf-8")
+        sink_py = xf_dir / "repos" / "db_repo.py"
+        sink_py.write_text("def run_q(aid):\n    return cursor.execute(f'SELECT * FROM accounts WHERE id = {aid}')\n", encoding="utf-8")
+
+        gf_ver = {"v": "10.2.0"}
+        del_calls = {"n": 0}
+
+        class _W2BHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                return
+            def do_DELETE(self):
+                del_calls["n"] += 1
+                self.send_response(200)
+                self.end_headers()
+            def do_GET(self):
+                if self.path.startswith("/login"):
+                    body = b"<html><body>grafana bootData</body></html>"
+                    ct = "text/html"
+                elif self.path.startswith("/api/health"):
+                    body = json.dumps({"database": "ok", "version": gf_ver["v"]}).encode("utf-8")
+                    ct = "application/json"
+                else:
+                    body = b'{"ok":true}'
+                    ct = "application/json"
+                self.send_response(200)
+                self.send_header("Content-Type", ct)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        class _TServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+
+        srv = _TServer(("127.0.0.1", 0), _W2BHandler)
+        p_http = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            pid_r = db_rv.create_project("W2B_RV", "127.0.0.1", "127.0.0.1", source_code_path=str(xf_dir))
+            u_b = f"http://127.0.0.1:{p_http}"
+            db_rv.upsert_finding(
+                pid_r, "SPECTRE-Schema", "[CONFIRMED] Cross-Role BOLA on DELETE /api/v1/users/9", "BOLA", "High", 8.6,
+                "", "CWE-639", "A01", f"{u_b}/api/v1/users/9", "DELETE /api/v1/users/9 returned 200", "rc", "rem",
+            )
+            db_rv.upsert_finding(
+                pid_r, "SPECTRE-Socket-NVT", "[CONFIRMED] SNMP v2c Public Community Enabled (127.0.0.1:161/udp)",
+                "Protocol Exposure", "High", 7.5, "", "CWE-306", "A05", "127.0.0.1:161/udp", "SNMP sysDescr", "rc", "rem",
+            )
+            db_rv.upsert_finding(
+                pid_r, "SPECTRE-Socket-NVT", "[CONFIRMED] Ubuntu 22.04 OpenSSH Signal Handler Race Advisory (localhost) [CVE-2024-6387]",
+                "Authenticated Package Audit (LSC)", "High", 8.1, "", "CWE-362", "A06", "ssh://localhost:22", "Distro LSC revision check", "rc", "rem",
+            )
+            db_rv.upsert_finding(
+                pid_r, "SPECTRE-SCA", "Vulnerable Dependencies in Artifact svc.jar (1 package)", "Software Composition Analysis (SCA)",
+                "Critical", 10.0, "", "CWE-1395", "A06", str(jar_p), "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1 (CVE-2021-44228)", "rc", "rem",
+            )
+            db_rv.upsert_finding(
+                pid_r, "SPECTRE-SAST", "[CONFIRMED] Cross-File Interprocedural SQL Injection (db_repo.py)", "SAST", "Critical", 9.8,
+                "", "CWE-89", "A03", f"{sink_py.resolve()}:2", "Call Chain (2-hop): routes/ctrl.py:4 -> services/svc.py:3 -> repos/db_repo.py:2", "rc", "rem",
+            )
+            db_rv.upsert_finding(
+                pid_r, "SPECTRE-Web", f"[CONFIRMED] Unpatched Grafana Telemetry Build Verified via Stateful Health SemVer Probe (CVE-2024-9264) (127.0.0.1:{p_http})",
+                "Observability & SIEM Exposure", "High", 8.8, "", "CWE-1104", "A05", f"{u_b}/api/health",
+                f"NVT YAML-NVT-013 | app_version=10.2.0 | Verified: {u_b}/api/health", "Kalibratsiyalangan deklarativ NVT (YAML-NVT-013)", "rem",
+            )
+
+            by_cwe = {f["cwe"]: f["id"] for f in db_rv.get_project_bundle(pid_r)["findings"]}
+            r_del = reverify_single_finding(db_rv, by_cwe["CWE-639"], auth_a="Bearer a", auth_b="Bearer b")
+            assert r_del["ok"] is False and r_del["triage_status"] == "Verified" and del_calls["n"] == 0, (r_del, del_calls)
+            r_udp = reverify_single_finding(db_rv, by_cwe["CWE-306"], proxy_url=f"http://127.0.0.1:{p_http}")
+            assert r_udp["ok"] is False and r_udp["triage_status"] == "Verified" and not r_udp["changed"], r_udp
+            r_ssh = reverify_single_finding(db_rv, by_cwe["CWE-362"])
+            assert r_ssh["ok"] is False and r_ssh["triage_status"] == "Verified" and not r_ssh["changed"], r_ssh
+
+            assert reverify_single_finding(db_rv, by_cwe["CWE-1395"])["triage_status"] == "Verified"
+            with zipfile.ZipFile(jar_p, "w", compression=zipfile.ZIP_DEFLATED) as zj2:
+                zj2.writestr("META-INF/maven/org.apache.logging.log4j/log4j-core/pom.properties", "groupId=org.apache.logging.log4j\nartifactId=log4j-core\nversion=2.23.1\n")
+            assert reverify_single_finding(db_rv, by_cwe["CWE-1395"])["triage_status"] == "Remediated"
+
+            assert reverify_single_finding(db_rv, by_cwe["CWE-89"])["triage_status"] == "Verified"
+            sink_py.write_text("def run_q(aid):\n    return cursor.execute('SELECT * FROM accounts WHERE id = %s', (aid,))\n", encoding="utf-8")
+            assert reverify_single_finding(db_rv, by_cwe["CWE-89"])["triage_status"] == "Remediated"
+
+            assert reverify_single_finding(db_rv, by_cwe["CWE-1104"])["triage_status"] == "Verified"
+            gf_ver["v"] = "10.4.5"
+            assert reverify_single_finding(db_rv, by_cwe["CWE-1104"])["triage_status"] == "Remediated"
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -5028,4 +5217,5 @@ if __name__ == "__main__":
     test_op203_six_signal_cpe_consolidator_and_314k_intel_btree()
     test_op204_binary_jar_distroless_rpm_artifact_sca_and_monorepo_sast()
     test_op205a_wave2a_native_kernel_hardening_regression()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_41_OF_41")
+    test_op205b_wave2b_reverify_ci_cookbook_and_dag_regression()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_42_OF_42")

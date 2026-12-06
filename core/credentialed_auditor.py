@@ -292,8 +292,8 @@ def run_local_or_rootfs_lsc_audit(
     sshd_txt = str(snap.get("sshd_config") or "")
     pkgs_txt = str(snap.get("packages_text") or "")
     is_rootfs = os.path.abspath(root_prefix or "/") != "/"
-    if is_rootfs:
-        rpm_extra = _extract_rootfs_rpmdb_sqlite_pkgs(root_prefix)
+    if is_rootfs or int(snap.get("package_count") or 0) == 0:
+        rpm_extra = _extract_rootfs_rpmdb_sqlite_pkgs(root_prefix or "/")
         if rpm_extra:
             existing_lines = [ln.strip() for ln in pkgs_txt.splitlines() if ln.strip()]
             seen_p = set(existing_lines)

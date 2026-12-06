@@ -188,6 +188,12 @@ class ApexNativeWindow(Gtk.Window):
                 self.current_project_id = pid
                 self._auth_a = ""
                 self._auth_b = ""
+                self._proxy_url = ""
+                proj_sel = self.db.get_project(pid) or {}
+                sel_prof = str(proj_sel.get("scan_profile") or "external_easm").strip().lower()
+                self._profile_id = sel_prof if sel_prof in SCAN_PROFILES else "external_easm"
+                self._recon_mode = str(get_scan_profile(self._profile_id).get("recon_mode") or "full")
+                self._js_emit("profile_sync", {"profile": self._profile_id, "recon_mode": self._recon_mode, "clear_proxy": True})
                 self._reset_agent_sessions()
                 self._last_data_sig = None
                 self.load_bundle()
@@ -199,6 +205,7 @@ class ApexNativeWindow(Gtk.Window):
             p_id = str(msg.get("profile") or "external_easm")
             self._profile_id = p_id if p_id in SCAN_PROFILES else "external_easm"
             self._recon_mode = str(get_scan_profile(self._profile_id).get("recon_mode") or "full")
+            self._js_emit("profile_sync", {"profile": self._profile_id, "recon_mode": self._recon_mode})
         elif act == "save_config":
             self._recon_mode = str(msg.get("recon_mode") or "full")
             self._auth_a = str(msg.get("auth_a") or "").strip()
@@ -581,16 +588,23 @@ class ApexNativeWindow(Gtk.Window):
         self.is_running_job = True
         self._pause_requested = False
 
-        prof_spec = get_scan_profile(self._profile_id)
-        rec_mode = self._recon_mode or str(prof_spec.get("recon_mode") or "full")
+        proj_row = self.db.get_project(pid) or {}
         if not resume and agent_type == "all":
-            proj_row = self.db.get_project(pid) or {}
             if str(proj_row.get("status") or "").upper() == "PAUSED":
                 resume = True
         ckpt = self.db.get_scan_checkpoint(pid) if resume else {}
         done_phases = list(dict.fromkeys(ckpt.get("completed_phases") or [])) if resume else []
         if resume:
-            self.log_msg(f"[RESUME] Loyiha #{pid} davom ettirilmoqda (bajarilgan bosqichlar: {done_phases})")
+            res_prof = str(ckpt.get("scan_profile") or proj_row.get("scan_profile") or self._profile_id or "external_easm").strip().lower()
+            self._profile_id = res_prof if res_prof in SCAN_PROFILES else "external_easm"
+            prof_spec = get_scan_profile(self._profile_id)
+            rec_mode = str(prof_spec.get("recon_mode") or "full")
+            self._recon_mode = rec_mode
+            self._js_emit("profile_sync", {"profile": self._profile_id, "recon_mode": rec_mode})
+            self.log_msg(f"[RESUME] Loyiha #{pid} davom ettirilmoqda (Profil={self._profile_id}, bajarilgan bosqichlar: {done_phases})")
+        else:
+            prof_spec = get_scan_profile(self._profile_id)
+            rec_mode = self._recon_mode or str(prof_spec.get("recon_mode") or "full")
 
 
         def update_prog(frac: float, text: str):
@@ -704,12 +718,33 @@ class ApexNativeWindow(Gtk.Window):
         if not url:
             return
         from core.http_engine import is_unsafe_redirect_target
+        from core.nvt_declarative_engine import _is_safe_readonly_step_py
         pid = self.current_project_id
+        m_up = (method or "GET").strip().upper()
+
+        def _emit_bola_block(err_msg: str) -> None:
+            self._js_emit("repeater", {"output": err_msg})
+            self._js_emit("role_diff", {
+                "finding_id": int(finding_id or 0),
+                "method": m_up,
+                "url": url,
+                "error": err_msg,
+                "report_text": err_msg,
+                "role_a_status": 0,
+                "role_b_status": 0,
+                "anon_status": 0,
+                "role_a_body": err_msg,
+                "role_b_body": err_msg,
+                "anon_body": err_msg,
+            })
+            self.log_msg(err_msg)
+
+        if m_up not in ("GET", "HEAD", "OPTIONS", "POST") or (m_up == "POST" and req_body and not _is_safe_readonly_step_py("POST", "/", req_body)):
+            _emit_bola_block(f"[READ-ONLY-GUARD] Mutating HTTP verb '{m_up}' blocked by SPECTRE defensive read-only policy.")
+            return
         px_u = (proxy_val or self._proxy_url or "").strip()
         if px_u and not px_u.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
-            err_px = f"[PROXY-FAIL-CLOSED] Ruxsat etilmagan proksi sxemasi: {px_u}"
-            self._js_emit("repeater", {"output": err_px})
-            self.log_msg(err_px)
+            _emit_bola_block(f"[PROXY-FAIL-CLOSED] Ruxsat etilmagan proksi sxemasi: {px_u}")
             return
         sc_g = ScopeGuard("", "")
         if pid:
@@ -718,16 +753,19 @@ class ApexNativeWindow(Gtk.Window):
                 sc_g = ScopeGuard(proj_r.get("in_scope") or "", proj_r.get("out_of_scope") or "")
                 ok_s, rsn = sc_g.is_in_scope(url)
                 if not ok_s:
-                    self._js_emit("repeater", {"output": f"[SCOPE-BLOCKED] {url} ko'lam tashqarisida ({rsn})."})
+                    _emit_bola_block(f"[SCOPE-BLOCKED] {url} ko'lam tashqarisida ({rsn}).")
                     return
         if is_unsafe_redirect_target(url, sc_g, proxy_active=bool(px_u)):
-            self._js_emit("repeater", {"output": f"[SSRF-BLOCKED] {url} ichki/loopback/metadata yoki ruxsatsiz manzil sifatida bloklandi."})
+            _emit_bola_block(f"[SSRF-BLOCKED] {url} ichki/loopback/metadata yoki ruxsatsiz manzil sifatida bloklandi.")
             return
 
         def _bola_worker():
             from core.native_bridge import fast_go_verify_bola_live
+            if px_u and not cli_orchestrator._verify_proxy_fail_closed(px_u):
+                _emit_bola_block(f"[PROXY-FAIL-CLOSED] Proksi ulanib bo'lmadi: {px_u}")
+                return
             rep = fast_go_verify_bola_live(
-                method or "GET", url, headers_raw=headers_raw, body=req_body,
+                m_up, url, headers_raw=headers_raw, body=req_body,
                 auth_a=auth_a or self._auth_a, auth_b=auth_b or self._auth_b,
                 proxy_url=px_u,
             ) or {}
@@ -735,6 +773,20 @@ class ApexNativeWindow(Gtk.Window):
             self._js_emit("repeater", {"output": out_txt})
             if rep:
                 self._js_emit("role_diff", {**rep, "finding_id": int(finding_id or 0)})
+            else:
+                self._js_emit("role_diff", {
+                    "finding_id": int(finding_id or 0),
+                    "method": m_up,
+                    "url": url,
+                    "error": out_txt,
+                    "report_text": out_txt,
+                    "role_a_status": 0,
+                    "role_b_status": 0,
+                    "anon_status": 0,
+                    "role_a_body": out_txt,
+                    "role_b_body": out_txt,
+                    "anon_body": out_txt,
+                })
             hits = rep.get("findings") or []
             if pid and hits:
                 h0 = hits[0]

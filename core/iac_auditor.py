@@ -118,15 +118,31 @@ def audit_nginx_conf_text(content: str) -> list[tuple[str, str, float, str, str]
     return _rows_from_rust(fast_rust_audit_iac_and_cicd("NGINX", "nginx.conf", content or ""))
 
 
+def _is_iac_candidate(fp: Path) -> bool:
+    fn = fp.name.lower()
+    return (
+        fn == "dockerfile"
+        or fn.startswith("dockerfile.")
+        or fn in ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml")
+        or fn.endswith(".tf")
+        or fn == "nginx.conf"
+        or (fn.endswith(".conf") and "nginx" in str(fp).lower())
+        or fn.endswith((".yml", ".yaml"))
+    )
+
+
 def run_iac_security_audit(db: Any, project_id: int, code_paths: list[str], log_fn: Any) -> int:
     written = 0
     for cp in code_paths:
         if not cp:
             continue
-        root = Path(cp)
-        if not root.is_dir() or root.is_symlink():
+        try:
+            root = Path(cp).resolve()
+        except OSError:
             continue
-        for fp in walk_safe_repo_files(root, max_files=360, max_bytes=524288):
+        if not root.is_dir():
+            continue
+        for fp in walk_safe_repo_files(root, max_files=360, max_bytes=524288, match_fn=_is_iac_candidate):
             fn = fp.name.lower()
             is_docker = fn == "dockerfile" or fn.startswith("dockerfile.")
             is_compose = fn in ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml")

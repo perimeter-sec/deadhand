@@ -386,34 +386,126 @@ def _parse_role_auth_header(raw_auth: str) -> dict[str, str]:
 
 
 def _reverify_local_file_finding(f_obj: dict, proj: dict) -> tuple[bool, str, str]:
+    from core import cicd_workflow_auditor as _cicd, iac_auditor as _iac, sast_ast_engine as _sast, sca_engine as _sca
+    from core.http_engine import get_project_js_cache_dir
+    from core.models import walk_safe_repo_files
+    from core.native_bridge import (
+        fast_go_catalog_artifacts_sca,
+        fast_rust_analyze_cross_file_sast,
+        fast_rust_sast_polyglot,
+    )
+
     cwe = str(f_obj.get("cwe") or "").strip().upper()
     cur_st = str(f_obj.get("triage_status") or "Verified")
-    raw_asset = str(f_obj.get("asset") or "").strip().split()[0]
-    fp_str = raw_asset.rsplit(":", 1)[0] if (":" in raw_asset and raw_asset.rsplit(":", 1)[1].isdigit()) else raw_asset
+    agent_s = str(f_obj.get("agent") or "")
+    title = str(f_obj.get("title") or "")
+    evid = str(f_obj.get("evidence") or "")
+    pid = int(f_obj.get("project_id") or proj.get("id") or 0)
+    f_cves = {
+        m.upper()
+        for m in re.findall(r"\b(?:CVE-\d{4}-\d{4,7}|GHSA-[A-Za-z0-9\-]{10,})\b", f"{title} {evid}", re.I)
+    }
+
+    full_asset = str(f_obj.get("asset") or "").strip()
+    if "js bundles" in full_asset.lower() and pid > 0:
+        js_cache = get_project_js_cache_dir(pid)
+        sm_dir = js_cache.parent.parent / "sourcemaps" / f"project_{pid}"
+        if not js_cache.is_dir() and not sm_dir.is_dir():
+            return False, cur_st, "Project JS bundle cache not accessible — status unchanged"
+        js_deps: list[tuple[str, str, str]] = []
+        if js_cache.is_dir() and not js_cache.is_symlink():
+            for jf in sorted(list(js_cache.glob("*.js")) + list(js_cache.glob("*.cache")))[:35]:
+                if not jf.is_symlink():
+                    js_deps.extend(_sca.extract_js_bundle_libraries(jf.read_text(encoding="utf-8", errors="ignore")[:4194304]))
+        if sm_dir.is_dir() and not sm_dir.is_symlink():
+            js_deps.extend(_sca.extract_sourcemap_tree_dependencies(sm_dir))
+        advs_js = _sca.match_dependencies_advisories(list(dict.fromkeys(js_deps)), allow_online_osv=False)
+        adv_cves_js = {str(cv).upper() for ad in advs_js if isinstance(ad, dict) for cv in (ad.get("cves") or [])}
+        if advs_js and (not f_cves or (f_cves & adv_cves_js)):
+            return True, "Verified", "Local JS bundle SCA verifier: vulnerable library still present"
+        return True, "Remediated", "Local JS bundle SCA verifier: vulnerable library resolved"
+
+    clean_asset = re.sub(r"\s*\(\+\d+[^)]*\)\s*$", "", full_asset).strip()
+    fp_str = clean_asset.rsplit(":", 1)[0] if (":" in clean_asset and clean_asset.rsplit(":", 1)[1].isdigit()) else clean_asset
     p_loc = Path(fp_str)
-    if not p_loc.is_file() and proj.get("source_code_path"):
+    if not p_loc.exists() and proj.get("source_code_path"):
         root_s = str(proj.get("source_code_path") or "").splitlines()[0].strip()
         if root_s:
-            p_loc = Path(root_s) / fp_str
-    if not p_loc.is_file() or p_loc.is_symlink():
+            try:
+                p_loc = Path(root_s).resolve() / fp_str
+            except OSError:
+                p_loc = Path(root_s) / fp_str
+    if not p_loc.exists() or p_loc.is_symlink():
         return False, cur_st, f"Local file not accessible ({fp_str}) — status unchanged"
-    src_txt = p_loc.read_text(encoding="utf-8", errors="ignore")
+
+    if p_loc.is_dir():
+        art_rep_d = fast_go_catalog_artifacts_sca([str(p_loc)], include_node_modules=True, include_site_packages=True)
+        dir_deps = [
+            (str(d["ecosystem"]), str(d["package"]), str(d["version"]))
+            for d in (art_rep_d.get("dependencies") or [])
+            if isinstance(d, dict) and d.get("ecosystem") and d.get("package") and d.get("version")
+        ]
+        dir_deps.extend(_sca.extract_sourcemap_tree_dependencies(p_loc))
+        advs_d = _sca.match_dependencies_advisories(list(dict.fromkeys(dir_deps)), allow_online_osv=False)
+        adv_cves_d = {str(cv).upper() for ad in advs_d if isinstance(ad, dict) for cv in (ad.get("cves") or [])}
+        if advs_d and (not f_cves or (f_cves & adv_cves_d)):
+            return True, "Verified", f"Local directory SCA verifier: {cwe or 'CWE-1395'} still present in {p_loc.name}"
+        return True, "Remediated", f"Local directory SCA verifier: {cwe or 'CWE-1395'} resolved in {p_loc.name}"
+
     fname, ext = p_loc.name, p_loc.suffix.lower()
     found_cwes: set[str] = set()
-    from core.native_bridge import fast_rust_sast_polyglot
-    from core import cicd_workflow_auditor as _cicd, iac_auditor as _iac, sast_ast_engine as _sast, sca_engine as _sca
-
-    for r_sc in _sca.audit_supply_chain_manifest_risks(fname, src_txt):
-        found_cwes.add(str(r_sc[3] if isinstance(r_sc, tuple) else r_sc.get("cwe", "")).upper())
-    deps = _sca.parse_manifest_dependencies(fname, src_txt)
+    is_bin_ext = ext in (".jar", ".war", ".ear", ".whl", ".apk", ".exe", ".dll", ".so", ".dylib")
+    deps: list[tuple[str, str, str]] = []
+    if is_bin_ext or agent_s == "SPECTRE-SCA":
+        art_rep_f = fast_go_catalog_artifacts_sca([str(p_loc)], include_node_modules=True, include_site_packages=True)
+        deps.extend(
+            (str(d["ecosystem"]), str(d["package"]), str(d["version"]))
+            for d in (art_rep_f.get("dependencies") or [])
+            if isinstance(d, dict) and d.get("ecosystem") and d.get("package") and d.get("version")
+        )
+    src_txt = "" if is_bin_ext else p_loc.read_text(encoding="utf-8", errors="ignore")
+    if src_txt:
+        for r_sc in _sca.audit_supply_chain_manifest_risks(fname, src_txt):
+            found_cwes.add(str(r_sc[3] if isinstance(r_sc, tuple) else r_sc.get("cwe", "")).upper())
+        deps.extend(_sca.parse_manifest_dependencies(fname, src_txt))
     if deps:
-        advs = _sca.match_dependencies_advisories(deps, allow_online_osv=False)
+        advs = _sca.match_dependencies_advisories(list(dict.fromkeys(deps)), allow_online_osv=False)
         if advs:
-            f_cves = {m.upper() for m in re.findall(r"\b(?:CVE-\d{4}-\d{4,7}|GHSA-[A-Za-z0-9\-]{10,})\b", f"{f_obj.get('title', '')} {f_obj.get('evidence', '')}", re.I)}
             adv_cves = {str(cv).upper() for ad in advs if isinstance(ad, dict) for cv in (ad.get("cves") or [])}
             if not f_cves or (f_cves & adv_cves):
                 found_cwes.add("CWE-1395")
                 found_cwes.add("CWE-1104")
+    if is_bin_ext:
+        if (cwe and cwe in found_cwes) or (not cwe and found_cwes):
+            return True, "Verified", f"Local artifact SCA verifier: {cwe or 'CWE-1395'} still present in {fname}"
+        return True, "Remediated", f"Local artifact SCA verifier: {cwe or 'CWE-1395'} resolved in {fname}"
+
+    if "->" in evid and proj.get("source_code_path"):
+        root_xf_s = str(proj.get("source_code_path") or "").splitlines()[0].strip()
+        if root_xf_s:
+            try:
+                xf_root = Path(root_xf_s).resolve()
+            except OSError:
+                xf_root = Path(root_xf_s)
+            if xf_root.is_dir():
+                xf_exts = {".py", ".js", ".jsx", ".ts", ".tsx", ".vue", ".go", ".java", ".php", ".cs"}
+                xf_cands = walk_safe_repo_files(
+                    xf_root,
+                    max_files=600,
+                    match_fn=lambda pf: pf.suffix.lower() in xf_exts and not pf.name.endswith((".spec.js", ".test.js", ".spec.ts", ".test.ts")),
+                )
+                xf_batch: list[dict[str, str]] = []
+                for xfp in xf_cands[:600]:
+                    try:
+                        rel_x = str(xfp.relative_to(xf_root)).replace("\\", "/").lstrip("./").lstrip("/")
+                        xf_batch.append({"path": rel_x, "content": xfp.read_text(encoding="utf-8", errors="ignore")})
+                    except Exception:
+                        pass
+                p_loc_res = p_loc.resolve()
+                for xh in fast_rust_analyze_cross_file_sast(xf_batch):
+                    s_rel = str(xh.get("sink_file") or "").replace("\\", "/").lstrip("./").lstrip("/")
+                    if s_rel and (xf_root / s_rel).resolve() == p_loc_res:
+                        found_cwes.add(str(xh.get("cwe") or "").upper())
     fl_low = fname.lower()
     if fl_low.startswith("dockerfile") or ext == ".dockerfile":
         found_cwes.update(str(x[3]).upper() for x in _iac.audit_dockerfile_text(src_txt))
@@ -461,12 +553,35 @@ def _reverify_local_file_finding(f_obj: dict, proj: dict) -> tuple[bool, str, st
     return True, "Remediated", f"Local static verifier: {cwe or 'issue'} resolved in {fname}"
 
 
+def _build_reverify_vhost_map(bundle: dict | None) -> dict[str, str]:
+    vh_map: dict[str, str] = {}
+    try:
+        from agents.recon_agent import _ACTIVE_VHOST_SCOPE, _SCOPED_VHOST_MAPS, _VIRTUAL_HOST_IP_MAP, _VHOST_MAP_LOCK
+        with _VHOST_MAP_LOCK:
+            for hk, hv in _VIRTUAL_HOST_IP_MAP.items():
+                if hk and hv:
+                    vh_map[str(hk).lower()] = str(hv)
+            s_map = _SCOPED_VHOST_MAPS.get(_ACTIVE_VHOST_SCOPE.get()) or {}
+            for hk, hv in s_map.items():
+                if hk and hv:
+                    vh_map[str(hk).lower()] = str(hv)
+    except Exception:
+        pass
+    for d in (bundle or {}).get("domains", []):
+        dn = str(d.get("domain") or "").strip().lower()
+        dip = str(d.get("ip") or "").split(",")[0].strip()
+        if dn and dip and not d.get("cdn_waf"):
+            vh_map.setdefault(dn, dip)
+    return vh_map
+
+
 def _probe_single_http_live(
     target_url: str,
     in_hosts: list[str],
     out_hosts: list[str],
     px_u: str,
     auth_map: dict[str, str],
+    vhost_map: dict[str, str] | None = None,
 ) -> tuple[int, dict, dict]:
     from core.native_bridge import fast_go_probe_http_batch
 
@@ -484,7 +599,7 @@ def _probe_single_http_live(
             "primary_host": host_only,
             "in_scope_hosts": in_hosts,
             "out_of_scope": out_hosts,
-            "vhost_ip_map": {},
+            "vhost_ip_map": dict(vhost_map or {}),
             "proxy_url": px_u,
             "custom_headers": auth_map,
             "concurrency": 2,
@@ -538,15 +653,19 @@ def _reverify_http_authz_or_bola(
     auth_a: str,
     auth_b: str,
     px_u: str,
+    vhost_map: dict[str, str] | None = None,
 ) -> tuple[bool, str, str, bool, dict | None]:
     from core.native_bridge import fast_go_run_stateful_authz, fast_go_verify_bola_live
 
     cwe = str(f_obj.get("cwe") or "").strip().upper()
     cur_st = str(f_obj.get("triage_status") or "Verified")
+    m_up = str(method or "GET").strip().upper()
+    if m_up not in ("GET", "HEAD", "OPTIONS", "POST"):
+        return False, cur_st, f"[READ-ONLY-GUARD] Mutating HTTP verb {m_up} blocked by defensive policy — status unchanged", False, None
     title_l = str(f_obj.get("title") or "").lower()
     evid_l = str(f_obj.get("evidence") or "").lower()
     bola_rep = fast_go_verify_bola_live(
-        method, target_url, auth_a=auth_a, auth_b=auth_b, proxy_url=px_u, timeout_ms=4500
+        m_up, target_url, auth_a=auth_a, auth_b=auth_b, proxy_url=px_u, timeout_ms=4500
     ) or {}
     st_a = int(bola_rep.get("role_a_status") or 0)
     st_b = int(bola_rep.get("role_b_status") or 0)
@@ -555,7 +674,7 @@ def _reverify_http_authz_or_bola(
         return False, cur_st, "Target/Proxy Unreachable — status unchanged", True, None
     diff_obj = {
         "finding_id": int(f_obj.get("id") or 0),
-        "method": str(bola_rep.get("method") or method),
+        "method": str(bola_rep.get("method") or m_up),
         "url": str(bola_rep.get("url") or target_url),
         "role_a_status": st_a,
         "role_a_body": str(bola_rep.get("role_a_body") or ""),
@@ -578,7 +697,7 @@ def _reverify_http_authz_or_bola(
         if "grpc-web" in title_l:
             r_tags.append("GRPC_WEB_ENDPOINT")
         az_rep = fast_go_run_stateful_authz({
-            "vhost_ip_map": {},
+            "vhost_ip_map": dict(vhost_map or {}),
             "proxy_url": px_u,
             "in_scope_hosts": in_hosts,
             "out_of_scope": out_hosts,
@@ -587,7 +706,7 @@ def _reverify_http_authz_or_bola(
             "role_b_auth": _parse_role_auth_header(auth_b),
             "http_services": [origin_url],
             "max_endpoints": 4,
-            "endpoints": [{"url": target_url, "method": method, "category": "API", "params": ["id"], "body_fields": [], "custom_headers": [], "risk_tags": r_tags}],
+            "endpoints": [{"url": target_url, "method": m_up, "category": "API", "params": ["id"], "body_fields": [], "custom_headers": [], "risk_tags": r_tags}],
         }, timeout_s=15.0)
         for h_az in (az_rep.get("findings") or []):
             if not cwe or str(h_az.get("cwe") or "").upper() == cwe:
@@ -611,6 +730,7 @@ def _reverify_http_posture_or_dast(
     out_hosts: list[str],
     auth_a_map: dict[str, str],
     px_u: str,
+    vhost_map: dict[str, str] | None = None,
 ) -> tuple[bool, str, str, bool, dict | None]:
     from core.native_bridge import fast_go_run_active_dast, fast_go_run_web_posture_batch, fast_rust_audit_http_posture
 
@@ -622,7 +742,7 @@ def _reverify_http_posture_or_dast(
     agent_s = str(f_obj.get("agent") or "")
     evid = str(f_obj.get("evidence") or "")
 
-    live_sc, svc0, probe_rep = _probe_single_http_live(target_url, in_hosts, out_hosts, px_u, auth_a_map)
+    live_sc, svc0, probe_rep = _probe_single_http_live(target_url, in_hosts, out_hosts, px_u, auth_a_map, vhost_map=vhost_map)
     if live_sc <= 0:
         return False, cur_st, "Target/Proxy Unreachable — status unchanged", True, None
     hdrs_live = "\n".join(f"{k}: {v}" for k, v in sorted((svc0.get("headers") or {}).items()))
@@ -647,7 +767,7 @@ def _reverify_http_posture_or_dast(
             "checks": checks,
             "in_scope_hosts": in_hosts,
             "out_of_scope": out_hosts,
-            "vhost_ip_map": {},
+            "vhost_ip_map": dict(vhost_map or {}),
             "auth_headers": auth_a_map,
             "proxy_url": px_u,
             "timeout_ms": 3000,
@@ -671,12 +791,12 @@ def _reverify_http_posture_or_dast(
             "method": method,
             "category": "API" if "/api/" in target_url.lower() else "WEB",
             "params": (p_keys or ["id"])[:6],
-            "body_fields": (p_keys or ["id"])[:6] if method in ("POST", "PUT", "PATCH") else [],
+            "body_fields": (p_keys or ["id"])[:6] if method == "POST" else [],
             "custom_headers": [],
             "risk_tags": [],
         }]
         rep_d = fast_go_run_active_dast({
-            "vhost_ip_map": {},
+            "vhost_ip_map": dict(vhost_map or {}),
             "proxy_url": px_u,
             "in_scope_hosts": in_hosts,
             "out_of_scope": out_hosts,
@@ -709,6 +829,27 @@ def _reverify_http_posture_or_dast(
     return True, st_out, f"HTTP posture verifier (HTTP {live_sc}): {cwe or 'issue'} {'still reproducible' if still_p else 'resolved'}", False, diff_hdr
 
 
+def _match_declarative_nvt_for_reverify(f_obj: dict) -> dict | None:
+    from core.nvt_declarative_engine import load_nvt_catalog
+
+    rules = load_nvt_catalog()
+    if not rules:
+        return None
+    by_id = {str(r.get("id") or ""): r for r in rules if r.get("id")}
+    blob = f"{f_obj.get('rule_id', '')} {f_obj.get('evidence', '')} {f_obj.get('root_cause', '')} {f_obj.get('title', '')}"
+    for cand_id in re.findall(r"\b((?:YAML-NVT|NVT-KEV|NVT|CUSTOM)-[A-Za-z0-9_\-]+)\b", blob):
+        hit = by_id.get(cand_id)
+        if hit and not hit.get("passive_only"):
+            return hit
+    t_low = str(f_obj.get("title") or "").lower()
+    if t_low:
+        for rl in rules:
+            rt = str(rl.get("title") or "").strip().lower()
+            if len(rt) >= 16 and rt in t_low and not rl.get("passive_only"):
+                return rl
+    return None
+
+
 def reverify_single_finding(
     db,
     finding_id: int,
@@ -717,8 +858,9 @@ def reverify_single_finding(
     proxy_url: str = "",
 ) -> dict:
     from agents.recon_stage36_native import serialize_scope_lists
-    from core.http_engine import is_unsafe_redirect_target
-    from core.native_bridge import fast_go_probe_sockets, fast_go_probe_udp_sockets
+    from core.http_engine import RateLimitedHttpEngine, is_unsafe_redirect_target
+    from core.native_bridge import fast_go_probe_sockets, fast_go_probe_udp_sockets, fast_go_run_nvt_batch
+    from core.nvt_declarative_engine import build_host_kb_facts
     from core.scope_guard import ScopeGuard
 
     fid = int(finding_id or 0)
@@ -745,6 +887,13 @@ def reverify_single_finding(
     evid = str(f_obj.get("evidence") or "")
     asset = str(f_obj.get("asset") or "").strip()
 
+    if asset.lower().startswith("ssh://"):
+        return {
+            "ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False,
+            "summary": f"Credentialed SSH/LSC finding ({asset}) requires --ssh-audit session to re-verify — status unchanged",
+            "unreachable": False, "diff": None,
+        }
+
     is_net_url = asset.lower().startswith(("http://", "https://", "ws://", "wss://"))
     is_local_cls = not is_net_url and (
         agent_s in ("SPECTRE-SAST", "SPECTRE-IaC", "SPECTRE-CICD", "SPECTRE-SCA")
@@ -766,6 +915,12 @@ def reverify_single_finding(
     if not is_net_url and (agent_s == "SPECTRE-Socket-NVT" or re.match(r"^[A-Za-z0-9.\-\[\]:]+:\d+(?:/(?:tcp|udp))?(?:\s|$)", asset)):
         hp_tok = asset.split()[0]
         is_udp = hp_tok.lower().endswith("/udp")
+        if is_udp and px_u:
+            return {
+                "ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False,
+                "summary": "[OPSEC-Proxy] UDP re-verification requires direct transport — status unchanged",
+                "unreachable": False, "diff": None,
+            }
         hp_clean = re.sub(r"/(?:tcp|udp)$", "", hp_tok, flags=re.I)
         if ":" in hp_clean:
             h_part, p_part = hp_clean.rsplit(":", 1)
@@ -778,7 +933,7 @@ def reverify_single_finding(
                 s_res = (
                     fast_go_probe_udp_sockets(h_part, h_part, [(port_n, port_n)], timeout_ms=2000, proxy_url=px_u)
                     if is_udp
-                    else fast_go_probe_sockets(h_part, h_part, [(port_n, port_n)], timeout_ms=2600, proxy_url=px_u)
+                    else fast_go_probe_sockets(h_part, h_part, [(port_n, port_n)], timeout_ms=2600, proxy_url=px_u, out_of_scope=out_hosts)
                 )
                 if s_res is None:
                     return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": "Target/Proxy Unreachable — status unchanged", "unreachable": True, "diff": None}
@@ -799,11 +954,82 @@ def reverify_single_finding(
     if is_unsafe_redirect_target(target_url, sc_g, proxy_active=bool(px_u)):
         return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": f"[SSRF-BLOCKED] {target_url} blocked", "unreachable": False, "diff": None}
 
+    bundle = db.get_project_bundle(pid) if hasattr(db, "get_project_bundle") else {}
+    vhost_map = _build_reverify_vhost_map(bundle)
+    auth_a_map = _parse_role_auth_header(auth_a)
     m_verb = re.search(r"\b(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)\b", f"{title} {evid}")
     method = m_verb.group(1).upper() if m_verb else "GET"
     pu = urllib.parse.urlparse(target_url)
     origin_url = f"{pu.scheme}://{pu.netloc}"
     wp_checks = _classify_web_posture_checks(cwe, title_l, cat_l, agent_s, target_url)
+    if wp_checks == ["http_methods"]:
+        method = "OPTIONS"
+    elif method not in ("GET", "HEAD", "OPTIONS", "POST"):
+        return {
+            "ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False,
+            "summary": f"[READ-ONLY-GUARD] Mutating HTTP verb {method} blocked by defensive policy — status unchanged",
+            "unreachable": False, "diff": None,
+        }
+
+    if agent_s == "SPECTRE-SCA" and is_net_url:
+        from agents.recon_agent import register_virtual_host_ip
+        from core import sca_engine as _sca_w
+        for hk, hv in vhost_map.items():
+            register_virtual_host_ip(hk, hv)
+        sess_w = requests.Session()
+        if px_u:
+            sess_w.proxies.update({"http": px_u, "https": px_u})
+        eng_w = RateLimitedHttpEngine(session=sess_w, scope=sc_g)
+        eng_w.extra_auth_headers = dict(auth_a_map)
+        try:
+            r_w = eng_w.request("GET", target_url, timeout=(2.5, 3.5), allow_redirects=False, max_bytes=262144)
+        except Exception:
+            return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": "Target/Proxy Unreachable — status unchanged", "unreachable": True, "diff": None}
+        if r_w is None or int(getattr(r_w, "status_code", 0) or 0) <= 0:
+            return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": "Target/Proxy Unreachable — status unchanged", "unreachable": True, "diff": None}
+        still_w = False
+        if r_w.status_code == 200 and r_w.text:
+            mname_w = (pu.path.rsplit("/", 1)[-1] or "package.json")
+            w_deps = _sca_w.parse_manifest_dependencies(mname_w, r_w.text) + _sca_w.extract_js_bundle_libraries(r_w.text)
+            w_advs = _sca_w.match_dependencies_advisories(list(dict.fromkeys(w_deps)), allow_online_osv=False)
+            f_cves_w = {m.upper() for m in re.findall(r"\b(?:CVE-\d{4}-\d{4,7}|GHSA-[A-Za-z0-9\-]{10,})\b", f"{title} {evid}", re.I)}
+            adv_cves_w = {str(cv).upper() for ad in w_advs if isinstance(ad, dict) for cv in (ad.get("cves") or [])}
+            still_w = bool(w_advs and (not f_cves_w or (f_cves_w & adv_cves_w)))
+        new_st = "Verified" if still_w else "Remediated"
+        note = f"Web SCA verifier (HTTP {r_w.status_code}): {'vulnerable dependency still exposed' if still_w else 'exposure resolved'}"
+        db.record_finding_reverification(fid, new_st, note)
+        return {"ok": True, "finding_id": fid, "triage_status": new_st, "changed": new_st != cur_st, "summary": note, "unreachable": False, "diff": None}
+
+    matched_nvt = _match_declarative_nvt_for_reverify(f_obj)
+    if matched_nvt is not None:
+        live_sc_n, svc_n, _ = _probe_single_http_live(origin_url, in_hosts, out_hosts, px_u, auth_a_map, vhost_map=vhost_map)
+        if live_sc_n <= 0:
+            return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": "Target/Proxy Unreachable — status unchanged", "unreachable": True, "diff": None}
+        svc_match = next((s for s in (bundle.get("http_services") or []) if str(s.get("url") or "").rstrip("/") == origin_url), None) or {
+            "url": origin_url, "status_code": live_sc_n, "server": svc_n.get("server", ""), "title": svc_n.get("title", ""), "tech_stack": svc_n.get("tech_stack", []),
+        }
+        raw_kb = build_host_kb_facts(svc_match)
+        kb_str_map = {str(k): str(v) for k, v in raw_kb.items() if isinstance(v, str) and v}
+        rule_probe = {**matched_nvt, "mandatory_keys": [], "required_ports": []}
+        nvt_rep = fast_go_run_nvt_batch(
+            [{"url": origin_url, "kb": kb_str_map}], [rule_probe],
+            proxy_url=px_u, extra_headers=auth_a_map, vhost_ip_map=vhost_map, out_of_scope=out_hosts,
+        )
+        if nvt_rep is None:
+            return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": "Target/Proxy Unreachable — status unchanged", "unreachable": True, "diff": None}
+        rid_m = str(matched_nvt.get("id") or "")
+        nvt_hits = [gf for gf in (nvt_rep.get("findings") or []) if not rid_m or str(gf.get("plugin_id") or "") == rid_m]
+        new_st = "Verified" if nvt_hits else "Remediated"
+        note = f"Declarative NVT {rid_m} (HTTP {live_sc_n}): {'still reproducible' if nvt_hits else 'resolved'}"
+        diff_nvt = {
+            "finding_id": fid, "method": str(matched_nvt.get("method") or "GET"), "url": target_url,
+            "role_a_status": 200, "role_a_body": re.sub(r"\s*\|\s*\[RE-VERIFY [^\]]*\].*$", "", evid).strip(),
+            "role_b_status": live_sc_n, "role_b_body": str(nvt_hits[0].get("evidence") if nvt_hits else f"NVT {rid_m}: 0 matches (HTTP {live_sc_n})"),
+            "anon_status": live_sc_n, "anon_body": "", "left_label": "Prior Recorded Evidence", "right_label": f"NVT {rid_m} Re-Probe",
+        }
+        db.record_finding_reverification(fid, new_st, note)
+        return {"ok": True, "finding_id": fid, "triage_status": new_st, "changed": new_st != cur_st, "summary": note, "unreachable": False, "diff": diff_nvt}
+
     is_authz_cls = not wp_checks and (
         cwe in ("CWE-639", "CWE-285", "CWE-862", "CWE-863")
         or (cwe == "CWE-306" and agent_s in ("SPECTRE-Schema", "SPECTRE-Web"))
@@ -812,11 +1038,11 @@ def reverify_single_finding(
     )
     if is_authz_cls:
         ok_p, new_st, note, unr, diff_obj = _reverify_http_authz_or_bola(
-            f_obj, method, target_url, origin_url, in_hosts, out_hosts, auth_a, auth_b, px_u
+            f_obj, method, target_url, origin_url, in_hosts, out_hosts, auth_a, auth_b, px_u, vhost_map=vhost_map
         )
     else:
         ok_p, new_st, note, unr, diff_obj = _reverify_http_posture_or_dast(
-            f_obj, method, target_url, origin_url, in_hosts, out_hosts, _parse_role_auth_header(auth_a), px_u
+            f_obj, method, target_url, origin_url, in_hosts, out_hosts, auth_a_map, px_u, vhost_map=vhost_map
         )
     if not ok_p:
         return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": note, "unreachable": unr, "diff": diff_obj}

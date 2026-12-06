@@ -1093,10 +1093,16 @@ def promote_demux_http_service_py(
     db: Any,
     project_id: int,
     disp_host: str,
-    proto: str,
-    item: dict[str, Any],
-    seen_urls: set[str] | None,
+    proto: str = "tcp",
+    item: dict[str, Any] | None = None,
+    seen_urls: set[str] | None = None,
+    kb: Any = None,
 ) -> None:
+    if isinstance(proto, dict) and item is None:
+        item = proto
+        proto = "tcp"
+    if not isinstance(item, dict):
+        return
     p_num = int(item.get("port") or 0)
     http_st = int(item.get("http_status") or 0)
     if proto != "tcp" or not hasattr(db, "upsert_http_service") or p_num <= 0 or p_num in (80, 443):
@@ -1129,6 +1135,8 @@ def promote_demux_http_service_py(
         priority_score=85,
         source="socket_demux_web",
     )
+    if kb is not None and hasattr(kb, "add_fact"):
+        kb.add_fact("Services/www", cand_u)
 
 
 def fast_go_probe_sockets(
@@ -1138,6 +1146,7 @@ def fast_go_probe_sockets(
     timeout_ms: int = 2400,
     proxy_url: str = "",
     banner_hints: dict[int, str] | None = None,
+    out_of_scope: list[str] | None = None,
 ) -> list[dict] | None:
     rep = fast_go_classify_sockets(
         host,
@@ -1146,6 +1155,7 @@ def fast_go_probe_sockets(
         timeout_ms=timeout_ms,
         proxy_url=proxy_url,
         banner_hints=banner_hints,
+        out_of_scope=out_of_scope,
     )
     if isinstance(rep, dict):
         res_list = rep.get("results")

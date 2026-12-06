@@ -227,7 +227,23 @@ class VulnAssessmentSuperAgent:
                 confidence=str(f.get("confidence") or QoD.HEADER_CONFIG),
             )
 
+    def _refresh_scoped_http_services(self, project_id: int, snapshot_svcs: list[dict] | None) -> list[dict]:
+        cur_list = list(snapshot_svcs or [])
+        if not hasattr(self.db, "get_project_bundle"):
+            return cur_list
+        b_now = self.db.get_project_bundle(project_id)
+        proj_now = b_now.get("project") or {}
+        in_sc = str(proj_now.get("in_scope") or "").strip()
+        out_sc = str(proj_now.get("out_of_scope") or "").strip()
+        sg_now = ScopeGuard(in_sc, out_sc) if (in_sc or out_sc) else None
+        fresh = [
+            s for s in (b_now.get("http_services") or [])
+            if sg_now is None or (sg_now.is_in_scope(str(s.get("url") or ""))[0] if in_sc else not any(sg_now._matches_rule(str(s.get("url") or ""), r, is_out_of_scope=True) for r in sg_now.out_of_scope))
+        ]
+        return fresh if len(fresh) > len(cur_list) else cur_list
+
     def _audit_http_services(self, project_id: int, http_services: list[dict], log_fn, active_dast: bool = True):
+        http_services = self._refresh_scoped_http_services(project_id, http_services)
         rs_rep = fast_rust_audit_http_posture(http_services, mode="HTTP")
         self._store_rust_posture_findings(project_id, rs_rep.get("findings") or [])
         for jc in rs_rep.get("jwt_cookies") or []:
@@ -515,6 +531,7 @@ class VulnAssessmentSuperAgent:
             log_fn(f"  [CVE-ENGINE] Semantic Version & CPE 2.3 tahlili: {len(by_cve)} ta unikal komponent / CVE tavsiyasi aniqlandi.")
 
     def _audit_tls_and_cache_posture(self, project_id: int, http_services: list[dict], log_fn):
+        http_services = self._refresh_scoped_http_services(project_id, http_services)
         rs_rep = fast_rust_audit_http_posture(http_services, mode="TLS")
         self._store_rust_posture_findings(project_id, rs_rep.get("findings") or [])
 
@@ -567,7 +584,10 @@ class VulnAssessmentSuperAgent:
     def _run_sast_scan(self, project_id: int, code_path_str: str, log_fn):
         if not code_path_str:
             return
-        root = Path(code_path_str)
+        try:
+            root = Path(code_path_str).resolve()
+        except OSError:
+            root = Path(code_path_str)
         if not root.exists():
             log_fn(f"  [!] SAST: Ko'rsatilgan kod papkasi topilmadi ({code_path_str})")
             return
@@ -594,10 +614,11 @@ class VulnAssessmentSuperAgent:
                 return (1, rel_l)
             return (2, rel_l)
 
-        cand_files = [
-            p for p in walk_safe_repo_files(root, max_files=1400)
-            if p.suffix.lower() in exts and not p.name.endswith((".spec.js", ".test.js", ".spec.ts", ".test.ts"))
-        ]
+        cand_files = walk_safe_repo_files(
+            root,
+            max_files=1400,
+            match_fn=lambda p: p.suffix.lower() in exts and not p.name.endswith((".spec.js", ".test.js", ".spec.ts", ".test.ts")),
+        )
         cand_files.sort(key=_sast_file_priority)
         files = cand_files[:600]
         hits = 0
@@ -779,6 +800,7 @@ class VulnAssessmentSuperAgent:
             log_fn(f"  [NATIVE-DAST] {f['title']} (QoD: {qod_v}%)")
 
     def _audit_http_methods_and_overrides(self, project_id: int, http_services: list[dict], log_fn):
+        http_services = self._refresh_scoped_http_services(project_id, http_services)
         done_origs = getattr(self, "_coalesced_http_methods_by_proj", {}).get(project_id, set())
         svc_urls: list[str] = []
         seen_origs: set[str] = set(done_origs)
@@ -1423,7 +1445,7 @@ class VulnAssessmentSuperAgent:
             audit_ai_llm_web_surface(self.db, self.http_engine, project_id, svcs_cur, log_fn)
         run_declarative_nvt_catalog(self.db, self.http_engine, project_id, svcs_cur, log_fn)
 
-    def _audit_active_socket_protocols(self, project_id: int, log_fn):
+    def _audit_active_socket_protocols(self, project_id: int, log_fn, kb=None):
         b_cur = self.db.get_project_bundle(project_id)
         run_active_protocol_verifiers(
             self.db,
@@ -1432,6 +1454,7 @@ class VulnAssessmentSuperAgent:
             b_cur.get("ports", []),
             b_cur.get("domains", []),
             log_fn,
+            kb=kb,
         )
 
     def run_assessment(
@@ -1503,12 +1526,23 @@ class VulnAssessmentSuperAgent:
                 self._audit_active_socket_protocols,
                 project_id,
                 log_fn,
+                kb,
                 require_any_keys=["Ports/tcp", "Ports/udp"],
             )
-        orch.register("nvt_http_headers_cors", ScanPhase.ACT_GATHER_INFO, self._audit_http_services, project_id, http_svcs, log_fn, active_dast=bool(active_dast), require_keys=["Services/www"])
+        orch.register(
+            "nvt_http_headers_cors", ScanPhase.ACT_GATHER_INFO, self._audit_http_services,
+            project_id, http_svcs, log_fn, active_dast=bool(active_dast),
+            require_keys=["Services/www"], depends_on=sock_deps,
+        )
         if active_dast:
-            orch.register("nvt_cms_enterprise_suite", ScanPhase.ACT_GATHER_INFO, self._audit_cms_and_enterprise_apps, project_id, log_fn, require_keys=["Services/www"])
-        orch.register("nvt_tls_cache_posture", ScanPhase.ACT_GATHER_INFO, self._audit_tls_and_cache_posture, project_id, http_svcs, log_fn, require_keys=["Services/www"])
+            orch.register(
+                "nvt_cms_enterprise_suite", ScanPhase.ACT_GATHER_INFO, self._audit_cms_and_enterprise_apps,
+                project_id, log_fn, require_keys=["Services/www"], depends_on=sock_deps,
+            )
+        orch.register(
+            "nvt_tls_cache_posture", ScanPhase.ACT_GATHER_INFO, self._audit_tls_and_cache_posture,
+            project_id, http_svcs, log_fn, require_keys=["Services/www"], depends_on=sock_deps,
+        )
         orch.register(
             "nvt_network_ports",
             ScanPhase.ACT_GATHER_INFO,

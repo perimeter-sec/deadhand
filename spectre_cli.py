@@ -330,6 +330,9 @@ def main(argv: list[str] | None = None) -> int:
         role_a_login=auth_cfg_obj.get("role_a_login") if isinstance(auth_cfg_obj, dict) else None,
         role_b_login=auth_cfg_obj.get("role_b_login") if isinstance(auth_cfg_obj, dict) else None,
         race_candidates=auth_cfg_obj.get("race_candidates") if isinstance(auth_cfg_obj, dict) else None,
+        admin_refresh=(auth_cfg_obj.get("admin_refresh") or auth_cfg_obj.get("admin_refresh_spec")) if isinstance(auth_cfg_obj, dict) else None,
+        role_a_refresh=(auth_cfg_obj.get("role_a_refresh") or auth_cfg_obj.get("role_a_refresh_spec")) if isinstance(auth_cfg_obj, dict) else None,
+        role_b_refresh=(auth_cfg_obj.get("role_b_refresh") or auth_cfg_obj.get("role_b_refresh_spec")) if isinstance(auth_cfg_obj, dict) else None,
     )
 
     cur_phase = "init"

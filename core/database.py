@@ -1,6 +1,7 @@
 import contextlib
 import copy
 import ipaddress
+import itertools
 import json
 import re
 import sqlite3
@@ -86,20 +87,36 @@ CREATE INDEX IF NOT EXISTS idx_snaps_proj ON scan_snapshots(project_id, id DESC)
 
 
 
+_MEM_DB_SEQ = itertools.count(1)
+
+
 class DatabaseManager:
     def __init__(self, db_path: str | Path | None = None):
         rt_dir = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent)
         default_db = rt_dir / "workspaces" / "apex_state.db"
-        self.db_path = Path(db_path) if db_path else default_db
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        raw_p = str(db_path).strip() if db_path is not None else ""
+        self._is_memory = raw_p == ":memory:"
+        self.db_path = Path(":memory:") if self._is_memory else (Path(db_path) if db_path else default_db)
+        if not self._is_memory:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._data_rev = 0
         self._read_local = threading.local()
         self._bundle_cache: dict[int, tuple[int, dict]] = {}
         self._pre_ingest_dropped: dict[int, int] = {}
-        self._conn = sqlite3.connect(str(self.db_path), timeout=60, check_same_thread=False)
+        self._mem_uri = ""
+        if self._is_memory:
+            cand_uri = f"file:spectre_mem_{id(self)}_{threading.get_ident()}_{next(_MEM_DB_SEQ)}?mode=memory&cache=shared"
+            try:
+                self._conn = sqlite3.connect(cand_uri, uri=True, timeout=60, check_same_thread=False)
+                self._mem_uri = cand_uri
+            except sqlite3.Error:
+                self._conn = sqlite3.connect(":memory:", timeout=60, check_same_thread=False)
+        else:
+            self._conn = sqlite3.connect(str(self.db_path), timeout=60, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA journal_mode=WAL;")
+        if not self._is_memory:
+            self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA synchronous=NORMAL;")
         self._conn.execute("PRAGMA busy_timeout=30000;")
         self._conn.execute("PRAGMA temp_store=MEMORY;")
@@ -125,15 +142,28 @@ class DatabaseManager:
             self._conn.commit()
 
     def _get_read_conn(self) -> sqlite3.Connection:
-        if str(self.db_path) == ":memory:":
-            return self._conn
         rc = getattr(self._read_local, "conn", None)
-        if rc is None:
-            rc = sqlite3.connect(str(self.db_path), timeout=60, check_same_thread=False)
-            rc.row_factory = sqlite3.Row
-            rc.execute("PRAGMA query_only=ON;")
-            rc.execute("PRAGMA busy_timeout=30000;")
-            self._read_local.conn = rc
+        if rc is not None:
+            return rc
+        if self._is_memory:
+            if self._mem_uri:
+                try:
+                    rc = sqlite3.connect(self._mem_uri, uri=True, timeout=60, check_same_thread=False)
+                    rc.row_factory = sqlite3.Row
+                    rc.execute("PRAGMA query_only=ON;")
+                    rc.execute("PRAGMA read_uncommitted=ON;")
+                    rc.execute("PRAGMA busy_timeout=30000;")
+                    self._read_local.conn = rc
+                    return rc
+                except sqlite3.Error:
+                    pass
+            with self._lock:
+                return self._conn
+        rc = sqlite3.connect(str(self.db_path), timeout=60, check_same_thread=False)
+        rc.row_factory = sqlite3.Row
+        rc.execute("PRAGMA query_only=ON;")
+        rc.execute("PRAGMA busy_timeout=30000;")
+        self._read_local.conn = rc
         return rc
 
     @contextlib.contextmanager

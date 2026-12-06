@@ -2146,8 +2146,9 @@ class ReconSuperAgent:
             sch_list = (explicit_scheme,) if explicit_scheme in ("http", "https") else (("https", "http") if explicit_port in (443, 8443, 9443) else ("http", "https"))
             for s_c in sch_list:
                 cand_single_urls.append(f"{s_c}://{url_host}:{explicit_port}")
-        for s_std in ("https", "http"):
-            cand_single_urls.append(f"{s_std}://{url_host}")
+        for s_std, std_p in (("https", 443), ("http", 80)):
+            if explicit_port != std_p:
+                cand_single_urls.append(f"{s_std}://{url_host}")
         th_ip_s = self._host_to_ip.get(target_host.lower(), "")
         for pt_s in self.db.get_project_bundle(project_id).get("ports", []):
             if str(pt_s.get("protocol") or "tcp").lower() != "tcp" or str(pt_s.get("source") or "").lower() == "shodan_internetdb":
@@ -2186,9 +2187,8 @@ class ReconSuperAgent:
         else:
             for u_cand_s in dedup_single_urls:
                 h_cand_s = self._stage3_http_probe(project_id, u_cand_s, tls_info, scope, log_fn)
-                if h_cand_s:
+                if h_cand_s and single_hit is None:
                     single_hit = (u_cand_s, h_cand_s)
-                    break
         if single_hit:
             url, html = single_hit
             from core.plugin_runner import ScanPhase, run_plugin_safely

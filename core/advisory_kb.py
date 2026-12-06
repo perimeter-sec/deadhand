@@ -21,6 +21,7 @@ _PRODUCT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple((str(p), re.c
 _CPE_VENDOR_PRODUCT: dict[str, tuple[str, str]] = {str(k): (str(v[0]), str(v[1])) for k, v in _RAW_CAT["cpe_vendor_product"].items()}
 CURATED_CVE_ADVISORIES: tuple[dict[str, Any], ...] = tuple(_RAW_CAT["curated_cve_advisories"])
 DISTRO_LSC_ADVISORY_TABLE: tuple[dict[str, Any], ...] = tuple(_RAW_CAT["distro_lsc_advisory_table"])
+OFFLINE_DISTRO_LSC_RULES: tuple[dict[str, Any], ...] = DISTRO_LSC_ADVISORY_TABLE
 
 def build_cpe23(product: str, version: str) -> str:
     """Formats a canonical NIST CPE 2.3 string (`cpe:2.3:a:vendor:product:version:...`)."""

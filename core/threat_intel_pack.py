@@ -232,8 +232,91 @@ def _build_cve_version_bounds_map() -> dict[str, tuple[str, str]]:
     return bounds
 
 
+_RUST_KEV_REC_RE = re.compile(r"KevCveRecord\s*\{(.*?)\n\s*\},", re.S)
+_RUST_STR_LIT_RE = re.compile(r'"((?:\\.|[^"\\])*)"')
+
+
+def _extract_rust_str_field(rec_body: str, field_name: str) -> str:
+    m = re.search(rf'\b{re.escape(field_name)}:\s*(concat!\(.*?\)|"(?:\\.|[^"\\])*")', rec_body, re.S)
+    if not m:
+        return ""
+    parts: list[str] = []
+    for raw_lit in _RUST_STR_LIT_RE.findall(m.group(1)):
+        try:
+            parts.append(json.loads(f'"{raw_lit}"'))
+        except Exception:
+            parts.append(raw_lit)
+    return "".join(parts)
+
+
+def _load_cleanroom_rust_kev_shards() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    kev_items: list[dict[str, Any]] = []
+    non_kev_items: list[dict[str, Any]] = []
+    native_dir = ROOT_DIR / "core" / "native"
+    for rs_pf in sorted(native_dir.glob("rust_kev_cve_part*.rs")):
+        if not rs_pf.is_file():
+            continue
+        try:
+            txt = rs_pf.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        for m in _RUST_KEV_REC_RE.finditer(txt):
+            body = m.group(1)
+            cid = _extract_rust_str_field(body, "cve_id").strip().upper()
+            if not cid.startswith("CVE-"):
+                continue
+            m_cvss = re.search(r"\bcvss_x10:\s*(\d+)", body)
+            m_epss = re.search(r"\bepss_permille:\s*(\d+)", body)
+            is_kev = "is_kev: true" in body
+            entry: dict[str, Any] = {
+                "cveID": cid,
+                "vendorProject": _extract_rust_str_field(body, "vendor") or "Vendor",
+                "product": _extract_rust_str_field(body, "product") or "Appliance",
+                "cpe23": _extract_rust_str_field(body, "cpe23"),
+                "cvss": (int(m_cvss.group(1)) / 10.0) if m_cvss else (9.8 if is_kev else 7.5),
+                "severity": _extract_rust_str_field(body, "severity") or "High",
+                "cwes": [_extract_rust_str_field(body, "cwe") or "CWE-1104"],
+                "knownRansomwareCampaignUse": _extract_rust_str_field(body, "ransomware") or "Unknown",
+                "epss": (int(m_epss.group(1)) / 1000.0) if m_epss else (0.65 if is_kev else 0.20),
+                "shortDescription": _extract_rust_str_field(body, "summary") or cid,
+                "requiredAction": _extract_rust_str_field(body, "requiredAction") or _extract_rust_str_field(body, "remediation") or "Install official vendor security patch.",
+                "is_kev": is_kev,
+            }
+            if is_kev:
+                kev_items.append(entry)
+            else:
+                non_kev_items.append(entry)
+    return kev_items, non_kev_items
+
+
+def _load_cleanroom_kev_seed_vulns() -> list[dict[str, Any]]:
+    from core.feed_updater import BUILTIN_KEV_SET, KEV_CACHE_PATH
+
+    kev_vulns: list[dict[str, Any]] = []
+    if KEV_CACHE_PATH.is_file():
+        try:
+            kev_data = json.loads(KEV_CACHE_PATH.read_text(encoding="utf-8", errors="ignore"))
+            kev_vulns = list(kev_data.get("vulnerabilities") or [])
+        except Exception:
+            kev_vulns = []
+    if len(kev_vulns) < 100:
+        rs_kev, _ = _load_cleanroom_rust_kev_shards()
+        seen_cids = {str(it.get("cveID") or "").strip().upper() for it in kev_vulns}
+        for r_it in rs_kev:
+            rcid = str(r_it.get("cveID") or "").strip().upper()
+            if rcid and rcid not in seen_cids:
+                seen_cids.add(rcid)
+                kev_vulns.append(r_it)
+    seen_all = {str(it.get("cveID") or "").strip().upper() for it in kev_vulns}
+    for cid, desc in BUILTIN_KEV_SET.items():
+        if cid not in seen_all:
+            seen_all.add(cid)
+            kev_vulns.append({"cveID": cid, "vendorProject": "Enterprise", "product": desc.split()[0], "vulnerabilityName": desc, "cwes": ["CWE-1104"]})
+    return kev_vulns
+
+
 def generate_cleanroom_kev_nvts(
-    kev_vulns: list[dict[str, Any]],
+    kev_vulns: list[dict[str, Any]] | None = None,
     limit: int = 1750,
     extra_stream_path: Path | None = None,
 ) -> list[dict[str, Any]]:
@@ -241,6 +324,8 @@ def generate_cleanroom_kev_nvts(
     Synthesizes 100% clean-room, KB-gated (`mandatory_keys`) declarative NVTs
     using real product web endpoints + live version extractors / SemVer constraints (no circular `cve/detected` deadlock).
     """
+    if kev_vulns is None:
+        kev_vulns = _load_cleanroom_kev_seed_vulns()
     rules: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     seen_titles: set[str] = set()
@@ -717,8 +802,8 @@ def build_offline_intel_pack(
     """
     Compiles the full copyright-clean Offline Threat Intelligence Pack into `intel/`.
     """
-    from core.advisory_kb import CURATED_CVE_ADVISORIES, build_cpe23
-    from core.feed_updater import BUILTIN_EPSS_HIGH, BUILTIN_KEV_SET, KEV_CACHE_PATH
+    from core.advisory_kb import CURATED_CVE_ADVISORIES, DISTRO_LSC_ADVISORY_TABLE, build_cpe23
+    from core.feed_updater import BUILTIN_EPSS_HIGH, BUILTIN_KEV_SET
     from core.sca_engine import OFFLINE_SCA_RULES
 
     target_db = db_path or INTEL_DB_PATH
@@ -729,17 +814,8 @@ def build_offline_intel_pack(
 
     with _INTEL_LOCK:
         wl_manifest = _compile_seclists_wordlists(target_wl)
-
-        kev_vulns: list[dict[str, Any]] = []
-        if KEV_CACHE_PATH.is_file():
-            try:
-                kev_data = json.loads(KEV_CACHE_PATH.read_text(encoding="utf-8", errors="ignore"))
-                kev_vulns = list(kev_data.get("vulnerabilities") or [])
-            except Exception:
-                kev_vulns = []
-        if not kev_vulns:
-            for cid, desc in BUILTIN_KEV_SET.items():
-                kev_vulns.append({"cveID": cid, "vendorProject": "Enterprise", "product": desc.split()[0], "vulnerabilityName": desc, "cwes": ["CWE-1104"]})
+        kev_vulns = _load_cleanroom_kev_seed_vulns()
+        _, rs_non_kev = _load_cleanroom_rust_kev_shards()
 
         kev_nvts = generate_cleanroom_kev_nvts(kev_vulns, limit=1750)
         target_nvt.parent.mkdir(parents=True, exist_ok=True)
@@ -761,18 +837,38 @@ def build_offline_intel_pack(
                 vend = str(item.get("vendorProject") or "unknown").strip()
                 prod = str(item.get("product") or "unknown").strip()
                 ransom = str(item.get("knownRansomwareCampaignUse") or "Unknown").strip()
-                cvss = 9.8 if ransom.lower() == "known" else 8.8
-                sev = "Critical" if cvss >= 9.0 else "High"
+                cvss = float(item.get("cvss") or (9.8 if ransom.lower() == "known" else 8.8))
+                sev = "Critical" if cvss >= 9.0 else ("High" if cvss >= 7.0 else "Medium")
                 cwe = _normalize_triad_cwe(item.get("cwes") or [])
-                epss = float(BUILTIN_EPSS_HIGH.get(cid, 0.85 if ransom.lower() == "known" else 0.65))
+                epss = float(BUILTIN_EPSS_HIGH.get(cid, item.get("epss") or (0.85 if ransom.lower() == "known" else 0.65)))
                 kev_meta_map[cid] = (ransom, epss)
                 v_tok = re.sub(r"[^a-z0-9._\-]+", "_", vend.lower()).strip("_") or "vendor"
                 p_tok = re.sub(r"[^a-z0-9._\-]+", "_", prod.lower()).strip("_") or "product"
-                cpe = f"cpe:2.3:a:{v_tok}:{p_tok}:*:*:*:*:*:*:*:*"
+                cpe = str(item.get("cpe23") or f"cpe:2.3:a:{v_tok}:{p_tok}:*:*:*:*:*:*:*:*")
                 summ = str(item.get("shortDescription") or item.get("vulnerabilityName") or cid)[:320]
                 rem = str(item.get("requiredAction") or "Install official vendor security patch.")[:260]
                 cve_rows[(cid, vend.lower(), prod.lower(), "*", "*")] = (
                     cid, vend, prod, cpe, "*", "*", cvss, sev, cwe, 1, ransom, epss, summ, rem, "US-Gov-Public-Domain",
+                )
+            for nk in rs_non_kev:
+                cid = str(nk.get("cveID") or "").strip().upper()
+                if not cid.startswith("CVE-"):
+                    continue
+                vend = str(nk.get("vendorProject") or "unknown").strip()
+                prod = str(nk.get("product") or "unknown").strip()
+                v_tok = re.sub(r"[^a-z0-9._\-]+", "_", vend.lower()).strip("_") or "vendor"
+                p_tok = re.sub(r"[^a-z0-9._\-]+", "_", prod.lower()).strip("_") or "product"
+                cpe = str(nk.get("cpe23") or f"cpe:2.3:a:{v_tok}:{p_tok}:*:*:*:*:*:*:*:*")
+                cvss_n = float(nk.get("cvss") or 7.5)
+                sev_n = str(nk.get("severity") or ("Critical" if cvss_n >= 9.0 else "High"))
+                cve_rows.setdefault(
+                    (cid, vend.lower(), prod.lower(), "*", "*"),
+                    (
+                        cid, vend, prod, cpe, "*", "*", cvss_n, sev_n,
+                        _normalize_triad_cwe(nk.get("cwes") or []), 0, "Unknown",
+                        float(nk.get("epss") or 0.20), str(nk.get("shortDescription") or cid)[:320],
+                        str(nk.get("requiredAction") or "Install official vendor security patch.")[:260], "CC-BY-4.0",
+                    ),
                 )
 
             for adv in CURATED_CVE_ADVISORIES:
@@ -812,6 +908,30 @@ def build_offline_intel_pack(
                         ransom, float(BUILTIN_EPSS_HIGH.get(cid, k_meta[1] if k_meta else 0.20)), f"{eco} {pkg} vulnerability advisory",
                         f"Upgrade {pkg} to >= {max_s}", "CC-BY-4.0",
                     )
+
+            for d_row in DISTRO_LSC_ADVISORY_TABLE:
+                cid = str(d_row.get("cve") or "").strip().upper()
+                if not cid:
+                    continue
+                d_id = str(d_row.get("distro") or "").strip().lower()
+                pkg_d = str(d_row.get("pkg") or "").strip()
+                prod_d = str(d_row.get("product") or pkg_d).strip()
+                fix_d = str(d_row.get("fixed") or "*")
+                cpe_d = build_cpe23(prod_d, "*")
+                k_meta = kev_meta_map.get(cid)
+                is_kev_d = 1 if (k_meta is not None or cid in BUILTIN_KEV_SET) else 0
+                ransom_d = k_meta[0] if k_meta else "Unknown"
+                epss_d = float(BUILTIN_EPSS_HIGH.get(cid, k_meta[1] if k_meta else 0.25))
+                v_targets = _DISTRO_VENDOR_MAP.get(d_id, (d_id or "Linux",))
+                for dv in v_targets:
+                    for dp in dict.fromkeys((pkg_d, prod_d)):
+                        if dp:
+                            cve_rows[(cid, dv.lower(), dp.lower(), "*", fix_d)] = (
+                                cid, dv, dp, cpe_d, "*", fix_d, float(d_row.get("cvss") or 7.5),
+                                str(d_row.get("severity") or "High"), _normalize_triad_cwe(str(d_row.get("cwe") or "CWE-1104")),
+                                is_kev_d, ransom_d, epss_d, str(d_row.get("title") or cid),
+                                str(d_row.get("remediation") or ""), "CC-BY-4.0",
+                            )
 
             conn.executemany("INSERT OR REPLACE INTO cve_advisories VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", list(cve_rows.values()))
             del cve_rows
@@ -855,23 +975,14 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
     if not INTEL_NVT_PACK_PATH.is_file():
         return
     try:
-        head_s = INTEL_NVT_PACK_PATH.open("r", encoding="utf-8", errors="ignore").read(256)
-        if '"pack_schema": 3' in head_s and '"nvt_engine_v": 3' in head_s:
-            return
+        if INTEL_NVT_PACK_PATH.stat().st_size >= 100000:
+            head_s = INTEL_NVT_PACK_PATH.open("r", encoding="utf-8", errors="ignore").read(256)
+            if '"pack_schema": 3' in head_s and '"nvt_engine_v": 3' in head_s:
+                return
     except Exception:
         return
-    from core.feed_updater import BUILTIN_KEV_SET, KEV_CACHE_PATH
     with _INTEL_LOCK:
-        kev_vulns: list[dict[str, Any]] = []
-        if KEV_CACHE_PATH.is_file():
-            try:
-                kev_data = json.loads(KEV_CACHE_PATH.read_text(encoding="utf-8", errors="ignore"))
-                kev_vulns = list(kev_data.get("vulnerabilities") or [])
-            except Exception:
-                kev_vulns = []
-        if not kev_vulns:
-            for cid, desc in BUILTIN_KEV_SET.items():
-                kev_vulns.append({"cveID": cid, "vendorProject": "Enterprise", "product": desc.split()[0], "vulnerabilityName": desc, "cwes": ["CWE-1104"]})
+        kev_vulns = _load_cleanroom_kev_seed_vulns()
         kev_nvts = generate_cleanroom_kev_nvts(kev_vulns, limit=1750)
         INTEL_NVT_PACK_PATH.write_text(
             json.dumps({"pack_schema": 3, "nvt_engine_v": 3, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
@@ -1017,8 +1128,8 @@ def query_offline_sca_advisories(
     """Queries `intel/spectre_intel.db` B-Tree (`idx_cve_eco_pkg_ci`) for SemVer-verified package CVEs."""
     if not deps:
         return {}
-    target_db = db_path or INTEL_DB_PATH
-    if not target_db.is_file():
+    target_db = db_path or ensure_offline_intel_pack()
+    if not Path(target_db).is_file():
         return {}
     from core.advisory_kb import parse_semver, version_in_range
 
@@ -1131,7 +1242,7 @@ def query_offline_cpe_advisories(
     )
     if parse_semver(v_str) is None:
         return []
-    target_db = db_path or INTEL_DB_PATH
+    target_db = db_path or ensure_offline_intel_pack()
     if not Path(target_db).is_file():
         return []
     cpe_vend, cpe_slug = _CPE_VENDOR_PRODUCT.get(p_raw, (vend_raw or p_raw, p_raw))
@@ -1233,8 +1344,8 @@ def query_offline_distro_advisories(
     """Queries `intel/spectre_intel.db` for distro-specific `dpkg`/`rpm`/`apk` LSC advisories."""
     if not distro_id or not pkgs:
         return []
-    target_db = db_path or INTEL_DB_PATH
-    if not target_db.is_file():
+    target_db = db_path or ensure_offline_intel_pack()
+    if not Path(target_db).is_file():
         return []
     vendors = _DISTRO_VENDOR_MAP.get(distro_id)
     if not vendors and distro_id.startswith("alpine:"):

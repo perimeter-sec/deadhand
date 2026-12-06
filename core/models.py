@@ -6,7 +6,8 @@ Prevents invalid dictionary keys across reconnaissance and audit modules.
 """
 
 from __future__ import annotations
-from typing import TypedDict
+import re
+from typing import Callable, TypedDict
 
 
 class ProjectRow(TypedDict, total=False):
@@ -272,6 +273,47 @@ def resolve_writable_runtime_dir(base_dir: "os.PathLike[str] | str") -> "Path":
     return runtime_root
 
 
+_ASSET_EXTS = frozenset({
+    "js", "mjs", "cjs", "jsx", "ts", "tsx", "css", "scss", "less", "map",
+    "pdf", "json", "jsonl", "xml", "yaml", "yml", "toml", "ini", "conf",
+    "html", "htm", "wasm", "svg", "png", "jpg", "jpeg", "gif", "webp", "ico",
+    "woff", "woff2", "ttf", "eot", "otf", "mp4", "mp3", "webm", "m3u8",
+    "docx", "xlsx", "pptx", "csv", "txt", "log", "sql", "bak", "gz", "tar",
+})
+_IPV4_CIDR_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:/(\d{1,2}))?(?![A-Za-z0-9_.-])"
+)
+_DOM_MASK_RE = re.compile(
+    r"([a-zA-Z0-9_-]+)\.[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|"
+    r"([a-zA-Z0-9_-]+)\.(?:uz|com|org|net|ru|me|io|biz|info|one|tv|cc|co|app|dev|ai|xyz|pro|"
+    r"online|site|store|tech|cloud|wiki|gg|sh|tm|kz|kg|tj|az|tr|uk|de|fr|nl|eu|local|corp|co\.uk)(?![a-zA-Z0-9_-])",
+    re.IGNORECASE,
+)
+
+
+def mask_hosts(text: str) -> str:
+    def _sub_ip(m: re.Match[str]) -> str:
+        octs = (int(m.group(1)), int(m.group(2)), int(m.group(3)), int(m.group(4)))
+        if any(o > 255 for o in octs):
+            return m.group(0)
+        cidr_s = m.group(5)
+        if cidr_s is not None:
+            return "<CIDR>" if int(cidr_s) <= 32 else f"<IP>/{cidr_s}"
+        return "<IP>"
+
+    def _sub_dom(m: re.Match[str]) -> str:
+        full_m = m.group(0)
+        ext = full_m.rsplit(".", 1)[-1].lower()
+        if ext in _ASSET_EXTS:
+            return full_m
+        lbl = (m.group(1) or m.group(2) or "host").lower()
+        return f"{lbl}.<HOST>"
+
+    s = _IPV4_CIDR_RE.sub(_sub_ip, str(text or ""))
+    s = _DOM_MASK_RE.sub(_sub_dom, s)
+    return re.sub(r"@[a-zA-Z0-9_]{4,}", "@<HANDLE>", s)
+
+
 def walk_safe_repo_files(
     root_dir: "os.PathLike[str] | str",
     max_files: int = 240,
@@ -280,6 +322,7 @@ def walk_safe_repo_files(
         ".git", "node_modules", "__pycache__", ".venv", "venv",
         ".terraform", "tests", "test", "__tests__", "mocks",
     ),
+    match_fn: "Callable[[Path], bool] | None" = None,
 ) -> list["Path"]:
     """Walks `root_dir` with `followlinks=False`, pruning `.git`/vendor dirs first and rejecting symlinks (`HIGH-11`)."""
     import os
@@ -290,6 +333,8 @@ def walk_safe_repo_files(
         return []
     root_res = root.resolve()
     if root.is_file():
+        if match_fn is not None and not match_fn(root):
+            return []
         try:
             return [root] if root.stat().st_size <= max_bytes else []
         except OSError:
@@ -304,6 +349,8 @@ def walk_safe_repo_files(
         for fn in sorted(fnames):
             fp = Path(cur_dir) / fn
             if fp.is_symlink():
+                continue
+            if match_fn is not None and not match_fn(fp):
                 continue
             try:
                 resolved = fp.resolve()

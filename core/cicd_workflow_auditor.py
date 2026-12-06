@@ -87,10 +87,13 @@ def run_cicd_and_registry_audit(db: Any, project_id: int, code_paths: list[str],
     for cp in code_paths:
         if not cp:
             continue
-        root = Path(cp)
-        if not root.is_dir() or root.is_symlink():
+        try:
+            root = Path(cp).resolve()
+        except OSError:
             continue
-        root_res = root.resolve()
+        if not root.is_dir():
+            continue
+        root_res = root
         wf_dir = root / ".github" / "workflows"
         wf_files = (
             [f for f in sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml"))) if f.is_file() and not f.is_symlink() and f.resolve().is_relative_to(root_res) and f.stat().st_size <= 524288]
@@ -115,7 +118,7 @@ def run_cicd_and_registry_audit(db: Any, project_id: int, code_paths: list[str],
                 written += 1
 
         extra_cfg_names = {".npmrc", ".pypirc", ".gitlab-ci.yml", "jenkinsfile", "application.properties", "application.yml", "application.yaml", ".env.production"}
-        for rc_file in walk_safe_repo_files(root, max_files=360, max_bytes=524288):
+        for rc_file in walk_safe_repo_files(root, max_files=360, max_bytes=524288, match_fn=lambda pf: pf.name.lower() in extra_cfg_names):
             fn_l = rc_file.name.lower()
             if fn_l in extra_cfg_names:
                 try:

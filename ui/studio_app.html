@@ -247,7 +247,7 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
         <span class="kbd-hint">Ctrl+K / /</span>
       </div>
 
-      <select id="prof-select" class="select" onchange="ipc('set_profile',{profile:this.value})">
+      <select id="prof-select" class="select" onchange="onChangeProfile(this.value)">
         <option value="external_easm">External EASM</option>
         <option value="passive_light">Safe Passive</option>
         <option value="internal_lan">Internal LAN</option>
@@ -669,6 +669,25 @@ function switchPage(page, btn) {
   if (btn) btn.classList.add('active');
   if (page === 'graph') renderTopology();
 }
+const PROFILE_RECON_MODES = {
+  external_easm: 'full',
+  passive_light: 'subdomains',
+  internal_lan: 'ports',
+  deep_web_dast: 'web_js',
+  credentialed_compliance: 'full',
+  enterprise_deep: 'full'
+};
+function syncProfileSelects(profId) {
+  const pid = PROFILE_RECON_MODES[profId] ? profId : 'external_easm';
+  const ps = document.getElementById('prof-select');
+  if (ps) ps.value = pid;
+  const cm = document.getElementById('cfg-mode');
+  if (cm) cm.value = PROFILE_RECON_MODES[pid] || 'full';
+}
+function onChangeProfile(val) {
+  syncProfileSelects(val);
+  ipc('set_profile', { profile: val, recon_mode: document.getElementById('cfg-mode').value });
+}
 function onSelectProject(val) {
   const pid = parseInt(val, 10);
   if (pid && pid !== S.currentProjectId) {
@@ -676,7 +695,10 @@ function onSelectProject(val) {
     S.selectedHost = ''; S.selectedEp = null; S.selectedFindId = null; S.briefText = '';
     document.getElementById('cfg-auth-a').value = '';
     document.getElementById('cfg-auth-b').value = '';
+    document.getElementById('cfg-proxy').value = '';
     document.getElementById('rep-headers').value = '';
+    const pObj = (S.projects || []).find(x => x.id === pid);
+    if (pObj && pObj.scan_profile) syncProfileSelects(pObj.scan_profile);
     ipc('select_project', { project_id: pid });
   }
 }
@@ -891,9 +913,16 @@ function promoteToAuthB() {
 }
 function verifyBolaLive() {
   const url = document.getElementById('rep-url').value.trim(); if (!url) return;
+  const m = String(document.getElementById('rep-method').value || 'GET').toUpperCase();
+  if (['DELETE', 'PUT', 'PATCH'].includes(m)) {
+    const err = '[READ-ONLY-GUARD] Mutating HTTP verb (' + m + ') blocked by defensive read-only policy.';
+    document.getElementById('rep-out').textContent = err;
+    showStudioToast(err, 'warn');
+    return;
+  }
   document.getElementById('rep-out').textContent = `Cross-Role BOLA/BFLA matritsasi tekshirilmoqda: ${url} ...`;
   ipc('verify_bola_live', {
-    method: document.getElementById('rep-method').value,
+    method: m,
     url,
     headers: document.getElementById('rep-headers').value,
     body: document.getElementById('rep-body').value,
@@ -1083,6 +1112,16 @@ function renderSideBySideDiffDom(container, spec) {
 
 function buildDiffSpecFromReport(rep, mode = 'ab') {
   if (!rep) return null;
+  if (rep.error) {
+    return {
+      leftTitle: 'Policy / Transport Guard',
+      rightTitle: 'Status: Blocked / Unreachable',
+      leftBody: String(rep.error),
+      rightBody: String(rep.report_text || rep.error),
+      verdictText: 'Blocked / Unreachable',
+      verdictCls: 'pill-warn'
+    };
+  }
   if (rep.left_label && rep.right_label) {
     return {
       leftTitle: rep.left_label,
@@ -1152,8 +1191,15 @@ function openRoleDiffModal() {
 }
 function replayFromDiffModal() {
   const u = (S.lastRoleDiff && S.lastRoleDiff.url) ? S.lastRoleDiff.url : document.getElementById('rep-url').value.trim();
-  const m = (S.lastRoleDiff && S.lastRoleDiff.method) ? S.lastRoleDiff.method : (document.getElementById('rep-method').value || 'GET');
+  const m = String((S.lastRoleDiff && S.lastRoleDiff.method) ? S.lastRoleDiff.method : (document.getElementById('rep-method').value || 'GET')).toUpperCase();
   if (!u) { showStudioToast('Avval Endpoint URL tanlang', 'warn'); return; }
+  if (['DELETE', 'PUT', 'PATCH'].includes(m)) {
+    const msg = '[READ-ONLY-GUARD] Mutating HTTP verb (' + m + ') blocked by defensive read-only policy.';
+    S.lastRoleDiff = { finding_id: (S.lastRoleDiff && S.lastRoleDiff.finding_id) ? S.lastRoleDiff.finding_id : 0, method: m, url: u, error: msg, report_text: msg, role_a_status: 0, role_b_status: 0, anon_status: 0 };
+    renderModalRoleDiff();
+    showStudioToast(msg, 'warn');
+    return;
+  }
   showStudioToast(`Role-A vs Role-B tekshiruvi boshlandi: ${m} ${u}`, 'info');
   ipc('verify_bola_live', {
     method: m, url: u,
@@ -1192,8 +1238,17 @@ function openFindingRoleDiff() {
   const m = String(f.asset || '').match(/https?:\/\/[^\s)]+/);
   const u = m ? m[0] : '';
   if (u) {
-    const mv = String(f.title + ' ' + f.evidence).match(/\b(GET|POST|PUT|PATCH|DELETE)\b/);
-    const verb = mv ? mv[1] : 'GET';
+    const mv = String(f.title + ' ' + f.evidence).match(/\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/);
+    const verb = mv ? mv[1].toUpperCase() : 'GET';
+    if (['DELETE', 'PUT', 'PATCH'].includes(verb)) {
+      const msg = '[READ-ONLY-GUARD] Mutating HTTP verb (' + verb + ') blocked by defensive read-only policy.';
+      S.lastRoleDiff = { finding_id: f.id, method: verb, url: u, error: msg, report_text: msg, role_a_status: 0, role_b_status: 0, anon_status: 0, role_a_body: msg, role_b_body: msg, anon_body: msg };
+      S.findingDiffs[f.id] = S.lastRoleDiff;
+      renderModalRoleDiff();
+      openModal('modal-role-diff');
+      showStudioToast(msg, 'warn');
+      return;
+    }
     S.lastRoleDiff = { finding_id: f.id, method: verb, url: u, role_a_status: 0, role_b_status: 0, anon_status: 0, role_a_body: 'Yuklanmoqda...', role_b_body: 'Yuklanmoqda...', anon_body: '' };
     renderModalRoleDiff();
     openModal('modal-role-diff');
@@ -1389,6 +1444,10 @@ window.__spectreDispatch = function(ev, data) {
     const st = String((data && data.triage_status) || '');
     const knd = (data && data.unreachable) ? 'warn' : (st === 'Remediated' ? 'ok' : (data && data.ok ? 'warn' : 'err'));
     showStudioToast((data && data.summary) ? data.summary : 'Qayta tekshiruv yakunlandi', knd);
+  } else if (ev === 'profile_sync') {
+    if (data && data.profile) syncProfileSelects(data.profile);
+    if (data && data.recon_mode) { const cm = document.getElementById('cfg-mode'); if (cm) cm.value = data.recon_mode; }
+    if (data && data.clear_proxy) { const cp = document.getElementById('cfg-proxy'); if (cp) cp.value = ''; }
   } else if (ev === 'studio_toast') {
     if (data && data.text) showStudioToast(data.text, data.kind || 'info');
   }

@@ -4632,6 +4632,19 @@
       "cwe": "CWE-787",
       "owasp": "A06:2021 - Vulnerable and Outdated Components",
       "remediation": "Fluent Bit ni 3.0.4+ versiyasiga yangilang va `:2020` HTTP portni yoping."
+    },
+    {
+      "product": "phpmyadmin",
+      "min": "4.0.0",
+      "max": "4.9.6",
+      "cve": "CVE-2020-26935",
+      "title": "phpMyAdmin (< 4.9.6) SearchController SQL Injection Advisory",
+      "severity": "Critical",
+      "cvss": 9.8,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+      "cwe": "CWE-89",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "remediation": "phpMyAdmin versiyasini >= 4.9.6 yoki >= 5.2.2 LTS relizga yangilang va tashqi kirishni cheklang."
     }
   ],
   "distro_lsc_advisory_table": [

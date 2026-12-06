@@ -252,6 +252,44 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
     cwe = str(finding.get("cwe") or "").upper()
     cat = str(finding.get("category") or "").lower()
     title = str(finding.get("title") or "").lower()
+    asset_l = str(finding.get("asset") or "").lower()
+
+    if "gitlab" in title and ("version" in title or "cve-2023-7028" in title or "kev" in cat or "devsecops" in cat or "/api/v4/version" in asset_l):
+        return (
+            "# Upgrade GitLab CE/EE to Patched Release (>= 16.7.2) & Restrict Unauthenticated /api/v4/version:\n"
+            "sudo apt-get update && sudo apt-get install --only-upgrade gitlab-ee\n"
+            "# Nginx Guard: location = /api/v4/version { allow 10.0.0.0/8; deny all; }"
+        )
+    if "grafana" in title and ("semver" in title or "health" in title or "cve-2024-9264" in title or "cve-2021-43798" in title or "kev" in cat or "/api/health" in asset_l):
+        return (
+            "# Upgrade Grafana to Patched Release (>= 10.4.2) & Redact Public Version Metadata in grafana.ini:\n"
+            "[security]\n"
+            "disable_gravatar = true\n"
+            "cookie_secure = true\n"
+            "[auth.anonymous]\n"
+            "enabled = false"
+        )
+    if "harbor" in title and ("systeminfo" in title or "cve-2024-22278" in title or "container registry" in cat or "kev" in cat or "/api/v2.0/systeminfo" in asset_l):
+        return (
+            "# Upgrade Harbor Registry (>= 2.10.2) & Restrict Unauthenticated /api/v2.0/systeminfo at Ingress:\n"
+            "# harbor.yml: expose internal system telemetry strictly behind authenticated admin RBAC"
+        )
+    if "adcs" in title or "certsrv" in title or "/certsrv" in asset_l:
+        return (
+            "# Harden Microsoft ADCS Web Enrollment (/certsrv/) Against ESC8 NTLM Relay (EPA + HTTPS):\n"
+            "Import-Module WebAdministration\n"
+            "Set-WebConfigurationProperty -Filter 'system.webServer/security/authentication/windowsAuthentication' "
+            "-PSPath 'IIS:\\' -Location 'Default Web Site/CertSrv' -Name 'extendedProtection.tokenChecking' -Value 'Require'\n"
+            "Set-WebConfigurationProperty -Filter 'system.webServer/security/access' "
+            "-PSPath 'IIS:\\' -Location 'Default Web Site/CertSrv' -Name 'sslFlags' -Value 'Ssl'"
+        )
+    if "/etc/shadow" in title or "/etc/shadow" in asset_l or "/etc/passwd" in title or "/etc/passwd" in asset_l or "ssh_host_" in title or "cis file permission" in cat:
+        return (
+            "# Enforce CIS Benchmark POSIX File Ownership & Least-Privilege Mode Bits:\n"
+            "sudo chown root:shadow /etc/shadow && sudo chmod 0640 /etc/shadow\n"
+            "sudo chown root:root /etc/passwd && sudo chmod 0644 /etc/passwd\n"
+            "sudo chown root:root /etc/ssh/ssh_host_*_key 2>/dev/null && sudo chmod 0600 /etc/ssh/ssh_host_*_key 2>/dev/null || true"
+        )
 
     sys_daemons = (
         "openssh", "apache", "httpd", "nginx", "exim", "postfix", "dovecot",
@@ -498,26 +536,6 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "# Apply Distro Security Backport Update (Debian/Ubuntu or RHEL/RPM):\n"
             "sudo apt-get update && sudo apt-get install --only-upgrade <package>\n"
             "# RHEL/Rocky/Alma: sudo dnf upgrade --security <package>"
-        )
-    if "gitlab" in title and ("version" in title or "cve-2023-7028" in title or "kev" in cat or "devsecops" in cat):
-        return (
-            "# Upgrade GitLab CE/EE to Patched Release (>= 16.7.2) & Restrict Unauthenticated /api/v4/version:\n"
-            "sudo apt-get update && sudo apt-get install --only-upgrade gitlab-ee\n"
-            "# Nginx Guard: location = /api/v4/version { allow 10.0.0.0/8; deny all; }"
-        )
-    if "grafana" in title and ("semver" in title or "cve-2024-9264" in title or "cve-2021-43798" in title or "kev" in cat):
-        return (
-            "# Upgrade Grafana to Patched Release (>= 10.4.2) & Redact Public Version Metadata in grafana.ini:\n"
-            "[security]\n"
-            "disable_gravatar = true\n"
-            "cookie_secure = true\n"
-            "[auth.anonymous]\n"
-            "enabled = false"
-        )
-    if "harbor" in title and ("systeminfo" in title or "cve-2024-22278" in title or "container registry" in cat):
-        return (
-            "# Upgrade Harbor Registry (>= 2.10.2) & Restrict Unauthenticated /api/v2.0/systeminfo at Ingress:\n"
-            "# harbor.yml: expose internal system telemetry strictly behind authenticated admin RBAC"
         )
     if cwe in ("CWE-1104", "CWE-1395") or "sca" in cat or "dependencies" in title or "outdated" in title:
         return (

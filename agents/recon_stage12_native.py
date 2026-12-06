@@ -17,11 +17,13 @@ import threading
 import urllib.parse
 from pathlib import Path
 
+from core.models import resolve_writable_runtime_dir
 from core.native_bridge import (
     fast_epoll_multi_host_probe,
     fast_go_probe_sockets,
     fast_go_recon_dns,
     fast_udp_service_probe,
+    promote_demux_http_service_py,
 )
 from core.plugin_runner import QoD
 from core.scope_guard import ScopeGuard
@@ -233,7 +235,12 @@ def run_native_go_stage1_dns(
                 if ec_l and ec_l not in already_res and scope.is_in_scope(ec_l)[0]:
                     cand_set.add(ec_l)
 
-    wl_path = ROOT_DIR / "intel" / "wordlists" / "subdomains.txt"
+    wl_cands = (
+        ROOT_DIR / "intel" / "wordlists" / "subdomains_seclists.txt",
+        resolve_writable_runtime_dir(ROOT_DIR) / "intel" / "wordlists" / "subdomains_seclists.txt",
+        ROOT_DIR / "intel" / "wordlists" / "subdomains.txt",
+    )
+    wl_path = next((p for p in wl_cands if p.is_file()), wl_cands[0])
     eff_wl = 0 if only_unresolved else min(int(max_wordlist_items), 450)
     req_payload = {
         "apex_domain": apex,
@@ -424,13 +431,25 @@ def run_native_cpp_and_go_stage2_ports(
     proj_raw = str((bundle.get("project") or {}).get("primary_target") or "")
     explicit_p = ScopeGuard.extract_port(primary_target) or ScopeGuard.extract_port(proj_raw)
     scan_ports = sorted(set(TOP_150_ENTERPRISE_TCP_PORTS + ([explicit_p] if explicit_p else [])))
+    out_hosts = list(scope.out_of_scope) if scope is not None else []
     multi_hits: dict[str, dict[int, bytes]] = {}
+    proxied_sock_cache: dict[str, list[dict]] = {}
     if proxy_u:
-        log_fn(f"[Go Proxied Socket Sweep] {len(target_ips)} ta host x {min(48, len(scan_ports))} TCP port --proxy orqali tekshirilmoqda (0% Real-IP Leak)...")
+        priority_proxy_ports = [
+            *([explicit_p] if explicit_p else []),
+            80, 443, 8080, 8443, 3000, 5000, 5601, 8000, 8006, 8081, 8200, 8888,
+            9000, 9090, 9200, 9443, 22, 3306, 5432, 6379, 27017, 21, 25, 389,
+            445, 636, 1433, 1521, 2375, 2376, 3389, 5672, 5985, 6443, 10250, 11211, 15672,
+        ]
+        ordered_px_ports = list(dict.fromkeys([*priority_proxy_ports, *scan_ports]))[:48]
+        log_fn(f"[Go Proxied Socket Sweep] {len(target_ips)} ta host x {len(ordered_px_ports)} TCP port --proxy orqali tekshirilmoqda (0% Real-IP Leak)...")
         for ip_s in target_ips[:16]:
             h_lbl = ip_to_host.get(ip_s, ip_s)
-            gp_res = fast_go_probe_sockets(ip_s, h_lbl, [(p, p) for p in scan_ports[:48]], timeout_ms=1400, proxy_url=proxy_u) or []
+            gp_res = fast_go_probe_sockets(
+                ip_s, h_lbl, [(p, p) for p in ordered_px_ports], timeout_ms=1400, proxy_url=proxy_u, out_of_scope=out_hosts
+            ) or []
             if gp_res:
+                proxied_sock_cache[ip_s] = gp_res
                 multi_hits[ip_s] = {int(it["port"]): str(it.get("banner") or "").encode("utf-8") for it in gp_res if int(it.get("port") or 0) > 0}
     else:
         log_fn(f"[C++17 epoll Multi-Host/CIDR Engine] {len(target_ips)} ta Origin/CIDR IP x {len(scan_ports)} TCP port (SYN-Canary himoyasi bilan) tekshirilmoqda...")
@@ -492,17 +511,37 @@ def run_native_cpp_and_go_stage2_ports(
         tcp_open_set = set((multi_hits.get(ip_s) or {}).keys())
         non_web_specs = [(p, p) for p in sorted(tcp_open_set) if p not in (80, 443)]
         if non_web_specs:
-            go_sock_finds = fast_go_probe_sockets(ip_s, host_lbl, non_web_specs[:32], timeout_ms=1500, proxy_url=proxy_u)
+            if proxy_u and ip_s in proxied_sock_cache:
+                go_sock_finds = [gf for gf in proxied_sock_cache[ip_s] if int(gf.get("port") or 0) not in (0, 80, 443)]
+            else:
+                b_hints_ip = {
+                    int(pk): bv.decode("utf-8", errors="ignore")
+                    for pk, bv in (multi_hits.get(ip_s) or {}).items()
+                    if bv
+                }
+                go_sock_finds = fast_go_probe_sockets(
+                    ip_s, host_lbl, non_web_specs[:32], timeout_ms=1500, proxy_url=proxy_u, banner_hints=b_hints_ip, out_of_scope=out_hosts
+                )
+            stage2_seen_urls: set[str] = set()
             for gf in (go_sock_finds or []):
                 p_val = int(gf.get("port") or 0)
                 if p_val > 0:
+                    cls_svc = str(gf.get("classified_service") or "").strip().lower()
+                    svc_raw = str(gf.get("service") or cls_svc or gf.get("category") or "socket-verified").strip()[:40]
+                    if cls_svc == "https":
+                        svc_store = "https"
+                    elif gf.get("use_tls") and "ssl" not in svc_raw.lower() and "https" not in svc_raw.lower():
+                        svc_store = f"ssl/{svc_raw}"[:40]
+                    else:
+                        svc_store = svc_raw
                     agent.db.upsert_port(
                         project_id, host_lbl, p_val, "tcp", ip=ip_s,
-                        service=str(gf.get("service") or gf.get("category") or "socket-verified")[:40],
+                        service=svc_store,
                         version=str(gf.get("version") or gf.get("title") or "")[:80],
                         banner=str(gf.get("banner") or gf.get("evidence") or "")[:140],
                         source="go_socket_v10",
                     )
+                    promote_demux_http_service_py(agent.db, project_id, host_lbl, "tcp", gf, stage2_seen_urls)
     return total_open
 
 
