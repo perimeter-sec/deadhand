@@ -1107,6 +1107,7 @@ func isCloudMetadataAddrGo(hostStr string) bool {
 		return false
 	}
 	if h == "169.254.169.254" || h == "100.100.100.200" || h == "fd00:ec2::254" ||
+		h == "metadata" || h == "instance-data" ||
 		h == "metadata.google.internal" || strings.HasSuffix(h, ".metadata.google.internal") ||
 		h == "metadata.azure.internal" {
 		return true

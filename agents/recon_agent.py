@@ -1143,6 +1143,7 @@ class ReconSuperAgent:
         html_body: str,
         scope: ScopeGuard,
         log_fn,
+        js_urls: list[str] | None = None,
     ) -> None:
         from core.native_bridge import (
             fast_go_run_web_posture_batch,
@@ -1220,15 +1221,45 @@ class ReconSuperAgent:
                         "ip": str(d_r.get("ip") or ""),
                         "cname": str(d_r["cname"]),
                     })
+        cdn_kw = (
+            "cloudflare", "akamai", "fastly", "cloudfront", "incapsula", "imperva",
+            "ddos-guard", "servicepipe", "stormwall", "variti", "gcore", "sucuri", "qrator", "external-parking",
+        )
+        base_is_cdn = any(k in dom_cdn_waf.lower() for k in cdn_kw)
+        if not base_is_cdn:
+            for svc_r in b_cur.get("http_services", []):
+                if ScopeGuard.extract_host(str(svc_r.get("url") or "")).lower() == host_only:
+                    if any(k in f"{svc_r.get('waf', '')} {svc_r.get('server', '')}".lower() for k in cdn_kw):
+                        base_is_cdn = True
+                    break
+        cand_ips = sorted({
+            str(d_r.get("ip") or "").split(",")[0].strip()
+            for d_r in b_cur.get("domains", [])
+            if base_is_cdn
+            and str(d_r.get("ip") or "").strip()
+            and str(d_r.get("ip") or "").split(",")[0].strip() != dom_ip
+            and "." in str(d_r.get("ip") or "")
+            and not any(k in str(d_r.get("cdn_waf") or "").lower() for k in cdn_kw)
+        })[:8]
+        host_js_urls = list(js_urls or [])[:20]
+        if not host_js_urls:
+            host_js_urls = [
+                str(j.get("js_url") or "")
+                for j in b_cur.get("js_assets", [])
+                if str(j.get("js_url") or "").startswith(norm_u)
+            ][:20]
         in_hosts = [str(s).lstrip("*.") for s in (getattr(scope, "in_scope", None) or []) if s][:60]
         out_hosts = [str(s).lstrip("*.") for s in (getattr(scope, "out_of_scope", None) or []) if s][:60]
         rep = fast_go_run_web_posture_batch(
             {
                 "targets": [{
                     "url": norm_u,
-                    "apex_domain": apex_domain if need_apex_dns else "",
+                    "apex_domain": apex_domain,
+                    "skip_apex_dns": not need_apex_dns,
                     "skip_archive": skip_archive,
                     "endpoints": host_eps,
+                    "js_urls": host_js_urls,
+                    "candidate_ips": cand_ips,
                 }],
                 "checks": ["web_suite"],
                 "domains": dom_inputs,
@@ -1240,7 +1271,7 @@ class ReconSuperAgent:
                 "js_cache_dir": str(js_cdir) if project_id > 0 else "",
                 "timeout_ms": 2800,
             },
-            timeout_s=24.0,
+            timeout_s=28.0,
         )
         if int(rep.get("abi") or 0) != 1000:
             return
@@ -1812,7 +1843,7 @@ class ReconSuperAgent:
                     js_list = (run_plugin_safely(self.db, project_id, "r1_stage6_js_deconstruct", self._stage6_js_analyzer, project_id, js_list[:35], url, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO) or js_list)
                     if is_high_val:
                         _prog(base_frac + step_span * 0.45, f"Host {deep_scanned_count}/{total_deep_cap} ({dom}): Parallel OpenAPI, ActiveWeb, Protocol, Schema & Runtime Suites...")
-                        self._prefetch_go_web_posture_suite(project_id, apex_domain, url, html, scope, log_fn)
+                        self._prefetch_go_web_posture_suite(project_id, apex_domain, url, html, scope, log_fn, js_urls=list(js_list))
                         suite_jobs = [
                             ("r1_stage5_openapi", self._stage5_openapi_discovery, (project_id, url, scope, log_fn), ScanPhase.ACT_GATHER_INFO),
                             ("r1_active_web_suite", active_web_auditor.run_active_web_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
@@ -1963,7 +1994,7 @@ class ReconSuperAgent:
                 self, project_id, url, target_host, target_host, True, scope, active_ids, js_list, log_fn, phase="crawl_only"
             )
             js_list = (run_plugin_safely(self.db, project_id, "r1_single_stage6_js", self._stage6_js_analyzer, project_id, js_list, url, scope, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO) or js_list)
-            self._prefetch_go_web_posture_suite(project_id, apex_domain, url, html, scope, log_fn)
+            self._prefetch_go_web_posture_suite(project_id, apex_domain, url, html, scope, log_fn, js_urls=list(js_list))
             s_jobs = [
                 ("r1_single_openapi", self._stage5_openapi_discovery, (project_id, url, scope, log_fn), ScanPhase.ACT_GATHER_INFO),
                 ("r1_single_active_web", active_web_auditor.run_active_web_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),

@@ -345,14 +345,14 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.AA-05 (Access Permissions & Authorization)"
         soc2 = "SOC 2 CC6.1 & CC6.3 (Logical Access Authorization)"
         mitre = "MITRE ATT&CK v15 T1078 / T1190 (Privilege & Access Abuse)"
-    elif cwe in ("CWE-287", "CWE-306", "CWE-312", "CWE-347", "CWE-613", "CWE-614", "CWE-798") or "jwt" in cat or "session" in cat or "cookie" in cat or re.search(r"\b(?:ai|llm|mcp|rag)\b", cat):
+    elif cwe in ("CWE-287", "CWE-306", "CWE-312", "CWE-347", "CWE-352", "CWE-613", "CWE-614", "CWE-798") or "jwt" in cat or "session" in cat or "cookie" in cat or "oauth2" in cat or re.search(r"\b(?:ai|llm|mcp|rag)\b", cat):
         api_ctrl = "API2:2023 - Broken Authentication"
         pci = "PCI-DSS v4.0 Req 8.3 & Req 6.2.4 (Authentication & Credentials)"
         iso = "ISO/IEC 27001:2022 A.8.5 (Secure Authentication)"
         nist = "NIST CSF 2.0 PR.AA-01 (Identity & Credential Management)"
         soc2 = "SOC 2 CC6.1 (Authentication & Secret Protection)"
         mitre = "MITRE ATT&CK v15 T1552 / T1190 (Unsecured Credentials & Exposed Service)"
-    elif cwe in ("CWE-208", "CWE-295", "CWE-300", "CWE-319", "CWE-326", "CWE-327", "CWE-522") or "tls" in cat or "ssl" in cat or "crypt" in cat:
+    elif cwe in ("CWE-208", "CWE-295", "CWE-300", "CWE-319", "CWE-326", "CWE-327", "CWE-330", "CWE-522") or "tls" in cat or "ssl" in cat or "crypt" in cat or "csp" in cat:
         api_ctrl = "API8:2023 - Security Misconfiguration (Cryptography & Transport)"
         pci = "PCI-DSS v4.0 Req 4.2.1 & Req 6.2.4 (Strong Cryptography & Side-Channel Resistance)"
         iso = "ISO/IEC 27001:2022 A.8.24 (Use of Cryptography)"
@@ -391,7 +391,7 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.IR-01 (Network Boundary Protection)"
         soc2 = "SOC 2 CC6.6 (External Network Boundary Controls)"
         mitre = "MITRE ATT&CK v15 T1090 / T1552.005 (Cloud Instance Metadata & Proxy)"
-    elif cwe in ("CWE-427", "CWE-494", "CWE-506", "CWE-1104", "CWE-1395", "CWE-829") or "sca" in cat or "supply-chain" in cat or "outdated" in cat or "cve" in cat or "ci/cd" in cat:
+    elif cwe in ("CWE-350", "CWE-353", "CWE-427", "CWE-494", "CWE-506", "CWE-1104", "CWE-1395", "CWE-829") or "sca" in cat or "supply-chain" in cat or "outdated" in cat or "cve" in cat or "ci/cd" in cat:
         api_ctrl = "API9:2023 - Improper Inventory Management"
         pci = "PCI-DSS v4.0 Req 6.3.2 & Req 6.3.3 (SBOM & Patch Management)"
         iso = "ISO/IEC 27001:2022 A.8.8 (Management of Technical Vulnerabilities)"

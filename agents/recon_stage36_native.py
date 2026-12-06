@@ -73,6 +73,43 @@ def collect_session_auth_headers(session) -> dict[str, str]:
     return headers
 
 
+def build_session_transport_ctx(
+    db,
+    session,
+    project_id: int,
+    scope: ScopeGuard | None = None,
+    domains_rows: list[dict] | None = None,
+) -> tuple[str, dict[str, str], list[str], list[str], dict[str, str], str]:
+    from core.http_engine import get_project_js_cache_dir
+    from agents.recon_agent import (
+        _ACTIVE_VHOST_SCOPE,
+        _SCOPED_VHOST_MAPS,
+        _VHOST_MAP_LOCK,
+        _VIRTUAL_HOST_IP_MAP,
+    )
+
+    px_map = getattr(session, "proxies", None) or {}
+    proxy_str = str(px_map.get("https") or px_map.get("http") or "").strip() if isinstance(px_map, dict) else ""
+    vhost_map: dict[str, str] = {}
+    with _VHOST_MAP_LOCK:
+        vhost_map.update(_VIRTUAL_HOST_IP_MAP)
+        s_map = _SCOPED_VHOST_MAPS.get(_ACTIVE_VHOST_SCOPE.get())
+        if isinstance(s_map, dict):
+            vhost_map.update(s_map)
+    for d_r in domains_rows or []:
+        if isinstance(d_r, dict) and d_r.get("domain") and d_r.get("ip"):
+            dip = str(d_r["ip"]).split(",")[0].strip()
+            if dip:
+                vhost_map.setdefault(str(d_r["domain"]).strip().lower(), dip)
+    if scope is None and db is not None and hasattr(db, "get_project"):
+        proj = db.get_project(project_id) or {}
+        scope = ScopeGuard(proj.get("in_scope") or "", proj.get("out_of_scope") or "")
+    in_hosts, out_hosts = serialize_scope_lists(scope) if scope is not None else ([], [])
+    auth_hdrs = collect_session_auth_headers(session)
+    js_cdir = str(get_project_js_cache_dir(project_id)) if project_id > 0 else ""
+    return proxy_str, vhost_map, in_hosts[:60], out_hosts[:60], auth_hdrs, js_cdir
+
+
 def run_native_go_stage45_crawler(
     agent,
     project_id: int,

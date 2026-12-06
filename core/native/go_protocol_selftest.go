@@ -707,6 +707,11 @@ func runSocks5SocketProxyCheckGo() (bool, string) {
 }
 
 func runScopedDialCorpAndSsrfCheckGo() (bool, string) {
+	if isInternalCorpOrLabHostGo("bank.ad") || isInternalCorpOrLabHostGo("*") ||
+		isInternalCorpOrLabHostGo("metadata") || !isCloudMetadataAddrGo("metadata") ||
+		!isCloudMetadataAddrGo("instance-data") || isInternalCorpOrLabHostGo("metadata.google.internal") {
+		return false, "internal/metadata/andorra host classification failed"
+	}
 	dialer := &net.Dialer{Timeout: 400 * time.Millisecond}
 	corpDial, _, _, corpLo, corpPriv := buildScopedSafeDialContextGo(
 		dialer, "", []string{"corp.local", "*.corp.local"}, nil, []string{"https://portal.corp.local"}, nil,
@@ -714,7 +719,7 @@ func runScopedDialCorpAndSsrfCheckGo() (bool, string) {
 	pubDial, _, _, pubLo, pubPriv := buildScopedSafeDialContextGo(
 		dialer, "", []string{"example.com", "*.example.com"}, nil, []string{"https://app.example.com"}, nil,
 	)
-	if !corpPriv || corpLo || pubPriv || pubLo || isInternalCorpOrLabHostGo("metadata.google.internal") {
+	if !corpPriv || corpLo || pubPriv || pubLo {
 		return false, fmt.Sprintf("scope flags mismatch corpPriv=%v corpLo=%v pubPriv=%v pubLo=%v", corpPriv, corpLo, pubPriv, pubLo)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
@@ -728,7 +733,22 @@ func runScopedDialCorpAndSsrfCheckGo() (bool, string) {
 	if _, err := pubDial(ctx, "tcp", "10.10.20.30:80"); err == nil {
 		return false, "public example.com scope unexpectedly allowed private rfc1918 dial"
 	}
-	return true, "corp.local->RFC1918 allowed + loopback/IMDS/public-rebind blocked"
+	mixedScope := []string{"portal.corp.local", "app.example.com"}
+	if !isPrivateAllowedForDialHostGo("portal.corp.local", "10.10.20.30", mixedScope, nil, nil) {
+		return false, "mixed scope blocked legitimate corp.local rfc1918 resolution"
+	}
+	if isPrivateAllowedForDialHostGo("app.example.com", "10.10.20.30", mixedScope, nil, nil) {
+		return false, "mixed scope allowed rfc1918 rebinding on public app.example.com"
+	}
+	mixedDial, _, _, _, _ := buildScopedSafeDialContextGo(
+		dialer, "", mixedScope, nil,
+		[]string{"https://portal.corp.local", "https://app.example.com"},
+		map[string]string{"app.example.com": "10.10.20.30"},
+	)
+	if _, err := mixedDial(ctx, "tcp", "app.example.com:80"); err == nil {
+		return false, "mixed scope dialer allowed private vhost ip on public app.example.com"
+	}
+	return true, "per-host corp.local->RFC1918 + .ad/wildcard/IMDS/mixed-rebind blocked"
 }
 
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {

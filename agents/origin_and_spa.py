@@ -104,29 +104,7 @@ def unmask_cloudflare_origin_ips(db, session: requests.Session, project_id: int,
 
     log_fn(f"[SPECTRE Origin IP Unmasker] {primary_host} uchun True TLS SNI + Host Injection orqali Origin IP tekshirilmoqda...")
 
-    base_title = ""
-    base_body = ""
-    base_len = 0
-    canon_host = primary_host
-    has_proxy = bool(getattr(session, "proxies", None))
-    for scheme in ("https", "http"):
-        try:
-            r = session.get(f"{scheme}://{primary_host}", timeout=6, verify=False)
-            if r.status_code == 200 and len(r.content) > 100:
-                base_len = len(r.content)
-                canon_host = urllib.parse.urlparse(r.url).hostname or primary_host
-                txt_dec = r.content.decode("utf-8", errors="ignore")
-                m_t = re.search(r"<title[^>]*>(.*?)</title>", txt_dec, re.I | re.S)
-                base_title = m_t.group(1).strip() if m_t else ""
-                base_body = re.sub(r"\s+", " ", txt_dec[:25000])
-                break
-        except Exception:
-            pass
-    if not base_body:
-        return
-
     candidate_ips = set()
-
     for d in domains:
         ip = d.get("ip", "")
         cdn = str(d.get("cdn_waf", "")).lower()
@@ -167,6 +145,58 @@ def unmask_cloudflare_origin_ips(db, session: requests.Session, project_id: int,
         pass
 
     if not candidate_ips:
+        return
+
+    from core.native_bridge import (
+        fast_go_run_web_posture_batch,
+        get_go_indexer_bin,
+        is_native_eligible_session,
+        persist_go_web_posture_report,
+    )
+    if is_native_eligible_session(session) and get_go_indexer_bin() is not None:
+        from agents import recon_stage36_native
+
+        proxy_str, vhost_map, in_hosts, out_hosts, auth_hdrs, _ = recon_stage36_native.build_session_transport_ctx(
+            db, session, project_id, domains_rows=domains,
+        )
+        rep_orig = fast_go_run_web_posture_batch(
+            {
+                "targets": [],
+                "checks": ["origin_unmask"],
+                "primary_host": primary_host,
+                "candidate_ips": sorted(candidate_ips)[:25],
+                "in_scope_hosts": in_hosts,
+                "out_of_scope": out_hosts,
+                "vhost_ip_map": vhost_map,
+                "auth_headers": auth_hdrs,
+                "proxy_url": proxy_str,
+                "timeout_ms": 3800,
+            },
+            timeout_s=24.0,
+        )
+        if int(rep_orig.get("abi") or 0) == 1000:
+            persist_go_web_posture_report(db, project_id, rep_orig)
+            return
+
+    base_title = ""
+    base_body = ""
+    base_len = 0
+    canon_host = primary_host
+    has_proxy = bool(getattr(session, "proxies", None))
+    for scheme in ("https", "http"):
+        try:
+            r = session.get(f"{scheme}://{primary_host}", timeout=6, verify=False)
+            if r.status_code == 200 and len(r.content) > 100:
+                base_len = len(r.content)
+                canon_host = urllib.parse.urlparse(r.url).hostname or primary_host
+                txt_dec = r.content.decode("utf-8", errors="ignore")
+                m_t = re.search(r"<title[^>]*>(.*?)</title>", txt_dec, re.I | re.S)
+                base_title = m_t.group(1).strip() if m_t else ""
+                base_body = re.sub(r"\s+", " ", txt_dec[:25000])
+                break
+        except Exception:
+            pass
+    if not base_body:
         return
 
     def check_candidate_ip(ip_addr: str):
@@ -340,6 +370,40 @@ def deconstruct_spa_manifests_and_ssr_state(db, session: requests.Session, proje
 
     log_fn("[SPECTRE SPA Manifest & SSR State Deconstructor] Next.js/Nuxt/Vite manifestlari va SSR JSON obyektlari tekshirilmoqda...")
 
+    from core.native_bridge import (
+        fast_go_run_web_posture_batch,
+        get_go_indexer_bin,
+        is_native_eligible_session,
+        persist_go_web_posture_report,
+    )
+    if is_native_eligible_session(session) and get_go_indexer_bin() is not None:
+        from agents import recon_stage36_native
+
+        proxy_str, vhost_map, in_hosts, out_hosts, auth_hdrs, js_cdir = recon_stage36_native.build_session_transport_ctx(
+            db, session, project_id, scope=scope, domains_rows=bundle.get("domains", []),
+        )
+        rep_spa = fast_go_run_web_posture_batch(
+            {
+                "targets": [{"url": str(s["url"])} for s in services[:8] if s.get("url")],
+                "checks": ["spa_manifests"],
+                "in_scope_hosts": in_hosts,
+                "out_of_scope": out_hosts,
+                "vhost_ip_map": vhost_map,
+                "auth_headers": auth_hdrs,
+                "proxy_url": proxy_str,
+                "js_cache_dir": js_cdir,
+                "timeout_ms": 3800,
+            },
+            timeout_s=24.0,
+        )
+        if int(rep_spa.get("abi") or 0) == 1000:
+            persist_go_web_posture_report(db, project_id, rep_spa)
+            if record_url_fn:
+                for rec in rep_spa.get("recorded_urls") or []:
+                    if isinstance(rec, dict) and rec.get("raw_url"):
+                        record_url_fn(project_id, str(rec["raw_url"]), str(rec.get("base_url") or ""), scope, str(rec.get("source") or "spa_manifest_json"))
+            return
+
     manifest_paths = [
         "/asset-manifest.json",
         "/manifest.json",
@@ -499,6 +563,51 @@ def mine_well_known_and_mobile_links(db, session: requests.Session, project_id: 
 
     log_fn("[SPECTRE Mobile App & .well-known Miner] Android/iOS Deep-Link va OAuth2 OpenID konfiguratsiyalari tekshirilmoqda...")
 
+    from core.native_bridge import (
+        fast_go_run_web_posture_batch,
+        get_go_indexer_bin,
+        is_native_eligible_session,
+        persist_go_web_posture_report,
+    )
+    if is_native_eligible_session(session) and get_go_indexer_bin() is not None:
+        from agents import recon_stage36_native
+
+        proxy_str, vhost_map, in_hosts, out_hosts, auth_hdrs, js_cdir = recon_stage36_native.build_session_transport_ctx(
+            db, session, project_id, scope=scope, domains_rows=bundle.get("domains", []),
+        )
+        wk_targets = [
+            {
+                "url": str(s["url"]),
+                "status_code": int(s.get("status_code") or 0),
+                "server": str(s.get("server") or ""),
+                "title": str(s.get("title") or ""),
+                "content_length": int(s.get("content_length") or 0),
+            }
+            for s in services
+            if s.get("url")
+        ]
+        rep_wk = fast_go_run_web_posture_batch(
+            {
+                "targets": wk_targets,
+                "checks": ["well_known"],
+                "in_scope_hosts": in_hosts,
+                "out_of_scope": out_hosts,
+                "vhost_ip_map": vhost_map,
+                "auth_headers": auth_hdrs,
+                "proxy_url": proxy_str,
+                "js_cache_dir": js_cdir,
+                "timeout_ms": 3800,
+            },
+            timeout_s=24.0,
+        )
+        if int(rep_wk.get("abi") or 0) == 1000:
+            persist_go_web_posture_report(db, project_id, rep_wk)
+            if record_url_fn:
+                for rec in rep_wk.get("recorded_urls") or []:
+                    if isinstance(rec, dict) and rec.get("raw_url"):
+                        record_url_fn(project_id, str(rec["raw_url"]), str(rec.get("base_url") or ""), scope, str(rec.get("source") or "well_known"))
+            return
+
     wk_paths = [
         ("/.well-known/assetlinks.json", "Android Digital Asset Links"),
         ("/.well-known/apple-app-site-association", "iOS Universal App Links"),
@@ -590,6 +699,39 @@ def trace_redirect_chains_and_oauth_flows(db, session: requests.Session, project
         return
 
     log_fn("[SPECTRE Redirect-Chain & SSO Tracker] 301/302 redirect zanjirlari va SSO/OAuth redirect_uri parametrlari kuzatilmoqda...")
+
+    from core.native_bridge import (
+        fast_go_run_web_posture_batch,
+        get_go_indexer_bin,
+        is_native_eligible_session,
+        persist_go_web_posture_report,
+    )
+    if is_native_eligible_session(session) and get_go_indexer_bin() is not None:
+        from agents import recon_stage36_native
+
+        proxy_str, vhost_map, in_hosts, out_hosts, auth_hdrs, _ = recon_stage36_native.build_session_transport_ctx(
+            db, session, project_id, scope=scope, domains_rows=bundle.get("domains", []),
+        )
+        rep_oa = fast_go_run_web_posture_batch(
+            {
+                "targets": [{"url": str(s["url"])} for s in services[:6] if s.get("url")],
+                "checks": ["oauth_redirects"],
+                "in_scope_hosts": in_hosts,
+                "out_of_scope": out_hosts,
+                "vhost_ip_map": vhost_map,
+                "auth_headers": auth_hdrs,
+                "proxy_url": proxy_str,
+                "timeout_ms": 3800,
+            },
+            timeout_s=24.0,
+        )
+        if int(rep_oa.get("abi") or 0) == 1000:
+            persist_go_web_posture_report(db, project_id, rep_oa)
+            if record_url_fn:
+                for rec in rep_oa.get("recorded_urls") or []:
+                    if isinstance(rec, dict) and rec.get("raw_url"):
+                        record_url_fn(project_id, str(rec["raw_url"]), str(rec.get("base_url") or ""), scope, str(rec.get("source") or "redirect_chain_tracker"))
+            return
     probe_routes = ["/", "/admin", "/login", "/dashboard", "/cabinet", "/auth", "/sso", "/profile"]
 
     seen_oauth_issues: set[tuple[str, str]] = set()

@@ -329,6 +329,36 @@ def hunt_cloud_and_storage_buckets(db, session, project_id: int, apex_domain: st
     if not tasks:
         return
 
+    from core.native_bridge import (
+        fast_go_run_web_posture_batch,
+        get_go_indexer_bin,
+        is_native_eligible_session,
+        persist_go_web_posture_report,
+    )
+    if is_native_eligible_session(session) and get_go_indexer_bin() is not None:
+        from agents import recon_stage36_native
+
+        proxy_str, vhost_map, in_hosts, out_hosts, _, _ = recon_stage36_native.build_session_transport_ctx(
+            db, session, project_id, domains_rows=domains,
+        )
+        rep_cb = fast_go_run_web_posture_batch(
+            {
+                "targets": [],
+                "checks": ["cloud_buckets"],
+                "storage_urls": [u for u, is_ext in tasks if not is_ext],
+                "cloud_probe_urls": [u for u, is_ext in tasks if is_ext],
+                "in_scope_hosts": in_hosts,
+                "out_of_scope": out_hosts,
+                "vhost_ip_map": vhost_map,
+                "proxy_url": proxy_str,
+                "timeout_ms": 3000,
+            },
+            timeout_s=20.0,
+        )
+        if int(rep_cb.get("abi") or 0) == 1000:
+            persist_go_web_posture_report(db, project_id, rep_cb)
+            return
+
     cloud_xml_Payloads: list[dict] = []
     xml_lock = concurrent.futures.ThreadPoolExecutor  # type-hint safe marker
     del xml_lock
@@ -696,6 +726,37 @@ def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session:
     if not shadow_candidates and not wayback_eps:
         return
     log_fn(f"[SPECTRE API Shadow & Ghost Prober] {len(shadow_candidates)} ta API versiya egizaklari va {len(wayback_eps)} ta tarixiy URL tekshirilmoqda...")
+
+    from core.native_bridge import (
+        fast_go_run_web_posture_batch,
+        get_go_indexer_bin,
+        is_native_eligible_session,
+        persist_go_web_posture_report,
+    )
+    if is_native_eligible_session(session) and get_go_indexer_bin() is not None:
+        from agents import recon_stage36_native
+
+        proxy_str, vhost_map, in_hosts, out_hosts, auth_hdrs, _ = recon_stage36_native.build_session_transport_ctx(
+            db, session, project_id, domains_rows=bundle.get("domains", []),
+        )
+        rep_gh = fast_go_run_web_posture_batch(
+            {
+                "targets": [],
+                "checks": ["ghost_apis"],
+                "shadow_pairs": [{"mut_url": m_u, "orig_url": o_u} for m_u, o_u in shadow_candidates],
+                "wayback_urls": list(wayback_eps),
+                "in_scope_hosts": in_hosts,
+                "out_of_scope": out_hosts,
+                "vhost_ip_map": vhost_map,
+                "auth_headers": auth_hdrs,
+                "proxy_url": proxy_str,
+                "timeout_ms": 3000,
+            },
+            timeout_s=22.0,
+        )
+        if int(rep_gh.get("abi") or 0) == 1000:
+            persist_go_web_posture_report(db, project_id, rep_gh)
+            return
 
     http_client = session or requests
     req_hdrs = None if session is not None else {

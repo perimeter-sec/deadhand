@@ -23,16 +23,23 @@ import (
 )
 
 type WebPostureTargetGo struct {
-	URL         string   `json:"url"`
-	ApexDomain  string   `json:"apex_domain,omitempty"`
-	TechStack   string   `json:"tech_stack,omitempty"`
-	Server      string   `json:"server,omitempty"`
-	Title       string   `json:"title,omitempty"`
-	StatusCode  int      `json:"status_code,omitempty"`
-	SkipCms     bool     `json:"skip_cms,omitempty"`
-	SkipAiLlm   bool     `json:"skip_ai_llm,omitempty"`
-	SkipArchive bool     `json:"skip_archive,omitempty"`
-	Endpoints   []string `json:"endpoints,omitempty"`
+	URL            string   `json:"url"`
+	ApexDomain     string   `json:"apex_domain,omitempty"`
+	TechStack      string   `json:"tech_stack,omitempty"`
+	Server         string   `json:"server,omitempty"`
+	Title          string   `json:"title,omitempty"`
+	StatusCode     int      `json:"status_code,omitempty"`
+	ContentLength  int      `json:"content_length,omitempty"`
+	SkipCms        bool     `json:"skip_cms,omitempty"`
+	SkipAiLlm      bool     `json:"skip_ai_llm,omitempty"`
+	SkipArchive    bool     `json:"skip_archive,omitempty"`
+	SkipApexDns    bool     `json:"skip_apex_dns,omitempty"`
+	SkipMulticloud bool     `json:"skip_multicloud,omitempty"`
+	Endpoints      []string `json:"endpoints,omitempty"`
+	JsURLs         []string `json:"js_urls,omitempty"`
+	WasmURLs       []string `json:"wasm_urls,omitempty"`
+	CandidateIPs   []string `json:"candidate_ips,omitempty"`
+	ScopedPackages []string `json:"scoped_packages,omitempty"`
 }
 
 type WebPostureDomainGo struct {
@@ -41,19 +48,35 @@ type WebPostureDomainGo struct {
 	CNAME  string `json:"cname,omitempty"`
 }
 
+type WebPostureShadowPairGo struct {
+	MutURL  string `json:"mut_url"`
+	OrigURL string `json:"orig_url"`
+}
+
 type WebPostureBatchReqGo struct {
-	Targets           []WebPostureTargetGo `json:"targets"`
-	Checks            []string             `json:"checks"`
-	ExistingConfirmed []string             `json:"existing_confirmed,omitempty"`
-	Domains           []WebPostureDomainGo `json:"domains,omitempty"`
-	InScopeHosts      []string             `json:"in_scope_hosts,omitempty"`
-	OutOfScope        []string             `json:"out_of_scope,omitempty"`
-	VHostIPMap        map[string]string    `json:"vhost_ip_map,omitempty"`
-	AuthHeaders       map[string]string    `json:"auth_headers,omitempty"`
-	ProxyURL          string               `json:"proxy_url,omitempty"`
-	JsCacheDir        string               `json:"js_cache_dir,omitempty"`
-	Concurrency       int                  `json:"concurrency,omitempty"`
-	TimeoutMs         int                  `json:"timeout_ms,omitempty"`
+	Targets           []WebPostureTargetGo     `json:"targets"`
+	Checks            []string                 `json:"checks"`
+	ExistingConfirmed []string                 `json:"existing_confirmed,omitempty"`
+	Domains           []WebPostureDomainGo     `json:"domains,omitempty"`
+	InScopeHosts      []string                 `json:"in_scope_hosts,omitempty"`
+	OutOfScope        []string                 `json:"out_of_scope,omitempty"`
+	VHostIPMap        map[string]string        `json:"vhost_ip_map,omitempty"`
+	AuthHeaders       map[string]string        `json:"auth_headers,omitempty"`
+	ProxyURL          string                   `json:"proxy_url,omitempty"`
+	JsCacheDir        string                   `json:"js_cache_dir,omitempty"`
+	Concurrency       int                      `json:"concurrency,omitempty"`
+	TimeoutMs         int                      `json:"timeout_ms,omitempty"`
+	ScopedPackages    []string                 `json:"scoped_packages,omitempty"`
+	ShadowPairs       []WebPostureShadowPairGo `json:"shadow_pairs,omitempty"`
+	WaybackURLs       []string                 `json:"wayback_urls,omitempty"`
+	StorageURLs       []string                 `json:"storage_urls,omitempty"`
+	CloudProbeURLs    []string                 `json:"cloud_probe_urls,omitempty"`
+	PrimaryHost       string                   `json:"primary_host,omitempty"`
+	CanonHost         string                   `json:"canon_host,omitempty"`
+	BaselineTitle     string                   `json:"baseline_title,omitempty"`
+	BaselineHTML      string                   `json:"baseline_html,omitempty"`
+	BaselineLen       int                      `json:"baseline_len,omitempty"`
+	CandidateIPs      []string                 `json:"candidate_ips,omitempty"`
 }
 
 type WebPostureFindingGo struct {
@@ -80,29 +103,68 @@ type WebPostureTaskLogGo struct {
 	Summary string `json:"summary"`
 }
 
+type WebPostureEndpointGo struct {
+	URL        string   `json:"url"`
+	Method     string   `json:"method,omitempty"`
+	Params     []string `json:"params,omitempty"`
+	Category   string   `json:"category,omitempty"`
+	RiskTags   []string `json:"risk_tags,omitempty"`
+	StatusCode int      `json:"status_code,omitempty"`
+	Source     string   `json:"source,omitempty"`
+}
+
+type WebPostureRecordedURLGo struct {
+	RawURL  string `json:"raw_url"`
+	BaseURL string `json:"base_url"`
+	Source  string `json:"source"`
+}
+
+type WebPostureDiscoveredDomainGo struct {
+	Domain string `json:"domain"`
+	Source string `json:"source"`
+}
+
 type WebPostureHostDataGo struct {
-	URL                string            `json:"url"`
-	RootStatus         int               `json:"root_status,omitempty"`
-	RootHeaders        map[string]string `json:"root_headers,omitempty"`
-	TechAdditions      []string          `json:"tech_additions,omitempty"`
-	OIDCConfigs        map[string]string `json:"oidc_configs,omitempty"`
-	OpenAPISpecs       map[string]string `json:"openapi_specs,omitempty"`
-	GraphQLSuggestions []string          `json:"graphql_suggestions,omitempty"`
-	GraphQLPaths       []string          `json:"graphql_paths,omitempty"`
-	PreflightHeaders   []string          `json:"preflight_headers,omitempty"`
-	PreflightMethods   []string          `json:"preflight_methods,omitempty"`
-	SpfLookups         int               `json:"spf_lookups,omitempty"`
-	SpfIssues          []string          `json:"spf_issues,omitempty"`
-	ChecksCompleted    []string          `json:"checks_completed,omitempty"`
+	URL                  string            `json:"url"`
+	RootStatus           int               `json:"root_status,omitempty"`
+	RootHeaders          map[string]string `json:"root_headers,omitempty"`
+	TechAdditions        []string          `json:"tech_additions,omitempty"`
+	OIDCConfigs          map[string]string `json:"oidc_configs,omitempty"`
+	OpenAPISpecs         map[string]string `json:"openapi_specs,omitempty"`
+	GraphQLSuggestions   []string          `json:"graphql_suggestions,omitempty"`
+	GraphQLPaths         []string          `json:"graphql_paths,omitempty"`
+	PreflightHeaders     []string          `json:"preflight_headers,omitempty"`
+	PreflightMethods     []string          `json:"preflight_methods,omitempty"`
+	SpfLookups           int               `json:"spf_lookups,omitempty"`
+	SpfIssues            []string          `json:"spf_issues,omitempty"`
+	FaviconFound         bool              `json:"favicon_found,omitempty"`
+	FaviconMMH3          int32             `json:"favicon_mmh3,omitempty"`
+	FaviconURL           string            `json:"favicon_url,omitempty"`
+	FaviconOriginIPs     []string          `json:"favicon_origin_ips,omitempty"`
+	MissingSriScripts    []string          `json:"missing_sri_scripts,omitempty"`
+	ServerTimingRaw      string            `json:"server_timing_raw,omitempty"`
+	ServerTimingServices []string          `json:"server_timing_services,omitempty"`
+	HiddenParamsCount    int               `json:"hidden_params_count,omitempty"`
+	WsCswshCount         int               `json:"ws_cswsh_count,omitempty"`
+	MulticloudHits       int               `json:"multicloud_hits,omitempty"`
+	DepConfusionCount    int               `json:"dep_confusion_count,omitempty"`
+	BrokenLinksCount     int               `json:"broken_links_count,omitempty"`
+	CspIssuesCount       int               `json:"csp_issues_count,omitempty"`
+	SemanticRoutesCount  int               `json:"semantic_routes_count,omitempty"`
+	WasmHitsCount        int               `json:"wasm_hits_count,omitempty"`
+	ChecksCompleted      []string          `json:"checks_completed,omitempty"`
 }
 
 type WebPostureBatchReportGo struct {
-	ABI            int                             `json:"abi"`
-	HostsEvaluated int                             `json:"hosts_evaluated"`
-	RequestsSent   int                             `json:"requests_sent"`
-	Findings       []WebPostureFindingGo           `json:"findings"`
-	TaskLogs       []WebPostureTaskLogGo           `json:"task_logs,omitempty"`
-	HostResults    map[string]WebPostureHostDataGo `json:"host_results,omitempty"`
+	ABI               int                             `json:"abi"`
+	HostsEvaluated    int                             `json:"hosts_evaluated"`
+	RequestsSent      int                             `json:"requests_sent"`
+	Findings          []WebPostureFindingGo           `json:"findings"`
+	TaskLogs          []WebPostureTaskLogGo           `json:"task_logs,omitempty"`
+	Endpoints         []WebPostureEndpointGo          `json:"endpoints,omitempty"`
+	RecordedURLs      []WebPostureRecordedURLGo       `json:"recorded_urls,omitempty"`
+	DiscoveredDomains []WebPostureDiscoveredDomainGo  `json:"discovered_domains,omitempty"`
+	HostResults       map[string]WebPostureHostDataGo `json:"host_results,omitempty"`
 }
 
 type postureCalProfileGo struct {
@@ -114,22 +176,31 @@ type postureCalProfileGo struct {
 }
 
 type webPostureBatchEngine struct {
-	req             *WebPostureBatchReqGo
-	authClient      *http.Client
-	unauthClient    *http.Client
-	timeout         time.Duration
-	proxyURL        string
-	hasProxy        bool
-	allowLoopback   bool
-	allowPrivate    bool
-	inScopeOrigins  map[string]bool
-	existingConf    map[string]bool
-	requestsSent    atomic.Int64
-	mu              sync.Mutex
-	emittedKeys     map[string]bool
-	findings        []WebPostureFindingGo
-	taskLogs        []WebPostureTaskLogGo
-	hostResults     map[string]WebPostureHostDataGo
+	req               *WebPostureBatchReqGo
+	authClient        *http.Client
+	unauthClient      *http.Client
+	extClient         *http.Client
+	timeout           time.Duration
+	proxyURL          string
+	hasProxy          bool
+	allowLoopback     bool
+	allowPrivate      bool
+	explicitHosts     map[string]bool
+	inScopeOrigins    map[string]bool
+	existingConf      map[string]bool
+	requestsSent      atomic.Int64
+	mu                sync.Mutex
+	emittedKeys       map[string]bool
+	emittedEpKeys     map[string]bool
+	emittedRecKeys    map[string]bool
+	emittedDomKeys    map[string]bool
+	seenFirebaseBrand map[string]bool
+	findings          []WebPostureFindingGo
+	taskLogs          []WebPostureTaskLogGo
+	endpoints         []WebPostureEndpointGo
+	recordedURLs      []WebPostureRecordedURLGo
+	discoveredDomains []WebPostureDiscoveredDomainGo
+	hostResults       map[string]WebPostureHostDataGo
 }
 
 type postureRoundTripperGo struct {
@@ -139,6 +210,7 @@ type postureRoundTripperGo struct {
 	authHeaders    map[string]string
 	proxyURL       string
 	inScopeOrigins map[string]bool
+	explicitHosts  map[string]bool
 	inScopeHosts   []string
 	outOfScope     []string
 	allowLoopback  bool
@@ -225,7 +297,7 @@ func buildScopedSafeDialContextGo(
 			if isLoopbackHostOrIPGo(nh) {
 				allowLoopback = true
 			}
-			if isPrivateRFC1918OrULAGo(nh) || isInternalCorpOrLabHostGo(nh) {
+			if isPrivateRFC1918OrULAGo(nh) || isInternalCorpOrLabHostGo(nh) || isSafeSingleLabelExplicitHostGo(nh) {
 				allowPrivate = true
 			}
 		}
@@ -273,17 +345,18 @@ func buildScopedSafeDialContextGo(
 					return nil, errors.New("out-of-scope vhost ip blocked")
 				}
 			}
-			if len(inScope) == 0 && len(explicitHosts) > 0 && !explicitHosts[hl] {
-				if (!allowLoopback && isLoopbackHostOrIPGo(ip)) || (!allowPrivate && isPrivateRFC1918OrULAGo(ip)) {
-					return nil, errors.New("unscoped vhost private/loopback ip blocked")
-				}
+			if len(inScope) == 0 && len(explicitHosts) > 0 && !explicitHosts[hl] && !allowLoopback && isLoopbackHostOrIPGo(ip) {
+				return nil, errors.New("unscoped vhost loopback ip blocked")
+			}
+			if isPrivateRFC1918OrULAGo(ip) && !isPrivateAllowedForDialHostGo(hl, ip, inScope, outScope, explicitHosts) {
+				return nil, errors.New("vhost private rfc1918 ip not allowed for host")
 			}
 			return dialer.DialContext(ctx, network, net.JoinHostPort(ip, p))
 		}
 		if !allowLoopback && isLoopbackHostOrIPGo(hl) {
 			return nil, errors.New("loopback address blocked")
 		}
-		if !allowPrivate && isPrivateRFC1918OrULAGo(hl) {
+		if isPrivateRFC1918OrULAGo(hl) && !isPrivateAllowedForDialHostGo(hl, hl, inScope, outScope, explicitHosts) {
 			return nil, errors.New("private rfc1918 address blocked")
 		}
 		if parseNormalizedIPGo(hl) == nil {
@@ -301,7 +374,7 @@ func buildScopedSafeDialContextGo(
 				if !allowLoopback && isLoopbackHostOrIPGo(ipS) {
 					return nil, errors.New("dns rebinding to loopback blocked")
 				}
-				if !allowPrivate && isPrivateRFC1918OrULAGo(ipS) {
+				if isPrivateRFC1918OrULAGo(ipS) && !isPrivateAllowedForDialHostGo(hl, ipS, inScope, outScope, explicitHosts) {
 					return nil, errors.New("dns rebinding to private ip blocked")
 				}
 				normResolved := parseNormalizedIPGo(ipS)
@@ -412,8 +485,14 @@ func isURLAllowedByRunnerScopeGo(
 	if !allowLoopback && isLoopbackHostOrIPGo(hostClean) {
 		return false
 	}
-	if !allowPrivate && isPrivateRFC1918OrULAGo(hostClean) {
-		return false
+	if isPrivateRFC1918OrULAGo(hostClean) {
+		if len(inScope) > 0 {
+			if !isIPExplicitlyInScopeGo(hostClean, inScope, outScope) {
+				return false
+			}
+		} else if !allowPrivate {
+			return false
+		}
 	}
 	origKey := canonicalOriginKeyGo(u)
 	if schLow == "ws" || schLow == "wss" {
@@ -471,7 +550,8 @@ func (rt *postureRoundTripperGo) RoundTrip(r *http.Request) (*http.Response, err
 			return nil, errors.New("loopback target not in scope")
 		}
 	}
-	if !rt.allowPrivate && isPrivateRFC1918OrULAGo(host) {
+	if isPrivateRFC1918OrULAGo(host) &&
+		!isPrivateAllowedForDialHostGo(host, host, rt.inScopeHosts, rt.outOfScope, rt.explicitHosts) {
 		return nil, errors.New("private rfc1918 target not in scope")
 	}
 	clone := r.Clone(r.Context())
@@ -494,6 +574,130 @@ func (rt *postureRoundTripperGo) RoundTrip(r *http.Request) (*http.Response, err
 	return rt.base.RoundTrip(clone)
 }
 
+func isPublicRoutableVerifyIPGo(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+		if v4[0] == 0 || (v4[0] == 100 && (v4[1]&0xC0) == 64) {
+			return false
+		}
+	}
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return false
+	}
+	return !isCloudMetadataAddrGo(ip.String())
+}
+
+type externalPublicVerifyRoundTripperGo struct {
+	base http.RoundTripper
+}
+
+func (rt *externalPublicVerifyRoundTripperGo) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r == nil || r.URL == nil {
+		return nil, errors.New("nil external verify request")
+	}
+	sch := strings.ToLower(strings.TrimSpace(r.URL.Scheme))
+	if sch != "http" && sch != "https" {
+		return nil, errors.New("unsupported scheme in external verifier")
+	}
+	rawHost := strings.Trim(strings.TrimSpace(r.URL.Hostname()), "[]")
+	host := normalizeHostTokenGo(rawHost)
+	if host == "" || isCloudMetadataAddrGo(host) || isLoopbackHostOrIPGo(host) || isInternalCorpOrLabHostGo(host) {
+		return nil, errors.New("internal or metadata host blocked in external verifier")
+	}
+	if strings.HasSuffix(rawHost, ".") &&
+		(isLoopbackHostOrIPGo(host) || isPrivateRFC1918OrULAGo(host) || strings.HasSuffix(host, ".internal")) {
+		return nil, errors.New("trailing-dot internal host blocked in external verifier")
+	}
+	if ip := parseNormalizedIPGo(host); ip != nil && !isPublicRoutableVerifyIPGo(ip) {
+		return nil, errors.New("non-public literal ip blocked in external verifier")
+	}
+	clone := r.Clone(r.Context())
+	if clone.Header.Get("User-Agent") == "" {
+		clone.Header.Set("User-Agent", "SPECTRE-Public-Verify/10.1")
+	}
+	for _, sensitiveHdr := range []string{
+		"Authorization", "Proxy-Authorization", "Cookie",
+		"X-Api-Key", "X-Auth-Token", "X-Access-Token", "Api-Key",
+	} {
+		clone.Header.Del(sensitiveHdr)
+	}
+	return rt.base.RoundTrip(clone)
+}
+
+func newExternalPublicVerifyHttpClientGo(proxyURL string, timeoutMs int) (*http.Client, bool) {
+	px := strings.TrimSpace(proxyURL)
+	if px == "" {
+		px = strings.TrimSpace(socketProxyUrlGo)
+	}
+	hasProxy := px != ""
+	proxyHostPort := resolveProxyHostPortGo(px)
+	tMs := timeoutMs
+	if tMs < 300 || tMs > 10000 {
+		tMs = 3500
+	}
+	tDur := time.Duration(tMs) * time.Millisecond
+	dialer := &net.Dialer{Timeout: tDur, KeepAlive: 4 * time.Second}
+	tr := &http.Transport{
+		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 8,
+		IdleConnTimeout:     4 * time.Second,
+		ForceAttemptHTTP2:   true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if hasProxy {
+				if proxyHostPort == "" || !sameCanonicalHostPortGo(addr, proxyHostPort) {
+					return nil, errors.New("external verify proxy dial mismatch (fail-closed)")
+				}
+				return dialer.DialContext(ctx, network, addr)
+			}
+			h, p, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, errors.New("invalid external dial addr")
+			}
+			rawH := strings.Trim(strings.TrimSpace(h), "[]")
+			hl := normalizeHostTokenGo(rawH)
+			if hl == "" || isCloudMetadataAddrGo(hl) || isLoopbackHostOrIPGo(hl) || isInternalCorpOrLabHostGo(hl) {
+				return nil, errors.New("internal or metadata host blocked")
+			}
+			if litIP := parseNormalizedIPGo(hl); litIP != nil {
+				if !isPublicRoutableVerifyIPGo(litIP) {
+					return nil, errors.New("non-public ip blocked")
+				}
+				return dialer.DialContext(ctx, network, net.JoinHostPort(litIP.String(), p))
+			}
+			ips, rErr := net.DefaultResolver.LookupIPAddr(ctx, hl)
+			if rErr != nil || len(ips) == 0 {
+				return nil, errors.New("external dns resolution failed")
+			}
+			chosen := ""
+			for _, ipa := range ips {
+				if !isPublicRoutableVerifyIPGo(ipa.IP) {
+					return nil, errors.New("dns rebinding to non-public ip blocked")
+				}
+				if v4 := ipa.IP.To4(); v4 != nil && chosen == "" {
+					chosen = v4.String()
+				}
+			}
+			if chosen == "" {
+				chosen = ips[0].IP.String()
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(chosen, p))
+		},
+	}
+	configureTransportProxyFailClosedGo(tr, px)
+	return &http.Client{
+		Timeout:   tDur,
+		Transport: &externalPublicVerifyRoundTripperGo{base: tr},
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}, hasProxy
+}
+
 func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngine {
 	tMs := req.TimeoutMs
 	if tMs < 300 || tMs > 12000 {
@@ -502,9 +706,22 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 	tDur := time.Duration(tMs) * time.Millisecond
 
 	inScopeOrigins := make(map[string]bool)
+	explicitHosts := make(map[string]bool)
 	var targetURLs []string
+	var seedURLs []string
 	for _, tgt := range req.Targets {
-		uTrim := strings.TrimSpace(tgt.URL)
+		seedURLs = append(seedURLs, tgt.URL)
+	}
+	for _, sp := range req.ShadowPairs {
+		seedURLs = append(seedURLs, sp.MutURL, sp.OrigURL)
+	}
+	seedURLs = append(seedURLs, req.WaybackURLs...)
+	seedURLs = append(seedURLs, req.StorageURLs...)
+	if ph := normalizeHostTokenGo(req.PrimaryHost); ph != "" {
+		seedURLs = append(seedURLs, "https://"+ph, "http://"+ph)
+	}
+	for _, rawSeed := range seedURLs {
+		uTrim := strings.TrimSpace(rawSeed)
 		if pu, err := url.Parse(uTrim); err == nil && pu != nil && pu.Host != "" {
 			rawH := strings.Trim(strings.TrimSpace(pu.Hostname()), "[]")
 			nh := normalizeHostTokenGo(rawH)
@@ -519,6 +736,9 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 				!isURLInScopeReconGo(uTrim, req.InScopeHosts, req.OutOfScope) {
 				continue
 			}
+			if nh != "" {
+				explicitHosts[nh] = true
+			}
 			targetURLs = append(targetURLs, uTrim)
 			origK := canonicalOriginKeyGo(pu)
 			if origK != "" {
@@ -531,6 +751,7 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 	dialFn, rawPx, hasProxy, allowLoopback, allowPrivate := buildScopedSafeDialContextGo(
 		dialer, req.ProxyURL, req.InScopeHosts, req.OutOfScope, targetURLs, req.VHostIPMap,
 	)
+	extCli, _ := newExternalPublicVerifyHttpClientGo(rawPx, tMs)
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		MaxIdleConns:        64,
@@ -553,6 +774,7 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 			authHeaders:    req.AuthHeaders,
 			proxyURL:       rawPx,
 			inScopeOrigins: inScopeOrigins,
+			explicitHosts:  explicitHosts,
 			inScopeHosts:   req.InScopeHosts,
 			outOfScope:     req.OutOfScope,
 			allowLoopback:  allowLoopback,
@@ -568,6 +790,7 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 			attachAuth:     false,
 			proxyURL:       rawPx,
 			inScopeOrigins: inScopeOrigins,
+			explicitHosts:  explicitHosts,
 			inScopeHosts:   req.InScopeHosts,
 			outOfScope:     req.OutOfScope,
 			allowLoopback:  allowLoopback,
@@ -582,18 +805,24 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 		}
 	}
 	return &webPostureBatchEngine{
-		req:            req,
-		authClient:     authCli,
-		unauthClient:   unauthCli,
-		timeout:        tDur,
-		proxyURL:       rawPx,
-		hasProxy:       hasProxy,
-		allowLoopback:  allowLoopback,
-		allowPrivate:   allowPrivate,
-		inScopeOrigins: inScopeOrigins,
-		existingConf:   exConf,
-		emittedKeys:    make(map[string]bool),
-		hostResults:    make(map[string]WebPostureHostDataGo),
+		req:               req,
+		authClient:        authCli,
+		unauthClient:      unauthCli,
+		extClient:         extCli,
+		timeout:           tDur,
+		proxyURL:          rawPx,
+		hasProxy:          hasProxy,
+		allowLoopback:     allowLoopback,
+		allowPrivate:      allowPrivate,
+		explicitHosts:     explicitHosts,
+		inScopeOrigins:    inScopeOrigins,
+		existingConf:      exConf,
+		emittedKeys:       make(map[string]bool),
+		emittedEpKeys:     make(map[string]bool),
+		emittedRecKeys:    make(map[string]bool),
+		emittedDomKeys:    make(map[string]bool),
+		seenFirebaseBrand: make(map[string]bool),
+		hostResults:       make(map[string]WebPostureHostDataGo),
 	}
 }
 
@@ -708,6 +937,122 @@ func (e *webPostureBatchEngine) addTaskLogGo(lg WebPostureTaskLogGo) {
 	e.mu.Unlock()
 }
 
+func (e *webPostureBatchEngine) addEndpointGo(ep WebPostureEndpointGo) {
+	if ep.URL == "" {
+		return
+	}
+	m := strings.ToUpper(strings.TrimSpace(ep.Method))
+	if m == "" {
+		m = "GET"
+	}
+	ep.Method = m
+	k := m + "|" + ep.URL + "|" + ep.Source
+	e.mu.Lock()
+	if !e.emittedEpKeys[k] {
+		e.emittedEpKeys[k] = true
+		e.endpoints = append(e.endpoints, ep)
+	}
+	e.mu.Unlock()
+}
+
+func (e *webPostureBatchEngine) addRecordedURLGo(rawURL, baseURL, source string) {
+	if rawURL == "" {
+		return
+	}
+	k := source + "|" + baseURL + "|" + rawURL
+	e.mu.Lock()
+	if !e.emittedRecKeys[k] {
+		e.emittedRecKeys[k] = true
+		e.recordedURLs = append(e.recordedURLs, WebPostureRecordedURLGo{
+			RawURL:  rawURL,
+			BaseURL: baseURL,
+			Source:  source,
+		})
+	}
+	e.mu.Unlock()
+}
+
+func (e *webPostureBatchEngine) addDiscoveredDomainGo(dom, source string) {
+	d := normalizeHostTokenGo(dom)
+	if d == "" {
+		return
+	}
+	k := d + "|" + source
+	e.mu.Lock()
+	if !e.emittedDomKeys[k] {
+		e.emittedDomKeys[k] = true
+		e.discoveredDomains = append(e.discoveredDomains, WebPostureDiscoveredDomainGo{
+			Domain: d,
+			Source: source,
+		})
+	}
+	e.mu.Unlock()
+}
+
+func (e *webPostureBatchEngine) fetchExternalGo(
+	method string,
+	fullURL string,
+	hdrs map[string]string,
+	maxBytes int64,
+) (int, http.Header, []byte) {
+	if e.extClient == nil {
+		return 0, nil, nil
+	}
+	if maxBytes <= 0 {
+		maxBytes = 65536
+	}
+	httpReq, err := http.NewRequest(method, fullURL, nil)
+	if err != nil {
+		return 0, nil, nil
+	}
+	for hk, hv := range hdrs {
+		if hk != "" && hv != "" {
+			if strings.EqualFold(hk, "Host") {
+				httpReq.Host = hv
+			} else {
+				httpReq.Header.Set(hk, hv)
+			}
+		}
+	}
+	e.requestsSent.Add(1)
+	resp, derr := e.extClient.Do(httpReq)
+	if derr != nil {
+		return 0, nil, nil
+	}
+	defer resp.Body.Close()
+	buf, _ := io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+	return resp.StatusCode, resp.Header, buf
+}
+
+func (e *webPostureBatchEngine) readCachedBodyFromDiskGo(rawURL string) []byte {
+	dir := strings.TrimSpace(e.req.JsCacheDir)
+	if dir == "" || rawURL == "" {
+		return nil
+	}
+	sum := sha256.Sum256([]byte(rawURL))
+	h20 := hex.EncodeToString(sum[:])[:20]
+	for _, ext := range []string{".cache", ".js"} {
+		cand := filepath.Join(dir, "u_"+h20+ext)
+		if fi, err := os.Lstat(cand); err == nil && fi.Mode().IsRegular() && fi.Size() > 0 && fi.Size() <= 2000000 {
+			if data, rErr := os.ReadFile(cand); rErr == nil {
+				return data
+			}
+		}
+	}
+	return nil
+}
+
+func (e *webPostureBatchEngine) isTargetURLInBatchScopeGo(rawURL string) bool {
+	pu, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || pu == nil || pu.Hostname() == "" {
+		return false
+	}
+	return isURLAllowedByRunnerScopeGo(
+		pu, e.req.InScopeHosts, e.req.OutOfScope,
+		e.inScopeOrigins, e.allowLoopback, e.allowPrivate,
+	)
+}
+
 func (e *webPostureBatchEngine) cacheBodyToDiskGo(rawURL string, body []byte) {
 	dir := strings.TrimSpace(e.req.JsCacheDir)
 	if dir == "" || len(body) == 0 || len(body) > 400000 {
@@ -732,7 +1077,10 @@ func (e *webPostureBatchEngine) cacheBodyToDiskGo(rawURL string, body []byte) {
 }
 
 func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, error) {
-	if req == nil || (len(req.Targets) == 0 && len(req.Domains) == 0) {
+	if req == nil || (len(req.Targets) == 0 && len(req.Domains) == 0 &&
+		len(req.ShadowPairs) == 0 && len(req.WaybackURLs) == 0 &&
+		len(req.StorageURLs) == 0 && len(req.CloudProbeURLs) == 0 &&
+		strings.TrimSpace(req.PrimaryHost) == "") {
 		return &WebPostureBatchReportGo{ABI: 1000, Findings: []WebPostureFindingGo{}}, nil
 	}
 	checkSet := make(map[string]bool, len(req.Checks))
@@ -745,64 +1093,72 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 		workers = 10
 	}
 
+	hasGroup1Checks := checkSet["cms"] || checkSet["ai_llm"] || checkSet["cors"] || checkSet["cache"] || checkSet["web_suite"]
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, workers)
 	apexByURL := make(map[string]string, len(req.Targets))
 	uniqueApex := make([]string, 0, 4)
 	seenApex := make(map[string]bool)
-	for _, target := range req.Targets {
-		baseURL := strings.TrimRight(strings.TrimSpace(target.URL), "/")
-		if baseURL == "" {
-			continue
-		}
-		ap := normalizeHostTokenGo(target.ApexDomain)
-		if ap != "" {
-			apexByURL[baseURL] = ap
-			if !seenApex[ap] {
-				seenApex[ap] = true
-				uniqueApex = append(uniqueApex, ap)
+	if hasGroup1Checks || checkSet["dns_caa"] {
+		for _, target := range req.Targets {
+			baseURL := strings.TrimRight(strings.TrimSpace(target.URL), "/")
+			if baseURL == "" {
+				continue
 			}
-		}
-		wg.Add(1)
-		go func(tgt WebPostureTargetGo, bURL string) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			hd := WebPostureHostDataGo{
-				URL:          bURL,
-				RootHeaders:  make(map[string]string),
-				OIDCConfigs:  make(map[string]string),
-				OpenAPISpecs: make(map[string]string),
-			}
-			if checkSet["cms"] && !tgt.SkipCms {
-				eng.runCmsChecksForTargetGo(tgt, bURL, &hd)
-				hd.ChecksCompleted = append(hd.ChecksCompleted, "cms")
-			}
-			if checkSet["ai_llm"] && !tgt.SkipAiLlm {
-				eng.runAiLlmChecksForTargetGo(tgt, bURL)
-				hd.ChecksCompleted = append(hd.ChecksCompleted, "ai_llm")
-			}
-			if checkSet["cors"] && !checkSet["web_suite"] {
-				eng.runCorsChecksForTargetGo(bURL, &hd)
-				hd.ChecksCompleted = append(hd.ChecksCompleted, "cors")
-			}
-			if checkSet["cache"] && !checkSet["web_suite"] {
-				eng.auditUnkeyedCacheDiscrepancyGo(bURL)
-				hd.ChecksCompleted = append(hd.ChecksCompleted, "cache")
-			}
-			if checkSet["web_suite"] {
-				eng.runWebSuiteChecksForTargetGo(tgt, bURL, &hd)
-				hd.ChecksCompleted = append(hd.ChecksCompleted, "web_suite")
-				if checkSet["cors"] {
-					hd.ChecksCompleted = append(hd.ChecksCompleted, "cors")
+			ap := normalizeHostTokenGo(target.ApexDomain)
+			if ap != "" && !target.SkipApexDns {
+				apexByURL[baseURL] = ap
+				if !seenApex[ap] {
+					seenApex[ap] = true
+					uniqueApex = append(uniqueApex, ap)
 				}
 			}
-			eng.mu.Lock()
-			eng.hostResults[bURL] = hd
-			eng.mu.Unlock()
-		}(target, baseURL)
+			if !hasGroup1Checks {
+				continue
+			}
+			wg.Add(1)
+			go func(tgt WebPostureTargetGo, bURL string) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				hd := WebPostureHostDataGo{
+					URL:          bURL,
+					RootHeaders:  make(map[string]string),
+					OIDCConfigs:  make(map[string]string),
+					OpenAPISpecs: make(map[string]string),
+				}
+				if checkSet["cms"] && !tgt.SkipCms {
+					eng.runCmsChecksForTargetGo(tgt, bURL, &hd)
+					hd.ChecksCompleted = append(hd.ChecksCompleted, "cms")
+				}
+				if checkSet["ai_llm"] && !tgt.SkipAiLlm {
+					eng.runAiLlmChecksForTargetGo(tgt, bURL)
+					hd.ChecksCompleted = append(hd.ChecksCompleted, "ai_llm")
+				}
+				if checkSet["cors"] && !checkSet["web_suite"] {
+					eng.runCorsChecksForTargetGo(bURL, &hd)
+					hd.ChecksCompleted = append(hd.ChecksCompleted, "cors")
+				}
+				if checkSet["cache"] && !checkSet["web_suite"] {
+					eng.auditUnkeyedCacheDiscrepancyGo(bURL)
+					hd.ChecksCompleted = append(hd.ChecksCompleted, "cache")
+				}
+				if checkSet["web_suite"] {
+					eng.runWebSuiteChecksForTargetGo(tgt, bURL, &hd)
+					hd.ChecksCompleted = append(hd.ChecksCompleted, "web_suite")
+					if checkSet["cors"] {
+						hd.ChecksCompleted = append(hd.ChecksCompleted, "cors")
+					}
+				}
+				eng.mu.Lock()
+				eng.hostResults[bURL] = hd
+				eng.mu.Unlock()
+			}(target, baseURL)
+		}
+		wg.Wait()
 	}
-	wg.Wait()
+
+	eng.runGroup2SurfaceModesGo(checkSet, workers)
 
 	if (checkSet["web_suite"] || checkSet["dns_caa"]) && !eng.hasProxy && eng.proxyURL == "" {
 		type spfStatGo struct {
@@ -834,12 +1190,15 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 		eng.findings = []WebPostureFindingGo{}
 	}
 	return &WebPostureBatchReportGo{
-		ABI:            1000,
-		HostsEvaluated: len(req.Targets),
-		RequestsSent:   int(eng.requestsSent.Load()),
-		Findings:       eng.findings,
-		TaskLogs:       eng.taskLogs,
-		HostResults:    eng.hostResults,
+		ABI:               1000,
+		HostsEvaluated:    len(req.Targets),
+		RequestsSent:      int(eng.requestsSent.Load()),
+		Findings:          eng.findings,
+		TaskLogs:          eng.taskLogs,
+		Endpoints:         eng.endpoints,
+		RecordedURLs:      eng.recordedURLs,
+		DiscoveredDomains: eng.discoveredDomains,
+		HostResults:       eng.hostResults,
 	}, nil
 }
 

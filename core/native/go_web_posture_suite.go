@@ -84,6 +84,7 @@ func (e *webPostureBatchEngine) runWebSuiteChecksForTargetGo(
 	e.auditProxyNormalizationGo(tgt, baseURL, stRoot, bRoot)
 	e.auditGraphqlAndSchemasGo(tgt, baseURL, hd)
 	e.runCorsChecksForTargetGo(baseURL, hd)
+	e.runExtendedWebSuiteChecksGo(tgt, baseURL, stRoot, hdrRoot, bRoot, hd)
 }
 
 func (e *webPostureBatchEngine) auditRootCacheHeadersGo(baseURL string, hdrRoot http.Header) {

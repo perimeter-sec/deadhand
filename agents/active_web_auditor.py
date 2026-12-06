@@ -34,6 +34,101 @@ def _get_go_web_suite_cache(session: Any, project_id: int, base_url: str) -> dic
     hit = cache.get((int(project_id), str(base_url or "").rstrip("/")))
     return hit if isinstance(hit, dict) else None
 
+
+def _ensure_go_web_suite_host_data(
+    db: Any,
+    session: Any,
+    project_id: int,
+    base_url: str,
+    apex_domain: str = "",
+    js_urls: list[str] | None = None,
+) -> dict[str, Any] | None:
+    from core.native_bridge import (
+        fast_go_run_web_posture_batch,
+        get_go_indexer_bin,
+        persist_go_web_posture_report,
+    )
+    from core.scope_guard import ScopeGuard
+    from agents import recon_stage36_native
+
+    if not is_native_eligible_session(session) or get_go_indexer_bin() is None:
+        return None
+    cached = _get_go_web_suite_cache(session, project_id, base_url)
+    if cached is not None:
+        return cached
+    norm_u = str(base_url or "").rstrip("/")
+    if not norm_u:
+        return None
+    bundle = (db.get_project_bundle(project_id) if hasattr(db, "get_project_bundle") else None) or {}
+    domains_rows = bundle.get("domains", [])
+    proxy_str, vhost_map, in_hosts, out_hosts, auth_hdrs, js_cdir = recon_stage36_native.build_session_transport_ctx(
+        db, session, project_id, domains_rows=domains_rows,
+    )
+    host_only = ScopeGuard.extract_host(norm_u).lower()
+    apex = apex_domain or ScopeGuard.extract_apex_domain(host_only)
+    cdn_kw = (
+        "cloudflare", "akamai", "fastly", "cloudfront", "incapsula", "imperva",
+        "ddos-guard", "servicepipe", "stormwall", "variti", "gcore", "sucuri", "qrator", "external-parking",
+    )
+    dom_row = next((d for d in domains_rows if str(d.get("domain") or "").lower() == host_only), {})
+    dom_ip = str(dom_row.get("ip") or "").split(",")[0].strip()
+    is_cdn = any(k in str(dom_row.get("cdn_waf") or "").lower() for k in cdn_kw)
+    if not is_cdn:
+        for svc_r in bundle.get("http_services", []):
+            if ScopeGuard.extract_host(str(svc_r.get("url") or "")).lower() == host_only:
+                if any(k in f"{svc_r.get('waf', '')} {svc_r.get('server', '')}".lower() for k in cdn_kw):
+                    is_cdn = True
+                break
+    cand_ips = sorted({
+        str(d.get("ip") or "").split(",")[0].strip()
+        for d in domains_rows
+        if is_cdn
+        and str(d.get("ip") or "").strip()
+        and str(d.get("ip") or "").split(",")[0].strip() != dom_ip
+        and "." in str(d.get("ip") or "")
+        and not any(k in str(d.get("cdn_waf") or "").lower() for k in cdn_kw)
+    })[:8]
+    host_eps = [
+        str(e.get("url") or "")
+        for e in bundle.get("endpoints", [])
+        if str(e.get("url") or "") == norm_u
+        or str(e.get("url") or "").startswith((norm_u + "/", norm_u + "?"))
+    ][:80]
+    host_js = list(js_urls or [])[:20] or [
+        str(j.get("js_url") or "")
+        for j in bundle.get("js_assets", [])
+        if str(j.get("js_url") or "").startswith(norm_u)
+    ][:20]
+    rep = fast_go_run_web_posture_batch(
+        {
+            "targets": [{
+                "url": norm_u,
+                "apex_domain": apex,
+                "skip_apex_dns": True,
+                "endpoints": host_eps,
+                "js_urls": host_js,
+                "candidate_ips": cand_ips,
+            }],
+            "checks": ["web_suite"],
+            "in_scope_hosts": in_hosts,
+            "out_of_scope": out_hosts,
+            "vhost_ip_map": vhost_map,
+            "auth_headers": auth_hdrs,
+            "proxy_url": proxy_str,
+            "js_cache_dir": js_cdir,
+            "timeout_ms": 2800,
+        },
+        timeout_s=26.0,
+    )
+    if int(rep.get("abi") or 0) != 1000:
+        return None
+    persist_go_web_posture_report(db, project_id, rep)
+    hd = (rep.get("host_results") or {}).get(norm_u) or {"checks_completed": ["web_suite"]}
+    cache = getattr(session, "_web_posture_cache", None)
+    if isinstance(cache, dict):
+        cache[(int(project_id), norm_u)] = hd
+    return hd
+
 def _get_unauth_session(session: Any) -> requests.Session:
     unauth = requests.Session()
     unauth.headers.update({"User-Agent": "SPECTRE-Public-Registry-Check/10.1"})
@@ -96,7 +191,75 @@ def compute_shodan_favicon_hash(raw_bytes: bytes) -> int:
     return murmurhash3_32_signed(codecs.encode(raw_bytes, "base64"))
 
 
+def _persist_favicon_observation(
+    db,
+    project_id: int,
+    base_url: str,
+    used_fav_url: str,
+    fav_hash: int,
+    matched_origins: list[str],
+    log_fn,
+    run_origin_probe_fn=None,
+) -> dict[str, Any]:
+    from core.native_bridge import fast_cpp_lookup_favicon_mmh3
+
+    matched_tech = KNOWN_FAVICON_HASHES.get(fav_hash) or fast_cpp_lookup_favicon_mmh3(fav_hash) or ""
+    shodan_dork = f"http.favicon.hash:{fav_hash}"
+    log_fn(f"  [FAVICON-MMH3] {used_fav_url} -> Hash: {fav_hash} ({shodan_dork})" + (f" [{matched_tech}]" if matched_tech else ""))
+    if matched_tech:
+        db.merge_http_tech_stack(project_id, base_url, [f"Favicon:{matched_tech}"])
+
+    with _DEDUP_LOCK:
+        seen_favs = _SEEN_FAVICONS_BY_PROJ.setdefault(project_id, set())
+        is_new_fav = str(fav_hash) not in seen_favs
+        if is_new_fav:
+            seen_favs.add(str(fav_hash))
+    if not is_new_fav:
+        return {"hash": fav_hash, "tech": matched_tech, "matched_origins": []}
+
+    if run_origin_probe_fn is not None and not matched_origins:
+        matched_origins = list(run_origin_probe_fn() or [])
+
+    desc_extra = f" | Origin IP Match: {', '.join(matched_origins)}" if matched_origins else ""
+    if matched_origins:
+        db.upsert_finding(
+            project_id, "SPECTRE-Web (Favicon-MMH3)",
+            f"Favicon MurmurHash3 Origin Match ({fav_hash})" + (f" — {matched_tech}" if matched_tech else ""),
+            "Reconnaissance & Shadow Asset Intelligence",
+            "Medium", 5.3,
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-200", "A05:2021 - Security Misconfiguration",
+            used_fav_url,
+            f"Sample Favicon: {used_fav_url} | Shodan: {shodan_dork} | Censys: services.http.response.favicons.shodan_hash:{fav_hash}{desc_extra}",
+            "Favicon MurmurHash3 xeshi orqali CDN ortidagi to'g'ridan-to'g'ri origin IP manzil tasdiqlandi.",
+            "Origin serverlarda asosiy domen favicon faylini ochiq qoldirmang va IP kirishni faqat CDN subnetlariga cheklang.",
+        )
+    else:
+        db.log_task(
+            project_id,
+            "SPECTRE-Intel",
+            "favicon_mmh3",
+            "COMPLETED",
+            base_url,
+            f"Favicon MMH3 ({fav_hash}){' [' + matched_tech + ']' if matched_tech else ''} | {shodan_dork}",
+        )
+    return {"hash": fav_hash, "tech": matched_tech, "matched_origins": matched_origins}
+
+
 def fingerprint_favicon_hash_and_tech(db, session, project_id: int, base_url: str, log_fn) -> dict[str, Any]:
+    go_hd = _ensure_go_web_suite_host_data(db, session, project_id, base_url)
+    if go_hd is not None:
+        if not go_hd.get("favicon_found"):
+            return {}
+        return _persist_favicon_observation(
+            db,
+            project_id,
+            base_url,
+            str(go_hd.get("favicon_url") or urllib.parse.urljoin(base_url, "/favicon.ico")),
+            int(go_hd.get("favicon_mmh3") or 0),
+            [str(x) for x in (go_hd.get("favicon_origin_ips") or []) if x],
+            log_fn,
+        )
+
     fav_urls = [urllib.parse.urljoin(base_url, "/favicon.ico")]
     try:
         r_home = session.get(base_url, timeout=6, verify=False)
@@ -140,110 +303,78 @@ def fingerprint_favicon_hash_and_tech(db, session, project_id: int, base_url: st
         if fav_hash is None:
             return {}
 
-        matched_tech = KNOWN_FAVICON_HASHES.get(fav_hash, "")
-        shodan_dork = f"http.favicon.hash:{fav_hash}"
-        log_fn(f"  [FAVICON-MMH3] {used_fav_url} -> Hash: {fav_hash} ({shodan_dork})" + (f" [{matched_tech}]" if matched_tech else ""))
-        if matched_tech:
-            db.merge_http_tech_stack(project_id, base_url, [f"Favicon:{matched_tech}"])
+        def _fallback_probe_origins() -> list[str]:
+            found_ips: list[str] = []
+            bundle = db.get_project_bundle(project_id)
+            cdn_keywords = (
+                "cloudflare", "akamai", "fastly", "cloudfront", "incapsula", "imperva",
+                "ddos-guard", "servicepipe", "stormwall", "variti", "gcore", "sucuri", "qrator", "external-parking",
+            )
+            domains_rows = bundle.get("domains", [])
+            base_dom_row = next((d for d in domains_rows if str(d.get("domain") or "").lower() == base_h), {})
+            base_dom_ip = str(base_dom_row.get("ip") or "").strip()
+            base_is_cdn = any(k in (base_dom_row.get("cdn_waf") or "").lower() for k in cdn_keywords)
+            if not base_is_cdn:
+                for svc_r in bundle.get("http_services", []):
+                    if (urllib.parse.urlparse(str(svc_r.get("url") or "")).hostname or "").lower() == base_h:
+                        if any(k in f"{svc_r.get('waf', '')} {svc_r.get('server', '')}".lower() for k in cdn_keywords):
+                            base_is_cdn = True
+                        break
+            candidate_ips = sorted({
+                (d.get("ip") or "").strip()
+                for d in domains_rows
+                if base_is_cdn
+                and (d.get("ip") or "").strip()
+                and (d.get("ip") or "").strip() != base_dom_ip
+                and "." in (d.get("ip") or "")
+                and not any(k in (d.get("cdn_waf") or "").lower() for k in cdn_keywords)
+            })[:8]
+            fav_path = urllib.parse.urlparse(used_fav_url).path or "/favicon.ico"
 
-        with _DEDUP_LOCK:
-            seen_favs = _SEEN_FAVICONS_BY_PROJ.setdefault(project_id, set())
-            is_new_fav = str(fav_hash) not in seen_favs
-            if is_new_fav:
-                seen_favs.add(str(fav_hash))
-        if not is_new_fav:
-            return {"hash": fav_hash, "tech": matched_tech, "matched_origins": []}
-
-        bundle = db.get_project_bundle(project_id)
-        cdn_keywords = (
-            "cloudflare", "akamai", "fastly", "cloudfront", "incapsula", "imperva",
-            "ddos-guard", "servicepipe", "stormwall", "variti", "gcore", "sucuri", "qrator", "external-parking",
-        )
-        domains_rows = bundle.get("domains", [])
-        base_dom_row = next((d for d in domains_rows if str(d.get("domain") or "").lower() == base_h), {})
-        base_dom_ip = str(base_dom_row.get("ip") or "").strip()
-        base_is_cdn = any(k in (base_dom_row.get("cdn_waf") or "").lower() for k in cdn_keywords)
-        if not base_is_cdn:
-            for svc_r in bundle.get("http_services", []):
-                if (urllib.parse.urlparse(str(svc_r.get("url") or "")).hostname or "").lower() == base_h:
-                    if any(k in f"{svc_r.get('waf', '')} {svc_r.get('server', '')}".lower() for k in cdn_keywords):
-                        base_is_cdn = True
-                    break
-        candidate_ips = sorted({
-            (d.get("ip") or "").strip()
-            for d in domains_rows
-            if base_is_cdn
-            and (d.get("ip") or "").strip()
-            and (d.get("ip") or "").strip() != base_dom_ip
-            and "." in (d.get("ip") or "")
-            and not any(k in (d.get("cdn_waf") or "").lower() for k in cdn_keywords)
-        })[:8]
-
-        fav_path = urllib.parse.urlparse(used_fav_url).path or "/favicon.ico"
-
-        def _probe_fav_ip(ip_addr: str) -> str:
-            for scheme in ("https", "http"):
-                probe_u = f"{scheme}://{ip_addr}{fav_path}"
-                if is_unsafe_redirect_target(probe_u, fav_scope, proxy_active=px_fav):
-                    continue
-                try:
-                    rip = ext_sess.get(
-                        probe_u,
-                        headers={"Host": base_h} if base_h else None,
-                        timeout=2.5,
-                        verify=False,
-                        allow_redirects=False,
-                    )
-                    rip_ct = rip.headers.get("Content-Type", "").lower()
-                    if (
-                        rip.status_code == 200
-                        and len(rip.content) > 32
-                        and "text/html" not in rip_ct
-                        and "image/svg" not in rip_ct
-                        and compute_shodan_favicon_hash(rip.content) == fav_hash
-                    ):
-                        return ip_addr
-                except Exception:
-                    pass
-            return ""
-
-        if candidate_ips:
-            ex_fav = concurrent.futures.ThreadPoolExecutor(max_workers=6)
-            futs_fav = [ex_fav.submit(_probe_fav_ip, ip_c) for ip_c in candidate_ips]
-            concurrent.futures.wait(futs_fav, timeout=4.0)
-            for ft in futs_fav:
-                if ft.done() and not ft.cancelled():
+            def _probe_fav_ip(ip_addr: str) -> str:
+                for scheme in ("https", "http"):
+                    probe_u = f"{scheme}://{ip_addr}{fav_path}"
+                    if is_unsafe_redirect_target(probe_u, fav_scope, proxy_active=px_fav):
+                        continue
                     try:
-                        res_ip = ft.result()
-                        if res_ip:
-                            matched_origins.append(res_ip)
+                        rip = ext_sess.get(
+                            probe_u,
+                            headers={"Host": base_h} if base_h else None,
+                            timeout=2.5,
+                            verify=False,
+                            allow_redirects=False,
+                        )
+                        rip_ct = rip.headers.get("Content-Type", "").lower()
+                        if (
+                            rip.status_code == 200
+                            and len(rip.content) > 32
+                            and "text/html" not in rip_ct
+                            and "image/svg" not in rip_ct
+                            and compute_shodan_favicon_hash(rip.content) == fav_hash
+                        ):
+                            return ip_addr
                     except Exception:
                         pass
-            ex_fav.shutdown(wait=False, cancel_futures=True)
+                return ""
 
-    desc_extra = f" | Origin IP Match: {', '.join(matched_origins)}" if matched_origins else ""
-    if matched_origins:
-        db.upsert_finding(
-            project_id, "SPECTRE-Web (Favicon-MMH3)",
-            f"Favicon MurmurHash3 Origin Match ({fav_hash})" + (f" — {matched_tech}" if matched_tech else ""),
-            "Reconnaissance & Shadow Asset Intelligence",
-            "Medium", 5.3,
-            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-200", "A05:2021 - Security Misconfiguration",
-            used_fav_url,
-            f"Sample Favicon: {used_fav_url} | Shodan: {shodan_dork} | Censys: services.http.response.favicons.shodan_hash:{fav_hash}{desc_extra}",
-            "Favicon MurmurHash3 xeshi orqali CDN ortidagi to'g'ridan-to'g'ri origin IP manzil tasdiqlandi.",
-            "Origin serverlarda asosiy domen favicon faylini ochiq qoldirmang va IP kirishni faqat CDN subnetlariga cheklang.",
+            if candidate_ips:
+                ex_fav = concurrent.futures.ThreadPoolExecutor(max_workers=6)
+                futs_fav = [ex_fav.submit(_probe_fav_ip, ip_c) for ip_c in candidate_ips]
+                concurrent.futures.wait(futs_fav, timeout=4.0)
+                for ft in futs_fav:
+                    if ft.done() and not ft.cancelled():
+                        try:
+                            res_ip = ft.result()
+                            if res_ip:
+                                found_ips.append(res_ip)
+                        except Exception:
+                            pass
+                ex_fav.shutdown(wait=False, cancel_futures=True)
+            return found_ips
+
+        return _persist_favicon_observation(
+            db, project_id, base_url, used_fav_url, fav_hash, matched_origins, log_fn, _fallback_probe_origins,
         )
-    else:
-        db.log_task(
-            project_id,
-            "SPECTRE-Intel",
-            "favicon_mmh3",
-            "COMPLETED",
-            base_url,
-            f"Favicon MMH3 ({fav_hash}){' [' + matched_tech + ']' if matched_tech else ''} | {shodan_dork}",
-        )
-    return {"hash": fav_hash, "tech": matched_origins and matched_tech or matched_tech, "matched_origins": matched_origins}
 
 
 # 2. JAVASCRIPT SOURCEMAP (*.js.map) UNPACKER & SOURCE CODE RECONSTRUCTOR
@@ -328,18 +459,73 @@ def unpack_js_sourcemaps(
 
     fetched_maps = []
     if candidate_jobs:
-        ex_sm = concurrent.futures.ThreadPoolExecutor(max_workers=6)
-        futs_sm = [ex_sm.submit(_fetch_map_candidate, cj) for cj in candidate_jobs]
-        concurrent.futures.wait(futs_sm, timeout=12.0)
-        for ft in futs_sm:
-            if ft.done() and not ft.cancelled():
-                try:
-                    r_item = ft.result()
-                    if r_item:
-                        fetched_maps.append(r_item)
-                except Exception:
-                    pass
-        ex_sm.shutdown(wait=False, cancel_futures=True)
+        from core.native_bridge import fast_go_fetch_js_batch, get_go_indexer_bin
+
+        if is_native_eligible_session(session) and get_go_indexer_bin() is not None:
+            from agents import recon_stage36_native
+
+            flat_urls: list[str] = []
+            for cj in candidate_jobs:
+                for u_m in cj:
+                    if u_m and u_m not in flat_urls:
+                        flat_urls.append(u_m)
+            proxy_str, vhost_map, in_hosts, out_hosts, auth_hdrs, js_cdir = recon_stage36_native.build_session_transport_ctx(
+                db, session, project_id, scope=sm_scope,
+            )
+            map_cache_dir = pathlib.Path(js_cdir) if js_cdir else (out_root / "_cache")
+            try:
+                map_cache_dir.mkdir(parents=True, exist_ok=True)
+            except Exception:
+                pass
+            rep_sm = fast_go_fetch_js_batch(
+                {
+                    "urls": flat_urls[:64],
+                    "proxy_url": proxy_str,
+                    "vhost_ip_map": vhost_map,
+                    "in_scope_hosts": in_hosts,
+                    "out_of_scope": out_hosts,
+                    "custom_headers": auth_hdrs,
+                    "js_cache_dir": str(map_cache_dir),
+                    "max_bytes": 12_582_912,
+                    "disable_mid_truncate": True,
+                },
+                timeout_s=28.0,
+            )
+            by_url: dict[str, tuple[bytes, str]] = {}
+            for item in (rep_sm.get("fetched") or []) if isinstance(rep_sm, dict) else []:
+                if not isinstance(item, dict) or not item.get("url"):
+                    continue
+                cfile = str(item.get("cache_file") or "")
+                raw_b = b""
+                if cfile:
+                    cf_p = pathlib.Path(cfile)
+                    if cf_p.is_file() and not cf_p.is_symlink():
+                        raw_b = cf_p.read_bytes()
+                elif item.get("body"):
+                    raw_b = str(item["body"]).encode("utf-8", errors="ignore")
+                if raw_b:
+                    txt_s = raw_b.decode("utf-8", errors="ignore")
+                    if '"version"' in txt_s[:300] and '"sources"' in txt_s[:2000]:
+                        by_url[str(item["url"])] = (raw_b, txt_s)
+            for cj in candidate_jobs:
+                for u_m in cj:
+                    if u_m in by_url:
+                        b_m, t_m = by_url[u_m]
+                        fetched_maps.append((u_m, b_m, t_m))
+                        break
+        else:
+            ex_sm = concurrent.futures.ThreadPoolExecutor(max_workers=6)
+            futs_sm = [ex_sm.submit(_fetch_map_candidate, cj) for cj in candidate_jobs]
+            concurrent.futures.wait(futs_sm, timeout=12.0)
+            for ft in futs_sm:
+                if ft.done() and not ft.cancelled():
+                    try:
+                        r_item = ft.result()
+                        if r_item:
+                            fetched_maps.append(r_item)
+                    except Exception:
+                        pass
+            ex_sm.shutdown(wait=False, cancel_futures=True)
 
     unpacked_summaries: list[tuple[str, int, int]] = []
     all_sample_sources: list[str] = []
@@ -569,6 +755,9 @@ def mine_hidden_query_parameters(db, session, project_id: int, base_url: str, lo
     Discovers unlinked GET parameters using chunked canary requests and binary-search isolation
     (measuring dynamic baseline variance to avoid false positives).
     """
+    go_hd = _ensure_go_web_suite_host_data(db, session, project_id, base_url)
+    if go_hd is not None:
+        return int(go_hd.get("hidden_params_count") or 0)
     bundle = db.get_project_bundle(project_id)
     candidates = [base_url]
     for u in bundle.get("endpoints", []):
@@ -692,6 +881,9 @@ def mine_hidden_query_parameters(db, session, project_id: int, base_url: str, lo
 # 5. WEBSOCKET (WS/WSS & SOCKET.IO) HANDSHAKE & CSWSH AUDITOR
 
 def audit_websocket_endpoints_and_cswsh(db, session, project_id: int, base_url: str, log_fn) -> int:
+    go_hd = _ensure_go_web_suite_host_data(db, session, project_id, base_url)
+    if go_hd is not None:
+        return int(go_hd.get("ws_cswsh_count") or 0)
     bundle = db.get_project_bundle(project_id)
     base_host = (urllib.parse.urlparse(base_url).hostname or "").lower()
     ws_targets = [
@@ -759,6 +951,9 @@ def audit_websocket_endpoints_and_cswsh(db, session, project_id: int, base_url: 
 # 6. MULTI-CLOUD (FIREBASE, MINIO, S3) & CONTAINER REGISTRY ENUMERATOR
 
 def enumerate_multicloud_and_containers(db, session, project_id: int, apex_domain: str, base_url: str, log_fn) -> int:
+    go_hd = _ensure_go_web_suite_host_data(db, session, project_id, base_url, apex_domain=apex_domain)
+    if go_hd is not None:
+        return int(go_hd.get("multicloud_hits") or 0)
     brand = apex_domain.split(".")[0].lower()
     hits = 0
 
@@ -1000,6 +1195,9 @@ def hunt_dependency_confusion_risks(db, session, project_id: int, js_urls: list[
     Extracts scoped (@org/pkg) NPM package names from package.json and JS bundles/sourcemaps,
     and checks registry.npmjs.org for unclaimed (HTTP 404) organization scopes/packages.
     """
+    go_hd = _ensure_go_web_suite_host_data(db, session, project_id, base_url, js_urls=js_urls)
+    if go_hd is not None:
+        return int(go_hd.get("dep_confusion_count") or 0)
     scoped_pkgs: set[str] = set()
     pkg_re = re.compile(r"node_modules/(@[a-z0-9\-_]+/[a-z0-9\-_\.]+)")
     PUBLIC_SAFE_SCOPES = {
@@ -1204,11 +1402,41 @@ def harvest_and_audit_jwt_tokens(db, session, project_id: int, apex_domain: str,
 
 # 10. SECOND-ORDER <SCRIPT SRC> NXDOMAIN TAKEOVER & BROKEN LINK HIJACKING
 
+def _persist_missing_sri_scripts(db, project_id: int, base_url: str, missing_sri_urls: list[str]) -> int:
+    if not missing_sri_urls:
+        return 0
+    sri_sig = ",".join(sorted(urllib.parse.urlparse(u).hostname or u for u in missing_sri_urls[:6]))
+    with _DEDUP_LOCK:
+        seen_sri = _SEEN_SRI_BY_PROJ.setdefault(project_id, set())
+        is_new_sri = sri_sig not in seen_sri
+        if is_new_sri:
+            seen_sri.add(sri_sig)
+    if not is_new_sri:
+        return 0
+    db.upsert_finding(
+        project_id, "SPECTRE-Web",
+        f"External Third-Party Scripts Without Subresource Integrity ({len(missing_sri_urls)} scripts)",
+        "Software and Data Integrity Failures", "Low", 3.7,
+        "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N", "CWE-353", "A08:2021 - Software and Data Integrity Failures",
+        base_url, f"Missing integrity='sha384-...' on: {', '.join(missing_sri_urls[:4])}",
+        "Sahifada tashqi domenlardan yuklanayotgan JavaScript kutubxonalarida Subresource Integrity (SRI) kriptografik xeshi ko'rsatilmagan.",
+        "Tashqi `<script>` teglariga `integrity=\"sha384-...\" crossorigin=\"anonymous\"` atributlarini qo'shing.",
+        confidence="High (QoD: 90%)",
+    )
+    return 1
+
+
 def hunt_broken_external_links_and_script_hijack(db, session, project_id: int, base_url: str, log_fn) -> int:
     """
-    Audits external <script src="https://..."> domains for NXDOMAIN (Second-Order Script Takeover)
-    and external GitHub / Telegram links for unclaimed handles (Broken Link Hijacking).
+    Audits external <script src="https://..."> domains for NXDOMAIN
+    and external GitHub / Telegram links for unregistered handles.
     """
+    go_hd = _ensure_go_web_suite_host_data(db, session, project_id, base_url)
+    if go_hd is not None:
+        sri_added = _persist_missing_sri_scripts(
+            db, project_id, base_url, [str(u) for u in (go_hd.get("missing_sri_scripts") or []) if u],
+        )
+        return int(go_hd.get("broken_links_count") or 0) + sri_added
     ext_script_hosts: dict[str, str] = {}
     gh_links: set[str] = set()
     tg_handles: set[str] = set()

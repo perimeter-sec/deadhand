@@ -1616,6 +1616,27 @@ def persist_go_web_posture_report(db: object, project_id: int, report: dict) -> 
                 techs = [str(t) for t in (h_obj.get("tech_additions") or []) if t]
                 if techs:
                     db.merge_http_tech_stack(project_id, str(h_url), techs)
+    if hasattr(db, "upsert_domain"):
+        for d_it in (report.get("discovered_domains") or []):
+            if isinstance(d_it, dict) and d_it.get("domain"):
+                db.upsert_domain(
+                    project_id,
+                    str(d_it["domain"]),
+                    source=str(d_it.get("source") or "go_web_posture"),
+                )
+    if hasattr(db, "upsert_endpoint"):
+        for ep_it in (report.get("endpoints") or []):
+            if isinstance(ep_it, dict) and ep_it.get("url"):
+                db.upsert_endpoint(
+                    project_id,
+                    str(ep_it["url"]),
+                    method=str(ep_it.get("method") or "GET"),
+                    params=[str(p) for p in (ep_it.get("params") or []) if p],
+                    category=str(ep_it.get("category") or "api_endpoint"),
+                    risk_tags=[str(r) for r in (ep_it.get("risk_tags") or []) if r],
+                    status_code=int(ep_it.get("status_code") or 0),
+                    source=str(ep_it.get("source") or "go_web_posture"),
+                )
     if hasattr(db, "log_task"):
         for t_lg in (report.get("task_logs") or []):
             if isinstance(t_lg, dict) and t_lg.get("tool"):

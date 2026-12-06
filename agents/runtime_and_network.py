@@ -205,6 +205,11 @@ def resolve_and_probe_ipv6_dual_stack(db, session, project_id: int, apex_domain:
 # 3. DEEP CSP DIRECTIVE MINER & STATIC NONCE REUSE AUDITOR
 
 def audit_csp_deep_and_static_nonce(db, session, project_id: int, base_url: str, apex_domain: str, log_fn) -> int:
+    from agents.active_web_auditor import _ensure_go_web_suite_host_data
+
+    go_hd = _ensure_go_web_suite_host_data(db, session, project_id, base_url, apex_domain=apex_domain)
+    if go_hd is not None:
+        return int(go_hd.get("csp_issues_count") or 0)
     nonce_re = re.compile(r"'nonce-([A-Za-z0-9+/=_\-]{6,})'")
     host_re = re.compile(r"(?:https?|wss?)://([a-zA-Z0-9.\-_]+(?::\d+)?(?:/[^\s;,'\"]*)?)")
     issues = 0
@@ -316,6 +321,11 @@ def build_corporate_org_and_backend_correlation_graph(db, session, project_id: i
 # 5. CALIBRATED SEMANTIC REST API ENDPOINT PREDICTOR
 
 def predict_and_verify_semantic_rest_endpoints(db, session, project_id: int, base_url: str, log_fn) -> int:
+    from agents.active_web_auditor import _ensure_go_web_suite_host_data
+
+    go_hd = _ensure_go_web_suite_host_data(db, session, project_id, base_url)
+    if go_hd is not None:
+        return int(go_hd.get("semantic_routes_count") or 0)
     bundle = db.get_project_bundle(project_id)
     res_re = re.compile(r"((?:/api)?/v\d+/[a-zA-Z0-9_\-]+)$")
     base_resources: set[str] = set()
@@ -454,7 +464,51 @@ def clear_project_dedup_state(project_id: int) -> None:
         _SEEN_TIMING_BY_PROJ.pop(project_id, None)
 
 
+def _persist_server_timing_leak(
+    db,
+    project_id: int,
+    base_url: str,
+    st_hdr: str,
+    services_leaked: list[str],
+    log_fn,
+) -> int:
+    if not services_leaked:
+        return 0
+    sig_t = tuple(sorted(s.lower() for s in services_leaked[:8]))
+    with _SEEN_TIMING_LOCK:
+        seen_t = _SEEN_TIMING_BY_PROJ.setdefault(project_id, set())
+        is_first_t = sig_t not in seen_t
+        if is_first_t:
+            seen_t.add(sig_t)
+    if not is_first_t:
+        return 0
+    db.upsert_finding(
+        project_id, "SPECTRE-Runtime",
+        f"Internal Microservice Metrics Disclosed in Server-Timing Header ({', '.join(services_leaked[:3])})",
+        "Information Disclosure", "Low", 3.1,
+        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-200", "A05:2021 - Security Misconfiguration",
+        base_url, f"Server-Timing: {st_hdr[:180]} | Services: {', '.join(services_leaked[:8])}",
+        "HTTP javobidagi Server-Timing sarlavhasi ichki mikroservis nomlari va ma'lumotlar bazasi vaqtlarini oshkor qilmoqda.",
+        "Production reverse-proxy darajasida Server-Timing sarlavhasini tashqi foydalanuvchilardan yashiring.",
+    )
+    log_fn(f"  [SERVER-TIMING] {base_url} -> {st_hdr[:100]}")
+    return 1
+
+
 def analyze_wasm_binaries_and_server_timing(db, session, project_id: int, base_url: str, js_urls: list[str], log_fn) -> int:
+    from agents.active_web_auditor import _ensure_go_web_suite_host_data
+
+    go_hd = _ensure_go_web_suite_host_data(db, session, project_id, base_url, js_urls=js_urls)
+    if go_hd is not None:
+        st_added = _persist_server_timing_leak(
+            db,
+            project_id,
+            base_url,
+            str(go_hd.get("server_timing_raw") or ""),
+            [str(s) for s in (go_hd.get("server_timing_services") or []) if s],
+            log_fn,
+        )
+        return int(go_hd.get("wasm_hits_count") or 0) + st_added
     hits = 0
     wasm_urls: set[str] = set()
     wasm_re = re.compile(r"""['"`]([^'"`]+\.wasm(?:\?[^'"`]*)?)['"`]""")

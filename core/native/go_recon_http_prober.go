@@ -115,15 +115,17 @@ type ReconHttpBatchReportGo struct {
 }
 
 type ReconJsFetchBatchReqGo struct {
-	URLs          []string          `json:"urls"`
-	JsCacheDir    string            `json:"js_cache_dir,omitempty"`
-	VHostIPMap    map[string]string `json:"vhost_ip_map,omitempty"`
-	ProxyURL      string            `json:"proxy_url,omitempty"`
-	CustomHeaders map[string]string `json:"custom_headers,omitempty"`
-	InScopeHosts  []string          `json:"in_scope_hosts,omitempty"`
-	OutOfScope    []string          `json:"out_of_scope,omitempty"`
-	Concurrency   int               `json:"concurrency,omitempty"`
-	TimeoutMs     int               `json:"timeout_ms,omitempty"`
+	URLs               []string          `json:"urls"`
+	JsCacheDir         string            `json:"js_cache_dir,omitempty"`
+	VHostIPMap         map[string]string `json:"vhost_ip_map,omitempty"`
+	ProxyURL           string            `json:"proxy_url,omitempty"`
+	CustomHeaders      map[string]string `json:"custom_headers,omitempty"`
+	InScopeHosts       []string          `json:"in_scope_hosts,omitempty"`
+	OutOfScope         []string          `json:"out_of_scope,omitempty"`
+	Concurrency        int               `json:"concurrency,omitempty"`
+	TimeoutMs          int               `json:"timeout_ms,omitempty"`
+	MaxBytes           int               `json:"max_bytes,omitempty"`
+	DisableMidTruncate bool              `json:"disable_mid_truncate,omitempty"`
 }
 
 type ReconFetchedJsItemGo struct {
@@ -226,13 +228,152 @@ func isInternalCorpOrLabHostGo(raw string) bool {
 	}
 	for _, suf := range []string{
 		".local", ".corp", ".internal", ".lan", ".htb",
-		".ad", ".home", ".intranet", ".localdomain",
+		".home", ".home.arpa", ".intranet", ".localdomain",
 	} {
 		if strings.HasSuffix(h, suf) {
 			return true
 		}
 	}
-	return !strings.Contains(h, ".")
+	return false
+}
+
+var blockedPublicTldSingleLabelsGo = map[string]bool{
+	"com": true, "net": true, "org": true, "edu": true, "gov": true, "mil": true,
+	"int": true, "io": true, "co": true, "ai": true, "me": true, "tv": true,
+	"cc": true, "ru": true, "uz": true, "kz": true, "kg": true, "tj": true,
+	"tm": true, "uk": true, "de": true, "fr": true, "nl": true, "eu": true,
+	"cn": true, "jp": true, "in": true, "br": true, "au": true, "ca": true,
+	"us": true, "ad": true, "ch": true, "se": true, "no": true, "fi": true,
+	"pl": true, "it": true, "es": true, "pt": true, "tr": true, "ae": true,
+	"sa": true, "sg": true, "hk": true, "kr": true, "tw": true, "info": true,
+	"biz": true, "xyz": true, "online": true, "site": true, "top": true, "arpa": true,
+	"wpad": true, "isatap": true, "broadcasthost": true, "localhost": true,
+}
+
+func isSafeSingleLabelExplicitHostGo(raw string) bool {
+	h := normalizeHostTokenGo(raw)
+	if len(h) < 2 || len(h) > 63 || strings.ContainsAny(h, ".:/*") {
+		return false
+	}
+	if isLoopbackHostOrIPGo(h) || isCloudMetadataAddrGo(h) || blockedPublicTldSingleLabelsGo[h] {
+		return false
+	}
+	hasAlpha := false
+	for i := 0; i < len(h); i++ {
+		c := h[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if isLower {
+			hasAlpha = true
+		}
+		if (i == 0 || i == len(h)-1) && !isLower && !isDigit {
+			return false
+		}
+		if !isLower && !isDigit && c != '-' {
+			return false
+		}
+	}
+	return hasAlpha
+}
+
+func hasExactHostScopeRuleGo(hl string, inScope []string) bool {
+	target := normalizeHostTokenGo(hl)
+	if target == "" {
+		return false
+	}
+	for _, raw := range inScope {
+		trimmed := strings.ToLower(strings.TrimSpace(raw))
+		if trimmed == "" || strings.Contains(trimmed, "*") || strings.Contains(trimmed, "/") {
+			continue
+		}
+		if cleanScopeRuleHostReconGo(trimmed) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func isIPExplicitlyInScopeGo(ipRaw string, inScope []string, outScope []string) bool {
+	parsedIP := parseNormalizedIPGo(ipRaw)
+	if parsedIP == nil {
+		return false
+	}
+	ipClean := parsedIP.String()
+	for _, oos := range outScope {
+		if matchScopeRuleReconGo(ipClean, parsedIP, oos) {
+			return false
+		}
+	}
+	for _, ins := range inScope {
+		r := cleanScopeRuleHostReconGo(ins)
+		if r == "" {
+			continue
+		}
+		if strings.Contains(r, "/") {
+			if _, ipNet, err := net.ParseCIDR(r); err == nil && ipNet.Contains(parsedIP) {
+				return true
+			}
+		} else if ruleIP := parseNormalizedIPGo(r); ruleIP != nil && ruleIP.Equal(parsedIP) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPrivateAllowedForDialHostGo(
+	hl string,
+	targetIP string,
+	inScope []string,
+	outScope []string,
+	explicitHosts map[string]bool,
+) bool {
+	hostNorm := normalizeHostTokenGo(hl)
+	if hostNorm == "" || isCloudMetadataAddrGo(hostNorm) {
+		return false
+	}
+	parsedHl := parseNormalizedIPGo(hostNorm)
+	for _, oos := range outScope {
+		if matchScopeRuleReconGo(hostNorm, parsedHl, oos) {
+			return false
+		}
+	}
+	if targetIP != "" {
+		if isCloudMetadataAddrGo(targetIP) {
+			return false
+		}
+		parsedTgt := parseNormalizedIPGo(targetIP)
+		for _, oos := range outScope {
+			if matchScopeRuleReconGo(targetIP, parsedTgt, oos) {
+				return false
+			}
+		}
+		if isIPExplicitlyInScopeGo(targetIP, inScope, outScope) {
+			return true
+		}
+	}
+	if parsedHl != nil {
+		if len(inScope) > 0 {
+			return isIPExplicitlyInScopeGo(hostNorm, inScope, outScope)
+		}
+		return isPrivateRFC1918OrULAGo(hostNorm) && explicitHosts != nil && explicitHosts[hostNorm]
+	}
+	if len(inScope) == 0 {
+		if explicitHosts == nil || !explicitHosts[hostNorm] {
+			return false
+		}
+		return isInternalCorpOrLabHostGo(hostNorm) || isSafeSingleLabelExplicitHostGo(hostNorm)
+	}
+	if !isHostInScopeReconGo(hostNorm, inScope, outScope) {
+		return false
+	}
+	if isInternalCorpOrLabHostGo(hostNorm) {
+		return true
+	}
+	if isSafeSingleLabelExplicitHostGo(hostNorm) &&
+		(hasExactHostScopeRuleGo(hostNorm, inScope) || (explicitHosts != nil && explicitHosts[hostNorm])) {
+		return true
+	}
+	return false
 }
 
 func isPrivateExplicitlyAllowedReconGo(inScope []string) bool {
@@ -243,11 +384,15 @@ func isPrivateExplicitlyAllowedReconGo(inScope []string) bool {
 		net.ParseIP("fd00::1"),
 	}
 	for _, raw := range inScope {
+		trimmed := strings.ToLower(strings.TrimSpace(raw))
 		r := cleanScopeRuleHostReconGo(raw)
 		if r == "" {
 			continue
 		}
 		if isPrivateRFC1918OrULAGo(r) || isInternalCorpOrLabHostGo(r) {
+			return true
+		}
+		if !strings.Contains(trimmed, "*") && isSafeSingleLabelExplicitHostGo(r) {
 			return true
 		}
 		if strings.Contains(r, "/") {
@@ -350,7 +495,7 @@ func isUnsafeTargetReconGo(
 		if parsedIP.IsMulticast() || parsedIP.IsLinkLocalUnicast() || parsedIP.IsUnspecified() {
 			return true
 		}
-		if parsedIP.IsPrivate() && len(inScope) > 0 && !isPrivateExplicitlyAllowedReconGo(inScope) {
+		if parsedIP.IsPrivate() && len(inScope) > 0 && !isIPExplicitlyInScopeGo(host, inScope, outScope) {
 			return true
 		}
 	} else if !hasProxy {
@@ -1140,6 +1285,13 @@ func fetchSingleJsBundleReconGo(
 	}
 	initOrig := canonicalOriginKeyGo(initU)
 
+	maxFetchBytes := int64(req.MaxBytes)
+	if maxFetchBytes <= 0 {
+		maxFetchBytes = 1850000
+	} else if maxFetchBytes > 12582912 {
+		maxFetchBytes = 12582912
+	}
+
 	var finalStatus int
 	var finalHdr http.Header
 	var rawBytes []byte
@@ -1163,7 +1315,7 @@ func fetchSingleJsBundleReconGo(
 				!isLoopbackHostOrIPGo(mappedIP) &&
 				len(req.InScopeHosts) > 1)
 		sc, hdr, body, hErr := doSingleHttpGetReconGo(
-			cli, curURL, req.CustomHeaders, stripAuth, 1800000,
+			cli, curURL, req.CustomHeaders, stripAuth, maxFetchBytes,
 		)
 		if hErr != nil || sc <= 0 {
 			return nil
@@ -1196,27 +1348,33 @@ func fetchSingleJsBundleReconGo(
 	if strings.Contains(ctypeLow, "html") {
 		return nil
 	}
-	content := string(rawBytes)
-	if len(content) > 1500000 {
+	outBytes := rawBytes
+	if len(outBytes) > 1500000 && !req.DisableMidTruncate {
+		content := string(outBytes)
 		head := truncateValidUTF8Go(content, 1000000)
 		tailIdx := len(content) - 65536
 		for tailIdx < len(content) && !utf8.RuneStart(content[tailIdx]) {
 			tailIdx++
 		}
-		content = head + "\n" + content[tailIdx:]
+		outBytes = []byte(head + "\n" + content[tailIdx:])
 	}
 	cPath := ""
 	if strings.TrimSpace(req.JsCacheDir) != "" {
-		fName := "u_" + sha256Hex20ReconGo(jsURL) + ".js"
-		cPath = writeCacheFileSafeReconGo(req.JsCacheDir, fName, []byte(content))
+		ext := ".js"
+		cleanPath := strings.ToLower(strings.SplitN(strings.SplitN(jsURL, "?", 2)[0], "#", 2)[0])
+		if strings.HasSuffix(cleanPath, ".map") {
+			ext = ".map"
+		}
+		fName := "u_" + sha256Hex20ReconGo(jsURL) + ext
+		cPath = writeCacheFileSafeReconGo(req.JsCacheDir, fName, outBytes)
 	}
 	item := &ReconFetchedJsItemGo{
 		URL:       jsURL,
 		CacheFile: cPath,
-		Size:      len(content),
+		Size:      len(outBytes),
 	}
 	if cPath == "" {
-		item.Body = content
+		item.Body = string(outBytes)
 	}
 	return item
 }
@@ -1233,8 +1391,8 @@ func RunReconJsFetchBatchGo(req *ReconJsFetchBatchReqGo) (*ReconJsFetchBatchRepo
 		req.VHostIPMap, req.ProxyURL, req.InScopeHosts, req.OutOfScope, req.URLs, req.TimeoutMs, 7500,
 	)
 	urls := req.URLs
-	if len(urls) > 40 {
-		urls = urls[:40]
+	if len(urls) > 64 {
+		urls = urls[:64]
 	}
 	slots := make([]*ReconFetchedJsItemGo, len(urls))
 	sem := make(chan struct{}, conc)

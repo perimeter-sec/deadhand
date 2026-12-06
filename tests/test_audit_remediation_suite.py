@@ -2048,6 +2048,226 @@ def test_op195_2_internal_corp_dns_private_scope_and_selftest16() -> None:
         assert len(all_ex) >= 41 and len(strict_js) >= 17, (len(all_ex), len(strict_js))
 
 
+def test_op196_go_network_offload_and_per_host_scoped_dial() -> None:
+    import codecs
+    import http.server
+    import ipaddress
+    import json
+    import socket
+    import socketserver
+    import threading
+    import urllib.parse
+    import requests
+    from agents import active_web_auditor, origin_and_spa, runtime_and_network, surface_prober
+    from agents.recon_agent import ReconSuperAgent, clear_virtual_host_ip_map, register_virtual_host_ip
+    from core.native_bridge import fast_go_run_web_posture_batch, fast_mmh3_signed
+
+    fav_raw = b"\x89PNG\r\n\x1a\n" + bytes((i * 37 + 13) & 0xFF for i in range(180))
+    py_mime_b64 = codecs.encode(fav_raw, "base64")
+    assert b"\n" in py_mime_b64[:-1] and py_mime_b64.endswith(b"\n")
+    exp_fav_mmh3 = fast_mmh3_signed(py_mime_b64, 0)
+
+    huge_src = "export const r = '/api/v1/billing/secret_export';\n" + ("// sourcemap_pad_line_0123456789\n" * 52000)
+    huge_map_bytes = json.dumps({
+        "version": 3,
+        "file": "huge.js",
+        "sources": ["src/billing/checkout.ts"],
+        "sourcesContent": [huge_src],
+        "mappings": "AAAA",
+    }).encode("utf-8")
+    assert len(huge_map_bytes) > 1_650_000
+
+    class _Op196Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed.query)
+            if parsed.path == "/":
+                extra = ("<div>DEBUG_ACTIVE:" + ("D" * 820) + "</div>") if qs.get("debug") else ""
+                body = (
+                    "<html><head><title>OP196 Corp App</title>"
+                    "<link rel='icon' href='/favicon.ico'>"
+                    "<script src='https://cdn-static.example.net/ui.js'></script>"
+                    "<script id='__NEXT_DATA__' type='application/json'>{\"buildId\":\"b196\"}</script>"
+                    f"</head><body><h1>Welcome</h1>{extra}</body></html>"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header(
+                    "Content-Security-Policy",
+                    "script-src 'self' 'nonce-StaticNonce196Value' https://csp-sub.corp.local; "
+                    "connect-src wss://ws.corp.local/stream; report-uri /csp-report",
+                )
+                self.send_header("Server-Timing", 'cache;desc="hit-front", pg_ledger;dur=11.7')
+                self.end_headers()
+                self.wfile.write(body)
+            elif parsed.path == "/favicon.ico":
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.end_headers()
+                self.wfile.write(fav_raw)
+            elif parsed.path == "/static/huge.js":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript")
+                self.end_headers()
+                self.wfile.write(b"console.log(1);\n//# sourceMappingURL=huge.js.map\n")
+            elif parsed.path == "/static/huge.js.map":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(huge_map_bytes)
+            elif parsed.path == "/_next/static/b196/_buildManifest.js":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript")
+                self.end_headers()
+                self.wfile.write(b'self.__BUILD_MANIFEST = {"/internal/ops-console": ["static/chunks/ops.js"]};')
+            elif parsed.path == "/manifest.json":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"app.js": "/static/manifest-bundle.js"}')
+            elif parsed.path == "/robots.txt":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                self.wfile.write(b"User-agent: *\nDisallow: /private-audit/v1\n")
+            elif parsed.path == "/.well-known/openid-configuration":
+                oid = {
+                    "issuer": "http://portal.corp.local",
+                    "authorization_endpoint": "http://portal.corp.local/oauth2/authorize",
+                    "token_endpoint": "http://portal.corp.local/oauth2/token",
+                }
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(oid).encode("utf-8"))
+            elif parsed.path == "/sso":
+                self.send_response(302)
+                self.send_header(
+                    "Location",
+                    "/oauth2/authorize?client_id=portal&redirect_uri=http://portal.corp.local/cb&response_type=token",
+                )
+                self.end_headers()
+            elif parsed.path == "/api/v2/orders":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"orders":[{"id":101,"tier":"shadow_v2"}]}')
+            elif parsed.path == "/actuator/env":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"activeProfiles":["corp"],"propertySources":[{"name":"systemProperties"}]}')
+            else:
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"error":"not_found"}')
+
+    class _Op196Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv = _Op196Srv(("127.0.0.1", 0), _Op196Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        db = DatabaseManager(":memory:")
+        scope_str = "127.0.0.1\ncorp.local\n*.corp.local"
+        pid = db.create_project("OP196", f"portal.corp.local:{port}", scope_str)
+        register_virtual_host_ip("portal.corp.local", "127.0.0.1")
+        ra = ReconSuperAgent(db)
+        sg = ScopeGuard(scope_str, "")
+        base_u = f"http://portal.corp.local:{port}"
+        db.upsert_http_service(pid, base_u, 200, "OP196 Corp App", "nginx", [])
+        db.upsert_endpoint(pid, f"{base_u}/api/v1/orders", "GET", category="api_endpoint")
+
+        ra._prefetch_go_web_posture_suite(pid, "corp.local", base_u, "", sg, lambda _m: None)
+        fav_res = active_web_auditor.fingerprint_favicon_hash_and_tech(db, ra.session, pid, base_u, lambda _m: None)
+        assert fav_res.get("hash") == exp_fav_mmh3, (fav_res, exp_fav_mmh3)
+        hp_cnt = active_web_auditor.mine_hidden_query_parameters(db, ra.session, pid, base_u, lambda _m: None)
+        assert hp_cnt >= 1, hp_cnt
+        csp_cnt = runtime_and_network.audit_csp_deep_and_static_nonce(db, ra.session, pid, base_u, "corp.local", lambda _m: None)
+        assert csp_cnt == 1, csp_cnt
+        st_cnt1 = runtime_and_network.analyze_wasm_binaries_and_server_timing(db, ra.session, pid, base_u, [], lambda _m: None)
+        st_cnt2 = runtime_and_network.analyze_wasm_binaries_and_server_timing(db, ra.session, pid, base_u, [], lambda _m: None)
+        assert st_cnt1 == 1 and st_cnt2 == 0, (st_cnt1, st_cnt2)
+
+        sm_cnt = active_web_auditor.unpack_js_sourcemaps(
+            db, ra.session, pid, [f"{base_u}/static/huge.js"], base_u, lambda _m: None,
+            extra_map_urls=[f"{base_u}/static/huge.js.map"],
+        )
+        assert sm_cnt == 1, sm_cnt
+
+        origin_and_spa.deconstruct_spa_manifests_and_ssr_state(db, ra.session, pid, sg, lambda _m: None, ra._record_discovered_url)
+        origin_and_spa.mine_well_known_and_mobile_links(db, ra.session, pid, sg, lambda _m: None, ra._record_discovered_url)
+        origin_and_spa.trace_redirect_chains_and_oauth_flows(db, ra.session, pid, sg, lambda _m: None, ra._record_discovered_url)
+        surface_prober.probe_api_versions_and_ghost_endpoints(db, pid, lambda _m: None, ra.session)
+
+        b196 = db.get_project_bundle(pid)
+        cwe_set = {f["cwe"] for f in b196["findings"]}
+        ep_urls = {e["url"] for e in b196["endpoints"]}
+        dom_names = {d["domain"] for d in b196["domains"]}
+        assert {"CWE-330", "CWE-540", "CWE-352", "CWE-522", "CWE-200"}.issubset(cwe_set), cwe_set
+        assert f"{base_u}/internal/ops-console" in ep_urls, ep_urls
+        assert f"{base_u}/private-audit/v1" in ep_urls, ep_urls
+        assert f"{base_u}/api/v2/orders" in ep_urls, ep_urls
+        assert f"{base_u}/api/v1/billing/secret_export" in ep_urls, ep_urls
+        assert "csp-sub.corp.local" in dom_names, dom_names
+
+        # Per-host mixed-scope RFC1918 isolation + Andorra .ad rejection
+        priv_ip = ""
+        try:
+            s_u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                s_u.connect(("10.255.255.254", 80))
+                cand = s_u.getsockname()[0]
+                if ipaddress.ip_address(cand).is_private and not ipaddress.ip_address(cand).is_loopback:
+                    priv_ip = cand
+            finally:
+                s_u.close()
+        except Exception:
+            priv_ip = ""
+        target_priv = priv_ip or "10.254.254.1"
+        srv_priv = _Op196Srv((priv_ip, 0), _Op196Handler) if priv_ip else None
+        p_mix = srv_priv.server_address[1] if srv_priv else port
+        if srv_priv:
+            threading.Thread(target=srv_priv.serve_forever, daemon=True).start()
+        try:
+            rep_mix = fast_go_run_web_posture_batch({
+                "targets": [
+                    {"url": f"http://portal.corp.local:{p_mix}", "tech_stack": "Spring Java", "status_code": 200},
+                    {"url": f"http://app.example.com:{p_mix}", "tech_stack": "Spring Java", "status_code": 200},
+                    {"url": f"http://bank.ad:{p_mix}", "tech_stack": "Spring Java", "status_code": 200},
+                ],
+                "checks": ["cms"],
+                "in_scope_hosts": ["portal.corp.local", "app.example.com", "bank.ad"],
+                "vhost_ip_map": {
+                    "portal.corp.local": target_priv,
+                    "app.example.com": target_priv,
+                    "bank.ad": target_priv,
+                },
+                "proxy_url": "",
+                "timeout_ms": 1500,
+            })
+            mix_assets = [str(f.get("asset") or "") for f in (rep_mix.get("findings") or [])]
+            if srv_priv:
+                assert any("portal.corp.local" in a for a in mix_assets), rep_mix
+            assert not any("app.example.com" in a for a in mix_assets), rep_mix
+            assert not any("bank.ad" in a for a in mix_assets), rep_mix
+        finally:
+            if srv_priv:
+                srv_priv.shutdown()
+                srv_priv.server_close()
+        _ = requests.Session
+    finally:
+        clear_virtual_host_ip_map()
+        srv.shutdown()
+        srv.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -2077,4 +2297,5 @@ if __name__ == "__main__":
     test_op195_vex_reachability_js_dto_bridge_and_cache_verifier()
     test_op195_1_audit3_zero_defect_verifications()
     test_op195_2_internal_corp_dns_private_scope_and_selftest16()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_28_OF_28")
+    test_op196_go_network_offload_and_per_host_scoped_dial()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_29_OF_29")

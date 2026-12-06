@@ -275,7 +275,10 @@ func isInternalOrLabDomainGo(fqdn string) bool {
 	if h == "" || h == "localhost" {
 		return true
 	}
-	for _, suf := range []string{".local", ".corp", ".internal", ".lan", ".htb", ".ad", ".home", ".intranet", ".localdomain", ".test", ".invalid", ".arpa"} {
+	for _, suf := range []string{
+		".local", ".corp", ".internal", ".lan", ".htb", ".home", ".home.arpa",
+		".intranet", ".localdomain", ".test", ".invalid", ".arpa",
+	} {
 		if strings.HasSuffix(h, suf) {
 			return true
 		}

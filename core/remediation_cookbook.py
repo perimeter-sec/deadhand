@@ -69,6 +69,14 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
                 "-d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}' "
                 f"-- {q_url}"
             )
+        if cwe_u == "CWE-1385" or "websocket" in title:
+            return (
+                "curl -i -s -k -m 8 --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' "
+                "-H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "
+                f"-H 'Origin: https://audit-check.spectre-verify.invalid' -- {q_url}"
+            )
+        if cwe_u == "CWE-330" or "csp nonce" in title:
+            return f"curl -sI -k -m 8 -H 'Cache-Control: no-cache' -- {q_url}"
         if "cors" in title:
             return f"curl -i -s -k -m 8 -H 'Origin: https://audit-check.example.org' -- {q_url}"
         if "x-forwarded-host" in title:
@@ -256,6 +264,29 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
         return (
             "-- Atomic Row-Level Balance Guard (Prevents Double-Spend Race):\n"
             "UPDATE wallets SET balance = balance - :amt WHERE user_id = :uid AND balance >= :amt;"
+        )
+    if cwe in ("CWE-353", "CWE-829") or "subresource integrity" in title or "external script" in title:
+        return (
+            "<!-- Pin Trusted CDN Script with Subresource Integrity (SRI) & Remove Unregistered Domains -->\n"
+            "<script src=\"https://cdn.example.org/lib.min.js\" "
+            "integrity=\"sha384-<BASE64_SHA384>\" crossorigin=\"anonymous\"></script>"
+        )
+    if cwe == "CWE-350" or "broken-link" in cat or "external reference" in cat:
+        return (
+            "# Audit & Remove Unregistered External Social / Organization Links in Templates:\n"
+            "# Reserve official @org / @handle accounts or replace stale external hrefs."
+        )
+    if cwe == "CWE-330" or "csp nonce" in title:
+        return (
+            "# Generate Per-Request Cryptographic CSP Nonce (Never Cache or Hardcode):\n"
+            "nonce = secrets.token_urlsafe(16)\n"
+            "response.headers['Content-Security-Policy'] = f\"script-src 'self' 'nonce-{nonce}'; object-src 'none'\""
+        )
+    if cwe == "CWE-352" or ("oauth2" in title and "state" in title):
+        return (
+            "# Enforce Per-Request Cryptographic OAuth2 'state' & PKCE S256:\n"
+            "state = secrets.token_urlsafe(24)\n"
+            "session['oauth_state'] = state  # Verify hmac.compare_digest on callback"
         )
     if cwe in ("CWE-427", "CWE-494", "CWE-506") or "lifecycle hook" in title or "dependency confusion" in title:
         return (
