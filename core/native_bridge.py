@@ -1254,6 +1254,7 @@ def fast_go_run_nvt_batch(
     extra_headers: dict[str, str] | None = None,
     vhost_ip_map: dict[str, str] | None = None,
     timeout_ms: int = 2800,
+    out_of_scope: list[str] | None = None,
 ) -> dict | None:
     import json as _json
     gobin = get_go_indexer_bin()
@@ -1266,6 +1267,7 @@ def fast_go_run_nvt_batch(
         "proxy_url": str(proxy_url or ""),
         "extra_headers": extra_headers or {},
         "vhost_ip_map": vhost_ip_map or {},
+        "out_of_scope": list(out_of_scope or []),
         "timeout_ms": int(timeout_ms),
     })
     try:

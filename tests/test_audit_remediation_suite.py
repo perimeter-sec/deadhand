@@ -3978,6 +3978,180 @@ def test_op201_port_agnostic_service_tls_demux_and_web_promotion() -> None:
     assert any("Weak / Legacy SSH Protocol or Algorithm (db.corp.local:2222)" in t for t in titles_p), titles_p
 
 
+def test_op202_stateful_multistep_yaml_nvt_v2_and_kev_version_extractors() -> None:
+    import http.server
+    import json as _j
+    import subprocess
+    import threading
+    import core.nvt_declarative_engine as _nde
+    from core.compliance_exporter import map_finding_compliance_controls
+    from core.database import DatabaseManager
+    from core.http_engine import RateLimitedHttpEngine
+    from core.native_bridge import fast_go_run_nvt_batch, fast_go_run_yaml_plugins, get_go_indexer_bin
+    from core.nvt_declarative_engine import (
+        evaluate_nvt_kb_gate,
+        load_nvt_catalog,
+        parse_custom_yaml_nvt,
+        run_declarative_nvt_catalog,
+    )
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+    from core.threat_intel_pack import generate_cleanroom_kev_nvts
+
+    gobin = get_go_indexer_bin()
+    assert gobin is not None
+    gs = subprocess.run([str(gobin), "-selftest-sockets"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+    gs_obj = _j.loads(gs.stdout.strip())
+    assert gs_obj.get("all_passed") is True and int(gs_obj.get("checks_passed", 0)) >= 18, gs_obj
+    assert "PASS:" in str((gs_obj.get("details") or {}).get("stateful_multistep_yaml_nvt_v2", "")), gs_obj
+
+    # Defensive Read-Only Guard in Python & Go YAML parsers
+    assert parse_custom_yaml_nvt(
+        "id: BAD-PUT\ntitle: Bad\nsteps:\n  - method: PUT\n    path: /api/v4/version\n    match_all: [ok]\n"
+    ) == []
+    assert parse_custom_yaml_nvt(
+        'id: BAD-MUT\ntitle: BadGQL\nsteps:\n  - method: POST\n    path: /graphql\n    body: \'{"query":"mutation { deleteUser(id:1) }"}\'\n    match_all: [data]\n'
+    ) == []
+    ok_diag = parse_custom_yaml_nvt(
+        'id: OK-DIAG\ntitle: SafeGQL\nsteps:\n  - method: POST\n    path: /graphql\n    body: \'{"query":"{ __typename }"}\'\n    match_all: [__typename]\n'
+    )
+    assert len(ok_diag) == 1 and ok_diag[0]["steps"][0]["method"] == "POST"
+
+    # Verify catalog includes YAML-NVT-012..014 & Law 21 Triad mappings
+    _nde._CACHED_RULES = None
+    cat_rules = {str(r.get("id") or ""): r for r in load_nvt_catalog()}
+    for pid in ("YAML-NVT-012", "YAML-NVT-013", "YAML-NVT-014"):
+        assert pid in cat_rules, pid
+        r_it = cat_rules[pid]
+        assert len(r_it.get("steps") or []) == 2 and r_it.get("cookie_reuse") is True, r_it
+        sample_f = {
+            "title": r_it["title"],
+            "category": r_it["category"],
+            "cwe": r_it["cwe"],
+            "asset": f"https://app.example.org{r_it['steps'][-1]['path']}",
+        }
+        repro = build_safe_reproducer(sample_f)
+        patch = build_fix_patch_snippet(sample_f)
+        ctrls = map_finding_compliance_controls(sample_f)
+        assert "curl" in repro and len(patch) >= 40, (pid, repro, patch)
+        assert "MITRE ATT&CK v15" in ctrls["mitre_attack_v15"] and "NIST CSF 2.0" in ctrls["nist_csf_2"], ctrls
+
+    # Verify unblocked KEV version-extractor rules across enterprise products
+    kev_samples = generate_cleanroom_kev_nvts(
+        [
+            {"cveID": "CVE-2023-7028", "vendorProject": "GitLab", "product": "Community Edition and Enterprise Edition", "cwes": ["CWE-287"]},
+            {"cveID": "CVE-2024-22278", "vendorProject": "VMware", "product": "Harbor", "cwes": ["CWE-200"]},
+            {"cveID": "CVE-2024-23897", "vendorProject": "Jenkins", "product": "Jenkins", "cwes": ["CWE-22"]},
+            {"cveID": "CVE-2024-42009", "vendorProject": "Roundcube", "product": "Webmail", "cwes": ["CWE-79"]},
+        ],
+        limit=4,
+    )
+    assert len(kev_samples) == 4
+    gl_kev = kev_samples[0]
+    assert not any("cve/detected=" in mk for mk in gl_kev["mandatory_keys"]), gl_kev
+    assert gl_kev["extractors"][0]["type"] == "json" and gl_kev["version_constraints"][0]["max_excl"] == "16.7.2"
+    assert evaluate_nvt_kb_gate({"tech/stack": "gitlab", "cve/detected": ""}, gl_kev)[0] is True
+    assert evaluate_nvt_kb_gate({"tech/stack": "gitlab 16.5.1", "cve/detected": ""}, gl_kev)[0] is True
+    assert evaluate_nvt_kb_gate({"tech/stack": "gitlab 16.8.0", "cve/detected": ""}, gl_kev)[0] is False
+
+    # End-to-end stateful multi-step + cookie isolation + out_of_scope redirect check
+    def _make_gl_handler(ver_s: str, expect_no_foreign_cookie: bool = False):
+        class _GlHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                ck_h = self.headers.get("Cookie") or ""
+                if expect_no_foreign_cookie and "_gl_sess=" in ck_h and self.path == "/api/v4/version":
+                    self.send_response(500)
+                    self.end_headers()
+                    return
+                if self.path == "/users/sign_in":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Set-Cookie", "_gl_sess=ok_local_1; Path=/; HttpOnly")
+                    self.end_headers()
+                    self.wfile.write(b'<html><meta name="csrf-token" content="tok_gl_991"><body>GitLab Sign In</body></html>')
+                elif self.path == "/redir-oos":
+                    self.send_response(302)
+                    self.send_header("Location", "/blocked-oos/secret")
+                    self.end_headers()
+                elif self.path == "/blocked-oos/secret":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"version":"16.5.1","revision":"oos"}')
+                elif self.path == "/api/v4/version":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    csrf_in = self.headers.get("X-CSRF-Token") or ""
+                    rev = "csrf_ok" if ("_gl_sess=ok_local_1" in ck_h and csrf_in == "tok_gl_991") else "unauth_v4"
+                    self.wfile.write(_j.dumps({"version": ver_s, "revision": rev}).encode("utf-8"))
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    self.wfile.write(b"Not Found")
+
+            def log_message(self, *_a):
+                pass
+
+        return _GlHandler
+
+    srv_vuln = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _make_gl_handler("16.5.1"))
+    srv_safe = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _make_gl_handler("17.8.0", expect_no_foreign_cookie=True))
+    threading.Thread(target=srv_vuln.serve_forever, daemon=True).start()
+    threading.Thread(target=srv_safe.serve_forever, daemon=True).start()
+    try:
+        u_vuln = f"http://127.0.0.1:{srv_vuln.server_address[1]}"
+        u_safe = f"http://127.0.0.1:{srv_safe.server_address[1]}"
+
+        plug_vuln = fast_go_run_yaml_plugins(u_vuln, str(ROOT / "plugins"), kb_hints="tech/stack=gitlab", timeout_ms=2000) or {}
+        plug_safe = fast_go_run_yaml_plugins(u_safe, str(ROOT / "plugins"), kb_hints="tech/stack=gitlab", timeout_ms=2000) or {}
+        assert any(f.get("plugin_id") == "YAML-NVT-012" and "16.5.1" in str(f.get("evidence", "")) for f in (plug_vuln.get("findings") or [])), plug_vuln
+        assert not any(f.get("plugin_id") == "YAML-NVT-012" for f in (plug_safe.get("findings") or [])), plug_safe
+
+        oos_rule = {
+            "id": "TEST-OOS-REDIR",
+            "title": "Blocked Redirect Step",
+            "category": "Posture",
+            "severity": "High",
+            "cvss": 7.5,
+            "cwe": "CWE-200",
+            "follow_redirects": True,
+            "steps": [{"method": "GET", "path": "/redir-oos", "status_any": [200], "match_all": ['"revision"']}],
+            "remediation": "Restrict redirects",
+        }
+        batch_oos = fast_go_run_nvt_batch(
+            [{"url": u_vuln, "kb": {"tech/stack": "gitlab"}}, {"url": u_safe, "kb": {"tech/stack": "gitlab"}}],
+            [cat_rules["YAML-NVT-012"], gl_kev, oos_rule],
+            timeout_ms=2200,
+            out_of_scope=["/blocked-oos"],
+        ) or {}
+        b_pids = {f.get("plugin_id") for f in (batch_oos.get("findings") or [])}
+        assert "YAML-NVT-012" in b_pids and "NVT-KEV-CVE-2023-7028" in b_pids and "TEST-OOS-REDIR" not in b_pids, batch_oos
+        assert all(str(f.get("asset", "")).startswith(u_vuln) for f in (batch_oos.get("findings") or [])), batch_oos
+
+        db = DatabaseManager(":memory:")
+        pid_db = db.create_project("OP202_E2E", "127.0.0.1", "127.0.0.1", out_of_scope="/blocked-oos")
+        eng = RateLimitedHttpEngine()
+        written = run_declarative_nvt_catalog(
+            db,
+            eng,
+            pid_db,
+            [
+                {"url": u_vuln, "status_code": 200, "title": "Sign in · GitLab", "server": "nginx", "tech_stack": ["GitLab"]},
+                {"url": u_safe, "status_code": 200, "title": "Sign in · GitLab", "server": "nginx", "tech_stack": ["GitLab"]},
+            ],
+            lambda _m: None,
+        )
+        assert written >= 1
+        f_rows = db.get_project_bundle(pid_db)["findings"]
+        assert any("16.5.1" in str(f.get("evidence", "")) and u_vuln in str(f.get("asset", "")) for f in f_rows), f_rows
+        assert not any(u_safe in str(f.get("asset", "")) for f in f_rows), f_rows
+    finally:
+        srv_vuln.shutdown()
+        srv_vuln.server_close()
+        srv_safe.shutdown()
+        srv_safe.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -4016,4 +4190,5 @@ if __name__ == "__main__":
     test_op200_studio_reverify_fix_and_side_by_side_role_diff()
     test_op200_1_adversarial_audit_wave1_remediations()
     test_op201_port_agnostic_service_tls_demux_and_web_promotion()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_37_OF_37")
+    test_op202_stateful_multistep_yaml_nvt_v2_and_kev_version_extractors()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_38_OF_38")

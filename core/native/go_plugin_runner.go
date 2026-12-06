@@ -57,8 +57,16 @@ type YamlPluginRule struct {
 	NegativeWords     []string          `json:"negative_words,omitempty"`
 	NegativeHeaderAny []string          `json:"negative_header_any,omitempty"`
 	NegativeRegex     []string          `json:"negative_regex,omitempty"`
-	MatchersCondition string            `json:"matchers_condition,omitempty"`
-	Remediation       string            `json:"remediation"`
+	MatchersCondition  string                  `json:"matchers_condition,omitempty"`
+	Body               string                  `json:"body,omitempty"`
+	StatusAny          []int                   `json:"status_any,omitempty"`
+	StopAtFirstMatch   bool                    `json:"stop_at_first_match,omitempty"`
+	CookieReuse        bool                    `json:"cookie_reuse,omitempty"`
+	FollowRedirects    bool                    `json:"follow_redirects,omitempty"`
+	Extractors         []YamlExtractorSpec     `json:"extractors,omitempty"`
+	VersionConstraints []YamlVersionConstraint `json:"version_constraints,omitempty"`
+	Steps              []YamlPluginStep        `json:"steps,omitempty"`
+	Remediation        string                  `json:"remediation"`
 	compiledRegex     []*regexp.Regexp
 	compiledRegexLit  []string
 	compiledNegRegex  []*regexp.Regexp
@@ -261,6 +269,10 @@ func assignYamlListItem(r *YamlPluginRule, listKey string, item string) {
 		if st, err := strconv.Atoi(strings.TrimSpace(item)); err == nil && st >= 100 && st <= 599 {
 			r.NegativeStatus = append(r.NegativeStatus, st)
 		}
+	case "status_any":
+		if st, err := strconv.Atoi(strings.TrimSpace(item)); err == nil && st >= 100 && st <= 599 {
+			r.StatusAny = append(r.StatusAny, st)
+		}
 	}
 }
 
@@ -286,10 +298,18 @@ func assignYamlScalarField(r *YamlPluginRule, key string, val string) {
 		r.QoD = val
 	case "passive_only":
 		r.PassiveOnly = strings.EqualFold(val, "true") || val == "1"
+	case "cookie_reuse", "cookie-reuse":
+		r.CookieReuse = strings.EqualFold(val, "true") || val == "1"
+	case "follow_redirects", "follow-redirects":
+		r.FollowRedirects = strings.EqualFold(val, "true") || val == "1"
+	case "stop_at_first_match", "stop-at-first-match":
+		r.StopAtFirstMatch = strings.EqualFold(val, "true") || val == "1"
 	case "method":
 		r.Method = strings.ToUpper(val)
 	case "path":
 		r.Path = val
+	case "body":
+		r.Body = val
 	case "status":
 		if v, err := strconv.Atoi(val); err == nil {
 			r.Status = v
@@ -378,8 +398,20 @@ func ParseYamlPluginFileGo(path string) (*YamlPluginRule, error) {
 		key := strings.ToLower(kRaw)
 		vClean := strings.TrimSpace(stripInlineYamlComment(vRaw))
 		if vClean == "" {
-			activeSection = key
-			sectionIndent = indent
+			switch key {
+			case "steps":
+				r.Steps = append(r.Steps, parseStepsBlockGo(lines, &i, indent)...)
+				activeSection = ""
+			case "extractors":
+				r.Extractors = append(r.Extractors, parseExtractorBlockGo(lines, &i, indent)...)
+				activeSection = ""
+			case "version_constraints":
+				r.VersionConstraints = append(r.VersionConstraints, parseVersionConstraintBlockGo(lines, &i, indent)...)
+				activeSection = ""
+			default:
+				activeSection = key
+				sectionIndent = indent
+			}
 			continue
 		}
 		if vClean == "|" || vClean == "|-" || vClean == ">" || vClean == ">-" {
@@ -424,8 +456,14 @@ func ParseYamlPluginFileGo(path string) (*YamlPluginRule, error) {
 		assignYamlScalarField(r, key, decodeYamlScalar(vRaw))
 	}
 
-	if r.ID == "" || r.Path == "" {
-		return nil, fmt.Errorf("missing id or path")
+	if r.ID == "" {
+		return nil, fmt.Errorf("missing id")
+	}
+	if err := compileRuleV2ExtensionsGo(r); err != nil {
+		return nil, err
+	}
+	if r.Path == "" {
+		return nil, fmt.Errorf("missing path")
 	}
 	if !strings.HasPrefix(r.Path, "/") || strings.HasPrefix(r.Path, "//") {
 		return nil, fmt.Errorf("invalid plugin path: %s", r.Path)
@@ -583,7 +621,7 @@ func kbRuleMatchesGo(rule *YamlPluginRule, kb map[string]string) bool {
 			return false
 		}
 	}
-	return true
+	return kbVersionPreGateAllowsGo(rule, kb)
 }
 
 func sig16BodyGo(body string) string {
@@ -902,12 +940,17 @@ func RunClusteredYamlPluginsGo(
 		}
 	}
 	clusters := make(map[string][]*YamlPluginRule)
+	var statefulRules []*YamlPluginRule
 	eligible := 0
 	for _, r := range allRules {
 		if !kbRuleMatchesGo(r, kb) {
 			continue
 		}
 		eligible++
+		if isStatefulRuleV2Go(r) {
+			statefulRules = append(statefulRules, r)
+			continue
+		}
 		ck := r.Method + "\t" + r.Path + "\t" + canonicalHeadersSigGo(r.Headers)
 		clusters[ck] = append(clusters[ck], r)
 	}
@@ -966,7 +1009,7 @@ func RunClusteredYamlPluginsGo(
 				return
 			}
 			for _, rl := range rules {
-				if evalRuleOnClusteredRespGo(rl, code, hdrs, body, bp) {
+				if okHit, evStr, qodStr, conf := evalClusteredRuleV2Go(rl, code, hdrs, body, bp, bBody1); okHit {
 					mu.Lock()
 					findings = append(findings, YamlPluginFinding{
 						PluginID:    rl.ID,
@@ -975,22 +1018,42 @@ func RunClusteredYamlPluginsGo(
 						Severity:    rl.Severity,
 						CVSS:        rl.CVSS,
 						CWE:         rl.CWE,
+						OWASP:       rl.OWASP,
+						QoD:         qodStr,
 						Asset:       base + rl.Path,
-						Evidence:    fmt.Sprintf("HTTP %d (%dB) clustered match", code, len(body)),
+						BodyLength:  len(body),
+						Evidence:    evStr,
 						Remediation: rl.Remediation,
-						Confidence:  95,
+						Confidence:  conf,
 					})
 					mu.Unlock()
 				}
 			}
 		}(ck, grp)
 	}
+	var statefulFetches atomic.Int64
+	for _, srl := range statefulRules {
+		wg.Add(1)
+		go func(rule *YamlPluginRule) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			if bCode1 == 0 {
+				return
+			}
+			if fHit := runMultiStepYamlRuleGo(cli, base, rule, nil, nil, bp, bBody1, &statefulFetches); fHit != nil {
+				mu.Lock()
+				findings = append(findings, *fHit)
+				mu.Unlock()
+			}
+		}(srl)
+	}
 	wg.Wait()
 	return &YamlPluginRunReport{
 		ABI:              1000,
 		LoadedRules:      len(allRules),
 		EligibleRules:    eligible,
-		ClusteredFetches: len(clusters),
+		ClusteredFetches: len(clusters) + int(statefulFetches.Load()),
 		Findings:         findings,
 	}, nil
 }
@@ -1007,6 +1070,7 @@ type NvtBatchRequestGo struct {
 	ProxyURL          string             `json:"proxy_url,omitempty"`
 	ExtraHeaders      map[string]string  `json:"extra_headers,omitempty"`
 	VHostIPMap        map[string]string  `json:"vhost_ip_map,omitempty"`
+	OutOfScope        []string           `json:"out_of_scope,omitempty"`
 	TimeoutMs         int                `json:"timeout_ms,omitempty"`
 	MaxHostWorkers    int                `json:"max_host_workers,omitempty"`
 	MaxClusterWorkers int                `json:"max_cluster_workers,omitempty"`
@@ -1191,13 +1255,16 @@ func loadAndCompileBatchRulesGo(req *NvtBatchRequestGo) []*YamlPluginRule {
 		if r == nil || r.ID == "" || seenIDs[r.ID] {
 			continue
 		}
-		if !r.PassiveOnly && (!strings.HasPrefix(r.Path, "/") || strings.HasPrefix(r.Path, "//")) {
-			continue
-		}
 		if r.Method == "" {
 			r.Method = "GET"
 		} else {
 			r.Method = strings.ToUpper(r.Method)
+		}
+		if compileRuleV2ExtensionsGo(r) != nil {
+			continue
+		}
+		if !r.PassiveOnly && (!strings.HasPrefix(r.Path, "/") || strings.HasPrefix(r.Path, "//")) {
+			continue
 		}
 		if compileRuleRegexesGo(r) != nil {
 			continue
@@ -1262,6 +1329,7 @@ func RunClusteredNvtBatchGo(req *NvtBatchRequestGo) (*NvtBatchReportGo, error) {
 		}
 		rawKbBlob := strings.ToLower(kb["http/server"] + " " + kb["http/title"] + " " + kb["tech/stack"])
 		clusters := make(map[string][]*YamlPluginRule)
+		var statefulRules []*YamlPluginRule
 		for _, rl := range allRules {
 			if !kbRuleMatchesGo(rl, kb) {
 				continue
@@ -1290,10 +1358,14 @@ func RunClusteredNvtBatchGo(req *NvtBatchRequestGo) (*NvtBatchReportGo, error) {
 				}
 				continue
 			}
+			if isStatefulRuleV2Go(rl) {
+				statefulRules = append(statefulRules, rl)
+				continue
+			}
 			ck := rl.Method + "\t" + rl.Path + "\t" + canonicalHeadersSigGo(rl.Headers)
 			clusters[ck] = append(clusters[ck], rl)
 		}
-		if len(clusters) == 0 {
+		if len(clusters) == 0 && len(statefulRules) == 0 {
 			return
 		}
 		fetchCluster := func(m string, p string, ruleHdrs map[string]string) (int, http.Header, string) {
@@ -1355,14 +1427,14 @@ func RunClusteredNvtBatchGo(req *NvtBatchRequestGo) (*NvtBatchReportGo, error) {
 				consecErr.Store(0)
 				probeAsset := base + sp[1]
 				for _, rl := range rulesGrp {
-					if evalRuleOnClusteredRespGo(rl, code, hdrs, body, bp) {
+					if okHit, evStr, qodStr, conf := evalClusteredRuleV2Go(rl, code, hdrs, body, bp, bBody1); okHit {
 						cand := YamlPluginFinding{
 							PluginID: rl.ID, Title: rl.Title, Category: rl.Category,
 							Severity: rl.Severity, CVSS: rl.CVSS, CWE: rl.CWE,
-							OWASP: rl.OWASP, QoD: rl.QoD, Asset: probeAsset,
+							OWASP: rl.OWASP, QoD: qodStr, Asset: probeAsset,
 							BodyLength:  len(body),
-							Evidence:    fmt.Sprintf("HTTP %d (%dB) clustered match", code, len(body)),
-							Remediation: rl.Remediation, Confidence: 95,
+							Evidence:    evStr,
+							Remediation: rl.Remediation, Confidence: conf,
 						}
 						hostMu.Lock()
 						if prev, exists := bestByProbeURL[probeAsset]; !exists || cand.CVSS > prev.CVSS {
@@ -1372,6 +1444,23 @@ func RunClusteredNvtBatchGo(req *NvtBatchRequestGo) (*NvtBatchReportGo, error) {
 					}
 				}
 			}(ck, grp)
+		}
+		for _, srl := range statefulRules {
+			cWg.Add(1)
+			go func(rule *YamlPluginRule) {
+				defer cWg.Done()
+				cSem <- struct{}{}
+				defer func() { <-cSem }()
+				if consecErr.Load() >= 6 {
+					return
+				}
+				fHit := runMultiStepYamlRuleGo(cli, base, rule, req.ExtraHeaders, req.OutOfScope, bp, bBody1, &totalFetches)
+				if fHit != nil {
+					hostMu.Lock()
+					bestByProbeURL[fHit.Asset+"#"+fHit.PluginID] = *fHit
+					hostMu.Unlock()
+				}
+			}(srl)
 		}
 		cWg.Wait()
 		if len(bestByProbeURL) > 0 {

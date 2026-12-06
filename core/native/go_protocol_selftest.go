@@ -18,6 +18,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -875,6 +876,120 @@ func runDynamicPortTlsDemuxCheckGo() (bool, string) {
 	return false, fmt.Sprintf("dynamic demux mismatch gotRedisTls=%v gotSshCustom=%v hits=%+v", gotRedisTls, gotSshCustom, hits)
 }
 
+func runStatefulMultiStepYamlNvtV2CheckGo() (bool, string) {
+	if !compareSemVerConstraintGo("8.9p1", "8.5", "9.8") ||
+		!compareSemVerConstraintGo("1.1.1k", "1.1.1", "1.1.1l") ||
+		compareSemVerConstraintGo("1.1.1l", "1.1.1", "1.1.1l") ||
+		compareSemVerConstraintGo("not-a-version", "1.0.0", "9.9.9") ||
+		compareSemVerConstraintGo("2026", "1.0.0", "9999.0.0") {
+		return false, "compareSemVerConstraintGo patch-letter or arbitrary-text guard failed"
+	}
+
+	makeStatefulSrv := func(verStr string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/users/sign_in":
+				http.SetCookie(w, &http.Cookie{Name: "_sp_sess", Value: "sid_99182", Path: "/"})
+				w.Header().Set("Location", "/auth/bootstrap")
+				w.WriteHeader(http.StatusFound)
+			case "/auth/bootstrap":
+				w.Header().Set("Content-Type", "text/html")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`<html><head><meta name="csrf-token" content="csrf_tok_7741"></head><body>Sign In Portal</body></html>`))
+			case "/api/v4/version":
+				ck, cErr := r.Cookie("_sp_sess")
+				if cErr != nil || ck.Value != "sid_99182" || r.Header.Get("X-CSRF-Token") != "csrf_tok_7741" {
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"error":"missing stateful cookie or csrf"}`))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = fmt.Fprintf(w, `{"server":{"version":%q},"revision":"cleanroom"}`, verStr)
+			default:
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte("404 not found"))
+			}
+		}))
+	}
+
+	srvVuln := makeStatefulSrv("16.5.1")
+	defer srvVuln.Close()
+	srvPatched := makeStatefulSrv("16.8.0")
+	defer srvPatched.Close()
+	srvSoft200 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "_sp_sess", Value: "sid_99182", Path: "/"})
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"meta":"name=\"csrf-token\" content=\"csrf_tok_7741\"","server":{"version":"16.5.1"}}`))
+	}))
+	defer srvSoft200.Close()
+
+	makeRule := func() *YamlPluginRule {
+		return &YamlPluginRule{
+			ID: "SELFTEST-OP202-V2", Title: "Stateful SemVer Test", Category: "Enterprise Posture",
+			Severity: "Critical", CVSS: 9.8, CWE: "CWE-287", QoD: "95%",
+			CookieReuse: true, FollowRedirects: true,
+			Steps: []YamlPluginStep{
+				{
+					Method: "GET", Path: "/users/sign_in", StatusAny: []int{200}, MinBytes: 24,
+					MatchAny: []string{"csrf-token"},
+					Extractors: []YamlExtractorSpec{
+						{Name: "csrf_tok", Type: "regex", Part: "body", Pattern: `name="csrf-token"\s+content="([^"]+)"`, Group: 1, Internal: true},
+					},
+				},
+				{
+					Method: "GET", Path: "/api/v4/version",
+					Headers: map[string]string{"X-CSRF-Token": "{{csrf_tok}}", "Accept": "application/json"},
+					StatusAny: []int{200}, MinBytes: 20, ContentTypeAny: []string{"application/json"},
+					MatchAll: []string{`"version"`},
+					Extractors: []YamlExtractorSpec{
+						{Name: "app_version", Type: "json", Pattern: "server.version"},
+					},
+					VersionConstraints: []YamlVersionConstraint{
+						{Variable: "app_version", MinInc: "16.0.0", MaxExcl: "16.7.2"},
+					},
+				},
+			},
+			Remediation: "Upgrade to >= 16.7.2",
+		}
+	}
+	badDeleteRule := &YamlPluginRule{
+		ID: "BAD-DELETE", Title: "Rejected Mutating Rule", CVSS: 9.0, CWE: "CWE-200",
+		Steps: []YamlPluginStep{{Method: "DELETE", Path: "/api/v4/version", StatusAny: []int{200}, MatchAll: []string{"ok"}}},
+	}
+
+	repVuln, errV := RunClusteredNvtBatchGo(&NvtBatchRequestGo{
+		Targets:   []NvtBatchTargetGo{{URL: srvVuln.URL, KB: map[string]string{"tech/stack": "gitlab"}}},
+		Rules:     []*YamlPluginRule{makeRule(), badDeleteRule},
+		TimeoutMs: 1800,
+	})
+	repPatched, errP := RunClusteredNvtBatchGo(&NvtBatchRequestGo{
+		Targets:   []NvtBatchTargetGo{{URL: srvPatched.URL, KB: map[string]string{"tech/stack": "gitlab"}}},
+		Rules:     []*YamlPluginRule{makeRule()},
+		TimeoutMs: 1800,
+	})
+	repSoft, errS := RunClusteredNvtBatchGo(&NvtBatchRequestGo{
+		Targets:   []NvtBatchTargetGo{{URL: srvSoft200.URL, KB: map[string]string{"tech/stack": "gitlab"}}},
+		Rules:     []*YamlPluginRule{makeRule()},
+		TimeoutMs: 1800,
+	})
+	if errV != nil || errP != nil || errS != nil || repVuln == nil || repPatched == nil || repSoft == nil {
+		return false, fmt.Sprintf("batch error v=%v p=%v s=%v", errV, errP, errS)
+	}
+	if repVuln.RulesLoaded != 1 || len(repVuln.Findings) != 1 {
+		return false, fmt.Sprintf("expected 1 vuln finding & DELETE rejected, got loaded=%d findings=%+v", repVuln.RulesLoaded, repVuln.Findings)
+	}
+	hit := repVuln.Findings[0]
+	if hit.Confidence < 92 || !strings.Contains(hit.Evidence, "Extracted app_version=16.5.1") || !strings.Contains(hit.Evidence, "16.7.2") {
+		return false, fmt.Sprintf("unexpected vuln hit metadata: %+v", hit)
+	}
+	if len(repPatched.Findings) != 0 || len(repSoft.Findings) != 0 {
+		return false, fmt.Sprintf("FP detected patched=%d soft200=%d", len(repPatched.Findings), len(repSoft.Findings))
+	}
+	return true, "2-step Set-Cookie+CSRF+JSON SemVer (16.5.1 TP QoD=95%, 16.8.0 0-FP, Soft-200 0-FP, DELETE blocked)"
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -899,6 +1014,7 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"socks5_socket_proxy_opsec", runSocks5SocketProxyCheckGo},
 		{"scoped_dial_corp_and_ssrf_guard", runScopedDialCorpAndSsrfCheckGo},
 		{"dynamic_port_tls_demux", runDynamicPortTlsDemuxCheckGo},
+		{"stateful_multistep_yaml_nvt_v2", runStatefulMultiStepYamlNvtV2CheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

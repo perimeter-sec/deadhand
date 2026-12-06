@@ -25,13 +25,144 @@ CUSTOM_NVTS_DIR = ROOT_DIR / "config" / "custom_nvts"
 _CACHED_RULES: list[dict[str, Any]] | None = None
 
 
+_ALLOWED_READONLY_VERBS = frozenset({"GET", "HEAD", "OPTIONS", "POST"})
+_DESTRUCTIVE_POST_RE = re.compile(
+    r"(?is)(?:\bmutation\b|\b(?:drop|truncate)\s+table\b|\bdelete\s+from\b|\binsert\s+into\b|"
+    r"\bupdate\s+[a-z0-9_]+\s+set\b|\brm\s+-[rf]\b|\b(?:shutdown|reboot|mkfs)\b|"
+    r'"method"\s*:\s*"(?:delete|remove|drop|destroy|create|update|write|exec|eval|reset|grant|revoke)[^"]*")'
+)
+
+
+def _is_safe_readonly_step_py(method: str, path: str, body: str = "") -> bool:
+    m = str(method or "GET").strip().upper()
+    if m not in _ALLOWED_READONLY_VERBS:
+        return False
+    p = str(path or "").strip()
+    if not p.startswith("/") or p.startswith("//") or any(ch in p for ch in ("\r", "\n", "\x00")):
+        return False
+    b_str = str(body or "")
+    if m != "POST":
+        return not b_str.strip()
+    if len(b_str) > 4096 or _DESTRUCTIVE_POST_RE.search(b_str):
+        return False
+    return True
+
+
+def _normalize_extractors_py(raw_exts: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_exts, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for ex in raw_exts:
+        if not isinstance(ex, dict):
+            continue
+        nm = str(ex.get("name") or ex.get("variable") or "").strip()
+        et = str(ex.get("type") or "").strip().lower()
+        if et == "kval":
+            et = "header"
+        pat = ex.get("pattern") or ex.get("regex") or ex.get("json_path") or ex.get("key") or ""
+        if isinstance(pat, list):
+            pat = pat[0] if pat else ""
+        pat_s = str(pat or "").strip().lstrip(".") if et == "json" else str(pat or "").strip()
+        if not nm or et not in ("regex", "json", "header", "cookie") or not pat_s:
+            continue
+        out.append({
+            "name": nm,
+            "type": et,
+            "part": str(ex.get("part") or "body").strip().lower(),
+            "pattern": pat_s,
+            "group": int(ex.get("group") or 0),
+            "internal": bool(ex.get("internal", False)),
+        })
+    return out
+
+
+def _normalize_ver_constraints_py(raw_vcs: Any) -> list[dict[str, str]]:
+    if not isinstance(raw_vcs, list):
+        return []
+    out: list[dict[str, str]] = []
+    for vc in raw_vcs:
+        if not isinstance(vc, dict):
+            continue
+        var_n = str(vc.get("variable") or vc.get("name") or "").strip()
+        max_e = str(vc.get("max_excl") or vc.get("max") or "").strip()
+        min_i = str(vc.get("min_inc") or vc.get("min") or "").strip()
+        if var_n and max_e:
+            out.append({"variable": var_n, "min_inc": min_i, "max_excl": max_e})
+    return out
+
+
 def _has_valid_nvt_fields(r: Any) -> bool:
-    if not isinstance(r, dict) or not r.get("id") or not r.get("path"):
+    if not isinstance(r, dict) or not r.get("id"):
         return False
-    p = str(r.get("path") or "")
-    if not p.startswith("/") or p.startswith("//"):
+    raw_steps = r.get("steps")
+    if isinstance(raw_steps, list) and raw_steps:
+        if len(raw_steps) > 4:
+            return False
+        norm_steps: list[dict[str, Any]] = []
+        any_pos_matcher = bool(r.get("version_constraints"))
+        for st in raw_steps:
+            if not isinstance(st, dict):
+                return False
+            s_m = str(st.get("method") or "GET").strip().upper()
+            s_p = str(st.get("path") or "").strip()
+            s_b = str(st.get("body") or "")
+            if not _is_safe_readonly_step_py(s_m, s_p, s_b):
+                return False
+            exts = _normalize_extractors_py(st.get("extractors"))
+            vcs = _normalize_ver_constraints_py(st.get("version_constraints"))
+            if st.get("match_all") or st.get("match_any") or st.get("match_regex") or st.get("header_match_any") or st.get("header_any") or vcs:
+                any_pos_matcher = True
+            st_copy = dict(st)
+            st_copy["method"] = s_m
+            st_copy["path"] = s_p
+            if exts:
+                st_copy["extractors"] = exts
+            if vcs:
+                st_copy["version_constraints"] = vcs
+            if st.get("header_any") and not st.get("header_match_any"):
+                st_copy["header_match_any"] = list(st["header_any"])
+            norm_steps.append(st_copy)
+        if not any_pos_matcher:
+            return False
+        r["steps"] = norm_steps
+        last_st = norm_steps[-1]
+        if not r.get("path"):
+            r["path"] = norm_steps[0]["path"]
+            r["method"] = norm_steps[0]["method"]
+        if not r.get("match_all") and last_st.get("match_all"):
+            r["match_all"] = list(last_st["match_all"])
+        if not r.get("match_any") and last_st.get("match_any"):
+            r["match_any"] = list(last_st["match_any"])
+        if not r.get("content_type_any") and last_st.get("content_type_any"):
+            r["content_type_any"] = list(last_st["content_type_any"])
+        if not r.get("exclude_any") and (last_st.get("exclude_any") or last_st.get("negative_words")):
+            r["exclude_any"] = list(last_st.get("exclude_any") or last_st.get("negative_words") or [])
+        if r.get("extractors"):
+            r["extractors"] = _normalize_extractors_py(r["extractors"])
+        if r.get("version_constraints"):
+            r["version_constraints"] = _normalize_ver_constraints_py(r["version_constraints"])
+        return True
+
+    if not r.get("path"):
         return False
-    return bool(r.get("match_all") or r.get("match_any") or r.get("match_regex") or r.get("header_any") or r.get("header_match_any"))
+    m_top = str(r.get("method") or "GET").strip().upper()
+    p_top = str(r.get("path") or "")
+    b_top = str(r.get("body") or "")
+    if not r.get("passive_only") and not _is_safe_readonly_step_py(m_top, p_top, b_top):
+        return False
+    r["method"] = m_top
+    if r.get("extractors"):
+        r["extractors"] = _normalize_extractors_py(r["extractors"])
+    if r.get("version_constraints"):
+        r["version_constraints"] = _normalize_ver_constraints_py(r["version_constraints"])
+    return bool(
+        r.get("match_all")
+        or r.get("match_any")
+        or r.get("match_regex")
+        or r.get("header_any")
+        or r.get("header_match_any")
+        or r.get("version_constraints")
+    )
 
 
 def parse_custom_yaml_nvt(raw_yaml: str) -> list[dict[str, Any]]:
@@ -53,72 +184,144 @@ def parse_custom_yaml_nvt(raw_yaml: str) -> list[dict[str, Any]]:
         return [doc]
     info = doc.get("info") if isinstance(doc.get("info"), dict) else {}
     reqs = doc.get("http") or doc.get("requests") or []
-    if doc.get("id") and info.get("name") and isinstance(reqs, list) and reqs:
-        r0 = reqs[0] if isinstance(reqs[0], dict) else {}
-        paths = r0.get("path") or []
-        raw_p = str(paths[0]) if isinstance(paths, list) and paths else ""
-        clean_p = "/" + raw_p.split("}}/", 1)[-1].lstrip("/") if raw_p else ""
-        words_all: list[str] = []
-        words_any: list[str] = []
-        pos_regex: list[str] = []
-        neg_words: list[str] = []
-        neg_regex: list[str] = []
-        neg_hdrs: list[str] = []
-        neg_status: list[int] = []
-        status_code = 200
-        m_cond = str(r0.get("matchers-condition") or r0.get("matchers_condition") or "and").lower()
-        for mt in (r0.get("matchers") or []):
-            if not isinstance(mt, dict):
-                continue
-            is_neg = bool(mt.get("negative"))
-            part = str(mt.get("part") or "body").lower()
-            mtype = str(mt.get("type") or "").lower()
-            if mtype == "word":
-                w_items = [str(w) for w in (mt.get("words") or []) if w]
-                if is_neg:
-                    if "header" in part:
-                        neg_hdrs.extend(w_items)
-                    else:
-                        neg_words.extend(w_items)
-                elif str(mt.get("condition") or "and").lower() == "or":
-                    words_any.extend(w_items)
-                else:
-                    words_all.extend(w_items)
-            elif mtype == "regex":
-                rx_items = [str(rx) for rx in (mt.get("regex") or []) if rx]
-                if is_neg:
-                    neg_regex.extend(rx_items)
-                else:
-                    pos_regex.extend(rx_items)
-            elif mtype == "status" and mt.get("status"):
-                st_items = [int(s) for s in mt["status"] if str(s).isdigit()]
-                if is_neg:
-                    neg_status.extend(st_items)
-                elif st_items:
-                    status_code = st_items[0]
+    if doc.get("id") and info.get("name") and isinstance(reqs, list) and reqs and len(reqs) <= 4:
         sev_map = {"critical": ("Critical", 9.1), "high": ("High", 7.8), "medium": ("Medium", 5.8), "low": ("Low", 3.7)}
         sev_lbl, cvss_v = sev_map.get(str(info.get("severity") or "medium").lower(), ("Medium", 5.8))
-        if clean_p.startswith("/") and (words_all or words_any or pos_regex):
-            return [{
-                "id": f"CUSTOM-{doc['id']}",
-                "title": str(info["name"]),
-                "category": "Custom YAML NVT",
-                "severity": sev_lbl,
-                "cvss": cvss_v,
-                "cwe": str((info.get("classification") or {}).get("cwe-id", ["CWE-200"])[0] if isinstance((info.get("classification") or {}).get("cwe-id"), list) else "CWE-200"),
+        cwe_id = str(
+            (info.get("classification") or {}).get("cwe-id", ["CWE-200"])[0]
+            if isinstance((info.get("classification") or {}).get("cwe-id"), list)
+            else "CWE-200"
+        )
+        rem_txt = str(info.get("remediation") or "Custom YAML NVT qoidasi asosida ushbu endpoint ruxsatini cheklang.")
+        built_steps: list[dict[str, Any]] = []
+        cookie_reuse = False
+        follow_redirs = False
+        stop_first = False
+        for req_it in reqs:
+            if not isinstance(req_it, dict):
+                continue
+            if req_it.get("cookie-reuse") or req_it.get("cookie_reuse"):
+                cookie_reuse = True
+            if req_it.get("redirects") or req_it.get("follow_redirects") or req_it.get("host-redirects"):
+                follow_redirs = True
+            if req_it.get("stop-at-first-match") or req_it.get("stop_at_first_match"):
+                stop_first = True
+            paths = req_it.get("path") or []
+            raw_p = str(paths[0]) if isinstance(paths, list) and paths else str(req_it.get("path") or "")
+            clean_p = "/" + raw_p.split("}}/", 1)[-1].lstrip("/") if raw_p else ""
+            s_method = str(req_it.get("method") or "GET").strip().upper()
+            s_body = str(req_it.get("body") or "")
+            if not _is_safe_readonly_step_py(s_method, clean_p, s_body):
+                return []
+            words_all: list[str] = []
+            words_any: list[str] = []
+            hdr_any: list[str] = []
+            pos_regex: list[str] = []
+            neg_words: list[str] = []
+            neg_regex: list[str] = []
+            neg_hdrs: list[str] = []
+            neg_status: list[int] = []
+            status_any: list[int] = []
+            m_cond = str(req_it.get("matchers-condition") or req_it.get("matchers_condition") or "and").lower()
+            for mt in (req_it.get("matchers") or []):
+                if not isinstance(mt, dict):
+                    continue
+                is_neg = bool(mt.get("negative"))
+                part = str(mt.get("part") or "body").lower()
+                mtype = str(mt.get("type") or "").lower()
+                if mtype == "word":
+                    w_items = [str(w) for w in (mt.get("words") or []) if w]
+                    if is_neg:
+                        if "header" in part:
+                            neg_hdrs.extend(w_items)
+                        else:
+                            neg_words.extend(w_items)
+                    elif "header" in part:
+                        hdr_any.extend(w_items)
+                    elif str(mt.get("condition") or "and").lower() == "or":
+                        words_any.extend(w_items)
+                    else:
+                        words_all.extend(w_items)
+                elif mtype == "regex":
+                    rx_items = [str(rx) for rx in (mt.get("regex") or []) if rx]
+                    if is_neg:
+                        neg_regex.extend(rx_items)
+                    else:
+                        pos_regex.extend(rx_items)
+                elif mtype == "status" and mt.get("status"):
+                    st_items = [int(s) for s in mt["status"] if str(s).isdigit()]
+                    if is_neg:
+                        neg_status.extend(st_items)
+                    elif st_items:
+                        status_any.extend(st_items)
+            exts = _normalize_extractors_py(req_it.get("extractors"))
+            vcs = _normalize_ver_constraints_py(req_it.get("version_constraints"))
+            s_hdrs = {str(k): str(v) for k, v in (req_it.get("headers") or {}).items()} if isinstance(req_it.get("headers"), dict) else {}
+            built_steps.append({
+                "method": s_method,
                 "path": clean_p,
-                "status": status_code,
+                "headers": s_hdrs,
+                "body": s_body,
+                "status": status_any[0] if status_any else 200,
+                "status_any": status_any,
                 "match_all": words_all,
                 "match_any": words_any,
+                "header_match_any": hdr_any,
                 "match_regex": pos_regex,
-                "exclude_any": neg_words,
                 "negative_words": neg_words,
                 "negative_header_any": neg_hdrs,
                 "negative_regex": neg_regex,
                 "negative_status": neg_status,
                 "matchers_condition": m_cond,
-                "remediation": str(info.get("remediation") or "Custom YAML NVT qoidasi asosida ushbu endpoint ruxsatini cheklang."),
-            }]
+                "extractors": exts,
+                "version_constraints": vcs,
+            })
+        if len(built_steps) == 1 and not cookie_reuse and not follow_redirs and not built_steps[0].get("body"):
+            s0 = built_steps[0]
+            cand_single: dict[str, Any] = {
+                "id": f"CUSTOM-{doc['id']}",
+                "title": str(info["name"]),
+                "category": "Custom YAML NVT",
+                "severity": sev_lbl,
+                "cvss": cvss_v,
+                "cwe": cwe_id,
+                "method": s0["method"],
+                "path": s0["path"],
+                "headers": s0["headers"],
+                "status": s0["status"],
+                "status_any": s0["status_any"],
+                "match_all": s0["match_all"],
+                "match_any": s0["match_any"],
+                "header_match_any": s0["header_match_any"],
+                "match_regex": s0["match_regex"],
+                "exclude_any": s0["negative_words"],
+                "negative_words": s0["negative_words"],
+                "negative_header_any": s0["negative_header_any"],
+                "negative_regex": s0["negative_regex"],
+                "negative_status": s0["negative_status"],
+                "matchers_condition": s0["matchers_condition"],
+                "extractors": s0["extractors"],
+                "version_constraints": s0["version_constraints"],
+                "remediation": rem_txt,
+            }
+            return [cand_single] if _has_valid_nvt_fields(cand_single) else []
+        if built_steps:
+            cand_multi: dict[str, Any] = {
+                "id": f"CUSTOM-{doc['id']}",
+                "title": str(info["name"]),
+                "category": "Custom YAML NVT",
+                "severity": sev_lbl,
+                "cvss": cvss_v,
+                "cwe": cwe_id,
+                "method": built_steps[0]["method"],
+                "path": built_steps[0]["path"],
+                "cookie_reuse": cookie_reuse,
+                "follow_redirects": follow_redirs,
+                "stop_at_first_match": stop_first,
+                "steps": built_steps,
+                "remediation": rem_txt,
+            }
+            return [cand_multi] if _has_valid_nvt_fields(cand_multi) else []
     return []
 
 
@@ -372,6 +575,40 @@ def evaluate_nvt_kb_gate(host_kb: dict[str, Any], rule: dict[str, Any]) -> tuple
         if not any(t in t_blob for t in req_tech):
             return False, "missing_tech_any"
 
+    vcs_rule = rule.get("version_constraints") or []
+    if vcs_rule:
+        kb_stack_blob = f"{host_kb.get('http/server', '')} {host_kb.get('tech/stack', '')}".strip()
+        if kb_stack_blob:
+            from core.advisory_kb import parse_semver, version_in_range
+            for req_expr in (rule.get("mandatory_keys") or []):
+                s_ex = str(req_expr or "").strip()
+                if not s_ex.startswith("tech/stack="):
+                    continue
+                prod_pat = s_ex.split("=", 1)[1].strip()
+                if not prod_pat:
+                    continue
+                try:
+                    m_ver = re.search(
+                        rf"(?i)(?:^|[\s/;,])(?:{prod_pat})[/\s\-:]+v?(\d+\.\d+(?:\.\d+){{0,3}}(?:p\d+|[a-z]{{1,3}})?(?:[-~][a-z0-9._]+)?)",
+                        kb_stack_blob,
+                    )
+                except re.error:
+                    m_ver = None
+                if not m_ver:
+                    continue
+                kb_ver = m_ver.group(1).strip()
+                if parse_semver(kb_ver) is None:
+                    continue
+                for vc in vcs_rule:
+                    if not isinstance(vc, dict):
+                        continue
+                    max_e = str(vc.get("max_excl") or "").strip()
+                    min_i = str(vc.get("min_inc") or "0.0.0").strip()
+                    if min_i in ("", "*"):
+                        min_i = "0.0.0"
+                    if max_e and not version_in_range(kb_ver, min_i, max_e):
+                        return False, f"kb_version_out_of_range:{kb_ver}"
+
     return True, "OK"
 
 
@@ -389,10 +626,13 @@ def run_declarative_nvt_catalog(
     host_ports_map: dict[str, set[int]] = {}
     dom_waf_map: dict[str, str] = {}
     dom_ip_map: dict[str, str] = {}
+    oos_list: list[str] = []
     existing_confirmed_urls: set[str] = set()
     if hasattr(db, "get_project_bundle"):
         try:
             bnd = db.get_project_bundle(project_id)
+            raw_oos = str((bnd.get("project") or {}).get("out_of_scope") or "")
+            oos_list = [tok.strip() for tok in re.split(r"[\r\n,;]+", raw_oos) if tok.strip()]
             for ex_f in bnd.get("findings", []):
                 ex_tl = str(ex_f.get("title") or "")
                 ex_as = str(ex_f.get("asset") or "").strip().split("?", 1)[0].rstrip("/").lower()
@@ -492,21 +732,28 @@ def run_declarative_nvt_catalog(
             extra_headers=extra_hdrs,
             vhost_ip_map=dom_ip_map,
             timeout_ms=2600,
+            out_of_scope=oos_list,
         )
         if isinstance(go_batch_rep, dict):
             best_go_by_asset: dict[str, tuple[str, dict[str, Any], str, int]] = {}
             for gf in (go_batch_rep.get("findings") or []):
                 pid = str(gf.get("plugin_id") or "")
-                rl_obj = rule_by_id.get(pid) or gf
+                base_rl = rule_by_id.get(pid) or gf
+                rl_obj = dict(base_rl)
+                if gf.get("evidence"):
+                    rl_obj["_go_evidence"] = str(gf["evidence"])
+                if gf.get("qod"):
+                    rl_obj["qod"] = str(gf["qod"])
                 a_raw = str(gf.get("asset") or "")
                 a_norm = a_raw.split("?", 1)[0].rstrip("/").lower()
                 has_cve = "cve-" in str(rl_obj.get("title") or "").lower() or bool(rl_obj.get("cve"))
                 if a_norm in existing_confirmed_urls and not has_cve:
                     continue
                 b_ln = int(gf.get("body_length") or 64)
-                prev_g = best_go_by_asset.get(a_norm)
+                dedup_k = f"{a_norm}#{pid}" if rl_obj.get("steps") else a_norm
+                prev_g = best_go_by_asset.get(dedup_k)
                 if prev_g is None or float(rl_obj.get("cvss") or 0.0) > float(prev_g[1].get("cvss") or 0.0):
-                    best_go_by_asset[a_norm] = (pid, rl_obj, a_raw, b_ln)
+                    best_go_by_asset[dedup_k] = (pid, rl_obj, a_raw, b_ln)
             for pid, rl_obj, a_raw, b_ln in best_go_by_asset.values():
                 hits_by_rule.setdefault(pid, []).append((rl_obj, a_raw, b_ln))
 
@@ -596,6 +843,12 @@ def run_declarative_nvt_catalog(
         host0 = urllib.parse.urlparse(first_u).netloc or first_u
         suffix = f"({len(items)} Hosts)" if len(items) > 1 else f"({host0})"
         ev_urls = ", ".join(u_i for _, u_i, _ in items[:5])
+        go_ev_note = str(rl.get("_go_evidence") or "").strip()
+        ev_str = (
+            f"NVT {rid} | {go_ev_note} | Verified ({first_len}B): {ev_urls}"
+            if go_ev_note
+            else f"NVT {rid} | Verified ({first_len}B): {ev_urls}"
+        )
         db.upsert_finding(
             project_id,
             "SPECTRE-Web",
@@ -607,7 +860,7 @@ def run_declarative_nvt_catalog(
             cwe_val,
             str(rl.get("owasp") or "A05:2021 - Security Misconfiguration"),
             first_u,
-            f"NVT {rid} | Verified ({first_len}B): {ev_urls}",
+            ev_str,
             f"Kalibratsiyalangan deklarativ NVT ({rid}) tekshiruvi orqali ochiq ma'muriy yoki diagnostik resurs tasdiqlandi.",
             str(rl.get("remediation") or "Ushbu diagnostik resursga tashqi tarmoqdan kirishni cheklang."),
             confidence=str(rl.get("qod") or QoD.ACTIVE_VERIFIED),

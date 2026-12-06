@@ -102,6 +102,11 @@ _KEV_CANONICAL_WEB_PROBES: dict[str, tuple[str, list[str], list[str]]] = {
     "keycloak": ("/realms/master/.well-known/openid-configuration", ['"issuer"', '"token_endpoint"'], ["application/json"]),
     "owncloud": ("/status.php", ['"installed"', '"versionstring"'], ["application/json"]),
     "nextcloud": ("/status.php", ['"installed"', '"versionstring"'], ["application/json"]),
+    "zabbix": ("/index.php", ["zabbix"], ["text/html", "application/json"]),
+    "drupal": ("/CHANGELOG.txt", ["drupal"], ["text/plain"]),
+    "spring": ("/actuator/info", ['"build"', '"version"'], ["application/json"]),
+    "superset": ("/login/", ["superset", "version_string"], ["text/html", "application/json"]),
+    "airflow": ("/health", ['"metadatabase"', '"scheduler"'], ["application/json"]),
     "argocd": ("/api/version", ['"argocd"'], ["application/json"]),
     "ivanti": ("/dana-na/auth/url_default/welcome.cgi", ["ivanti", "welcome"], ["text/html"]),
     "citrix": ("/logon/LogonPoint/tmindex.html", ["citrix", "gateway"], ["text/html"]),
@@ -129,10 +134,102 @@ _KEV_CANONICAL_WEB_PROBES: dict[str, tuple[str, list[str], list[str]]] = {
     "goanywhere": ("/goanywhere/auth/Login.xhtml", ["goanywhere", "fortra"], ["text/html"]),
     "papercut": ("/app", ["papercut", "login"], ["text/html"]),
 }
+
+_KEV_VERSION_EXTRACTORS: dict[str, list[dict[str, Any]]] = {
+    "gitlab": [{"name": "app_version", "type": "json", "pattern": "version"}],
+    "grafana": [{"name": "app_version", "type": "json", "pattern": "version"}],
+    "jenkins": [{"name": "app_version", "type": "header", "pattern": "X-Jenkins"}],
+    "jira": [{"name": "app_version", "type": "json", "pattern": "version|versionNumbers"}],
+    "confluence": [{"name": "app_version", "type": "json", "pattern": "version"}],
+    "sonarqube": [{"name": "app_version", "type": "json", "pattern": "version"}],
+    "harbor": [{"name": "app_version", "type": "json", "pattern": "harbor_version|version"}],
+    "metabase": [{"name": "app_version", "type": "json", "pattern": "version.tag|version"}],
+    "keycloak": [{"name": "app_version", "type": "json", "pattern": "version"}],
+    "zabbix": [{"name": "app_version", "type": "regex", "part": "body", "pattern": r'(?i)(?:zabbix[\s/v"]*|"version"\s*:\s*"|"result"\s*:\s*")([0-9]+\.[0-9]+\.[0-9]+)', "group": 1}],
+    "roundcube": [{"name": "app_version", "type": "regex", "part": "body", "pattern": r"(?i)(?:roundcube\s+webmail|release)\s+v?([0-9]+\.[0-9]+\.[0-9]+)", "group": 1}],
+    "nextcloud": [{"name": "app_version", "type": "json", "pattern": "versionstring|version"}],
+    "owncloud": [{"name": "app_version", "type": "json", "pattern": "versionstring|version"}],
+    "drupal": [{"name": "app_version", "type": "regex", "part": "body", "pattern": r"(?i)drupal\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)", "group": 1}],
+    "wordpress": [{"name": "app_version", "type": "json", "pattern": "version"}],
+    "spring": [{"name": "app_version", "type": "json", "pattern": "build.version|version"}],
+    "superset": [{"name": "app_version", "type": "regex", "part": "body", "pattern": r'"version_string"\s*:\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?[^"]*)"', "group": 1}],
+    "airflow": [{"name": "app_version", "type": "json", "pattern": "version"}],
+    "argocd": [{"name": "app_version", "type": "json", "pattern": "version"}],
+    "ollama": [{"name": "app_version", "type": "json", "pattern": "version"}],
+    "litellm": [{"name": "app_version", "type": "json", "pattern": "litellm_version|version"}],
+    "traefik": [{"name": "app_version", "type": "json", "pattern": "version"}],
+    "synology": [{"name": "app_version", "type": "json", "pattern": "version_string|version"}],
+    "diskstation": [{"name": "app_version", "type": "json", "pattern": "version_string|version"}],
+}
+
+_KEV_PRODUCT_FALLBACK_MAX_EXCL: dict[str, tuple[str, str]] = {
+    "gitlab": ("0.0.0", "17.2.7"),
+    "grafana": ("0.0.0", "10.4.2"),
+    "jenkins": ("0.0.0", "2.442.0"),
+    "jira": ("0.0.0", "9.12.2"),
+    "confluence": ("0.0.0", "8.5.4"),
+    "sonarqube": ("0.0.0", "9.9.5"),
+    "harbor": ("0.0.0", "2.10.2"),
+    "metabase": ("0.0.0", "0.46.6"),
+    "keycloak": ("0.0.0", "24.0.3"),
+    "zabbix": ("0.0.0", "6.0.31"),
+    "roundcube": ("0.0.0", "1.6.8"),
+    "nextcloud": ("0.0.0", "28.0.4"),
+    "owncloud": ("0.0.0", "10.13.4"),
+    "drupal": ("0.0.0", "10.2.2"),
+    "wordpress": ("0.0.0", "6.4.3"),
+    "spring": ("0.0.0", "2.7.18"),
+    "superset": ("0.0.0", "2.1.2"),
+    "airflow": ("0.0.0", "2.8.2"),
+}
+
+_SEMVER_MAX_BOUND_RE = re.compile(r"^(?:\d+:)?v?\d+\.\d+")
 _CLIENT_ONLY_KEV_TOKENS = (
     "internet-explorer", "chrome", "chromium", "firefox", "safari", "ios",
     "ipados", "android", "flash-player", "acrobat", "office", "win32k", "clfs",
 )
+
+
+def _build_cve_version_bounds_map() -> dict[str, tuple[str, str]]:
+    bounds: dict[str, tuple[str, str]] = {}
+    try:
+        from core.advisory_kb import CURATED_CVE_ADVISORIES
+        for adv in CURATED_CVE_ADVISORIES:
+            min_s = str(adv.get("min") or "").strip()
+            max_s = str(adv.get("max") or "").strip()
+            if not _SEMVER_MAX_BOUND_RE.match(max_s):
+                continue
+            for raw_c in str(adv.get("cve") or "").split("/"):
+                cid = raw_c.strip().upper()
+                if cid.startswith("CVE-") and cid not in bounds:
+                    bounds[cid] = (min_s, max_s)
+    except Exception:
+        pass
+    try:
+        from core.sca_engine import OFFLINE_SCA_RULES
+        for srl in OFFLINE_SCA_RULES:
+            cid = str(srl.get("cve") or "").strip().upper()
+            min_s = str(srl.get("min") or "").strip()
+            max_s = str(srl.get("max") or "").strip()
+            if cid.startswith("CVE-") and cid not in bounds and _SEMVER_MAX_BOUND_RE.match(max_s):
+                bounds[cid] = (min_s, max_s)
+    except Exception:
+        pass
+    if INTEL_DB_PATH.is_file():
+        try:
+            conn = sqlite3.connect(str(INTEL_DB_PATH))
+            try:
+                cur = conn.execute("SELECT cve_id, min_ver, max_ver FROM cve_advisories WHERE is_kev = 1 AND max_ver != '*'")
+                for r_cid, r_min, r_max in cur.fetchall():
+                    cu = str(r_cid or "").strip().upper()
+                    mx = str(r_max or "").strip()
+                    if cu.startswith("CVE-") and cu not in bounds and _SEMVER_MAX_BOUND_RE.match(mx):
+                        bounds[cu] = (str(r_min or "").strip(), mx)
+            finally:
+                conn.close()
+        except Exception:
+            pass
+    return bounds
 
 
 def generate_cleanroom_kev_nvts(
@@ -142,13 +239,22 @@ def generate_cleanroom_kev_nvts(
 ) -> list[dict[str, Any]]:
     """
     Synthesizes 100% clean-room, KB-gated (`mandatory_keys`) declarative NVTs
-    using real product web endpoints or zero-packet KB banner correlation (no synthetic /api/v1/... paths).
+    using real product web endpoints + live version extractors / SemVer constraints (no circular `cve/detected` deadlock).
     """
     rules: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
     seen_titles: set[str] = set()
+    cve_bounds = _build_cve_version_bounds_map()
 
-    def _append_rule(cid: str, vendor: str, product: str, ransom: bool, raw_cwes: list[str] | str) -> None:
+    def _append_rule(
+        cid: str,
+        vendor: str,
+        product: str,
+        ransom: bool,
+        raw_cwes: list[str] | str,
+        hint_min: str = "",
+        hint_max: str = "",
+    ) -> None:
         rid = f"NVT-KEV-{cid}"
         if rid in seen_ids:
             return
@@ -164,19 +270,45 @@ def generate_cleanroom_kev_nvts(
         cwe = _normalize_triad_cwe(raw_cwes)
         rem = f"{vendor} {product} ({cid}): rasmiy vendor xavfsizlik yangilanishini o'rnating va diagnostika endpointini yoping."
 
-        probe_cfg = next((cfg for k, cfg in _KEV_CANONICAL_WEB_PROBES.items() if k in p_slug or k in v_slug), None)
-        if probe_cfg is not None:
-            r_path, m_all, ct_any = probe_cfg
+        probe_key = next((k for k in _KEV_CANONICAL_WEB_PROBES if k in p_slug or k in v_slug), None)
+        ver_pair = cve_bounds.get(cid)
+        if ver_pair is None and _SEMVER_MAX_BOUND_RE.match(hint_max.strip()):
+            ver_pair = (hint_min.strip(), hint_max.strip())
+
+        extractors: list[dict[str, Any]] = []
+        ver_constraints: list[dict[str, str]] = []
+        if probe_key is not None:
+            r_path, m_all, ct_any = _KEV_CANONICAL_WEB_PROBES[probe_key]
             is_passive = False
+            if probe_key in _KEV_VERSION_EXTRACTORS:
+                extractors = [dict(ex) for ex in _KEV_VERSION_EXTRACTORS[probe_key]]
+                mand_keys = [f"tech/stack={re.escape(probe_key)}"]
+                eff_pair = ver_pair or _KEV_PRODUCT_FALLBACK_MAX_EXCL.get(probe_key)
+                if eff_pair is not None:
+                    min_b, max_b = eff_pair
+                    ver_constraints = [{
+                        "variable": "app_version",
+                        "min_inc": min_b if min_b not in ("", "*") else "0.0.0",
+                        "max_excl": max_b,
+                    }]
+            else:
+                mand_keys = [
+                    f"tech/stack={re.escape(probe_key)}",
+                    f"cve/detected={re.escape(cid.lower())}",
+                ]
         else:
             r_path = "/"
             m_all = [p_slug, v_slug, cid.lower()]
             ct_any = ["application/json"]
             is_passive = True
+            mand_keys = [
+                f"tech/stack={re.escape(p_slug)}",
+                f"cve/detected={re.escape(cid.lower())}",
+            ]
 
         seen_ids.add(rid)
         seen_titles.add(title)
-        rules.append({
+        rule_entry: dict[str, Any] = {
             "id": rid,
             "title": title,
             "category": "CISA KEV Exposure Posture",
@@ -187,15 +319,18 @@ def generate_cleanroom_kev_nvts(
             "status": 200,
             "min_bytes": 24,
             "content_type_any": ct_any,
-            "mandatory_keys": [
-                f"tech/stack={re.escape(p_slug)}",
-                f"cve/detected={re.escape(cid.lower())}",
-            ],
+            "mandatory_keys": mand_keys,
             "match_all": m_all,
             "passive_only": is_passive,
             "exclude_any": ["Welcome to nginx!", "Attention Required!", "Telegram Web", "Bearer token required", "Sign In - SSO"],
             "remediation": rem[:240],
-        })
+        }
+        if extractors:
+            rule_entry["extractors"] = extractors
+        if ver_constraints:
+            rule_entry["version_constraints"] = ver_constraints
+            rule_entry["qod"] = "Confirmed-PoC (QoD: 95%)"
+        rules.append(rule_entry)
 
     for item in kev_vulns:
         if len(rules) >= limit:
@@ -216,7 +351,7 @@ def generate_cleanroom_kev_nvts(
                     break
                 cols = ln.rstrip("\n").split("\t")
                 if len(cols) >= 9 and re.match(r"^CVE-\d{4}-\d{4,7}$", cols[0]):
-                    _append_rule(cols[0], cols[1], cols[2], cols[7] == "Critical", cols[8])
+                    _append_rule(cols[0], cols[1], cols[2], cols[7] == "Critical", cols[8], cols[4], cols[5])
 
     return rules
 
@@ -609,7 +744,7 @@ def build_offline_intel_pack(
         kev_nvts = generate_cleanroom_kev_nvts(kev_vulns, limit=1750)
         target_nvt.parent.mkdir(parents=True, exist_ok=True)
         target_nvt.write_text(
-            json.dumps({"pack_schema": 3, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
+            json.dumps({"pack_schema": 3, "nvt_engine_v": 3, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
 
@@ -721,7 +856,7 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
         return
     try:
         head_s = INTEL_NVT_PACK_PATH.open("r", encoding="utf-8", errors="ignore").read(256)
-        if '"pack_schema": 3' in head_s:
+        if '"pack_schema": 3' in head_s and '"nvt_engine_v": 3' in head_s:
             return
     except Exception:
         return
@@ -739,7 +874,7 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
                 kev_vulns.append({"cveID": cid, "vendorProject": "Enterprise", "product": desc.split()[0], "vulnerabilityName": desc, "cwes": ["CWE-1104"]})
         kev_nvts = generate_cleanroom_kev_nvts(kev_vulns, limit=1750)
         INTEL_NVT_PACK_PATH.write_text(
-            json.dumps({"pack_schema": 3, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
+            json.dumps({"pack_schema": 3, "nvt_engine_v": 3, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
         if INTEL_DB_PATH.is_file():

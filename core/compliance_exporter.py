@@ -392,13 +392,24 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.IR-01 (Network Boundary Protection)"
         soc2 = "SOC 2 CC6.6 (External Network Boundary Controls)"
         mitre = "MITRE ATT&CK v15 T1090 / T1552.005 (Cloud Instance Metadata & Proxy)"
-    elif cwe in ("CWE-350", "CWE-353", "CWE-427", "CWE-494", "CWE-506", "CWE-1104", "CWE-1395", "CWE-829") or "sca" in cat or "supply-chain" in cat or "outdated" in cat or "cve" in cat or "ci/cd" in cat:
+    elif cwe in ("CWE-350", "CWE-353", "CWE-427", "CWE-494", "CWE-506", "CWE-1104", "CWE-1395", "CWE-829") or "sca" in cat or "supply-chain" in cat or "outdated" in cat or "cve" in cat or "kev" in cat or "ci/cd" in cat:
         api_ctrl = "API9:2023 - Improper Inventory Management"
         pci = "PCI-DSS v4.0 Req 6.3.2 & Req 6.3.3 (SBOM & Patch Management)"
         iso = "ISO/IEC 27001:2022 A.8.8 (Management of Technical Vulnerabilities)"
         nist = "NIST CSF 2.0 GV.SC-07 & ID.RA-01 (Supply-Chain & Vuln Management)"
         soc2 = "SOC 2 CC7.1 & CC3.2 (Vulnerability & Dependency Management)"
-        mitre = "MITRE ATT&CK v15 T1195.002 (Compromise Software Supply Chain)"
+        mitre = (
+            "MITRE ATT&CK v15 T1190 / T1592.002 (Exploit Public-Facing App & Software Version Discovery)"
+            if "kev" in cat
+            else "MITRE ATT&CK v15 T1195.002 (Compromise Software Supply Chain)"
+        )
+    elif "devsecops" in cat or "container registry" in cat:
+        api_ctrl = "API9:2023 - Improper Inventory Management & Control Plane Hardening"
+        pci = "PCI-DSS v4.0 Req 6.3.3 & Req 2.2 (Enterprise Platform Patch & Posture Baseline)"
+        iso = "ISO/IEC 27001:2022 A.8.8 & A.8.9 (Technical Vulnerability & Configuration Management)"
+        nist = "NIST CSF 2.0 ID.RA-01 & PR.PS-01 (Platform Version & Posture Verification)"
+        soc2 = "SOC 2 CC7.1 & CC6.1 (Platform Patching & Diagnostic Surface Restriction)"
+        mitre = "MITRE ATT&CK v15 T1190 / T1592.002 (Exploit Public-Facing App & Software Version Discovery)"
     elif cwe == "CWE-525" or "cache key" in cat or "cache configuration" in cat:
         api_ctrl = "API8:2023 - Security Misconfiguration (Shared Web Cache & Vary Key Hygiene)"
         pci = "PCI-DSS v4.0 Req 6.4.1 & Req 2.2.4 (CDN/Proxy Cache Key & Header Isolation)"

@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: Apache-2.0
+id: YAML-NVT-012
+title: Outdated GitLab Instance Verified via Stateful CSRF-Session Version Probe (CVE-2023-7028)
+category: Enterprise DevSecOps Posture
+severity: Critical
+cvss: 9.8
+cwe: CWE-287
+qod: "Confirmed-PoC (QoD: 95%)"
+cookie_reuse: true
+follow_redirects: true
+mandatory_keys:
+  - tech/stack=(?:gitlab|rails|ruby)
+excluded_keys:
+  - cdn/waf=cloudflare
+steps:
+  - method: GET
+    path: /users/sign_in
+    status_any: [200]
+    min_bytes: 32
+    match_any:
+      - csrf-token
+      - authenticity_token
+    negative_words:
+      - Welcome to nginx!
+      - Attention Required!
+    extractors:
+      - name: csrf_tok
+        type: regex
+        part: body
+        pattern: 'name="csrf-token"\s+content="([^"]+)"'
+        group: 1
+        internal: true
+  - method: GET
+    path: /api/v4/version
+    headers:
+      X-CSRF-Token: "{{csrf_tok}}"
+      Accept: application/json
+    status_any: [200]
+    min_bytes: 20
+    content_type_any:
+      - application/json
+    match_all:
+      - '"version"'
+    negative_words:
+      - Welcome to nginx!
+    extractors:
+      - name: app_version
+        type: json
+        pattern: version
+    version_constraints:
+      - variable: app_version
+        min_inc: "11.0.0"
+        max_excl: "16.7.2"
+remediation: "Upgrade GitLab CE/EE to >= 16.7.2 (or >= 16.6.4 / >= 16.5.6) and restrict unauthenticated external access to /api/v4/version."

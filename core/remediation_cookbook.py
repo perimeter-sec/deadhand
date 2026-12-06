@@ -137,6 +137,15 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
                 f"seq 1 6 | xargs -n1 -P6 -I{{}} curl -s -o /dev/null -w '%{{http_code}}\\n' -k -m 8 -X POST "
                 f"-H 'Authorization: Bearer <ROLE_A_TOKEN>' -- {q_url}"
             )
+        if "stateful csrf-session" in title or ("gitlab" in title and "/api/v4/version" in asset):
+            parsed_gl = urllib.parse.urlparse(asset)
+            gl_origin = f"{parsed_gl.scheme}://{parsed_gl.netloc}" if parsed_gl.netloc else asset
+            return (
+                f"curl -isk --max-time 8 {shlex.quote(gl_origin + '/users/sign_in')} | grep -i 'csrf-token' && "
+                f"curl -isk --max-time 8 -H 'Accept: application/json' -- {q_url}"
+            )
+        if ("grafana" in title and "/api/health" in asset) or ("harbor" in title and "/api/v2.0/systeminfo" in asset):
+            return f"curl -isk --max-time 8 -H 'Accept: application/json' -- {q_url}"
         if "tls" in cat or "certificate" in title:
             p = urllib.parse.urlparse(asset)
             safe_h = (p.hostname or "target").lstrip("-") or "target"
@@ -489,6 +498,26 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "# Apply Distro Security Backport Update (Debian/Ubuntu or RHEL/RPM):\n"
             "sudo apt-get update && sudo apt-get install --only-upgrade <package>\n"
             "# RHEL/Rocky/Alma: sudo dnf upgrade --security <package>"
+        )
+    if "gitlab" in title and ("version" in title or "cve-2023-7028" in title or "kev" in cat or "devsecops" in cat):
+        return (
+            "# Upgrade GitLab CE/EE to Patched Release (>= 16.7.2) & Restrict Unauthenticated /api/v4/version:\n"
+            "sudo apt-get update && sudo apt-get install --only-upgrade gitlab-ee\n"
+            "# Nginx Guard: location = /api/v4/version { allow 10.0.0.0/8; deny all; }"
+        )
+    if "grafana" in title and ("semver" in title or "cve-2024-9264" in title or "cve-2021-43798" in title or "kev" in cat):
+        return (
+            "# Upgrade Grafana to Patched Release (>= 10.4.2) & Redact Public Version Metadata in grafana.ini:\n"
+            "[security]\n"
+            "disable_gravatar = true\n"
+            "cookie_secure = true\n"
+            "[auth.anonymous]\n"
+            "enabled = false"
+        )
+    if "harbor" in title and ("systeminfo" in title or "cve-2024-22278" in title or "container registry" in cat):
+        return (
+            "# Upgrade Harbor Registry (>= 2.10.2) & Restrict Unauthenticated /api/v2.0/systeminfo at Ingress:\n"
+            "# harbor.yml: expose internal system telemetry strictly behind authenticated admin RBAC"
         )
     if cwe in ("CWE-1104", "CWE-1395") or "sca" in cat or "dependencies" in title or "outdated" in title:
         return (

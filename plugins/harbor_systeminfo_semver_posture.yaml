@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: Apache-2.0
+id: YAML-NVT-014
+title: Outdated Harbor Container Registry Verified via Stateful SystemInfo SemVer Probe (CVE-2024-22278)
+category: Container Registry Posture
+severity: High
+cvss: 8.1
+cwe: CWE-200
+qod: "Confirmed-PoC (QoD: 95%)"
+cookie_reuse: true
+mandatory_keys:
+  - tech/stack=(?:harbor|registry)
+excluded_keys:
+  - cdn/waf=cloudflare
+steps:
+  - method: GET
+    path: /api/v2.0/ping
+    status_any: [200]
+    min_bytes: 4
+    match_any:
+      - pong
+    extractors:
+      - name: ping_ack
+        type: regex
+        part: body
+        pattern: "(?i)(pong)"
+        group: 1
+        internal: true
+  - method: GET
+    path: /api/v2.0/systeminfo
+    headers:
+      Accept: application/json
+      X-Spectre-Diag-Ping: "{{ping_ack}}"
+    status_any: [200]
+    min_bytes: 24
+    content_type_any:
+      - application/json
+    match_all:
+      - '"harbor_version"'
+    negative_words:
+      - Welcome to nginx!
+    extractors:
+      - name: app_version
+        type: json
+        pattern: harbor_version
+    version_constraints:
+      - variable: app_version
+        min_inc: "2.0.0"
+        max_excl: "2.10.2"
+remediation: "Upgrade Harbor Container Registry to >= 2.10.2 and restrict unauthenticated external access to /api/v2.0/systeminfo."
