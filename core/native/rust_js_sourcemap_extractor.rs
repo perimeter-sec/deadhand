@@ -2041,7 +2041,7 @@ fn read_json_str_at(src: &[u8], start_q: usize, max_chars: usize) -> Option<(usi
                 out.push(c as char);
                 i += 1;
             } else {
-                let rem = &src[i..];
+                let rem = &src[i..(i + 4).min(n)];
                 let s_chunk = match std::str::from_utf8(rem) {
                     Ok(valid) => valid.chars().next(),
                     Err(e) => {

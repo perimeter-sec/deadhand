@@ -29,11 +29,12 @@ OFFLINE_SCA_RULES: tuple[dict[str, Any], ...] = tuple(json.loads((ROOT_DIR / "co
 
 
 SUPPORTED_MANIFEST_NAMES = {
-    "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
+    "package.json", "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
     "composer.json", "composer.lock",
     "requirements.txt", "pipfile.lock", "poetry.lock", "uv.lock", "pyproject.toml",
     "go.mod", "cargo.lock", "gemfile.lock", "pom.xml",
     "build.gradle", "build.gradle.kts", "packages.lock.json",
+    "packages.props", "directory.packages.props",
     "pubspec.lock", "mix.lock", ".npmrc", "pip.conf",
 }
 
@@ -386,12 +387,16 @@ def run_sca_dependency_audit(
         if not root.is_dir() or root.is_symlink():
             continue
         repo_sources = _collect_repo_source_samples(root)
-        for mf in walk_safe_repo_files(root, max_files=400, max_bytes=1048576):
+        for mf in walk_safe_repo_files(root, max_files=400, max_bytes=8_388_608):
             fn_low = mf.name.lower()
-            if fn_low not in manifest_names and not fn_low.endswith(".csproj"):
+            if (
+                fn_low not in manifest_names
+                and not fn_low.endswith(".csproj")
+                and not (fn_low.startswith("requirements") and fn_low.endswith(".txt"))
+            ):
                 continue
             try:
-                raw_txt = mf.read_text(encoding="utf-8", errors="ignore")[:300000]
+                raw_txt = mf.read_text(encoding="utf-8", errors="ignore")[:8_388_608]
             except Exception:
                 continue
             parsed_mf = fast_rust_parse_lockfiles(mf.name, raw_txt)

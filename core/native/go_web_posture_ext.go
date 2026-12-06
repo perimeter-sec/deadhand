@@ -286,6 +286,16 @@ func (e *webPostureBatchEngine) auditFaviconAndOriginGo(
 		if parsedIP == nil || isCloudMetadataAddrGo(ipClean) {
 			continue
 		}
+		isOOS := false
+		for _, oos := range e.req.OutOfScope {
+			if matchScopeRuleReconGo(ipClean, parsedIP, oos) || matchScopeRuleWebBfsGo(ipClean, parsedIP, oos) {
+				isOOS = true
+				break
+			}
+		}
+		if isOOS {
+			continue
+		}
 		if !e.allowLoopback && isLoopbackHostOrIPGo(ipClean) {
 			continue
 		}
@@ -293,8 +303,12 @@ func (e *webPostureBatchEngine) auditFaviconAndOriginGo(
 			!isPrivateAllowedForDialHostGo(baseHost, ipClean, e.req.InScopeHosts, e.req.OutOfScope, e.explicitHosts) {
 			continue
 		}
+		urlHost := ipClean
+		if strings.Contains(ipClean, ":") && !strings.HasPrefix(ipClean, "[") {
+			urlHost = "[" + ipClean + "]"
+		}
 		for _, sch := range []string{"https", "http"} {
-			probeU := sch + "://" + ipClean + favPath
+			probeU := sch + "://" + urlHost + favPath
 			var stIP int
 			var hdrIP http.Header
 			var bIP []byte

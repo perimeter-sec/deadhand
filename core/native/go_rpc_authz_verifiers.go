@@ -36,14 +36,36 @@ func isHexActionIDGo(s string) bool {
 	return true
 }
 
+func asciiLowerBytesStrGo(s string) string {
+	hasUpper := false
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			hasUpper = true
+			break
+		}
+	}
+	if !hasUpper {
+		return s
+	}
+	b := make([]byte, len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b[i] = c
+	}
+	return string(b)
+}
+
 func extractNextActionIDsFromInputGo(ep ActiveDastEndpointInput) []string {
 	seen := make(map[string]bool)
 	var out []string
 	for _, rt := range ep.RiskTags {
 		rtTrim := strings.TrimSpace(rt)
-		low := strings.ToLower(rtTrim)
+		low := asciiLowerBytesStrGo(rtTrim)
 		if strings.HasPrefix(low, "next-action:") {
-			cand := strings.ToLower(strings.TrimSpace(rtTrim[12:]))
+			cand := asciiLowerBytesStrGo(strings.TrimSpace(rtTrim[12:]))
 			if isHexActionIDGo(cand) && !seen[cand] {
 				seen[cand] = true
 				out = append(out, cand)
@@ -408,7 +430,7 @@ func statusOrZeroGo(resp *dastHttpResp) int {
 
 func buildTrpcNegativeControlURLGo(pu *url.URL) string {
 	orig := pu.Scheme + "://" + pu.Host
-	pLow := strings.ToLower(pu.Path)
+	pLow := asciiLowerBytesStrGo(pu.Path)
 	if idx := strings.Index(pLow, "/api/trpc/"); idx >= 0 {
 		return orig + pu.Path[:idx+10] + "spectreDiagNonExistent99182"
 	}
@@ -505,7 +527,7 @@ func isSensitiveTrpcTargetGo(pathStr string, dataJSON string) bool {
 }
 
 func extractTrpcProcLabelGo(pu *url.URL) string {
-	pLow := strings.ToLower(pu.Path)
+	pLow := asciiLowerBytesStrGo(pu.Path)
 	if idx := strings.Index(pLow, "/api/trpc/"); idx >= 0 {
 		return pu.Path[idx+10:]
 	}

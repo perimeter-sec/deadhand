@@ -858,14 +858,24 @@ def _decode_pdf_meta_bytes(raw_b: bytes) -> str:
         elif n_pairs >= 2 and odd_hi >= thresh and odd_hi > even_hi:
             txt = raw_b[: n_pairs * 2].decode("utf-16-le", errors="ignore")
         else:
+            ctrl_cnt = sum(1 for b in raw_b if (b < 0x20 and b not in (0x09, 0x0A, 0x0D)) or 0x7F <= b <= 0x9F)
+            if ctrl_cnt > max(1, len(raw_b) // 6):
+                return ""
             try:
                 txt = raw_b.decode("utf-8", errors="strict")
             except UnicodeDecodeError:
+                ascii_print = sum(1 for b in raw_b if 0x20 <= b <= 0x7E)
+                if ascii_print < max(2, len(raw_b) // 2):
+                    return ""
                 txt = raw_b.decode("latin-1", errors="ignore")
-    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]+", " ", txt)).strip()
+    clean = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", txt)).strip()
+    if sum(1 for ch in clean if ch.isalnum()) < max(2, len(clean) // 4):
+        return ""
+    return clean
 
 
 def _extract_pdf_info_field(raw: bytes, key: str) -> str:
+    is_encrypted = bool(re.search(rb"/Encrypt\b", raw))
     kb = key.encode("ascii")
     for m in re.finditer(rb"/" + kb + rb"\s*\(", raw):
         pos, depth, buf = m.end(), 1, bytearray()
@@ -886,14 +896,20 @@ def _extract_pdf_info_field(raw: bytes, key: str) -> str:
                     break
             buf.append(b)
             pos += 1
-        val = _decode_pdf_meta_bytes(_unescape_pdf_literal_bytes(bytes(buf)))
+        raw_lit = _unescape_pdf_literal_bytes(bytes(buf))
+        if is_encrypted and not raw_lit.startswith((b"\xfe\xff", b"\xff\xfe", b"\xef\xbb\xbf")):
+            continue
+        val = _decode_pdf_meta_bytes(raw_lit)
         if len(val) >= 2:
             return val[:120]
     for mh in re.finditer(rb"/" + kb + rb"\s*<([0-9A-Fa-f\s]{4,1024})>", raw):
         hx = re.sub(rb"\s+", b"", mh.group(1)).decode("ascii")
         if len(hx) % 2 == 1:
             hx += "0"
-        val = _decode_pdf_meta_bytes(bytes.fromhex(hx))
+        raw_hx = bytes.fromhex(hx)
+        if is_encrypted and not raw_hx.startswith((b"\xfe\xff", b"\xff\xfe", b"\xef\xbb\xbf")):
+            continue
+        val = _decode_pdf_meta_bytes(raw_hx)
         if len(val) >= 2:
             return val[:120]
     return ""

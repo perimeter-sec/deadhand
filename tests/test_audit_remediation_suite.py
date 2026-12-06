@@ -3610,6 +3610,172 @@ def test_op200_studio_reverify_fix_and_side_by_side_role_diff():
         httpd.server_close()
 
 
+def test_op200_1_adversarial_audit_wave1_remediations() -> None:
+    import http.server
+    import json
+    import socketserver
+    import threading
+    import time
+    import urllib.parse
+    from agents import origin_and_spa
+    from core.native_bridge import (
+        fast_go_run_stateful_authz,
+        fast_go_run_web_posture_batch,
+        fast_rust_parse_sourcemap,
+    )
+    from core.sca_engine import parse_manifest_dependencies, run_sca_dependency_audit
+
+    # 1) Truncated 130 KB package-lock.json & composer.lock + Maven <parent>/${project.groupId} + Gradle multi-$var
+    pad_items = ",".join(f'"node_modules/pad-pkg-{i}":{{"version":"1.0.{i % 9}"}}' for i in range(3200))
+    big_npm = '{"name":"app","lockfileVersion":3,"packages":{"":{"dependencies":{"lodash":"^4.17.20"}},"node_modules/lodash":{"version":"4.17.20"},' + pad_items + "}}"
+    assert len(big_npm) > 150000
+    deps_npm = parse_manifest_dependencies("package-lock.json", big_npm[:131072])
+    assert ("npm", "lodash", "4.17.20") in deps_npm and len(deps_npm) >= 500, len(deps_npm)
+
+    comp_pad = ",".join(f'{{"name":"acme/pkg-{i}","version":"v1.2.{i % 9}"}}' for i in range(2800))
+    big_comp = '{"packages":[{"name":"guzzlehttp/guzzle","version":"7.4.0"},' + comp_pad + "]}"
+    deps_comp = parse_manifest_dependencies("composer.lock", big_comp[:131072])
+    assert ("Packagist", "guzzlehttp/guzzle", "7.4.0") in deps_comp and len(deps_comp) >= 400
+
+    pom_xml = (
+        "<project><parent><groupId>com.acme.platform</groupId><version>2.4.1</version></parent>"
+        "<dependencies><dependency><groupId>${project.groupId}</groupId>"
+        "<artifactId>billing-core</artifactId><version>${project.parent.version}</version></dependency></dependencies></project>"
+    )
+    assert ("Maven", "com.acme.platform:billing-core", "2.4.1") in parse_manifest_dependencies("pom.xml", pom_xml)
+    gradle_kts = (
+        'val myGroup = "com.fasterxml.jackson.core"\nval jacksonVersion = "2.13.4"\n'
+        'dependencies { implementation("$myGroup:jackson-databind:$jacksonVersion") }\n'
+    )
+    assert ("Maven", "com.fasterxml.jackson.core:jackson-databind", "2.13.4") in parse_manifest_dependencies("build.gradle.kts", gradle_kts)
+
+    with tempfile.TemporaryDirectory() as td:
+        tp = Path(td)
+        (tp / "npm-shrinkwrap.json").write_text(big_npm + (" " * 250000), encoding="utf-8")
+        (tp / "requirements-prod.txt").write_text("pyyaml==5.3.1\n", encoding="utf-8")
+        db_s = DatabaseManager(":memory:")
+        pid_s = db_s.create_project("OP200_1_SCA", "corp.local", "corp.local")
+        assert run_sca_dependency_audit(db_s, pid_s, [str(tp)], lambda _m: None, allow_online_osv=False) >= 2
+
+    # 2) 1 MB Cyrillic SourceMap O(1) UTF-8 decode (< 0.2s)
+    cyr_body = ("// \u041f\u0440\u0438\u0432\u0435\u0442\u041c\u0438\u0440\u0422\u0435\u0441\u0442\u0411\u0435\u0437\u043e\u043f\u0430\u0441\u043d\u043e\u0441\u0442\u0438\n" * 22000) + 'fetch("/api/v2/internal/audit");'
+    smap_1mb = json.dumps({"version": 3, "sources": ["src/AdminAudit.ts"], "sourcesContent": [cyr_body]}, ensure_ascii=False).encode("utf-8")
+    assert len(smap_1mb) >= 1_000_000
+    t0_sm = time.perf_counter()
+    sm_res = fast_rust_parse_sourcemap(smap_1mb)
+    sm_dt = time.perf_counter() - t0_sm
+    assert sm_res and sm_res.get("valid") and sm_dt < 0.2, (sm_dt, sm_res)
+
+    # 3) Encrypted /Encrypt PDF binary mojibake rejection vs valid UTF-16BE Cyrillic PDF decode
+    enc_pdf = b"%PDF-1.7\n1 0 obj << /Encrypt 12 0 R >> endobj\n2 0 obj << /Author (\x8b\x19\xf4\xa2\x9c\xe1\x0b\x77\xd3\xaa\x52\x8e) /Title <f4a2e1d3aaf9b1c8> >> endobj"
+    assert origin_and_spa._extract_pdf_info_field(enc_pdf, "Author") == ""
+    assert origin_and_spa._extract_pdf_info_field(enc_pdf, "Title") == ""
+    bin_pdf = b"%PDF-1.7\n<< /Author (\x8b\x19\xf4\xa2\x9c\xe1\x0b\x77\xd3\xaa\x52\x8e) >>"
+    assert origin_and_spa._extract_pdf_info_field(bin_pdf, "Author") == ""
+    cyr_u16 = (b"\xfe\xff" + "\u0410\u043b\u0438\u0448\u0435\u0440 \u041d\u0430\u0432\u043e\u0438\u0439".encode("utf-16-be")).hex().encode("ascii")
+    ok_pdf = b"%PDF-1.7\n<< /Author <" + cyr_u16 + b"> >>"
+    assert origin_and_spa._extract_pdf_info_field(ok_pdf, "Author") == "\u0410\u043b\u0438\u0448\u0435\u0440 \u041d\u0430\u0432\u043e\u0438\u0439"
+
+    # 4) Go Turkish \u0130 tRPC URL non-panic + fetchGo Host header + OutOfScope CandidateIP + IPv6 brackets
+    fav_payload = b"\x00\x00\x01\x00" + (b"SPECTRE_FAVICON_ORIGIN_64B_TEST!" * 2)
+    proxy_seen: list[tuple[str, str]] = []
+
+    class _Wave1Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_CONNECT(self):
+            self.send_response(502)
+            self.end_headers()
+
+        def do_GET(self):
+            dec_p = urllib.parse.unquote(self.path)
+            if "spectreDiagNonExistent99182" in dec_p:
+                b = b'{"error":{"message":"NOT_FOUND"}}'
+                self.send_response(404)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+                return
+            if "billing.getInvoice" in dec_p:
+                b = b'{"result":{"data":{"invoiceId":"inv_901","secretKey":"sk_live_demo991","email":"cfo@corp.local"}}}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+                return
+            host_h = str(self.headers.get("Host") or "")
+            proxy_seen.append((self.path, host_h))
+            if self.path == "http://app.corp.local/favicon.ico" or (
+                self.path in ("http://10.10.1.5/favicon.ico", "http://[fc00::5]/favicon.ico")
+                and host_h == "app.corp.local"
+            ):
+                self.send_response(200)
+                self.send_header("Content-Type", "image/x-icon")
+                self.send_header("Content-Length", str(len(fav_payload)))
+                self.end_headers()
+                self.wfile.write(fav_payload)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    class _Wave1Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv = _Wave1Srv(("127.0.0.1", 0), _Wave1Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base_u = f"http://127.0.0.1:{port}"
+        trpc_rep = fast_go_run_stateful_authz({
+            "http_services": [base_u],
+            "endpoints": [
+                {"url": f"{base_u}/\u0130\u0130\u0130\u0130/trpc/", "method": "GET", "risk_tags": ["TRPC_PROCEDURE"]},
+                {"url": f"{base_u}/\u0130\u0130\u0130\u0130/TRPC/billing.getInvoice", "method": "GET", "risk_tags": ["TRPC_PROCEDURE"]},
+            ],
+            "in_scope_hosts": ["127.0.0.1"],
+            "timeout_ms": 1800,
+        })
+        assert any("billing.getInvoice" in str(f.get("title", "")) or "billing.getInvoice" in str(f.get("evidence", "")) for f in (trpc_rep.get("findings") or [])), trpc_rep
+
+        wp_rep = fast_go_run_web_posture_batch({
+            "targets": [{
+                "url": "http://app.corp.local",
+                "skip_apex_dns": True,
+                "skip_archive": True,
+                "candidate_ips": ["10.10.1.5", "203.0.113.10", "fc00::5"],
+            }],
+            "checks": ["web_suite"],
+            "in_scope_hosts": ["app.corp.local", "10.10.1.5", "fc00::5"],
+            "out_of_scope": ["203.0.113.0/24"],
+            "proxy_url": base_u,
+            "timeout_ms": 1800,
+        })
+        assert int(wp_rep.get("abi") or 0) == 1000, wp_rep
+        fav_ips = ((wp_rep.get("host_results") or {}).get("http://app.corp.local") or {}).get("favicon_origin_ips") or []
+        assert "10.10.1.5" in fav_ips and "fc00::5" in fav_ips, (fav_ips, proxy_seen)
+        assert "203.0.113.10" not in fav_ips and not any("203.0.113.10" in u for u, _ in proxy_seen), proxy_seen
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # 5) Proxy fail-closed guard on run_deep_subdomain_tools & run_deep_cloud_osint_and_vuln_tools
+    from agents import cli_orchestrator
+    from agents.recon_agent import ReconSuperAgent
+
+    db_px = DatabaseManager(":memory:")
+    pid_px = db_px.create_project("OP200_1_PX", "corp.local", "corp.local")
+    ag_px = ReconSuperAgent(db_px)
+    ag_px.session.proxies = {"http": "http://127.0.0.1:1", "https": "http://127.0.0.1:1"}
+    px_logs: list[str] = []
+    cli_orchestrator.run_deep_subdomain_tools(ag_px, pid_px, "corp.local", ScopeGuard("corp.local", ""), {"subfinder"}, px_logs.append)
+    cli_orchestrator.run_deep_cloud_osint_and_vuln_tools(ag_px, pid_px, "corp.local", "corp.local", {"s3scanner", "holehe"}, px_logs.append)
+    assert sum("PROXY-FAIL-CLOSED" in m for m in px_logs) == 2, px_logs
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -3646,4 +3812,5 @@ if __name__ == "__main__":
     test_op197b_enterprise_deep_profile_and_49_arsenal_wiring()
     test_op199_rust_20_format_lockfile_parser_and_supply_chain_parity()
     test_op200_studio_reverify_fix_and_side_by_side_role_diff()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_35_OF_35")
+    test_op200_1_adversarial_audit_wave1_remediations()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_36_OF_36")

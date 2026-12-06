@@ -1300,8 +1300,7 @@ class ReconSuperAgent:
                 for j in b_cur.get("js_assets", [])
                 if str(j.get("js_url") or "").startswith(norm_u)
             ][:20]
-        in_hosts = [str(s).lstrip("*.") for s in (getattr(scope, "in_scope", None) or []) if s][:60]
-        out_hosts = [str(s).lstrip("*.") for s in (getattr(scope, "out_of_scope", None) or []) if s][:60]
+        in_hosts, out_hosts = recon_stage36_native.serialize_scope_lists(scope)
         rep = fast_go_run_web_posture_batch(
             {
                 "targets": [{
@@ -1947,7 +1946,8 @@ class ReconSuperAgent:
                         futs_hs = [ex_hs.submit(run_plugin_safely, self.db, project_id, j_nm, j_fn, *j_args, log_fn=log_fn, phase=j_ph) for j_nm, j_fn, j_args, j_ph in suite_jobs]
                         concurrent.futures.wait(futs_hs, timeout=34.0)
                         ex_hs.shutdown(wait=False, cancel_futures=True)
-                    fuzz_candidates.append((dom, url, is_high_val, list(js_list), host_t0))
+                    host_crawl_dur = time.monotonic() - host_t0
+                    fuzz_candidates.append((dom, url, is_high_val, list(js_list), host_crawl_dur))
 
             _prog(0.86, "Stage 6A/6: DOM Clone Clustering & Custom Project Vocabulary Synthesis...")
             from core.plugin_runner import ScanPhase, run_plugin_safely
@@ -1966,13 +1966,15 @@ class ReconSuperAgent:
                 log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO,
             ) or ""
 
-            for fz_dom, fz_url, fz_hv, fz_js, fz_t0 in fuzz_candidates:
+            fuzz_loop_t0 = time.monotonic()
+            fuzz_loop_budget = max(180.0, float(int(prof_cfg.get("max_deep_hosts") or 16)) * 22.0)
+            for fz_dom, fz_url, fz_hv, fz_js, fz_crawl_dur in fuzz_candidates:
                 if project_id in self.abort_flags:
                     break
                 if rep_url_set and fz_url.rstrip("/") not in rep_url_set and fz_dom != primary_host:
                     log_fn(f"  [DOM-Cluster-Dedup] {fz_dom} ({fz_url}) -> klon shablon vakili emas, takroriy CLI kashfiyot o'tkazib yuborildi.")
                     continue
-                if fz_dom == primary_host or (time.monotonic() - fz_t0) < 90.0:
+                if fz_dom == primary_host or (fz_crawl_dur < 90.0 and (time.monotonic() - fuzz_loop_t0) < fuzz_loop_budget):
                     cli_orchestrator.run_deep_web_and_fuzz_tools(
                         self, project_id, fz_url, fz_dom, primary_host, fz_hv, scope, active_ids, fz_js, log_fn,
                         phase="fuzz_only", custom_wordlist=str(custom_wl_path), representative_urls=rep_url_set, prof_spec=prof_cfg,

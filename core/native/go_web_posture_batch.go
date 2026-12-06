@@ -595,7 +595,8 @@ func isPublicRoutableVerifyIPGo(ip net.IP) bool {
 }
 
 type externalPublicVerifyRoundTripperGo struct {
-	base http.RoundTripper
+	base       http.RoundTripper
+	outOfScope []string
 }
 
 func (rt *externalPublicVerifyRoundTripperGo) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -615,7 +616,13 @@ func (rt *externalPublicVerifyRoundTripperGo) RoundTrip(r *http.Request) (*http.
 		(isLoopbackHostOrIPGo(host) || isPrivateRFC1918OrULAGo(host) || strings.HasSuffix(host, ".internal")) {
 		return nil, errors.New("trailing-dot internal host blocked in external verifier")
 	}
-	if ip := parseNormalizedIPGo(host); ip != nil && !isPublicRoutableVerifyIPGo(ip) {
+	parsedIP := parseNormalizedIPGo(host)
+	for _, outR := range rt.outOfScope {
+		if matchScopeRuleReconGo(host, parsedIP, outR) || matchScopeRuleWebBfsGo(host, parsedIP, outR) {
+			return nil, errors.New("out-of-scope host blocked in external verifier")
+		}
+	}
+	if parsedIP != nil && !isPublicRoutableVerifyIPGo(parsedIP) {
 		return nil, errors.New("non-public literal ip blocked in external verifier")
 	}
 	clone := r.Clone(r.Context())
@@ -631,7 +638,7 @@ func (rt *externalPublicVerifyRoundTripperGo) RoundTrip(r *http.Request) (*http.
 	return rt.base.RoundTrip(clone)
 }
 
-func newExternalPublicVerifyHttpClientGo(proxyURL string, timeoutMs int) (*http.Client, bool) {
+func newExternalPublicVerifyHttpClientGo(proxyURL string, timeoutMs int, outOfScope []string) (*http.Client, bool) {
 	px := strings.TrimSpace(proxyURL)
 	if px == "" {
 		px = strings.TrimSpace(socketProxyUrlGo)
@@ -670,7 +677,17 @@ func newExternalPublicVerifyHttpClientGo(proxyURL string, timeoutMs int) (*http.
 				if !isPublicRoutableVerifyIPGo(litIP) {
 					return nil, errors.New("non-public ip blocked")
 				}
+				for _, outR := range outOfScope {
+					if matchScopeRuleReconGo(hl, litIP, outR) || matchScopeRuleWebBfsGo(hl, litIP, outR) {
+						return nil, errors.New("out-of-scope ip blocked")
+					}
+				}
 				return dialer.DialContext(ctx, network, net.JoinHostPort(litIP.String(), p))
+			}
+			for _, outR := range outOfScope {
+				if matchScopeRuleReconGo(hl, nil, outR) || matchScopeRuleWebBfsGo(hl, nil, outR) {
+					return nil, errors.New("out-of-scope host blocked")
+				}
 			}
 			ips, rErr := net.DefaultResolver.LookupIPAddr(ctx, hl)
 			if rErr != nil || len(ips) == 0 {
@@ -680,6 +697,12 @@ func newExternalPublicVerifyHttpClientGo(proxyURL string, timeoutMs int) (*http.
 			for _, ipa := range ips {
 				if !isPublicRoutableVerifyIPGo(ipa.IP) {
 					return nil, errors.New("dns rebinding to non-public ip blocked")
+				}
+				ipS := ipa.IP.String()
+				for _, outR := range outOfScope {
+					if matchScopeRuleReconGo(ipS, ipa.IP, outR) || matchScopeRuleWebBfsGo(ipS, ipa.IP, outR) {
+						return nil, errors.New("dns resolution to out-of-scope ip blocked")
+					}
 				}
 				if v4 := ipa.IP.To4(); v4 != nil && chosen == "" {
 					chosen = v4.String()
@@ -694,7 +717,7 @@ func newExternalPublicVerifyHttpClientGo(proxyURL string, timeoutMs int) (*http.
 	configureTransportProxyFailClosedGo(tr, px)
 	return &http.Client{
 		Timeout:   tDur,
-		Transport: &externalPublicVerifyRoundTripperGo{base: tr},
+		Transport: &externalPublicVerifyRoundTripperGo{base: tr, outOfScope: outOfScope},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -754,7 +777,7 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 	dialFn, rawPx, hasProxy, allowLoopback, allowPrivate := buildScopedSafeDialContextGo(
 		dialer, req.ProxyURL, req.InScopeHosts, req.OutOfScope, targetURLs, req.VHostIPMap,
 	)
-	extCli, _ := newExternalPublicVerifyHttpClientGo(rawPx, tMs)
+	extCli, _ := newExternalPublicVerifyHttpClientGo(rawPx, tMs, req.OutOfScope)
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		MaxIdleConns:        64,
@@ -886,8 +909,12 @@ func (e *webPostureBatchEngine) fetchGo(
 		return 0, nil, nil
 	}
 	for hk, hv := range hdrs {
-		if hk != "" {
-			httpReq.Header.Set(hk, hv)
+		if hk != "" && hv != "" {
+			if strings.EqualFold(hk, "Host") {
+				httpReq.Host = hv
+			} else {
+				httpReq.Header.Set(hk, hv)
+			}
 		}
 	}
 	e.requestsSent.Add(1)

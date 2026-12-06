@@ -385,7 +385,11 @@ func httpSocketProbeWithHdrSniGo(
 	}
 	hostPort := net.JoinHostPort(host, strconv.Itoa(port))
 	if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
-		hostPort = host
+		if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+			hostPort = "[" + host + "]"
+		} else {
+			hostPort = host
+		}
 	}
 	urlStr := fmt.Sprintf("%s://%s%s", scheme, hostPort, path)
 	req, err := http.NewRequest(method, urlStr, nil)
@@ -398,7 +402,11 @@ func httpSocketProbeWithHdrSniGo(
 	req.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
 	for hk, hv := range extraHdrs {
 		if hk != "" && hv != "" {
-			req.Header.Set(hk, hv)
+			if strings.EqualFold(hk, "Host") {
+				req.Host = hv
+			} else {
+				req.Header.Set(hk, hv)
+			}
 		}
 	}
 	resp, err := cli.Do(req)

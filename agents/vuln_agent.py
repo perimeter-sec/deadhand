@@ -1210,6 +1210,8 @@ class VulnAssessmentSuperAgent:
         for hk, hv in list((self.role_a_headers or {}).items())[:2]:
             df_cmd.extend(["-H", f"{hk}: {hv}"])
         log_fn(f"[SPECTRE-Web -> Dalfox Discovery] {len(df_urls)} ta parametrli URL ustida read-only refleksiya va DOM sink tahlili...")
+        if self._is_aborted(project_id):
+            return
         df_proc = None
         df_out = ""
         try:
@@ -1222,20 +1224,37 @@ class VulnAssessmentSuperAgent:
                 env=env,
                 start_new_session=True,
             )
+            if project_id:
+                with self._proc_lock:
+                    self.active_procs.setdefault(project_id, []).append(df_proc)
             df_out, _ = df_proc.communicate(input="\n".join(df_urls) + "\n", timeout=28)
-        except subprocess.TimeoutExpired:
-            if df_proc is not None and df_proc.poll() is None:
-                try:
-                    os.killpg(os.getpgid(df_proc.pid), signal.SIGKILL)
-                    df_proc.wait(timeout=1.5)
-                except Exception:
-                    pass
         except Exception:
-            if df_proc is not None and df_proc.poll() is None:
-                try:
-                    os.killpg(os.getpgid(df_proc.pid), signal.SIGKILL)
-                except Exception:
-                    pass
+            pass
+        finally:
+            if df_proc is not None:
+                if project_id:
+                    with self._proc_lock:
+                        plist = self.active_procs.get(project_id)
+                        if plist and df_proc in plist:
+                            plist.remove(df_proc)
+                if df_proc.poll() is None:
+                    try:
+                        os.killpg(os.getpgid(df_proc.pid), signal.SIGKILL)
+                    except Exception:
+                        try:
+                            df_proc.kill()
+                        except Exception:
+                            pass
+                    try:
+                        df_proc.wait(timeout=1.5)
+                    except Exception:
+                        pass
+                for stream_s in (df_proc.stdin, df_proc.stdout):
+                    if stream_s is not None:
+                        try:
+                            stream_s.close()
+                        except Exception:
+                            pass
         raw_df = (df_out or "").strip()
         rows_df: list[dict] = []
         if raw_df.startswith("["):

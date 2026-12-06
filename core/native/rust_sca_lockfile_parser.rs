@@ -607,51 +607,252 @@ fn collect_npm_lock_deps_tree(
     }
 }
 
+fn skip_json_ws_bytes(b: &[u8], mut i: usize) -> usize {
+    while i < b.len() && b[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+fn record_npm_pkg_lock_entry(
+    src_file: &str,
+    p_key: &str,
+    meta: &JsonVal,
+    direct_names: &mut HashSet<String>,
+    st: &mut ParseState,
+) {
+    if p_key.is_empty() {
+        for k_sec in ["dependencies", "devDependencies"] {
+            if let Some(d_obj) = meta.get(k_sec).and_then(|v| v.as_obj()) {
+                for (dn, _) in d_obj {
+                    direct_names.insert(dn.to_ascii_lowercase());
+                }
+            }
+        }
+        return;
+    }
+    let pkg_nm = p_key
+        .rsplit_once("node_modules/")
+        .map(|(_, n)| n)
+        .unwrap_or(p_key)
+        .trim();
+    if pkg_nm.is_empty() {
+        return;
+    }
+    let is_top_nm = p_key
+        .strip_prefix("node_modules/")
+        .map(|rest| !rest.contains("node_modules/"))
+        .unwrap_or(false);
+    let is_dir = if !direct_names.is_empty() {
+        direct_names.contains(&pkg_nm.to_ascii_lowercase())
+    } else {
+        is_top_nm
+    };
+    if let Some(ver_s) = meta.get("version").and_then(|v| v.as_str()) {
+        if let Some(ver) = extract_clean_ver(ver_s) {
+            st.add_dep(src_file, "npm", pkg_nm, &ver, is_dir);
+        }
+    }
+    if let Some(res_u) = meta.get("resolved").and_then(|v| v.as_str()) {
+        if res_u.trim().to_ascii_lowercase().starts_with("http://") {
+            st.add_registry(src_file, "resolved-tarball", res_u, true, false);
+        }
+    }
+}
+
+fn stream_npm_packages_prefix(src_file: &str, b: &[u8], open_brace: usize, st: &mut ParseState) {
+    if b.get(open_brace) != Some(&b'{') {
+        return;
+    }
+    let mut direct_names: HashSet<String> = HashSet::new();
+    let mut i = skip_json_ws_bytes(b, open_brace + 1);
+    while i < b.len() && b[i] == b'"' {
+        let Some((JsonVal::Str(p_key), ni)) = parse_j_val(b, i, 1) else {
+            break;
+        };
+        let colon_i = skip_json_ws_bytes(b, ni);
+        if b.get(colon_i) != Some(&b':') {
+            break;
+        }
+        let val_i = skip_json_ws_bytes(b, colon_i + 1);
+        if let Some((meta, after_v)) = parse_j_val(b, val_i, 2) {
+            record_npm_pkg_lock_entry(src_file, &p_key, &meta, &mut direct_names, st);
+            let next_i = skip_json_ws_bytes(b, after_v);
+            if b.get(next_i) == Some(&b',') {
+                i = skip_json_ws_bytes(b, next_i + 1);
+                continue;
+            }
+            break;
+        } else if b.get(val_i) == Some(&b'{') && !p_key.is_empty() {
+            let mut inner_obj = Vec::new();
+            let mut fk_i = skip_json_ws_bytes(b, val_i + 1);
+            while fk_i < b.len() && b[fk_i] == b'"' {
+                let Some((JsonVal::Str(fk), fni)) = parse_j_val(b, fk_i, 2) else {
+                    break;
+                };
+                let fcol = skip_json_ws_bytes(b, fni);
+                if b.get(fcol) != Some(&b':') {
+                    break;
+                }
+                let fval_i = skip_json_ws_bytes(b, fcol + 1);
+                let Some((fv, fafter)) = parse_j_val(b, fval_i, 3) else {
+                    break;
+                };
+                inner_obj.push((fk, fv));
+                let fnxt = skip_json_ws_bytes(b, fafter);
+                if b.get(fnxt) == Some(&b',') {
+                    fk_i = skip_json_ws_bytes(b, fnxt + 1);
+                } else {
+                    break;
+                }
+            }
+            if !inner_obj.is_empty() {
+                let partial_meta = JsonVal::Obj(inner_obj);
+                record_npm_pkg_lock_entry(src_file, &p_key, &partial_meta, &mut direct_names, st);
+            }
+            break;
+        } else {
+            break;
+        }
+    }
+}
+
+fn stream_npm_v1_deps_prefix(
+    src_file: &str,
+    b: &[u8],
+    open_brace: usize,
+    depth: usize,
+    st: &mut ParseState,
+) {
+    if depth > 16 || b.get(open_brace) != Some(&b'{') {
+        return;
+    }
+    let mut i = skip_json_ws_bytes(b, open_brace + 1);
+    while i < b.len() && b[i] == b'"' {
+        let Some((JsonVal::Str(pkg_nm), ni)) = parse_j_val(b, i, 1) else {
+            break;
+        };
+        let colon_i = skip_json_ws_bytes(b, ni);
+        if b.get(colon_i) != Some(&b':') {
+            break;
+        }
+        let val_i = skip_json_ws_bytes(b, colon_i + 1);
+        if let Some((meta, after_v)) = parse_j_val(b, val_i, 2) {
+            if !pkg_nm.is_empty() {
+                if let Some(ver_s) = meta.get("version").and_then(|v| v.as_str()) {
+                    if let Some(ver) = extract_clean_ver(ver_s) {
+                        st.add_dep(src_file, "npm", &pkg_nm, &ver, depth == 0);
+                    }
+                }
+                if let Some(sub_deps) = meta.get("dependencies").and_then(|v| v.as_obj()) {
+                    collect_npm_lock_deps_tree(src_file, sub_deps, depth + 1, st);
+                }
+            }
+            let next_i = skip_json_ws_bytes(b, after_v);
+            if b.get(next_i) == Some(&b',') {
+                i = skip_json_ws_bytes(b, next_i + 1);
+                continue;
+            }
+            break;
+        } else if b.get(val_i) == Some(&b'{') && !pkg_nm.is_empty() {
+            let mut fk_i = skip_json_ws_bytes(b, val_i + 1);
+            while fk_i < b.len() && b[fk_i] == b'"' {
+                let Some((JsonVal::Str(fk), fni)) = parse_j_val(b, fk_i, 2) else {
+                    break;
+                };
+                let fcol = skip_json_ws_bytes(b, fni);
+                if b.get(fcol) != Some(&b':') {
+                    break;
+                }
+                let fval_i = skip_json_ws_bytes(b, fcol + 1);
+                if fk == "dependencies" && b.get(fval_i) == Some(&b'{') {
+                    stream_npm_v1_deps_prefix(src_file, b, fval_i, depth + 1, st);
+                    break;
+                }
+                let Some((fv, fafter)) = parse_j_val(b, fval_i, 3) else {
+                    break;
+                };
+                if fk == "version" {
+                    if let Some(ver_s) = fv.as_str() {
+                        if let Some(ver) = extract_clean_ver(ver_s) {
+                            st.add_dep(src_file, "npm", &pkg_nm, &ver, depth == 0);
+                        }
+                    }
+                }
+                let fnxt = skip_json_ws_bytes(b, fafter);
+                if b.get(fnxt) == Some(&b',') {
+                    fk_i = skip_json_ws_bytes(b, fnxt + 1);
+                } else {
+                    break;
+                }
+            }
+            break;
+        } else {
+            break;
+        }
+    }
+}
+
+fn parse_package_lock_truncated(src_file: &str, b: &[u8], st: &mut ParseState) {
+    let i0 = skip_json_ws_bytes(b, 0);
+    if b.get(i0) != Some(&b'{') {
+        return;
+    }
+    let mut i = skip_json_ws_bytes(b, i0 + 1);
+    while i < b.len() && b[i] == b'"' {
+        let Some((JsonVal::Str(top_k), ni)) = parse_j_val(b, i, 1) else {
+            break;
+        };
+        let colon_i = skip_json_ws_bytes(b, ni);
+        if b.get(colon_i) != Some(&b':') {
+            break;
+        }
+        let val_i = skip_json_ws_bytes(b, colon_i + 1);
+        if top_k == "packages" && b.get(val_i) == Some(&b'{') {
+            if let Some((JsonVal::Obj(pkgs), after_v)) = parse_j_val(b, val_i, 1) {
+                let mut direct_names: HashSet<String> = HashSet::new();
+                for (p_key, meta) in &pkgs {
+                    record_npm_pkg_lock_entry(src_file, p_key, meta, &mut direct_names, st);
+                }
+                let next_i = skip_json_ws_bytes(b, after_v);
+                if b.get(next_i) == Some(&b',') {
+                    i = skip_json_ws_bytes(b, next_i + 1);
+                    continue;
+                }
+                break;
+            }
+            stream_npm_packages_prefix(src_file, b, val_i, st);
+            return;
+        }
+        if top_k == "dependencies" && b.get(val_i) == Some(&b'{') {
+            stream_npm_v1_deps_prefix(src_file, b, val_i, 0, st);
+            return;
+        }
+        let Some((_, after_v)) = parse_j_val(b, val_i, 1) else {
+            break;
+        };
+        let next_i = skip_json_ws_bytes(b, after_v);
+        if b.get(next_i) == Some(&b',') {
+            i = skip_json_ws_bytes(b, next_i + 1);
+        } else {
+            break;
+        }
+    }
+}
+
 fn parse_package_lock_json(src_file: &str, content: &str, st: &mut ParseState) {
     let Some((ast, _)) = parse_j_val(content.as_bytes(), 0, 0) else {
+        parse_package_lock_truncated(src_file, content.as_bytes(), st);
         return;
     };
     let mut direct_names: HashSet<String> = HashSet::new();
     if let Some(pkgs) = ast.get("packages").and_then(|v| v.as_obj()) {
         if let Some((_, root_meta)) = pkgs.iter().find(|(k, _)| k.is_empty()) {
-            for k_sec in ["dependencies", "devDependencies"] {
-                if let Some(d_obj) = root_meta.get(k_sec).and_then(|v| v.as_obj()) {
-                    for (dn, _) in d_obj {
-                        direct_names.insert(dn.to_ascii_lowercase());
-                    }
-                }
-            }
+            record_npm_pkg_lock_entry(src_file, "", root_meta, &mut direct_names, st);
         }
         for (p_key, meta) in pkgs {
-            if p_key.is_empty() {
-                continue;
-            }
-            let pkg_nm = p_key
-                .rsplit_once("node_modules/")
-                .map(|(_, n)| n)
-                .unwrap_or(p_key.as_str())
-                .trim();
-            if pkg_nm.is_empty() {
-                continue;
-            }
-            let is_top_nm = p_key
-                .strip_prefix("node_modules/")
-                .map(|rest| !rest.contains("node_modules/"))
-                .unwrap_or(false);
-            let is_dir = if !direct_names.is_empty() {
-                direct_names.contains(&pkg_nm.to_ascii_lowercase())
-            } else {
-                is_top_nm
-            };
-            if let Some(ver_s) = meta.get("version").and_then(|v| v.as_str()) {
-                if let Some(ver) = extract_clean_ver(ver_s) {
-                    st.add_dep(src_file, "npm", pkg_nm, &ver, is_dir);
-                }
-            }
-            if let Some(res_u) = meta.get("resolved").and_then(|v| v.as_str()) {
-                if res_u.trim().to_ascii_lowercase().starts_with("http://") {
-                    st.add_registry(src_file, "resolved-tarball", res_u, true, false);
-                }
+            if !p_key.is_empty() {
+                record_npm_pkg_lock_entry(src_file, p_key, meta, &mut direct_names, st);
             }
         }
     }
@@ -828,24 +1029,88 @@ fn parse_pnpm_lock_yaml(src_file: &str, content: &str, st: &mut ParseState) {
     }
 }
 
+fn record_composer_lock_item(src_file: &str, item: &JsonVal, is_dir: bool, st: &mut ParseState) {
+    let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
+        return;
+    };
+    if name == "php" || name.starts_with("ext-") {
+        return;
+    }
+    if let Some(ver_s) = item.get("version").and_then(|v| v.as_str()) {
+        if let Some(ver) = extract_clean_ver(ver_s) {
+            st.add_dep(src_file, "Packagist", name, &ver, is_dir);
+        }
+    }
+}
+
+fn parse_composer_lock_truncated(src_file: &str, b: &[u8], st: &mut ParseState) {
+    let i0 = skip_json_ws_bytes(b, 0);
+    if b.get(i0) != Some(&b'{') {
+        return;
+    }
+    let mut i = skip_json_ws_bytes(b, i0 + 1);
+    while i < b.len() && b[i] == b'"' {
+        let Some((JsonVal::Str(top_k), ni)) = parse_j_val(b, i, 1) else {
+            break;
+        };
+        let colon_i = skip_json_ws_bytes(b, ni);
+        if b.get(colon_i) != Some(&b':') {
+            break;
+        }
+        let val_i = skip_json_ws_bytes(b, colon_i + 1);
+        if (top_k == "packages" || top_k == "packages-dev") && b.get(val_i) == Some(&b'[') {
+            let is_dir = top_k == "packages";
+            let mut el_i = skip_json_ws_bytes(b, val_i + 1);
+            let mut arr_closed_after: Option<usize> = None;
+            if b.get(el_i) == Some(&b']') {
+                arr_closed_after = Some(el_i + 1);
+            } else {
+                while el_i < b.len() {
+                    let Some((item, after_el)) = parse_j_val(b, el_i, 2) else {
+                        return;
+                    };
+                    record_composer_lock_item(src_file, &item, is_dir, st);
+                    let nxt = skip_json_ws_bytes(b, after_el);
+                    if b.get(nxt) == Some(&b',') {
+                        el_i = skip_json_ws_bytes(b, nxt + 1);
+                    } else if b.get(nxt) == Some(&b']') {
+                        arr_closed_after = Some(nxt + 1);
+                        break;
+                    } else {
+                        return;
+                    }
+                }
+            }
+            if let Some(after_arr) = arr_closed_after {
+                let next_top = skip_json_ws_bytes(b, after_arr);
+                if b.get(next_top) == Some(&b',') {
+                    i = skip_json_ws_bytes(b, next_top + 1);
+                    continue;
+                }
+            }
+            return;
+        }
+        let Some((_, after_v)) = parse_j_val(b, val_i, 1) else {
+            break;
+        };
+        let next_i = skip_json_ws_bytes(b, after_v);
+        if b.get(next_i) == Some(&b',') {
+            i = skip_json_ws_bytes(b, next_i + 1);
+        } else {
+            break;
+        }
+    }
+}
+
 fn parse_composer_lock(src_file: &str, content: &str, st: &mut ParseState) {
     let Some((ast, _)) = parse_j_val(content.as_bytes(), 0, 0) else {
+        parse_composer_lock_truncated(src_file, content.as_bytes(), st);
         return;
     };
     for (sec_key, is_dir) in [("packages", true), ("packages-dev", false)] {
         if let Some(arr) = ast.get(sec_key).and_then(|v| v.as_arr()) {
             for item in arr {
-                let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
-                    continue;
-                };
-                if name == "php" || name.starts_with("ext-") {
-                    continue;
-                }
-                if let Some(ver_s) = item.get("version").and_then(|v| v.as_str()) {
-                    if let Some(ver) = extract_clean_ver(ver_s) {
-                        st.add_dep(src_file, "Packagist", name, &ver, is_dir);
-                    }
-                }
+                record_composer_lock_item(src_file, item, is_dir, st);
             }
         }
     }
@@ -1621,39 +1886,102 @@ fn parse_pom_properties(clean_xml: &str) -> HashMap<String, String> {
             }
         }
     }
-    let header_only = strip_xml_section_ci(&strip_xml_section_ci(clean_xml, "parent"), "dependencies");
-    let header_no_dm = strip_xml_section_ci(&header_only, "dependencymanagement");
-    if let Some(proj_ver) = extract_first_xml_val_ci(&header_no_dm, "version") {
-        if !proj_ver.is_empty() && !proj_ver.contains('<') {
-            props.entry("project.version".to_string()).or_insert_with(|| proj_ver.clone());
-            props.entry("pom.version".to_string()).or_insert(proj_ver);
+    let mut parent_group = String::new();
+    let mut parent_ver = String::new();
+    for par_blk in extract_xml_tag_blocks_ci(clean_xml, "parent") {
+        if parent_group.is_empty() {
+            if let Some(pg) = extract_first_xml_val_ci(par_blk, "groupid") {
+                if !pg.is_empty() && !pg.contains('<') {
+                    parent_group = pg;
+                }
+            }
         }
+        if parent_ver.is_empty() {
+            if let Some(pv) = extract_first_xml_val_ci(par_blk, "version") {
+                if !pv.is_empty() && !pv.contains('<') {
+                    parent_ver = pv;
+                }
+            }
+        }
+    }
+    if !parent_group.is_empty() {
+        props.entry("project.parent.groupId".to_string()).or_insert_with(|| parent_group.clone());
+        props.entry("pom.parent.groupId".to_string()).or_insert_with(|| parent_group.clone());
+        props.entry("parent.groupId".to_string()).or_insert_with(|| parent_group.clone());
+    }
+    if !parent_ver.is_empty() {
+        props.entry("project.parent.version".to_string()).or_insert_with(|| parent_ver.clone());
+        props.entry("pom.parent.version".to_string()).or_insert_with(|| parent_ver.clone());
+        props.entry("parent.version".to_string()).or_insert_with(|| parent_ver.clone());
+    }
+
+    let mut header_clean = clean_xml.to_string();
+    for sec in [
+        "parent",
+        "dependencies",
+        "dependencymanagement",
+        "build",
+        "profiles",
+        "reporting",
+        "repositories",
+        "pluginrepositories",
+    ] {
+        header_clean = strip_xml_section_ci(&header_clean, sec);
+    }
+    let eff_group = extract_first_xml_val_ci(&header_clean, "groupid")
+        .filter(|s| !s.is_empty() && !s.contains('<'))
+        .unwrap_or(parent_group);
+    if !eff_group.is_empty() {
+        props.entry("project.groupId".to_string()).or_insert_with(|| eff_group.clone());
+        props.entry("pom.groupId".to_string()).or_insert(eff_group);
+    }
+    if let Some(proj_art) = extract_first_xml_val_ci(&header_clean, "artifactid") {
+        if !proj_art.is_empty() && !proj_art.contains('<') {
+            props.entry("project.artifactId".to_string()).or_insert_with(|| proj_art.clone());
+            props.entry("pom.artifactId".to_string()).or_insert(proj_art);
+        }
+    }
+    let eff_ver = extract_first_xml_val_ci(&header_clean, "version")
+        .filter(|s| !s.is_empty() && !s.contains('<'))
+        .unwrap_or(parent_ver);
+    if !eff_ver.is_empty() {
+        props.entry("project.version".to_string()).or_insert_with(|| eff_ver.clone());
+        props.entry("pom.version".to_string()).or_insert(eff_ver);
     }
     props
 }
 
 fn resolve_dollar_props(raw: &str, props: &HashMap<String, String>) -> String {
     let mut cur = raw.trim().to_string();
-    for _ in 0..4 {
-        let Some(s_pos) = cur.find("${") else {
-            break;
-        };
-        let Some(after_s) = cur.get(s_pos + 2..) else {
-            break;
-        };
-        let Some(e_rel) = after_s.find('}') else {
-            break;
-        };
-        let key = after_s.get(..e_rel).unwrap_or("").trim();
-        let Some(rep_val) = props.get(key) else {
-            break;
-        };
-        if rep_val.contains(&format!("${{{}}}", key)) {
+    for _ in 0..8 {
+        let mut changed = false;
+        let mut search_from = 0usize;
+        while let Some(rel_s) = cur.get(search_from..).and_then(|s| s.find("${")) {
+            let s_pos = search_from + rel_s;
+            let Some(after_s) = cur.get(s_pos + 2..) else {
+                break;
+            };
+            let Some(e_rel) = after_s.find('}') else {
+                break;
+            };
+            let token_end = s_pos + 2 + e_rel + 1;
+            let key = after_s.get(..e_rel).unwrap_or("").trim();
+            if let Some(rep_val) = props.get(key) {
+                if !rep_val.contains(&format!("${{{}}}", key)) {
+                    let prefix = cur.get(..s_pos).unwrap_or("");
+                    let suffix = cur.get(token_end..).unwrap_or("");
+                    let next_from = prefix.len() + rep_val.len();
+                    cur = format!("{}{}{}", prefix, rep_val, suffix);
+                    search_from = next_from;
+                    changed = true;
+                    continue;
+                }
+            }
+            search_from = token_end;
+        }
+        if !changed || !cur.contains("${") {
             break;
         }
-        let prefix = cur.get(..s_pos).unwrap_or("");
-        let suffix = after_s.get(e_rel + 1..).unwrap_or("");
-        cur = format!("{}{}{}", prefix, rep_val, suffix);
     }
     cur
 }
@@ -1772,21 +2100,47 @@ fn strip_slash_comments(src: &str) -> String {
 
 fn resolve_gradle_vars(raw: &str, vars: &HashMap<String, String>) -> String {
     let mut cur = resolve_dollar_props(raw, vars);
-    if let Some(d_pos) = cur.find('$') {
-        if let Some(after_d) = cur.get(d_pos + 1..) {
-            if !after_d.starts_with('{') {
-                let id_len = after_d
-                    .bytes()
-                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                    .count();
-                if let Some(var_nm) = after_d.get(..id_len) {
-                    if let Some(val) = vars.get(var_nm) {
+    for _ in 0..8 {
+        let mut changed = false;
+        let mut search_from = 0usize;
+        while let Some(rel_d) = cur.get(search_from..).and_then(|s| s.find('$')) {
+            let d_pos = search_from + rel_d;
+            let Some(after_d) = cur.get(d_pos + 1..) else {
+                break;
+            };
+            if after_d.starts_with('{') {
+                search_from = d_pos + 2;
+                continue;
+            }
+            let id_len = after_d
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            if id_len == 0 {
+                search_from = d_pos + 1;
+                continue;
+            }
+            let token_end = d_pos + 1 + id_len;
+            if let Some(var_nm) = after_d.get(..id_len) {
+                if let Some(val) = vars.get(var_nm) {
+                    if !val.contains(&format!("${}", var_nm)) {
                         let pfx = cur.get(..d_pos).unwrap_or("");
-                        let sfx = after_d.get(id_len..).unwrap_or("");
+                        let sfx = cur.get(token_end..).unwrap_or("");
+                        let next_from = pfx.len() + val.len();
                         cur = format!("{}{}{}", pfx, val, sfx);
+                        search_from = next_from;
+                        changed = true;
+                        continue;
                     }
                 }
             }
+            search_from = token_end;
+        }
+        if !changed || !cur.contains('$') {
+            break;
+        }
+        if cur.contains("${") {
+            cur = resolve_dollar_props(&cur, vars);
         }
     }
     cur

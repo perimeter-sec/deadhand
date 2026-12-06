@@ -891,6 +891,9 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
 
     safe_apex = shlex.quote(apex_domain)
     proxy_u = _get_session_proxy_url(agent)
+    if proxy_u and not _verify_proxy_fail_closed(proxy_u):
+        log_fn(f"  [PROXY-FAIL-CLOSED] {apex_domain}: sozlangan proksi ({proxy_u}) mavjud emas — CLI subdomen kashfiyot to'xtatildi.")
+        return
     tmp_dir_obj = tempfile.TemporaryDirectory(prefix=f"spectre_sub_{project_id}_")
     tmp_root = tmp_dir_obj.name
     log_fn("[SPECTRE Parallel Subdomain Engine] 6 ta subdomen vositasi (Subfinder, Sublist3r, Amass, Assetfinder, Cero, Findomain) parallel ishga tushirilmoqda...")
@@ -1333,19 +1336,48 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
                 env_mc["PATH"] = ":".join(extra_p) + ":" + env_mc.get("PATH", "")
             log_fn(f"[CMD] $ {shlex.quote(mc_bin)} -silent -aggregate")
             cidrs: list[str] = []
+            mc_proc = None
             try:
-                mc_proc = subprocess.run(
+                import signal as _sig_mc
+                mc_proc = subprocess.Popen(
                     [mc_bin, "-silent", "-aggregate"],
-                    input=cidr_stdin,
-                    capture_output=True,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
                     text=True,
-                    timeout=10,
                     env=env_mc,
                     start_new_session=True,
                 )
-                cidrs = sorted({ln.strip() for ln in (mc_proc.stdout or "").splitlines() if "/" in ln.strip()})
+                mc_lock = getattr(agent, "_proc_lock", None)
+                mc_map = getattr(agent, "active_procs", None)
+                if project_id and mc_lock is not None and isinstance(mc_map, dict):
+                    with mc_lock:
+                        mc_map.setdefault(project_id, []).append(mc_proc)
+                mc_out, _ = mc_proc.communicate(input=cidr_stdin, timeout=10)
+                cidrs = sorted({ln.strip() for ln in (mc_out or "").splitlines() if "/" in ln.strip()})
             except Exception:
                 cidrs = []
+            finally:
+                if mc_proc is not None:
+                    mc_lock = getattr(agent, "_proc_lock", None)
+                    mc_map = getattr(agent, "active_procs", None)
+                    if project_id and mc_lock is not None and isinstance(mc_map, dict):
+                        with mc_lock:
+                            plist = mc_map.get(project_id)
+                            if plist and mc_proc in plist:
+                                plist.remove(mc_proc)
+                    if mc_proc.poll() is None:
+                        try:
+                            _os_mc.killpg(_os_mc.getpgid(mc_proc.pid), _sig_mc.SIGKILL)
+                        except Exception:
+                            try:
+                                mc_proc.kill()
+                            except Exception:
+                                pass
+                        try:
+                            mc_proc.wait(timeout=1.5)
+                        except Exception:
+                            pass
             if not cidrs:
                 cidrs = _offline_aggregate_cidrs(all_ips)
             if cidrs:
@@ -1490,10 +1522,17 @@ def run_deep_web_and_fuzz_tools(
             log_fn(f"[Tool 4.2 -> WhatWeb Deep -a 3] {url} texnologik steki va plaginlari JSON formatda chuqur tahlil qilinmoqda...")
             ww_cmd = ["whatweb", "--color=never", "-a", "3", f"--log-json={ww_json_file}"]
             if proxy_u:
+                from core.scope_guard import ScopeGuard
                 p_ww = urllib.parse.urlparse(proxy_u)
                 ww_p = p_ww.port or (443 if (p_ww.scheme or "").lower() == "https" else 80)
-                if p_ww.hostname and ww_p:
-                    ww_cmd.extend(["--proxy", f"{p_ww.hostname}:{ww_p}"])
+                if not p_ww.hostname or not ww_p:
+                    return
+                ww_host = ScopeGuard.format_url_host(p_ww.hostname)
+                ww_cmd.extend(["--proxy", f"{ww_host}:{ww_p}"])
+                if p_ww.username:
+                    ww_u = urllib.parse.unquote(p_ww.username)
+                    ww_pw = urllib.parse.unquote(p_ww.password or "")
+                    ww_cmd.extend(["--proxy-user", f"{ww_u}:{ww_pw}"])
             ww_cmd.extend(["--", url])
             ww_out = agent._run_cli(ww_cmd, log_fn, timeout=25, project_id=project_id)
             ww_techs = []
@@ -1576,6 +1615,8 @@ def run_deep_web_and_fuzz_tools(
                             js_list.append(u)
 
     def _task_subjs():
+        if proxy_u:
+            return
         if "subjs" in active_ids and agent._find_binary("subjs") and is_high_val:
             sj_out = agent._run_cli(f"echo {safe_url} | subjs", log_fn, timeout=14, project_id=project_id)
             for sj_u in sj_out.splitlines()[:50]:
@@ -1809,12 +1850,18 @@ def run_deep_web_and_fuzz_tools(
             "-t", "12", "--req-delay", "4", "--conn-delay", "4", "-f", f"{wf_json},json", "-s",
         ]
         if proxy_u:
+            if proxy_u.lower().startswith("socks5h://"):
+                return
+            from core.scope_guard import ScopeGuard
             p_wf = urllib.parse.urlparse(proxy_u)
+            if p_wf.username:
+                return
             wf_port = p_wf.port or (1080 if (p_wf.scheme or "").lower().startswith("socks") else (443 if (p_wf.scheme or "").lower() == "https" else 80))
             if not p_wf.hostname or not wf_port:
                 return
             wf_pt = "SOCKS5" if (p_wf.scheme or "").lower().startswith("socks") else "HTTP"
-            wf_cmd.extend(["-p", f"{p_wf.hostname}:{wf_port}:{wf_pt}"])
+            wf_host = ScopeGuard.format_url_host(p_wf.hostname)
+            wf_cmd.extend(["-p", f"{wf_host}:{wf_port}:{wf_pt}"])
         wf_cmd.append(f"{url.rstrip('/')}/FUZZ")
         log_fn(f"[Tool 6.4 -> Wfuzz Discovery] {url.rstrip('/')}/FUZZ yo'llari tekshirilmoqda...")
         wf_out = agent._run_cli(wf_cmd, log_fn, timeout=24, project_id=project_id)
@@ -1894,10 +1941,13 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
 
     bundle = agent.db.get_project_bundle(project_id)
     proxy_u = _get_session_proxy_url(agent)
+    proxy_ok = (not proxy_u) or _verify_proxy_fail_closed(proxy_u)
+    if proxy_u and not proxy_ok:
+        log_fn(f"  [PROXY-FAIL-CLOSED] {apex_domain}: sozlangan proksi ({proxy_u}) mavjud emas — tarmoq OSINT/Cloud CLI vositalari o'tkazib yuborildi.")
     from core.models import resolve_writable_runtime_dir
 
     # 9.1 S3Scanner Cloud Bucket Auditor
-    if "s3scanner" in active_ids and agent._find_binary("s3scanner") and not (proxy_u and proxy_u.lower().startswith("socks")):
+    if proxy_ok and "s3scanner" in active_ids and agent._find_binary("s3scanner") and not (proxy_u and proxy_u.lower().startswith("socks")):
         base_w = apex_domain.split(".")[0]
         rt_s3 = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent)
         s3_tmp = str(rt_s3 / "workspaces" / "tmp" / f"s3_{project_id}_{os.getpid()}")
@@ -1990,10 +2040,12 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
         return "***"
 
     for scan_dir in scan_dirs:
+        if getattr(agent, "_is_aborted", lambda _: False)(project_id):
+            break
         safe_dir = shlex.quote(scan_dir)
         is_js_cache_scan = "spectre_js_cache" in scan_dir or "sourcemaps" in scan_dir
         if "trufflehog" in active_ids and agent._find_binary("trufflehog"):
-            th_out = agent._run_cli(f"trufflehog filesystem {safe_dir} --no-update --json", log_fn, timeout=25, project_id=project_id)
+            th_out = agent._run_cli(f"trufflehog filesystem {safe_dir} --no-verification --no-update --json", log_fn, timeout=25, project_id=project_id)
             for tl in th_out.splitlines():
                 if tl.strip().startswith("{"):
                     try:
@@ -2024,12 +2076,12 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                         th_grouped.setdefault((det, is_verified_th), []).append((th_asset, raw_red))
                     except Exception:
                         pass
-        if "gitleaks" in active_ids and agent._find_binary("gitleaks"):
+        if "gitleaks" in active_ids and agent._find_binary("gitleaks") and not getattr(agent, "_is_aborted", lambda _: False)(project_id):
             gl_bin = agent._find_binary("gitleaks")
             gl_rows: list[dict] = []
             gl_proc = None
+            import signal as _sig_gl
             try:
-                import signal as _sig_gl
                 gl_proc = subprocess.Popen(
                     [gl_bin, "detect", "--no-git", "--no-banner", "-f", "json", "-r", "-", "-s", scan_dir],
                     stdin=subprocess.DEVNULL,
@@ -2038,29 +2090,44 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                     text=True,
                     start_new_session=True,
                 )
+                gl_lock = getattr(agent, "_proc_lock", None)
+                gl_map = getattr(agent, "active_procs", None)
+                if project_id and gl_lock is not None and isinstance(gl_map, dict):
+                    with gl_lock:
+                        gl_map.setdefault(project_id, []).append(gl_proc)
                 gl_out_s, _ = gl_proc.communicate(timeout=25)
                 raw_gl_out = (gl_out_s or "").strip()
                 if raw_gl_out.startswith("["):
                     gl_rows = json.loads(raw_gl_out) or []
-            except subprocess.TimeoutExpired:
-                if gl_proc is not None:
-                    try:
-                        os.killpg(os.getpgid(gl_proc.pid), _sig_gl.SIGKILL)
-                    except Exception:
-                        pass
-                    try:
-                        gl_proc.kill()
-                        gl_proc.wait(timeout=1.5)
-                    except Exception:
-                        pass
-                gl_rows = []
             except Exception:
-                if gl_proc is not None:
-                    try:
-                        os.killpg(os.getpgid(gl_proc.pid), _sig_gl.SIGKILL)
-                    except Exception:
-                        pass
                 gl_rows = []
+            finally:
+                if gl_proc is not None:
+                    gl_lock = getattr(agent, "_proc_lock", None)
+                    gl_map = getattr(agent, "active_procs", None)
+                    if project_id and gl_lock is not None and isinstance(gl_map, dict):
+                        with gl_lock:
+                            plist = gl_map.get(project_id)
+                            if plist and gl_proc in plist:
+                                plist.remove(gl_proc)
+                    if gl_proc.poll() is None:
+                        try:
+                            os.killpg(os.getpgid(gl_proc.pid), _sig_gl.SIGKILL)
+                        except Exception:
+                            try:
+                                gl_proc.kill()
+                            except Exception:
+                                pass
+                        try:
+                            gl_proc.wait(timeout=1.5)
+                        except Exception:
+                            pass
+                    for gl_st in (gl_proc.stdout, gl_proc.stderr):
+                        if gl_st is not None:
+                            try:
+                                gl_st.close()
+                            except Exception:
+                                pass
             if gl_rows:
                 try:
                     pub_captcha_re = re.compile(r"^6L[A-Za-z0-9_-]{38}$|^0x4AAAA[A-Za-z0-9_-]{16,}$")
@@ -2146,7 +2213,7 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
         )
 
     # 12.1 Holehe Corporate Email OSINT Account Checker
-    if "holehe" in active_ids and agent._find_binary("holehe") and not (proxy_u and proxy_u.lower().startswith("socks")):
+    if proxy_ok and "holehe" in active_ids and agent._find_binary("holehe") and not (proxy_u and proxy_u.lower().startswith("socks")):
         for f in bundle.get("findings", []):
             if "Email" in f.get("title", ""):
                 emails = re.findall(r"[a-zA-Z0-9._%+-]+@" + re.escape(apex_domain), f.get("evidence", ""))
