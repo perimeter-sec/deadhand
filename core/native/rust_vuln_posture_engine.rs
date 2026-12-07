@@ -1,5 +1,5 @@
-// SPECTRE v10.0 Rust Native Vulnerability Posture, Port/Data-Store & JS Consolidator Engine (ABI v1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPECTRE Rust Native Vulnerability Posture, Port/Data-Store & JS Consolidator Engine (ABI v1000)
+// SPDX-License-Identifier: MIT
 
 use std::collections::{HashMap, HashSet};
 use crate::rust_js_sourcemap_extractor::is_vendor_js_asset;

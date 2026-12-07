@@ -1,4 +1,4 @@
-// SPECTRE v10.0 Native Go RFC 9112 HTTP/1.1 Framing & Reverse-Proxy Desync Auditor (ABI=1000)
+// SPECTRE Native Go RFC 9112 HTTP/1.1 Framing & Reverse-Proxy Desync Auditor (ABI=1000)
 // Strictly non-destructive RFC 9112 Section 6 framing hygiene verifier auditing HTTP response
 // wire headers and proxy configs (nginx/haproxy/envoy) for CL+TE ambiguity & h2c tunneling.
 package main

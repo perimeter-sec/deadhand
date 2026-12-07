@@ -1,5 +1,5 @@
 // SPECTRE Native Go 64-Port Verifier (Part 3: HTTP/HTTPS Cluster, DB & Registry Endpoints)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 package main
 
 import (

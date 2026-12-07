@@ -1,5 +1,5 @@
 // SPECTRE Native Go Stage 3 Concurrent HTTP/2 Prober & Stage 6 JS Fetcher (ABI=1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 package main
 
 import (

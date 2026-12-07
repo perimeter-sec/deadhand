@@ -1,5 +1,5 @@
 // SPECTRE C++17 Deterministic Thread Barrier & Statistical Latency Variance Kernel (ABI v1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 // Provides generation-safe POSIX/C++17 thread barrier synchronization,
 // robust Modified Z-Score latency variance verification, and state-drift scoring.
 

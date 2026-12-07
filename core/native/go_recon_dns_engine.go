@@ -1,4 +1,4 @@
-// SPECTRE v10.0 Native Go Standalone DNS, Wildcard, AXFR, X.509, Offline CDN/WAF CIDR & VirtualHost Engine (ABI=1000)
+// SPECTRE Native Go Standalone DNS, Wildcard, AXFR, X.509, Offline CDN/WAF CIDR & VirtualHost Engine (ABI=1000)
 // Operates 100% standalone with zero external CLI tools (no subfinder/dnsx/dig/openssl required).
 package main
 

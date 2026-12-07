@@ -1,5 +1,5 @@
 // SPECTRE Asset-Bound Multi-Hop Posture Graph Correlation & Chain Synthesizer (ABI v1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 // Memory-safe, zero-dependency Phase-3 correlation engine executing:
 //   1. In-process 7-Gate Refuting Triage & Distro Backport QoD Downgrade
 //   2. Parking/Shodan Cache Isolation & Canonical Asset-to-Host Resolution

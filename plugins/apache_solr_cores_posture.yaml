@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 id: YAML-NVT-008
 title: Unauthenticated Apache Solr Core Admin Status Exposure
 category: Database & Search Engine Exposure

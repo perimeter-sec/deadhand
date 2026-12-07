@@ -1,6 +1,6 @@
 // SPECTRE Stateful Modern SPA RPC Authorization Verifiers:
 // Next.js Server Actions (RSC Flight), tRPC v10/v11 Envelopes & gRPC-Web Wire Framing (ABI=1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 package main
 
 import (

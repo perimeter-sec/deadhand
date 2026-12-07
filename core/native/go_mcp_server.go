@@ -1,5 +1,5 @@
 // SPECTRE Native Go Read-Only Local JSON-RPC 2.0 MCP Server (`--mcp-server`)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 // 100% Local stdio transport, zero external API keys, zero network egress.
 package main
 

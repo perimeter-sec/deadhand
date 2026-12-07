@@ -1,5 +1,5 @@
 // SPECTRE Native Go AI/LLM Posture & CORS Header Diagnostics (ABI=1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 package main
 
 import (

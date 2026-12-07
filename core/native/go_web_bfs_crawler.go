@@ -1,5 +1,5 @@
-// SPECTRE v10.0 Standalone Go HTTP/2 Smart BFS Web, OpenAPI, GraphQL & Parameter Crawler (ABI=1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPECTRE Standalone Go HTTP/2 Smart BFS Web, OpenAPI, GraphQL & Parameter Crawler (ABI=1000)
+// SPDX-License-Identifier: MIT
 // Operates 100% standalone with zero external CLI tools (no katana/hakrawler/ffuf/arjun required).
 package main
 

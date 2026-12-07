@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 id: YAML-NVT-012
 title: Outdated GitLab Instance Verified via Stateful CSRF-Session Version Probe (CVE-2023-7028)
 category: Enterprise DevSecOps Posture

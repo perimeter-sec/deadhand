@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 id: YAML-NVT-014
 title: Outdated Harbor Container Registry Verified via Stateful SystemInfo SemVer Probe (CVE-2024-22278)
 category: Container Registry Posture

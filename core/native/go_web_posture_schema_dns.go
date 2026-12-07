@@ -1,5 +1,5 @@
 // SPECTRE Native Go Schema, GraphQL, Proxy Route & DNS Posture Checks (ABI=1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 package main
 
 import (

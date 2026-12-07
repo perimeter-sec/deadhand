@@ -1,5 +1,5 @@
 // SPECTRE Native Go Extended Web-Suite Posture & Asset Verification Checks (ABI=1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 package main
 
 import (

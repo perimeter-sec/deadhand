@@ -1,6 +1,6 @@
-// SPECTRE v10.0 Rust Import-Reachable VEX SCA, Mathematical Token Checksum/AWS-ID
+// SPECTRE Rust Import-Reachable VEX SCA, Mathematical Token Checksum/AWS-ID
 // & Greedy Minimum Hitting-Set Attack-Graph Chokepoint Engine (ABI v1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 
 use crate::rust_sast_lexer_engine::{strip_comments_for_lang, SourceLang};
 

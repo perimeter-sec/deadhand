@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 id: YAML-NVT-013
 title: Unpatched Grafana Telemetry Build Verified via Stateful Health SemVer Probe (CVE-2024-9264)
 category: Observability & SIEM Exposure

@@ -1191,18 +1191,6 @@ def generate_ai_tactical_analysis(db, project_id: int, selected_domain: str = ""
     summary_lines.append("")
     summary_lines.append(build_offline_host_playbook(selected_domain, ip, pnums, host_https, host_finds))
 
-    # Optional local Ollama summary if running on 127.0.0.1:11434
-    try:
-        r_tags = requests.get("http://127.0.0.1:11434/api/tags", timeout=1.5)
-        if r_tags.status_code == 200 and r_tags.json().get("models"):
-            model_name = r_tags.json()["models"][0]["name"]
-            prompt = f"O'zbek tilida qisqa pentest tahlili yoz: Host={selected_domain}, IP={ip}, Ports={list(pnums)}, Findings={[f['title'] for f in host_finds[:5]]}"
-            r_gen = requests.post("http://127.0.0.1:11434/api/generate", json={"model": model_name, "prompt": prompt, "stream": False}, timeout=12)
-            if r_gen.status_code == 200:
-                summary_lines.append(f"\n--- LOCAL OLLAMA ({model_name}) SUMMARY ---\n" + r_gen.json().get("response", ""))
-    except Exception:
-        pass
-
     return "\n".join(summary_lines)
 
 

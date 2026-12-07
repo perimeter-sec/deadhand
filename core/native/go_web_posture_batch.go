@@ -1,5 +1,5 @@
 // SPECTRE Native Go Clustered Web-Posture, CMS & AI/LLM Batch Engine (ABI=1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 package main
 
 import (

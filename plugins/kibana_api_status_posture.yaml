@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 id: YAML-NVT-009
 title: Unauthenticated Kibana System Diagnostics & Plugin Telemetry
 category: Observability & SIEM Exposure

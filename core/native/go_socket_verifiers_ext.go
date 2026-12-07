@@ -1,5 +1,5 @@
 // SPECTRE Native Go Port-Agnostic & 64-Port Verifier (Part 2: Binary DBs, Mail, LDAP, VNC, RPC & Brokers)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 package main
 
 import (

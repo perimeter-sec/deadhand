@@ -1,5 +1,5 @@
 // SPECTRE 6-Language 2-Pass Cross-File Inter-Procedural SAST & Taint Graph (ABI v1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 // Memory-safe, zero-dependency 2-pass call-graph taint analyzer across Python, JS/TS,
 // Go, Java, PHP, and C# supporting 3-hop Controller -> Service -> Repository taint
 // propagation, DI/import resolution, sanitizer helpers, and parameterized SQL suppression.

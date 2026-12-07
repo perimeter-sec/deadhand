@@ -993,7 +993,8 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
         return
     try:
         if INTEL_NVT_PACK_PATH.stat().st_size >= 100000:
-            head_s = INTEL_NVT_PACK_PATH.open("r", encoding="utf-8", errors="ignore").read(256)
+            with INTEL_NVT_PACK_PATH.open("r", encoding="utf-8", errors="ignore") as _fh:
+                head_s = _fh.read(256)
             if '"pack_schema": 3' in head_s and '"nvt_engine_v": 3' in head_s:
                 return
     except Exception:

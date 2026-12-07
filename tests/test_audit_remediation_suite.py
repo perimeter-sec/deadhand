@@ -1554,7 +1554,7 @@ def test_op195_vex_reachability_js_dto_bridge_and_cache_verifier() -> None:
         b_unimp = db_v.get_project_bundle(p_unimp)
         assert b_unimp["findings"][0]["confidence"] == "Manual-Review (QoD: 62% [VEX: code_not_in_execute_path])", b_unimp["findings"]
 
-    # 2 & 3) Upgrade 2 (JS AST DTO + X-Tenant-ID -> Go AuthZ) & Upgrade 3 (Isolated Unkeyed Cache Verifier + Law 21)
+    # 2 & 3) JS AST DTO + X-Tenant-ID -> Go AuthZ & Isolated Unkeyed Cache Verifier + Remediation Triad
     class _ThrSrv195(socketserver.ThreadingMixIn, http.server.HTTPServer):
         allow_reuse_address = True
         daemon_threads = True
@@ -2823,7 +2823,7 @@ def test_op198_stateful_token_refresh_and_modern_spa_rpc_authz() -> None:
         srv.shutdown()
         srv.server_close()
 
-    # 3) Law 21 Triad (Reproducer + Fix Patch + Compliance Crosswalk for CWE-862/863 & Modern RPC)
+    # 3) Remediation Triad (Reproducer + Fix Patch + Compliance Crosswalk for CWE-862/863 & Modern RPC)
     for cwe_chk in ("CWE-862", "CWE-863"):
         ctrl = map_finding_compliance_controls({"cwe": cwe_chk, "category": "Missing Authorization"})
         assert "PR.AA-05" in ctrl["nist_csf_2"] and "T1078" in ctrl["mitre_attack_v15"], ctrl
@@ -2837,7 +2837,7 @@ def test_op198_stateful_token_refresh_and_modern_spa_rpc_authz() -> None:
 
 
 def test_op195_6_live_telemetry_eight_remediations() -> None:
-    """OP-195.6 Test 32: End-to-end verification of all 8 real-target live EASM telemetry remediations."""
+    """End-to-end verification of live EASM telemetry precision, secret entropy, SourceMap vendor isolation, and dedup."""
     import http.server, json, requests, socketserver, tempfile, threading
     from agents import active_web_auditor, cli_orchestrator, origin_and_spa, recon_stage36_native, schema_and_iam, surface_prober
     from agents.recon_agent import ReconSuperAgent
@@ -3046,7 +3046,7 @@ def test_op195_6_live_telemetry_eight_remediations() -> None:
         srv2.shutdown()
         srv2.server_close()
 
-    # Law 21 Triad for CWE-644 & CWE-693 + 8) Dual live_telemetry_skill mask_hosts parity
+    # Remediation Triad for CWE-644 & CWE-693 + Dual host-masking parity
     for cwe_id in ("CWE-644", "CWE-693"):
         c_map = map_finding_compliance_controls({"cwe": cwe_id, "category": "HTTP Method"})
         assert c_map["mitre_attack_v15"] and c_map["nist_csf_2"]
@@ -3061,7 +3061,7 @@ def test_op195_6_live_telemetry_eight_remediations() -> None:
 
 
 def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
-    """OP-197B Test 33: 6-Profile Sync (enterprise_deep), Builtin Toggles, DOM-Cluster Dedup & Full 49-Arsenal Wiring."""
+    """Verify 6-profile synchronization (enterprise_deep), built-in toggles, DOM-cluster dedup, and 49-tool registry wiring."""
     import http.server, json, os, socketserver, stat, subprocess, threading
     from agents import cli_orchestrator, schema_and_iam
     from agents.recon_agent import ReconSuperAgent
@@ -4021,7 +4021,7 @@ def test_op202_stateful_multistep_yaml_nvt_v2_and_kev_version_extractors() -> No
     )
     assert len(ok_diag) == 1 and ok_diag[0]["steps"][0]["method"] == "POST"
 
-    # Verify catalog includes YAML-NVT-012..014 & Law 21 Triad mappings
+    # Verify catalog includes YAML-NVT-012..014 & Remediation Triad mappings
     _nde._CACHED_RULES = None
     cat_rules = {str(r.get("id") or ""): r for r in load_nvt_catalog()}
     for pid in ("YAML-NVT-012", "YAML-NVT-013", "YAML-NVT-014"):
@@ -4277,7 +4277,7 @@ def test_op203_six_signal_cpe_consolidator_and_314k_intel_btree() -> None:
     js_adv = match_dependencies_advisories(js_libs, allow_online_osv=False)
     assert any(h["pkg"] == "axios" and "CVE-2023-45857" in h["cves"] for h in js_adv), js_adv
 
-    # 5. Signal 6: Direct 314k intel/spectre_intel.db B-Tree query + Law 10 Distro Backport QoD: 60%
+    # 5. Signal 6: Direct 314k intel/spectre_intel.db B-Tree query + Distro Backport QoD: 60%
     gf_db = query_offline_cpe_advisories("grafana", "grafana", "10.2.0")
     assert any("CVE-2024-9264" in h["cve"] and h["qod"] == 88 for h in gf_db), gf_db
     assert query_offline_cpe_advisories("grafana", "grafana", "99.0.0") == []
@@ -4956,13 +4956,13 @@ def test_op205a_wave2a_native_kernel_hardening_regression() -> None:
                 assert len(res_v6) == 1 and res_v6[0].get("asset") == "http://[::1]:9100/metrics", res_v6
                 assert "[::1]:9100" in str(res_v6[0].get("title", "")) and "[[::1]]" not in str(res_v6[0]), res_v6
 
-            # RunLiveBolaReplayGo blocks DELETE verb per Law 28 (Wave 2B #2)
+            # RunLiveBolaReplayGo blocks non-read-only DELETE verb
             rc_del, _, err_del = _run_go_json("-verify-bola-live", {"method": "DELETE", "url": f"{u_nvt}/api/v1/users/1", "auth_a": "Bearer a"}, expect_ok=False)
             assert rc_del != 0 and bola_del_hits == 0, (rc_del, err_del, bola_del_hits)
             assert fast_go_verify_bola_live("DELETE", f"{u_nvt}/api/v1/users/1", auth_a="Bearer a") is None
             assert bola_del_hits == 0
 
-            # go_recon_http_prober recovers https:// on custom port when http:// returns 400 plain HTTP sent to HTTPS port (Wave 2B #4)
+            # go_recon_http_prober recovers https:// on custom port when http:// returns 400 plain HTTP sent to HTTPS port
             _, pr_rec, _ = _run_go_json("-probe-http-batch", {
                 "hosts": [{
                     "domain": "127.0.0.1",
@@ -5442,7 +5442,7 @@ def test_wave3_zero_defect_sqlite_btree_js_regex_socket_reverify_and_repeater() 
         rv_rem = cli_orchestrator.reverify_single_finding(db_dk, fid_dk)
         assert rv_rem["ok"] is True and rv_rem["triage_status"] == "Remediated" and rv_rem["changed"] is True, rv_rem
 
-        # Repeater Law 28 verb/payload guard, empty-host proxy fail-closed, and vhost_ip_map via RateLimitedHttpEngine
+        # Repeater read-only HTTP verb/payload guard, empty-host proxy fail-closed, and vhost_ip_map via RateLimitedHttpEngine
         sc_rep = ScopeGuard("127.0.0.1,vhost.corp.local", "")
         out_del = cli_orchestrator.send_repeater_request("DELETE", dk_asset, scope=sc_rep)
         assert "[READ-ONLY-GUARD]" in out_del and docker_state["del_hits"] == 0, out_del

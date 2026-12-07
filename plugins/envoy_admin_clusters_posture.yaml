@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 id: YAML-NVT-006
 title: Unauthenticated Envoy Proxy Admin Clusters & Config Diagnostics
 category: Infrastructure Control Plane Exposure

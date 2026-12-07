@@ -1,5 +1,5 @@
-// SPECTRE v10.0 Standalone Pure-Go Linux CIS, File-Permission, Docker-Socket & dpkg/apk LSC Collector
-// SPDX-License-Identifier: Apache-2.0
+// SPECTRE Standalone Pure-Go Linux CIS, File-Permission, Docker-Socket & dpkg/apk LSC Collector
+// SPDX-License-Identifier: MIT
 package main
 
 import (

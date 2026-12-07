@@ -1,5 +1,5 @@
 // SPECTRE Native Go 64-Port Verifier (Part 4: Brokers, Middleware, RPC & Concurrent Dispatcher)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 package main
 
 import (

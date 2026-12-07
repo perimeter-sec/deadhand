@@ -1,5 +1,5 @@
-// SPECTRE v10.0 Rust Kubernetes Admission, Pod Security & eBPF SecurityContext Auditor (ABI v1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPECTRE Rust Kubernetes Admission, Pod Security & eBPF SecurityContext Auditor (ABI v1000)
+// SPDX-License-Identifier: MIT
 // Audits multi-document Kubernetes YAML manifests for:
 //   1. Fail-open Admission Webhooks (`failurePolicy: Ignore` -> CWE-636)
 //   2. Privileged pods, hostPID/hostNetwork/hostIPC & sensitive hostPath mounts (`CWE-250`)

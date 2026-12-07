@@ -1,5 +1,5 @@
 // SPECTRE Native Go Clean-Room Vulnerability Stream Indexer (`--sync-feeds`)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 // Streams 100% legal OpenSSF/Google OSV (CC-BY-4.0) + CISA KEV (17 U.S.C. 105 Public Domain)
 // advisories on disk with O(1) per-entry memory (< 50 MB RSS) into TSV for SQLite B-Tree load.
 package main

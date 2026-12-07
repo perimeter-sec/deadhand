@@ -1,6 +1,6 @@
-// SPECTRE v10.0 Standalone Go Stateful Auth, 4-Role BOLA/BFLA Matrix,
+// SPECTRE Standalone Go Stateful Auth, 4-Role BOLA/BFLA Matrix,
 // OAuth2/OIDC Active Verifier & Synchronized Barrier Concurrency Engine (ABI=1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 package main
 
 import (

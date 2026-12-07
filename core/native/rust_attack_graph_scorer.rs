@@ -1,5 +1,5 @@
-// SPECTRE v10.0 Rust Attack Graph Scorer, 7-Gate Refuting Triage & Taint v2 Kernel (ABI v1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPECTRE Rust Attack Graph Scorer, 7-Gate Refuting Triage & Taint v2 Kernel (ABI v1000)
+// SPDX-License-Identifier: MIT
 // Clean-room zero-dependency Rust security verification engine providing:
 //   1. Probabilistic Multi-Hop Attack Graph Scorer with MITRE ATT&CK v15 chain synthesis
 //   2. 7-Gate Refuting Triage Pipeline (eliminating stub, decoy, mock, sanitizer & backport FPs)

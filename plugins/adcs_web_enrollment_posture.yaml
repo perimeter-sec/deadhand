@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: MIT
 id: YAML-NVT-011
 title: Exposed Microsoft ADCS Web Enrollment Interface (ESC8 NTLM Relay Surface)
 category: Directory / PKI Misconfiguration

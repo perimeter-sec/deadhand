@@ -1,6 +1,6 @@
-// SPECTRE v10.0 Rust Deep JSON Ownership, Multi-Role BOLA/BFLA Differential Verifier
+// SPECTRE Rust Deep JSON Ownership, Multi-Role BOLA/BFLA Differential Verifier
 // & Memory-Safe JWT / OIDC Cryptographic Posture Analyzer (ABI v1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 
 fn json_escape_authz(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 8);

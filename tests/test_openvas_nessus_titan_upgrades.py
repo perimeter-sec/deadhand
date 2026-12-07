@@ -1,14 +1,14 @@
 """
-Unit & Integration Tests for SPECTRE OpenVAS + Nessus + Multi-Cloud Synthesis
-=============================================================================
+Unit & Integration Tests for Distro LSC, KB Gating & Multi-Cloud Posture Verification
+=====================================================================================
 Verifies:
-1. Rust Notus `.ksplice` / `.fips` / `@module:stream` LSC guard & Debian `forky/duke` codename detection.
-2. GVMD-style OS-family Boolean AND CPE context gating (`host_os_hint`).
+1. Rust `.ksplice` / `.fips` / `@module:stream` LSC guard & Debian `forky/duke` codename detection.
+2. OS-family Boolean AND CPE context gating (`host_os_hint`).
 3. Go Clustered YAML Plugin `excluded_keys` & `required_ports` pre-flight gating.
 4. Go Multi-Cloud S3 `AccessControlPolicy` (`WRITE` ACL), Azure Blob `<EnumerationResults>`, and GCP IAM `allUsers`.
 5. Rust Heuristic Secret Entropy & Placeholder/UUID suppressor (`fast_is_authentic_secret`).
-6. HTTP `429/503` Adaptive RPS Throttler & OpenVAS `mean + 3 * std_dev` RTT timeout calibration.
-7. Tenable APA-superior `Crown Jewel` ACR & Threat-BT VPR Priority Scorer + Law 21 `T1530` triad.
+6. HTTP `429/503` Adaptive RPS Throttler & `mean + 3 * std_dev` RTT timeout calibration.
+7. Asset Criticality Rating (ACR) & Threat-BT Priority Scorer + `T1530` Remediation Triad.
 """
 from __future__ import annotations
 

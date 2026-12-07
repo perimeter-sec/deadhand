@@ -1,4 +1,4 @@
-// SPECTRE v10.0 Native Go Cross-Role Access Matrix Verifier (BOLA / BFLA / Auth Bypass, ABI=1000)
+// SPECTRE Native Go Cross-Role Access Matrix Verifier (BOLA / BFLA / Auth Bypass, ABI=1000)
 // Evaluates Admin, UserA, UserB, and Anonymous capability matrices with Dual-Baseline Jitter
 // and Stub/Redirect/Decoy isolation for zero-false-positive authorization verification.
 package main

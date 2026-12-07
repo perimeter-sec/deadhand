@@ -1,7 +1,7 @@
 """
-SPECTRE v10.0 Thin Python Orchestration Glue for Pillar 2 (Stage 4-6 Native Go & Rust)
-======================================================================================
-Delegates HTTP/2 Smart BFS Web Crawling, OpenAPI/GraphQL/Manifest Extraction, Dual-Baseline
+SPECTRE Stage 3-6 Native Go & Rust Web Surface Orchestration Bridge
+===================================================================
+Delegates HTTP/2 BFS Web Crawling, OpenAPI/GraphQL/Manifest Extraction, Dual-Baseline
 Soft-200 Calibration, and Comment-Immune JS/SourceMap Lexical/AST Analysis to compiled
 Go (`spectre-intel-indexer -crawl-bfs`) and Rust (`libspectre_rust_core.so`) kernels.
 """

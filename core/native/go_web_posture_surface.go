@@ -1,5 +1,5 @@
 // SPECTRE Native Go Project-Level Web Surface, Well-Known, OAuth, Shadow API & Origin Modes (ABI=1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 package main
 
 import (

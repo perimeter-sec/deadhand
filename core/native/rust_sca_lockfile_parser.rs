@@ -1,5 +1,5 @@
 // SPECTRE Polyglot Rust 20-Format SCA Manifest, Lockfile & Supply-Chain Hygiene Parser (ABI v1000)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 // Clean-room zero-crate lexical & JSON-AST parser covering 10 ecosystems & 20+ manifest formats:
 //   npm (package.json, package-lock.json, yarn.lock, pnpm-lock.yaml, .npmrc),
 //   Packagist (composer.json, composer.lock),

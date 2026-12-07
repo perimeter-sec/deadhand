@@ -1,5 +1,5 @@
-// SPECTRE v10.0 Enterprise AD/SMB/LDAP/Kerberos/RPC, Cloud-Native & UDP Verifiers
-// SPDX-License-Identifier: Apache-2.0
+// SPECTRE Enterprise AD/SMB/LDAP/Kerberos/RPC, Cloud-Native & UDP Verifiers
+// SPDX-License-Identifier: MIT
 package main
 
 import (

@@ -1,7 +1,8 @@
 // SPECTRE Native Rust Kernel Self-Test & Differential Invariant Verifier (ABI v1000)
+// SPDX-License-Identifier: MIT
 // Validates multi-branch SemVer/CVE range boundaries, Debian/RPM epoch-backport ordering,
 // 6-language SAST lexer keyword-regex/CRLF preservation, strict FIRST.org CVSS v3.1 vector
-// validation, cross-role access differential verification, Trail of Bits 7-Brocards scoring,
+// validation, cross-role access differential verification, 7-gate evidence triage scoring,
 // Multi-Hop Attack Graph Scorer, 7-Gate Refuting Triage, Taint v2, and K8s/eBPF Posture Auditor.
 
 use crate::rust_attack_graph_scorer::{

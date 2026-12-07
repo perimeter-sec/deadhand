@@ -1,11 +1,11 @@
 """
-SPECTRE v10.0 Pillar 1 Native Stage 1 & Stage 2 Bridge
-======================================================
+SPECTRE Native Stage 1 & Stage 2 Network Discovery Bridge
+=========================================================
 Integrates the standalone Go DNS/Wildcard/AXFR/X.509/CDN/VirtualHost/Takeover engine
-(`fast_go_recon_dns`), C++17 SYN-Canary Multi-Host/CIDR `epoll` TCP prober
+(`fast_go_recon_dns`), C++17 Multi-Host/CIDR `epoll` TCP prober
 (`fast_epoll_multi_host_probe`), C++17 non-root UDP datagram prober
-(`fast_udp_service_probe`), and Go 50-Port/AD Socket Verifier (`fast_go_probe_sockets`)
-with 100% standalone operation (zero external CLI dependency).
+(`fast_udp_service_probe`), and Go 64-Port/AD Socket Verifier (`fast_go_probe_sockets`)
+for standalone operation without external CLI dependencies.
 """
 from __future__ import annotations
 

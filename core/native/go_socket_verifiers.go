@@ -1,5 +1,5 @@
 // SPECTRE Native Go 64-Port Concurrent Active Socket Protocol Verifier (Part 1: Core + DB/Mail/SSH/LDAP/VNC)
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
 package main
 
 import (
