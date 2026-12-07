@@ -1771,18 +1771,71 @@ def _calibrate_origin_soft200(agent, base_url: str, proxy_u: str) -> tuple[str, 
 
     clean_base = base_url.rstrip("/")
     req_fn = getattr(agent, "_raw_session_get", None) or agent.session.get
+    cal_hdrs = {"Accept-Encoding": "identity"}
     try:
-        r1 = req_fn(f"{clean_base}/spectre-cal-alpha-918", timeout=3.5, verify=False, allow_redirects=False)
-        r2 = req_fn(f"{clean_base}/spectre-cal-bravo-742", timeout=3.5, verify=False, allow_redirects=False)
+        r1 = req_fn(f"{clean_base}/spectre-cal-alpha-918", headers=cal_hdrs, timeout=3.5, verify=False, allow_redirects=False)
+        r2 = req_fn(f"{clean_base}/spectre-cal-bravo-742", headers=cal_hdrs, timeout=3.5, verify=False, allow_redirects=False)
     except requests.exceptions.RequestException:
         return ("proxy_failed", 0, 0) if proxy_u else ("strict", 0, 0)
     if int(r1.status_code) == 200 and int(r2.status_code) == 200:
-        l1, l2 = len(r1.content), len(r2.content)
+        b1, b2 = r1.content or b"", r2.content or b""
+        l1, l2 = len(b1), len(b2)
         base_len = (l1 + l2) // 2
         base_jit = abs(l1 - l2)
         tol = max(500, base_jit * 4, int(base_len * 0.12), fast_dual_baseline_threshold(base_len, base_jit))
+        w1 = len(b1.decode("utf-8", errors="ignore").split())
+        w2 = len(b2.decode("utf-8", errors="ignore").split())
+        meta_map = getattr(agent, "_soft200_meta", None)
+        if not isinstance(meta_map, dict):
+            meta_map = {}
+            try:
+                agent._soft200_meta = meta_map
+            except Exception:
+                pass
+        meta_map[clean_base] = {
+            "words": (w1 + w2) // 2,
+            "ct": str(r1.headers.get("Content-Type") or "").lower(),
+        }
         return ("soft200", base_len, tol)
     return ("strict", 0, 0)
+
+
+_NON_HTML_SENSITIVE_SUFFIXES = (
+    "/.htaccess", "/.htpasswd", "/.env", "/.env.local", "/.env.production", "/.env.staging",
+    "/.env.backup", "/.git/head", "/.git/config", "/web.config", "/web.config.bak",
+    "/composer.json", "/composer.lock", "/package.json", "/package.json.bak", "/package-lock.json",
+    "/pnpm-lock.yaml", "/yarn.lock", "/poetry.lock", "/cargo.lock", "/go.mod", "/pom.xml",
+    "/docker-compose.yml", "/docker-compose.prod.yml", "/application.yml", "/application-prod.yml",
+    "/appsettings.json", "/appsettings.production.json", "/swagger.json", "/openapi.json",
+    "/openapi.yaml", "/v3/api-docs", "/metrics", "/actuator/env", "/actuator/prometheus",
+    "/actuator/configprops", "/actuator/mappings", "/actuator/threaddump",
+)
+
+
+def _is_bogus_html_or_spa_hit(
+    hit_url: str,
+    status_code: int,
+    content_type: str = "",
+    words: int = -1,
+    cal_state: tuple[str, int, int] = ("strict", 0, 0),
+    base_words: int = 0,
+    tech_exts: str = "",
+) -> bool:
+    if int(status_code) != 200:
+        return False
+    p_low = urllib.parse.urlsplit(str(hit_url or "").strip()).path.lower()
+    ct_low = str(content_type or "").lower()
+    is_soft = cal_state[0] == "soft200"
+    if is_soft and words >= 0 and base_words > 0 and abs(int(words) - int(base_words)) <= max(25, int(base_words * 0.15)):
+        return True
+    is_non_html_artifact = p_low.endswith(_NON_HTML_SENSITIVE_SUFFIXES) or p_low.endswith(
+        (".bak", ".sql", ".zip", ".tar.gz", ".kdbx", ".yml", ".yaml", ".json", ".lock", ".toml")
+    )
+    if is_non_html_artifact and ("text/html" in ct_low or (is_soft and p_low.endswith(("/.htaccess", "/.htpasswd")))):
+        return True
+    if is_soft and p_low.endswith("/index.php") and ".php" not in str(tech_exts or "").lower():
+        return True
+    return False
 
 
 def _is_soft200_hit(cal_state: tuple[str, int, int], status_code: int, body_len: int) -> bool:
@@ -1885,11 +1938,11 @@ def _derive_url_tech_extensions(agent, project_id: int, target_url: str, dom: st
     return ",".join(dedup)
 
 
-def _resolve_cli_vhost_transport(dom: str, target_url: str, proxy_u: str) -> tuple[bool, str, str]:
+def _resolve_cli_vhost_transport(dom: str, target_url: str, proxy_u: str, agent=None, project_id: int = 0) -> tuple[bool, str, str]:
     import ipaddress as _ipa_vh
     import socket as _sock_vh
     from core.scope_guard import ScopeGuard
-    from agents.recon_agent import _lookup_scoped_vhost_ip
+    from agents.recon_agent import _SCOPED_VHOST_MAPS, _VHOST_MAP_LOCK, _lookup_scoped_vhost_ip
 
     h_clean = (dom or "").strip().lower().strip("[]")
     if not h_clean or proxy_u:
@@ -1900,13 +1953,30 @@ def _resolve_cli_vhost_transport(dom: str, target_url: str, proxy_u: str) -> tup
     except ValueError:
         pass
     vh_ip = _lookup_scoped_vhost_ip(h_clean)
-    if not vh_ip:
-        return False, "", target_url
+    if not vh_ip and project_id > 0:
+        with _VHOST_MAP_LOCK:
+            pm = _SCOPED_VHOST_MAPS.get(int(project_id))
+            if isinstance(pm, dict):
+                vh_ip = str(pm.get(h_clean) or "").strip()
+    if not vh_ip and agent is not None:
+        vh_ip = str((getattr(agent, "_host_to_ip", None) or {}).get(h_clean) or "").split(",")[0].strip()
+    if not vh_ip and agent is not None and project_id > 0 and hasattr(getattr(agent, "db", None), "get_project_bundle"):
+        try:
+            for d_r in (agent.db.get_project_bundle(project_id).get("domains") or []):
+                if str(d_r.get("domain") or "").strip().lower() == h_clean and d_r.get("ip"):
+                    vh_ip = str(d_r["ip"]).split(",")[0].strip()
+                    break
+        except Exception:
+            pass
     try:
         if _sock_vh.getaddrinfo(h_clean, None):
             return False, vh_ip, target_url
     except Exception:
         pass
+    if not vh_ip:
+        if h_clean.endswith((".local", ".test", ".invalid")):
+            return False, "", target_url
+        return True, "", ""
     pu = urllib.parse.urlparse(target_url)
     ip_host = ScopeGuard.format_url_host(vh_ip)
     netloc_ip = f"{ip_host}:{pu.port}" if pu.port else ip_host
@@ -1955,7 +2025,7 @@ def run_deep_web_and_fuzz_tools(
     is_ent_deep = prof_id_w == "enterprise_deep"
     is_deep_prof = prof_id_w in ("enterprise_deep", "deep_web_dast")
     is_rep_cluster = (dom == primary_host) or bool(representative_urls and url.rstrip("/") in representative_urls)
-    is_unresolvable_vhost, vh_ip_w, vh_ip_url = _resolve_cli_vhost_transport(dom, url, proxy_u)
+    is_unresolvable_vhost, vh_ip_w, vh_ip_url = _resolve_cli_vhost_transport(dom, url, proxy_u, agent=agent, project_id=project_id)
     is_loopback_w = dom.lower() in ("127.0.0.1", "localhost", "::1") or dom.startswith("127.")
 
     def _task_whatweb():
@@ -2001,7 +2071,9 @@ def run_deep_web_and_fuzz_tools(
             if ww_techs:
                 log_fn(f"  [WhatWeb-Deep] {url} -> {', '.join(ww_techs[:10])}")
                 agent.db.merge_http_tech_stack(project_id, url, ww_techs)
-            agent.db.log_task(project_id, "SPECTRE-Recon", "whatweb", "COMPLETED", f"whatweb -a 3 {url}", (", ".join(ww_techs) or ww_out)[:300])
+            ww_low = (ww_out or "").lower()
+            if ww_techs or not any(err_k in ww_low for err_k in ("error opening:", "no address for", "execution expired")):
+                agent.db.log_task(project_id, "SPECTRE-Recon", "whatweb", "COMPLETED", f"whatweb -a 3 {url}", (", ".join(ww_techs) or ww_out)[:300])
 
     def _task_katana():
         if is_unresolvable_vhost:
@@ -2033,6 +2105,8 @@ def run_deep_web_and_fuzz_tools(
             log_fn(f"  [+] Katana Deep yakunlandi: {kt_cnt} ta URL/form/JS topildi.")
 
     def _task_httpx():
+        if is_unresolvable_vhost and not vh_ip_url:
+            return
         if "httpx" in active_ids and agent._find_binary("httpx") and is_high_val:
             hx_bin = agent._find_binary("httpx")
             hx_u = vh_ip_url if is_unresolvable_vhost else url
@@ -2234,8 +2308,12 @@ def run_deep_web_and_fuzz_tools(
     ff_bin_top = agent._find_binary("ffuf")
     ff_ready = ("ffuf" in active_ids) and bool(ff_bin_top) and os.path.exists(active_wl_file)
     tech_exts = _derive_url_tech_extensions(agent, project_id, url, dom, is_ent_deep)
+    soft_meta = ((getattr(agent, "_soft200_meta", None) or {}).get(url.rstrip("/")) or {})
+    base_words_cal = int(soft_meta.get("words") or 0)
 
     def _discover_ffuf_paths():
+        if is_unresolvable_vhost and not vh_ip_url:
+            return
         if ff_ready and is_fuzz_target:
             ffuf_json = os.path.join(tmp_web, f"ffuf_{url_sig_w}.json")
             ff_maxtime = "36" if is_ent_deep else ("28" if is_deep_prof else "22")
@@ -2270,8 +2348,14 @@ def run_deep_web_and_fuzz_tools(
                             f_url = url.rstrip("/") + f_url[len(ff_base_u):]
                         f_stat = int(res.get("status") or 0)
                         f_len = int(res.get("length") if res.get("length") is not None else -1)
-                        if f_url and not _is_soft200_hit(cal_state, f_stat, f_len):
-                            if agent._record_discovered_url(project_id, f_url, url, scope, f"ffuf_ac_{f_stat}"):
+                        f_words = int(res.get("words") if res.get("words") is not None else -1)
+                        f_ct = str(res.get("content-type") or res.get("content_type") or "")
+                        if (
+                            f_url
+                            and not _is_soft200_hit(cal_state, f_stat, f_len)
+                            and not _is_bogus_html_or_spa_hit(f_url, f_stat, f_ct, f_words, cal_state, base_words_cal, tech_exts)
+                        ):
+                            if agent._record_discovered_url(project_id, f_url, url, scope, f"ffuf_ac_{f_stat}", status_code=f_stat):
                                 ff_hits += 1
                             log_fn(f"  [FFUF-Hit] HTTP {f_stat} ({f_len}B) -> {f_url}")
                 except Exception as ex:
@@ -2279,6 +2363,8 @@ def run_deep_web_and_fuzz_tools(
             agent.db.log_task(project_id, "SPECTRE-Recon", "ffuf", "COMPLETED", f"ffuf -u {url.rstrip('/')}/FUZZ", f"Discovered {ff_hits} calibrated paths")
 
     def _discover_dirsearch_paths():
+        if is_unresolvable_vhost and not vh_ip_url:
+            return
         ds_bin = agent._find_binary("dirsearch")
         if "dirsearch" not in active_ids or not ds_bin or not is_fuzz_target:
             return
@@ -2311,8 +2397,14 @@ def run_deep_web_and_fuzz_tools(
                         h_u = url.rstrip("/") + h_u[len(ds_base_u):]
                     h_st = int(item.get("status") or 0)
                     h_ln = int(item.get("content-length") if item.get("content-length") is not None else item.get("contentLength", -1))
-                    if h_u and h_st not in (0, 404, 400, 429, 502, 503) and not _is_soft200_hit(cal_state, h_st, h_ln):
-                        if agent._record_discovered_url(project_id, h_u, url, scope, f"dirsearch_{h_st}"):
+                    h_ct = str(item.get("content-type") or item.get("contentType") or "")
+                    if (
+                        h_u
+                        and h_st not in (0, 404, 400, 429, 502, 503)
+                        and not _is_soft200_hit(cal_state, h_st, h_ln)
+                        and not _is_bogus_html_or_spa_hit(h_u, h_st, h_ct, -1, cal_state, base_words_cal, tech_exts)
+                    ):
+                        if agent._record_discovered_url(project_id, h_u, url, scope, f"dirsearch_{h_st}", status_code=h_st):
                             ds_hits += 1
             except Exception:
                 pass
@@ -2323,8 +2415,12 @@ def run_deep_web_and_fuzz_tools(
                     st_v = int(m_ds.group(1))
                     ln_v = int(m_ds.group(2)) if m_ds.group(2) else -1
                     u_v = m_ds.group(3).strip()
-                    if st_v not in (404, 400, 429, 502, 503) and not _is_soft200_hit(cal_state, st_v, ln_v):
-                        if agent._record_discovered_url(project_id, u_v, url, scope, f"dirsearch_{st_v}"):
+                    if (
+                        st_v not in (404, 400, 429, 502, 503)
+                        and not _is_soft200_hit(cal_state, st_v, ln_v)
+                        and not _is_bogus_html_or_spa_hit(u_v, st_v, "", -1, cal_state, base_words_cal, tech_exts)
+                    ):
+                        if agent._record_discovered_url(project_id, u_v, url, scope, f"dirsearch_{st_v}", status_code=st_v):
                             ds_hits += 1
         agent.db.log_task(project_id, "SPECTRE-Recon", "dirsearch", "COMPLETED", f"dirsearch -u {url}", f"Discovered {ds_hits} calibrated paths")
 
@@ -2349,8 +2445,9 @@ def run_deep_web_and_fuzz_tools(
                 sz_i = int(sz_s) if sz_s else -1
                 if not _is_soft200_hit(cal_state, st_i, sz_i):
                     hit_u = raw_p if raw_p.startswith(("http://", "https://")) else f"{url.rstrip('/')}/{raw_p.lstrip('/')}"
-                    if agent._record_discovered_url(project_id, hit_u, url, scope, f"gobuster_{st_i}"):
-                        gb_hits += 1
+                    if not _is_bogus_html_or_spa_hit(hit_u, st_i, "", -1, cal_state, base_words_cal, tech_exts):
+                        if agent._record_discovered_url(project_id, hit_u, url, scope, f"gobuster_{st_i}", status_code=st_i):
+                            gb_hits += 1
         agent.db.log_task(project_id, "SPECTRE-Recon", "gobuster", "COMPLETED", f"gobuster dir -u {url}", f"Discovered {gb_hits} calibrated paths")
 
     def _discover_wfuzz_paths():
@@ -2397,8 +2494,13 @@ def run_deep_web_and_fuzz_tools(
             c_ch = int(item.get("chars") if item.get("chars") is not None else -1)
             pay = str(item.get("payload") or "").strip().lstrip("/")
             raw_u = str(item.get("url") or "").strip() or (f"{url.rstrip('/')}/{pay}" if pay else "")
-            if raw_u and c_st not in (0, 404, 400, 429, 502, 503) and not _is_soft200_hit(cal_state, c_st, c_ch):
-                if agent._record_discovered_url(project_id, raw_u, url, scope, f"wfuzz_{c_st}"):
+            if (
+                raw_u
+                and c_st not in (0, 404, 400, 429, 502, 503)
+                and not _is_soft200_hit(cal_state, c_st, c_ch)
+                and not _is_bogus_html_or_spa_hit(raw_u, c_st, "", int(item.get("words") or -1), cal_state, base_words_cal, tech_exts)
+            ):
+                if agent._record_discovered_url(project_id, raw_u, url, scope, f"wfuzz_{c_st}", status_code=c_st):
                     wf_hits += 1
         agent.db.log_task(project_id, "SPECTRE-Recon", "wfuzz", "COMPLETED", f"wfuzz {url}/FUZZ", f"Discovered {wf_hits} calibrated paths")
 

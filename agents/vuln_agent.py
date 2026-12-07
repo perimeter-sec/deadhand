@@ -1,9 +1,11 @@
 import base64
+import ipaddress
 import json
 import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import tempfile
 import threading
@@ -270,16 +272,25 @@ class VulnAssessmentSuperAgent:
         cors_dead_hosts: set[str] = set()
         ordered_svcs = sorted(
             http_services,
-            key=lambda s: (1 if (urllib.parse.urlparse(str(s.get("url") or "")).hostname or "").lower().startswith("www.") else 0),
+            key=lambda s: (
+                0 if str(s.get("url") or "").lower().startswith("https://") else 1,
+                1 if (urllib.parse.urlparse(str(s.get("url") or "")).hostname or "").lower().startswith("www.") else 0,
+            ),
         )
         ctx_cors = build_engine_posture_transport_ctx(
             self.db, self.http_engine, project_id, extra_auth_headers=self.role_a_headers
         )
         existing_cors_conf = {str(x).rstrip("/").lower() for x in (ctx_cors.get("existing_confirmed") or []) if x}
+        existing_cors_std_hosts: set[str] = set()
+        for ex_cu in existing_cors_conf:
+            p_ex = urllib.parse.urlparse(ex_cu)
+            if p_ex.hostname and (p_ex.port in (None, 80, 443)):
+                existing_cors_std_hosts.add(p_ex.hostname.lower())
         vh_cors = ctx_cors.get("vhost_ip_map") or {}
         px_cors = bool(ctx_cors.get("proxy_url"))
         cors_candidates: list[str] = []
         seen_cors_urls: set[str] = set()
+        seen_cors_std_hosts: set[str] = set()
         for svc in ordered_svcs:
             url = str(svc.get("url") or "").strip().rstrip("/")
             if not url:
@@ -288,10 +299,14 @@ class VulnAssessmentSuperAgent:
             if url_key in seen_cors_urls or url_key in existing_cors_conf:
                 continue
             scode = int(svc.get("status_code") or 0)
-            if scode in (301, 302, 303, 307, 308):
+            if scode in (301, 302, 303, 307, 308) or scode >= 500:
                 continue
-            host_only = (urllib.parse.urlparse(url).hostname or "").lower()
+            p_cur = urllib.parse.urlparse(url)
+            host_only = (p_cur.hostname or "").lower()
             if not host_only:
+                continue
+            is_std_port = p_cur.port in (None, 80, 443)
+            if is_std_port and (host_only in existing_cors_std_hosts or host_only in seen_cors_std_hosts):
                 continue
             if not px_cors and host_only not in vh_cors and (
                 host_only in ("example.org", "example.com", "example.net")
@@ -299,10 +314,14 @@ class VulnAssessmentSuperAgent:
             ):
                 continue
             raw_title_c = str(svc.get("title") or "").strip()[:50]
+            if scode == 403 and int(svc.get("content_length") or 0) <= 768 and "403" in raw_title_c.lower():
+                continue
             cors_tpl = (str(svc.get("server") or ""), raw_title_c or f"api:{host_only}", int(svc.get("content_length") or 0) // 2048)
             if cors_tpl not in seen_cors_templates and host_only not in cors_dead_hosts and not self.http_engine.is_host_dead(url):
                 seen_cors_templates.add(cors_tpl)
                 seen_cors_urls.add(url_key)
+                if is_std_port:
+                    seen_cors_std_hosts.add(host_only)
                 cors_candidates.append(url)
 
         handled_cors_go = False
@@ -329,16 +348,31 @@ class VulnAssessmentSuperAgent:
                     r_cors = self.http_engine.request(
                         "GET", url, headers={"Origin": "https://cors-check.example.org"}, timeout=(2.5, 3.5), allow_redirects=False
                     )
+                    st_c = int(r_cors.status_code or 0)
+                    if (300 <= st_c < 400) or st_c >= 500:
+                        continue
+                    trim_cb = (r_cors.text or "").strip()
+                    if st_c == 403 and len(trim_cb) <= 768 and "403 forbidden" in trim_cb.lower():
+                        continue
                     ref_acao = r_cors.headers.get("Access-Control-Allow-Origin", "")
                     ref_acac = r_cors.headers.get("Access-Control-Allow-Credentials", "").lower()
                     if ref_acao == "https://cors-check.example.org":
-                        sev_c = "Critical" if ref_acac == "true" else "Medium"
-                        cvss_c = 8.8 if ref_acac == "true" else 5.3
+                        is_plain_stub = (
+                            st_c in (404, 400, 405)
+                            and len(trim_cb) <= 128
+                            and not trim_cb.startswith(("{", "["))
+                        )
+                        if ref_acac == "true":
+                            sev_c = "Medium" if is_plain_stub else "Critical"
+                            cvss_c = 5.4 if is_plain_stub else 8.8
+                        else:
+                            sev_c = "Medium"
+                            cvss_c = 5.3
                         self.db.upsert_finding(
                             project_id, "SPECTRE-Origin", f"[CONFIRMED] Arbitrary CORS Origin Reflection ({url})",
                             "CORS Origin Reflection", sev_c, cvss_c, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:L/A:N",
                             "CWE-942", "A05:2021 - Security Misconfiguration", url,
-                            f"Sent Origin: https://cors-check.example.org -> Reflected ACAO: {ref_acao} | ACAC: {ref_acac}",
+                            f"Status: HTTP {st_c} ({len(trim_cb)}B) | Sent Origin: https://cors-check.example.org -> Reflected ACAO: {ref_acao} | ACAC: {ref_acac}",
                             "Server har qanday tashqi Origin sarlavhasini Access-Control-Allow-Origin ichida aks ettirmoqda.",
                             "Origin sarlavhasini avtomatik aks ettirmang; qat'iy oq ro'yxat (allowlist) tekshiruvini o'rnating.",
                             confidence=QoD.ACTIVE_VERIFIED,
@@ -348,8 +382,72 @@ class VulnAssessmentSuperAgent:
                 except Exception:
                     pass
 
-
+        self._consolidate_cluster_cors_findings(project_id)
         log_fn(f"  [+] {len(http_services)} ta HTTP servis, Server versiyalari va Active CORS Reflection tekshirildi.")
+
+    def _consolidate_cluster_cors_findings(self, project_id: int) -> None:
+        b_cur = self.db.get_project_bundle(project_id)
+        api_hosts = {
+            (urllib.parse.urlparse(str(e.get("url") or "")).hostname or "").lower()
+            for e in (b_cur.get("endpoints") or [])
+            if e.get("category") in ("api_endpoint", "high_value_endpoint") or "/api" in str(e.get("url") or "").lower()
+        }
+        prim_t = str((b_cur.get("project") or {}).get("primary_target") or "").strip().lower()
+        prim_h = (urllib.parse.urlparse(prim_t).hostname or prim_t.split("/")[0].split(":")[0]).lower()
+        cors_rows = [
+            f for f in (b_cur.get("findings") or [])
+            if str(f.get("cwe") or "") == "CWE-942"
+            and str(f.get("triage_status") or "Verified") != "False-Positive"
+            and str(f.get("title") or "").startswith("[CONFIRMED] Arbitrary CORS Origin Reflection (")
+            and "Across " not in str(f.get("title") or "")
+        ]
+        if len(cors_rows) < 2:
+            return
+        https_std_hosts = {
+            (urllib.parse.urlparse(str(f.get("asset") or "")).hostname or "").lower()
+            for f in cors_rows
+            if str(f.get("asset") or "").lower().startswith("https://")
+            and urllib.parse.urlparse(str(f.get("asset") or "")).port in (None, 443)
+        }
+        kept_rows: list[dict] = []
+        for f_it in cors_rows:
+            a_u = str(f_it.get("asset") or "").strip()
+            p_a = urllib.parse.urlparse(a_u)
+            h_a = (p_a.hostname or "").lower()
+            if a_u.lower().startswith("http://") and p_a.port in (None, 80) and h_a in https_std_hosts:
+                self.db.delete_finding_by_id(int(f_it["id"]))
+                continue
+            kept_rows.append(f_it)
+        by_bucket: dict[tuple[str, float], list[dict]] = {}
+        for f_it in kept_rows:
+            b_k = (str(f_it.get("severity") or "Medium"), round(float(f_it.get("cvss_score") or 5.3), 1))
+            by_bucket.setdefault(b_k, []).append(f_it)
+        for (_, _), grp in by_bucket.items():
+            if len(grp) < 2:
+                continue
+            grp_sorted = sorted(
+                grp,
+                key=lambda r: (
+                    0 if (urllib.parse.urlparse(str(r.get("asset") or "")).hostname or "").lower() in api_hosts else 1,
+                    0 if (urllib.parse.urlparse(str(r.get("asset") or "")).hostname or "").lower() == prim_h else 1,
+                    0 if str(r.get("asset") or "").lower().startswith("https://") else 1,
+                    int(r.get("id") or 0),
+                ),
+            )
+            lead = grp_sorted[0]
+            lead_id = int(lead["id"])
+            origins: list[str] = []
+            for r_g in grp_sorted:
+                au = str(r_g.get("asset") or "").strip()
+                if au and au not in origins:
+                    origins.append(au)
+            new_title = f"[CONFIRMED] Arbitrary CORS Origin Reflection (Across {len(origins)} Hosts)"
+            base_ev = str(lead.get("evidence") or "").split(" | Affected Origins (")[0].strip()
+            new_ev = f"{base_ev} | Affected Origins ({len(origins)}): {', '.join(origins[:8])}"[:900]
+            with self.db._lock, self.db._get_conn() as conn:
+                conn.execute("UPDATE findings SET title = ?, evidence = ? WHERE id = ?", (new_title, new_ev, lead_id))
+                for dup_r in grp_sorted[1:]:
+                    conn.execute("DELETE FROM findings WHERE id = ?", (int(dup_r["id"]),))
 
     def _audit_open_ports(self, project_id: int, ports: list[dict], log_fn, domains: list[dict] | None = None):
         fresh_b = self.db.get_project_bundle(project_id)
@@ -1153,10 +1251,59 @@ class VulnAssessmentSuperAgent:
         allow_loopback = ("127.0.0.1" in prim_tgt) or ("localhost" in prim_tgt)
         prof_id_cur = str(getattr(self, "_profile_id", "") or "").lower()
         is_deep_nuc = prof_id_cur in ("enterprise_deep", "deep_web_dast")
-        raw_svcs = [
-            s for s in bundle.get("http_services", [])
-            if int(s.get("status_code") or 0) in (200, 401, 403) and not self.http_engine.is_host_dead(s["url"])
-        ]
+        https_live_nuc = {
+            (urllib.parse.urlparse(str(sx.get("url") or "")).hostname or "").lower()
+            for sx in bundle.get("http_services", [])
+            if str(sx.get("url") or "").lower().startswith("https://")
+            and urllib.parse.urlparse(str(sx.get("url") or "")).port in (None, 443)
+            and int(sx.get("status_code") or 0) in (200, 401)
+        }
+        generic_srv_techs = {"nginx", "apache", "cloudflare", "openresty", "iis", "microsoft-iis", "caddy"}
+        dns_ok_cache: dict[str, bool] = {}
+
+        def _is_nuc_dns_reachable(host_n: str) -> bool:
+            if not host_n:
+                return False
+            if prx_u or host_n in ("127.0.0.1", "localhost", "::1") or host_n.endswith((".local", ".test", ".invalid", ".example.org", ".example.com")):
+                return True
+            try:
+                ipaddress.ip_address(host_n.strip("[]"))
+                return True
+            except ValueError:
+                pass
+            if host_n not in dns_ok_cache:
+                try:
+                    dns_ok_cache[host_n] = bool(socket.getaddrinfo(host_n, None))
+                except Exception:
+                    dns_ok_cache[host_n] = False
+            return dns_ok_cache[host_n]
+
+        raw_svcs: list[dict] = []
+        for s in bundle.get("http_services", []):
+            sc_n = int(s.get("status_code") or 0)
+            su_n = str(s.get("url") or "").strip()
+            if sc_n not in (200, 401, 403) or not su_n or self.http_engine.is_host_dead(su_n):
+                continue
+            pu_n = urllib.parse.urlparse(su_n)
+            hn_n = (pu_n.hostname or "").lower()
+            if su_n.lower().startswith("http://") and pu_n.port in (None, 80) and hn_n in https_live_nuc:
+                continue
+            if sc_n == 403:
+                tl_n = str(s.get("title") or "").strip().lower()
+                cl_n = int(s.get("content_length") or 0)
+                raw_ts = s.get("tech_stack")
+                ts_items = raw_ts if isinstance(raw_ts, list) else str(raw_ts or "").split(",")
+                app_ts = [
+                    str(t).strip().lower().split("/")[0].split()[0]
+                    for t in ts_items
+                    if str(t).strip() and not str(t).strip().lower().startswith("topology:")
+                ]
+                has_app_tech = any(tk and tk not in generic_srv_techs for tk in app_ts)
+                if ("403" in tl_n or cl_n <= 768) and not has_app_tech:
+                    continue
+            if not _is_nuc_dns_reachable(hn_n):
+                continue
+            raw_svcs.append(s)
         seen_titles_nuc: dict[str, int] = {}
         ordered_svcs: list[dict] = []
         for s_cand in sorted(raw_svcs, key=lambda item: self._rank_nuclei_service(item, prim_host_clean, {})):
@@ -1176,7 +1323,7 @@ class VulnAssessmentSuperAgent:
             if len(svcs) >= int(getattr(self, "_profile_max_nuclei", 8) or 8):
                 break
         if nuc_bin and svcs:
-            nuc_tags = self._derive_nuclei_tech_tags(bundle.get("http_services", []), deep_mode=is_deep_nuc)
+            nuc_tags = self._derive_nuclei_tech_tags(raw_svcs or bundle.get("http_services", []), deep_mode=is_deep_nuc)
             log_fn(f"[SPECTRE-Web -> Nuclei Audit] {len(svcs)} ta saralangan veb-servisda ({nuc_tags}) shablonlari tekshirilmoqda...")
             proc = None
             timer_nuc = None
@@ -1192,7 +1339,7 @@ class VulnAssessmentSuperAgent:
                     "-etags", "intrusive,fuzz,dos,headless,ssl,network",
                     "-severity", "medium,high,critical",
                     "-duc", "-ni", "-nc", "-silent", "-jsonl",
-                    "-timeout", "3", "-retries", "0", "-max-host-error", "8",
+                    "-timeout", "2", "-retries", "0", "-max-host-error", "5",
                     "-c", "30", "-bs", "25", "-rl", "120",
                 ]
                 if prof_id_cur == "enterprise_deep":
@@ -1291,7 +1438,15 @@ class VulnAssessmentSuperAgent:
         df_urls: list[str] = []
         seen_df: set[str] = set()
         sc_g = self.http_engine.scope
-        for ep in bundle.get("endpoints", []):
+        df_dns_cache: dict[str, bool] = {}
+        eps_ordered = sorted(
+            bundle.get("endpoints", []),
+            key=lambda e: (
+                0 if str(e.get("source") or "").startswith(("arjun_", "js_")) else 1,
+                0 if str(e.get("category") or "") in ("high_value_endpoint", "api_endpoint") else 1,
+            ),
+        )
+        for ep in eps_ordered:
             eu = str(ep.get("url") or "").strip()
             if not eu or _is_static_or_vendor_endpoint(eu) or self.http_engine.is_host_dead(eu):
                 continue
@@ -1303,6 +1458,18 @@ class VulnAssessmentSuperAgent:
             hn = (pu.hostname or "").lower()
             if not hn or (hn in ("127.0.0.1", "localhost") and not allow_loopback):
                 continue
+            if not prx_u and hn not in ("127.0.0.1", "localhost", "::1") and not hn.endswith((".local", ".test", ".invalid")):
+                if hn not in df_dns_cache:
+                    try:
+                        ipaddress.ip_address(hn.strip("[]"))
+                        df_dns_cache[hn] = True
+                    except ValueError:
+                        try:
+                            df_dns_cache[hn] = bool(socket.getaddrinfo(hn, None))
+                        except Exception:
+                            df_dns_cache[hn] = False
+                if not df_dns_cache[hn]:
+                    continue
             p_names: list[str] = []
             try:
                 raw_p = json.loads(ep.get("params_json") or "[]")

@@ -359,20 +359,36 @@ func (e *webPostureBatchEngine) runCorsChecksForTargetGo(baseURL string, hd *Web
 	if baseURL == "" {
 		return
 	}
-	stC, hdrC, _ := e.fetchGo(
+	stC, hdrC, bodyC := e.fetchGo(
 		true, "GET", baseURL,
 		map[string]string{"Origin": "https://cors-check.example.org"}, nil, 4096,
 	)
-	if stC > 0 {
+	if stC > 0 && (stC < 300 || stC >= 400) && stC < 500 {
+		trimB := strings.TrimSpace(string(bodyC))
+		lowB := strings.ToLower(trimB)
+		isDefault403 := stC == 403 && len(trimB) <= 768 && strings.Contains(lowB, "403 forbidden")
 		acao := hdrC.Get("Access-Control-Allow-Origin")
 		acac := strings.ToLower(hdrC.Get("Access-Control-Allow-Credentials"))
-		if acao == "https://cors-check.example.org" {
+		if !isDefault403 && acao == "https://cors-check.example.org" {
+			isPlainErrorStub := (stC == 404 || stC == 400 || stC == 405) &&
+				len(trimB) <= 128 &&
+				!strings.HasPrefix(trimB, "{") &&
+				!strings.HasPrefix(trimB, "[")
 			sev := "Medium"
 			cvss := 5.3
 			if acac == "true" {
-				sev = "Critical"
-				cvss = 8.8
+				if isPlainErrorStub {
+					sev = "Medium"
+					cvss = 5.4
+				} else {
+					sev = "Critical"
+					cvss = 8.8
+				}
 			}
+			evStr := fmt.Sprintf(
+				"Status: HTTP %d (%dB) | Sent Origin: https://cors-check.example.org -> Reflected ACAO: %s | ACAC: %s",
+				stC, len(trimB), acao, acac,
+			)
 			e.addFindingGo(WebPostureFindingGo{
 				Agent:       "SPECTRE-Origin",
 				Title:       fmt.Sprintf("[CONFIRMED] Arbitrary CORS Origin Reflection (%s)", baseURL),
@@ -383,7 +399,7 @@ func (e *webPostureBatchEngine) runCorsChecksForTargetGo(baseURL string, hd *Web
 				CWE:         "CWE-942",
 				OWASP:       "A05:2021 - Security Misconfiguration",
 				Asset:       baseURL,
-				Evidence:    fmt.Sprintf("Sent Origin: https://cors-check.example.org -> Reflected ACAO: %s | ACAC: %s", acao, acac),
+				Evidence:    evStr,
 				Description: "Server har qanday tashqi Origin sarlavhasini Access-Control-Allow-Origin ichida aks ettirmoqda.",
 				Remediation: "Origin sarlavhasini avtomatik aks ettirmang; qat'iy oq ro'yxat (allowlist) tekshiruvini o'rnating.",
 				QoD:         95,

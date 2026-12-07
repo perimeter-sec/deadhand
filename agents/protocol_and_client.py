@@ -407,10 +407,30 @@ def validate_spf_dmarc_recursive(db, project_id: int, apex_domain: str, log_fn, 
 
 # 7. SERVICE WORKER (sw.js / Workbox / Angular ngsw.json) ROUTE HARVESTER
 
+_SW_STATIC_MEDIA_EXTS = (
+    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".avif", ".ico", ".bmp",
+    ".css", ".scss", ".less", ".woff", ".woff2", ".ttf", ".eot", ".otf",
+    ".mp4", ".webm", ".mp3", ".wav", ".ogg", ".pdf",
+)
+
+
+def _is_sw_static_media_asset(raw_route: str) -> bool:
+    p_low = urllib.parse.urlsplit(str(raw_route or "").strip()).path.lower()
+    if not p_low:
+        return True
+    if p_low.endswith(".css.map") or "/static/media/" in p_low or "/static/css/" in p_low:
+        return True
+    return p_low.endswith(_SW_STATIC_MEDIA_EXTS)
+
+
 def parse_service_worker_manifests(db, session, project_id: int, base_url: str, log_fn) -> list[str]:
+    from core.scope_guard import ScopeGuard
+
     sw_paths = ("/sw.js", "/service-worker.js", "/ngsw.json", "/manifest.json", "/manifest.webmanifest", "/asset-manifest.json")
     wb_re = re.compile(r'["\']url["\']\s*:\s*["\']([^"\']+)["\']')
     discovered_routes: set[str] = set()
+    proj_sw = db.get_project(project_id) if hasattr(db, "get_project") else None
+    sg_sw = ScopeGuard(proj_sw.get("in_scope") or "", proj_sw.get("out_of_scope") or "") if isinstance(proj_sw, dict) and proj_sw.get("in_scope") else None
 
     for sp in sw_paths:
         u = urllib.parse.urljoin(base_url, sp)
@@ -435,22 +455,28 @@ def parse_service_worker_manifests(db, session, project_id: int, base_url: str, 
         except Exception:
             pass
 
-    for rt in sorted(discovered_routes)[:60]:
+    actionable_routes: list[str] = []
+    for rt in sorted(discovered_routes):
+        if _is_sw_static_media_asset(rt):
+            continue
         full_rt = urllib.parse.urljoin(base_url, rt)
-        db.upsert_endpoint(project_id, full_rt, method="GET", params=[], category="pwa_manifest_route", source="service_worker")
+        if sg_sw is not None and not sg_sw.is_in_scope(full_rt)[0]:
+            continue
+        actionable_routes.append(rt)
+        if len(actionable_routes) <= 60:
+            db.upsert_endpoint(project_id, full_rt, method="GET", params=[], category="pwa_manifest_route", source="service_worker")
 
-    if discovered_routes:
-        r_list = sorted(discovered_routes)
+    if actionable_routes:
         db.log_task(
             project_id,
             "SPECTRE-Intel",
             "service_worker_routes",
             "COMPLETED",
             base_url,
-            f"PWA Precache Routes ({len(r_list)}): {', '.join(r_list[:10])}",
+            f"PWA Precache Routes ({len(actionable_routes)}): {', '.join(actionable_routes[:10])}",
         )
-        log_fn(f"  [SERVICE-WORKER] {len(r_list)} ta yashirin PWA/Workbox marshruti tiklandi!")
-    return sorted(discovered_routes)
+        log_fn(f"  [SERVICE-WORKER] {len(actionable_routes)} ta yashirin PWA/Workbox marshruti tiklandi!")
+    return actionable_routes
 
 
 # 8. HTTP/3 (ALT-SVC) & REVERSE-PROXY TOPOLOGY MAPPER

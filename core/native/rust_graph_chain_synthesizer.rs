@@ -882,11 +882,25 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         if h.is_empty() {
             continue;
         }
-        let g = get_or_insert_host(&mut graph, &mut host_order, &h);
-        if tl.contains("cors")
+        let is_cors_hit = tl.contains("cors")
             && !tl.contains("permissive cors policy (access-control-allow-origin: *)")
-            && !tl.contains("vary: origin")
-        {
+            && !tl.contains("vary: origin");
+        if is_cors_hit && f.evidence.contains("Affected Origins (") {
+            let ev_low_cors = f.evidence.to_ascii_lowercase();
+            for kh_c in &known_hosts {
+                if kh_c != &h
+                    && (ev_low_cors.contains(&format!("://{}/", kh_c))
+                        || ev_low_cors.contains(&format!("://{},", kh_c))
+                        || ev_low_cors.contains(&format!("://{}:", kh_c))
+                        || ev_low_cors.ends_with(&format!("://{}", kh_c)))
+                {
+                    let gc_other = get_or_insert_host(&mut graph, &mut host_order, kh_c);
+                    gc_other.cors.push(f.clone());
+                }
+            }
+        }
+        let g = get_or_insert_host(&mut graph, &mut host_order, &h);
+        if is_cors_hit {
             g.cors.push(f.clone());
         }
         let ev_ck_l = f.evidence.to_ascii_lowercase();
@@ -1366,30 +1380,35 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
             );
         }
 
-        if !g.proto_debug.is_empty() && g.has_web {
-            let pf = &g.proto_debug[0];
-            push_chain(
-                &mut chains,
-                &mut seen_titles,
-                format!(
-                    "[{}] Exposed Legacy Protocol / Debug Trace + Web Surface -> Infrastructure Exposure Chain",
-                    host
-                ),
-                "High",
-                8.2,
-                vec![
-                    format!("Host: {}", host),
-                    "Public Web Service".to_string(),
-                    pf.title.clone(),
-                ],
-                format!(
-                    "'{}' xostida ommaviy veb-xizmat bilan birga ochiq tarmoq protokoli yoki batafsil debug ma'lumoti ({}) aniqlandi.",
-                    host, pf.title
-                ),
-                "Tizim ichki yo'llari va tarmoq xizmatlari orqali yonlama harakatlanish xavfi.",
-                "Production serverda DEBUG rejimini o'chiring va FTP/SMB portlarini tashqi interfeysdan yoping.".to_string(),
-                format!("  [CHAIN] {}: Protocol/Debug + Web Surface zanjiri tuzildi!", host),
-            );
+        if g.has_web {
+            if let Some(pf) = g
+                .proto_debug
+                .iter()
+                .find(|p| !g.data_stores.iter().any(|d| d.title == p.title))
+            {
+                push_chain(
+                    &mut chains,
+                    &mut seen_titles,
+                    format!(
+                        "[{}] Exposed Legacy Protocol / Debug Trace + Web Surface -> Infrastructure Exposure Chain",
+                        host
+                    ),
+                    "High",
+                    8.2,
+                    vec![
+                        format!("Host: {}", host),
+                        "Public Web Service".to_string(),
+                        pf.title.clone(),
+                    ],
+                    format!(
+                        "'{}' xostida ommaviy veb-xizmat bilan birga ochiq tarmoq protokoli yoki batafsil debug ma'lumoti ({}) aniqlandi.",
+                        host, pf.title
+                    ),
+                    "Tizim ichki yo'llari va tarmoq xizmatlari orqali yonlama harakatlanish xavfi.",
+                    "Production serverda DEBUG rejimini o'chiring va FTP/SMB portlarini tashqi interfeysdan yoping.".to_string(),
+                    format!("  [CHAIN] {}: Protocol/Debug + Web Surface zanjiri tuzildi!", host),
+                );
+            }
         }
     }
 

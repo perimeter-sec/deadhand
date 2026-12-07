@@ -383,6 +383,107 @@ func (e *webPostureBatchEngine) auditDiscoveredSensitiveEndpointsGo(tgt WebPostu
 					QoD:         94,
 				})
 			}
+			continue
+		}
+
+		if strings.HasSuffix(pLow, "/metrics") || strings.HasSuffix(pLow, "/actuator/prometheus") {
+			stM, hdrM, bM := e.fetchGo(false, "GET", u, nil, nil, 16384)
+			sM := string(bM)
+			if stM == 200 && len(bM) >= 24 && !isHtmlLikeVcsBodyGo(hdrM.Get("Content-Type"), sM) &&
+				strings.Contains(sM, "# HELP ") && strings.Contains(sM, "# TYPE ") {
+				e.addFindingGo(WebPostureFindingGo{
+					Agent:       "SPECTRE-Web (Infra-Auditor)",
+					Title:       fmt.Sprintf("[CONFIRMED] Exposed Prometheus /metrics Telemetry (%s)", pRaw),
+					Category:    "Observability Exposure",
+					Severity:    "Medium",
+					CVSS:        5.3,
+					Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+					CWE:         "CWE-200",
+					OWASP:       "A05:2021 - Security Misconfiguration",
+					Asset:       u,
+					Evidence:    fmt.Sprintf("HTTP 200 Prometheus Telemetry (%dB) at %s", len(bM), u),
+					Description: "Prometheus /metrics endpointi ichki jarayon, xotira va servis metrikalarini autentifikatsiyasiz oshkor qilmoqda.",
+					Remediation: "/metrics yo'lini faqat ichki monitoring tarmog'iga cheklang yoki autentifikatsiya o'rnating.",
+					QoD:         96,
+				})
+			}
+			continue
+		}
+
+		if strings.Contains(pLow, "/.env") {
+			stE, hdrE, bE := e.fetchGo(false, "GET", u, nil, nil, 16384)
+			sE := string(bE)
+			if stE == 200 && len(bE) >= 16 && !isHtmlLikeVcsBodyGo(hdrE.Get("Content-Type"), sE) && !isPostureSoft200Go(stE, sE, getCal()) {
+				upE := strings.ToUpper(sE)
+				if strings.Contains(upE, "DB_PASSWORD=") || strings.Contains(upE, "DATABASE_URL=") ||
+					strings.Contains(upE, "APP_KEY=") || strings.Contains(upE, "SECRET_KEY=") ||
+					strings.Contains(upE, "JWT_SECRET=") || strings.Contains(upE, "AWS_SECRET") {
+					e.addFindingGo(WebPostureFindingGo{
+						Agent:       "SPECTRE-Web (Config-Auditor)",
+						Title:       fmt.Sprintf("[CONFIRMED] Exposed Environment Configuration File (%s)", pRaw),
+						Category:    "Configuration Exposure",
+						Severity:    "Critical",
+						CVSS:        9.1,
+						Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+						CWE:         "CWE-538",
+						OWASP:       "A05:2021 - Security Misconfiguration",
+						Asset:       u,
+						Evidence:    fmt.Sprintf("HTTP 200 Verified Dotenv Secrets (%dB) at %s", len(bE), pRaw),
+						Description: "Veb-serverda .env muhit konfiguratsiya fayli maxfiy kalitlar bilan birga ochiq qoldirilgan.",
+						Remediation: "Server konfiguratsiyasida barcha nuqtali (.*) fayllarga kirishni bloklang va oshkor bo'lgan kalitlarni yangilang.",
+						QoD:         98,
+					})
+				}
+			}
+			continue
+		}
+
+		if strings.HasSuffix(pLow, "/.git/head") || strings.HasSuffix(pLow, "/.git/config") {
+			stG, hdrG, bG := e.fetchGo(false, "GET", u, nil, nil, 8192)
+			sG := strings.TrimSpace(string(bG))
+			if stG == 200 && !isHtmlLikeVcsBodyGo(hdrG.Get("Content-Type"), sG) &&
+				(strings.HasPrefix(sG, "ref: refs/") || (strings.Contains(sG, "[core]") && strings.Contains(sG, "repositoryformatversion"))) {
+				e.addFindingGo(WebPostureFindingGo{
+					Agent:       "SPECTRE-Web (VCS-Auditor)",
+					Title:       fmt.Sprintf("[CONFIRMED] Exposed .git Repository Metadata (%s)", pRaw),
+					Category:    "Source Code Exposure",
+					Severity:    "High",
+					CVSS:        7.5,
+					Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+					CWE:         "CWE-538",
+					OWASP:       "A05:2021 - Security Misconfiguration",
+					Asset:       u,
+					Evidence:    fmt.Sprintf("HTTP 200 Git Metadata (%dB) at %s", len(sG), pRaw),
+					Description: "Ommaviy veb-yo'lda .git versiyalar boshqaruvi metama'lumotlari ochiq qoldirilgan.",
+					Remediation: "Veb-serverda /.git/ katalogiga barcha tashqi so'rovlarni taqiqlang.",
+					QoD:         98,
+				})
+			}
+			continue
+		}
+
+		if strings.HasSuffix(pLow, "/actuator/env") || strings.HasSuffix(pLow, "/actuator/configprops") {
+			stA, hdrA, bA := e.fetchGo(false, "GET", u, nil, nil, 32768)
+			sA := string(bA)
+			ctA := strings.ToLower(hdrA.Get("Content-Type"))
+			if stA == 200 && strings.Contains(ctA, "json") &&
+				(strings.Contains(sA, `"propertySources"`) || strings.Contains(sA, `"contexts"`)) {
+				e.addFindingGo(WebPostureFindingGo{
+					Agent:       "SPECTRE-Web (Actuator-Auditor)",
+					Title:       fmt.Sprintf("[CONFIRMED] Exposed Spring Boot Actuator Configuration (%s)", pRaw),
+					Category:    "Diagnostic Endpoint Exposure",
+					Severity:    "High",
+					CVSS:        8.2,
+					Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+					CWE:         "CWE-215",
+					OWASP:       "A05:2021 - Security Misconfiguration",
+					Asset:       u,
+					Evidence:    fmt.Sprintf("HTTP 200 Actuator JSON (%dB) at %s", len(bA), pRaw),
+					Description: "Spring Boot Actuator diagnostika endpointi server muhit o'zgaruvchilari va konfiguratsiyasini oshkor qilmoqda.",
+					Remediation: "management.endpoints.web.exposure.include sozlamasidan env va configprops yo'llarini olib tashlang.",
+					QoD:         97,
+				})
+			}
 		}
 	}
 }

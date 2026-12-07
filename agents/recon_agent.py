@@ -994,7 +994,17 @@ class ReconSuperAgent:
         return cat, risks
 
 
-    def _record_discovered_url(self, project_id: int, raw_url: str, base_url: str, scope: ScopeGuard, source: str, method: str = "GET", extra_params: list | None = None) -> str | None:
+    def _record_discovered_url(
+        self,
+        project_id: int,
+        raw_url: str,
+        base_url: str,
+        scope: ScopeGuard,
+        source: str,
+        method: str = "GET",
+        extra_params: list | None = None,
+        status_code: int = 0,
+    ) -> str | None:
         raw_s = (raw_url or "").strip()
         if not raw_s or any(c.isspace() for c in raw_s) or "\\" in raw_s or "%5c" in raw_s.lower() or "{param}{param}" in raw_s:
             return None
@@ -1053,7 +1063,16 @@ class ReconSuperAgent:
                         return None
                     seen_u.add(clean_url)
         cat, risks = self._classify_endpoint_risk(clean_url, all_params)
-        self.db.upsert_endpoint(project_id, clean_url, method=method, params=all_params, category=cat, risk_tags=risks, source=source)
+        self.db.upsert_endpoint(
+            project_id,
+            clean_url,
+            method=method,
+            params=all_params,
+            category=cat,
+            risk_tags=risks,
+            status_code=int(status_code or 0),
+            source=source,
+        )
         return clean_url
 
 
@@ -1277,11 +1296,7 @@ class ReconSuperAgent:
                         cf.write_text(html_body[:350000], encoding="utf-8", errors="ignore")
             except Exception:
                 pass
-        px_map = getattr(self.session, "proxies", None) or {}
-        proxy_str = str(px_map.get("https") or px_map.get("http") or "").strip() if isinstance(px_map, dict) else ""
-        vhost_map: dict[str, str] = {}
-        with _VHOST_MAP_LOCK:
-            vhost_map.update(_VIRTUAL_HOST_IP_MAP)
+        vhost_map, proxy_str = recon_stage36_native._collect_vhost_and_proxy(self, project_id)
         host_only = ScopeGuard.extract_host(norm_u).lower()
         dom_cdn_waf = ""
         dom_ip = ""
@@ -1291,9 +1306,6 @@ class ReconSuperAgent:
                 dom_ip = str(d_r.get("ip") or "").split(",")[0].strip()
                 break
         with self._cache_lock:
-            for hk, hip in self._host_to_ip.items():
-                if hk and hip:
-                    vhost_map.setdefault(hk.lower(), hip)
             need_apex_dns = (not proxy_str) and bool(apex_domain) and ((project_id, f"apex:{apex_domain.lower()}") not in self._web_posture_cache)
             orig_ip = (dom_ip or vhost_map.get(host_only, "")).split(",")[0].strip()
             skip_archive = False
@@ -1456,15 +1468,120 @@ class ReconSuperAgent:
             concurrent.futures.wait(futs, timeout=timeout_s)
             ex.shutdown(wait=False, cancel_futures=True)
 
-        _run_js_batch(clean_js_urls[:40], 18.0)
-        all_analyzed_js = list(clean_js_urls[:40])
+        _run_js_batch(clean_js_urls[:60], 18.0)
+        all_analyzed_js = list(clean_js_urls[:60])
         if discovered_chunks:
-            new_chunks = sorted(discovered_chunks - set(clean_js_urls))[:20]
+            new_chunks = sorted(discovered_chunks - set(clean_js_urls))[:30]
             if new_chunks:
                 log_fn(f"[SPECTRE Chunk Hunter] JS ichidan {len(new_chunks)} ta yashirin (unlinked) JS chunk topildi, tahlil qilinmoqda...")
                 _run_js_batch(new_chunks, 12.0)
                 all_analyzed_js.extend(new_chunks)
         return all_analyzed_js
+
+    def _run_post_discovery_catchup(
+        self,
+        project_id: int,
+        apex_domain: str,
+        scope: ScopeGuard,
+        active_ids: set,
+        log_fn,
+    ) -> None:
+        from agents import recon_stage36_native
+        from core.native_bridge import (
+            fast_go_run_web_posture_batch,
+            get_go_indexer_bin,
+            is_native_eligible_session,
+            persist_go_web_posture_report,
+        )
+
+        if "js_intelligence_builtin" in active_ids:
+            b_js = self.db.get_project_bundle(project_id)
+            done_js = {
+                str(j.get("js_url") or j.get("url") or "").strip()
+                for j in (b_js.get("js_assets") or [])
+                if str(j.get("js_url") or j.get("url") or "").strip()
+            }
+            js_by_origin: dict[str, list[str]] = {}
+            total_pending_js = 0
+            for ep_r in b_js.get("endpoints") or []:
+                eu = str(ep_r.get("url") or "").strip()
+                if not eu or eu in done_js or _is_vendor_js_or_map(eu):
+                    continue
+                pu = urllib.parse.urlsplit(eu)
+                if not pu.scheme or not pu.netloc or not pu.path.lower().endswith((".js", ".mjs")):
+                    continue
+                if not scope.is_in_scope(eu)[0]:
+                    continue
+                orig_u = f"{pu.scheme}://{pu.netloc}"
+                with self._cache_lock:
+                    if orig_u in self._dead_hosts or (pu.hostname or "").lower() in self._dead_hosts:
+                        continue
+                bucket = js_by_origin.setdefault(orig_u, [])
+                if eu not in bucket and len(bucket) < 30:
+                    bucket.append(eu)
+                    total_pending_js += 1
+                if total_pending_js >= 75:
+                    break
+            for orig_u, pend_list in list(js_by_origin.items())[:10]:
+                if project_id in self.abort_flags:
+                    return
+                self._stage6_js_analyzer(project_id, pend_list, orig_u, scope, log_fn)
+
+        if not is_native_eligible_session(self.session) or get_go_indexer_bin() is None:
+            return
+        b_post = self.db.get_project_bundle(project_id)
+        exp_tokens = (
+            "/metrics", "/actuator", "/.env", "/.git", "/swagger", "/openapi", "/api-docs",
+            "/graphql", "/ftp", "/backup", "/dump", "/server-status", "/nginx_status",
+            "/debug/", "/phpinfo", "/info.php", ".bak", ".sql", ".zip", ".kdbx",
+            "docker-compose", "appsettings", "application.yml", "package.json", "composer.",
+        )
+        fuzz_prefixes = ("ffuf_", "dirsearch_", "gobuster_", "wfuzz_")
+        delta_by_origin: dict[str, list[str]] = {}
+        for ep_d in b_post.get("endpoints") or []:
+            eu_d = str(ep_d.get("url") or "").strip()
+            src_d = str(ep_d.get("source") or "").strip().lower()
+            sc_d = int(ep_d.get("status_code") or 0)
+            if not eu_d or not scope.is_in_scope(eu_d)[0]:
+                continue
+            pu_d = urllib.parse.urlsplit(eu_d)
+            if not pu_d.scheme or not pu_d.netloc:
+                continue
+            p_low_d = pu_d.path.lower()
+            is_fuzz_hit = src_d.startswith(fuzz_prefixes) and sc_d not in (404, 429, 502, 503)
+            is_exp_path = any(tok in p_low_d for tok in exp_tokens)
+            if not (is_fuzz_hit or (src_d in ("katana_deep", "js_intelligence", "service_worker", "gospider") and is_exp_path)):
+                continue
+            orig_d = f"{pu_d.scheme}://{pu_d.netloc}"
+            lst_d = delta_by_origin.setdefault(orig_d, [])
+            if eu_d not in lst_d and len(lst_d) < 40:
+                lst_d.append(eu_d)
+            if len(delta_by_origin) >= 12 and orig_d not in delta_by_origin:
+                break
+        if not delta_by_origin:
+            return
+        vhost_map_d, proxy_d = recon_stage36_native._collect_vhost_and_proxy(self, project_id)
+        in_h_d, out_h_d = recon_stage36_native.serialize_scope_lists(scope)
+        targets_d = [
+            {"url": orig_k, "apex_domain": apex_domain, "skip_apex_dns": True, "skip_archive": True, "endpoints": eps_k}
+            for orig_k, eps_k in list(delta_by_origin.items())[:12]
+        ]
+        log_fn(f"[Stage 6B -> Post-Fuzz Exposure Delta] {sum(len(t['endpoints']) for t in targets_d)} ta yangi kashf etilgan yo'l Go ekspozitsiya verifikatoridan o'tkazilmoqda...")
+        rep_d = fast_go_run_web_posture_batch(
+            {
+                "targets": targets_d,
+                "checks": ["discovered_exposures"],
+                "in_scope_hosts": in_h_d,
+                "out_of_scope": out_h_d,
+                "vhost_ip_map": vhost_map_d,
+                "auth_headers": recon_stage36_native.collect_session_auth_headers(self.session),
+                "proxy_url": proxy_d,
+                "timeout_ms": 2600,
+            },
+            timeout_s=20.0,
+        )
+        if isinstance(rep_d, dict) and int(rep_d.get("abi") or 0) == 1000:
+            persist_go_web_posture_report(self.db, project_id, rep_d)
 
 
 
@@ -2026,7 +2143,7 @@ class ReconSuperAgent:
                             ("wayback_builtin" in active_ids), ("openapi_swagger_builtin" in active_ids),
                             log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO,
                         ) or []
-                    )[:35]
+                    )[:60]
                     cli_orchestrator.run_deep_web_and_fuzz_tools(
                         self, project_id, url, dom, primary_host, is_high_val, scope, active_ids, js_list, log_fn,
                         phase="crawl_only", allow_archive=allow_archive, prof_spec=prof_cfg,
@@ -2035,7 +2152,7 @@ class ReconSuperAgent:
                         js_list = (
                             run_plugin_safely(
                                 self.db, project_id, "r1_stage6_js_deconstruct", self._stage6_js_analyzer,
-                                project_id, js_list[:35], url, scope, log_fn,
+                                project_id, js_list[:60], url, scope, log_fn,
                                 log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO,
                             ) or js_list
                         )
@@ -2092,10 +2209,12 @@ class ReconSuperAgent:
                 else:
                     log_fn(f"  [Time-Budget-Guard] {fz_dom} da tahlil 90s dan oshdi — ortiqcha kashfiyot o'tkazib yuborildi.")
 
-            _prog(0.92, "Stage 6B/6: Adaptive Brain, SPA Manifests, Secrets & OSINT...")
+            _prog(0.92, "Stage 6B/6: Adaptive Brain, SPA Manifests, Catch-Up JS/Exposures, Secrets & OSINT...")
             run_plugin_safely(self.db, project_id, "r1_adaptive_brain", origin_and_spa.run_adaptive_brain_strategy, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
             if "js_intelligence_builtin" in active_ids:
                 run_plugin_safely(self.db, project_id, "r1_spa_manifests", origin_and_spa.deconstruct_spa_manifests_and_ssr_state, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+            run_plugin_safely(self.db, project_id, "r1_post_discovery_catchup", self._run_post_discovery_catchup, project_id, apex_domain, scope, active_ids, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
+            if "js_intelligence_builtin" in active_ids:
                 run_plugin_safely(self.db, project_id, "r1_deep_secrets", origin_and_spa.hunt_deep_secrets_and_uz_ecosystem, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_well_known", origin_and_spa.mine_well_known_and_mobile_links, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_oauth_redirects", origin_and_spa.trace_redirect_chains_and_oauth_flows, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)

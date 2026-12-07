@@ -5919,6 +5919,169 @@ def test_op207_fd_pool_web_suite_dast_exposures_dedup_and_launcher() -> None:
         srv207.server_close()
 
 
+def test_op208_pipeline_catchup_soft200_sw_cors_and_chains() -> None:
+    import http.server
+    import socketserver
+    import threading
+    from agents import cli_orchestrator, protocol_and_client, recon_stage36_native
+    from agents.recon_agent import ReconSuperAgent
+    from agents.triage_chain_agent import TriageAndChainSuperAgent
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+    from core.native_bridge import fast_go_run_web_posture_batch
+
+    # 1. Soft-200 SPA /.htaccess & /index.php HTML fallback filter
+    cal_soft = ("soft200", 3420, 520)
+    assert cli_orchestrator._is_bogus_html_or_spa_hit(
+        "https://spa.corp.local/.htaccess", 200, "text/html; charset=utf-8", 140, cal_soft, 145, ".json,.yaml"
+    ) is True
+    assert cli_orchestrator._is_bogus_html_or_spa_hit(
+        "https://spa.corp.local/index.php", 200, "text/html", 142, cal_soft, 145, ".json,.yaml"
+    ) is True
+    assert cli_orchestrator._is_bogus_html_or_spa_hit(
+        "https://spa.corp.local/swagger.json", 200, "application/json", 18, cal_soft, 145, ".json,.yaml"
+    ) is False
+
+    class _Op208Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_GET(self):
+            org = self.headers.get("Origin", "")
+            if self.path == "/asset-manifest.json":
+                b_sw = (
+                    b'{"files":{"main.js":"/static/js/app.chunk.js","main.css":"/static/css/main.css",'
+                    b'"css.map":"/static/css/main.css.map","logo":"/static/media/logo.svg","hero":"/static/media/hero.png"}}'
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b_sw)))
+                self.end_headers()
+                self.wfile.write(b_sw)
+                return
+            if self.path == "/_next/static/chunks/pages/billing.js":
+                b_js = b'export async function loadInv(){ return fetch("/api/v2/invoices?account_id=1"); }'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript")
+                self.send_header("Content-Length", str(len(b_js)))
+                self.end_headers()
+                self.wfile.write(b_js)
+                return
+            if self.path == "/metrics":
+                b_m = b"# HELP process_cpu_seconds_total Total CPU\n# TYPE process_cpu_seconds_total counter\nprocess_cpu_seconds_total 4.2\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; version=0.0.4")
+                self.send_header("Content-Length", str(len(b_m)))
+                self.end_headers()
+                self.wfile.write(b_m)
+                return
+            if self.path == "/api-live":
+                b_ok = b'{"user":"alice","plan":"enterprise"}'
+                self.send_response(200)
+                if org:
+                    self.send_header("Access-Control-Allow-Origin", org)
+                    self.send_header("Access-Control-Allow-Credentials", "true")
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b_ok)))
+                self.end_headers()
+                self.wfile.write(b_ok)
+                return
+            b_404 = b"404 page not found"
+            self.send_response(404)
+            if org:
+                self.send_header("Access-Control-Allow-Origin", org)
+                self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(b_404)))
+            self.end_headers()
+            self.wfile.write(b_404)
+
+    class _Op208Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv208 = _Op208Srv(("127.0.0.1", 0), _Op208Handler)
+    pt208 = srv208.server_address[1]
+    threading.Thread(target=srv208.serve_forever, daemon=True).start()
+    try:
+        db208 = DatabaseManager(":memory:")
+        vh_host = "ptr-node.corp.internal"
+        pid208 = db208.create_project("OP208_Verify", f"http://{vh_host}:{pt208}", f"127.0.0.1\n{vh_host}\n*.corp.local")
+        db208.upsert_domain(pid208, vh_host, ip="127.0.0.1", source="subnet_ptr_sweep")
+        ra208 = ReconSuperAgent(db208)
+        sg208 = ScopeGuard(f"127.0.0.1\n{vh_host}\n*.corp.local", "")
+        ra208._active_scope = sg208
+
+        # 2. VHost/PTR IP map propagates from domains.ip without ContextVar
+        vh_map208, _ = recon_stage36_native._collect_vhost_and_proxy(ra208, pid208)
+        assert vh_map208.get(vh_host) == "127.0.0.1", vh_map208
+        is_unres, ip_res, ip_u = cli_orchestrator._resolve_cli_vhost_transport(
+            vh_host, f"http://{vh_host}:{pt208}", "", agent=ra208, project_id=pid208
+        )
+        assert is_unres is True and ip_res == "127.0.0.1" and f"127.0.0.1:{pt208}" in ip_u, (is_unres, ip_res, ip_u)
+
+        # 3. Service Worker manifest skips .png/.svg/.css/.css.map noise & keeps .js
+        u_local = f"http://127.0.0.1:{pt208}"
+        protocol_and_client.parse_service_worker_manifests(db208, ra208.session, pid208, u_local, lambda _m: None)
+        ep_urls_sw = {e["url"] for e in db208.get_project_bundle(pid208)["endpoints"]}
+        assert f"{u_local}/static/js/app.chunk.js" in ep_urls_sw, ep_urls_sw
+        assert not any(u.endswith((".png", ".svg", ".css", ".css.map")) for u in ep_urls_sw), ep_urls_sw
+
+        # 4. Catch-Up JS AST (via PTR VHost IP) + Post-Fuzz Delta Exposure + status_code persistence
+        js_vh_u = f"http://{vh_host}:{pt208}/_next/static/chunks/pages/billing.js"
+        ra208._record_discovered_url(pid208, js_vh_u, f"http://{vh_host}:{pt208}", sg208, "katana_deep")
+        ra208._record_discovered_url(pid208, f"{u_local}/metrics", u_local, sg208, "ffuf_ac_200", status_code=200)
+        ep_by_u = {e["url"]: e for e in db208.get_project_bundle(pid208)["endpoints"]}
+        assert int(ep_by_u[f"{u_local}/metrics"]["status_code"]) == 200
+        ra208._run_post_discovery_catchup(pid208, vh_host, sg208, {"js_intelligence_builtin"}, lambda _m: None)
+        b_after = db208.get_project_bundle(pid208)
+        js_urls_done = {j["js_url"] for j in b_after["js_assets"]}
+        assert js_vh_u in js_urls_done, js_urls_done
+        assert any("/api/v2/invoices" in e["url"] for e in b_after["endpoints"]), b_after["endpoints"]
+        assert any(f["rule_id"] == "SEM_PROMETHEUS_METRICS" for f in b_after["findings"]), b_after["findings"]
+
+        # 5. Go CORS plain-text 404 stub capped at Medium (5.4) while real 200 API stays Critical (8.8)
+        rep_c208 = fast_go_run_web_posture_batch({
+            "targets": [{"url": u_local}, {"url": f"{u_local}/api-live"}],
+            "checks": ["cors"],
+            "in_scope_hosts": ["127.0.0.1"],
+            "timeout_ms": 1500,
+        })
+        c_by_asset = {f["asset"]: f for f in (rep_c208.get("findings") or []) if f.get("cwe") == "CWE-942"}
+        assert c_by_asset[u_local]["severity"] == "Medium" and float(c_by_asset[u_local]["cvss"]) <= 5.5, c_by_asset
+        assert c_by_asset[f"{u_local}/api-live"]["severity"] == "Critical" and float(c_by_asset[f"{u_local}/api-live"]["cvss"]) >= 8.5, c_by_asset
+
+        # 6. Cluster CORS consolidation (Across N Hosts) + Single Canonical NFSv4 Backend Risk Chain (0 duplicate chain)
+        pid_c = db208.create_project("OP208_Chains", "https://api.corp.local", "corp.local\n*.corp.local")
+        for h_c in ("api.corp.local", "gw.corp.local"):
+            db208.upsert_domain(pid_c, h_c, ip="10.20.30.40")
+            db208.upsert_http_service(pid_c, f"https://{h_c}", 200, title="Gateway", server="nginx")
+        db208.upsert_http_service(pid_c, "http://gw.corp.local", 200, title="Gateway", server="nginx")
+        db208.upsert_endpoint(pid_c, "https://api.corp.local/api/v1/profile", "GET", params=["id"], category="api_endpoint")
+        for u_c in ("https://gw.corp.local", "http://gw.corp.local", "https://api.corp.local"):
+            db208.upsert_finding(
+                pid_c, "SPECTRE-Origin", f"[CONFIRMED] Arbitrary CORS Origin Reflection ({u_c})",
+                "CORS Origin Reflection", "Critical", 8.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:L/A:N",
+                "CWE-942", "A05:2021", u_c, "Reflected ACAO with ACAC: true", "rc", "rem", confidence="Confirmed-PoC (QoD: 95%)",
+            )
+        db208.upsert_finding(
+            pid_c, "SPECTRE-Socket-NVT", "[CONFIRMED] Exposed NFSv4 ONC-RPC File Service (api.corp.local:2049)",
+            "Network File Share Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+            "CWE-284", "A05:2021", "api.corp.local:2049", "ONC-RPC NFSv4", "rc", "rem", confidence="Confirmed-PoC (QoD: 95%)",
+        )
+        va208 = VulnAssessmentSuperAgent(db208)
+        va208._consolidate_cluster_cors_findings(pid_c)
+        f_c = [f for f in db208.get_project_bundle(pid_c)["findings"] if f["cwe"] == "CWE-942"]
+        assert len(f_c) == 1 and "Across 2 Hosts" in f_c[0]["title"] and f_c[0]["asset"] == "https://api.corp.local", f_c
+        TriageAndChainSuperAgent(db208).run_triage_and_chaining(pid_c, lambda _m: None)
+        ch_c = [c["chain_title"] for c in db208.get_project_bundle(pid_c)["bug_chains"]]
+        assert any("[api.corp.local]" in t and "Cross-Origin Data Exfiltration" in t for t in ch_c), ch_c
+        assert sum(1 for t in ch_c if "Backend Risk Chain" in t) == 1, ch_c
+        assert not any("Infrastructure Exposure Chain" in t for t in ch_c), ch_c
+    finally:
+        srv208.shutdown()
+        srv208.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -5965,4 +6128,5 @@ if __name__ == "__main__":
     test_wave3_zero_defect_sqlite_btree_js_regex_socket_reverify_and_repeater()
     test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority()
     test_op207_fd_pool_web_suite_dast_exposures_dedup_and_launcher()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_45_OF_45")
+    test_op208_pipeline_catchup_soft200_sw_cors_and_chains()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_46_OF_46")

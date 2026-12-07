@@ -23,18 +23,40 @@ from core.native_bridge import (
 from core.scope_guard import ScopeGuard
 
 
-def _collect_vhost_and_proxy(agent) -> tuple[dict[str, str], str]:
+def _collect_vhost_and_proxy(agent, project_id: int = 0) -> tuple[dict[str, str], str]:
     proxy_map = getattr(agent.session, "proxies", None) or {}
     proxy_str = str(proxy_map.get("https") or proxy_map.get("http") or "").strip() if isinstance(proxy_map, dict) else ""
-    from agents.recon_agent import _VHOST_MAP_LOCK, _VIRTUAL_HOST_IP_MAP
+    from agents.recon_agent import (
+        _ACTIVE_VHOST_SCOPE,
+        _SCOPED_VHOST_MAPS,
+        _VHOST_MAP_LOCK,
+        _VIRTUAL_HOST_IP_MAP,
+    )
 
     vhost_map: dict[str, str] = {}
     with _VHOST_MAP_LOCK:
         vhost_map.update(_VIRTUAL_HOST_IP_MAP)
+        cur_scope_map = _SCOPED_VHOST_MAPS.get(_ACTIVE_VHOST_SCOPE.get())
+        if isinstance(cur_scope_map, dict):
+            vhost_map.update(cur_scope_map)
+        if project_id > 0:
+            proj_scope_map = _SCOPED_VHOST_MAPS.get(int(project_id))
+            if isinstance(proj_scope_map, dict):
+                vhost_map.update(proj_scope_map)
     with agent._cache_lock:
         for hk, hip in getattr(agent, "_host_to_ip", {}).items():
             if hk and hip:
                 vhost_map.setdefault(hk.lower(), hip)
+    db_obj = getattr(agent, "db", None)
+    if project_id > 0 and db_obj is not None and hasattr(db_obj, "get_project_bundle"):
+        try:
+            for d_row in (db_obj.get_project_bundle(project_id).get("domains") or []):
+                if isinstance(d_row, dict) and d_row.get("domain") and d_row.get("ip"):
+                    d_ip = str(d_row["ip"]).split(",")[0].strip()
+                    if d_ip:
+                        vhost_map.setdefault(str(d_row["domain"]).strip().lower(), d_ip)
+        except Exception:
+            pass
     return vhost_map, proxy_str
 
 
@@ -122,7 +144,7 @@ def run_native_go_stage45_crawler(
     probe_openapi: bool = True,
     probe_diff_params: bool = True,
 ) -> tuple[list[str], bool]:
-    vhost_map, proxy_str = _collect_vhost_and_proxy(agent)
+    vhost_map, proxy_str = _collect_vhost_and_proxy(agent, project_id)
     apex_dom = ScopeGuard.extract_apex_domain(domain)
     in_hosts, out_hosts = serialize_scope_lists(scope)
 
@@ -439,7 +461,7 @@ def run_native_go_stage3_batch(
 ) -> dict[str, tuple[str, str]] | None:
     if not host_specs:
         return {}
-    vhost_map, proxy_str = _collect_vhost_and_proxy(agent)
+    vhost_map, proxy_str = _collect_vhost_and_proxy(agent, project_id)
     in_hosts, out_hosts = serialize_scope_lists(scope)
     req_payload = {
         "hosts": host_specs,
@@ -593,11 +615,11 @@ def fetch_js_batch_with_go(
 ) -> list[tuple[str, str]] | None:
     if not urls:
         return []
-    vhost_map, proxy_str = _collect_vhost_and_proxy(agent)
+    vhost_map, proxy_str = _collect_vhost_and_proxy(agent, project_id)
     in_hosts, out_hosts = serialize_scope_lists(scope)
     rep = fast_go_fetch_js_batch(
         {
-            "urls": urls[:40],
+            "urls": urls[:60],
             "js_cache_dir": str(js_cache_dir) if project_id > 0 else "",
             "vhost_ip_map": vhost_map,
             "proxy_url": proxy_str,
