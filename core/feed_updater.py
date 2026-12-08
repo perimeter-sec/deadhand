@@ -9,13 +9,22 @@ to receive threat-intelligence updates autonomously without external AI APIs.
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
 import requests
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
 
 from core.models import resolve_writable_runtime_dir
 
@@ -293,3 +302,175 @@ def enrich_project_findings_with_kev(
     if enriched and log_fn:
         log_fn(f"  [KEV+EPSS] {enriched} ta CVE topilmasi CISA KEV va FIRST.org EPSS ehtimolligi bilan boyitildi.")
     return enriched
+
+
+BUILTIN_FEED_ED25519_PUBLIC_KEY_PEM = (
+    "-----BEGIN PUBLIC KEY-----\n"
+    "MCowBQYDK2VwAyEAPiai774TlYz3UN5dnVO4Sd3B0ZT2zmWbQ6DjGRvAy+Y=\n"
+    "-----END PUBLIC KEY-----\n"
+)
+_SIGNED_FEED_DOMAIN_PREFIX = b"spectre-signed-feed-v1\n"
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_HEX128_RE = re.compile(r"^[0-9a-f]{128}$", re.I)
+
+
+def _decode_ed25519_sig_bytes(raw_sig: str) -> bytes | None:
+    s = (raw_sig or "").strip()
+    if not s:
+        return None
+    if _HEX128_RE.match(s):
+        return bytes.fromhex(s)
+    try:
+        dec = base64.b64decode(s, validate=True)
+        return dec if len(dec) == 64 else None
+    except Exception:
+        return None
+
+
+def _load_ed25519_public_key(public_key_pem: str | bytes | Path | None) -> Ed25519PublicKey | None:
+    try:
+        if public_key_pem is None:
+            cfg_pub = ROOT_DIR / "config" / "feed_signing_ed25519.pub"
+            pem_b = cfg_pub.read_bytes() if cfg_pub.is_file() else BUILTIN_FEED_ED25519_PUBLIC_KEY_PEM.encode("utf-8")
+        elif isinstance(public_key_pem, Path):
+            pem_b = public_key_pem.read_bytes()
+        elif isinstance(public_key_pem, bytes):
+            pem_b = public_key_pem
+        else:
+            s_val = str(public_key_pem).strip()
+            if "BEGIN PUBLIC KEY" not in s_val and Path(s_val).is_file():
+                pem_b = Path(s_val).read_bytes()
+            else:
+                pem_b = s_val.encode("utf-8")
+        loaded = serialization.load_pem_public_key(pem_b)
+        return loaded if isinstance(loaded, Ed25519PublicKey) else None
+    except Exception:
+        return None
+
+
+def sign_feed_bundle_ed25519(
+    payload_obj: dict[str, Any],
+    private_key_pem: str | bytes,
+    feed_id: str = "spectre-delta-v1",
+    spdx_license: str = "CC-BY-4.0",
+) -> dict[str, Any]:
+    """Creates a canonical SHA-256 + Ed25519 signed delta-feed bundle envelope."""
+    priv_b = private_key_pem.encode("utf-8") if isinstance(private_key_pem, str) else bytes(private_key_pem)
+    priv_k = serialization.load_pem_private_key(priv_b, password=None)
+    if not isinstance(priv_k, Ed25519PrivateKey):
+        raise ValueError("Ed25519PrivateKey required for feed signing")
+    canon_json = json.dumps(payload_obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    payload_bytes = canon_json.encode("utf-8")
+    sha_hex = hashlib.sha256(payload_bytes).hexdigest()
+    msg = _SIGNED_FEED_DOMAIN_PREFIX + sha_hex.encode("ascii") + b"\n" + payload_bytes
+    sig_hex = priv_k.sign(msg).hex()
+    return {
+        "schema": "spectre-signed-feed-v1",
+        "feed_id": str(feed_id),
+        "timestamp": int(time.time()),
+        "spdx_license": str(spdx_license),
+        "payload_sha256": sha_hex,
+        "signature_ed25519": sig_hex,
+        "payload": payload_obj,
+    }
+
+
+def verify_and_apply_signed_feed_bundle(
+    bundle_path: str | Path,
+    public_key_pem: str | bytes | Path | None = None,
+    db_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """
+    Verifies Ed25519 signature + SHA-256 manifest digest on a delta-feed bundle and atomically
+    applies CVE / Distro LSC / CPE 2.3 records into `intel/spectre_intel.db` without compilers.
+    """
+    pf = Path(bundle_path)
+    if not pf.is_file():
+        return {"ok": False, "verified": False, "applied": 0, "reason": "missing_bundle_file"}
+    try:
+        f_size = pf.stat().st_size
+    except OSError:
+        return {"ok": False, "verified": False, "applied": 0, "reason": "stat_failed"}
+    if f_size <= 0 or f_size > 67108864:
+        return {"ok": False, "verified": False, "applied": 0, "reason": "bundle_size_out_of_bounds"}
+
+    pub_key = _load_ed25519_public_key(public_key_pem)
+    if pub_key is None:
+        return {"ok": False, "verified": False, "applied": 0, "reason": "invalid_ed25519_public_key"}
+
+    sidecar_man = verify_feed_manifest_sha256(pf)
+    if sidecar_man.get("manifest_present") and not sidecar_man.get("verified"):
+        return {"ok": False, "verified": False, "applied": 0, "reason": "sidecar_sha256_mismatch"}
+
+    try:
+        raw_bytes = pf.read_bytes()
+        doc = json.loads(raw_bytes.decode("utf-8"))
+    except Exception:
+        return {"ok": False, "verified": False, "applied": 0, "reason": "invalid_json_bundle"}
+    if not isinstance(doc, dict):
+        return {"ok": False, "verified": False, "applied": 0, "reason": "bundle_root_not_object"}
+
+    if "signature_ed25519" in doc or doc.get("schema") == "spectre-signed-feed-v1":
+        exp_sha = str(doc.get("payload_sha256") or "").strip().lower()
+        sig_b = _decode_ed25519_sig_bytes(str(doc.get("signature_ed25519") or ""))
+        if not _HEX64_RE.match(exp_sha) or sig_b is None:
+            return {"ok": False, "verified": False, "applied": 0, "reason": "malformed_digest_or_signature"}
+        if isinstance(doc.get("payload_json"), str):
+            try:
+                payload_bytes = doc["payload_json"].encode("utf-8")
+                payload_obj = json.loads(doc["payload_json"])
+            except Exception:
+                return {"ok": False, "verified": False, "applied": 0, "reason": "invalid_payload_json"}
+        elif isinstance(doc.get("payload"), dict):
+            payload_obj = dict(doc["payload"])
+            payload_bytes = json.dumps(doc["payload"], sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        else:
+            return {"ok": False, "verified": False, "applied": 0, "reason": "missing_payload"}
+        actual_sha = hashlib.sha256(payload_bytes).hexdigest()
+        if not hmac.compare_digest(actual_sha, exp_sha):
+            return {"ok": False, "verified": False, "applied": 0, "reason": "payload_sha256_mismatch"}
+        signed_msg = _SIGNED_FEED_DOMAIN_PREFIX + actual_sha.encode("ascii") + b"\n" + payload_bytes
+        try:
+            pub_key.verify(sig_b, signed_msg)
+        except InvalidSignature:
+            return {"ok": False, "verified": False, "applied": 0, "reason": "ed25519_signature_invalid"}
+        if "spdx_license" in doc and "spdx_license" not in payload_obj:
+            payload_obj["spdx_license"] = doc["spdx_license"]
+    else:
+        if not sidecar_man.get("manifest_present") or not sidecar_man.get("verified"):
+            return {"ok": False, "verified": False, "applied": 0, "reason": "missing_sha256_manifest"}
+        sig_pf = pf.with_name(pf.name + ".sig")
+        if not sig_pf.is_file():
+            sig_pf = pf.with_name(pf.name + ".ed25519")
+        if not sig_pf.is_file():
+            return {"ok": False, "verified": False, "applied": 0, "reason": "missing_ed25519_sidecar"}
+        sig_b = _decode_ed25519_sig_bytes(sig_pf.read_text(encoding="utf-8", errors="ignore"))
+        if sig_b is None:
+            return {"ok": False, "verified": False, "applied": 0, "reason": "malformed_ed25519_sidecar"}
+        actual_sha = str(sidecar_man.get("sha256") or "")
+        try:
+            pub_key.verify(sig_b, raw_bytes)
+        except InvalidSignature:
+            return {"ok": False, "verified": False, "applied": 0, "reason": "ed25519_signature_invalid"}
+        payload_obj = doc
+
+    from core.threat_intel_pack import apply_verified_intel_delta
+
+    apply_res = apply_verified_intel_delta(payload_obj, db_path=Path(db_path) if db_path is not None else None)
+    if not apply_res.get("ok"):
+        return {
+            "ok": False,
+            "verified": False,
+            "applied": 0,
+            "reason": str(apply_res.get("reason") or "delta_apply_failed"),
+        }
+    return {
+        "ok": True,
+        "verified": True,
+        "sha256": actual_sha,
+        "applied": int(apply_res.get("applied") or 0),
+        "cve_rows": int(apply_res.get("cve_rows") or 0),
+        "tech_rows": int(apply_res.get("tech_rows") or 0),
+        "favicon_rows": int(apply_res.get("favicon_rows") or 0),
+        "db_path": str(apply_res.get("db_path") or ""),
+    }

@@ -297,7 +297,7 @@ class DatabaseManager:
                 return int(row[0]), int(row[1]), int(row[2])
             return 0, 0, 0
 
-    def get_scan_checkpoint(self, project_id: int) -> dict:
+    def get_project_checkpoint(self, project_id: int) -> dict:
         proj = self.get_project(project_id)
         if not proj:
             return {}
@@ -307,11 +307,91 @@ class DatabaseManager:
             obj = {}
         if not isinstance(obj, dict):
             obj = {}
+        obj.setdefault("wave_id", "")
+        obj.setdefault("completed_hosts", [])
+        obj.setdefault("completed_waves", [])
+        obj.setdefault("waves", {})
+        obj.setdefault("meta", {})
+        obj.setdefault("updated_at", "")
         obj.setdefault("completed_phases", [])
         obj.setdefault("current_phase", "")
         obj.setdefault("scan_profile", str(proj.get("scan_profile") or "external_easm"))
         obj["status"] = str(proj.get("status") or "READY")
         return obj
+
+    def get_scan_checkpoint(self, project_id: int) -> dict:
+        return self.get_project_checkpoint(project_id)
+
+    def save_project_checkpoint(
+        self,
+        project_id: int,
+        wave_id: str,
+        completed_hosts: list[str],
+        meta: dict | None = None,
+    ) -> dict:
+        w_id = str(wave_id or "").strip()
+        norm_hosts = list(
+            dict.fromkeys([str(h).strip().lower() for h in (completed_hosts or []) if str(h).strip()])
+        )
+        in_meta = dict(meta) if isinstance(meta, dict) else {}
+        ts = self.now()
+
+        with self._lock, self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT scan_profile, status, checkpoint_json FROM projects WHERE id = ?",
+                (int(project_id),),
+            ).fetchone()
+            if not row:
+                return {}
+            try:
+                prev = json.loads(str(row["checkpoint_json"] or "{}"))
+            except Exception:
+                prev = {}
+            if not isinstance(prev, dict):
+                prev = {}
+
+            waves_map = dict(prev.get("waves")) if isinstance(prev.get("waves"), dict) else {}
+            if w_id:
+                prev_w = waves_map.get(w_id) if isinstance(waves_map.get(w_id), dict) else {}
+                prev_w_hosts = [
+                    str(h).strip().lower()
+                    for h in (prev_w.get("completed_hosts") or [])
+                    if str(h).strip()
+                ]
+                prev_w_meta = dict(prev_w.get("meta")) if isinstance(prev_w.get("meta"), dict) else {}
+                waves_map[w_id] = {
+                    "completed_hosts": list(dict.fromkeys([*prev_w_hosts, *norm_hosts])),
+                    "updated_at": ts,
+                    "meta": {**prev_w_meta, **in_meta},
+                }
+
+            prev_waves = [str(w).strip() for w in (prev.get("completed_waves") or []) if str(w).strip()]
+            comp_waves = list(dict.fromkeys([*prev_waves, *([w_id] if w_id else [])]))
+            prev_hosts = [
+                str(h).strip().lower() for h in (prev.get("completed_hosts") or []) if str(h).strip()
+            ]
+            all_hosts = list(dict.fromkeys([*prev_hosts, *norm_hosts]))
+            prev_meta = dict(prev.get("meta")) if isinstance(prev.get("meta"), dict) else {}
+
+            payload = {
+                **prev,
+                "scan_profile": str(prev.get("scan_profile") or row["scan_profile"] or "external_easm"),
+                "current_phase": str(prev.get("current_phase") or w_id),
+                "completed_phases": list(prev.get("completed_phases") or []),
+                "wave_id": w_id or str(prev.get("wave_id") or ""),
+                "completed_hosts": all_hosts,
+                "completed_waves": comp_waves,
+                "waves": waves_map,
+                "meta": {**prev_meta, **in_meta},
+                "updated_at": ts,
+            }
+            conn.execute(
+                "UPDATE projects SET checkpoint_json = ? WHERE id = ?",
+                (json.dumps(payload), int(project_id)),
+            )
+            st_val = str(row["status"] or "READY")
+        self.wal_checkpoint("PASSIVE")
+        return {**payload, "status": st_val}
 
     def save_scan_checkpoint(
         self,
@@ -321,16 +401,30 @@ class DatabaseManager:
         scan_profile: str = "",
         status: str = "RUNNING",
     ) -> dict:
-        prev = self.get_scan_checkpoint(project_id)
-        prof = (scan_profile or str(prev.get("scan_profile") or "external_easm")).strip().lower()
         comp_uniq = list(dict.fromkeys([str(p) for p in (completed_phases or []) if p]))
-        payload = {
-            "scan_profile": prof,
-            "current_phase": str(current_phase or ""),
-            "completed_phases": comp_uniq,
-            "updated_at": self.now(),
-        }
+        ts = self.now()
         with self._lock, self._get_conn() as conn:
+            row = conn.execute(
+                "SELECT scan_profile, checkpoint_json FROM projects WHERE id = ?",
+                (int(project_id),),
+            ).fetchone()
+            try:
+                prev = json.loads(str((row["checkpoint_json"] if row else "{}") or "{}"))
+            except Exception:
+                prev = {}
+            if not isinstance(prev, dict):
+                prev = {}
+            prof = (
+                scan_profile
+                or str(prev.get("scan_profile") or (row["scan_profile"] if row else "") or "external_easm")
+            ).strip().lower()
+            payload = {
+                **prev,
+                "scan_profile": prof,
+                "current_phase": str(current_phase or ""),
+                "completed_phases": comp_uniq,
+                "updated_at": ts,
+            }
             conn.execute(
                 "UPDATE projects SET scan_profile = ?, checkpoint_json = ?, status = ? WHERE id = ?",
                 (prof, json.dumps(payload), status, int(project_id)),
@@ -707,6 +801,7 @@ class DatabaseManager:
                 "INSERT INTO task_logs (project_id, agent, tool, status, command, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (project_id, agent, tool, status, command, summary, self.now()),
             )
+            self._bundle_cache.pop(int(project_id), None)
 
     def get_finding_by_id(self, finding_id: int) -> dict | None:
         with self._read_scope() as rconn:

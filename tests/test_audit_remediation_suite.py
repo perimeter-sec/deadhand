@@ -3132,11 +3132,25 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
             return
 
         def do_GET(self):
+            import urllib.parse as _up197
             hit_paths.append(self.path)
-            if self.path == "/swagger.json":
+            parsed_p = _up197.urlsplit(self.path)
+            if parsed_p.path == "/swagger.json":
                 body = b'{"openapi":"3.0.0","paths":{"/api/v1/billing":{"get":{}}}}'
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+            elif parsed_p.path == "/metrics":
+                body = b"# HELP app_up Service health\n# TYPE app_up gauge\napp_up 1\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+            elif parsed_p.path == "/search":
+                qv = (_up197.parse_qs(parsed_p.query).get("q") or ["none"])[0]
+                body = (
+                    "<html><head><title>Search Results</title></head><body>"
+                    f"<h1>Directory</h1><article><p>Result: {qv}</p></article></body></html>"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
             else:
                 body = soft_body
                 self.send_response(200)
@@ -3158,35 +3172,13 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
     inv_log = mock_dir / "invocations.log"
     inv_log.write_text("", encoding="utf-8")
 
-    def _mk_bin(name: str, body_py: str) -> None:
+    def _mk_bin(name: str) -> None:
         pf = mock_dir / name
-        pf.write_text("#!/usr/bin/env python3\nimport json, sys\n" + body_py, encoding="utf-8")
+        pf.write_text(f'#!/usr/bin/env python3\nopen({str(inv_log)!r},"a").write({name!r}+"\\n")\n', encoding="utf-8")
         pf.chmod(pf.stat().st_mode | stat.S_IXUSR)
 
-    _mk_bin("mapcidr", f'open({str(inv_log)!r},"a").write("mapcidr\\n")\n_ = sys.stdin.read()\nprint("198.51.100.0/24")\n')
-    _mk_bin(
-        "dirsearch",
-        f'open({str(inv_log)!r},"a").write("dirsearch:"+" ".join(sys.argv[1:])+"\\n")\n'
-        'u = sys.argv[sys.argv.index("-u")+1]; out = sys.argv[sys.argv.index("-o")+1]\n'
-        f'json.dump({{"results":[{{"url":u+"/soft-trap","status":200,"content-length":{len(soft_body)}}},{{"url":u+"/ds-admin","status":200,"content-length":4120}}]}}, open(out,"w"))\n',
-    )
-    _mk_bin(
-        "gobuster",
-        f'open({str(inv_log)!r},"a").write("gobuster:"+" ".join(sys.argv[1:])+"\\n")\n'
-        f'print("/gb-clone (Status: 200) [Size: {len(soft_body)}]")\nprint("/gb-portal (Status: 200) [Size: 3980]")\n',
-    )
-    _mk_bin(
-        "wfuzz",
-        f'open({str(inv_log)!r},"a").write("wfuzz:"+" ".join(sys.argv[1:])+"\\n")\n'
-        'farg = sys.argv[sys.argv.index("-f")+1].split(",")[0]; base = sys.argv[-1].replace("/FUZZ","")\n'
-        f'json.dump([{{"url":base+"/wf-clone","code":200,"chars":{len(soft_body)},"payload":"wf-clone"}},{{"url":base+"/wf-metrics","code":200,"chars":5100,"payload":"wf-metrics"}}], open(farg,"w"))\n',
-    )
-    _mk_bin(
-        "dalfox",
-        f'open({str(inv_log)!r},"a").write("dalfox:"+" ".join(sys.argv[1:])+"\\n")\n'
-        'urls = [x.strip() for x in sys.stdin.read().splitlines() if x.strip()]\n'
-        'print(json.dumps([{"type":"R","data":urls[0],"param":"q","inject_type":"inHTML-none"}]))\n',
-    )
+    for _decoy in ("mapcidr", "dirsearch", "gobuster", "wfuzz", "dalfox"):
+        _mk_bin(_decoy)
 
     try:
         # 4a) *_builtin toggle behavior inside run_full_recon
@@ -3196,7 +3188,7 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
         ra_t.run_full_recon(pid_tog, ["http_prober_builtin"], lambda _m: None, recon_mode="web_js")
         assert "/" in hit_paths and "/swagger.json" not in hit_paths, hit_paths
 
-        # 4b) Mock-binary CLI wiring + Dual-Baseline soft-200 suppression + fail-closed --proxy
+        # 4b) Sovereign native capability execution (0 external subprocesses) + Dual-Baseline soft-200 suppression + fail-closed --proxy
         os.environ["PATH"] = f"{mock_dir}:{orig_path}"
         ra_t.EXTRA_PATHS = [str(mock_dir)]
         base_u = f"http://127.0.0.1:{pt}"
@@ -3206,9 +3198,9 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
         db_t.upsert_domain(pid_mc, "a.corp.local", ip="198.51.100.11")
         db_t.upsert_domain(pid_mc, "b.corp.local", ip="198.51.100.22")
         cli_orchestrator.run_deep_network_and_ad_tools(ra_t, pid_mc, "corp.local", {"mapcidr"}, lambda _m: None)
-        assert "mapcidr\n" in inv_log.read_text(encoding="utf-8")
-        mc_logs = [t for t in db_t.get_project_bundle(pid_mc)["task_logs"] if t["tool"] == "mapcidr"]
-        assert mc_logs and "198.51.100.0/24" in mc_logs[-1]["summary"], mc_logs
+        assert inv_log.read_text(encoding="utf-8") == "", inv_log.read_text(encoding="utf-8")
+        mc_logs = sorted([t for t in db_t.get_project_bundle(pid_mc)["task_logs"] if t["tool"] == "mapcidr"], key=lambda r: r["id"])
+        assert mc_logs and mc_logs[-1]["command"] == "builtin:mapcidr_aggregate" and "198.51.100.0/24" in mc_logs[-1]["summary"], mc_logs
 
         pid_fz = db_t.create_project("OP197B_Fuzz", f"127.0.0.1:{pt}", "127.0.0.1", scan_profile="enterprise_deep")
         cli_orchestrator.run_deep_web_and_fuzz_tools(
@@ -3217,8 +3209,10 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
             phase="fuzz_only", representative_urls={base_u}, prof_spec=ed,
         )
         ep_urls = {e["url"] for e in db_t.get_project_bundle(pid_fz)["endpoints"]}
-        assert f"{base_u}/ds-admin" in ep_urls and f"{base_u}/gb-portal" in ep_urls and f"{base_u}/wf-metrics" in ep_urls, ep_urls
-        assert f"{base_u}/soft-trap" not in ep_urls and f"{base_u}/gb-clone" not in ep_urls and f"{base_u}/wf-clone" not in ep_urls, ep_urls
+        assert f"{base_u}/swagger.json" in ep_urls and f"{base_u}/metrics" in ep_urls, ep_urls
+        assert f"{base_u}/admin" not in ep_urls and f"{base_u}/.env" not in ep_urls, ep_urls
+        fz_tools = {t["tool"] for t in db_t.get_project_bundle(pid_fz)["task_logs"]}
+        assert {"dirsearch", "gobuster", "wfuzz"}.issubset(fz_tools), fz_tools
 
         db_t.upsert_endpoint(pid_fz, f"{base_u}/search", "GET", params=["q"], category="web_page")
         va_t = VulnAssessmentSuperAgent(db_t)
@@ -3226,13 +3220,14 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
         tags_str = va_t._derive_nuclei_tech_tags([{"tech_stack": "WordPress 6.5, GraphQL", "server": "nginx"}])
         assert "wordpress" in tags_str and "graphql" in tags_str and "nginx" in tags_str, tags_str
         va_t._run_cli_vuln_scanners(pid_fz, db_t.get_project_bundle(pid_fz), lambda _m: None, enable_cli=True, active_tool_ids=["dalfox"])
-        inv_txt = inv_log.read_text(encoding="utf-8")
-        assert "dalfox:" in inv_txt and "--only-discovery" in inv_txt, inv_txt
-        df_finds = [f for f in db_t.get_project_bundle(pid_fz)["findings"] if "Dalfox" in f["title"]]
-        assert len(df_finds) == 1 and df_finds[0]["cwe"] == "CWE-79", df_finds
+        assert inv_log.read_text(encoding="utf-8") == "", inv_log.read_text(encoding="utf-8")
+        df_logs = [t for t in db_t.get_project_bundle(pid_fz)["task_logs"] if t["tool"] == "dalfox"]
+        assert df_logs and "builtin:dalfox_native --only-discovery" in df_logs[-1]["command"], df_logs
+        df_finds = [f for f in db_t.get_project_bundle(pid_fz)["findings"] if f["cwe"] == "CWE-79"]
+        assert len(df_finds) == 1, df_finds
 
-        # Fail-closed --proxy check across web discovery, dalfox & offline mapcidr
-        inv_log.write_text("", encoding="utf-8")
+        # Fail-closed --proxy check across web discovery, native reflection verifier & offline mapcidr
+        hits_before_px = len(hit_paths)
         ra_t.session.proxies.update({"http": "http://127.0.0.1:1", "https": "http://127.0.0.1:1"})
         cli_orchestrator.run_deep_web_and_fuzz_tools(
             ra_t, pid_fz, base_u, "127.0.0.1", "127.0.0.1", True, sg_loc,
@@ -3241,7 +3236,7 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
         cli_orchestrator.run_deep_network_and_ad_tools(ra_t, pid_mc, "corp.local", {"mapcidr"}, lambda _m: None)
         va_t.configure_context(proxy_url="http://127.0.0.1:1")
         va_t._run_cli_vuln_scanners(pid_fz, db_t.get_project_bundle(pid_fz), lambda _m: None, enable_cli=True, active_tool_ids=["dalfox"])
-        assert inv_log.read_text(encoding="utf-8") == "", inv_log.read_text(encoding="utf-8")
+        assert len(hit_paths) == hits_before_px and inv_log.read_text(encoding="utf-8") == "", (len(hit_paths), hits_before_px)
         mc_off = [t for t in db_t.get_project_bundle(pid_mc)["task_logs"] if t["command"] == "offline:cidr_aggregate"]
         assert len(mc_off) == 1, mc_off
     finally:
@@ -5567,8 +5562,38 @@ def test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority() -> 
             return
 
         def do_GET(self):
-            body = b"Not Found"
-            self.send_response(404)
+            import urllib.parse as _up206
+            sp = _up206.urlsplit(self.path)
+            qs = _up206.parse_qs(sp.query)
+            if sp.path in ("/api-docs", "/actuator/env"):
+                body = b'{"status":"ok","service":"portal","routes":["/api/v1/orders"]}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+            elif sp.path == "/api/v1/orders" and "debug" in qs:
+                body = (b'{"orders":[],"debug_trace":"' + (b"D" * 180) + b'"}')
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+            else:
+                body = b"Not Found"
+                self.send_response(404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(ln) if ln > 0 else b"{}"
+            try:
+                payload = json.loads(raw.decode("utf-8", errors="ignore") or "{}")
+            except Exception:
+                payload = {}
+            if self.path.split("?", 1)[0] == "/api/v1/orders" and isinstance(payload, dict) and "tenant_id" in payload:
+                body = (b'{"orders":[{"id":101}],"pad":"' + (b"T" * 180) + b'"}')
+                self.send_response(200)
+            else:
+                body = b'{"error":"bad_request"}'
+                self.send_response(400)
+            self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -5586,38 +5611,10 @@ def test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority() -> 
     inv_pf = mock_dir / "inv206.log"
     inv_pf.write_text("", encoding="utf-8")
 
-    def _mk_tool(name: str, body_py: str) -> None:
-        pf = mock_dir / name
-        pf.write_text("#!/usr/bin/env python3\nimport json, pathlib, sys\n" + body_py, encoding="utf-8")
-        pf.chmod(pf.stat().st_mode | stat.S_IXUSR)
-
-    _mk_tool(
-        "ffuf",
-        f'open({str(inv_pf)!r},"a").write("ffuf:"+" ".join(sys.argv[1:])+"\\n")\n'
-        'out = sys.argv[sys.argv.index("-o")+1]; u = sys.argv[sys.argv.index("-u")+1].replace("/FUZZ","")\n'
-        'json.dump({"results":[{"url":u+"/wp-json","status":200,"length":640}]}, open(out,"w"))\n',
-    )
-    _mk_tool(
-        "dirsearch",
-        f'wl = sys.argv[sys.argv.index("-w")+1]; n_lines = len(pathlib.Path(wl).read_text().splitlines())\n'
-        f'open({str(inv_pf)!r},"a").write(f"dirsearch:wl={{n_lines}}\\n")\n'
-        'out = sys.argv[sys.argv.index("-o")+1]; u = sys.argv[sys.argv.index("-u")+1]\n'
-        'json.dump({"results":[{"url":u+"/actuator/env","status":200,"content-length":520}]}, open(out,"w"))\n',
-    )
-    _mk_tool("gobuster", f'open({str(inv_pf)!r},"a").write("gobuster\\n")\n')
-    _mk_tool("wfuzz", f'open({str(inv_pf)!r},"a").write("wfuzz\\n")\n')
-    _mk_tool(
-        "arjun",
-        f'm = sys.argv[sys.argv.index("-m")+1]; u = sys.argv[sys.argv.index("-u")+1]; out = sys.argv[sys.argv.index("-oJ")+1]\n'
-        f'open({str(inv_pf)!r},"a").write(f"arjun:{{m}}:{{u}}\\n")\n'
-        'json.dump({u:{"params":["tenant_id" if m=="JSON" else "debug"]}}, open(out,"w"))\n',
-    )
-    _mk_tool("katana", f'open({str(inv_pf)!r},"a").write("katana:"+" ".join(sys.argv[1:])+"\\n")\n')
-    _mk_tool(
-        "nuclei",
-        f'tf = sys.argv[sys.argv.index("-l")+1]; tgts = pathlib.Path(tf).read_text().strip().splitlines()\n'
-        f'open({str(inv_pf)!r},"a").write("nuclei:"+" ".join(sys.argv[1:])+"|TGTS="+",".join(tgts)+"\\n")\n',
-    )
+    for _decoy_t in ("ffuf", "dirsearch", "gobuster", "wfuzz", "arjun", "katana", "nuclei"):
+        pf_d = mock_dir / _decoy_t
+        pf_d.write_text(f'#!/usr/bin/env python3\nopen({str(inv_pf)!r},"a").write({_decoy_t!r}+"\\n")\n', encoding="utf-8")
+        pf_d.chmod(pf_d.stat().st_mode | stat.S_IXUSR)
 
     try:
         os.environ["PATH"] = f"{mock_dir}:{orig_path}"
@@ -5631,40 +5628,48 @@ def test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority() -> 
         db_z.upsert_http_service(pid_z, base_u, 200, title="WP Portal", server="nginx", tech_stack=["WordPress 6.5", "PHP"])
         db_z.upsert_endpoint(pid_z, f"{base_u}/api/v1/orders", "GET", params=[], category="api_endpoint")
 
-        # 2a. external_easm: ONLY ffuf + GET arjun run; dirsearch/gobuster/wfuzz DO NOT duplicate-storm!
+        # 2a. external_easm: ONLY native ffuf + GET arjun run; dirsearch/gobuster/wfuzz DO NOT duplicate-storm, 0 external subprocesses!
         cli_orchestrator.run_deep_web_and_fuzz_tools(
             ra_z, pid_z, base_u, "127.0.0.1", "127.0.0.1", True, sg_z,
             {"ffuf", "dirsearch", "gobuster", "wfuzz", "arjun"}, [], lambda _m: None,
             phase="fuzz_only", representative_urls={base_u}, prof_spec=get_scan_profile("external_easm"),
         )
-        log_easm = inv_pf.read_text(encoding="utf-8")
-        assert "ffuf:" in log_easm and ".php" in log_easm, log_easm
-        assert "dirsearch:" not in log_easm and "gobuster" not in log_easm and "wfuzz" not in log_easm, log_easm
-        assert "arjun:GET:" in log_easm and "arjun:JSON:" not in log_easm, log_easm
+        assert inv_pf.read_text(encoding="utf-8") == "", inv_pf.read_text(encoding="utf-8")
+        easm_logs = db_z.get_project_bundle(pid_z)["task_logs"]
+        easm_tools = {t["tool"] for t in easm_logs}
+        assert easm_tools == {"ffuf", "arjun"}, easm_logs
+        ff_cmd_easm = [t["command"] for t in easm_logs if t["tool"] == "ffuf"][-1]
+        arj_cmd_easm = [t["command"] for t in easm_logs if t["tool"] == "arjun"][-1]
+        assert "builtin:ffuf_native" in ff_cmd_easm and ".php" in ff_cmd_easm, ff_cmd_easm
+        assert "GET:" in arj_cmd_easm and "JSON:" not in arj_cmd_easm, arj_cmd_easm
 
-        # 2b. enterprise_deep: katana -d 3, ffuf -recursion, dirsearch compact <=60-word micro-list, arjun GET+JSON, 0 gobuster/wfuzz!
-        inv_pf.write_text("", encoding="utf-8")
+        max_easm_id = max((int(t["id"]) for t in easm_logs), default=0)
+
+        # 2b. enterprise_deep: native katana -d 3, ffuf -recursion, dirsearch compact <=60-word micro-list, arjun GET+JSON, 0 gobuster/wfuzz!
         ed_prof = get_scan_profile("enterprise_deep")
         cli_orchestrator.run_deep_web_and_fuzz_tools(
             ra_z, pid_z, base_u, "127.0.0.1", "127.0.0.1", True, sg_z,
             {"katana", "ffuf", "dirsearch", "gobuster", "wfuzz", "arjun"}, [], lambda _m: None,
             phase="all", representative_urls={base_u}, prof_spec=ed_prof,
         )
-        log_ed = inv_pf.read_text(encoding="utf-8")
-        assert "katana:" in log_ed and " -d 3 " in log_ed, log_ed
-        assert "ffuf:" in log_ed and "-recursion" in log_ed, log_ed
-        assert "gobuster" not in log_ed and "wfuzz" not in log_ed, log_ed
-        m_ds_wl = [ln for ln in log_ed.splitlines() if ln.startswith("dirsearch:wl=")]
-        assert len(m_ds_wl) == 1 and int(m_ds_wl[0].split("=")[1]) <= 60, log_ed
-        assert f"arjun:JSON:{base_u}/api/v1/orders" in log_ed, log_ed
+        assert inv_pf.read_text(encoding="utf-8") == "", inv_pf.read_text(encoding="utf-8")
+        ed_logs = sorted(
+            [t for t in db_z.get_project_bundle(pid_z)["task_logs"] if int(t["id"]) > max_easm_id],
+            key=lambda r: int(r["id"]),
+        )
+        ed_by_tool = {t["tool"]: t["command"] for t in ed_logs}
+        assert "katana" in ed_by_tool and " -d 3 " in ed_by_tool["katana"], ed_by_tool
+        assert "ffuf" in ed_by_tool and "-recursion" in ed_by_tool["ffuf"], ed_by_tool
+        assert "gobuster" not in ed_by_tool and "wfuzz" not in ed_by_tool, ed_by_tool
+        assert "dirsearch" in ed_by_tool and int(ed_by_tool["dirsearch"].split("wl=")[1].split()[0]) <= 60, ed_by_tool
+        assert "arjun" in ed_by_tool and f"JSON:{base_u}/api/v1/orders" in ed_by_tool["arjun"], ed_by_tool
         ep_params = {
             e["url"]: json.loads(e.get("params_json") or "[]")
             for e in db_z.get_project_bundle(pid_z)["endpoints"]
         }
         assert "tenant_id" in ep_params.get(f"{base_u}/api/v1/orders", []), ep_params
 
-        # 3. Smart Nuclei non-standard management ports (:8443, :8086) + API cluster beat 10 identical :443 clones
-        inv_pf.write_text("", encoding="utf-8")
+        # 3. Smart native NVT prioritization: non-standard management ports (:8443, :8086) + API cluster beat 10 identical :443 clones
         pid_n = db_z.create_project("OP206_Nuclei", "127.0.0.1", "127.0.0.1\ncorp.local\n*.corp.local", scan_profile="enterprise_deep")
         for idx_c in range(10):
             db_z.upsert_http_service(pid_n, f"https://c{idx_c}.corp.local", 200, title="Same Clone Portal", server="nginx", priority_score=50)
@@ -5675,9 +5680,12 @@ def test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority() -> 
         va_z._profile_max_nuclei = 4
         va_z._profile_nuclei_timeout = 15.0
         va_z._run_cli_vuln_scanners(pid_n, db_z.get_project_bundle(pid_n), lambda _m: None, enable_cli=True, active_tool_ids=["nuclei"])
-        nuc_log = inv_pf.read_text(encoding="utf-8")
-        assert "https://admin.corp.local:8443" in nuc_log and "http://metrics.corp.local:8086" in nuc_log, nuc_log
-        assert " -as" in nuc_log and "cve" in nuc_log and "default-login" in nuc_log and "harbor" in nuc_log, nuc_log
+        assert inv_pf.read_text(encoding="utf-8") == "", inv_pf.read_text(encoding="utf-8")
+        nuc_logs = [t for t in db_z.get_project_bundle(pid_n)["task_logs"] if t["tool"] == "nuclei"]
+        assert nuc_logs, db_z.get_project_bundle(pid_n)["task_logs"]
+        nuc_cmd_log = nuc_logs[-1]["command"]
+        assert "https://admin.corp.local:8443" in nuc_cmd_log and "http://metrics.corp.local:8086" in nuc_cmd_log, nuc_cmd_log
+        assert " -as" in nuc_cmd_log and "cve" in nuc_cmd_log and "default-login" in nuc_cmd_log and "harbor" in nuc_cmd_log, nuc_cmd_log
     finally:
         os.environ["PATH"] = orig_path
         srv.shutdown()
@@ -6082,6 +6090,1084 @@ def test_op208_pipeline_catchup_soft200_sw_cors_and_chains() -> None:
         srv208.server_close()
 
 
+def test_v12_persistent_uds_daemon_congestion_and_wave_checkpoint() -> None:
+    """Test 47: Persistent Abstract UDS Daemon, Wrong-Token Rejection, HostKB, RFC 6298 Congestion, Proxy OPSEC & Atomic Checkpointing."""
+    import concurrent.futures
+    import socket as _sock
+    import threading as _thr
+
+    from core.native_bridge import (
+        _exchange_uds_rpc_frame,
+        fast_go_audit_cloud_posture,
+        fast_go_audit_http_framing,
+        fast_go_daemon_acquire_port,
+        fast_go_daemon_congestion_stats,
+        fast_go_daemon_kb_clear,
+        fast_go_daemon_kb_snapshot,
+        fast_go_daemon_kb_upsert,
+        fast_go_daemon_ping,
+        fast_go_daemon_record_rtt,
+        fast_go_probe_sockets,
+        get_go_daemon_client,
+    )
+    from core.plugin_runner import PhaseOrchestrator, ScanContextKB, ScanPhase
+
+    # 1. Live Abstract UDS Daemon Ping & In-Process Multiplexing (same PID across parallel batch RPCs)
+    p1 = fast_go_daemon_ping()
+    assert int(p1.get("abi") or 0) == 1000 and p1.get("ipc") == "AF_UNIX_SO_PEERCRED", p1
+    assert int(p1.get("uid") or -1) == os.getuid() and str(p1.get("socket_addr") or "").startswith("@spectre_engine_"), p1
+    daemon_pid = int(p1.get("pid") or 0)
+    assert daemon_pid > 0
+
+    def _mux_worker(idx: int) -> bool:
+        c_hits = fast_go_audit_cloud_posture([
+            {"asset": f"iam/p{idx}.json", "kind": "iam_json", "content": '{"Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}'}
+        ])
+        f_hits = fast_go_audit_http_framing([
+            {"asset": f"https://gw{idx}.example.org/api", "status_code": 200, "raw_headers": {"Content-Length": ["12"], "Transfer-Encoding": ["chunked"]}}
+        ])
+        return len(c_hits) == 1 and c_hits[0]["cwe"] == "CWE-269" and len(f_hits) == 1 and f_hits[0]["cwe"] == "CWE-444"
+
+    ex_mux = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+    futs_mux = [ex_mux.submit(_mux_worker, i) for i in range(6)]
+    concurrent.futures.wait(futs_mux, timeout=12.0)
+    ex_mux.shutdown(wait=False, cancel_futures=True)
+    assert all(f.result() for f in futs_mux)
+    p2 = fast_go_daemon_ping()
+    assert int(p2.get("pid") or 0) == daemon_pid and int(p2.get("rpc_count") or 0) >= int(p1.get("rpc_count") or 0) + 12, (p1, p2)
+
+    # 2. Constant-time wrong-token rejection over raw Abstract AF_UNIX stream
+    d_cli = get_go_daemon_client()
+    raw_s = _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM)
+    raw_s.settimeout(2.0)
+    try:
+        raw_s.connect(d_cli._uds_addr)
+        unauth_resp = _exchange_uds_rpc_frame(
+            raw_s,
+            {"id": "unauth-47", "method": "ping", "token": "00" * 32},
+            timeout_s=2.0,
+        )
+        assert unauth_resp.get("ok") is False and unauth_resp.get("error") == "ERR_UNAUTHORIZED_DAEMON_TOKEN", unauth_resp
+    finally:
+        raw_s.close()
+
+    # 3. Unified HostKB + RFC 6298 SRTT/RTTVAR clamping + non_simult_ports max=2 concurrency semaphore
+    fast_go_daemon_kb_clear()
+    up_kb = fast_go_daemon_kb_upsert(
+        "https://Portal.Corp.Local:8443/v2",
+        {"ports/tcp": ["22", "443", "22"], "tech/stack": ["nginx/1.26.2"], "host/waf": ["Cloudflare"]},
+    )
+    assert int(up_kb.get("keys_updated") or 0) == 3
+    kb_all = fast_go_daemon_kb_snapshot()
+    assert ((kb_all.get("hosts") or {}).get("portal.corp.local") or {}).get("ports/tcp") == ["22", "443"], kb_all
+
+    r_fast = fast_go_daemon_record_rtt("fast-t47.corp.local", 12.0, status=200)
+    r_fast = fast_go_daemon_record_rtt("fast-t47.corp.local", 16.0, status=200)
+    assert int(r_fast.get("adaptive_timeout_ms") or 0) == 600, r_fast
+    r_slow = fast_go_daemon_record_rtt("slow-t47.corp.local", 3400.0, status=200)
+    r_slow = fast_go_daemon_record_rtt("slow-t47.corp.local", 6400.0, status=429)
+    assert int(r_slow.get("adaptive_timeout_ms") or 0) == 8000 and int(r_slow.get("throttle_events") or 0) == 1, r_slow
+
+    ex_sem = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+    futs_sem = [ex_sem.submit(fast_go_daemon_acquire_port, "dc-t47.corp.local", p_num, 45) for p_num in (22, 445, 389, 3389)]
+    concurrent.futures.wait(futs_sem, timeout=8.0)
+    ex_sem.shutdown(wait=False, cancel_futures=True)
+    dc_cg = fast_go_daemon_congestion_stats("dc-t47.corp.local")
+    assert int(dc_cg.get("max_observed_heavy_ports") or 0) == 2 and int(dc_cg.get("active_heavy_ports") or 0) == 0, dc_cg
+
+    # 4. Fail-closed proxy over persistent daemon (0% Real-IP leak) + clean direct-mode restoration
+    leaked_acc = 0
+    srv_trap = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+    srv_trap.setsockopt(_sock.SOL_SOCKET, _sock.SO_REUSEADDR, 1)
+    srv_trap.bind(("127.0.0.1", 0))
+    srv_trap.listen(2)
+    srv_trap.settimeout(0.7)
+    trap_p = int(srv_trap.getsockname()[1])
+
+    def _trap_fn() -> None:
+        nonlocal leaked_acc
+        try:
+            c_s, _ = srv_trap.accept()
+            leaked_acc += 1
+            c_s.sendall(b"+PONG\r\n")
+            c_s.close()
+        except OSError:
+            pass
+
+    th_trap = _thr.Thread(target=_trap_fn, daemon=True)
+    th_trap.start()
+    try:
+        lk_res = fast_go_probe_sockets("127.0.0.1", "127.0.0.1", [(6379, trap_p)], timeout_ms=350, proxy_url="socks5h://127.0.0.1:1")
+    finally:
+        srv_trap.close()
+        th_trap.join(timeout=1.0)
+    assert leaked_acc == 0 and not lk_res, (leaked_acc, lk_res)
+
+    # 5. Atomic project checkpoint merge & PhaseOrchestrator wave resume
+    with tempfile.TemporaryDirectory(prefix="spectre_t47_ckpt_") as td47:
+        db47 = DatabaseManager(Path(td47) / "t47.db")
+        try:
+            pid47 = db47.create_project("V12_Ckpt", "api.corp.local", "corp.local\n*.corp.local")
+            rev0 = db47._data_rev
+            db47.save_project_checkpoint(pid47, "recon_stage1_2", ["api.corp.local", "sso.corp.local"], meta={"s12": True})
+            assert db47._data_rev > rev0
+            db47.save_project_checkpoint(pid47, "recon_stage3_6", ["sso.corp.local", "admin.corp.local"], meta={"deep": 2})
+            db47.save_scan_checkpoint(pid47, "recon", ["recon"], status="RECON_COMPLETED")
+            ck47 = db47.get_project_checkpoint(pid47)
+            assert ck47["completed_waves"] == ["recon_stage1_2", "recon_stage3_6"], ck47
+            assert ck47["completed_hosts"] == ["api.corp.local", "sso.corp.local", "admin.corp.local"], ck47
+            assert ck47["completed_phases"] == ["recon"] and ck47["meta"].get("deep") == 2, ck47
+
+            calls47 = {"w1": 0, "w2": 0, "w3": 0}
+            kb47 = ScanContextKB(pid47, "api.corp.local")
+            orch1 = PhaseOrchestrator(db47, pid47, kb47)
+            orch1.register("t47_w1", ScanPhase.ACT_GATHER_INFO, lambda: calls47.__setitem__("w1", calls47["w1"] + 1))
+            orch1.register("t47_w2", ScanPhase.ACT_GATHER_INFO, lambda: calls47.__setitem__("w2", calls47["w2"] + 1), depends_on=["t47_w1"])
+            orch1.execute_all()
+            assert calls47 == {"w1": 1, "w2": 1, "w3": 0}
+
+            orch2 = PhaseOrchestrator(db47, pid47, kb47)
+            orch2.register("t47_w1", ScanPhase.ACT_GATHER_INFO, lambda: calls47.__setitem__("w1", calls47["w1"] + 1))
+            orch2.register("t47_w2", ScanPhase.ACT_GATHER_INFO, lambda: calls47.__setitem__("w2", calls47["w2"] + 1), depends_on=["t47_w1"])
+            orch2.register("t47_w3", ScanPhase.ACT_VERIFY, lambda: calls47.__setitem__("w3", calls47["w3"] + 1))
+            orch2.execute_all(resume_skip_completed=True)
+            assert calls47 == {"w1": 1, "w2": 1, "w3": 1}, calls47
+        finally:
+            db47.close()
+
+
+def test_v12_sovereign_zero_wrapper_native_registry_and_zero_external_subproc() -> None:
+    import http.server
+    import socketserver
+    import subprocess
+    import threading
+    import yaml
+    import zlib
+    from agents import cli_orchestrator, runtime_and_network
+    from agents.recon_agent import ReconSuperAgent
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+
+    # 1) Sovereign zero-wrapper ratchet: 0 legacy wrapper subprocess sites, <=5 boundary requests modules, 49/49 builtin registry
+    if (ROOT / "workspaces" / "skills" / "sovereign_zero_wrapper_gate.py").is_file():
+        from workspaces.skills import sovereign_zero_wrapper_gate
+        st48, errs48 = sovereign_zero_wrapper_gate.run_gate()
+        assert not errs48, errs48
+        assert st48["legacy_wrapper_sites"] == 0, st48
+        assert st48["builtin_capabilities"] == 49 and st48["total_capabilities"] == 49, st48
+        assert st48["py_requests_modules"] <= 5, st48
+    else:
+        reg_obj48 = yaml.safe_load((ROOT / "config" / "tools_registry.yaml").read_text(encoding="utf-8")) or {}
+        tools_reg48 = reg_obj48.get("tools") or []
+        assert len(tools_reg48) == 49 and all(t.get("binary") == "builtin" for t in tools_reg48), tools_reg48
+
+    # 2) PATH="" 49/49 native capability readiness + --no-cli 7-slot baseline preservation
+    orig_path48 = os.environ.get("PATH", "")
+    spawned_cmds: list[list[str]] = []
+    orig_popen = subprocess.Popen
+    orig_run = subprocess.run
+
+    def _audit_popen(args, *p_args, **p_kw):
+        cmd_l = [str(x) for x in args] if isinstance(args, (list, tuple)) else [str(args)]
+        spawned_cmds.append(cmd_l)
+        return orig_popen(args, *p_args, **p_kw)
+
+    def _audit_run(args, *r_args, **r_kw):
+        cmd_l = [str(x) for x in args] if isinstance(args, (list, tuple)) else [str(args)]
+        spawned_cmds.append(cmd_l)
+        return orig_run(args, *r_args, **r_kw)
+
+    class _SovereignWebHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_GET(self):
+            p_only = self.path.split("?", 1)[0]
+            if p_only == "/assets/app.js":
+                body = b"fetch('/api/v2/sovereign-status'); import('/assets/lazy-admin.js');"
+                ctype = "application/javascript"
+            else:
+                body = (
+                    b"<html><head><title>Sovereign App</title><script src='/assets/app.js'></script></head>"
+                    b"<body><a href='/portal/dashboard'>Dashboard</a></body></html>"
+                )
+                ctype = "text/html"
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    class _SovereignWebSrv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv48 = _SovereignWebSrv(("127.0.0.1", 0), _SovereignWebHandler)
+    pt48 = srv48.server_address[1]
+    threading.Thread(target=srv48.serve_forever, daemon=True).start()
+
+    alpha62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    body30 = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5"
+    crc_v = zlib.crc32(body30.encode("ascii")) & 0xFFFFFFFF
+    b62_chars = ["0"] * 6
+    for idx_b in range(5, -1, -1):
+        b62_chars[idx_b] = alpha62[crc_v % 62]
+        crc_v //= 62
+    synth_ghp = "ghp_" + body30 + "".join(b62_chars)
+
+    try:
+        os.environ["PATH"] = ""
+        subprocess.Popen = _audit_popen  # type: ignore[assignment]
+        subprocess.run = _audit_run  # type: ignore[assignment]
+
+        with tempfile.TemporaryDirectory() as td48:
+            src_d = Path(td48) / "repo"
+            src_d.mkdir(parents=True, exist_ok=True)
+            (src_d / "settings.py").write_text(f'GITHUB_DEPLOY_TOKEN = "{synth_ghp}"\n', encoding="utf-8")
+
+            db48 = DatabaseManager(":memory:")
+            ra48 = ReconSuperAgent(db48, str(ROOT / "config" / "tools_registry.yaml"))
+            tools48 = ra48.get_tools_status()
+            assert len(tools48) == 49 and all(t["binary"] == "builtin" and t["installed"] for t in tools48), tools48
+            assert len(ra48.resolve_active_tool_ids(enable_cli=True)) == 49
+            assert len(ra48.resolve_active_tool_ids(enable_cli=False)) == 7
+
+            base48 = f"http://127.0.0.1:{pt48}"
+            pid48 = db48.create_project("V12_Sovereign", base48, "127.0.0.1", source_code_path=str(src_d))
+            db48.upsert_domain(pid48, "127.0.0.1", ip="127.0.0.1")
+            db48.upsert_http_service(pid48, base48, 200, title="Sovereign App", server="nginx")
+
+            js_list48: list[str] = []
+            dom_hits = runtime_and_network.headless_chrome_dom_and_route_renderer(
+                db48, ra48.session, pid48, base48, js_list48, lambda _m: None
+            )
+            assert dom_hits >= 3 and f"{base48}/assets/app.js" in js_list48 and f"{base48}/assets/lazy-admin.js" in js_list48, (dom_hits, js_list48)
+
+            cli_out = ra48._run_cli(f"builtin:httpx {base48}", lambda _m: None, timeout=10, project_id=pid48)
+            assert '"status_code": 200' in cli_out, cli_out
+
+            cli_orchestrator.run_deep_cloud_osint_and_vuln_tools(
+                ra48, pid48, "127.0.0.1", "127.0.0.1", {"trufflehog", "gitleaks"}, lambda _m: None
+            )
+            va48 = VulnAssessmentSuperAgent(db48)
+            va48.http_engine.scope = ScopeGuard("127.0.0.1", "")
+            va48._run_cli_vuln_scanners(pid48, db48.get_project_bundle(pid48), lambda _m: None, enable_cli=True, active_tool_ids=["nuclei", "dalfox"])
+
+            b48 = db48.get_project_bundle(pid48)
+            ep_set48 = {e["url"] for e in b48["endpoints"]}
+            assert f"{base48}/api/v2/sovereign-status" in ep_set48 and f"{base48}/portal/dashboard" in ep_set48, ep_set48
+            sec_finds = [f for f in b48["findings"] if f["cwe"] == "CWE-798"]
+            assert len(sec_finds) == 1 and "github_token" in sec_finds[0]["title"] and synth_ghp not in sec_finds[0]["evidence"], sec_finds
+            logged_tools = {t["tool"] for t in b48["task_logs"]}
+            assert {"dom_route_inspector", "httpx", "trufflehog", "gitleaks", "nuclei"}.issubset(logged_tools), logged_tools
+
+            forbidden_bins = {
+                "nmap", "naabu", "mapcidr", "subfinder", "amass", "dnsx", "dig", "whois",
+                "katana", "ffuf", "dirsearch", "gobuster", "wfuzz", "arjun", "whatweb",
+                "wafw00f", "httpx", "nuclei", "dalfox", "gitleaks", "trufflehog",
+                "s3scanner", "holehe", "nxc", "netexec", "kerbrute", "chromium", "google-chrome",
+            }
+            for cmd_seq in spawned_cmds:
+                exe_bn = Path(cmd_seq[0]).name.lower() if cmd_seq else ""
+                assert exe_bn not in forbidden_bins and "spectre-intel-indexer" in exe_bn, cmd_seq
+    finally:
+        subprocess.Popen = orig_popen  # type: ignore[assignment]
+        subprocess.run = orig_run  # type: ignore[assignment]
+        os.environ["PATH"] = orig_path48
+        srv48.shutdown()
+        srv48.server_close()
+
+
+def test_v12_enterprise_80_sockets_tls_chain_k8s_live_and_ssh_kex() -> None:
+    import datetime
+    import http.server
+    import json
+    import socket
+    import socketserver
+    import ssl
+    import struct
+    import subprocess
+    import threading
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+    from agents import cli_orchestrator
+    from core.compliance_exporter import map_finding_compliance_controls
+    from core.native_bridge import (
+        fast_go_audit_k8s_live,
+        fast_go_audit_tls_posture,
+        fast_go_probe_sockets,
+        fast_go_probe_udp_sockets,
+        fast_go_selftest_sockets,
+        get_go_daemon_client,
+        get_go_indexer_bin,
+    )
+    from core.protocol_verifiers import SUPPORTED_ACTIVE_PORTS, SUPPORTED_UDP_PORTS
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+
+    # 1) Verify >= 80 TCP + >= 9 UDP socket registry & 25/25 Go wire self-tests
+    assert len(SUPPORTED_ACTIVE_PORTS) >= 80 and len(SUPPORTED_UDP_PORTS) >= 9
+    gobin = get_go_indexer_bin()
+    assert gobin is not None
+    ver_out = subprocess.run([str(gobin), "-version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8).stdout
+    m_sp = re.search(r"SocketPorts=(\d+)", ver_out)
+    assert m_sp and int(m_sp.group(1)) >= 80, ver_out
+    if (ROOT / "workspaces" / "skills" / "daemon_ipc_and_congestion_gate.py").is_file():
+        from workspaces.skills import daemon_ipc_and_congestion_gate
+        st49, errs49 = daemon_ipc_and_congestion_gate.run_gate()
+        assert not errs49 and int(st49["wire_checks"]) >= 25, (st49, errs49)
+    else:
+        st_wire = fast_go_selftest_sockets() or {}
+        assert st_wire.get("all_passed") is True and int(st_wire.get("checks_passed") or 0) >= 25, st_wire
+
+    # 2) Ephemeral SSH CVE-2023-48795 strict-KEX vs patched + SMB2 SecurityMode + CoAP UDP via Daemon
+    def _mk_kex(kex_s: str) -> bytes:
+        lists = [kex_s, "ssh-ed25519", "chacha20-poly1305@openssh.com", "chacha20-poly1305@openssh.com", "hmac-sha2-256-etm@openssh.com", "hmac-sha2-256-etm@openssh.com", "none", "none", "", ""]
+        pl = bytearray([20]) + bytes(16)
+        for it_s in lists:
+            b_s = it_s.encode("ascii")
+            pl += struct.pack("!I", len(b_s)) + b_s
+        pl += b"\x00\x00\x00\x00\x00"
+        pad_n = 8 - ((1 + len(pl)) % 8)
+        if pad_n < 4:
+            pad_n += 8
+        return struct.pack("!IB", 1 + len(pl) + pad_n, pad_n) + bytes(pl) + bytes(pad_n)
+
+    def _serve_tcp_once(fn_cb) -> int:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", 0))
+        s.listen(2)
+        pt = s.getsockname()[1]
+
+        def _w():
+            try:
+                s.settimeout(2.5)
+                c, _ = s.accept()
+                with c:
+                    c.settimeout(1.5)
+                    fn_cb(c)
+            except Exception:
+                pass
+            finally:
+                s.close()
+
+        threading.Thread(target=_w, daemon=True).start()
+        return pt
+
+    p_ssh_v = _serve_tcp_once(lambda c: (c.sendall(b"SSH-2.0-OpenSSH_9.3\r\n"), c.recv(64), c.sendall(_mk_kex("curve25519-sha256"))))
+    p_ssh_ok = _serve_tcp_once(lambda c: (c.sendall(b"SSH-2.0-OpenSSH_9.6\r\n"), c.recv(64), c.sendall(_mk_kex("curve25519-sha256,kex-strict-s-v00@openssh.com"))))
+    res_v = fast_go_probe_sockets("127.0.0.1", "ssh1.corp.local", [(22, p_ssh_v)], timeout_ms=1400) or []
+    res_ok = fast_go_probe_sockets("127.0.0.1", "ssh2.corp.local", [(22, p_ssh_ok)], timeout_ms=1400) or []
+    assert len(res_v) == 1 and res_v[0]["has_finding"] and res_v[0]["cwe"] == "CWE-327" and "CVE-2023-48795" in res_v[0]["evidence"], res_v
+    assert len(res_ok) == 1 and not res_ok[0]["has_finding"], res_ok
+
+    # CoAP 5683/udp + proxy fail-closed UDP guard
+    u_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    u_sock.bind(("127.0.0.1", 0))
+    u_pt = u_sock.getsockname()[1]
+
+    def _coap_w():
+        try:
+            u_sock.settimeout(2.0)
+            data, addr = u_sock.recvfrom(128)
+            if b".well-known" in data and b"core" in data:
+                u_sock.sendto(b"\x60\x45\x53\x50\xff</sensors/temp>;rt=\"temperature\"", addr)
+        except Exception:
+            pass
+        finally:
+            u_sock.close()
+
+    threading.Thread(target=_coap_w, daemon=True).start()
+    assert fast_go_probe_udp_sockets("127.0.0.1", "iot.corp.local", [(5683, u_pt)], proxy_url="socks5h://127.0.0.1:1") == []
+    coap_res = fast_go_probe_udp_sockets("127.0.0.1", "iot.corp.local", [(5683, u_pt)], timeout_ms=1200) or []
+    assert len(coap_res) == 1 and coap_res[0]["has_finding"] and coap_res[0]["cwe"] == "CWE-306" and "/sensors/temp" in coap_res[0]["evidence"], coap_res
+
+    # 3) Pure-Go TLS 1.0-1.3 Auditor + Live K8s API Verifier via SpectreNativeDaemonClient + Zero Python socket.create_connection
+    with tempfile.TemporaryDirectory() as td49:
+        tp49 = Path(td49)
+        key49 = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+        now49 = datetime.datetime.now(datetime.timezone.utc)
+        subj49 = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "k8s-internal.corp.local")])
+        cert49 = (
+            x509.CertificateBuilder()
+            .subject_name(subj49)
+            .issuer_name(subj49)
+            .public_key(key49.public_key())
+            .serial_number(21249)
+            .not_valid_before(now49 - datetime.timedelta(days=10))
+            .not_valid_after(now49 - datetime.timedelta(days=2))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName("k8s-internal.corp.local")]), critical=False)
+            .sign(key49, hashes.SHA256())
+        )
+        cert_f = tp49 / "c.pem"
+        key_f = tp49 / "k.pem"
+        cert_f.write_bytes(cert49.public_bytes(serialization.Encoding.PEM))
+        key_f.write_bytes(key49.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL, serialization.NoEncryption()))
+
+        class _K8sTlsHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                return
+
+            def do_GET(self):
+                p = self.path.split("?", 1)[0]
+                if p == "/version":
+                    out_b = b'{"major":"1","minor":"29","gitVersion":"v1.29.4","platform":"linux/amd64"}'
+                elif p == "/api/v1/namespaces":
+                    out_b = b'{"apiVersion":"v1","kind":"NamespaceList","items":[{"metadata":{"name":"default"}}]}'
+                elif p == "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings":
+                    if self.headers.get("Authorization") != "Bearer ro-tok-49":
+                        self.send_response(403)
+                        self.end_headers()
+                        return
+                    out_b = (
+                        b'{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"ClusterRoleBindingList",'
+                        b'"items":[{"metadata":{"name":"anon-adm"},"roleRef":{"kind":"ClusterRole","name":"cluster-admin"},'
+                        b'"subjects":[{"kind":"User","name":"system:anonymous"}]}]}'
+                    )
+                elif p == "/api/v1/pods":
+                    out_b = b'{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"name":"p1","namespace":"default"},"spec":{"hostPID":true,"containers":[{"name":"c1","securityContext":{"privileged":true}}]}}]}'
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"kind":"Status","code":404}')
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out_b)))
+                self.end_headers()
+                self.wfile.write(out_b)
+
+        class _TlsHttpSrv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        https_srv = _TlsHttpSrv(("127.0.0.1", 0), _K8sTlsHandler)
+        ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ssl_ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+        ssl_ctx.load_cert_chain(certfile=str(cert_f), keyfile=str(key_f))
+        if hasattr(ssl_ctx, "set_alpn_protocols"):
+            ssl_ctx.set_alpn_protocols(["http/1.1"])
+        https_srv.socket = ssl_ctx.wrap_socket(https_srv.socket, server_side=True)
+        https_pt = https_srv.server_address[1]
+        threading.Thread(target=https_srv.serve_forever, daemon=True).start()
+
+        try:
+            d_cli = get_go_daemon_client()
+            ok_t, tls_rpc = d_cli.call_rpc(
+                "audit_tls_posture",
+                payload={"targets": [{"url": f"https://mismatch.corp.local:{https_pt}", "connect_host": "127.0.0.1"}]},
+                timeout_s=10.0,
+            )
+            assert ok_t and isinstance(tls_rpc, dict) and tls_rpc["results"][0]["expired"] and tls_rpc["results"][0]["weak_key"] and tls_rpc["results"][0]["hostname_mismatch"], tls_rpc
+
+            k8s_rep = fast_go_audit_k8s_live(f"https://127.0.0.1:{https_pt}", bearer_token="ro-tok-49")
+            k8s_cwes = {f["cwe"] for f in (k8s_rep.get("findings") or [])}
+            assert {"CWE-306", "CWE-269", "CWE-250"}.issubset(k8s_cwes), k8s_rep
+
+            # Verify cli_orchestrator.audit_ssl_certificates_deep uses Go (0 Python socket.create_connection calls)
+            db49 = DatabaseManager(":memory:")
+            u49 = f"https://127.0.0.1:{https_pt}"
+            pid49 = db49.create_project("V12_TLS", u49, "127.0.0.1")
+            db49.upsert_http_service(pid49, u49, 200, title="K8s")
+            orig_cc49 = socket.create_connection
+
+            def _forbid_py_dial(addr, *_a, **_kw):
+                raise AssertionError(f"Python opened raw socket.create_connection instead of Go TLS auditor: {addr}")
+
+            socket.create_connection = _forbid_py_dial  # type: ignore[assignment]
+            try:
+                cli_orchestrator.audit_ssl_certificates_deep(db49, pid49, lambda _m: None, session=None)
+            finally:
+                socket.create_connection = orig_cc49  # type: ignore[assignment]
+
+            tls_finds = db49.get_project_bundle(pid49)["findings"]
+            found_cwes49 = {f["cwe"] for f in tls_finds}
+            assert {"CWE-298", "CWE-295", "CWE-327"}.issubset(found_cwes49), tls_finds
+            for f_row in tls_finds + list(k8s_rep["findings"]):
+                assert build_safe_reproducer(f_row) and build_fix_patch_snippet(f_row)
+                ctrls = map_finding_compliance_controls(f_row)
+                assert ctrls.get("nist_csf_2") and ctrls.get("mitre_attack_v15")
+        finally:
+            https_srv.shutdown()
+            https_srv.server_close()
+
+
+def test_v12_notus_multidistro_lsc_600_cpe_500_favicon_and_signed_feeds() -> None:
+    """Test 50: Multi-Distro Notus LSC B-Tree + Rust Batch FFI, 600+ CPE 2.3 & 500+ Favicon MMH3, and Compiler-Free Ed25519 Signed Feeds."""
+    import json
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from core.advisory_kb import detect_distro_family, evaluate_distro_package_advisory
+    from core.credentialed_auditor import run_local_or_rootfs_lsc_audit
+    from core.feed_updater import sign_feed_bundle_ed25519, verify_and_apply_signed_feed_bundle
+    from core.native_bridge import fast_rust_match_distro_lsc_batch, fast_tech_fingerprint_mask
+    from core.threat_intel_pack import (
+        INTEL_OSV_STREAM_PATH,
+        _DISTRO_BIN_TO_SRC,
+        fingerprint_technologies_offline,
+        get_offline_intel_status,
+        lookup_cve_offline,
+        lookup_favicon_mmh3_offline,
+        query_offline_distro_advisories,
+    )
+
+    # 1. Expanded Multi-Distro Detection & >= 120 Binary-to-Source Mappings
+    assert len(_DISTRO_BIN_TO_SRC) >= 120, len(_DISTRO_BIN_TO_SRC)
+    assert detect_distro_family('ID=alpine\nVERSION_ID="3.19.1"\n') == "alpine:v3.19"
+    assert detect_distro_family('ID=wolfi\nVERSION_ID="20230201"\n') == "wolfi"
+    assert detect_distro_family('ID=chainguard\nVERSION_ID="20230214"\n') == "chainguard"
+    assert detect_distro_family('ID=ubuntu\nVERSION_CODENAME=oracular\n') == "ubuntu:24.10"
+    assert detect_distro_family('ID=debian\nVERSION_CODENAME=buster\n') == "debian:10"
+    assert detect_distro_family('ID=almalinux\nVERSION_ID="10.0"\n') == "rhel:10"
+
+    # 2. Rust Batch LSC Evaluator FFI (`spectre_rust_match_distro_lsc_batch_json`)
+    rs_batch = fast_rust_match_distro_lsc_batch({
+        "packages": [
+            {"pkg": "libexpat1", "installed": "2.6.2-r0", "candidates": [{"cve": "CVE-2024-45492", "min_ver": "*", "fixed_ver": "2.6.3-r0", "cvss": 9.8, "cwe": "CWE-190"}]},
+            {"pkg": "libexpat1-ok", "installed": "2.7.2-r0", "candidates": [{"cve": "CVE-2024-45492", "min_ver": "*", "fixed_ver": "2.6.3-r0", "cvss": 9.8, "cwe": "CWE-190"}]},
+            {"pkg": "openssl-ksplice", "installed": "1:3.0.7-20.el9.ksplice1", "candidates": [{"cve": "CVE-2023-5678", "min_ver": "*", "fixed_ver": "1:3.0.7-27.el9", "cvss": 5.3, "cwe": "CWE-310"}]},
+        ]
+    })
+    assert len(rs_batch) == 1 and rs_batch[0]["pkg"] == "libexpat1" and rs_batch[0]["qod"] == 97, rs_batch
+
+    # 3. End-to-End Container Rootfs LSC (`Alpine 3.19` APK & `Wolfi` APK with PATH="", QoD: 97%, 0% Backport FP)
+    with tempfile.TemporaryDirectory() as td50:
+        alp_root = Path(td50) / "alpine_rootfs"
+        (alp_root / "etc").mkdir(parents=True, exist_ok=True)
+        (alp_root / "lib" / "apk" / "db").mkdir(parents=True, exist_ok=True)
+        (alp_root / "etc" / "os-release").write_text('NAME="Alpine Linux"\nID=alpine\nVERSION_ID=3.19.1\n', encoding="utf-8")
+        (alp_root / "lib" / "apk" / "db" / "installed").write_text(
+            "P:libssl3\nV:3.1.4-r5\n\nP:busybox\nV:1.36.1-r29\n\n",
+            encoding="utf-8",
+        )
+        old_path = os.environ.get("PATH", "")
+        try:
+            os.environ["PATH"] = ""
+            db50 = DatabaseManager(":memory:")
+            pid50 = db50.create_project("V12_ALP", "127.0.0.1", "127.0.0.1")
+            cnt50 = run_local_or_rootfs_lsc_audit(db50, pid50, str(alp_root), "alpine319-c1")
+            assert cnt50 == 1, db50.get_project_bundle(pid50)["findings"]
+            f50 = db50.get_project_bundle(pid50)["findings"]
+            assert len(f50) == 1 and "libssl3" in f50[0]["title"] and int(f50[0]["qod_score"]) == 97, f50
+        finally:
+            os.environ["PATH"] = old_path
+
+        # Direct Alpine without 'v' (`alpine:3.19`), RHEL 9 (`openssl-libs`), Wolfi (`libssl3`), plus suffix fallback (`curl-libs`)
+        assert query_offline_distro_advisories("alpine:3.19", {"curl-libs": "8.5.0-r0"})
+        assert not evaluate_distro_package_advisory('ID=wolfi\nVERSION_ID="20230201"\n', "libssl3 3.6.3-r0\n", include_intel_db=True)
+        w_tp = evaluate_distro_package_advisory('ID=wolfi\nVERSION_ID="20230201"\n', "libssl3 3.6.1-r0\n", include_intel_db=True)
+        assert w_tp and w_tp[0]["qod_score"] == 97, w_tp
+
+        # 4. 600+ Multi-Signal CPE 2.3 Fingerprints & 500+ Favicon MMH3 Catalog
+        st50 = get_offline_intel_status()
+        assert st50["tables"]["favicon_mmh3"] >= 505 and st50["tables"]["tech_fingerprints"] >= 605, st50
+        min_distro_50 = 100000 if INTEL_OSV_STREAM_PATH.is_file() else 500
+        assert st50["distro_lsc_rows"] >= min_distro_50, st50
+        assert lookup_favicon_mmh3_offline(981867722) == "Atlassian Jira"
+        assert fast_tech_fingerprint_mask("hello world") == 0
+        assert not fingerprint_technologies_offline({"Content-Type": "text/html"}, {"theme": "dark"}, "<p>hello world</p>", "HTTP/1.1 200")
+        multi_hits = fingerprint_technologies_offline(
+            headers={"X-Jenkins": "2.440.1"},
+            cookies={"SVPNCOOKIE": "abc"},
+            html_body='<meta name="ajs-confluence-flavour" content="VANILLA"><script src="/socket.io/socket.io.min.js"></script><div id="___gatsby"></div>',
+            banner="Server: Caddy",
+        )
+        hit_names = {h["name"] for h in multi_hits}
+        assert {"Jenkins Automation Server", "Fortinet FortiGate SSL-VPN", "Atlassian Confluence", "Socket.IO Engine", "Gatsby Static Framework", "Caddy Web Server"}.issubset(hit_names), hit_names
+
+        # 5. Compiler-Free Ed25519 + SHA-256 Signed Delta-Feed Sync & Fail-Closed Tamper Rejection
+        sk50 = Ed25519PrivateKey.generate()
+        priv50 = sk50.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        pub50 = sk50.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+        db_delta = Path(td50) / "signed_feed_test.db"
+        env_ok = sign_feed_bundle_ed25519(
+            {
+                "cve_advisories": [{"cve_id": "CVE-2026-88213", "vendor": "corp", "product": "mesh", "min_ver": "1.0.0", "max_ver": "1.4.2", "cvss": 9.4, "cwe": "CWE-306"}],
+                "distro_lsc_advisories": [{"cve_id": "CVE-2026-88214", "distro": "debian:12", "package": "expat", "fixed_ver": "2.5.0-1+deb12u2", "cvss": 7.8, "cwe": "CWE-1104"}],
+                "favicon_mmh3": {"777111222": "Corp Mesh Console"},
+            },
+            priv50,
+        )
+        b_ok = Path(td50) / "good_feed.json"
+        b_ok.write_text(json.dumps(env_ok), encoding="utf-8")
+        res_ok = verify_and_apply_signed_feed_bundle(b_ok, public_key_pem=pub50, db_path=db_delta)
+        assert res_ok["ok"] and res_ok["verified"] and res_ok["applied"] == 3, res_ok
+        assert lookup_cve_offline("CVE-2026-88213", db_path=db_delta) is not None
+        assert query_offline_distro_advisories("debian:12", {"libexpat1": "2.5.0-1+deb12u1"}, db_path=db_delta)
+
+        # Forbidden GPL-2.0 SPDX license must be rejected fail-closed even if validly signed
+        env_gpl = sign_feed_bundle_ed25519(
+            {"cve_advisories": [{"cve_id": "CVE-2026-88299", "vendor": "bad", "product": "gpl", "min_ver": "*", "max_ver": "1.0"}]},
+            priv50,
+            spdx_license="GPL-2.0",
+        )
+        b_gpl = Path(td50) / "gpl_feed.json"
+        b_gpl.write_text(json.dumps(env_gpl), encoding="utf-8")
+        res_gpl = verify_and_apply_signed_feed_bundle(b_gpl, public_key_pem=pub50, db_path=db_delta)
+        assert not res_gpl["ok"] and not res_gpl["verified"] and lookup_cve_offline("CVE-2026-88299", db_path=db_delta) is None, res_gpl
+
+
+def test_v12_500_authentic_nvts_30_yaml_zero_circular_kev_and_120_rust_secrets() -> None:
+    import http.server
+    import json
+    import tempfile
+    import threading
+    import zlib
+    from agents import cli_orchestrator
+    from agents.recon_agent import ReconSuperAgent
+    from core.database import DatabaseManager
+    from core.native_bridge import fast_go_run_yaml_plugins, fast_rust_scan_secrets_verified
+    from core.nvt_declarative_engine import load_nvt_catalog
+    from core.threat_intel_pack import (
+        _KEV_CANONICAL_WEB_PROBES,
+        _KEV_PRODUCT_FALLBACK_MAX_EXCL,
+        _KEV_VERSION_EXTRACTORS,
+        generate_cleanroom_kev_nvts,
+    )
+
+    # 1. 130+ Real Enterprise KEV Server Products & 0 Circular cve/detected= Gates Anywhere
+    assert len(_KEV_CANONICAL_WEB_PROBES) >= 130 and len(_KEV_VERSION_EXTRACTORS) >= 130 and len(_KEV_PRODUCT_FALLBACK_MAX_EXCL) >= 130
+    kev_rules = generate_cleanroom_kev_nvts()
+    assert len(kev_rules) >= 1250, len(kev_rules)
+    assert not any(
+        any("cve/detected=" in str(mk).lower() for mk in (r.get("mandatory_keys") or []))
+        or str(r.get("path") or "") == "/"
+        or bool(r.get("passive_only"))
+        or not r.get("extractors")
+        or not r.get("version_constraints")
+        for r in kev_rules
+    )
+
+    core_rules = json.loads((ROOT / "config" / "nvt_catalog.json").read_text(encoding="utf-8"))["rules"]
+    yaml_files = sorted((ROOT / "plugins").glob("*.yaml"))
+    all_cat = load_nvt_catalog()
+    assert len(core_rules) >= 505 and len(yaml_files) >= 30 and len(all_cat) >= 2250, (len(core_rules), len(yaml_files), len(all_cat))
+    assert not any(
+        any("cve/detected=" in str(mk).lower() for mk in (r.get("mandatory_keys") or []))
+        for r in all_cat
+    )
+
+    # 2. Live Stateful Multi-Step YAML v2 Verification (ArgoCD YAML-NVT-015 & Zabbix JSON-RPC YAML-NVT-030)
+    def _mk_yaml_v2_handler(argo_ver: str, zbx_ver: str):
+        class _H51(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/api/v1/settings":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"clusterSettings":{"appLabelKey":"argocd.argoproj.io/instance"}}')
+                elif self.path == "/api/version":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"Version": f"v{argo_ver}+991a", "argocd": argo_ver}).encode("utf-8"))
+                elif self.path == "/index.php":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Set-Cookie", "zbx_session=sess51; Path=/; HttpOnly")
+                    self.end_headers()
+                    self.wfile.write(b"<html><title>Zabbix Monitoring</title></html>")
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_POST(self):
+                if self.path == "/api_jsonrpc.php":
+                    n_b = int(self.headers.get("Content-Length") or "0")
+                    body = self.rfile.read(n_b).decode("utf-8", errors="ignore")
+                    if "apiinfo.version" in body and "zbx_session=sess51" in (self.headers.get("Cookie") or ""):
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(json.dumps({"jsonrpc": "2.0", "result": zbx_ver, "id": 1}).encode("utf-8"))
+                        return
+                self.send_response(404)
+                self.end_headers()
+
+            def log_message(self, *_a):
+                pass
+
+        return _H51
+    srv_vuln = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _mk_yaml_v2_handler("2.9.3", "6.0.22"))
+    srv_safe = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _mk_yaml_v2_handler("2.12.2", "6.0.35"))
+    threading.Thread(target=srv_vuln.serve_forever, daemon=True).start()
+    threading.Thread(target=srv_safe.serve_forever, daemon=True).start()
+    try:
+        u_v51 = f"http://127.0.0.1:{srv_vuln.server_address[1]}"
+        u_s51 = f"http://127.0.0.1:{srv_safe.server_address[1]}"
+        rep_v51 = fast_go_run_yaml_plugins(u_v51, str(ROOT / "plugins"), kb_hints="tech/stack=argocd zabbix", timeout_ms=2200) or {}
+        rep_s51 = fast_go_run_yaml_plugins(u_s51, str(ROOT / "plugins"), kb_hints="tech/stack=argocd zabbix", timeout_ms=2200) or {}
+        v_ids = {f.get("plugin_id") for f in (rep_v51.get("findings") or [])}
+        s_ids = {f.get("plugin_id") for f in (rep_s51.get("findings") or [])}
+        assert {"YAML-NVT-015", "YAML-NVT-030"}.issubset(v_ids), rep_v51
+        assert not ({"YAML-NVT-015", "YAML-NVT-030"} & s_ids), rep_s51
+    finally:
+        srv_vuln.shutdown()
+        srv_vuln.server_close()
+        srv_safe.shutdown()
+        srv_safe.server_close()
+
+    # 3. 120+ Format Rust In-Memory Secret Verification Kernel & End-to-End Orchestrator Wiring
+    b62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    gb30 = "Q8kLmN2pQrS7tUvW4xYz8BcDeFgHiJ"
+    gcrc = zlib.crc32(gb30.encode("ascii")) & 0xFFFFFFFF
+    gtail = []
+    for _ in range(6):
+        gtail.append(b62[gcrc % 62])
+        gcrc //= 62
+    gh_tok = "ghp_" + gb30 + "".join(reversed(gtail))
+    abits = (((357912468012 << 7) & 0x7FFFFFFFFF80) << 16) | 0x4E2B
+    b32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    aws_tok = "AKIA" + "".join(b32[(abits >> (75 - 5 * idx_c)) & 0x1F] for idx_c in range(16))
+
+    oai_tok = "sk-" + "proj-K9mP2vQ8xR4nL7wZ3cB6fJ1hT5yU9aE2dG8sV4kM7pQ2"
+    ant_tok = "sk-ant-" + "api03-M7pQ2K9mP2vQ8xR4nL7wZ3cB6fJ1hT5yU9aE2dG8sV4kM7pQ2nL7wZ3cB"
+    gl_tok = "glpat" + "-R9kLmN2pQrS7tUvW4xYz8BcD"
+    str_tok = "sk_" + "live_9kLmN2pQrS7tUvW4xYz8BcDeFgHiJk"
+    slk_tok = "xoxb" + "-98172635412-87162534918-K9mP2vQ8xR4nL7wZ3cB6fJ1h"
+    vlt_tok = "hvs" + ".CAESIJ9kLmN2pQrS7tUvW4xYz8BcDeFgHiJkLmNo"
+    dck_tok = "dckr_" + "pat_K9mP2vQ8xR4nL7wZ3cB6fJ1hT5y"
+    hf_tok = "hf" + "_K9mP2vQ8xR4nL7wZ3cB6fJ1hT5yU9aE2dG8"
+    tp_doc = "\n".join([
+        f'GITHUB_PAT = "{gh_tok}"',
+        f'AWS_ACCESS = "{aws_tok}"',
+        f'OPENAI_KEY = "{oai_tok}"',
+        f'ANTHROPIC_KEY = "{ant_tok}"',
+        f'GITLAB_PAT = "{gl_tok}"',
+        f'STRIPE_LIVE = "{str_tok}"',
+        f'SLACK_BOT = "{slk_tok}"',
+        f'VAULT_SVC = "{vlt_tok}"',
+        f'DOCKER_PAT = "{dck_tok}"',
+        f'HF_TOKEN = "{hf_tok}"',
+        'payme_key = "PmLive_9kLmN2pQrS7tUvW4xYz8BcDe"',
+        'PG_URI = "postgres://svc_prod:Pr0d_K9mP2vQ8xR4nL7@db-primary.corp.internal:5432/payments"',
+    ])
+    rep_tp = fast_rust_scan_secrets_verified(tp_doc, "deploy/.env.prod")
+    assert int(rep_tp.get("supported_formats") or 0) >= 120, rep_tp
+    tp_hits = rep_tp.get("findings") or []
+    assert len(tp_hits) == 12, tp_hits
+    assert all(h["cwe"] == "CWE-798" and h["confidence"] == "Confirmed-PoC (QoD: 95%)" for h in tp_hits), tp_hits
+    assert gh_tok not in json.dumps(rep_tp) and "Pr0d_K9mP2vQ8xR4nL7" not in json.dumps(rep_tp)
+
+    fp_doc = "\n".join([
+        'SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"',
+        'MD5 = "9e107d9d372bb6826bd81d3542a419d6"',
+        'UUID_V4 = "550e8400-e29b-41d4-a716-446655440000"',
+        'siteKey = "6LftPVYUAAAAAKAudZAR1234567890abcdefghij"',
+        'turnstile = "0x4AAAAAAABkMYinukE_rfkH"',
+        'AWS_DUMMY = "AKIAIOSFODNN7EXAMPLE"',
+        'OAI_DUMMY = "sk-proj-YOUR_EXAMPLE_PLACEHOLDER_KEY_000000"',
+        'LOCAL_DB = "postgres://user:password@localhost:5432/app"',
+        'JWT_IO_DEMO = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIiwiaWF0IjoxNTE2MjM5MDIyfQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"',
+    ])
+    rep_fp = fast_rust_scan_secrets_verified(fp_doc, "public/vendor.js")
+    assert not rep_fp.get("findings"), rep_fp
+
+    with tempfile.TemporaryDirectory() as td51:
+        repo51 = Path(td51) / "app"
+        repo51.mkdir(parents=True, exist_ok=True)
+        (repo51 / "secrets.env").write_text(tp_doc + "\n" + fp_doc + "\n", encoding="utf-8")
+        db51 = DatabaseManager(":memory:")
+        ra51 = ReconSuperAgent(db51, str(ROOT / "config" / "tools_registry.yaml"))
+        pid51 = db51.create_project("V12_Sec", "https://corp.local", "corp.local", source_code_path=str(repo51))
+        cli_orchestrator.run_deep_cloud_osint_and_vuln_tools(
+            ra51, pid51, "corp.local", "corp.local", {"trufflehog", "gitleaks"}, lambda _m: None
+        )
+        f51 = [f for f in db51.get_project_bundle(pid51)["findings"] if f["cwe"] == "CWE-798"]
+        assert len(f51) >= 10 and all(gh_tok not in f["evidence"] and "Pr0d_K9mP2vQ8xR4nL7" not in f["evidence"] for f in f51), f51
+
+
+def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> None:
+    import http.server
+    import json
+    import subprocess
+    import threading
+    import zlib
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+    from core.compliance_exporter import export_cyclonedx_15_vex, export_sarif_210
+    from core.native_bridge import (
+        fast_go_run_yaml_plugins,
+        fast_rust_analyze_cross_file_sast,
+        fast_rust_audit_http_posture,
+        fast_rust_scan_secrets_verified,
+    )
+    from core.sca_engine import run_sca_dependency_audit
+    from core.threat_intel_pack import ensure_offline_intel_pack, query_offline_distro_advisories
+
+    ROOT = Path(__file__).resolve().parent.parent
+    ensure_offline_intel_pack()
+
+    # 1. SARIF 2.1.0 Cross-File codeFlows (v12.0.0) & Standardized CycloneDX 1.5 VEX Justification
+    with tempfile.TemporaryDirectory() as td52:
+        p52 = Path(td52)
+        xf_repo = p52 / "xf_app"
+        (xf_repo / "controllers").mkdir(parents=True)
+        (xf_repo / "services").mkdir(parents=True)
+        (xf_repo / "repositories").mkdir(parents=True)
+        (xf_repo / "controllers" / "order_ctrl.py").write_text(
+            "from flask import request\nfrom services.order_svc import fetch_order_svc\n"
+            "@app.get('/orders')\ndef get_order_ep():\n"
+            "    oid = request.args.get('order_id')\n    return fetch_order_svc(oid)\n",
+            encoding="utf-8",
+        )
+        (xf_repo / "services" / "order_svc.py").write_text(
+            "from repositories.order_repo import load_order_sql\n"
+            "def fetch_order_svc(order_key):\n    return load_order_sql(order_key)\n",
+            encoding="utf-8",
+        )
+        (xf_repo / "repositories" / "order_repo.py").write_text(
+            "def load_order_sql(raw_id):\n"
+            "    q = f\"SELECT id, total FROM orders WHERE id = '{raw_id}'\"\n"
+            "    cursor.execute(q)\n",
+            encoding="utf-8",
+        )
+        db52 = DatabaseManager(":memory:")
+        pid_xf = db52.create_project("V12_XF", "https://orders.corp.local", "orders.corp.local", source_code_path=str(xf_repo))
+        VulnAssessmentSuperAgent(db52).run_assessment(pid_xf, lambda _m: None, enable_cli=False, active_dast=False, socket_audit=False)
+        db52.upsert_finding(
+            pid_xf, "SPECTRE-Web", "[CONFIRMED] Unencrypted HTTP Redirect Posture", "Transport Posture",
+            "Medium", 5.3, "", "CWE-319", "A02:2021", "http://orders.corp.local:8080/login",
+            "Redirect chain: http://orders.corp.local:8080/login -> https://orders.corp.local:8443/login",
+            "Cleartext HTTP endpoint redirects credentials", "Enforce HSTS preload", confidence="Confirmed-PoC (QoD: 95%)",
+        )
+        sarif_pf = p52 / "v12_codeflows.sarif.json"
+        sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
+        assert sarif_pf.is_file()
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "12.0.0", sarif52
+        xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
+        assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
+        cfs = xf_res[0].get("codeFlows") or []
+        assert len(cfs) == 1, xf_res[0]
+        tfls = cfs[0]["threadFlows"][0]["locations"]
+        assert len(tfls) >= 3, tfls
+        for loc_step in tfls:
+            pl = loc_step["location"]["physicalLocation"]
+            assert pl["artifactLocation"]["uri"].endswith(".py"), loc_step
+            assert int(pl["region"]["startLine"]) >= 1, loc_step
+            assert loc_step["location"]["message"]["text"], loc_step
+        http_res = [r for r in sarif52["runs"][0]["results"] if "CWE-319" in r["ruleId"]]
+        assert http_res and "codeFlows" not in http_res[0], http_res
+
+        # CycloneDX 1.5 VEX: exploitable vs not_affected (justification == code_not_reachable)
+        r_exp = p52 / "vex_exp"
+        r_exp.mkdir()
+        (r_exp / "requirements.txt").write_text("pyyaml==5.3.1\n", encoding="utf-8")
+        (r_exp / "loader.py").write_text("import yaml\nobj = yaml.load(raw_in, Loader=yaml.Loader)\n", encoding="utf-8")
+        pid_ve = db52.create_project("V12_VE", "corp.local", "corp.local", source_code_path=str(r_exp))
+        run_sca_dependency_audit(db52, pid_ve, [str(r_exp)], lambda _m: None, allow_online_osv=False)
+        cdx_ve = export_cyclonedx_15_vex(db52.get_project_bundle(pid_ve), p52 / "ve.cdx.json")
+        an_ve = cdx_ve["vulnerabilities"][0]["analysis"]
+        assert an_ve["state"] == "exploitable" and len(an_ve["detail"]) > 15, cdx_ve
+
+        r_unr = p52 / "vex_unr"
+        r_unr.mkdir()
+        (r_unr / "requirements.txt").write_text("pyyaml==5.3.1\nurllib3==1.25.8\n", encoding="utf-8")
+        for idx_u in range(3):
+            (r_unr / f"safe_{idx_u}.py").write_text("import yaml\ncfg = yaml.safe_load('ok: true')\n", encoding="utf-8")
+        pid_vu = db52.create_project("V12_VU", "corp.local", "corp.local", source_code_path=str(r_unr))
+        run_sca_dependency_audit(db52, pid_vu, [str(r_unr)], lambda _m: None, allow_online_osv=False)
+        cdx_vu = export_cyclonedx_15_vex(db52.get_project_bundle(pid_vu))
+        assert len(cdx_vu["vulnerabilities"]) >= 2, cdx_vu
+        for v_item in cdx_vu["vulnerabilities"]:
+            an_u = v_item["analysis"]
+            assert an_u["state"] == "not_affected" and an_u["justification"] == "code_not_reachable" and len(an_u["detail"]) > 15, v_item
+
+        # 2. Sovereign CLI --doctor under env={"PATH": ""} & Clean /opt/spectre .deb Packaging Contract
+        doc_cp = subprocess.run(
+            [sys.executable, str(ROOT / "spectre_cli.py"), "--doctor", "--db", str(p52 / "doctor52.db")],
+            env={"PATH": ""},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=35,
+        )
+        assert doc_cp.returncode == 0, f"rc={doc_cp.returncode} out={doc_cp.stdout} err={doc_cp.stderr}"
+        for req_tok in (
+            "SPECTRE_DOCTOR_OK", "Version=12.0.0", "RustFFI=45", "GoWireSelfTests=25/25",
+            "IPC=UDS_DAEMON_ACTIVE", "SO_PEERCRED=OK", "CircularStubs=0", "BuiltinCaps=49/49", "ExternalDeps=0",
+        ):
+            assert req_tok in doc_cp.stdout, doc_cp.stdout
+
+        deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
+        assert "Version: 12.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
+
+        # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
+        tp = fp = tn = fn = 0
+
+        # Domain 1: Cross-File Inter-Procedural SAST (2 TP vs 2 TN)
+        xf_pos = fast_rust_analyze_cross_file_sast([
+            {"path": "api/ctrl.py", "content": "from flask import request\nfrom svc.db import run_q, run_sh\n@app.get('/x')\ndef ep():\n    u = request.args.get('u')\n    run_q(u)\n    run_sh(u)\n"},
+            {"path": "svc/db.py", "content": "import subprocess\ndef run_q(x):\n    cursor.execute(f\"SELECT * FROM t WHERE a='{x}'\")\ndef run_sh(x):\n    subprocess.run(f'id {x}', shell=True)\n"},
+        ])
+        xf_cwes = {h.get("cwe") for h in xf_pos}
+        tp += int("CWE-89" in xf_cwes) + int("CWE-78" in xf_cwes)
+        fn += int("CWE-89" not in xf_cwes) + int("CWE-78" not in xf_cwes)
+
+        xf_neg = fast_rust_analyze_cross_file_sast([
+            {"path": "api/ctrl.py", "content": "from flask import request\nfrom svc.db import safe_q, safe_sh\n@app.get('/x')\ndef ep():\n    u = request.args.get('u')\n    safe_q(u)\n    safe_sh(u)\n"},
+            {"path": "svc/db.py", "content": "import subprocess\ndef safe_q(x):\n    cursor.execute('SELECT * FROM t WHERE a = %s', (x,))\ndef safe_sh(x):\n    subprocess.run(['/usr/bin/id', x], shell=False)\n"},
+        ])
+        neg_cwes = {h.get("cwe") for h in xf_neg}
+        for c_chk in ("CWE-89", "CWE-78"):
+            if c_chk in neg_cwes:
+                fp += 1
+            else:
+                tn += 1
+
+        # Domain 2: Call-Site Symbol SCA VEX (1 TP vs 1 TN)
+        if an_ve["state"] == "exploitable":
+            tp += 1
+        else:
+            fn += 1
+        if all(v["analysis"]["state"] == "not_affected" for v in cdx_vu["vulnerabilities"]):
+            tn += 1
+        else:
+            fp += 1
+
+        # Domain 3: 157-Format Checksum/Entropy Secret Kernel (2 TP vs 2 TN)
+        b62_s = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        gb_s = "V7kLmN2pQrS7tUvW4xYz8BcDeFgHiJ"
+        gc_s = zlib.crc32(gb_s.encode("ascii")) & 0xFFFFFFFF
+        gt_s = []
+        for _ in range(6):
+            gt_s.append(b62_s[gc_s % 62])
+            gc_s //= 62
+        gh_p = "ghp_" + gb_s + "".join(reversed(gt_s))
+        ab_s = (((468024681357 << 7) & 0x7FFFFFFFFF80) << 16) | 0x2F7A
+        b32_s = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+        aws_p = "AKIA" + "".join(b32_s[(ab_s >> (75 - 5 * i_k)) & 0x1F] for i_k in range(16))
+        sec_pos1 = fast_rust_scan_secrets_verified(f'GITHUB_TOKEN="{gh_p}"\n', "prod/.env").get("findings") or []
+        sec_pos2 = fast_rust_scan_secrets_verified(f'AWS_KEY="{aws_p}"\n', "prod/.env").get("findings") or []
+        tp += int(bool(sec_pos1)) + int(bool(sec_pos2))
+        fn += int(not sec_pos1) + int(not sec_pos2)
+        sec_neg1 = fast_rust_scan_secrets_verified('HASH="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"\nsiteKey="6LftPVYUAAAAAKAudZAR1234567890abcdefghij"\n', "web/app.js").get("findings") or []
+        sec_neg2 = fast_rust_scan_secrets_verified('AWS_EX="AKIAIOSFODNN7EXAMPLE"\nUUID="550e8400-e29b-41d4-a716-446655440000"\n', "web/app.js").get("findings") or []
+        fp += int(bool(sec_neg1)) + int(bool(sec_neg2))
+        tn += int(not sec_neg1) + int(not sec_neg2)
+
+        # Domain 4: Multi-Distro Notus LSC B-Tree (2 TP vs 2 TN)
+        lsc_tp1 = query_offline_distro_advisories("debian:12", {"libssl3": "3.0.11-1~deb12u1"})
+        lsc_tp2 = query_offline_distro_advisories("alpine:3.19", {"libssl3": "3.1.4-r5"})
+        tp += int(bool(lsc_tp1)) + int(bool(lsc_tp2))
+        fn += int(not lsc_tp1) + int(not lsc_tp2)
+        lsc_tn1 = query_offline_distro_advisories("debian:12", {"libssl3": "3.0.14-1~deb12u2"})
+        lsc_tn2 = query_offline_distro_advisories("rhel:9", {"openssl-libs": "1:3.5.9-1.el9_9"})
+        fp += int(bool(lsc_tn1)) + int(bool(lsc_tn2))
+        tn += int(not lsc_tn1) + int(not lsc_tn2)
+
+        # Domain 5: Stateful Multi-Step YAML NVT v2 vs Patched & Soft-200 Controls (2 TP vs 2 TN)
+        def _mk_h52(argo_v: str, zbx_v: str, soft200: bool = False):
+            class _H52(http.server.BaseHTTPRequestHandler):
+                def log_message(self, *_a):
+                    return
+                def do_GET(self):
+                    if soft200:
+                        b = b"<html><head><title>Corporate Portal</title></head><body>SPA Fallback</body></html>"
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/html")
+                        self.end_headers()
+                        self.wfile.write(b)
+                        return
+                    if self.path == "/api/v1/settings":
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b'{"clusterSettings":{"appLabelKey":"argocd.argoproj.io/instance"}}')
+                        return
+                    if self.path == "/api/version":
+                        b = json.dumps({"Version": f"v{argo_v}+9a1b2c3", "argocd": argo_v}).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.end_headers()
+                        self.wfile.write(b)
+                        return
+                    if self.path == "/index.php":
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/html")
+                        self.send_header("Set-Cookie", "zbx_session=sess52; Path=/; HttpOnly")
+                        self.end_headers()
+                        self.wfile.write(b"<html><title>Zabbix Monitoring</title></html>")
+                        return
+                    self.send_response(404)
+                    self.end_headers()
+                def do_POST(self):
+                    if soft200:
+                        self.do_GET()
+                        return
+                    if self.path == "/api_jsonrpc.php":
+                        n_b = int(self.headers.get("Content-Length") or "0")
+                        body = self.rfile.read(n_b).decode("utf-8", errors="ignore")
+                        if "apiinfo.version" in body and "zbx_session=sess52" in (self.headers.get("Cookie") or ""):
+                            b = json.dumps({"jsonrpc": "2.0", "result": zbx_v, "id": 1}).encode("utf-8")
+                            self.send_response(200)
+                            self.send_header("Content-Type", "application/json")
+                            self.end_headers()
+                            self.wfile.write(b)
+                            return
+                    self.send_response(404)
+                    self.end_headers()
+            return _H52
+
+        s_pos = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _mk_h52("2.9.3", "6.0.22"))
+        s_pat = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _mk_h52("2.12.2", "6.0.35"))
+        s_s200 = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _mk_h52("", "", soft200=True))
+        for sv in (s_pos, s_pat, s_s200):
+            threading.Thread(target=sv.serve_forever, daemon=True).start()
+        try:
+            r_p52 = {f.get("plugin_id") for f in ((fast_go_run_yaml_plugins(f"http://127.0.0.1:{s_pos.server_address[1]}", str(ROOT / "plugins"), kb_hints="tech/stack=argocd zabbix", timeout_ms=2200) or {}).get("findings") or [])}
+            r_n52 = {f.get("plugin_id") for f in ((fast_go_run_yaml_plugins(f"http://127.0.0.1:{s_pat.server_address[1]}", str(ROOT / "plugins"), kb_hints="tech/stack=argocd zabbix", timeout_ms=2200) or {}).get("findings") or [])}
+            r_s52 = {f.get("plugin_id") for f in ((fast_go_run_yaml_plugins(f"http://127.0.0.1:{s_s200.server_address[1]}", str(ROOT / "plugins"), kb_hints="tech/stack=argocd zabbix", timeout_ms=2200) or {}).get("findings") or [])}
+            tp += int("YAML-NVT-015" in r_p52) + int("YAML-NVT-030" in r_p52)
+            fn += int("YAML-NVT-015" not in r_p52) + int("YAML-NVT-030" not in r_p52)
+            fp += int(bool({"YAML-NVT-015", "YAML-NVT-030"} & r_n52)) + int(bool(r_s52))
+            tn += int(not ({"YAML-NVT-015", "YAML-NVT-030"} & r_n52)) + int(not r_s52)
+        finally:
+            for sv in (s_pos, s_pat, s_s200):
+                sv.shutdown()
+                sv.server_close()
+
+        # Domain 6: Rust HTTP Cookie Posture Precision — Session vs CSRF/Analytics (1 TP vs 1 TN)
+        sec_hdrs_ok = json.dumps({
+            "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+            "Content-Security-Policy": "default-src 'self'",
+            "X-Frame-Options": "DENY",
+            "X-Content-Type-Options": "nosniff",
+        })
+        ck_pos_res = fast_rust_audit_http_posture([{
+            "url": "https://portal.corp.local/login",
+            "status_code": 200,
+            "title": "Enterprise Portal",
+            "security_headers_json": sec_hdrs_ok,
+            "cookies_json": json.dumps([{"name": "PHPSESSID", "value": "abc123", "secure": False, "httponly": False}]),
+        }]).get("findings") or []
+        ck_neg_res = fast_rust_audit_http_posture([{
+            "url": "https://portal.corp.local/login",
+            "status_code": 200,
+            "title": "Enterprise Portal",
+            "security_headers_json": sec_hdrs_ok,
+            "cookies_json": json.dumps([
+                {"name": "csrftoken", "value": "xyz987", "secure": True, "httponly": False},
+                {"name": "_ga", "value": "GA1.2.1", "secure": True, "httponly": False},
+            ]),
+        }]).get("findings") or []
+        has_ck_tp = any("Cookie" in str(f.get("title") or "") for f in ck_pos_res)
+        has_ck_fp = any("Cookie" in str(f.get("title") or "") for f in ck_neg_res)
+        tp += int(has_ck_tp)
+        fn += int(not has_ck_tp)
+        fp += int(has_ck_fp)
+        tn += int(not has_ck_fp)
+
+        false_positive_rate = fp / float(fp + tn)
+        recall = tp / float(tp + fn)
+        precision = tp / float(tp + fp)
+        assert tp == 10 and tn == 10 and fp == 0 and fn == 0, (tp, tn, fp, fn)
+        assert false_positive_rate == 0.0 and recall == 1.0 and precision == 1.0, (false_positive_rate, recall, precision)
+
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -6129,4 +7215,10 @@ if __name__ == "__main__":
     test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority()
     test_op207_fd_pool_web_suite_dast_exposures_dedup_and_launcher()
     test_op208_pipeline_catchup_soft200_sw_cors_and_chains()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_46_OF_46")
+    test_v12_persistent_uds_daemon_congestion_and_wave_checkpoint()
+    test_v12_sovereign_zero_wrapper_native_registry_and_zero_external_subproc()
+    test_v12_enterprise_80_sockets_tls_chain_k8s_live_and_ssh_kex()
+    test_v12_notus_multidistro_lsc_600_cpe_500_favicon_and_signed_feeds()
+    test_v12_500_authentic_nvts_30_yaml_zero_circular_kev_and_120_rust_secrets()
+    test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_52_OF_52")

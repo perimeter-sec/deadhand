@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: MIT
+id: YAML-NVT-028
+title: Unauthenticated Kong API Gateway Admin Control Plane & Routes Verified via
+  Stateful Probe
+category: API Gateway Control Exposure
+severity: Critical
+cvss: 9.4
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: true
+mandatory_keys:
+- tech/stack=(?:kong|openresty)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /status
+  status_any:
+  - 200
+  content_type_any:
+  - application/json
+  match_all:
+  - '"database"'
+  - '"server"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+- method: GET
+  path: /routes
+  status_any:
+  - 200
+  content_type_any:
+  - application/json
+  match_all:
+  - '"data"'
+  - '"protocols"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+remediation: Bind Kong Admin API (:8001/:8444) exclusively to 127.0.0.1 or enforce
+  Kong RBAC admin_listen mTLS.

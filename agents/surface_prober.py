@@ -10,14 +10,11 @@ import time
 import urllib.parse
 import warnings
 from pathlib import Path
-import requests
+from typing import Any
 from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
 from core.native_bridge import fast_dual_baseline_threshold
 
 warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
-urllib3_disable = getattr(requests.packages, "urllib3", None)
-if urllib3_disable:
-    urllib3_disable.disable_warnings()
 
 
 def murmur3_32(data: bytes, seed: int = 0) -> int:
@@ -767,7 +764,7 @@ def build_target_dossier(db, project_id: int, selected_domain: str = "") -> str:
 
 
 # ---   ---
-def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session: requests.Session | None = None):
+def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session: Any = None):
     bundle = db.get_project_bundle(project_id)
     endpoints = bundle.get("endpoints", [])
 
@@ -815,10 +812,15 @@ def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session:
             persist_go_web_posture_report(db, project_id, rep_gh)
             return
 
-    http_client = session or requests
-    req_hdrs = None if session is not None else {
-        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-    }
+    if session is not None:
+        http_client = session
+        req_hdrs = None
+    else:
+        from core.http_engine import RateLimitedHttpEngine
+        http_client = RateLimitedHttpEngine().session
+        req_hdrs = {
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        }
 
     from core.native_bridge import fast_structural_hash
 

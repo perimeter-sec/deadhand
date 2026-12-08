@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: MIT
+id: YAML-NVT-029
+title: Unauthenticated RabbitMQ Management Overview & Cluster Nodes Verified via Stateful
+  Probe
+category: Message Broker Exposure
+severity: High
+cvss: 8.6
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: true
+mandatory_keys:
+- tech/stack=(?:rabbitmq|cowboy)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /api/overview
+  status_any:
+  - 200
+  content_type_any:
+  - application/json
+  match_all:
+  - '"rabbitmq_version"'
+  - '"erlang_version"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+  extractors:
+  - name: app_version
+    type: json
+    pattern: rabbitmq_version
+- method: GET
+  path: /api/nodes
+  status_any:
+  - 200
+  content_type_any:
+  - application/json
+  match_all:
+  - '"mem_used"'
+  - '"fd_used"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+remediation: Restrict RabbitMQ Management HTTP API (:15672) to internal admin subnets,
+  disable guest user, and enforce strong credentials.

@@ -1,4 +1,5 @@
 // SPECTRE Native Go Ephemeral Loopback Protocol & MCP JSON-RPC Self-Test Engine
+// SPDX-License-Identifier: MIT
 package main
 
 import (
@@ -8,11 +9,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -937,7 +941,7 @@ func runStatefulMultiStepYamlNvtV2CheckGo() (bool, string) {
 
 	makeRule := func() *YamlPluginRule {
 		return &YamlPluginRule{
-			ID: "SELFTEST-OP202-V2", Title: "Stateful SemVer Test", Category: "Enterprise Posture",
+			ID: "SELFTEST-YAML-V2", Title: "Stateful SemVer Test", Category: "Enterprise Posture",
 			Severity: "Critical", CVSS: 9.8, CWE: "CWE-287", QoD: "95%",
 			CookieReuse: true, FollowRedirects: true,
 			Steps: []YamlPluginStep{
@@ -1111,7 +1115,7 @@ func runArtifactBuildInfoScaCatalogerCheckGo() (bool, string) {
 		return false, fmt.Sprintf("Rust .dep-v0 parse mismatch: %+v", rsDeps)
 	}
 
-	stRoot := filepath.Join(os.TempDir(), "spectre_selftest_op204")
+	stRoot := filepath.Join(os.TempDir(), "spectre_selftest_distroless")
 	stDir := filepath.Join(stRoot, "var", "lib", "dpkg", "status.d")
 	if err := os.MkdirAll(stDir, 0o755); err != nil {
 		return false, err.Error()
@@ -1135,6 +1139,483 @@ func runArtifactBuildInfoScaCatalogerCheckGo() (bool, string) {
 	}
 
 	return true, "Go debug/buildinfo stdlib + ELF .dep-v0 zlib + Distroless status.d + RPM v4 header verified"
+}
+
+func runAbstractUdsEngineDaemonCheckGo() (bool, string) {
+	var rawTok [32]byte
+	var rawNonce [8]byte
+	_, _ = rand.Read(rawTok[:])
+	_, _ = rand.Read(rawNonce[:])
+	authTok := hex.EncodeToString(rawTok[:])
+	sockAddr := fmt.Sprintf("@spectre_selftest_%d_%s", os.Getpid(), hex.EncodeToString(rawNonce[:]))
+
+	srv, err := StartEngineDaemonServerGo(sockAddr, authTok, NewEngineDaemonState())
+	if err != nil {
+		return false, "StartEngineDaemonServerGo failed: " + err.Error()
+	}
+	defer srv.Close()
+
+	badResp, err := CallEngineDaemonRpcGo(sockAddr, DaemonRpcRequest{
+		ID: "bad-1", Method: "ping", Token: "wrong_token_0000",
+	}, 2*time.Second)
+	if err != nil || badResp == nil || badResp.OK || badResp.Error != "ERR_UNAUTHORIZED_DAEMON_TOKEN" {
+		return false, fmt.Sprintf("wrong-token rejection failed err=%v resp=%+v", err, badResp)
+	}
+
+	pingResp, err := CallEngineDaemonRpcGo(sockAddr, DaemonRpcRequest{
+		ID: "p-1", Method: "ping", Token: authTok,
+	}, 2*time.Second)
+	if err != nil || pingResp == nil || !pingResp.OK || !strings.Contains(string(pingResp.Result), "AF_UNIX_SO_PEERCRED") {
+		return false, fmt.Sprintf("daemon ping failed err=%v resp=%+v", err, pingResp)
+	}
+
+	upResp, err := CallEngineDaemonRpcGo(sockAddr, DaemonRpcRequest{
+		ID: "kb-1", Method: "kb_upsert", Token: authTok, Host: "https://API.Corp.Internal:8443/v1",
+		Facts: map[string][]string{"ports/tcp": {"80", "443", "80"}, "tech/stack": {"nginx/1.26.1"}},
+	}, 2*time.Second)
+	if err != nil || upResp == nil || !upResp.OK {
+		return false, "daemon kb_upsert failed"
+	}
+	qResp, err := CallEngineDaemonRpcGo(sockAddr, DaemonRpcRequest{
+		ID: "kb-2", Method: "kb_query", Token: authTok, Host: "api.corp.internal", Key: "ports/tcp",
+	}, 2*time.Second)
+	if err != nil || qResp == nil || !qResp.OK || !strings.Contains(string(qResp.Result), `["80","443"]`) {
+		return false, fmt.Sprintf("daemon kb_query mismatch err=%v resp=%+v", err, qResp)
+	}
+
+	cloudPl, _ := json.Marshal([]CloudPostureInput{
+		{Asset: "iam/root.json", Kind: "iam_json", Content: `{"Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}`},
+	})
+	batchResp, err := CallEngineDaemonRpcGo(sockAddr, DaemonRpcRequest{
+		ID: "b-1", Method: "-audit-cloud-posture", Token: authTok, Payload: cloudPl,
+	}, 2*time.Second)
+	if err != nil || batchResp == nil || !batchResp.OK || !strings.Contains(string(batchResp.Result), "CWE-269") {
+		return false, fmt.Sprintf("daemon in-memory batch RPC failed err=%v resp=%+v", err, batchResp)
+	}
+
+	sdResp, err := CallEngineDaemonRpcGo(sockAddr, DaemonRpcRequest{
+		ID: "sd-1", Method: "shutdown", Token: authTok,
+	}, 2*time.Second)
+	if err != nil || sdResp == nil || !sdResp.OK {
+		return false, "daemon graceful shutdown failed"
+	}
+	srv.Wait()
+	return true, "Abstract UDS @spectre_selftest + SO_PEERCRED + wrong-token reject + HostKB + batch RPC + shutdown OK"
+}
+
+func runRfc6298CongestionAndNonSimultCheckGo() (bool, string) {
+	sched := NewHostCongestionScheduler()
+	sFast := sched.RecordRtt("fast.example.org", 14.0, 200)
+	sFast = sched.RecordRtt("fast.example.org", 18.0, 200)
+	sFast = sched.RecordRtt("fast.example.org", 15.0, 200)
+	if sFast.AdaptiveTimeoutMs != DaemonMinAdaptiveTimeoutMs || sFast.SRTTMs <= 0 || sFast.Samples != 3 {
+		return false, fmt.Sprintf("fast host RFC 6298 floor clamp failed: %+v", sFast)
+	}
+
+	sMid := sched.RecordRtt("mid.example.org", 240.0, 200)
+	sMid = sched.RecordRtt("mid.example.org", 280.0, 200)
+	if sMid.AdaptiveTimeoutMs <= DaemonMinAdaptiveTimeoutMs || sMid.AdaptiveTimeoutMs >= DaemonMaxAdaptiveTimeoutMs {
+		return false, fmt.Sprintf("mid host adaptive timeout out of open range: %+v", sMid)
+	}
+	sMidBackoff := sched.RecordRtt("mid.example.org", 280.0, 503)
+	if sMidBackoff.AdaptiveTimeoutMs <= sMid.AdaptiveTimeoutMs || sMidBackoff.ThrottleEvents != 1 {
+		return false, fmt.Sprintf("503 throttle backoff failed: %+v vs %+v", sMid, sMidBackoff)
+	}
+
+	sSlow := sched.RecordRtt("slow.example.org", 3200.0, 200)
+	sSlow = sched.RecordRtt("slow.example.org", 6500.0, 429)
+	if sSlow.AdaptiveTimeoutMs != DaemonMaxAdaptiveTimeoutMs || sSlow.BackoffMult < 1.5 {
+		return false, fmt.Sprintf("slow host RFC 6298 ceiling clamp failed: %+v", sSlow)
+	}
+
+	heavyPorts := []int{22, 445, 389, 1433, 1521, 3389}
+	var curActive atomic.Int32
+	var peakActive atomic.Int32
+	var wg sync.WaitGroup
+	for _, hp := range heavyPorts {
+		wg.Add(1)
+		go func(p int) {
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			rel, _, err := sched.AcquirePortPermit(ctx, "ad01.corp.local", p)
+			if err != nil {
+				return
+			}
+			cur := curActive.Add(1)
+			for {
+				prev := peakActive.Load()
+				if cur <= prev || peakActive.CompareAndSwap(prev, cur) {
+					break
+				}
+			}
+			time.Sleep(18 * time.Millisecond)
+			curActive.Add(-1)
+			rel()
+		}(hp)
+	}
+	wg.Wait()
+	adSnap := sched.SnapshotHost("ad01.corp.local")
+	if peakActive.Load() != 2 || adSnap.MaxObservedHeavyPorts != 2 || adSnap.ActiveHeavyPorts != 0 {
+		return false, fmt.Sprintf("non_simult_ports cap mismatch peak=%d snap=%+v", peakActive.Load(), adSnap)
+	}
+	return true, "RFC 6298 SRTT/RTTVAR clamp [600ms..8000ms] + 429/503 backoff + non_simult_ports max=2 verified"
+}
+
+func buildCustomSshKexInitFrameGo(kexAlgs, encAlgs, macAlgs string) []byte {
+	var pl bytes.Buffer
+	pl.WriteByte(20)
+	pl.Write(make([]byte, 16))
+	lists := []string{
+		kexAlgs,
+		"ssh-ed25519,rsa-sha2-512",
+		encAlgs,
+		encAlgs,
+		macAlgs,
+		macAlgs,
+		"none",
+		"none",
+		"",
+		"",
+	}
+	for _, s := range lists {
+		var lb [4]byte
+		binary.BigEndian.PutUint32(lb[:], uint32(len(s)))
+		pl.Write(lb[:])
+		pl.WriteString(s)
+	}
+	pl.WriteByte(0)
+	pl.Write([]byte{0, 0, 0, 0})
+	padLen := 8 - ((1 + pl.Len()) % 8)
+	if padLen < 4 {
+		padLen += 8
+	}
+	pktLen := 1 + pl.Len() + padLen
+	var pkt bytes.Buffer
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(pktLen))
+	pkt.Write(hdr[:])
+	pkt.WriteByte(byte(padLen))
+	pkt.Write(pl.Bytes())
+	pkt.Write(make([]byte, padLen))
+	return pkt.Bytes()
+}
+
+func runSshStrictKexPostureCheckGo() (bool, string) {
+	serveSsh := func(banner string, kexPkt []byte) int {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return 0
+		}
+		pt := ln.Addr().(*net.TCPAddr).Port
+		go func() {
+			defer ln.Close()
+			c, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			defer c.Close()
+			_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+			_, _ = c.Write([]byte(banner + "\r\n"))
+			rb := make([]byte, 128)
+			_, _ = c.Read(rb)
+			_, _ = c.Write(kexPkt)
+		}()
+		return pt
+	}
+	vulnFrame := buildCustomSshKexInitFrameGo(
+		"curve25519-sha256,ecdh-sha2-nistp256",
+		"chacha20-poly1305@openssh.com,aes256-gcm@openssh.com",
+		"hmac-sha2-256-etm@openssh.com",
+	)
+	safeFrame := buildCustomSshKexInitFrameGo(
+		"curve25519-sha256,kex-strict-s-v00@openssh.com",
+		"chacha20-poly1305@openssh.com,aes256-gcm@openssh.com",
+		"hmac-sha2-256-etm@openssh.com",
+	)
+	rVuln := ProbeSingleSocketPortEx("127.0.0.1", "ssh-old.corp.local", 22, serveSsh("SSH-2.0-OpenSSH_9.3", vulnFrame), 1200)
+	rSafe := ProbeSingleSocketPortEx("127.0.0.1", "ssh-96.corp.local", 22, serveSsh("SSH-2.0-OpenSSH_9.6", safeFrame), 1200)
+	if rVuln != nil && rVuln.HasFinding && rVuln.CWE == "CWE-327" && rVuln.Confidence == 95 &&
+		strings.Contains(rVuln.Evidence, "CVE-2023-48795") && rSafe != nil && !rSafe.HasFinding {
+		return true, "CVE-2023-48795 missing kex-strict->CWE-327 (QoD=95%) + kex-strict-s-v00->0FP"
+	}
+	return false, fmt.Sprintf("ssh strict-kex mismatch vuln=%+v safe=%+v", rVuln, rSafe)
+}
+
+func runPureGoTlsPostureBatchCheckGo() (bool, string) {
+	rsaPriv, err := rsa.GenerateKey(rand.Reader, 1024)
+	if err != nil {
+		return false, err.Error()
+	}
+	tmpl := x509.Certificate{
+		SerialNumber: big.NewInt(21201),
+		Subject:      pkix.Name{CommonName: "legacy-self.corp.local"},
+		NotBefore:    time.Now().Add(-96 * time.Hour),
+		NotAfter:     time.Now().Add(-48 * time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"legacy-self.corp.local"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &rsaPriv.PublicKey, rsaPriv)
+	if err != nil {
+		return false, err.Error()
+	}
+	cert := tls.Certificate{Certificate: [][]byte{der}, PrivateKey: rsaPriv}
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   []string{"h2", "http/1.1"},
+	})
+	if err != nil {
+		return false, err.Error()
+	}
+	defer ln.Close()
+	pt := ln.Addr().(*net.TCPAddr).Port
+	go func() {
+		for {
+			c, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+				if tc, ok := conn.(*tls.Conn); ok {
+					_ = tc.Handshake()
+				}
+				time.Sleep(20 * time.Millisecond)
+			}(c)
+		}
+	}()
+
+	rep, err := AuditTlsPostureBatchGo(&TlsPostureBatchReqGo{
+		Targets: []TlsPostureTargetGo{
+			{
+				URL:         fmt.Sprintf("https://mismatch.corp.local:%d", pt),
+				Host:        "mismatch.corp.local",
+				ConnectHost: "127.0.0.1",
+				Port:        pt,
+				SNI:         "mismatch.corp.local",
+			},
+		},
+		TimeoutMs: 1800,
+	})
+	if err != nil || rep == nil || len(rep.Results) != 1 {
+		return false, fmt.Sprintf("tls batch failed err=%v rep=%+v", err, rep)
+	}
+	r0 := rep.Results[0]
+	cwes := map[string]bool{}
+	for _, f := range rep.Findings {
+		cwes[f.CWE] = true
+	}
+	if !r0.Reachable || r0.ALPN != "h2" || !r0.Expired || !r0.SelfSigned || !r0.HostnameMismatch || !r0.WeakKey || r0.KeyBits != 1024 ||
+		!cwes["CWE-298"] || !cwes["CWE-295"] || !cwes["CWE-327"] {
+		return false, fmt.Sprintf("tls posture mismatch r0=%+v cwes=%+v", r0, cwes)
+	}
+
+	repDead, dErr := AuditTlsPostureBatchGo(&TlsPostureBatchReqGo{
+		Targets: []TlsPostureTargetGo{
+			{Host: "mismatch.corp.local", ConnectHost: "127.0.0.1", Port: pt},
+		},
+		ProxyURL:  "socks5h://127.0.0.1:1",
+		TimeoutMs: 400,
+	})
+	if dErr != nil || repDead == nil || len(repDead.Results) != 1 || repDead.Results[0].Reachable || len(repDead.Findings) != 0 {
+		return false, fmt.Sprintf("tls dead-proxy fail-closed broken: %+v", repDead)
+	}
+	return true, "X.509 expired(CWE-298)+SAN-mismatch/self-signed(CWE-295)+RSA-1024(CWE-327)+ALPN=h2+dead-proxy fail-closed OK"
+}
+
+func runLiveK8sApiPostureCheckGo() (bool, string) {
+	k8sSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" {
+			w.WriteHeader(405)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/version":
+			_, _ = w.Write([]byte(`{"major":"1","minor":"29","gitVersion":"v1.29.2","platform":"linux/amd64"}`))
+		case "/api/v1/namespaces":
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"NamespaceList","items":[{"metadata":{"name":"default"}},{"metadata":{"name":"kube-system"}}]}`))
+		case "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings":
+			if r.Header.Get("Authorization") != "Bearer k8s-ro-212" {
+				w.WriteHeader(403)
+				_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Status","status":"Failure","code":403}`))
+				return
+			}
+			_, _ = w.Write([]byte(
+				`{"apiVersion":"rbac.authorization.k8s.io/v1","kind":"ClusterRoleBindingList",` +
+					`"items":[{"metadata":{"name":"anon-admin"},"roleRef":{"kind":"ClusterRole","name":"cluster-admin"},` +
+					`"subjects":[{"kind":"User","name":"system:anonymous"}]}]}`,
+			))
+		case "/api/v1/pods":
+			if r.Header.Get("Authorization") != "Bearer k8s-ro-212" {
+				w.WriteHeader(403)
+				_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Status","status":"Failure","code":403}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"PodList","items":[{"metadata":{"name":"priv-agent","namespace":"default"},"spec":{"hostPID":true,"containers":[{"name":"c1","securityContext":{"privileged":true}}]}}]}`))
+		default:
+			w.WriteHeader(404)
+			_, _ = w.Write([]byte(`{"apiVersion":"v1","kind":"Status","status":"Failure","code":404}`))
+		}
+	}))
+	defer k8sSrv.Close()
+
+	decoySrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`<!DOCTYPE html><html><head><title>SPA</title></head><body>NamespaceList ClusterRoleBindingList PodList cluster-admin privileged</body></html>`))
+	}))
+	defer decoySrv.Close()
+
+	repK, errK := AuditK8sLivePostureGo(&K8sLiveAuditReqGo{
+		URL:         k8sSrv.URL,
+		BearerToken: "k8s-ro-212",
+		TimeoutMs:   2000,
+	})
+	repD, errD := AuditK8sLivePostureGo(&K8sLiveAuditReqGo{
+		URL:       decoySrv.URL,
+		TimeoutMs: 2000,
+	})
+	if errK != nil || errD != nil || repK == nil || repD == nil || len(repK.Clusters) != 1 || len(repD.Clusters) != 1 {
+		return false, fmt.Sprintf("k8s live check errK=%v errD=%v", errK, errD)
+	}
+	cwes := map[string]bool{}
+	for _, f := range repK.Findings {
+		cwes[f.CWE] = true
+	}
+	c0 := repK.Clusters[0]
+	d0 := repD.Clusters[0]
+	if c0.GitVersion != "v1.29.2" || !c0.AnonymousNamespaces || !cwes["CWE-306"] || !cwes["CWE-269"] || !cwes["CWE-250"] {
+		return false, fmt.Sprintf("k8s findings mismatch c0=%+v cwes=%+v", c0, cwes)
+	}
+	if !d0.Soft200DecoyRejected || len(repD.Findings) != 0 {
+		return false, fmt.Sprintf("k8s soft-200 HTML decoy produced FP: %+v", repD)
+	}
+	return true, "K8s /namespaces(CWE-306)+ClusterRoleBindingList(CWE-269)+PrivilegedPod(CWE-250)+SPA Soft-200 0FP OK"
+}
+
+func runEnterprise80ProtocolsWireCheckGo() (bool, string) {
+	if len(SupportedSocketPorts) < 80 || len(SupportedUdpPorts) < 9 {
+		return false, fmt.Sprintf("expected >=80 TCP and >=9 UDP ports, got %d/%d", len(SupportedSocketPorts), len(SupportedUdpPorts))
+	}
+	seenP := make(map[int]bool, len(SupportedSocketPorts))
+	for _, p := range SupportedSocketPorts {
+		if seenP[p] {
+			return false, fmt.Sprintf("duplicate port %d in SupportedSocketPorts", p)
+		}
+		seenP[p] = true
+	}
+
+	// 1) Modbus/TCP 502 MEI 0x2B/0x0E Read Device Identification
+	mbLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer mbLn.Close()
+	mbPort := mbLn.Addr().(*net.TCPAddr).Port
+	go func() {
+		c, aErr := mbLn.Accept()
+		if aErr != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, 64)
+		n, _ := c.Read(buf)
+		if n >= 11 && buf[7] == 0x2b && buf[8] == 0x0e {
+			// MBAP(7) + fn(0x2b) + mei(0x0e) + readId(01) + conf(01) + more(00) + next(00) + numObj(02) + Obj0 + Obj1
+			objs := append([]byte{0x00, 0x09}, []byte("Schneider")...)
+			objs = append(objs, 0x01, 0x06)
+			objs = append(objs, []byte("BMXP34")...)
+			pdu := append([]byte{0x01, 0x2b, 0x0e, 0x01, 0x01, 0x00, 0x00, 0x02}, objs...)
+			resp := make([]byte, 6+len(pdu))
+			resp[0], resp[1] = 0x53, 0x50
+			binary.BigEndian.PutUint16(resp[4:6], uint16(len(pdu)))
+			copy(resp[6:], pdu)
+			_, _ = c.Write(resp)
+		}
+	}()
+	rMb := ProbeSingleSocketPortEx("127.0.0.1", "plc01.ot.local", 502, mbPort, 1200)
+	if rMb == nil || !rMb.HasFinding || rMb.CWE != "CWE-306" || !strings.Contains(rMb.Evidence, "Schneider") {
+		return false, fmt.Sprintf("modbus MEI 0x0E mismatch: %+v", rMb)
+	}
+
+	// 2) Milvus 19530 Vector DB JSON API
+	milvSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" && r.URL.Path == "/v2/vectordb/collections/list" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"code":0,"data":["rag_embeddings"]}`))
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer milvSrv.Close()
+	milvPort := milvSrv.Listener.Addr().(*net.TCPAddr).Port
+	rMilv := ProbeSingleSocketPortEx("127.0.0.1", "vectordb.corp.local", 19530, milvPort, 1200)
+	if rMilv == nil || !rMilv.HasFinding || rMilv.CWE != "CWE-306" || rMilv.Service != "milvus" {
+		return false, fmt.Sprintf("milvus 19530 mismatch: %+v", rMilv)
+	}
+
+	// 3) CockroachDB 26257 PGWire Insecure Root Node
+	crLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer crLn.Close()
+	crPort := crLn.Addr().(*net.TCPAddr).Port
+	go func() {
+		c, aErr := crLn.Accept()
+		if aErr != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.SetDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, 128)
+		if n, _ := c.Read(buf); n >= 12 && bytes.Contains(buf[:n], []byte("defaultdb")) {
+			_, _ = c.Write([]byte{'R', 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00})
+		}
+	}()
+	rCr := ProbeSingleSocketPortEx("127.0.0.1", "crdb01.corp.local", 26257, crPort, 1200)
+	if rCr == nil || !rCr.HasFinding || rCr.CWE != "CWE-306" || rCr.Service != "cockroachdb" {
+		return false, fmt.Sprintf("cockroachdb 26257 mismatch: %+v", rCr)
+	}
+
+	// 4) IPMI 623/udp RMCP+ RAKP Cipher-0 + Proxy Fail-Closed UDP Skip
+	ipmiPc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer ipmiPc.Close()
+	ipmiPort := ipmiPc.LocalAddr().(*net.UDPAddr).Port
+	go func() {
+		_ = ipmiPc.SetDeadline(time.Now().Add(2 * time.Second))
+		buf := make([]byte, 128)
+		for i := 0; i < 2; i++ {
+			n, addr, rErr := ipmiPc.ReadFrom(buf)
+			if rErr != nil {
+				return
+			}
+			if n >= 12 && buf[0] == 0x06 && buf[3] == 0x06 && buf[8] == 0x80 {
+				pong := append([]byte{0x06, 0x00, 0xff, 0x06, 0x00, 0x00, 0x11, 0xbe, 0x40, 0x00, 0x00, 0x10}, make([]byte, 16)...)
+				pong[20] = 0x81
+				_, _ = ipmiPc.WriteTo(pong, addr)
+			} else if n >= 20 && buf[0] == 0x06 && buf[3] == 0x07 && (buf[5]&0x3f) == 0x10 {
+				// RMCP+ Open Session Response (0x11) with StatusCode=0x00 (RAKP Cipher-0 Accepted)
+				rPlus := make([]byte, 36)
+				copy(rPlus[0:6], []byte{0x06, 0x00, 0xff, 0x07, 0x06, 0x11})
+				rPlus[14] = 0x14
+				rPlus[17] = 0x00
+				_, _ = ipmiPc.WriteTo(rPlus, addr)
+			}
+		}
+	}()
+	uHits := ProbeUdpPortsConcurrentGo("127.0.0.1", "bmc-c0.corp.local", []SocketProbeSpec{{LogicalPort: 623, ConnectPort: ipmiPort}}, 1200)
+	if len(uHits) != 1 || !uHits[0].HasFinding || uHits[0].CWE != "CWE-284" || uHits[0].Severity != "Critical" || !strings.Contains(uHits[0].Evidence, "Cipher-0") {
+		return false, fmt.Sprintf("ipmi cipher-0 mismatch: %+v", uHits)
+	}
+	return true, fmt.Sprintf("SocketPorts=%d TCP + %d UDP | Modbus MEI+Milvus+CockroachDB+IPMI Cipher-0 verified", len(SupportedSocketPorts), len(SupportedUdpPorts))
 }
 
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
@@ -1163,6 +1644,12 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"dynamic_port_tls_demux", runDynamicPortTlsDemuxCheckGo},
 		{"stateful_multistep_yaml_nvt_v2", runStatefulMultiStepYamlNvtV2CheckGo},
 		{"artifact_buildinfo_sca_cataloger", runArtifactBuildInfoScaCatalogerCheckGo},
+		{"abstract_uds_engine_daemon", runAbstractUdsEngineDaemonCheckGo},
+		{"rfc6298_congestion_and_nonsimult", runRfc6298CongestionAndNonSimultCheckGo},
+		{"ssh_strict_kex_cve2023_48795", runSshStrictKexPostureCheckGo},
+		{"pure_go_tls_posture_batch", runPureGoTlsPostureBatchCheckGo},
+		{"live_k8s_api_posture_readonly", runLiveK8sApiPostureCheckGo},
+		{"enterprise_80_socket_protocols", runEnterprise80ProtocolsWireCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

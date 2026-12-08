@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: MIT
+id: YAML-NVT-023
+title: Outdated Apache Airflow Orchestrator Verified via Stateful Health & Version
+  SemVer Probe
+category: Data Orchestrator Posture
+severity: High
+cvss: 8.2
+cwe: CWE-1104
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: true
+mandatory_keys:
+- tech/stack=(?:airflow|gunicorn)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /health
+  status_any:
+  - 200
+  content_type_any:
+  - application/json
+  match_all:
+  - '"metadatabase"'
+  - '"scheduler"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+- method: GET
+  path: /api/v1/version
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  content_type_any:
+  - application/json
+  match_all:
+  - '"version"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+  extractors:
+  - name: app_version
+    type: json
+    pattern: version
+  version_constraints:
+  - variable: app_version
+    min_inc: 2.0.0
+    max_excl: 2.8.2
+remediation: Upgrade Apache Airflow to >= 2.8.2 and enforce session/RBAC authentication
+  on all /api/v1/* routes.

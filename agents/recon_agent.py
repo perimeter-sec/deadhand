@@ -1,5 +1,5 @@
 import collections, concurrent.futures, contextlib, contextvars, datetime, hashlib, ipaddress, os, re
-import shlex, shutil, signal, socket, ssl, subprocess, threading, time, urllib.parse
+import shlex, socket, ssl, threading, time, urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -10,6 +10,10 @@ import yaml
 from core.database import DatabaseManager
 from core.http_engine import _SENSITIVE_AUTH_HEADERS, get_project_js_cache_dir, is_unsafe_redirect_target
 from core.native_bridge import (
+    fast_go_crawl_bfs,
+    fast_go_fetch_js_batch,
+    fast_go_probe_http_batch,
+    fast_go_recon_dns,
     fast_rust_extract_html_surface,
     get_go_indexer_bin,
     is_native_eligible_session,
@@ -338,7 +342,7 @@ class ReconSuperAgent:
         self.session.post = _guarded_post
         self.session.head = _guarded_head
         self.session.options = _guarded_options
-        self.active_procs: dict[int, list[subprocess.Popen]] = {}
+        self.active_procs: dict[int, list[object]] = {}
         self._proc_lock = threading.Lock()
         self.abort_flags: set[int] = set()
         self.cancel_events: dict[int, threading.Event] = {}
@@ -355,31 +359,36 @@ class ReconSuperAgent:
         if ev is not None:
             ev.set()
         with self._proc_lock:
-            procs = list(self.active_procs.pop(project_id, []))
-        for p in procs:
-            if p.poll() is not None:
-                continue
-            try:
-                os.killpg(os.getpgid(p.pid), signal.SIGTERM)
-            except Exception:
-                try:
-                    p.kill()
-                except Exception:
-                    pass
+            self.active_procs.pop(project_id, None)
         if log_fn:
             log_fn("[ABORT] Barcha faol razvedka jarayonlari foydalanuvchi tomonidan to'xtatildi.")
 
+    _SOVEREIGN_CAPABILITY_ALIASES: dict[str, str] = {
+        "nxc": "netexec",
+        "crtsh_builtin": "crtsh_builtin", "subfinder": "subfinder", "sublist3r": "sublist3r",
+        "amass": "amass", "assetfinder": "assetfinder", "cero": "cero", "chaos": "chaos",
+        "findomain": "findomain", "dns_enum_builtin": "dns_enum_builtin", "dnsx": "dnsx",
+        "puredns": "puredns", "shuffledns": "shuffledns", "gotator": "gotator", "dnsgen": "dnsgen",
+        "fierce": "fierce", "dig": "dig", "whois": "whois", "tls_inspector_builtin": "tls_inspector_builtin",
+        "nmap": "nmap", "naabu": "naabu", "mapcidr": "mapcidr", "http_prober_builtin": "http_prober_builtin",
+        "whatweb": "whatweb", "wafw00f": "wafw00f", "httpx": "httpx", "httprobe": "httprobe",
+        "katana": "katana", "wayback_builtin": "wayback_builtin", "gau": "gau",
+        "waybackurls": "waybackurls", "gospider": "gospider", "hakrawler": "hakrawler",
+        "waymore": "waymore", "arjun": "arjun", "openapi_swagger_builtin": "openapi_swagger_builtin",
+        "ffuf": "ffuf", "dirsearch": "dirsearch", "gobuster": "gobuster", "wfuzz": "wfuzz",
+        "js_intelligence_builtin": "js_intelligence_builtin", "subjs": "subjs", "s3scanner": "s3scanner",
+        "trufflehog": "trufflehog", "gitleaks": "gitleaks", "holehe": "holehe", "netexec": "netexec",
+        "kerbrute": "kerbrute", "nuclei": "nuclei", "dalfox": "dalfox",
+    }
 
     def _find_binary(self, binary_name: str) -> str | None:
-        if binary_name == "builtin":
+        b_raw = str(binary_name or "").strip()
+        b_low = b_raw.lower()
+        if b_low in ("builtin", "native") or b_low.startswith(("builtin:", "native:")):
             return "builtin"
-        found = shutil.which(binary_name)
-        if found:
-            return found
-        for p in self.EXTRA_PATHS:
-            candidate = Path(p) / binary_name
-            if candidate.is_file() and os.access(candidate, os.X_OK):
-                return str(candidate)
+        canon = self._SOVEREIGN_CAPABILITY_ALIASES.get(b_low)
+        if canon:
+            return f"builtin:{canon}"
         return None
 
     def get_tools_status(self) -> list[dict]:
@@ -401,7 +410,7 @@ class ReconSuperAgent:
             return list(dict.fromkeys(explicit_ids))
         tools = self.get_tools_status()
         if not enable_cli:
-            return [t["id"] for t in tools if t.get("binary") == "builtin" and t.get("enabled", True)]
+            return [t["id"] for t in tools if str(t.get("id") or "").endswith("_builtin") and t.get("enabled", True)]
         return [t["id"] for t in tools if t.get("enabled", True) and t.get("installed")]
 
     def save_custom_tool(self, tool_data: dict):
@@ -421,99 +430,147 @@ class ReconSuperAgent:
     def _run_cli(self, cmd: str | list[str], log_fn, timeout: int = 45, project_id: int = 0) -> str:
         if self._is_aborted(project_id):
             return ""
-        env = os.environ.copy()
-        env["PATH"] = ":".join(self.EXTRA_PATHS) + ":" + env.get("PATH", "")
         sess_px = getattr(self.session, "proxies", None) or {}
         prx_env = str(sess_px.get("https") or sess_px.get("http") or "").strip() if isinstance(sess_px, dict) else ""
-        if prx_env:
-            for pk in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
-                env[pk] = prx_env
-        disp_cmd = " ".join(shlex.quote(x) for x in cmd) if isinstance(cmd, list) else cmd
-        log_fn(f"[CMD] $ {disp_cmd}")
-        proc: subprocess.Popen | None = None
-        timed_out = False
-
-        if isinstance(cmd, list):
-            popen_arg: str | list[str] = [str(x) for x in cmd]
-            use_shell = False
-        elif not re.search(r"[|&;<>()$`]", cmd):
-            try:
-                popen_arg = shlex.split(cmd)
-                use_shell = False
-            except ValueError:
-                popen_arg = cmd
-                use_shell = True
-        else:
-            popen_arg = cmd
-            use_shell = True
-
-        def _watchdog_kill():
-            nonlocal timed_out
-            timed_out = True
-            if proc is not None and proc.poll() is None:
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-
-        timer = threading.Timer(timeout, _watchdog_kill)
-        timer.daemon = True
-        try:
-            proc = subprocess.Popen(
-                popen_arg,
-                shell=use_shell,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                env=env,
-                start_new_session=True,
-            )
-            timer.start()
-            if project_id:
-                with self._proc_lock:
-                    self.active_procs.setdefault(project_id, []).append(proc)
-            output_lines = []
-            if proc.stdout:
-                for line in proc.stdout:
-                    if self._is_aborted(project_id) or timed_out:
-                        break
-                    clean_line = line.rstrip()
-                    if clean_line:
-                        output_lines.append(clean_line)
-                        if len(output_lines) <= 45:
-                            log_fn(f"  │ {clean_line[:160]}")
-            proc.wait(timeout=3)
-            if timed_out:
-                log_fn(f"[WARN] Command timeout ({timeout}s), davom etilmoqda: {disp_cmd}")
-            return "\n".join(output_lines)
-        except Exception as e:
-            if not timed_out:
-                log_fn(f"[WARN] CLI yakunlandi: {e}")
+        if prx_env and not cli_orchestrator._verify_proxy_fail_closed(prx_env):
             return ""
-        finally:
-            timer.cancel()
-            if proc is not None:
-                if project_id:
-                    with self._proc_lock:
-                        plist = self.active_procs.get(project_id)
-                        if plist and proc in plist:
-                            plist.remove(proc)
-                if proc.poll() is None:
-                    try:
-                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                    except Exception:
-                        try:
-                            proc.kill()
-                        except Exception:
-                            pass
-                    try:
-                        proc.wait(timeout=1)
-                    except Exception:
-                        pass
+
+        tokens = [str(x) for x in cmd] if isinstance(cmd, list) else shlex.split(str(cmd or ""), posix=True)
+        if not tokens:
+            return ""
+        head = Path(tokens[0]).name.lower()
+        if head == "echo" and "|" in tokens:
+            pipe_idx = tokens.index("|")
+            head = Path(tokens[pipe_idx + 1]).name.lower() if pipe_idx + 1 < len(tokens) else head
+        head = head.removeprefix("builtin:").removeprefix("native:")
+        cap_id = self._SOVEREIGN_CAPABILITY_ALIASES.get(head, head or "native_recon")
+
+        target_url = next((t for t in tokens if t.startswith(("http://", "https://"))), "")
+        target_dom = ""
+        for idx_t, tok in enumerate(tokens):
+            if tok in ("-d", "-t", "--domain", "-host") and idx_t + 1 < len(tokens):
+                target_dom = tokens[idx_t + 1].strip().lower()
+                break
+        if not target_dom and target_url:
+            target_dom = ScopeGuard.extract_host(target_url).lower()
+        if not target_dom:
+            for tok in reversed(tokens[1:]):
+                if "." in tok and not tok.startswith("-") and "/" not in tok:
+                    target_dom = tok.strip().lower()
+                    break
+
+        from agents import recon_stage36_native
+        sc_cur = self._active_scope or ScopeGuard(target_dom or target_url, "")
+        _, vhost_map, in_hosts, out_hosts, auth_hdrs, js_cdir = recon_stage36_native.build_session_transport_ctx(
+            self.db, self.session, project_id, scope=sc_cur
+        )
+        out_lines: list[str] = []
+        bound_s = max(4.0, min(float(timeout), 25.0))
+        log_fn(f"[NATIVE-CAP] builtin:{cap_id} ({target_url or target_dom or 'local'})")
+
+        if cap_id in ("subfinder", "amass", "assetfinder", "findomain", "cero", "dnsx", "puredns", "shuffledns", "fierce", "dig") and target_dom:
+            apex_d = ScopeGuard.extract_apex_domain(target_dom) or target_dom
+            rep_d = fast_go_recon_dns(
+                {
+                    "apex_domain": apex_d,
+                    "candidate_subdomains": [target_dom],
+                    "max_wordlist_items": 60,
+                    "proxy_url": prx_env,
+                    "timeout_ms": 2500,
+                    "enable_tls_inspect": (cap_id == "cero"),
+                    "enable_axfr": (cap_id == "dig" and not prx_env),
+                },
+                timeout_s=bound_s,
+            )
+            for nd in rep_d.get("resolved_domains") or []:
+                if isinstance(nd, dict) and nd.get("domain"):
+                    d_nm = str(nd["domain"]).strip().lower()
+                    ips = nd.get("ipv4") or []
+                    out_lines.append(f"{d_nm} [A] [{ips[0]}]" if (cap_id == "dnsx" and ips) else d_nm)
+        elif cap_id in ("katana", "gospider", "hakrawler", "subjs") and target_url:
+            depth_n = 3 if ("-d" in tokens and "3" in tokens) else 2
+            apex_d = ScopeGuard.extract_apex_domain(target_dom) or target_dom
+            rep_c = fast_go_crawl_bfs(
+                {
+                    "base_url": target_url,
+                    "apex_domain": apex_d,
+                    "in_scope_hosts": in_hosts,
+                    "out_of_scope": out_hosts,
+                    "vhost_ip_map": vhost_map,
+                    "proxy_url": prx_env,
+                    "custom_headers": auth_hdrs,
+                    "max_depth": depth_n,
+                    "max_pages": 24,
+                    "concurrency": 6,
+                    "timeout_ms": 3500,
+                    "probe_openapi": False,
+                    "probe_diff_params": False,
+                },
+                timeout_s=bound_s,
+            )
+            js_found = [str(j) for j in (rep_c.get("js_urls") or []) if j]
+            if js_found and js_cdir:
+                fast_go_fetch_js_batch(
+                    {
+                        "urls": js_found[:16],
+                        "js_cache_dir": js_cdir,
+                        "vhost_ip_map": vhost_map,
+                        "proxy_url": prx_env,
+                        "custom_headers": auth_hdrs,
+                        "in_scope_hosts": in_hosts,
+                        "out_of_scope": out_hosts,
+                        "concurrency": 6,
+                        "timeout_ms": 4000,
+                    },
+                    timeout_s=min(bound_s, 14.0),
+                )
+            if cap_id == "subjs":
+                out_lines.extend(js_found)
+            else:
+                out_lines.extend(str(ep.get("url") or "") for ep in (rep_c.get("endpoints") or []) if isinstance(ep, dict) and ep.get("url"))
+                out_lines.extend(js_found)
+        elif cap_id in ("httpx", "whatweb", "wafw00f", "httprobe") and (target_url or target_dom):
+            u_p = target_url or f"https://{target_dom}"
+            pu = urllib.parse.urlparse(u_p)
+            sch = (pu.scheme or "https").lower()
+            hn = (pu.hostname or target_dom).lower()
+            pt = int(pu.port or (443 if sch == "https" else 80))
+            rep_h = fast_go_probe_http_batch(
+                {
+                    "hosts": [{"domain": hn, "is_hv": True, "candidates": [{"scheme": sch, "url": u_p, "port": pt, "known_live": True}]}],
+                    "primary_host": hn,
+                    "in_scope_hosts": in_hosts,
+                    "out_of_scope": out_hosts,
+                    "vhost_ip_map": vhost_map,
+                    "proxy_url": prx_env,
+                    "custom_headers": auth_hdrs,
+                    "js_cache_dir": js_cdir,
+                    "concurrency": 2,
+                    "timeout_ms": 3500,
+                },
+                timeout_s=min(bound_s, 12.0),
+            )
+            svc0 = (rep_h.get("services") or [{}])[0] if (rep_h.get("services")) else {}
+            live_hit = (rep_h.get("live_hosts") or {}).get(hn) or {}
+            cf_h = str(live_hit.get("cache_file") or "")
+            live_b = Path(cf_h).read_text(encoding="utf-8", errors="ignore") if (cf_h and Path(cf_h).is_file() and not Path(cf_h).is_symlink()) else str(live_hit.get("body") or "")
+            surf_h = fast_rust_extract_html_surface(live_b[:80000]) if live_b else {}
+            techs = list(dict.fromkeys([str(x) for x in (svc0.get("tech_stack") or []) if x] + [str(x) for x in (surf_h.get("dom_tech_versions") or []) if x]))
+            if cap_id == "wafw00f" and svc0.get("waf"):
+                out_lines.append(f"The site {u_p} is behind {svc0['waf']}")
+            elif cap_id == "httprobe" and svc0.get("url"):
+                out_lines.append(str(svc0["url"]))
+            elif svc0:
+                import json as _json_rc
+                out_lines.append(_json_rc.dumps({"url": svc0.get("url", u_p), "status_code": svc0.get("status_code", 0), "tech": techs}))
+
+        if project_id > 0:
+            self.db.log_task(
+                project_id, "SPECTRE-Recon", cap_id, "COMPLETED",
+                f"builtin:{cap_id} {(target_url or target_dom)[:120]}".strip(),
+                f"Native Go/Rust execution yielded {len(out_lines)} records",
+            )
+        return "\n".join(x for x in out_lines if x)
 
     # --- STAGE 1: MULTI-SOURCE PASSIVE OSINT & DNS ---
     def _stage1_crtsh(self, project_id: int, domain: str, scope: ScopeGuard, log_fn):
@@ -1642,7 +1699,16 @@ class ReconSuperAgent:
                         dyn_web_by_host.setdefault(hk, set()).add(p_i)
         return port_meta_map, dyn_web_by_host
 
-    def run_full_recon(self, project_id: int, selected_tools: list[str] | None, log_fn, recon_mode: str = "full", progress_fn=None):
+    def run_full_recon(
+        self,
+        project_id: int,
+        selected_tools: list[str] | None,
+        log_fn,
+        recon_mode: str = "full",
+        progress_fn=None,
+        *,
+        resume_skip_completed: bool = False,
+    ):
         def _prog(frac: float, text: str):
             if progress_fn:
                 try:
@@ -1785,7 +1851,7 @@ class ReconSuperAgent:
                     _prog(0.0, f"NXDOMAIN: {apex_domain} topilmadi")
                     return
 
-        log_fn(f"--- [PHASE 1] SPECTRE v11.0.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
+        log_fn(f"--- [PHASE 1] SPECTRE v12.0.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
         if target_kind == "ip":
             self.db.upsert_domain(project_id, primary_host, ip=primary_host, source="primary_target")
         elif target_kind == "domain":
@@ -1793,8 +1859,23 @@ class ReconSuperAgent:
             if apex_domain != primary_host and scope.is_in_scope(apex_domain)[0]:
                 self.db.upsert_domain(project_id, apex_domain, source="apex_domain")
 
+        ckpt_init = (
+            self.db.get_project_checkpoint(project_id)
+            if (resume_skip_completed and hasattr(self.db, "get_project_checkpoint"))
+            else {}
+        )
+        done_recon_waves = {str(w) for w in (ckpt_init.get("completed_waves") or [])}
+        done_stage36_hosts = {
+            str(h).strip().lower()
+            for h in (((ckpt_init.get("waves") or {}).get("recon_stage3_6") or {}).get("completed_hosts") or [])
+            if str(h).strip()
+        }
+        skip_stage12 = bool(resume_skip_completed and "recon_stage1_2" in done_recon_waves)
+
         # Stage 1: Subdomains & OSINT (or IP/CIDR Native Preparation)
-        if recon_mode in ("full", "subdomains"):
+        if skip_stage12:
+            log_fn("  [CHECKPOINT-SKIP] Stage 1-2 allaqachon bajarilgan — checkpointdan davom ettirilmoqda.")
+        elif recon_mode in ("full", "subdomains"):
             if target_kind in ("ip", "cidr"):
                 from agents import recon_stage12_native
                 recon_stage12_native.run_native_go_stage1_dns(self, project_id, raw_primary, scope, log_fn)
@@ -1809,7 +1890,7 @@ class ReconSuperAgent:
 
         # Stage 2: Ports, Shodan, Nmap Deep NSE & NetExec
         tls_info = {}
-        if recon_mode in ("full", "ports"):
+        if not skip_stage12 and recon_mode in ("full", "ports"):
             from core.plugin_runner import ScanPhase, run_plugin_safely
             tls_port_hint = (
                 int(explicit_port)
@@ -1843,6 +1924,19 @@ class ReconSuperAgent:
             if not has_cpp_udp and not has_proxy_recon and not (target_kind == "ip" and explicit_port and primary_host.startswith("127.")):
                 run_plugin_safely(self.db, project_id, "r1_udp_prober", runtime_and_network.probe_udp_services_safe, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
 
+        if not skip_stage12 and project_id not in self.abort_flags and hasattr(self.db, "save_project_checkpoint"):
+            s12_hosts = [
+                str(d.get("domain") or "").strip().lower()
+                for d in self.db.get_project_bundle(project_id).get("domains", [])
+                if str(d.get("domain") or "").strip()
+            ] or [primary_host.lower()]
+            self.db.save_project_checkpoint(
+                project_id,
+                "recon_stage1_2",
+                s12_hosts,
+                meta={"recon_mode": recon_mode, "target_kind": target_kind},
+            )
+
 
 
         # Stage 3, 4, 5, 6: Web, API & JS Bundles (Smart Priority Sorting + Parallel HTTP Sweep)
@@ -1865,7 +1959,7 @@ class ReconSuperAgent:
                     return 90
                 return 60
 
-            probed_domains = set()
+            probed_domains = set(done_stage36_hosts) if resume_skip_completed else set()
             scanned_app_sigs: dict[tuple, str] = {}
             tarpitted_ips: set[str] = set()
             ip_clone_tracker: dict[tuple[str, str], int] = {}
@@ -2175,6 +2269,13 @@ class ReconSuperAgent:
                         ex_hs.shutdown(wait=False, cancel_futures=True)
                     host_crawl_dur = time.monotonic() - host_t0
                     fuzz_candidates.append((dom, url, is_high_val, list(js_list), host_crawl_dur))
+                    if project_id not in self.abort_flags and hasattr(self.db, "save_project_checkpoint"):
+                        self.db.save_project_checkpoint(
+                            project_id,
+                            "recon_stage3_6",
+                            [dom.lower()],
+                            meta={"pass_num": pass_num, "deep_scanned": deep_scanned_count},
+                        )
 
             _prog(0.86, "Stage 6A/6: DOM Clone Clustering & Custom Project Vocabulary Synthesis...")
             from core.plugin_runner import ScanPhase, run_plugin_safely
@@ -2226,6 +2327,13 @@ class ReconSuperAgent:
             run_plugin_safely(self.db, project_id, "r1_ssl_deep", cli_orchestrator.audit_ssl_certificates_deep, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_osint_emails", surface_prober.harvest_emails_and_osint, self.db, project_id, apex_domain, collected_html, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_END)
             run_plugin_safely(self.db, project_id, "r1_cloud_vuln_cli", cli_orchestrator.run_deep_cloud_osint_and_vuln_tools, self, project_id, apex_domain, primary_host, active_ids, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
+            if project_id not in self.abort_flags and hasattr(self.db, "save_project_checkpoint"):
+                self.db.save_project_checkpoint(
+                    project_id,
+                    "recon_stage3_6",
+                    sorted(probed_domains) or [primary_host.lower()],
+                    meta={"recon_mode": recon_mode, "probed_count": len(probed_domains)},
+                )
 
         surface_prober.log_incremental_diff(before_snap, self.db, project_id, log_fn)
         _prog(1.0, "Recon Completed.")

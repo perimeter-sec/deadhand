@@ -9,6 +9,7 @@ from core.native_bridge import (
     fast_distro_pkg_comparable,
     fast_rust_consolidate_cpe,
     fast_rust_lookup_cve,
+    fast_rust_match_distro_lsc_batch,
 )
 
 _SEMVER_RE = re.compile(
@@ -30,7 +31,7 @@ def build_cpe23(product: str, version: str) -> str:
     return f"cpe:2.3:a:{vendor}:{p_slug}:{clean_v}:*:*:*:*:*:*:*"
 
 _DISTRO_MARKER_RE = re.compile(
-    r"(?i)(?:ubuntu|debian|\+deb\d+|\bdeb\d+|\.el[789]\b|\.el[789]_|\bcentos\b|\bfedora\b|\bredhat\b|\bred\s+hat\b|\brocky\b|\balmalinux\b|\bsuse\b|\bopensuse\b|\bamzn\d*|\.amzn\d*)"
+    r"(?i)(?:ubuntu|debian|\+deb\d+|\bdeb\d+|\.el(?:7|8|9|10)\b|\.el(?:7|8|9|10)_|\bcentos\b|\bfedora\b|\bredhat\b|\bred\s+hat\b|\brocky\b|\balmalinux\b|\balpine\b|\bwolfi\b|\bchainguard\b|\bsuse\b|\bopensuse\b|\bamzn\d*|\.amzn\d*)"
 )
 _UBUNTU_2404_SSH_RE = re.compile(r"(?i)9\.6p1\s+ubuntu-\d+ubuntu13\.(\d+)")
 _UBUNTU_2204_SSH_RE = re.compile(r"(?i)8\.9p1\s+ubuntu-\d+ubuntu0\.(\d+)")
@@ -331,6 +332,29 @@ def compare_distro_versions(v1: str, v2: str) -> int:
     return _cmp_deb_rpm_part(rev1, rev2)
 
 
+_UBUNTU_CODENAME_TO_VER: dict[str, str] = {
+    "bionic": "18.04",
+    "focal": "20.04",
+    "groovy": "20.10",
+    "hirsute": "21.04",
+    "impish": "21.10",
+    "jammy": "22.04",
+    "kinetic": "22.10",
+    "lunar": "23.04",
+    "mantic": "23.10",
+    "noble": "24.04",
+    "oracular": "24.10",
+}
+_DEBIAN_CODENAME_TO_VER: dict[str, str] = {
+    "buster": "10",
+    "bullseye": "11",
+    "bookworm": "12",
+    "trixie": "13",
+    "forky": "14",
+    "duke": "15",
+}
+
+
 def detect_distro_family(os_release_text: str) -> str:
     raw = os_release_text or ""
     kv: dict[str, str] = {}
@@ -344,53 +368,61 @@ def detect_distro_family(os_release_text: str) -> str:
         ver_id = kv.get("VERSION_ID", "") or kv.get("PRETTY_NAME", "")
         codename = kv.get("VERSION_CODENAME", "")
         if os_id == "ubuntu":
-            if "24.04" in ver_id or codename == "noble":
-                return "ubuntu:24.04"
-            if "22.04" in ver_id or codename == "jammy":
-                return "ubuntu:22.04"
-            if "20.04" in ver_id or codename == "focal":
-                return "ubuntu:20.04"
+            if codename in _UBUNTU_CODENAME_TO_VER:
+                return f"ubuntu:{_UBUNTU_CODENAME_TO_VER[codename]}"
+            m_ub = re.search(r"\b(18\.04|20\.04|20\.10|21\.04|21\.10|22\.04|22\.10|23\.04|23\.10|24\.04|24\.10)\b", ver_id)
+            if m_ub:
+                return f"ubuntu:{m_ub.group(1)}"
+            for cn, uv in _UBUNTU_CODENAME_TO_VER.items():
+                if cn in ver_id:
+                    return f"ubuntu:{uv}"
             return ""
         if os_id == "debian":
-            if ver_id == "15" or ver_id.startswith("15.") or codename == "duke":
-                return "debian:15"
-            if ver_id == "14" or ver_id.startswith("14.") or codename == "forky":
-                return "debian:14"
-            if ver_id == "13" or ver_id.startswith("13.") or " 13" in ver_id or codename == "trixie":
-                return "debian:13"
-            if ver_id == "12" or ver_id.startswith("12.") or " 12" in ver_id or codename == "bookworm":
-                return "debian:12"
-            if ver_id == "11" or ver_id.startswith("11.") or " 11" in ver_id or codename == "bullseye":
-                return "debian:11"
+            if codename in _DEBIAN_CODENAME_TO_VER:
+                return f"debian:{_DEBIAN_CODENAME_TO_VER[codename]}"
+            for dv in ("15", "14", "13", "12", "11", "10"):
+                if ver_id == dv or ver_id.startswith(f"{dv}.") or f" {dv}" in ver_id:
+                    return f"debian:{dv}"
             return ""
         if os_id in ("rhel", "rocky", "almalinux", "centos", "ol"):
-            if ver_id == "9" or ver_id.startswith("9.") or re.search(r"\b9(?:\.\d+|\b)", ver_id):
-                return "rhel:9"
-            if ver_id == "8" or ver_id.startswith("8.") or re.search(r"\b8(?:\.\d+|\b)", ver_id):
-                return "rhel:8"
+            for rv in ("10", "9", "8"):
+                if ver_id == rv or ver_id.startswith(f"{rv}.") or re.search(rf"\b{rv}(?:\.\d+|\b)", ver_id):
+                    return f"rhel:{rv}"
             return ""
         if os_id == "alpine":
-            m_alp = re.match(r"^(\d+\.\d+)", ver_id)
+            m_alp = re.match(r"^v?(\d+\.\d+)", ver_id)
             if m_alp:
                 return f"alpine:v{m_alp.group(1)}"
             return ""
+        if os_id in ("wolfi", "chainguard", "bitnami"):
+            return os_id
         return ""
     low = raw.lower()
+    if "wolfi" in low:
+        return "wolfi"
+    if "chainguard" in low:
+        return "chainguard"
+    if "bitnami" in low:
+        return "bitnami"
+    m_alp_raw = re.search(r"\balpine(?:\s+linux)?\s+v?(\d+\.\d+)", low)
+    if m_alp_raw:
+        return f"alpine:v{m_alp_raw.group(1)}"
     if "ubuntu" in low:
-        if re.search(r"(?:\b24\.04\b|~24\.04|\bnoble\b)", low):
-            return "ubuntu:24.04"
-        if re.search(r"(?:\b22\.04\b|~22\.04|\bjammy\b)", low):
-            return "ubuntu:22.04"
+        for cn, uv in _UBUNTU_CODENAME_TO_VER.items():
+            if re.search(rf"(?:\b{re.escape(uv)}\b|~{re.escape(uv)}|\b{cn}\b)", low):
+                return f"ubuntu:{uv}"
         return ""
-    if ("debian" in low or "deb12" in low or "bookworm" in low) and re.search(
-        r"(?:\bdebian\s+gnu/linux\s+12\b|\bbookworm\b|deb12(?:u\d+|\b))", low
-    ):
-        return "debian:12"
-    if re.search(
-        r"\b(?:red\s+hat(?:\s+enterprise\s+linux)?|rhel|rocky(?:\s+linux)?|alma(?:\s*linux)?|centos(?:\s+stream)?)\s+9(?:\.\d+|\b)",
-        low,
-    ) or re.search(r"(?:\bel9(?:_\d+|\b)|\.el9)", low):
-        return "rhel:9"
+    for cn, dv in _DEBIAN_CODENAME_TO_VER.items():
+        if ("debian" in low or f"deb{dv}" in low or cn in low) and re.search(
+            rf"(?:\bdebian\s+gnu/linux\s+{dv}\b|\b{cn}\b|deb{dv}(?:u\d+|\b))", low
+        ):
+            return f"debian:{dv}"
+    for rv in ("10", "9", "8"):
+        if re.search(
+            rf"\b(?:red\s+hat(?:\s+enterprise\s+linux)?|rhel|rocky(?:\s+linux)?|alma(?:\s*linux)?|centos(?:\s+stream)?)\s+{rv}(?:\.\d+|\b)",
+            low,
+        ) or re.search(rf"(?:\bel{rv}(?:_\d+|\b)|\.el{rv})", low):
+            return f"rhel:{rv}"
     return ""
 
 
@@ -413,6 +445,16 @@ def evaluate_distro_lsc_inventory(
         if len(parts) >= 2:
             p_name = parts[0].split(":", 1)[0].strip().lower()
             pkgs[p_name] = parts[1].strip()
+    if not pkgs:
+        return [], set()
+
+    from core.threat_intel_pack import _DISTRO_BIN_TO_SRC, query_offline_distro_advisories
+
+    src_to_bin: dict[str, tuple[str, str]] = {}
+    for b_pkg, b_ver in pkgs.items():
+        s_alias = _DISTRO_BIN_TO_SRC.get(b_pkg)
+        if s_alias and s_alias not in pkgs and s_alias not in src_to_bin:
+            src_to_bin[s_alias] = (b_pkg, b_ver)
 
     findings: list[dict[str, Any]] = []
     covered_products: set[str] = set()
@@ -420,22 +462,40 @@ def evaluate_distro_lsc_inventory(
     for row in DISTRO_LSC_ADVISORY_TABLE:
         if row["distro"] != distro_id:
             continue
-        inst_ver = pkgs.get(row["pkg"])
+        r_pkg = str(row["pkg"])
+        matched_pkg = r_pkg
+        inst_ver = pkgs.get(r_pkg)
+        if not inst_ver and r_pkg in src_to_bin:
+            matched_pkg, inst_ver = src_to_bin[r_pkg]
         if not inst_ver:
             continue
         covered_products.add(str(row["product"]))
-        if not fast_distro_pkg_comparable(inst_ver, str(row["fixed"])):
-            continue
-        if compare_distro_versions(inst_ver, str(row["fixed"])) < 0:
+        rs_hits = fast_rust_match_distro_lsc_batch(
+            [{"pkg": matched_pkg, "installed": inst_ver, "candidates": [{"cve": str(row["cve"]), "min_ver": "*", "fixed_ver": str(row["fixed"]), "cvss": float(row["cvss"]), "cwe": str(row["cwe"])}]}]
+        )
+        is_vuln = bool(rs_hits) if rs_hits is not None else (
+            fast_distro_pkg_comparable(inst_ver, str(row["fixed"])) and compare_distro_versions(inst_ver, str(row["fixed"])) < 0
+        )
+        if is_vuln:
             item = dict(row)
+            item["pkg"] = matched_pkg
             item["installed_version"] = inst_ver
             item["owasp"] = "A06:2021 - Vulnerable and Outdated Components"
             item["cpe23"] = build_cpe23(str(row["product"]), parse_distro_version(inst_ver)[1])
+            item["qod"] = 97
+            item["qod_score"] = 97
+            item["confidence"] = "Confirmed-LSC (QoD: 97%)"
+            item["distro_backport_likely"] = False
             findings.append(item)
-            flagged_pkgs.add(str(row["pkg"]))
+            flagged_pkgs.add(matched_pkg)
+            flagged_pkgs.add(r_pkg)
 
-    if include_intel_db and pkgs:
-        from core.threat_intel_pack import query_offline_distro_advisories
+    if include_intel_db:
+        for b_pkg in pkgs:
+            canon_src = _DISTRO_BIN_TO_SRC.get(b_pkg, b_pkg).replace("-server", "")
+            covered_products.add(canon_src)
+            if canon_src in ("apache2", "httpd"):
+                covered_products.add("apache")
         rem_pkgs = {k: v for k, v in pkgs.items() if k not in flagged_pkgs}
         if rem_pkgs:
             for db_hit in query_offline_distro_advisories(distro_id, rem_pkgs):

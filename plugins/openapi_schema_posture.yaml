@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 id: YAML-NVT-003
 title: Exposed OpenAPI v3 Specification With Unprotected Server Metadata
 category: API Schema Exposure

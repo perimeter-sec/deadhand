@@ -1,4 +1,5 @@
 // SPECTRE C++17 ABI v1000 Static .rodata NVT & Favicon Header
+// SPDX-License-Identifier: MIT
 #pragma once
 #include <cstddef>
 #include <cstdint>

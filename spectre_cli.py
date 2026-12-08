@@ -33,12 +33,12 @@ FIND_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v11.0.0")
+    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v12.0.0")
     p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--retriage/--benchmark/--doctor/--intel-status/--rebuild-intel)")
     p.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
     p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize SPECTRE-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
     p.add_argument("--benchmark", action="store_true", help="Run live 1 MB C++17 + Rust + Go native kernel throughput benchmark and exit")
-    p.add_argument("--doctor", action="store_true", help="Verify C++17, Rust & Go kernels, Offline Threat Intel Pack, 2,014-NVT/251-CPE catalogs, 64-port verifiers, and CLI tools")
+    p.add_argument("--doctor", action="store_true", help="Verify C++17, Rust & Go kernels, UDS Daemon, Offline Threat Intel & Notus LSC Pack, 2,295-NVT/681-CPE catalogs, 92 socket protocols, and 49/49 native capabilities")
     p.add_argument("--intel-status", action="store_true", help="Inspect Offline Threat Intelligence, SecLists & Clean-Room NVT Pack status and SPDX compliance")
     p.add_argument("--rebuild-intel", action="store_true", help="Compile/refresh intel/spectre_intel.db, Go-indexed SecLists wordlists, and Clean-Room KEV NVTs")
     p.add_argument("--mcp-server", action="store_true", help="Launch local read-only JSON-RPC 2.0 MCP server on stdio via Go native engine")
@@ -114,7 +114,7 @@ def _run_live_cpp_benchmark() -> int:
     r_sast = _rate(fast_sast_prefilter_mask)
     r_tech = _rate(fast_tech_fingerprint_mask)
     r_str = _rate(fast_structural_hash, iters=4)
-    print(f"SPECTRE v11.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
+    print(f"SPECTRE v12.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
     print("=" * 80)
     print(f"  1. C++17 MurmurHash3 (Favicon/Asset Fingerprint) : {r_mmh:8.1f} MB/s")
     print(f"  2. C++17 FNV-1a64 Case-Insensitive Indexer       : {r_fnv:8.1f} MB/s")
@@ -129,36 +129,110 @@ def _run_live_cpp_benchmark() -> int:
 
 
 def _run_doctor_diagnostics(db_path: str) -> int:
+    import os as _os
+    import yaml as _yaml
     from core.advisory_kb import _CPE_VENDOR_PRODUCT
-    from core.native_bridge import fast_cpp_barrier_selftest, get_go_indexer_bin, get_native_lib, get_rust_lib
+    from core.native_bridge import (
+        count_verified_rust_ffi_exports,
+        fast_cpp_barrier_selftest,
+        fast_go_daemon_ping,
+        fast_go_selftest_sockets,
+        fast_rust_scan_secrets_verified,
+        get_go_indexer_bin,
+        get_native_lib,
+        get_rust_lib,
+    )
     from core.nvt_declarative_engine import load_nvt_catalog
-    from core.protocol_verifiers import SUPPORTED_ACTIVE_PORTS
+    from core.protocol_verifiers import SUPPORTED_ACTIVE_PORTS, SUPPORTED_UDP_PORTS
     from core.sca_engine import OFFLINE_SCA_RULES, SUPPORTED_MANIFEST_NAMES
-    from core.threat_intel_pack import ensure_offline_intel_pack, get_offline_intel_status, verify_spdx_compliance
+    from core.threat_intel_pack import (
+        INTEL_OSV_STREAM_PATH,
+        ensure_offline_intel_pack,
+        get_offline_intel_status,
+        verify_spdx_compliance,
+    )
 
     cpp_ok = get_native_lib() is not None
     rlib_d = get_rust_lib()
     rust_ok = rlib_d is not None and (not hasattr(rlib_d, "spectre_rust_kernel_selftest") or int(rlib_d.spectre_rust_kernel_selftest()) >= 6)
+    rust_ffi_ok, rust_ffi_exp = count_verified_rust_ffi_exports()
     go_ok = get_go_indexer_bin() is not None
+    go_st = fast_go_selftest_sockets()
+    go_wire_ok = int(go_st.get("checks_passed") or 0)
+    go_wire_all = bool(go_st.get("all_passed"))
+    ping_obj = fast_go_daemon_ping(timeout_s=5.0)
+    peercred_ok = (
+        str(ping_obj.get("ipc") or "") == "AF_UNIX_SO_PEERCRED"
+        and int(ping_obj.get("uid") or -1) == _os.getuid()
+        and int(ping_obj.get("abi") or 0) >= 1000
+    )
+    ipc_lbl = "UDS_DAEMON_ACTIVE" if peercred_ok else "INACTIVE"
+    peercred_lbl = "OK" if peercred_ok else "ERR"
     bar_ok_n, _ = fast_cpp_barrier_selftest(4, 500)
     ensure_offline_intel_pack()
     intel_st = get_offline_intel_status()
     spdx_errs = verify_spdx_compliance()
-    nvts = len(load_nvt_catalog())
-    cpes = len(_CPE_VENDOR_PRODUCT)
-    ports_n = len(SUPPORTED_ACTIVE_PORTS)
+    nvt_list = load_nvt_catalog()
+    nvts = len(nvt_list)
+    circ_stubs = sum(
+        1 for r in nvt_list
+        if any(str(k).strip().lower().startswith("cve/detected=") for k in (r.get("mandatory_keys") or []))
+    )
+    tbl_st = intel_st.get("tables") or {}
+    cpe_sigs = max(int(tbl_st.get("tech_fingerprints") or 0), len(_CPE_VENDOR_PRODUCT))
+    fav_mmh3 = int(tbl_st.get("favicon_mmh3") or 0)
+    distro_rows = int(intel_st.get("distro_lsc_rows") or 0)
+    sec_fmts = int((fast_rust_scan_secrets_verified("", "doctor.probe") or {}).get("supported_formats") or 0)
+    tcp_n = len(SUPPORTED_ACTIVE_PORTS)
+    udp_n = len(SUPPORTED_UDP_PORTS)
     sca_n = len(OFFLINE_SCA_RULES)
     _ = len(SUPPORTED_MANIFEST_NAMES)
+
+    reg_pf = RUNTIME_DIR / "config" / "tools_registry.yaml"
+    if not reg_pf.is_file():
+        reg_pf = BASE_DIR / "config" / "tools_registry.yaml"
+    reg_tools = (_yaml.safe_load(reg_pf.read_text(encoding="utf-8")) or {}).get("tools") or [] if reg_pf.is_file() else []
+    total_caps = len(reg_tools)
+    builtin_caps = sum(
+        1 for t in reg_tools
+        if str(t.get("binary") or "").strip() in ("builtin", "native") or str(t.get("binary") or "").strip().startswith("native:")
+    )
+    ext_deps = max(0, total_caps - builtin_caps)
+
     db_chk = DatabaseManager(db_path)
     projs = len(db_chk.get_projects())
+    print("SPECTRE v12.0.0 Sovereign Native Diagnostics (ABI=1000)")
     print(
-        f"SPECTRE_DOCTOR_OK | CppKernel={cpp_ok} | RustKernel={rust_ok} | GoIndexer={go_ok} "
-        f"| NVTs={nvts} | CPEs={cpes} | IntelDB={intel_st['total_db_records']} | Wordlists={intel_st['total_wordlist_lines']} "
-        f"| PackMB={intel_st['size_mb']} | SPDX={'OK' if not spdx_errs else 'ERR'} | ActivePorts={ports_n} | SCARules={sca_n} | DBProjects={projs}"
+        f"  [KERNELS] C++17=libspectre_accel.so (Barrier={bar_ok_n}/4) "
+        f"| Rust=libspectre_rust_core.so (FFI={rust_ffi_ok}/{rust_ffi_exp}) "
+        f"| Go=spectre-intel-indexer (WireSelfTests={go_wire_ok}/25 | Sockets={tcp_n} TCP + {udp_n} UDP = {tcp_n + udp_n})"
     )
+    print(
+        f"  [DAEMON]  IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
+        f"| Socket={ping_obj.get('socket_addr', 'none')} | ABI={ping_obj.get('abi', 0)}"
+    )
+    print(
+        f"  [INTEL]   IntelDB={intel_st['total_db_records']} rows | NotusLSC={distro_rows} rows "
+        f"| CPE23={cpe_sigs} | FaviconMMH3={fav_mmh3} | AuthenticNVTs={nvts} | CircularStubs={circ_stubs} "
+        f"| SecretFormats={sec_fmts} | BuiltinCaps={builtin_caps}/{total_caps} | ExternalScannerDeps={ext_deps}"
+    )
+    print(
+        f"SPECTRE_DOCTOR_OK | Version=12.0.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
+        f"| GoIndexer={go_ok} | GoWireSelfTests={go_wire_ok}/25 | IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
+        f"| SocketProtocols={tcp_n}TCP+{udp_n}UDP | NVTs={nvts} | CircularStubs={circ_stubs} | CPEs={cpe_sigs} "
+        f"| FaviconMMH3={fav_mmh3} | NotusLSC={distro_rows} | SecretFormats={sec_fmts} "
+        f"| BuiltinCaps={builtin_caps}/{total_caps} | ExternalDeps={ext_deps} "
+        f"| IntelDB={intel_st['total_db_records']} | Wordlists={intel_st['total_wordlist_lines']} "
+        f"| PackMB={intel_st['size_mb']} | SPDX={'OK' if not spdx_errs else 'ERR'} "
+        f"| ActivePorts={tcp_n} | SCARules={sca_n} | DBProjects={projs}"
+    )
+    min_distro_rows = 148000 if INTEL_OSV_STREAM_PATH.is_file() else 500
     return 0 if (
-        cpp_ok and rust_ok and go_ok and bool(intel_st.get("ready"))
-        and bar_ok_n == 4 and nvts >= 1000 and cpes >= 250 and ports_n >= 50 and not spdx_errs
+        cpp_ok and rust_ok and rust_ffi_ok >= 45 and go_ok and go_wire_all and go_wire_ok >= 25
+        and peercred_ok and bool(intel_st.get("ready")) and bar_ok_n == 4
+        and nvts >= 2295 and circ_stubs == 0 and cpe_sigs >= 681 and fav_mmh3 >= 540
+        and distro_rows >= min_distro_rows and sec_fmts >= 157 and total_caps >= 49
+        and builtin_caps == total_caps and ext_deps == 0 and tcp_n >= 83 and udp_n >= 9 and not spdx_errs
     ) else 1
 
 
@@ -182,6 +256,12 @@ def main(argv: list[str] | None = None) -> int:
             st_sf = sync_cleanroom_feeds_via_go(proxy_url=px_cli)
             print(json.dumps(st_sf, indent=2, ensure_ascii=False))
             return 0 if st_sf.get("ready") else 1
+        sf_pf = Path(args.sync_feeds)
+        if sf_pf.is_file() and (sf_pf.suffix.lower() == ".json" or Path(str(sf_pf) + ".sig").is_file()):
+            from core.feed_updater import verify_and_apply_signed_feed_bundle
+            rep_sig = verify_and_apply_signed_feed_bundle(sf_pf)
+            print(json.dumps(rep_sig, indent=2, ensure_ascii=False))
+            return 0 if rep_sig.get("ok") and rep_sig.get("verified") else 1
         from core.native_bridge import fast_go_sync_feeds
         rep_sf = fast_go_sync_feeds(args.sync_feeds, proxy_url=px_cli)
         print(json.dumps(rep_sf or {"ok": False}, indent=2, ensure_ascii=False))

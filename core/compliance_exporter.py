@@ -77,6 +77,84 @@ def calculate_cvss31_base_score(vector: str) -> float:
     return math.ceil(round(raw * 100000) / 10000.0) / 10.0
 
 
+_SRC_FILE_EXT_RE = re.compile(
+    r"\.(?:py|js|jsx|mjs|cjs|ts|tsx|vue|go|java|php|cs|rb|rs|c|cpp|cc|h|hpp|kt|scala|swift|ya?ml|json|toml|xml|tf|hcl|dockerfile|sh|sql|env|ini|conf|gradle|csproj|lock)$",
+    re.I,
+)
+_URL_TOKEN_RE = re.compile(r"(?i)\b(?:https?|wss?|ssh|ftp)://\S+")
+_STEP_FILE_LINE_RE = re.compile(
+    r"(?<!://)(?<![A-Za-z0-9_])(/?[A-Za-z0-9_./\\\-]+\.[A-Za-z0-9]+):(\d+)(?:\s*\(([^()\r\n]{1,96})\))?"
+)
+_INLINE_LINE_RE = re.compile(r"(?i)(?:\bline\s+|:)(\d+)\b")
+
+
+def _extract_sarif_code_flows(
+    finding: dict[str, Any],
+    default_uri: str,
+    default_line: int,
+) -> list[dict[str, Any]]:
+    raw_blob = f"{finding.get('evidence') or ''}\n{finding.get('root_cause') or ''}"
+    if "->" not in raw_blob:
+        return []
+    clean_blob = _URL_TOKEN_RE.sub(" ", raw_blob)
+    if "->" not in clean_blob:
+        return []
+
+    default_is_src = bool(default_uri and not default_uri.startswith(("http://", "https://", "ssh://")) and _SRC_FILE_EXT_RE.search(default_uri))
+    candidate_clauses: list[str] = []
+    for ln in clean_blob.splitlines():
+        for clause in ln.split(" | "):
+            if "->" in clause:
+                candidate_clauses.append(clause.strip())
+
+    for clause in candidate_clauses:
+        raw_hops = [h.strip() for h in clause.split("->") if h.strip()]
+        if len(raw_hops) < 2:
+            continue
+        parsed_steps: list[tuple[str, int, str]] = []
+        for hop in raw_hops:
+            hop_clean = re.sub(r"^(?:Call\s+Chain\s*(?:\([^)]*\))?\s*:\s*|Taint\s+Trace\s*:\s*)", "", hop, flags=re.I).strip()
+            matched_step = False
+            for m_fl in _STEP_FILE_LINE_RE.finditer(hop_clean):
+                cand_uri = m_fl.group(1).replace("\\", "/")
+                cand_ln = int(m_fl.group(2))
+                cand_sym = (m_fl.group(3) or "").strip()
+                if cand_ln >= 1 and _SRC_FILE_EXT_RE.search(cand_uri):
+                    parsed_steps.append((cand_uri, cand_ln, cand_sym))
+                    matched_step = True
+                    break
+            if not matched_step and default_is_src and re.search(r"(?i)\b(?:source|sink|taint|param|hop|step)\b", hop_clean):
+                m_ln = _INLINE_LINE_RE.search(hop_clean)
+                step_ln = int(m_ln.group(1)) if (m_ln and int(m_ln.group(1)) >= 1) else max(1, default_line)
+                label_s = hop_clean[:96].strip()
+                parsed_steps.append((default_uri, step_ln, label_s))
+
+        if len(parsed_steps) >= 2:
+            tfl_locs: list[dict[str, Any]] = []
+            total_n = len(parsed_steps)
+            for idx, (s_uri, s_ln, s_detail) in enumerate(parsed_steps):
+                role = "Source" if idx == 0 else ("Sink" if idx == total_n - 1 else f"Hop {idx}")
+                kind = "source" if idx == 0 else ("sink" if idx == total_n - 1 else "passthrough")
+                msg_txt = f"{role}: {s_uri}:{s_ln}" + (f" ({s_detail})" if s_detail and s_detail != f"{s_uri}:{s_ln}" else "")
+                tfl_locs.append({
+                    "executionOrder": idx + 1,
+                    "nestingLevel": 0,
+                    "kinds": [kind],
+                    "location": {
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": s_uri},
+                            "region": {"startLine": max(1, int(s_ln))},
+                        },
+                        "message": {"text": msg_txt},
+                    },
+                })
+            return [{
+                "message": {"text": f"Cross-file / multi-hop taint trace ({total_n} steps)"},
+                "threadFlows": [{"locations": tfl_locs}],
+            }]
+    return []
+
+
 def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
     findings = [
         f for f in bundle.get("findings", [])
@@ -113,19 +191,17 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             }
         asset = str(f.get("asset") or "target").strip()
         phys_loc: dict[str, Any] = {"artifactLocation": {"uri": asset}}
+        parsed_uri = asset
+        parsed_line = 0
         if not asset.startswith(("http://", "https://", "ssh://")) and ":" in asset:
             u_part, ln_part = asset.rsplit(":", 1)
-            is_src_file = bool(
-                re.search(
-                    r"\.(?:py|js|jsx|ts|tsx|go|java|php|cs|rb|rs|c|cpp|h|hpp|ya?ml|json|toml|xml|tf|hcl|dockerfile|sh|sql|env|ini|conf|gradle|csproj|lock)$",
-                    u_part,
-                    re.I,
-                )
-            )
+            is_src_file = bool(_SRC_FILE_EXT_RE.search(u_part))
             if u_part and ln_part.isdigit() and int(ln_part) >= 1 and is_src_file:
+                parsed_uri = u_part
+                parsed_line = int(ln_part)
                 phys_loc = {
                     "artifactLocation": {"uri": u_part},
-                    "region": {"startLine": int(ln_part)},
+                    "region": {"startLine": parsed_line},
                 }
         conf_s = str(f.get("confidence") or "")
         raw_qod = f.get("qod_score")
@@ -142,7 +218,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             str(f.get("remediation") or ""),
             qod=qod_v,
         )
-        results.append({
+        res_entry: dict[str, Any] = {
             "ruleId": rule_id,
             "level": sev_to_level.get(sev, "warning"),
             "message": {"text": f"{title} | Evidence: {f.get('evidence', '')}"},
@@ -155,7 +231,11 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
                 "agent": f.get("agent", ""),
                 "triageBrocardsScore": broc_score,
             },
-        })
+        }
+        code_flows = _extract_sarif_code_flows(f, parsed_uri, parsed_line)
+        if code_flows:
+            res_entry["codeFlows"] = code_flows
+        results.append(res_entry)
 
     return {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
@@ -164,7 +244,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "tool": {
                 "driver": {
                     "name": "SPECTRE Hybrid Security Studio",
-                    "version": "11.0.0",
+                    "version": "12.0.0",
                     "informationUri": "https://github.com/AmaQi701/spectre-recon",
                     "rules": list(rules_map.values()),
                 }
@@ -172,6 +252,16 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "results": results,
         }],
     }
+
+
+def export_sarif_210(bundle: dict[str, Any], out_path: str | Path | None = None) -> dict[str, Any]:
+    """Builds and optionally writes an OASIS SARIF 2.1.0 report with cross-file `codeFlows`."""
+    sarif_doc = build_sarif_report(bundle)
+    if out_path is not None:
+        pf = Path(out_path)
+        pf.parent.mkdir(parents=True, exist_ok=True)
+        pf.write_text(json.dumps(sarif_doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    return sarif_doc
 
 
 def build_cyclonedx_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
@@ -288,25 +378,39 @@ def build_cyclonedx_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
                     "description": title,
                 }
                 conf_f = str(f.get("confidence") or "")
+                rc_f = str(f.get("root_cause") or "")
                 has_seg_vex = "VEX:" in seg_ev or "[REACHABLE IN CODE" in seg_ev
                 allow_conf_fallback = not has_seg_vex and len(ref_candidates) <= 1
-                vex_src = f"{seg_ev} {conf_f}" if allow_conf_fallback else seg_ev
-                if "[REACHABLE IN CODE" in seg_ev or "VEX: affected" in seg_ev or (allow_conf_fallback and "VEX: Reachable" in conf_f):
+                vex_src = f"{seg_ev} {conf_f} {rc_f}" if allow_conf_fallback else seg_ev
+                vex_src_low = vex_src.lower()
+                if (
+                    "[REACHABLE IN CODE" in seg_ev
+                    or "VEX: affected" in seg_ev
+                    or "VEX: exploitable" in vex_src
+                    or (allow_conf_fallback and ("VEX: Reachable" in conf_f or "[REACHABLE IN CODE]" in title))
+                ):
+                    m_imp = re.search(r"REACHABLE IN CODE:\s*import\s+([^\s|\]]+)", seg_ev)
+                    imp_hint = f" (matched import `{m_imp.group(1)}`)" if m_imp else ""
                     v_entry["analysis"] = {
                         "state": "exploitable",
-                        "detail": "Verified import/call-site reachable in source code via SPECTRE Rust VEX engine.",
+                        "detail": f"Verified import and call-site symbol reachability in application source code via SPECTRE Rust VEX engine{imp_hint}.",
                     }
                 elif "code_not_reachable" in vex_src:
                     v_entry["analysis"] = {
                         "state": "not_affected",
                         "justification": "code_not_reachable",
-                        "detail": "Package is imported, but call-site symbol verification confirmed vulnerable API symbols are not invoked.",
+                        "detail": "Package is imported, but call-site symbol verification confirmed vulnerable API symbols are never invoked.",
                     }
-                elif "VEX: not_affected" in vex_src or "code_not_in_execute_path" in vex_src:
+                elif (
+                    "VEX: not_affected" in vex_src
+                    or "code_not_in_execute_path" in vex_src
+                    or "tree-shaken" in vex_src_low
+                    or "tree_shaken" in vex_src_low
+                ):
                     v_entry["analysis"] = {
                         "state": "not_affected",
-                        "justification": "code_not_in_execute_path",
-                        "detail": "Declared dependency is not imported in inspected source files.",
+                        "justification": "code_not_reachable",
+                        "detail": "Declared or tree-shaken dependency is never imported or reachable along any active source execution path.",
                     }
                 vulnerabilities.append(v_entry)
 
@@ -355,7 +459,7 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.AA-01 (Identity & Credential Management)"
         soc2 = "SOC 2 CC6.1 (Authentication & Secret Protection)"
         mitre = "MITRE ATT&CK v15 T1552 / T1190 (Unsecured Credentials & Exposed Service)"
-    elif cwe in ("CWE-208", "CWE-295", "CWE-300", "CWE-319", "CWE-326", "CWE-327", "CWE-330", "CWE-522") or "tls" in cat or "ssl" in cat or "crypt" in cat or "csp" in cat:
+    elif cwe in ("CWE-208", "CWE-295", "CWE-298", "CWE-300", "CWE-319", "CWE-326", "CWE-327", "CWE-330", "CWE-345", "CWE-522") or "tls" in cat or "ssl" in cat or "certificate" in cat or "crypt" in cat or "csp" in cat:
         api_ctrl = "API8:2023 - Security Misconfiguration (Cryptography & Transport)"
         pci = "PCI-DSS v4.0 Req 4.2.1 & Req 6.2.4 (Strong Cryptography & Side-Channel Resistance)"
         iso = "ISO/IEC 27001:2022 A.8.24 (Use of Cryptography)"
@@ -551,14 +655,24 @@ def build_junit_xml(bundle: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def export_cyclonedx_15_vex(bundle: dict[str, Any], out_path: str | Path | None = None) -> dict[str, Any]:
+    """Builds and optionally writes a CycloneDX 1.5 SBOM + VEX reachability justification document."""
+    cdx_doc = build_cyclonedx_sbom(bundle)
+    if out_path is not None:
+        pf = Path(out_path)
+        pf.parent.mkdir(parents=True, exist_ok=True)
+        pf.write_text(json.dumps(cdx_doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    return cdx_doc
+
+
 def export_compliance_suite(bundle: dict[str, Any], out_dir: Path, project_id: int) -> dict[str, str]:
     out_dir.mkdir(parents=True, exist_ok=True)
     sarif_p = out_dir / f"project_{project_id}_findings.sarif.json"
     sbom_p = out_dir / f"project_{project_id}_sbom.cdx.json"
     junit_p = out_dir / f"project_{project_id}_junit.xml"
     comp_p = out_dir / f"project_{project_id}_compliance_matrix.json"
-    sarif_p.write_text(json.dumps(build_sarif_report(bundle), indent=2, ensure_ascii=False), encoding="utf-8")
-    sbom_p.write_text(json.dumps(build_cyclonedx_sbom(bundle), indent=2, ensure_ascii=False), encoding="utf-8")
+    export_sarif_210(bundle, sarif_p)
+    export_cyclonedx_15_vex(bundle, sbom_p)
     junit_p.write_text(build_junit_xml(bundle), encoding="utf-8")
     comp_p.write_text(json.dumps(build_compliance_matrix(bundle), indent=2, ensure_ascii=False), encoding="utf-8")
     return {

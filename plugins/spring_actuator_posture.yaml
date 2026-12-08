@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 id: YAML-NVT-001
 title: Unauthenticated Spring Boot Actuator Environment Exposure
 category: Framework Management Exposure

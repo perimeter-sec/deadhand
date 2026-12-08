@@ -1,4 +1,5 @@
 // SPECTRE C++17 ABI v1000 Static .rodata Shard 2
+// SPDX-License-Identifier: MIT
 #include "spectre_nvt_rodata.hpp"
 #include <algorithm>
 #include <cstring>

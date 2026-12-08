@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: MIT
+id: YAML-NVT-021
+title: Unpatched JetBrains TeamCity CI Server Verified via Stateful REST SemVer Probe
+  (CVE-2024-27198)
+category: CI/CD Control-Plane Posture
+severity: Critical
+cvss: 9.8
+cwe: CWE-287
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: true
+mandatory_keys:
+- tech/stack=(?:teamcity|jetbrains)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /login.html
+  status_any:
+  - 200
+  match_any:
+  - TeamCity
+  - Log in to TeamCity
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+- method: GET
+  path: /app/rest/server
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 20
+  content_type_any:
+  - application/json
+  match_all:
+  - '"version"'
+  - '"buildNumber"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+  extractors:
+  - name: app_version
+    type: json
+    pattern: version
+  version_constraints:
+  - variable: app_version
+    min_inc: 2017.1.0
+    max_excl: 2023.11.4
+remediation: Upgrade JetBrains TeamCity On-Premises to >= 2023.11.4 immediately and
+  restrict external CI admin ports.

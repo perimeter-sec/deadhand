@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: MIT
+id: YAML-NVT-015
+title: Outdated ArgoCD GitOps Control Plane Verified via Stateful Settings & SemVer
+  Probe (CVE-2024-31989)
+category: Enterprise DevSecOps Posture
+severity: Critical
+cvss: 9.1
+cwe: CWE-1104
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: true
+mandatory_keys:
+- tech/stack=(?:argocd|gitops)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /api/v1/settings
+  status_any:
+  - 200
+  min_bytes: 20
+  content_type_any:
+  - application/json
+  match_any:
+  - '"clusterSettings"'
+  - '"uiCssURL"'
+  - '"appLabelKey"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+- method: GET
+  path: /api/version
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 20
+  content_type_any:
+  - application/json
+  match_all:
+  - '"Version"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+  extractors:
+  - name: app_version
+    type: json
+    pattern: Version
+  version_constraints:
+  - variable: app_version
+    min_inc: 1.0.0
+    max_excl: 2.11.3
+remediation: Upgrade ArgoCD to >= 2.11.3 (or >= 2.10.12) and restrict unauthenticated
+  access to /api/version and /api/v1/settings.

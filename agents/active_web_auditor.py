@@ -17,9 +17,8 @@ import urllib.parse
 from typing import Any
 
 import dns.resolver
-import requests
 from bs4 import BeautifulSoup
-from core.http_engine import fetch_cached_text, is_unsafe_redirect_target
+from core.http_engine import RateLimitedHttpEngine, fetch_cached_text, is_unsafe_redirect_target
 from core.native_bridge import is_native_eligible_session
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
@@ -141,12 +140,8 @@ def _ensure_go_web_suite_host_data(
         cache[(int(project_id), norm_u)] = hd
     return hd
 
-def _get_unauth_session(session: Any) -> requests.Session:
-    from requests.adapters import HTTPAdapter
-    unauth = requests.Session()
-    adapter = HTTPAdapter(pool_connections=2, pool_maxsize=4)
-    unauth.mount("http://", adapter)
-    unauth.mount("https://", adapter)
+def _get_unauth_session(session: Any) -> Any:
+    unauth = RateLimitedHttpEngine(max_rps_per_host=8.0).session
     unauth.headers.update({"User-Agent": "SPECTRE-Public-Registry-Check/11.0"})
     px_map = dict(getattr(session, "proxies", None) or {})
     if px_map:

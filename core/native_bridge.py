@@ -8,17 +8,23 @@ routines via `ctypes` with deterministic pure-Python fallbacks.
 
 from __future__ import annotations
 
+import atexit
+import collections
 import contextlib
 import ctypes
 import fcntl
 import hashlib
 import hmac
+import json
 import math
 import os
 import shutil
 import signal
+import socket
+import struct
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -504,6 +510,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_correlate_and_build_chains_json",
                     "spectre_rust_analyze_cross_file_sast_json",
                     "spectre_rust_parse_lockfiles_json",
+                    "spectre_rust_match_distro_lsc_batch_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -514,6 +521,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                 for r_dual_sym in (
                     "spectre_rust_taint_flow_v2",
                     "spectre_rust_extract_js_surface_json",
+                    "spectre_rust_scan_secrets_verified_json",
                 ):
                     if hasattr(rlib, r_dual_sym):
                         fn_dual = getattr(rlib, r_dual_sym)
@@ -1291,32 +1299,23 @@ def fast_go_run_nvt_batch(
     timeout_ms: int = 2800,
     out_of_scope: list[str] | None = None,
 ) -> dict | None:
-    import json as _json
-    gobin = get_go_indexer_bin()
-    if gobin is None or not targets or not rules:
+    if not targets or not rules:
         return None
-    payload = _json.dumps({
-        "targets": targets,
-        "rules": rules,
-        "plugins_dir": str(plugins_dir or ""),
-        "proxy_url": str(proxy_url or ""),
-        "extra_headers": extra_headers or {},
-        "vhost_ip_map": vhost_ip_map or {},
-        "out_of_scope": list(out_of_scope or []),
-        "timeout_ms": int(timeout_ms),
-    })
-    try:
-        proc = _run_isolated_subproc(
-            [str(gobin), "-run-nvt-batch", "-"],
-            input_bytes=payload.encode("utf-8", errors="ignore"),
-            text_mode=True,
-            timeout=28.0,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            return _json.loads(proc.stdout.strip())
-    except Exception:
-        return None
-    return None
+    res = _call_go_json_mode(
+        "-run-nvt-batch",
+        {
+            "targets": targets,
+            "rules": rules,
+            "plugins_dir": str(plugins_dir or ""),
+            "proxy_url": str(proxy_url or ""),
+            "extra_headers": extra_headers or {},
+            "vhost_ip_map": vhost_ip_map or {},
+            "out_of_scope": list(out_of_scope or []),
+            "timeout_ms": int(timeout_ms),
+        },
+        timeout_s=28.0,
+    )
+    return res if isinstance(res, dict) else None
 
 
 def fast_rust_consolidate_cpe(observations: str) -> list[dict]:
@@ -1539,13 +1538,386 @@ def fast_rust_audit_k8s_posture(yaml_text: str) -> list[dict]:
     return res if isinstance(res, list) else []
 
 
+_DAEMON_MAX_FRAME = 33554432
+_DAEMON_SUPPORTED_JSON_FLAGS = frozenset({
+    "-recon-dns",
+    "-probe-http-batch",
+    "-fetch-js-batch",
+    "-crawl-bfs",
+    "-classify-sockets",
+    "-run-web-posture-batch",
+    "-run-nvt-batch",
+    "-dast-verify",
+    "-authz-verify",
+    "-verify-bola-live",
+    "-catalog-artifacts-sca",
+    "-osint-pivot",
+    "-verify-access-matrix",
+    "-audit-cloud-posture",
+    "-audit-http-framing",
+    "-audit-tls-posture",
+    "-audit-k8s-live",
+})
+
+
+def _is_go_daemon_disabled() -> bool:
+    raw = os.environ.get("SPECTRE_DISABLE_DAEMON", "").strip().lower()
+    return raw in ("1", "true", "yes", "on") or not hasattr(socket, "AF_UNIX")
+
+
+def _recv_uds_exact(sock: socket.socket, n_bytes: int) -> bytes:
+    buf = bytearray(n_bytes)
+    view = memoryview(buf)
+    pos = 0
+    while pos < n_bytes:
+        got = sock.recv_into(view[pos:], n_bytes - pos)
+        if got <= 0:
+            raise EOFError("AF_UNIX daemon stream closed cleanly or prematurely")
+        pos += got
+    return bytes(buf)
+
+
+def _exchange_uds_rpc_frame(
+    sock: socket.socket,
+    req_obj: dict[str, Any],
+    timeout_s: float = 15.0,
+) -> dict[str, Any]:
+    raw_req = json.dumps(req_obj, ensure_ascii=False).encode("utf-8", errors="ignore")
+    if not raw_req or len(raw_req) > _DAEMON_MAX_FRAME:
+        raise ValueError(f"daemon request size out of bounds: {len(raw_req)}")
+    sock.settimeout(max(0.5, float(timeout_s)))
+    sock.sendall(struct.pack(">I", len(raw_req)) + raw_req)
+    hdr = _recv_uds_exact(sock, 4)
+    (resp_len,) = struct.unpack(">I", hdr)
+    if resp_len <= 0 or resp_len > _DAEMON_MAX_FRAME:
+        raise ValueError(f"daemon response size out of bounds: {resp_len}")
+    raw_resp = _recv_uds_exact(sock, resp_len)
+    parsed = json.loads(raw_resp.decode("utf-8", errors="replace"))
+    return parsed if isinstance(parsed, dict) else {"ok": False, "error": "non-dict response"}
+
+
+class SpectreNativeDaemonClient:
+    """Persistent Linux Abstract Namespace AF_UNIX + SO_PEERCRED Go engine client."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pool_lock = threading.Lock()
+        self._idle_conns: collections.deque[socket.socket] = collections.deque()
+        self._proc: subprocess.Popen | None = None
+        self._owner_pid: int = 0
+        self._bin_mtime: float = 0.0
+        self._token: str = ""
+        self._cli_addr: str = ""
+        self._uds_addr: str = ""
+        self._req_seq: int = 0
+        atexit.register(self.close)
+
+    def _drain_pool(self) -> None:
+        with self._pool_lock:
+            while self._idle_conns:
+                s = self._idle_conns.popleft()
+                with contextlib.suppress(Exception):
+                    s.close()
+
+    def _connect_new_socket(self, timeout_s: float = 2.0) -> socket.socket:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(max(0.4, float(timeout_s)))
+        try:
+            s.connect(self._uds_addr)
+            return s
+        except BaseException:
+            with contextlib.suppress(Exception):
+                s.close()
+            raise
+
+    def _ensure_started(self) -> bool:
+        if _is_go_daemon_disabled():
+            return False
+        gobin = get_go_indexer_bin()
+        if gobin is None or not gobin.is_file():
+            return False
+        cur_pid = os.getpid()
+        cur_mtime = gobin.stat().st_mtime
+        if (
+            self._proc is not None
+            and self._owner_pid == cur_pid
+            and self._bin_mtime == cur_mtime
+            and self._proc.poll() is None
+            and self._uds_addr
+        ):
+            return True
+
+        with self._lock:
+            if (
+                self._proc is not None
+                and self._owner_pid == cur_pid
+                and self._bin_mtime == cur_mtime
+                and self._proc.poll() is None
+                and self._uds_addr
+            ):
+                return True
+            if self._proc is not None and self._owner_pid == cur_pid:
+                self._shutdown_proc_unlocked()
+            else:
+                self._drain_pool()
+                self._proc = None
+
+            uid = os.getuid() if hasattr(os, "getuid") else 0
+            raw_name = f"spectre_engine_{uid}_{cur_pid}_{os.urandom(6).hex()}"
+            cli_addr = f"@{raw_name}"
+            uds_addr = f"\x00{raw_name}"
+            tok = os.urandom(32).hex()
+            child_env = dict(os.environ)
+            child_env["SPECTRE_DAEMON_TOKEN"] = tok
+
+            proc = subprocess.Popen(
+                [str(gobin), "-engine-daemon", cli_addr, "-daemon-token-env", "SPECTRE_DAEMON_TOKEN"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=child_env,
+                start_new_session=True,
+            )
+            self._proc = proc
+            self._owner_pid = cur_pid
+            self._bin_mtime = cur_mtime
+            self._token = tok
+            self._cli_addr = cli_addr
+            self._uds_addr = uds_addr
+
+            for _ in range(45):
+                if proc.poll() is not None:
+                    break
+                try:
+                    probe_s = self._connect_new_socket(timeout_s=1.0)
+                    resp = _exchange_uds_rpc_frame(
+                        probe_s,
+                        {"id": "boot", "method": "ping", "token": tok},
+                        timeout_s=1.5,
+                    )
+                    res_obj = resp.get("result") if isinstance(resp.get("result"), dict) else {}
+                    if resp.get("ok") is True and int(res_obj.get("abi") or 0) >= EXPECTED_NATIVE_ABI:
+                        with self._pool_lock:
+                            self._idle_conns.append(probe_s)
+                        return True
+                    with contextlib.suppress(Exception):
+                        probe_s.close()
+                except Exception:
+                    time.sleep(0.015)
+
+            self._shutdown_proc_unlocked()
+            return False
+
+    def _shutdown_proc_unlocked(self) -> None:
+        self._drain_pool()
+        proc = self._proc
+        addr = self._uds_addr
+        tok = self._token
+        self._proc = None
+        self._uds_addr = ""
+        self._cli_addr = ""
+        self._token = ""
+        if proc is None:
+            return
+        if proc.poll() is None and addr and tok:
+            with contextlib.suppress(Exception):
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s.settimeout(0.6)
+                s.connect(addr)
+                _exchange_uds_rpc_frame(s, {"id": "bye", "method": "shutdown", "token": tok}, timeout_s=0.6)
+                s.close()
+        if proc.poll() is None:
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=0.6)
+        if proc.poll() is None:
+            with contextlib.suppress(Exception):
+                os.killpg(proc.pid, signal.SIGTERM)
+            with contextlib.suppress(Exception):
+                proc.terminate()
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=0.6)
+        if proc.poll() is None:
+            with contextlib.suppress(Exception):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(Exception):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=0.4)
+
+    def close(self) -> None:
+        if self._owner_pid and self._owner_pid != os.getpid():
+            return
+        with self._lock:
+            self._shutdown_proc_unlocked()
+
+    def call_rpc(
+        self,
+        method: str,
+        payload: Any = None,
+        *,
+        proxy_url: str = "",
+        timeout_s: float = 15.0,
+        extra_fields: dict[str, Any] | None = None,
+    ) -> tuple[bool, Any]:
+        if _is_go_daemon_disabled():
+            return False, None
+        for attempt in (0, 1):
+            if not self._ensure_started():
+                return False, None
+            sock: socket.socket | None = None
+            with self._pool_lock:
+                if self._idle_conns:
+                    sock = self._idle_conns.pop()
+            try:
+                if sock is None:
+                    sock = self._connect_new_socket(timeout_s=min(2.5, max(0.8, float(timeout_s))))
+                self._req_seq += 1
+                req_msg: dict[str, Any] = {
+                    "id": f"r{self._req_seq}",
+                    "method": str(method),
+                    "token": self._token,
+                    "timeout_s": float(timeout_s),
+                }
+                if proxy_url:
+                    req_msg["proxy_url"] = str(proxy_url)
+                if extra_fields:
+                    req_msg.update(extra_fields)
+                if payload is not None:
+                    req_msg["payload"] = payload
+                resp = _exchange_uds_rpc_frame(sock, req_msg, timeout_s=float(timeout_s))
+                with self._pool_lock:
+                    if len(self._idle_conns) < 8:
+                        self._idle_conns.append(sock)
+                        sock = None
+                if sock is not None:
+                    with contextlib.suppress(Exception):
+                        sock.close()
+                if resp.get("ok") is True:
+                    return True, resp.get("result")
+                return True, None
+            except (TimeoutError, socket.timeout):
+                if sock is not None:
+                    with contextlib.suppress(Exception):
+                        sock.close()
+                return True, None
+            except (OSError, EOFError, ValueError):
+                if sock is not None:
+                    with contextlib.suppress(Exception):
+                        sock.close()
+                if attempt == 0:
+                    with self._lock:
+                        if self._proc is not None and self._proc.poll() is not None:
+                            self._shutdown_proc_unlocked()
+                    continue
+                return False, None
+        return False, None
+
+
+_GO_DAEMON_CLIENT = SpectreNativeDaemonClient()
+
+
+def get_go_daemon_client() -> SpectreNativeDaemonClient:
+    return _GO_DAEMON_CLIENT
+
+
+def fast_go_daemon_ping(timeout_s: float = 5.0) -> dict[str, Any]:
+    handled, res = _GO_DAEMON_CLIENT.call_rpc("ping", timeout_s=timeout_s)
+    return res if (handled and isinstance(res, dict)) else {}
+
+
+def fast_go_daemon_kb_upsert(
+    host: str,
+    facts: dict[str, list[str]] | None = None,
+    *,
+    key: str = "",
+    values: list[str] | None = None,
+    timeout_s: float = 5.0,
+) -> dict[str, Any]:
+    extra: dict[str, Any] = {"host": str(host or "")}
+    if facts:
+        extra["facts"] = {str(k): [str(v) for v in (vals or [])] for k, vals in facts.items()}
+    if key:
+        extra["key"] = str(key)
+    if values:
+        extra["values"] = [str(v) for v in values]
+    handled, res = _GO_DAEMON_CLIENT.call_rpc("kb_upsert", timeout_s=timeout_s, extra_fields=extra)
+    return res if (handled and isinstance(res, dict)) else {}
+
+
+def fast_go_daemon_kb_query(host: str, key: str = "", timeout_s: float = 5.0) -> dict[str, Any]:
+    extra: dict[str, Any] = {"host": str(host or "")}
+    if key:
+        extra["key"] = str(key)
+    handled, res = _GO_DAEMON_CLIENT.call_rpc("kb_query", timeout_s=timeout_s, extra_fields=extra)
+    return res if (handled and isinstance(res, dict)) else {}
+
+
+def fast_go_daemon_kb_snapshot(host: str = "", timeout_s: float = 5.0) -> dict[str, Any]:
+    if str(host or "").strip():
+        return fast_go_daemon_kb_query(host, timeout_s=timeout_s)
+    handled, res = _GO_DAEMON_CLIENT.call_rpc("kb_snapshot", timeout_s=timeout_s)
+    return res if (handled and isinstance(res, dict)) else {}
+
+
+def fast_go_daemon_kb_clear(host: str = "", timeout_s: float = 5.0) -> dict[str, Any]:
+    extra = {"host": str(host)} if str(host or "").strip() else {}
+    handled, res = _GO_DAEMON_CLIENT.call_rpc("kb_clear", timeout_s=timeout_s, extra_fields=extra)
+    return res if (handled and isinstance(res, dict)) else {}
+
+
+def fast_go_daemon_record_rtt(
+    host: str,
+    rtt_ms: float,
+    status: int = 200,
+    timeout_s: float = 5.0,
+) -> dict[str, Any]:
+    handled, res = _GO_DAEMON_CLIENT.call_rpc(
+        "congestion_record_rtt",
+        timeout_s=timeout_s,
+        extra_fields={"host": str(host or ""), "rtt_ms": float(rtt_ms), "status": int(status)},
+    )
+    return res if (handled and isinstance(res, dict)) else {}
+
+
+def fast_go_daemon_acquire_port(
+    host: str,
+    port: int,
+    hold_ms: int = 0,
+    timeout_s: float = 5.0,
+) -> dict[str, Any]:
+    handled, res = _GO_DAEMON_CLIENT.call_rpc(
+        "congestion_acquire_port",
+        timeout_s=timeout_s,
+        extra_fields={"host": str(host or ""), "port": int(port), "hold_ms": int(hold_ms)},
+    )
+    return res if (handled and isinstance(res, dict)) else {}
+
+
+def fast_go_daemon_congestion_stats(host: str = "", timeout_s: float = 5.0) -> dict[str, Any]:
+    extra = {"host": str(host)} if str(host or "").strip() else {}
+    handled, res = _GO_DAEMON_CLIENT.call_rpc("congestion_stats", timeout_s=timeout_s, extra_fields=extra)
+    return res if (handled and isinstance(res, dict)) else {}
+
+
 def _call_go_json_mode(flag_name: str, payload_obj: object, timeout_s: float = 15.0) -> list | dict | None:
-    import json as _json
+    if flag_name in _DAEMON_SUPPORTED_JSON_FLAGS and not _is_go_daemon_disabled():
+        px_u = ""
+        if isinstance(payload_obj, dict):
+            px_u = str(payload_obj.get("proxy_url") or "").strip()
+        handled, d_res = _GO_DAEMON_CLIENT.call_rpc(
+            flag_name,
+            payload=payload_obj,
+            proxy_url=px_u,
+            timeout_s=float(timeout_s),
+        )
+        if handled:
+            return d_res if isinstance(d_res, (list, dict)) else None
+
     gobin = get_go_indexer_bin()
     if gobin is None:
         return None
     try:
-        payload_s = _json.dumps(payload_obj, ensure_ascii=False)
+        payload_s = json.dumps(payload_obj, ensure_ascii=False)
         proc = _run_isolated_subproc(
             [str(gobin), flag_name, "-"],
             input_bytes=payload_s.encode("utf-8", errors="ignore"),
@@ -1553,7 +1925,7 @@ def _call_go_json_mode(flag_name: str, payload_obj: object, timeout_s: float = 1
             timeout=float(timeout_s),
         )
         if proc.returncode == 0 and proc.stdout.strip():
-            return _json.loads(proc.stdout.strip())
+            return json.loads(proc.stdout.strip())
     except Exception:
         return None
     return None
@@ -1656,6 +2028,87 @@ def fast_go_audit_cloud_posture(items: list[dict]) -> list[dict]:
 def fast_go_audit_http_framing(items: list[dict]) -> list[dict]:
     res = _call_go_json_mode("-audit-http-framing", items)
     return res if isinstance(res, list) else []
+
+
+def fast_go_audit_tls_posture(
+    targets_or_payload: list[Any] | dict[str, Any],
+    *,
+    proxy_url: str = "",
+    vhost_ip_map: dict[str, str] | None = None,
+    out_of_scope: list[str] | None = None,
+    timeout_ms: int = 2800,
+    concurrency: int = 8,
+    timeout_s: float = 20.0,
+) -> dict[str, Any]:
+    empty: dict[str, Any] = {"abi": 1000, "results": [], "findings": []}
+    if isinstance(targets_or_payload, dict):
+        req_obj = dict(targets_or_payload)
+        if proxy_url and not req_obj.get("proxy_url"):
+            req_obj["proxy_url"] = str(proxy_url).strip()
+        if vhost_ip_map and not req_obj.get("vhost_ip_map"):
+            req_obj["vhost_ip_map"] = dict(vhost_ip_map)
+        if out_of_scope and not req_obj.get("out_of_scope"):
+            req_obj["out_of_scope"] = [str(x) for x in out_of_scope if x]
+        req_obj.setdefault("timeout_ms", int(timeout_ms))
+        req_obj.setdefault("concurrency", int(concurrency))
+    elif isinstance(targets_or_payload, list):
+        norm_targets: list[dict[str, Any]] = []
+        for item in targets_or_payload:
+            if isinstance(item, str) and item.strip():
+                norm_targets.append({"url": item.strip()})
+            elif isinstance(item, dict) and (item.get("url") or item.get("host")):
+                norm_targets.append(dict(item))
+        if not norm_targets:
+            return empty
+        req_obj = {
+            "targets": norm_targets,
+            "proxy_url": str(proxy_url or "").strip(),
+            "vhost_ip_map": dict(vhost_ip_map or {}),
+            "out_of_scope": [str(x) for x in (out_of_scope or []) if x],
+            "timeout_ms": int(timeout_ms),
+            "concurrency": int(concurrency),
+        }
+    else:
+        return empty
+    res = _call_go_json_mode("-audit-tls-posture", req_obj, timeout_s=timeout_s)
+    return res if isinstance(res, dict) and "results" in res else empty
+
+
+def fast_go_audit_k8s_live(
+    url_or_payload: str | dict[str, Any],
+    *,
+    bearer_token: str = "",
+    proxy_url: str = "",
+    vhost_ip_map: dict[str, str] | None = None,
+    out_of_scope: list[str] | None = None,
+    timeout_ms: int = 3200,
+    timeout_s: float = 18.0,
+) -> dict[str, Any]:
+    empty: dict[str, Any] = {"abi": 1000, "clusters": [], "findings": []}
+    if isinstance(url_or_payload, dict):
+        req_obj = dict(url_or_payload)
+        if bearer_token and not req_obj.get("bearer_token"):
+            req_obj["bearer_token"] = str(bearer_token).strip()
+        if proxy_url and not req_obj.get("proxy_url"):
+            req_obj["proxy_url"] = str(proxy_url).strip()
+        if vhost_ip_map and not req_obj.get("vhost_ip_map"):
+            req_obj["vhost_ip_map"] = dict(vhost_ip_map)
+        if out_of_scope and not req_obj.get("out_of_scope"):
+            req_obj["out_of_scope"] = [str(x) for x in out_of_scope if x]
+        req_obj.setdefault("timeout_ms", int(timeout_ms))
+    elif isinstance(url_or_payload, str) and url_or_payload.strip():
+        req_obj = {
+            "url": url_or_payload.strip(),
+            "bearer_token": str(bearer_token or "").strip(),
+            "proxy_url": str(proxy_url or "").strip(),
+            "vhost_ip_map": dict(vhost_ip_map or {}),
+            "out_of_scope": [str(x) for x in (out_of_scope or []) if x],
+            "timeout_ms": int(timeout_ms),
+        }
+    else:
+        return empty
+    res = _call_go_json_mode("-audit-k8s-live", req_obj, timeout_s=timeout_s)
+    return res if isinstance(res, dict) and "clusters" in res else empty
 
 
 def fast_go_recon_dns(req_payload: dict, timeout_s: float = 35.0) -> dict:
@@ -2682,6 +3135,121 @@ def is_vendor_js_or_map_py(url_or_path: str) -> bool:
     if _VENDOR_JS_STEM_RE.search(fname):
         return True
     return any(sub in fname for sub in ("require.min", "uwnd.min", "video.min", "hls.min", "dash.all", "owl.carousel"))
+
+
+def fast_rust_match_distro_lsc_batch(
+    packages_payload: dict[str, Any] | list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if isinstance(packages_payload, list):
+        envelope = {"packages": packages_payload}
+    elif isinstance(packages_payload, dict):
+        envelope = packages_payload
+    else:
+        return []
+    pkgs = envelope.get("packages")
+    if not isinstance(pkgs, list) or not pkgs:
+        return []
+    raw_b = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="ignore")
+    res = _call_rust_json_fn("spectre_rust_match_distro_lsc_batch_json", raw_b)
+    if isinstance(res, dict) and isinstance(res.get("matches"), list):
+        return res["matches"]
+    return []
+
+
+def fast_rust_scan_secrets_verified(
+    text_or_bytes: str | bytes,
+    asset_label: str = "",
+) -> dict[str, Any]:
+    src_b = _as_bytes(text_or_bytes)
+    asset_b = _as_bytes(asset_label)
+    probe_b = src_b if src_b else b"\n"
+    res = _call_rust_dual_json_fn(
+        "spectre_rust_scan_secrets_verified_json",
+        probe_b,
+        asset_b,
+        default_empty="{}",
+    )
+    if isinstance(res, dict) and "supported_formats" in res:
+        if not src_b:
+            res["findings"] = []
+        return res
+    return {"abi": 1000, "supported_formats": 0, "asset": str(asset_label or ""), "findings": []}
+
+
+CANONICAL_RUST_FFI_EXPORTS: tuple[str, ...] = (
+    "spectre_rust_abi_version",
+    "spectre_rust_compare_distro_versions",
+    "spectre_rust_topological_waves",
+    "spectre_rust_sast_prefilter_mask",
+    "spectre_rust_cvss31_score",
+    "spectre_rust_is_valid_dns_label",
+    "spectre_rust_tech_fingerprint_mask",
+    "spectre_rust_kev_cve_count",
+    "spectre_rust_cpe_count",
+    "spectre_rust_lookup_cve_json",
+    "spectre_rust_consolidate_cpe_json",
+    "spectre_rust_strip_comments",
+    "spectre_rust_lexical_metrics",
+    "spectre_rust_strip_comments_lang",
+    "spectre_rust_triage_brocards_score",
+    "spectre_rust_verify_access_diff",
+    "spectre_rust_score_attack_graph",
+    "spectre_rust_refute_triage_7gate",
+    "spectre_rust_taint_flow_v2",
+    "spectre_rust_audit_k8s_posture",
+    "spectre_rust_extract_js_surface_json",
+    "spectre_rust_parse_sourcemap_json",
+    "spectre_rust_distro_pkg_comparable",
+    "spectre_rust_threat_bt_score",
+    "spectre_rust_is_authentic_secret",
+    "spectre_rust_kernel_selftest",
+    "spectre_rust_verify_reflection_context_json",
+    "spectre_rust_verify_authz_ownership_json",
+    "spectre_rust_audit_jwt_and_oidc_json",
+    "spectre_rust_verify_sca_reachability_json",
+    "spectre_rust_verify_token_checksum_json",
+    "spectre_rust_compute_chokepoint_remediations_json",
+    "spectre_rust_audit_http_posture_json",
+    "spectre_rust_audit_open_ports_json",
+    "spectre_rust_consolidate_js_surface_json",
+    "spectre_rust_is_exempt_cookie",
+    "spectre_rust_canonicalize_finding_json",
+    "spectre_rust_analyze_sast_polyglot_json",
+    "spectre_rust_audit_iac_and_cicd_json",
+    "spectre_rust_extract_html_surface_json",
+    "spectre_rust_correlate_and_build_chains_json",
+    "spectre_rust_analyze_cross_file_sast_json",
+    "spectre_rust_parse_lockfiles_json",
+    "spectre_rust_match_distro_lsc_batch_json",
+    "spectre_rust_scan_secrets_verified_json",
+)
+
+
+def count_verified_rust_ffi_exports() -> tuple[int, int]:
+    """Verifies exported C-ABI symbols on loaded `libspectre_rust_core.so` via `dlsym` (`PATH=""` safe)."""
+    rlib = get_rust_lib()
+    expected = list(CANONICAL_RUST_FFI_EXPORTS)
+    if rlib is None:
+        return 0, len(expected)
+    verified = sum(1 for sym in expected if hasattr(rlib, sym))
+    return verified, len(expected)
+
+
+def fast_go_selftest_sockets(timeout_s: float = 20.0) -> dict[str, Any]:
+    """Executes Go `-selftest-sockets` wire self-tests via direct binary path (`PATH=""` safe)."""
+    gobin = get_go_indexer_bin()
+    if gobin is None:
+        return {"all_passed": False, "checks_passed": 0}
+    try:
+        cp = _run_isolated_subproc([str(gobin), "-selftest-sockets"], text_mode=True, timeout=timeout_s)
+        if cp.returncode == 0 and (cp.stdout or "").strip():
+            obj = json.loads(cp.stdout.strip())
+            if isinstance(obj, dict):
+                return obj
+    except Exception:
+        pass
+    return {"all_passed": False, "checks_passed": 0}
+
 
 
 

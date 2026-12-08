@@ -1,4 +1,5 @@
 // SPECTRE Rust Static .rodata CVE & KEV Shard (KEV_CVE_PART3)
+// SPDX-License-Identifier: MIT
 
 use crate::rust_kev_cve_part1::KevCveRecord;
 

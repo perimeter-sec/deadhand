@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: MIT
+id: YAML-NVT-027
+title: Unauthenticated Traefik Reverse-Proxy Version & Raw Routing Table Verified
+  via Stateful Probe
+category: API Gateway Control Exposure
+severity: High
+cvss: 8.2
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: true
+mandatory_keys:
+- tech/stack=(?:traefik|proxy)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /api/version
+  status_any:
+  - 200
+  content_type_any:
+  - application/json
+  match_all:
+  - '"Version"'
+  - '"Codename"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+  extractors:
+  - name: app_version
+    type: json
+    pattern: Version
+- method: GET
+  path: /api/rawdata
+  status_any:
+  - 200
+  content_type_any:
+  - application/json
+  match_all:
+  - '"routers"'
+  - '"services"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+remediation: Disable --api.insecure=true on Traefik and protect the Traefik dashboard
+  router with BasicAuth/ForwardAuth.

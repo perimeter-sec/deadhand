@@ -9,9 +9,9 @@ Go (`spectre-intel-indexer -crawl-bfs`) and Rust (`libspectre_rust_core.so`) ker
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import re
 import urllib.parse
-import requests
 from core.native_bridge import (
     fast_go_crawl_bfs,
     fast_go_fetch_js_batch,
@@ -21,6 +21,44 @@ from core.native_bridge import (
     fast_rust_parse_sourcemap,
 )
 from core.scope_guard import ScopeGuard
+
+
+class _CaseInsensitiveHeaders(dict):
+    def get(self, key: str, default=None):
+        kl = str(key or "").lower()
+        for k, v in self.items():
+            if str(k).lower() == kl:
+                return v
+        return default
+
+
+class _CachedNativeHttpResponse:
+    def __init__(self, url: str, status_code: int, body_text: str, headers: dict[str, str]):
+        self.url = url
+        self.status_code = int(status_code)
+        self.encoding = "utf-8"
+        self._text = body_text
+        self._content = body_text.encode("utf-8", errors="ignore")
+        self.headers = _CaseInsensitiveHeaders(headers)
+        self.raw = None
+
+    @property
+    def content(self) -> bytes:
+        return self._content
+
+    @property
+    def text(self) -> str:
+        return self._text
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status_code < 400
+
+    def json(self):
+        return json.loads(self._text)
+
+    def close(self) -> None:
+        return None
 
 
 def _collect_vhost_and_proxy(agent, project_id: int = 0) -> tuple[dict[str, str], str]:
@@ -589,12 +627,12 @@ def run_native_go_stage3_batch(
             svc_meta = svc_by_url.get(s_url_live) or svc_by_url.get(s_url_live.rstrip("/")) or {}
             hit_sc = int(hit.get("status_code") or svc_meta.get("status_code") or 0)
             if hit_sc == 200 and len(body_txt) < 1800000:
-                resp_c = requests.Response()
-                resp_c.status_code = 200
-                resp_c.url = s_url_live
-                resp_c.encoding = "utf-8"
-                resp_c._content = body_txt.encode("utf-8", errors="ignore")
-                resp_c.headers.update(dict(svc_meta.get("headers") or {}))
+                resp_c = _CachedNativeHttpResponse(
+                    url=s_url_live,
+                    status_code=200,
+                    body_text=body_txt,
+                    headers=dict(svc_meta.get("headers") or {}),
+                )
                 with agent._cache_lock:
                     for redir_flag in (True, False):
                         ck = (s_url_live, redir_flag)

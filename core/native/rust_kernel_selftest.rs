@@ -76,10 +76,20 @@ fn verify_distro_lsc_comparators() -> bool {
             return false;
         }
     }
+    let batch_req = concat!(
+        "{\"packages\":[",
+        "{\"pkg\":\"libssl3\",\"installed\":\"3.1.4-r5\",\"candidates\":[{\"cve\":\"CVE-2024-4741\",\"min_ver\":\"3.1.0\",\"fixed_ver\":\"3.1.6-r0\",\"cvss\":9.8,\"cwe\":\"CWE-416\"}]},",
+        "{\"pkg\":\"openssh-server\",\"installed\":\"8.7p1-34.el9.fips\",\"candidates\":[{\"cve\":\"CVE-2024-6387\",\"min_ver\":\"*\",\"fixed_ver\":\"8.7p1-38.el9_4.1\",\"cvss\":8.1,\"cwe\":\"CWE-362\"}]}",
+        "]}",
+    );
+    let batch_out = crate::match_distro_lsc_batch_payload_json(batch_req);
     is_distro_pkg_comparable_notus(b"8.7p1-38.el9_4", b"8.7p1-38.el9_4.1")
         && !is_distro_pkg_comparable_notus(b"5.15.0-200.ksplice1.el9", b"5.15.0-205.el9")
         && !is_distro_pkg_comparable_notus(b"3.0.7-27.el9.fips", b"3.0.7-28.el9")
         && !is_distro_pkg_comparable_notus(b"18.19.0-1.el9@nodejs:18", b"20.11.0-1.el9@nodejs:20")
+        && batch_out.contains("\"pkg\":\"libssl3\"")
+        && batch_out.contains("CVE-2024-4741")
+        && !batch_out.contains("openssh-server")
 }
 
 fn verify_cvss31_strict_vectors() -> bool {

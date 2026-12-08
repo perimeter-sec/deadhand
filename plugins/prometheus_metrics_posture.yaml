@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 id: YAML-NVT-004
 title: Exposed Prometheus Process & Go Runtime Telemetry Endpoint
 category: Monitoring / Telemetry Exposure

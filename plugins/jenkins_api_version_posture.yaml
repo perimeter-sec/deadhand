@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: MIT
+id: YAML-NVT-022
+title: Outdated Jenkins Automation Server Verified via Stateful X-Jenkins Header SemVer
+  Probe (CVE-2024-23897)
+category: CI/CD Control-Plane Posture
+severity: Critical
+cvss: 9.8
+cwe: CWE-22
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: true
+mandatory_keys:
+- tech/stack=(?:jenkins|hudson|jetty)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /login
+  status_any:
+  - 200
+  match_any:
+  - Jenkins
+  - j_username
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+  extractors:
+  - name: jk_hdr
+    type: header
+    pattern: X-Jenkins
+    internal: true
+- method: GET
+  path: /api/json
+  status_any:
+  - 200
+  - 403
+  header_match_any:
+  - X-Jenkins
+  match_any:
+  - '"_class"'
+  - '"hudson'
+  - Jenkins
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+  extractors:
+  - name: app_version
+    type: header
+    pattern: X-Jenkins
+  version_constraints:
+  - variable: app_version
+    min_inc: 2.0.0
+    max_excl: 2.442.0
+remediation: Upgrade Jenkins weekly to >= 2.442 or LTS to >= 2.426.3 and disable the
+  Jenkins CLI over HTTP/Remoting.

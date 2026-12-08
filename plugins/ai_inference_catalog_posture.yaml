@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 id: YAML-NVT-005
 title: Unauthenticated AI Model Server Catalog Exposure (Ollama / vLLM)
 category: AI Agentic / Inference Exposure

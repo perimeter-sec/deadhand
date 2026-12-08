@@ -39,6 +39,7 @@ class QoD:
     """Quality of Detection (%) labels stored in `findings.confidence`."""
 
     ACTIVE_VERIFIED = "Confirmed-PoC (QoD: 99%)"
+    PACKAGE_LSC = "Confirmed-LSC (QoD: 97%)"
     PROTOCOL_VERIFIED = "Confirmed-PoC (QoD: 95%)"
     SAST_TAINT = "Confirmed-PoC (QoD: 95%)"
     HEADER_CONFIG = "High (QoD: 90%)"
@@ -384,27 +385,61 @@ class PhaseOrchestrator:
         progress_fn: Callable[[float, str], None] | None = None,
         start_frac: float = 0.89,
         end_frac: float = 0.96,
+        *,
+        resume_skip_completed: bool = False,
+        abort_check: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
         results: dict[str, Any] = {}
         waves = self.build_execution_waves()
         by_name = {item[2]: item for item in self._tasks}
         flat_order = [name for wave in waves for name in wave if name in by_name]
         total = max(1, len(flat_order))
-        for idx, p_name in enumerate(flat_order, start=1):
-            _, _, _, phase, fn, args, kwargs, gate_cfg, _ = by_name[p_name]
-            if progress_fn:
-                frac = start_frac + (end_frac - start_frac) * ((idx - 1) / total)
-                progress_fn(frac, f"Phase 2 ({idx}/{total}): {p_name}...")
-            results[p_name] = run_plugin_safely(
-                self.db,
-                self.project_id,
-                p_name,
-                fn,
-                *args,
-                log_fn=self.log_fn,
-                kb=self.kb,
-                phase=phase,
-                **gate_cfg,
-                **kwargs,
-            )
+        done_waves: set[str] = set()
+        if resume_skip_completed and hasattr(self.db, "get_project_checkpoint"):
+            ckpt = self.db.get_project_checkpoint(self.project_id) or {}
+            done_waves = {str(w) for w in (ckpt.get("completed_waves") or [])}
+        canon_hosts = [str(d).strip().lower() for d in self.kb.get_facts("Host/domains") if str(d).strip()]
+        if not canon_hosts and self.kb.primary_host:
+            canon_hosts = [str(self.kb.primary_host).strip().lower()]
+        if not canon_hosts:
+            canon_hosts = ["project_global"]
+
+        step_idx = 0
+        for w_idx, wave in enumerate(waves, start=1):
+            wave_names = [name for name in wave if name in by_name]
+            if not wave_names:
+                continue
+            wave_id = f"vuln_wave_{w_idx}"
+            if resume_skip_completed and wave_id in done_waves:
+                if self.log_fn:
+                    self.log_fn(f"  [CHECKPOINT-SKIP] {wave_id} ({', '.join(wave_names)}) checkpointdan o'tkazib yuborildi.")
+                step_idx += len(wave_names)
+                continue
+            for p_name in wave_names:
+                if abort_check is not None and abort_check():
+                    return results
+                step_idx += 1
+                _, _, _, phase, fn, args, kwargs, gate_cfg, _ = by_name[p_name]
+                if progress_fn:
+                    frac = start_frac + (end_frac - start_frac) * ((step_idx - 1) / total)
+                    progress_fn(frac, f"Phase 2 ({step_idx}/{total}): {p_name}...")
+                results[p_name] = run_plugin_safely(
+                    self.db,
+                    self.project_id,
+                    p_name,
+                    fn,
+                    *args,
+                    log_fn=self.log_fn,
+                    kb=self.kb,
+                    phase=phase,
+                    **gate_cfg,
+                    **kwargs,
+                )
+            if (abort_check is None or not abort_check()) and hasattr(self.db, "save_project_checkpoint"):
+                self.db.save_project_checkpoint(
+                    self.project_id,
+                    wave_id,
+                    canon_hosts,
+                    meta={"plugins": wave_names, "wave_index": w_idx, "total_waves": len(waves)},
+                )
         return results

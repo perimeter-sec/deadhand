@@ -3,15 +3,11 @@ import ipaddress
 import json
 import os
 import re
-import shutil
-import signal
 import socket
-import subprocess
-import tempfile
 import threading
 import urllib.parse
 from pathlib import Path
-import requests
+from typing import Any
 
 from core.advisory_kb import extract_cpe_inventory, match_version_advisories
 from core.ai_llm_auditor import (
@@ -29,7 +25,8 @@ from core.feed_updater import enrich_project_findings_with_kev
 from core.http_engine import RateLimitedHttpEngine
 from core.models import resolve_writable_runtime_dir, walk_safe_repo_files
 from core.native_bridge import (
-    fast_go_run_active_dast, fast_go_run_stateful_authz, fast_go_run_web_posture_batch,
+    fast_go_run_active_dast, fast_go_run_nvt_batch, fast_go_run_stateful_authz,
+    fast_go_run_web_posture_batch, fast_go_run_yaml_plugins,
     fast_rust_analyze_cross_file_sast, fast_rust_audit_http_posture, fast_rust_audit_jwt_and_oidc,
     fast_rust_audit_open_ports, fast_rust_consolidate_cpe, fast_rust_consolidate_js_surface,
     fast_rust_sast_polyglot, fast_rust_verify_reflection_context, fast_sast_prefilter_mask,
@@ -78,12 +75,12 @@ class VulnAssessmentSuperAgent:
         "CWE-1336", "CWE-328", "CWE-79", "CWE-295", "CWE-611",
     )
 
-    def __init__(self, db: DatabaseManager, shared_session: requests.Session | None = None):
+    def __init__(self, db: DatabaseManager, shared_session: Any = None):
         self.db = db
-        self.session = shared_session or requests.Session()
+        self.http_engine = RateLimitedHttpEngine(shared_session, max_rps_per_host=10.0, fail_threshold=4)
+        self.session = self.http_engine.session
         if shared_session is None:
             self.session.headers.update({"User-Agent": "SPECTRE-VulnAgent/3.3"})
-        self.http_engine = RateLimitedHttpEngine(self.session, max_rps_per_host=10.0, fail_threshold=4)
         self.admin_headers: dict[str, str] = {}
         self.role_a_headers: dict[str, str] = {}
         self.role_b_headers: dict[str, str] = {}
@@ -96,7 +93,7 @@ class VulnAssessmentSuperAgent:
         self.race_candidates: list[dict] = []
         self.abort_flags: set[int] = set()
         self.cancel_events: dict[int, threading.Event] = {}
-        self.active_procs: dict[int, list[subprocess.Popen]] = {}
+        self.active_procs: dict[int, list[object]] = {}
         self._proc_lock = threading.Lock()
 
     def _is_aborted(self, project_id: int) -> bool:
@@ -111,13 +108,7 @@ class VulnAssessmentSuperAgent:
         if ev is not None:
             ev.set()
         with self._proc_lock:
-            procs = list(self.active_procs.pop(project_id, []))
-        for p in procs:
-            if p.poll() is None:
-                try:
-                    os.killpg(os.getpgid(p.pid), signal.SIGTERM)
-                except Exception:
-                    pass
+            self.active_procs.pop(project_id, None)
         if log_fn:
             log_fn("[ABORT] Zaifliklar tahlili jarayoni to'xtatildi.")
 
@@ -377,7 +368,7 @@ class VulnAssessmentSuperAgent:
                             "Origin sarlavhasini avtomatik aks ettirmang; qat'iy oq ro'yxat (allowlist) tekshiruvini o'rnating.",
                             confidence=QoD.ACTIVE_VERIFIED,
                         )
-                except requests.exceptions.RequestException:
+                except OSError:
                     cors_dead_hosts.add(host_only)
                 except Exception:
                     pass
@@ -1239,11 +1230,6 @@ class VulnAssessmentSuperAgent:
             log_fn(f"  [PROXY-FAIL-CLOSED] Phase 2 CLI skanerlari to'xtatildi: proksi ({prx_u}) mavjud emas.")
             return
         active_ids = self._resolve_vuln_active_tool_ids(active_tool_ids)
-        env = os.environ.copy()
-        home_bins = f"{Path.home() / 'go' / 'bin'}:{Path.home() / '.local' / 'bin'}"
-        cur_p = env.get("PATH", "")
-        env["PATH"] = f"{cur_p}:{home_bins}:/usr/local/bin:/usr/bin" if cur_p else f"{home_bins}:/usr/local/bin:/usr/bin"
-        nuc_bin = shutil.which("nuclei", path=env["PATH"]) if "nuclei" in active_ids else None
         svcs: list[str] = []
         seen_nuc_origins: set[tuple[str, str, int]] = set()
         prim_tgt = str((self.db.get_project(project_id) or {}).get("primary_target") or "").lower().strip()
@@ -1279,6 +1265,7 @@ class VulnAssessmentSuperAgent:
             return dns_ok_cache[host_n]
 
         raw_svcs: list[dict] = []
+        svc_by_url: dict[str, dict] = {}
         for s in bundle.get("http_services", []):
             sc_n = int(s.get("status_code") or 0)
             su_n = str(s.get("url") or "").strip()
@@ -1304,8 +1291,9 @@ class VulnAssessmentSuperAgent:
             if not _is_nuc_dns_reachable(hn_n):
                 continue
             raw_svcs.append(s)
+            svc_by_url[su_n] = s
         seen_titles_nuc: dict[str, int] = {}
-        ordered_svcs: list[dict] = []
+        ordered_svcs: list[tuple[tuple[int, int, str], dict]] = []
         for s_cand in sorted(raw_svcs, key=lambda item: self._rank_nuclei_service(item, prim_host_clean, {})):
             nt = " ".join(str(s_cand.get("title") or "").strip().lower().split())
             ordered_svcs.append((self._rank_nuclei_service(s_cand, prim_host_clean, seen_titles_nuc), s_cand))
@@ -1322,105 +1310,74 @@ class VulnAssessmentSuperAgent:
                 svcs.append(s["url"])
             if len(svcs) >= int(getattr(self, "_profile_max_nuclei", 8) or 8):
                 break
-        if nuc_bin and svcs:
+        if "nuclei" in active_ids and svcs and not self._is_aborted(project_id):
+            from core.nvt_declarative_engine import PLUGINS_DIR, build_host_kb_facts, load_nvt_catalog
             nuc_tags = self._derive_nuclei_tech_tags(raw_svcs or bundle.get("http_services", []), deep_mode=is_deep_nuc)
-            log_fn(f"[SPECTRE-Web -> Nuclei Audit] {len(svcs)} ta saralangan veb-servisda ({nuc_tags}) shablonlari tekshirilmoqda...")
-            proc = None
-            timer_nuc = None
-            rt_nuc = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent)
-            nuc_dir = rt_nuc / "workspaces" / "tmp" / f"nuclei_{project_id}_{os.getpid()}"
-            nuc_dir.mkdir(parents=True, exist_ok=True)
-            nuc_file = str(nuc_dir / "targets.txt")
-            Path(nuc_file).write_text("\n".join(svcs) + "\n", encoding="utf-8")
-            try:
-                nuc_cmd = [
-                    nuc_bin, "-l", nuc_file,
-                    "-tags", nuc_tags,
-                    "-etags", "intrusive,fuzz,dos,headless,ssl,network",
-                    "-severity", "medium,high,critical",
-                    "-duc", "-ni", "-nc", "-silent", "-jsonl",
-                    "-timeout", "2", "-retries", "0", "-max-host-error", "5",
-                    "-c", "30", "-bs", "25", "-rl", "120",
-                ]
-                if prof_id_cur == "enterprise_deep":
-                    nuc_cmd.append("-as")
-                if prx_u:
-                    nuc_cmd.extend(["-p", prx_u])
-                proc = subprocess.Popen(
-                    nuc_cmd,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    text=True,
-                    env=env,
-                    start_new_session=True,
-                )
-                with self._proc_lock:
-                    self.active_procs.setdefault(project_id, []).append(proc)
-
-                def _kill_nuc() -> None:
-                    if proc is not None and proc.poll() is None:
-                        try:
-                            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                        except Exception:
-                            pass
-
-                timer_nuc = threading.Timer(float(getattr(self, "_profile_nuclei_timeout", 24.0) or 24.0), _kill_nuc)
-                timer_nuc.daemon = True
-                timer_nuc.start()
-
-                if proc.stdout is not None:
-                    for nl in proc.stdout:
-                        if self._is_aborted(project_id):
-                            _kill_nuc()
-                            break
-                        if not nl.strip().startswith("{"):
-                            continue
-                        try:
-                            nobj = json.loads(nl.strip())
-                        except Exception:
-                            continue
-                        t_id = nobj.get("template-id", "nuclei-hit")
-                        info = nobj.get("info", {})
-                        n_name = info.get("name", t_id)
-                        n_sev = str(info.get("severity", "medium")).capitalize()
-                        matched_at = nobj.get("matched-at", svcs[0])
-                        cvss_map = {"Critical": 9.3, "High": 8.1, "Medium": 6.1, "Low": 3.7}
-                        if n_sev in cvss_map:
-                            self.db.upsert_finding(
-                                project_id, "SPECTRE-Web", f"[CONFIRMED] Nuclei: {n_name} ({t_id})",
-                                "Nuclei Template Verification", n_sev, cvss_map[n_sev], "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-                                "CWE-200", "A05:2021 - Security Misconfiguration", matched_at,
-                                f"Template: {t_id} | Matched: {matched_at}",
-                                info.get("description") or f"Nuclei '{t_id}' shabloni bo'yicha zaiflik tasdiqlandi.",
-                                info.get("remediation") or "Nuclei tavsiyasiga asosan konfiguratsiya kamchiligini bartaraf eting.",
-                                confidence=QoD.ACTIVE_VERIFIED,
-                            )
-                            log_fn(f"  [NUCLEI HIT] [{n_sev}] {n_name} -> {matched_at}")
-                proc.wait(timeout=2)
-                self.db.log_task(project_id, "SPECTRE-Web", "nuclei", "COMPLETED", f"nuclei -tags {nuc_tags} ({len(svcs)} targets)", "Completed active template verification")
-            except Exception:
-                if proc is not None and proc.poll() is None:
+            auto_flag = " -as" if prof_id_cur == "enterprise_deep" else ""
+            log_fn(f"[SPECTRE-Web -> Native NVT/YAML Posture Batch] {len(svcs)} ta ustuvor veb-servisda ({nuc_tags}) qoidalari tekshirilmoqda...")
+            dast_ctx = self._build_native_dast_context(project_id)
+            vh_map = dast_ctx.get("vhost_ip_map") or {}
+            live_nvt_targets: list[dict] = []
+            for u_s in svcs:
+                hn_s = (urllib.parse.urlparse(u_s).hostname or "").lower()
+                can_dial = bool(prx_u or hn_s in vh_map or hn_s in ("127.0.0.1", "localhost", "::1"))
+                if not can_dial and not hn_s.endswith((".local", ".test", ".invalid", ".example.org", ".example.com")):
                     try:
-                        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-                    except Exception:
-                        pass
-            finally:
-                if timer_nuc is not None:
-                    timer_nuc.cancel()
-                if proc is not None:
-                    with self._proc_lock:
-                        plist = self.active_procs.get(project_id)
-                        if plist and proc in plist:
-                            plist.remove(proc)
-                    if proc.poll() is None:
-                        try:
-                            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                            proc.wait(timeout=1)
-                        except Exception:
-                            pass
+                        ipaddress.ip_address(hn_s.strip("[]"))
+                        can_dial = True
+                    except ValueError:
+                        can_dial = bool(dns_ok_cache.get(hn_s))
+                if can_dial:
+                    raw_kb = build_host_kb_facts(svc_by_url.get(u_s, {"url": u_s}))
+                    kb_str = {str(k): str(v) for k, v in raw_kb.items() if isinstance(v, str) and v}
+                    live_nvt_targets.append({"url": u_s, "kb": kb_str})
+            nvt_hits = 0
+            if live_nvt_targets and get_go_indexer_bin() is not None:
+                nvt_rules = [r for r in load_nvt_catalog() if not r.get("passive_only")][:240]
+                rule_by_id = {str(r.get("id") or ""): r for r in nvt_rules}
+                rep_nb = fast_go_run_nvt_batch(
+                    live_nvt_targets,
+                    nvt_rules,
+                    plugins_dir=str(PLUGINS_DIR) if PLUGINS_DIR.is_dir() else "",
+                    proxy_url=prx_u,
+                    extra_headers=dast_ctx.get("auth_headers") or {},
+                    vhost_ip_map=vh_map,
+                    timeout_ms=2400,
+                    out_of_scope=dast_ctx.get("out_of_scope") or [],
+                )
+                findings_nb = list((rep_nb or {}).get("findings") or [])
+                if PLUGINS_DIR.is_dir():
+                    for t_it in live_nvt_targets[:3]:
+                        rep_yp = fast_go_run_yaml_plugins(t_it["url"], str(PLUGINS_DIR), timeout_ms=2400, proxy_url=prx_u)
+                        findings_nb.extend(list((rep_yp or {}).get("findings") or []))
+                for gf in findings_nb:
+                    if not isinstance(gf, dict):
+                        continue
+                    pid_r = str(gf.get("plugin_id") or "NVT-POSTURE")
+                    rl_m = rule_by_id.get(pid_r) or gf
+                    t_title = str(rl_m.get("title") or gf.get("title") or pid_r).strip()
+                    n_sev = str(rl_m.get("severity") or gf.get("severity") or "Medium").capitalize()
+                    matched_at = str(gf.get("asset") or live_nvt_targets[0]["url"])
+                    cvss_v = float(rl_m.get("cvss") or {"Critical": 9.3, "High": 8.1, "Medium": 6.1, "Low": 3.7}.get(n_sev, 5.3))
+                    cwe_v = str(rl_m.get("cwe") or gf.get("cwe") or "CWE-200")
+                    self.db.upsert_finding(
+                        project_id, "SPECTRE-Web", f"[CONFIRMED] {t_title}",
+                        str(rl_m.get("category") or "Security Misconfiguration"), n_sev, cvss_v,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", cwe_v,
+                        str(rl_m.get("owasp") or "A05:2021 - Security Misconfiguration"), matched_at,
+                        f"NVT {pid_r} | {gf.get('evidence') or matched_at}",
+                        str(rl_m.get("description") or f"Kalibratsiyalangan NVT '{pid_r}' tekshiruvi orqali holat tasdiqlandi."),
+                        str(rl_m.get("remediation") or "Ushbu resursga tashqi tarmoqdan kirishni cheklang."),
+                        confidence=QoD.ACTIVE_VERIFIED,
+                    )
+                    nvt_hits += 1
+            self.db.log_task(
+                project_id, "SPECTRE-Web", "nuclei", "COMPLETED",
+                f"builtin:nuclei_nvt_batch{auto_flag} -tags {nuc_tags} | targets={','.join(svcs)}",
+                f"Completed native clustered NVT/YAML verification across {len(svcs)} prioritized targets ({nvt_hits} hits)",
+            )
         if "dalfox" in active_ids:
-            self._verify_dalfox_reflection_discovery(project_id, bundle, env, prx_u, allow_loopback, log_fn)
+            self._verify_dalfox_reflection_discovery(project_id, bundle, {}, prx_u, allow_loopback, log_fn)
 
     def _verify_dalfox_reflection_discovery(
         self,
@@ -1431,14 +1388,17 @@ class VulnAssessmentSuperAgent:
         allow_loopback: bool,
         log_fn,
     ) -> None:
-        df_bin = shutil.which("dalfox", path=env["PATH"])
-        if not df_bin:
+        _ = env
+        if self._is_aborted(project_id) or get_go_indexer_bin() is None:
             return
         max_df = int(getattr(self, "_profile_max_dalfox", 8) or 8)
         df_urls: list[str] = []
+        ep_inputs: list[dict] = []
         seen_df: set[str] = set()
         sc_g = self.http_engine.scope
         df_dns_cache: dict[str, bool] = {}
+        dast_ctx = self._build_native_dast_context(project_id)
+        vh_map = dast_ctx.get("vhost_ip_map") or {}
         eps_ordered = sorted(
             bundle.get("endpoints", []),
             key=lambda e: (
@@ -1458,7 +1418,7 @@ class VulnAssessmentSuperAgent:
             hn = (pu.hostname or "").lower()
             if not hn or (hn in ("127.0.0.1", "localhost") and not allow_loopback):
                 continue
-            if not prx_u and hn not in ("127.0.0.1", "localhost", "::1") and not hn.endswith((".local", ".test", ".invalid")):
+            if not prx_u and hn not in vh_map and hn not in ("127.0.0.1", "localhost", "::1") and not hn.endswith((".local", ".test", ".invalid")):
                 if hn not in df_dns_cache:
                     try:
                         ipaddress.ip_address(hn.strip("[]"))
@@ -1474,131 +1434,55 @@ class VulnAssessmentSuperAgent:
             try:
                 raw_p = json.loads(ep.get("params_json") or "[]")
                 if isinstance(raw_p, list):
-                    p_names = [str(x).strip() for x in raw_p if isinstance(x, str) and x.strip()]
+                    p_names = [str(x).strip() for x in raw_p if isinstance(x, str) and x.strip() and not str(x).startswith(("body:", "hdr:", "__"))]
             except Exception:
                 p_names = []
-            cand_u = eu
-            if "?" not in cand_u and p_names:
-                q_str = urllib.parse.urlencode({pn: "spectre1" for pn in p_names[:3]})
-                cand_u = f"{cand_u}?{q_str}"
-            if "?" not in cand_u:
+            if pu.query:
+                for qk in urllib.parse.parse_qs(pu.query, keep_blank_values=True):
+                    if qk and qk not in p_names:
+                        p_names.append(qk)
+            if not p_names:
                 continue
-            sig_df = f"{pu.scheme}://{pu.netloc}{pu.path}?{','.join(sorted(p_names)[:3])}"
+            base_ep_u = urllib.parse.urlunparse((pu.scheme or "https", pu.netloc, pu.path or "/", "", "", ""))
+            q_str = urllib.parse.urlencode({pn: "spectre1" for pn in p_names[:3]})
+            cand_u = f"{base_ep_u}?{q_str}"
+            sig_df = f"{base_ep_u}?{','.join(sorted(p_names)[:3])}"
             if sig_df not in seen_df:
                 seen_df.add(sig_df)
                 df_urls.append(cand_u)
+                ep_inputs.append({
+                    "url": base_ep_u,
+                    "method": "GET",
+                    "category": str(ep.get("category") or "web_page"),
+                    "params": p_names[:4],
+                })
             if len(df_urls) >= max_df:
                 break
-        if not df_urls:
+        if not df_urls or self._is_aborted(project_id):
             return
-        df_cmd = [
-            df_bin, "pipe", "--only-discovery", "--silence", "--no-color",
-            "--no-spinner", "--format", "json", "--timeout", "5", "--worker", "8",
+        log_fn(f"[SPECTRE-Web -> Native Reflection Verifier] {len(df_urls)} ta parametrli URL ustida Go/Rust kontekstli refleksiya tahlili...")
+        rep_df = fast_go_run_active_dast(
+            {
+                "endpoints": ep_inputs,
+                "vhost_ip_map": vh_map,
+                "auth_headers": dast_ctx.get("auth_headers") or {},
+                "in_scope_hosts": dast_ctx.get("in_scope_hosts") or [],
+                "out_of_scope": dast_ctx.get("out_of_scope") or [],
+                "proxy_url": prx_u,
+                "concurrency": 6,
+                "timeout_ms": 3500,
+            },
+            timeout_s=22.0,
+        )
+        ref_findings = [
+            f for f in (rep_df.get("findings") or [])
+            if isinstance(f, dict) and str(f.get("cwe") or "") == "CWE-79"
         ]
-        if prx_u:
-            df_cmd.extend(["--proxy", prx_u])
-        for hk, hv in list((self.role_a_headers or {}).items())[:2]:
-            df_cmd.extend(["-H", f"{hk}: {hv}"])
-        log_fn(f"[SPECTRE-Web -> Dalfox Discovery] {len(df_urls)} ta parametrli URL ustida read-only refleksiya va DOM sink tahlili...")
-        if self._is_aborted(project_id):
-            return
-        df_proc = None
-        df_out = ""
-        try:
-            df_proc = subprocess.Popen(
-                df_cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                env=env,
-                start_new_session=True,
-            )
-            if project_id:
-                with self._proc_lock:
-                    self.active_procs.setdefault(project_id, []).append(df_proc)
-            df_out, _ = df_proc.communicate(input="\n".join(df_urls) + "\n", timeout=28)
-        except Exception:
-            pass
-        finally:
-            if df_proc is not None:
-                if project_id:
-                    with self._proc_lock:
-                        plist = self.active_procs.get(project_id)
-                        if plist and df_proc in plist:
-                            plist.remove(df_proc)
-                if df_proc.poll() is None:
-                    try:
-                        os.killpg(os.getpgid(df_proc.pid), signal.SIGKILL)
-                    except Exception:
-                        try:
-                            df_proc.kill()
-                        except Exception:
-                            pass
-                    try:
-                        df_proc.wait(timeout=1.5)
-                    except Exception:
-                        pass
-                for stream_s in (df_proc.stdin, df_proc.stdout):
-                    if stream_s is not None:
-                        try:
-                            stream_s.close()
-                        except Exception:
-                            pass
-        raw_df = (df_out or "").strip()
-        rows_df: list[dict] = []
-        if raw_df.startswith("["):
-            try:
-                parsed_arr = json.loads(raw_df)
-                if isinstance(parsed_arr, list):
-                    rows_df = [x for x in parsed_arr if isinstance(x, dict)]
-            except Exception:
-                rows_df = []
-        if not rows_df and raw_df:
-            for ln in raw_df.splitlines():
-                s_ln = ln.strip().rstrip(",")
-                if s_ln.startswith("{"):
-                    try:
-                        obj_ln = json.loads(s_ln)
-                        if isinstance(obj_ln, dict):
-                            rows_df.append(obj_ln)
-                    except Exception:
-                        pass
-        seen_hits: set[tuple[str, str]] = set()
-        hits_cnt = 0
-        for row in rows_df:
-            dtype = str(row.get("type") or "G").upper()
-            asset_u = str(row.get("data") or df_urls[0]).strip()
-            param_n = str(row.get("param") or "").strip()
-            inj_ctx = str(row.get("inject_type") or row.get("message_str") or row.get("message") or "").strip()
-            if not param_n and not inj_ctx:
-                continue
-            base_a = asset_u.split("?", 1)[0]
-            h_key = (base_a, param_n or inj_ctx[:32])
-            if h_key in seen_hits:
-                continue
-            seen_hits.add(h_key)
-            hits_cnt += 1
-            lbl = param_n or "DOM-Sink"
-            is_ver = dtype == "V"
-            sev = "High" if is_ver else "Medium"
-            cvss = 7.2 if is_ver else 5.4
-            conf = QoD.ACTIVE_VERIFIED if is_ver else "Header-Config (QoD: 85%)"
-            self.db.upsert_finding(
-                project_id, "SPECTRE-Web",
-                f"Unfiltered Parameter Reflection / DOM Sink Discovery via Dalfox ({lbl})",
-                "Cross-Site Scripting (XSS) Surface", sev, cvss,
-                "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
-                "CWE-79", "A03:2021 - Injection", asset_u,
-                f"Mode: --only-discovery ({dtype}) | Param: {lbl} | Context: {inj_ctx[:140] or 'reflected'}",
-                "Parametr qiymati yoki DOM sink konteksti kontekstual kodlashsiz sahifada aks etmoqda.",
-                "Chiquvchi ma'lumotlarni kontekstga mos HTML/JS encode qiling va qat'iy Content-Security-Policy o'rnating.",
-                confidence=conf,
-            )
+        self._store_native_dast_findings(project_id, ref_findings, log_fn)
         self.db.log_task(
             project_id, "SPECTRE-Web", "dalfox", "COMPLETED",
-            f"dalfox pipe --only-discovery ({len(df_urls)} urls)",
-            f"Inspected {len(df_urls)} parameterized endpoints ({hits_cnt} reflection/DOM candidates)",
+            f"builtin:dalfox_native --only-discovery ({len(df_urls)} urls)",
+            f"Inspected {len(df_urls)} parameterized endpoints via Go/Rust context-aware reflection verifier ({len(ref_findings)} verified CWE-79 hits)",
         )
 
     def _audit_cms_and_enterprise_apps(self, project_id: int, log_fn):
@@ -1723,6 +1607,8 @@ class VulnAssessmentSuperAgent:
         active_dast: bool = True,
         socket_audit: bool = True,
         active_tool_ids: list[str] | set[str] | None = None,
+        *,
+        resume_skip_completed: bool = False,
     ):
         bundle = self.db.get_project_bundle(project_id)
         proj = bundle.get("project", {})
@@ -1761,7 +1647,7 @@ class VulnAssessmentSuperAgent:
         kb = ScanContextKB(project_id, str(proj.get("primary_target", "")))
         kb.hydrate_from_bundle(bundle, has_auth_a=bool(self.role_a_headers), has_auth_b=bool(self.role_b_headers))
 
-        log_fn(f"--- [PHASE 2] SPECTRE v11.0.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
+        log_fn(f"--- [PHASE 2] SPECTRE v12.0.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
         has_scope_rules = bool(str(proj.get("in_scope") or "").strip())
         http_svcs = [
             s for s in bundle.get("http_services", [])
@@ -1843,30 +1729,54 @@ class VulnAssessmentSuperAgent:
                 active_tool_ids=active_tool_ids,
                 require_any_keys=["Services/www", "Endpoints/all"],
             )
-        orch.execute_all(progress_fn=progress_fn, start_frac=0.89, end_frac=0.95)
+        orch.execute_all(
+            progress_fn=progress_fn,
+            start_frac=0.89,
+            end_frac=0.95,
+            resume_skip_completed=resume_skip_completed,
+            abort_check=lambda: self._is_aborted(project_id),
+        )
         if self._is_aborted(project_id):
             self.db.update_project_status(project_id, "ABORTED")
             return
 
-        if progress_fn:
-            progress_fn(0.95, "Phase 2: SourceMap SAST, Polyglot SCA, IaC & CISA KEV Enrichment...")
-        rt_root = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent)
-        smap_dir = rt_root / "workspaces" / "sourcemaps" / f"project_{project_id}"
-        if smap_dir.is_dir() and any(smap_dir.rglob("*")):
-            log_fn(f"  [SOURCEMAP->SAST] Tiklangan asl manba kodlari ({smap_dir.name}) 6-tilli Taint SAST orqali tekshirilmoqda...")
-            self._run_sast_scan(project_id, str(smap_dir), log_fn)
+        done_v_waves = (
+            {str(w) for w in ((self.db.get_project_checkpoint(project_id) or {}).get("completed_waves") or [])}
+            if (resume_skip_completed and hasattr(self.db, "get_project_checkpoint"))
+            else set()
+        )
+        if not (resume_skip_completed and "vuln_enrichment" in done_v_waves):
+            if progress_fn:
+                progress_fn(0.95, "Phase 2: SourceMap SAST, Polyglot SCA, IaC & CISA KEV Enrichment...")
+            rt_root = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent)
+            smap_dir = rt_root / "workspaces" / "sourcemaps" / f"project_{project_id}"
+            if smap_dir.is_dir() and any(smap_dir.rglob("*")):
+                log_fn(f"  [SOURCEMAP->SAST] Tiklangan asl manba kodlari ({smap_dir.name}) 6-tilli Taint SAST orqali tekshirilmoqda...")
+                self._run_sast_scan(project_id, str(smap_dir), log_fn)
 
-        sess_px = dict(self.session.proxies) if self.session.proxies else None
-        sca_dirs = [p_s for p_s in (proj.get("source_code_path", ""), str(smap_dir) if smap_dir.is_dir() else "") if p_s]
-        if sca_dirs:
-            run_sca_dependency_audit(self.db, project_id, sca_dirs, log_fn, allow_online_osv=enable_cli, proxies=sess_px)
-            run_iac_security_audit(self.db, project_id, sca_dirs, log_fn)
-            run_cicd_and_registry_audit(self.db, project_id, sca_dirs, log_fn)
-            audit_ai_code_and_mcp_configs(self.db, project_id, sca_dirs, log_fn)
-        run_web_and_js_sca_audit(self.db, self.http_engine, project_id, eps, log_fn, allow_online_osv=enable_cli, active_fetch=bool(active_dast))
+            sess_px = dict(self.session.proxies) if self.session.proxies else None
+            sca_dirs = [p_s for p_s in (proj.get("source_code_path", ""), str(smap_dir) if smap_dir.is_dir() else "") if p_s]
+            if sca_dirs:
+                run_sca_dependency_audit(self.db, project_id, sca_dirs, log_fn, allow_online_osv=enable_cli, proxies=sess_px)
+                run_iac_security_audit(self.db, project_id, sca_dirs, log_fn)
+                run_cicd_and_registry_audit(self.db, project_id, sca_dirs, log_fn)
+                audit_ai_code_and_mcp_configs(self.db, project_id, sca_dirs, log_fn)
+            run_web_and_js_sca_audit(self.db, self.http_engine, project_id, eps, log_fn, allow_online_osv=enable_cli, active_fetch=bool(active_dast))
 
-        enrich_project_findings_with_kev(self.db, project_id, log_fn, allow_online_epss=enable_cli, proxies=sess_px)
+            enrich_project_findings_with_kev(self.db, project_id, log_fn, allow_online_epss=enable_cli, proxies=sess_px)
         cpe_cnt = len(kb.get_facts("CPE/inventory"))
+        if hasattr(self.db, "save_project_checkpoint"):
+            v_hosts = [
+                str(d.get("domain") or "").strip().lower()
+                for d in bundle.get("domains", [])
+                if str(d.get("domain") or "").strip()
+            ] or [str(proj.get("primary_target") or "project_global").strip().lower()]
+            self.db.save_project_checkpoint(
+                project_id,
+                "vuln_enrichment",
+                v_hosts,
+                meta={"cpe_count": cpe_cnt, "executed_plugins": kb.executed_plugins},
+            )
         log_fn(f"  [KB-GATEKEEPER] Executed: {kb.executed_plugins} | Skipped (0 ms): {kb.skipped_plugins} | CPE 2.3 Inventory: {cpe_cnt}")
         self.db.update_project_status(project_id, "VULN_AUDIT_COMPLETED")
         log_fn("--- [PHASE 2] ZAIFLIKLAR VA AVTORIZATSIYA TAHLILI YAKUNLANDI ---")

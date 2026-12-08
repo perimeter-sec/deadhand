@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: MIT
+id: YAML-NVT-018
+title: Unauthenticated MinIO Object Storage Cluster Telemetry Verified via Stateful
+  Liveness & Metrics Probe
+category: Cloud Storage Exposure
+severity: High
+cvss: 7.5
+cwe: CWE-200
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: true
+mandatory_keys:
+- tech/stack=(?:minio|s3)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /minio/health/live
+  status_any:
+  - 200
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+  extractors:
+  - name: minio_srv
+    type: header
+    pattern: Server
+    internal: true
+- method: GET
+  path: /minio/v2/metrics/cluster
+  status_any:
+  - 200
+  min_bytes: 32
+  match_all:
+  - minio_cluster_capacity_raw_total_bytes
+  - minio_software_version_info
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+remediation: Set MINIO_PROMETHEUS_AUTH_TYPE=jwt on all MinIO nodes and block public
+  access to /minio/v2/metrics/*.

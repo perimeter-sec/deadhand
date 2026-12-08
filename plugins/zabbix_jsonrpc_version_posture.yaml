@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: MIT
+id: YAML-NVT-030
+title: Outdated Zabbix Monitoring Server Verified via Stateful Session & JSON-RPC
+  apiinfo.version SemVer Probe (CVE-2024-22120)
+category: Observability & SIEM Exposure
+severity: Critical
+cvss: 9.1
+cwe: CWE-89
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: true
+mandatory_keys:
+- tech/stack=(?:zabbix|php)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /index.php
+  status_any:
+  - 200
+  match_any:
+  - Zabbix
+  - zbx_session
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+- method: POST
+  path: /api_jsonrpc.php
+  headers:
+    Content-Type: application/json
+  body: '{"jsonrpc":"2.0","method":"apiinfo.version","params":[],"id":1}'
+  status_any:
+  - 200
+  content_type_any:
+  - application/json
+  match_all:
+  - '"jsonrpc"'
+  - '"result"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+  extractors:
+  - name: app_version
+    type: regex
+    part: body
+    pattern: '"result"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+)"'
+    group: 1
+  version_constraints:
+  - variable: app_version
+    min_inc: 6.0.0
+    max_excl: 6.0.31
+remediation: Upgrade Zabbix Server & Web Frontend to >= 6.0.31 LTS (or >= 6.4.16)
+  and restrict external access to /api_jsonrpc.php.

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -140,10 +141,7 @@ func probeBrokersAndRpcGo(host string, disp string, port int, cp int, tms int) *
 	case 4222:
 		return verifyNatsSocketGo(host, disp, port, cp, tms, false)
 	case 5672:
-		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{[]byte("AMQP\x00\x00\x09\x01")}, tms, false, false)
-		if err == nil && len(raw) > 12 && raw[0] == 0x01 {
-			return &SocketProbeResult{Host: disp, Port: port, Service: "amqp", Version: "AMQP 0-9-1 Broker", Banner: "AMQP Connection.Start"}
-		}
+		return verifyAmqpSocketGo(host, disp, port, cp, tms, false)
 	case 9092:
 		kb := []byte{0x00, 0x00, 0x00, 0x10, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0x1e, 0x3e, 0x00, 0x02, 's', 'p', 0x00, 0x00, 0x00, 0x00}
 		binary.BigEndian.PutUint32(kb[0:4], uint32(len(kb)-4))
@@ -440,6 +438,13 @@ func ProbePortsConcurrentGo(host string, dispHost string, specs []SocketProbeSpe
 			if deadAbort {
 				return
 			}
+			relHeavy, _, pErr := GlobalEngineDaemonStateGo.Congestion.AcquirePortPermit(
+				context.Background(), dispHost, s.LogicalPort,
+			)
+			if pErr != nil {
+				return
+			}
+			defer relHeavy()
 			if isNonSimultPortGo(s.LogicalPort) {
 				nonSimultMu.Lock()
 			}
@@ -451,6 +456,9 @@ func ProbePortsConcurrentGo(host string, dispHost string, specs []SocketProbeSpe
 			}
 			hostAlive := r != nil || elapsed < float64(effTms)*0.85
 			rtt.record(elapsed, hostAlive)
+			if hostAlive && elapsed > 0 {
+				GlobalEngineDaemonStateGo.Congestion.RecordRtt(dispHost, elapsed, 0)
+			}
 			if r != nil {
 				mu.Lock()
 				rawOut = append(rawOut, *r)

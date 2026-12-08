@@ -1,4 +1,5 @@
-// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v11.0.0, ABI=1000)
+// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v12.0.0, ABI=1000)
+// SPDX-License-Identifier: MIT
 // Build: go build -ldflags="-s -w" -o core/native/spectre-intel-indexer *.go
 package main
 
@@ -165,6 +166,8 @@ func main() {
 	bolaLive := flag.String("verify-bola-live", "", "JSON input path (or '-') for live Role-A vs Role-B vs Anon BOLA replay")
 	cloudPosture := flag.String("audit-cloud-posture", "", "JSON input path for Cloud IAM/Storage/IMDS posture auditor")
 	httpFraming := flag.String("audit-http-framing", "", "JSON input path for RFC 9112 HTTP/1.1 framing auditor")
+	auditTlsPosture := flag.String("audit-tls-posture", "", "JSON input path (or '-') for Pure-Go TLS 1.0-1.3 cipher, ALPN & X.509 chain auditor")
+	auditK8sLive := flag.String("audit-k8s-live", "", "JSON input path (or '-') for Read-Only Live Kubernetes API posture verifier")
 	reconDns := flag.String("recon-dns", "", "JSON input path for Standalone Go DNS/Wildcard/AXFR/TLS/CDN/VHost Recon Engine")
 	probeHttpBatch := flag.String("probe-http-batch", "", "JSON input path (or '-') for Go Stage 3 HTTP/2 batch prober")
 	fetchJsBatch := flag.String("fetch-js-batch", "", "JSON input path (or '-') for Go Stage 6 concurrent JS bundle fetcher")
@@ -174,8 +177,23 @@ func main() {
 	liveProxy := flag.String("live-proxy", "", "Start loopback HTTP/HTTPS intercepting proxy on 127.0.0.1:PORT")
 	proxyMitm := flag.Bool("proxy-mitm", false, "Enable local ECDSA P-256 CA TLS inspection on -live-proxy")
 	proxyCaDir := flag.String("proxy-ca-dir", "", "Directory to store spectre_proxy_ca.crt / .key")
+	engineDaemon := flag.String("engine-daemon", "", "Start persistent AF_UNIX SO_PEERCRED engine daemon (@abstract or 0600 path)")
+	daemonTokenEnv := flag.String("daemon-token-env", "SPECTRE_DAEMON_TOKEN", "Environment variable holding per-session daemon auth token")
 	flag.Parse()
 	setSocketProxyUrlGo(*socketProxyFlag)
+
+	if *engineDaemon != "" {
+		tokVar := strings.TrimSpace(*daemonTokenEnv)
+		expectedTok := ""
+		if tokVar != "" {
+			expectedTok = os.Getenv(tokVar)
+		}
+		if err := RunEngineDaemonGo(*engineDaemon, expectedTok); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			os.Exit(1)
+		}
+		return
+	}
 
 	if *liveProxy != "" {
 		if err := RunLiveHttpProxyGo(*liveProxy, *proxyMitm, *proxyCaDir, getSocketProxyUrlGo()); err != nil {
@@ -256,7 +274,7 @@ func main() {
 	}
 
 	if *showVer {
-		fmt.Printf("SPECTRE-Go-Security-Engine v11.0.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
+		fmt.Printf("SPECTRE-Go-Security-Engine v12.0.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
 			len(CompiledPslTable), len(CompiledOuiTable), len(CompiledScaTable),
 			len(CompiledCleanroomAdvisories), len(SupportedSocketPorts))
 		return
@@ -299,6 +317,24 @@ func main() {
 	}
 	if *httpFraming != "" {
 		res, err := RunHttpFramingAuditFromFileGo(*httpFraming)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+	if *auditTlsPosture != "" {
+		res, err := RunTlsPostureBatchFromFileGo(*auditTlsPosture)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+	if *auditK8sLive != "" {
+		res, err := RunK8sLiveFromFileGo(*auditK8sLive)
 		if err != nil {
 			os.Exit(1)
 		}

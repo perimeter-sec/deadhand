@@ -103,16 +103,17 @@ type SocketProbeResult struct {
 }
 
 var SupportedSocketPorts = []int{
-	21, 22, 25, 88, 110, 135, 139, 143, 389, 445, 502, 587, 636, 873, 1022,
-	1080, 1099, 1433, 1521, 1883, 2049, 2181, 2375, 2376, 2379, 3268, 3269,
-	3306, 3389, 4222, 5000, 5005, 5060, 5432, 5672, 5900, 5984, 5985, 5986,
-	6379, 6380, 6443, 7001, 7687, 8081, 8086, 8123, 8200, 8500, 8883, 9000,
-	9042, 9092, 9100, 9200, 10050, 10250, 11211, 15672, 19530, 27017, 50051,
-	50070, 61616,
+	21, 22, 25, 88, 110, 135, 139, 143, 389, 445, 465, 502, 587, 636, 873,
+	990, 993, 995, 1022, 1080, 1099, 1433, 1521, 1883, 2049, 2181, 2375, 2376,
+	2379, 2380, 3268, 3269, 3306, 3389, 4222, 4369, 5000, 5005, 5060, 5432,
+	5671, 5672, 5900, 5984, 5985, 5986, 6333, 6379, 6380, 6443, 7001, 7233,
+	7687, 8000, 8001, 8081, 8086, 8123, 8200, 8500, 8883, 9000, 9042, 9090,
+	9092, 9093, 9100, 9200, 9443, 9999, 10050, 10250, 10255, 11211, 11434,
+	15671, 15672, 19530, 26257, 27017, 50051, 50070, 61616,
 }
 
 var SupportedUdpPorts = []int{
-	53, 123, 161, 623, 1900, 11211,
+	53, 69, 123, 161, 500, 623, 1900, 5683, 11211,
 }
 
 func stripBracketsAndZoneGo(raw string) string {
@@ -519,63 +520,7 @@ func httpSocketProbeSniGo(scheme string, host string, dispHost string, port int,
 }
 
 func parseSSHKexInitGo(raw []byte) []string {
-	if len(raw) < 28 {
-		return nil
-	}
-	idx := 0
-	if bytes.HasPrefix(raw, []byte("SSH-")) {
-		nl := bytes.IndexByte(raw, '\n')
-		if nl < 0 {
-			return nil
-		}
-		idx = nl + 1
-	}
-	weakSet := map[string]bool{
-		"diffie-hellman-group1-sha1":          true,
-		"diffie-hellman-group14-sha1":         true,
-		"diffie-hellman-group-exchange-sha1":  true,
-		"ssh-dss":                             true,
-		"3des-cbc":                            true,
-		"aes128-cbc":                          true,
-		"aes192-cbc":                          true,
-		"aes256-cbc":                          true,
-		"arcfour":                             true,
-		"arcfour128":                          true,
-		"arcfour256":                          true,
-		"blowfish-cbc":                        true,
-		"hmac-md5":                            true,
-		"hmac-md5-96":                         true,
-		"hmac-sha1-96":                        true,
-	}
-	var found []string
-	seen := map[string]bool{}
-	for idx+22 <= len(raw) {
-		pktLen := int(binary.BigEndian.Uint32(raw[idx : idx+4]))
-		padLen := int(raw[idx+4])
-		if pktLen >= 16 && pktLen <= 32768 && idx+4+pktLen <= len(raw) && 4+pktLen-padLen > 5 {
-			payload := raw[idx+5 : idx+4+pktLen-padLen]
-			if len(payload) > 17 && payload[0] == 20 {
-				pos := 17
-				for field := 0; field < 6 && pos+4 <= len(payload); field++ {
-					slen := int(binary.BigEndian.Uint32(payload[pos : pos+4]))
-					pos += 4
-					if slen < 0 || pos+slen > len(payload) {
-						break
-					}
-					for _, alg := range strings.Split(string(payload[pos:pos+slen]), ",") {
-						a := strings.TrimSpace(alg)
-						if weakSet[a] && !seen[a] {
-							seen[a] = true
-							found = append(found, a)
-						}
-					}
-					pos += slen
-				}
-				return found
-			}
-		}
-		idx++
-	}
+	_, found, _ := parseSSHKexInitDetailGo(raw)
 	return found
 }
 
@@ -669,12 +614,15 @@ func verifySshSocketGo(host string, disp string, port int, cp int, tms int) *Soc
 	if n, _ := conn.Read(tmp); n > 0 {
 		buf.Write(tmp[:n])
 	}
-	_, _ = conn.Write([]byte("SSH-2.0-SPECTRE_Audit_9.5\r\n"))
+	_, _ = conn.Write([]byte("SSH-2.0-SPECTRE_Audit_12.0\r\n"))
 	for i := 0; i < 3; i++ {
+		if parsedOk, _, _ := parseSSHKexInitDetailGo(buf.Bytes()); parsedOk {
+			break
+		}
 		n, rerr := conn.Read(tmp)
 		if n > 0 {
 			buf.Write(tmp[:n])
-			if buf.Len() >= 512 && len(parseSSHKexInitGo(buf.Bytes())) > 0 {
+			if parsedOk, _, _ := parseSSHKexInitDetailGo(buf.Bytes()); parsedOk {
 				break
 			}
 		}
@@ -687,13 +635,19 @@ func verifySshSocketGo(host string, disp string, port int, cp int, tms int) *Soc
 		return nil
 	}
 	bn := truncStrGo(strings.Split(buf.String(), "\n")[0], 90)
-	if weak := parseSSHKexInitGo(buf.Bytes()); len(weak) > 0 {
-		return makeFindingGo(disp, port, "ssh", bn, bn,
-			fmt.Sprintf("[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm (%s)", ap),
-			"Cryptographic Failure", "Medium", 5.9, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
+	if _, weak, strictRisk := parseSSHKexInitDetailGo(buf.Bytes()); len(weak) > 0 {
+		title := fmt.Sprintf("[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm (%s)", ap)
+		desc := "SSH serveri RFC 4253 KEXINIT almashinuvida eskirgan SHA-1/CBC/RC4/MD5 algoritmlarini taklif qilmoqda."
+		rem := "sshd_config ichida faqat Curve25519/ECDH KEX va ChaCha20-Poly1305 / AES-GCM shifrlarini qoldiring."
+		if strictRisk {
+			title = fmt.Sprintf("[CONFIRMED] Weak / Legacy SSH Cryptographic Posture or Missing Strict-KEX CVE-2023-48795 (%s)", ap)
+			desc = "SSH serveri ChaCha20-Poly1305 yoki CBC+ETM shifrlarini `kex-strict-s-v00@openssh.com` himoyasisiz (CVE-2023-48795 prefix-truncation holati) yoki zaif KEX/MAC bilan taklif qilmoqda."
+			rem = "OpenSSH 9.6+ (`kex-strict-s-v00@openssh.com`) versiyasiga yangilang yoki `sshd_config` da `chacha20-poly1305@openssh.com` va `*-cbc` shifrlarini o'chiring."
+		}
+		return makeFindingGo(disp, port, "ssh", bn, bn, title,
+			"Cryptographic Failure", "Medium", 5.9, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:L/A:N",
 			"CWE-327", "A02:2021 - Cryptographic Failures", ap, "Weak KEXINIT: "+strings.Join(weak, ", "),
-			"SSH serveri RFC 4253 KEXINIT almashinuvida eskirgan SHA-1/CBC/RC4/MD5 algoritmlarini taklif qilmoqda.",
-			"sshd_config ichida faqat Curve25519/ECDH KEX va ChaCha20-Poly1305 / AES-GCM shifrlarini qoldiring.", 95)
+			desc, rem, 95)
 	}
 	return &SocketProbeResult{Host: disp, Port: port, Service: "ssh", Version: bn, Banner: bn}
 }

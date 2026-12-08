@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: MIT
+id: YAML-NVT-024
+title: Unauthenticated Qdrant Vector Database Collections & Telemetry Verified via
+  Stateful Probe (CVE-2024-3829)
+category: AI / Vector Database Exposure
+severity: Critical
+cvss: 9.1
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: true
+mandatory_keys:
+- tech/stack=(?:qdrant|vector)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /collections
+  status_any:
+  - 200
+  content_type_any:
+  - application/json
+  match_all:
+  - '"result"'
+  - '"collections"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+- method: GET
+  path: /telemetry
+  status_any:
+  - 200
+  content_type_any:
+  - application/json
+  match_all:
+  - '"result"'
+  - '"app"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+  extractors:
+  - name: app_version
+    type: json
+    pattern: result.app.version
+remediation: Upgrade Qdrant to >= 1.9.0 and enable service.api_key authentication
+  in config.yaml.

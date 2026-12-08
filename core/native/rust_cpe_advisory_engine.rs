@@ -1,4 +1,5 @@
 // SPECTRE Rust NIST CPE 2.3 Product & SemVer Range Advisory Engine
+// SPDX-License-Identifier: MIT
 
 pub struct CpeProductSpec { pub key: &'static str, pub vendor: &'static str, pub slug: &'static str }
 pub struct SemverRuleSpec {

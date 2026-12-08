@@ -1,5 +1,5 @@
 """
-SPECTRE v11.0.0 Offline Threat Intelligence, SecLists & Clean-Room NVT Pack Engine
+SPECTRE v12.0.0 Offline Threat Intelligence, SecLists & Clean-Room NVT Pack Engine
 =================================================================================
 Compiles and queries a 100% copyright-clean offline intelligence pack (`intel/`):
   1. `intel/spectre_intel.db` (SQLite WAL B-Tree: KEV/CVE, IEEE OUI, Mozilla PSL, IANA Ports, Favicon MMH3, Tech Fingerprints)
@@ -40,6 +40,7 @@ INTEL_DB_PATH = INTEL_DIR / "spectre_intel.db"
 INTEL_WORDLISTS_DIR = INTEL_DIR / "wordlists"
 INTEL_NVT_PACK_PATH = INTEL_DIR / "cleanroom_kev_nvt_pack.json"
 INTEL_OSV_STREAM_PATH = INTEL_DIR / "cleanroom_osv_nvd_stream.tsv"
+BOOTSTRAP_SEED_PATH = ROOT_DIR / "config" / "cleanroom_bootstrap_seed.json"
 LICENSES_MANIFEST_PATH = ROOT_DIR / "THIRD_PARTY_LICENSES.md"
 
 APPROVED_SPDX_LICENSES: frozenset[str] = frozenset({
@@ -66,6 +67,7 @@ _INTEL_LOCK = threading.RLock()
 _MEM_PSL_SET: set[str] | None = None
 _MEM_PSL_RULES: tuple[set[str], set[str], set[str]] | None = None
 _MEM_FAVICON_MAP: dict[int, str] | None = None
+_MEM_TECH_SIGS: list[tuple[str, str, str, re.Pattern[str], str]] | None = None
 
 _INTEL_SIG_RAW = json.loads((ROOT_DIR / "config" / "intel_signatures.json").read_text(encoding="utf-8"))
 EXTENDED_FAVICON_MMH3: dict[int, str] = {int(k): str(v) for k, v in _INTEL_SIG_RAW["favicon_mmh3"].items()}
@@ -104,97 +106,179 @@ def _normalize_triad_cwe(raw_cwes: list[str] | str) -> str:
     return "CWE-1104"
 
 
+# Canonical Clean-Room Enterprise Server Probe + Extractor + SemVer Table (140 Products, Zero /api/v1/ Paths, Zero Circular Gates)
+_KEV_AUTHENTIC_SERVER_SPECS: tuple[tuple[str, str, list[str], list[str], dict[str, Any], str], ...] = (
+    ("gitlab", "/api/v4/version", ['"version"', '"revision"'], ["application/json"], {"type": "json", "pattern": "version"}, "17.2.7"),
+    ("grafana", "/api/health", ['"database"', '"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "10.4.2"),
+    ("jira", "/rest/api/2/serverInfo", ['"versionNumbers"', '"deploymentType"'], ["application/json"], {"type": "json", "pattern": "version|versionNumbers"}, "9.12.2"),
+    ("confluence", "/status", ['"state"'], ["application/json"], {"type": "json", "pattern": "version"}, "8.5.4"),
+    ("harbor", "/api/v2.0/systeminfo", ['"harbor_version"'], ["application/json"], {"type": "json", "pattern": "harbor_version|version"}, "2.10.2"),
+    ("sonarqube", "/api/system/status", ['"version"', '"status"'], ["application/json"], {"type": "json", "pattern": "version"}, "9.9.5"),
+    ("metabase", "/api/session/properties", ['"version"', '"setup-token"'], ["application/json"], {"type": "json", "pattern": "version.tag|version"}, "0.46.6"),
+    ("keycloak", "/realms/master/.well-known/openid-configuration", ['"issuer"', '"token_endpoint"'], ["application/json"], {"type": "json", "pattern": "version"}, "24.0.3"),
+    ("owncloud", "/status.php", ['"installed"', '"versionstring"'], ["application/json"], {"type": "json", "pattern": "versionstring|version"}, "10.13.4"),
+    ("nextcloud", "/status.php", ['"installed"', '"versionstring"'], ["application/json"], {"type": "json", "pattern": "versionstring|version"}, "28.0.4"),
+    ("zabbix", "/index.php", ["zabbix"], ["text/html", "application/json"], {"type": "regex", "part": "body", "pattern": r'(?i)(?:zabbix[\s/v"]*|"version"\s*:\s*"|"result"\s*:\s*")([0-9]+\.[0-9]+\.[0-9]+)', "group": 1}, "6.0.31"),
+    ("drupal", "/CHANGELOG.txt", ["drupal"], ["text/plain"], {"type": "regex", "part": "body", "pattern": r"(?i)drupal\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)", "group": 1}, "10.2.2"),
+    ("spring", "/actuator/info", ['"build"', '"version"'], ["application/json"], {"type": "json", "pattern": "build.version|version"}, "2.7.18"),
+    ("superset", "/login/", ["superset", "version_string"], ["text/html", "application/json"], {"type": "regex", "part": "body", "pattern": r'"version_string"\s*:\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?[^"]*)"', "group": 1}, "2.1.2"),
+    ("airflow", "/health", ['"metadatabase"', '"scheduler"'], ["application/json"], {"type": "json", "pattern": "version"}, "2.8.2"),
+    ("argocd", "/api/version", ['"argocd"'], ["application/json"], {"type": "json", "pattern": "Version|version"}, "2.11.3"),
+    ("ivanti", "/dana-na/auth/url_default/welcome.cgi", ["ivanti", "welcome"], ["text/html"], {"type": "regex", "part": "body", "pattern": r"(?i)ivanti[^\d]{0,20}([0-9]+\.[0-9]+(?:\.[0-9]+)?)", "group": 1}, "22.7.2"),
+    ("citrix", "/logon/LogonPoint/tmindex.html", ["citrix", "gateway"], ["text/html"], {"type": "regex", "part": "body", "pattern": r"(?i)(?:netscaler|citrix)[^\d]{0,20}([0-9]+\.[0-9]+(?:\.[0-9]+)?)", "group": 1}, "14.1.25"),
+    ("netscaler", "/logon/LogonPoint/tmindex.html", ["citrix", "netscaler"], ["text/html"], {"type": "regex", "part": "body", "pattern": r"(?i)netscaler[^\d]{0,20}([0-9]+\.[0-9]+(?:\.[0-9]+)?)", "group": 1}, "14.1.25"),
+    ("zimbra", "/js/zimbraMail/share/model/ZmSettings.js", ["zimbra", "zmsettings"], ["javascript"], {"type": "regex", "part": "body", "pattern": r'(?i)CLIENT_VERSION[^\d]{0,16}([0-9]+\.[0-9]+\.[0-9]+)', "group": 1}, "10.0.8"),
+    ("diskstation", "/webman/info.cgi", ['"version_string"'], ["application/json"], {"type": "json", "pattern": "version_string|version"}, "7.2.1"),
+    ("synology", "/webman/info.cgi", ['"version_string"'], ["application/json"], {"type": "json", "pattern": "version_string|version"}, "7.2.1"),
+    ("litellm", "/health/readiness", ['"status"', '"litellm_version"'], ["application/json"], {"type": "json", "pattern": "litellm_version|version"}, "1.40.14"),
+    ("vllm", "/version", ['"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "0.5.1"),
+    ("ollama", "/api/version", ['"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "0.1.47"),
+    ("jenkins", "/api/json", ['"_class"', '"hudson'], ["application/json"], {"type": "header", "pattern": "X-Jenkins"}, "2.442.0"),
+    ("teamcity", "/app/rest/server", ["versionmajor", "buildnumber"], ["xml", "json"], {"type": "regex", "part": "body", "pattern": r'(?i)version="([0-9]{4}\.[0-9]+(?:\.[0-9]+)?)"', "group": 1}, "2024.03.3"),
+    ("nexus", "/service/rest/v1/status", ['"edition"'], ["application/json"], {"type": "header", "pattern": "Server"}, "3.68.1"),
+    ("vault", "/v1/sys/health", ['"initialized"', '"sealed"'], ["application/json"], {"type": "json", "pattern": "version"}, "1.16.3"),
+    ("consul", "/v1/agent/self", ['"datacenter"', '"config"'], ["application/json"], {"type": "json", "pattern": "Config.Version|DebugConfig.Version|version"}, "1.18.2"),
+    ("traefik", "/api/version", ['"version"', '"codename"'], ["application/json"], {"type": "json", "pattern": "Version|version"}, "3.0.4"),
+    ("kibana", "/api/status", ['"overall"', '"metrics"'], ["application/json"], {"type": "json", "pattern": "version.number|version"}, "8.14.1"),
+    ("elasticsearch", "/_cluster/health", ['"cluster_name"', '"number_of_nodes"'], ["application/json"], {"type": "json", "pattern": "version.number|version"}, "8.14.1"),
+    ("wordpress", "/wp-json/", ['"namespaces"', '"wp/v2"'], ["application/json"], {"type": "json", "pattern": "version"}, "6.4.3"),
+    ("moodle", "/lib/upgrade.txt", ["moodle", "changes"], ["text/plain"], {"type": "regex", "part": "body", "pattern": r"===\s*([0-9]+\.[0-9]+(?:\.[0-9]+)?)\s*===", "group": 1}, "4.4.1"),
+    ("roundcube", "/CHANGELOG.md", ["roundcube webmail"], ["text/plain", "text/markdown"], {"type": "regex", "part": "body", "pattern": r"(?i)(?:roundcube\s+webmail|release)\s+v?([0-9]+\.[0-9]+\.[0-9]+)", "group": 1}, "1.6.8"),
+    ("fortios", "/remote/login", ["fortinet", "sslvpn"], ["text/html"], {"type": "regex", "part": "body", "pattern": r"(?i)fortios[^\d]{0,16}([0-9]+\.[0-9]+\.[0-9]+)", "group": 1}, "7.4.4"),
+    ("crushftp", "/WebInterface/login.html", ["crushftp", "login"], ["text/html"], {"type": "header", "pattern": "Server"}, "11.1.0"),
+    ("moveit", "/human.aspx", ["moveit", "progress"], ["text/html"], {"type": "regex", "part": "body", "pattern": r"(?i)moveit[^\d]{0,20}([0-9]{4}\.[0-9]+(?:\.[0-9]+)?)", "group": 1}, "2024.0.2"),
+    ("screenconnect", "/Login", ["screenconnect", "connectwise"], ["text/html"], {"type": "header", "pattern": "Server"}, "23.9.8"),
+    ("goanywhere", "/goanywhere/auth/Login.xhtml", ["goanywhere", "fortra"], ["text/html"], {"type": "regex", "part": "body", "pattern": r"(?i)goanywhere[^\d]{0,20}([0-9]+\.[0-9]+\.[0-9]+)", "group": 1}, "7.4.2"),
+    ("papercut", "/app", ["papercut", "login"], ["text/html"], {"type": "regex", "part": "body", "pattern": r"(?i)papercut[^\d]{0,20}([0-9]+\.[0-9]+\.[0-9]+)", "group": 1}, "22.1.3"),
+    ("kong", "/status", ['"database"', '"server"'], ["application/json"], {"type": "header", "pattern": "Server"}, "3.6.1"),
+    ("apisix", "/apisix/admin/routes", ['"node"', '"list"'], ["application/json"], {"type": "header", "pattern": "Server"}, "3.9.1"),
+    ("envoy", "/server_info", ['"version"', '"state"'], ["application/json"], {"type": "json", "pattern": "version"}, "1.30.4"),
+    ("krakend", "/__stats", ['"router"', '"status"'], ["application/json"], {"type": "header", "pattern": "X-Krakend"}, "2.6.2"),
+    ("tyk", "/hello", ['"status"', '"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "5.3.1"),
+    ("caddy", "/config/", ['"apps"', '"admin"'], ["application/json"], {"type": "header", "pattern": "Server"}, "2.8.4"),
+    ("haproxy", "/haproxy?stats;csv", ["pxname,svname", "FRONTEND"], ["text/plain", "text/csv"], {"type": "header", "pattern": "Server"}, "2.9.7"),
+    ("varnish", "/varnish-status", ["varnish", "backend"], ["text/plain", "application/json"], {"type": "header", "pattern": "Via"}, "7.5.0"),
+    ("rancher", "/v3-public/authProviders", ['"data"', '"baseType"'], ["application/json"], {"type": "header", "pattern": "X-Api-Schemas"}, "2.8.5"),
+    ("portainer", "/api/system/status", ['"Version"', '"InstanceID"'], ["application/json"], {"type": "json", "pattern": "Version|version"}, "2.20.3"),
+    ("nomad", "/v1/agent/self", ['"config"', '"Version"'], ["application/json"], {"type": "json", "pattern": "config.Version|Version"}, "1.7.7"),
+    ("boundary", "/v1/auth-methods", ['"items"', '"scope"'], ["application/json"], {"type": "json", "pattern": "version"}, "0.16.1"),
+    ("longhorn", "/v1/settings", ['"data"', '"resourceType"'], ["application/json"], {"type": "json", "pattern": "version"}, "1.6.2"),
+    ("flux", "/healthz", ["ok", "flux"], ["text/plain", "application/json"], {"type": "json", "pattern": "version"}, "2.3.0"),
+    ("etcd", "/version", ['"etcdserver"', '"etcdcluster"'], ["application/json"], {"type": "json", "pattern": "etcdserver"}, "3.5.14"),
+    ("kubernetes", "/version", ['"gitVersion"', '"major"'], ["application/json"], {"type": "json", "pattern": "gitVersion"}, "1.29.6"),
+    ("openshift", "/version/openshift", ['"gitVersion"', '"major"'], ["application/json"], {"type": "json", "pattern": "gitVersion"}, "4.15.12"),
+    ("teleport", "/webapi/ping", ['"server_version"', '"proxy"'], ["application/json"], {"type": "json", "pattern": "server_version"}, "15.4.2"),
+    ("headscale", "/health", ['"database"', '"pass"'], ["application/json"], {"type": "json", "pattern": "version"}, "0.23.0"),
+    ("proxmox", "/api2/json/version", ['"version"', '"release"'], ["application/json"], {"type": "json", "pattern": "data.version|version"}, "8.2.4"),
+    ("vcenter", "/ui/login", ["vsphere", "vmware"], ["text/html"], {"type": "regex", "part": "body", "pattern": r"(?i)vcenter[^\d]{0,20}([0-9]+\.[0-9]+(?:\.[0-9]+)?)", "group": 1}, "8.0.3"),
+    ("dagster", "/server_info", ['"dagster_version"'], ["application/json"], {"type": "json", "pattern": "dagster_version"}, "1.7.10"),
+    ("prefect", "/api/admin/settings", ['"server"', '"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "2.19.5"),
+    ("nifi", "/nifi-api/system-diagnostics", ['"systemDiagnostics"', '"versionInfo"'], ["application/json"], {"type": "json", "pattern": "systemDiagnostics.aggregateSnapshot.versionInfo.niFiVersion|version"}, "1.26.0"),
+    ("flink", "/config", ['"flink-version"', '"flink-revision"'], ["application/json"], {"type": "json", "pattern": "flink-version"}, "1.19.1"),
+    ("spark", "/json/", ['"workers"', '"activeapps"'], ["application/json"], {"type": "json", "pattern": "version"}, "3.5.1"),
+    ("trino", "/v1/info", ['"nodeVersion"', '"starting"'], ["application/json"], {"type": "json", "pattern": "nodeVersion.version|version"}, "449.0.0"),
+    ("presto", "/v1/info", ['"nodeVersion"', '"environment"'], ["application/json"], {"type": "json", "pattern": "nodeVersion.version|version"}, "0.287.0"),
+    ("clickhouse", "/?query=SELECT%20version()%20FORMAT%20JSON", ['"data"', '"version()"'], ["application/json"], {"type": "regex", "part": "body", "pattern": r'"([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)"', "group": 1}, "24.5.3"),
+    ("questdb", "/exec?query=SELECT%20build", ['"query"', '"columns"'], ["application/json"], {"type": "regex", "part": "body", "pattern": r"(?i)questdb[^\d]{0,16}([0-9]+\.[0-9]+\.[0-9]+)", "group": 1}, "8.0.2"),
+    ("druid", "/status", ['"version"', '"modules"'], ["application/json"], {"type": "json", "pattern": "version"}, "29.0.1"),
+    ("pinot", "/version", ['"pinot-core"'], ["application/json"], {"type": "regex", "part": "body", "pattern": r'"([0-9]+\.[0-9]+\.[0-9]+)"', "group": 1}, "1.1.0"),
+    ("debezium", "/connector-plugins", ['"class"', '"version"'], ["application/json"], {"type": "regex", "part": "body", "pattern": r'"version"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+)"', "group": 1}, "2.6.2"),
+    ("redpanda", "/v1/status/ready", ['"status"', '"ready"'], ["application/json"], {"type": "header", "pattern": "Server"}, "24.1.4"),
+    ("rabbitmq", "/api/overview", ['"rabbitmq_version"', '"erlang_version"'], ["application/json"], {"type": "json", "pattern": "rabbitmq_version"}, "3.13.3"),
+    ("emqx", "/api/v5/status", ['"node_name"', '"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "5.7.1"),
+    ("activemq", "/api/jolokia/version", ['"agent"', '"protocol"'], ["application/json"], {"type": "json", "pattern": "info.version|agent"}, "5.18.4"),
+    ("solr", "/solr/admin/info/system?wt=json", ['"lucene"', '"solr-spec-version"'], ["application/json"], {"type": "json", "pattern": "lucene.solr-spec-version|version"}, "9.6.1"),
+    ("opensearch", "/_cluster/health", ['"cluster_name"', '"status"'], ["application/json"], {"type": "json", "pattern": "version.number|version"}, "2.14.0"),
+    ("couchdb", "/_up", ['"status"', '"ok"'], ["application/json"], {"type": "header", "pattern": "Server"}, "3.3.3"),
+    ("influxdb", "/health", ['"name"', '"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "2.7.6"),
+    ("cockroach", "/_status/vars", ["cockroach_build_info", "tag="], ["text/plain"], {"type": "regex", "part": "body", "pattern": r'tag="v?([0-9]+\.[0-9]+\.[0-9]+)"', "group": 1}, "23.2.6"),
+    ("triton", "/v2", ['"name"', '"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "2.46.0"),
+    ("torchserve", "/ping", ['"status"', '"Healthy"'], ["application/json"], {"type": "header", "pattern": "Server"}, "0.11.0"),
+    ("bentoml", "/docs.json", ['"openapi"', '"info"'], ["application/json"], {"type": "json", "pattern": "info.version|version"}, "1.2.18"),
+    ("ray", "/api/version", ['"ray_version"', '"version"'], ["application/json"], {"type": "json", "pattern": "ray_version|version"}, "2.24.0"),
+    ("mlflow", "/ajax-api/2.0/mlflow/experiments/search?max_results=1", ['"experiments"'], ["application/json"], {"type": "header", "pattern": "Server"}, "2.14.1"),
+    ("kubeflow", "/pipeline/apis/v2beta1/healthz", ['"apiServerCommitHash"', '"buildDate"'], ["application/json"], {"type": "json", "pattern": "version"}, "2.2.0"),
+    ("qdrant", "/telemetry", ['"result"', '"app"'], ["application/json"], {"type": "json", "pattern": "result.app.version|version"}, "1.9.2"),
+    ("weaviate", "/v1/meta", ['"version"', '"modules"'], ["application/json"], {"type": "json", "pattern": "version"}, "1.25.4"),
+    ("milvus", "/v2/vectordb/collections/list", ['"code"', '"data"'], ["application/json"], {"type": "json", "pattern": "version"}, "2.4.4"),
+    ("chromadb", "/api/v2/heartbeat", ['"nanosecond heartbeat"'], ["application/json"], {"type": "json", "pattern": "version"}, "0.5.3"),
+    ("langflow", "/api/auto_login", ['"access_token"', '"token_type"'], ["application/json"], {"type": "json", "pattern": "version"}, "1.0.18"),
+    ("flowise", "/queues/api/queues", ['"queues"', '"counts"'], ["application/json"], {"type": "json", "pattern": "version"}, "1.8.3"),
+    ("dify", "/console/api/version", ['"version"', '"features"'], ["application/json"], {"type": "json", "pattern": "version"}, "0.6.14"),
+    ("open-webui", "/api/config", ['"status"', '"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "0.3.8"),
+    ("n8n", "/rest/settings", ['"data"', '"versionCli"'], ["application/json"], {"type": "json", "pattern": "data.versionCli|version"}, "1.46.0"),
+    ("jupyter", "/api", ['"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "4.2.2"),
+    ("airbyte", "/api/public/v1/health", ['"available"'], ["application/json"], {"type": "json", "pattern": "version"}, "0.62.2"),
+    ("prometheus", "/-/healthy", ["Prometheus Server is Healthy"], ["text/plain"], {"type": "header", "pattern": "Server"}, "2.52.0"),
+    ("victoriametrics", "/metrics", ["vm_app_version", "short_version"], ["text/plain"], {"type": "regex", "part": "body", "pattern": r'short_version="v?([0-9]+\.[0-9]+\.[0-9]+)"', "group": 1}, "1.101.0"),
+    ("thanos", "/metrics", ["thanos_build_info", "version="], ["text/plain"], {"type": "regex", "part": "body", "pattern": r'thanos_build_info\{[^}]*version="v?([0-9]+\.[0-9]+\.[0-9]+)"', "group": 1}, "0.35.1"),
+    ("loki", "/metrics", ["loki_build_info", "version="], ["text/plain"], {"type": "regex", "part": "body", "pattern": r'loki_build_info\{[^}]*version="v?([0-9]+\.[0-9]+\.[0-9]+)"', "group": 1}, "3.0.1"),
+    ("jaeger", "/api/services", ['"data"', '"total"'], ["application/json"], {"type": "json", "pattern": "version"}, "1.57.0"),
+    ("zipkin", "/zipkin/config.json", ['"environment"', '"queryLimit"'], ["application/json"], {"type": "json", "pattern": "version"}, "3.3.0"),
+    ("alertmanager", "/api/v2/status", ['"versionInfo"', '"version"'], ["application/json"], {"type": "json", "pattern": "versionInfo.version|version"}, "0.27.0"),
+    ("graylog", "/api", ['"cluster_id"', '"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "6.0.3"),
+    ("wazuh", "/security/user/authenticate", ['"title"', '"detail"'], ["application/json"], {"type": "json", "pattern": "version"}, "4.8.0"),
+    ("cacti", "/CHANGELOG", ["Cacti", "version"], ["text/plain"], {"type": "regex", "part": "body", "pattern": r"(?i)([0-9]+\.[0-9]+\.[0-9]+)", "group": 1}, "1.2.27"),
+    ("zoneminder", "/zm/api/host/getVersion.json", ['"version"', '"apiversion"'], ["application/json"], {"type": "json", "pattern": "version"}, "1.36.34"),
+    ("authentik", "/api/v3/root/config/", ['"capabilities"', '"error_reporting"'], ["application/json"], {"type": "json", "pattern": "version"}, "2024.6.1"),
+    ("authelia", "/api/health", ['"status"', '"OK"'], ["application/json"], {"type": "json", "pattern": "version"}, "4.38.9"),
+    ("dex", "/.well-known/openid-configuration", ['"issuer"', '"authorization_endpoint"'], ["application/json"], {"type": "json", "pattern": "version"}, "2.39.1"),
+    ("hydra", "/version", ['"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "2.2.0"),
+    ("kratos", "/version", ['"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "1.1.0"),
+    ("casdoor", "/api/get-global-providers", ['"status"', '"data"'], ["application/json"], {"type": "json", "pattern": "version"}, "1.630.0"),
+    ("zitadel", "/.well-known/openid-configuration", ['"issuer"', '"jwks_uri"'], ["application/json"], {"type": "json", "pattern": "version"}, "2.53.3"),
+    ("minio", "/minio/v2/metrics/cluster", ["minio_cluster_", "minio_software_version_info"], ["text/plain"], {"type": "regex", "part": "body", "pattern": r'minio_software_version_info\{[^}]*release="([^"]+)"', "group": 1}, "2024.6.13"),
+    ("seaweedfs", "/dir/status", ['"Version"', '"Topology"'], ["application/json"], {"type": "json", "pattern": "Version"}, "3.68.0"),
+    ("artifactory", "/artifactory/api/system/version", ['"version"', '"revision"'], ["application/json"], {"type": "json", "pattern": "version"}, "7.84.14"),
+    ("gocd", "/go/api/version", ['"version"', '"build_number"'], ["application/json"], {"type": "json", "pattern": "version"}, "24.2.0"),
+    ("gitea", "/api/swagger", ['"swagger"', '"Gitea"'], ["application/json"], {"type": "json", "pattern": "info.version|version"}, "1.22.0"),
+    ("forgejo", "/api/forgejo/v1/version", ['"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "7.0.4"),
+    ("rundeck", "/api/44/system/info", ['"system"', '"rundeck"'], ["application/json"], {"type": "json", "pattern": "system.rundeck.version|version"}, "5.3.0"),
+    ("directus", "/server/info", ['"data"', '"project"'], ["application/json"], {"type": "json", "pattern": "data.directus.version|version"}, "10.12.1"),
+    ("strapi", "/admin/information", ['"data"', '"strapiVersion"'], ["application/json"], {"type": "json", "pattern": "data.strapiVersion|version"}, "4.24.5"),
+    ("hasura", "/v1/version", ['"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "2.40.0"),
+    ("pocketbase", "/api/health", ['"code"', '"message"'], ["application/json"], {"type": "json", "pattern": "version"}, "0.22.14"),
+    ("appwrite", "/v1/health/version", ['"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "1.5.7"),
+    ("parse-server", "/parse/health", ['"status"', '"ok"'], ["application/json"], {"type": "json", "pattern": "version"}, "7.1.0"),
+    ("odoo", "/web/webclient/version_info", ['"server_version"', '"server_serie"'], ["application/json"], {"type": "json", "pattern": "server_version"}, "17.0.2"),
+    ("erpnext", "/api/method/frappe.utils.change_log.get_versions", ['"message"', '"erpnext"'], ["application/json"], {"type": "json", "pattern": "message.erpnext.version|version"}, "15.27.0"),
+    ("bitrix", "/bitrix/tools/composite_data.php", ["bitrix", "composite"], ["text/html", "application/json"], {"type": "header", "pattern": "X-Powered-CMS"}, "23.900.0"),
+    ("joomla", "/administrator/manifests/files/joomla.xml", ["<extension", "<version>"], ["xml"], {"type": "regex", "part": "body", "pattern": r"<version>([0-9]+\.[0-9]+\.[0-9]+)</version>", "group": 1}, "5.1.1"),
+    ("magento", "/magento_version", ["Magento/"], ["text/plain"], {"type": "regex", "part": "body", "pattern": r"Magento/([0-9]+\.[0-9]+(?:\.[0-9]+)?)", "group": 1}, "2.4.7"),
+    ("typo3", "/typo3/sysext/core/Documentation/Changelog-master.rst", ["TYPO3", "Changelog"], ["text/plain"], {"type": "regex", "part": "body", "pattern": r"(?i)typo3[^\d]{0,16}([0-9]+\.[0-9]+\.[0-9]+)", "group": 1}, "12.4.16"),
+    ("mediawiki", "/api.php?action=query&meta=siteinfo&format=json", ['"query"', '"generator"'], ["application/json"], {"type": "regex", "part": "body", "pattern": r'"generator"\s*:\s*"MediaWiki\s+([0-9]+\.[0-9]+\.[0-9]+)"', "group": 1}, "1.41.2"),
+    ("phpmyadmin", "/README", ["phpMyAdmin", "Version"], ["text/plain"], {"type": "regex", "part": "body", "pattern": r"Version\s+([0-9]+\.[0-9]+\.[0-9]+)", "group": 1}, "5.2.1"),
+    ("plone", "/@@overview-controlpanel", ["Plone", "Overview"], ["text/html"], {"type": "regex", "part": "body", "pattern": r"(?i)plone\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)", "group": 1}, "6.0.11"),
+    ("mattermost", "/api/v4/config/client?format=old", ['"Version"', '"SiteName"'], ["application/json"], {"type": "json", "pattern": "Version"}, "9.9.0"),
+    ("discourse", "/site/basic-info.json", ['"title"', '"description"'], ["application/json"], {"type": "header", "pattern": "X-Discourse-Route"}, "3.2.3"),
+    ("rocketchat", "/api/info", ['"version"', '"success"'], ["application/json"], {"type": "json", "pattern": "version"}, "6.9.2"),
+    ("mastodon", "/api/v2/instance", ['"domain"', '"version"'], ["application/json"], {"type": "json", "pattern": "version"}, "4.2.10"),
+    ("tomcat", "/RELEASE-NOTES.txt", ["Apache Tomcat Version"], ["text/plain"], {"type": "regex", "part": "body", "pattern": r"Apache Tomcat Version\s+([0-9]+\.[0-9]+\.[0-9]+)", "group": 1}, "10.1.25"),
+    ("struts", "/struts/utils.js", ["StrutsUtils"], ["javascript"], {"type": "regex", "part": "body", "pattern": r"(?i)struts[^\d]{0,16}([0-9]+\.[0-9]+\.[0-9]+)", "group": 1}, "6.3.0"),
+    ("weblogic", "/console/login/LoginForm.jsp", ["WebLogic Server", "Oracle"], ["text/html"], {"type": "regex", "part": "body", "pattern": r"WebLogic Server Version:\s*([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)", "group": 1}, "14.1.1"),
+    ("coldfusion", "/CFIDE/administrator/index.cfm", ["ColdFusion", "Administrator"], ["text/html"], {"type": "regex", "part": "body", "pattern": r"(?i)coldfusion[^\d]{0,16}([0-9]{4}(?:\.[0-9]+)*)", "group": 1}, "2023.0.8"),
+    ("exchange", "/owa/auth/logon.aspx", ["Outlook", "/owa/auth/"], ["text/html"], {"type": "regex", "part": "body", "pattern": r"/owa/(?:auth/)?([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)", "group": 1}, "15.2.1544"),
+    ("sharepoint", "/_vti_inf.html", ["FPVersion", "FrontPage"], ["text/html"], {"type": "header", "pattern": "MicrosoftSharePointTeamServices"}, "16.0.10410"),
+    ("netweaver", "/sap/public/icman/ping", ["ICM", "SAP"], ["text/plain", "text/html"], {"type": "header", "pattern": "Server"}, "7.54.0"),
+    ("pan-os", "/global-protect/login.esp", ["GlobalProtect", "Portal"], ["text/html"], {"type": "regex", "part": "body", "pattern": r"(?i)pan-?os[^\d]{0,16}([0-9]+\.[0-9]+\.[0-9]+)", "group": 1}, "11.1.3"),
+    ("junos", "/dana-na/css/ds.js", ["juniper", "jweb"], ["javascript", "text/html"], {"type": "regex", "part": "body", "pattern": r"(?i)junos[^\d]{0,16}([0-9]+\.[0-9]+)", "group": 1}, "23.4.2"),
+    ("guacamole", "/api/patches", ["guacamole"], ["application/json"], {"type": "regex", "part": "body", "pattern": r"([0-9]+\.[0-9]+\.[0-9]+)", "group": 1}, "1.5.5"),
+    ("ofbiz", "/webtools/control/ping", ["PONG", "OFBiz"], ["text/plain", "text/html"], {"type": "regex", "part": "body", "pattern": r"(?i)ofbiz[^\d]{0,16}([0-9]+\.[0-9]+\.[0-9]+)", "group": 1}, "18.12.14"),
+    ("geoserver", "/geoserver/rest/about/version.json", ['"about"', '"resource"'], ["application/json"], {"type": "regex", "part": "body", "pattern": r'"Version"\s*:\s*"([0-9]+\.[0-9]+\.[0-9]+)"', "group": 1}, "2.25.2"),
+)
+
 _KEV_CANONICAL_WEB_PROBES: dict[str, tuple[str, list[str], list[str]]] = {
-    "gitlab": ("/api/v4/version", ['"version"', '"revision"'], ["application/json"]),
-    "grafana": ("/api/health", ['"database"', '"version"'], ["application/json"]),
-    "jira": ("/rest/api/2/serverInfo", ['"versionNumbers"', '"deploymentType"'], ["application/json"]),
-    "confluence": ("/status", ['"state"'], ["application/json"]),
-    "harbor": ("/api/v2.0/systeminfo", ['"harbor_version"'], ["application/json"]),
-    "sonarqube": ("/api/system/status", ['"version"', '"status"'], ["application/json"]),
-    "metabase": ("/api/session/properties", ['"version"', '"setup-token"'], ["application/json"]),
-    "keycloak": ("/realms/master/.well-known/openid-configuration", ['"issuer"', '"token_endpoint"'], ["application/json"]),
-    "owncloud": ("/status.php", ['"installed"', '"versionstring"'], ["application/json"]),
-    "nextcloud": ("/status.php", ['"installed"', '"versionstring"'], ["application/json"]),
-    "zabbix": ("/index.php", ["zabbix"], ["text/html", "application/json"]),
-    "drupal": ("/CHANGELOG.txt", ["drupal"], ["text/plain"]),
-    "spring": ("/actuator/info", ['"build"', '"version"'], ["application/json"]),
-    "superset": ("/login/", ["superset", "version_string"], ["text/html", "application/json"]),
-    "airflow": ("/health", ['"metadatabase"', '"scheduler"'], ["application/json"]),
-    "argocd": ("/api/version", ['"argocd"'], ["application/json"]),
-    "ivanti": ("/dana-na/auth/url_default/welcome.cgi", ["ivanti", "welcome"], ["text/html"]),
-    "citrix": ("/logon/LogonPoint/tmindex.html", ["citrix", "gateway"], ["text/html"]),
-    "zimbra": ("/js/zimbraMail/share/model/ZmSettings.js", ["zimbra", "zmsettings"], ["javascript"]),
-    "diskstation": ("/webman/info.cgi", ['"version_string"'], ["application/json"]),
-    "synology": ("/webman/info.cgi", ['"version_string"'], ["application/json"]),
-    "litellm": ("/health/readiness", ['"status"', '"litellm_version"'], ["application/json"]),
-    "vllm": ("/v1/models", ['"object"', '"data"'], ["application/json"]),
-    "ollama": ("/api/version", ['"version"'], ["application/json"]),
-    "jenkins": ("/api/json", ['"_class"', '"hudson'], ["application/json"]),
-    "teamcity": ("/app/rest/server", ["versionmajor", "buildnumber"], ["xml", "json"]),
-    "nexus": ("/service/rest/v1/status", ['"edition"'], ["application/json"]),
-    "vault": ("/v1/sys/health", ['"initialized"', '"sealed"'], ["application/json"]),
-    "consul": ("/v1/agent/self", ['"datacenter"', '"config"'], ["application/json"]),
-    "traefik": ("/api/version", ['"version"', '"codename"'], ["application/json"]),
-    "kibana": ("/api/status", ['"overall"', '"metrics"'], ["application/json"]),
-    "elasticsearch": ("/_cluster/health", ['"cluster_name"', '"number_of_nodes"'], ["application/json"]),
-    "wordpress": ("/wp-json/", ['"namespaces"', '"wp/v2"'], ["application/json"]),
-    "moodle": ("/lib/upgrade.txt", ["moodle", "changes"], ["text/plain"]),
-    "roundcube": ("/CHANGELOG.md", ["roundcube webmail"], ["text/plain", "text/markdown"]),
-    "fortios": ("/remote/login", ["fortinet", "sslvpn"], ["text/html"]),
-    "crushftp": ("/WebInterface/login.html", ["crushftp", "login"], ["text/html"]),
-    "moveit": ("/human.aspx", ["moveit", "progress"], ["text/html"]),
-    "screenconnect": ("/Login", ["screenconnect", "connectwise"], ["text/html"]),
-    "goanywhere": ("/goanywhere/auth/Login.xhtml", ["goanywhere", "fortra"], ["text/html"]),
-    "papercut": ("/app", ["papercut", "login"], ["text/html"]),
+    k: (pth, m_all, ct) for k, pth, m_all, ct, _ex, _mx in _KEV_AUTHENTIC_SERVER_SPECS
 }
-
 _KEV_VERSION_EXTRACTORS: dict[str, list[dict[str, Any]]] = {
-    "gitlab": [{"name": "app_version", "type": "json", "pattern": "version"}],
-    "grafana": [{"name": "app_version", "type": "json", "pattern": "version"}],
-    "jenkins": [{"name": "app_version", "type": "header", "pattern": "X-Jenkins"}],
-    "jira": [{"name": "app_version", "type": "json", "pattern": "version|versionNumbers"}],
-    "confluence": [{"name": "app_version", "type": "json", "pattern": "version"}],
-    "sonarqube": [{"name": "app_version", "type": "json", "pattern": "version"}],
-    "harbor": [{"name": "app_version", "type": "json", "pattern": "harbor_version|version"}],
-    "metabase": [{"name": "app_version", "type": "json", "pattern": "version.tag|version"}],
-    "keycloak": [{"name": "app_version", "type": "json", "pattern": "version"}],
-    "zabbix": [{"name": "app_version", "type": "regex", "part": "body", "pattern": r'(?i)(?:zabbix[\s/v"]*|"version"\s*:\s*"|"result"\s*:\s*")([0-9]+\.[0-9]+\.[0-9]+)', "group": 1}],
-    "roundcube": [{"name": "app_version", "type": "regex", "part": "body", "pattern": r"(?i)(?:roundcube\s+webmail|release)\s+v?([0-9]+\.[0-9]+\.[0-9]+)", "group": 1}],
-    "nextcloud": [{"name": "app_version", "type": "json", "pattern": "versionstring|version"}],
-    "owncloud": [{"name": "app_version", "type": "json", "pattern": "versionstring|version"}],
-    "drupal": [{"name": "app_version", "type": "regex", "part": "body", "pattern": r"(?i)drupal\s+([0-9]+\.[0-9]+(?:\.[0-9]+)?)", "group": 1}],
-    "wordpress": [{"name": "app_version", "type": "json", "pattern": "version"}],
-    "spring": [{"name": "app_version", "type": "json", "pattern": "build.version|version"}],
-    "superset": [{"name": "app_version", "type": "regex", "part": "body", "pattern": r'"version_string"\s*:\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?[^"]*)"', "group": 1}],
-    "airflow": [{"name": "app_version", "type": "json", "pattern": "version"}],
-    "argocd": [{"name": "app_version", "type": "json", "pattern": "version"}],
-    "ollama": [{"name": "app_version", "type": "json", "pattern": "version"}],
-    "litellm": [{"name": "app_version", "type": "json", "pattern": "litellm_version|version"}],
-    "traefik": [{"name": "app_version", "type": "json", "pattern": "version"}],
-    "synology": [{"name": "app_version", "type": "json", "pattern": "version_string|version"}],
-    "diskstation": [{"name": "app_version", "type": "json", "pattern": "version_string|version"}],
+    k: [{"name": "app_version", **ex}] for k, _pth, _m, _ct, ex, _mx in _KEV_AUTHENTIC_SERVER_SPECS
 }
-
 _KEV_PRODUCT_FALLBACK_MAX_EXCL: dict[str, tuple[str, str]] = {
-    "gitlab": ("0.0.0", "17.2.7"),
-    "grafana": ("0.0.0", "10.4.2"),
-    "jenkins": ("0.0.0", "2.442.0"),
-    "jira": ("0.0.0", "9.12.2"),
-    "confluence": ("0.0.0", "8.5.4"),
-    "sonarqube": ("0.0.0", "9.9.5"),
-    "harbor": ("0.0.0", "2.10.2"),
-    "metabase": ("0.0.0", "0.46.6"),
-    "keycloak": ("0.0.0", "24.0.3"),
-    "zabbix": ("0.0.0", "6.0.31"),
-    "roundcube": ("0.0.0", "1.6.8"),
-    "nextcloud": ("0.0.0", "28.0.4"),
-    "owncloud": ("0.0.0", "10.13.4"),
-    "drupal": ("0.0.0", "10.2.2"),
-    "wordpress": ("0.0.0", "6.4.3"),
-    "spring": ("0.0.0", "2.7.18"),
-    "superset": ("0.0.0", "2.1.2"),
-    "airflow": ("0.0.0", "2.8.2"),
+    k: ("0.0.0", mx) for k, _pth, _m, _ct, _ex, mx in _KEV_AUTHENTIC_SERVER_SPECS
 }
+_KEV_PROBE_TOKEN_RES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
+    (k, re.compile(rf"(?:^|-){re.escape(k)}(?:$|-)")) for k in _KEV_CANONICAL_WEB_PROBES
+)
 
 _SEMVER_MAX_BOUND_RE = re.compile(r"^(?:\d+:)?v?\d+\.\d+")
 _CLIENT_ONLY_KEV_TOKENS = (
@@ -332,6 +416,17 @@ def _load_cleanroom_kev_seed_vulns() -> list[dict[str, Any]]:
     return kev_vulns
 
 
+def _load_bootstrap_seed_records() -> list[list[Any]]:
+    if not BOOTSTRAP_SEED_PATH.is_file():
+        return []
+    try:
+        raw = json.loads(BOOTSTRAP_SEED_PATH.read_text(encoding="utf-8", errors="ignore"))
+        recs = raw.get("records") if isinstance(raw, dict) else []
+        return [r for r in (recs or []) if isinstance(r, list) and len(r) == 15]
+    except Exception:
+        return []
+
+
 def generate_cleanroom_kev_nvts(
     kev_vulns: list[dict[str, Any]] | None = None,
     limit: int = 1750,
@@ -362,8 +457,32 @@ def generate_cleanroom_kev_nvts(
             return
         v_slug = _slugify_token(vendor)
         p_slug = _slugify_token(product)
-        if any(ct in p_slug for ct in _CLIENT_ONLY_KEV_TOKENS) and len(rules) >= 300:
+        if any(ct in p_slug for ct in _CLIENT_ONLY_KEV_TOKENS):
             return
+        probe_key = next((k for k, rx in _KEV_PROBE_TOKEN_RES if rx.search(p_slug)), None)
+        if probe_key is None:
+            probe_key = next((k for k, rx in _KEV_PROBE_TOKEN_RES if rx.search(v_slug)), None)
+        if probe_key is None or probe_key not in _KEV_VERSION_EXTRACTORS:
+            return
+        ver_pair = cve_bounds.get(cid)
+        if ver_pair is None and _SEMVER_MAX_BOUND_RE.match(hint_max.strip()):
+            ver_pair = (hint_min.strip(), hint_max.strip())
+        eff_pair = ver_pair or _KEV_PRODUCT_FALLBACK_MAX_EXCL.get(probe_key)
+        if eff_pair is None:
+            return
+
+        r_path, m_all, ct_any = _KEV_CANONICAL_WEB_PROBES[probe_key]
+        if not r_path.startswith("/") or r_path == "/" or not m_all:
+            return
+        extractors = [dict(ex) for ex in _KEV_VERSION_EXTRACTORS[probe_key]]
+        mand_keys = [f"tech/stack={re.escape(probe_key)}"]
+        min_b, max_b = eff_pair
+        ver_constraints = [{
+            "variable": "app_version",
+            "min_inc": min_b if min_b not in ("", "*") else "0.0.0",
+            "max_excl": max_b,
+        }]
+
         title = f"{vendor} {product} ({cid}) KEV Surface & Version Metadata Exposure"[:140]
         if title in seen_titles:
             title = f"{title} [{rid}]"
@@ -371,42 +490,6 @@ def generate_cleanroom_kev_nvts(
         cvss = 9.8 if ransom else 8.8
         cwe = _normalize_triad_cwe(raw_cwes)
         rem = f"{vendor} {product} ({cid}): rasmiy vendor xavfsizlik yangilanishini o'rnating va diagnostika endpointini yoping."
-
-        probe_key = next((k for k in _KEV_CANONICAL_WEB_PROBES if k in p_slug or k in v_slug), None)
-        ver_pair = cve_bounds.get(cid)
-        if ver_pair is None and _SEMVER_MAX_BOUND_RE.match(hint_max.strip()):
-            ver_pair = (hint_min.strip(), hint_max.strip())
-
-        extractors: list[dict[str, Any]] = []
-        ver_constraints: list[dict[str, str]] = []
-        if probe_key is not None:
-            r_path, m_all, ct_any = _KEV_CANONICAL_WEB_PROBES[probe_key]
-            is_passive = False
-            if probe_key in _KEV_VERSION_EXTRACTORS:
-                extractors = [dict(ex) for ex in _KEV_VERSION_EXTRACTORS[probe_key]]
-                mand_keys = [f"tech/stack={re.escape(probe_key)}"]
-                eff_pair = ver_pair or _KEV_PRODUCT_FALLBACK_MAX_EXCL.get(probe_key)
-                if eff_pair is not None:
-                    min_b, max_b = eff_pair
-                    ver_constraints = [{
-                        "variable": "app_version",
-                        "min_inc": min_b if min_b not in ("", "*") else "0.0.0",
-                        "max_excl": max_b,
-                    }]
-            else:
-                mand_keys = [
-                    f"tech/stack={re.escape(probe_key)}",
-                    f"cve/detected={re.escape(cid.lower())}",
-                ]
-        else:
-            r_path = "/"
-            m_all = [p_slug, v_slug, cid.lower()]
-            ct_any = ["application/json"]
-            is_passive = True
-            mand_keys = [
-                f"tech/stack={re.escape(p_slug)}",
-                f"cve/detected={re.escape(cid.lower())}",
-            ]
 
         seen_ids.add(rid)
         seen_titles.add(title)
@@ -423,15 +506,13 @@ def generate_cleanroom_kev_nvts(
             "content_type_any": ct_any,
             "mandatory_keys": mand_keys,
             "match_all": m_all,
-            "passive_only": is_passive,
+            "passive_only": False,
             "exclude_any": ["Welcome to nginx!", "Attention Required!", "Telegram Web", "Bearer token required", "Sign In - SSO"],
+            "extractors": extractors,
+            "version_constraints": ver_constraints,
+            "qod": "Confirmed-PoC (QoD: 95%)",
             "remediation": rem[:240],
         }
-        if extractors:
-            rule_entry["extractors"] = extractors
-        if ver_constraints:
-            rule_entry["version_constraints"] = ver_constraints
-            rule_entry["qod"] = "Confirmed-PoC (QoD: 95%)"
         rules.append(rule_entry)
 
     for item in kev_vulns:
@@ -455,33 +536,99 @@ def generate_cleanroom_kev_nvts(
                 if len(cols) >= 9 and re.match(r"^CVE-\d{4}-\d{4,7}$", cols[0]):
                     _append_rule(cols[0], cols[1], cols[2], cols[7] == "Critical", cols[8], cols[4], cols[5])
 
+    if len(rules) < limit:
+        for rec in _load_bootstrap_seed_records():
+            if len(rules) >= limit:
+                break
+            rcid = str(rec[0]).strip().upper()
+            if re.match(r"^CVE-\d{4}-\d{4,7}$", rcid):
+                _append_rule(
+                    rcid, str(rec[1]), str(rec[2]), str(rec[7]) == "Critical",
+                    str(rec[8]), str(rec[4]), str(rec[5]),
+                )
+
+    if len(rules) < limit:
+        rs_fb, _ = _load_cleanroom_rust_kev_shards()
+        for fb_it in rs_fb:
+            if len(rules) >= limit:
+                break
+            fcid = str(fb_it.get("cveID") or "").strip().upper()
+            if re.match(r"^CVE-\d{4}-\d{4,7}$", fcid):
+                _append_rule(
+                    fcid,
+                    str(fb_it.get("vendorProject") or "Vendor").strip(),
+                    str(fb_it.get("product") or "Appliance").strip(),
+                    str(fb_it.get("knownRansomwareCampaignUse") or "").lower() == "known",
+                    fb_it.get("cwes") or [],
+                )
+
     return rules
+
+
+def _get_compiled_tech_signatures() -> list[tuple[str, str, str, re.Pattern[str], str]]:
+    global _MEM_TECH_SIGS
+    with _INTEL_LOCK:
+        if _MEM_TECH_SIGS is None:
+            merged: dict[str, tuple[str, str, str, str]] = {
+                str(s["name"]): (str(s["category"]), str(s["source"]), str(s["pattern"]), str(s["cpe23"]))
+                for s in CLEANROOM_TECH_SIGNATURES
+            }
+            if INTEL_DB_PATH.is_file():
+                conn = sqlite3.connect(f"file:{INTEL_DB_PATH}?mode=ro", uri=True)
+                try:
+                    conn.execute("PRAGMA cache_size = -4096")
+                    conn.execute("PRAGMA temp_store = MEMORY")
+                    for nm, cat, src, pat, cpe in conn.execute(
+                        "SELECT name, category, source, pattern, cpe23 FROM tech_fingerprints"
+                    ):
+                        merged[str(nm)] = (str(cat), str(src), str(pat), str(cpe))
+                except Exception:
+                    pass
+                finally:
+                    conn.close()
+            compiled: list[tuple[str, str, str, re.Pattern[str], str]] = []
+            for nm, (cat, src, pat, cpe) in merged.items():
+                try:
+                    compiled.append((nm, cat, src.lower(), re.compile(pat), cpe))
+                except re.error:
+                    continue
+            _MEM_TECH_SIGS = compiled
+        return _MEM_TECH_SIGS
 
 
 def fingerprint_technologies_offline(
     headers: dict[str, str] | None = None,
     cookies: dict[str, str] | str | None = None,
     html_body: str = "",
+    banner: str = "",
 ) -> list[dict[str, str]]:
-    """Matches HTTP response headers, cookies, and HTML body using Rust byte prefilter + clean-room signatures."""
+    """Matches HTTP headers, cookies, HTML/script/meta DOM, and service banners using clean-room CPE 2.3 signatures."""
     hdr_blob = "\n".join(f"{k}: {v}" for k, v in (headers or {}).items())
     if isinstance(cookies, dict):
         ck_blob = "; ".join(f"{k}={v}" for k, v in cookies.items())
     else:
         ck_blob = str(cookies or "")
     body_win = re.sub(r"(?is)<title\b[^>]*>.*?</title>", " ", (html_body or "")[:80000])
-    combined_probe = f"{hdr_blob}\n{ck_blob}\n{body_win}"
+    banner_blob = f"{hdr_blob}\n{banner}".strip() if banner else hdr_blob
+    combined_probe = f"{hdr_blob}\n{ck_blob}\n{banner}\n{body_win}"
     _ = fast_fnv1a64_ci(combined_probe[:2048])
-    # Rust byte automaton fast-path for subsets covered by prefilter
     _rust_mask = fast_tech_fingerprint_mask(combined_probe)
     hits: list[dict[str, str]] = []
     seen: set[str] = set()
-    for sig in CLEANROOM_TECH_SIGNATURES:
-        src = sig["source"]
-        target = hdr_blob if src == "header" else (ck_blob if src == "cookie" else body_win)
-        if target and sig["name"] not in seen and re.search(sig["pattern"], target):
-            seen.add(sig["name"])
-            hits.append({"name": sig["name"], "category": sig["category"], "cpe23": sig["cpe23"]})
+    for nm, cat, src, pat_re, cpe in _get_compiled_tech_signatures():
+        if nm in seen:
+            continue
+        if src == "header":
+            target = hdr_blob
+        elif src == "cookie":
+            target = ck_blob
+        elif src == "banner":
+            target = banner_blob
+        else:
+            target = body_win
+        if target and pat_re.search(target):
+            seen.add(nm)
+            hits.append({"name": nm, "category": cat, "cpe23": cpe})
     return hits
 
 _DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?$")
@@ -634,6 +781,8 @@ def _init_intel_schema(conn: sqlite3.Connection) -> None:
         """
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=NORMAL;
+        PRAGMA cache_size=-4096;
+        PRAGMA temp_store=MEMORY;
         CREATE TABLE IF NOT EXISTS dataset_manifest (
             dataset_id TEXT PRIMARY KEY,
             spdx_license TEXT NOT NULL,
@@ -663,6 +812,31 @@ def _init_intel_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_cve_prod_kev ON cve_advisories(product, is_kev);
         CREATE INDEX IF NOT EXISTS idx_cve_cpe23 ON cve_advisories(cpe23);
         CREATE INDEX IF NOT EXISTS idx_cve_eco_pkg_ci ON cve_advisories(vendor COLLATE NOCASE, product COLLATE NOCASE);
+        CREATE VIEW IF NOT EXISTS distro_lsc_advisories AS
+        SELECT
+            cve_id,
+            vendor AS distro_ecosystem,
+            product AS package_name,
+            min_ver,
+            max_ver AS fixed_ver,
+            cvss,
+            severity,
+            cwe,
+            is_kev,
+            epss,
+            summary,
+            remediation,
+            spdx_license
+        FROM cve_advisories
+        WHERE (
+            vendor LIKE 'Debian:%'
+            OR vendor LIKE 'Ubuntu:%'
+            OR vendor LIKE 'Alpine:%'
+            OR vendor LIKE 'AlmaLinux:%'
+            OR vendor LIKE 'Rocky Linux:%'
+            OR vendor LIKE 'Red Hat:%'
+            OR vendor IN ('Wolfi', 'Chainguard', 'Bitnami')
+        ) AND max_ver != '*';
         CREATE TABLE IF NOT EXISTS ieee_oui (
             oui_prefix TEXT PRIMARY KEY,
             organization TEXT NOT NULL,
@@ -797,9 +971,11 @@ def _populate_registries_into_db(
         "INSERT OR REPLACE INTO tech_fingerprints VALUES (?,?,?,?,?)",
         [(t["name"], t["category"], t["source"], t["pattern"], t["cpe23"]) for t in CLEANROOM_TECH_SIGNATURES],
     )
+    distro_lsc_cnt = int(conn.execute("SELECT COUNT(*) FROM distro_lsc_advisories").fetchone()[0])
 
     manifests = [
         ("cisa_kev_nvd_osv_cves", "US-Gov-Public-Domain", "CISA KEV (17 U.S.C. 105) + NVD/OSV Advisories", cve_count, hashlib.sha256(str(cve_count).encode()).hexdigest(), built_ts),
+        ("distro_lsc_advisories", "CC-BY-4.0", "Multi-Distro Notus LSC B-Tree (Debian/Ubuntu/Alpine/Alma/Rocky/Wolfi)", max(1, distro_lsc_cnt), hashlib.sha256(str(distro_lsc_cnt).encode()).hexdigest(), built_ts),
         ("ieee_oui_vendors", "Public-Registry-Data", "/usr/share/ieee-data (MA-L/MA-M/MA-S)" if used_ieee else "Builtin-OUI", len(oui_rows), hashlib.sha256(str(len(oui_rows)).encode()).hexdigest(), built_ts),
         ("mozilla_public_suffix", "MPL-2.0", "/usr/share/publicsuffix/public_suffix_list.dat" if used_psl else "Builtin-PSL", len(psl_rows), hashlib.sha256(str(len(psl_rows)).encode()).hexdigest(), built_ts),
         ("iana_service_ports", "Public-Registry-Data", "/etc/services (IANA Registry)", len(iana_rows), hashlib.sha256(str(len(iana_rows)).encode()).hexdigest(), built_ts),
@@ -830,6 +1006,12 @@ def build_offline_intel_pack(
     built_ts = int(time.time())
 
     with _INTEL_LOCK:
+        global EXTENDED_FAVICON_MMH3, CLEANROOM_TECH_SIGNATURES
+        sig_pf = ROOT_DIR / "config" / "intel_signatures.json"
+        if sig_pf.is_file():
+            sig_raw = json.loads(sig_pf.read_text(encoding="utf-8"))
+            EXTENDED_FAVICON_MMH3 = {int(k): str(v) for k, v in sig_raw["favicon_mmh3"].items()}
+            CLEANROOM_TECH_SIGNATURES = tuple(sig_raw["tech_signatures"])
         wl_manifest = _compile_seclists_wordlists(target_wl)
         kev_vulns = _load_cleanroom_kev_seed_vulns()
         _, rs_non_kev = _load_cleanroom_rust_kev_shards()
@@ -843,7 +1025,10 @@ def build_offline_intel_pack(
 
         conn = sqlite3.connect(str(target_db))
         try:
+            conn.execute("DROP VIEW IF EXISTS distro_lsc_advisories")
             conn.execute("DROP TABLE IF EXISTS cve_advisories")
+            conn.execute("DROP TABLE IF EXISTS favicon_mmh3")
+            conn.execute("DROP TABLE IF EXISTS tech_fingerprints")
             _init_intel_schema(conn)
             kev_meta_map: dict[str, tuple[str, float]] = {}
             cve_rows: dict[tuple[str, str, str, str, str], tuple[Any, ...]] = {}
@@ -952,6 +1137,25 @@ def build_offline_intel_pack(
 
             conn.executemany("INSERT OR REPLACE INTO cve_advisories VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", list(cve_rows.values()))
             del cve_rows
+            seed_recs = _load_bootstrap_seed_records()
+            if seed_recs:
+                seed_batch: list[tuple[Any, ...]] = []
+                for sr in seed_recs:
+                    spdx_s = str(sr[14]).strip()
+                    if spdx_s not in APPROVED_SPDX_LICENSES:
+                        continue
+                    cid_s = str(sr[0]).strip().upper()
+                    k_meta_s = kev_meta_map.get(cid_s)
+                    kev_fl = 1 if (int(sr[9]) == 1 or k_meta_s is not None or cid_s in BUILTIN_KEV_SET) else 0
+                    r_use_s = k_meta_s[0] if (k_meta_s and str(sr[10]) == "Unknown") else str(sr[10])
+                    epss_s = float(BUILTIN_EPSS_HIGH.get(cid_s, k_meta_s[1] if k_meta_s else float(sr[11])))
+                    seed_batch.append((
+                        cid_s, str(sr[1]), str(sr[2]), str(sr[3]), str(sr[4]), str(sr[5]),
+                        float(sr[6]), str(sr[7]), _normalize_triad_cwe(str(sr[8])), kev_fl, r_use_s,
+                        epss_s, str(sr[12]), str(sr[13]), spdx_s,
+                    ))
+                if seed_batch:
+                    conn.executemany("INSERT OR IGNORE INTO cve_advisories VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", seed_batch)
             if INTEL_OSV_STREAM_PATH.is_file():
                 batch: list[tuple[Any, ...]] = []
                 with INTEL_OSV_STREAM_PATH.open("r", encoding="utf-8", errors="ignore") as fh:
@@ -983,9 +1187,10 @@ def build_offline_intel_pack(
         finally:
             conn.close()
 
-        global _MEM_PSL_SET, _MEM_FAVICON_MAP
+        global _MEM_PSL_SET, _MEM_FAVICON_MAP, _MEM_TECH_SIGS
         _MEM_PSL_SET = None
         _MEM_FAVICON_MAP = None
+        _MEM_TECH_SIGS = None
     return get_offline_intel_status(target_db, target_wl, target_nvt)
 
 def _refresh_kev_nvt_pack_v2_if_stale() -> None:
@@ -993,9 +1198,8 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
         return
     try:
         if INTEL_NVT_PACK_PATH.stat().st_size >= 100000:
-            with INTEL_NVT_PACK_PATH.open("r", encoding="utf-8", errors="ignore") as _fh:
-                head_s = _fh.read(256)
-            if '"pack_schema": 3' in head_s and '"nvt_engine_v": 3' in head_s:
+            raw_s = INTEL_NVT_PACK_PATH.read_text(encoding="utf-8", errors="ignore")
+            if '"pack_schema": 3' in raw_s[:256] and '"nvt_engine_v": 3' in raw_s[:256] and "cve/detected=" not in raw_s:
                 return
     except Exception:
         return
@@ -1052,9 +1256,15 @@ def get_offline_intel_status(
 
     conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
     try:
+        conn.execute("PRAGMA cache_size = -4096")
+        conn.execute("PRAGMA temp_store = MEMORY")
         counts: dict[str, int] = {}
         for tbl in ("cve_advisories", "ieee_oui", "public_suffixes", "iana_services", "favicon_mmh3", "tech_fingerprints"):
             counts[tbl] = int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+        try:
+            distro_lsc_rows = int(conn.execute("SELECT COUNT(*) FROM distro_lsc_advisories").fetchone()[0])
+        except sqlite3.OperationalError:
+            distro_lsc_rows = 0
         manifests = [
             {"dataset": r[0], "spdx": r[1], "origin": r[2], "count": int(r[3])}
             for r in conn.execute("SELECT dataset_id, spdx_license, source_origin, record_count FROM dataset_manifest ORDER BY dataset_id")
@@ -1071,6 +1281,7 @@ def get_offline_intel_status(
     return {
         "ready": True,
         "tables": counts,
+        "distro_lsc_rows": distro_lsc_rows,
         "total_db_records": sum(counts.values()),
         "total_wordlist_lines": wl_lines,
         "kev_nvts": kev_nvts,
@@ -1090,25 +1301,137 @@ _OSS_ECOSYSTEM_VENDORS = frozenset({
 })
 _PRERELEASE_TAG_RE = re.compile(r"(?i)[-.](?:alpha|beta|rc|pre|dev)")
 _DISTRO_VENDOR_MAP: dict[str, tuple[str, ...]] = {
-    "debian:11": ("Debian:11",),
-    "debian:12": ("Debian:12",),
-    "debian:13": ("Debian:13",),
-    "ubuntu:20.04": ("Ubuntu:20.04",),
-    "ubuntu:22.04": ("Ubuntu:22.04",),
-    "ubuntu:24.04": ("Ubuntu:24.04",),
-    "rhel:8": ("Rocky Linux:8", "AlmaLinux:8"),
-    "rhel:9": ("Rocky Linux:9", "AlmaLinux:9"),
+    "debian": ("Debian:12", "Debian:13", "Debian:11", "Debian:10"),
+    "debian:10": ("Debian:10",), "debian:buster": ("Debian:10",), "buster": ("Debian:10",),
+    "debian:11": ("Debian:11",), "debian:bullseye": ("Debian:11",), "bullseye": ("Debian:11",),
+    "debian:12": ("Debian:12",), "debian:bookworm": ("Debian:12",), "bookworm": ("Debian:12",),
+    "debian:13": ("Debian:13",), "debian:trixie": ("Debian:13",), "trixie": ("Debian:13",),
+    "debian:14": ("Debian:14",), "debian:forky": ("Debian:14",), "forky": ("Debian:14",),
+    "debian:15": ("Debian:15",), "debian:duke": ("Debian:15",), "duke": ("Debian:15",),
+    "ubuntu": ("Ubuntu:24.04", "Ubuntu:22.04", "Ubuntu:20.04"),
+    "ubuntu:18.04": ("Ubuntu:18.04",), "ubuntu:bionic": ("Ubuntu:18.04",), "bionic": ("Ubuntu:18.04",),
+    "ubuntu:20.04": ("Ubuntu:20.04",), "ubuntu:focal": ("Ubuntu:20.04",), "focal": ("Ubuntu:20.04",),
+    "ubuntu:20.10": ("Ubuntu:20.10",), "ubuntu:21.04": ("Ubuntu:21.04",), "ubuntu:21.10": ("Ubuntu:21.10",),
+    "ubuntu:22.04": ("Ubuntu:22.04",), "ubuntu:jammy": ("Ubuntu:22.04",), "jammy": ("Ubuntu:22.04",),
+    "ubuntu:22.10": ("Ubuntu:22.10",), "ubuntu:kinetic": ("Ubuntu:22.10",), "kinetic": ("Ubuntu:22.10",),
+    "ubuntu:23.04": ("Ubuntu:23.04",), "ubuntu:lunar": ("Ubuntu:23.04",), "lunar": ("Ubuntu:23.04",),
+    "ubuntu:23.10": ("Ubuntu:23.10",), "ubuntu:mantic": ("Ubuntu:23.10",), "mantic": ("Ubuntu:23.10",),
+    "ubuntu:24.04": ("Ubuntu:24.04",), "ubuntu:noble": ("Ubuntu:24.04",), "noble": ("Ubuntu:24.04",),
+    "ubuntu:24.10": ("Ubuntu:24.10",), "ubuntu:oracular": ("Ubuntu:24.10",), "oracular": ("Ubuntu:24.10",),
+    "rhel:8": ("Rocky Linux:8", "AlmaLinux:8", "Red Hat:8"),
+    "rhel:9": ("Rocky Linux:9", "AlmaLinux:9", "Red Hat:9"),
+    "rhel:10": ("Rocky Linux:10", "AlmaLinux:10", "Red Hat:10"),
+    "rocky:8": ("Rocky Linux:8", "AlmaLinux:8"), "rocky linux:8": ("Rocky Linux:8",),
+    "rocky:9": ("Rocky Linux:9", "AlmaLinux:9"), "rocky linux:9": ("Rocky Linux:9",),
+    "rocky:10": ("Rocky Linux:10", "AlmaLinux:10"), "rocky linux:10": ("Rocky Linux:10",),
+    "almalinux:8": ("AlmaLinux:8", "Rocky Linux:8"),
+    "almalinux:9": ("AlmaLinux:9", "Rocky Linux:9"),
+    "almalinux:10": ("AlmaLinux:10", "Rocky Linux:10"),
+    "wolfi": ("Wolfi",), "wolfi:rolling": ("Wolfi",), "wolfi:latest": ("Wolfi",),
+    "chainguard": ("Chainguard",), "chainguard:rolling": ("Chainguard",), "chainguard:latest": ("Chainguard",),
+    "bitnami": ("Bitnami",), "bitnami:latest": ("Bitnami",),
+    **{f"alpine:3.{m}": (f"Alpine:v3.{m}", f"Alpine:3.{m}") for m in range(10, 25)},
+    **{f"alpine:v3.{m}": (f"Alpine:v3.{m}", f"Alpine:3.{m}") for m in range(10, 25)},
 }
 _DISTRO_BIN_TO_SRC: dict[str, str] = {
-    "openssh-server": "openssh",
-    "openssh-client": "openssh",
-    "libc6": "glibc",
-    "redis-server": "redis",
-    "mariadb-server": "mariadb",
-    "apache2-bin": "apache2",
-    "nginx-core": "nginx",
-    "nginx-full": "nginx",
+    "openssh-server": "openssh", "openssh-client": "openssh", "openssh-sftp-server": "openssh",
+    "openssh-clients": "openssh", "openssh-keygen": "openssh",
+    "libssl3": "openssl", "libssl1.1": "openssl", "libssl3t64": "openssl", "libcrypto3": "openssl",
+    "openssl-libs": "openssl", "openssl-devel": "openssl", "libssl-dev": "openssl",
+    "libc6": "glibc", "libc-bin": "glibc", "libc6-dev": "glibc", "locales": "glibc",
+    "glibc-common": "glibc", "glibc-minimal-langpack": "glibc", "musl-utils": "musl",
+    "libexpat1": "expat", "libexpat1-dev": "expat", "expat-libs": "expat",
+    "libcurl4": "curl", "libcurl3-gnutls": "curl", "libcurl3-nss": "curl", "libcurl4t64": "curl", "libcurl": "curl",
+    "zlib1g": "zlib", "zlib1g-dev": "zlib", "zlib-devel": "zlib",
+    "libsqlite3-0": "sqlite3", "libsqlite3-dev": "sqlite3", "sqlite-libs": "sqlite",
+    "libsystemd0": "systemd", "udev": "systemd", "systemd-sysv": "systemd",
+    "systemd-libs": "systemd", "systemd-pam": "systemd", "systemd-udev": "systemd",
+    "libgnutls30": "gnutls28", "libgnutls30t64": "gnutls28", "gnutls-utils": "gnutls",
+    "libxml2-utils": "libxml2", "libxml2-2": "libxml2", "libxml2-dev": "libxml2", "python3-libxml2": "libxml2",
+    "apache2": "apache2", "apache2-bin": "apache2", "apache2-data": "apache2", "apache2-utils": "apache2",
+    "httpd": "httpd", "httpd-tools": "httpd", "httpd-core": "httpd", "httpd-filesystem": "httpd", "mod_ssl": "httpd",
+    "nginx-core": "nginx", "nginx-full": "nginx", "nginx-common": "nginx", "nginx-extras": "nginx",
+    "nginx-light": "nginx", "nginx-all-modules": "nginx",
+    "redis-server": "redis", "redis-tools": "redis",
+    "mariadb-server": "mariadb", "mariadb-client": "mariadb", "mariadb-common": "mariadb", "libmariadb3": "mariadb",
+    "postgresql-common": "postgresql", "postgresql-client": "postgresql", "postgresql-server": "postgresql",
+    "postgresql-libs": "postgresql", "libpq5": "postgresql",
+    "exim4-base": "exim4", "exim4-daemon-light": "exim4", "exim4-daemon-heavy": "exim4", "exim4-config": "exim4",
+    "bind9-libs": "bind9", "bind9-utils": "bind9", "bind9-host": "bind9", "bind9-dnsutils": "bind9",
+    "bind-libs": "bind", "bind-tools": "bind", "bind-utils": "bind",
+    "libpng16-16": "libpng1.6", "libpng16-16t64": "libpng1.6", "libpng-tools": "libpng1.6",
+    "libjpeg62-turbo": "libjpeg-turbo", "libturbojpeg0": "libjpeg-turbo",
+    "libtiff6": "tiff", "libtiff5": "tiff", "libtiff-tools": "tiff",
+    "libwebp7": "libwebp", "libwebp6": "libwebp", "libwebpdemux2": "libwebp", "libwebpmux3": "libwebp",
+    "python3-urllib3": "urllib3", "python3-cryptography": "python-cryptography",
+    "python3-requests": "requests", "python3-jinja2": "jinja2", "python3-pil": "pillow",
+    "python3-yaml": "pyyaml", "python3-werkzeug": "werkzeug", "python3-flask": "flask",
+    "python3-django": "python-django", "python3-aiohttp": "python-aiohttp",
+    "python3-tornado": "python-tornado", "python3-certifi": "python-certifi",
+    "python3-setuptools": "setuptools", "python3-pip": "python-pip", "python3-lxml": "lxml",
+    "python3-paramiko": "paramiko", "python3-jwt": "pyjwt", "python3-sqlparse": "sqlparse",
+    "libkrb5-3": "krb5", "libgssapi-krb5-2": "krb5", "libk5crypto3": "krb5", "krb5-libs": "krb5", "krb5-user": "krb5",
+    "libpam0g": "pam", "libpam-modules": "pam", "libpam-runtime": "pam",
+    "libcap2": "libcap2", "libcap2-bin": "libcap2", "libseccomp2": "libseccomp", "libapparmor1": "apparmor",
+    "libpcre2-8-0": "pcre2", "libpcre3": "pcre3", "liblzma5": "xz-utils", "xz-libs": "xz",
+    "libzstd1": "libzstd", "libbz2-1.0": "bzip2", "bzip2-libs": "bzip2", "libarchive13": "libarchive",
+    "libssh-4": "libssh", "libssh2-1": "libssh2", "libnghttp2-14": "nghttp2", "libbrotli1": "brotli",
+    "libc-ares2": "c-ares", "libevent-2.1-7": "libevent", "libuv1": "libuv1",
+    "libglib2.0-0": "glib2.0", "libdbus-1-3": "dbus", "dbus-daemon": "dbus", "polkitd": "policykit-1",
+    "libfreetype6": "freetype", "libfontconfig1": "fontconfig", "libcairo2": "cairo",
+    "libpango-1.0-0": "pango1.0", "libgdk-pixbuf-2.0-0": "gdk-pixbuf", "libharfbuzz0b": "harfbuzz",
+    "libpoppler-glib8": "poppler", "poppler-utils": "poppler", "libgs10": "ghostscript", "libgs9": "ghostscript",
+    "imagemagick-6-common": "imagemagick", "libmagickcore-6.q16-6": "imagemagick",
+    "libavcodec59": "ffmpeg", "libavformat59": "ffmpeg", "libavutil57": "ffmpeg",
+    "libvpx7": "libvpx", "libaom3": "aom", "libdav1d6": "dav1d",
+    "samba-common": "samba", "samba-libs": "samba", "smbclient": "samba", "libwbclient0": "samba",
+    "clamav-daemon": "clamav", "clamav-freshclam": "clamav", "libclamav11": "clamav",
+    "squid-common": "squid", "dovecot-core": "dovecot", "dovecot-imapd": "dovecot",
+    "git-man": "git", "vim-common": "vim", "vim-tiny": "vim", "sudo-ldap": "sudo",
+    "gpg": "gnupg2", "libgcrypt20": "libgcrypt20", "libtasn1-6": "libtasn1-6",
+    "libnettle8": "nettle", "libidn2-0": "libidn2", "libunistring2": "libunistring",
+    "busybox-static": "busybox", "busybox-binsh": "busybox",
+    "docker-ce-cli": "docker", "containerd.io": "containerd",
+    "qemu-system-x86": "qemu", "qemu-utils": "qemu",
+    "linux-image-amd64": "linux", "kernel-core": "kernel", "kernel-modules": "kernel",
 }
+_DISTRO_FALLBACK_SUFFIXES: tuple[str, ...] = (
+    "-bin", "-common", "-core", "-server", "-libs", "-utils", "-client", "-clients", "-daemon", "-data", "-dev", "-devel",
+)
+
+
+def _resolve_distro_vendors(distro_id: str) -> tuple[str, ...]:
+    d_key = str(distro_id or "").strip().lower()
+    if not d_key:
+        return ()
+    mapped = _DISTRO_VENDOR_MAP.get(d_key)
+    if mapped:
+        return mapped
+    m_alp = re.match(r"^alpine:v?(\d+\.\d+)(?:\.\d+)?$", d_key)
+    if m_alp:
+        xy = m_alp.group(1)
+        return (f"Alpine:v{xy}", f"Alpine:{xy}")
+    if d_key == "alpine":
+        return ("Alpine:v3.20", "Alpine:v3.19", "Alpine:v3.18")
+    return ()
+
+
+def _expand_distro_pkg_candidates(pkg_name: str) -> tuple[list[str], list[str]]:
+    clean = pkg_name.split(":", 1)[0].strip().lower()
+    primary: list[str] = [clean] if clean else []
+    src_alias = _DISTRO_BIN_TO_SRC.get(clean)
+    if src_alias and src_alias not in primary:
+        primary.append(src_alias)
+    fallbacks: list[str] = []
+    for sfx in _DISTRO_FALLBACK_SUFFIXES:
+        if clean.endswith(sfx) and len(clean) > len(sfx) + 1:
+            stem = clean[: -len(sfx)]
+            if stem not in primary and stem not in fallbacks:
+                fallbacks.append(stem)
+            stem_src = _DISTRO_BIN_TO_SRC.get(stem)
+            if stem_src and stem_src not in primary and stem_src not in fallbacks:
+                fallbacks.append(stem_src)
+    return primary, fallbacks
 
 
 def lookup_cve_offline(cve_id: str, db_path: Path | None = None) -> dict[str, Any] | None:
@@ -1119,6 +1442,8 @@ def lookup_cve_offline(cve_id: str, db_path: Path | None = None) -> dict[str, An
     if target_db and Path(target_db).is_file():
         conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
         try:
+            conn.execute("PRAGMA cache_size = -4096")
+            conn.execute("PRAGMA temp_store = MEMORY")
             row = conn.execute(
                 "SELECT cve_id, vendor, product, cpe23, cvss, severity, cwe, is_kev, ransomware_use, epss, summary, remediation, spdx_license "
                 "FROM cve_advisories WHERE cve_id = ? ORDER BY is_kev DESC, cvss DESC LIMIT 1",
@@ -1154,6 +1479,8 @@ def query_offline_sca_advisories(
     hits: dict[tuple[str, str, str], dict[str, Any]] = {}
     conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
     try:
+        conn.execute("PRAGMA cache_size = -4096")
+        conn.execute("PRAGMA temp_store = MEMORY")
         sql = (
             "SELECT cve_id, min_ver, max_ver, cvss, severity, is_kev FROM cve_advisories "
             "WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE AND max_ver != '*' LIMIT 80"
@@ -1356,82 +1683,110 @@ def query_offline_cpe_advisories(
 
 def query_offline_distro_advisories(
     distro_id: str,
-    pkgs: dict[str, str],
+    pkgs: dict[str, str] | list[tuple[str, str]] | tuple[tuple[str, str], ...],
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Queries `intel/spectre_intel.db` for distro-specific `dpkg`/`rpm`/`apk` LSC advisories."""
+    """Queries `intel/spectre_intel.db` B-Tree and evaluates package versions via Rust `spectre_rust_match_distro_lsc_batch_json`."""
     if not distro_id or not pkgs:
         return []
     target_db = db_path or ensure_offline_intel_pack()
     if not Path(target_db).is_file():
         return []
-    vendors = _DISTRO_VENDOR_MAP.get(distro_id)
-    if not vendors and distro_id.startswith("alpine:"):
-        vendors = (f"Alpine:{distro_id.split(':', 1)[1]}",)
+    vendors = _resolve_distro_vendors(distro_id)
     if not vendors:
         return []
-    from core.advisory_kb import build_cpe23, compare_distro_versions, parse_distro_version
+    from core.advisory_kb import build_cpe23, parse_distro_version
+    from core.native_bridge import fast_rust_match_distro_lsc_batch
 
-    results: list[dict[str, Any]] = []
+    pkg_items: list[tuple[str, str]] = (
+        [(str(k), str(v)) for k, v in pkgs.items()]
+        if isinstance(pkgs, dict)
+        else [(str(it[0]), str(it[1])) for it in pkgs if isinstance(it, (list, tuple)) and len(it) >= 2]
+    )
+    if not pkg_items:
+        return []
+
+    batch_pkgs: list[dict[str, Any]] = []
+    pkg_meta: dict[str, tuple[str, str, str]] = {}
     conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
     try:
+        conn.execute("PRAGMA cache_size = -4096")
+        conn.execute("PRAGMA temp_store = MEMORY")
         sql = (
             "SELECT cve_id, min_ver, max_ver, cvss, cwe FROM cve_advisories "
-            "WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE AND max_ver != '*' LIMIT 60"
+            "WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE AND max_ver != '*' "
+            "ORDER BY is_kev DESC, cve_id DESC LIMIT 200"
         )
-        for pkg_name, inst_ver in pkgs.items():
-            ep_i, up_i, _ = parse_distro_version(inst_ver)
-            if not up_i:
+        for raw_pkg_name, inst_ver in pkg_items:
+            pkg_name = raw_pkg_name.split(":", 1)[0].strip().lower()
+            inst_clean = inst_ver.strip()
+            _, up_i, _ = parse_distro_version(inst_clean)
+            if not pkg_name or not up_i:
                 continue
-            cand_prods = [pkg_name]
-            src_alias = _DISTRO_BIN_TO_SRC.get(pkg_name)
-            if src_alias and src_alias not in cand_prods:
-                cand_prods.append(src_alias)
-            cves: list[str] = []
-            best_cvss = 0.0
-            best_cwe = "CWE-1104"
-            best_fixed = ""
-            for vend in vendors:
-                for c_prod in cand_prods:
-                    for cid, min_v, max_v, cvss_v, cwe_v in conn.execute(sql, (vend, c_prod)):
-                        if not max_v or max_v == "*" or " " in max_v or max_v.startswith("0~"):
-                            continue
-                        ep_f, up_f, _ = parse_distro_version(max_v)
-                        if ep_i != ep_f or up_i.split(".")[:2] != up_f.split(".")[:2]:
-                            continue
-                        if min_v not in ("*", "0", ""):
-                            ep_m, up_m, _ = parse_distro_version(min_v)
-                            if ep_m == ep_i and up_m.split(".")[:2] == up_i.split(".")[:2] and compare_distro_versions(inst_ver, min_v) < 0:
+            primary_cands, fallback_cands = _expand_distro_pkg_candidates(pkg_name)
+            cands_rows: list[dict[str, Any]] = []
+            matched_src = _DISTRO_BIN_TO_SRC.get(pkg_name, "")
+            for cand_group in (primary_cands, fallback_cands):
+                if cands_rows or not cand_group:
+                    break
+                for vend in vendors:
+                    for c_prod in cand_group:
+                        for cid, min_v, max_v, cvss_v, cwe_v in conn.execute(sql, (vend, c_prod)):
+                            if not max_v or max_v in ("*", "0") or " " in str(max_v) or str(max_v).startswith("0~"):
                                 continue
-                        if compare_distro_versions(inst_ver, max_v) < 0:
-                            if cid not in cves:
-                                cves.append(str(cid))
-                            if float(cvss_v) > best_cvss:
-                                best_cvss = float(cvss_v)
-                                best_cwe = _normalize_triad_cwe(str(cwe_v or "CWE-1104"))
-                            if not best_fixed or compare_distro_versions(best_fixed, max_v) < 0:
-                                best_fixed = str(max_v)
-            if cves and best_fixed:
-                canon_p = (src_alias or pkg_name).replace("-server", "")
-                sev_s = "Critical" if best_cvss >= 9.0 else ("High" if best_cvss >= 7.0 else "Medium")
-                results.append({
-                    "distro": distro_id,
-                    "pkg": pkg_name,
-                    "product": canon_p,
-                    "installed_version": inst_ver,
-                    "fixed": best_fixed,
-                    "cve": ", ".join(cves[:4]),
-                    "severity": sev_s,
-                    "cvss": best_cvss if best_cvss > 0.0 else 7.5,
-                    "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
-                    "cwe": best_cwe,
-                    "owasp": "A06:2021 - Vulnerable and Outdated Components",
-                    "cpe23": build_cpe23(canon_p, up_i),
-                    "title": f"Outdated {distro_id} Package '{pkg_name}' ({inst_ver} < {best_fixed})",
-                    "remediation": f"Distro xavfsizlik yangilanishini o'rnating: `{pkg_name} >= {best_fixed}`.",
-                })
+                            if not matched_src and c_prod != pkg_name:
+                                matched_src = c_prod
+                            cands_rows.append({
+                                "cve": str(cid),
+                                "min_ver": str(min_v or "*"),
+                                "fixed_ver": str(max_v),
+                                "cvss": float(cvss_v or 7.5),
+                                "cwe": _normalize_triad_cwe(str(cwe_v or "CWE-1104")),
+                            })
+            if cands_rows:
+                canon_p = (matched_src or pkg_name).replace("-server", "")
+                pkg_meta[pkg_name] = (inst_clean, up_i, canon_p)
+                batch_pkgs.append({"pkg": pkg_name, "installed": inst_clean, "candidates": cands_rows})
     finally:
         conn.close()
+
+    if not batch_pkgs:
+        return []
+    rs_matches = fast_rust_match_distro_lsc_batch({"packages": batch_pkgs})
+    results: list[dict[str, Any]] = []
+    for hit in rs_matches:
+        pkg_k = str(hit.get("pkg") or "").strip().lower()
+        meta_t = pkg_meta.get(pkg_k)
+        if not meta_t:
+            continue
+        inst_clean, up_i, canon_p = meta_t
+        cves_list = [str(c) for c in (hit.get("cves") or []) if c]
+        best_fixed = str(hit.get("fixed_ver") or "").strip()
+        if not cves_list or not best_fixed:
+            continue
+        best_cvss = float(hit.get("cvss") or 7.5)
+        sev_s = str(hit.get("severity") or ("Critical" if best_cvss >= 9.0 else ("High" if best_cvss >= 7.0 else "Medium")))
+        best_cwe = _normalize_triad_cwe(str(hit.get("cwe") or "CWE-1104"))
+        results.append({
+            "distro": distro_id,
+            "pkg": pkg_k,
+            "product": canon_p,
+            "installed_version": inst_clean,
+            "fixed": best_fixed,
+            "cve": ", ".join(cves_list[:4]),
+            "severity": sev_s,
+            "cvss": best_cvss,
+            "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" if best_cvss >= 9.0 else "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
+            "cwe": best_cwe,
+            "owasp": "A06:2021 - Vulnerable and Outdated Components",
+            "cpe23": build_cpe23(canon_p, up_i),
+            "title": f"Outdated {distro_id} Package '{pkg_k}' ({inst_clean} < {best_fixed})",
+            "remediation": f"Distro xavfsizlik yangilanishini o'rnating: `{pkg_k} >= {best_fixed}`.",
+            "qod": 97,
+            "qod_score": 97,
+            "confidence": "Confirmed-LSC (QoD: 97%)",
+            "distro_backport_likely": False,
+        })
     return results
 
 
@@ -1568,6 +1923,8 @@ def verify_spdx_compliance(db_path: Path | None = None) -> list[str]:
     target_db = db_path or ensure_offline_intel_pack()
     conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
     try:
+        conn.execute("PRAGMA cache_size = -4096")
+        conn.execute("PRAGMA temp_store = MEMORY")
         rows = conn.execute("SELECT dataset_id, spdx_license, record_count FROM dataset_manifest").fetchall()
         if len(rows) < 10:
             errors.append(f"[MANIFEST_COUNT_LOW] Expected >= 10 compiled datasets, got {len(rows)}")
@@ -1579,6 +1936,145 @@ def verify_spdx_compliance(db_path: Path | None = None) -> list[str]:
     finally:
         conn.close()
     return errors
+
+
+_STRICT_CPE23_URI_RE = re.compile(r"^cpe:2\.3:a:[a-z0-9._\-]+:[a-z0-9._\-]+:[^\s:]+(?::[^\s:]*){7}$")
+
+
+def apply_verified_intel_delta(
+    payload_obj: dict[str, Any],
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Atomically ingests verified CVE, Distro LSC, CPE 2.3 & Favicon MMH3 delta records into SQLite B-Tree."""
+    if not isinstance(payload_obj, dict):
+        return {"ok": False, "applied": 0, "reason": "invalid_payload_object"}
+    default_spdx = str(payload_obj.get("spdx_license") or "CC-BY-4.0").strip()
+    if default_spdx in FORBIDDEN_SPDX_LICENSES or default_spdx not in APPROVED_SPDX_LICENSES:
+        return {"ok": False, "applied": 0, "reason": f"forbidden_spdx:{default_spdx}"}
+
+    from core.advisory_kb import build_cpe23
+
+    cve_tuples: list[tuple[Any, ...]] = []
+    for raw_c in (payload_obj.get("cve_advisories") or []):
+        if not isinstance(raw_c, dict):
+            return {"ok": False, "applied": 0, "reason": "malformed_cve_entry"}
+        cid = str(raw_c.get("cve_id") or raw_c.get("cve") or "").strip().upper()
+        vend = str(raw_c.get("vendor") or "").strip()
+        prod = str(raw_c.get("product") or "").strip()
+        spdx = str(raw_c.get("spdx_license") or default_spdx).strip()
+        if not cid or not vend or not prod:
+            return {"ok": False, "applied": 0, "reason": "missing_cve_fields"}
+        if spdx in FORBIDDEN_SPDX_LICENSES or spdx not in APPROVED_SPDX_LICENSES:
+            return {"ok": False, "applied": 0, "reason": f"forbidden_spdx:{spdx}"}
+        cvss_f = float(raw_c.get("cvss") or 7.5)
+        sev_s = str(raw_c.get("severity") or ("Critical" if cvss_f >= 9.0 else ("High" if cvss_f >= 7.0 else "Medium")))
+        cpe_s = str(raw_c.get("cpe23") or build_cpe23(prod.lower(), "*")).strip()
+        cve_tuples.append((
+            cid, vend, prod, cpe_s, str(raw_c.get("min_ver") or "*"), str(raw_c.get("max_ver") or "*"),
+            cvss_f, sev_s, _normalize_triad_cwe(str(raw_c.get("cwe") or "CWE-1104")),
+            1 if raw_c.get("is_kev") else 0, str(raw_c.get("ransomware_use") or "Unknown"),
+            float(raw_c.get("epss") or 0.1), str(raw_c.get("summary") or cid)[:320],
+            str(raw_c.get("remediation") or f"Upgrade {prod} to patched release.")[:260], spdx,
+        ))
+
+    for raw_d in (payload_obj.get("distro_lsc_advisories") or []):
+        if not isinstance(raw_d, dict):
+            return {"ok": False, "applied": 0, "reason": "malformed_distro_entry"}
+        cid = str(raw_d.get("cve_id") or raw_d.get("cve") or "").strip().upper()
+        raw_eco = str(raw_d.get("distro") or raw_d.get("vendor") or "").strip()
+        pkg = str(raw_d.get("package") or raw_d.get("pkg") or raw_d.get("product") or "").strip()
+        fix_v = str(raw_d.get("fixed_ver") or raw_d.get("max_ver") or raw_d.get("fixed") or "").strip()
+        spdx = str(raw_d.get("spdx_license") or default_spdx).strip()
+        if not cid or not raw_eco or not pkg or not fix_v:
+            return {"ok": False, "applied": 0, "reason": "missing_distro_fields"}
+        if spdx in FORBIDDEN_SPDX_LICENSES or spdx not in APPROVED_SPDX_LICENSES:
+            return {"ok": False, "applied": 0, "reason": f"forbidden_spdx:{spdx}"}
+        resolved_v = _resolve_distro_vendors(raw_eco)
+        vend_target = resolved_v[0] if resolved_v else raw_eco
+        cvss_f = float(raw_d.get("cvss") or 7.5)
+        sev_s = str(raw_d.get("severity") or ("Critical" if cvss_f >= 9.0 else ("High" if cvss_f >= 7.0 else "Medium")))
+        canon_p = _DISTRO_BIN_TO_SRC.get(pkg.lower(), pkg.lower())
+        cpe_s = str(raw_d.get("cpe23") or build_cpe23(canon_p, "*")).strip()
+        cve_tuples.append((
+            cid, vend_target, pkg, cpe_s, str(raw_d.get("min_ver") or "*"), fix_v,
+            cvss_f, sev_s, _normalize_triad_cwe(str(raw_d.get("cwe") or "CWE-1104")),
+            1 if raw_d.get("is_kev") else 0, "Unknown", float(raw_d.get("epss") or 0.15),
+            str(raw_d.get("summary") or raw_d.get("title") or f"{vend_target} {pkg} {cid}")[:320],
+            str(raw_d.get("remediation") or f"Upgrade {pkg} to >= {fix_v}")[:260], spdx,
+        ))
+
+    tech_tuples: list[tuple[str, str, str, str, str]] = []
+    for raw_t in (payload_obj.get("tech_signatures") or payload_obj.get("cpe_signatures") or []):
+        if not isinstance(raw_t, dict):
+            return {"ok": False, "applied": 0, "reason": "malformed_tech_entry"}
+        nm = str(raw_t.get("name") or "").strip()
+        cat = str(raw_t.get("category") or "Enterprise Tech").strip()
+        src = str(raw_t.get("source") or "header").strip().lower()
+        pat = str(raw_t.get("pattern") or "").strip()
+        cpe = str(raw_t.get("cpe23") or "").strip()
+        if not nm or not pat or not _STRICT_CPE23_URI_RE.match(cpe):
+            return {"ok": False, "applied": 0, "reason": "invalid_tech_cpe23_or_name"}
+        try:
+            cre = re.compile(pat)
+        except re.error:
+            return {"ok": False, "applied": 0, "reason": "invalid_tech_regex"}
+        if cre.search("") or cre.search("hello world"):
+            return {"ok": False, "applied": 0, "reason": "overbroad_tech_regex"}
+        tech_tuples.append((nm, cat, src, pat, cpe))
+
+    fav_tuples: list[tuple[int, str]] = []
+    raw_favs = payload_obj.get("favicon_mmh3")
+    if isinstance(raw_favs, dict):
+        for hk, pv in raw_favs.items():
+            hv = int(hk)
+            ps = str(pv or "").strip()
+            if not (-2147483648 <= hv <= 2147483647) or not ps:
+                return {"ok": False, "applied": 0, "reason": "invalid_favicon_mmh3"}
+            fav_tuples.append((hv, ps))
+    elif isinstance(raw_favs, list):
+        for f_it in raw_favs:
+            if not isinstance(f_it, dict):
+                return {"ok": False, "applied": 0, "reason": "invalid_favicon_mmh3"}
+            hv = int(f_it.get("mmh3") or 0)
+            ps = str(f_it.get("product") or "").strip()
+            if hv == 0 or not (-2147483648 <= hv <= 2147483647) or not ps:
+                return {"ok": False, "applied": 0, "reason": "invalid_favicon_mmh3"}
+            fav_tuples.append((hv, ps))
+
+    target_db = Path(db_path) if db_path is not None else ensure_offline_intel_pack()
+    target_db.parent.mkdir(parents=True, exist_ok=True)
+    total_applied = len(cve_tuples) + len(tech_tuples) + len(fav_tuples)
+    with _INTEL_LOCK:
+        conn = sqlite3.connect(str(target_db))
+        try:
+            _init_intel_schema(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            if cve_tuples:
+                conn.executemany("INSERT OR REPLACE INTO cve_advisories VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", cve_tuples)
+            if tech_tuples:
+                conn.executemany("INSERT OR REPLACE INTO tech_fingerprints VALUES (?,?,?,?,?)", tech_tuples)
+            if fav_tuples:
+                conn.executemany("INSERT OR REPLACE INTO favicon_mmh3 VALUES (?,?)", fav_tuples)
+            conn.commit()
+        except Exception as exc:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            return {"ok": False, "applied": 0, "reason": f"sqlite_error:{exc}"}
+        finally:
+            conn.close()
+        global _MEM_FAVICON_MAP, _MEM_TECH_SIGS
+        _MEM_FAVICON_MAP = None
+        _MEM_TECH_SIGS = None
+    return {
+        "ok": True,
+        "applied": total_applied,
+        "cve_rows": len(cve_tuples),
+        "tech_rows": len(tech_tuples),
+        "favicon_rows": len(fav_tuples),
+        "db_path": str(target_db),
+    }
 
 
 

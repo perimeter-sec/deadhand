@@ -10,11 +10,7 @@ import json
 import os
 import pathlib
 import re
-import shlex
-import shutil
-import signal
 import socket
-import subprocess
 import threading
 import urllib.parse
 from typing import Any
@@ -22,26 +18,39 @@ from typing import Any
 import dns.resolver
 from bs4 import BeautifulSoup
 from core.http_engine import fetch_cached_text, is_unsafe_redirect_target
+from core.native_bridge import (
+    fast_go_fetch_js_batch,
+    fast_go_probe_http_batch,
+    fast_rust_extract_html_surface,
+    fast_rust_extract_js_surface,
+    get_go_indexer_bin,
+    is_native_eligible_session,
+    is_vendor_js_or_map_py,
+)
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
 
-# 1. HEADLESS CHROME V8 RUNTIME DOM & LAZY-ROUTE INTERCEPTOR
+# 1. NATIVE GO/RUST HTML5 DOM & LAZY-CHUNK ROUTE INSPECTOR
 
 _V8_RENDER_LOCK = threading.Lock()
 _V8_RENDER_COUNTS: dict[int, int] = {}
 
 
 def headless_chrome_dom_and_route_renderer(db, session, project_id: int, base_url: str, js_urls: list[str], log_fn) -> int:
-    chrome_bin = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
-    if not chrome_bin:
-        return 0
-
+    from agents import cli_orchestrator, recon_stage36_native
     from core.scope_guard import ScopeGuard
+
     proj = db.get_project(project_id) or {}
     scope = ScopeGuard(proj.get("in_scope") or "", proj.get("out_of_scope") or "")
     target_h = ScopeGuard.extract_host(base_url)
     if not target_h or (scope.in_scope and not scope.is_in_scope(base_url)[0]):
+        return 0
+
+    proxy_str, vhost_map, in_hosts, out_hosts, auth_hdrs, js_cdir = recon_stage36_native.build_session_transport_ctx(
+        db, session, project_id, scope=scope
+    )
+    if proxy_str and not cli_orchestrator._verify_proxy_fail_closed(proxy_str):
         return 0
 
     with _V8_RENDER_LOCK:
@@ -50,106 +59,117 @@ def headless_chrome_dom_and_route_renderer(db, session, project_id: int, base_ur
             return 0
         _V8_RENDER_COUNTS[int(project_id)] = used_v8 + 1
 
-    resolver_rules = ["MAP 169.254.169.254 0.0.0.0", "MAP 100.100.100.200 0.0.0.0", "MAP [fd00:ec2::254] 0.0.0.0"]
-    if target_h not in ("127.0.0.1", "localhost", "::1"):
-        resolver_rules.extend(["MAP localhost 0.0.0.0", "MAP 127.0.0.1 0.0.0.0", "MAP [::1] 0.0.0.0"])
-    if re.match(r"^[a-z0-9.-]+$", target_h.lower()) and target_h not in ("127.0.0.1", "localhost", "::1"):
-        try:
-            import ipaddress as _ipa_v8
-            from agents.recon_agent import _lookup_scoped_vhost_ip
-            vh_ip = _lookup_scoped_vhost_ip(target_h)
-            if vh_ip:
-                ip_obj = _ipa_v8.ip_address(vh_ip)
-                allow_priv = bool(ScopeGuard.classify_target(str(proj.get("primary_target") or "")).get("is_private"))
-                if not ip_obj.is_link_local and not ip_obj.is_unspecified and not ip_obj.is_multicast and (
-                    allow_priv or (not ip_obj.is_loopback and not ip_obj.is_private)
-                ):
-                    resolver_rules.append(f"MAP {target_h.lower()} {vh_ip}")
-        except Exception:
-            pass
-
-    cmd_args = [
-        chrome_bin,
-        "--headless=new",
-        "--disable-gpu",
-        "--disable-dev-shm-usage",
-        "--disable-extensions",
-        "--disable-background-networking",
-        "--virtual-time-budget=4000",
-        f"--host-resolver-rules={', '.join(resolver_rules)}",
-        "--dump-dom",
-    ]
-    sess_px = getattr(session, "proxies", None) or {}
-    px_chrome = str(sess_px.get("https") or sess_px.get("http") or "").strip() if isinstance(sess_px, dict) else ""
-    if px_chrome:
-        px_norm = px_chrome.replace("socks5h://", "socks5://")
-        cmd_args.append(f"--proxy-server={px_norm}")
-    if hasattr(os, "geteuid") and os.geteuid() == 0:
-        cmd_args.append("--no-sandbox")
-    cmd_args.extend(["--", base_url])
-
-    proc = None
     rendered_html = ""
-    try:
-        proc = subprocess.Popen(
-            cmd_args,
-            shell=False,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            start_new_session=True,
+    if is_native_eligible_session(session) and get_go_indexer_bin() is not None:
+        pu = urllib.parse.urlparse(base_url)
+        sch = (pu.scheme or "https").lower()
+        h_low = (pu.hostname or "").lower()
+        pt = int(pu.port or (443 if sch == "https" else 80))
+        rep_dom = fast_go_probe_http_batch(
+            {
+                "hosts": [{"domain": h_low, "is_hv": True, "candidates": [{"scheme": sch, "url": base_url, "port": pt, "known_live": True}]}],
+                "primary_host": h_low,
+                "in_scope_hosts": in_hosts,
+                "out_of_scope": out_hosts,
+                "vhost_ip_map": vhost_map,
+                "proxy_url": proxy_str,
+                "custom_headers": auth_hdrs,
+                "js_cache_dir": js_cdir,
+                "concurrency": 2,
+                "timeout_ms": 4000,
+            },
+            timeout_s=12.0,
         )
-        out_s, _ = proc.communicate(timeout=12)
-        rendered_html = out_s or ""
-    except subprocess.TimeoutExpired:
-        return 0
-    except Exception:
-        return 0
-    finally:
-        if proc is not None and proc.poll() is None:
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except Exception:
-                try:
-                    proc.kill()
-                except Exception:
-                    pass
-            try:
-                proc.wait(timeout=2)
-            except Exception:
-                pass
+        hit_obj = (rep_dom.get("live_hosts") or {}).get(h_low) or {}
+        cf_p = str(hit_obj.get("cache_file") or "")
+        if cf_p and pathlib.Path(cf_p).is_file() and not pathlib.Path(cf_p).is_symlink():
+            rendered_html = pathlib.Path(cf_p).read_text(encoding="utf-8", errors="ignore")
+        if not rendered_html:
+            rendered_html = str(hit_obj.get("body") or "")
+    if not rendered_html and session is not None:
+        rendered_html = fetch_cached_text(session, project_id, base_url, timeout=4.5, max_chars=250000)
 
-    if len(rendered_html) < 50:
+    if len(rendered_html) < 40:
         return 0
 
-    soup = BeautifulSoup(rendered_html[:250000], "html.parser")
+    surf = fast_rust_extract_html_surface(rendered_html[:80000])
     new_discoveries = 0
-    for sc in soup.find_all("script", src=True):
-        full_js = urllib.parse.urljoin(base_url, sc["src"].strip())
-        if full_js.endswith(".js") and full_js not in js_urls:
-            if not scope.in_scope or scope.is_in_scope(full_js)[0]:
+    cand_js: list[str] = []
+    for raw_sc in list(surf.get("scripts") or []) + list(surf.get("preload_scripts") or []):
+        sc_src = str(raw_sc.get("src") or "") if isinstance(raw_sc, dict) else str(raw_sc or "")
+        if not sc_src.strip():
+            continue
+        full_js = urllib.parse.urljoin(base_url, sc_src.strip())
+        clean_js = full_js.split("?", 1)[0].lower()
+        if clean_js.endswith((".js", ".mjs")) and (not scope.in_scope or scope.is_in_scope(full_js)[0]):
+            if full_js not in js_urls:
                 js_urls.append(full_js)
-                db.upsert_endpoint(project_id, full_js, method="GET", params=[], category="javascript", source="headless_v8_dom")
+                db.upsert_endpoint(project_id, full_js, method="GET", params=[], category="javascript", source="native_dom_surface")
                 new_discoveries += 1
+            if not is_vendor_js_or_map_py(full_js) and full_js not in cand_js:
+                cand_js.append(full_js)
 
-    for a in soup.find_all("a", href=True):
-        href = a["href"].strip()
-        if href.startswith("/") and len(href) > 2 and not href.startswith("//"):
-            full_ep = urllib.parse.urljoin(base_url, href.split("?")[0])
-            if not scope.in_scope or scope.is_in_scope(full_ep)[0]:
-                db.upsert_endpoint(project_id, full_ep, method="GET", params=[], category="web_page", source="headless_v8_dom")
-                new_discoveries += 1
-
-    api_re = re.compile(r"""['"`]((?:/api/v\d+/|/api/|/v1/|/v2/|/graphql)[a-zA-Z0-9_\-/\.?=&{}]+)['"`]""")
-    for rt in set(api_re.findall(rendered_html[:200000])):
-        full_rt = urllib.parse.urljoin(base_url, rt)
-        if not scope.in_scope or scope.is_in_scope(full_rt)[0]:
-            db.upsert_endpoint(project_id, full_rt, method="GET", params=[], category="api_endpoint", source="headless_v8_dom")
+    for raw_href in list(surf.get("anchors") or []) + list(surf.get("forms") or []) + list(surf.get("inline_routes") or []):
+        if isinstance(raw_href, dict):
+            href = str(raw_href.get("href") or raw_href.get("action") or "").strip()
+        else:
+            href = str(raw_href or "").strip()
+        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+            continue
+        full_ep = urllib.parse.urljoin(base_url, href.split("#", 1)[0])
+        if not scope.in_scope or scope.is_in_scope(full_ep)[0]:
+            ep_cat = "api_endpoint" if any(k in full_ep.lower() for k in ("/api/", "/v1/", "/v2/", "/graphql", "/trpc")) else "web_page"
+            db.upsert_endpoint(project_id, full_ep.split("?", 1)[0], method="GET", params=[], category=ep_cat, source="native_dom_surface")
             new_discoveries += 1
 
+    first_party_js = (cand_js + [u for u in js_urls if not is_vendor_js_or_map_py(u)])[:4]
+    if first_party_js and is_native_eligible_session(session) and get_go_indexer_bin() is not None:
+        js_rep = fast_go_fetch_js_batch(
+            {
+                "urls": first_party_js,
+                "js_cache_dir": js_cdir,
+                "vhost_ip_map": vhost_map,
+                "proxy_url": proxy_str,
+                "custom_headers": auth_hdrs,
+                "in_scope_hosts": in_hosts,
+                "out_of_scope": out_hosts,
+                "concurrency": 4,
+                "timeout_ms": 4500,
+            },
+            timeout_s=12.0,
+        )
+        for j_it in js_rep.get("fetched") or []:
+            if not isinstance(j_it, dict):
+                continue
+            ju = str(j_it.get("url") or "")
+            j_body = ""
+            j_cf = str(j_it.get("cache_file") or "")
+            if j_cf and pathlib.Path(j_cf).is_file() and not pathlib.Path(j_cf).is_symlink():
+                j_body = pathlib.Path(j_cf).read_text(encoding="utf-8", errors="ignore")
+            if not j_body:
+                j_body = str(j_it.get("body") or "")
+            j_surf = fast_rust_extract_js_surface(j_body, ju) if j_body else None
+            if not isinstance(j_surf, dict) or j_surf.get("is_vendor"):
+                continue
+            for rt in list(j_surf.get("routes") or []) + list(j_surf.get("grpc_web_routes") or []):
+                full_rt = urllib.parse.urljoin(base_url, str(rt))
+                if not scope.in_scope or scope.is_in_scope(full_rt)[0]:
+                    db.upsert_endpoint(project_id, full_rt.split("?", 1)[0], method="GET", params=[], category="api_endpoint", source="native_dom_surface")
+                    new_discoveries += 1
+            for chk in j_surf.get("chunks") or []:
+                full_ck = urllib.parse.urljoin(ju or base_url, str(chk))
+                if full_ck.split("?", 1)[0].lower().endswith((".js", ".mjs")) and full_ck not in js_urls:
+                    if not scope.in_scope or scope.is_in_scope(full_ck)[0]:
+                        js_urls.append(full_ck)
+                        db.upsert_endpoint(project_id, full_ck, method="GET", params=[], category="javascript", source="native_dom_surface")
+                        new_discoveries += 1
+
+    db.log_task(
+        project_id, "SPECTRE-Runtime", "dom_route_inspector", "COMPLETED",
+        f"builtin:dom_route_inspector {base_url}", f"Extracted {new_discoveries} DOM/JS routes and lazy chunks",
+    )
     if new_discoveries:
-        log_fn(f"  [HEADLESS-V8-DOM] {base_url} -> Chromium V8 ijrosidan so'ng {new_discoveries} ta dinamik JS/route ushlandi!")
+        log_fn(f"  [NATIVE-DOM-ROUTES] {base_url} -> Go/Rust HTML5+JS tahlilidan {new_discoveries} ta dinamik JS/route ushlandi!")
     return new_discoveries
 
 

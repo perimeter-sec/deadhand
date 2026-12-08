@@ -278,35 +278,57 @@ func probeSmbDialectAndSigningGo(host string, disp string, port int, cp int, tms
 			dName := fmt.Sprintf("SMB 0x%04x", dialect)
 			switch dialect {
 			case 0x0202:
-				dName = "SMBv2.0.2"
+				dName = "SMBv2.0.2 (0x0202)"
 			case 0x0210:
-				dName = "SMBv2.1"
+				dName = "SMBv2.1 (0x0210)"
 			case 0x0300:
-				dName = "SMBv3.0"
+				dName = "SMBv3.0 (0x0300)"
 			case 0x0302:
-				dName = "SMBv3.0.2"
+				dName = "SMBv3.0.2 (0x0302)"
 			case 0x0311:
-				dName = "SMBv3.1.1"
+				dName = "SMBv3.1.1 (0x0311)"
 			}
+			signEnabled := (secMode & 0x0001) != 0
 			signReq := (secMode & 0x0002) != 0
+			var capTags []string
+			if idx+80 <= len(raw2) {
+				caps := binary.LittleEndian.Uint32(raw2[idx+76 : idx+80])
+				if (caps & 0x00000040) != 0 {
+					capTags = append(capTags, "SMB3_ENCRYPTION_CAP")
+				}
+				secOff := int(binary.LittleEndian.Uint16(raw2[idx+72 : idx+74]))
+				secLen := int(binary.LittleEndian.Uint16(raw2[idx+74 : idx+76]))
+				if secOff >= 64 && secLen > 0 && idx+secOff+secLen <= len(raw2) {
+					spnego := raw2[idx+secOff : idx+secOff+secLen]
+					if bytes.Contains(spnego, []byte{0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a}) || bytes.Contains(spnego, []byte("NTLMSSP")) {
+						capTags = append(capTags, "SPNEGO:NTLMSSP")
+					}
+					if bytes.Contains(spnego, []byte{0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x01, 0x02, 0x02}) {
+						capTags = append(capTags, "SPNEGO:Kerberos")
+					}
+				}
+			}
 			if smb1Accepted || !signReq {
 				sev := "Medium"
 				cvss := 6.5
 				reasons := []string{}
 				if !signReq {
-					reasons = append(reasons, fmt.Sprintf("SecurityMode=0x%02x (Signing NOT Required)", secMode))
+					reasons = append(reasons, fmt.Sprintf("SecurityMode=0x%02x (SMB2_NEGOTIATE_SIGNING_ENABLED=%v, SMB2_NEGOTIATE_SIGNING_REQUIRED=false)", secMode, signEnabled))
 				}
 				if smb1Accepted {
 					sev = "High"
 					cvss = 8.1
 					reasons = append(reasons, "Legacy SMBv1 (NT LM 0.12) Accepted")
 				}
-				ev := fmt.Sprintf("Port %d/tcp | %s | %s", port, dName, strings.Join(reasons, " + "))
+				if len(capTags) > 0 {
+					reasons = append(reasons, strings.Join(capTags, ","))
+				}
+				ev := fmt.Sprintf("Port %d/tcp | Dialect=%s | %s", port, dName, strings.Join(reasons, " + "))
 				return makeFindingGo(disp, port, "microsoft-ds", dName, ev,
 					smbTitle,
 					"Network Protocol Misconfiguration", sev, cvss, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:N",
 					"CWE-300", "A05:2021 - Security Misconfiguration", smbAsset, ev,
-					"SMB fayl xizmatida paket imzolash majburiy emas (NTLM Relay xavfi) yoki eskirgan SMBv1 protokoli yoqilgan.",
+					"SMB fayl xizmatida paket imzolash majburiy emas (`SMB2_NEGOTIATE_SIGNING_REQUIRED=0`, CWE-300/CWE-345 NTLM Relay xavfi) yoki eskirgan SMBv1 protokoli yoqilgan.",
 					"GPO (`Microsoft network server: Digitally sign communications (always) = Enabled`) yoki `server signing = mandatory` va `SMB1 = Disabled` o'rnating.", 99)
 			}
 			return &SocketProbeResult{Host: disp, Port: port, Service: "microsoft-ds", Version: dName + " (Signing: Required)", Banner: dName + " SigningRequired=true"}
@@ -380,17 +402,7 @@ func probeAdAndCloudNativeSocketsGo(host string, disp string, port int, cp int, 
 			}
 		}
 	case 502:
-		// Clean-room Modbus/TCP MBAP + Function 0x2B (MEI 0x0E Read Device Identification, Read-Only)
-		mbap := []byte{0x53, 0x50, 0x00, 0x00, 0x00, 0x05, 0x01, 0x2b, 0x0e, 0x01, 0x00}
-		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{mbap}, tms, false, false)
-		if err == nil && len(raw) >= 9 && raw[0] == 0x53 && raw[1] == 0x50 && raw[2] == 0x00 && raw[3] == 0x00 && (raw[7] == 0x2b || raw[7] == 0xab) {
-			return makeFindingGo(disp, 502, "modbus", "Modbus/TCP ICS", fmt.Sprintf("Modbus fn=0x%02x", raw[7]),
-				fmt.Sprintf("[CONFIRMED] Unauthenticated Industrial Modbus/TCP Endpoint (%s)", ap),
-				"OT / ICS Protocol Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-				"CWE-306", "A05:2021 - Security Misconfiguration", ap, fmt.Sprintf("Modbus MBAP tx=0x5350 fn=0x%02x accepted", raw[7]),
-				"Sanoat boshqaruv tizimi (Modbus/TCP) autentifikatsiyasiz ochiq tarmoqdan buyruqlarni qabul qilmoqda.",
-				"Modbus/TCP portini (`:502`) korporativ va internet tarmog'idan OT DMZ firewall orqali ajrating.", 99)
-		}
+		return verifyModbusTcpSocketGo(host, disp, port, cp, tms)
 	}
 	return probeCloudNativeDbAndGrpcGo(host, disp, port, cp, tms)
 }
@@ -502,23 +514,11 @@ func probeVaultTraefikMilvusGrpcGo(host string, disp string, port int, cp int, t
 	case 8200:
 		return verifyVaultSocketGo(host, disp, port, cp, tms, false, false)
 	case 19530:
-		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "POST", "/v2/vectordb/collections/list", tms)
-		if err == nil && code == 200 && strings.Contains(body, `"code"`) && strings.Contains(body, `"data"`) && !strings.Contains(strings.ToLower(body), "unauth") {
-			return makeFindingGo(disp, 19530, "milvus", "Milvus Vector DB", truncStrGo(body, 140),
-				fmt.Sprintf("[CONFIRMED] Unauthenticated Milvus AI Vector Database API (%s)", ap),
-				"AI / Vector Database Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-				"CWE-306", "A05:2021 - Security Misconfiguration", "http://"+ap+"/v2/vectordb/collections/list", truncStrGo(body, 120),
-				"Milvus vektor ma'lumotlar bazasi autentifikatsiyasiz (`common.security.authorizationEnabled: false`) RAG kolleksiyalarini qaytarmoqda.",
-				"`milvus.yaml` ichida `authorizationEnabled: true` va TLS shifrlashni yoqing.", 99)
-		}
+		return verifyMilvusSocketGo(host, disp, port, cp, tms)
 	case 50051:
-		h2Preface := append([]byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00)
-		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{h2Preface}, tms, false, false)
-		if err == nil && len(raw) >= 9 && raw[3] == 0x04 && raw[5] == 0x00 && raw[6] == 0x00 && raw[7] == 0x00 && raw[8] == 0x00 {
-			return &SocketProbeResult{Host: disp, Port: 50051, Service: "grpc", Version: "gRPC HTTP/2 (h2c)", Banner: "HTTP/2 SETTINGS Frame Confirmed"}
-		}
+		return verifyGrpcReflectionSocketGo(host, disp, port, cp, tms)
 	}
-	return nil
+	return probeEnterprise80TcpSocketsGo(host, disp, port, cp, tms)
 }
 
 func udpExchangeSingleGo(host string, port int, payload []byte, timeoutMs int) ([]byte, error) {
@@ -573,15 +573,7 @@ func probeSingleUdpPortGo(host string, disp string, logicalPort int, connectPort
 			}
 		}
 	case 623:
-		rmcpPing := []byte{0x06, 0x00, 0xff, 0x06, 0x00, 0x00, 0x11, 0xbe, 0x80, 0x00, 0x00, 0x00}
-		if raw, err := udpExchangeSingleGo(host, connectPort, rmcpPing, tms); err == nil && len(raw) >= 20 && raw[0] == 0x06 && raw[3] == 0x06 && raw[8] == 0x40 {
-			return makeFindingGo(disp, 623, "asf-rmcp", "IPMI v2.0 BMC", "RMCP ASF Presence Pong",
-				fmt.Sprintf("[CONFIRMED] Exposed Out-of-Band IPMI BMC Management Interface (%s)", ap),
-				"Out-of-Band Management Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-				"CWE-284", "A05:2021 - Security Misconfiguration", ap, "UDP 623 RMCP ASF Presence Pong (0x40)",
-				"Serverning apparat darajasidagi boshqaruv interfeysi (IPMI / iDRAC / iLO BMC) ochiq tarmoqda javob bermoqda.",
-				"BMC/IPMI interfeysini alohida izolyatsiyalangan OOB management VLAN ortiga o'tkazing.", 99)
-		}
+		return verifyIpmiUdpSocketGo(host, disp, connectPort, tms)
 	}
 	return probeUdpAmpAndDiscoveryGo(host, disp, logicalPort, connectPort, tms)
 }
@@ -589,6 +581,12 @@ func probeSingleUdpPortGo(host string, disp string, logicalPort int, connectPort
 func probeUdpAmpAndDiscoveryGo(host string, disp string, logicalPort int, connectPort int, tms int) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, logicalPort) + "/udp"
 	switch logicalPort {
+	case 69:
+		return verifyTftpUdpSocketGo(host, disp, connectPort, tms)
+	case 500:
+		return verifyIkev2UdpSocketGo(host, disp, connectPort, tms)
+	case 5683:
+		return verifyCoapUdpSocketGo(host, disp, connectPort, tms)
 	case 11211:
 		mcUdp := []byte{0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 's', 't', 'a', 't', 's', '\r', '\n'}
 		if raw, err := udpExchangeSingleGo(host, connectPort, mcUdp, tms); err == nil && bytes.Contains(raw, []byte("STAT ")) {

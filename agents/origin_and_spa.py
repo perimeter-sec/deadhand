@@ -11,7 +11,7 @@ import urllib.parse
 import zipfile
 import dns.resolver
 import dns.reversename
-import requests
+from typing import Any
 from core.http_engine import fetch_cached_text, is_unsafe_redirect_target
 
 
@@ -57,7 +57,7 @@ def _raw_sni_https_get(ip_addr: str, host_name: str, path: str = "/", timeout: f
     return 0, b"", sans
 
 
-def unmask_cloudflare_origin_ips(db, session: requests.Session, project_id: int, apex_domain: str, primary_host: str, log_fn):
+def unmask_cloudflare_origin_ips(db, session: Any, project_id: int, apex_domain: str, primary_host: str, log_fn):
     bundle = db.get_project_bundle(project_id)
     domains = bundle.get("domains", [])
     if not domains:
@@ -365,7 +365,7 @@ def _match_target_url_host(url_str: str, target_host: str) -> bool:
     return hn == target_host.strip().lower()
 
 
-def deconstruct_spa_manifests_and_ssr_state(db, session: requests.Session, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
+def deconstruct_spa_manifests_and_ssr_state(db, session: Any, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
     bundle = db.get_project_bundle(project_id)
     services = [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)]
     if not services:
@@ -476,7 +476,7 @@ def deconstruct_spa_manifests_and_ssr_state(db, session: requests.Session, proje
 
 
 # --- 2 (TELEGRAM BOT, PAYME/CLICK/UZUM, FIREBASE, AWS, WSS) ---
-def hunt_deep_secrets_and_uz_ecosystem(db, session: requests.Session, project_id: int, log_fn, target_host: str = ""):
+def hunt_deep_secrets_and_uz_ecosystem(db, session: Any, project_id: int, log_fn, target_host: str = ""):
     bundle = db.get_project_bundle(project_id)
     js_assets = [j for j in bundle.get("js_assets", []) if _match_target_url_host(j.get("js_url", ""), target_host)]
     services = [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)]
@@ -579,7 +579,7 @@ def hunt_deep_secrets_and_uz_ecosystem(db, session: requests.Session, project_id
 
 
 # --- .WELL-KNOWN DEEP-LINK MINER ---
-def mine_well_known_and_mobile_links(db, session: requests.Session, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
+def mine_well_known_and_mobile_links(db, session: Any, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
     bundle = db.get_project_bundle(project_id)
     services = [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)]
     if not services:
@@ -716,7 +716,7 @@ def mine_well_known_and_mobile_links(db, session: requests.Session, project_id: 
 
 
 # --- -CHAIN & SSO/OAUTH PARAMETER TRACKER ---
-def trace_redirect_chains_and_oauth_flows(db, session: requests.Session, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
+def trace_redirect_chains_and_oauth_flows(db, session: Any, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
     bundle = db.get_project_bundle(project_id)
     services = [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)]
     if not services:
@@ -916,7 +916,7 @@ def _extract_pdf_info_field(raw: bytes, key: str) -> str:
         if len(val) >= 2:
             return val[:120]
     return ""
-def extract_document_metadata_osint(db, session: requests.Session, project_id: int, apex_domain: str, log_fn):
+def extract_document_metadata_osint(db, session: Any, project_id: int, apex_domain: str, log_fn):
     bundle = db.get_project_bundle(project_id)
     doc_urls = list(dict.fromkeys(
         e["url"]
@@ -1050,7 +1050,7 @@ def _verify_playbook_sensitive_body(clean_p: str, body_txt: str, ctype_low: str)
     return False
 
 
-def run_adaptive_brain_strategy(db, session: requests.Session, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
+def run_adaptive_brain_strategy(db, session: Any, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
     from core.native_bridge import fast_structural_hash
 
     bundle = db.get_project_bundle(project_id)

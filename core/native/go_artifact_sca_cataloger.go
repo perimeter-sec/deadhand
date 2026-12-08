@@ -1,4 +1,4 @@
-// SPECTRE v11.0.0 Pure-Go Binary BuildInfo, Archive & Deployed Package SCA Cataloger (ABI=1000)
+// SPECTRE v12.0.0 Pure-Go Binary BuildInfo, Archive & Deployed Package SCA Cataloger (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 

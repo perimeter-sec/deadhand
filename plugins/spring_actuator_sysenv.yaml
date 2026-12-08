@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 id: YAML-NVT-002
 title: Unauthenticated Spring Boot Actuator Beans Graph Exposure
 category: Framework Management Exposure

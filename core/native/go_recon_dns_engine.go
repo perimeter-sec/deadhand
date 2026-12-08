@@ -1,4 +1,5 @@
 // SPECTRE Native Go Standalone DNS, Wildcard, AXFR, X.509, Offline CDN/WAF CIDR & VirtualHost Engine (ABI=1000)
+// SPDX-License-Identifier: MIT
 // Operates 100% standalone with zero external CLI tools (no subfinder/dnsx/dig/openssl required).
 package main
 
@@ -1064,10 +1065,11 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 		ApexDomain: apex,
 	}
 	prevPx := getSocketProxyUrlGo()
-	if strings.TrimSpace(req.ProxyURL) != "" {
-		setSocketProxyUrlGo(strings.TrimSpace(req.ProxyURL))
+	reqPx := strings.TrimSpace(req.ProxyURL)
+	if reqPx != "" && reqPx != prevPx {
+		setSocketProxyUrlGo(reqPx)
+		defer setSocketProxyUrlGo(prevPx)
 	}
-	defer setSocketProxyUrlGo(prevPx)
 	hasProxy := getSocketProxyUrlGo() != ""
 	var pool []*net.Resolver
 	if !hasProxy {

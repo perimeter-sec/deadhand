@@ -1,4 +1,5 @@
 // SPECTRE Native Go Request-Clustered Declarative YAML Plugin Runner (plugins/*.yaml)
+// SPDX-License-Identifier: MIT
 // Features: Lexical indentation/quote/block-scalar YAML parser, KB Pre-Flight Gating,
 // Structural-Hash Dual-Baseline Calibration, Regex/Header Matchers, and HTTP Clustering.
 package main

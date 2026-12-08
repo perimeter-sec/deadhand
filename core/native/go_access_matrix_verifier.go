@@ -1,4 +1,5 @@
 // SPECTRE Native Go Cross-Role Access Matrix Verifier (BOLA / BFLA / Auth Bypass, ABI=1000)
+// SPDX-License-Identifier: MIT
 // Evaluates Admin, UserA, UserB, and Anonymous capability matrices with Dual-Baseline Jitter
 // and Stub/Redirect/Decoy isolation for zero-false-positive authorization verification.
 package main

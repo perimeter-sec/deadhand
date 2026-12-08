@@ -1,4 +1,5 @@
 // SPECTRE Polyglot Rust Security Kernel (`libspectre_rust_core.so` — ABI v1000)
+// SPDX-License-Identifier: MIT
 // Compiled with: rustc -O --crate-type cdylib spectre_rust_core.rs -o libspectre_rust_core.so
 // Memory-safe, zero-dependency Rust FFI kernel accelerating:
 //   1. Debian Policy 5.6.12 & RPM Epoch-Upstream-Revision Distro LSC Comparator
@@ -28,6 +29,7 @@ pub mod rust_html_surface_lexer;
 pub mod rust_graph_chain_synthesizer;
 pub mod rust_sast_interproc_graph;
 pub mod rust_sca_lockfile_parser;
+pub mod rust_secret_scanner;
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -117,6 +119,19 @@ fn parse_distro_bytes(raw: &[u8]) -> (u64, &[u8], &[u8]) {
     (epoch, s, b"")
 }
 
+pub(crate) fn cmp_distro_ver_bytes(b1: &[u8], b2: &[u8]) -> i32 {
+    let (ep1, up1, rev1) = parse_distro_bytes(b1);
+    let (ep2, up2, rev2) = parse_distro_bytes(b2);
+    if ep1 != ep2 {
+        return if ep1 < ep2 { -1 } else { 1 };
+    }
+    let c_up = cmp_deb_rpm_part(up1, up2);
+    if c_up != 0 {
+        return c_up;
+    }
+    cmp_deb_rpm_part(rev1, rev2)
+}
+
 #[no_mangle]
 pub extern "C" fn spectre_rust_compare_distro_versions(
     v1_ptr: *const u8,
@@ -127,16 +142,7 @@ pub extern "C" fn spectre_rust_compare_distro_versions(
     catch_unwind(AssertUnwindSafe(|| {
         let b1 = if v1_ptr.is_null() || v1_len == 0 { &[][..] } else { unsafe { slice::from_raw_parts(v1_ptr, v1_len) } };
         let b2 = if v2_ptr.is_null() || v2_len == 0 { &[][..] } else { unsafe { slice::from_raw_parts(v2_ptr, v2_len) } };
-        let (ep1, up1, rev1) = parse_distro_bytes(b1);
-        let (ep2, up2, rev2) = parse_distro_bytes(b2);
-        if ep1 != ep2 {
-            return if ep1 < ep2 { -1 } else { 1 };
-        }
-        let c_up = cmp_deb_rpm_part(up1, up2);
-        if c_up != 0 {
-            return c_up;
-        }
-        cmp_deb_rpm_part(rev1, rev2)
+        cmp_distro_ver_bytes(b1, b2)
     }))
     .unwrap_or(0)
 }
@@ -1582,6 +1588,198 @@ pub extern "C" fn spectre_rust_parse_lockfiles_json(
             return -1;
         };
         let out_s = rust_sca_lockfile_parser::parse_lockfiles_payload_json(in_str);
+        if write_c_buf(out_s.as_bytes(), out_ptr, out_cap) {
+            1
+        } else {
+            -2
+        }
+    }))
+    .unwrap_or(-1)
+}
+
+fn json_esc_lsc(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 4);
+    for ch in raw.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) >= 0x20 => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn is_apk_rev_bytes(rev: &[u8]) -> bool {
+    rev.len() >= 2
+        && (rev[0] == b'r' || rev[0] == b'R')
+        && rev[1..].iter().all(|b| b.is_ascii_digit())
+}
+
+fn upstream_branch_matches(up_i: &[u8], rev_i: &[u8], up_f: &[u8], rev_f: &[u8]) -> bool {
+    let mut it_i = up_i.split(|&b| b == b'.');
+    let mut it_f = up_f.split(|&b| b == b'.');
+    let s0_i = it_i.next();
+    let s0_f = it_f.next();
+    if s0_i.is_none() || s0_i != s0_f {
+        return false;
+    }
+    if is_apk_rev_bytes(rev_i) || is_apk_rev_bytes(rev_f) {
+        return true;
+    }
+    it_i.next() == it_f.next()
+}
+
+pub(crate) fn match_distro_lsc_batch_payload_json(in_str: &str) -> String {
+    use rust_k8s_posture_auditor::{parse_j_val, JsonVal};
+    let Some((root, _)) = parse_j_val(in_str.as_bytes(), 0, 0) else {
+        return "{\"abi\":1000,\"matches\":[]}".to_string();
+    };
+    let pkgs_slice: &[JsonVal] = if let Some(arr) = root.get("packages").and_then(|v| v.as_arr()) {
+        arr
+    } else if let Some(arr) = root.as_arr() {
+        arr
+    } else {
+        return "{\"abi\":1000,\"matches\":[]}".to_string();
+    };
+    let mut out_items: Vec<String> = Vec::new();
+    for p_node in pkgs_slice {
+        let pkg_name = p_node.get("pkg").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let inst_ver = p_node.get("installed").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if pkg_name.is_empty() || inst_ver.is_empty() {
+            continue;
+        }
+        let (ep_i, up_i, rev_i) = parse_distro_bytes(inst_ver.as_bytes());
+        if up_i.is_empty() {
+            continue;
+        }
+        let Some(cands) = p_node.get("candidates").and_then(|v| v.as_arr()) else {
+            continue;
+        };
+        let mut matched_cves: Vec<String> = Vec::new();
+        let mut seen_cves: HashSet<String> = HashSet::new();
+        let mut best_cvss = 0.0f64;
+        let mut best_cwe = "CWE-1104".to_string();
+        let mut best_fixed = String::new();
+        for c_node in cands {
+            let cve = c_node.get("cve").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let min_v = c_node.get("min_ver").or_else(|| c_node.get("min")).and_then(|v| v.as_str()).unwrap_or("*").trim();
+            let fix_v = c_node.get("fixed_ver").or_else(|| c_node.get("max_ver")).or_else(|| c_node.get("fixed")).and_then(|v| v.as_str()).unwrap_or("").trim();
+            if cve.is_empty() || fix_v.is_empty() || fix_v == "*" || fix_v == "0" || fix_v.contains(' ') || fix_v.starts_with("0~") {
+                continue;
+            }
+            if !rust_attack_graph_scorer::is_distro_pkg_comparable_notus(inst_ver.as_bytes(), fix_v.as_bytes()) {
+                continue;
+            }
+            let (ep_f, up_f, rev_f) = parse_distro_bytes(fix_v.as_bytes());
+            if up_f.is_empty() || ep_i != ep_f || !upstream_branch_matches(up_i, rev_i, up_f, rev_f) {
+                continue;
+            }
+            if !min_v.is_empty() && min_v != "*" && min_v != "0" {
+                let (ep_m, up_m, _) = parse_distro_bytes(min_v.as_bytes());
+                if !up_m.is_empty() && ep_m == ep_i && cmp_distro_ver_bytes(inst_ver.as_bytes(), min_v.as_bytes()) < 0 {
+                    continue;
+                }
+            }
+            if cmp_distro_ver_bytes(inst_ver.as_bytes(), fix_v.as_bytes()) < 0 {
+                if seen_cves.insert(cve.to_string()) {
+                    matched_cves.push(cve.to_string());
+                }
+                let cvss_v = c_node.get("cvss").and_then(|v| v.as_str()).and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.0);
+                let cwe_v = c_node.get("cwe").and_then(|v| v.as_str()).unwrap_or("").trim();
+                if cvss_v > best_cvss {
+                    best_cvss = cvss_v;
+                    if !cwe_v.is_empty() {
+                        best_cwe = cwe_v.to_string();
+                    }
+                } else if best_cvss == 0.0 && !cwe_v.is_empty() && best_cwe == "CWE-1104" {
+                    best_cwe = cwe_v.to_string();
+                }
+                if best_fixed.is_empty() || cmp_distro_ver_bytes(best_fixed.as_bytes(), fix_v.as_bytes()) < 0 {
+                    best_fixed = fix_v.to_string();
+                }
+            }
+        }
+        if !matched_cves.is_empty() && !best_fixed.is_empty() {
+            let eff_cvss = if best_cvss > 0.0 { best_cvss } else { 7.5 };
+            let sev = if eff_cvss >= 9.0 { "Critical" } else if eff_cvss >= 7.0 { "High" } else { "Medium" };
+            let cves_json: Vec<String> = matched_cves.iter().map(|c| format!("\"{}\"", json_esc_lsc(c))).collect();
+            out_items.push(format!(
+                "{{\"pkg\":\"{}\",\"installed\":\"{}\",\"fixed_ver\":\"{}\",\"cves\":[{}],\"cvss\":{:.1},\"severity\":\"{}\",\"cwe\":\"{}\",\"qod\":97}}",
+                json_esc_lsc(pkg_name), json_esc_lsc(inst_ver), json_esc_lsc(&best_fixed), cves_json.join(","), eff_cvss, sev, json_esc_lsc(&best_cwe),
+            ));
+        }
+    }
+    format!("{{\"abi\":1000,\"matches\":[{}]}}", out_items.join(","))
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_match_distro_lsc_batch_json(
+    in_ptr: *const u8,
+    in_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if out_ptr.is_null() || out_cap < 4 {
+        return -2;
+    }
+    unsafe {
+        *out_ptr = 0;
+    }
+    if in_ptr.is_null() || in_len == 0 {
+        return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let raw = unsafe { slice::from_raw_parts(in_ptr, in_len) };
+        let Ok(in_str) = std::str::from_utf8(raw) else {
+            return -1;
+        };
+        let out_s = match_distro_lsc_batch_payload_json(in_str);
+        if write_c_buf(out_s.as_bytes(), out_ptr, out_cap) {
+            1
+        } else {
+            -2
+        }
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_scan_secrets_verified_json(
+    src_ptr: *const u8,
+    src_len: usize,
+    asset_ptr: *const u8,
+    asset_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if out_ptr.is_null() || out_cap < 4 {
+        return -2;
+    }
+    unsafe {
+        *out_ptr = 0;
+    }
+    if src_ptr.is_null() || src_len == 0 {
+        return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let src_raw = unsafe { slice::from_raw_parts(src_ptr, src_len) };
+        let Ok(src_s) = std::str::from_utf8(src_raw) else {
+            return -1;
+        };
+        let asset_s = if asset_ptr.is_null() || asset_len == 0 {
+            ""
+        } else {
+            let a_raw = unsafe { slice::from_raw_parts(asset_ptr, asset_len) };
+            let Ok(a_s) = std::str::from_utf8(a_raw) else {
+                return -1;
+            };
+            a_s
+        };
+        let out_s = rust_secret_scanner::scan_secrets_verified_json(src_s, asset_s);
         if write_c_buf(out_s.as_bytes(), out_ptr, out_cap) {
             1
         } else {

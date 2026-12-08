@@ -351,6 +351,14 @@ func probeAndClassifyHttpServiceGo(
 		subSvc = "rabbitmq-mgmt"
 	case strings.Contains(body, `"gitVersion"`) || (strings.Contains(body, `"kind":"Status"`) && strings.Contains(body, `"apiVersion"`)):
 		subSvc = "kubernetes-api"
+	case strings.Contains(strings.ToLower(body), `"welcome to kong"`) && strings.Contains(body, `"configuration"`):
+		subSvc = "kong-admin"
+	case strings.Contains(titleLow, "alertmanager") || (strings.Contains(body, `"versionInfo"`) && strings.Contains(body, `"uptime"`)):
+		subSvc = "alertmanager"
+	case strings.Contains(body, "Ollama is running"):
+		subSvc = "ollama"
+	case strings.Contains(titleLow, "qdrant") || (strings.Contains(body, `"title":"qdrant`) && strings.Contains(body, `"version"`)):
+		subSvc = "qdrant"
 	}
 
 	subTms := minIntGo(timeoutMs, 700)
@@ -925,6 +933,22 @@ func verifyClassifiedServiceGo(
 		res = verifyClickhouseSocketGo(host, dispHost, logicalPort, connectPort, vTms, cls.UseTLS)
 	case "couchdb":
 		res = verifyCouchdbSocketGo(host, dispHost, logicalPort, connectPort, vTms, cls.UseTLS)
+	case "amqp", "amqps":
+		res = verifyAmqpSocketGo(host, dispHost, logicalPort, connectPort, vTms, cls.UseTLS)
+	case "kong-admin":
+		res = verifyTritonGrpcOrKongAdminSocketGo(host, dispHost, logicalPort, connectPort, vTms)
+	case "alertmanager":
+		res = verifyAlertmanagerSocketGo(host, dispHost, logicalPort, connectPort, vTms)
+	case "ollama":
+		res = verifyOllamaSocketGo(host, dispHost, logicalPort, connectPort, vTms)
+	case "qdrant":
+		res = verifyQdrantSocketGo(host, dispHost, logicalPort, connectPort, vTms)
+	case "milvus":
+		res = verifyMilvusSocketGo(host, dispHost, logicalPort, connectPort, vTms)
+	case "cockroachdb":
+		res = verifyCockroachDbSocketGo(host, dispHost, logicalPort, connectPort, vTms)
+	case "grpc":
+		res = verifyGrpcReflectionSocketGo(host, dispHost, logicalPort, connectPort, vTms)
 	}
 	return enrichSocketResultWithDemuxGo(res, dispHost, logicalPort, cls)
 }
@@ -944,21 +968,24 @@ func classifyAndVerifyDynamicPortGo(
 	return cls, verifyClassifiedServiceGo(host, dispHost, logicalPort, connectPort, timeoutMs, cls)
 }
 
-func RunSocketDemuxBatchFromFileGo(jsonPath string) (*SocketDemuxBatchReportGo, error) {
-	raw, err := readJsonFileOrStdinGo(jsonPath)
-	if err != nil {
-		return nil, err
-	}
+func RunSocketDemuxBatchFromBytesGo(raw []byte) (*SocketDemuxBatchReportGo, string, error) {
 	var req SocketDemuxBatchReqGo
 	if err := json.Unmarshal(raw, &req); err != nil {
-		return nil, err
+		return nil, "", err
 	}
+	reqPx := strings.TrimSpace(req.ProxyURL)
 	prevPx := getSocketProxyUrlGo()
-	setSocketProxyUrlGo(strings.TrimSpace(req.ProxyURL))
-	defer setSocketProxyUrlGo(prevPx)
+	if reqPx != prevPx {
+		setSocketProxyUrlGo(reqPx)
+		defer setSocketProxyUrlGo(prevPx)
+	}
+	dispH := strings.TrimSpace(req.DispHost)
+	if dispH == "" {
+		dispH = strings.TrimSpace(req.Host)
+	}
 
 	if isCloudMetadataAddrGo(req.Host) || isCloudMetadataAddrGo(req.DispHost) {
-		return &SocketDemuxBatchReportGo{ABI: 1000}, nil
+		return &SocketDemuxBatchReportGo{ABI: 1000}, dispH, nil
 	}
 	if len(req.OutOfScope) > 0 {
 		hChk := normalizeHostTokenGo(req.DispHost)
@@ -966,7 +993,7 @@ func RunSocketDemuxBatchFromFileGo(jsonPath string) (*SocketDemuxBatchReportGo, 
 			hChk = normalizeHostTokenGo(req.Host)
 		}
 		if hChk != "" && !isHostInScopeReconGo(hChk, nil, req.OutOfScope) {
-			return &SocketDemuxBatchReportGo{ABI: 1000}, nil
+			return &SocketDemuxBatchReportGo{ABI: 1000}, dispH, nil
 		}
 	}
 
@@ -1005,5 +1032,14 @@ func RunSocketDemuxBatchFromFileGo(jsonPath string) (*SocketDemuxBatchReportGo, 
 		ABI:                1000,
 		ClassifiedServices: classified,
 		Results:            results,
-	}, nil
+	}, dispH, nil
+}
+
+func RunSocketDemuxBatchFromFileGo(jsonPath string) (*SocketDemuxBatchReportGo, error) {
+	raw, err := readJsonFileOrStdinGo(jsonPath)
+	if err != nil {
+		return nil, err
+	}
+	rep, _, err := RunSocketDemuxBatchFromBytesGo(raw)
+	return rep, err
 }

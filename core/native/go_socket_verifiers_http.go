@@ -102,9 +102,22 @@ func verifyKubeletSocketGo(host string, disp string, port int, cp int, tms int, 
 }
 
 func verifyK8sApiSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
+	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
 	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/version", tms)
 	if err == nil && code == 200 && strings.Contains(body, `"gitVersion"`) {
+		nCode, nHdr, nBody, nErr := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/api/v1/namespaces", minIntGo(tms, 1200))
+		if nErr == nil && nCode == 200 && isJsonContentTypeGo(nHdr, nBody) && strings.Contains(nBody, `"NamespaceList"`) && strings.Contains(nBody, `"apiVersion"`) {
+			res := makeFindingGo(disp, port, "kubernetes-api", "Kubernetes API", truncStrGo(nBody, 140),
+				fmt.Sprintf("[CONFIRMED] Anonymous Kubernetes API Server Access (%s)", ap),
+				"Container / Cluster Exposure", "Critical", 9.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
+				"CWE-306", "A05:2021 - Security Misconfiguration", fmt.Sprintf("%s://%s/api/v1/namespaces", sch, ap),
+				"Anonymous GET /api/v1/namespaces -> HTTP 200 NamespaceList",
+				"Kubernetes API Server (`--anonymous-auth=true`) autentifikatsiyasiz klaster namespace'larini qaytarmoqda.",
+				"`--anonymous-auth=false` va `--authorization-mode=Node,RBAC` sozlamalarini yoqing.", 99)
+			res.UseTLS = useTLS
+			return res
+		}
 		return &SocketProbeResult{Host: disp, Port: port, Service: "kubernetes-api", Version: "Kubernetes API", Banner: truncStrGo(body, 140), UseTLS: useTLS}
 	}
 	return nil

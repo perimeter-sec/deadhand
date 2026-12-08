@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: MIT
+id: YAML-NVT-025
+title: Unauthenticated MLflow Tracking Server Experiments & Registered Models Verified
+  via Stateful Probe
+category: AI / MLOps Registry Exposure
+severity: Critical
+cvss: 9.3
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: true
+mandatory_keys:
+- tech/stack=(?:mlflow|gunicorn)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /version
+  status_any:
+  - 200
+  min_bytes: 3
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+  extractors:
+  - name: mlf_v
+    type: regex
+    part: body
+    pattern: ^([0-9]+\.[0-9]+\.[0-9]+)
+    group: 1
+- method: GET
+  path: /ajax-api/2.0/mlflow/experiments/search?max_results=5
+  status_any:
+  - 200
+  content_type_any:
+  - application/json
+  match_all:
+  - '"experiments"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+remediation: Upgrade MLflow to >= 2.14.1 and launch mlflow server with --app-name
+  basic-auth behind authenticated ingress.

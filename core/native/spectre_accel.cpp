@@ -1,4 +1,5 @@
 // SPECTRE Native C++17 Accelerator Engine (Linux epoll + OpenSSL HMAC + Fast Hashing)
+// SPDX-License-Identifier: MIT
 // Compiled with: g++ -O3 -std=c++17 -shared -fPIC spectre_accel.cpp -o libspectre_accel.so -lssl -lcrypto
 
 #include <arpa/inet.h>

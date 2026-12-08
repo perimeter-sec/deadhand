@@ -334,7 +334,7 @@ def run_local_or_rootfs_lsc_audit(
             d_adv["cwe"], d_adv["owasp"], asset_uri,
             f"Distro LSC revision check: {d_adv['pkg']} {d_adv['installed_version']} < {d_adv['fixed']} | {d_adv.get('cpe23', '')}",
             "Distro paket reviziyasi xavfsizlik yangilanishidan eski ekanligi aniq tasdiqlandi.",
-            d_adv["remediation"], confidence=QoD.ACTIVE_VERIFIED,
+            d_adv["remediation"], confidence=str(d_adv.get("confidence") or QoD.PACKAGE_LSC),
         )
         written += 1
     norm_lines: list[str] = []
@@ -514,7 +514,7 @@ def run_credentialed_ssh_audit(
             d_adv["cwe"], d_adv["owasp"], f"ssh://{host_part}:{port_num}",
             f"Distro LSC revision check: {d_adv['pkg']} {d_adv['installed_version']} < {d_adv['fixed']} | {d_adv.get('cpe23', '')}",
             "Distro paket reviziyasi xavfsizlik yangilanishidan eski ekanligi aniq tasdiqlandi.",
-            d_adv["remediation"], confidence=QoD.ACTIVE_VERIFIED,
+            d_adv["remediation"], confidence=str(d_adv.get("confidence") or QoD.PACKAGE_LSC),
         )
         written += 1
 

@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: MIT
+id: YAML-NVT-019
+title: Outdated Sonatype Nexus Repository 3 Verified via Stateful Status SemVer Probe
+  (CVE-2024-4956)
+category: Artifact Repository Posture
+severity: Critical
+cvss: 9.8
+cwe: CWE-22
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: true
+mandatory_keys:
+- tech/stack=(?:nexus|sonatype)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /service/rest/v1/status
+  status_any:
+  - 200
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+  extractors:
+  - name: nx_srv
+    type: header
+    pattern: Server
+    internal: true
+- method: GET
+  path: /service/rest/v1/status/check
+  status_any:
+  - 200
+  content_type_any:
+  - application/json
+  match_any:
+  - '"healthy"'
+  - '"edition"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+  extractors:
+  - name: app_version
+    type: regex
+    part: header
+    pattern: Nexus/([0-9]+\.[0-9]+\.[0-9]+)
+    group: 1
+  version_constraints:
+  - variable: app_version
+    min_inc: 3.0.0
+    max_excl: 3.68.1
+remediation: Upgrade Sonatype Nexus Repository Manager 3 immediately to >= 3.68.1
+  to remediate CVE-2024-4956.

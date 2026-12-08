@@ -146,7 +146,11 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             )
         if ("grafana" in title and "/api/health" in asset) or ("harbor" in title and "/api/v2.0/systeminfo" in asset):
             return f"curl -isk --max-time 8 -H 'Accept: application/json' -- {q_url}"
-        if "tls" in cat or "certificate" in title:
+        if "clusterrolebinding" in asset.lower() or "rbac.authorization.k8s.io" in asset.lower():
+            return f"curl -isk -m 8 -H 'Accept: application/json' -H 'Authorization: Bearer <K8S_READONLY_TOKEN>' -- {q_url}"
+        if "/api/v1/namespaces" in asset.lower() or "/api/v1/pods" in asset.lower():
+            return f"curl -isk -m 8 -H 'Accept: application/json' -- {q_url}"
+        if "tls" in cat or "certificate" in cat or "certificate" in title or cwe_u in ("CWE-295", "CWE-298", "CWE-326"):
             p = urllib.parse.urlparse(asset)
             safe_h = (p.hostname or "target").lstrip("-") or "target"
             hp = f"{safe_h}:{p.port}" if p.port else f"{safe_h}:{'443' if p.scheme == 'https' else '80'}"
@@ -165,10 +169,25 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             qh = shlex.quote(raw_hp)
             if is_udp_a and port_p == "161":
                 return f"snmpget -v2c -c public -t 2 -r 1 {qh} 1.3.6.1.2.1.1.1.0"
+            if is_udp_a and port_p == "623":
+                return f"ipmitool -I lanplus -H {qh} channel authcap 1 4"
             if is_udp_a:
                 return f"nc -u -vz -w 2 -- {qh} {port_p}"
             if port_p == "6379":
                 return f"printf 'INFO server\\r\\nQUIT\\r\\n' | nc -w 3 -- {qh} 6379"
+            if port_p == "6380":
+                return f"printf 'PING\\r\\nQUIT\\r\\n' | openssl s_client -quiet -connect {qh}:6380 -servername {qh}"
+            if port_p in ("465", "5671", "8883", "9443", "15671"):
+                return f"openssl s_client -connect {qh}:{port_p} -servername {qh} </dev/null 2>/dev/null | openssl x509 -noout -subject -dates"
+            if port_p == "10255":
+                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{raw_hp}:10255/pods")
+            if port_p == "9090":
+                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{raw_hp}:9090/api/v1/status/buildinfo")
+            if port_p == "9093":
+                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{raw_hp}:9093/api/v2/status")
+            if port_p == "26257":
+                conn_cr = shlex.quote(f"host={raw_hp} port=26257 user=root dbname=defaultdb connect_timeout=4 sslmode=prefer")
+                return f"psql {conn_cr} -c 'SELECT version();'"
             if port_p in ("445", "139"):
                 return f"smbclient -N -L //{qh} -p {port_p}"
             if port_p in ("389", "3268"):
@@ -422,6 +441,12 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "OLLAMA_HOST=127.0.0.1:11434\n"
             "# Nginx Guard: if ($http_authorization = '') { return 401; }"
         )
+    if "clusterrolebinding" in title or "rbac" in cat:
+        return (
+            "# Remove Wildcard / Anonymous cluster-admin ClusterRoleBinding & Scope via Namespace RoleBinding:\n"
+            "kubectl delete clusterrolebinding <overpermissive-binding>\n"
+            "# kube-apiserver: --anonymous-auth=false --authorization-mode=Node,RBAC"
+        )
     if "iac" in cat or cwe == "CWE-250" or "kubernetes" in title or "container" in title:
         return (
             "securityContext:\n"
@@ -430,11 +455,23 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "  allowPrivilegeEscalation: false\n"
             "  capabilities: { drop: [\"ALL\"] }"
         )
-    if cwe == "CWE-300" or "smb signing" in title:
+    if cwe in ("CWE-300", "CWE-345") or "smb signing" in title:
         return (
             "# Enforce Mandatory SMBv3 Signing & Disable Legacy SMBv1:\n"
             "Set-SmbServerConfiguration -RequireSecuritySignature $true -EnableSMB1Protocol $false -Force\n"
             "# Samba smb.conf: server signing = mandatory | server min protocol = SMB2_10"
+        )
+    if cwe == "CWE-327" and "ssh" in title:
+        return (
+            "# Harden OpenSSH (>= 9.6 Strict-KEX CVE-2023-48795) in /etc/ssh/sshd_config:\n"
+            "KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256,ecdh-sha2-nistp256\n"
+            "Ciphers aes256-gcm@openssh.com,aes128-gcm@openssh.com\n"
+            "MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com"
+        )
+    if cwe == "CWE-298" or "expiring" in title or "expired ssl" in title:
+        return (
+            "# Renew X.509 Certificate & Enable Automated ACME / Certbot Renewal Timer:\n"
+            "sudo certbot renew --force-renewal && sudo systemctl enable --now certbot.timer"
         )
     if cwe == "CWE-406" or "monlist" in title or "memcached" in title and "udp" in title:
         return (

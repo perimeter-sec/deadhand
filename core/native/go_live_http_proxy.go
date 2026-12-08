@@ -1,4 +1,5 @@
-// SPECTRE Native Local HTTP/HTTPS Intercepting Proxy Engine (v11.0.0, ABI=1000)
+// SPECTRE Native Local HTTP/HTTPS Intercepting Proxy Engine (v12.0.0, ABI=1000)
+// SPDX-License-Identifier: MIT
 // Loopback-only (127.0.0.1) diagnostic proxy with optional local ECDSA P-256 CA TLS inspection.
 package main
 

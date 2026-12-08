@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: MIT
+id: YAML-NVT-026
+title: Unauthenticated Ray Compute Cluster Dashboard & Worker Nodes Verified via Stateful
+  Probe (CVE-2023-48022)
+category: AI / Distributed Compute Exposure
+severity: Critical
+cvss: 9.8
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: true
+mandatory_keys:
+- tech/stack=(?:ray|aiohttp)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /api/version
+  status_any:
+  - 200
+  content_type_any:
+  - application/json
+  match_all:
+  - '"ray_version"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+  extractors:
+  - name: app_version
+    type: json
+    pattern: ray_version
+- method: GET
+  path: /nodes?view=summary
+  status_any:
+  - 200
+  content_type_any:
+  - application/json
+  match_all:
+  - '"result"'
+  - '"clients"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Sign In - SSO
+  - Telegram Web
+  - Bearer token required
+remediation: Bind Ray Dashboard (:8265) strictly to 127.0.0.1 or internal VPC behind
+  mTLS / OAuth2 reverse proxy.

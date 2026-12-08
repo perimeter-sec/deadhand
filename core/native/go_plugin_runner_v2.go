@@ -1,4 +1,5 @@
 // SPECTRE Native Go Clean-Room Multi-Step Stateful YAML NVT v2 Engine (ABI=1000)
+// SPDX-License-Identifier: MIT
 // Features: Defensive Read-Only HTTP Guard, Per-Rule/Per-Origin Cookie Jar,
 // Same-Origin Redirect Guard (<=2 hops), Typed Extractors (regex/json/header/cookie),
 // Safe {{var}} Interpolation, Deterministic 5-Segment+PatchLetter SemVer Comparator,

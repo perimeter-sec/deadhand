@@ -56,7 +56,7 @@ STUDIO_HTML_PATH = BASE_DIR / "ui" / "studio_app.html"
 
 class ApexNativeWindow(Gtk.Window):
     def __init__(self):
-        super().__init__(title="SPECTRE Recon & Attack Surface Studio v11.0.0")
+        super().__init__(title="SPECTRE Recon & Attack Surface Studio v12.0.0")
         self.set_default_size(1400, 840)
         self.maximize()
         icon_path = BASE_DIR / "ui" / "apex-icon.svg"
@@ -107,7 +107,8 @@ class ApexNativeWindow(Gtk.Window):
         self._build_ui()
         self.refresh_projects()
         self.refresh_tools()
-        self.log_msg("[SPECTRE v11.0.0 Workstation] Polyglot Rust + Go + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
+        self.refresh_daemon_telemetry()
+        self.log_msg("[SPECTRE v12.0.0 Workstation] Sovereign Polyglot Rust + Go UDS Daemon + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
         GLib.timeout_add(220, self._flush_log_queue)
         GLib.timeout_add(2500, self._periodic_refresh)
 
@@ -128,7 +129,7 @@ class ApexNativeWindow(Gtk.Window):
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
         hb.props.title = "SPECTRE  —  Attack Surface & Security Studio"
-        hb.props.subtitle = "v11.0.0  •  Rust + Go + C++17 Native Studio  •  Live Proxy :8088  •  314k+ Offline Threat Intel"
+        hb.props.subtitle = "v12.0.0  •  Rust + Go UDS Daemon + C++17 Native Studio  •  Live Proxy :8088  •  315k+ Threat Intel & 148k+ Notus LSC"
         self.set_titlebar(hb)
 
         if WebKit2 is not None and STUDIO_HTML_PATH.is_file():
@@ -175,7 +176,10 @@ class ApexNativeWindow(Gtk.Window):
                 self._js_emit(ev_nm, pl)
             self.refresh_projects()
             self.refresh_tools()
+            self.refresh_daemon_telemetry()
             self.load_bundle()
+        elif act == "ping_daemon":
+            self.refresh_daemon_telemetry()
         elif act == "select_project":
             if self.is_running_job:
                 self.log_msg("[BUSY] Faol skan vaqtida loyihani almashtirib bo'lmaydi.")
@@ -398,6 +402,8 @@ class ApexNativeWindow(Gtk.Window):
         threading.Thread(target=_ai_worker, daemon=True).start()
 
     def _periodic_refresh(self):
+        if self.is_running_job:
+            self.refresh_daemon_telemetry()
         if self.current_project_id and self.is_running_job:
             cur_rev = (int(self.current_project_id), int(getattr(self.db, "_data_rev", 0)))
             if self._last_data_sig is not None and self._last_polled_rev == cur_rev:
@@ -897,7 +903,7 @@ class ApexNativeWindow(Gtk.Window):
         def _exp_worker():
             res = cli_orchestrator.export_project_artifacts(self.db, pid)
             msg = (
-                "--- SPECTRE v11.0.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
+                "--- SPECTRE v12.0.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
                 f"- OASIS SARIF 2.1.0 (GitHub/DefectDojo): {res['sarif_json']}\n"
                 f"- CycloneDX 1.5 VEX SBOM (CPE + purl): {res['cyclonedx_sbom_json']}\n"
                 f"- CI/CD JUnit XML Gate: {res['junit_xml']}\n"
@@ -1009,6 +1015,36 @@ class ApexNativeWindow(Gtk.Window):
 
     def refresh_tools(self):
         self._js_emit("tools", self.recon_agent.get_tools_status())
+
+    def refresh_daemon_telemetry(self):
+        if getattr(self, "_daemon_pinging", False):
+            return
+        self._daemon_pinging = True
+
+        def _ping_worker():
+            try:
+                from core.native_bridge import fast_go_daemon_ping
+                p_obj = fast_go_daemon_ping(timeout_s=2.0)
+                is_ok = (
+                    str(p_obj.get("ipc") or "") == "AF_UNIX_SO_PEERCRED"
+                    and int(p_obj.get("abi") or 0) >= 1000
+                )
+                self._js_emit("daemon_telemetry", {
+                    "active": is_ok,
+                    "ipc": "UDS_DAEMON_ACTIVE" if is_ok else "STANDBY",
+                    "peercred": "OK" if is_ok else "NONE",
+                    "abi": int(p_obj.get("abi") or 0),
+                    "rpc_count": int(p_obj.get("rpc_count") or 0),
+                    "active_hosts": int(p_obj.get("active_hosts") or 0),
+                    "congestion_hosts": int(p_obj.get("congestion_hosts") or 0),
+                    "socket_addr": str(p_obj.get("socket_addr") or ""),
+                })
+            except Exception:
+                pass
+            finally:
+                self._daemon_pinging = False
+
+        threading.Thread(target=_ping_worker, daemon=True).start()
 
     def on_audit_jwt(self, _btn, token: str = ""):
         tok = (token or "").strip()

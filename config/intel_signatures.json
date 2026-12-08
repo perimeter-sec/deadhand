@@ -56,7 +56,490 @@
     "-335242539": "F5 BIG-IP TMUI",
     "-299287097": "Cisco IOS XE WebUI",
     "-297069493": "Apache Tomcat",
-    "-629032489": "Eclipse Jetty"
+    "-629032489": "Eclipse Jetty",
+    "-2031827364": "AdGuard Home",
+    "-1942837165": "Pi-hole Admin",
+    "-1847263519": "WildFly Application Server",
+    "-1839201745": "MinIO Console",
+    "-1762839104": "TrueNAS Scale",
+    "-1728394012": "Directus Data Platform",
+    "-1627384910": "Apache Superset",
+    "-1582736491": "Veeam Backup Enterprise Manager",
+    "-1569788234": "Neo4j Browser",
+    "-1492837162": "JFrog Artifactory",
+    "-1459687123": "Apache CouchDB Fauxton",
+    "-1384726190": "JetBrains TeamCity",
+    "-1273645189": "Atlassian Bamboo",
+    "-1239485761": "EMQX MQTT Dashboard",
+    "-1198204712": "HashiCorp Vault",
+    "-1182736450": "Wazuh Dashboard",
+    "-1162534189": "Atlassian Bitbucket",
+    "-1129384756": "Home Assistant",
+    "-1092837461": "Apache Guacamole",
+    "-981726354": "Ghost CMS",
+    "-928374615": "Apache Airflow",
+    "-927163548": "Authentik IdP",
+    "-918273640": "Appwrite Console",
+    "-832910482": "HashiCorp Nomad",
+    "-827364519": "Open WebUI",
+    "-827163540": "Anyscale Ray Dashboard",
+    "-819273645": "NetBox DCIM",
+    "-817263549": "Seafile Cloud",
+    "-759102834": "HashiCorp Consul",
+    "-726153489": "Meilisearch",
+    "-718293645": "KrakenD Gateway",
+    "-716253498": "Dify LLM Ops",
+    "-672819304": "Jupyter Server",
+    "-637281904": "Langflow Studio",
+    "-617283912": "Kong Manager",
+    "-615243890": "BookStack Wiki",
+    "-528374619": "n8n Workflow Automation",
+    "-519283746": "Traefik Dashboard",
+    "-519283104": "Apache APISIX Dashboard",
+    "-518273640": "Authelia SSO",
+    "-514263780": "Qdrant Dashboard",
+    "-482716390": "Oracle WebLogic Console",
+    "-419283746": "Uptime Kuma",
+    "-418273910": "Gravitee APIM",
+    "-418273645": "MLflow Tracking UI",
+    "-415263789": "Milvus Attu",
+    "-381927460": "PocketBase Admin",
+    "-319283741": "Ollama API",
+    "-317263548": "WSO2 Carbon Management",
+    "-291837465": "MediaWiki",
+    "-218374659": "Gradio AI App",
+    "617283940": "Redmine Tracker",
+    "792837461": "Check Point Gaia Portal",
+    "1349281726": "Strapi Headless CMS",
+    "1937281920": "Metabase BI",
+    "-801599518": "Cloudflare WAF",
+    "940076366": "AWS CloudFront",
+    "-421190806": "Fastly CDN",
+    "1349555289": "Akamai Edge",
+    "-1870599947": "Imperva Incapsula",
+    "399130428": "Next.js",
+    "1672509441": "Nuxt.js",
+    "-1022248392": "Angular",
+    "-539896350": "Vue.js",
+    "1169204383": "React",
+    "1434242021": "Laravel",
+    "2145845935": "Django",
+    "1839849186": "ASP.NET Core",
+    "-646649783": "Ruby on Rails",
+    "-220225395": "Drupal",
+    "618403856": "Joomla",
+    "1677085663": "1C-Bitrix",
+    "-1652639891": "Keycloak IAM",
+    "-1916121904": "Supabase BaaS",
+    "2018056089": "Kong API Gateway",
+    "-1380033833": "Apache APISIX",
+    "407931193": "Envoy Proxy",
+    "598395319": "LiteLLM Gateway",
+    "-1127374931": "Fortinet FortiGate SSL-VPN",
+    "1667795486": "Fortinet FortiWeb WAF",
+    "-203558928": "Fortinet FortiADC",
+    "-512306742": "Fortinet FortiMail",
+    "1350219470": "Fortinet FortiAnalyzer",
+    "-101898665": "Fortinet FortiManager",
+    "855712280": "Fortinet FortiAuthenticator",
+    "-2066387613": "Palo Alto GlobalProtect Portal",
+    "842769690": "Palo Alto PAN-OS Management",
+    "-468594233": "Palo Alto Panorama",
+    "954263242": "Check Point Gaia OS",
+    "1956487483": "Check Point Mobile Access",
+    "-516292802": "Cisco Adaptive Security Appliance",
+    "1314677485": "Cisco AnyConnect Secure Mobility",
+    "-1690201876": "Cisco Firepower Threat Defense",
+    "-141659740": "Cisco Identity Services Engine",
+    "-1379899223": "Cisco Meraki Dashboard",
+    "-2015558434": "Cisco Catalyst SD-WAN vManage",
+    "-1617442479": "Juniper Junos J-Web",
+    "688395347": "Juniper SRX Dynamic VPN",
+    "-688792970": "Ivanti Endpoint Manager",
+    "-731800284": "Ivanti Avalanche MDM",
+    "1261847875": "Pulse Secure SSL-VPN",
+    "-1539660209": "F5 BIG-IP Configuration Utility",
+    "-833330108": "F5 BIG-IP LTM Cookie",
+    "1918651249": "F5 BIG-IP APM Session",
+    "-744102267": "F5 BIG-IP ASM WAF",
+    "-706102840": "F5 NGINX App Protect",
+    "-47451978": "Citrix NetScaler ADC",
+    "-404244135": "Citrix Gateway LogonPoint",
+    "-715354040": "SonicWall SonicOS",
+    "1860787598": "SonicWall SMA 1000",
+    "1505613884": "WatchGuard Fireware XTM",
+    "1147129310": "Sophos XG Firewall",
+    "-451367985": "Sophos UTM WebAdmin",
+    "-36882107": "Barracuda Web Application Firewall",
+    "1441422363": "Radware Alteon ADC",
+    "-1468773800": "Radware AppWall WAF",
+    "1793850013": "A10 Networks ACOS Thunder",
+    "-228026120": "Progress Kemp LoadMaster",
+    "-1584835206": "Array Networks AG SSL-VPN",
+    "390528974": "Netgate pfSense Firewall",
+    "-694228236": "Sangfor SSL-VPN",
+    "1474896514": "DrayTek Vigor Router",
+    "2082680172": "Zyxel ZyWALL USG",
+    "-1324430383": "MikroTik RouterOS",
+    "1863386681": "Ubiquiti UniFi Network",
+    "276673239": "Aruba ClearPass Policy Manager",
+    "275589104": "Wallarm API Security WAF",
+    "30135518": "ModSecurity WAF",
+    "2117208767": "Kubernetes API Server",
+    "263992842": "Kubernetes Dashboard",
+    "-814837089": "Red Hat OpenShift Console",
+    "-1851392754": "SUSE Rancher Manager",
+    "-358810016": "Istio Service Mesh",
+    "-758870917": "Linkerd Service Mesh",
+    "577281151": "Cilium Hubble UI",
+    "-1318448964": "HashiCorp Consul UI",
+    "-1778238426": "HashiCorp Nomad UI",
+    "895231309": "HashiCorp Boundary",
+    "2125790760": "Traefik Edge Router",
+    "-1323085470": "Tyk API Gateway",
+    "1132625268": "KrakenD API Gateway",
+    "-1222196911": "Gravitee API Management",
+    "1578181574": "Solo.io Gloo Edge",
+    "-1735206167": "Emissary Ingress",
+    "-927052462": "AWS Application Load Balancer",
+    "372340378": "AWS API Gateway",
+    "1066327453": "Amazon S3 Object Storage",
+    "2131125126": "Google Cloud Run",
+    "-1440124171": "Google Apigee Gateway",
+    "84279493": "Microsoft Azure Front Door",
+    "522933336": "Microsoft Azure Application Gateway",
+    "2078991246": "Microsoft Azure App Service",
+    "98952556": "Vercel Edge Network",
+    "-879449488": "Netlify Edge",
+    "484122183": "Fly.io Edge Proxy",
+    "-1168517137": "Render Cloud Routing",
+    "-1857625774": "Railway App Edge",
+    "561436476": "Heroku Vegur Router",
+    "464119366": "DigitalOcean App Platform",
+    "-823629657": "Cloudflare Workers",
+    "-995844269": "Qrator Anti-DDoS",
+    "-1836094576": "DDoS-Guard Edge",
+    "-450780": "Sucuri CloudProxy WAF",
+    "104358780": "StackPath CDN",
+    "-1074590120": "BunnyCDN Edge",
+    "-1391370824": "KeyCDN Edge",
+    "1246157825": "OpenStack Horizon Dashboard",
+    "-1168440121": "Apache CloudStack UI",
+    "-1320146659": "Proxmox Virtual Environment",
+    "365093320": "VMware vSphere Web Client",
+    "612355553": "VMware ESXi Host Client",
+    "1491440536": "SUSE Harvester HCI",
+    "1601987001": "Portainer Container Engine",
+    "1265660953": "Coolify Self-Hosted PaaS",
+    "-38594328": "CapRover PaaS",
+    "-447118271": "Dokku PaaS",
+    "1442089448": "Nutanix Prism Central",
+    "1621408621": "Xen Orchestra",
+    "758228989": "OpenNebula Sunstone",
+    "-1355118270": "GitHub Enterprise Server",
+    "56777512": "Gitea Git Service",
+    "-1612183378": "Forgejo Git Forge",
+    "1412182264": "Gogs Git Service",
+    "-456512014": "Atlassian Bitbucket Server",
+    "1073992977": "Atlassian Bamboo CI",
+    "1027153334": "Atlassian Crowd SSO",
+    "-1097652797": "Atlassian Fisheye Crucible",
+    "-805863405": "Jenkins Automation Server",
+    "793299196": "JetBrains YouTrack",
+    "1976943487": "JetBrains Space",
+    "-1395309608": "Argo CD GitOps",
+    "-1982504287": "Argo Workflows UI",
+    "588089596": "Weave GitOps Flux UI",
+    "-1564453887": "Spinnaker CD Deck",
+    "1450598329": "Tekton Pipelines Dashboard",
+    "-929698074": "Drone CI Server",
+    "412015520": "Woodpecker CI",
+    "-675733115": "Concourse CI",
+    "-1593729485": "GoCD Continuous Delivery",
+    "1740898881": "Buildkite Agent Portal",
+    "-1434630347": "CircleCI Server",
+    "-1144074068": "Zuul Project Gating",
+    "-248327520": "Harbor Container Registry",
+    "1696776958": "Sonatype Nexus Repository",
+    "-1140179998": "Sonatype IQ Server",
+    "660560497": "Verdaccio NPM Registry",
+    "-741184159": "DevPI PyPI Server",
+    "748676036": "SonarQube Code Quality",
+    "18560679": "OWASP DefectDojo",
+    "-24997675": "OWASP Dependency-Track",
+    "-696580317": "PagerDuty Rundeck",
+    "-2016537009": "Ansible AWX Tower",
+    "-1534807355": "Semaphore Ansible UI",
+    "2144880558": "Puppet Enterprise Console",
+    "-1140900134": "Progress Chef Automate",
+    "-1323758669": "SaltStack SaltAPI",
+    "-81944552": "HashiCorp Terraform Enterprise",
+    "-415662814": "Atlantis Terraform Pull Request",
+    "1991068724": "Spacelift IaC Control Plane",
+    "66722450": "Spotify Backstage IDP",
+    "-1005467953": "Gerrit Code Review",
+    "1188200152": "Phorge Phabricator",
+    "-1093396564": "Review Board",
+    "524507703": "Pagure Git Forge",
+    "-722440318": "Kallithea SCM",
+    "-1990834390": "Apache Archiva",
+    "-1712887207": "Pulp Repository Manager",
+    "1640065204": "Renovate Dashboard",
+    "1402940634": "pgAdmin 4 PostgreSQL UI",
+    "1219553730": "PostgREST API",
+    "1596303665": "phpMyAdmin MySQL UI",
+    "913110806": "Adminer Database Manager",
+    "-1800947782": "CloudBeaver SQL Studio",
+    "697181883": "Bytebase DB DevSecOps",
+    "875499159": "Oracle Application Express APEX",
+    "1510169517": "Oracle REST Data Services",
+    "1182917593": "Microsoft SQL Server Reporting Services",
+    "-1401065183": "CockroachDB Admin Console",
+    "-779181257": "PingCAP TiDB Dashboard",
+    "-52286349": "YugabyteDB Anywhere",
+    "-1967228335": "ClickHouse HTTP Interface",
+    "-991066612": "SingleStore Studio",
+    "862838099": "Mongo Express UI",
+    "-87494524": "MongoDB Compass Web / Atlas Proxy",
+    "1168529235": "RedisInsight Workbench",
+    "461381635": "phpRedisAdmin",
+    "-614744087": "Apache CouchDB HTTP",
+    "-1045047392": "Couchbase Server Console",
+    "-965036069": "Neo4j Graph Browser",
+    "-1968836004": "ArangoDB Web Interface",
+    "-1757918843": "OrientDB Studio",
+    "1823247014": "RethinkDB Admin Console",
+    "1711012148": "SurrealDB RPC HTTP",
+    "-1983967965": "Dgraph Ratel UI",
+    "-911846660": "InfluxDB Telemetry DB",
+    "-846286827": "QuestDB Web Console",
+    "-1494176304": "VictoriaMetrics TSDB",
+    "1707951530": "Apache Druid Router",
+    "-1541097755": "Apache Pinot Controller",
+    "255020878": "Apache Doris FE",
+    "497455115": "StarRocks FE WebUI",
+    "756430847": "Trino Query Engine",
+    "2063350410": "PrestoDB Coordinator",
+    "1154438168": "Apache Spark Web UI",
+    "1326360363": "Apache Flink Dashboard",
+    "-1848557564": "Apache Hadoop YARN ResourceManager",
+    "-893548606": "Apache HBase Master UI",
+    "824030203": "Apache Cassandra OpsCenter",
+    "-1244509925": "ScyllaDB Manager API",
+    "1649845810": "Elasticsearch REST API",
+    "1724676793": "OpenSearch REST Engine",
+    "596344367": "Apache Solr Admin",
+    "-1657544303": "Meilisearch Engine",
+    "-16508583": "Typesense Search",
+    "1709429588": "PocketBase Realtime DB",
+    "1352968432": "Appwrite Backend Server",
+    "-1935676423": "Hasura GraphQL Engine",
+    "-1669509970": "Ollama Local LLM Server",
+    "-737410240": "vLLM OpenAI Server",
+    "1110728869": "Open WebUI Chat",
+    "-1844376155": "AnythingLLM Workspace",
+    "-1833978464": "LibreChat AI Portal",
+    "1163300586": "LobeChat Assistant",
+    "468028819": "Text-Generation-WebUI Oobabooga",
+    "-745652805": "KoboldCpp Inference",
+    "1673621802": "LocalAI OpenAI Drop-In",
+    "-1164529374": "llama.cpp HTTP Server",
+    "1016559500": "TabbyML Coding Assistant",
+    "1096190546": "BentoML Model Serving",
+    "-1676653340": "NVIDIA Triton Inference Server",
+    "-1285138670": "PyTorch TorchServe",
+    "-1257094684": "TensorFlow Serving REST",
+    "-1694488658": "MLflow Tracking Server",
+    "1231075744": "Kubeflow Central Dashboard",
+    "-539989751": "Weights & Biases Local",
+    "1548686065": "ClearML MLOps Server",
+    "-1687745722": "ZenML Dashboard",
+    "-1646471075": "HumanSignal Label Studio",
+    "2144875960": "CVAT Computer Vision Annotation",
+    "-731251995": "JupyterLab Notebook",
+    "533891915": "JupyterHub Multi-User",
+    "703164136": "Posit RStudio Workbench",
+    "-607514285": "Gradio ML Interface",
+    "-1664811667": "Streamlit Data App",
+    "-906537457": "Chainlit Conversational AI",
+    "-1229190363": "Langflow Visual RAG",
+    "-385065473": "FlowiseAI Low-Code LLM",
+    "417630055": "Dify LLM App Platform",
+    "261147064": "RAGFlow Document Engine",
+    "-1234969064": "FastGPT Knowledge Base",
+    "1037095363": "ComfyUI Diffusion Graph",
+    "-800307724": "AUTOMATIC1111 Stable Diffusion WebUI",
+    "-1302116201": "InvokeAI Creative Engine",
+    "-1832540308": "Qdrant Vector Database",
+    "1559919833": "Milvus Attu Console",
+    "633983319": "Weaviate Vector Engine",
+    "218461517": "ChromaDB Vector Store",
+    "-1900676051": "Vespa Search & Vector Engine",
+    "-1633313121": "Marqo Tensor Search",
+    "1327154686": "MindsDB AI SQL Server",
+    "671864771": "Langfuse LLM Observability",
+    "1274887287": "Arize Phoenix Tracing",
+    "1264235183": "Helicone AI Gateway",
+    "-1649700911": "Portkey AI Gateway",
+    "-757023051": "Hugging Face Text Generation Inference",
+    "502977364": "Apache Airflow Orchestrator",
+    "-912525052": "Prefect Workflow Server",
+    "-948145803": "Dagster Orchestration UI",
+    "2059277357": "Okta Workforce Identity",
+    "855926564": "Auth0 Universal Login",
+    "-1684617963": "Ping Identity PingFederate",
+    "1062343557": "Ping Identity PingAccess",
+    "1943654912": "ForgeRock Access Management OpenAM",
+    "-1677650546": "Microsoft ADFS Federation",
+    "1749225002": "Shibboleth Identity Provider",
+    "-919314063": "Apereo CAS SSO",
+    "1837791584": "Janssen Gluu Server",
+    "-1981091782": "WSO2 Identity Server",
+    "1404667007": "Ory Hydra OAuth2",
+    "1102307437": "Ory Kratos Identity",
+    "-54776999": "Authelia 2FA Portal",
+    "56641592": "Authentik Identity Provider",
+    "322783901": "ZITADEL Cloud IAM",
+    "347027340": "Dex OIDC Connector",
+    "906968152": "Casdoor IAM SSO",
+    "-70824279": "FusionAuth CIAM",
+    "-1150821112": "Logto Auth Service",
+    "490667091": "SuperTokens Auth",
+    "1939290606": "Clerk Frontend Auth",
+    "-622012340": "LemonLDAP::NG WebSSO",
+    "1428937327": "SimpleSAMLphp Federation",
+    "-1591870300": "Red Hat FreeIPA IdM",
+    "430087641": "CyberArk Password Vault Web Access",
+    "1774459963": "BeyondTrust Privileged Remote Access",
+    "1076544882": "Delinea Secret Server",
+    "1291797379": "Gravitational Teleport Access Plane",
+    "-1653020704": "Pomerium Identity-Aware Proxy",
+    "712286364": "OAuth2-Proxy Gatekeeper",
+    "-266427209": "Vouch Proxy SSO",
+    "-1422226401": "privacyIDEA MFA",
+    "-434668753": "Cisco Duo Access Gateway",
+    "-1582488832": "Vaultwarden Bitwarden Server",
+    "513194142": "Bitwarden Self-Hosted",
+    "-1827374850": "Passbolt Team Password Manager",
+    "-446031553": "Psono Password Manager",
+    "1913798039": "Kanidm Identity Management",
+    "163367729": "LLDAP Light LDAP UI",
+    "-1058330541": "phpLDAPadmin",
+    "-355048440": "LDAP Account Manager LAM",
+    "326080151": "Hydra Consent App",
+    "-182082649": "Pocket ID Passkey OIDC",
+    "1618718294": "Tinyauth ForwardAuth",
+    "-1976203407": "MidPoint Identity Governance",
+    "-491319191": "Apache Syncope IAM",
+    "-2055470355": "OneDev Identity & Git",
+    "290980745": "pritunl Zero Trust VPN",
+    "707068132": "NetBird Management UI",
+    "-1522836355": "Headscale Tailscale Control",
+    "-15574082": "RabbitMQ Management UI",
+    "-788486187": "Apache ActiveMQ Classic Console",
+    "-453334684": "Apache ActiveMQ Artemis",
+    "1544952317": "Apache Pulsar Manager",
+    "1644633203": "Provectus Kafka UI",
+    "-1279405277": "AKHQ Kafka GUI",
+    "528293059": "Redpanda Console",
+    "-1280199665": "Confluent Control Center",
+    "1762657558": "Confluent Schema Registry",
+    "-582124003": "EMQX MQTT Broker Dashboard",
+    "-1085908319": "HiveMQ Control Center",
+    "-1646932437": "VerneMQ Status UI",
+    "-1661966860": "Apache RocketMQ Dashboard",
+    "1333045666": "NSQ nsqadmin Console",
+    "2058534249": "NATS Surveyor Monitoring",
+    "-527944091": "Celery Flower Monitor",
+    "2003539261": "Sidekiq Web UI",
+    "-365328269": "BullMQ Bull-Board",
+    "560110471": "Hangfire Job Dashboard",
+    "-1902593707": "Temporal Workflow Web UI",
+    "1135194579": "Apache NiFi Dataflow",
+    "1727091979": "Node-RED Flow Editor",
+    "-1988300709": "Activepieces Automation",
+    "-2043479217": "Windmill Developer Workflows",
+    "1591453965": "Huginn Agent System",
+    "212754519": "Centrifugo Realtime Messaging",
+    "662335958": "Mercure SSE Hub",
+    "318522643": "gRPC-Web Protocol",
+    "677987451": "ConnectRPC Protocol",
+    "124133031": "tRPC TypeScript RPC",
+    "-1732275802": "Apollo GraphQL Server",
+    "244703565": "Socket.IO Engine",
+    "-402417987": "ASP.NET SignalR",
+    "973067240": "Soketi Pusher Server",
+    "-748765968": "LiveKit WebRTC SFU",
+    "1164841243": "Jitsi Meet Video",
+    "1118409297": "BigBlueButton Classroom",
+    "899636608": "Matrix Synapse Homeserver",
+    "-949684175": "Element Matrix Client",
+    "1183498862": "Mattermost Collaboration",
+    "-200154645": "Rocket.Chat Server",
+    "684702684": "Zulip Team Chat",
+    "-1488730541": "ntfy Push Notification Server",
+    "423792835": "Gotify Notification Server",
+    "-1840682381": "mosquitto WebSockets Broker",
+    "707590802": "ejabberd XMPP WebAdmin",
+    "1070784722": "Openfire XMPP Admin",
+    "-2132288518": "NGINX HTTP Server",
+    "-408808838": "OpenResty Edge Server",
+    "-871504102": "Tengine Web Server",
+    "-1860977131": "Angie HTTP Server",
+    "-922137070": "Apache HTTP Server",
+    "1001981378": "LiteSpeed Web Server",
+    "-829293466": "OpenLiteSpeed Server",
+    "-2074085987": "Microsoft IIS",
+    "15800301": "Caddy Web Server",
+    "-1561342149": "Lighttpd Server",
+    "-35473327": "Cherokee Web Server",
+    "1579879495": "H2O HTTP/2 Server",
+    "-1589270360": "Boa Embedded HTTPd",
+    "-1561272826": "GoAhead Embedded WebServer",
+    "-1565634505": "Embedthis Appweb",
+    "-1382942910": "mini_httpd Embedded",
+    "1069532435": "BusyBox httpd",
+    "1317962799": "Red Hat WildFly Undertow",
+    "1546121904": "Red Hat JBoss EAP",
+    "1101476501": "Oracle WebLogic Server",
+    "-767896017": "IBM WebSphere Application Server",
+    "327999708": "OpenLiberty Runtime",
+    "1449617716": "Eclipse GlassFish",
+    "-402962075": "Payara Enterprise Server",
+    "1267199200": "Caucho Resin Server",
+    "1049078270": "Gunicorn Python WSGI",
+    "-334311623": "Uvicorn Python ASGI",
+    "-1612124577": "Hypercorn ASGI",
+    "-93076017": "Daphne Channels Server",
+    "-628749954": "Waitress WSGI Server",
+    "70142785": "CherryPy Python HTTP",
+    "-2003457405": "Tornado Web Server",
+    "1091640440": "TwistedWeb Python",
+    "801913550": "Werkzeug Dev Server",
+    "-1854728259": "Phusion Passenger",
+    "-187882311": "Puma Ruby Server",
+    "1152785305": "WEBrick Ruby HTTP",
+    "-1010234109": "Cowboy Erlang HTTP",
+    "859502042": "Bandit Elixir Server",
+    "-1128682102": "Microsoft Kestrel",
+    "1331930278": "Varnish HTTP Cache",
+    "1074801099": "Squid Caching Proxy",
+    "1067799699": "Apache Traffic Server",
+    "-1213832723": "HAProxy Load Balancer",
+    "1246821394": "Nginx Proxy Manager",
+    "446333104": "frp Reverse Proxy Dashboard",
+    "-976919055": "rathole Tunnel",
+    "-156099002": "mitmproxy Web Interface",
+    "1755445973": "SvelteKit Framework",
+    "1593623051": "Astro Web Framework",
+    "-603921292": "Remix Fullstack React",
+    "-1166439634": "Gatsby Static Framework",
+    "-1294466982": "Qwik Resumable Framework",
+    "-838380980": "SolidStart Framework",
+    "-898576399": "Ember.js SPA",
+    "1255795351": "Backbone.js MVC",
+    "-648727157": "Alpine.js Reactive",
+    "-1312376715": "htmx Hypermedia"
   },
   "tech_signatures": [
     {
@@ -261,6 +744,4570 @@
       "source": "header",
       "pattern": "(?i)\\bx-litellm-call-id\\b|x-litellm-model-id",
       "cpe23": "cpe:2.3:a:berriai:litellm:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Fortinet FortiGate SSL-VPN",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "cookie",
+      "pattern": "(?i)\\bSVPNCOOKIE\\b|APSCOOKIE_",
+      "cpe23": "cpe:2.3:a:fortinet:fortios:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Fortinet FortiWeb WAF",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "cookie",
+      "pattern": "(?i)\\bFORTIWAFSID\\b",
+      "cpe23": "cpe:2.3:a:fortinet:fortiweb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Fortinet FortiADC",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "cookie",
+      "pattern": "(?i)\\bFADCSID\\b|APSCOOKIE_FADC",
+      "cpe23": "cpe:2.3:a:fortinet:fortiadc:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Fortinet FortiMail",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/fmlurlsvc/|FortiMail\\s+Webmail",
+      "cpe23": "cpe:2.3:a:fortinet:fortimail:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Fortinet FortiAnalyzer",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "FortiAnalyzer|fmg_login_app",
+      "cpe23": "cpe:2.3:a:fortinet:fortianalyzer:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Fortinet FortiManager",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "FortiManager\\s+Login|/p/login/fmg",
+      "cpe23": "cpe:2.3:a:fortinet:fortimanager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Fortinet FortiAuthenticator",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "cookie",
+      "pattern": "(?i)\\bfac_sessionid\\b",
+      "cpe23": "cpe:2.3:a:fortinet:fortiauthenticator:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Palo Alto GlobalProtect Portal",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/global-protect/login\\.esp|globalprotect/portal/css",
+      "cpe23": "cpe:2.3:a:paloaltonetworks:globalprotect:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Palo Alto PAN-OS Management",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/php/login\\.php\\?.*\\bpanos\\b|/esp/logout\\.esp",
+      "cpe23": "cpe:2.3:a:paloaltonetworks:pan-os:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Palo Alto Panorama",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "meta",
+      "pattern": "content=\\\"Panorama\\s+Management\\\"",
+      "cpe23": "cpe:2.3:a:paloaltonetworks:panorama:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Check Point Gaia OS",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/cgi-bin/home\\.tcl|gaia_login\\.js",
+      "cpe23": "cpe:2.3:a:checkpoint:gaia_os:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Check Point Mobile Access",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/sslvpn/Login/Login|SNX_Portal",
+      "cpe23": "cpe:2.3:a:checkpoint:mobile_access:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Cisco Adaptive Security Appliance",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "cookie",
+      "pattern": "(?i)\\bwebvpn(?:login|context)?\\b",
+      "cpe23": "cpe:2.3:a:cisco:adaptive_security_appliance_software:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Cisco AnyConnect Secure Mobility",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/\\+CSCOE\\+/logon\\.html|\\+CSCOU\\+/",
+      "cpe23": "cpe:2.3:a:cisco:anyconnect_secure_mobility_client:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Cisco Firepower Threat Defense",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "Firepower\\s+Device\\s+Manager|/ui/fdm-app",
+      "cpe23": "cpe:2.3:a:cisco:firepower_threat_defense:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Cisco Identity Services Engine",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/admin/login\\.jsp.*Identity\\s+Services\\s+Engine|ise-portal",
+      "cpe23": "cpe:2.3:a:cisco:identity_services_engine:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Cisco Meraki Dashboard",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "header",
+      "pattern": "(?i)\\bx-meraki-request-id\\b",
+      "cpe23": "cpe:2.3:a:cisco:meraki:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Cisco Catalyst SD-WAN vManage",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "vManage\\s+NMS|/dataservice/client/server",
+      "cpe23": "cpe:2.3:a:cisco:catalyst_sd-wan_manager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Juniper Junos J-Web",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "cookie",
+      "pattern": "(?i)\\bJWEB-SESSION\\b",
+      "cpe23": "cpe:2.3:a:juniper:junos:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Juniper SRX Dynamic VPN",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/dynamic-vpn/|junos-srx-login",
+      "cpe23": "cpe:2.3:a:juniper:srx_series:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Ivanti Connect Secure",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "cookie",
+      "pattern": "(?i)\\bDSID=[0-9a-f]{16,}|\\bDSSIGNIN\\b",
+      "cpe23": "cpe:2.3:a:ivanti:connect_secure:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Ivanti Endpoint Manager",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/LDLogon/|Ivanti\\s+Endpoint\\s+Manager",
+      "cpe23": "cpe:2.3:a:ivanti:endpoint_manager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Ivanti Avalanche MDM",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/AvalancheWeb/|Wavelink\\s+Avalanche",
+      "cpe23": "cpe:2.3:a:ivanti:avalanche:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Pulse Secure SSL-VPN",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/dana-na/auth/url_default/welcome\\.cgi",
+      "cpe23": "cpe:2.3:a:pulsesecure:pulse_connect_secure:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "F5 BIG-IP Configuration Utility",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/tmui/login\\.jsp|/tmui/tmui/login/",
+      "cpe23": "cpe:2.3:a:f5:big-ip_access_policy_manager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "F5 BIG-IP LTM Cookie",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "cookie",
+      "pattern": "(?i)\\bBIGipServer[A-Za-z0-9._\\-]+=",
+      "cpe23": "cpe:2.3:a:f5:big-ip_local_traffic_manager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "F5 BIG-IP APM Session",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "cookie",
+      "pattern": "(?i)\\bMRHSession\\b|\\bLastMRH_Session\\b",
+      "cpe23": "cpe:2.3:a:f5:big-ip_access_policy_manager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "F5 BIG-IP ASM WAF",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "cookie",
+      "pattern": "\\bTS[0-9a-fA-F]{6,8}=[0-9a-fA-F]{32,}",
+      "cpe23": "cpe:2.3:a:f5:big-ip_application_security_manager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "F5 NGINX App Protect",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "header",
+      "pattern": "(?i)\\bx-nap-support-id\\b",
+      "cpe23": "cpe:2.3:a:f5:nginx_app_protect:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Citrix NetScaler ADC",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "cookie",
+      "pattern": "(?i)\\bNSC_[A-Za-z0-9_\\-]+=|\\bCITRIX_NS_ID\\b",
+      "cpe23": "cpe:2.3:a:citrix:netscaler_adc:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Citrix Gateway LogonPoint",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/logon/LogonPoint/tmindex\\.html|/vpn/js/rdx",
+      "cpe23": "cpe:2.3:a:citrix:gateway:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SonicWall SonicOS",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*SonicWALL",
+      "cpe23": "cpe:2.3:a:sonicwall:sonicos:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SonicWall SMA 1000",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "cookie",
+      "pattern": "(?i)\\bswap=[A-Za-z0-9+/=]{12,}\\b.*sonicwall|SWSSLVPNSESSION",
+      "cpe23": "cpe:2.3:a:sonicwall:secure_mobile_access:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "WatchGuard Fireware XTM",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/wgcgi\\.cgi|WatchGuard\\s+Firebox",
+      "cpe23": "cpe:2.3:a:watchguard:fireware:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Sophos XG Firewall",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/webconsole/Controller|Sophos\\s+Firewall",
+      "cpe23": "cpe:2.3:a:sophos:xg_firewall_firmware:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Sophos UTM WebAdmin",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "Sophos\\s+UTM\\s+WebAdmin|/jape/",
+      "cpe23": "cpe:2.3:a:sophos:unified_threat_management:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Barracuda Web Application Firewall",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "cookie",
+      "pattern": "(?i)\\bbarra_counter_session\\b|\\bBNI__BARRACUDA_LB_COOKIE\\b",
+      "cpe23": "cpe:2.3:a:barracuda:web_application_firewall:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Radware Alteon ADC",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "header",
+      "pattern": "(?i)\\bx-rdwr-adc\\b|v_alteon",
+      "cpe23": "cpe:2.3:a:radware:alteon_os:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Radware AppWall WAF",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "header",
+      "pattern": "(?i)\\bx-sl-compstate\\b",
+      "cpe23": "cpe:2.3:a:radware:appwall:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "A10 Networks ACOS Thunder",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/axapi/v3/|A10\\s+Thunder\\s+Series",
+      "cpe23": "cpe:2.3:a:a10networks:acos:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Progress Kemp LoadMaster",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/access/listvs|Kemp\\s+LoadMaster",
+      "cpe23": "cpe:2.3:a:progress:loadmaster:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Array Networks AG SSL-VPN",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/prx/000/http/localhost/login",
+      "cpe23": "cpe:2.3:a:arraynetworks:arrayos_ag:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Netgate pfSense Firewall",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "pfSense-login|/css/pfSense\\.css",
+      "cpe23": "cpe:2.3:a:netgate:pfsense:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OPNsense Firewall",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/ui/themes/opnsense/|OPNsense\\s+Login",
+      "cpe23": "cpe:2.3:a:opnsense:opnsense:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Sangfor SSL-VPN",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "cookie",
+      "pattern": "(?i)\\bTWFID=[0-9a-f]{16,}\\b",
+      "cpe23": "cpe:2.3:a:sangfor:ssl_vpn:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "DrayTek Vigor Router",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*DrayTek|Vigor\\s+Router",
+      "cpe23": "cpe:2.3:a:draytek:vigor_firmware:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Zyxel ZyWALL USG",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/ext-js/app/common/zyFunction\\.js|ZyWALL\\s+USG",
+      "cpe23": "cpe:2.3:a:zyxel:usg_flex_firmware:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "MikroTik RouterOS",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/webfig/|RouterOS\\s+v\\d+\\.\\d+",
+      "cpe23": "cpe:2.3:a:mikrotik:routeros:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Ubiquiti UniFi Network",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/manage/account/login|unifi-os-shell",
+      "cpe23": "cpe:2.3:a:ui:unifi_network_application:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Aruba ClearPass Policy Manager",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "html",
+      "pattern": "/tips/tipsLogin\\.action|ClearPass\\s+Policy\\s+Manager",
+      "cpe23": "cpe:2.3:a:arubanetworks:clearpass_policy_manager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Wallarm API Security WAF",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "header",
+      "pattern": "(?i)server:\\s*nginx-wallarm",
+      "cpe23": "cpe:2.3:a:wallarm:wallarm_node:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ModSecurity WAF",
+      "category": "Enterprise Firewalls/VPNs/ADC",
+      "source": "banner",
+      "pattern": "(?i)mod_security/|NOYB-ModSecurity",
+      "cpe23": "cpe:2.3:a:owasp:modsecurity:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Kubernetes API Server",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bAudit-Id:\\s*[0-9a-f\\-]{36}\\b.*kubernetes|x-kubernetes-pf-flowschema-uid",
+      "cpe23": "cpe:2.3:a:kubernetes:kubernetes:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Kubernetes Dashboard",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "html",
+      "pattern": "kubernetes-dashboard|<kd-root>",
+      "cpe23": "cpe:2.3:a:kubernetes:dashboard:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Red Hat OpenShift Console",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "html",
+      "pattern": "openshift-console|window\\.SERVER_FLAGS.*openshift",
+      "cpe23": "cpe:2.3:a:redhat:openshift_container_platform:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SUSE Rancher Manager",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "cookie",
+      "pattern": "(?i)\\bR_SESS\\b|\\bR_PCS\\b",
+      "cpe23": "cpe:2.3:a:suse:rancher:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Istio Service Mesh",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)server:\\s*istio-envoy|\\bx-envoy-decorator-operation\\b",
+      "cpe23": "cpe:2.3:a:istio:istio:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Linkerd Service Mesh",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bl5d-dst-canonical\\b|server:\\s*linkerd",
+      "cpe23": "cpe:2.3:a:linkerd:linkerd2:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Cilium Hubble UI",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "html",
+      "pattern": "hubble-ui|cilium-hubble",
+      "cpe23": "cpe:2.3:a:cilium:hubble:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "HashiCorp Consul UI",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-consul-index\\b|\\bx-consul-knownleader\\b",
+      "cpe23": "cpe:2.3:a:hashicorp:consul:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "HashiCorp Vault",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-vault-aws-iam-server-id\\b|/v1/sys/seal-status",
+      "cpe23": "cpe:2.3:a:hashicorp:vault:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "HashiCorp Nomad UI",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "html",
+      "pattern": "nomad-ui/assets/|HashiCorp\\s+Nomad",
+      "cpe23": "cpe:2.3:a:hashicorp:nomad:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "HashiCorp Boundary",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "html",
+      "pattern": "boundary-ui|HashiCorp\\s+Boundary",
+      "cpe23": "cpe:2.3:a:hashicorp:boundary:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Traefik Edge Router",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bX-Traefik-Router\\b|traefik-dashboard",
+      "cpe23": "cpe:2.3:a:traefik:traefik:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Tyk API Gateway",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-tyk-gateway\\b|\\bx-generator:\\s*tyk",
+      "cpe23": "cpe:2.3:a:tyk:tyk_gateway:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "KrakenD API Gateway",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-krakend\\b|server:\\s*krakend",
+      "cpe23": "cpe:2.3:a:krakend:krakend:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Gravitee API Management",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-gravitee-transaction-id\\b",
+      "cpe23": "cpe:2.3:a:graviteesource:api_management:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Solo.io Gloo Edge",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)server:\\s*gloo-envoy|\\bx-gloo-gateway\\b",
+      "cpe23": "cpe:2.3:a:solo:gloo_edge:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Emissary Ingress",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-ambassador-diag\\b|ambassador-envoy",
+      "cpe23": "cpe:2.3:a:datawire:emissary-ingress:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "AWS Application Load Balancer",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "cookie",
+      "pattern": "\\bAWSALB=|\\bAWSALBCORS=",
+      "cpe23": "cpe:2.3:a:amazon:elastic_load_balancing:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "AWS API Gateway",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-amzn-requestid\\b.*\\bx-amz-apigw-id\\b|\\bx-amz-apigw-id\\b",
+      "cpe23": "cpe:2.3:a:amazon:api_gateway:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Amazon S3 Object Storage",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)server:\\s*AmazonS3|\\bx-amz-bucket-region\\b",
+      "cpe23": "cpe:2.3:a:amazon:simple_storage_service:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Google Cloud Run",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-cloud-trace-context\\b.*server:\\s*Google\\s+Frontend",
+      "cpe23": "cpe:2.3:a:google:cloud_run:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Google Apigee Gateway",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-apigee-message-id\\b|\\bx-apigee-fault-code\\b",
+      "cpe23": "cpe:2.3:a:google:apigee_edge:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Microsoft Azure Front Door",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-azure-ref\\b|\\bx-fd-healthprobe\\b",
+      "cpe23": "cpe:2.3:a:microsoft:azure_front_door:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Microsoft Azure Application Gateway",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "cookie",
+      "pattern": "\\bApplicationGatewayAffinity(?:CORS)?=",
+      "cpe23": "cpe:2.3:a:microsoft:azure_application_gateway:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Microsoft Azure App Service",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "cookie",
+      "pattern": "\\bARRAffinity(?:SameSite)?=",
+      "cpe23": "cpe:2.3:a:microsoft:azure_app_service:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Vercel Edge Network",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-vercel-id\\b|server:\\s*vercel",
+      "cpe23": "cpe:2.3:a:vercel:vercel_edge:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Netlify Edge",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-nf-request-id\\b|server:\\s*Netlify",
+      "cpe23": "cpe:2.3:a:netlify:netlify:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Fly.io Edge Proxy",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bfly-request-id\\b|server:\\s*Fly/",
+      "cpe23": "cpe:2.3:a:fly:fly_proxy:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Render Cloud Routing",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-render-origin-server\\b",
+      "cpe23": "cpe:2.3:a:render:render_platform:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Railway App Edge",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-railway-edge\\b|server:\\s*railway-edge",
+      "cpe23": "cpe:2.3:a:railway:railway_edge:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Heroku Vegur Router",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)via:.*\\bvegur\\b",
+      "cpe23": "cpe:2.3:a:salesforce:heroku:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "DigitalOcean App Platform",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-do-app-origin\\b|\\bx-do-orig-status\\b",
+      "cpe23": "cpe:2.3:a:digitalocean:app_platform:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Cloudflare Workers",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bcf-worker\\b",
+      "cpe23": "cpe:2.3:a:cloudflare:workers:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Qrator Anti-DDoS",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "cookie",
+      "pattern": "(?i)\\bqrator_jsid\\b|\\bqrator_ssid\\b",
+      "cpe23": "cpe:2.3:a:qrator:qrator_waf:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "DDoS-Guard Edge",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "cookie",
+      "pattern": "(?i)\\b__ddg1_\\b|\\b__ddg8_\\b",
+      "cpe23": "cpe:2.3:a:ddos-guard:ddos-guard:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Sucuri CloudProxy WAF",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-sucuri-id\\b|server:\\s*Sucuri/Cloudproxy",
+      "cpe23": "cpe:2.3:a:sucuri:cloudproxy:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "StackPath CDN",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-sp-edge-host\\b|\\bx-sp-url\\b",
+      "cpe23": "cpe:2.3:a:stackpath:stackpath_cdn:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "BunnyCDN Edge",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)server:\\s*BunnyCDN-|\\bcdn-pullzone\\b",
+      "cpe23": "cpe:2.3:a:bunnyway:bunnycdn:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "KeyCDN Edge",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)server:\\s*keycdn-engine",
+      "cpe23": "cpe:2.3:a:keycdn:keycdn:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OpenStack Horizon Dashboard",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "html",
+      "pattern": "/static/dashboard/js/horizon\\.|horizon\\.modals",
+      "cpe23": "cpe:2.3:a:openstack:horizon:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache CloudStack UI",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "html",
+      "pattern": "cloudstack-ui|Apache\\s+CloudStack",
+      "cpe23": "cpe:2.3:a:apache:cloudstack:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Proxmox Virtual Environment",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "cookie",
+      "pattern": "\\bPVEAuthCookie=",
+      "cpe23": "cpe:2.3:a:proxmox:virtual_environment:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "VMware vSphere Web Client",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "html",
+      "pattern": "/ui/#\\?extensionId=vsphere\\.core|VMware\\s+vSphere",
+      "cpe23": "cpe:2.3:a:vmware:vcenter_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "VMware ESXi Host Client",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "html",
+      "pattern": "/ui/scripts/esx-ui|ESXi\\s+Host\\s+Client",
+      "cpe23": "cpe:2.3:a:vmware:esxi:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SUSE Harvester HCI",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "html",
+      "pattern": "harvester-dashboard|SUSE\\s+Harvester",
+      "cpe23": "cpe:2.3:a:suse:harvester:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Portainer Container Engine",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "html",
+      "pattern": "portainer\\.updatePassword|ng-app=\\\"portainer\\\"",
+      "cpe23": "cpe:2.3:a:portainer:portainer:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Coolify Self-Hosted PaaS",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "cookie",
+      "pattern": "(?i)\\bcoolify_session\\b",
+      "cpe23": "cpe:2.3:a:coollabs:coolify:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "CapRover PaaS",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "html",
+      "pattern": "CapRover\\s+Dashboard|caprover-root",
+      "cpe23": "cpe:2.3:a:caprover:caprover:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Dokku PaaS",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "header",
+      "pattern": "(?i)\\bx-dokku-app\\b",
+      "cpe23": "cpe:2.3:a:dokku:dokku:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Nutanix Prism Central",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "cookie",
+      "pattern": "(?i)\\bNTNX_IGW_SESSION\\b",
+      "cpe23": "cpe:2.3:a:nutanix:prism_central:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Xen Orchestra",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "html",
+      "pattern": "xen-orchestra|/xo-web/",
+      "cpe23": "cpe:2.3:a:vates:xen_orchestra:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OpenNebula Sunstone",
+      "category": "Cloud/Kubernetes/Service-Mesh",
+      "source": "cookie",
+      "pattern": "(?i)\\bone-sunstone\\b",
+      "cpe23": "cpe:2.3:a:opennebula:opennebula:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "GitHub Enterprise Server",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "header",
+      "pattern": "(?i)\\bx-github-enterprise-version\\b",
+      "cpe23": "cpe:2.3:a:github:enterprise_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Gitea Git Service",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "cookie",
+      "pattern": "(?i)\\bi_like_gitea\\b",
+      "cpe23": "cpe:2.3:a:gitea:gitea:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Forgejo Git Forge",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "cookie",
+      "pattern": "(?i)\\bi_like_forgejo\\b",
+      "cpe23": "cpe:2.3:a:forgejo:forgejo:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Gogs Git Service",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "cookie",
+      "pattern": "(?i)\\bi_like_gogs\\b",
+      "cpe23": "cpe:2.3:a:gogs:gogs:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Atlassian Bitbucket Server",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "cookie",
+      "pattern": "\\bBITBUCKETSESSIONID=",
+      "cpe23": "cpe:2.3:a:atlassian:bitbucket:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Atlassian Confluence",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "meta",
+      "pattern": "name=\\\"ajs-confluence-flavour\\\"|id=\\\"com-atlassian-confluence\\\"",
+      "cpe23": "cpe:2.3:a:atlassian:confluence:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Atlassian Bamboo CI",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "/bamboo/userlogin!doDefault\\.action|atlassian-bamboo",
+      "cpe23": "cpe:2.3:a:atlassian:bamboo:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Atlassian Crowd SSO",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "cookie",
+      "pattern": "\\bcrowd\\.token_key=",
+      "cpe23": "cpe:2.3:a:atlassian:crowd:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Atlassian Fisheye Crucible",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "cookie",
+      "pattern": "\\bFESESSIONID=",
+      "cpe23": "cpe:2.3:a:atlassian:fisheye:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Jenkins Automation Server",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "header",
+      "pattern": "(?i)\\bx-jenkins\\b|\\bx-hudson\\b",
+      "cpe23": "cpe:2.3:a:jenkins:jenkins:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "JetBrains TeamCity",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "cookie",
+      "pattern": "\\bTCSESSIONID=",
+      "cpe23": "cpe:2.3:a:jetbrains:teamcity:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "JetBrains YouTrack",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "meta",
+      "pattern": "content=\\\"JetBrains\\s+YouTrack\\\"|youtrack-app",
+      "cpe23": "cpe:2.3:a:jetbrains:youtrack:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "JetBrains Space",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "jetbrains-space-web|Space\\s+Organization",
+      "cpe23": "cpe:2.3:a:jetbrains:space:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Argo CD GitOps",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "cookie",
+      "pattern": "\\bargocd\\.token=",
+      "cpe23": "cpe:2.3:a:argoproj:argo_cd:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Argo Workflows UI",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "argo-workflows-ui|/api/v1/info.*argo",
+      "cpe23": "cpe:2.3:a:argoproj:argo_workflows:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Weave GitOps Flux UI",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "weave-gitops|flux-runtime",
+      "cpe23": "cpe:2.3:a:weaveworks:weave_gitops:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Spinnaker CD Deck",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "spinnaker-deck|window\\.spinnakerSettings",
+      "cpe23": "cpe:2.3:a:spinnaker:spinnaker:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Tekton Pipelines Dashboard",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "tekton-dashboard|/v1/namespaces/.*/pipelineruns",
+      "cpe23": "cpe:2.3:a:tekton:dashboard:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Drone CI Server",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "window\\.DRONE_USER|drone-ci-app",
+      "cpe23": "cpe:2.3:a:harness:drone:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Woodpecker CI",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "window\\.WOODPECKER_USER|woodpecker-ci",
+      "cpe23": "cpe:2.3:a:woodpecker-ci:woodpecker:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Concourse CI",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "concourse-web|/sky/issuer/",
+      "cpe23": "cpe:2.3:a:concourse-ci:concourse:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "GoCD Continuous Delivery",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "/go/auth/login|gocd-version",
+      "cpe23": "cpe:2.3:a:thoughtworks:gocd:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Buildkite Agent Portal",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "header",
+      "pattern": "(?i)\\bx-buildkite-request-id\\b",
+      "cpe23": "cpe:2.3:a:buildkite:buildkite:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "CircleCI Server",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "cookie",
+      "pattern": "\\bring-session=.*circleci|circleci-session",
+      "cpe23": "cpe:2.3:a:circleci:server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Zuul Project Gating",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "zuul-web|/api/tenants",
+      "cpe23": "cpe:2.3:a:zuul-ci:zuul:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Harbor Container Registry",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "cookie",
+      "pattern": "\\bharbor-lang=|\\b_gorilla_csrf=.*harbor",
+      "cpe23": "cpe:2.3:a:linuxfoundation:harbor:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Sonatype Nexus Repository",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "header",
+      "pattern": "(?i)server:\\s*Nexus/|\\bNX-ANTI-CSRF-TOKEN\\b",
+      "cpe23": "cpe:2.3:a:sonatype:nexus_repository_manager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Sonatype IQ Server",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "cookie",
+      "pattern": "\\bCLMSESSIONID=",
+      "cpe23": "cpe:2.3:a:sonatype:nexus_iq_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "JFrog Artifactory",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "header",
+      "pattern": "(?i)\\bx-artifactory-id\\b|\\bx-jfrog-version\\b",
+      "cpe23": "cpe:2.3:a:jfrog:artifactory:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Verdaccio NPM Registry",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "window\\.__VERDACCIO_BASENAME_UI_OPTIONS",
+      "cpe23": "cpe:2.3:a:verdaccio:verdaccio:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "DevPI PyPI Server",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "header",
+      "pattern": "(?i)\\bx-devpi-server-version\\b",
+      "cpe23": "cpe:2.3:a:devpi:devpi-server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SonarQube Code Quality",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "window\\.baseUrl.*sonarqube|/js/out/sonar",
+      "cpe23": "cpe:2.3:a:sonarsource:sonarqube:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OWASP DefectDojo",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "/static/dojo/js/|DefectDojo\\s+Login",
+      "cpe23": "cpe:2.3:a:owasp:defectdojo:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OWASP Dependency-Track",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "dtrack-frontend|Dependency-Track",
+      "cpe23": "cpe:2.3:a:owasp:dependency-track:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "PagerDuty Rundeck",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "/user/login.*Rundeck|rundeck-version",
+      "cpe23": "cpe:2.3:a:pagerduty:rundeck:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Ansible AWX Tower",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "/api/v2/ping/.*awx|awx-login",
+      "cpe23": "cpe:2.3:a:ansible:awx:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Semaphore Ansible UI",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "semaphore-ui|Ansible\\s+Semaphore",
+      "cpe23": "cpe:2.3:a:semaphoreui:semaphore:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Puppet Enterprise Console",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "pe-console-services|Puppet\\s+Enterprise",
+      "cpe23": "cpe:2.3:a:puppet:enterprise:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Progress Chef Automate",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "chef-automate|automate-ui",
+      "cpe23": "cpe:2.3:a:progress:chef_automate:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SaltStack SaltAPI",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "header",
+      "pattern": "(?i)server:\\s*CherryPy.*salt|\\bX-Salt-Session\\b",
+      "cpe23": "cpe:2.3:a:vmware:salt:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "HashiCorp Terraform Enterprise",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "header",
+      "pattern": "(?i)\\bx-tfe-version\\b|\\bfp-tfe\\b",
+      "cpe23": "cpe:2.3:a:hashicorp:terraform_enterprise:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Atlantis Terraform Pull Request",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "atlantis-ui|Atlantis\\s+Locks",
+      "cpe23": "cpe:2.3:a:runatlantis:atlantis:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Spacelift IaC Control Plane",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "header",
+      "pattern": "(?i)\\bx-spacelift-request-id\\b",
+      "cpe23": "cpe:2.3:a:spacelift:spacelift:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Spotify Backstage IDP",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "backstage-cli|__APP_INJECTED_RUNTIME_CONFIG__.*backstage",
+      "cpe23": "cpe:2.3:a:spotify:backstage:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Gerrit Code Review",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "cookie",
+      "pattern": "\\bGerritAccount=",
+      "cpe23": "cpe:2.3:a:gerritcodereview:gerrit:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Phorge Phabricator",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "cookie",
+      "pattern": "\\bphsid=",
+      "cpe23": "cpe:2.3:a:phorge:phorge:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Review Board",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "cookie",
+      "pattern": "\\brbsessionid=",
+      "cpe23": "cpe:2.3:a:beanbaginc:review_board:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Pagure Git Forge",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "pagure-version|/static/vendor/pagure",
+      "cpe23": "cpe:2.3:a:pagure:pagure:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Kallithea SCM",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "cookie",
+      "pattern": "\\bkallithea=",
+      "cpe23": "cpe:2.3:a:kallithea-scm:kallithea:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Archiva",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "html",
+      "pattern": "archiva-webapp|Apache\\s+Archiva",
+      "cpe23": "cpe:2.3:a:apache:archiva:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Pulp Repository Manager",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "header",
+      "pattern": "(?i)\\bx-pulp-cache\\b|/pulp/api/v3/",
+      "cpe23": "cpe:2.3:a:pulpproject:pulpcore:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Renovate Dashboard",
+      "category": "CI/CD & DevOps Control Planes",
+      "source": "header",
+      "pattern": "(?i)\\bx-renovate-server\\b",
+      "cpe23": "cpe:2.3:a:mend:renovate:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "pgAdmin 4 PostgreSQL UI",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "cookie",
+      "pattern": "\\bpga4_session=",
+      "cpe23": "cpe:2.3:a:pgadmin:pgadmin_4:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "PostgREST API",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "header",
+      "pattern": "(?i)server:\\s*postgrest/",
+      "cpe23": "cpe:2.3:a:postgrest:postgrest:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "phpMyAdmin MySQL UI",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "cookie",
+      "pattern": "\\bpma_lang=|\\bphpMyAdmin=",
+      "cpe23": "cpe:2.3:a:phpmyadmin:phpmyadmin:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Adminer Database Manager",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "cookie",
+      "pattern": "\\badminer_sid=|\\badminer_version=",
+      "cpe23": "cpe:2.3:a:adminer:adminer:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "CloudBeaver SQL Studio",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "cloudbeaver|/api/gql.*cloudbeaver",
+      "cpe23": "cpe:2.3:a:dbeaver:cloudbeaver:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Bytebase DB DevSecOps",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "bytebase-console|window\\.BYTEBASE",
+      "cpe23": "cpe:2.3:a:bytebase:bytebase:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Oracle Application Express APEX",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "cookie",
+      "pattern": "\\bORA_WWV_APP_",
+      "cpe23": "cpe:2.3:a:oracle:application_express:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Oracle REST Data Services",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "header",
+      "pattern": "(?i)server:\\s*Oracle-REST-Data-Services",
+      "cpe23": "cpe:2.3:a:oracle:rest_data_services:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Microsoft SQL Server Reporting Services",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "/ReportServer/Pages/ReportViewer\\.aspx|SQL\\s+Server\\s+Reporting\\s+Services",
+      "cpe23": "cpe:2.3:a:microsoft:sql_server_reporting_services:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "CockroachDB Admin Console",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "cockroach-ui|/_admin/v1/health",
+      "cpe23": "cpe:2.3:a:cockroachlabs:cockroachdb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "PingCAP TiDB Dashboard",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "tidb-dashboard|/dashboard/api/info",
+      "cpe23": "cpe:2.3:a:pingcap:tidb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "YugabyteDB Anywhere",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "yugaware|YugabyteDB\\s+Anywhere",
+      "cpe23": "cpe:2.3:a:yugabyte:yugabytedb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ClickHouse HTTP Interface",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "header",
+      "pattern": "(?i)\\bx-clickhouse-summary\\b|\\bx-clickhouse-server-display-name\\b",
+      "cpe23": "cpe:2.3:a:clickhouse:clickhouse:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SingleStore Studio",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "singlestore-studio|memsql-studio",
+      "cpe23": "cpe:2.3:a:singlestore:singlestoredb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Mongo Express UI",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "mongo-express|/checkValid",
+      "cpe23": "cpe:2.3:a:mongo-express:mongo-express:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "MongoDB Compass Web / Atlas Proxy",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "header",
+      "pattern": "(?i)\\bx-mongodb-service-version\\b",
+      "cpe23": "cpe:2.3:a:mongodb:mongodb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "RedisInsight Workbench",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "redisinsight|Redis\\s+Insight",
+      "cpe23": "cpe:2.3:a:redis:redisinsight:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "phpRedisAdmin",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "phpRedisAdmin|js/phpredisadmin\\.js",
+      "cpe23": "cpe:2.3:a:erikdubbelboer:phpredisadmin:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache CouchDB HTTP",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*CouchDB/",
+      "cpe23": "cpe:2.3:a:apache:couchdb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache CouchDB Fauxton",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "/_utils/#login|fauxton-bundle",
+      "cpe23": "cpe:2.3:a:apache:couchdb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Couchbase Server Console",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Couchbase\\s+Server",
+      "cpe23": "cpe:2.3:a:couchbase:couchbase_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Neo4j Graph Browser",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "neo4j-browser|neo4jDesktopApi",
+      "cpe23": "cpe:2.3:a:neo4j:neo4j:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ArangoDB Web Interface",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*ArangoDB",
+      "cpe23": "cpe:2.3:a:arangodb:arangodb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OrientDB Studio",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*OrientDB\\s+Server",
+      "cpe23": "cpe:2.3:a:orientdb:orientdb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "RethinkDB Admin Console",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "rethinkdb-webui|RethinkDB\\s+Administration",
+      "cpe23": "cpe:2.3:a:rethinkdb:rethinkdb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SurrealDB RPC HTTP",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "header",
+      "pattern": "(?i)server:\\s*SurrealDB",
+      "cpe23": "cpe:2.3:a:surrealdb:surrealdb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Dgraph Ratel UI",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "dgraph-ratel|Ratel\\s+Dgraph",
+      "cpe23": "cpe:2.3:a:dgraph:ratel:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "InfluxDB Telemetry DB",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "header",
+      "pattern": "(?i)\\bx-influxdb-version\\b|\\bx-influxdb-build\\b",
+      "cpe23": "cpe:2.3:a:influxdata:influxdb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "QuestDB Web Console",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "questdb-console|QuestDB\\s+Web\\s+Console",
+      "cpe23": "cpe:2.3:a:questdb:questdb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "VictoriaMetrics TSDB",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "/vmui/|victoria-metrics-version",
+      "cpe23": "cpe:2.3:a:victoriametrics:victoriametrics:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Druid Router",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "unified-console\\.html.*druid|druid-console",
+      "cpe23": "cpe:2.3:a:apache:druid:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Pinot Controller",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "pinot-controller-ui|Apache\\s+Pinot",
+      "cpe23": "cpe:2.3:a:apache:pinot:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Doris FE",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "doris-fe-ui|Apache\\s+Doris",
+      "cpe23": "cpe:2.3:a:apache:doris:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "StarRocks FE WebUI",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "starrocks-fe|StarRocks\\s+System",
+      "cpe23": "cpe:2.3:a:starrocks:starrocks:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Trino Query Engine",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "header",
+      "pattern": "(?i)\\bx-trino-node-state\\b|/ui/trino\\.css",
+      "cpe23": "cpe:2.3:a:trinodb:trino:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "PrestoDB Coordinator",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "header",
+      "pattern": "(?i)\\bx-presto- query-id\\b|/ui/vendor/presto",
+      "cpe23": "cpe:2.3:a:prestodb:presto:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Spark Web UI",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "/static/spark-dag-viz\\.js|Spark\\s+Master\\s+at\\s+spark://",
+      "cpe23": "cpe:2.3:a:apache:spark:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Flink Dashboard",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "flink-dashboard|<flink-root>",
+      "cpe23": "cpe:2.3:a:apache:flink:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Hadoop YARN ResourceManager",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "/cluster/apps.*Hadoop|/static/yarn\\.dt\\.plugins\\.js",
+      "cpe23": "cpe:2.3:a:apache:hadoop:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache HBase Master UI",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "/master-status.*HBase|hbase-logo",
+      "cpe23": "cpe:2.3:a:apache:hbase:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Cassandra OpsCenter",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "opscenterd|DataStax\\s+OpsCenter",
+      "cpe23": "cpe:2.3:a:datastax:opscenter:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ScyllaDB Manager API",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "header",
+      "pattern": "(?i)\\bx-scylla-manager-version\\b",
+      "cpe23": "cpe:2.3:a:scylladb:scylla_manager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Elasticsearch REST API",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "header",
+      "pattern": "(?i)\\bx-elastic-product:\\s*Elasticsearch\\b",
+      "cpe23": "cpe:2.3:a:elastic:elasticsearch:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OpenSearch REST Engine",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "\\\"tagline\\\"\\s*:\\s*\\\"The\\s+OpenSearch\\s+Project",
+      "cpe23": "cpe:2.3:a:opensearch:opensearch:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Solr Admin",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "/solr/js/angular/|Solr\\s+Admin",
+      "cpe23": "cpe:2.3:a:apache:solr:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Meilisearch Engine",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "meilisearch- mini-dashboard|Meilisearch\\s+API",
+      "cpe23": "cpe:2.3:a:meilisearch:meilisearch:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Typesense Search",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "header",
+      "pattern": "(?i)\\bx-typesense-api-key\\b|typesense-server",
+      "cpe23": "cpe:2.3:a:typesense:typesense:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "PocketBase Realtime DB",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "html",
+      "pattern": "/_/#/login.*pocketbase|pocketbase-admin",
+      "cpe23": "cpe:2.3:a:pocketbase:pocketbase:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Appwrite Backend Server",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "header",
+      "pattern": "(?i)\\bx-appwrite-version\\b|server:\\s*Appwrite",
+      "cpe23": "cpe:2.3:a:appwrite:appwrite:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Hasura GraphQL Engine",
+      "category": "Relational/NoSQL/Time-Series Databases",
+      "source": "header",
+      "pattern": "(?i)\\bx-hasura-role\\b|hasura-console",
+      "cpe23": "cpe:2.3:a:hasura:graphql_engine:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Ollama Local LLM Server",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "^Ollama\\s+is\\s+running$",
+      "cpe23": "cpe:2.3:a:ollama:ollama:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "vLLM OpenAI Server",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "header",
+      "pattern": "(?i)\\bx-vllm-request-id\\b|server:\\s*vllm",
+      "cpe23": "cpe:2.3:a:vllm-project:vllm:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Open WebUI Chat",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "meta",
+      "pattern": "content=\\\"Open\\s+WebUI\\\"|/static/open-webui",
+      "cpe23": "cpe:2.3:a:openwebui:open_webui:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "AnythingLLM Workspace",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "anything-llm|Mintplex\\s+Labs",
+      "cpe23": "cpe:2.3:a:mintplexlabs:anythingllm:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "LibreChat AI Portal",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "librechat-root|LibreChat\\s+Config",
+      "cpe23": "cpe:2.3:a:librechat:librechat:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "LobeChat Assistant",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "meta",
+      "pattern": "content=\\\"LobeChat\\\"|lobehub-chat",
+      "cpe23": "cpe:2.3:a:lobehub:lobe-chat:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Text-Generation-WebUI Oobabooga",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "oobabooga/text-generation-webui",
+      "cpe23": "cpe:2.3:a:oobabooga:text-generation-webui:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "KoboldCpp Inference",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "KoboldAI\\s+Lite|koboldcpp_version",
+      "cpe23": "cpe:2.3:a:lostruins:koboldcpp:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "LocalAI OpenAI Drop-In",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "localai-webui|go-skynet/LocalAI",
+      "cpe23": "cpe:2.3:a:mudler:localai:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "llama.cpp HTTP Server",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "header",
+      "pattern": "(?i)server:\\s*llama\\.cpp",
+      "cpe23": "cpe:2.3:a:ggerganov:llama.cpp:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "TabbyML Coding Assistant",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "header",
+      "pattern": "(?i)\\bx-tabby-version\\b|tabby-webserver",
+      "cpe23": "cpe:2.3:a:tabbyml:tabby:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "BentoML Model Serving",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "header",
+      "pattern": "(?i)server:\\s*bentoml|\\bx-bentoml-request-id\\b",
+      "cpe23": "cpe:2.3:a:bentoml:bentoml:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "NVIDIA Triton Inference Server",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "header",
+      "pattern": "(?i)server:\\s*Triton|\\bnv-triton-err\\b",
+      "cpe23": "cpe:2.3:a:nvidia:triton_inference_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "PyTorch TorchServe",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "header",
+      "pattern": "(?i)\\bx-request-id\\b.*TorchServe|TorchServe/",
+      "cpe23": "cpe:2.3:a:pytorch:torchserve:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "TensorFlow Serving REST",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "/v1/models/.*:predict|tensorflow_serving",
+      "cpe23": "cpe:2.3:a:google:tensorflow_serving:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Anyscale Ray Dashboard",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "ray-dashboard|/api/cluster_status.*ray",
+      "cpe23": "cpe:2.3:a:anyscale:ray:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "MLflow Tracking Server",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "mlflow-static|/ajax-api/2\\.0/mlflow/",
+      "cpe23": "cpe:2.3:a:lfprojects:mlflow:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Kubeflow Central Dashboard",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "kubeflow-centraldashboard|/pipeline/#/experiments",
+      "cpe23": "cpe:2.3:a:kubeflow:kubeflow:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Weights & Biases Local",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "header",
+      "pattern": "(?i)\\bx-wandb-server\\b|wandb-local",
+      "cpe23": "cpe:2.3:a:wandb:local:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ClearML MLOps Server",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "clearml-webapp|/api/v2\\.\\d+/auth\\.login",
+      "cpe23": "cpe:2.3:a:clearml:clearml-web:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ZenML Dashboard",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "zenml-dashboard|/api/v1/info.*zenml",
+      "cpe23": "cpe:2.3:a:zenml:zenml:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "HumanSignal Label Studio",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "label-studio-frontend|window\\.APP_SETTINGS.*label_studio",
+      "cpe23": "cpe:2.3:a:humansignal:label_studio:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "CVAT Computer Vision Annotation",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "cvat-ui|/api/server/about.*cvat",
+      "cpe23": "cpe:2.3:a:cvat:cvat:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "JupyterLab Notebook",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "jupyter-config-data|@jupyterlab/application",
+      "cpe23": "cpe:2.3:a:jupyter:jupyterlab:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "JupyterHub Multi-User",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "cookie",
+      "pattern": "\\bjupyterhub-session-id=|\\bjupyterhub-hub-login=",
+      "cpe23": "cpe:2.3:a:jupyter:jupyterhub:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Posit RStudio Workbench",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "cookie",
+      "pattern": "\\brstudio-session-id=|\\buser-id=.*rstudio",
+      "cpe23": "cpe:2.3:a:posit:rstudio_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Gradio ML Interface",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "script",
+      "pattern": "gradio_api|window\\.gradio_config",
+      "cpe23": "cpe:2.3:a:gradio-app:gradio:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Streamlit Data App",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "streamlit-app|/_stcore/health",
+      "cpe23": "cpe:2.3:a:snowflake:streamlit:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Chainlit Conversational AI",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "chainlit-app|/chainlit-assets/",
+      "cpe23": "cpe:2.3:a:chainlit:chainlit:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Langflow Visual RAG",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "langflow-app|/api/v1/auto_login.*langflow",
+      "cpe23": "cpe:2.3:a:langflow:langflow:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "FlowiseAI Low-Code LLM",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "flowise-ui|/api/v1/chatflows",
+      "cpe23": "cpe:2.3:a:flowiseai:flowise:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Dify LLM App Platform",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "dify-console|/console/api/system-features",
+      "cpe23": "cpe:2.3:a:langgenius:dify:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "RAGFlow Document Engine",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "ragflow-ui|/v1/system/version.*ragflow",
+      "cpe23": "cpe:2.3:a:infiniflow:ragflow:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "FastGPT Knowledge Base",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "fastgpt-web|/api/system/getInitData",
+      "cpe23": "cpe:2.3:a:labring:fastgpt:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ComfyUI Diffusion Graph",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "comfy-org|/scripts/app\\.js.*ComfyApp",
+      "cpe23": "cpe:2.3:a:comfyanonymous:comfyui:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "AUTOMATIC1111 Stable Diffusion WebUI",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "stable-diffusion-webui|/sdapi/v1/sd-models",
+      "cpe23": "cpe:2.3:a:automatic1111:stable-diffusion-webui:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "InvokeAI Creative Engine",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "invokeai-ui|/api/v1/app/version.*invokeai",
+      "cpe23": "cpe:2.3:a:invoke-ai:invokeai:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Qdrant Vector Database",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "\\\"title\\\"\\s*:\\s*\\\"qdrant\\s+-\\s+vector\\s+search\\s+engine\\\"",
+      "cpe23": "cpe:2.3:a:qdrant:qdrant:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Milvus Attu Console",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "milvus-attu|Attu\\s+Milvus",
+      "cpe23": "cpe:2.3:a:zilliz:attu:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Weaviate Vector Engine",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "header",
+      "pattern": "(?i)\\bx-weaviate-cluster-url\\b|/v1/\\.well-known/ready.*weaviate",
+      "cpe23": "cpe:2.3:a:weaviate:weaviate:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ChromaDB Vector Store",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "/api/v1/heartbeat.*nanosecond\\s+heartbeat",
+      "cpe23": "cpe:2.3:a:trychroma:chroma:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Vespa Search & Vector Engine",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "/ApplicationStatus.*vespa|vespa-container",
+      "cpe23": "cpe:2.3:a:vespa:vespa:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Marqo Tensor Search",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "header",
+      "pattern": "(?i)\\bx-marqo-version\\b",
+      "cpe23": "cpe:2.3:a:marqo:marqo:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "MindsDB AI SQL Server",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "mindsdb-gui|/api/status.*mindsdb_version",
+      "cpe23": "cpe:2.3:a:mindsdb:mindsdb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Langfuse LLM Observability",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "langfuse-cloud|/__nextjs_original-stack-frame.*langfuse",
+      "cpe23": "cpe:2.3:a:langfuse:langfuse:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Arize Phoenix Tracing",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "arize-phoenix|window\\.Config.*phoenixVersion",
+      "cpe23": "cpe:2.3:a:arize-ai:phoenix:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Helicone AI Gateway",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "header",
+      "pattern": "(?i)\\bhelicone-id\\b|\\bx-helicone-cache\\b",
+      "cpe23": "cpe:2.3:a:helicone:helicone:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Portkey AI Gateway",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "header",
+      "pattern": "(?i)\\bx-portkey-trace-id\\b|\\bx-portkey-provider\\b",
+      "cpe23": "cpe:2.3:a:portkey:gateway:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Hugging Face Text Generation Inference",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "header",
+      "pattern": "(?i)\\bx-compute-type\\b.*\\bx-inference-time\\b|text-generation-router",
+      "cpe23": "cpe:2.3:a:huggingface:text-generation-inference:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Airflow Orchestrator",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "airflow-webserver|/static/appbuilder/.*Airflow",
+      "cpe23": "cpe:2.3:a:apache:airflow:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Prefect Workflow Server",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "prefect-ui|/api/admin/version.*prefect",
+      "cpe23": "cpe:2.3:a:prefect:prefect:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Dagster Orchestration UI",
+      "category": "AI/LLM/RAG/Vector Infrastructure",
+      "source": "html",
+      "pattern": "dagster-webserver|dagit-root",
+      "cpe23": "cpe:2.3:a:dagster:dagster:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Okta Workforce Identity",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\boktaStateToken=|\\bDT=.*okta",
+      "cpe23": "cpe:2.3:a:okta:okta:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Auth0 Universal Login",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\bauth0=|\\bauth0_compat=",
+      "cpe23": "cpe:2.3:a:okta:auth0:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Ping Identity PingFederate",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\bPF=[A-Za-z0-9._\\-]{16,}",
+      "cpe23": "cpe:2.3:a:pingidentity:pingfederate:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Ping Identity PingAccess",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\bPA\\.[A-Za-z0-9_\\-]+=",
+      "cpe23": "cpe:2.3:a:pingidentity:pingaccess:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ForgeRock Access Management OpenAM",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\biPlanetDirectoryPro=",
+      "cpe23": "cpe:2.3:a:forgerock:access_management:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Microsoft ADFS Federation",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "/adfs/ls/|MSISSamlRequest",
+      "cpe23": "cpe:2.3:a:microsoft:active_directory_federation_services:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Shibboleth Identity Provider",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\b_shibsession_|\\bshib_idp_session=",
+      "cpe23": "cpe:2.3:a:shibboleth:identity_provider:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apereo CAS SSO",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\bTGC=.*cas|\\bCASPRIVACY=",
+      "cpe23": "cpe:2.3:a:apereo:central_authentication_service:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Janssen Gluu Server",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "/oxauth/authorize|/jans-auth/",
+      "cpe23": "cpe:2.3:a:janssen:janssen_auth_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "WSO2 Identity Server",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\bcommonAuthId=|\\bopbs=.*wso2",
+      "cpe23": "cpe:2.3:a:wso2:identity_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Ory Hydra OAuth2",
+      "category": "Identity/SSO/IAM",
+      "source": "header",
+      "pattern": "(?i)\\bory-network-region\\b|/oauth2/sessions/logout.*ory",
+      "cpe23": "cpe:2.3:a:ory:hydra:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Ory Kratos Identity",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\bory_kratos_session=",
+      "cpe23": "cpe:2.3:a:ory:kratos:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Authelia 2FA Portal",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\bauthelia_session=",
+      "cpe23": "cpe:2.3:a:authelia:authelia:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Authentik Identity Provider",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\bauthentik_csrf=|\\bauthentik_session=",
+      "cpe23": "cpe:2.3:a:goauthentik:authentik:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ZITADEL Cloud IAM",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "zitadel-console|/ui/login/login.*zitadel",
+      "cpe23": "cpe:2.3:a:zitadel:zitadel:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Dex OIDC Connector",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "/dex/theme/|dex-login",
+      "cpe23": "cpe:2.3:a:dexidp:dex:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Casdoor IAM SSO",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\bcasdoor_session_id=",
+      "cpe23": "cpe:2.3:a:casbin:casdoor:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "FusionAuth CIAM",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\bfusionauth\\.sso=|\\bfusionauth\\.locale=",
+      "cpe23": "cpe:2.3:a:fusionauth:fusionauth:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Logto Auth Service",
+      "category": "Identity/SSO/IAM",
+      "source": "header",
+      "pattern": "(?i)\\blogto-core\\b|/oidc/\\.well-known.*logto",
+      "cpe23": "cpe:2.3:a:logto:logto:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SuperTokens Auth",
+      "category": "Identity/SSO/IAM",
+      "source": "header",
+      "pattern": "(?i)\\bst-access-token\\b|\\bfront-token\\b",
+      "cpe23": "cpe:2.3:a:supertokens:supertokens-core:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Clerk Frontend Auth",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\b__clerk_db_jwt=",
+      "cpe23": "cpe:2.3:a:clerk:clerk:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "LemonLDAP::NG WebSSO",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\blemonldap=",
+      "cpe23": "cpe:2.3:a:ow2:lemonldap-ng:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SimpleSAMLphp Federation",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\bSimpleSAMLSessionID=|\\bSimpleSAMLAuthToken=",
+      "cpe23": "cpe:2.3:a:simplesamlphp:simplesamlphp:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Red Hat FreeIPA IdM",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "/ipa/ui/|freeipa-webui",
+      "cpe23": "cpe:2.3:a:freeipa:freeipa:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "CyberArk Password Vault Web Access",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "/PasswordVault/v10/|CyberArk\\s+PVWA",
+      "cpe23": "cpe:2.3:a:cyberark:password_vault_web_access:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "BeyondTrust Privileged Remote Access",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "/login/pre_login_agreement.*BeyondTrust|bomgar-session",
+      "cpe23": "cpe:2.3:a:beyondtrust:privileged_remote_access:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Delinea Secret Server",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "/SecretServer/Login\\.aspx|Thycotic\\.SecretServer",
+      "cpe23": "cpe:2.3:a:delinea:secret_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Gravitational Teleport Access Plane",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "teleport-web|/webapi/ping.*teleport",
+      "cpe23": "cpe:2.3:a:goteleport:teleport:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Pomerium Identity-Aware Proxy",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\b_pomerium=|\\b_pomerium_csrf=",
+      "cpe23": "cpe:2.3:a:pomerium:pomerium:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OAuth2-Proxy Gatekeeper",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\b_oauth2_proxy=|\\b_oauth2_proxy_csrf=",
+      "cpe23": "cpe:2.3:a:oauth2-proxy:oauth2-proxy:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Vouch Proxy SSO",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\bVouchCookie=",
+      "cpe23": "cpe:2.3:a:vouch:vouch-proxy:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "privacyIDEA MFA",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "privacyidea-login|/ttype/push",
+      "cpe23": "cpe:2.3:a:privacyidea:privacyidea:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Cisco Duo Access Gateway",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "/dag/module\\.php/core/|Duo\\s+Access\\s+Gateway",
+      "cpe23": "cpe:2.3:a:cisco:duo_access_gateway:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Vaultwarden Bitwarden Server",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "vaultwarden-web|/api/config.*vaultwarden",
+      "cpe23": "cpe:2.3:a:dani-garcia:vaultwarden:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Bitwarden Self-Hosted",
+      "category": "Identity/SSO/IAM",
+      "source": "header",
+      "pattern": "(?i)\\bx-bitwarden-version\\b|/identity/connect/token.*bitwarden",
+      "cpe23": "cpe:2.3:a:bitwarden:server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Passbolt Team Password Manager",
+      "category": "Identity/SSO/IAM",
+      "source": "meta",
+      "pattern": "name=\\\"passbolt-api-url\\\"|/js/app/passbolt\\.js",
+      "cpe23": "cpe:2.3:a:passbolt:passbolt_api:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Psono Password Manager",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "psono-client|/server/info/.*psono",
+      "cpe23": "cpe:2.3:a:psono:psono-server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Kanidm Identity Management",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\bkanidm-Ui-Session=",
+      "cpe23": "cpe:2.3:a:kanidm:kanidm:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "LLDAP Light LDAP UI",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "lldap-webui|Light\\s+LDAP\\s+Implementation",
+      "cpe23": "cpe:2.3:a:lldap:lldap:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "phpLDAPadmin",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\bPLASESSID=",
+      "cpe23": "cpe:2.3:a:phpldapadmin:phpldapadmin:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "LDAP Account Manager LAM",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "ldap-account-manager|/templates/login\\.php.*LAM",
+      "cpe23": "cpe:2.3:a:ldap-account-manager:ldap_account_manager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Hydra Consent App",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\boauth2_authentication_csrf=",
+      "cpe23": "cpe:2.3:a:ory:hydra_login_consent:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Pocket ID Passkey OIDC",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\bpocket-id-access-token=",
+      "cpe23": "cpe:2.3:a:pocket-id:pocket-id:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Tinyauth ForwardAuth",
+      "category": "Identity/SSO/IAM",
+      "source": "cookie",
+      "pattern": "\\btinyauth-session=",
+      "cpe23": "cpe:2.3:a:steveiliop56:tinyauth:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "MidPoint Identity Governance",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "/midpoint/login|Evolveum\\s+midPoint",
+      "cpe23": "cpe:2.3:a:evolveum:midpoint:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Syncope IAM",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "/syncope-console/|Apache\\s+Syncope",
+      "cpe23": "cpe:2.3:a:apache:syncope:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OneDev Identity & Git",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "onedev-server|/wicket/bookmarkable/io\\.onedev",
+      "cpe23": "cpe:2.3:a:onedev:onedev:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "pritunl Zero Trust VPN",
+      "category": "Identity/SSO/IAM",
+      "source": "header",
+      "pattern": "(?i)server:\\s*pritunl",
+      "cpe23": "cpe:2.3:a:pritunl:pritunl:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "NetBird Management UI",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "netbird-dashboard|NetBird\\s+Management",
+      "cpe23": "cpe:2.3:a:netbird:netbird:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Headscale Tailscale Control",
+      "category": "Identity/SSO/IAM",
+      "source": "html",
+      "pattern": "headscale-ui|/windows/tailscale\\.reg.*headscale",
+      "cpe23": "cpe:2.3:a:juanfont:headscale:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "RabbitMQ Management UI",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "RabbitMQ\\s+Management|/js/tmpl/login\\.ejs",
+      "cpe23": "cpe:2.3:a:vmware:rabbitmq:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache ActiveMQ Classic Console",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "ActiveMQ\\s+Console|/admin/queues\\.jsp",
+      "cpe23": "cpe:2.3:a:apache:activemq:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache ActiveMQ Artemis",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "artemis-console|ActiveMQ\\s+Artemis",
+      "cpe23": "cpe:2.3:a:apache:activemq_artemis:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Pulsar Manager",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "pulsar-manager|/pulsar-manager/static",
+      "cpe23": "cpe:2.3:a:apache:pulsar:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Provectus Kafka UI",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "kafka-ui-react|/api/clusters.*kafka",
+      "cpe23": "cpe:2.3:a:provectus:kafka-ui:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "AKHQ Kafka GUI",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "akhq-ui|/api/cluster.*akhq",
+      "cpe23": "cpe:2.3:a:tchiotludo:akhq:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Redpanda Console",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "redpanda-console|window\\.__REDPANDA_CONSOLE",
+      "cpe23": "cpe:2.3:a:redpanda:console:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Confluent Control Center",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "confluent-control-center|/2\\.0/clusters/kafka",
+      "cpe23": "cpe:2.3:a:confluent:platform:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Confluent Schema Registry",
+      "category": "Message Brokers & RPC",
+      "source": "header",
+      "pattern": "(?i)content-type:\\s*application/vnd\\.schemaregistry\\.v1\\+json",
+      "cpe23": "cpe:2.3:a:confluent:schema_registry:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "EMQX MQTT Broker Dashboard",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "emqx-dashboard|/api/v5/login.*emqx",
+      "cpe23": "cpe:2.3:a:emqx:emqx:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "HiveMQ Control Center",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "hivemq-control-center|HiveMQ\\s+Control\\s+Center",
+      "cpe23": "cpe:2.3:a:hivemq:hivemq:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "VerneMQ Status UI",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "vernemq-status|VerneMQ\\s+Cluster",
+      "cpe23": "cpe:2.3:a:vernemq:vernemq:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache RocketMQ Dashboard",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "rocketmq-dashboard|/cluster/list\\.query",
+      "cpe23": "cpe:2.3:a:apache:rocketmq:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "NSQ nsqadmin Console",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "nsqadmin|/static/nsqadmin",
+      "cpe23": "cpe:2.3:a:nsqio:nsq:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "NATS Surveyor Monitoring",
+      "category": "Message Brokers & RPC",
+      "source": "header",
+      "pattern": "(?i)server:\\s*nats-monitoring",
+      "cpe23": "cpe:2.3:a:nats:nats_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Celery Flower Monitor",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "flower-navbar|/static/js/flower\\.js",
+      "cpe23": "cpe:2.3:a:mher:flower:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Sidekiq Web UI",
+      "category": "Message Brokers & RPC",
+      "source": "cookie",
+      "pattern": "\\b_sidekiq_session=",
+      "cpe23": "cpe:2.3:a:contribsys:sidekiq:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "BullMQ Bull-Board",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "bull-board|/static/bull-board",
+      "cpe23": "cpe:2.3:a:felixmosh:bull-board:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Hangfire Job Dashboard",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "hangfire\\.js|Hangfire\\s+Dashboard",
+      "cpe23": "cpe:2.3:a:hangfire:hangfire:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Temporal Workflow Web UI",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "temporal-ui|/_app/immutable/.*temporal",
+      "cpe23": "cpe:2.3:a:temporal:web_ui:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache NiFi Dataflow",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "/nifi-api/flow/about|nf-canvas-bootstrap",
+      "cpe23": "cpe:2.3:a:apache:nifi:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Node-RED Flow Editor",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "red/red\\.min\\.js|Node-RED\\s+Editor",
+      "cpe23": "cpe:2.3:a:openjsf:node-red:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "n8n Workflow Automation",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "n8n-editor-ui|window\\.BASE_PATH.*n8n",
+      "cpe23": "cpe:2.3:a:n8n:n8n:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Activepieces Automation",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "activepieces-ui|/v1/flags.*activepieces",
+      "cpe23": "cpe:2.3:a:activepieces:activepieces:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Windmill Developer Workflows",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "windmill-app|/api/version.*windmill",
+      "cpe23": "cpe:2.3:a:windmill:windmill:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Huginn Agent System",
+      "category": "Message Brokers & RPC",
+      "source": "cookie",
+      "pattern": "\\b_huginn_session=",
+      "cpe23": "cpe:2.3:a:huginn:huginn:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Centrifugo Realtime Messaging",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "centrifugo-admin|Centrifugo\\s+Web\\s+UI",
+      "cpe23": "cpe:2.3:a:centrifugal:centrifugo:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Mercure SSE Hub",
+      "category": "Message Brokers & RPC",
+      "source": "header",
+      "pattern": "(?i)server:\\s*Mercure/",
+      "cpe23": "cpe:2.3:a:dunglas:mercure:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "gRPC-Web Protocol",
+      "category": "Message Brokers & RPC",
+      "source": "header",
+      "pattern": "(?i)content-type:\\s*application/grpc-web",
+      "cpe23": "cpe:2.3:a:grpc:grpc-web:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ConnectRPC Protocol",
+      "category": "Message Brokers & RPC",
+      "source": "header",
+      "pattern": "(?i)\\bconnect-protocol-version\\b",
+      "cpe23": "cpe:2.3:a:connectrpc:connect:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "tRPC TypeScript RPC",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "/api/trpc/|__TRPC_STATE__",
+      "cpe23": "cpe:2.3:a:trpc:trpc:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apollo GraphQL Server",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "apollo-server-landing-page|embeddable-sandbox\\.cdn\\.apollographql",
+      "cpe23": "cpe:2.3:a:apollographql:apollo_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Socket.IO Engine",
+      "category": "Message Brokers & RPC",
+      "source": "script",
+      "pattern": "/socket\\.io/socket\\.io(?:\\.min)?\\.js",
+      "cpe23": "cpe:2.3:a:socketio:socket.io:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ASP.NET SignalR",
+      "category": "Message Brokers & RPC",
+      "source": "script",
+      "pattern": "jquery\\.signalR-|@microsoft/signalr",
+      "cpe23": "cpe:2.3:a:microsoft:signalr:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Soketi Pusher Server",
+      "category": "Message Brokers & RPC",
+      "source": "header",
+      "pattern": "(?i)server:\\s*uWebSockets.*soketi|\\bx-soketi-version\\b",
+      "cpe23": "cpe:2.3:a:soketi:soketi:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "LiveKit WebRTC SFU",
+      "category": "Message Brokers & RPC",
+      "source": "header",
+      "pattern": "(?i)server:\\s*LiveKit",
+      "cpe23": "cpe:2.3:a:livekit:livekit_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Jitsi Meet Video",
+      "category": "Message Brokers & RPC",
+      "source": "script",
+      "pattern": "libs/lib-jitsi-meet\\.min\\.js|interfaceConfig\\.js.*Jitsi",
+      "cpe23": "cpe:2.3:a:jitsi:jitsi_meet:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "BigBlueButton Classroom",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "bigbluebutton/api|/html5client/join",
+      "cpe23": "cpe:2.3:a:bigbluebutton:bigbluebutton:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Matrix Synapse Homeserver",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "/_matrix/static/|Synapse\\s+Homeserver",
+      "cpe23": "cpe:2.3:a:matrix:synapse:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Element Matrix Client",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "element-web|vector-im/element",
+      "cpe23": "cpe:2.3:a:element:element_web:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Mattermost Collaboration",
+      "category": "Message Brokers & RPC",
+      "source": "cookie",
+      "pattern": "\\bMMAUTHTOKEN=|\\bMMUSERID=",
+      "cpe23": "cpe:2.3:a:mattermost:mattermost_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Rocket.Chat Server",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "meteor_runtime_config.*rocketchat|RocketChat\\.settings",
+      "cpe23": "cpe:2.3:a:rocketchat:rocket.chat:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Zulip Team Chat",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "/static/webpack-bundles/.*zulip|zulip-page-params",
+      "cpe23": "cpe:2.3:a:zulip:zulip_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ntfy Push Notification Server",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "ntfy-web|/static/js/ntfy",
+      "cpe23": "cpe:2.3:a:binwiederhier:ntfy:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Gotify Notification Server",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "gotify-server|/current/user.*gotify",
+      "cpe23": "cpe:2.3:a:gotify:server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "mosquitto WebSockets Broker",
+      "category": "Message Brokers & RPC",
+      "source": "banner",
+      "pattern": "(?i)mosquitto\\s+version\\s+\\d+\\.\\d+",
+      "cpe23": "cpe:2.3:a:eclipse:mosquitto:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ejabberd XMPP WebAdmin",
+      "category": "Message Brokers & RPC",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*ejabberd",
+      "cpe23": "cpe:2.3:a:process-one:ejabberd:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Openfire XMPP Admin",
+      "category": "Message Brokers & RPC",
+      "source": "html",
+      "pattern": "openfire-console|/login\\.jsp.*Openfire",
+      "cpe23": "cpe:2.3:a:igniterealtime:openfire:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "NGINX HTTP Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*nginx(?:/\\d|\\s*$)",
+      "cpe23": "cpe:2.3:a:f5:nginx:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OpenResty Edge Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*openresty",
+      "cpe23": "cpe:2.3:a:openresty:openresty:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Tengine Web Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Tengine",
+      "cpe23": "cpe:2.3:a:alibaba:tengine:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Angie HTTP Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Angie/",
+      "cpe23": "cpe:2.3:a:webserver:angie:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache HTTP Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Apache(?:/\\d|\\s*\\()",
+      "cpe23": "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "LiteSpeed Web Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*LiteSpeed",
+      "cpe23": "cpe:2.3:a:litespeedtech:litespeed_web_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OpenLiteSpeed Server",
+      "category": "Web Servers & Proxies",
+      "source": "header",
+      "pattern": "(?i)\\bx-turbo-charged-by:\\s*LiteSpeed\\b",
+      "cpe23": "cpe:2.3:a:litespeedtech:openlitespeed:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Microsoft IIS",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Microsoft-IIS/",
+      "cpe23": "cpe:2.3:a:microsoft:internet_information_services:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Caddy Web Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Caddy\\b",
+      "cpe23": "cpe:2.3:a:caddyserver:caddy:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Lighttpd Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*lighttpd/",
+      "cpe23": "cpe:2.3:a:lighttpd:lighttpd:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Cherokee Web Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Cherokee",
+      "cpe23": "cpe:2.3:a:cherokee-project:cherokee:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "H2O HTTP/2 Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*h2o/",
+      "cpe23": "cpe:2.3:a:dena:h2o:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Boa Embedded HTTPd",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Boa/",
+      "cpe23": "cpe:2.3:a:boa:boa:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "GoAhead Embedded WebServer",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*GoAhead-",
+      "cpe23": "cpe:2.3:a:embedthis:goahead:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Embedthis Appweb",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Appweb/",
+      "cpe23": "cpe:2.3:a:embedthis:appweb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "mini_httpd Embedded",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*mini_httpd/",
+      "cpe23": "cpe:2.3:a:acme:mini_httpd:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "BusyBox httpd",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*uhttpd|busybox\\s+httpd",
+      "cpe23": "cpe:2.3:a:busybox:busybox:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Tomcat",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)Apache-Coyote/|Apache\\s+Tomcat/\\d",
+      "cpe23": "cpe:2.3:a:apache:tomcat:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Eclipse Jetty",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Jetty\\(",
+      "cpe23": "cpe:2.3:a:eclipse:jetty:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Red Hat WildFly Undertow",
+      "category": "Web Servers & Proxies",
+      "source": "header",
+      "pattern": "(?i)server:\\s*WildFly|\\bx-powered-by:\\s*Undertow",
+      "cpe23": "cpe:2.3:a:redhat:wildfly:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Red Hat JBoss EAP",
+      "category": "Web Servers & Proxies",
+      "source": "header",
+      "pattern": "(?i)\\bx-powered-by:\\s*JBoss",
+      "cpe23": "cpe:2.3:a:redhat:jboss_enterprise_application_platform:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Oracle WebLogic Server",
+      "category": "Web Servers & Proxies",
+      "source": "cookie",
+      "pattern": "\\bADMINCONSOLESESSION=|\\bJSESSIONID=.*!-\\d+!-\\d+",
+      "cpe23": "cpe:2.3:a:oracle:weblogic_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "IBM WebSphere Application Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*IBM_HTTP_Server|WebSphere\\s+Application\\s+Server",
+      "cpe23": "cpe:2.3:a:ibm:websphere_application_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OpenLiberty Runtime",
+      "category": "Web Servers & Proxies",
+      "source": "header",
+      "pattern": "(?i)\\bx-powered-by:\\s*Servlet/.*OpenLiberty|server:\\s*OpenLiberty",
+      "cpe23": "cpe:2.3:a:ibm:open_liberty:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Eclipse GlassFish",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*GlassFish\\s+Server",
+      "cpe23": "cpe:2.3:a:eclipse:glassfish:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Payara Enterprise Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Payara\\s+Server",
+      "cpe23": "cpe:2.3:a:payara:payara:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Caucho Resin Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Resin/",
+      "cpe23": "cpe:2.3:a:caucho:resin:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Gunicorn Python WSGI",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*gunicorn",
+      "cpe23": "cpe:2.3:a:gunicorn:gunicorn:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Uvicorn Python ASGI",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*uvicorn\\b",
+      "cpe23": "cpe:2.3:a:encode:uvicorn:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Hypercorn ASGI",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*hypercorn-",
+      "cpe23": "cpe:2.3:a:pgjones:hypercorn:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Daphne Channels Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*daphne",
+      "cpe23": "cpe:2.3:a:djangoproject:daphne:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Waitress WSGI Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*waitress",
+      "cpe23": "cpe:2.3:a:pylonsproject:waitress:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "CherryPy Python HTTP",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*CherryPy/",
+      "cpe23": "cpe:2.3:a:cherrypy:cherrypy:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Tornado Web Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*TornadoServer/",
+      "cpe23": "cpe:2.3:a:tornadoweb:tornado:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "TwistedWeb Python",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*TwistedWeb/",
+      "cpe23": "cpe:2.3:a:twisted:twisted:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Werkzeug Dev Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Werkzeug/",
+      "cpe23": "cpe:2.3:a:palletsprojects:werkzeug:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Phusion Passenger",
+      "category": "Web Servers & Proxies",
+      "source": "header",
+      "pattern": "(?i)\\bx-powered-by:\\s*Phusion\\s+Passenger",
+      "cpe23": "cpe:2.3:a:phusion:passenger:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Puma Ruby Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*puma\\b",
+      "cpe23": "cpe:2.3:a:puma:puma:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "WEBrick Ruby HTTP",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*WEBrick/",
+      "cpe23": "cpe:2.3:a:ruby-lang:webrick:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Cowboy Erlang HTTP",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*cowboy\\b",
+      "cpe23": "cpe:2.3:a:ninenines:cowboy:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Bandit Elixir Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Bandit/",
+      "cpe23": "cpe:2.3:a:mtrudel:bandit:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Microsoft Kestrel",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Kestrel\\b",
+      "cpe23": "cpe:2.3:a:microsoft:kestrel:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Varnish HTTP Cache",
+      "category": "Web Servers & Proxies",
+      "source": "header",
+      "pattern": "(?i)\\bx-varnish\\b|via:.*\\bvarnish\\b",
+      "cpe23": "cpe:2.3:a:varnish-software:varnish_cache:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Squid Caching Proxy",
+      "category": "Web Servers & Proxies",
+      "source": "header",
+      "pattern": "(?i)server:\\s*squid/|via:.*\\bsquid\\b",
+      "cpe23": "cpe:2.3:a:squid-cache:squid:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Traffic Server",
+      "category": "Web Servers & Proxies",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*ATS/",
+      "cpe23": "cpe:2.3:a:apache:traffic_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "HAProxy Load Balancer",
+      "category": "Web Servers & Proxies",
+      "source": "html",
+      "pattern": "Statistics\\s+Report\\s+for\\s+HAProxy|haproxy-stats",
+      "cpe23": "cpe:2.3:a:haproxy:haproxy:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Nginx Proxy Manager",
+      "category": "Web Servers & Proxies",
+      "source": "html",
+      "pattern": "nginx-proxy-manager|Nginx\\s+Proxy\\s+Manager",
+      "cpe23": "cpe:2.3:a:jc21:nginx_proxy_manager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "frp Reverse Proxy Dashboard",
+      "category": "Web Servers & Proxies",
+      "source": "html",
+      "pattern": "frp-dashboard|frps\\s+dashboard",
+      "cpe23": "cpe:2.3:a:fatedier:frp:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "rathole Tunnel",
+      "category": "Web Servers & Proxies",
+      "source": "header",
+      "pattern": "(?i)server:\\s*rathole",
+      "cpe23": "cpe:2.3:a:rapiz1:rathole:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "mitmproxy Web Interface",
+      "category": "Web Servers & Proxies",
+      "source": "html",
+      "pattern": "mitmweb|/static/mitmproxy\\.js",
+      "cpe23": "cpe:2.3:a:mitmproxy:mitmproxy:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SvelteKit Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "script",
+      "pattern": "__sveltekit_|/_app/immutable/entry/",
+      "cpe23": "cpe:2.3:a:svelte:sveltekit:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Astro Web Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "html",
+      "pattern": "astro-island\\b|/_astro/[A-Za-z0-9_\\-]+\\.js",
+      "cpe23": "cpe:2.3:a:astro:astro:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Remix Fullstack React",
+      "category": "Backend/Frontend Frameworks",
+      "source": "script",
+      "pattern": "window\\.__remixContext\\b|__remixManifest",
+      "cpe23": "cpe:2.3:a:remix:remix:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Gatsby Static Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "html",
+      "pattern": "id=\\\"___gatsby\\\"|/gatsby-chunk-mapping",
+      "cpe23": "cpe:2.3:a:gatsbyjs:gatsby:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Qwik Resumable Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "html",
+      "pattern": "q:container=|qwikloader\\.js",
+      "cpe23": "cpe:2.3:a:builder:qwik:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SolidStart Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "script",
+      "pattern": "_\\$HY\\.init|/_build/assets/.*solid",
+      "cpe23": "cpe:2.3:a:solidjs:solidstart:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Ember.js SPA",
+      "category": "Backend/Frontend Frameworks",
+      "source": "meta",
+      "pattern": "/ember\\.min\\.js|ember-view\\b.*data-ember-action",
+      "cpe23": "cpe:2.3:a:emberjs:ember.js:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Backbone.js MVC",
+      "category": "Backend/Frontend Frameworks",
+      "source": "script",
+      "pattern": "backbone(?:\\.min|-min)?\\.js",
+      "cpe23": "cpe:2.3:a:backbonejs:backbone:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Alpine.js Reactive",
+      "category": "Backend/Frontend Frameworks",
+      "source": "script",
+      "pattern": "alpinejs@|cdn\\.jsdelivr\\.net/npm/alpinejs",
+      "cpe23": "cpe:2.3:a:alpinejs:alpine:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "htmx Hypermedia",
+      "category": "Backend/Frontend Frameworks",
+      "source": "script",
+      "pattern": "htmx\\.org@\\d|htmx\\.min\\.js",
+      "cpe23": "cpe:2.3:a:bigsky:htmx:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Hotwire Turbo Stimulus",
+      "category": "Backend/Frontend Frameworks",
+      "source": "html",
+      "pattern": "<turbo-frame\\b|data-turbo-track=\\\"reload\\\"",
+      "cpe23": "cpe:2.3:a:hotwired:turbo:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Lit Web Components",
+      "category": "Backend/Frontend Frameworks",
+      "source": "script",
+      "pattern": "lit-html\\.js|@lit/reactive-element",
+      "cpe23": "cpe:2.3:a:lit:lit:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Blazor WebAssembly / Server",
+      "category": "Backend/Frontend Frameworks",
+      "source": "script",
+      "pattern": "_framework/blazor\\.(?:webassembly|server|web)\\.js",
+      "cpe23": "cpe:2.3:a:microsoft:blazor:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Vaadin Flow UI",
+      "category": "Backend/Frontend Frameworks",
+      "source": "script",
+      "pattern": "vaadinPush\\.js|window\\.Vaadin\\.Flow",
+      "cpe23": "cpe:2.3:a:vaadin:platform:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ZK Java Ajax Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "script",
+      "pattern": "/zkau/web/|zk\\.wpd",
+      "cpe23": "cpe:2.3:a:zkoss:zk:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Jakarta Faces JSF PrimeFaces",
+      "category": "Backend/Frontend Frameworks",
+      "source": "html",
+      "pattern": "javax\\.faces\\.ViewState|jakarta\\.faces\\.ViewState|PrimeFaces\\.cw\\(",
+      "cpe23": "cpe:2.3:a:primetek:primefaces:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Wicket",
+      "category": "Backend/Frontend Frameworks",
+      "source": "script",
+      "pattern": "wicket-ajax-jquery\\.js|Wicket\\.Ajax",
+      "cpe23": "cpe:2.3:a:apache:wicket:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Struts 2",
+      "category": "Backend/Frontend Frameworks",
+      "source": "html",
+      "pattern": "/struts/utils\\.js|\\.action\\?struts\\.token\\.name=",
+      "cpe23": "cpe:2.3:a:apache:struts:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Grails JVM Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "header",
+      "pattern": "(?i)\\bx-grails-version\\b|/assets/grails-",
+      "cpe23": "cpe:2.3:a:grails:grails:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Micronaut JVM Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "header",
+      "pattern": "(?i)server:\\s*Micronaut",
+      "cpe23": "cpe:2.3:a:objectcomputing:micronaut:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Quarkus Supersonic Java",
+      "category": "Backend/Frontend Frameworks",
+      "source": "html",
+      "pattern": "/q/dev-ui/|quarkus-dev-ui",
+      "cpe23": "cpe:2.3:a:redhat:quarkus:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Eclipse Vert.x",
+      "category": "Backend/Frontend Frameworks",
+      "source": "cookie",
+      "pattern": "\\bvertx-web\\.session=",
+      "cpe23": "cpe:2.3:a:eclipse:vert.x:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Play Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "cookie",
+      "pattern": "\\bPLAY_SESSION=",
+      "cpe23": "cpe:2.3:a:playframework:play_framework:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "JetBrains Ktor",
+      "category": "Backend/Frontend Frameworks",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*ktor-server",
+      "cpe23": "cpe:2.3:a:jetbrains:ktor:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Symfony PHP Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "header",
+      "pattern": "(?i)\\bx-debug-token-link\\b|/_wdt/[0-9a-f]{6}",
+      "cpe23": "cpe:2.3:a:sensiolabs:symfony:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Laravel Livewire",
+      "category": "Backend/Frontend Frameworks",
+      "source": "script",
+      "pattern": "/livewire/livewire(?:\\.min)?\\.js|wire:snapshot=",
+      "cpe23": "cpe:2.3:a:livewire:livewire:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Laravel Inertia.js",
+      "category": "Backend/Frontend Frameworks",
+      "source": "header",
+      "pattern": "(?i)\\bx-inertia\\b|data-page=\\\"\\{\\&quot;component\\&quot;:",
+      "cpe23": "cpe:2.3:a:inertiajs:inertia:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Yii2 PHP Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "cookie",
+      "pattern": "\\b_csrf-frontend=|\\b_csrf-backend=",
+      "cpe23": "cpe:2.3:a:yiisoft:yii:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "CakePHP Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "cookie",
+      "pattern": "\\bCAKEPHP=",
+      "cpe23": "cpe:2.3:a:cakephp:cakephp:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "CodeIgniter PHP",
+      "category": "Backend/Frontend Frameworks",
+      "source": "cookie",
+      "pattern": "\\bci_session=",
+      "cpe23": "cpe:2.3:a:codeigniter:codeigniter:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Laminas Zend Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "cookie",
+      "pattern": "\\bZENDSERVERSESSID=|\\bZDEDebuggerPresent=",
+      "cpe23": "cpe:2.3:a:laminas:laminas-mvc:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Phalcon PHP C-Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "header",
+      "pattern": "(?i)\\bx-powered-by:\\s*Phalcon",
+      "cpe23": "cpe:2.3:a:phalcon:phalcon:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Flask Python Microframework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "cookie",
+      "pattern": "\\bsession=eyJ[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]{6}\\.[A-Za-z0-9_\\-]{27}",
+      "cpe23": "cpe:2.3:a:palletsprojects:flask:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "FastAPI OpenAPI Python",
+      "category": "Backend/Frontend Frameworks",
+      "source": "html",
+      "pattern": "/openapi\\.json.*swagger-ui-bundle\\.js.*FastAPI",
+      "cpe23": "cpe:2.3:a:tiangolo:fastapi:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Sanic Async Python",
+      "category": "Backend/Frontend Frameworks",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Sanic/",
+      "cpe23": "cpe:2.3:a:sanicframework:sanic:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "aiohttp Async Python",
+      "category": "Backend/Frontend Frameworks",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Python/3\\.\\d+\\s+aiohttp/",
+      "cpe23": "cpe:2.3:a:aio-libs:aiohttp:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Pyramid Pylons Python",
+      "category": "Backend/Frontend Frameworks",
+      "source": "cookie",
+      "pattern": "\\bpyramid_session=",
+      "cpe23": "cpe:2.3:a:pylonsproject:pyramid:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "web2py Python Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "cookie",
+      "pattern": "\\bsession_id_welcome=|\\bweb2py_session",
+      "cpe23": "cpe:2.3:a:web2py:web2py:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Sinatra Ruby DSL",
+      "category": "Backend/Frontend Frameworks",
+      "source": "header",
+      "pattern": "(?i)\\bx-cascade:\\s*pass\\b.*sinatra|server:\\s*thin.*sinatra",
+      "cpe23": "cpe:2.3:a:sinatrarb:sinatra:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Express.js Node Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "header",
+      "pattern": "(?i)\\bx-powered-by:\\s*Express\\b",
+      "cpe23": "cpe:2.3:a:expressjs:express:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Fastify Node.js",
+      "category": "Backend/Frontend Frameworks",
+      "source": "header",
+      "pattern": "(?i)\\bx-powered-by:\\s*fastify\\b",
+      "cpe23": "cpe:2.3:a:fastify:fastify:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "NestJS Enterprise Node",
+      "category": "Backend/Frontend Frameworks",
+      "source": "header",
+      "pattern": "(?i)\\bx-powered-by:\\s*NestJS\\b",
+      "cpe23": "cpe:2.3:a:nestjs:nest:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Koa.js Node Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "cookie",
+      "pattern": "\\bkoa:sess=|\\bkoa\\.sid=",
+      "cpe23": "cpe:2.3:a:koajs:koa:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Sails.js MVC Node",
+      "category": "Backend/Frontend Frameworks",
+      "source": "cookie",
+      "pattern": "\\bsails\\.sid=",
+      "cpe23": "cpe:2.3:a:balderdash:sails:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "AdonisJS TypeScript MVC",
+      "category": "Backend/Frontend Frameworks",
+      "source": "cookie",
+      "pattern": "\\badonis-session=",
+      "cpe23": "cpe:2.3:a:adonisjs:core:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Meteor Fullstack JS",
+      "category": "Backend/Frontend Frameworks",
+      "source": "script",
+      "pattern": "__meteor_runtime_config__",
+      "cpe23": "cpe:2.3:a:meteor:meteor:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Elixir Phoenix LiveView",
+      "category": "Backend/Frontend Frameworks",
+      "source": "html",
+      "pattern": "data-phx-main=|/assets/phoenix_live_view",
+      "cpe23": "cpe:2.3:a:phoenixframework:phoenix:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Go Fiber Web Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "header",
+      "pattern": "(?i)\\bx-powered-by:\\s*Fiber\\b",
+      "cpe23": "cpe:2.3:a:gofiber:fiber:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Beego Go Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "cookie",
+      "pattern": "\\bbeegosessionID=",
+      "cpe23": "cpe:2.3:a:beego:beego:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Actix-Web Rust",
+      "category": "Backend/Frontend Frameworks",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*actix-web",
+      "cpe23": "cpe:2.3:a:actix:actix-web:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Rocket Rust Framework",
+      "category": "Backend/Frontend Frameworks",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Rocket\\b",
+      "cpe23": "cpe:2.3:a:rocket:rocket:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ASP.NET WebForms ViewState",
+      "category": "Backend/Frontend Frameworks",
+      "source": "html",
+      "pattern": "id=\\\"__VIEWSTATE\\\"|name=\\\"__EVENTVALIDATION\\\"",
+      "cpe23": "cpe:2.3:a:microsoft:asp.net:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Adobe ColdFusion",
+      "category": "Backend/Frontend Frameworks",
+      "source": "cookie",
+      "pattern": "\\bCFID=\\d+.*\\bCFTOKEN=|\\bCFAUTHORIZATION_",
+      "cpe23": "cpe:2.3:a:adobe:coldfusion:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Lucee CFML Engine",
+      "category": "Backend/Frontend Frameworks",
+      "source": "cookie",
+      "pattern": "\\blucee_admin_lang=|\\bLUCEE_ADMIN_",
+      "cpe23": "cpe:2.3:a:lucee:lucee:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Mojolicious Perl Web",
+      "category": "Backend/Frontend Frameworks",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Mojolicious",
+      "cpe23": "cpe:2.3:a:mojolicious:mojolicious:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Prometheus Server UI",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "/graph\\?g0\\.expr=|prometheus-ui",
+      "cpe23": "cpe:2.3:a:prometheus:prometheus:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Prometheus Alertmanager",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "alertmanager-ui|/#/alerts.*Alertmanager",
+      "cpe23": "cpe:2.3:a:prometheus:alertmanager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Thanos Query UI",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "thanos-ui|/api/v1/thanos/",
+      "cpe23": "cpe:2.3:a:thanos:thanos:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Grafana Loki Log API",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "/loki/api/v1/labels|loki-canary",
+      "cpe23": "cpe:2.3:a:grafana:loki:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Jaeger Distributed Tracing",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "jaeger-ui|/api/traces.*jaeger",
+      "cpe23": "cpe:2.3:a:jaegertracing:jaeger:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OpenZipkin Tracing UI",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "zipkin-lens|/zipkin/api/v2/services",
+      "cpe23": "cpe:2.3:a:openzipkin:zipkin:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Elastic Kibana Console",
+      "category": "Observability/SIEM",
+      "source": "header",
+      "pattern": "(?i)\\bkbn-name\\b|\\bkbn-version\\b",
+      "cpe23": "cpe:2.3:a:elastic:kibana:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OpenSearch Dashboards",
+      "category": "Observability/SIEM",
+      "source": "header",
+      "pattern": "(?i)\\bosd-name\\b|\\bosd-version\\b",
+      "cpe23": "cpe:2.3:a:opensearch:opensearch_dashboards:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Graylog Log Management",
+      "category": "Observability/SIEM",
+      "source": "header",
+      "pattern": "(?i)\\bx-graylog-node-id\\b",
+      "cpe23": "cpe:2.3:a:graylog:graylog:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Splunk Enterprise Web",
+      "category": "Observability/SIEM",
+      "source": "cookie",
+      "pattern": "\\bsplunkweb_csrf_token_\\d+=|\\bsplunkd_\\d+=",
+      "cpe23": "cpe:2.3:a:splunk:splunk:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Wazuh Security Dashboard",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "wazuh-dashboard|/plugins/wazuh/",
+      "cpe23": "cpe:2.3:a:wazuh:wazuh:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Velociraptor DFIR Console",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "velociraptor-gui|/app/index\\.html.*Velociraptor",
+      "cpe23": "cpe:2.3:a:rapid7:velociraptor:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "TheHive Incident Response",
+      "category": "Observability/SIEM",
+      "source": "cookie",
+      "pattern": "\\bTHEHIVE-SESSION=",
+      "cpe23": "cpe:2.3:a:strangebee:thehive:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "MISP Threat Sharing",
+      "category": "Observability/SIEM",
+      "source": "cookie",
+      "pattern": "\\bMISP-[A-Za-z0-9]+=|/img/orgs/MISP\\.png",
+      "cpe23": "cpe:2.3:a:misp-project:misp:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OpenCTI Cyber Threat Intel",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "opencti-front|/graphql.*OpenCTI",
+      "cpe23": "cpe:2.3:a:filigran:opencti:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Arkime Packet Capture",
+      "category": "Observability/SIEM",
+      "source": "cookie",
+      "pattern": "\\bARKIME-SID=",
+      "cpe23": "cpe:2.3:a:arkime:arkime:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Zabbix Enterprise Monitor",
+      "category": "Observability/SIEM",
+      "source": "cookie",
+      "pattern": "\\bzbx_session=|\\bzbx_sessionid=",
+      "cpe23": "cpe:2.3:a:zabbix:zabbix:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Nagios Core / XI",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "/nagios/cgi-bin/status\\.cgi|nagiosxi/login\\.php",
+      "cpe23": "cpe:2.3:a:nagios:nagios_xi:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Icinga Web 2",
+      "category": "Observability/SIEM",
+      "source": "cookie",
+      "pattern": "\\bIcingaweb2=",
+      "cpe23": "cpe:2.3:a:icinga:icinga_web_2:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Checkmk Monitoring",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "/check_mk/login\\.py|cmk\\.page_menu",
+      "cpe23": "cpe:2.3:a:checkmk:checkmk:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "LibreNMS Network Monitor",
+      "category": "Observability/SIEM",
+      "source": "cookie",
+      "pattern": "\\blibrenms_session=",
+      "cpe23": "cpe:2.3:a:librenms:librenms:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Observium Network Management",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "js/observium\\.js|Observium\\s+Network",
+      "cpe23": "cpe:2.3:a:observium:observium:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Cacti RRDTool Graphing",
+      "category": "Observability/SIEM",
+      "source": "cookie",
+      "pattern": "\\bCacti=|\\bcacti_remembers=",
+      "cpe23": "cpe:2.3:a:cacti:cacti:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Centreon IT Monitoring",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "/centreon/api/latest/|Centreon\\s+Web",
+      "cpe23": "cpe:2.3:a:centreon:centreon_web:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Pandora FMS Console",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "pandora_console/index\\.php",
+      "cpe23": "cpe:2.3:a:pandorafms:pandora_fms:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Netdata Real-Time Agent",
+      "category": "Observability/SIEM",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Netdata\\s+Embedded\\s+HTTP",
+      "cpe23": "cpe:2.3:a:netdata:netdata:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Uptime Kuma Status",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "uptime-kuma|/api/status-page/heartbeat",
+      "cpe23": "cpe:2.3:a:louislam:uptime_kuma:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Gatus Health Dashboard",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "gatus-ui|/api/v1/endpoints/statuses",
+      "cpe23": "cpe:2.3:a:twin:gatus:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Cachet Status Page",
+      "category": "Observability/SIEM",
+      "source": "meta",
+      "pattern": "content=\\\"Cachet\\\"|cachet-status",
+      "cpe23": "cpe:2.3:a:cachethq:cachet:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ntopng Traffic Probe",
+      "category": "Observability/SIEM",
+      "source": "cookie",
+      "pattern": "\\bntopng_\\d+=",
+      "cpe23": "cpe:2.3:a:ntop:ntopng:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Munin Resource Grapher",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "munin-overview|Auto-generated\\s+by\\s+Munin",
+      "cpe23": "cpe:2.3:a:munin-monitoring:munin:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SmokePing Latency Grapher",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "/smokeping/smokeping\\.cgi|SmokePing\\s+Targets",
+      "cpe23": "cpe:2.3:a:oetiker:smokeping:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Sentry Error Tracking",
+      "category": "Observability/SIEM",
+      "source": "header",
+      "pattern": "(?i)\\bx-sentry-rate-limits\\b|window\\.__initialData.*sentryConfig",
+      "cpe23": "cpe:2.3:a:sentry:sentry:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "GlitchTip Error Monitor",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "glitchtip-frontend|GlitchTip\\s+API",
+      "cpe23": "cpe:2.3:a:glitchtip:glitchtip:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "PostHog Product Analytics",
+      "category": "Observability/SIEM",
+      "source": "cookie",
+      "pattern": "\\bposthog_csrftoken=",
+      "cpe23": "cpe:2.3:a:posthog:posthog:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Matomo Web Analytics",
+      "category": "Observability/SIEM",
+      "source": "script",
+      "pattern": "matomo\\.js|piwik\\.js",
+      "cpe23": "cpe:2.3:a:matomo:matomo:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Plausible Analytics",
+      "category": "Observability/SIEM",
+      "source": "script",
+      "pattern": "js/plausible\\.js|data-domain=.*plausible",
+      "cpe23": "cpe:2.3:a:plausible:analytics:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Umami Web Analytics",
+      "category": "Observability/SIEM",
+      "source": "script",
+      "pattern": "data-website-id=\\\"[0-9a-f\\-]{36}\\\".*umami",
+      "cpe23": "cpe:2.3:a:umami:umami:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Dozzle Container Logs",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "dozzle-config|Dozzle\\s+Log\\s+Viewer",
+      "cpe23": "cpe:2.3:a:amir20:dozzle:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Datalust Seq Log Server",
+      "category": "Observability/SIEM",
+      "source": "header",
+      "pattern": "(?i)server:\\s*Seq-Server|\\bx-seq-version\\b",
+      "cpe23": "cpe:2.3:a:datalust:seq:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SigNoz APM Observability",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "signoz-frontend|/api/v1/version.*signoz",
+      "cpe23": "cpe:2.3:a:signoz:signoz:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache SkyWalking UI",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "skywalking-booster-ui|Apache\\s+SkyWalking",
+      "cpe23": "cpe:2.3:a:apache:skywalking:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Pinpoint Distributed APM",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "pinpoint-web|/getServerTime\\.pinpoint",
+      "cpe23": "cpe:2.3:a:pinpoint-apm:pinpoint:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Datadog Cluster Agent",
+      "category": "Observability/SIEM",
+      "source": "header",
+      "pattern": "(?i)\\bx-datadog-trace-id\\b",
+      "cpe23": "cpe:2.3:a:datadoghq:datadog_agent:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "New Relic APM Browser",
+      "category": "Observability/SIEM",
+      "source": "script",
+      "pattern": "js-agent\\.newrelic\\.com/nr-",
+      "cpe23": "cpe:2.3:a:newrelic:browser_agent:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Dynatrace OneAgent RUM",
+      "category": "Observability/SIEM",
+      "source": "cookie",
+      "pattern": "\\bdtCookie=|\\brxVisitor=",
+      "cpe23": "cpe:2.3:a:dynatrace:oneagent:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SolarWinds Orion Platform",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "/Orion/Login\\.aspx|SolarWinds\\.Orion",
+      "cpe23": "cpe:2.3:a:solarwinds:orion_platform:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "PRTG Network Monitor",
+      "category": "Observability/SIEM",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*PRTG/",
+      "cpe23": "cpe:2.3:a:paessler:prtg_network_monitor:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ManageEngine OpManager",
+      "category": "Observability/SIEM",
+      "source": "cookie",
+      "pattern": "\\bOPMSESSIONID=",
+      "cpe23": "cpe:2.3:a:zohocorp:manageengine_opmanager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Beszel Server Hub",
+      "category": "Observability/SIEM",
+      "source": "html",
+      "pattern": "beszel-hub|Beszel\\s+Monitoring",
+      "cpe23": "cpe:2.3:a:henrygd:beszel:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "MinIO Object Storage",
+      "category": "Storage/NAS/Backup",
+      "source": "header",
+      "pattern": "(?i)server:\\s*MinIO|\\bx-amz-request-id\\b.*\\bx-minio-deployment-id\\b",
+      "cpe23": "cpe:2.3:a:minio:minio:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Ceph Manager Dashboard",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "ceph-dashboard|/api/summary.*ceph",
+      "cpe23": "cpe:2.3:a:ceph:ceph:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Ceph RADOS Gateway S3",
+      "category": "Storage/NAS/Backup",
+      "source": "header",
+      "pattern": "(?i)\\bx-rgw-object-type\\b|ceph-radosgw",
+      "cpe23": "cpe:2.3:a:ceph:radosgw:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SeaweedFS Filer S3",
+      "category": "Storage/NAS/Backup",
+      "source": "header",
+      "pattern": "(?i)server:\\s*SeaweedFS",
+      "cpe23": "cpe:2.3:a:seaweedfs:seaweedfs:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Garage S3 Distributed Store",
+      "category": "Storage/NAS/Backup",
+      "source": "header",
+      "pattern": "(?i)server:\\s*Garage/",
+      "cpe23": "cpe:2.3:a:deuxfleurs:garage:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Longhorn Kubernetes Storage",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "longhorn-ui|/v1/volumes.*longhorn",
+      "cpe23": "cpe:2.3:a:rancher:longhorn:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Synology DiskStation Manager",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "/webman/index\\.cgi|SYNO\\.SDS\\.Session",
+      "cpe23": "cpe:2.3:a:synology:diskstation_manager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "QNAP QTS / QuTS hero",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "/cgi-bin/authLogin\\.cgi.*qnap|qos-core\\.js",
+      "cpe23": "cpe:2.3:a:qnap:qts:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "TrueNAS SCALE / CORE",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "truenas-webui|/ui/assets/scripts/truenas",
+      "cpe23": "cpe:2.3:a:ixsystems:truenas:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OpenMediaVault NAS",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "openmediavault-workbench|OMV\\.SessionManager",
+      "cpe23": "cpe:2.3:a:openmediavault:openmediavault:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Unraid Server OS",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "/webGui/styles/unraid|unraid-version",
+      "cpe23": "cpe:2.3:a:limetech:unraid:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ASUSTOR ADM OS",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "/portal/apis/login\\.cgi.*asustor|ADM\\s+Desktop",
+      "cpe23": "cpe:2.3:a:asustor:adm:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "TerraMaster TOS NAS",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "/tos/index\\.php\\?editor/|TerraMaster\\s+TOS",
+      "cpe23": "cpe:2.3:a:terra-master:tos:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "NetApp ONTAP System Manager",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "/sysmgr/v4/|NetApp\\s+ONTAP",
+      "cpe23": "cpe:2.3:a:netapp:ontap:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Pure Storage Purity GUI",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "purestorage-gui|FlashArray\\s+Purity",
+      "cpe23": "cpe:2.3:a:purestorage:purity:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Nextcloud Collaboration Cloud",
+      "category": "Storage/NAS/Backup",
+      "source": "cookie",
+      "pattern": "\\bnc_sameSiteCookielax=.*\\bnc_sameSiteCookiestrict=",
+      "cpe23": "cpe:2.3:a:nextcloud:nextcloud_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ownCloud Server",
+      "category": "Storage/NAS/Backup",
+      "source": "cookie",
+      "pattern": "\\boc_sessionPassphrase=",
+      "cpe23": "cpe:2.3:a:owncloud:owncloud:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Seafile Enterprise Sync",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "/media/assets/scripts/seafile|seahub_settings",
+      "cpe23": "cpe:2.3:a:seafile:seafile:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Pydio Cells Storage",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "pydio-cells|/a/frontend/bootconf",
+      "cpe23": "cpe:2.3:a:pydio:cells:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "FileBrowser Web File Manager",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "window\\.FileBrowser\\b|filebrowser-app",
+      "cpe23": "cpe:2.3:a:filebrowser:filebrowser:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Filestash Universal Storage",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "filestash-app|/about.*Filestash",
+      "cpe23": "cpe:2.3:a:mickael-kerjean:filestash:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SFTPGo Managed File Transfer",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "/web/client/login.*SFTPGo|sftpgo-web",
+      "cpe23": "cpe:2.3:a:sftpgo:sftpgo:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "CrushFTP Enterprise Server",
+      "category": "Storage/NAS/Backup",
+      "source": "cookie",
+      "pattern": "\\bCrushAuth=",
+      "cpe23": "cpe:2.3:a:crushftp:crushftp:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Fortra GoAnywhere MFT",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "/goanywhere/auth/Login\\.xhtml|GoAnywhere\\s+MFT",
+      "cpe23": "cpe:2.3:a:fortra:goanywhere_managed_file_transfer:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Progress MOVEit Transfer",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "human\\.aspx\\?.*MOVEit|MOVEitDMZ",
+      "cpe23": "cpe:2.3:a:progress:moveit_transfer:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SolarWinds Serv-U MFT",
+      "category": "Storage/NAS/Backup",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Serv-U/",
+      "cpe23": "cpe:2.3:a:solarwinds:serv-u:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Wing FTP Server",
+      "category": "Storage/NAS/Backup",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*Wing\\s+FTP\\s+Server",
+      "cpe23": "cpe:2.3:a:wftpserver:wing_ftp_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Cerberus FTP Server",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "/login/cerberus\\.css|Cerberus\\s+Web\\s+Client",
+      "cpe23": "cpe:2.3:a:redwood:cerberus_ftp_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Veeam Backup Enterprise Manager",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "Veeam\\s+Backup\\s+Enterprise\\s+Manager|/api/sessionMngr",
+      "cpe23": "cpe:2.3:a:veeam:backup_and_replication:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Proxmox Backup Server",
+      "category": "Storage/NAS/Backup",
+      "source": "cookie",
+      "pattern": "\\bPBSAuthCookie=",
+      "cpe23": "cpe:2.3:a:proxmox:backup_server:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Rubrik Security Cloud",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "rubrik-ui|/api/internal/cluster/me/version",
+      "cpe23": "cpe:2.3:a:rubrik:cdm:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Cohesity DataProtect",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "cohesity-helios|/irisservices/api/v1/public",
+      "cpe23": "cpe:2.3:a:cohesity:dataprotect:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Commvault Command Center",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "/commandcenter/login\\.do|Commvault\\s+Command\\s+Center",
+      "cpe23": "cpe:2.3:a:commvault:commcell:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Veritas NetBackup Web UI",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "/netbackup/login|Veritas\\s+NetBackup",
+      "cpe23": "cpe:2.3:a:veritas:netbackup:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Acronis Cyber Protect Console",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "acronis-cyber-protect|/api/2/idp/authorize.*acronis",
+      "cpe23": "cpe:2.3:a:acronis:cyber_protect:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Bacularis Bacula Web",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "bacularis-app|baculum-web",
+      "cpe23": "cpe:2.3:a:bacularis:bacularis:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Bareos WebUI",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "bareos-webui|Bareos\\s+Director",
+      "cpe23": "cpe:2.3:a:bareos:bareos:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "UrBackup Server",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "urbackup\\.js|UrBackup\\s+Server",
+      "cpe23": "cpe:2.3:a:urbackup:urbackup:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Duplicati Backup Agent",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "duplicati-ngax|/api/v1/serverstate.*duplicati",
+      "cpe23": "cpe:2.3:a:duplicati:duplicati:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Kopia Repository UI",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "kopia-ui|/api/v1/repo/status.*kopia",
+      "cpe23": "cpe:2.3:a:kopia:kopia:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Backrest Restic UI",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "backrest-webui|garethgeorge/backrest",
+      "cpe23": "cpe:2.3:a:garethgeorge:backrest:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Paperless-ngx Document Archive",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "paperless-ngx|/api/ui_settings/.*paperless",
+      "cpe23": "cpe:2.3:a:paperless-ngx:paperless-ngx:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Immich Photo Backup",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "immich-web|/_app/immutable/.*immich",
+      "cpe23": "cpe:2.3:a:immich:immich:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "PhotoPrism Archive",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "photoprism-app|window\\.__CONFIG__.*photoprism",
+      "cpe23": "cpe:2.3:a:photoprism:photoprism:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "PairDrop Local Share",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "pairdrop-ui|scripts/network\\.js.*PairDrop",
+      "cpe23": "cpe:2.3:a:schlagmichdoch:pairdrop:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Pingvin Share",
+      "category": "Storage/NAS/Backup",
+      "source": "cookie",
+      "pattern": "\\bpingvin-share-access-token=",
+      "cpe23": "cpe:2.3:a:stonith404:pingvin-share:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Send Firefox File Transfer",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "send-v3|Mozilla\\s+Send\\s+Fork",
+      "cpe23": "cpe:2.3:a:timvisee:send:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Chibisafe Vault",
+      "category": "Storage/NAS/Backup",
+      "source": "html",
+      "pattern": "chibisafe-ui|/api/settings.*chibisafe",
+      "cpe23": "cpe:2.3:a:chibisafe:chibisafe:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "DataLife Engine DLE",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "script",
+      "pattern": "var\\s+dle_root\\s*=|/engine/classes/js/",
+      "cpe23": "cpe:2.3:a:dle-news:datalife_engine:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Bitrix24 Intranet CRM",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "bitrix24-intranet|BX24\\.init",
+      "cpe23": "cpe:2.3:a:1c-bitrix:bitrix24:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "MODX Revolution CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "/manager/assets/modext/|MODX\\s+Revolution",
+      "cpe23": "cpe:2.3:a:modx:modx_revolution:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "TYPO3 Enterprise CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "meta",
+      "pattern": "content=\\\"TYPO3\\s+CMS\\\"|/typo3temp/assets/",
+      "cpe23": "cpe:2.3:a:typo3:typo3:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Contao Open Source CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "meta",
+      "pattern": "content=\\\"Contao\\s+Open\\s+Source\\s+CMS\\\"",
+      "cpe23": "cpe:2.3:a:contao:contao:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Silverstripe CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "meta",
+      "pattern": "content=\\\"SilverStripe\\s+http",
+      "cpe23": "cpe:2.3:a:silverstripe:silverstripe:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Concrete CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "meta",
+      "pattern": "content=\\\"concrete5|CCM_DISPATCHER_FILENAME",
+      "cpe23": "cpe:2.3:a:concretecms:concrete_cms:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "October CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\boctober_session=",
+      "cpe23": "cpe:2.3:a:octobercms:october:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Winter CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bwinter_session=",
+      "cpe23": "cpe:2.3:a:wintercms:winter:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Craft CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bCraftSessionId=|\\bCRAFT_CSRF_TOKEN=",
+      "cpe23": "cpe:2.3:a:craftcms:craft_cms:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ProcessWire CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bwire_challenge=",
+      "cpe23": "cpe:2.3:a:processwire:processwire:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Umbraco .NET CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bUMB_UCONTEXT=|\\bUMB-XSRF-TOKEN=",
+      "cpe23": "cpe:2.3:a:umbraco:umbraco_cms:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Kentico Xperience",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bCMSPreferredCulture=",
+      "cpe23": "cpe:2.3:a:kentico:xperience:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Sitecore Experience Platform",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bSC_ANALYTICS_GLOBAL_COOKIE=",
+      "cpe23": "cpe:2.3:a:sitecore:experience_platform:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Optimizely Episerver CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bEPiStateMarker=|\\bEPiServerLogin=",
+      "cpe23": "cpe:2.3:a:optimizely:content_management_system:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Adobe Experience Manager AEM",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "/etc\\.clientlibs/|/libs/granite/core/content/login\\.html",
+      "cpe23": "cpe:2.3:a:adobe:experience_manager:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Magnolia Enterprise CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "/.resources/magnolia-templating|magnoliaAuthor",
+      "cpe23": "cpe:2.3:a:magnolia-cms:magnolia:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Liferay Digital Experience",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "header",
+      "pattern": "(?i)liferay-portal:|Liferay\\.ThemeDisplay",
+      "cpe23": "cpe:2.3:a:liferay:dxp:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Alfresco Content Services",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "/share/page/|Alfresco\\.constants",
+      "cpe23": "cpe:2.3:a:hyland:alfresco_content_services:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Nuxeo Content Platform",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "/nuxeo/ui/|nuxeo-app",
+      "cpe23": "cpe:2.3:a:hyland:nuxeo:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Strapi Headless CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "header",
+      "pattern": "(?i)\\bx-powered-by:\\s*Strapi\\b",
+      "cpe23": "cpe:2.3:a:strapi:strapi:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Directus Data Studio",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "directus-admin|/admin/login.*Directus",
+      "cpe23": "cpe:2.3:a:monospace:directus:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Payload Headless CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bpayload-token=",
+      "cpe23": "cpe:2.3:a:payloadcms:payload:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Ghost Publishing Platform",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "meta",
+      "pattern": "content=\\\"Ghost\\s+\\d+\\.\\d+\\\"|/ghost/api/content/",
+      "cpe23": "cpe:2.3:a:ghost:ghost:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Wagtail Django CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "wagtail-userbar|/static/wagtailadmin/",
+      "cpe23": "cpe:2.3:a:torchbox:wagtail:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Plone Enterprise Python CMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "meta",
+      "pattern": "content=\\\"Plone\\s+-\\s+http",
+      "cpe23": "cpe:2.3:a:plone:plone:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Instructure Canvas LMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\b_normandy_session=|\\bcanvas_session=",
+      "cpe23": "cpe:2.3:a:instructure:canvas_lms:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Anthology Blackboard Learn",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "/webapps/login/.*Blackboard|blackboard\\.platform",
+      "cpe23": "cpe:2.3:a:anthology:blackboard_learn:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Sakai Academic LMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "/portal/scripts/sakai|sakai\\.portal",
+      "cpe23": "cpe:2.3:a:apereo:sakai:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Chamilo E-Learning LMS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "meta",
+      "pattern": "content=\\\"Chamilo\\s+\\d\\\"",
+      "cpe23": "cpe:2.3:a:chamilo:chamilo_lms:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ILIAS Learning Management",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "ilias\\.php\\?baseClass=",
+      "cpe23": "cpe:2.3:a:ilias:ilias:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Open edX Learning Platform",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bedxloggedin=|\\bedx-user-info=",
+      "cpe23": "cpe:2.3:a:edx:open_edx:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "PKP Open Journal Systems OJS",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "meta",
+      "pattern": "content=\\\"Open\\s+Journal\\s+Systems\\s+\\d",
+      "cpe23": "cpe:2.3:a:sfu:open_journal_systems:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Koha Integrated Library System",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bCGISESSID=.*koha|/opac-tmpl/bootstrap/",
+      "cpe23": "cpe:2.3:a:koha:koha:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "DSpace Institutional Repository",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "meta",
+      "pattern": "content=\\\"DSpace\\s+\\d|dspace-angular",
+      "cpe23": "cpe:2.3:a:lyrasis:dspace:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Odoo Enterprise ERP",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "script",
+      "pattern": "odoo\\.define\\(|/web/static/src/js/.*odoo",
+      "cpe23": "cpe:2.3:a:odoo:odoo:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Frappe ERPNext",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "script",
+      "pattern": "window\\.frappe\\b|/assets/frappe/js/",
+      "cpe23": "cpe:2.3:a:frappe:erpnext:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Dolibarr ERP CRM",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bDOLSESSID_",
+      "cpe23": "cpe:2.3:a:dolibarr:dolibarr_erp_crm:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache OFBiz ERP",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bOFBiz\\.Visitor=",
+      "cpe23": "cpe:2.3:a:apache:ofbiz:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SAP NetWeaver Application Server",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bsap-usercontext=|\\bMYSAPSSO2=",
+      "cpe23": "cpe:2.3:a:sap:netweaver_application_server_abap:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SAP Fiori Launchpad",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "/sap/bc/ui5_ui5/|sap-ushell-config",
+      "cpe23": "cpe:2.3:a:sap:fiori_launchpad:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Oracle PeopleSoft Pure Internet",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "/psp/ps/\\?cmd=login|PS_TOKENEXPIRE",
+      "cpe23": "cpe:2.3:a:oracle:peoplesoft_enterprise_peopletools:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Oracle Siebel CRM",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "SWECmd=Start|/siebel/app/",
+      "cpe23": "cpe:2.3:a:oracle:siebel_crm:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Microsoft Dynamics 365 CRM",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "/_static/_common/scripts/PageLoader\\.js|Dynamics\\s+365",
+      "cpe23": "cpe:2.3:a:microsoft:dynamics_365:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SuiteCRM Open Source CRM",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "themes/SuiteP/|SuiteCRM\\s+Login",
+      "cpe23": "cpe:2.3:a:salesagility:suitecrm:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "EspoCRM Platform",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "client/espo\\.min\\.js|Espo\\.loader",
+      "cpe23": "cpe:2.3:a:espocrm:espocrm:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Vtiger CRM",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "vtigerversion|layouts/v7/resources/Vtiger\\.js",
+      "cpe23": "cpe:2.3:a:vtiger:vtiger_crm:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Adobe Commerce Magento 2",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "script",
+      "pattern": "text/x-magento-init|/static/version\\d+/frontend/Magento/",
+      "cpe23": "cpe:2.3:a:adobe:commerce:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "PrestaShop E-Commerce",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "script",
+      "pattern": "var\\s+prestashop\\s*=|PrestaShop-\\w+=",
+      "cpe23": "cpe:2.3:a:prestashop:prestashop:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "OpenCart Storefront",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "index\\.php\\?route=common/home|catalog/view/javascript/common\\.js",
+      "cpe23": "cpe:2.3:a:opencart:opencart:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Shopware 6 Commerce",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bsw-cache-hash=|\\bsw-states=",
+      "cpe23": "cpe:2.3:a:shopware:shopware:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "WooCommerce WordPress Store",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "script",
+      "pattern": "woocommerce_params|/plugins/woocommerce/assets/",
+      "cpe23": "cpe:2.3:a:automattic:woocommerce:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Saleor GraphQL Commerce",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "header",
+      "pattern": "(?i)\\bsaleor-api-url\\b|saleor-dashboard",
+      "cpe23": "cpe:2.3:a:saleor:saleor:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "MedusaJS Headless Commerce",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "medusa-admin|/admin/auth.*medusa",
+      "cpe23": "cpe:2.3:a:medusajs:medusa:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "CS-Cart Multi-Vendor",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "js/tygh/core\\.js|cm-ajax",
+      "cpe23": "cpe:2.3:a:cs-cart:cs-cart:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "nopCommerce .NET Store",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\.Nop\\.Customer=|\\.Nop\\.Antiforgery=",
+      "cpe23": "cpe:2.3:a:nopcommerce:nopcommerce:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Discourse Community Forum",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "meta",
+      "pattern": "content=\\\"Discourse\\s+\\d|discourse/app/app",
+      "cpe23": "cpe:2.3:a:discourse:discourse:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "phpBB Bulletin Board",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bphpbb3_[a-z0-9]+_sid=",
+      "cpe23": "cpe:2.3:a:phpbb:phpbb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "XenForo Community",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bxf_csrf=|\\bxf_session=",
+      "cpe23": "cpe:2.3:a:xenforo:xenforo:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "vBulletin Forum",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bbb_sessionhash=|\\bvbulletin_",
+      "cpe23": "cpe:2.3:a:mhsub1:vbulletin:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Flarum Modern Forum",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "flarum-core|app\\.boot\\(flarum",
+      "cpe23": "cpe:2.3:a:flarum:core:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "NodeBB Forum",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bexpress\\.sid=.*nodebb|__nodebb_config",
+      "cpe23": "cpe:2.3:a:nodebb:nodebb:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Mastodon ActivityPub Server",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "id=\\\"initial-state\\\".*mastodon|/packs/js/common-.*mastodon",
+      "cpe23": "cpe:2.3:a:joinmastodon:mastodon:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "MediaWiki Knowledge Engine",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "meta",
+      "pattern": "content=\\\"MediaWiki\\s+\\d|mw\\.config\\.set\\(",
+      "cpe23": "cpe:2.3:a:mediawiki:mediawiki:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "DokuWiki Documentation",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bDokuWiki=",
+      "cpe23": "cpe:2.3:a:dokuwiki:dokuwiki:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "XWiki Enterprise Wiki",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "meta",
+      "pattern": "name=\\\"wiki\\\"\\s+content=\\\"xwiki\\\"|/xwiki/bin/view/",
+      "cpe23": "cpe:2.3:a:xwiki:xwiki:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Wiki.js Documentation",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "wiki-app|/js/wiki-app\\.js",
+      "cpe23": "cpe:2.3:a:requarks:wiki.js:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "BookStack Documentation Wiki",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bbookstack_session=",
+      "cpe23": "cpe:2.3:a:bookstackapp:bookstack:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Outline Team Knowledge Base",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\boutline-session=",
+      "cpe23": "cpe:2.3:a:getoutline:outline:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Redmine Project Management",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\b_redmine_session=",
+      "cpe23": "cpe:2.3:a:redmine:redmine:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "MantisBT Issue Tracker",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bMANTIS_STRING_COOKIE=",
+      "cpe23": "cpe:2.3:a:mantisbt:mantisbt:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Bugzilla Bug Tracker",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bBugzilla_login=|\\bBugzilla_logincookie=",
+      "cpe23": "cpe:2.3:a:mozilla:bugzilla:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "osTicket Support Desk",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bOSTSESSID=",
+      "cpe23": "cpe:2.3:a:enhancesoft:osticket:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Zammad Helpdesk",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\b_zammad_session_",
+      "cpe23": "cpe:2.3:a:zammad:zammad:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Chatwoot Customer Engagement",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "window\\.chatwootConfig\\b|chatwoot-pack",
+      "cpe23": "cpe:2.3:a:chatwoot:chatwoot:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "GLPI ITSM Asset Manager",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bglpi_[0-9a-f]{32}=",
+      "cpe23": "cpe:2.3:a:teclib:glpi:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Snipe-IT Asset Management",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bsnipeit_session=",
+      "cpe23": "cpe:2.3:a:grokability:snipe-it:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "NetBox IPAM DCIM",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "/static/netbox_|NetBox\\s+Community",
+      "cpe23": "cpe:2.3:a:netbox:netbox:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "phpIPAM IP Address Manager",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bphpipam=",
+      "cpe23": "cpe:2.3:a:phpipam:phpipam:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Webmin Linux Control Panel",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "banner",
+      "pattern": "(?i)server:\\s*MiniServ/",
+      "cpe23": "cpe:2.3:a:webmin:webmin:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "cPanel & WHM Control Panel",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bcprelogin=|\\bwhostmgrrelogin=",
+      "cpe23": "cpe:2.3:a:cpanel:whm:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Plesk Obsidian Panel",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bPLESKSESSID=",
+      "cpe23": "cpe:2.3:a:plesk:obsidian:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ISPConfig Hosting Panel",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "/themes/default/assets/stylesheets/ispconfig\\.css",
+      "cpe23": "cpe:2.3:a:ispconfig:ispconfig:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "HestiaCP Hosting Panel",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bHESTIASID=",
+      "cpe23": "cpe:2.3:a:hestiacp:hestiacp:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Apache Guacamole Remote Desktop",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "guacamole-common-js|/api/tokens.*guacamole",
+      "cpe23": "cpe:2.3:a:apache:guacamole:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "MeshCentral Remote Management",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "meshcentral\\.js|MeshCentral\\s+Server",
+      "cpe23": "cpe:2.3:a:ylianst:meshcentral:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "ConnectWise ScreenConnect",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "header",
+      "pattern": "(?i)server:\\s*ScreenConnect/",
+      "cpe23": "cpe:2.3:a:connectwise:screenconnect:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Roundcube Webmail",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\broundcube_sessid=|\\broundcube_sessauth=",
+      "cpe23": "cpe:2.3:a:roundcube:webmail:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Zimbra Collaboration Webmail",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bZM_AUTH_TOKEN=|\\bZM_TEST=",
+      "cpe23": "cpe:2.3:a:synacor:zimbra_collaboration_suite:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "SOGo Groupware Webmail",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "/SOGo\\.woa/|SOGoRootPage",
+      "cpe23": "cpe:2.3:a:alinto:sogo:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "mailcow dockerized UI",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "mailcow\\s+UI|/api/v1/get/status/containers.*mailcow",
+      "cpe23": "cpe:2.3:a:mailcow:mailcow-dockerized:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Listmonk Newsletter Manager",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "html",
+      "pattern": "listmonk-frontend|/admin/static/listmonk",
+      "cpe23": "cpe:2.3:a:knadh:listmonk:*:*:*:*:*:*:*:*"
+    },
+    {
+      "name": "Mautic Marketing Automation",
+      "category": "Enterprise/Regional CMS/ERP/LMS",
+      "source": "cookie",
+      "pattern": "\\bmautic_device_id=",
+      "cpe23": "cpe:2.3:a:acquia:mautic:*:*:*:*:*:*:*:*"
     }
   ]
 }

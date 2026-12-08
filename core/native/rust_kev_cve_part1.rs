@@ -1,4 +1,5 @@
 // SPECTRE Rust Static .rodata CVE & KEV Shard (KEV_CVE_PART1)
+// SPDX-License-Identifier: MIT
 
 #[derive(Copy, Clone)]
 pub struct KevCveRecord {
