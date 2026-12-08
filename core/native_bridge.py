@@ -1557,6 +1557,9 @@ _DAEMON_SUPPORTED_JSON_FLAGS = frozenset({
     "-audit-http-framing",
     "-audit-tls-posture",
     "-audit-k8s-live",
+    "-http-exchange",
+    "-catalog-web-routes",
+    "-inspect-oci-archive",
 })
 
 
@@ -2124,6 +2127,79 @@ def fast_go_crawl_bfs(req_payload: dict, timeout_s: float = 26.0) -> dict:
 def fast_go_probe_http_batch(req_payload: dict, timeout_s: float = 38.0) -> dict:
     res = _call_go_json_mode("-probe-http-batch", req_payload, timeout_s=timeout_s)
     return res if isinstance(res, dict) else {}
+
+
+def fast_go_catalog_web_routes(req_payload: dict, timeout_s: float = 24.0) -> dict:
+    res = _call_go_json_mode("-catalog-web-routes", req_payload, timeout_s=timeout_s)
+    return res if isinstance(res, dict) else {}
+
+
+def fast_go_inspect_oci_archive(
+    archive_path: str,
+    max_bytes: int = 268435456,
+    timeout_s: float = 30.0,
+) -> dict[str, Any]:
+    res = _call_go_json_mode(
+        "-inspect-oci-archive",
+        {"archive_path": str(archive_path or ""), "max_bytes": int(max_bytes)},
+        timeout_s=timeout_s,
+    )
+    return res if isinstance(res, dict) else {}
+
+
+def fast_go_http_exchange(
+    method: str,
+    url: str,
+    headers: dict[str, str] | None = None,
+    body_bytes: bytes | str | None = None,
+    proxy_url: str = "",
+    vhost_ip_map: dict[str, str] | None = None,
+    in_scope_hosts: list[str] | None = None,
+    out_of_scope: list[str] | None = None,
+    out_of_scope_paths: list[str] | None = None,
+    verify_tls: bool = False,
+    require_https: bool = False,
+    follow_redirects: bool = False,
+    strict_block_unscoped_loopback: bool = False,
+    max_bytes: int = 524288,
+    timeout_ms: int = 4500,
+) -> dict[str, Any]:
+    import base64 as _b64_hx
+
+    b64_body = ""
+    if isinstance(body_bytes, (bytes, bytearray, memoryview)) and len(body_bytes) > 0:
+        b64_body = _b64_hx.b64encode(bytes(body_bytes)).decode("ascii")
+    elif isinstance(body_bytes, str) and body_bytes:
+        b64_body = _b64_hx.b64encode(body_bytes.encode("utf-8", errors="ignore")).decode("ascii")
+
+    req_obj: dict[str, Any] = {
+        "method": str(method or "GET").strip().upper(),
+        "url": str(url or "").strip(),
+        "headers": {str(k): str(v) for k, v in (headers or {}).items() if k and v is not None},
+        "body_b64": b64_body,
+        "proxy_url": str(proxy_url or "").strip(),
+        "vhost_ip_map": {str(k): str(v) for k, v in (vhost_ip_map or {}).items() if k and v},
+        "in_scope_hosts": [str(x) for x in (in_scope_hosts or []) if x],
+        "out_of_scope": [str(x) for x in (out_of_scope or []) if x],
+        "out_of_scope_paths": [str(x) for x in (out_of_scope_paths or []) if x],
+        "verify_tls": bool(verify_tls),
+        "require_https": bool(require_https),
+        "follow_redirects": bool(follow_redirects),
+        "strict_block_unscoped_loopback": bool(strict_block_unscoped_loopback),
+        "max_bytes": max(1024, min(8388608, int(max_bytes))),
+        "timeout_ms": max(300, min(30000, int(timeout_ms))),
+    }
+    wait_s = max(4.0, (req_obj["timeout_ms"] / 1000.0) * (3.0 if follow_redirects else 1.8) + 2.5)
+    res = _call_go_json_mode("-http-exchange", req_obj, timeout_s=wait_s)
+    if not isinstance(res, dict):
+        return {"ok": False, "error": "go http_exchange unavailable", "error_kind": "conn_error", "status_code": 0, "body_bytes": b""}
+    raw_b = b""
+    if res.get("body_b64"):
+        with contextlib.suppress(Exception):
+            raw_b = _b64_hx.b64decode(str(res["body_b64"]))
+    out = dict(res)
+    out["body_bytes"] = raw_b
+    return out
 
 
 def fast_go_fetch_js_batch(req_payload: dict, timeout_s: float = 25.0) -> dict:

@@ -144,6 +144,11 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 
 	jsonHdr := map[string]string{"Content-Type": "application/json"}
 	batchReq := []byte(`[{"query":"{__typename}"},{"query":"{__typename}"},{"query":"{__typename}"}]`)
+	aliasReq := []byte(
+		`{"query":"{a01:__typename a02:__typename a03:__typename a04:__typename a05:__typename a06:__typename ` +
+			`a07:__typename a08:__typename a09:__typename a10:__typename a11:__typename a12:__typename ` +
+			`a13:__typename a14:__typename a15:__typename a16:__typename}"}`,
+	)
 	typeReq := []byte(`{"query":"{__typename}"}`)
 	introReq := []byte(`{"query":"{__schema{queryType{name}mutationType{fields{name}}}}"}`)
 	sugReqs := [][]byte{
@@ -153,6 +158,7 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 
 	allSugSet := make(map[string]bool)
 	batchReported := false
+	aliasReported := false
 	for _, gp := range []string{"/graphql", "/api/graphql", "/v1/graphql", "/query"} {
 		sugSet := make(map[string]bool)
 		gurl := baseURL + gp
@@ -288,6 +294,38 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 							Remediation: "GraphQL Gateway da query batching limitini (`allowBatchedHttpRequests: false`) o'chiring.",
 							QoD:         95,
 						})
+					}
+				}
+			}
+		}
+
+		if !aliasReported {
+			stAl, hdrAl, bAl := e.fetchGo(true, "POST", gurl, jsonHdr, aliasReq, 16384)
+			if stAl == 200 && strings.Contains(strings.ToLower(hdrAl.Get("Content-Type")), "json") {
+				var alObj map[string]any
+				if json.Unmarshal(bAl, &alObj) == nil {
+					_, hasErrs := alObj["errors"]
+					if dMap, ok := alObj["data"].(map[string]any); ok && !hasErrs {
+						_, ok01 := dMap["a01"]
+						_, ok16 := dMap["a16"]
+						if ok01 && ok16 && len(dMap) >= 16 {
+							aliasReported = true
+							e.addFindingGo(WebPostureFindingGo{
+								Agent:       "SPECTRE-Schema (GraphQL-Audit)",
+								Title:       fmt.Sprintf("[CONFIRMED] GraphQL Field Alias Amplification Permitted (%s)", netloc),
+								Category:    "GraphQL Rate-Limit / DoS Posture",
+								Severity:    "Medium",
+								CVSS:        5.3,
+								Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L",
+								CWE:         "CWE-770",
+								OWASP:       "API4:2023 - Unrestricted Resource Consumption",
+								Asset:       gurl,
+								Evidence:    "POST {a01:__typename .. a16:__typename} resolved 16/16 aliases in a single query without cost/alias rejection",
+								Description: "GraphQL serveri bitta so'rov ichida ko'p sonli field alias takrorlanishiga (query cost / alias limit) cheklov qo'llamagan.",
+								Remediation: "GraphQL serverda `maxAliases` (masalan `<= 10`) va `queryComplexity` / `maxDepth` cheklovlarini majburiy yoqing.",
+								QoD:         95,
+							})
+						}
 					}
 				}
 			}

@@ -373,6 +373,171 @@ def run_local_or_rootfs_lsc_audit(
     return written
 
 
+def run_oci_archive_lsc_audit(
+    db: Any,
+    project_id: int,
+    archive_path: str,
+    host_label: str = "oci-image",
+    log_fn: Any = None,
+) -> int:
+    from core.native_bridge import fast_go_inspect_oci_archive, fast_rust_scan_secrets_verified
+    from core.sca_engine import build_purl, match_dependencies_advisories
+
+    clean_ar = (archive_path or "").strip()
+    if clean_ar.lower().startswith("oci://"):
+        clean_ar = clean_ar[6:].strip()
+    if not clean_ar or not os.path.isfile(clean_ar):
+        return 0
+
+    rep = fast_go_inspect_oci_archive(clean_ar)
+    if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
+        return 0
+
+    base_name = os.path.basename(clean_ar) or host_label
+    label = host_label if host_label and host_label != "oci-image" else base_name
+    asset_uri = f"oci://{clean_ar}"
+    os_rel = str(rep.get("os_release") or "")
+    pkgs_txt = str(rep.get("packages_text") or "")
+    pretty_m = re.search(r'PRETTY_NAME="?([^"\n]+)"?', os_rel)
+    id_m = re.search(r'^ID="?([^"\n]+)"?', os_rel, flags=re.MULTILINE)
+    os_name = pretty_m.group(1) if pretty_m else (id_m.group(1) if id_m else "Linux Container")
+
+    db.log_task(
+        project_id,
+        "SPECTRE-Intel",
+        "oci_archive_lsc",
+        "COMPLETED",
+        label,
+        f"OS: {os_name} | Layers: {int(rep.get('layer_count') or 0)} | Pkgs: {int(rep.get('package_count') or 0)}",
+    )
+    written = 0
+
+    if bool(rep.get("has_image_config")) and bool(rep.get("runs_as_root")):
+        img_u = str(rep.get("image_user") or "root (default)")
+        db.upsert_finding(
+            project_id,
+            "SPECTRE-IaC",
+            f"OCI Container Image Configured to Execute as Root ({label})",
+            "Container Security / CIS Docker Benchmark",
+            "Medium",
+            5.8,
+            "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:L/I:L/A:N",
+            "CWE-250",
+            "A05:2021 - Security Misconfiguration",
+            asset_uri,
+            f"OCI Config.User={img_u!r} across {int(rep.get('layer_count') or 0)} image layers",
+            "Konteyner tasviri maxsus cheklangan foydalanuvchi o'rniga root (UID 0) ostida ishga tushishga sozlangan.",
+            "Dockerfile ichida maxsus tizim foydalanuvchisi yarating va 'USER 10001:10001' direktivasini belgilang.",
+            confidence=QoD.HEADER_CONFIG,
+        )
+        written += 1
+
+    env_lines = [str(x) for x in (rep.get("env_entries") or []) if str(x).strip()]
+    if env_lines:
+        sec_rep = fast_rust_scan_secrets_verified("\n".join(env_lines), f"{asset_uri}#Config.Env")
+        sec_hits = list(sec_rep.get("findings") or []) if isinstance(sec_rep, dict) else []
+        for sh in sec_hits[:6]:
+            if not isinstance(sh, dict):
+                continue
+            s_kind = str(sh.get("title") or sh.get("rule_id") or "Hardcoded Credential")
+            s_prev = str(sh.get("redacted") or "[REDACTED]")
+            db.upsert_finding(
+                project_id,
+                "SPECTRE-IaC",
+                f"[CONFIRMED] {s_kind} Embedded in OCI Image Config.Env ({label})",
+                "Container Secret Exposure",
+                "High",
+                8.2,
+                "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:H/I:L/A:N",
+                "CWE-798",
+                "A07:2021 - Identification and Authentication Failures",
+                asset_uri,
+                f"OCI Config.Env verified secret ({s_kind}): {s_prev}",
+                "Konteyner tasviri metadata qatlamida (Config.Env) ochiq maxfiy kalit saqlanib qolgan.",
+                "Maxfiy kalitlarni ENV/ARG orqali tasvirga yozmang; runtime secret-mount yoki Vault ishlating.",
+                confidence=QoD.ACTIVE_VERIFIED,
+            )
+            written += 1
+
+    if pkgs_txt.strip():
+        distro_hits, covered_prods = evaluate_distro_lsc_inventory(f"{os_name}\n{os_rel}", pkgs_txt, include_intel_db=True)
+        for d_adv in distro_hits:
+            db.upsert_finding(
+                project_id,
+                "SPECTRE-Socket-NVT",
+                f"[CONFIRMED] {d_adv['title']} ({label}) [{d_adv['cve']}]",
+                "Authenticated Package Audit (LSC)",
+                d_adv["severity"],
+                float(d_adv["cvss"]),
+                d_adv["vector"],
+                d_adv["cwe"],
+                d_adv["owasp"],
+                asset_uri,
+                f"OCI layered Distro LSC: {d_adv['pkg']} {d_adv['installed_version']} < {d_adv['fixed']} | {d_adv.get('cpe23', '')}",
+                "Konteyner qatlamlari birlashtirilgach eskirgan tizim paketi reviziyasi aniq tasdiqlandi.",
+                d_adv["remediation"],
+                confidence=str(d_adv.get("confidence") or QoD.PACKAGE_LSC),
+            )
+            written += 1
+        norm_lines: list[str] = []
+        for pln in pkgs_txt.splitlines():
+            ps = pln.strip().split(None, 1)
+            if len(ps) == 2:
+                pkg_n = ps[0].split(":", 1)[0].replace("openssh-server", "openssh").replace("apache2", "apache").replace("httpd", "apache").replace("-server", "")
+                ver_no_epoch = ps[1].split(":", 1)[-1] if re.match(r"^\d+:", ps[1]) else ps[1]
+                norm_lines.append(f"{pkg_n} {ver_no_epoch}")
+        for adv in match_version_advisories(f"{os_name}\n" + "\n".join(norm_lines)):
+            if adv.get("product") in covered_prods or adv.get("distro_backport_likely"):
+                continue
+            db.upsert_finding(
+                project_id,
+                "SPECTRE-Socket-NVT",
+                f"[CONFIRMED] {adv['title']} ({label}) [{adv['cve']}]",
+                "Authenticated Package Audit (LSC)",
+                adv["severity"],
+                float(adv["cvss"]),
+                adv["vector"],
+                adv["cwe"],
+                adv["owasp"],
+                asset_uri,
+                f"OCI layered package inventory: {adv['product']} {adv['detected_version']} | {adv.get('cpe23', '')}",
+                "Konteyner paket inventarizatsiyasi orqali eskirgan tizim paketi tasdiqlandi.",
+                adv["remediation"],
+                confidence=QoD.ACTIVE_VERIFIED,
+            )
+            written += 1
+
+    dep_tuples: list[tuple[str, str, str]] = []
+    for d in rep.get("dependencies") or []:
+        if isinstance(d, dict) and d.get("ecosystem") and d.get("package") and d.get("version"):
+            dep_tuples.append((str(d["ecosystem"]), str(d["package"]), str(d["version"])))
+    if dep_tuples:
+        for hit in match_dependencies_advisories(dep_tuples, allow_online_osv=False, use_intel_db=True):
+            cves_s = ", ".join(hit.get("cves") or [])
+            purl_s = build_purl(hit["eco"], hit["pkg"], hit["ver"])
+            db.upsert_finding(
+                project_id,
+                "SPECTRE-SCA",
+                f"[CONFIRMED] Vulnerable OCI Dependency {hit['pkg']}@{hit['ver']} ({cves_s})",
+                "Software Composition Analysis (SCA)",
+                str(hit.get("sev") or "High"),
+                float(hit.get("cvss") or 7.5),
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+                "CWE-1395",
+                "A06:2021 - Vulnerable and Outdated Components",
+                asset_uri,
+                f"In-memory OCI SBOM: {purl_s} -> {cves_s}",
+                "Konteyner ichidagi til paketi ma'lum zaif versiyaga tegishli ekanligi tasdiqlandi.",
+                f"{hit['pkg']} paketini xavfsiz relizga yangilang va tasvirni qayta yig'ing.",
+                confidence=QoD.PACKAGE_LSC,
+            )
+            written += 1
+
+    if log_fn:
+        log_fn(f"  [OCI-ARCHIVE-LSC] {label} ({os_name}) extraction-free Go tekshirildi -> {written} ta topilma.")
+    return written
+
+
 def run_credentialed_ssh_audit(
     db: Any,
     project_id: int,
@@ -389,6 +554,10 @@ def run_credentialed_ssh_audit(
     if raw_tgt.startswith("rootfs://"):
         rf_path = raw_tgt[len("rootfs://") :].strip() or "/"
         return run_local_or_rootfs_lsc_audit(db, project_id, rf_path, "rootfs-audit", log_fn=log_fn)
+    if raw_tgt.lower().startswith("oci://"):
+        return run_oci_archive_lsc_audit(db, project_id, raw_tgt[6:].strip(), log_fn=log_fn)
+    if raw_tgt.lower().endswith((".tar", ".tar.gz", ".tgz")) and os.path.isfile(raw_tgt):
+        return run_oci_archive_lsc_audit(db, project_id, raw_tgt, log_fn=log_fn)
     if (proxy_url or "").strip():
         if log_fn:
             log_fn("[PROXY-FAIL-CLOSED] --proxy faol rejimda tashqi OpenSSH to'g'ridan-to'g'ri TCP ulanishi OPSEC himoyasi bilan to'xtatildi.")

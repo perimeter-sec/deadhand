@@ -1,4 +1,4 @@
-// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v12.0.0, ABI=1000)
+// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v12.1.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 // Build: go build -ldflags="-s -w" -o core/native/spectre-intel-indexer *.go
 package main
@@ -170,6 +170,9 @@ func main() {
 	auditK8sLive := flag.String("audit-k8s-live", "", "JSON input path (or '-') for Read-Only Live Kubernetes API posture verifier")
 	reconDns := flag.String("recon-dns", "", "JSON input path for Standalone Go DNS/Wildcard/AXFR/TLS/CDN/VHost Recon Engine")
 	probeHttpBatch := flag.String("probe-http-batch", "", "JSON input path (or '-') for Go Stage 3 HTTP/2 batch prober")
+	httpExchange := flag.String("http-exchange", "", "JSON input path (or '-') for Go scoped & proxy-fail-closed HTTP exchange")
+	catalogWebRoutes := flag.String("catalog-web-routes", "", "JSON input path (or '-') for Go route & parameter schema cataloger")
+	inspectOciArchive := flag.String("inspect-oci-archive", "", "JSON input path (or '-') for Go extraction-free OCI/Docker archive cataloger")
 	fetchJsBatch := flag.String("fetch-js-batch", "", "JSON input path (or '-') for Go Stage 6 concurrent JS bundle fetcher")
 	crawlBfs := flag.String("crawl-bfs", "", "JSON input path for Standalone Go HTTP/2 Smart BFS Web/OpenAPI/GraphQL Crawler")
 	dastVerify := flag.String("dast-verify", "", "JSON input path for Standalone Go Dual-Baseline Active DAST & RFC 6455 Engine")
@@ -253,6 +256,36 @@ func main() {
 		return
 	}
 
+	if *httpExchange != "" {
+		res, err := RunHttpExchangeFromFileGo(*httpExchange)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *catalogWebRoutes != "" {
+		res, err := CatalogWebRoutesFromFileGo(*catalogWebRoutes)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *inspectOciArchive != "" {
+		res, err := InspectOciArchiveFromFileGo(*inspectOciArchive)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
 	if *fetchJsBatch != "" {
 		res, err := RunReconJsFetchBatchFromFileGo(*fetchJsBatch)
 		if err != nil {
@@ -274,7 +307,7 @@ func main() {
 	}
 
 	if *showVer {
-		fmt.Printf("SPECTRE-Go-Security-Engine v12.0.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
+		fmt.Printf("SPECTRE-Go-Security-Engine v12.1.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
 			len(CompiledPslTable), len(CompiledOuiTable), len(CompiledScaTable),
 			len(CompiledCleanroomAdvisories), len(SupportedSocketPorts))
 		return

@@ -33,7 +33,7 @@ FIND_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v12.0.0")
+    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v12.1.0")
     p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--retriage/--benchmark/--doctor/--intel-status/--rebuild-intel)")
     p.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
     p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize SPECTRE-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
@@ -114,7 +114,7 @@ def _run_live_cpp_benchmark() -> int:
     r_sast = _rate(fast_sast_prefilter_mask)
     r_tech = _rate(fast_tech_fingerprint_mask)
     r_str = _rate(fast_structural_hash, iters=4)
-    print(f"SPECTRE v12.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
+    print(f"SPECTRE v12.1.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
     print("=" * 80)
     print(f"  1. C++17 MurmurHash3 (Favicon/Asset Fingerprint) : {r_mmh:8.1f} MB/s")
     print(f"  2. C++17 FNV-1a64 Case-Insensitive Indexer       : {r_fnv:8.1f} MB/s")
@@ -159,6 +159,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
     go_ok = get_go_indexer_bin() is not None
     go_st = fast_go_selftest_sockets()
     go_wire_ok = int(go_st.get("checks_passed") or 0)
+    go_wire_tot = max(25, int(go_st.get("checks_total") or 25))
     go_wire_all = bool(go_st.get("all_passed"))
     ping_obj = fast_go_daemon_ping(timeout_s=5.0)
     peercred_ok = (
@@ -201,11 +202,11 @@ def _run_doctor_diagnostics(db_path: str) -> int:
 
     db_chk = DatabaseManager(db_path)
     projs = len(db_chk.get_projects())
-    print("SPECTRE v12.0.0 Sovereign Native Diagnostics (ABI=1000)")
+    print("SPECTRE v12.1.0 Sovereign Native Diagnostics (ABI=1000)")
     print(
         f"  [KERNELS] C++17=libspectre_accel.so (Barrier={bar_ok_n}/4) "
         f"| Rust=libspectre_rust_core.so (FFI={rust_ffi_ok}/{rust_ffi_exp}) "
-        f"| Go=spectre-intel-indexer (WireSelfTests={go_wire_ok}/25 | Sockets={tcp_n} TCP + {udp_n} UDP = {tcp_n + udp_n})"
+        f"| Go=spectre-intel-indexer (WireSelfTests={go_wire_ok}/{go_wire_tot} | Sockets={tcp_n} TCP + {udp_n} UDP = {tcp_n + udp_n})"
     )
     print(
         f"  [DAEMON]  IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
@@ -217,8 +218,8 @@ def _run_doctor_diagnostics(db_path: str) -> int:
         f"| SecretFormats={sec_fmts} | BuiltinCaps={builtin_caps}/{total_caps} | ExternalScannerDeps={ext_deps}"
     )
     print(
-        f"SPECTRE_DOCTOR_OK | Version=12.0.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
-        f"| GoIndexer={go_ok} | GoWireSelfTests={go_wire_ok}/25 | IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
+        f"SPECTRE_DOCTOR_OK | Version=12.1.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
+        f"| GoIndexer={go_ok} | GoWireSelfTests={go_wire_ok}/{go_wire_tot} | IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
         f"| SocketProtocols={tcp_n}TCP+{udp_n}UDP | NVTs={nvts} | CircularStubs={circ_stubs} | CPEs={cpe_sigs} "
         f"| FaviconMMH3={fav_mmh3} | NotusLSC={distro_rows} | SecretFormats={sec_fmts} "
         f"| BuiltinCaps={builtin_caps}/{total_caps} | ExternalDeps={ext_deps} "

@@ -18,7 +18,6 @@ import time
 from pathlib import Path
 from typing import Any
 
-import requests
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
@@ -159,10 +158,22 @@ def _normalize_feed_proxies(proxies: dict[str, str] | None) -> tuple[bool, dict[
     return True, (clean or None)
 
 
-def sync_cisa_kev_feed(timeout: float = 12.0, proxies: dict[str, str] | None = None) -> dict[str, Any]:
-    """Downloads the latest official CISA KEV JSON catalog atomically with ETag/If-Modified-Since."""
-    import os
+def _extract_feed_proxy_url(proxies: dict[str, str] | None) -> tuple[bool, str]:
     px_ok, clean_px = _normalize_feed_proxies(proxies)
+    if not px_ok:
+        return False, ""
+    if not clean_px:
+        return True, ""
+    px_u = str(clean_px.get("https") or clean_px.get("http") or next(iter(clean_px.values()), "")).strip()
+    return True, px_u
+
+
+def sync_cisa_kev_feed(timeout: float = 12.0, proxies: dict[str, str] | None = None) -> dict[str, Any]:
+    """Downloads the latest official CISA KEV JSON catalog atomically with ETag/If-Modified-Since via Go native engine."""
+    import os
+    from core.native_bridge import fast_go_http_exchange
+
+    px_ok, px_u = _extract_feed_proxy_url(proxies)
     if not px_ok:
         return {"ok": False, "count": len(load_local_kev_map()), "error": "Unsupported proxy scheme", "path": str(KEV_CACHE_PATH)}
     KEV_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -180,13 +191,34 @@ def sync_cisa_kev_feed(timeout: float = 12.0, proxies: dict[str, str] | None = N
     try:
         if not CISA_KEV_URL.lower().startswith("https://"):
             return {"ok": False, "count": len(load_local_kev_map()), "error": "HTTPS required", "path": str(KEV_CACHE_PATH)}
-        r = requests.get(CISA_KEV_URL, headers=req_hdrs or None, timeout=timeout, proxies=clean_px)
-        if not str(r.url or CISA_KEV_URL).lower().startswith("https://"):
+        rep = fast_go_http_exchange(
+            "GET",
+            CISA_KEV_URL,
+            headers=req_hdrs or None,
+            proxy_url=px_u,
+            verify_tls=True,
+            require_https=True,
+            follow_redirects=True,
+            strict_block_unscoped_loopback=True,
+            max_bytes=8388608,
+            timeout_ms=int(max(1.0, float(timeout)) * 1000),
+        )
+        if not rep.get("ok"):
+            return {
+                "ok": False,
+                "count": len(load_local_kev_map()),
+                "error": str(rep.get("error") or "Transport error"),
+                "path": str(KEV_CACHE_PATH),
+            }
+        final_u = str(rep.get("final_url") or CISA_KEV_URL)
+        if not final_u.lower().startswith("https://"):
             return {"ok": False, "count": len(load_local_kev_map()), "error": "HTTPS downgrade blocked", "path": str(KEV_CACHE_PATH)}
-        if r.status_code == 304 and KEV_CACHE_PATH.is_file():
+        sc = int(rep.get("status_code") or 0)
+        if sc == 304 and KEV_CACHE_PATH.is_file():
             return {"ok": True, "count": len(load_local_kev_map()), "catalog_version": "cached-304", "path": str(KEV_CACHE_PATH)}
-        if r.status_code == 200 and '"vulnerabilities"' in r.text[:2000]:
-            data = r.json()
+        raw_txt = bytes(rep.get("body_bytes") or b"").decode("utf-8", errors="ignore")
+        if sc == 200 and '"vulnerabilities"' in raw_txt[:2000]:
+            data = json.loads(raw_txt)
             vulns = data.get("vulnerabilities", [])
             payload_bytes = json.dumps(data, ensure_ascii=False).encode("utf-8")
             sha_hex = hashlib.sha256(payload_bytes).hexdigest()
@@ -197,7 +229,10 @@ def sync_cisa_kev_feed(timeout: float = 12.0, proxies: dict[str, str] | None = N
             man_tmp = KEV_CACHE_PATH.with_name(f".cisa_kev_cache.sha256.tmp.{os.getpid()}")
             man_tmp.write_text(f"{sha_hex}  {KEV_CACHE_PATH.name}\n", encoding="utf-8")
             os.replace(man_tmp, man_pf)
-            meta_obj = {"etag": r.headers.get("ETag", ""), "last_modified": r.headers.get("Last-Modified", ""), "sha256": sha_hex}
+            resp_hdrs = rep.get("headers") or {}
+            etag_v = str(resp_hdrs.get("ETag") or resp_hdrs.get("Etag") or "")
+            lm_v = str(resp_hdrs.get("Last-Modified") or "")
+            meta_obj = {"etag": etag_v, "last_modified": lm_v, "sha256": sha_hex}
             meta_pf.write_text(json.dumps(meta_obj), encoding="utf-8")
             return {
                 "ok": True,
@@ -237,12 +272,27 @@ def get_epss_scores(
     except Exception:
         pass
     missing = [c.upper() for c in cve_ids if c.upper().startswith("CVE-") and c.upper() not in scores][:30]
-    px_ok, clean_px = _normalize_feed_proxies(proxies)
+    px_ok, px_u = _extract_feed_proxy_url(proxies)
     if allow_online and missing and px_ok:
         try:
-            r = requests.get(FIRST_EPSS_URL, params={"cve": ",".join(missing)}, timeout=3.5, proxies=clean_px)
-            if r.status_code == 200:
-                for row in (r.json().get("data") or []):
+            import urllib.parse as _up_ep
+            from core.native_bridge import fast_go_http_exchange
+
+            q_ep = _up_ep.urlencode({"cve": ",".join(missing)})
+            rep_ep = fast_go_http_exchange(
+                "GET",
+                f"{FIRST_EPSS_URL}?{q_ep}",
+                proxy_url=px_u,
+                verify_tls=True,
+                require_https=True,
+                follow_redirects=True,
+                strict_block_unscoped_loopback=True,
+                max_bytes=524288,
+                timeout_ms=3500,
+            )
+            if rep_ep.get("ok") and int(rep_ep.get("status_code") or 0) == 200:
+                ep_obj = json.loads(bytes(rep_ep.get("body_bytes") or b"").decode("utf-8", errors="ignore"))
+                for row in (ep_obj.get("data") or []):
                     cid = str(row.get("cve") or "").upper()
                     ep = float(row.get("epss") or 0.0)
                     if cid:

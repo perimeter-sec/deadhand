@@ -100,7 +100,7 @@ def _extract_sarif_code_flows(
     if "->" not in clean_blob:
         return []
 
-    default_is_src = bool(default_uri and not default_uri.startswith(("http://", "https://", "ssh://")) and _SRC_FILE_EXT_RE.search(default_uri))
+    default_is_src = bool(default_uri and not default_uri.startswith(("http://", "https://", "ssh://", "oci://")) and _SRC_FILE_EXT_RE.search(default_uri))
     candidate_clauses: list[str] = []
     for ln in clean_blob.splitlines():
         for clause in ln.split(" | "):
@@ -193,7 +193,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
         phys_loc: dict[str, Any] = {"artifactLocation": {"uri": asset}}
         parsed_uri = asset
         parsed_line = 0
-        if not asset.startswith(("http://", "https://", "ssh://")) and ":" in asset:
+        if not asset.startswith(("http://", "https://", "ssh://", "oci://")) and ":" in asset:
             u_part, ln_part = asset.rsplit(":", 1)
             is_src_file = bool(_SRC_FILE_EXT_RE.search(u_part))
             if u_part and ln_part.isdigit() and int(ln_part) >= 1 and is_src_file:
@@ -244,7 +244,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "tool": {
                 "driver": {
                     "name": "SPECTRE Hybrid Security Studio",
-                    "version": "12.0.0",
+                    "version": "12.1.0",
                     "informationUri": "https://github.com/AmaQi701/spectre-recon",
                     "rules": list(rules_map.values()),
                 }

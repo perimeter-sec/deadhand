@@ -32,6 +32,10 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
     while _ASSET_SUFFIX_CLEAN_RE.search(asset):
         asset = _ASSET_SUFFIX_CLEAN_RE.sub("", asset).strip()
 
+    if asset.startswith("oci://"):
+        raw_ar = (asset[6:].strip() or "image.tar").lstrip("-") or "image.tar"
+        return f"tar -tf -- {shlex.quote(raw_ar)} | head -n 40"
+
     if asset.startswith("ssh://"):
         p = urllib.parse.urlparse(asset)
         raw_h = (p.hostname or "target").lstrip("-") or "target"

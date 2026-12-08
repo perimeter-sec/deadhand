@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import concurrent.futures
 import hashlib
+import http.cookies
 import ipaddress
+import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import threading
 import time
@@ -66,6 +69,181 @@ def is_unsafe_redirect_target(url: str, scope: ScopeGuard | None = None, proxy_a
     return False
 
 
+def execute_via_go_http_exchange(
+    session: Any,
+    method: str,
+    url: str,
+    hop_kw: dict[str, Any],
+    max_bytes: int,
+    scope: ScopeGuard | None = None,
+    strict_block_unscoped_loopback: bool = False,
+    strip_auth: bool = False,
+) -> requests.Response:
+    """Executes a single HTTP hop via Go `-engine-daemon` (`-http-exchange`) and returns a `requests.Response`."""
+    from core.native_bridge import fast_go_http_exchange
+
+    target_u = str(url or "").strip()
+    params = hop_kw.get("params")
+    if params:
+        q_s = urllib.parse.urlencode(params, doseq=True) if isinstance(params, (dict, list, tuple)) else str(params)
+        if q_s:
+            target_u = f"{target_u}{'&' if '?' in target_u else '?'}{q_s}"
+
+    merged_hdrs: dict[str, str] = {}
+    if session is not None:
+        for hk, hv in (getattr(session, "headers", None) or {}).items():
+            if hk and hv is not None:
+                merged_hdrs[str(hk)] = str(hv)
+    call_hdrs = hop_kw.get("headers")
+    removed_ci: set[str] = set()
+    if isinstance(call_hdrs, dict):
+        for hk, hv in call_hdrs.items():
+            if not hk:
+                continue
+            if hv is None:
+                removed_ci.add(str(hk).lower())
+            else:
+                merged_hdrs[str(hk)] = str(hv)
+    if strip_auth:
+        removed_ci.update(_SENSITIVE_AUTH_HEADERS)
+        removed_ci.add("cookie")
+    if removed_ci:
+        merged_hdrs = {k: v for k, v in merged_hdrs.items() if k.lower() not in removed_ci}
+
+    has_cookie_hdr = any(k.lower() == "cookie" for k in merged_hdrs)
+    if not has_cookie_hdr and not strip_auth and "cookie" not in removed_ci:
+        ck_pairs: list[str] = []
+        if session is not None and getattr(session, "cookies", None):
+            for c_obj in session.cookies:
+                if getattr(c_obj, "name", None):
+                    ck_pairs.append(f"{c_obj.name}={c_obj.value}")
+        call_ck = hop_kw.get("cookies")
+        if isinstance(call_ck, dict):
+            for ck_k, ck_v in call_ck.items():
+                if ck_k and ck_v is not None:
+                    ck_pairs.append(f"{ck_k}={ck_v}")
+        if ck_pairs:
+            merged_hdrs["Cookie"] = "; ".join(ck_pairs[:32])
+
+    body_b: bytes | None = None
+    if hop_kw.get("json") is not None:
+        body_b = json.dumps(hop_kw["json"], ensure_ascii=False).encode("utf-8")
+        if not any(k.lower() == "content-type" for k in merged_hdrs):
+            merged_hdrs["Content-Type"] = "application/json"
+    elif hop_kw.get("data") is not None:
+        raw_d = hop_kw["data"]
+        if isinstance(raw_d, (bytes, bytearray, memoryview)):
+            body_b = bytes(raw_d)
+        elif isinstance(raw_d, str):
+            body_b = raw_d.encode("utf-8", errors="ignore")
+        elif isinstance(raw_d, (dict, list, tuple)):
+            body_b = urllib.parse.urlencode(raw_d, doseq=True).encode("utf-8")
+            if not any(k.lower() == "content-type" for k in merged_hdrs):
+                merged_hdrs["Content-Type"] = "application/x-www-form-urlencoded"
+
+    px_map = hop_kw.get("proxies")
+    if px_map is None and session is not None:
+        px_map = getattr(session, "proxies", None)
+    px_u = ""
+    if isinstance(px_map, dict) and px_map:
+        sch_l = (urllib.parse.urlparse(target_u).scheme or "http").lower()
+        px_u = str(px_map.get(sch_l) or px_map.get("https") or px_map.get("http") or px_map.get("all") or "").strip()
+
+    vhost_map: dict[str, str] = {}
+    ra_mod = sys.modules.get("agents.recon_agent")
+    if ra_mod is not None:
+        lock_v = getattr(ra_mod, "_VHOST_MAP_LOCK", None)
+        if lock_v is not None:
+            with lock_v:
+                vhost_map.update(getattr(ra_mod, "_VIRTUAL_HOST_IP_MAP", {}) or {})
+                act_cv = getattr(ra_mod, "_ACTIVE_VHOST_SCOPE", None)
+                sc_maps = getattr(ra_mod, "_SCOPED_VHOST_MAPS", {}) or {}
+                if act_cv is not None:
+                    cur_m = sc_maps.get(act_cv.get())
+                    if isinstance(cur_m, dict):
+                        vhost_map.update(cur_m)
+
+    in_hosts: list[str] = []
+    out_hosts: list[str] = []
+    out_paths: list[str] = []
+    if scope is not None:
+        for raw_in in getattr(scope, "in_scope", []) or []:
+            s_in = str(raw_in or "").strip()
+            if s_in and not s_in.startswith("/"):
+                if s_in.startswith("*."):
+                    s_in = s_in[2:]
+                info = ScopeGuard.classify_target(s_in)
+                tok = str(info.get("cidr") if info.get("kind") == "cidr" else (info.get("host") or s_in)).lower().strip("[]")
+                if tok:
+                    in_hosts.append(tok)
+        for raw_out in getattr(scope, "out_of_scope", []) or []:
+            s_out = str(raw_out or "").strip()
+            if not s_out:
+                continue
+            if s_out.startswith("/"):
+                out_paths.append(s_out)
+            else:
+                if s_out.startswith("*."):
+                    s_out = s_out[2:]
+                info = ScopeGuard.classify_target(s_out)
+                tok = str(info.get("cidr") if info.get("kind") == "cidr" else (info.get("host") or s_out)).lower().strip("[]")
+                if tok:
+                    out_hosts.append(tok)
+
+    raw_to = hop_kw.get("timeout", 4.5)
+    if isinstance(raw_to, (tuple, list)) and raw_to:
+        to_s = max(float(x or 1.0) for x in raw_to)
+    else:
+        to_s = float(raw_to or 4.5)
+    timeout_ms = max(350, min(30000, int(to_s * 1000)))
+
+    rep = fast_go_http_exchange(
+        method=method,
+        url=target_u,
+        headers=merged_hdrs,
+        body_bytes=body_b,
+        proxy_url=px_u,
+        vhost_ip_map=vhost_map,
+        in_scope_hosts=in_hosts[:120],
+        out_of_scope=out_hosts[:120],
+        out_of_scope_paths=out_paths[:60],
+        verify_tls=bool(hop_kw.get("verify", False)),
+        follow_redirects=False,
+        strict_block_unscoped_loopback=strict_block_unscoped_loopback,
+        max_bytes=max_bytes,
+        timeout_ms=timeout_ms,
+    )
+    if not rep.get("ok"):
+        ek = str(rep.get("error_kind") or "")
+        err_msg = str(rep.get("error") or f"Go HTTP exchange failed for {target_u}")
+        if ek == "invalid_url":
+            raise requests.exceptions.InvalidURL(err_msg)
+        if ek == "timeout":
+            raise requests.exceptions.ReadTimeout(err_msg)
+        raise requests.exceptions.ConnectionError(err_msg)
+
+    resp = requests.Response()
+    resp.status_code = int(rep.get("status_code") or 0)
+    resp.reason = str(rep.get("reason") or "")
+    resp.url = str(rep.get("final_url") or target_u)
+    resp._content = bytes(rep.get("body_bytes") or b"")[:max_bytes]
+    resp.encoding = "utf-8"
+    for hk, hv in (rep.get("headers") or {}).items():
+        if hk:
+            resp.headers[str(hk)] = str(hv)
+    for raw_sc in (rep.get("set_cookies") or []):
+        sc_jar = http.cookies.SimpleCookie()
+        try:
+            sc_jar.load(str(raw_sc))
+            for morsel in sc_jar.values():
+                resp.cookies.set(morsel.key, morsel.value)
+                if session is not None and not strip_auth and getattr(session, "cookies", None) is not None:
+                    session.cookies.set(morsel.key, morsel.value)
+        except Exception:
+            pass
+    return resp
+
+
 def get_project_js_cache_dir(project_id: int) -> Path:
     uid = os.geteuid() if hasattr(os, "geteuid") else 0
     cdir = Path(tempfile.gettempdir()) / f"spectre_js_cache_{uid}_{int(project_id)}"
@@ -99,7 +277,18 @@ def fetch_cached_text(
         except Exception:
             pass
     try:
-        resp = session.get(url, timeout=timeout, verify=False, allow_redirects=False)
+        from core.native_bridge import get_go_indexer_bin, is_native_eligible_session
+
+        if is_native_eligible_session(session) and get_go_indexer_bin() is not None:
+            resp = execute_via_go_http_exchange(
+                session,
+                "GET",
+                url,
+                {"timeout": timeout, "verify": False},
+                max_bytes=min(max_chars * 2, 1800000),
+            )
+        else:
+            resp = session.get(url, timeout=timeout, verify=False, allow_redirects=False)
         if getattr(resp, "status_code", 0) != 200:
             return ""
         txt = (resp.text or "")[:max_chars]
@@ -241,10 +430,25 @@ class RateLimitedHttpEngine:
                 hop_kw["stream"] = True
             t_req0 = time.monotonic()
             try:
-                resp = self.session.request(cur_method, cur_url, **hop_kw)
-                req_rtt = max(0.001, time.monotonic() - t_req0)
-                is_redir = resp.status_code in (301, 302, 303, 307, 308) and bool(resp.headers.get("Location"))
-                if not caller_stream:
+                from core.native_bridge import get_go_indexer_bin, is_native_eligible_session
+
+                use_go_tx = (not caller_stream) and is_native_eligible_session(self.session) and (get_go_indexer_bin() is not None)
+                if use_go_tx:
+                    resp = execute_via_go_http_exchange(
+                        self.session,
+                        cur_method,
+                        cur_url,
+                        hop_kw,
+                        max_bytes=max_bytes,
+                        scope=self.scope,
+                    )
+                    req_rtt = max(0.001, time.monotonic() - t_req0)
+                    is_redir = resp.status_code in (301, 302, 303, 307, 308) and bool(resp.headers.get("Location"))
+                else:
+                    resp = self.session.request(cur_method, cur_url, **hop_kw)
+                    req_rtt = max(0.001, time.monotonic() - t_req0)
+                    is_redir = resp.status_code in (301, 302, 303, 307, 308) and bool(resp.headers.get("Location"))
+                if not caller_stream and not use_go_tx:
                     if resp.status_code in (204, 301, 302, 303, 304, 307, 308):
                         resp.close()
                         resp._content = b""

@@ -1,5 +1,5 @@
 """
-SPECTRE v12.0.0 Offline Threat Intelligence, SecLists & Clean-Room NVT Pack Engine
+SPECTRE v12.1.0 Offline Threat Intelligence, SecLists & Clean-Room NVT Pack Engine
 =================================================================================
 Compiles and queries a 100% copyright-clean offline intelligence pack (`intel/`):
   1. `intel/spectre_intel.db` (SQLite WAL B-Tree: KEV/CVE, IEEE OUI, Mozilla PSL, IANA Ports, Favicon MMH3, Tech Fingerprints)
@@ -8,6 +8,7 @@ Compiles and queries a 100% copyright-clean offline intelligence pack (`intel/`)
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import hashlib
 import json
@@ -68,6 +69,44 @@ _MEM_PSL_SET: set[str] | None = None
 _MEM_PSL_RULES: tuple[set[str], set[str], set[str]] | None = None
 _MEM_FAVICON_MAP: dict[int, str] | None = None
 _MEM_TECH_SIGS: list[tuple[str, str, str, re.Pattern[str], str]] | None = None
+_VERIFIED_NVT_PACK_SIG: tuple[str, int, int] | None = None
+_INTEL_DB_GEN: int = 0
+_RO_INTEL_TLS = threading.local()
+
+
+@contextlib.contextmanager
+def _ro_intel_db_conn(target_db: Path):
+    """Yields a read-only SQLite connection, pooling per-thread connections strictly for canonical INTEL_DB_PATH."""
+    db_pf = Path(target_db)
+    is_canonical = False
+    try:
+        is_canonical = db_pf.resolve() == INTEL_DB_PATH.resolve()
+    except OSError:
+        is_canonical = False
+    if not is_canonical:
+        conn = sqlite3.connect(f"file:{db_pf}?mode=ro", uri=True)
+        try:
+            conn.execute("PRAGMA cache_size = -4096")
+            conn.execute("PRAGMA temp_store = MEMORY")
+            yield conn
+        finally:
+            conn.close()
+        return
+    st = db_pf.stat()
+    sig = (str(db_pf), st.st_mtime_ns, st.st_size, _INTEL_DB_GEN)
+    cached = getattr(_RO_INTEL_TLS, "entry", None)
+    if cached is not None and cached[0] == sig:
+        yield cached[1]
+        return
+    if cached is not None:
+        with contextlib.suppress(Exception):
+            cached[1].close()
+        _RO_INTEL_TLS.entry = None
+    conn = sqlite3.connect(f"file:{db_pf}?mode=ro", uri=True)
+    conn.execute("PRAGMA cache_size = -4096")
+    conn.execute("PRAGMA temp_store = MEMORY")
+    _RO_INTEL_TLS.entry = (sig, conn)
+    yield conn
 
 _INTEL_SIG_RAW = json.loads((ROOT_DIR / "config" / "intel_signatures.json").read_text(encoding="utf-8"))
 EXTENDED_FAVICON_MMH3: dict[int, str] = {int(k): str(v) for k, v in _INTEL_SIG_RAW["favicon_mmh3"].items()}
@@ -1187,19 +1226,27 @@ def build_offline_intel_pack(
         finally:
             conn.close()
 
-        global _MEM_PSL_SET, _MEM_FAVICON_MAP, _MEM_TECH_SIGS
+        global _MEM_PSL_SET, _MEM_FAVICON_MAP, _MEM_TECH_SIGS, _INTEL_DB_GEN, _VERIFIED_NVT_PACK_SIG
         _MEM_PSL_SET = None
         _MEM_FAVICON_MAP = None
         _MEM_TECH_SIGS = None
+        _VERIFIED_NVT_PACK_SIG = None
+        _INTEL_DB_GEN += 1
     return get_offline_intel_status(target_db, target_wl, target_nvt)
 
 def _refresh_kev_nvt_pack_v2_if_stale() -> None:
+    global _VERIFIED_NVT_PACK_SIG
     if not INTEL_NVT_PACK_PATH.is_file():
         return
     try:
-        if INTEL_NVT_PACK_PATH.stat().st_size >= 100000:
+        st_nvt = INTEL_NVT_PACK_PATH.stat()
+        cur_sig = (str(INTEL_NVT_PACK_PATH), st_nvt.st_mtime_ns, st_nvt.st_size)
+        if _VERIFIED_NVT_PACK_SIG == cur_sig:
+            return
+        if st_nvt.st_size >= 100000:
             raw_s = INTEL_NVT_PACK_PATH.read_text(encoding="utf-8", errors="ignore")
             if '"pack_schema": 3' in raw_s[:256] and '"nvt_engine_v": 3' in raw_s[:256] and "cve/detected=" not in raw_s:
+                _VERIFIED_NVT_PACK_SIG = cur_sig
                 return
     except Exception:
         return
@@ -1210,6 +1257,9 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
             json.dumps({"pack_schema": 3, "nvt_engine_v": 3, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
+        with contextlib.suppress(OSError):
+            st2 = INTEL_NVT_PACK_PATH.stat()
+            _VERIFIED_NVT_PACK_SIG = (str(INTEL_NVT_PACK_PATH), st2.st_mtime_ns, st2.st_size)
         if INTEL_DB_PATH.is_file():
             conn = sqlite3.connect(str(INTEL_DB_PATH))
             try:
@@ -1440,10 +1490,7 @@ def lookup_cve_offline(cve_id: str, db_path: Path | None = None) -> dict[str, An
         return None
     target_db = db_path or ensure_offline_intel_pack()
     if target_db and Path(target_db).is_file():
-        conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
-        try:
-            conn.execute("PRAGMA cache_size = -4096")
-            conn.execute("PRAGMA temp_store = MEMORY")
+        with _ro_intel_db_conn(Path(target_db)) as conn:
             row = conn.execute(
                 "SELECT cve_id, vendor, product, cpe23, cvss, severity, cwe, is_kev, ransomware_use, epss, summary, remediation, spdx_license "
                 "FROM cve_advisories WHERE cve_id = ? ORDER BY is_kev DESC, cvss DESC LIMIT 1",
@@ -1456,8 +1503,6 @@ def lookup_cve_offline(cve_id: str, db_path: Path | None = None) -> dict[str, An
                     "ransomware_use": row[8], "epss": float(row[9]), "summary": row[10],
                     "remediation": row[11], "spdx_license": row[12],
                 }
-        finally:
-            conn.close()
     if db_path is None:
         from core.native_bridge import fast_rust_lookup_cve
         return fast_rust_lookup_cve(cid)
@@ -1477,10 +1522,7 @@ def query_offline_sca_advisories(
     from core.advisory_kb import parse_semver, version_in_range
 
     hits: dict[tuple[str, str, str], dict[str, Any]] = {}
-    conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
-    try:
-        conn.execute("PRAGMA cache_size = -4096")
-        conn.execute("PRAGMA temp_store = MEMORY")
+    with _ro_intel_db_conn(Path(target_db)) as conn:
         sql = (
             "SELECT cve_id, min_ver, max_ver, cvss, severity, is_kev FROM cve_advisories "
             "WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE AND max_ver != '*' LIMIT 80"
@@ -1522,8 +1564,6 @@ def query_offline_sca_advisories(
                     "eco": eco, "pkg": pkg, "ver": ver, "cves": matched_cves[:5],
                     "sev": top_sev, "cvss": top_cvss if top_cvss > 0.0 else 7.5, "kev": any_kev,
                 }
-    finally:
-        conn.close()
     return hits
 
 
@@ -1608,10 +1648,7 @@ def query_offline_cpe_advisories(
         "FROM cve_advisories WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE AND max_ver != '*' "
         "ORDER BY is_kev DESC, cvss DESC LIMIT 120"
     )
-    conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
-    try:
-        conn.execute("PRAGMA cache_size = -4096")
-        conn.execute("PRAGMA temp_store = MEMORY")
+    with _ro_intel_db_conn(Path(target_db)) as conn:
         raw_rows: list[tuple[Any, ...]] = []
         cpe_templates: list[str] = []
         for cv, cs in ((vend_raw, p_raw), (cpe_vend, cpe_slug)):
@@ -1677,8 +1714,6 @@ def query_offline_cpe_advisories(
             reverse=True,
         )
         return ranked[: max(1, int(max_results))]
-    finally:
-        conn.close()
 
 
 def query_offline_distro_advisories(
@@ -1795,8 +1830,7 @@ def lookup_mac_vendor_offline(mac_addr: str, db_path: Path | None = None) -> dic
     if len(hex_str) < 6:
         return None
     target_db = db_path or ensure_offline_intel_pack()
-    conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
-    try:
+    with _ro_intel_db_conn(Path(target_db)) as conn:
         for p_len in (9, 7, 6):
             if len(hex_str) >= p_len:
                 pfx = hex_str[:p_len]
@@ -1813,8 +1847,6 @@ def lookup_mac_vendor_offline(mac_addr: str, db_path: Path | None = None) -> dic
                     "country_code": str(go_hit.get("country") or ""),
                 }
         return None
-    finally:
-        conn.close()
 
 def lookup_favicon_mmh3_offline(mmh3_hash: int) -> str:
     from core.native_bridge import fast_cpp_lookup_favicon_mmh3
@@ -2064,9 +2096,10 @@ def apply_verified_intel_delta(
             return {"ok": False, "applied": 0, "reason": f"sqlite_error:{exc}"}
         finally:
             conn.close()
-        global _MEM_FAVICON_MAP, _MEM_TECH_SIGS
+        global _MEM_FAVICON_MAP, _MEM_TECH_SIGS, _INTEL_DB_GEN
         _MEM_FAVICON_MAP = None
         _MEM_TECH_SIGS = None
+        _INTEL_DB_GEN += 1
     return {
         "ok": True,
         "applied": total_applied,

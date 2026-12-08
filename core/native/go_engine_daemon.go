@@ -1023,6 +1023,30 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 		srv.enrichStateFromHttpProbeBatchGo(rep)
 		return marshalRpcSuccessGo(req.ID, rep), false
 
+	case "http_exchange":
+		rep, err := RunHttpExchangeFromBytesGo(payload)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		if rep != nil && rep.Host != "" && rep.RttMs > 0 {
+			srv.State.Congestion.RecordRtt(rep.Host, rep.RttMs, rep.StatusCode)
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "catalog_web_routes":
+		rep, err := CatalogWebRoutesFromBytesGo(payload)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "inspect_oci_archive":
+		rep, err := InspectOciArchiveFromJsonBytesGo(payload)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
 	case "fetch_js_batch":
 		var r ReconJsFetchBatchReqGo
 		if err := json.Unmarshal(payload, &r); err != nil {

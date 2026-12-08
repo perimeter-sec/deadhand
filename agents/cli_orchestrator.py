@@ -1329,7 +1329,7 @@ def _calibrate_origin_soft200(agent, base_url: str, proxy_u: str) -> tuple[str, 
     from core.native_bridge import fast_dual_baseline_threshold
 
     clean_base = base_url.rstrip("/")
-    req_fn = getattr(agent, "_raw_session_get", None) or agent.session.get
+    req_fn = agent.session.get
     cal_hdrs = {"Accept-Encoding": "identity"}
     try:
         r1 = req_fn(f"{clean_base}/spectre-cal-alpha-918", headers=cal_hdrs, timeout=3.5, verify=False, allow_redirects=False)
@@ -1385,7 +1385,8 @@ def _is_bogus_html_or_spa_hit(
     p_low = urllib.parse.urlsplit(str(hit_url or "").strip()).path.lower()
     ct_low = str(content_type or "").lower()
     is_soft = cal_state[0] == "soft200"
-    if is_soft and words >= 0 and base_words > 0 and abs(int(words) - int(base_words)) <= max(25, int(base_words * 0.15)):
+    is_html_ct = (not ct_low) or ("text/html" in ct_low) or ("application/xhtml" in ct_low)
+    if is_soft and is_html_ct and words >= 0 and base_words > 0 and abs(int(words) - int(base_words)) <= max(25, int(base_words * 0.15)):
         return True
     is_non_html_artifact = p_low.endswith(_NON_HTML_SENSITIVE_SUFFIXES) or p_low.endswith(
         (".bak", ".sql", ".zip", ".tar.gz", ".kdbx", ".yml", ".yaml", ".json", ".lock", ".toml")
@@ -1589,6 +1590,7 @@ def run_deep_web_and_fuzz_tools(
 
     from agents import recon_stage36_native
     from core.native_bridge import (
+        fast_go_catalog_web_routes,
         fast_go_crawl_bfs,
         fast_go_probe_http_batch,
         fast_rust_extract_html_surface,
@@ -1729,35 +1731,20 @@ def run_deep_web_and_fuzz_tools(
     def _verify_route_wordlist_batch(wl_path: str, max_items: int, exts_csv: str, recurse: bool, tag_prefix: str) -> int:
         if (is_unresolvable_vhost and not vh_ip_w) or get_go_indexer_bin() is None or not os.path.isfile(wl_path):
             return 0
-        raw_words = [w.strip().lstrip("/") for w in Path(wl_path).read_text(encoding="utf-8", errors="ignore").splitlines() if w.strip() and not w.startswith("#")]
-        cands_w: list[str] = []
-        seen_cw: set[str] = set()
-        ext_tokens = [e.strip() for e in (exts_csv or "").split(",") if e.strip()]
-        for w in raw_words[:max_items]:
-            if w not in seen_cw:
-                seen_cw.add(w)
-                cands_w.append(w)
-            if ext_tokens and "." not in w and len(cands_w) < max_items + 16:
-                for ex_t in ext_tokens[:2]:
-                    we = f"{w}{ex_t}"
-                    if we not in seen_cw:
-                        seen_cw.add(we)
-                        cands_w.append(we)
-        base_clean = url.rstrip("/")
-        host_specs = [
-            {
-                "domain": f"{hn_b}#{idx_w}",
-                "is_hv": True,
-                "candidates": [{"scheme": sch_b, "url": f"{base_clean}/{w_it}", "port": pt_b, "known_live": True}],
-            }
-            for idx_w, w_it in enumerate(cands_w[:max_items + 16])
+        raw_words = [
+            w.strip().lstrip("/")
+            for w in Path(wl_path).read_text(encoding="utf-8", errors="ignore").splitlines()
+            if w.strip() and not w.startswith("#")
         ]
-        if not host_specs:
+        if not raw_words:
             return 0
-        rep_b = fast_go_probe_http_batch(
+        ext_tokens = [e.strip() for e in (exts_csv or "").split(",") if e.strip()]
+        rep_cat = fast_go_catalog_web_routes(
             {
-                "hosts": host_specs,
-                "primary_host": hn_b,
+                "base_url": url.rstrip("/"),
+                "candidates": raw_words[:max_items],
+                "extensions": ext_tokens[:2],
+                "recurse": bool(recurse),
                 "in_scope_hosts": in_hosts_w,
                 "out_of_scope": out_hosts_w,
                 "vhost_ip_map": vhost_map_w,
@@ -1766,20 +1753,17 @@ def run_deep_web_and_fuzz_tools(
                 "concurrency": 12,
                 "timeout_ms": 2800,
             },
-            timeout_s=18.0,
+            timeout_s=22.0,
         )
         hits_n = 0
-        sub_dirs: list[str] = []
-        for svc_it in rep_b.get("services") or []:
-            if not isinstance(svc_it, dict) or not svc_it.get("url"):
+        for rt_it in rep_cat.get("routes") or []:
+            if not isinstance(rt_it, dict) or not rt_it.get("url"):
                 continue
-            f_url = str(svc_it["url"])
-            f_stat = int(svc_it.get("status_code") or 0)
-            f_len = int(svc_it.get("content_length") if svc_it.get("content_length") is not None else -1)
-            hdr_m = svc_it.get("headers") or {}
-            f_ct = str(hdr_m.get("Content-Type") or hdr_m.get("content-type") or "")
-            f_body = str(svc_it.get("body") or "")
-            f_words = len(f_body.split()) if f_body else -1
+            f_url = str(rt_it["url"])
+            f_stat = int(rt_it.get("status_code") or 0)
+            f_len = int(rt_it.get("content_length") if rt_it.get("content_length") is not None else -1)
+            f_ct = str(rt_it.get("content_type") or "")
+            f_words = int(rt_it.get("words") if rt_it.get("words") is not None else -1)
             if (
                 f_stat in (200, 204, 301, 302, 307, 401, 403, 405)
                 and not _is_soft200_hit(cal_state, f_stat, f_len)
@@ -1787,40 +1771,6 @@ def run_deep_web_and_fuzz_tools(
             ):
                 if agent._record_discovered_url(project_id, f_url, url, scope, f"{tag_prefix}_{f_stat}", status_code=f_stat):
                     hits_n += 1
-                    p_seg = urllib.parse.urlsplit(f_url).path.strip("/")
-                    if recurse and p_seg and "." not in p_seg and len(sub_dirs) < 2:
-                        sub_dirs.append(p_seg)
-        if recurse and sub_dirs:
-            rec_specs = [
-                {
-                    "domain": f"{hn_b}#r{ir}",
-                    "is_hv": True,
-                    "candidates": [{"scheme": sch_b, "url": f"{base_clean}/{sd}/{sub_w}", "port": pt_b, "known_live": True}],
-                }
-                for ir, (sd, sub_w) in enumerate((d, sw) for d in sub_dirs for sw in ("config", "status", "health", "v1"))
-            ]
-            rep_r = fast_go_probe_http_batch(
-                {
-                    "hosts": rec_specs,
-                    "primary_host": hn_b,
-                    "in_scope_hosts": in_hosts_w,
-                    "out_of_scope": out_hosts_w,
-                    "vhost_ip_map": vhost_map_w,
-                    "proxy_url": proxy_u,
-                    "custom_headers": auth_hdrs_w,
-                    "concurrency": 8,
-                    "timeout_ms": 2500,
-                },
-                timeout_s=10.0,
-            )
-            for rs_it in rep_r.get("services") or []:
-                if isinstance(rs_it, dict) and rs_it.get("url"):
-                    rst = int(rs_it.get("status_code") or 0)
-                    rln = int(rs_it.get("content_length") or -1)
-                    rct = str((rs_it.get("headers") or {}).get("Content-Type") or "")
-                    if rst in (200, 204, 401, 403) and not _is_soft200_hit(cal_state, rst, rln) and not _is_bogus_html_or_spa_hit(str(rs_it["url"]), rst, rct, -1, cal_state, base_words_cal, tech_exts):
-                        if agent._record_discovered_url(project_id, str(rs_it["url"]), url, scope, f"{tag_prefix}_{rst}", status_code=rst):
-                            hits_n += 1
         return hits_n
 
     def _discover_ffuf_paths():
@@ -1874,14 +1824,23 @@ def run_deep_web_and_fuzz_tools(
                 cands_arj.append(eu)
             if len(cands_arj) >= arj_cap:
                 break
-        param_seeds = ["debug", "id", "user_id", "tenant_id", "org_id", "role", "redirect", "q", "filter"]
+        param_seeds = [
+            "debug", "id", "user_id", "tenant_id", "org_id", "account_id", "role", "admin",
+            "redirect", "redirect_uri", "next", "url", "callback", "q", "filter", "include",
+            "fields", "expand", "sort", "page", "limit", "format", "view", "token",
+        ]
+        from core.threat_intel_pack import get_offline_wordlist
+
+        for off_p in get_offline_wordlist("api_params", 24):
+            p_cl = str(off_p or "").strip()
+            if p_cl and p_cl.isidentifier() and p_cl not in param_seeds:
+                param_seeds.append(p_cl)
         custom_p_pf = rt_cli / "workspaces" / f"project_{project_id}_custom_params.txt"
         if custom_p_pf.is_file() and custom_p_pf.stat().st_size > 0:
             for cp_ln in custom_p_pf.read_text(encoding="utf-8", errors="ignore").splitlines()[:16]:
                 cp_clean = cp_ln.strip()
                 if cp_clean and cp_clean.isidentifier() and cp_clean not in param_seeds:
-                    param_seeds.append(cp_clean)
-        from core.http_engine import RateLimitedHttpEngine
+                    param_seeds.insert(0, cp_clean)
         json_runs = 0
         ran_specs: list[str] = []
         for a_target in cands_arj[:arj_cap]:
@@ -1894,49 +1853,23 @@ def run_deep_web_and_fuzz_tools(
             for m_arj in modes_arj:
                 ran_specs.append(f"{m_arj}:{base_a}")
                 found_p: list[str] = []
-                if m_arj == "GET" and get_go_indexer_bin() is not None:
-                    q_urls = [f"{base_a}?_sp_cal_a=1", f"{base_a}?_sp_cal_b=2"] + [f"{base_a}?{pk}=sp7val" for pk in param_seeds[:10]]
-                    q_specs = [
-                        {"domain": f"{hn_b}#p{qi}", "is_hv": True, "candidates": [{"scheme": sch_b, "url": qu, "port": pt_b, "known_live": True}]}
-                        for qi, qu in enumerate(q_urls)
-                    ]
-                    rep_q = fast_go_probe_http_batch(
+                if get_go_indexer_bin() is not None:
+                    p_lim = 36 if is_deep_prof else 24
+                    rep_prm = fast_go_catalog_web_routes(
                         {
-                            "hosts": q_specs, "primary_host": hn_b, "in_scope_hosts": in_hosts_w,
-                            "out_of_scope": out_hosts_w, "vhost_ip_map": vhost_map_w, "proxy_url": proxy_u,
-                            "custom_headers": auth_hdrs_w, "concurrency": 8, "timeout_ms": 2600,
+                            "base_url": base_a,
+                            "param_mode": m_arj,
+                            "param_names": param_seeds[:p_lim],
+                            "in_scope_hosts": in_hosts_w,
+                            "out_of_scope": out_hosts_w,
+                            "vhost_ip_map": vhost_map_w,
+                            "proxy_url": proxy_u,
+                            "custom_headers": auth_hdrs_w,
+                            "timeout_ms": 2600,
                         },
-                        timeout_s=12.0,
+                        timeout_s=14.0,
                     )
-                    by_u = {str(s.get("url") or ""): s for s in (rep_q.get("services") or []) if isinstance(s, dict)}
-                    b1 = by_u.get(q_urls[0]) or {}
-                    b2 = by_u.get(q_urls[1]) or {}
-                    st0 = int(b1.get("status_code") or 0)
-                    l1, l2 = int(b1.get("content_length") or 0), int(b2.get("content_length") or 0)
-                    tol_p = max(96, abs(l1 - l2) * 4, int(((l1 + l2) // 2) * 0.12))
-                    if st0 > 0:
-                        for pk in param_seeds[:10]:
-                            sv_p = by_u.get(f"{base_a}?{pk}=sp7val") or {}
-                            stp = int(sv_p.get("status_code") or 0)
-                            lnp = int(sv_p.get("content_length") or 0)
-                            if stp > 0 and ((stp != st0 and stp not in (429, 502, 503)) or abs(lnp - l1) > tol_p):
-                                found_p.append(pk)
-                elif m_arj == "JSON":
-                    eng_j = RateLimitedHttpEngine(session=agent.session, scope=scope, max_response_bytes=65536)
-                    try:
-                        rj1 = eng_j.request("POST", base_a, data=b'{"_sp_a":"1"}', headers={"Content-Type": "application/json"}, timeout=(2.0, 2.8), allow_redirects=False)
-                        rj2 = eng_j.request("POST", base_a, data=b'{"_sp_b":"2"}', headers={"Content-Type": "application/json"}, timeout=(2.0, 2.8), allow_redirects=False)
-                        stj0 = int(rj1.status_code or 0)
-                        lj1, lj2 = len(rj1.content or b""), len(rj2.content or b"")
-                        tol_j = max(64, abs(lj1 - lj2) * 4, int(((lj1 + lj2) // 2) * 0.12))
-                        for jk in ("tenant_id", "org_id", "user_id", "role", "debug", "account_id"):
-                            rjk = eng_j.request("POST", base_a, data=json.dumps({jk: "sp7val"}).encode("utf-8"), headers={"Content-Type": "application/json"}, timeout=(2.0, 2.8), allow_redirects=False)
-                            st_k = int(rjk.status_code or 0)
-                            ln_k = len(rjk.content or b"")
-                            if st_k > 0 and ((st_k != stj0 and st_k not in (429, 502, 503)) or abs(ln_k - lj1) > tol_j):
-                                found_p.append(jk)
-                    except Exception:
-                        pass
+                    found_p = [str(x) for x in (rep_prm.get("accepted_params") or []) if x]
                 if found_p:
                     agent._record_discovered_url(project_id, base_a, url, scope, f"arjun_{m_arj.lower()}", extra_params=found_p)
         agent.db.log_task(project_id, "SPECTRE-Recon", "arjun", "COMPLETED", f"builtin:arjun_native {' '.join(ran_specs[:6])}", f"Probed {len(cands_arj[:arj_cap])} endpoints (JSON runs={json_runs})")

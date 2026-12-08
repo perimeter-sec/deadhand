@@ -543,10 +543,30 @@ fn verify_cross_file_interproc_sast_graph() -> bool {
     );
     let tp_out = analyze_cross_file_sast_json(tp_payload);
     let fp_out = analyze_cross_file_sast_json(fp_payload);
+    let ssti_redir_tp = concat!(
+        "[{\"path\":\"routes/auth.js\",\"content\":",
+        "\"import { renderBio, jumpNext } from '../services/view.js';\\n",
+        "app.get('/login', (req, res) => { renderBio(req.query.tpl); jumpNext(res, req.query.next); });\\n\"},",
+        "{\"path\":\"services/view.js\",\"content\":",
+        "\"export function renderBio(tpl) { return ejs.render(tpl); }\\n",
+        "export function jumpNext(res, target) { return res.redirect(target); }\\n\"}]",
+    );
+    let redir_safe_fp = concat!(
+        "[{\"path\":\"controllers/nav_ctrl.py\",\"content\":",
+        "\"from services.nav_svc import go_tab\\n@app.get('/nav')\\n",
+        "def nav(request):\\n    return go_tab(request.args.get('tab'))\\n\"},",
+        "{\"path\":\"services/nav_svc.py\",\"content\":",
+        "\"def go_tab(tab):\\n    return redirect(f'/dashboard/{tab}')\\n\"}]",
+    );
+    let tp2_out = analyze_cross_file_sast_json(ssti_redir_tp);
+    let fp2_out = analyze_cross_file_sast_json(redir_safe_fp);
     tp_out.contains("\"cwe\":\"CWE-89\"")
         && tp_out.contains("\"hop_count\":2")
         && tp_out.contains("controllers/order_ctrl.py:5 -> services/order_svc.py:3 -> repos/order_repo.py:2")
         && fp_out == "[]"
+        && tp2_out.contains("\"cwe\":\"CWE-1336\"")
+        && tp2_out.contains("\"cwe\":\"CWE-601\"")
+        && fp2_out == "[]"
 }
 
 fn verify_supply_chain_vex_and_tokens() -> bool {

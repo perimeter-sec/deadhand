@@ -280,6 +280,16 @@ fn sink_meta_for_cwe(cwe: &str) -> SinkMeta {
             rule_id: "CWE-1336_CROSS_FILE_SSTI",
             remediation: "Foydalanuvchi kiritmasini shablon manbasi (`render_template_string`) sifatida emas, statik shablon kontekst o'zgaruvchisi sifatida uzating.",
         },
+        "CWE-601" => SinkMeta {
+            cwe: "CWE-601",
+            title: "Cross-File Inter-Procedural Unvalidated Redirect (Taint Graph)",
+            severity: "Medium",
+            cvss: 6.1,
+            vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+            owasp: "A01:2021 - Broken Access Control",
+            rule_id: "CWE-601_CROSS_FILE_OPEN_REDIRECT",
+            remediation: "Yo'naltirish manzillarini qat'iy nisbiy yo'l (`/path`) yoki tasdiqlangan oq ro'yxat (`url_has_allowed_host_and_scheme`) bilan tekshiring.",
+        },
         _ => SinkMeta {
             cwe: "CWE-79",
             title: "Cross-File Inter-Procedural DOM / Reflected XSS Sink (Taint Graph)",
@@ -2216,7 +2226,11 @@ fn is_builtin_sanitizer_call(recv: Option<&str>, name: &str) -> bool {
             | "strlen"
             | "count"
             | "sizeof"
+            | "url_has_allowed_host_and_scheme"
+            | "is_safe_url"
+            | "islocalurl"
     ) || fl.ends_with("dompurify.sanitize")
+        || fl.ends_with("url.islocalurl")
         || fl.ends_with("html.escape")
         || fl.ends_with("markupsafe.escape")
         || fl.ends_with("httputility.htmlencode")
@@ -3007,16 +3021,90 @@ fn classify_sink_call(
         }
     }
 
-    // CWE-1336 SSTI
-    if lang == InterprocLang::Python && recv_s.is_empty() && nm == "render_template_string" {
-        if let Some(t_arg) = call.args.first() {
-            let (tv, _) = eval_expr_taint(t_arg, vars, ctx, 0);
+    // CWE-1336 Multi-Language Server-Side Template Rendering
+    let is_ssti_sink = match lang {
+        InterprocLang::Python => {
+            (recv_s.is_empty() && nm == "render_template_string")
+                || (recv_s == "jinja2" && nm == "Template")
+                || (!recv_s.is_empty() && nm == "from_string")
+        }
+        InterprocLang::JsTs => {
+            (matches!(recv_low.as_str(), "ejs" | "pug") && matches!(nm, "render" | "compile"))
+                || (recv_low == "nunjucks" && nm == "renderString")
+                || (recv_low == "handlebars" && nm == "compile")
+        }
+        InterprocLang::Java => {
+            (recv_s.ends_with("SpelExpressionParser") && nm == "parseExpression")
+                || (recv_low == "velocity" && nm == "evaluate")
+        }
+        InterprocLang::Go => {
+            nm == "Parse" && (recv_low.contains("template") || recv_low.starts_with("tmpl"))
+        }
+        InterprocLang::CSharp => {
+            (recv_low == "razor" && nm == "Parse")
+                || (recv_low.contains("razor") && nm == "RunCompile")
+        }
+        InterprocLang::Php => false,
+    };
+    if is_ssti_sink {
+        let ssti_idx = if lang == InterprocLang::Java && nm == "evaluate" { 3 } else { 0 };
+        if let Some(t_arg) = call.args.get(ssti_idx) {
+            let (_, clean_t) = strip_kw_arg(t_arg);
+            let (tv, _) = eval_expr_taint(clean_t, vars, ctx, 0);
             if tv.is_tainted() {
                 return Some(("CWE-1336", tv));
             }
         }
     }
+
+    // CWE-601 Unvalidated Redirect
+    let redirect_arg_idx: Option<usize> = match lang {
+        InterprocLang::Python if recv_s.is_empty() && matches!(nm, "redirect" | "HttpResponseRedirect") => Some(0),
+        InterprocLang::JsTs if matches!(recv_low.as_str(), "res" | "reply" | "ctx") && nm == "redirect" => {
+            if call.args.len() >= 2 && call.args[0].trim().bytes().all(|b| b.is_ascii_digit()) {
+                Some(1)
+            } else {
+                Some(0)
+            }
+        }
+        InterprocLang::Go if recv_s == "http" && nm == "Redirect" => Some(2),
+        InterprocLang::Go if matches!(recv_low.as_str(), "c" | "ctx") && nm == "Redirect" && call.args.len() >= 2 => Some(1),
+        InterprocLang::Java if matches!(recv_low.as_str(), "response" | "res" | "resp") && nm == "sendRedirect" => Some(0),
+        InterprocLang::Php if recv_low.contains("redirect") && nm == "away" => Some(0),
+        InterprocLang::CSharp if recv_s.is_empty() && nm == "Redirect" => Some(0),
+        _ => None,
+    };
+    if let Some(r_idx) = redirect_arg_idx {
+        if let Some(r_arg) = call.args.get(r_idx) {
+            let (_, clean_r) = strip_kw_arg(r_arg);
+            if !has_fixed_https_origin_prefix(clean_r) && !has_fixed_relative_path_prefix(clean_r) {
+                let (tv, _) = eval_expr_taint(clean_r, vars, ctx, 0);
+                if tv.is_tainted() {
+                    return Some(("CWE-601", tv));
+                }
+            }
+        }
+    }
     None
+}
+
+fn has_fixed_relative_path_prefix(u_expr: &str) -> bool {
+    let mut t = u_expr.trim();
+    for pfx in ["f\"", "F\"", "f'", "F'", "$@\"", "$\""] {
+        if let Some(rest) = t.strip_prefix(pfx) {
+            if let Some(after_slash) = rest.strip_prefix('/') {
+                return !after_slash.starts_with('/') && !after_slash.starts_with('\\');
+            }
+            return false;
+        }
+    }
+    for pfx in ["\"/", "'/", "`/"] {
+        if let Some(after_slash) = t.strip_prefix(pfx) {
+            return !after_slash.starts_with('/') && !after_slash.starts_with('\\');
+        }
+    }
+    let _ = &mut t;
+    false
 }
 
 fn has_fixed_https_origin_prefix(u_expr: &str) -> bool {

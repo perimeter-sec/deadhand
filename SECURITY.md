@@ -6,7 +6,8 @@ Security fixes and advisory updates are maintained on the current stable `v12.x`
 
 | Version | Supported |
 | :--- | :--- |
-| `12.0.x` | Yes |
+| `12.1.x` | Yes |
+| `12.0.x` | Security fixes |
 | `< 12.0` | No |
 
 ## Reporting a Vulnerability

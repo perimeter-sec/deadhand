@@ -8,7 +8,12 @@ import requests
 import yaml
 
 from core.database import DatabaseManager
-from core.http_engine import _SENSITIVE_AUTH_HEADERS, get_project_js_cache_dir, is_unsafe_redirect_target
+from core.http_engine import (
+    _SENSITIVE_AUTH_HEADERS,
+    execute_via_go_http_exchange,
+    get_project_js_cache_dir,
+    is_unsafe_redirect_target,
+)
 from core.native_bridge import (
     fast_go_crawl_bfs,
     fast_go_fetch_js_batch,
@@ -154,6 +159,24 @@ class ReconSuperAgent:
         self.osint_session.headers.update({
             "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         })
+        _orig_osint_get = self.osint_session.get
+
+        def _native_osint_get(url, **kw):
+            if not kw.get("stream") and is_native_eligible_session(self.osint_session) and get_go_indexer_bin() is not None:
+                osint_kw = dict(kw)
+                osint_kw.setdefault("verify", True)
+                return execute_via_go_http_exchange(
+                    self.osint_session,
+                    "GET",
+                    url,
+                    osint_kw,
+                    max_bytes=1048576,
+                    strict_block_unscoped_loopback=True,
+                )
+            return _orig_osint_get(url, **kw)
+
+        _native_osint_get._spectre_unpatched = True
+        self.osint_session.get = _native_osint_get
         self._active_scope: ScopeGuard | None = None
         self._http_get_cache: collections.OrderedDict[tuple[str, bool], object] = collections.OrderedDict()
         self._cache_lock = threading.Lock()
@@ -245,20 +268,38 @@ class ReconSuperAgent:
                     hop_kw["headers"] = merged_h
 
                 caller_stream = bool(hop_kw.get("stream", False))
-                use_cap = (cur_fn is _orig_get) and not caller_stream and hasattr(_orig_get, "__call__")
+                path_l = (p_u.path or "").lower()
+                cap_b = 1800000 if path_l.endswith((".js", ".map", ".json", ".wasm", ".xml")) else 655360
+                use_go_hop = (
+                    (not caller_stream)
+                    and is_native_eligible_session(self.session)
+                    and (get_go_indexer_bin() is not None)
+                )
+                use_cap = (not use_go_hop) and (cur_fn is _orig_get) and not caller_stream and hasattr(_orig_get, "__call__")
                 if use_cap:
                     hop_kw["stream"] = True
                 try:
-                    self._probe_tls.strip_auth = need_strip_auth
-                    try:
-                        resp = cur_fn(cur_url, **hop_kw)
-                    finally:
-                        self._probe_tls.strip_auth = False
+                    if use_go_hop:
+                        m_hop = "POST" if cur_fn is _orig_post else ("HEAD" if cur_fn is _orig_head else ("OPTIONS" if cur_fn is _orig_options else "GET"))
+                        resp = execute_via_go_http_exchange(
+                            self.session,
+                            m_hop,
+                            cur_url,
+                            hop_kw,
+                            max_bytes=cap_b,
+                            scope=self._active_scope,
+                            strict_block_unscoped_loopback=True,
+                            strip_auth=need_strip_auth,
+                        )
+                    else:
+                        self._probe_tls.strip_auth = need_strip_auth
+                        try:
+                            resp = cur_fn(cur_url, **hop_kw)
+                        finally:
+                            self._probe_tls.strip_auth = False
                     status_c = getattr(resp, "status_code", 200)
                     loc_hdr = (getattr(resp, "headers", {}) or {}).get("Location", "")
                     if use_cap and hasattr(resp, "iter_content"):
-                        path_l = (p_u.path or "").lower()
-                        cap_b = 1800000 if path_l.endswith((".js", ".map", ".json", ".wasm", ".xml")) else 655360
                         if status_c in (204, 301, 302, 303, 304, 307, 308):
                             resp.close()
                             resp._content = b""
@@ -1851,7 +1892,7 @@ class ReconSuperAgent:
                     _prog(0.0, f"NXDOMAIN: {apex_domain} topilmadi")
                     return
 
-        log_fn(f"--- [PHASE 1] SPECTRE v12.0.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
+        log_fn(f"--- [PHASE 1] SPECTRE v12.1.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
         if target_kind == "ip":
             self.db.upsert_domain(project_id, primary_host, ip=primary_host, source="primary_target")
         elif target_kind == "domain":

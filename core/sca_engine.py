@@ -6,13 +6,12 @@ import re
 from pathlib import Path
 from typing import Any
 
-import requests
-
 from core.advisory_kb import version_in_range
 from core.http_engine import get_project_js_cache_dir
 from core.models import resolve_writable_runtime_dir, walk_safe_repo_files
 from core.native_bridge import (
     fast_go_catalog_artifacts_sca,
+    fast_go_http_exchange,
     fast_rust_lookup_cve,
     fast_rust_parse_lockfiles,
     fast_rust_sast_polyglot,
@@ -189,10 +188,26 @@ def match_dependencies_advisories(
         ]
         if uncached and px_ok:
             try:
+                px_u = ""
+                if clean_px:
+                    px_u = str(clean_px.get("https") or clean_px.get("http") or next(iter(clean_px.values()), "")).strip()
                 q_list = [{"package": {"name": p, "ecosystem": e}, "version": v} for e, p, v in uncached]
-                r = requests.post(OSV_BATCH_URL, json={"queries": q_list}, timeout=4.0, proxies=clean_px)
-                if r.status_code == 200:
-                    res_arr = r.json().get("results", [])
+                rep_osv = fast_go_http_exchange(
+                    "POST",
+                    OSV_BATCH_URL,
+                    headers={"Content-Type": "application/json"},
+                    body_bytes=json.dumps({"queries": q_list}),
+                    proxy_url=px_u,
+                    verify_tls=True,
+                    require_https=True,
+                    follow_redirects=True,
+                    strict_block_unscoped_loopback=True,
+                    max_bytes=2097152,
+                    timeout_ms=4000,
+                )
+                if rep_osv.get("ok") and int(rep_osv.get("status_code") or 0) == 200:
+                    osv_obj = json.loads(bytes(rep_osv.get("body_bytes") or b"").decode("utf-8", errors="ignore"))
+                    res_arr = osv_obj.get("results", [])
                     for (e, p, v), r_item in zip(uncached, res_arr):
                         v_ids = [str(vo.get("id") or "") for vo in (r_item.get("vulns") or [])[:4] if vo.get("id")]
                         cache[f"{e}:{p}:{v}"] = v_ids

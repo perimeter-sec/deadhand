@@ -1618,6 +1618,244 @@ func runEnterprise80ProtocolsWireCheckGo() (bool, string) {
 	return true, fmt.Sprintf("SocketPorts=%d TCP + %d UDP | Modbus MEI+Milvus+CockroachDB+IPMI Cipher-0 verified", len(SupportedSocketPorts), len(SupportedUdpPorts))
 }
 
+func runScopedHttpExchangeWireCheckGo() (bool, string) {
+	var hitCount atomic.Int32
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitCount.Add(1)
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+			w.WriteHeader(500)
+			_, _ = w.Write([]byte("AUTH_LEAKED"))
+			return
+		}
+		w.Header().Set("X-Origin", "hop2")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"ok":true,"hop":2}`))
+	}))
+	defer srvB.Close()
+
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitCount.Add(1)
+		if r.URL.Path == "/redir" {
+			w.Header().Set("Location", srvB.URL+"/dest")
+			w.WriteHeader(302)
+			return
+		}
+		w.Header().Add("Set-Cookie", "sid=abc; HttpOnly")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"status":"ready"}`))
+	}))
+	defer srvA.Close()
+
+	// 1) Read-only verb enforcement
+	rDel := RunHttpExchangeGo(&HttpExchangeReqGo{Method: "DELETE", URL: srvA.URL})
+	if rDel.OK || rDel.ErrorKind != "invalid_url" {
+		return false, "DELETE verb was not blocked"
+	}
+
+	// 2) Cross-origin redirect strips Authorization/Cookie while preserving InScope loopback
+	rRedir := RunHttpExchangeGo(&HttpExchangeReqGo{
+		Method:          "GET",
+		URL:             srvA.URL + "/redir",
+		Headers:         map[string]string{"Authorization": "Bearer secret-tok", "Cookie": "a=1"},
+		InScopeHosts:    []string{"127.0.0.1"},
+		FollowRedirects: true,
+		TimeoutMs:       2000,
+	})
+	if !rRedir.OK || rRedir.StatusCode != 200 || rRedir.Headers["X-Origin"] != "hop2" {
+		return false, fmt.Sprintf("cross-origin redirect failed: %+v", rRedir)
+	}
+
+	// 3) StrictBlockUnscopedLoopback blocks unscoped 127.0.0.1
+	rStrict := RunHttpExchangeGo(&HttpExchangeReqGo{
+		Method:                      "GET",
+		URL:                         srvA.URL,
+		StrictBlockUnscopedLoopback: true,
+	})
+	if rStrict.OK {
+		return false, "StrictBlockUnscopedLoopback did not block unscoped 127.0.0.1"
+	}
+
+	// 4) Dead proxy fails closed with 0 target hits
+	before := hitCount.Load()
+	rPx := RunHttpExchangeGo(&HttpExchangeReqGo{
+		Method:    "GET",
+		URL:       srvA.URL,
+		ProxyURL:  "socks5h://127.0.0.1:9",
+		TimeoutMs: 800,
+	})
+	if rPx.OK || hitCount.Load() != before {
+		return false, "dead proxy leaked direct connection"
+	}
+	return true, "ReadOnlyVerb+CrossOriginAuthStrip+StrictLoopback+ProxyFailClosed OK"
+}
+
+func runRouteAndParamCatalogerCheckGo() (bool, string) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" && r.URL.Path == "/api/v1/items" {
+			raw, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
+			var obj map[string]string
+			_ = json.Unmarshal(raw, &obj)
+			if obj["tenant_id"] != "" {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(200)
+				_, _ = w.Write([]byte(`{"items":[{"id":1}],"tenant_scope":"active","padding":"` + strings.Repeat("X", 160) + `"}`))
+				return
+			}
+			w.WriteHeader(400)
+			_, _ = w.Write([]byte(`{"error":"missing"}`))
+			return
+		}
+		if r.URL.Path == "/api-docs" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(`{"openapi":"3.0.1","info":{"title":"Service"}}`))
+			return
+		}
+		// SPA Soft-200 HTML fallback for everything else
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`<!DOCTYPE html><html><head><title>Portal</title></head><body><div id="app">SPA Shell</div></body></html>`))
+	}))
+	defer srv.Close()
+
+	rRoutes := CatalogWebRoutesGo(&RouteCatalogReqGo{
+		BaseURL:      srv.URL,
+		Candidates:   []string{"api-docs", ".env", "package.json", "unknown-page"},
+		InScopeHosts: []string{"127.0.0.1"},
+		TimeoutMs:    2000,
+	})
+	if !rRoutes.Soft200Calibrated || len(rRoutes.Routes) != 1 || !strings.HasSuffix(rRoutes.Routes[0].URL, "/api-docs") {
+		return false, fmt.Sprintf("route catalog soft-200 isolation failed: %+v", rRoutes)
+	}
+
+	params := []string{
+		"a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10",
+		"a11", "a12", "a13", "a14", "tenant_id", "a16", "a17", "a18",
+	}
+	rParams := CatalogWebRoutesGo(&RouteCatalogReqGo{
+		BaseURL:      srv.URL + "/api/v1/items",
+		ParamMode:    "JSON",
+		ParamNames:   params,
+		InScopeHosts: []string{"127.0.0.1"},
+		TimeoutMs:    2000,
+	})
+	if len(rParams.AcceptedParams) != 1 || rParams.AcceptedParams[0] != "tenant_id" {
+		return false, fmt.Sprintf("chunked schema param bisect failed: %+v", rParams)
+	}
+	return true, "DualBaselineSoft200+ZeroHtmlArtifactFP+BisectSchemaParams OK"
+}
+
+func runOciArchiveWhiteoutLscCheckGo() (bool, string) {
+	layer1, err1 := buildInMemoryTarArchiveGo(map[string][]byte{
+		"etc/os-release":                []byte("ID=debian\nVERSION_ID=\"12\"\n"),
+		"var/lib/dpkg/status.d/oldpkg":  []byte("Package: oldpkg\nStatus: install ok installed\nVersion: 1.0.0\n\n"),
+		"var/lib/dpkg/status.d/libssl3": []byte("Package: libssl3\nStatus: install ok installed\nVersion: 3.0.11-1~deb12u2\n\n"),
+		"usr/local/lib/python3.11/site-packages/requests-2.31.0.dist-info/METADATA": []byte(
+			"Metadata-Version: 2.1\nName: requests\nVersion: 2.31.0\n\n",
+		),
+	})
+	if err1 != nil {
+		return false, err1.Error()
+	}
+	layer2, err2 := buildInMemoryTarArchiveGo(map[string][]byte{
+		"var/lib/dpkg/status.d/.wh.oldpkg": []byte(""),
+		"var/lib/dpkg/status.d/curl":       []byte("Package: curl\nStatus: install ok installed\nVersion: 7.88.1-10+deb12u5\n\n"),
+	})
+	if err2 != nil {
+		return false, err2.Error()
+	}
+	outer, err3 := buildInMemoryTarArchiveGo(map[string][]byte{
+		"manifest.json": []byte(`[{"Config":"config.json","Layers":["layer1.tar","layer2.tar"]}]`),
+		"config.json":   []byte(`{"config":{"User":"0:0","Env":["APP_ENV=prod"]}}`),
+		"layer1.tar":    layer1,
+		"layer2.tar":    layer2,
+	})
+	if err3 != nil {
+		return false, err3.Error()
+	}
+	rep := InspectOciArchiveFromBytesGo(outer, "synthetic-debian12.tar")
+	if !rep.OK || rep.LayerCount != 2 || rep.PackageCount != 2 || !rep.RunsAsRoot {
+		return false, fmt.Sprintf("unexpected OCI report: %+v", rep)
+	}
+	if strings.Contains(rep.PackagesText, "oldpkg") || !strings.Contains(rep.PackagesText, "libssl3") {
+		return false, fmt.Sprintf("OCI whiteout merge failed: %s", rep.PackagesText)
+	}
+	if len(rep.Dependencies) != 1 || rep.Dependencies[0].Purl != "pkg:pypi/requests@2.31.0" {
+		return false, fmt.Sprintf("OCI in-memory SBOM failed: %+v", rep.Dependencies)
+	}
+	return true, "ExtractionFreeOciTar+WhiteoutMerge+InMemorySbom OK"
+}
+
+func runGraphqlAliasCostPostureCheckGo() (bool, string) {
+	openSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
+			raw, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(string(raw), "a16:__typename") {
+				data := make(map[string]string, 16)
+				for i := 1; i <= 16; i++ {
+					data[fmt.Sprintf("a%02d", i)] = "Query"
+				}
+				b, _ := json.Marshal(map[string]any{"data": data})
+				_, _ = w.Write(b)
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":{"__typename":"Query"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer openSrv.Close()
+
+	cappedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
+			raw, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(string(raw), "a16:__typename") {
+				_, _ = w.Write([]byte(`{"errors":[{"message":"max aliases limit exceeded"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"data":{"__typename":"Query"}}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer cappedSrv.Close()
+
+	repOpen, err1 := RunWebPostureBatchGo(&WebPostureBatchReqGo{
+		Targets:   []WebPostureTargetGo{{URL: openSrv.URL, SkipCms: true, SkipAiLlm: true, SkipArchive: true, SkipApexDns: true, SkipMulticloud: true, SkipHttpMethods: true}},
+		Checks:    []string{"web_suite"},
+		TimeoutMs: 2000,
+	})
+	if err1 != nil || repOpen == nil {
+		return false, "RunWebPostureBatchGo openSrv failed"
+	}
+	foundAlias := false
+	for _, f := range repOpen.Findings {
+		if f.CWE == "CWE-770" && strings.Contains(f.Title, "Alias Amplification") {
+			foundAlias = true
+		}
+	}
+	if !foundAlias {
+		return false, "expected GraphQL Alias Amplification CWE-770 finding"
+	}
+
+	repCap, err2 := RunWebPostureBatchGo(&WebPostureBatchReqGo{
+		Targets:   []WebPostureTargetGo{{URL: cappedSrv.URL, SkipCms: true, SkipAiLlm: true, SkipArchive: true, SkipApexDns: true, SkipMulticloud: true, SkipHttpMethods: true}},
+		Checks:    []string{"web_suite"},
+		TimeoutMs: 2000,
+	})
+	if err2 != nil || repCap == nil {
+		return false, "RunWebPostureBatchGo cappedSrv failed"
+	}
+	for _, f := range repCap.Findings {
+		if strings.Contains(f.Title, "Alias Amplification") {
+			return false, "false positive on alias-capped GraphQL endpoint"
+		}
+	}
+	return true, "GraphQLAliasCost16TP+CappedZeroFP OK"
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -1650,6 +1888,10 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"pure_go_tls_posture_batch", runPureGoTlsPostureBatchCheckGo},
 		{"live_k8s_api_posture_readonly", runLiveK8sApiPostureCheckGo},
 		{"enterprise_80_socket_protocols", runEnterprise80ProtocolsWireCheckGo},
+		{"scoped_http_exchange_transport", runScopedHttpExchangeWireCheckGo},
+		{"route_and_schema_param_cataloger", runRouteAndParamCatalogerCheckGo},
+		{"oci_archive_whiteout_lsc_sbom", runOciArchiveWhiteoutLscCheckGo},
+		{"graphql_alias_cost_posture", runGraphqlAliasCostPostureCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

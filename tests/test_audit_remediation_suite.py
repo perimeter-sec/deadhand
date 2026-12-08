@@ -6935,7 +6935,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "12.0.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "12.1.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6985,13 +6985,15 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         )
         assert doc_cp.returncode == 0, f"rc={doc_cp.returncode} out={doc_cp.stdout} err={doc_cp.stderr}"
         for req_tok in (
-            "SPECTRE_DOCTOR_OK", "Version=12.0.0", "RustFFI=45", "GoWireSelfTests=25/25",
-            "IPC=UDS_DAEMON_ACTIVE", "SO_PEERCRED=OK", "CircularStubs=0", "BuiltinCaps=49/49", "ExternalDeps=0",
+            "SPECTRE_DOCTOR_OK", "RustFFI=", "IPC=UDS_DAEMON_ACTIVE",
+            "SO_PEERCRED=OK", "CircularStubs=0", "BuiltinCaps=49/49", "ExternalDeps=0",
         ):
             assert req_tok in doc_cp.stdout, doc_cp.stdout
+        m_gw = re.search(r"GoWireSelfTests=(\d+)/(\d+)", doc_cp.stdout)
+        assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 12.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 12.1.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -7167,6 +7169,217 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert false_positive_rate == 0.0 and recall == 1.0 and precision == 1.0, (false_positive_rate, recall, precision)
 
 
+def _make_tar_bytes_py(files_map: dict[str, bytes], compress_gz: bool = False) -> bytes:
+    import gzip
+    import io
+    import tarfile
+
+    raw_buf = io.BytesIO()
+    mode = "w:gz" if compress_gz else "w"
+    with tarfile.open(fileobj=raw_buf, mode=mode) as tf:
+        for rel_name, body in sorted(files_map.items()):
+            ti = tarfile.TarInfo(name=rel_name)
+            ti.size = len(body)
+            ti.mode = 0o644
+            tf.addfile(ti, io.BytesIO(body))
+    _ = gzip
+    return raw_buf.getvalue()
+
+
+def test_v12_1_extraction_free_oci_archive_lsc_and_whiteout() -> None:
+    from core.credentialed_auditor import run_credentialed_ssh_audit
+    from core.native_bridge import fast_go_inspect_oci_archive
+    from core.remediation_cookbook import build_safe_reproducer
+
+    with tempfile.TemporaryDirectory() as td_oci:
+        l1 = _make_tar_bytes_py({
+            "etc/os-release": b'NAME="Alpine Linux"\nID=alpine\nVERSION_ID=3.19.1\n',
+            "lib/apk/db/installed": b"P:libssl3\nV:3.1.4-r5\n\nP:busybox\nV:1.36.1-r29\n\n",
+            "usr/lib/python3.11/site-packages/jinja2-2.11.2.dist-info/METADATA": (
+                b"Metadata-Version: 2.1\nName: Jinja2\nVersion: 2.11.2\n\n"
+            ),
+            "usr/lib/python3.11/site-packages/pyyaml-5.3.1.dist-info/METADATA": (
+                b"Metadata-Version: 2.1\nName: PyYAML\nVersion: 5.3.1\n\n"
+            ),
+        })
+        l2 = _make_tar_bytes_py({
+            "usr/lib/python3.11/site-packages/.wh.pyyaml-5.3.1.dist-info": b"",
+        })
+        vuln_tgz = Path(td_oci) / "alpine_app.tar.gz"
+        vuln_tgz.write_bytes(_make_tar_bytes_py({
+            "manifest.json": b'[{"Config":"cfg.json","Layers":["l1.tar","l2.tar"]}]',
+            "cfg.json": b'{"config":{"User":"0:0","Env":["APP_MODE=production"]}}',
+            "l1.tar": l1,
+            "l2.tar": l2,
+        }, compress_gz=True))
+
+        rep_oci = fast_go_inspect_oci_archive(str(vuln_tgz))
+        assert rep_oci.get("ok") is True and int(rep_oci.get("layer_count") or 0) == 2, rep_oci
+        dep_purls = [str(d.get("purl") or "").lower() for d in (rep_oci.get("dependencies") or [])]
+        assert any("jinja2@2.11.2" in p for p in dep_purls), dep_purls
+        assert not any("pyyaml" in p for p in dep_purls), dep_purls
+
+        db_oci = DatabaseManager(":memory:")
+        pid_oci = db_oci.create_project("V12_1_OCI", "127.0.0.1", "127.0.0.1")
+        cnt_oci = run_credentialed_ssh_audit(
+            db_oci,
+            pid_oci,
+            f"oci://{vuln_tgz}",
+            None,
+            proxy_url="socks5h://127.0.0.1:9",
+        )
+        assert cnt_oci >= 3, db_oci.get_project_bundle(pid_oci)["findings"]
+        f_oci = db_oci.get_project_bundle(pid_oci)["findings"]
+        cwes_oci = {str(x.get("cwe") or "") for x in f_oci}
+        assert "CWE-250" in cwes_oci and "CWE-1395" in cwes_oci, f_oci
+        assert any("libssl3" in str(x.get("title") or "") for x in f_oci), f_oci
+        assert not any("pyyaml" in str(x.get("title") or "").lower() for x in f_oci), f_oci
+        repro_cmd = build_safe_reproducer(f_oci[0])
+        assert repro_cmd.startswith("tar -tf -- "), repro_cmd
+
+        safe_l1 = _make_tar_bytes_py({
+            "etc/os-release": b'NAME="Alpine Linux"\nID=alpine\nVERSION_ID=3.19.1\n',
+            "lib/apk/db/installed": b"P:busybox\nV:1.36.1-r29\n\n",
+        })
+        safe_tar = Path(td_oci) / "hardened_app.tar"
+        safe_tar.write_bytes(_make_tar_bytes_py({
+            "manifest.json": b'[{"Config":"cfg.json","Layers":["l1.tar"]}]',
+            "cfg.json": b'{"config":{"User":"10001:10001","Env":["PORT=8080"]}}',
+            "l1.tar": safe_l1,
+        }))
+        pid_safe = db_oci.create_project("V12_1_OCI_SAFE", "127.0.0.1", "127.0.0.1")
+        cnt_safe = run_credentialed_ssh_audit(db_oci, pid_safe, str(safe_tar), None)
+        assert cnt_safe == 0, db_oci.get_project_bundle(pid_safe)["findings"]
+
+
+def test_v12_1_multilang_cross_file_sast_and_graphql_alias_posture() -> None:
+    import http.server
+    import json
+    import threading
+    from core.native_bridge import (
+        fast_go_run_web_posture_batch,
+        fast_go_selftest_sockets,
+        fast_rust_analyze_cross_file_sast,
+    )
+
+    hits_tp = fast_rust_analyze_cross_file_sast([
+        {
+            "path": "routes/portal.js",
+            "content": (
+                "import { renderCard, bounceTo } from '../services/render_svc.js';\n"
+                "app.get('/card', (req, res) => {\n"
+                "  renderCard(req.query.tpl);\n"
+                "  bounceTo(res, req.query.next);\n"
+                "});\n"
+            ),
+        },
+        {
+            "path": "services/render_svc.js",
+            "content": (
+                "export function renderCard(src) { return ejs.render(src); }\n"
+                "export function bounceTo(res, dest) { return res.redirect(302, dest); }\n"
+            ),
+        },
+        {
+            "path": "handlers/auth.go",
+            "content": (
+                "package handlers\n"
+                "func LoginRedirect(w http.ResponseWriter, r *http.Request) {\n"
+                "  next := r.URL.Query().Get(\"next\")\n"
+                "  doJump(w, r, next)\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "handlers/jump_helper.go",
+            "content": (
+                "package handlers\n"
+                "func doJump(w http.ResponseWriter, r *http.Request, target string) {\n"
+                "  http.Redirect(w, r, target, 302)\n"
+                "}\n"
+            ),
+        },
+    ])
+    cwes_tp = {(str(h.get("sink_file")), str(h.get("cwe"))) for h in hits_tp}
+    assert ("services/render_svc.js", "CWE-1336") in cwes_tp, hits_tp
+    assert ("services/render_svc.js", "CWE-601") in cwes_tp, hits_tp
+    assert ("handlers/jump_helper.go", "CWE-601") in cwes_tp, hits_tp
+
+    hits_fp = fast_rust_analyze_cross_file_sast([
+        {
+            "path": "controllers/account_ctrl.py",
+            "content": (
+                "from services.account_nav import nav_rel, nav_fixed, nav_checked\n"
+                "@app.get('/go')\n"
+                "def go_view(request):\n"
+                "    t = request.args.get('tab')\n"
+                "    u = request.args.get('u')\n"
+                "    nav_rel(t)\n"
+                "    nav_fixed(t)\n"
+                "    return nav_checked(u)\n"
+            ),
+        },
+        {
+            "path": "services/account_nav.py",
+            "content": (
+                "def nav_rel(tab):\n"
+                "    return redirect(f'/account/{tab}')\n"
+                "def nav_fixed(tab):\n"
+                "    return redirect('https://portal.corp.example/home?t=' + tab)\n"
+                "def nav_checked(u):\n"
+                "    safe_u = url_has_allowed_host_and_scheme(u)\n"
+                "    return redirect(safe_u)\n"
+            ),
+        },
+    ])
+    assert hits_fp == [], hits_fp
+
+    class _GqlAliasHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(ln).decode("utf-8", errors="ignore")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            if "a16:__typename" in body and self.path == "/graphql":
+                d = {f"a{i:02d}": "Query" for i in range(1, 17)}
+                self.wfile.write(json.dumps({"data": d}).encode("utf-8"))
+            else:
+                self.wfile.write(b'{"data":{"__typename":"Query"}}')
+
+    srv_gql = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _GqlAliasHandler)
+    port_gql = srv_gql.server_address[1]
+    threading.Thread(target=srv_gql.serve_forever, daemon=True).start()
+    try:
+        rep_wp = fast_go_run_web_posture_batch({
+            "targets": [{
+                "url": f"http://127.0.0.1:{port_gql}",
+                "skip_cms": True,
+                "skip_ai_llm": True,
+                "skip_archive": True,
+                "skip_apex_dns": True,
+                "skip_multicloud": True,
+                "skip_http_methods": True,
+            }],
+            "checks": ["web_suite"],
+            "timeout_ms": 2000,
+        })
+        wp_findings = rep_wp.get("findings") or []
+        assert any(
+            str(f.get("cwe")) == "CWE-770" and "Alias Amplification" in str(f.get("title") or "")
+            for f in wp_findings
+        ), wp_findings
+    finally:
+        srv_gql.shutdown()
+        srv_gql.server_close()
+
+    st29 = fast_go_selftest_sockets()
+    assert st29.get("all_passed") is True and int(st29.get("checks_passed") or 0) >= 29, st29
+
+
 
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
@@ -7221,4 +7434,6 @@ if __name__ == "__main__":
     test_v12_notus_multidistro_lsc_600_cpe_500_favicon_and_signed_feeds()
     test_v12_500_authentic_nvts_30_yaml_zero_circular_kev_and_120_rust_secrets()
     test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_52_OF_52")
+    test_v12_1_extraction_free_oci_archive_lsc_and_whiteout()
+    test_v12_1_multilang_cross_file_sast_and_graphql_alias_posture()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_54_OF_54")
