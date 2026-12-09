@@ -219,8 +219,13 @@ func RunHttpExchangeGo(req *HttpExchangeReqGo) *HttpExchangeRespGo {
 	dialFn, px, hasProxy, allowLoopback, _ := buildScopedSafeDialContextGo(
 		dialer, rawProxy, req.InScopeHosts, req.OutOfScope, explicitTargets, req.VHostIPMap,
 	)
+	hop0Scope := req.InScopeHosts
+	if len(hop0Scope) == 0 && !req.StrictBlockUnscopedLoopback && initHost != "" &&
+		!strings.HasSuffix(initHost, ".internal") && !(strings.HasSuffix(initHost, ".localhost") && initHost != "localhost") {
+		hop0Scope = []string{initHost}
+	}
 	if hasBlockedPathPrefixExchangeGo(pu, req.OutOfScopePaths) ||
-		isUnsafeTargetReconGo(curURL, req.InScopeHosts, req.OutOfScope, allowLoopback, hasProxy) {
+		isUnsafeTargetReconGo(curURL, hop0Scope, req.OutOfScope, allowLoopback, hasProxy) {
 		return &HttpExchangeRespGo{
 			ABI:       1000,
 			OK:        false,

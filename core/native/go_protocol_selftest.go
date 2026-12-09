@@ -4,12 +4,14 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"compress/zlib"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -1856,6 +1858,218 @@ func runGraphqlAliasCostPostureCheckGo() (bool, string) {
 	return true, "GraphQLAliasCost16TP+CappedZeroFP OK"
 }
 
+func gzipBytesForSelfTestGo(raw []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	if _, err := gz.Write(raw); err != nil {
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func sha256DigestTagGo(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func runOciRegistryV2StreamingLscCheckGo() (bool, string) {
+	l1Raw, e1 := buildInMemoryTarArchiveGo(map[string][]byte{
+		"etc/os-release": []byte("ID=debian\nVERSION_ID=\"12\"\nPRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\n"),
+		"var/lib/dpkg/status.d/oldpkg": []byte("Package: oldpkg\nStatus: install ok installed\nVersion: 1.0.0-1\n\n"),
+		"var/lib/dpkg/status.d/libssl3": []byte("Package: libssl3\nStatus: install ok installed\nVersion: 3.0.11-1~deb12u2\n\n"),
+		"usr/local/lib/python3.11/site-packages/pyyaml-5.3.1.dist-info/METADATA": []byte("Name: PyYAML\nVersion: 5.3.1\n\n"),
+	})
+	if e1 != nil {
+		return false, e1.Error()
+	}
+	l2Raw, e2 := buildInMemoryTarArchiveGo(map[string][]byte{
+		"var/lib/dpkg/status.d/.wh.oldpkg": []byte(""),
+		"var/lib/dpkg/status.d/curl":       []byte("Package: curl\nStatus: install ok installed\nVersion: 7.88.1-10+deb12u5\n\n"),
+	})
+	if e2 != nil {
+		return false, e2.Error()
+	}
+	l1Gz, g1 := gzipBytesForSelfTestGo(l1Raw)
+	l2Gz, g2 := gzipBytesForSelfTestGo(l2Raw)
+	if g1 != nil || g2 != nil {
+		return false, "gzip layer build failed"
+	}
+	cfgRaw := []byte(`{"config":{"User":"0:0","Env":["APP_MODE=production"]}}`)
+	cfgDig := sha256DigestTagGo(cfgRaw)
+	l1Dig := sha256DigestTagGo(l1Gz)
+	l2Dig := sha256DigestTagGo(l2Gz)
+
+	amd64Manifest, _ := json.Marshal(map[string]any{
+		"schemaVersion": 2,
+		"mediaType":     "application/vnd.oci.image.manifest.v1+json",
+		"config":        map[string]any{"mediaType": "application/vnd.oci.image.config.v1+json", "digest": cfgDig, "size": len(cfgRaw)},
+		"layers": []map[string]any{
+			{"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": l1Dig, "size": len(l1Gz)},
+			{"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": l2Dig, "size": len(l2Gz)},
+		},
+	})
+	amd64Dig := sha256DigestTagGo(amd64Manifest)
+	idxDoc, _ := json.Marshal(map[string]any{
+		"schemaVersion": 2,
+		"mediaType":     "application/vnd.oci.image.index.v1+json",
+		"manifests": []map[string]any{
+			{"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": "sha256:" + strings.Repeat("a", 64), "platform": map[string]string{"os": "linux", "architecture": "arm64"}},
+			{"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": amd64Dig, "platform": map[string]string{"os": "linux", "architecture": "amd64"}},
+		},
+	})
+
+	var regURL string
+	regSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"token":"oci_v2_ephemeral_token_ok"}`))
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer oci_v2_ephemeral_token_ok" {
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer realm="%s/token",service="registry.local",scope="repository:org/api:pull"`, regURL))
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v2/org/api/manifests/v1.0":
+			w.Header().Set("Content-Type", "application/vnd.oci.image.index.v1+json")
+			_, _ = w.Write(idxDoc)
+		case "/v2/org/api/manifests/" + amd64Dig:
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			_, _ = w.Write(amd64Manifest)
+		case "/v2/org/api/blobs/" + cfgDig:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(cfgRaw)
+		case "/v2/org/api/blobs/" + l1Dig:
+			_, _ = w.Write(l1Gz)
+		case "/v2/org/api/blobs/" + l2Dig:
+			_, _ = w.Write(l2Gz)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer regSrv.Close()
+	regURL = regSrv.URL
+
+	rep := InspectOciRegistryGo(OciRegistryInspectReqGo{
+		ImageRef:  "oci-registry://" + regSrv.URL + "/org/api:v1.0",
+		TimeoutMs: 3000,
+	})
+	if !rep.OK || rep.LayerCount != 2 || rep.PackageCount != 2 || !rep.RunsAsRoot {
+		return false, fmt.Sprintf("OCI v2 registry report mismatch: %+v", rep)
+	}
+	if strings.Contains(rep.PackagesText, "oldpkg") || !strings.Contains(rep.PackagesText, "libssl3") {
+		return false, "OCI v2 registry whiteout merge failed"
+	}
+	if len(rep.Dependencies) != 1 || !strings.EqualFold(rep.Dependencies[0].Purl, "pkg:pypi/pyyaml@5.3.1") {
+		return false, fmt.Sprintf("OCI v2 registry SBOM mismatch: %+v", rep.Dependencies)
+	}
+
+	repBlocked := InspectOciRegistryGo(OciRegistryInspectReqGo{
+		ImageRef:  "oci-registry://" + regSrv.URL + "/org/api:v1.0",
+		ProxyURL:  "socks5h://127.0.0.1:1",
+		TimeoutMs: 1200,
+	})
+	if repBlocked.OK {
+		return false, "dead proxy must fail closed on OCI registry pull"
+	}
+	if !isTrustedOciBearerRealmHostGo("registry-1.docker.io", "auth.docker.io") ||
+		!isTrustedOciBearerRealmHostGo("reg.corp.example.com", "auth.corp.example.com") ||
+		isTrustedOciBearerRealmHostGo("reg.corp.example.com", "auth.evil-domain.org") ||
+		isTrustedOciBearerRealmHostGo("a.co.uk", "b.co.uk") {
+		return false, "OCI Bearer realm Basic-Auth trust isolation failed"
+	}
+	return true, "OciV2BearerHandshake+RealmTrustGuard+MultiArchIndex+Sha256Stream+ProxyFailClosed OK"
+}
+
+func buildGitTreeEntryForTestGo(mode string, name string, shaHex string) []byte {
+	rawSha, _ := hex.DecodeString(shaHex)
+	out := make([]byte, 0, len(mode)+1+len(name)+1+20)
+	out = append(out, []byte(mode+" "+name)...)
+	out = append(out, 0)
+	out = append(out, rawSha...)
+	return out
+}
+
+func runPureGoGitObjectDiffWorkspaceCheckGo() (bool, string) {
+	tmpRoot := filepath.Join(os.TempDir(), fmt.Sprintf("spectre_git_selftest_%d", time.Now().UnixNano()))
+	gitDir := filepath.Join(tmpRoot, ".git")
+	if err := os.MkdirAll(filepath.Join(gitDir, "refs", "heads"), 0700); err != nil {
+		return false, err.Error()
+	}
+	if err := os.MkdirAll(filepath.Join(tmpRoot, "src"), 0700); err != nil {
+		return false, err.Error()
+	}
+	a1 := []byte("export const alpha = 1;\n")
+	b1 := []byte("export const beta = 1;\n")
+	b2 := []byte("export const beta = 2;\n")
+	b3 := []byte("export const beta = 3;\n")
+
+	bA1, e1 := WriteLooseGitObjectGo(gitDir, "blob", a1)
+	bB1, e2 := WriteLooseGitObjectGo(gitDir, "blob", b1)
+	bB2, e3 := WriteLooseGitObjectGo(gitDir, "blob", b2)
+	if e1 != nil || e2 != nil || e3 != nil {
+		return false, "blob write failed"
+	}
+
+	var srcTree1 bytes.Buffer
+	srcTree1.Write(buildGitTreeEntryForTestGo("100644", "alpha.ts", bA1))
+	srcTree1.Write(buildGitTreeEntryForTestGo("100644", "beta.ts", bB1))
+	tSrc1, _ := WriteLooseGitObjectGo(gitDir, "tree", srcTree1.Bytes())
+	tRoot1, _ := WriteLooseGitObjectGo(gitDir, "tree", buildGitTreeEntryForTestGo("40000", "src", tSrc1))
+	c1Raw := fmt.Sprintf("tree %s\nauthor Dev <dev@local> 1700000000 +0000\ncommitter Dev <dev@local> 1700000000 +0000\n\ninitial\n", tRoot1)
+	c1Sha, _ := WriteLooseGitObjectGo(gitDir, "commit", []byte(c1Raw))
+
+	var srcTree2 bytes.Buffer
+	srcTree2.Write(buildGitTreeEntryForTestGo("100644", "alpha.ts", bA1))
+	srcTree2.Write(buildGitTreeEntryForTestGo("100644", "beta.ts", bB2))
+	tSrc2, _ := WriteLooseGitObjectGo(gitDir, "tree", srcTree2.Bytes())
+	tRoot2, _ := WriteLooseGitObjectGo(gitDir, "tree", buildGitTreeEntryForTestGo("40000", "src", tSrc2))
+	c2Raw := fmt.Sprintf("tree %s\nparent %s\nauthor Dev <dev@local> 1700000100 +0000\ncommitter Dev <dev@local> 1700000100 +0000\n\nsecond\n", tRoot2, c1Sha)
+	c2Sha, _ := WriteLooseGitObjectGo(gitDir, "commit", []byte(c2Raw))
+
+	_ = os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("ref: refs/heads/main\n"), 0600)
+	_ = os.WriteFile(filepath.Join(gitDir, "refs", "heads", "main"), []byte(c2Sha+"\n"), 0600)
+	_ = os.WriteFile(filepath.Join(tmpRoot, "src", "alpha.ts"), a1, 0600)
+	_ = os.WriteFile(filepath.Join(tmpRoot, "src", "beta.ts"), b3, 0600)
+	_ = os.WriteFile(filepath.Join(tmpRoot, "src", "new_mod.ts"), []byte("export const n = 1;\n"), 0600)
+
+	repRange := DiffGitWorkspaceGo(GitDiffWorkspaceReqGo{RepoPath: tmpRoot, SinceRef: "HEAD~1..HEAD"})
+	if !repRange.OK || len(repRange.ChangedFiles) != 1 || repRange.ChangedFiles[0] != "src/beta.ts" {
+		return false, fmt.Sprintf("commit range diff mismatch: %+v", repRange)
+	}
+
+	repWork := DiffGitWorkspaceGo(GitDiffWorkspaceReqGo{RepoPath: tmpRoot, SinceRef: "HEAD"})
+	if !repWork.OK || len(repWork.ChangedFiles) != 2 || repWork.ChangedFiles[0] != "src/beta.ts" || repWork.ChangedFiles[1] != "src/new_mod.ts" {
+		return false, fmt.Sprintf("worktree diff mismatch: %+v", repWork)
+	}
+
+	// Linked git worktree (`commondir`) + symbolic-ref `..` traversal block
+	wtDir := filepath.Join(tmpRoot, "_wt_linked")
+	wtGitMeta := filepath.Join(gitDir, "worktrees", "wt1")
+	_ = os.MkdirAll(filepath.Join(wtDir, "src"), 0700)
+	_ = os.MkdirAll(wtGitMeta, 0700)
+	_ = os.WriteFile(filepath.Join(wtDir, ".git"), []byte("gitdir: "+wtGitMeta+"\n"), 0600)
+	_ = os.WriteFile(filepath.Join(wtGitMeta, "commondir"), []byte("../..\n"), 0600)
+	_ = os.WriteFile(filepath.Join(wtGitMeta, "HEAD"), []byte("ref: refs/heads/main\n"), 0600)
+	_ = os.WriteFile(filepath.Join(wtDir, "src", "alpha.ts"), a1, 0600)
+	_ = os.WriteFile(filepath.Join(wtDir, "src", "beta.ts"), b3, 0600)
+	repWt := DiffGitWorkspaceGo(GitDiffWorkspaceReqGo{RepoPath: wtDir, SinceRef: "HEAD"})
+	if !repWt.OK || len(repWt.ChangedFiles) != 1 || repWt.ChangedFiles[0] != "src/beta.ts" {
+		return false, fmt.Sprintf("linked git worktree commondir diff failed: %+v", repWt)
+	}
+
+	_ = os.WriteFile(filepath.Join(wtGitMeta, "HEAD"), []byte("ref: ../../outside_secret\n"), 0600)
+	repTrav := DiffGitWorkspaceGo(GitDiffWorkspaceReqGo{RepoPath: wtDir, SinceRef: "HEAD"})
+	if repTrav.OK || repTrav.Error != "unsafe_git_ref_path" {
+		return false, fmt.Sprintf("git symbolic-ref traversal was not blocked: %+v", repTrav)
+	}
+	return true, "PureGoLooseTreeDiff+LinkedWorktreeCommondir+RefTraversalGuard OK"
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -1892,6 +2106,8 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"route_and_schema_param_cataloger", runRouteAndParamCatalogerCheckGo},
 		{"oci_archive_whiteout_lsc_sbom", runOciArchiveWhiteoutLscCheckGo},
 		{"graphql_alias_cost_posture", runGraphqlAliasCostPostureCheckGo},
+		{"oci_registry_v2_streaming_lsc_sbom", runOciRegistryV2StreamingLscCheckGo},
+		{"pure_go_git_object_diff_workspace", runPureGoGitObjectDiffWorkspaceCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

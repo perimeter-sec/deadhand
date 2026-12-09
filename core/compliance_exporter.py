@@ -193,7 +193,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
         phys_loc: dict[str, Any] = {"artifactLocation": {"uri": asset}}
         parsed_uri = asset
         parsed_line = 0
-        if not asset.startswith(("http://", "https://", "ssh://", "oci://")) and ":" in asset:
+        if not asset.startswith(("http://", "https://", "ssh://", "oci://", "oci-registry://")) and ":" in asset:
             u_part, ln_part = asset.rsplit(":", 1)
             is_src_file = bool(_SRC_FILE_EXT_RE.search(u_part))
             if u_part and ln_part.isdigit() and int(ln_part) >= 1 and is_src_file:
@@ -218,11 +218,23 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             str(f.get("remediation") or ""),
             qod=qod_v,
         )
+        canon_uri = parsed_uri.replace("\\", "/")
+        rule_asset_fp = hashlib.sha256(
+            f"{rule_id}\n{cwe}\n{canon_uri}".encode("utf-8", errors="ignore")
+        ).hexdigest()[:32]
+        norm_ev_fp = re.sub(r"\bLine\s+\d+:\s*", "", str(f.get("evidence") or "")).strip()[:200]
+        line_fp = hashlib.sha256(
+            f"{rule_id}\n{canon_uri}\n{norm_ev_fp}".encode("utf-8", errors="ignore")
+        ).hexdigest()[:32]
         res_entry: dict[str, Any] = {
             "ruleId": rule_id,
             "level": sev_to_level.get(sev, "warning"),
             "message": {"text": f"{title} | Evidence: {f.get('evidence', '')}"},
             "locations": [{"physicalLocation": phys_loc}],
+            "partialFingerprints": {
+                "primaryLocationLineHash": f"{line_fp}:1" if parsed_line >= 1 else f"{rule_asset_fp}:1",
+                "spectreRuleAssetHash/v1": rule_asset_fp,
+            },
             "properties": {
                 "cvss": f.get("cvss_score"),
                 "confidence": conf_s,
@@ -244,7 +256,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "tool": {
                 "driver": {
                     "name": "SPECTRE Hybrid Security Studio",
-                    "version": "12.1.0",
+                    "version": "13.0.0",
                     "informationUri": "https://github.com/AmaQi701/spectre-recon",
                     "rules": list(rules_map.values()),
                 }

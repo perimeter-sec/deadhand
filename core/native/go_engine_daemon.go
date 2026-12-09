@@ -987,6 +987,13 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 			"non_simult_ports": NonSimultHeavyPortsGo,
 			"hosts":            all,
 		}), false
+
+	case "diff_git_workspace":
+		rep, err := DiffGitWorkspaceFromJsonBytesGo(req.Payload)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
 	}
 
 	// Engine Batch Multiplexing with Shared-Proxy Group Isolation (0% Real-IP Leak)
@@ -1042,6 +1049,13 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 
 	case "inspect_oci_archive":
 		rep, err := InspectOciArchiveFromJsonBytesGo(payload)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "inspect_oci_registry":
+		rep, err := InspectOciRegistryFromJsonBytesGo(payload)
 		if err != nil {
 			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
 		}

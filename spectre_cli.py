@@ -33,7 +33,7 @@ FIND_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v12.1.0")
+    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v13.0.0")
     p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--retriage/--benchmark/--doctor/--intel-status/--rebuild-intel)")
     p.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
     p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize SPECTRE-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
@@ -48,6 +48,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--in-scope", default="", help="Comma/newline-separated in-scope rules")
     p.add_argument("--out-of-scope", default="", help="Comma/newline-separated out-of-scope rules")
     p.add_argument("--source-path", default="", help="Optional local source directory for White-Box SAST & SCA")
+    p.add_argument("--since-git-ref", default="", help="Incremental CI/CD differential scan since Git ref (e.g. HEAD, HEAD~1, origin/main, base..target)")
     p.add_argument("--auth-a", default="", help="Primary Role-A header or Cookie")
     p.add_argument("--auth-b", default="", help="Secondary Role-B header for Multi-Role BOLA matrix")
     p.add_argument("--auth-admin", default="", help="Optional Admin header or Cookie for 4-Role Vertical BFLA matrix")
@@ -114,7 +115,7 @@ def _run_live_cpp_benchmark() -> int:
     r_sast = _rate(fast_sast_prefilter_mask)
     r_tech = _rate(fast_tech_fingerprint_mask)
     r_str = _rate(fast_structural_hash, iters=4)
-    print(f"SPECTRE v12.1.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
+    print(f"SPECTRE v13.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
     print("=" * 80)
     print(f"  1. C++17 MurmurHash3 (Favicon/Asset Fingerprint) : {r_mmh:8.1f} MB/s")
     print(f"  2. C++17 FNV-1a64 Case-Insensitive Indexer       : {r_fnv:8.1f} MB/s")
@@ -202,7 +203,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
 
     db_chk = DatabaseManager(db_path)
     projs = len(db_chk.get_projects())
-    print("SPECTRE v12.1.0 Sovereign Native Diagnostics (ABI=1000)")
+    print("SPECTRE v13.0.0 Sovereign Native Diagnostics (ABI=1000)")
     print(
         f"  [KERNELS] C++17=libspectre_accel.so (Barrier={bar_ok_n}/4) "
         f"| Rust=libspectre_rust_core.so (FFI={rust_ffi_ok}/{rust_ffi_exp}) "
@@ -218,7 +219,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
         f"| SecretFormats={sec_fmts} | BuiltinCaps={builtin_caps}/{total_caps} | ExternalScannerDeps={ext_deps}"
     )
     print(
-        f"SPECTRE_DOCTOR_OK | Version=12.1.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
+        f"SPECTRE_DOCTOR_OK | Version=13.0.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
         f"| GoIndexer={go_ok} | GoWireSelfTests={go_wire_ok}/{go_wire_tot} | IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
         f"| SocketProtocols={tcp_n}TCP+{udp_n}UDP | NVTs={nvts} | CircularStubs={circ_stubs} | CPEs={cpe_sigs} "
         f"| FaviconMMH3={fav_mmh3} | NotusLSC={distro_rows} | SecretFormats={sec_fmts} "
@@ -354,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     completed_phases: list[str] = []
+    local_whitebox_only = False
     if args.resume_project > 0:
         pid = int(args.resume_project)
         proj_res = db.get_project(pid)
@@ -367,11 +369,15 @@ def main(argv: list[str] | None = None) -> int:
         eff_mode = str(prof_spec["recon_mode"]) if args.profile.strip() else (args.mode if args.mode != "full" else str(prof_spec["recon_mode"]))
         _log(f"[RESUME] Resuming Project #{pid} ({proj_res['name']}) | Profile={prof_spec['id']} | Completed={completed_phases}")
     else:
-        target, default_in_sc = ScopeGuard.normalize_project_target(args.target)
+        raw_tgt = args.target.strip()
+        if not raw_tgt and args.source_path.strip():
+            local_whitebox_only = True
+            raw_tgt = "repo-audit.local"
+        target, default_in_sc = ScopeGuard.normalize_project_target(raw_tgt)
         if not target:
             print("[ERR] Invalid --target specified.", file=sys.stderr)
             return 1
-        prof_id = args.profile.strip() or "external_easm"
+        prof_id = args.profile.strip() or ("credentialed_compliance" if local_whitebox_only else "external_easm")
         prof_spec = get_scan_profile(prof_id)
         eff_mode = str(prof_spec["recon_mode"]) if args.profile.strip() else args.mode
         in_sc = args.in_scope.strip() or default_in_sc
@@ -414,13 +420,14 @@ def main(argv: list[str] | None = None) -> int:
         admin_refresh=(auth_cfg_obj.get("admin_refresh") or auth_cfg_obj.get("admin_refresh_spec")) if isinstance(auth_cfg_obj, dict) else None,
         role_a_refresh=(auth_cfg_obj.get("role_a_refresh") or auth_cfg_obj.get("role_a_refresh_spec")) if isinstance(auth_cfg_obj, dict) else None,
         role_b_refresh=(auth_cfg_obj.get("role_b_refresh") or auth_cfg_obj.get("role_b_refresh_spec")) if isinstance(auth_cfg_obj, dict) else None,
+        since_git_ref=args.since_git_ref,
     )
 
     cur_phase = "init"
     try:
         eff_enable_cli = (not args.no_cli) and bool(prof_spec.get("enable_cli", True))
         active_override = recon.resolve_active_tool_ids(enable_cli=eff_enable_cli)
-        if bool(prof_spec.get("run_recon", True)) and "recon" not in completed_phases:
+        if (not local_whitebox_only) and bool(prof_spec.get("run_recon", True)) and "recon" not in completed_phases:
             cur_phase = "recon"
             db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="RUNNING_RECON")
             recon.run_full_recon(pid, active_override, _log, recon_mode=eff_mode)

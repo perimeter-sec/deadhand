@@ -4,12 +4,18 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import dns.resolver
-import requests
 import yaml
 
 from core.database import DatabaseManager
 from core.http_engine import (
     _SENSITIVE_AUTH_HEADERS,
+    SpectreConnectionError,
+    SpectreConnectTimeout,
+    SpectreHttpError,
+    SpectreHttpSession,
+    SpectreInvalidURL,
+    SpectreReadTimeout,
+    SpectreTooManyRedirects,
     execute_via_go_http_exchange,
     get_project_js_cache_dir,
     is_unsafe_redirect_target,
@@ -33,10 +39,6 @@ from agents import (
     active_web_auditor, cli_orchestrator, origin_and_spa, protocol_and_client,
     runtime_and_network, schema_and_iam, surface_prober,
 )
-
-urllib3_disable = getattr(requests.packages, "urllib3", None)
-if urllib3_disable:
-    urllib3_disable.disable_warnings()
 
 _ORIG_SOCKET_GETADDRINFO = getattr(socket, "_spectre_orig_getaddrinfo", socket.getaddrinfo)
 _VIRTUAL_HOST_IP_MAP: dict[str, str] = {}
@@ -145,25 +147,20 @@ class ReconSuperAgent:
         self.db = db
         default_reg = Path(__file__).resolve().parent.parent / "config" / "tools_registry.yaml"
         self.registry_path = Path(registry_path) if registry_path else default_reg
-        self.session = requests.Session()
-        adapter = requests.adapters.HTTPAdapter(pool_connections=30, pool_maxsize=30)
-        self.session.mount("https://", adapter)
-        self.session.mount("http://", adapter)
+        self.session = SpectreHttpSession()
         self.session.headers.update({
             "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         })
-        self.osint_session = requests.Session()
-        osint_adapter = requests.adapters.HTTPAdapter(pool_connections=16, pool_maxsize=16)
-        self.osint_session.mount("https://", osint_adapter)
-        self.osint_session.mount("http://", osint_adapter)
+        self.osint_session = SpectreHttpSession()
         self.osint_session.headers.update({
             "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         })
         _orig_osint_get = self.osint_session.get
 
         def _native_osint_get(url, **kw):
-            if not kw.get("stream") and is_native_eligible_session(self.osint_session) and get_go_indexer_bin() is not None:
+            if is_native_eligible_session(self.osint_session) and get_go_indexer_bin() is not None:
                 osint_kw = dict(kw)
+                osint_kw.pop("stream", None)
                 osint_kw.setdefault("verify", True)
                 return execute_via_go_http_exchange(
                     self.osint_session,
@@ -220,10 +217,10 @@ class ReconSuperAgent:
             for hop in range(max_hops + 1):
                 h_extracted = ScopeGuard.extract_host(cur_url)
                 if not h_extracted:
-                    raise requests.exceptions.InvalidURL(f"Blocked malformed URL: {cur_url}")
+                    raise SpectreInvalidURL(f"Blocked malformed URL: {cur_url}")
                 p_u = urllib.parse.urlparse(cur_url)
                 if (p_u.scheme or "").lower() not in ("http", "https"):
-                    raise requests.exceptions.InvalidURL(f"Blocked unsupported scheme: {cur_url}")
+                    raise SpectreInvalidURL(f"Blocked unsupported scheme: {cur_url}")
                 h_only = h_extracted.lower()
                 if hop == 0:
                     px_on = bool(self.session.proxies)
@@ -234,7 +231,7 @@ class ReconSuperAgent:
                     except ValueError:
                         if h_only in ("localhost", "metadata.google.internal", "metadata", "instance-data") or h_only.endswith((".localhost", ".internal")):
                             if not (has_explicit_in_scope and sc_cur.is_in_scope(cur_url)[0]):
-                                raise requests.exceptions.InvalidURL(f"Blocked internal/metadata host: {cur_url}")
+                                raise SpectreInvalidURL(f"Blocked internal/metadata host: {cur_url}")
                         hop0_ips = [] if px_on else (sc_cur or ScopeGuard("", ""))._resolve_host_ips(h_only)
                     for ip0 in hop0_ips:
                         if ip0.is_loopback or ip0.is_link_local or ip0.is_multicast or ip0.is_unspecified:
@@ -243,12 +240,12 @@ class ReconSuperAgent:
                                 or (ip0.is_loopback and h_only == "localhost" and sc_cur.is_in_scope(cur_url)[0])
                             )
                             if not explicit_ok:
-                                raise requests.exceptions.InvalidURL(f"Blocked loopback/link-local/metadata IP ({ip0}): {cur_url}")
+                                raise SpectreInvalidURL(f"Blocked loopback/link-local/metadata IP ({ip0}): {cur_url}")
                 h_key = f"{p_u.scheme}://{p_u.netloc}".lower() if p_u.netloc else h_only
                 ip_key = self._host_to_ip.get(h_only, "")
                 with self._cache_lock:
                     if h_key and (h_key in self._dead_hosts or h_only in self._dead_hosts or (ip_key and ip_key in self._dead_hosts)):
-                        raise requests.exceptions.ConnectTimeout(f"Circuit-Breaker: {h_key} unreachable")
+                        raise SpectreConnectTimeout(f"Circuit-Breaker: {h_key} unreachable")
 
                 hop_kw = dict(kwargs)
                 hop_kw["allow_redirects"] = False
@@ -271,8 +268,7 @@ class ReconSuperAgent:
                 path_l = (p_u.path or "").lower()
                 cap_b = 1800000 if path_l.endswith((".js", ".map", ".json", ".wasm", ".xml")) else 655360
                 use_go_hop = (
-                    (not caller_stream)
-                    and is_native_eligible_session(self.session)
+                    is_native_eligible_session(self.session)
                     and (get_go_indexer_bin() is not None)
                 )
                 use_cap = (not use_go_hop) and (cur_fn is _orig_get) and not caller_stream and hasattr(_orig_get, "__call__")
@@ -333,7 +329,11 @@ class ReconSuperAgent:
                         cur_url = nxt_url
                         continue
                     return resp
-                except (requests.exceptions.ConnectTimeout, requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout):
+                except (SpectreInvalidURL, SpectreTooManyRedirects):
+                    raise
+                except (SpectreConnectTimeout, SpectreConnectionError, SpectreReadTimeout, OSError) as exc:
+                    if type(exc).__name__ in ("InvalidURL", "TooManyRedirects"):
+                        raise
                     if h_key:
                         with self._cache_lock:
                             cnt = self._host_fail_counts.get(h_key, 0) + 1
@@ -341,7 +341,7 @@ class ReconSuperAgent:
                             if cnt >= 4:
                                 self._dead_hosts.add(h_key)
                     raise
-            raise requests.exceptions.TooManyRedirects(f"Redirect limit exceeded: {url}")
+            raise SpectreTooManyRedirects(f"Redirect limit exceeded: {url}")
 
         def _cached_session_get(url, **kwargs):
             bypass_cache = bool(kwargs.pop("_bypass_cache", False))
@@ -1892,7 +1892,7 @@ class ReconSuperAgent:
                     _prog(0.0, f"NXDOMAIN: {apex_domain} topilmadi")
                     return
 
-        log_fn(f"--- [PHASE 1] SPECTRE v12.1.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
+        log_fn(f"--- [PHASE 1] SPECTRE v13.0.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
         if target_kind == "ip":
             self.db.upsert_domain(project_id, primary_host, ip=primary_host, source="primary_target")
         elif target_kind == "domain":
@@ -2226,7 +2226,7 @@ class ReconSuperAgent:
                         try:
                             r_alive = self._raw_session_get(url, timeout=(2.5, 3.5), verify=False, allow_redirects=False, stream=True)
                             r_alive.close()
-                        except requests.exceptions.RequestException:
+                        except (SpectreHttpError, OSError):
                             with self._cache_lock:
                                 self._dead_hosts.add(cb_origin)
                             if cb_ip_origin:

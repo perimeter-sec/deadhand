@@ -14,22 +14,22 @@ mkdir -p "${DIST_DIR}"
 
 cat << 'EOF' > "${PKG_DIR}/DEBIAN/control"
 Package: spectre
-Version: 12.1.0
+Version: 13.0.0
 Section: security
 Priority: optional
 Architecture: amd64
 Provides: spectre-recon
-Replaces: spectre-recon (<= 12.1.0)
-Conflicts: spectre-recon (<= 12.1.0)
-Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, python3-requests, python3-yaml, python3-dnspython, python3-bs4, python3-cryptography, libssl3t64 | libssl3 | libssl1.1
+Replaces: spectre-recon (<= 13.0.0)
+Conflicts: spectre-recon (<= 13.0.0)
+Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, python3-yaml, python3-dnspython, python3-bs4, python3-cryptography, libssl3t64 | libssl3 | libssl1.1
 Recommends: ca-certificates, openssh-client
 Suggests: g++, rustc, golang-go, libssl-dev
 Maintainer: AmaQi701 <67887617+AmaQi701@users.noreply.github.com>
 Homepage: https://github.com/AmaQi701/spectre-recon
 Description: SPECTRE Sovereign Polyglot C++17/Rust/Go/Python AppSec, EASM & Compliance Studio
- Native Linux WebKit2/GTK3 & Headless CLI platform with C++17, Rust FFI (45 exports) & Go UDS Daemon (ABI 1000),
+ Native Linux WebKit2/GTK3 & Headless CLI platform with C++17, Rust FFI (46 exports) & Go UDS Daemon (ABI 1000),
  2,295 authentic declarative & stateful YAML NVTs, 315k+ Offline Threat Intel & 148k+ Notus Multi-Distro LSC DB,
- 402k+ MIT SecLists wordlists, 92 TCP/UDP socket verifiers, 157-format secret scanner, VEX SCA, and 6-lang SAST.
+ 402k+ MIT SecLists wordlists, 92 TCP/UDP socket verifiers, 157-format secret scanner, OCI Registry LSC, VEX SCA, and 6-lang SAST.
 EOF
 
 g++ -O3 -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong -std=c++17 -shared -fPIC -pthread "${ROOT_DIR}"/core/native/*.cpp -o "${ROOT_DIR}/core/native/libspectre_accel.so" -lssl -lcrypto
@@ -76,7 +76,7 @@ Version=1.0
 Type=Application
 Name=SPECTRE Recon Studio
 GenericName=Enterprise AppSec, EASM & SAST/SCA Studio
-Comment=SPECTRE v12.1.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 315k+ Threat Intel & 148k+ Notus LSC, 2,295-NVT & 7-Framework Studio
+Comment=SPECTRE v13.0.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 315k+ Threat Intel & 148k+ Notus LSC, 2,295-NVT & 7-Framework Studio
 Exec=/bin/bash /opt/spectre/launch_apex.sh
 Path=/opt/spectre
 Icon=/opt/spectre/ui/apex-icon.svg
@@ -87,6 +87,7 @@ StartupNotify=true
 StartupWMClass=spectre-recon
 EOF
 
-dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_12.1.0_amd64.deb"
-cp -f "${DIST_DIR}/spectre_12.1.0_amd64.deb" "${DIST_DIR}/spectre-recon_12.1.0_amd64.deb"
-echo "[+] Built package: ${DIST_DIR}/spectre_12.1.0_amd64.deb"
+dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_13.0.0_amd64.deb"
+cp -f "${DIST_DIR}/spectre_13.0.0_amd64.deb" "${DIST_DIR}/spectre-recon_13.0.0_amd64.deb"
+(cd "${DIST_DIR}" && sha256sum "spectre_13.0.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
+echo "[+] Built package: ${DIST_DIR}/spectre_13.0.0_amd64.deb"

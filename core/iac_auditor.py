@@ -131,7 +131,13 @@ def _is_iac_candidate(fp: Path) -> bool:
     )
 
 
-def run_iac_security_audit(db: Any, project_id: int, code_paths: list[str], log_fn: Any) -> int:
+def run_iac_security_audit(
+    db: Any,
+    project_id: int,
+    code_paths: list[str],
+    log_fn: Any,
+    only_rel_files: set[str] | None = None,
+) -> int:
     written = 0
     for cp in code_paths:
         if not cp:
@@ -142,7 +148,19 @@ def run_iac_security_audit(db: Any, project_id: int, code_paths: list[str], log_
             continue
         if not root.is_dir():
             continue
-        for fp in walk_safe_repo_files(root, max_files=360, max_bytes=524288, match_fn=_is_iac_candidate):
+
+        def _match_iac(fp: Path) -> bool:
+            if not _is_iac_candidate(fp):
+                return False
+            if only_rel_files is None:
+                return True
+            try:
+                rel = str(fp.resolve().relative_to(root)).replace("\\", "/").lstrip("./").lstrip("/")
+            except ValueError:
+                return False
+            return rel in only_rel_files
+
+        for fp in walk_safe_repo_files(root, max_files=360, max_bytes=524288, match_fn=_match_iac):
             fn = fp.name.lower()
             is_docker = fn == "dockerfile" or fn.startswith("dockerfile.")
             is_compose = fn in ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml")

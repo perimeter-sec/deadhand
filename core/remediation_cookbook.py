@@ -32,6 +32,26 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
     while _ASSET_SUFFIX_CLEAN_RE.search(asset):
         asset = _ASSET_SUFFIX_CLEAN_RE.sub("", asset).strip()
 
+    if asset.startswith("oci-registry://"):
+        raw_ref = (asset[len("oci-registry://") :].strip() or "registry.example.org/org/app:latest").lstrip("-")
+        if raw_ref.startswith(("http://", "https://")):
+            sch_r, rest_r = raw_ref.split("://", 1)
+        else:
+            sch_r, rest_r = "https", raw_ref
+        hp_r, _, repo_tag = rest_r.partition("/")
+        if "@" in repo_tag:
+            repo_p, ref_p = repo_tag.split("@", 1)
+        elif ":" in repo_tag:
+            repo_p, ref_p = repo_tag.rsplit(":", 1)
+        else:
+            repo_p, ref_p = repo_tag or "library/app", "latest"
+        manifest_u = f"{sch_r}://{hp_r}/v2/{repo_p}/manifests/{ref_p}"
+        return (
+            "curl -fsSLI --max-time 10 "
+            "-H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json' "
+            f"-- {shlex.quote(manifest_u)}"
+        )
+
     if asset.startswith("oci://"):
         raw_ar = (asset[6:].strip() or "image.tar").lstrip("-") or "image.tar"
         return f"tar -tf -- {shlex.quote(raw_ar)} | head -n 40"

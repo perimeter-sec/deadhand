@@ -426,6 +426,7 @@ def run_sca_dependency_audit(
     allow_online_osv: bool = True,
     proxies: dict[str, str] | None = None,
     include_site_packages: bool = False,
+    only_rel_files: set[str] | None = None,
 ) -> int:
     manifest_names = SUPPORTED_MANIFEST_NAMES
     total_written = 0
@@ -447,9 +448,24 @@ def run_sca_dependency_audit(
             continue
         if not root.is_dir():
             continue
+
+        def _in_diff(pf: Path) -> bool:
+            if only_rel_files is None:
+                return True
+            try:
+                rel = str(pf.resolve().relative_to(root)).replace("\\", "/").lstrip("./").lstrip("/")
+            except ValueError:
+                return False
+            return rel in only_rel_files
+
         repo_sources = _collect_repo_source_samples(root)
         seen_lockfile_deps: set[tuple[str, str, str]] = set()
-        for mf in walk_safe_repo_files(root, max_files=400, max_bytes=8_388_608, match_fn=_is_sca_manifest):
+        for mf in walk_safe_repo_files(
+            root,
+            max_files=400,
+            max_bytes=8_388_608,
+            match_fn=lambda pf: _is_sca_manifest(pf) and _in_diff(pf),
+        ):
             try:
                 raw_txt = mf.read_text(encoding="utf-8", errors="ignore")[:8_388_608]
             except Exception:
@@ -508,11 +524,27 @@ def run_sca_dependency_audit(
             total_written += 1
             if log_fn:
                 log_fn(f"  [SCA-ENGINE] {mf.name} -> {len(vuln_deps)} ta zaif kutubxona aniqlandi: {', '.join(ev_items[:4])}")
-        art_rep = fast_go_catalog_artifacts_sca(
-            [str(root)],
-            include_node_modules=True,
-            include_site_packages=include_site_packages,
-        )
+        if only_rel_files is not None:
+            art_targets = [
+                str(root / rp)
+                for rp in sorted(only_rel_files)
+                if rp and (root / rp).is_file()
+            ]
+            art_rep = (
+                fast_go_catalog_artifacts_sca(
+                    art_targets,
+                    include_node_modules=True,
+                    include_site_packages=include_site_packages,
+                )
+                if art_targets
+                else {"dependencies": []}
+            )
+        else:
+            art_rep = fast_go_catalog_artifacts_sca(
+                [str(root)],
+                include_node_modules=True,
+                include_site_packages=include_site_packages,
+            )
         art_groups: dict[str, tuple[str, str, list[tuple[str, str, str]]]] = {}
         all_art_tuples: list[tuple[str, str, str]] = []
         seen_art_tuples: set[tuple[str, str, str]] = set()

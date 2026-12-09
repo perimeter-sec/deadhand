@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="color-scheme" content="dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
-<title>SPECTRE Studio v12.1.0</title>
+<title>SPECTRE Studio v13.0.0</title>
 <style>
 :root {
   color-scheme: dark;
@@ -199,7 +199,7 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="2.5" fill="#818cf8" stroke="none"/></svg>
       </div>
       <div>
-        <div class="brand-title">SPECTRE <span class="ver-pill">v12.1.0</span></div>
+        <div class="brand-title">SPECTRE <span class="ver-pill">v13.0.0</span></div>
         <div class="brand-sub">Attack Surface Studio</div>
       </div>
     </div>
@@ -294,7 +294,7 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
 
     <div class="prog-strip">
       <span class="status-dot" id="st-dot"></span>
-      <span id="st-text">SPECTRE v12.1.0 tayyor — Loyiha tanlang yoki skan boshlang</span>
+      <span id="st-text">SPECTRE v13.0.0 tayyor — Loyiha tanlang yoki skan boshlang</span>
       <span id="st-daemon" class="pill pill-muted" style="margin-left:auto;font-family:var(--mono);font-size:10.5px;">UDS Daemon: Tekshirilmoqda</span>
       <span style="margin-left:8px;font-family:var(--mono);font-size:11px;color:var(--dim);" id="st-pct"></span>
       <div class="prog-fill" id="prog-fill" style="width:0%"></div>
@@ -569,8 +569,8 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
       <input id="np-name" class="input" placeholder="Masalan: Corp-Prod-2026">
     </div>
     <div class="form-row">
-      <label>Asosiy Nishon (Domain / URL / IP / CIDR)</label>
-      <input id="np-target" class="input mono" placeholder="example.uz yoki https://app.example.uz">
+      <label>Asosiy Nishon (Domain / URL / IP / CIDR / oci:// / oci-registry:// / ssh://)</label>
+      <input id="np-target" class="input mono" placeholder="example.uz, oci-registry://ghcr.io/org/app:v1 yoki bo'sh (White-Box)">
     </div>
     <div class="form-row">
       <label>In-Scope (bo‘sh qolsa avtomatik target.tld va *.target.tld olinadi)</label>
@@ -583,6 +583,10 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
     <div class="form-row">
       <label>Lokal Manba Kodi Yo‘li (White-Box 6-Til SAST / SCA uchun ixtiyoriy)</label>
       <input id="np-code" class="input mono" placeholder="/path/to/repo">
+    </div>
+    <div class="form-row">
+      <label>Differential Git Ref (--since-git-ref: HEAD, origin/main, HEAD~1 — ixtiyoriy)</label>
+      <input id="np-git-ref" class="input mono" placeholder="masalan: origin/main yoki HEAD">
     </div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
       <button class="btn" onclick="submitNewProject('')">Faqat Yaratish</button>
@@ -618,6 +622,14 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
     <div class="form-row">
       <label>Outbound HTTP / SOCKS5 Proksi</label>
       <input id="cfg-proxy" class="input mono" placeholder="http://127.0.0.1:8080">
+    </div>
+    <div class="form-row">
+      <label>Differential Git Ref (--since-git-ref, White-Box CI rejimi)</label>
+      <input id="cfg-git-ref" class="input mono" placeholder="origin/main yoki HEAD">
+    </div>
+    <div class="form-row">
+      <label>OCI / Registry / SSH LSC Nishoni (oci://, oci-registry://, user@host)</label>
+      <input id="cfg-lsc-target" class="input mono" placeholder="oci-registry://ghcr.io/org/api:latest">
     </div>
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
       <button class="btn btn-primary" onclick="saveAuthConfig()">Saqlash</button>
@@ -724,10 +736,14 @@ function onChangeProfile(val) {
 function syncAuthDot() {
   const dot = document.getElementById('auth-cfg-dot');
   if (!dot) return;
+  const gr = document.getElementById('cfg-git-ref');
+  const lt = document.getElementById('cfg-lsc-target');
   const active = !!(
     document.getElementById('cfg-auth-a').value.trim() ||
     document.getElementById('cfg-auth-b').value.trim() ||
-    document.getElementById('cfg-proxy').value.trim()
+    document.getElementById('cfg-proxy').value.trim() ||
+    (gr && gr.value.trim()) ||
+    (lt && lt.value.trim())
   );
   dot.classList.toggle('on', active);
 }
@@ -739,6 +755,8 @@ function onSelectProject(val) {
     document.getElementById('cfg-auth-a').value = '';
     document.getElementById('cfg-auth-b').value = '';
     document.getElementById('cfg-proxy').value = '';
+    const gr = document.getElementById('cfg-git-ref'); if (gr) gr.value = '';
+    const lt = document.getElementById('cfg-lsc-target'); if (lt) lt.value = '';
     document.getElementById('rep-headers').value = '';
     syncAuthDot();
     const pObj = (S.projects || []).find(x => x.id === pid);
@@ -748,40 +766,54 @@ function onSelectProject(val) {
 }
 
 function triggerRun(phase) {
+  const gr = document.getElementById('cfg-git-ref');
+  const lt = document.getElementById('cfg-lsc-target');
   ipc('run_phase', {
     phase,
     profile: document.getElementById('prof-select').value,
     recon_mode: document.getElementById('cfg-mode').value,
     auth_a: document.getElementById('cfg-auth-a').value,
     auth_b: document.getElementById('cfg-auth-b').value,
-    proxy: document.getElementById('cfg-proxy').value
+    proxy: document.getElementById('cfg-proxy').value,
+    since_git_ref: gr ? gr.value : '',
+    lsc_target: lt ? lt.value : ''
   });
 }
 
 function submitNewProject(autoPhase) {
   const target = document.getElementById('np-target').value.trim();
-  if (!target) return;
+  const codePath = document.getElementById('np-code').value.trim();
+  const gitRefEl = document.getElementById('np-git-ref');
+  if (!target && !codePath) {
+    showStudioToast('Asosiy nishon yoki lokal manba kodi yo\'lini kiriting', 'warn');
+    return;
+  }
   ipc('create_project', {
     name: document.getElementById('np-name').value.trim(),
     target,
     in_scope: document.getElementById('np-in').value.trim(),
     out_scope: document.getElementById('np-out').value.trim(),
-    code_path: document.getElementById('np-code').value.trim(),
+    code_path: codePath,
+    since_git_ref: gitRefEl ? gitRefEl.value.trim() : '',
     auto_phase: autoPhase
   });
   closeModal('modal-new');
 }
 
 function saveAuthConfig() {
+  const gr = document.getElementById('cfg-git-ref');
+  const lt = document.getElementById('cfg-lsc-target');
   ipc('save_config', {
     recon_mode: document.getElementById('cfg-mode').value,
     auth_a: document.getElementById('cfg-auth-a').value,
     auth_b: document.getElementById('cfg-auth-b').value,
-    proxy: document.getElementById('cfg-proxy').value
+    proxy: document.getElementById('cfg-proxy').value,
+    since_git_ref: gr ? gr.value : '',
+    lsc_target: lt ? lt.value : ''
   });
   syncAuthDot();
   closeModal('modal-auth');
-  showStudioToast('Auth / Role-A / Role-B va Proksi sozlamalari saqlandi', 'ok');
+  showStudioToast('Auth / Proksi / Git-Diff va LSC sozlamalari saqlandi', 'ok');
 }
 
 function triagePill(st) {
@@ -1553,7 +1585,10 @@ window.__spectreDispatch = function(ev, data) {
   } else if (ev === 'profile_sync') {
     if (data && data.profile) syncProfileSelects(data.profile);
     if (data && data.recon_mode) { const cm = document.getElementById('cfg-mode'); if (cm) cm.value = data.recon_mode; }
-    if (data && data.clear_proxy) { const cp = document.getElementById('cfg-proxy'); if (cp) cp.value = ''; syncAuthDot(); }
+    if (data && data.clear_proxy) { const cp = document.getElementById('cfg-proxy'); if (cp) cp.value = ''; }
+    if (data && typeof data.since_git_ref === 'string') { const gr = document.getElementById('cfg-git-ref'); if (gr) gr.value = data.since_git_ref; }
+    if (data && typeof data.lsc_target === 'string') { const lt = document.getElementById('cfg-lsc-target'); if (lt) lt.value = data.lsc_target; }
+    syncAuthDot();
   } else if (ev === 'daemon_telemetry') {
     const dm = document.getElementById('st-daemon');
     if (dm && data) {

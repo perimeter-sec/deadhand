@@ -148,8 +148,8 @@ func isBinaryMagicHeaderGo(hdr []byte) string {
 	return ""
 }
 
-func catalogGoBuildInfoFileGo(filePath string) []CatalogedDependencyGo {
-	info, err := buildinfo.ReadFile(filePath)
+func catalogGoBuildInfoReaderAtGo(r io.ReaderAt, artifactPath string) []CatalogedDependencyGo {
+	info, err := buildinfo.Read(r)
 	if err != nil || info == nil {
 		return nil
 	}
@@ -164,7 +164,7 @@ func catalogGoBuildInfoFileGo(filePath string) []CatalogedDependencyGo {
 			Package:      "stdlib",
 			Version:      cleanStd,
 			Purl:         buildArtifactPurlGo("Go", "stdlib", cleanStd),
-			ArtifactPath: filePath,
+			ArtifactPath: artifactPath,
 			ArtifactKind: "go_binary",
 			QoD:          95,
 		})
@@ -197,12 +197,21 @@ func catalogGoBuildInfoFileGo(filePath string) []CatalogedDependencyGo {
 			Package:      modPath,
 			Version:      cleanV,
 			Purl:         buildArtifactPurlGo("Go", modPath, cleanV),
-			ArtifactPath: filePath,
+			ArtifactPath: artifactPath,
 			ArtifactKind: "go_binary",
 			QoD:          95,
 		})
 	}
 	return out
+}
+
+func catalogGoBuildInfoFileGo(filePath string) []CatalogedDependencyGo {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	return catalogGoBuildInfoReaderAtGo(f, filePath)
 }
 
 func parseRustAuditableZlibGo(compressed []byte, artifactPath string) []CatalogedDependencyGo {
@@ -650,13 +659,13 @@ func parseComposerInstalledGo(filePath string) []CatalogedDependencyGo {
 	return out
 }
 
-func parseRubyGemspecGo(filePath string) *CatalogedDependencyGo {
-	raw := readSmallTextGo(filePath, 262144)
-	if raw == "" {
+func parseRubyGemspecBytesGo(raw []byte, artifactPath string) *CatalogedDependencyGo {
+	if len(raw) == 0 {
 		return nil
 	}
-	nm := gemspecNameReGo.FindStringSubmatch(raw)
-	vm := gemspecVerReGo.FindStringSubmatch(raw)
+	s := string(raw)
+	nm := gemspecNameReGo.FindStringSubmatch(s)
+	vm := gemspecVerReGo.FindStringSubmatch(s)
 	if len(nm) < 2 || len(vm) < 2 {
 		return nil
 	}
@@ -670,10 +679,18 @@ func parseRubyGemspecGo(filePath string) *CatalogedDependencyGo {
 		Package:      name,
 		Version:      ver,
 		Purl:         buildArtifactPurlGo("RubyGems", name, ver),
-		ArtifactPath: filePath,
+		ArtifactPath: artifactPath,
 		ArtifactKind: "gemspec",
 		QoD:          95,
 	}
+}
+
+func parseRubyGemspecGo(filePath string) *CatalogedDependencyGo {
+	raw := readSmallTextGo(filePath, 262144)
+	if raw == "" {
+		return nil
+	}
+	return parseRubyGemspecBytesGo([]byte(raw), filePath)
 }
 
 func CatalogArtifactsScaGo(req ArtifactScaCatalogReqGo) ArtifactScaCatalogReportGo {

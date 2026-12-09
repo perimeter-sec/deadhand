@@ -451,3 +451,27 @@ class ScopeGuard:
         primary = f"{scheme}://{base_p}" if keep_scheme else base_p
         scope_items = [host, apex, f"*.{apex}"] if "." in apex else [host, apex]
         return primary, "\n".join(dict.fromkeys(scope_items))
+
+    @classmethod
+    def classify_studio_target_and_lsc(cls, raw_target: str, code_path: str = "") -> tuple[str, str]:
+        rt = str(raw_target or "").strip()
+        cp = str(code_path or "").strip()
+        low = rt.lower()
+        if low.startswith(("oci://", "oci-registry://", "ssh://")):
+            if low.startswith("oci://"):
+                return "oci-audit.local", rt
+            if low.startswith("oci-registry://"):
+                rest = rt[len("oci-registry://") :].lstrip("/")
+                if rest.startswith(("http://", "https://")):
+                    pu = urlparse(rest)
+                    return (pu.hostname or "oci-registry.local"), rt
+                host_part = rest.split("/", 1)[0]
+                return (host_part or "oci-registry.local"), rt
+            pu_s = urlparse(rt)
+            return (pu_s.hostname or "ssh-audit.local"), rt
+        if "@" in rt and not low.startswith(("http://", "https://")):
+            host_s = rt.rsplit("@", 1)[-1].split("/", 1)[0]
+            return (host_s or "ssh-audit.local"), rt
+        if not rt and cp:
+            return "repo-audit.local", ""
+        return rt, ""

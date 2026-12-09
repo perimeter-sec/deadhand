@@ -25,12 +25,13 @@ from core.feed_updater import enrich_project_findings_with_kev
 from core.http_engine import RateLimitedHttpEngine
 from core.models import resolve_writable_runtime_dir, walk_safe_repo_files
 from core.native_bridge import (
-    fast_go_run_active_dast, fast_go_run_nvt_batch, fast_go_run_stateful_authz,
+    fast_go_diff_git_workspace, fast_go_run_active_dast, fast_go_run_nvt_batch, fast_go_run_stateful_authz,
     fast_go_run_web_posture_batch, fast_go_run_yaml_plugins,
     fast_rust_analyze_cross_file_sast, fast_rust_audit_http_posture, fast_rust_audit_jwt_and_oidc,
     fast_rust_audit_open_ports, fast_rust_consolidate_cpe, fast_rust_consolidate_js_surface,
-    fast_rust_sast_polyglot, fast_rust_verify_reflection_context, fast_sast_prefilter_mask,
-    get_go_indexer_bin, is_native_eligible_engine, is_vendor_js_or_map_py, persist_go_web_posture_report,
+    fast_rust_expand_changed_dependents, fast_rust_sast_polyglot, fast_rust_verify_reflection_context,
+    fast_sast_prefilter_mask, get_go_indexer_bin, is_native_eligible_engine, is_vendor_js_or_map_py,
+    persist_go_web_posture_report,
 )
 
 
@@ -91,6 +92,7 @@ class VulnAssessmentSuperAgent:
         self.role_a_refresh_spec: dict | None = None
         self.role_b_refresh_spec: dict | None = None
         self.race_candidates: list[dict] = []
+        self.since_git_ref: str = ""
         self.abort_flags: set[int] = set()
         self.cancel_events: dict[int, threading.Event] = {}
         self.active_procs: dict[int, list[object]] = {}
@@ -138,6 +140,7 @@ class VulnAssessmentSuperAgent:
         admin_refresh_spec: dict | None = None,
         role_a_refresh_spec: dict | None = None,
         role_b_refresh_spec: dict | None = None,
+        since_git_ref: str = "",
     ) -> None:
         self.admin_headers = self._parse_auth_header(admin_auth)
         self.role_a_headers = self._parse_auth_header(primary_auth)
@@ -153,6 +156,7 @@ class VulnAssessmentSuperAgent:
         self.role_a_refresh_spec = dict(ra_ref) if isinstance(ra_ref, dict) else None
         self.role_b_refresh_spec = dict(rb_ref) if isinstance(rb_ref, dict) else None
         self.race_candidates = list(race_candidates) if isinstance(race_candidates, list) else []
+        self.since_git_ref = str(since_git_ref or "").strip()
         self.proxy_url = proxy_url.strip()
         self.session.proxies.clear()
         if self.proxy_url:
@@ -670,7 +674,58 @@ class VulnAssessmentSuperAgent:
         self._store_rust_posture_findings(project_id, rs_js_findings)
 
 
-    def _run_sast_scan(self, project_id: int, code_path_str: str, log_fn):
+    def _resolve_differential_git_scope(
+        self,
+        code_path_str: str,
+        since_ref: str,
+        log_fn,
+    ) -> dict[str, Any] | None:
+        clean_ref = str(since_ref or "").strip()
+        if not clean_ref or not code_path_str:
+            return None
+        try:
+            src_root = Path(code_path_str).resolve()
+        except OSError:
+            return None
+        if not src_root.is_dir():
+            return None
+        rep = fast_go_diff_git_workspace(str(src_root), since_ref=clean_ref)
+        if not rep.get("ok"):
+            log_fn(
+                f"  [DIFF-CI] Git ref '{clean_ref}' yechilmadi ({rep.get('error', 'unavailable')}) — to'liq skanerlashga o'tildi."
+            )
+            return None
+        try:
+            repo_root = Path(str(rep.get("repo_root") or str(src_root))).resolve()
+        except OSError:
+            repo_root = src_root
+        changed_rel: set[str] = set()
+        for rel_p in rep.get("changed_files") or []:
+            rp_s = str(rel_p or "").strip().replace("\\", "/").lstrip("./").lstrip("/")
+            if not rp_s:
+                continue
+            try:
+                abs_p = (repo_root / rp_s).resolve()
+                sub_rel = str(abs_p.relative_to(src_root)).replace("\\", "/").lstrip("./").lstrip("/")
+                if sub_rel:
+                    changed_rel.add(sub_rel)
+            except (OSError, ValueError):
+                continue
+        return {
+            "ok": True,
+            "since_ref": clean_ref,
+            "base_commit": str(rep.get("base_commit") or ""),
+            "target_commit": str(rep.get("target_commit") or ""),
+            "changed_rel": changed_rel,
+        }
+
+    def _run_sast_scan(
+        self,
+        project_id: int,
+        code_path_str: str,
+        log_fn,
+        diff_scope: dict[str, Any] | None = None,
+    ):
         if not code_path_str:
             return
         try:
@@ -682,6 +737,7 @@ class VulnAssessmentSuperAgent:
             return
         log_fn(f"[SAST] White-box Source Code tahlili boshlandi: {root}")
         exts = {".py", ".php", ".cs", ".js", ".ts", ".tsx", ".jsx", ".vue", ".go", ".java", ".rb", ".env"}
+        sast_graph_exts = (".py", ".js", ".jsx", ".ts", ".tsx", ".vue", ".go", ".java", ".php", ".cs")
         entry_kw = (
             "controller", "handler", "route", "router", "api", "auth",
             "endpoint", "view", "servlet", "action", "webhook", "graphql",
@@ -709,7 +765,39 @@ class VulnAssessmentSuperAgent:
             match_fn=lambda p: p.suffix.lower() in exts and not p.name.endswith((".spec.js", ".test.js", ".spec.ts", ".test.ts")),
         )
         cand_files.sort(key=_sast_file_priority)
-        files = cand_files[:600]
+
+        rev_dependents_filter: set[str] | None = None
+        if diff_scope is not None and diff_scope.get("ok"):
+            changed_rel_set = set(diff_scope.get("changed_rel") or set())
+            if not changed_rel_set:
+                log_fn(
+                    f"  [DIFF-CI] Git ref '{diff_scope.get('since_ref')}' bo'yicha o'zgargan kod fayllari topilmadi (0 ta fayl)."
+                )
+                return
+            all_graph_batch: list[dict[str, str]] = []
+            for gf in cand_files[:1200]:
+                if gf.suffix.lower() not in sast_graph_exts:
+                    continue
+                try:
+                    g_rel = str(gf.relative_to(root)).replace("\\", "/").lstrip("./").lstrip("/")
+                    g_txt = gf.read_text(encoding="utf-8", errors="ignore")
+                    if g_rel and g_txt:
+                        all_graph_batch.append({"path": g_rel, "content": g_txt})
+                except Exception:
+                    continue
+            dep_rep = fast_rust_expand_changed_dependents(sorted(changed_rel_set), all_graph_batch)
+            rev_dependents_filter = set(dep_rep.get("reverse_dependents") or []) | changed_rel_set
+            active_closure_set = set(dep_rep.get("active_closure") or []) | rev_dependents_filter
+            files = [
+                pf for pf in cand_files
+                if str(pf.relative_to(root)).replace("\\", "/").lstrip("./").lstrip("/") in active_closure_set
+            ][:600]
+            log_fn(
+                f"  [DIFF-CI] Git ref '{diff_scope.get('since_ref')}' ({str(diff_scope.get('base_commit') or '')[:10]}): "
+                f"{len(changed_rel_set)} o'zgargan -> {len(rev_dependents_filter)} reverse-dependent -> {len(files)} faol graf fayli."
+            )
+        else:
+            files = cand_files[:600]
         hits = 0
         rule_counts: dict[str, int] = {}
         xf_verified_keys: set[tuple[str, int, str]] = set()
@@ -748,13 +836,23 @@ class VulnAssessmentSuperAgent:
                     if not (1 <= sink_ln <= len(sink_lines)):
                         continue
                     sink_abs_path = str(sink_fpath)
+                    call_chain = str(xh.get("call_chain") or f"{xh.get('entry_file')}:{xh.get('entry_line')} -> {sink_rel}:{sink_ln}")
+                    if rev_dependents_filter is not None:
+                        entry_rel = str(xh.get("entry_file") or "").replace("\\", "/").lstrip("./").lstrip("/")
+                        chain_files = {
+                            st.rsplit(":", 1)[0].replace("\\", "/").lstrip("./").lstrip("/")
+                            for st in call_chain.split(" -> ")
+                            if ":" in st
+                        }
+                        chain_files.update({entry_rel, sink_rel})
+                        if not (chain_files & rev_dependents_filter):
+                            continue
                     if (sink_abs_path, sink_ln, cwe_s) in xf_verified_keys or rule_counts.get(r_title, 0) >= 5:
                         continue
                     rule_counts[r_title] = rule_counts.get(r_title, 0) + 1
                     xf_verified_keys.add((sink_abs_path, sink_ln, cwe_s))
                     reported_lines_by_path.setdefault(sink_abs_path, set()).add(sink_ln)
                     hop_n = int(xh.get("hop_count") or 1)
-                    call_chain = str(xh.get("call_chain") or f"{xh.get('entry_file')}:{xh.get('entry_line')} -> {sink_rel}:{sink_ln}")
                     ev_txt = f"Call Chain ({hop_n}-hop): {call_chain} | Line {sink_ln}: {sink_lines[sink_ln - 1].strip()[:140]}"
                     rc_txt = (
                         f"2-bosqichli fayllararo (cross-file) ma'lumotlar oqimi tahlili "
@@ -773,6 +871,8 @@ class VulnAssessmentSuperAgent:
                 pass
 
         for fpath, sfx, rel_fname, raw_src, lines in raw_files_data:
+            if rev_dependents_filter is not None and rel_fname.lstrip("./").lstrip("/") not in rev_dependents_filter:
+                continue
             try:
                 if sfx == ".py":
                     ast_flows, safe_sast_lns = analyze_python_ast_taint(raw_src)
@@ -1609,6 +1709,7 @@ class VulnAssessmentSuperAgent:
         active_tool_ids: list[str] | set[str] | None = None,
         *,
         resume_skip_completed: bool = False,
+        since_git_ref: str = "",
     ):
         bundle = self.db.get_project_bundle(project_id)
         proj = bundle.get("project", {})
@@ -1647,7 +1748,7 @@ class VulnAssessmentSuperAgent:
         kb = ScanContextKB(project_id, str(proj.get("primary_target", "")))
         kb.hydrate_from_bundle(bundle, has_auth_a=bool(self.role_a_headers), has_auth_b=bool(self.role_b_headers))
 
-        log_fn(f"--- [PHASE 2] SPECTRE v12.1.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
+        log_fn(f"--- [PHASE 2] SPECTRE v13.0.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
         has_scope_rules = bool(str(proj.get("in_scope") or "").strip())
         http_svcs = [
             s for s in bundle.get("http_services", [])
@@ -1711,8 +1812,23 @@ class VulnAssessmentSuperAgent:
             depends_on=sock_deps,
         )
         orch.register("nvt_endpoints_js_sinks", ScanPhase.ACT_GATHER_INFO, self._audit_endpoints_and_js, project_id, eps, js_list, log_fn, require_any_keys=["Endpoints/all", "JS/assets"])
+        eff_since_git_ref = str(since_git_ref or self.since_git_ref or "").strip()
+        diff_scope = (
+            self._resolve_differential_git_scope(str(proj.get("source_code_path") or ""), eff_since_git_ref, log_fn)
+            if (eff_since_git_ref and proj.get("source_code_path"))
+            else None
+        )
         if proj.get("source_code_path"):
-            orch.register("nvt_whitebox_sast", ScanPhase.ACT_GATHER_INFO, self._run_sast_scan, project_id, proj["source_code_path"], log_fn, require_keys=["Source/local_path"])
+            orch.register(
+                "nvt_whitebox_sast",
+                ScanPhase.ACT_GATHER_INFO,
+                self._run_sast_scan,
+                project_id,
+                proj["source_code_path"],
+                log_fn,
+                diff_scope,
+                require_keys=["Source/local_path"],
+            )
 
         if active_dast:
             orch.register("nvt_http_methods", ScanPhase.ACT_VERIFY, self._audit_http_methods_and_overrides, project_id, http_svcs, log_fn, require_keys=["Services/www"])
@@ -1755,12 +1871,26 @@ class VulnAssessmentSuperAgent:
                 self._run_sast_scan(project_id, str(smap_dir), log_fn)
 
             sess_px = dict(self.session.proxies) if self.session.proxies else None
-            sca_dirs = [p_s for p_s in (proj.get("source_code_path", ""), str(smap_dir) if smap_dir.is_dir() else "") if p_s]
-            if sca_dirs:
-                run_sca_dependency_audit(self.db, project_id, sca_dirs, log_fn, allow_online_osv=enable_cli, proxies=sess_px)
-                run_iac_security_audit(self.db, project_id, sca_dirs, log_fn)
-                run_cicd_and_registry_audit(self.db, project_id, sca_dirs, log_fn)
-                audit_ai_code_and_mcp_configs(self.db, project_id, sca_dirs, log_fn)
+            src_code_p = str(proj.get("source_code_path") or "").strip()
+            smap_code_p = str(smap_dir) if smap_dir.is_dir() else ""
+            diff_only_rel = (
+                set(diff_scope.get("changed_rel") or set())
+                if (diff_scope is not None and diff_scope.get("ok"))
+                else None
+            )
+            if src_code_p:
+                run_sca_dependency_audit(
+                    self.db, project_id, [src_code_p], log_fn,
+                    allow_online_osv=enable_cli, proxies=sess_px, only_rel_files=diff_only_rel,
+                )
+                run_iac_security_audit(self.db, project_id, [src_code_p], log_fn, only_rel_files=diff_only_rel)
+                run_cicd_and_registry_audit(self.db, project_id, [src_code_p], log_fn, only_rel_files=diff_only_rel)
+                audit_ai_code_and_mcp_configs(self.db, project_id, [src_code_p], log_fn, only_rel_files=diff_only_rel)
+            if smap_code_p:
+                run_sca_dependency_audit(self.db, project_id, [smap_code_p], log_fn, allow_online_osv=enable_cli, proxies=sess_px)
+                run_iac_security_audit(self.db, project_id, [smap_code_p], log_fn)
+                run_cicd_and_registry_audit(self.db, project_id, [smap_code_p], log_fn)
+                audit_ai_code_and_mcp_configs(self.db, project_id, [smap_code_p], log_fn)
             run_web_and_js_sca_audit(self.db, self.http_engine, project_id, eps, log_fn, allow_online_osv=enable_cli, active_fetch=bool(active_dast))
 
             enrich_project_findings_with_kev(self.db, project_id, log_fn, allow_online_epss=enable_cli, proxies=sess_px)

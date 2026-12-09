@@ -4,6 +4,7 @@ package main
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"compress/gzip"
@@ -65,15 +66,34 @@ func normalizeTarRelPathGo(raw string) string {
 	return clean
 }
 
+func isOciRpmDbPathGo(p string) bool {
+	switch p {
+	case "var/lib/rpm/rpmdb.sqlite", "usr/lib/sysimage/rpm/rpmdb.sqlite",
+		"var/lib/rpm/Packages", "usr/lib/sysimage/rpm/Packages":
+		return true
+	}
+	return false
+}
+
+func isOciJavaArchivePathGo(low string) bool {
+	return strings.HasSuffix(low, ".jar") || strings.HasSuffix(low, ".war") || strings.HasSuffix(low, ".ear")
+}
+
 func isInterestingOciLayerPathGo(p string) bool {
 	if p == "etc/os-release" || p == "usr/lib/os-release" ||
 		p == "var/lib/dpkg/status" || p == "lib/apk/db/installed" ||
-		strings.HasPrefix(p, "var/lib/dpkg/status.d/") {
+		strings.HasPrefix(p, "var/lib/dpkg/status.d/") || isOciRpmDbPathGo(p) {
 		return true
 	}
 	low := strings.ToLower(p)
+	if isOciJavaArchivePathGo(low) {
+		return true
+	}
 	base := path.Base(low)
 	dirBase := path.Base(path.Dir(low))
+	if strings.HasSuffix(base, ".gemspec") && dirBase == "specifications" {
+		return true
+	}
 	if (base == "metadata" && strings.HasSuffix(dirBase, ".dist-info")) ||
 		(base == "pkg-info" && strings.HasSuffix(dirBase, ".egg-info")) {
 		return true
@@ -85,6 +105,64 @@ func isInterestingOciLayerPathGo(p string) bool {
 		return true
 	}
 	return false
+}
+
+func isCandidateOciCompiledBinaryPathGo(p string) bool {
+	low := strings.ToLower(p)
+	if strings.HasPrefix(low, "usr/share/") || strings.HasPrefix(low, "etc/") ||
+		strings.HasPrefix(low, "var/") || strings.HasPrefix(low, "lib/modules/") ||
+		strings.HasSuffix(low, ".so") || strings.Contains(low, ".so.") || strings.HasSuffix(low, ".a") {
+		return false
+	}
+	ext := path.Ext(path.Base(low))
+	if ext != "" && (skipTextExtsGo[ext] || ext == ".json" || ext == ".properties" || ext == ".cfg" || ext == ".ini" || ext == ".conf") {
+		return false
+	}
+	return true
+}
+
+func hasGoOrRustBuildMetadataBytesGo(raw []byte) bool {
+	return bytes.Contains(raw, []byte("\xff Go buildinf:")) || bytes.Contains(raw, []byte("dep-v0"))
+}
+
+func storeOciTarRegularEntryGo(
+	tr *tar.Reader,
+	clean string,
+	hdrSize int64,
+	vfs map[string][]byte,
+	maxEntryBytes int64,
+) {
+	if hdrSize < 0 {
+		return
+	}
+	const maxHeavyArtifactBytes = int64(32 * 1024 * 1024)
+	low := strings.ToLower(clean)
+	if isInterestingOciLayerPathGo(clean) {
+		capB := maxEntryBytes
+		if (isOciRpmDbPathGo(clean) || isOciJavaArchivePathGo(low)) && capB < maxHeavyArtifactBytes {
+			capB = maxHeavyArtifactBytes
+		}
+		if hdrSize <= capB {
+			if buf, rErr := io.ReadAll(io.LimitReader(tr, capB)); rErr == nil {
+				vfs[clean] = buf
+			}
+		}
+		return
+	}
+	if hdrSize >= 64 && hdrSize <= maxHeavyArtifactBytes && isCandidateOciCompiledBinaryPathGo(clean) {
+		var magic [4]byte
+		if n, mErr := io.ReadFull(tr, magic[:]); mErr == nil && n == 4 && isBinaryMagicHeaderGo(magic[:]) != "" {
+			rest, rErr := io.ReadAll(io.LimitReader(tr, hdrSize-4))
+			if rErr == nil {
+				full := make([]byte, 4+len(rest))
+				copy(full[:4], magic[:])
+				copy(full[4:], rest)
+				if hasGoOrRustBuildMetadataBytesGo(full) {
+					vfs[clean] = full
+				}
+			}
+		}
+	}
 }
 
 
@@ -330,13 +408,8 @@ func applyOciLayerTarBytesGo(layerRaw []byte, vfs map[string][]byte, maxEntryByt
 			}
 			continue
 		}
-		if (hdr.Typeflag == tar.TypeReg || hdr.Typeflag == tar.TypeRegA) && isInterestingOciLayerPathGo(clean) {
-			if hdr.Size >= 0 && hdr.Size <= maxEntryBytes {
-				buf, rErr := io.ReadAll(io.LimitReader(tr, maxEntryBytes))
-				if rErr == nil {
-					vfs[clean] = buf
-				}
-			}
+		if hdr.Typeflag == tar.TypeReg || hdr.Typeflag == tar.TypeRegA {
+			storeOciTarRegularEntryGo(tr, clean, hdr.Size, vfs, maxEntryBytes)
 		}
 	}
 	return nil
@@ -527,6 +600,17 @@ func finalizeOciVfsInventoryGo(vfs map[string][]byte, rep *OciArchiveInspectRepo
 			addPkgLines(parseApkInstalledBytesGo(raw, 20000))
 			continue
 		}
+		if isOciRpmDbPathGo(k) && len(raw) >= 24 {
+			if sqOut, isSq := parseSqliteRpmDbGo(bytes.NewReader(raw), int64(len(raw)), 20000); isSq {
+				addPkgLines(sqOut)
+			} else {
+				bestRpm := make(map[string]rpmParsedRecGo, 256)
+				var orderRpm []string
+				scanRpmHeadersToMapGo(raw, bestRpm, &orderRpm)
+				addPkgLines(finalizeRpmBestGo(bestRpm, orderRpm, 20000))
+			}
+			continue
+		}
 		low := strings.ToLower(k)
 		base := path.Base(low)
 		dirBase := path.Base(path.Dir(low))
@@ -542,6 +626,26 @@ func finalizeOciVfsInventoryGo(vfs map[string][]byte, rep *OciArchiveInspectRepo
 		} else if base == "package.json" && strings.Contains(low, "node_modules/") {
 			if dep := parseNodePkgJsonBytesGo(raw, k); dep != nil {
 				addDep(*dep)
+			}
+		} else if strings.HasSuffix(base, ".gemspec") && dirBase == "specifications" {
+			if dep := parseRubyGemspecBytesGo(raw, k); dep != nil {
+				addDep(*dep)
+			}
+		} else if isOciJavaArchivePathGo(low) {
+			if zr, zErr := zip.NewReader(bytes.NewReader(raw), int64(len(raw))); zErr == nil {
+				for _, dep := range inspectZipEntriesMavenGo(zr.File, k, true) {
+					addDep(dep)
+				}
+			}
+		} else if binKind := isBinaryMagicHeaderGo(raw); binKind != "" {
+			br := bytes.NewReader(raw)
+			for _, dep := range catalogGoBuildInfoReaderAtGo(br, k) {
+				addDep(dep)
+			}
+			if depSec := extractRustDepV0FromReaderAtGo(br, binKind); len(depSec) > 0 {
+				for _, dep := range parseRustAuditableZlibGo(depSec, k) {
+					addDep(dep)
+				}
 			}
 		}
 	}

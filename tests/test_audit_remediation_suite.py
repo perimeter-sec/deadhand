@@ -6254,7 +6254,7 @@ def test_v12_sovereign_zero_wrapper_native_registry_and_zero_external_subproc() 
         assert not errs48, errs48
         assert st48["legacy_wrapper_sites"] == 0, st48
         assert st48["builtin_capabilities"] == 49 and st48["total_capabilities"] == 49, st48
-        assert st48["py_requests_modules"] <= 5, st48
+        assert st48["py_requests_modules"] == 0, st48
     else:
         reg_obj48 = yaml.safe_load((ROOT / "config" / "tools_registry.yaml").read_text(encoding="utf-8")) or {}
         tools_reg48 = reg_obj48.get("tools") or []
@@ -6935,7 +6935,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "12.1.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "13.0.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6993,7 +6993,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 12.1.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 13.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -7380,6 +7380,760 @@ def test_v12_1_multilang_cross_file_sast_and_graphql_alias_posture() -> None:
     assert st29.get("all_passed") is True and int(st29.get("checks_passed") or 0) >= 29, st29
 
 
+def test_v13_zero_requests_final_boundary_and_spectre_http_session() -> None:
+    import ast
+    import http.server
+    import threading
+    from agents.recon_agent import ReconSuperAgent, clear_virtual_host_ip_map, register_virtual_host_ip
+    from core.database import DatabaseManager
+    from core.http_engine import (
+        RateLimitedHttpEngine,
+        SpectreHttpResponse,
+        SpectreHttpSession,
+        SpectreInvalidURL,
+    )
+    from core.native_bridge import is_native_eligible_engine, is_native_eligible_session
+    from core.scope_guard import ScopeGuard
+
+    runtime_py = (
+        list((ROOT / "core").rglob("*.py"))
+        + list((ROOT / "agents").rglob("*.py"))
+        + [ROOT / "apex_gtk_app.py", ROOT / "spectre_cli.py"]
+    )
+    for pf in runtime_py:
+        if "__pycache__" in pf.parts or not pf.is_file():
+            continue
+        tree = ast.parse(pf.read_text(encoding="utf-8"), filename=pf.as_posix())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                assert all(a.name != "requests" and not a.name.startswith("requests.") for a in node.names), pf
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                assert mod != "requests" and not mod.startswith("requests."), pf
+
+    sess = SpectreHttpSession()
+    assert is_native_eligible_session(sess) is True
+    eng = RateLimitedHttpEngine(scope=ScopeGuard("127.0.0.1\n*.corp.local", ""))
+    assert type(eng.session) is SpectreHttpSession and is_native_eligible_engine(eng) is True
+
+    seen_auth: list[str] = []
+
+    class _ZeroReqHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_GET(self):
+            seen_auth.append(f"{self.headers.get('Host','')}|{self.path}|{self.headers.get('Authorization','')}")
+            if self.path == "/multi-cookie":
+                payload = b'{"status":"ok","stream_magic":"%PDF-1.7"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Set-Cookie", "sid=alpha1; HttpOnly; Secure")
+                self.send_header("Set-Cookie", "csrftoken=beta2; SameSite=Lax")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            elif self.path == "/hop-cross":
+                self.send_response(302)
+                self.send_header("Location", f"http://b.corp.local:{self.server.server_port}/landed")
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                self.wfile.write(b"LANDED_OK")
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ZeroReqHandler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        register_virtual_host_ip("a.corp.local", "127.0.0.1")
+        register_virtual_host_ip("b.corp.local", "127.0.0.1")
+        with sess.get(f"http://127.0.0.1:{port}/multi-cookie", stream=True, timeout=3.0) as r_mc:
+            assert isinstance(r_mc, SpectreHttpResponse) and r_mc.status_code == 200
+            assert r_mc.headers.get("cOnTeNt-TyPe") == "application/json"
+            assert len(r_mc.raw.headers.getlist("Set-Cookie")) == 2
+            assert r_mc.cookies.get("sid") == "alpha1" and sess.cookies.get("csrftoken") == "beta2"
+            assert b"%PDF-1.7" in r_mc.raw.read(64, decode_content=True)
+            assert r_mc.json()["status"] == "ok"
+
+        eng.session.headers["Authorization"] = "Bearer top_secret_a"
+        r_hop = eng.request("GET", f"http://a.corp.local:{port}/hop-cross", allow_redirects=True, timeout=3.0)
+        assert r_hop.status_code == 200 and r_hop.text == "LANDED_OK"
+        assert any("a.corp.local" in x and "Bearer top_secret_a" in x for x in seen_auth), seen_auth
+        assert any("b.corp.local" in x and x.endswith("|") for x in seen_auth), seen_auth
+
+        blocked = False
+        try:
+            eng.request("GET", f"http://out.example.org:{port}/")
+        except SpectreInvalidURL:
+            blocked = True
+        assert blocked is True
+
+        sess.get = lambda u, **kw: SpectreHttpResponse()  # type: ignore[assignment]
+        assert is_native_eligible_session(sess) is False
+
+        db_r = DatabaseManager(":memory:")
+        ra_z = ReconSuperAgent(db_r)
+        assert type(ra_z.session) is SpectreHttpSession and is_native_eligible_session(ra_z.session) is True
+    finally:
+        clear_virtual_host_ip_map()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_v13_oci_registry_v2_streaming_manifest_and_layer_lsc() -> None:
+    import gzip
+    import hashlib
+    import http.server
+    import io
+    import json
+    import tarfile
+    import threading
+    from core.credentialed_auditor import run_credentialed_ssh_audit
+    from core.database import DatabaseManager
+    from core.native_bridge import fast_go_selftest_sockets
+    from core.remediation_cookbook import build_safe_reproducer
+
+    def _make_gz_layer(files: dict[str, bytes]) -> tuple[bytes, str]:
+        tar_buf = io.BytesIO()
+        with tarfile.open(fileobj=tar_buf, mode="w") as tf:
+            for name, body in files.items():
+                ti = tarfile.TarInfo(name=name)
+                ti.size = len(body)
+                tf.addfile(ti, io.BytesIO(body))
+        gz_buf = io.BytesIO()
+        with gzip.GzipFile(fileobj=gz_buf, mode="wb") as gz:
+            gz.write(tar_buf.getvalue())
+        raw = gz_buf.getvalue()
+        return raw, "sha256:" + hashlib.sha256(raw).hexdigest()
+
+    l1_b, l1_d = _make_gz_layer({
+        "etc/os-release": b'ID=debian\nVERSION_ID="12"\nPRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\n',
+        "var/lib/dpkg/status.d/openssl": b"Package: openssl\nStatus: install ok installed\nVersion: 3.0.11-1~deb12u2\n\n",
+        "var/lib/dpkg/status.d/legacy_removed": b"Package: curl\nStatus: install ok installed\nVersion: 7.70.0-1\n\n",
+        "app/lib/python3.11/site-packages/PyYAML-5.3.1.dist-info/METADATA": b"Name: PyYAML\nVersion: 5.3.1\n\n",
+    })
+    l2_b, l2_d = _make_gz_layer({
+        "var/lib/dpkg/status.d/.wh.legacy_removed": b"",
+    })
+    cfg_b = json.dumps({"config": {"User": "0:0", "Env": ["SERVICE_TIER=production"]}}).encode("utf-8")
+    cfg_d = "sha256:" + hashlib.sha256(cfg_b).hexdigest()
+    man_b = json.dumps({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": cfg_d, "size": len(cfg_b)},
+        "layers": [
+            {"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": l1_d, "size": len(l1_b)},
+            {"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": l2_d, "size": len(l2_b)},
+        ],
+    }).encode("utf-8")
+    man_d = "sha256:" + hashlib.sha256(man_b).hexdigest()
+    idx_b = json.dumps({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "manifests": [
+            {"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": man_d, "platform": {"os": "linux", "architecture": "amd64"}},
+        ],
+    }).encode("utf-8")
+
+    blobs = {cfg_d: cfg_b, l1_d: l1_b, l2_d: l2_b}
+
+    class _OciRegV2Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_GET(self):
+            if self.path.startswith("/oauth/token"):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"access_token":"v13_oci_bearer_ok"}')
+                return
+            if self.headers.get("Authorization") != "Bearer v13_oci_bearer_ok":
+                realm = f"http://127.0.0.1:{self.server.server_port}/oauth/token"
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", f'Bearer realm="{realm}",service="reg.local",scope="repository:team/billing:pull"')
+                self.end_headers()
+                return
+            if self.path == "/v2/team/billing/manifests/v2.4":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.oci.image.index.v1+json")
+                self.end_headers()
+                self.wfile.write(idx_b)
+            elif self.path == f"/v2/team/billing/manifests/{man_d}":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+                self.end_headers()
+                self.wfile.write(man_b)
+            elif self.path.startswith("/v2/team/billing/blobs/"):
+                dig = self.path.rsplit("/", 1)[-1]
+                if dig in blobs:
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(blobs[dig])
+                    return
+                self.send_response(404)
+                self.end_headers()
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _OciRegV2Handler)
+    pt = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        db = DatabaseManager(":memory:")
+        pid = db.create_project("V13_OCI_REG", "127.0.0.1", "127.0.0.1")
+        ref_uri = f"oci-registry://http://127.0.0.1:{pt}/team/billing:v2.4"
+        cnt = run_credentialed_ssh_audit(db, pid, ref_uri, None)
+        assert cnt >= 2, db.get_project_bundle(pid)["findings"]
+        f_rows = db.get_project_bundle(pid)["findings"]
+        cwes = {f["cwe"] for f in f_rows}
+        assert "CWE-250" in cwes and "CWE-1395" in cwes, f_rows
+        assert not any("7.70.0" in f["evidence"] for f in f_rows), f_rows
+        repro = build_safe_reproducer(f_rows[0])
+        assert "curl -fsSLI" in repro and "/v2/team/billing/manifests/v2.4" in repro, repro
+
+        pid_px = db.create_project("V13_OCI_PX", "127.0.0.1", "127.0.0.1")
+        assert run_credentialed_ssh_audit(db, pid_px, ref_uri, None, proxy_url="socks5h://127.0.0.1:1") == 0
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    st30 = fast_go_selftest_sockets()
+    assert st30.get("all_passed") is True and int(st30.get("checks_passed") or 0) >= 30, st30
+
+
+def test_v13_field_sensitive_async_and_orm_4hop_sast_graph() -> None:
+    from core.native_bridge import fast_rust_analyze_cross_file_sast, get_rust_lib
+
+    rlib = get_rust_lib()
+    assert rlib is not None and int(rlib.spectre_rust_kernel_selftest()) >= 12
+
+    # 1) 4-hop (5 files) + async/await + object-field destructuring + GORM/Knex/SQLAlchemy raw ORM sinks
+    tp_hits = fast_rust_analyze_cross_file_sast([
+        {
+            "path": "routes/invoice_route.ts",
+            "content": (
+                "import { hydrateQueryState } from '../middleware/query_state';\n"
+                "import { dispatchInvoiceSearch } from '../services/invoice_svc';\n"
+                "app.get('/invoices', async (req: Request, res: Response): Promise<void> => {\n"
+                "  const state = await hydrateQueryState(req);\n"
+                "  await dispatchInvoiceSearch(state.filterExpr);\n"
+                "});\n"
+            ),
+        },
+        {
+            "path": "middleware/query_state.ts",
+            "content": (
+                "export async function hydrateQueryState(req: Request) {\n"
+                "  return { filterExpr: req.query.filter, safeColumn: 'invoice_id' };\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "services/invoice_svc.ts",
+            "content": (
+                "import { adaptFilterClause } from '../adapters/query_adapter';\n"
+                "export async function dispatchInvoiceSearch(clause: string) {\n"
+                "  return await adaptFilterClause(clause);\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "adapters/query_adapter.ts",
+            "content": (
+                "import { execOrmFilter } from '../repos/invoice_repo';\n"
+                "export async function adaptFilterClause(clause: string) {\n"
+                "  return await execOrmFilter(clause);\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "repos/invoice_repo.ts",
+            "content": (
+                "export async function execOrmFilter(clause: string) {\n"
+                "  return await knex('invoices').whereRaw(clause);\n"
+                "}\n"
+            ),
+        },
+    ])
+    assert len(tp_hits) == 1 and tp_hits[0]["cwe"] == "CWE-89" and int(tp_hits[0]["hop_count"]) == 3, tp_hits
+
+    # 2) Sibling untainted field (`state.safeColumn`) + SQLAlchemy `.bindparams()` + GORM `?` -> 0 FP
+    fp_hits = fast_rust_analyze_cross_file_sast([
+        {
+            "path": "routes/invoice_route.ts",
+            "content": (
+                "import { hydrateQueryState } from '../middleware/query_state';\n"
+                "import { execOrmFilter } from '../repos/invoice_repo';\n"
+                "app.get('/invoices', async (req: Request, res: Response): Promise<void> => {\n"
+                "  const state = await hydrateQueryState(req);\n"
+                "  await execOrmFilter(state.safeColumn);\n"
+                "});\n"
+            ),
+        },
+        {
+            "path": "middleware/query_state.ts",
+            "content": (
+                "export async function hydrateQueryState(req: Request) {\n"
+                "  return { filterExpr: req.query.filter, safeColumn: 'invoice_id' };\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "repos/invoice_repo.ts",
+            "content": (
+                "export async function execOrmFilter(col: string) {\n"
+                "  return await knex('invoices').whereRaw('status = ?', [col]);\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "controllers/acct_ctrl.py",
+            "content": (
+                "from repos.acct_repo import find_by_code\n"
+                "@app.get('/acct')\n"
+                "async def read_acct(request):\n"
+                "    return await find_by_code(request.args.get('code'))\n"
+            ),
+        },
+        {
+            "path": "repos/acct_repo.py",
+            "content": (
+                "from sqlalchemy import text\n"
+                "async def find_by_code(user_code):\n"
+                "    stmt = text('SELECT label FROM accounts WHERE code = :code').bindparams(code=user_code)\n"
+                "    return session.execute(stmt)\n"
+            ),
+        },
+    ])
+    assert fp_hits == [], fp_hits
+
+
+def _write_loose_git_obj_py(git_dir: Path, obj_type: str, body: bytes) -> str:
+    import hashlib
+    import zlib
+
+    hdr = f"{obj_type} {len(body)}\x00".encode("ascii")
+    raw = hdr + body
+    sha = hashlib.sha1(raw).hexdigest()
+    sub = git_dir / "objects" / sha[:2]
+    sub.mkdir(parents=True, exist_ok=True)
+    (sub / sha[2:]).write_bytes(zlib.compress(raw))
+    return sha
+
+
+def _git_tree_entry_py(mode: str, name: str, sha_hex: str) -> bytes:
+    return f"{mode} {name}\x00".encode("utf-8") + bytes.fromhex(sha_hex)
+
+
+def test_v13_differential_git_ref_and_reverse_import_ci_mode() -> None:
+    import tempfile
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+    from core.native_bridge import (
+        count_verified_rust_ffi_exports,
+        fast_go_diff_git_workspace,
+        fast_go_selftest_sockets,
+        fast_rust_expand_changed_dependents,
+    )
+    from spectre_cli import build_parser
+
+    repo_dir = Path(tempfile.mkdtemp(prefix="spectre_v13_diff_ci_"))
+    git_dir = repo_dir / ".git"
+    (git_dir / "refs" / "heads").mkdir(parents=True, exist_ok=True)
+    for sub_d in ("routes", "services", "repos", "controllers"):
+        (repo_dir / sub_d).mkdir(parents=True, exist_ok=True)
+
+    route_src = (
+        "import { dispatchReportFilter } from '../services/report_svc';\n"
+        "app.get('/reports', async (req: Request, res: Response): Promise<void> => {\n"
+        "  await dispatchReportFilter(req.query.filter);\n"
+        "});\n"
+    )
+    svc_head_safe = (
+        "import { runReportSafe } from '../repos/report_repo';\n"
+        "export async function dispatchReportFilter(clause: string) {\n"
+        "  return await runReportSafe(clause);\n"
+        "}\n"
+    )
+    svc_worktree_regressed = (
+        "import { runReportWhere } from '../repos/report_repo';\n"
+        "export async function dispatchReportFilter(clause: string) {\n"
+        "  return await runReportWhere(clause);\n"
+        "}\n"
+    )
+    repo_src = (
+        "export async function runReportSafe(val: string) {\n"
+        "  return await knex('reports').whereRaw('code = ?', [val]);\n"
+        "}\n"
+        "export async function runReportWhere(clause: string) {\n"
+        "  return await knex('reports').whereRaw(clause);\n"
+        "}\n"
+    )
+    unrelated_py = (
+        "def legacy_lookup(request, cursor):\n"
+        "    item_code = request.args.get('code')\n"
+        "    sql = 'SELECT label FROM catalog WHERE code=' + item_code\n"
+        "    cursor.execute(sql)\n"
+    )
+    unchanged_dockerfile = "FROM ubuntu:latest\nUSER root\n"
+
+    b_route = _write_loose_git_obj_py(git_dir, "blob", route_src.encode("utf-8"))
+    b_svc_safe = _write_loose_git_obj_py(git_dir, "blob", svc_head_safe.encode("utf-8"))
+    b_repo = _write_loose_git_obj_py(git_dir, "blob", repo_src.encode("utf-8"))
+    b_unrel = _write_loose_git_obj_py(git_dir, "blob", unrelated_py.encode("utf-8"))
+    b_dock = _write_loose_git_obj_py(git_dir, "blob", unchanged_dockerfile.encode("utf-8"))
+
+    t_routes = _write_loose_git_obj_py(git_dir, "tree", _git_tree_entry_py("100644", "report_route.ts", b_route))
+    t_services = _write_loose_git_obj_py(git_dir, "tree", _git_tree_entry_py("100644", "report_svc.ts", b_svc_safe))
+    t_repos = _write_loose_git_obj_py(git_dir, "tree", _git_tree_entry_py("100644", "report_repo.ts", b_repo))
+    t_ctrls = _write_loose_git_obj_py(git_dir, "tree", _git_tree_entry_py("100644", "unrelated_legacy.py", b_unrel))
+
+    # Git tree entries sorted in canonical byte order
+    root_entries = (
+        _git_tree_entry_py("100644", "Dockerfile", b_dock)
+        + _git_tree_entry_py("40000", "controllers", t_ctrls)
+        + _git_tree_entry_py("40000", "repos", t_repos)
+        + _git_tree_entry_py("40000", "routes", t_routes)
+        + _git_tree_entry_py("40000", "services", t_services)
+    )
+    t_root = _write_loose_git_obj_py(git_dir, "tree", root_entries)
+    commit_body = (
+        f"tree {t_root}\n"
+        "author Dev <dev@local> 1700000000 +0000\n"
+        "committer Dev <dev@local> 1700000000 +0000\n\nbaseline\n"
+    ).encode("utf-8")
+    c_head = _write_loose_git_obj_py(git_dir, "commit", commit_body)
+    (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (git_dir / "refs" / "heads" / "main").write_text(f"{c_head}\n", encoding="utf-8")
+
+    (repo_dir / "Dockerfile").write_text(unchanged_dockerfile, encoding="utf-8")
+    (repo_dir / "routes" / "report_route.ts").write_text(route_src, encoding="utf-8")
+    (repo_dir / "services" / "report_svc.ts").write_text(svc_worktree_regressed, encoding="utf-8")
+    (repo_dir / "repos" / "report_repo.ts").write_text(repo_src, encoding="utf-8")
+    (repo_dir / "controllers" / "unrelated_legacy.py").write_text(unrelated_py, encoding="utf-8")
+
+    diff_rep = fast_go_diff_git_workspace(str(repo_dir), since_ref="HEAD")
+    assert diff_rep.get("ok") is True and diff_rep.get("changed_files") == ["services/report_svc.ts"], diff_rep
+
+    exp_rep = fast_rust_expand_changed_dependents(
+        ["services/report_svc.ts"],
+        [
+            {"path": "routes/report_route.ts", "content": route_src},
+            {"path": "services/report_svc.ts", "content": svc_worktree_regressed},
+            {"path": "repos/report_repo.ts", "content": repo_src},
+            {"path": "controllers/unrelated_legacy.py", "content": unrelated_py},
+        ],
+    )
+    assert "routes/report_route.ts" in (exp_rep.get("reverse_dependents") or []), exp_rep
+    assert "repos/report_repo.ts" in (exp_rep.get("active_closure") or []), exp_rep
+    assert "controllers/unrelated_legacy.py" not in (exp_rep.get("active_closure") or []), exp_rep
+
+    db_diff = DatabaseManager(":memory:")
+    pid_diff = db_diff.create_project("V13_Diff_CI", "repo-audit.local", "repo-audit.local", "", str(repo_dir))
+    va_diff = VulnAssessmentSuperAgent(db_diff)
+    va_diff.configure_context(since_git_ref="HEAD")
+    va_diff.run_assessment(
+        pid_diff,
+        lambda _m: None,
+        enable_cli=False,
+        active_dast=False,
+        socket_audit=False,
+    )
+    diff_findings = db_diff.get_project_bundle(pid_diff)["findings"]
+    assert any(f["cwe"] == "CWE-89" and "report_repo.ts" in f["asset"] for f in diff_findings), diff_findings
+    assert not any("unrelated_legacy.py" in f["asset"] for f in diff_findings), diff_findings
+    assert not any("Dockerfile" in f["asset"] for f in diff_findings), diff_findings
+
+    cli_args = build_parser().parse_args(["--source-path", str(repo_dir), "--since-git-ref", "HEAD"])
+    assert cli_args.since_git_ref == "HEAD"
+    assert count_verified_rust_ffi_exports() == (46, 46)
+    st31 = fast_go_selftest_sockets()
+    assert st31.get("all_passed") is True and int(st31.get("checks_passed") or 0) >= 31, st31
+
+
+def test_v13_rfc6265_cookie_isolation_oci_realm_guard_and_git_worktree_containment() -> None:
+    import http.server
+    import socketserver
+    import tempfile
+    import threading
+    from core.http_engine import SpectreCookieJar
+    from core.native_bridge import fast_go_diff_git_workspace, fast_go_inspect_oci_registry
+
+    # 1) RFC 6265 SpectreCookieJar HostOnly, Domain, PSL supercookie, Secure & Max-Age=0 isolation
+    jar = SpectreCookieJar()
+    jar.ingest_set_cookie("host_sid=sec_host_only; Secure; HttpOnly", origin_url="https://auth.corp.example.com/v1/login")
+    jar.ingest_set_cookie("shared_sso=corp_wide; Domain=.corp.example.com; Secure; Path=/", origin_url="https://auth.corp.example.com/v1/login")
+    jar.ingest_set_cookie("psl_super=blocked; Domain=.co.uk; Path=/", origin_url="https://app.co.uk/login")
+    jar.ingest_set_cookie("cross_bad=blocked; Domain=other.org; Path=/", origin_url="https://auth.corp.example.com/v1/login")
+    jar.ingest_set_cookie("forged_sec=blocked; Secure; Path=/", origin_url="http://plain.corp.example.com/login")
+
+    auth_https_pairs = jar.pairs_for_url("https://auth.corp.example.com/v1/profile")
+    assert "host_sid=sec_host_only" in auth_https_pairs and "shared_sso=corp_wide" in auth_https_pairs, auth_https_pairs
+    sibling_https_pairs = jar.pairs_for_url("https://dev.corp.example.com/api")
+    assert sibling_https_pairs == ["shared_sso=corp_wide"], sibling_https_pairs
+    cleartext_http_pairs = jar.pairs_for_url("http://auth.corp.example.com/v1/profile")
+    assert cleartext_http_pairs == [], cleartext_http_pairs
+    assert jar.pairs_for_url("https://victim.co.uk/") == []
+    assert jar.pairs_for_url("https://other.org/") == []
+
+    jar.ingest_set_cookie("host_sid=gone; Max-Age=0; Secure", origin_url="https://auth.corp.example.com/v1/logout")
+    assert "host_sid=sec_host_only" not in jar.pairs_for_url("https://auth.corp.example.com/v1/profile")
+
+    # 2) OCI WWW-Authenticate Bearer realm Basic-Auth exfiltration block on untrusted realm host
+    class _UntrustedRealmRegHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            pass
+
+        def do_GET(self):
+            self.send_response(401)
+            self.send_header(
+                "WWW-Authenticate",
+                'Bearer realm="https://untrusted-auth.attacker-domain.invalid/token",service="reg",scope="repository:org/app:pull"',
+            )
+            self.end_headers()
+
+    class _OciGuardSrv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv = _OciGuardSrv(("127.0.0.1", 0), _UntrustedRealmRegHandler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        rep_untrusted = fast_go_inspect_oci_registry(
+            f"oci-registry://http://127.0.0.1:{port}/org/app:v1",
+            username="ci_user",
+            password="ci_secret_token_do_not_leak",
+            insecure_http=True,
+            timeout_ms=2500,
+        )
+        assert rep_untrusted.get("ok") is False, rep_untrusted
+        assert "untrusted_bearer_realm_for_credentials" in str(rep_untrusted.get("error") or ""), rep_untrusted
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # 3) Linked git worktree (`commondir`) + `.git/HEAD` symbolic-ref traversal block
+    base_repo = Path(tempfile.mkdtemp(prefix="spectre_v13_wt_guard_"))
+    g_dir = base_repo / ".git"
+    wt_meta = g_dir / "worktrees" / "feat_a"
+    wt_work = Path(tempfile.mkdtemp(prefix="spectre_v13_wt_work_"))
+    (g_dir / "refs" / "heads").mkdir(parents=True, exist_ok=True)
+    wt_meta.mkdir(parents=True, exist_ok=True)
+    (wt_work / "pkg").mkdir(parents=True, exist_ok=True)
+
+    b_orig = _write_loose_git_obj_py(g_dir, "blob", b"export const v = 1;\n")
+    t_pkg = _write_loose_git_obj_py(g_dir, "tree", _git_tree_entry_py("100644", "mod.ts", b_orig))
+    t_root = _write_loose_git_obj_py(g_dir, "tree", _git_tree_entry_py("40000", "pkg", t_pkg))
+    c_sha = _write_loose_git_obj_py(
+        g_dir,
+        "commit",
+        f"tree {t_root}\nauthor Dev <d@local> 1700000000 +0000\ncommitter Dev <d@local> 1700000000 +0000\n\ninit\n".encode("utf-8"),
+    )
+    (g_dir / "refs" / "heads" / "main").write_text(f"{c_sha}\n", encoding="utf-8")
+    (wt_work / ".git").write_text(f"gitdir: {wt_meta}\n", encoding="utf-8")
+    (wt_meta / "commondir").write_text("../..\n", encoding="utf-8")
+    (wt_meta / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (wt_work / "pkg" / "mod.ts").write_text("export const v = 2;\n", encoding="utf-8")
+
+    wt_rep = fast_go_diff_git_workspace(str(wt_work), since_ref="HEAD")
+    assert wt_rep.get("ok") is True and wt_rep.get("changed_files") == ["pkg/mod.ts"], wt_rep
+
+    (wt_meta / "HEAD").write_text("ref: ../../../etc/passwd\n", encoding="utf-8")
+    trav_rep = fast_go_diff_git_workspace(str(wt_work), since_ref="HEAD")
+    assert trav_rep.get("ok") is False and trav_rep.get("error") == "unsafe_git_ref_path", trav_rep
+
+
+def test_v13_oci_deep_multi_ecosystem_jar_elf_rpm_and_gemspec_in_memory() -> None:
+    import io
+    import json
+    import tempfile
+    import zipfile
+    import zlib
+    from core.native_bridge import fast_go_inspect_oci_archive
+
+    inner_jar_buf = io.BytesIO()
+    with zipfile.ZipFile(inner_jar_buf, "w", compression=zipfile.ZIP_DEFLATED) as z_in:
+        z_in.writestr(
+            "META-INF/maven/org.yaml/snakeyaml/pom.properties",
+            "groupId=org.yaml\nartifactId=snakeyaml\nversion=1.33\n",
+        )
+    outer_jar_buf = io.BytesIO()
+    with zipfile.ZipFile(outer_jar_buf, "w", compression=zipfile.ZIP_STORED) as z_out:
+        z_out.writestr("BOOT-INF/lib/snakeyaml-1.33.jar", inner_jar_buf.getvalue())
+
+    rust_aud_json = json.dumps({
+        "packages": [
+            {"name": "hyper", "version": "0.14.20", "kind": "runtime", "root": False},
+        ]
+    }).encode("utf-8")
+    elf_rust_bin = _build_synth_elf64_dep_v0_py(zlib.compress(rust_aud_json))
+    rpm_blob = _build_synth_rpm_v4_blob_py("openssl-libs", "3.0.7", "17.el9_2", epoch=1)
+    gemspec_txt = (
+        "Gem::Specification.new do |s|\n"
+        '  s.name = "rack"\n'
+        '  s.version = "2.2.4"\n'
+        "end\n"
+    ).encode("utf-8")
+
+    layer_tar = _make_tar_bytes_py({
+        "etc/os-release": b'ID="rhel"\nVERSION_ID="9.2"\n',
+        "var/lib/rpm/Packages": rpm_blob,
+        "app/service.jar": outer_jar_buf.getvalue(),
+        "app/worker": elf_rust_bin,
+        "usr/lib/ruby/gems/3.1.0/specifications/rack-2.2.4.gemspec": gemspec_txt,
+    })
+    oci_tar = _make_tar_bytes_py({
+        "manifest.json": b'[{"Config":"cfg.json","Layers":["layer1.tar"]}]',
+        "cfg.json": b'{"config":{"User":"1001:1001","Env":["MODE=prod"]}}',
+        "layer1.tar": layer_tar,
+    })
+    tar_pf = Path(tempfile.mkdtemp(prefix="spectre_v13_oci_poly_")) / "polyglot.tar"
+    tar_pf.write_bytes(oci_tar)
+
+    rep = fast_go_inspect_oci_archive(str(tar_pf))
+    assert rep.get("ok") is True and rep.get("runs_as_root") is False, rep
+    assert "openssl-libs 1:3.0.7-17.el9_2" in str(rep.get("packages_text") or ""), rep
+    purls = {str(d.get("purl") or "") for d in (rep.get("dependencies") or [])}
+    assert "pkg:maven/org.yaml/snakeyaml@1.33" in purls, purls
+    assert "pkg:cargo/hyper@0.14.20" in purls, purls
+    assert "pkg:gem/rack@2.2.4" in purls, purls
+
+
+def test_v13_ts_path_aliases_and_barrel_reexports_sast_and_diff_graph() -> None:
+    from core.native_bridge import fast_rust_analyze_cross_file_sast, fast_rust_expand_changed_dependents
+
+    files = [
+        {
+            "path": "src/routes/audit_route.ts",
+            "content": (
+                "import { AuditReportService } from '@/services';\n"
+                "app.get('/audits', async (req: Request, res: Response): Promise<void> => {\n"
+                "  const svc = new AuditReportService();\n"
+                "  await svc.applyFilter(req.query.filter);\n"
+                "  await svc.fetchRows();\n"
+                "});\n"
+            ),
+        },
+        {
+            "path": "src/services/index.ts",
+            "content": "export { AuditReportService } from './audit_svc';\n",
+        },
+        {
+            "path": "src/services/audit_svc.ts",
+            "content": (
+                "import { execAuditWhere } from '~/repos';\n"
+                "export class AuditReportService {\n"
+                "  async applyFilter(clause: string): Promise<void> { this.state.clause = clause; }\n"
+                "  async fetchRows(): Promise<void> { await execAuditWhere(this.state.clause); }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "src/repos/index.ts",
+            "content": "export * from './audit_repo';\n",
+        },
+        {
+            "path": "src/repos/audit_repo.ts",
+            "content": (
+                "export async function execAuditWhere(clause: string) {\n"
+                "  return await knex('audit_logs').whereRaw(clause);\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "src/controllers/untouched.ts",
+            "content": "export function ping() { return 'ok'; }\n",
+        },
+    ]
+    hits = fast_rust_analyze_cross_file_sast(files)
+    assert len(hits) == 1 and hits[0]["cwe"] == "CWE-89" and "audit_repo.ts" in hits[0]["sink_file"], hits
+
+    dep = fast_rust_expand_changed_dependents(["src/services/audit_svc.ts"], files)
+    assert "src/routes/audit_route.ts" in (dep.get("reverse_dependents") or []), dep
+    assert "src/repos/audit_repo.ts" in (dep.get("active_closure") or []), dep
+    assert "src/controllers/untouched.ts" not in (dep.get("active_closure") or []), dep
+
+
+def test_v13_sarif_partial_fingerprints_oci_uri_and_gtk_studio_parity() -> None:
+    import ast
+    from core.compliance_exporter import build_sarif_report
+    from core.scope_guard import ScopeGuard
+
+    b_a = {
+        "findings": [
+            {
+                "id": 1,
+                "agent": "SPECTRE-LSC",
+                "title": "[CONFIRMED] Container Image Configured to Run as Root (UID 0)",
+                "category": "Container Security",
+                "severity": "Medium",
+                "cvss_score": 6.3,
+                "cwe": "CWE-250",
+                "owasp": "A05:2021",
+                "asset": "oci-registry://127.0.0.1:5000/org/worker.py:1",
+                "evidence": "Config.User=0:0",
+                "root_cause": "Container runs as root",
+                "remediation": "Set non-root USER",
+                "confidence": "Confirmed (QoD: 95%)",
+                "rule_id": "OCI_RUNS_AS_ROOT",
+                "qod_score": 95,
+            },
+            {
+                "id": 2,
+                "agent": "SPECTRE-SAST",
+                "title": "SQL Injection via Tainted Variable",
+                "category": "SAST",
+                "severity": "Critical",
+                "cvss_score": 9.8,
+                "cwe": "CWE-89",
+                "owasp": "A03:2021",
+                "asset": "src/app.py:42",
+                "evidence": "Line 42: cursor.execute(sql_q)",
+                "root_cause": "Dynamic SQL",
+                "remediation": "Use parameterized query",
+                "confidence": "High (QoD: 92%)",
+                "rule_id": "SAST_SQLI",
+                "qod_score": 92,
+            },
+        ]
+    }
+    b_b = {
+        "findings": [
+            {
+                **b_a["findings"][1],
+                "asset": "src/app.py:58",
+                "evidence": "Line 58: cursor.execute(sql_q)",
+            }
+        ]
+    }
+    sarif_a = build_sarif_report(b_a)
+    sarif_b = build_sarif_report(b_b)
+    oci_loc = sarif_a["runs"][0]["results"][0]["locations"][0]["physicalLocation"]
+    assert oci_loc["artifactLocation"]["uri"] == "oci-registry://127.0.0.1:5000/org/worker.py:1", oci_loc
+    assert "region" not in oci_loc, oci_loc
+
+    fp_42 = sarif_a["runs"][0]["results"][1]["partialFingerprints"]["primaryLocationLineHash"]
+    fp_58 = sarif_b["runs"][0]["results"][0]["partialFingerprints"]["primaryLocationLineHash"]
+    assert fp_42 and fp_42 == fp_58, (fp_42, fp_58)
+
+    assert ScopeGuard.classify_studio_target_and_lsc("", "/tmp/repo") == ("repo-audit.local", "")
+    assert ScopeGuard.classify_studio_target_and_lsc("oci:///tmp/img.tar", "") == ("oci-audit.local", "oci:///tmp/img.tar")
+    assert ScopeGuard.classify_studio_target_and_lsc("oci-registry://ghcr.io/org/api:v1", "") == (
+        "ghcr.io",
+        "oci-registry://ghcr.io/org/api:v1",
+    )
+    assert ScopeGuard.classify_studio_target_and_lsc("auditor@10.10.10.25", "") == ("10.10.10.25", "auditor@10.10.10.25")
+
+    ast.parse((ROOT / "apex_gtk_app.py").read_text(encoding="utf-8"))
+    studio_html = (ROOT / "ui" / "studio_app.html").read_text(encoding="utf-8")
+    for dom_id in ("np-git-ref", "cfg-git-ref", "cfg-lsc-target"):
+        assert f'id="{dom_id}"' in studio_html, dom_id
+
+
 
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
@@ -7436,4 +8190,12 @@ if __name__ == "__main__":
     test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall()
     test_v12_1_extraction_free_oci_archive_lsc_and_whiteout()
     test_v12_1_multilang_cross_file_sast_and_graphql_alias_posture()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_54_OF_54")
+    test_v13_zero_requests_final_boundary_and_spectre_http_session()
+    test_v13_oci_registry_v2_streaming_manifest_and_layer_lsc()
+    test_v13_field_sensitive_async_and_orm_4hop_sast_graph()
+    test_v13_differential_git_ref_and_reverse_import_ci_mode()
+    test_v13_rfc6265_cookie_isolation_oci_realm_guard_and_git_worktree_containment()
+    test_v13_oci_deep_multi_ecosystem_jar_elf_rpm_and_gemspec_in_memory()
+    test_v13_ts_path_aliases_and_barrel_reexports_sast_and_diff_graph()
+    test_v13_sarif_partial_fingerprints_oci_uri_and_gtk_studio_parity()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_62_OF_62")

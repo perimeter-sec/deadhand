@@ -373,29 +373,19 @@ def run_local_or_rootfs_lsc_audit(
     return written
 
 
-def run_oci_archive_lsc_audit(
+def _persist_oci_inspect_report(
     db: Any,
     project_id: int,
-    archive_path: str,
-    host_label: str = "oci-image",
+    rep: dict[str, Any],
+    asset_uri: str,
+    label: str,
+    task_tool: str,
+    log_tag: str,
     log_fn: Any = None,
 ) -> int:
-    from core.native_bridge import fast_go_inspect_oci_archive, fast_rust_scan_secrets_verified
+    from core.native_bridge import fast_rust_scan_secrets_verified
     from core.sca_engine import build_purl, match_dependencies_advisories
 
-    clean_ar = (archive_path or "").strip()
-    if clean_ar.lower().startswith("oci://"):
-        clean_ar = clean_ar[6:].strip()
-    if not clean_ar or not os.path.isfile(clean_ar):
-        return 0
-
-    rep = fast_go_inspect_oci_archive(clean_ar)
-    if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
-        return 0
-
-    base_name = os.path.basename(clean_ar) or host_label
-    label = host_label if host_label and host_label != "oci-image" else base_name
-    asset_uri = f"oci://{clean_ar}"
     os_rel = str(rep.get("os_release") or "")
     pkgs_txt = str(rep.get("packages_text") or "")
     pretty_m = re.search(r'PRETTY_NAME="?([^"\n]+)"?', os_rel)
@@ -405,7 +395,7 @@ def run_oci_archive_lsc_audit(
     db.log_task(
         project_id,
         "SPECTRE-Intel",
-        "oci_archive_lsc",
+        task_tool,
         "COMPLETED",
         label,
         f"OS: {os_name} | Layers: {int(rep.get('layer_count') or 0)} | Pkgs: {int(rep.get('package_count') or 0)}",
@@ -534,8 +524,57 @@ def run_oci_archive_lsc_audit(
             written += 1
 
     if log_fn:
-        log_fn(f"  [OCI-ARCHIVE-LSC] {label} ({os_name}) extraction-free Go tekshirildi -> {written} ta topilma.")
+        log_fn(f"  [{log_tag}] {label} ({os_name}) extraction-free Go tekshirildi -> {written} ta topilma.")
     return written
+
+
+def run_oci_archive_lsc_audit(
+    db: Any,
+    project_id: int,
+    archive_path: str,
+    host_label: str = "oci-image",
+    log_fn: Any = None,
+) -> int:
+    from core.native_bridge import fast_go_inspect_oci_archive
+
+    clean_ar = (archive_path or "").strip()
+    if clean_ar.lower().startswith("oci://"):
+        clean_ar = clean_ar[6:].strip()
+    if not clean_ar or not os.path.isfile(clean_ar):
+        return 0
+    rep = fast_go_inspect_oci_archive(clean_ar)
+    if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
+        return 0
+    base_name = os.path.basename(clean_ar) or host_label
+    label = host_label if host_label and host_label != "oci-image" else base_name
+    return _persist_oci_inspect_report(db, project_id, rep, f"oci://{clean_ar}", label, "oci_archive_lsc", "OCI-ARCHIVE-LSC", log_fn)
+
+
+def run_oci_registry_lsc_audit(
+    db: Any,
+    project_id: int,
+    image_ref: str,
+    host_label: str = "oci-registry",
+    log_fn: Any = None,
+    proxy_url: str = "",
+    bearer_token: str = "",
+) -> int:
+    from core.native_bridge import fast_go_inspect_oci_registry
+
+    raw_ref = (image_ref or "").strip()
+    if not raw_ref:
+        return 0
+    full_ref = raw_ref if raw_ref.lower().startswith("oci-registry://") else f"oci-registry://{raw_ref}"
+    rep = fast_go_inspect_oci_registry(
+        full_ref,
+        proxy_url=(proxy_url or "").strip(),
+        bearer_token=(bearer_token or os.environ.get("SPECTRE_OCI_TOKEN", "")).strip(),
+    )
+    if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
+        return 0
+    short_lbl = full_ref[len("oci-registry://") :].removeprefix("https://").removeprefix("http://")
+    label = host_label if host_label and host_label != "oci-registry" else (short_lbl or "oci-registry")
+    return _persist_oci_inspect_report(db, project_id, rep, full_ref, label, "oci_registry_lsc", "OCI-REGISTRY-LSC", log_fn)
 
 
 def run_credentialed_ssh_audit(
@@ -554,6 +593,8 @@ def run_credentialed_ssh_audit(
     if raw_tgt.startswith("rootfs://"):
         rf_path = raw_tgt[len("rootfs://") :].strip() or "/"
         return run_local_or_rootfs_lsc_audit(db, project_id, rf_path, "rootfs-audit", log_fn=log_fn)
+    if raw_tgt.lower().startswith("oci-registry://"):
+        return run_oci_registry_lsc_audit(db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url)
     if raw_tgt.lower().startswith("oci://"):
         return run_oci_archive_lsc_audit(db, project_id, raw_tgt[6:].strip(), log_fn=log_fn)
     if raw_tgt.lower().endswith((".tar", ".tar.gz", ".tgz")) and os.path.isfile(raw_tgt):

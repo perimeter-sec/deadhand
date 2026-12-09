@@ -341,16 +341,37 @@ def audit_ai_llm_web_surface(
     return hits
 
 
-def audit_ai_code_and_mcp_configs(db: Any, project_id: int, code_paths: list[str], log_fn: Any) -> int:
+def audit_ai_code_and_mcp_configs(
+    db: Any,
+    project_id: int,
+    code_paths: list[str],
+    log_fn: Any,
+    only_rel_files: set[str] | None = None,
+) -> int:
     hits = 0
     seen_keys: set[str] = set()
     exts = {".json", ".env", ".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".html", ".map", ".yaml", ".yml", ".toml"}
     for cp in (code_paths or []):
-        root = Path(cp)
+        if not cp:
+            continue
+        try:
+            root = Path(cp).resolve()
+        except OSError:
+            continue
         if not root.exists():
             continue
+
+        def _in_diff(pf: Path) -> bool:
+            if only_rel_files is None:
+                return True
+            try:
+                rel = str(pf.resolve().relative_to(root)).replace("\\", "/").lstrip("./").lstrip("/")
+            except ValueError:
+                return False
+            return rel in only_rel_files
+
         files = [
-            p for p in walk_safe_repo_files(root, max_files=240, max_bytes=524288)
+            p for p in walk_safe_repo_files(root, max_files=240, max_bytes=524288, match_fn=_in_diff)
             if p.suffix.lower() in exts or p.name.startswith(".env")
         ][:160]
         for fp in files:

@@ -82,7 +82,13 @@ def audit_registry_config_text(filename: str, content: str) -> list[tuple[str, s
     return _rows_from_rust(fast_rust_audit_iac_and_cicd("REGISTRY_CFG", filename, content or ""))
 
 
-def run_cicd_and_registry_audit(db: Any, project_id: int, code_paths: list[str], log_fn: Any) -> int:
+def run_cicd_and_registry_audit(
+    db: Any,
+    project_id: int,
+    code_paths: list[str],
+    log_fn: Any,
+    only_rel_files: set[str] | None = None,
+) -> int:
     written = 0
     for cp in code_paths:
         if not cp:
@@ -94,9 +100,22 @@ def run_cicd_and_registry_audit(db: Any, project_id: int, code_paths: list[str],
         if not root.is_dir():
             continue
         root_res = root
+
+        def _in_diff(pf: Path) -> bool:
+            if only_rel_files is None:
+                return True
+            try:
+                rel = str(pf.resolve().relative_to(root_res)).replace("\\", "/").lstrip("./").lstrip("/")
+            except ValueError:
+                return False
+            return rel in only_rel_files
+
         wf_dir = root / ".github" / "workflows"
         wf_files = (
-            [f for f in sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml"))) if f.is_file() and not f.is_symlink() and f.resolve().is_relative_to(root_res) and f.stat().st_size <= 524288]
+            [
+                f for f in sorted(list(wf_dir.glob("*.yml")) + list(wf_dir.glob("*.yaml")))
+                if f.is_file() and not f.is_symlink() and f.resolve().is_relative_to(root_res) and f.stat().st_size <= 524288 and _in_diff(f)
+            ]
             if wf_dir.is_dir() and not wf_dir.is_symlink()
             else []
         )
@@ -118,7 +137,12 @@ def run_cicd_and_registry_audit(db: Any, project_id: int, code_paths: list[str],
                 written += 1
 
         extra_cfg_names = {".npmrc", ".pypirc", ".gitlab-ci.yml", "jenkinsfile", "application.properties", "application.yml", "application.yaml", ".env.production"}
-        for rc_file in walk_safe_repo_files(root, max_files=360, max_bytes=524288, match_fn=lambda pf: pf.name.lower() in extra_cfg_names):
+        for rc_file in walk_safe_repo_files(
+            root,
+            max_files=360,
+            max_bytes=524288,
+            match_fn=lambda pf: pf.name.lower() in extra_cfg_names and _in_diff(pf),
+        ):
             fn_l = rc_file.name.lower()
             if fn_l in extra_cfg_names:
                 try:

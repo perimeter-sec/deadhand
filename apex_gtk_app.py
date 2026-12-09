@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import threading
+import urllib.parse
 from pathlib import Path
 
 # Snap (VS Code) muhitidan chaqirilganda GTK3 schema to'qnashuvini oldini olish
@@ -56,7 +57,7 @@ STUDIO_HTML_PATH = BASE_DIR / "ui" / "studio_app.html"
 
 class ApexNativeWindow(Gtk.Window):
     def __init__(self):
-        super().__init__(title="SPECTRE Recon & Attack Surface Studio v12.1.0")
+        super().__init__(title="SPECTRE Recon & Attack Surface Studio v13.0.0")
         self.set_default_size(1400, 840)
         self.maximize()
         icon_path = BASE_DIR / "ui" / "apex-icon.svg"
@@ -99,6 +100,8 @@ class ApexNativeWindow(Gtk.Window):
         self._auth_a = ""
         self._auth_b = ""
         self._proxy_url = ""
+        self._since_git_ref = ""
+        self._lsc_target = ""
         self._live_proxy_proc: subprocess.Popen | None = None
         self.webview = None
         self.connect("delete-event", lambda *_a: (self.stop_live_proxy(), False)[1])
@@ -108,7 +111,7 @@ class ApexNativeWindow(Gtk.Window):
         self.refresh_projects()
         self.refresh_tools()
         self.refresh_daemon_telemetry()
-        self.log_msg("[SPECTRE v12.1.0 Workstation] Sovereign Polyglot Rust + Go UDS Daemon + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
+        self.log_msg("[SPECTRE v13.0.0 Workstation] Sovereign Polyglot Rust + Go UDS Daemon + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
         GLib.timeout_add(220, self._flush_log_queue)
         GLib.timeout_add(2500, self._periodic_refresh)
 
@@ -129,7 +132,7 @@ class ApexNativeWindow(Gtk.Window):
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
         hb.props.title = "SPECTRE  —  Attack Surface & Security Studio"
-        hb.props.subtitle = "v12.1.0  •  Rust + Go UDS Daemon + C++17 Native Studio  •  Live Proxy :8088  •  315k+ Threat Intel & 148k+ Notus LSC"
+        hb.props.subtitle = "v13.0.0  •  Rust + Go UDS Daemon + C++17 Native Studio  •  Live Proxy :8088  •  315k+ Threat Intel & 148k+ Notus LSC"
         self.set_titlebar(hb)
 
         if WebKit2 is not None and STUDIO_HTML_PATH.is_file():
@@ -192,10 +195,22 @@ class ApexNativeWindow(Gtk.Window):
                 self._auth_b = ""
                 self._proxy_url = ""
                 proj_sel = self.db.get_project(pid) or {}
+                meta_notes = self._extract_project_meta_notes(proj_sel)
+                self._since_git_ref = str(meta_notes.get("since_git_ref") or "")
+                self._lsc_target = str(meta_notes.get("lsc_target") or "")
                 sel_prof = str(proj_sel.get("scan_profile") or "external_easm").strip().lower()
                 self._profile_id = sel_prof if sel_prof in SCAN_PROFILES else "external_easm"
                 self._recon_mode = str(get_scan_profile(self._profile_id).get("recon_mode") or "full")
-                self._js_emit("profile_sync", {"profile": self._profile_id, "recon_mode": self._recon_mode, "clear_proxy": True})
+                self._js_emit(
+                    "profile_sync",
+                    {
+                        "profile": self._profile_id,
+                        "recon_mode": self._recon_mode,
+                        "clear_proxy": True,
+                        "since_git_ref": self._since_git_ref,
+                        "lsc_target": self._lsc_target,
+                    },
+                )
                 self._reset_agent_sessions()
                 self._last_data_sig = None
                 self.load_bundle()
@@ -213,8 +228,18 @@ class ApexNativeWindow(Gtk.Window):
             self._auth_a = str(msg.get("auth_a") or "").strip()
             self._auth_b = str(msg.get("auth_b") or "").strip()
             self._proxy_url = str(msg.get("proxy") or "").strip()
+            self._since_git_ref = str(msg.get("since_git_ref") or "").strip()
+            self._lsc_target = str(msg.get("lsc_target") or "").strip()
         elif act == "run_phase":
-            for k_in, attr_nm in (("profile", "_profile_id"), ("recon_mode", "_recon_mode"), ("auth_a", "_auth_a"), ("auth_b", "_auth_b"), ("proxy", "_proxy_url")):
+            for k_in, attr_nm in (
+                ("profile", "_profile_id"),
+                ("recon_mode", "_recon_mode"),
+                ("auth_a", "_auth_a"),
+                ("auth_b", "_auth_b"),
+                ("proxy", "_proxy_url"),
+                ("since_git_ref", "_since_git_ref"),
+                ("lsc_target", "_lsc_target"),
+            ):
                 if k_in in msg and msg[k_in] is not None:
                     setattr(self, attr_nm, str(msg[k_in]).strip())
             self.on_run_agent(str(msg.get("phase") or "all"))
@@ -505,24 +530,59 @@ class ApexNativeWindow(Gtk.Window):
         else:
             self.on_run_agent("all", resume=True)
 
+    @staticmethod
+    def _extract_project_meta_notes(proj_row: dict | None) -> dict:
+        raw_n = str((proj_row or {}).get("notes") or "").strip()
+        if raw_n.startswith("{") and raw_n.endswith("}"):
+            try:
+                obj = json.loads(raw_n)
+                return obj if isinstance(obj, dict) else {}
+            except Exception:
+                return {}
+        return {}
+
+    @staticmethod
+    def _classify_studio_target_and_lsc(raw_target: str, code_path: str) -> tuple[str, str]:
+        return ScopeGuard.classify_studio_target_and_lsc(raw_target, code_path)
+
     def _ipc_create_project(self, msg: dict):
         raw_target = str(msg.get("target") or "").strip()
-        if not raw_target:
-            self.log_msg("[ERR] Asosiy nishon (Domain / IP) kiritilishi shart!")
+        code_p = str(msg.get("code_path") or "").strip()
+        git_ref = str(msg.get("since_git_ref") or "").strip()
+        explicit_lsc = str(msg.get("lsc_target") or "").strip()
+        if not raw_target and not code_p and not explicit_lsc:
+            self.log_msg("[ERR] Asosiy nishon (Domain / IP / OCI / SSH) yoki manba kodi yo'li kiritilishi shart!")
             return
-        target, default_in_sc = ScopeGuard.normalize_project_target(raw_target)
+        norm_in_target, derived_lsc = self._classify_studio_target_and_lsc(raw_target or explicit_lsc, code_p)
+        eff_lsc = explicit_lsc or derived_lsc
+        target, default_in_sc = ScopeGuard.normalize_project_target(norm_in_target)
         if not target:
-            self.log_msg("[ERR] Noto'g'ri nishon formati (Domain / IP / IP:Port / CIDR kiriting)!")
+            self.log_msg("[ERR] Noto'g'ri nishon formati (Domain / IP / CIDR / oci:// / oci-registry:// / ssh:// kiriting)!")
             return
-        name = str(msg.get("name") or "").strip() or target
+        self._since_git_ref = git_ref
+        self._lsc_target = eff_lsc
+        eff_prof = self._profile_id or "external_easm"
+        if target in ("repo-audit.local", "oci-audit.local") and eff_prof == "external_easm":
+            eff_prof = "credentialed_compliance"
+            self._profile_id = eff_prof
+        name = str(msg.get("name") or "").strip() or (Path(code_p).name if (target == "repo-audit.local" and code_p) else target)
         in_sc = str(msg.get("in_scope") or "").strip() or default_in_sc
         out_sc = str(msg.get("out_scope") or "").strip()
-        code_p = str(msg.get("code_path") or "").strip()
-        pid = self.db.create_project(name, target, in_sc, out_sc, code_p, scan_profile=self._profile_id or "external_easm")
+        notes_s = json.dumps({"lsc_target": eff_lsc, "since_git_ref": git_ref}, ensure_ascii=False) if (eff_lsc or git_ref) else ""
+        pid = self.db.create_project(name, target, in_sc, out_sc, code_p, notes=notes_s, scan_profile=eff_prof)
         self.current_project_id = pid
         self._last_data_sig = None
         self.refresh_projects()
         self.load_bundle()
+        self._js_emit(
+            "profile_sync",
+            {
+                "profile": self._profile_id,
+                "recon_mode": self._recon_mode,
+                "since_git_ref": self._since_git_ref,
+                "lsc_target": self._lsc_target,
+            },
+        )
         self.log_msg(f"[INIT] Yangi loyiha #{pid} yaratildi va faollashtirildi: {name} ({target}) | Profil={self._profile_id}")
         auto_p = str(msg.get("auto_phase") or "").strip()
         if auto_p:
@@ -563,7 +623,12 @@ class ApexNativeWindow(Gtk.Window):
             if hasattr(self.recon_agent, "osint_session"):
                 self.recon_agent.osint_session.proxies.update({"http": proxy_val, "https": proxy_val})
             self.log_msg(f"[PROXY] Outbound Proxy ulandi: {proxy_val}")
-        self.vuln_agent.configure_context(primary_auth=auth, secondary_auth=auth_b, proxy_url=proxy_val)
+        self.vuln_agent.configure_context(
+            primary_auth=auth,
+            secondary_auth=auth_b,
+            proxy_url=proxy_val,
+            since_git_ref=self._since_git_ref,
+        )
         return cancel_event, True
 
     def on_run_agent(self, agent_type: str, resume: bool = False):
@@ -606,23 +671,37 @@ class ApexNativeWindow(Gtk.Window):
             cur_phase = "init"
             eff_enable_cli = bool(prof_spec.get("enable_cli", True))
             active_tool_ids = self.recon_agent.resolve_active_tool_ids(enable_cli=eff_enable_cli)
+            meta_n = self._extract_project_meta_notes(proj_row)
+            eff_lsc = str(self._lsc_target or meta_n.get("lsc_target") or "").strip()
+            eff_git_ref = str(self._since_git_ref or meta_n.get("since_git_ref") or "").strip()
+            proj_tgt = str(proj_row.get("primary_target") or "").strip().lower()
+            skip_net_recon = proj_tgt in ("repo-audit.local", "oci-audit.local") or eff_lsc.lower().startswith(("oci://", "oci-registry://"))
             try:
-                if agent_type in ("recon", "all") and not cancel_event.is_set() and "recon" not in done_phases:
+                if (not skip_net_recon) and agent_type in ("recon", "all") and not cancel_event.is_set() and "recon" not in done_phases:
                     cur_phase = "recon"
                     self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="RUNNING_RECON")
                     self.recon_agent.run_full_recon(pid, active_tool_ids, self.log_msg, recon_mode=rec_mode or "full", progress_fn=update_prog)
                     if not cancel_event.is_set():
                         done_phases.append("recon")
                         self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="RECON_COMPLETED")
+                if eff_lsc and agent_type in ("vuln", "all") and not cancel_event.is_set() and "ssh_lsc" not in done_phases:
+                    cur_phase = "ssh_lsc"
+                    from core.credentialed_auditor import run_credentialed_ssh_audit
+
+                    update_prog(0.86, "Phase 2A: OCI / Registry / SSH Notus LSC & Container SBOM Audit...")
+                    run_credentialed_ssh_audit(self.db, pid, eff_lsc, self.log_msg, proxy_url=self._proxy_url)
+                    if not cancel_event.is_set():
+                        done_phases.append("ssh_lsc")
                 if agent_type in ("vuln", "all") and not cancel_event.is_set() and "vuln" not in done_phases:
                     cur_phase = "vuln"
                     self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="RUNNING_VULN_AUDIT")
                     update_prog(0.89, "Phase 2: Vulnerability, NVT, AI/MCP, SCA & SAST Audit...")
                     self.vuln_agent.run_assessment(
                         pid, self.log_msg, enable_cli=eff_enable_cli, progress_fn=update_prog, cancel_event=cancel_event,
-                        active_dast=bool(prof_spec.get("active_dast", True)),
-                        socket_audit=bool(prof_spec.get("socket_audit", True)),
+                        active_dast=(not skip_net_recon) and bool(prof_spec.get("active_dast", True)),
+                        socket_audit=(not skip_net_recon) and bool(prof_spec.get("socket_audit", True)),
                         active_tool_ids=active_tool_ids,
+                        since_git_ref=eff_git_ref,
                     )
                     if not cancel_event.is_set():
                         done_phases.append("vuln")
@@ -903,7 +982,7 @@ class ApexNativeWindow(Gtk.Window):
         def _exp_worker():
             res = cli_orchestrator.export_project_artifacts(self.db, pid)
             msg = (
-                "--- SPECTRE v12.1.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
+                "--- SPECTRE v13.0.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
                 f"- OASIS SARIF 2.1.0 (GitHub/DefectDojo): {res['sarif_json']}\n"
                 f"- CycloneDX 1.5 VEX SBOM (CPE + purl): {res['cyclonedx_sbom_json']}\n"
                 f"- CI/CD JUnit XML Gate: {res['junit_xml']}\n"

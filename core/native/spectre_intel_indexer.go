@@ -1,4 +1,4 @@
-// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v12.1.0, ABI=1000)
+// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v13.0.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 // Build: go build -ldflags="-s -w" -o core/native/spectre-intel-indexer *.go
 package main
@@ -173,6 +173,8 @@ func main() {
 	httpExchange := flag.String("http-exchange", "", "JSON input path (or '-') for Go scoped & proxy-fail-closed HTTP exchange")
 	catalogWebRoutes := flag.String("catalog-web-routes", "", "JSON input path (or '-') for Go route & parameter schema cataloger")
 	inspectOciArchive := flag.String("inspect-oci-archive", "", "JSON input path (or '-') for Go extraction-free OCI/Docker archive cataloger")
+	inspectOciRegistry := flag.String("inspect-oci-registry", "", "JSON input path (or '-') for Go streaming OCI v2 registry manifest/layer inspector")
+	diffGitWorkspace := flag.String("diff-git-workspace", "", "JSON input path (or '-') for Pure-Go Git object-store & worktree differential resolver")
 	fetchJsBatch := flag.String("fetch-js-batch", "", "JSON input path (or '-') for Go Stage 6 concurrent JS bundle fetcher")
 	crawlBfs := flag.String("crawl-bfs", "", "JSON input path for Standalone Go HTTP/2 Smart BFS Web/OpenAPI/GraphQL Crawler")
 	dastVerify := flag.String("dast-verify", "", "JSON input path for Standalone Go Dual-Baseline Active DAST & RFC 6455 Engine")
@@ -286,6 +288,26 @@ func main() {
 		return
 	}
 
+	if *inspectOciRegistry != "" {
+		res, err := InspectOciRegistryFromFileGo(*inspectOciRegistry)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *diffGitWorkspace != "" {
+		res, err := DiffGitWorkspaceFromFileGo(*diffGitWorkspace)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
 	if *fetchJsBatch != "" {
 		res, err := RunReconJsFetchBatchFromFileGo(*fetchJsBatch)
 		if err != nil {
@@ -307,7 +329,7 @@ func main() {
 	}
 
 	if *showVer {
-		fmt.Printf("SPECTRE-Go-Security-Engine v12.1.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
+		fmt.Printf("SPECTRE-Go-Security-Engine v13.0.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
 			len(CompiledPslTable), len(CompiledOuiTable), len(CompiledScaTable),
 			len(CompiledCleanroomAdvisories), len(SupportedSocketPorts))
 		return

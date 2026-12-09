@@ -7,9 +7,11 @@ or firewall-tarpitted origins, and non-blocking parallel batch fetching.
 
 from __future__ import annotations
 
+import collections.abc
 import concurrent.futures
 import hashlib
 import http.cookies
+import io
 import ipaddress
 import json
 import os
@@ -21,9 +23,588 @@ import time
 import urllib.parse
 from typing import Any
 
-import requests
-
 from core.scope_guard import ScopeGuard
+
+
+class SpectreHttpError(OSError):
+    """Base network/HTTP transport error for Go-UDS HTTP sessions."""
+
+
+class SpectreInvalidURL(SpectreHttpError, ValueError):
+    """Raised when a URL fails scheme, scope, or SSRF/rebinding validation."""
+
+
+class SpectreConnectionError(SpectreHttpError):
+    """Raised on socket, TLS, DNS, or fail-closed proxy transport failures."""
+
+
+class SpectreConnectTimeout(SpectreConnectionError, TimeoutError):
+    """Raised when origin circuit-breaker or connect deadline trips."""
+
+
+class SpectreReadTimeout(SpectreHttpError, TimeoutError):
+    """Raised when an HTTP exchange exceeds its read/wall-clock timeout."""
+
+
+class SpectreTooManyRedirects(SpectreHttpError):
+    """Raised when redirect hops exceed the bounded hop budget."""
+
+
+class SpectreCaseInsensitiveDict(collections.abc.MutableMapping):
+    """Case-insensitive HTTP header mapping preserving original header key casing."""
+
+    def __init__(self, data: Any = None, **kwargs: Any) -> None:
+        self._store: dict[str, tuple[str, Any]] = {}
+        if data:
+            self.update(data)
+        if kwargs:
+            self.update(kwargs)
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        k_str = str(key)
+        self._store[k_str.lower()] = (k_str, value)
+
+    def __getitem__(self, key: str) -> Any:
+        return self._store[str(key).lower()][1]
+
+    def __delitem__(self, key: str) -> None:
+        del self._store[str(key).lower()]
+
+    def __iter__(self):
+        return (orig_k for orig_k, _ in self._store.values())
+
+    def __len__(self) -> int:
+        return len(self._store)
+
+    def copy(self) -> SpectreCaseInsensitiveDict:
+        out = SpectreCaseInsensitiveDict()
+        out._store = dict(self._store)
+        return out
+
+    def __repr__(self) -> str:
+        return repr(dict(self.items()))
+
+
+def _is_ip_literal_py(host: str) -> bool:
+    try:
+        ipaddress.ip_address(str(host or "").strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+def _is_public_suffix_cookie_domain(dom: str) -> bool:
+    clean = str(dom or "").strip().lstrip(".").lower()
+    if not clean or "." not in clean:
+        return True
+    try:
+        from core.native_bridge import fast_go_lookup_psl
+
+        return bool(fast_go_lookup_psl(clean))
+    except Exception:
+        return False
+
+
+def _default_rfc6265_cookie_path(uri_path: str) -> str:
+    p = str(uri_path or "")
+    if not p.startswith("/") or p.count("/") <= 1:
+        return "/"
+    return p.rsplit("/", 1)[0] or "/"
+
+
+def _rfc6265_path_matches(req_path: str, cookie_path: str) -> bool:
+    cp = str(cookie_path or "/")
+    rp = str(req_path or "/")
+    if cp == "/" or rp == cp:
+        return True
+    if rp.startswith(cp):
+        if cp.endswith("/"):
+            return True
+        if len(rp) > len(cp) and rp[len(cp)] == "/":
+            return True
+    return False
+
+
+class SpectreCookie:
+    """RFC 6265 domain/path/Secure-scoped cookie record stored inside `SpectreCookieJar`."""
+
+    __slots__ = ("name", "value", "domain", "path", "secure", "host_only")
+
+    def __init__(
+        self,
+        name: str,
+        value: str,
+        domain: str = "",
+        path: str = "/",
+        secure: bool = False,
+        host_only: bool = False,
+    ) -> None:
+        self.name = str(name)
+        self.value = str(value)
+        self.domain = str(domain or "").strip().lstrip(".").lower()
+        self.path = str(path or "/") if str(path or "").startswith("/") else "/"
+        self.secure = bool(secure)
+        self.host_only = bool(host_only)
+
+
+class SpectreCookieJar:
+    """RFC 6265 host/domain/path/Secure-isolated cookie jar with dict-compatible session ergonomics."""
+
+    def __init__(self) -> None:
+        self._entries: dict[tuple[str, str, str], SpectreCookie] = {}
+
+    def set(
+        self,
+        name: str,
+        value: Any,
+        domain: str = "",
+        path: str = "/",
+        secure: bool = False,
+        host_only: bool | None = None,
+        **_kwargs: Any,
+    ) -> None:
+        nm = str(name or "").strip()
+        if not nm:
+            return
+        raw_dom = str(domain or "").strip().lower()
+        clean_dom = raw_dom.lstrip(".")
+        clean_path = str(path or "/") if str(path or "").startswith("/") else "/"
+        if value is None:
+            for k in [ek for ek in self._entries if ek[2] == nm and (not clean_dom or ek[0] == clean_dom)]:
+                self._entries.pop(k, None)
+            return
+        ho = (not raw_dom.startswith(".")) if (host_only is None and clean_dom) else bool(host_only)
+        if not clean_dom:
+            ho = False
+        self._entries[(clean_dom, clean_path, nm)] = SpectreCookie(
+            nm,
+            str(value),
+            domain=clean_dom,
+            path=clean_path,
+            secure=bool(secure),
+            host_only=ho,
+        )
+
+    def ingest_set_cookie(
+        self,
+        raw_sc: str,
+        origin_url: str = "",
+        *,
+        enforce_secure_origin: bool = True,
+    ) -> SpectreCookie | None:
+        line = str(raw_sc or "").strip()
+        if not line or "=" not in line:
+            return None
+        parts = line.split(";")
+        nv = parts[0]
+        if "=" not in nv:
+            return None
+        raw_name, raw_val = nv.split("=", 1)
+        c_name = raw_name.strip()
+        if not c_name or any(ch in c_name for ch in " \t\r\n\x00"):
+            return None
+        c_val = raw_val.strip()
+        if len(c_val) >= 2 and c_val[0] == '"' and c_val[-1] == '"':
+            c_val = c_val[1:-1]
+
+        pu = urllib.parse.urlparse(str(origin_url or ""))
+        orig_scheme = (pu.scheme or "http").lower()
+        orig_host = (pu.hostname or "").lower().strip("[]")
+        orig_path = pu.path or "/"
+
+        domain_attr = ""
+        path_attr = ""
+        secure_flag = False
+        expired = False
+        for raw_attr in parts[1:]:
+            at = raw_attr.strip()
+            if not at:
+                continue
+            if "=" in at:
+                ak, av = at.split("=", 1)
+                akl = ak.strip().lower()
+                avs = av.strip().strip('"')
+                if akl == "domain":
+                    domain_attr = avs.strip().lstrip(".").lower()
+                elif akl == "path":
+                    path_attr = avs.strip()
+                elif akl == "max-age":
+                    try:
+                        if int(avs) <= 0:
+                            expired = True
+                    except ValueError:
+                        pass
+            elif at.lower() == "secure":
+                secure_flag = True
+
+        is_secure_ctx = orig_scheme == "https" or orig_host in ("127.0.0.1", "localhost", "::1")
+        if enforce_secure_origin and secure_flag and orig_host and not is_secure_ctx:
+            return None
+
+        host_only = True
+        dom_key = orig_host
+        if orig_host and domain_attr:
+            if _is_ip_literal_py(orig_host):
+                if domain_attr != orig_host:
+                    return None
+                dom_key = orig_host
+                host_only = True
+            elif _is_public_suffix_cookie_domain(domain_attr):
+                if domain_attr == orig_host:
+                    dom_key = orig_host
+                    host_only = True
+                else:
+                    return None
+            else:
+                if orig_host != domain_attr and not orig_host.endswith("." + domain_attr):
+                    return None
+                dom_key = domain_attr
+                host_only = False
+
+        path_key = path_attr if (path_attr and path_attr.startswith("/")) else _default_rfc6265_cookie_path(orig_path)
+        if expired:
+            for k in [
+                ek for ek in self._entries
+                if ek[2] == c_name and (not dom_key or ek[0] == dom_key)
+            ]:
+                self._entries.pop(k, None)
+            return None
+
+        ck_obj = SpectreCookie(
+            c_name,
+            c_val,
+            domain=dom_key,
+            path=path_key,
+            secure=secure_flag,
+            host_only=bool(dom_key and host_only),
+        )
+        self._entries[(dom_key, path_key, c_name)] = ck_obj
+        return ck_obj
+
+    def cookies_for_url(self, req_url: str) -> list[SpectreCookie]:
+        pu = urllib.parse.urlparse(str(req_url or ""))
+        req_scheme = (pu.scheme or "http").lower()
+        req_host = (pu.hostname or "").lower().strip("[]")
+        req_path = pu.path or "/"
+        matched: list[SpectreCookie] = []
+        for ck in self._entries.values():
+            if ck.secure and req_scheme != "https":
+                continue
+            if ck.domain:
+                if not req_host:
+                    continue
+                if ck.host_only:
+                    if req_host != ck.domain:
+                        continue
+                elif req_host != ck.domain and not req_host.endswith("." + ck.domain):
+                    continue
+            if not _rfc6265_path_matches(req_path, ck.path):
+                continue
+            matched.append(ck)
+        matched.sort(key=lambda c: (-len(c.path), 0 if c.domain else 1, -len(c.domain)))
+        out: list[SpectreCookie] = []
+        seen_names: set[str] = set()
+        for ck in matched:
+            if ck.name not in seen_names:
+                seen_names.add(ck.name)
+                out.append(ck)
+        return out
+
+    def pairs_for_url(self, req_url: str) -> list[str]:
+        return [f"{c.name}={c.value}" for c in self.cookies_for_url(req_url)]
+
+    def _flat_map(self) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for ck in self._entries.values():
+            out[ck.name] = ck.value
+        return out
+
+    def get(self, name: str, default: Any = None, domain: str | None = None, path: str | None = None) -> Any:
+        nm = str(name)
+        for ck in reversed(list(self._entries.values())):
+            if ck.name != nm:
+                continue
+            if domain is not None and ck.domain != str(domain).lstrip(".").lower():
+                continue
+            if path is not None and ck.path != str(path):
+                continue
+            return ck.value
+        return default
+
+    def get_dict(self, domain: str | None = None, path: str | None = None) -> dict[str, str]:
+        out: dict[str, str] = {}
+        dom_f = str(domain).lstrip(".").lower() if domain is not None else None
+        for ck in self._entries.values():
+            if dom_f is not None and ck.domain != dom_f:
+                continue
+            if path is not None and ck.path != str(path):
+                continue
+            out[ck.name] = ck.value
+        return out
+
+    def clear(self) -> None:
+        self._entries.clear()
+
+    def update(self, other: Any = None, **kwargs: Any) -> None:
+        if isinstance(other, SpectreCookieJar):
+            for ek, ck in other._entries.items():
+                self._entries[ek] = SpectreCookie(
+                    ck.name, ck.value, domain=ck.domain, path=ck.path, secure=ck.secure, host_only=ck.host_only
+                )
+        elif isinstance(other, collections.abc.Mapping):
+            for k, v in other.items():
+                self.set(str(k), v)
+        elif other is not None:
+            for c_obj in other:
+                if getattr(c_obj, "name", None):
+                    self.set(
+                        c_obj.name,
+                        getattr(c_obj, "value", ""),
+                        domain=str(getattr(c_obj, "domain", "") or ""),
+                        path=str(getattr(c_obj, "path", "/") or "/"),
+                        secure=bool(getattr(c_obj, "secure", False)),
+                    )
+        for k, v in kwargs.items():
+            self.set(k, v)
+
+    def keys(self):
+        return self._flat_map().keys()
+
+    def values(self):
+        return self._flat_map().values()
+
+    def items(self):
+        return self._flat_map().items()
+
+    def __getitem__(self, name: str) -> str:
+        val = self.get(str(name), None)
+        if val is None:
+            raise KeyError(str(name))
+        return str(val)
+
+    def __setitem__(self, name: str, value: Any) -> None:
+        self.set(name, value)
+
+    def __contains__(self, name: object) -> bool:
+        nm = str(name)
+        return any(ck.name == nm for ck in self._entries.values())
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def __bool__(self) -> bool:
+        return bool(self._entries)
+
+    def __iter__(self):
+        return iter(list(self._entries.values()))
+
+
+class _SpectreRawHeaders:
+    """Provides `.getlist()` multi-header access (e.g., multiple `Set-Cookie` lines)."""
+
+    def __init__(self, headers: SpectreCaseInsensitiveDict, set_cookies: list[str] | None = None) -> None:
+        self._headers = headers
+        self._set_cookies = [str(x) for x in (set_cookies or []) if x]
+
+    def getlist(self, name: str) -> list[str]:
+        if str(name or "").lower() == "set-cookie" and self._set_cookies:
+            return list(self._set_cookies)
+        val = self._headers.get(str(name or ""))
+        return [str(val)] if val is not None else []
+
+
+class _SpectreRawStream:
+    """In-memory byte stream backing `resp.raw.read(..., decode_content=True)`."""
+
+    def __init__(self, payload: bytes, headers: SpectreCaseInsensitiveDict, set_cookies: list[str] | None = None) -> None:
+        self._buf = io.BytesIO(payload)
+        self.headers = _SpectreRawHeaders(headers, set_cookies)
+
+    def read(self, amt: int | None = None, decode_content: bool = True, **_kwargs: Any) -> bytes:
+        _ = decode_content
+        if amt is None or amt < 0:
+            return self._buf.read()
+        return self._buf.read(int(amt))
+
+    def close(self) -> None:
+        self._buf.close()
+
+
+class SpectreHttpResponse:
+    """Zero-dependency HTTP response object returned by Go `-http-exchange`."""
+
+    def __init__(self) -> None:
+        self.status_code: int = 0
+        self.reason: str = ""
+        self.url: str = ""
+        self._content: bytes = b""
+        self.encoding: str = "utf-8"
+        self.headers: SpectreCaseInsensitiveDict = SpectreCaseInsensitiveDict()
+        self.cookies: SpectreCookieJar = SpectreCookieJar()
+        self.history: list[SpectreHttpResponse] = []
+        self.raw: _SpectreRawStream = _SpectreRawStream(b"", self.headers)
+
+    @property
+    def content(self) -> bytes:
+        return self._content
+
+    @property
+    def text(self) -> str:
+        enc = self.encoding or "utf-8"
+        try:
+            return self._content.decode(enc, errors="replace")
+        except LookupError:
+            return self._content.decode("utf-8", errors="replace")
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= int(self.status_code) < 400
+
+    @property
+    def is_redirect(self) -> bool:
+        return int(self.status_code) in (301, 302, 303, 307, 308) and ("location" in self.headers)
+
+    def json(self, **kwargs: Any) -> Any:
+        return json.loads(self.text, **kwargs)
+
+    def iter_content(self, chunk_size: int = 16384):
+        step = max(1, int(chunk_size or 16384))
+        buf = self._content
+        for off in range(0, len(buf), step):
+            yield buf[off : off + step]
+
+    def raise_for_status(self) -> None:
+        if int(self.status_code) >= 400:
+            raise SpectreHttpError(f"HTTP {self.status_code} Error: {self.reason} ({self.url})")
+
+    def close(self) -> None:
+        self.raw.close()
+
+    def __bool__(self) -> bool:
+        return self.ok
+
+    def __enter__(self) -> SpectreHttpResponse:
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        self.close()
+
+
+class SpectrePreparedRequest:
+    """Minimal prepared-request structure preserving header scrubbing compatibility."""
+
+    def __init__(self, method: str = "GET", url: str = "", headers: Any = None) -> None:
+        self.method = str(method or "GET").upper()
+        self.url = str(url or "")
+        self.headers = SpectreCaseInsensitiveDict(headers)
+
+
+class SpectreHttpSession:
+    """Native Go-UDS-backed HTTP session with zero Python `requests` or `urllib3` sockets."""
+
+    def __init__(self) -> None:
+        self.headers: SpectreCaseInsensitiveDict = SpectreCaseInsensitiveDict()
+        self.cookies: SpectreCookieJar = SpectreCookieJar()
+        self.proxies: dict[str, str] = {}
+        self.auth: Any = None
+        self.cert: Any = None
+        self.verify: bool = True
+        self.hooks: dict[str, list[Any]] = {"response": []}
+        self.adapters: dict[str, Any] = {}
+
+    def mount(self, prefix: str, adapter: Any) -> None:
+        self.adapters[str(prefix)] = adapter
+
+    def prepare_request(self, request: Any) -> SpectrePreparedRequest:
+        merged = self.headers.copy()
+        req_h = getattr(request, "headers", None)
+        if req_h:
+            merged.update(req_h)
+        return SpectrePreparedRequest(
+            getattr(request, "method", "GET"),
+            getattr(request, "url", ""),
+            merged,
+        )
+
+    def request(self, method: str, url: str, **kwargs: Any) -> SpectreHttpResponse:
+        want_redirects = bool(kwargs.pop("allow_redirects", True))
+        cur_url = str(url or "")
+        cur_method = str(method or "GET").upper()
+        init_p = urllib.parse.urlparse(cur_url)
+        init_orig = f"{init_p.scheme}://{init_p.netloc}".lower() if init_p.netloc else ""
+        max_hops = 4 if want_redirects else 0
+        history: list[SpectreHttpResponse] = []
+        for hop in range(max_hops + 1):
+            p_u = urllib.parse.urlparse(cur_url)
+            cur_orig = f"{p_u.scheme}://{p_u.netloc}".lower() if p_u.netloc else ""
+            path_l = (p_u.path or "").lower()
+            default_cap = 1800000 if path_l.endswith((".js", ".map", ".json", ".wasm", ".xml")) else 524288
+            hop_kw = dict(kwargs)
+            max_b = int(hop_kw.pop("max_bytes", default_cap))
+            hop_kw.pop("stream", None)
+            strip_auth = bool(hop > 0 and cur_orig != init_orig)
+            resp = execute_via_go_http_exchange(
+                self, cur_method, cur_url, hop_kw, max_bytes=max_b, strip_auth=strip_auth
+            )
+            loc_hdr = str(resp.headers.get("Location") or "")
+            if want_redirects and resp.status_code in (301, 302, 303, 307, 308) and loc_hdr and hop < max_hops:
+                nxt_url = urllib.parse.urljoin(cur_url, loc_hdr)
+                px_on = bool(hop_kw.get("proxies") or self.proxies)
+                if is_unsafe_redirect_target(nxt_url, proxy_active=px_on):
+                    resp.history = history
+                    return resp
+                history.append(resp)
+                if resp.status_code in (301, 302, 303) and cur_method not in ("GET", "HEAD"):
+                    cur_method = "GET"
+                    kwargs.pop("data", None)
+                    kwargs.pop("json", None)
+                cur_url = nxt_url
+                continue
+            resp.history = history
+            return resp
+        raise SpectreTooManyRedirects(f"Redirect limit exceeded: {url}")
+
+    def get(self, url: str, **kwargs: Any) -> SpectreHttpResponse:
+        kwargs.setdefault("allow_redirects", True)
+        return self.request("GET", url, **kwargs)
+
+    def options(self, url: str, **kwargs: Any) -> SpectreHttpResponse:
+        kwargs.setdefault("allow_redirects", True)
+        return self.request("OPTIONS", url, **kwargs)
+
+    def head(self, url: str, **kwargs: Any) -> SpectreHttpResponse:
+        kwargs.setdefault("allow_redirects", False)
+        return self.request("HEAD", url, **kwargs)
+
+    def post(self, url: str, data: Any = None, json: Any = None, **kwargs: Any) -> SpectreHttpResponse:
+        if data is not None:
+            kwargs["data"] = data
+        if json is not None:
+            kwargs["json"] = json
+        kwargs.setdefault("allow_redirects", True)
+        return self.request("POST", url, **kwargs)
+
+    def put(self, url: str, data: Any = None, **kwargs: Any) -> SpectreHttpResponse:
+        if data is not None:
+            kwargs["data"] = data
+        return self.request("PUT", url, **kwargs)
+
+    def patch(self, url: str, data: Any = None, **kwargs: Any) -> SpectreHttpResponse:
+        if data is not None:
+            kwargs["data"] = data
+        return self.request("PATCH", url, **kwargs)
+
+    def delete(self, url: str, **kwargs: Any) -> SpectreHttpResponse:
+        return self.request("DELETE", url, **kwargs)
+
+    def close(self) -> None:
+        return None
+
+    def __enter__(self) -> SpectreHttpSession:
+        return self
+
+    def __exit__(self, *_args: Any) -> None:
+        self.close()
 
 _SENSITIVE_AUTH_HEADERS = frozenset({
     "authorization", "proxy-authorization", "cookie",
@@ -78,8 +659,8 @@ def execute_via_go_http_exchange(
     scope: ScopeGuard | None = None,
     strict_block_unscoped_loopback: bool = False,
     strip_auth: bool = False,
-) -> requests.Response:
-    """Executes a single HTTP hop via Go `-engine-daemon` (`-http-exchange`) and returns a `requests.Response`."""
+) -> SpectreHttpResponse:
+    """Executes a single HTTP hop via Go `-engine-daemon` (`-http-exchange`) and returns a `SpectreHttpResponse`."""
     from core.native_bridge import fast_go_http_exchange
 
     target_u = str(url or "").strip()
@@ -113,10 +694,14 @@ def execute_via_go_http_exchange(
     has_cookie_hdr = any(k.lower() == "cookie" for k in merged_hdrs)
     if not has_cookie_hdr and not strip_auth and "cookie" not in removed_ci:
         ck_pairs: list[str] = []
-        if session is not None and getattr(session, "cookies", None):
-            for c_obj in session.cookies:
-                if getattr(c_obj, "name", None):
-                    ck_pairs.append(f"{c_obj.name}={c_obj.value}")
+        sess_jar = getattr(session, "cookies", None) if session is not None else None
+        if sess_jar is not None:
+            if hasattr(sess_jar, "pairs_for_url"):
+                ck_pairs.extend(sess_jar.pairs_for_url(target_u))
+            else:
+                for c_obj in sess_jar:
+                    if getattr(c_obj, "name", None):
+                        ck_pairs.append(f"{c_obj.name}={c_obj.value}")
         call_ck = hop_kw.get("cookies")
         if isinstance(call_ck, dict):
             for ck_k, ck_v in call_ck.items():
@@ -217,12 +802,12 @@ def execute_via_go_http_exchange(
         ek = str(rep.get("error_kind") or "")
         err_msg = str(rep.get("error") or f"Go HTTP exchange failed for {target_u}")
         if ek == "invalid_url":
-            raise requests.exceptions.InvalidURL(err_msg)
+            raise SpectreInvalidURL(err_msg)
         if ek == "timeout":
-            raise requests.exceptions.ReadTimeout(err_msg)
-        raise requests.exceptions.ConnectionError(err_msg)
+            raise SpectreReadTimeout(err_msg)
+        raise SpectreConnectionError(err_msg)
 
-    resp = requests.Response()
+    resp = SpectreHttpResponse()
     resp.status_code = int(rep.get("status_code") or 0)
     resp.reason = str(rep.get("reason") or "")
     resp.url = str(rep.get("final_url") or target_u)
@@ -231,16 +816,23 @@ def execute_via_go_http_exchange(
     for hk, hv in (rep.get("headers") or {}).items():
         if hk:
             resp.headers[str(hk)] = str(hv)
-    for raw_sc in (rep.get("set_cookies") or []):
-        sc_jar = http.cookies.SimpleCookie()
-        try:
-            sc_jar.load(str(raw_sc))
-            for morsel in sc_jar.values():
-                resp.cookies.set(morsel.key, morsel.value)
-                if session is not None and not strip_auth and getattr(session, "cookies", None) is not None:
-                    session.cookies.set(morsel.key, morsel.value)
-        except Exception:
-            pass
+    raw_sc_list = [str(x) for x in (rep.get("set_cookies") or []) if x]
+    resp.raw = _SpectreRawStream(resp._content, resp.headers, raw_sc_list)
+    for raw_sc in raw_sc_list:
+        resp.cookies.ingest_set_cookie(str(raw_sc), origin_url=resp.url or target_u, enforce_secure_origin=False)
+        if session is not None and not strip_auth:
+            sess_jar_out = getattr(session, "cookies", None)
+            if sess_jar_out is not None:
+                if hasattr(sess_jar_out, "ingest_set_cookie"):
+                    sess_jar_out.ingest_set_cookie(str(raw_sc), origin_url=resp.url or target_u, enforce_secure_origin=True)
+                else:
+                    sc_jar = http.cookies.SimpleCookie()
+                    try:
+                        sc_jar.load(str(raw_sc))
+                        for morsel in sc_jar.values():
+                            sess_jar_out.set(morsel.key, morsel.value)
+                    except Exception:
+                        pass
     return resp
 
 
@@ -308,17 +900,14 @@ class RateLimitedHttpEngine:
 
     def __init__(
         self,
-        session: requests.Session | None = None,
+        session: Any = None,
         max_rps_per_host: float = 12.0,
         fail_threshold: int = 4,
         max_response_bytes: int = 524288,
         scope: ScopeGuard | None = None,
     ) -> None:
-        self.session = session or requests.Session()
+        self.session = session if session is not None else SpectreHttpSession()
         self.scope: ScopeGuard | None = scope
-        adapter = requests.adapters.HTTPAdapter(pool_connections=32, pool_maxsize=32)
-        self.session.mount("https://", adapter)
-        self.session.mount("http://", adapter)
         self.max_rps_per_host = max(1.0, float(max_rps_per_host))
         self.min_interval = 1.0 / self.max_rps_per_host
         self.fail_threshold = max(2, int(fail_threshold))
@@ -387,7 +976,7 @@ class RateLimitedHttpEngine:
         sleep_needed = 0.0
         with self._lock:
             if host in self._dead_hosts or orig in self._dead_origins:
-                raise requests.exceptions.ConnectTimeout(f"Circuit-Breaker: {orig} unreachable")
+                raise SpectreConnectTimeout(f"Circuit-Breaker: {orig} unreachable")
             now = time.monotonic()
             eff_iv = self._origin_interval.get(orig, self.min_interval)
             base_start = max(now, self._backoff_until.get(orig, 0.0))
@@ -400,13 +989,13 @@ class RateLimitedHttpEngine:
         if sleep_needed > 0:
             time.sleep(min(sleep_needed, 2.5))
 
-    def request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
+    def request(self, method: str, url: str, **kwargs: Any) -> SpectreHttpResponse:
         want_redirects = bool(kwargs.pop("allow_redirects", False))
         cur_url = str(url)
         cur_method = method.upper()
         init_host, init_orig = self._parse_keys(cur_url)
         if self.scope is not None and not self.scope.is_in_scope(cur_url)[0]:
-            raise requests.exceptions.InvalidURL(f"ScopeGuard blocked request: {cur_url}")
+            raise SpectreInvalidURL(f"ScopeGuard blocked request: {cur_url}")
 
         max_hops = 4 if want_redirects else 0
         for hop in range(max_hops + 1):
@@ -432,7 +1021,7 @@ class RateLimitedHttpEngine:
             try:
                 from core.native_bridge import get_go_indexer_bin, is_native_eligible_session
 
-                use_go_tx = (not caller_stream) and is_native_eligible_session(self.session) and (get_go_indexer_bin() is not None)
+                use_go_tx = is_native_eligible_session(self.session) and (get_go_indexer_bin() is not None)
                 if use_go_tx:
                     resp = execute_via_go_http_exchange(
                         self.session,
@@ -441,6 +1030,7 @@ class RateLimitedHttpEngine:
                         hop_kw,
                         max_bytes=max_bytes,
                         scope=self.scope,
+                        strip_auth=(hop > 0 and orig != init_orig),
                     )
                     req_rtt = max(0.001, time.monotonic() - t_req0)
                     is_redir = resp.status_code in (301, 302, 303, 307, 308) and bool(resp.headers.get("Location"))
@@ -502,7 +1092,11 @@ class RateLimitedHttpEngine:
                     cur_url = nxt_url
                     continue
                 return resp
-            except (requests.exceptions.ConnectTimeout, requests.exceptions.ConnectionError, requests.exceptions.ReadTimeout) as exc:
+            except (SpectreInvalidURL, SpectreTooManyRedirects):
+                raise
+            except (SpectreConnectTimeout, SpectreConnectionError, SpectreReadTimeout, OSError) as exc:
+                if type(exc).__name__ in ("InvalidURL", "TooManyRedirects"):
+                    raise
                 if orig:
                     err_s = str(exc)
                     dns_dead = any(k in err_s for k in ("NameResolutionError", "Failed to resolve", "Errno -2", "Errno -3", "Errno -5"))
@@ -514,7 +1108,7 @@ class RateLimitedHttpEngine:
                         if cnt >= self.fail_threshold:
                             self._dead_origins.add(orig)
                 raise
-        raise requests.exceptions.TooManyRedirects(f"Redirect limit exceeded: {url}")
+        raise SpectreTooManyRedirects(f"Redirect limit exceeded: {url}")
 
     def fetch_many(
         self,
@@ -524,8 +1118,8 @@ class RateLimitedHttpEngine:
         allow_redirects: bool = False,
         max_workers: int = 8,
         overall_timeout: float = 16.0,
-    ) -> dict[str, requests.Response]:
-        results: dict[str, requests.Response] = {}
+    ) -> dict[str, SpectreHttpResponse]:
+        results: dict[str, SpectreHttpResponse] = {}
         res_lock = threading.Lock()
 
         def _one(u: str) -> None:

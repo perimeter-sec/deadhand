@@ -160,40 +160,54 @@ def _run_isolated_subproc(
 
 
 def is_native_eligible_session(session: object) -> bool:
-    """Returns True when `session` is `None` or an unpatched `requests.Session` without custom hooks/adapters."""
+    """Returns True when `session` is `None` or an unpatched `SpectreHttpSession` (or unpatched std session) without custom hooks."""
     if session is None:
         return True
     try:
-        import requests
+        from core.http_engine import SpectreHttpSession
     except Exception:
         return False
-    if type(session) is not requests.Session:
+    cls = type(session)
+    is_spectre = cls is SpectreHttpSession
+    is_legacy_std = cls.__module__ == "requests.sessions" and cls.__name__ == "Session"
+    if not (is_spectre or is_legacy_std):
         return False
     inst_dict = getattr(session, "__dict__", None) or {}
     if inst_dict.get("_native_ineligible"):
         return False
-    for m_name in (
-        "request", "get", "post", "put", "delete", "head",
-        "options", "patch", "send", "prepare_request", "merge_environment_settings",
-    ):
+    meth_names = (
+        ("request", "get", "post", "put", "delete", "head", "options", "patch", "prepare_request")
+        if is_spectre
+        else ("request", "get", "post", "put", "delete", "head", "options", "patch", "send", "prepare_request", "merge_environment_settings")
+    )
+    exp_mod_prefix = "core.http_engine" if is_spectre else "requests."
+    for m_name in meth_names:
         if m_name in inst_dict and not getattr(inst_dict[m_name], "_spectre_unpatched", False):
             return False
-        cls_fn = getattr(requests.Session, m_name, None)
-        if cls_fn is None or hasattr(cls_fn, "_mock_name") or not str(getattr(cls_fn, "__module__", "")).startswith("requests."):
+        cls_fn = getattr(cls, m_name, None)
+        fn_mod = str(getattr(cls_fn, "__module__", ""))
+        if cls_fn is None or hasattr(cls_fn, "_mock_name"):
             return False
-    adp_send = getattr(requests.adapters.HTTPAdapter, "send", None)
-    if adp_send is None or hasattr(adp_send, "_mock_name") or not str(getattr(adp_send, "__module__", "")).startswith("requests."):
-        return False
+        if (is_spectre and fn_mod != exp_mod_prefix) or (is_legacy_std and not fn_mod.startswith(exp_mod_prefix)):
+            return False
     if getattr(session, "auth", None) is not None or getattr(session, "cert", None) is not None:
         return False
     hooks = getattr(session, "hooks", None) or {}
     if isinstance(hooks, dict) and any(bool(v) for v in hooks.values()):
         return False
     adapters = getattr(session, "adapters", None)
+    if is_spectre:
+        if isinstance(adapters, dict) and any(hasattr(adp, "send") for adp in adapters.values() if adp is not None):
+            return False
+        return True
     if not isinstance(adapters, dict):
         return False
     for adp in adapters.values():
-        if type(adp) is not requests.adapters.HTTPAdapter:
+        adp_cls = type(adp)
+        if not (adp_cls.__module__.startswith("requests.") and adp_cls.__name__ == "HTTPAdapter"):
+            return False
+        adp_send = getattr(adp_cls, "send", None)
+        if adp_send is None or hasattr(adp_send, "_mock_name") or not str(getattr(adp_send, "__module__", "")).startswith("requests."):
             return False
         adp_dict = getattr(adp, "__dict__", None) or {}
         if "send" in adp_dict or "cert_verify" in adp_dict:
@@ -509,6 +523,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_extract_html_surface_json",
                     "spectre_rust_correlate_and_build_chains_json",
                     "spectre_rust_analyze_cross_file_sast_json",
+                    "spectre_rust_expand_changed_dependents_json",
                     "spectre_rust_parse_lockfiles_json",
                     "spectre_rust_match_distro_lsc_batch_json",
                 ):
@@ -1560,6 +1575,8 @@ _DAEMON_SUPPORTED_JSON_FLAGS = frozenset({
     "-http-exchange",
     "-catalog-web-routes",
     "-inspect-oci-archive",
+    "-inspect-oci-registry",
+    "-diff-git-workspace",
 })
 
 
@@ -2144,6 +2161,48 @@ def fast_go_inspect_oci_archive(
         {"archive_path": str(archive_path or ""), "max_bytes": int(max_bytes)},
         timeout_s=timeout_s,
     )
+    return res if isinstance(res, dict) else {}
+
+
+def fast_go_inspect_oci_registry(
+    image_ref: str,
+    proxy_url: str = "",
+    bearer_token: str = "",
+    username: str = "",
+    password: str = "",
+    verify_tls: bool = True,
+    insecure_http: bool = False,
+    max_layer_bytes: int = 67108864,
+    timeout_ms: int = 10000,
+    timeout_s: float = 45.0,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "image_ref": str(image_ref or "").strip(),
+        "proxy_url": str(proxy_url or "").strip(),
+        "verify_tls": bool(verify_tls),
+        "insecure_http": bool(insecure_http),
+        "max_layer_bytes": int(max_layer_bytes),
+        "timeout_ms": int(timeout_ms),
+    }
+    if bearer_token:
+        payload["bearer_token"] = str(bearer_token)
+    if username or password:
+        payload["username"] = str(username)
+        payload["password"] = str(password)
+    res = _call_go_json_mode("-inspect-oci-registry", payload, timeout_s=timeout_s)
+    return res if isinstance(res, dict) else {}
+
+
+def fast_go_diff_git_workspace(
+    repo_path: str,
+    since_ref: str = "HEAD",
+    timeout_s: float = 15.0,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "repo_path": str(repo_path or "").strip(),
+        "since_ref": str(since_ref or "HEAD").strip() or "HEAD",
+    }
+    res = _call_go_json_mode("-diff-git-workspace", payload, timeout_s=timeout_s)
     return res if isinstance(res, dict) else {}
 
 
@@ -3148,6 +3207,36 @@ def fast_rust_analyze_cross_file_sast(files_payload: list[dict[str, str]]) -> li
     return res if isinstance(res, list) else []
 
 
+def fast_rust_expand_changed_dependents(
+    changed_files: list[str],
+    files_payload: list[dict[str, str]],
+) -> dict[str, Any]:
+    empty: dict[str, Any] = {
+        "abi": 1000,
+        "changed_sast_files": [],
+        "reverse_dependents": [],
+        "active_closure": [],
+        "edge_count": 0,
+    }
+    clean_changed = [str(p).strip() for p in (changed_files or []) if str(p or "").strip()]
+    if not clean_changed or not isinstance(files_payload, list) or not files_payload:
+        return empty
+    cleaned_files: list[dict[str, str]] = []
+    for item in files_payload:
+        if not isinstance(item, dict):
+            continue
+        p = str(item.get("path") or "").strip()
+        c = str(item.get("content") or "")
+        if p and c:
+            cleaned_files.append({"path": p, "content": c})
+    if not cleaned_files:
+        return empty
+    envelope = {"changed_files": clean_changed, "files": cleaned_files}
+    raw = json.dumps(envelope, ensure_ascii=False).encode("utf-8", errors="ignore")
+    res = _call_rust_json_fn("spectre_rust_expand_changed_dependents_json", raw)
+    return res if (isinstance(res, dict) and "active_closure" in res) else empty
+
+
 def fast_rust_parse_lockfiles(filename: str, content: str) -> dict[str, Any]:
     empty: dict[str, Any] = {
         "dependencies": [],
@@ -3298,6 +3387,7 @@ CANONICAL_RUST_FFI_EXPORTS: tuple[str, ...] = (
     "spectre_rust_parse_lockfiles_json",
     "spectre_rust_match_distro_lsc_batch_json",
     "spectre_rust_scan_secrets_verified_json",
+    "spectre_rust_expand_changed_dependents_json",
 )
 
 

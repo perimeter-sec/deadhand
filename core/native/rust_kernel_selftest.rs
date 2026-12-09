@@ -560,6 +560,63 @@ fn verify_cross_file_interproc_sast_graph() -> bool {
     );
     let tp2_out = analyze_cross_file_sast_json(ssti_redir_tp);
     let fp2_out = analyze_cross_file_sast_json(redir_safe_fp);
+    let field_async_tp = concat!(
+        "[{\"path\":\"routes/report_route.ts\",\"content\":",
+        "\"import { ReportService } from '../services/report_svc';\\n",
+        "app.get('/reports', async (req: Request, res: Response): Promise<void> => {\\n",
+        "  const svc = new ReportService();\\n",
+        "  await svc.setFilter(req.query.filter);\\n",
+        "  await svc.runReport();\\n",
+        "});\\n\"},",
+        "{\"path\":\"services/report_svc.ts\",\"content\":",
+        "\"import { runWhereClause } from '../repos/report_repo';\\n",
+        "export class ReportService {\\n",
+        "  async setFilter(raw: string): Promise<void> { this.state.filter = raw; this.state.safeCol = 'created_at'; }\\n",
+        "  async runReport(): Promise<void> { await runWhereClause(this.state.filter); }\\n",
+        "}\\n\"},",
+        "{\"path\":\"repos/report_repo.ts\",\"content\":",
+        "\"export async function runWhereClause(clause: string) { return await knex('reports').whereRaw(clause); }\\n\"}]",
+    );
+    let field_async_fp = concat!(
+        "[{\"path\":\"routes/report_route.ts\",\"content\":",
+        "\"import { ReportService } from '../services/report_svc';\\n",
+        "app.get('/reports', async (req: Request, res: Response): Promise<void> => {\\n",
+        "  const svc = new ReportService();\\n",
+        "  await svc.setFilter(req.query.filter);\\n",
+        "  await svc.runSafeReport();\\n",
+        "});\\n\"},",
+        "{\"path\":\"services/report_svc.ts\",\"content\":",
+        "\"import { runSafeClause } from '../repos/report_repo';\\n",
+        "export class ReportService {\\n",
+        "  async setFilter(raw: string): Promise<void> { this.state.filter = raw; this.state.safeCol = 'created_at'; }\\n",
+        "  async runSafeReport(): Promise<void> { await runSafeClause(this.state.safeCol, this.state.filter); }\\n",
+        "}\\n\"},",
+        "{\"path\":\"repos/report_repo.ts\",\"content\":",
+        "\"export async function runSafeClause(col: string, val: string) { return await knex('reports').whereRaw('code = ?', [val]); }\\n\"}]",
+    );
+    let tp3_out = analyze_cross_file_sast_json(field_async_tp);
+    let fp3_out = analyze_cross_file_sast_json(field_async_fp);
+    let dep_payload = concat!(
+        "{\"changed_files\":[\"services/report_svc.ts\"],\"files\":[",
+        "{\"path\":\"routes/report_route.ts\",\"content\":\"import { ReportService } from '../services/report_svc';\\n\"},",
+        "{\"path\":\"services/report_svc.ts\",\"content\":\"import { runWhereClause } from '../repos/report_repo';\\n\"},",
+        "{\"path\":\"repos/report_repo.ts\",\"content\":\"export function runWhereClause(c: string) { return c; }\\n\"},",
+        "{\"path\":\"controllers/unrelated_legacy.py\",\"content\":\"def legacy(x):\\n    return x\\n\"}]}",
+    );
+    let dep_out = crate::rust_sast_interproc_graph::expand_changed_dependents_json(dep_payload);
+    let barrel_alias_tp = concat!(
+        "[{\"path\":\"src/routes/search_route.ts\",\"content\":",
+        "\"import { runSearchFlow } from '@/services';\\n",
+        "app.get('/search', async (req: Request, res: Response): Promise<void> => { await runSearchFlow(req.query.q); });\\n\"},",
+        "{\"path\":\"src/services/index.ts\",\"content\":\"export { runSearchFlow } from './search_svc';\\n\"},",
+        "{\"path\":\"src/services/search_svc.ts\",\"content\":",
+        "\"import { execRawSearch } from '~/repos';\\n",
+        "export async function runSearchFlow(q: string) { return await execRawSearch(q); }\\n\"},",
+        "{\"path\":\"src/repos/index.ts\",\"content\":\"export * from './search_repo';\\n\"},",
+        "{\"path\":\"src/repos/search_repo.ts\",\"content\":",
+        "\"export async function execRawSearch(q: string) { return await knex('items').whereRaw(q); }\\n\"}]",
+    );
+    let barrel_out = analyze_cross_file_sast_json(barrel_alias_tp);
     tp_out.contains("\"cwe\":\"CWE-89\"")
         && tp_out.contains("\"hop_count\":2")
         && tp_out.contains("controllers/order_ctrl.py:5 -> services/order_svc.py:3 -> repos/order_repo.py:2")
@@ -567,6 +624,13 @@ fn verify_cross_file_interproc_sast_graph() -> bool {
         && tp2_out.contains("\"cwe\":\"CWE-1336\"")
         && tp2_out.contains("\"cwe\":\"CWE-601\"")
         && fp2_out == "[]"
+        && tp3_out.contains("\"cwe\":\"CWE-89\"")
+        && fp3_out == "[]"
+        && dep_out.contains("\"routes/report_route.ts\"")
+        && dep_out.contains("\"repos/report_repo.ts\"")
+        && !dep_out.contains("unrelated_legacy.py")
+        && barrel_out.contains("\"cwe\":\"CWE-89\"")
+        && barrel_out.contains("src/repos/search_repo.ts")
 }
 
 fn verify_supply_chain_vex_and_tokens() -> bool {

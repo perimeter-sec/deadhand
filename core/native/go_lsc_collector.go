@@ -636,7 +636,7 @@ func finalizeRpmBestGo(best map[string]rpmParsedRecGo, order []string, maxPkgs i
 	return out
 }
 
-func parseSqliteRpmDbGo(f *os.File, fileSize int64, maxPkgs int) ([]string, bool) {
+func parseSqliteRpmDbGo(f io.ReaderAt, fileSize int64, maxPkgs int) ([]string, bool) {
 	if fileSize < 100 {
 		return nil, false
 	}
