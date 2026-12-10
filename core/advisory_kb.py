@@ -430,6 +430,7 @@ def evaluate_distro_lsc_inventory(
     os_release_text: str,
     pkg_inventory_text: str,
     include_intel_db: bool = False,
+    db_path: Path | None = None,
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """
     Table-driven + `spectre_intel.db` Distro Local Security Check (LSC) evaluator.
@@ -498,7 +499,7 @@ def evaluate_distro_lsc_inventory(
                 covered_products.add("apache")
         rem_pkgs = {k: v for k, v in pkgs.items() if k not in flagged_pkgs}
         if rem_pkgs:
-            for db_hit in query_offline_distro_advisories(distro_id, rem_pkgs):
+            for db_hit in query_offline_distro_advisories(distro_id, rem_pkgs, db_path=db_path):
                 covered_products.add(str(db_hit["product"]))
                 findings.append(db_hit)
 

@@ -111,11 +111,13 @@ def _run_isolated_subproc(
     text_mode: bool = False,
     timeout: float = 15.0,
     cwd: str | None = None,
+    env: dict[str, str] | None = None,
     check: bool = False,
 ) -> subprocess.CompletedProcess:
     proc = subprocess.Popen(
         cmd,
         cwd=cwd,
+        env=env,
         stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -3580,6 +3582,45 @@ def fast_go_selftest_sockets(timeout_s: float = 20.0) -> dict[str, Any]:
     except Exception:
         pass
     return {"all_passed": False, "checks_passed": 0}
+
+
+def get_fleet_agent_bin() -> Path | None:
+    """Resolves (and auto-builds on clean clone if Go toolchain is present) `spectre-agent` + Windows PE32+ sensor."""
+    lnx_pf = NATIVE_DIR / "spectre-agent"
+    win_pf = NATIVE_DIR / "spectre-agent-windows-amd64.exe"
+    cmd_dir = NATIVE_DIR / "cmd" / "spectre-agent"
+    ag_sources = sorted(cmd_dir.glob("*.go")) if cmd_dir.is_dir() else []
+    need_lnx = (not lnx_pf.is_file()) or any(p.stat().st_mtime > lnx_pf.stat().st_mtime for p in ag_sources)
+    need_win = (not win_pf.is_file()) or any(p.stat().st_mtime > win_pf.stat().st_mtime for p in ag_sources)
+    if (need_lnx or need_win) and ag_sources and os.access(NATIVE_DIR, os.W_OK):
+        go_bin = _resolve_go_bin()
+        if go_bin:
+            with _BUILD_LOCK:
+                with _cross_process_build_lock():
+                    base_env = dict(os.environ)
+                    base_env["CGO_ENABLED"] = "0"
+                    if need_lnx:
+                        env_l = {**base_env, "GOOS": "linux", "GOARCH": "amd64"}
+                        with contextlib.suppress(Exception):
+                            _run_isolated_subproc(
+                                [go_bin, "build", "-ldflags=-s -w", "-o", str(lnx_pf), "./cmd/spectre-agent"],
+                                cwd=str(NATIVE_DIR),
+                                env=env_l,
+                                timeout=60.0,
+                            )
+                    if need_win:
+                        env_w = {**base_env, "GOOS": "windows", "GOARCH": "amd64"}
+                        with contextlib.suppress(Exception):
+                            _run_isolated_subproc(
+                                [go_bin, "build", "-ldflags=-s -w", "-o", str(win_pf), "./cmd/spectre-agent"],
+                                cwd=str(NATIVE_DIR),
+                                env=env_w,
+                                timeout=60.0,
+                            )
+    if lnx_pf.is_file():
+        return lnx_pf
+    opt_pf = Path("/opt/spectre/agents/spectre-agent")
+    return opt_pf if opt_pf.is_file() else None
 
 
 

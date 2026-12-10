@@ -886,6 +886,178 @@ def run_netos_config_lsc_audit(
     return written
 
 
+def _evaluate_fleet_inventory_record(
+    db: Any,
+    project_id: int,
+    inv: dict[str, Any],
+    *,
+    intel_db_path: Path | None = None,
+) -> int:
+    from core.native_bridge import fast_rust_evaluate_windows_lsc
+    from core.threat_intel_pack import query_offline_windows_msrc_advisories
+
+    aid = str(inv.get("agent_id") or inv.get("hostname") or "fleet-node").strip()
+    host_lbl = str(inv.get("hostname") or aid).strip()
+    os_t = str(inv.get("os_type") or "linux").strip().lower()
+    asset_uri = f"fleet-agent://{host_lbl}"
+    written = 0
+
+    if os_t == "windows":
+        bmaj = int(inv.get("build_major") or 0)
+        ubr_i = int(inv.get("ubr") or 0)
+        prod_s = str(inv.get("product_name") or "Microsoft Windows Server")
+        eval_w = fast_rust_evaluate_windows_lsc({
+            "host": host_lbl,
+            "asset_uri": asset_uri,
+            "product_name": prod_s,
+            "build_major": bmaj,
+            "ubr": ubr_i,
+            "installed_kbs": list(inv.get("installed_kbs") or []),
+            "registry": dict(inv.get("registry") or {}),
+            "extra_advisories": query_offline_windows_msrc_advisories(bmaj, db_path=intel_db_path),
+        })
+        for m_it in eval_w.get("missing_patches") or []:
+            if not isinstance(m_it, dict) or not m_it.get("title"):
+                continue
+            cvss_f = float(m_it.get("cvss") or 7.8)
+            vec = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" if cvss_f >= 9.0 else "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+            db.upsert_finding(
+                project_id, "SPECTRE-Socket-NVT", str(m_it["title"]),
+                "Authenticated Windows MSRC Patch Audit (LSC)",
+                str(m_it.get("severity") or "High"), cvss_f, vec,
+                str(m_it.get("cwe") or "CWE-1104"), "A06:2021 - Vulnerable and Outdated Components",
+                asset_uri, str(m_it.get("evidence") or ""),
+                "mTLS 1.3 Fleet Sensor inventari bo'yicha Windows MSRC yig'ma yangilanishi yetishmasligi tasdiqlandi.",
+                str(m_it.get("remediation") or ""), confidence=f"Confirmed-PoC (QoD: {int(m_it.get('qod') or 99)}%)",
+            )
+            written += 1
+        for c_it in eval_w.get("cis_findings") or []:
+            if not isinstance(c_it, dict) or not c_it.get("title"):
+                continue
+            db.upsert_finding(
+                project_id, "SPECTRE-Socket-NVT", str(c_it["title"]),
+                "CIS Windows Benchmark / Local Security Check",
+                str(c_it.get("severity") or "High"), float(c_it.get("cvss") or 7.5),
+                "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N",
+                str(c_it.get("cwe") or "CWE-287"), "A05:2021 - Security Misconfiguration",
+                asset_uri, str(c_it.get("evidence") or ""),
+                "mTLS 1.3 Fleet Sensor Windows Registry tekshiruvi CIS mezoniga mos emasligini tasdiqladi.",
+                str(c_it.get("remediation") or ""), confidence=f"Confirmed-PoC (QoD: {int(c_it.get('qod') or 99)}%)",
+            )
+            written += 1
+        return written
+
+    os_rel = str(inv.get("os_release") or "")
+    pkgs_txt = str(inv.get("packages_text") or "")
+    sshd_txt = str(inv.get("sshd_config") or "")
+    written += _store_cis_fs_findings(
+        db, project_id, host_lbl, asset_uri,
+        bool(inv.get("shadow_world_read")),
+        bool(inv.get("passwd_world_write")),
+        bool(inv.get("docker_sock_open")),
+        None,
+    )
+    for title, sev, cvss, cwe, rem in parse_sshd_posture(sshd_txt):
+        db.upsert_finding(
+            project_id, "SPECTRE-Socket-NVT", f"{title} ({host_lbl})",
+            "CIS Benchmark / Local Security Check", sev, cvss,
+            "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", cwe,
+            "A05:2021 - Security Misconfiguration", asset_uri,
+            f"mTLS 1.3 Fleet Sensor sshd_config posture on {host_lbl}",
+            "Fleet sensor lokal sshd_config tekshiruvi xavfsizlik me'yoriga zid direktivani aniqladi.",
+            rem, confidence=QoD.ACTIVE_VERIFIED,
+        )
+        written += 1
+
+    distro_hits, _ = evaluate_distro_lsc_inventory(os_rel, pkgs_txt, include_intel_db=True, db_path=intel_db_path)
+    for d_adv in distro_hits:
+        db.upsert_finding(
+            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] {d_adv['title']} ({host_lbl}) [{d_adv['cve']}]",
+            "Authenticated Package Audit (LSC)", str(d_adv["severity"]), float(d_adv["cvss"]),
+            str(d_adv.get("vector") or "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"),
+            str(d_adv["cwe"]), str(d_adv.get("owasp") or "A06:2021 - Vulnerable and Outdated Components"),
+            asset_uri,
+            f"mTLS 1.3 Fleet LSC: {d_adv['pkg']} {d_adv['installed_version']} < {d_adv['fixed']} | {d_adv.get('cpe23', '')}",
+            "mTLS 1.3 Fleet Sensor paket inventari xavfsizlik yangilanishidan eski ekanligi tasdiqlandi.",
+            str(d_adv["remediation"]), confidence=str(d_adv.get("confidence") or QoD.PACKAGE_LSC),
+        )
+        written += 1
+    return written
+
+
+def ingest_fleet_agent_inventory(
+    db: Any,
+    project_id: int,
+    inventory: dict[str, Any],
+    *,
+    intel_db_path: Path | None = None,
+    force: bool = False,
+    log_fn: Any = None,
+) -> int:
+    import hashlib
+    import json
+
+    if not isinstance(inventory, dict):
+        return 0
+    aid = str(inventory.get("agent_id") or inventory.get("hostname") or "").strip()
+    if not aid:
+        return 0
+    host_lbl = str(inventory.get("hostname") or aid).strip()
+    os_t = str(inventory.get("os_type") or "linux").strip().lower()
+    raw_json = json.dumps(inventory, ensure_ascii=False, sort_keys=True)
+    in_sha = str(inventory.get("inventory_sha256") or "").strip().lower()
+    if not in_sha:
+        in_sha = hashlib.sha256(raw_json.encode("utf-8", errors="ignore")).hexdigest()
+    pkg_cnt = int(inventory.get("package_count") or len((inventory.get("packages_text") or "").splitlines()) or len(inventory.get("installed_kbs") or []))
+    changed = db.upsert_fleet_agent(
+        project_id, aid, host_lbl, os_t, in_sha, raw_json,
+        os_release=str(inventory.get("os_release") or inventory.get("product_name") or ""),
+        kernel_version=str(inventory.get("kernel_version") or ""),
+        cert_fingerprint=str(inventory.get("cert_fingerprint") or ""),
+        package_count=pkg_cnt,
+    )
+    if not changed and not force:
+        return 0
+    written = _evaluate_fleet_inventory_record(db, project_id, inventory, intel_db_path=intel_db_path)
+    db.log_task(
+        project_id, "SPECTRE-Socket-NVT", "spectre_fleet_agent_lsc", "COMPLETED",
+        f"fleet-agent://{host_lbl}", f"Agent={aid} | OS={os_t} | Pkgs={pkg_cnt} | Findings={written}",
+    )
+    if log_fn:
+        log_fn(f"  [FLEET-MTLS-LSC] {host_lbl} ({os_t}, {pkg_cnt} paket) baholandi -> {written} ta topilma.")
+    return written
+
+
+def reevaluate_fleet_agents_zero_touch(
+    db: Any,
+    project_id: int | None = None,
+    *,
+    intel_db_path: Path | None = None,
+    log_fn: Any = None,
+) -> dict[str, int]:
+    """Re-evaluates cached mTLS fleet sensor inventories against updated Threat-Intel B-Tree with 0 network packets."""
+    import json
+
+    rows = db.get_fleet_agents(project_id)
+    evaluated = 0
+    total_written = 0
+    for row in rows:
+        try:
+            inv = json.loads(str(row.get("inventory_json") or "{}"))
+        except Exception:
+            continue
+        if not isinstance(inv, dict):
+            continue
+        pid_r = int(row.get("project_id") or project_id or 0)
+        if pid_r <= 0:
+            continue
+        total_written += _evaluate_fleet_inventory_record(db, pid_r, inv, intel_db_path=intel_db_path)
+        evaluated += 1
+    if log_fn and evaluated > 0:
+        log_fn(f"  [FLEET-ZERO-TOUCH] {evaluated} ta agent inventari 0-trafik rejimida qayta tekshirildi -> {total_written} ta topilma.")
+    return {"agents_evaluated": evaluated, "findings_written": total_written}
+
+
 def run_credentialed_ssh_audit(
     db: Any,
     project_id: int,

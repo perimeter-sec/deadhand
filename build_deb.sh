@@ -14,13 +14,13 @@ mkdir -p "${DIST_DIR}"
 
 cat << 'EOF' > "${PKG_DIR}/DEBIAN/control"
 Package: spectre
-Version: 16.0.0
+Version: 17.0.0
 Section: security
 Priority: optional
 Architecture: amd64
 Provides: spectre-recon
-Replaces: spectre-recon (<= 16.0.0)
-Conflicts: spectre-recon (<= 16.0.0)
+Replaces: spectre-recon (<= 17.0.0)
+Conflicts: spectre-recon (<= 17.0.0)
 Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, python3-yaml, python3-cryptography, libssl3t64 | libssl3 | libssl1.1
 Recommends: ca-certificates, openssh-client
 Suggests: g++, rustc, golang-go, libssl-dev
@@ -44,6 +44,8 @@ fi
 GO_BIN="$(command -v go || true)"
 [ -n "${GO_BIN}" ]
 (cd "${ROOT_DIR}/core/native" && "${GO_BIN}" build -ldflags="-s -w" -o "${ROOT_DIR}/core/native/spectre-intel-indexer" *.go)
+(cd "${ROOT_DIR}/core/native" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "${GO_BIN}" build -ldflags="-s -w" -o "${ROOT_DIR}/core/native/spectre-agent" ./cmd/spectre-agent)
+(cd "${ROOT_DIR}/core/native" && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 "${GO_BIN}" build -ldflags="-s -w" -o "${ROOT_DIR}/core/native/spectre-agent-windows-amd64.exe" ./cmd/spectre-agent)
 
 python3 "${ROOT_DIR}/spectre_cli.py" --rebuild-intel >/dev/null
 
@@ -59,8 +61,10 @@ PYEOF
 
 find "${PKG_DIR}/opt/spectre" -type d -exec chmod 755 {} +
 find "${PKG_DIR}/opt/spectre" -type f -exec chmod 644 {} +
-mkdir -p "${PKG_DIR}/opt/spectre/workspaces" "${PKG_DIR}/opt/spectre/reports"
-chmod 755 "${PKG_DIR}/opt/spectre/launch_apex.sh" "${PKG_DIR}/opt/spectre/apex_gtk_app.py" "${PKG_DIR}/opt/spectre/spectre_cli.py" "${PKG_DIR}/opt/spectre/core/native/spectre-intel-indexer" "${PKG_DIR}/opt/spectre/core/native/libspectre_accel.so" "${PKG_DIR}/opt/spectre/core/native/libspectre_rust_core.so"
+mkdir -p "${PKG_DIR}/opt/spectre/workspaces" "${PKG_DIR}/opt/spectre/reports" "${PKG_DIR}/opt/spectre/agents_bin"
+cp -f "${ROOT_DIR}/core/native/spectre-agent" "${PKG_DIR}/opt/spectre/agents_bin/spectre-agent"
+cp -f "${ROOT_DIR}/core/native/spectre-agent-windows-amd64.exe" "${PKG_DIR}/opt/spectre/agents_bin/spectre-agent-windows-amd64.exe"
+chmod 755 "${PKG_DIR}/opt/spectre/launch_apex.sh" "${PKG_DIR}/opt/spectre/apex_gtk_app.py" "${PKG_DIR}/opt/spectre/spectre_cli.py" "${PKG_DIR}/opt/spectre/core/native/spectre-intel-indexer" "${PKG_DIR}/opt/spectre/core/native/libspectre_accel.so" "${PKG_DIR}/opt/spectre/core/native/libspectre_rust_core.so" "${PKG_DIR}/opt/spectre/agents_bin/spectre-agent"
 
 mkdir -p "${PKG_DIR}/usr/bin"
 ln -sf /opt/spectre/launch_apex.sh "${PKG_DIR}/usr/bin/spectre"
@@ -76,7 +80,7 @@ Version=1.0
 Type=Application
 Name=SPECTRE Recon Studio
 GenericName=Enterprise AppSec, EASM & SAST/SCA Studio
-Comment=SPECTRE v16.0.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 315k+ Threat Intel & 148k+ Notus LSC, 2,295-NVT & 7-Framework Studio
+Comment=SPECTRE v17.0.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 315k+ Threat Intel & 148k+ Notus LSC, 2,295-NVT & 7-Framework Studio
 Exec=/bin/bash /opt/spectre/launch_apex.sh
 Path=/opt/spectre
 Icon=/opt/spectre/ui/apex-icon.svg
@@ -87,7 +91,7 @@ StartupNotify=true
 StartupWMClass=spectre-recon
 EOF
 
-dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_16.0.0_amd64.deb"
-cp -f "${DIST_DIR}/spectre_16.0.0_amd64.deb" "${DIST_DIR}/spectre-recon_16.0.0_amd64.deb"
-(cd "${DIST_DIR}" && sha256sum "spectre_16.0.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
-echo "[+] Built package: ${DIST_DIR}/spectre_16.0.0_amd64.deb"
+dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_17.0.0_amd64.deb"
+cp -f "${DIST_DIR}/spectre_17.0.0_amd64.deb" "${DIST_DIR}/spectre-recon_17.0.0_amd64.deb"
+(cd "${DIST_DIR}" && sha256sum "spectre_17.0.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
+echo "[+] Built package: ${DIST_DIR}/spectre_17.0.0_amd64.deb"

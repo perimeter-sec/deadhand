@@ -6937,7 +6937,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "16.0.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "17.0.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6995,7 +6995,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 16.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 17.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -9018,6 +9018,72 @@ def test_v16_ot_ics_printer_verifiers_and_rust_cis_benchmark_scorer() -> None:
     assert int(rep_b["failed_controls"]) >= 2 and float(rep_b["pass_pct"]) < 100.0, rep_b
 
 
+def test_v17_fleet_agent_mtls13_ed25519_zstd_delta_and_zero_touch_reeval() -> None:
+    import hashlib
+    import tempfile
+    from core.credentialed_auditor import (
+        ingest_fleet_agent_inventory,
+        reevaluate_fleet_agents_zero_touch,
+    )
+    from core.database import DatabaseManager
+    from core.native_bridge import fast_go_selftest_sockets, get_fleet_agent_bin
+    from core.threat_intel_pack import apply_verified_intel_delta
+
+    st42 = fast_go_selftest_sockets()
+    assert st42.get("all_passed") is True and int(st42.get("checks_passed") or 0) >= 42, st42
+    lnx_ag = get_fleet_agent_bin()
+    assert lnx_ag is not None and lnx_ag.is_file() and lnx_ag.read_bytes()[:4] == b"\x7fELF"
+    win_ag = ROOT / "core" / "native" / "spectre-agent-windows-amd64.exe"
+    assert win_ag.is_file() and win_ag.read_bytes()[:2] == b"MZ"
+    assert (ROOT / "config" / "spectre-agent-daemonset.yaml").is_file()
+
+    with tempfile.TemporaryDirectory() as td70:
+        tp70 = Path(td70)
+        tdb70 = tp70 / "intel70.db"
+        db70 = DatabaseManager(str(tp70 / "state70.db"))
+        try:
+            pid70 = db70.create_project("V17_Fleet", "corp.local", "corp.local")
+            inv70 = {
+                "agent_id": "srv-deb12-01",
+                "hostname": "srv-deb12-01.corp.local",
+                "os_type": "linux",
+                "os_release": 'ID=debian\nVERSION_ID="12"\nPRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\n',
+                "kernel_version": "6.1.0-25-amd64",
+                "sshd_config": "Protocol 2\nPermitRootLogin no\nPermitEmptyPasswords no\n",
+                "packages_text": "openssl 3.0.14-1~deb12u1\n",
+                "inventory_sha256": hashlib.sha256(b"deb12-openssl-3.0.14-1~deb12u1").hexdigest(),
+            }
+            assert ingest_fleet_agent_inventory(db70, pid70, inv70, intel_db_path=tdb70) == 0
+            # Unchanged SHA-256 delta push skips redundant re-evaluation when force=False
+            assert ingest_fleet_agent_inventory(db70, pid70, inv70, intel_db_path=tdb70) == 0
+            assert len(db70.get_fleet_agents(pid70)) == 1
+
+            # Signed Debian 12 Notus LSC delta arrives -> 0-traffic instant fleet re-evaluation!
+            apply_verified_intel_delta(
+                {
+                    "spdx_license": "CC-BY-4.0",
+                    "distro_lsc_advisories": [
+                        {
+                            "cve_id": "CVE-2024-9143",
+                            "distro": "debian:12",
+                            "package": "openssl",
+                            "fixed_ver": "3.0.15-1~deb12u1",
+                            "cvss": 7.5,
+                            "cwe": "CWE-787",
+                            "is_kev": False,
+                            "summary": "Debian 12 OpenSSL Low-Level GF(2^m) Elliptic Curve Boundary Advisory",
+                        }
+                    ],
+                },
+                db_path=tdb70,
+            )
+            rv70 = reevaluate_fleet_agents_zero_touch(db70, pid70, intel_db_path=tdb70)
+            assert int(rv70["agents_evaluated"]) == 1 and int(rv70["findings_written"]) >= 1, rv70
+            assert any("CVE-2024-9143" in f["title"] for f in db70.get_project_bundle(pid70)["findings"])
+        finally:
+            db70.close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -9088,4 +9154,5 @@ if __name__ == "__main__":
     test_v14_1_sovereign_debranding_zero_cosplay_logs_and_retriage_migration()
     test_v15_windows_msrc_kb_supersedence_and_netos_cis_psirt_zero_fp()
     test_v16_ot_ics_printer_verifiers_and_rust_cis_benchmark_scorer()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_69_OF_69")
+    test_v17_fleet_agent_mtls13_ed25519_zstd_delta_and_zero_touch_reeval()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_70_OF_70")

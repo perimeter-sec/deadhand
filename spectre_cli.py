@@ -33,10 +33,11 @@ FIND_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v16.0.0")
+    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v17.0.0")
     p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--retriage/--benchmark/--doctor/--intel-status/--rebuild-intel)")
     p.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
     p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize SPECTRE-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
+    p.add_argument("--reevaluate-fleet", nargs="?", const="all", default="", help="Zero-traffic instant re-evaluation of cached mTLS fleet agent inventories ('all' or project ID)")
     p.add_argument("--benchmark", action="store_true", help="Run live 1 MB C++17 + Rust + Go native kernel throughput benchmark and exit")
     p.add_argument("--doctor", action="store_true", help="Verify C++17, Rust & Go kernels, UDS Daemon, Offline Threat Intel & Notus LSC Pack, 2,295-NVT/681-CPE catalogs, 92 socket protocols, and 49/49 native capabilities")
     p.add_argument("--intel-status", action="store_true", help="Inspect Offline Threat Intelligence, SecLists & Clean-Room NVT Pack status and SPDX compliance")
@@ -115,7 +116,7 @@ def _run_live_cpp_benchmark() -> int:
     r_sast = _rate(fast_sast_prefilter_mask)
     r_tech = _rate(fast_tech_fingerprint_mask)
     r_str = _rate(fast_structural_hash, iters=4)
-    print(f"SPECTRE v16.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
+    print(f"SPECTRE v17.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
     print("=" * 80)
     print(f"  1. C++17 MurmurHash3 (Favicon/Asset Fingerprint) : {r_mmh:8.1f} MB/s")
     print(f"  2. C++17 FNV-1a64 Case-Insensitive Indexer       : {r_fnv:8.1f} MB/s")
@@ -203,7 +204,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
 
     db_chk = DatabaseManager(db_path)
     projs = len(db_chk.get_projects())
-    print("SPECTRE v16.0.0 Sovereign Native Diagnostics (ABI=1000)")
+    print("SPECTRE v17.0.0 Sovereign Native Diagnostics (ABI=1000)")
     print(
         f"  [KERNELS] C++17=libspectre_accel.so (Barrier={bar_ok_n}/4) "
         f"| Rust=libspectre_rust_core.so (FFI={rust_ffi_ok}/{rust_ffi_exp}) "
@@ -219,7 +220,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
         f"| SecretFormats={sec_fmts} | BuiltinCaps={builtin_caps}/{total_caps} | ExternalScannerDeps={ext_deps}"
     )
     print(
-        f"SPECTRE_DOCTOR_OK | Version=16.0.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
+        f"SPECTRE_DOCTOR_OK | Version=17.0.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
         f"| GoIndexer={go_ok} | GoWireSelfTests={go_wire_ok}/{go_wire_tot} | IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
         f"| SocketProtocols={tcp_n}TCP+{udp_n}UDP | NVTs={nvts} | CircularStubs={circ_stubs} | CPEs={cpe_sigs} "
         f"| FaviconMMH3={fav_mmh3} | NotusLSC={distro_rows} | SecretFormats={sec_fmts} "
@@ -300,6 +301,13 @@ def main(argv: list[str] | None = None) -> int:
 
     db = DatabaseManager(args.db)
     triage = TriageAndChainSuperAgent(db, args.reports_dir)
+
+    if args.reevaluate_fleet:
+        from core.credentialed_auditor import reevaluate_fleet_agents_zero_touch
+        f_pid = int(args.reevaluate_fleet) if str(args.reevaluate_fleet).isdigit() and int(args.reevaluate_fleet) > 0 else None
+        rep_fl = reevaluate_fleet_agents_zero_touch(db, f_pid, log_fn=_log)
+        print(json.dumps({"ok": True, **rep_fl}, indent=2, ensure_ascii=False))
+        return 0
 
     if args.retriage:
         pids = [int(args.retriage)] if str(args.retriage).isdigit() and int(args.retriage) > 0 else [int(pr["id"]) for pr in db.get_projects()]

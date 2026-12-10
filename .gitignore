@@ -9,6 +9,8 @@ venv/
 # Compiled native kernels & Debian packaging artifacts
 *.so
 core/native/spectre-intel-indexer
+core/native/spectre-agent
+core/native/spectre-agent-windows-amd64.exe
 dist/
 build/
 *.deb

@@ -105,7 +105,7 @@ def _extract_sarif_code_flows(
         default_uri
         and not default_uri.startswith((
             "http://", "https://", "ssh://", "oci://", "oci-registry://", "ldap://", "ldaps://",
-            "winrm://", "winrms://", "panos://", "fortios://", "iosxe://", "junos://", "netos://",
+            "winrm://", "winrms://", "panos://", "fortios://", "iosxe://", "junos://", "netos://", "fleet-agent://",
         ))
         and _SRC_FILE_EXT_RE.search(default_uri)
     )
@@ -203,7 +203,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
         parsed_line = 0
         if not asset.startswith((
             "http://", "https://", "ssh://", "oci://", "oci-registry://", "ldap://", "ldaps://",
-            "winrm://", "winrms://", "panos://", "fortios://", "iosxe://", "junos://", "netos://",
+            "winrm://", "winrms://", "panos://", "fortios://", "iosxe://", "junos://", "netos://", "fleet-agent://",
         )) and ":" in asset:
             u_part, ln_part = asset.rsplit(":", 1)
             is_src_file = bool(_SRC_FILE_EXT_RE.search(u_part))
@@ -267,7 +267,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "tool": {
                 "driver": {
                     "name": "SPECTRE Hybrid Security Studio",
-                    "version": "16.0.0",
+                    "version": "17.0.0",
                     "informationUri": "https://github.com/AmaQi701/spectre-recon",
                     "rules": list(rules_map.values()),
                 }
@@ -532,7 +532,7 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
             if "kev" in cat
             else "MITRE ATT&CK v15 T1195.002 (Compromise Software Supply Chain)"
         )
-    elif "windows msrc" in cat or "network os psirt" in cat or cwe in ("CWE-190", "CWE-416", "CWE-787"):
+    elif "windows msrc" in cat or "network os psirt" in cat or cwe in ("CWE-190", "CWE-416", "CWE-787", "CWE-122"):
         api_ctrl = "API9:2023 - Improper Inventory Management & OS/Firmware Patch Posture"
         pci = "PCI-DSS v4.0 Req 6.3.3 & Req 2.2 (Critical OS & Network Infrastructure Patching)"
         iso = "ISO/IEC 27001:2022 A.8.8 (Management of Technical Vulnerabilities)"
@@ -807,7 +807,7 @@ def build_spdx_23_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
         }
     ]
 
-    drv_ver = "16.0.0"
+    drv_ver = "17.0.0"
     try:
         sarif_meta = build_sarif_report({"findings": []})
         drv_ver = str(sarif_meta["runs"][0]["tool"]["driver"]["version"])

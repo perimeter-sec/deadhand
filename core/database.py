@@ -88,6 +88,13 @@ CREATE TABLE IF NOT EXISTS scan_snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL, domains_json TEXT DEFAULT '[]',
     ports_json TEXT DEFAULT '[]', endpoints_json TEXT DEFAULT '[]', created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS fleet_agents (
+    agent_id TEXT PRIMARY KEY, project_id INTEGER NOT NULL, hostname TEXT NOT NULL,
+    os_type TEXT NOT NULL, os_release TEXT DEFAULT '', kernel_version TEXT DEFAULT '',
+    cert_fingerprint TEXT DEFAULT '', inventory_sha256 TEXT NOT NULL,
+    inventory_json TEXT NOT NULL, package_count INTEGER DEFAULT 0,
+    status TEXT DEFAULT 'ACTIVE', last_seen_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_domains_proj ON domains(project_id);
 CREATE INDEX IF NOT EXISTS idx_ports_proj ON ports(project_id);
 CREATE INDEX IF NOT EXISTS idx_http_proj ON http_services(project_id);
@@ -97,6 +104,7 @@ CREATE INDEX IF NOT EXISTS idx_findings_proj ON findings(project_id, cvss_score 
 CREATE INDEX IF NOT EXISTS idx_chains_proj ON bug_chains(project_id);
 CREATE INDEX IF NOT EXISTS idx_logs_proj ON task_logs(project_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_snaps_proj ON scan_snapshots(project_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_fleet_proj ON fleet_agents(project_id);
 """
 
 
@@ -1336,4 +1344,79 @@ class DatabaseManager:
                     self._bundle_cache.clear()
                 self._bundle_cache[project_id] = (cache_sig, copy.deepcopy(res))
         return res
+
+    def upsert_fleet_agent(
+        self,
+        project_id: int,
+        agent_id: str,
+        hostname: str,
+        os_type: str,
+        inventory_sha256: str,
+        inventory_json: str,
+        *,
+        os_release: str = "",
+        kernel_version: str = "",
+        cert_fingerprint: str = "",
+        package_count: int = 0,
+        status: str = "ACTIVE",
+    ) -> bool:
+        now_s = self.now()
+        aid = str(agent_id or "").strip()
+        in_sha = str(inventory_sha256 or "").strip().lower()
+        with self._lock:
+            prev = self._conn.execute(
+                "SELECT inventory_sha256 FROM fleet_agents WHERE agent_id = ?",
+                (aid,),
+            ).fetchone()
+            changed = prev is None or str(prev[0] or "").strip().lower() != in_sha
+            self._conn.execute(
+                """
+                INSERT INTO fleet_agents (
+                    agent_id, project_id, hostname, os_type, os_release, kernel_version,
+                    cert_fingerprint, inventory_sha256, inventory_json, package_count, status, last_seen_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(agent_id) DO UPDATE SET
+                    project_id = excluded.project_id,
+                    hostname = excluded.hostname,
+                    os_type = excluded.os_type,
+                    os_release = excluded.os_release,
+                    kernel_version = excluded.kernel_version,
+                    cert_fingerprint = excluded.cert_fingerprint,
+                    inventory_sha256 = excluded.inventory_sha256,
+                    inventory_json = excluded.inventory_json,
+                    package_count = excluded.package_count,
+                    status = excluded.status,
+                    last_seen_at = excluded.last_seen_at
+                """,
+                (
+                    aid,
+                    int(project_id),
+                    str(hostname or aid).strip(),
+                    str(os_type or "linux").strip().lower(),
+                    str(os_release or ""),
+                    str(kernel_version or ""),
+                    str(cert_fingerprint or ""),
+                    in_sha,
+                    str(inventory_json or "{}"),
+                    int(package_count or 0),
+                    str(status or "ACTIVE"),
+                    now_s,
+                ),
+            )
+            self._conn.commit()
+            self._data_rev += 1
+            return changed
+
+    def get_fleet_agents(self, project_id: int | None = None) -> list[dict]:
+        with self._read_scope() as rconn:
+            if project_id is not None and int(project_id) > 0:
+                rows = rconn.execute(
+                    "SELECT * FROM fleet_agents WHERE project_id = ? ORDER BY last_seen_at DESC, agent_id ASC",
+                    (int(project_id),),
+                ).fetchall()
+            else:
+                rows = rconn.execute(
+                    "SELECT * FROM fleet_agents ORDER BY last_seen_at DESC, agent_id ASC"
+                ).fetchall()
+            return [dict(r) for r in rows]
 

@@ -57,6 +57,10 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
         raw_ar = (asset[6:].strip() or "image.tar").lstrip("-") or "image.tar"
         return f"tar -tf -- {shlex.quote(raw_ar)} | head -n 40"
 
+    if asset.lower().startswith("fleet-agent://"):
+        raw_ag = (asset.split("://", 1)[1].strip() or "fleet-node").lstrip("-") or "fleet-node"
+        return f"spectre-agent -print-inventory -agent-id {shlex.quote(raw_ag)} | head -c 600"
+
     if asset.startswith(("ldap://", "ldaps://")):
         p = urllib.parse.urlparse(asset)
         sch_l = "ldaps" if asset.lower().startswith("ldaps://") else "ldap"

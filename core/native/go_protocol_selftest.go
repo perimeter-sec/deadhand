@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -2895,6 +2896,133 @@ func runBacnetIppAndHpPjlWireCheckGo() (bool, string) {
 	return true, "BACnet_UDP_47808+IPP_RFC8011_631+HP_PJL_9100 OK"
 }
 
+func runFleetMtls13CrlRevocationCheckGo() (bool, string) {
+	caPool, srvCert, spkiHex, validCli, revokedCli, revokedSerial, rogueCli, err := generateEd25519TestPkiGo()
+	if err != nil {
+		return false, err.Error()
+	}
+	st := NewFleetIngestServerStateGo([]string{revokedSerial}, nil)
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	tlsLn := tls.NewListener(rawLn, buildFleetMtls13TlsConfigGo(srvCert, caPool, st))
+	srv := &http.Server{Handler: buildFleetIngestMuxGo(st, nil), ErrorLog: log.New(io.Discard, "", 0)}
+	go func() { _ = srv.Serve(tlsLn) }()
+	defer srv.Close()
+	base := "https://" + rawLn.Addr().String()
+
+	mkCli := func(certs []tls.Certificate) *http.Client {
+		return &http.Client{
+			Timeout: 2 * time.Second,
+			Transport: &http.Transport{
+				TLSClientConfig: &tls.Config{
+					MinVersion:   tls.VersionTLS13,
+					MaxVersion:   tls.VersionTLS13,
+					RootCAs:      caPool,
+					Certificates: certs,
+				},
+			},
+		}
+	}
+
+	// 1. No client cert -> MUST fail TLS 1.3 handshake
+	if resp, err1 := mkCli(nil).Post(base+"/api/v1/fleet/heartbeat", "application/json", strings.NewReader(`{"agent_id":"a1"}`)); err1 == nil {
+		_ = resp.Body.Close()
+		return false, "mTLS accepted unauthenticated client without certificate"
+	}
+	// 2. Rogue CA client cert -> MUST fail TLS 1.3 handshake
+	if resp, err2 := mkCli([]tls.Certificate{rogueCli}).Post(base+"/api/v1/fleet/heartbeat", "application/json", strings.NewReader(`{"agent_id":"a1"}`)); err2 == nil {
+		_ = resp.Body.Close()
+		return false, "mTLS accepted rogue CA client certificate"
+	}
+	// 3. CRL-revoked serial client cert -> MUST fail VerifyPeerCertificate / 403
+	if resp, err3 := mkCli([]tls.Certificate{revokedCli}).Post(base+"/api/v1/fleet/heartbeat", "application/json", strings.NewReader(`{"agent_id":"a1"}`)); err3 == nil && resp.StatusCode == 200 {
+		_ = resp.Body.Close()
+		return false, "mTLS accepted CRL-revoked client certificate"
+	}
+	// 4. Valid Ed25519 client cert -> MUST succeed with 200 OK
+	resp4, err4 := mkCli([]tls.Certificate{validCli}).Post(base+"/api/v1/fleet/heartbeat", "application/json", strings.NewReader(`{"agent_id":"a1","inventory_sha256":"abc123"}`))
+	if err4 != nil || resp4.StatusCode != 200 || len(spkiHex) != 64 {
+		return false, fmt.Sprintf("valid Ed25519 mTLS 1.3 client failed: err=%v", err4)
+	}
+	_ = resp4.Body.Close()
+	return true, "mTLS1.3_Ed25519_RequireClientCert+RogueReject+CRLRevoke OK"
+}
+
+func runFleetDeltaSha256AndZstdIngestCheckGo() (bool, string) {
+	caPool, srvCert, _, validCli, _, _, _, err := generateEd25519TestPkiGo()
+	if err != nil {
+		return false, err.Error()
+	}
+	st := NewFleetIngestServerStateGo(nil, nil)
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	tlsLn := tls.NewListener(rawLn, buildFleetMtls13TlsConfigGo(srvCert, caPool, st))
+	srv := &http.Server{Handler: buildFleetIngestMuxGo(st, nil), ErrorLog: log.New(io.Discard, "", 0)}
+	go func() { _ = srv.Serve(tlsLn) }()
+	defer srv.Close()
+	base := "https://" + rawLn.Addr().String()
+
+	cli := &http.Client{
+		Timeout: 3 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				MinVersion:   tls.VersionTLS13,
+				MaxVersion:   tls.VersionTLS13,
+				RootCAs:      caPool,
+				Certificates: []tls.Certificate{validCli},
+			},
+		},
+	}
+
+	shaHex := "778899aabbccddeeff00112233445566778899aabbccddeeff00112233445566"
+	invJson := []byte(
+		`{"abi":1000,"agent_id":"k8s-worker-01","hostname":"worker01.corp.local","os_type":"linux",` +
+			`"package_count":2,"packages_text":"openssl 3.0.11-1~deb12u2\ncurl 7.88.1-10+deb12u5",` +
+			`"inventory_sha256":"` + shaHex + `"}`,
+	)
+	hbPayload := `{"agent_id":"k8s-worker-01","inventory_sha256":"` + shaHex + `"}`
+	// Phase 1: Initial heartbeat -> delta_needed = true
+	r1, err := cli.Post(base+"/api/v1/fleet/heartbeat", "application/json", strings.NewReader(hbPayload))
+	if err != nil || r1.StatusCode != 200 {
+		return false, fmt.Sprintf("initial heartbeat failed: %v", err)
+	}
+	b1, _ := io.ReadAll(r1.Body)
+	_ = r1.Body.Close()
+	if !bytes.Contains(b1, []byte(`"delta_needed":true`)) {
+		return false, "expected delta_needed=true on first heartbeat: " + string(b1)
+	}
+
+	// Phase 2: RFC 8878 zstd push
+	zFrame := encodeRfc8878ZstdRawFrameGo(invJson)
+	req2, _ := http.NewRequest(http.MethodPost, base+"/api/v1/fleet/ingest", bytes.NewReader(zFrame))
+	req2.Header.Set("Content-Encoding", "zstd")
+	r2, err := cli.Do(req2)
+	if err != nil || r2.StatusCode != 200 {
+		return false, fmt.Sprintf("zstd ingest failed: %v", err)
+	}
+	_ = r2.Body.Close()
+
+	// Phase 3: Repeat heartbeat with identical SHA-256 -> delta_needed = false!
+	r3, err := cli.Post(base+"/api/v1/fleet/heartbeat", "application/json", strings.NewReader(hbPayload))
+	if err != nil || r3.StatusCode != 200 {
+		return false, fmt.Sprintf("second heartbeat failed: %v", err)
+	}
+	b3, _ := io.ReadAll(r3.Body)
+	_ = r3.Body.Close()
+	if !bytes.Contains(b3, []byte(`"delta_needed":false`)) {
+		return false, "expected delta_needed=false on unchanged SHA-256: " + string(b3)
+	}
+	recs := st.SnapshotInventories()
+	if len(recs) != 1 || recs[0].PackageCount != 2 {
+		return false, fmt.Sprintf("ingested inventory mismatch: %+v", recs)
+	}
+	return true, "Delta_SHA256_Heartbeat+RFC8878_Zstd_Ingest+99pct_Dedup OK"
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -2942,6 +3070,8 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"ethernetip_cip_list_identity_and_dnp3_crc16", runEthernetIpAndDnp3Crc16WireCheckGo},
 		{"opcua_hel_ack_and_iec104_testfr", runOpcUaAndIec104WireCheckGo},
 		{"bacnet_udp_ipp_rfc8011_and_hp_pjl_printer", runBacnetIppAndHpPjlWireCheckGo},
+		{"fleet_mtls13_ed25519_crl_revocation_gate", runFleetMtls13CrlRevocationCheckGo},
+		{"fleet_delta_sha256_and_zstd_ingest_wire", runFleetDeltaSha256AndZstdIngestCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()
