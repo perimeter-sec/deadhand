@@ -100,7 +100,11 @@ def _extract_sarif_code_flows(
     if "->" not in clean_blob:
         return []
 
-    default_is_src = bool(default_uri and not default_uri.startswith(("http://", "https://", "ssh://", "oci://")) and _SRC_FILE_EXT_RE.search(default_uri))
+    default_is_src = bool(
+        default_uri
+        and not default_uri.startswith(("http://", "https://", "ssh://", "oci://", "oci-registry://", "ldap://", "ldaps://"))
+        and _SRC_FILE_EXT_RE.search(default_uri)
+    )
     candidate_clauses: list[str] = []
     for ln in clean_blob.splitlines():
         for clause in ln.split(" | "):
@@ -193,7 +197,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
         phys_loc: dict[str, Any] = {"artifactLocation": {"uri": asset}}
         parsed_uri = asset
         parsed_line = 0
-        if not asset.startswith(("http://", "https://", "ssh://", "oci://", "oci-registry://")) and ":" in asset:
+        if not asset.startswith(("http://", "https://", "ssh://", "oci://", "oci-registry://", "ldap://", "ldaps://")) and ":" in asset:
             u_part, ln_part = asset.rsplit(":", 1)
             is_src_file = bool(_SRC_FILE_EXT_RE.search(u_part))
             if u_part and ln_part.isdigit() and int(ln_part) >= 1 and is_src_file:
@@ -256,7 +260,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "tool": {
                 "driver": {
                     "name": "SPECTRE Hybrid Security Studio",
-                    "version": "13.0.0",
+                    "version": "14.0.0",
                     "informationUri": "https://github.com/AmaQi701/spectre-recon",
                     "rules": list(rules_map.values()),
                 }
@@ -464,7 +468,7 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.AA-05 (Access Permissions & Authorization)"
         soc2 = "SOC 2 CC6.1 & CC6.3 (Logical Access Authorization)"
         mitre = "MITRE ATT&CK v15 T1078 / T1190 (Privilege & Access Abuse)"
-    elif cwe in ("CWE-287", "CWE-306", "CWE-312", "CWE-347", "CWE-352", "CWE-613", "CWE-614", "CWE-798") or "jwt" in cat or "session" in cat or "cookie" in cat or "oauth2" in cat or re.search(r"\b(?:ai|llm|mcp|rag)\b", cat):
+    elif cwe in ("CWE-287", "CWE-306", "CWE-312", "CWE-347", "CWE-352", "CWE-521", "CWE-613", "CWE-614", "CWE-798") or "jwt" in cat or "session" in cat or "cookie" in cat or "oauth2" in cat or re.search(r"\b(?:ai|llm|mcp|rag)\b", cat):
         api_ctrl = "API2:2023 - Broken Authentication"
         pci = "PCI-DSS v4.0 Req 8.3 & Req 6.2.4 (Authentication & Credentials)"
         iso = "ISO/IEC 27001:2022 A.8.5 (Secure Authentication)"
@@ -681,15 +685,18 @@ def export_compliance_suite(bundle: dict[str, Any], out_dir: Path, project_id: i
     out_dir.mkdir(parents=True, exist_ok=True)
     sarif_p = out_dir / f"project_{project_id}_findings.sarif.json"
     sbom_p = out_dir / f"project_{project_id}_sbom.cdx.json"
+    spdx_p = out_dir / f"project_{project_id}_sbom.spdx.json"
     junit_p = out_dir / f"project_{project_id}_junit.xml"
     comp_p = out_dir / f"project_{project_id}_compliance_matrix.json"
     export_sarif_210(bundle, sarif_p)
     export_cyclonedx_15_vex(bundle, sbom_p)
+    export_spdx_23_sbom(bundle, spdx_p)
     junit_p.write_text(build_junit_xml(bundle), encoding="utf-8")
     comp_p.write_text(json.dumps(build_compliance_matrix(bundle), indent=2, ensure_ascii=False), encoding="utf-8")
     return {
         "sarif_json": str(sarif_p),
         "cyclonedx_sbom_json": str(sbom_p),
+        "spdx_sbom_json": str(spdx_p),
         "junit_xml": str(junit_p),
         "compliance_matrix_json": str(comp_p),
     }
@@ -698,6 +705,127 @@ def export_compliance_suite(bundle: dict[str, Any], out_dir: Path, project_id: i
 def export_sarif_and_sbom(bundle: dict[str, Any], out_dir: Path, project_id: int) -> tuple[str, str]:
     res = export_compliance_suite(bundle, out_dir, project_id)
     return res["sarif_json"], res["cyclonedx_sbom_json"]
+
+
+def _sanitize_spdx_id_token(raw: str, idx: int) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9.\-]+", "-", str(raw or "").strip()).strip("-")
+    if not cleaned:
+        cleaned = f"pkg-{idx}"
+    return f"SPDXRef-Package-{idx}-{cleaned[:48]}"
+
+
+def build_spdx_23_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
+    """Builds an ISO/IEC 5962:2021 SPDX 2.3 JSON SBOM synchronized with CycloneDX 1.5 inventory."""
+    import datetime as _dt
+
+    cdx = build_cyclonedx_sbom(bundle)
+    proj = bundle.get("project") or {}
+    root_name = str(proj.get("primary_target") or proj.get("name") or "spectre-target").strip() or "spectre-target"
+    created_raw = str(proj.get("created_at") or "").strip()
+    if re.match(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}", created_raw):
+        created_iso = created_raw[:19].replace(" ", "T") + "Z"
+    else:
+        created_iso = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    ns_hash = hashlib.sha256(f"{proj.get('id', 0)}:{root_name}:{created_iso}".encode("utf-8", errors="ignore")).hexdigest()[:24]
+    root_spdx_id = "SPDXRef-RootApplication"
+    packages: list[dict[str, Any]] = [
+        {
+            "SPDXID": root_spdx_id,
+            "name": root_name,
+            "versionInfo": "1.0.0",
+            "downloadLocation": "NOASSERTION",
+            "filesAnalyzed": False,
+            "licenseConcluded": "NOASSERTION",
+            "licenseDeclared": "NOASSERTION",
+            "copyrightText": "NOASSERTION",
+            "primaryPackagePurpose": "APPLICATION",
+        }
+    ]
+    relationships: list[dict[str, str]] = [
+        {
+            "spdxElementId": "SPDXRef-DOCUMENT",
+            "relationshipType": "DESCRIBES",
+            "relatedSpdxElement": root_spdx_id,
+        }
+    ]
+
+    drv_ver = "14.0.0"
+    try:
+        sarif_meta = build_sarif_report({"findings": []})
+        drv_ver = str(sarif_meta["runs"][0]["tool"]["driver"]["version"])
+    except Exception:
+        pass
+
+    for idx, comp in enumerate(cdx.get("components") or [], start=1):
+        if not isinstance(comp, dict):
+            continue
+        c_name = str(comp.get("name") or f"component-{idx}")
+        c_ver = str(comp.get("version") or "NOASSERTION")
+        spdx_id = _sanitize_spdx_id_token(f"{c_name}-{c_ver}", idx)
+        ext_refs: list[dict[str, str]] = []
+        if comp.get("purl"):
+            ext_refs.append({
+                "referenceCategory": "PACKAGE-MANAGER",
+                "referenceType": "purl",
+                "referenceLocator": str(comp["purl"]),
+            })
+        if comp.get("cpe"):
+            cpe_s = str(comp["cpe"])
+            ref_type = "cpe23Type" if cpe_s.startswith("cpe:2.3:") else "cpe22Type"
+            ext_refs.append({
+                "referenceCategory": "SECURITY",
+                "referenceType": ref_type,
+                "referenceLocator": cpe_s,
+            })
+        pkg_obj: dict[str, Any] = {
+            "SPDXID": spdx_id,
+            "name": c_name,
+            "versionInfo": c_ver,
+            "downloadLocation": "NOASSERTION",
+            "filesAnalyzed": False,
+            "licenseConcluded": "NOASSERTION",
+            "licenseDeclared": "NOASSERTION",
+            "copyrightText": "NOASSERTION",
+            "primaryPackagePurpose": "LIBRARY" if comp.get("type") == "library" else "APPLICATION",
+        }
+        if comp.get("publisher"):
+            pkg_obj["supplier"] = f"Organization: {comp['publisher']}"
+        if ext_refs:
+            pkg_obj["externalRefs"] = ext_refs
+        packages.append(pkg_obj)
+        relationships.append({
+            "spdxElementId": root_spdx_id,
+            "relationshipType": "DEPENDS_ON",
+            "relatedSpdxElement": spdx_id,
+        })
+
+    return {
+        "spdxVersion": "SPDX-2.3",
+        "dataLicense": "CC0-1.0",
+        "SPDXID": "SPDXRef-DOCUMENT",
+        "name": f"SPECTRE-SBOM-{root_name}",
+        "documentNamespace": f"https://spectre.local/spdxdocs/{re.sub(r'[^A-Za-z0-9._-]+', '-', root_name)}-{ns_hash}",
+        "creationInfo": {
+            "created": created_iso,
+            "creators": [
+                f"Tool: SPECTRE-{drv_ver}",
+                "Organization: SPECTRE Defensive AppSec Studio",
+            ],
+            "licenseListVersion": "3.24",
+        },
+        "packages": packages,
+        "relationships": relationships,
+    }
+
+
+def export_spdx_23_sbom(bundle: dict[str, Any], out_path: str | Path | None = None) -> dict[str, Any]:
+    doc = build_spdx_23_sbom(bundle)
+    if out_path is not None:
+        pf = Path(out_path)
+        pf.parent.mkdir(parents=True, exist_ok=True)
+        pf.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    return doc
 
 
 def ingest_external_sarif_report(

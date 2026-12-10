@@ -54,6 +54,7 @@ type TlsHostPostureResultGo struct {
 	CipherSuite         string   `json:"cipher_suite,omitempty"`
 	ALPN                string   `json:"alpn,omitempty"`
 	DeprecatedProtocols []string `json:"deprecated_protocols,omitempty"`
+	DeprecatedCipher    string   `json:"deprecated_cipher,omitempty"`
 	WeakCiphers         []string `json:"weak_ciphers,omitempty"`
 	CbcNegotiated       bool     `json:"cbc_negotiated,omitempty"`
 	SubjectCN           string   `json:"subject_cn,omitempty"`
@@ -234,6 +235,7 @@ func auditSingleTlsTargetGo(
 	res.ALPN = st.NegotiatedProtocol
 	if st.Version == tls.VersionTLS10 || st.Version == tls.VersionTLS11 {
 		res.DeprecatedProtocols = append(res.DeprecatedProtocols, res.TLSVersion)
+		res.DeprecatedCipher = res.CipherSuite
 	}
 	if isWeakTlsCipherNameGo(res.CipherSuite) {
 		res.WeakCiphers = append(res.WeakCiphers, res.CipherSuite)
@@ -345,8 +347,12 @@ func probeSubTlsCapabilitiesGo(
 				CipherSuites:       legCiphers,
 			})
 			if lTls.Handshake() == nil {
-				lv := tlsVersionNameGo(lTls.ConnectionState().Version)
+				lSt := lTls.ConnectionState()
+				lv := tlsVersionNameGo(lSt.Version)
 				res.DeprecatedProtocols = append(res.DeprecatedProtocols, lv)
+				if lc := tls.CipherSuiteName(lSt.CipherSuite); lc != "" {
+					res.DeprecatedCipher = lc
+				}
 			}
 			_ = lTls.Close()
 		}
@@ -401,7 +407,11 @@ func buildTlsBatchFindingsGo(results []TlsHostPostureResultGo) []TlsPostureFindi
 				depAsset = r.URL
 			}
 			depHosts = append(depHosts, hp)
-			depEv = append(depEv, fmt.Sprintf("%s (%s / %s)", hp, strings.Join(r.DeprecatedProtocols, ","), r.CipherSuite))
+			depCiph := r.DeprecatedCipher
+			if depCiph == "" {
+				depCiph = r.CipherSuite
+			}
+			depEv = append(depEv, fmt.Sprintf("%s (%s / %s)", hp, strings.Join(r.DeprecatedProtocols, ","), depCiph))
 		}
 		var wcReasons []string
 		if len(r.WeakCiphers) > 0 {

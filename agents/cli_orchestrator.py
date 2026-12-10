@@ -208,6 +208,7 @@ def export_project_artifacts(db, project_id: int, reports_dir: str | Path | None
         "full_json": str(json_path),
         "sarif_json": comp_paths["sarif_json"],
         "cyclonedx_sbom_json": comp_paths["cyclonedx_sbom_json"],
+        "spdx_sbom_json": comp_paths["spdx_sbom_json"],
         "junit_xml": comp_paths["junit_xml"],
         "compliance_matrix_json": comp_paths["compliance_matrix_json"],
     }
@@ -1325,37 +1326,82 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
             )
 
 
+def _norm_catchall_redirect_target(req_url: str, raw_loc: str) -> str:
+    loc = str(raw_loc or "").strip()
+    if not loc:
+        return ""
+    res_u = urllib.parse.urljoin(req_url, loc)
+    sp = urllib.parse.urlsplit(res_u)
+    p_norm = sp.path or "/"
+    return f"{sp.scheme.lower()}://{sp.netloc.lower()}{p_norm}"
+
+
+def _is_trailing_slash_dir_redirect(req_url: str, raw_loc: str) -> bool:
+    loc = str(raw_loc or "").strip()
+    if not loc:
+        return False
+    sp_req = urllib.parse.urlsplit(req_url)
+    if sp_req.path.endswith("/"):
+        return False
+    sp_res = urllib.parse.urlsplit(urllib.parse.urljoin(req_url, loc))
+    return sp_res.netloc.lower() == sp_req.netloc.lower() and sp_res.path == f"{sp_req.path}/"
+
+
 def _calibrate_origin_soft200(agent, base_url: str, proxy_u: str) -> tuple[str, int, int]:
     from core.native_bridge import fast_dual_baseline_threshold
 
     clean_base = base_url.rstrip("/")
     req_fn = agent.session.get
     cal_hdrs = {"Accept-Encoding": "identity"}
+    u1 = f"{clean_base}/spectre-cal-alpha-918"
+    u2 = f"{clean_base}/spectre-cal-bravo-742"
     try:
-        r1 = req_fn(f"{clean_base}/spectre-cal-alpha-918", headers=cal_hdrs, timeout=3.5, verify=False, allow_redirects=False)
-        r2 = req_fn(f"{clean_base}/spectre-cal-bravo-742", headers=cal_hdrs, timeout=3.5, verify=False, allow_redirects=False)
+        r1 = req_fn(u1, headers=cal_hdrs, timeout=3.5, verify=False, allow_redirects=False)
+        r2 = req_fn(u2, headers=cal_hdrs, timeout=3.5, verify=False, allow_redirects=False)
     except OSError:
         return ("proxy_failed", 0, 0) if proxy_u else ("strict", 0, 0)
-    if int(r1.status_code) == 200 and int(r2.status_code) == 200:
-        b1, b2 = r1.content or b"", r2.content or b""
-        l1, l2 = len(b1), len(b2)
-        base_len = (l1 + l2) // 2
-        base_jit = abs(l1 - l2)
+    s1, s2 = int(r1.status_code), int(r2.status_code)
+    b1, b2 = r1.content or b"", r2.content or b""
+    l1, l2 = len(b1), len(b2)
+    base_len = (l1 + l2) // 2
+    base_jit = abs(l1 - l2)
+    meta_map = getattr(agent, "_soft200_meta", None)
+    if not isinstance(meta_map, dict):
+        meta_map = {}
+        try:
+            agent._soft200_meta = meta_map
+        except Exception:
+            pass
+    if s1 == 200 and s2 == 200:
         tol = max(500, base_jit * 4, int(base_len * 0.12), fast_dual_baseline_threshold(base_len, base_jit))
         w1 = len(b1.decode("utf-8", errors="ignore").split())
         w2 = len(b2.decode("utf-8", errors="ignore").split())
-        meta_map = getattr(agent, "_soft200_meta", None)
-        if not isinstance(meta_map, dict):
-            meta_map = {}
-            try:
-                agent._soft200_meta = meta_map
-            except Exception:
-                pass
         meta_map[clean_base] = {
             "words": (w1 + w2) // 2,
             "ct": str(r1.headers.get("Content-Type") or "").lower(),
         }
         return ("soft200", base_len, tol)
+    if s1 == s2 and s1 in (204, 301, 302, 307, 308, 401, 403, 405):
+        tol = max(96, base_jit * 4, int(base_len * 0.12))
+        if s1 in (301, 302, 307, 308):
+            loc1 = str(r1.headers.get("Location") or "")
+            loc2 = str(r2.headers.get("Location") or "")
+            n_loc1 = _norm_catchall_redirect_target(u1, loc1)
+            n_loc2 = _norm_catchall_redirect_target(u2, loc2)
+            sl1 = _is_trailing_slash_dir_redirect(u1, loc1)
+            sl2 = _is_trailing_slash_dir_redirect(u2, loc2)
+            if (n_loc1 and n_loc1 == n_loc2) or (sl1 and sl2) or (not n_loc1 and not n_loc2 and base_jit <= tol):
+                meta_map[clean_base] = {
+                    "redirect_target": "" if (sl1 and sl2) else n_loc1,
+                    "slash_catchall": bool(sl1 and sl2),
+                    "ct": str(r1.headers.get("Content-Type") or "").lower(),
+                }
+                return (f"catchall:{s1}", base_len, tol)
+        elif base_jit <= tol:
+            meta_map[clean_base] = {
+                "ct": str(r1.headers.get("Content-Type") or "").lower(),
+            }
+            return (f"catchall:{s1}", base_len, tol)
     return ("strict", 0, 0)
 
 
@@ -1398,9 +1444,41 @@ def _is_bogus_html_or_spa_hit(
     return False
 
 
-def _is_soft200_hit(cal_state: tuple[str, int, int], status_code: int, body_len: int) -> bool:
+def _is_soft200_hit(
+    cal_state: tuple[str, int, int],
+    status_code: int,
+    body_len: int,
+    location: str = "",
+    hit_url: str = "",
+    soft_meta: dict | None = None,
+) -> bool:
     mode_c, base_l, tol_c = cal_state
-    return mode_c == "soft200" and int(status_code) == 200 and int(body_len) >= 0 and abs(int(body_len) - base_l) <= tol_c
+    sc_i = int(status_code)
+    if mode_c == "soft200":
+        return sc_i == 200 and int(body_len) >= 0 and abs(int(body_len) - base_l) <= tol_c
+    if mode_c.startswith("catchall:"):
+        try:
+            catch_sc = int(mode_c.split(":", 1)[1])
+        except ValueError:
+            return False
+        if sc_i != catch_sc:
+            return False
+        if catch_sc in (301, 302, 307, 308):
+            meta_d = soft_meta or {}
+            slash_ca = bool(meta_d.get("slash_catchall"))
+            is_dir_sl = bool(hit_url and location and _is_trailing_slash_dir_redirect(hit_url, location))
+            if not slash_ca and is_dir_sl:
+                return False
+            if slash_ca and is_dir_sl:
+                return True
+            redir_t = str(meta_d.get("redirect_target") or "")
+            if redir_t and hit_url and location:
+                return _norm_catchall_redirect_target(hit_url, location) == redir_t
+            if not redir_t and int(body_len) >= 0 and abs(int(body_len) - base_l) <= tol_c:
+                return True
+            return False
+        return int(body_len) >= 0 and abs(int(body_len) - base_l) <= tol_c
+    return False
 
 
 def _build_contextual_discovery_wordlist(tmp_web: str, url_sig_w: str, custom_wordlist: str) -> str:
@@ -1763,10 +1841,11 @@ def run_deep_web_and_fuzz_tools(
             f_stat = int(rt_it.get("status_code") or 0)
             f_len = int(rt_it.get("content_length") if rt_it.get("content_length") is not None else -1)
             f_ct = str(rt_it.get("content_type") or "")
+            f_loc = str(rt_it.get("location") or "")
             f_words = int(rt_it.get("words") if rt_it.get("words") is not None else -1)
             if (
-                f_stat in (200, 204, 301, 302, 307, 401, 403, 405)
-                and not _is_soft200_hit(cal_state, f_stat, f_len)
+                f_stat in (200, 204, 301, 302, 307, 308, 401, 403, 405)
+                and not _is_soft200_hit(cal_state, f_stat, f_len, location=f_loc, hit_url=f_url, soft_meta=soft_meta)
                 and not _is_bogus_html_or_spa_hit(f_url, f_stat, f_ct, f_words, cal_state, base_words_cal, tech_exts)
             ):
                 if agent._record_discovered_url(project_id, f_url, url, scope, f"{tag_prefix}_{f_stat}", status_code=f_stat):

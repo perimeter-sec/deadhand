@@ -8,13 +8,12 @@ import socket
 import threading
 import time
 import urllib.parse
-import warnings
 from pathlib import Path
 from typing import Any
-from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
-from core.native_bridge import fast_dual_baseline_threshold
-
-warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
+from core.native_bridge import (
+    fast_dual_baseline_threshold,
+    fast_rust_extract_html_surface,
+)
 
 
 def murmur3_32(data: bytes, seed: int = 0) -> int:
@@ -124,8 +123,7 @@ def probe_nonstandard_web_ports(db, session, project_id: int, log_fn, target_hos
                     continue
                 if len(r.content) < 64 and code not in (401,):
                     continue
-                soup = BeautifulSoup(text_sample, "html.parser")
-                title = soup.title.string.strip() if (soup.title and soup.title.string) else ""
+                title = str(fast_rust_extract_html_surface(text_sample).get("title") or "").strip()
                 srv = r.headers.get("Server", "")
                 srv_l = srv.lower()
                 t_low = title.lower()
@@ -289,8 +287,7 @@ def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
                 base_status = st1
                 base_len = len(b1)
                 base_jitter = abs(len(b1) - len(b2))
-                soup_b = BeautifulSoup(t1, "html.parser")
-                base_title = soup_b.title.string.strip() if (soup_b.title and soup_b.title.string) else ""
+                base_title = str(fast_rust_extract_html_surface(t1).get("title") or "").strip()
                 break
             except Exception:
                 continue
@@ -301,8 +298,7 @@ def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
         try:
             _, b_m, t_m = _vhost_fetch(base_sch, ip, apex_domain)
             main_len = len(b_m)
-            soup_m = BeautifulSoup(t_m, "html.parser")
-            main_title = soup_m.title.string.strip() if (soup_m.title and soup_m.title.string) else ""
+            main_title = str(fast_rust_extract_html_surface(t_m).get("title") or "").strip()
         except Exception:
             pass
 
@@ -315,8 +311,7 @@ def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
             try:
                 st_c, b_c, t_c = _vhost_fetch(base_sch, ip, cand_vhost)
                 if st_c == 200 and (st_c != base_status or abs(len(b_c) - base_len) > min_diff):
-                    soup = BeautifulSoup(t_c, "html.parser")
-                    title = soup.title.string.strip() if (soup.title and soup.title.string) else ""
+                    title = str(fast_rust_extract_html_surface(t_c).get("title") or "").strip()
                     if base_title and title == base_title and abs(len(b_c) - base_len) <= max(min_diff, int(base_len * 0.15)):
                         return
                     if main_len > 0 and title == main_title and abs(len(b_c) - main_len) <= max(500, int(main_len * 0.15)):
@@ -910,7 +905,20 @@ def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session:
 
 
 # --- #6B AUTH PORTAL CLASSIFIER & MASS-ASSIGNMENT SCHEMA ---
-DEFAULT_STUB_TITLES = ("welcome to nginx", "domain default page", "apache2 ubuntu default page", "404 not found", "403 forbidden")
+DEFAULT_STUB_TITLES = (
+    "welcome to nginx",
+    "domain default page",
+    "web server's default page",
+    "default web site page",
+    "apache2 ubuntu default page",
+    "apache2 debian default page",
+    "test page for the http server",
+    " is ready. the content is to be added",
+    "cgi-sys/defaultwebpage.cgi",
+    "site successfully created",
+    "404 not found",
+    "403 forbidden",
+)
 
 
 def classify_auth_portals_and_schema(db, project_id: int, log_fn):

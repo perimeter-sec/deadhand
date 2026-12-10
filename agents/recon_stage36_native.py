@@ -854,7 +854,24 @@ def probe_single_http_python_fallback(
         if waf and not is_isp_or_fw_block and not is_ext_parking and waf != "Sucuri" and orig_host:
             agent.db.upsert_domain(project_id, orig_host, cdn_waf=waf)
 
-        is_welcome_stub = any(ds in t_low_probe for ds in ("welcome to nginx!", "apache2 debian default page", "apache2 ubuntu default page", "test page for the http server"))
+        is_welcome_stub = (
+            any(
+                ds in t_low_probe
+                for ds in (
+                    "welcome to nginx!",
+                    "apache2 debian default page",
+                    "apache2 ubuntu default page",
+                    "test page for the http server",
+                    " is ready. the content is to be added",
+                    "web server's default page",
+                    "domain default page",
+                    "default web site page",
+                    "cgi-sys/defaultwebpage.cgi",
+                    "site successfully created",
+                )
+            )
+            or "cgi-sys/defaultwebpage.cgi" in body_l
+        )
         if ip_clone_tracker is not None and orig_host != p_host and not is_cross_host_redirect and resp.status_code == 200 and (is_welcome_stub or not is_hv_host):
             clone_key = (domain_ip or server, f"{title[:60].lower()}:{len(resp.content) // 2048}")
             with agent._cache_lock:

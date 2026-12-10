@@ -1506,3 +1506,522 @@ func RunStandaloneReconDnsFromFileGo(jsonPath string) (ReconDnsReportGo, error) 
 	}
 	return RunStandaloneReconDnsGo(req), nil
 }
+
+type DnsBatchQueryItemGo struct {
+	Target string `json:"target"`
+	QType  string `json:"qtype"`
+}
+
+type DnsBatchQueryReqGo struct {
+	Queries     []DnsBatchQueryItemGo `json:"queries"`
+	ProxyURL    string                `json:"proxy_url,omitempty"`
+	Resolvers   []string              `json:"resolvers,omitempty"`
+	PrivateOnly bool                  `json:"private_only,omitempty"`
+	Concurrency int                   `json:"concurrency,omitempty"`
+	TimeoutMs   int                   `json:"timeout_ms,omitempty"`
+}
+
+type DnsBatchQueryResultGo struct {
+	Target   string   `json:"target"`
+	QType    string   `json:"qtype"`
+	Records  []string `json:"records,omitempty"`
+	CNAME    string   `json:"cname,omitempty"`
+	Exists   bool     `json:"exists"`
+	Nxdomain bool     `json:"nxdomain"`
+	Error    string   `json:"error,omitempty"`
+}
+
+type DnsBatchQueryReportGo struct {
+	ABI          int                     `json:"abi"`
+	ProxyBlocked bool                    `json:"proxy_blocked,omitempty"`
+	Results      []DnsBatchQueryResultGo `json:"results"`
+}
+
+func collectBatchDnsAddrsGo(custom []string, privateOnly bool) []string {
+	var addrs []string
+	seen := make(map[string]struct{})
+	push := func(raw string) {
+		norm := normalizeDnsServerAddrGo(raw)
+		if norm == "" {
+			return
+		}
+		if _, ok := seen[norm]; !ok {
+			seen[norm] = struct{}{}
+			addrs = append(addrs, norm)
+		}
+	}
+	for _, c := range custom {
+		push(c)
+	}
+	if len(addrs) > 0 {
+		return addrs
+	}
+	for _, sysNs := range readSystemResolvConfGo() {
+		push(sysNs)
+	}
+	if !privateOnly {
+		for _, pubNs := range []string{"1.1.1.1:53", "8.8.8.8:53", "9.9.9.9:53"} {
+			push(pubNs)
+		}
+	}
+	if len(addrs) == 0 {
+		addrs = append(addrs, "127.0.0.53:53")
+	}
+	return addrs
+}
+
+func buildSingleAddrResolversGo(addrs []string, timeoutMs int) []*net.Resolver {
+	to := time.Duration(timeoutMs) * time.Millisecond
+	if to < 400*time.Millisecond {
+		to = 400 * time.Millisecond
+	}
+	pool := make([]*net.Resolver, 0, len(addrs))
+	for _, a := range addrs {
+		targetAddr := a
+		pool = append(pool, &net.Resolver{
+			PreferGo: true,
+			Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				d := net.Dialer{Timeout: to}
+				return d.DialContext(ctx, "udp", targetAddr)
+			},
+		})
+	}
+	if len(pool) == 0 {
+		pool = append(pool, net.DefaultResolver)
+	}
+	return pool
+}
+
+func queryWireCaaOrDnskeyGo(addrs []string, fqdn string, qtype uint16, timeoutMs int) ([]string, int, bool) {
+	clean := strings.TrimSuffix(strings.TrimSpace(fqdn), ".")
+	if clean == "" {
+		return nil, -1, false
+	}
+	qn := encodeDnsQnameGo(clean)
+	if len(qn) <= 1 {
+		return nil, -1, false
+	}
+	to := time.Duration(timeoutMs) * time.Millisecond
+	if to < 450*time.Millisecond {
+		to = 450 * time.Millisecond
+	}
+	sawNx := false
+	for idx, nsAddr := range addrs {
+		if idx >= 3 {
+			break
+		}
+		txID := uint16(0x6100 + (idx*41)&0x0FFF)
+		pkt := make([]byte, 12+len(qn)+4)
+		binary.BigEndian.PutUint16(pkt[0:2], txID)
+		binary.BigEndian.PutUint16(pkt[2:4], 0x0100)
+		binary.BigEndian.PutUint16(pkt[4:6], 1)
+		copy(pkt[12:], qn)
+		off := 12 + len(qn)
+		binary.BigEndian.PutUint16(pkt[off:off+2], qtype)
+		binary.BigEndian.PutUint16(pkt[off+2:off+4], 1)
+
+		conn, err := net.DialTimeout("udp", nsAddr, to)
+		if err != nil {
+			continue
+		}
+		_ = conn.SetDeadline(time.Now().Add(to))
+		_, wErr := conn.Write(pkt)
+		if wErr != nil {
+			_ = conn.Close()
+			continue
+		}
+		buf := make([]byte, 2048)
+		n, rErr := conn.Read(buf)
+		_ = conn.Close()
+		if rErr != nil || n < 12 {
+			continue
+		}
+		msg := buf[:n]
+		if binary.BigEndian.Uint16(msg[0:2]) != txID || (msg[2]&0x80) == 0 {
+			continue
+		}
+		rc := int(msg[3] & 0x0F)
+		if rc == 3 {
+			sawNx = true
+			continue
+		}
+		if rc != 0 {
+			continue
+		}
+		qdc := int(binary.BigEndian.Uint16(msg[4:6]))
+		anc := int(binary.BigEndian.Uint16(msg[6:8]))
+		pos := 12
+		valid := true
+		for qi := 0; qi < qdc; qi++ {
+			_, nextP, ok := decodeDnsWireNameGo(msg, pos)
+			if !ok || nextP+4 > len(msg) {
+				valid = false
+				break
+			}
+			pos = nextP + 4
+		}
+		if !valid {
+			return nil, 0, true
+		}
+		var recs []string
+		for ai := 0; ai < anc && pos < len(msg); ai++ {
+			_, nextP, ok := decodeDnsWireNameGo(msg, pos)
+			if !ok || nextP+10 > len(msg) {
+				break
+			}
+			rrType := binary.BigEndian.Uint16(msg[nextP : nextP+2])
+			rdLen := int(binary.BigEndian.Uint16(msg[nextP+8 : nextP+10]))
+			rdStart := nextP + 10
+			if rdStart+rdLen > len(msg) {
+				break
+			}
+			rdata := msg[rdStart : rdStart+rdLen]
+			pos = rdStart + rdLen
+			if rrType == 257 && qtype == 257 && len(rdata) >= 2 {
+				fl := int(rdata[0])
+				tLen := int(rdata[1])
+				if 2+tLen <= len(rdata) {
+					tag := string(rdata[2 : 2+tLen])
+					val := string(rdata[2+tLen:])
+					recs = append(recs, fmt.Sprintf("%d %s %q", fl, tag, val))
+				}
+			} else if rrType == 48 && qtype == 48 && len(rdata) >= 4 {
+				fl := binary.BigEndian.Uint16(rdata[0:2])
+				alg := int(rdata[3])
+				recs = append(recs, fmt.Sprintf("DNSKEY(flags=%d,alg=%d)", fl, alg))
+			}
+		}
+		return recs, 0, true
+	}
+	if sawNx {
+		return nil, 3, true
+	}
+	return nil, -1, false
+}
+
+func probeExactWireDnsRcodeGo(addrs []string, fqdn string, qtype uint16, timeoutMs int) (int, int, bool) {
+	clean := strings.TrimSuffix(strings.TrimSpace(fqdn), ".")
+	if clean == "" {
+		return -1, 0, false
+	}
+	qn := encodeDnsQnameGo(clean)
+	if len(qn) <= 1 {
+		return -1, 0, false
+	}
+	to := time.Duration(timeoutMs) * time.Millisecond
+	if to < 450*time.Millisecond {
+		to = 450 * time.Millisecond
+	}
+	sawNx := false
+	for idx, nsAddr := range addrs {
+		if idx >= 3 {
+			break
+		}
+		txID := uint16(0x5300 + (idx*37)&0x0FFF)
+		pkt := make([]byte, 12+len(qn)+4)
+		binary.BigEndian.PutUint16(pkt[0:2], txID)
+		binary.BigEndian.PutUint16(pkt[2:4], 0x0100)
+		binary.BigEndian.PutUint16(pkt[4:6], 1)
+		copy(pkt[12:], qn)
+		off := 12 + len(qn)
+		binary.BigEndian.PutUint16(pkt[off:off+2], qtype)
+		binary.BigEndian.PutUint16(pkt[off+2:off+4], 1)
+
+		conn, err := net.DialTimeout("udp", nsAddr, to)
+		if err != nil {
+			continue
+		}
+		_ = conn.SetDeadline(time.Now().Add(to))
+		_, wErr := conn.Write(pkt)
+		if wErr != nil {
+			_ = conn.Close()
+			continue
+		}
+		buf := make([]byte, 1024)
+		n, rErr := conn.Read(buf)
+		_ = conn.Close()
+		if rErr != nil || n < 12 {
+			continue
+		}
+		if binary.BigEndian.Uint16(buf[0:2]) != txID || (buf[2]&0x80) == 0 {
+			continue
+		}
+		rc := int(buf[3] & 0x0F)
+		anc := int(binary.BigEndian.Uint16(buf[6:8]))
+		if rc == 0 {
+			return 0, anc, true
+		}
+		if rc == 3 {
+			sawNx = true
+		}
+	}
+	if sawNx {
+		return 3, 0, true
+	}
+	return -1, 0, false
+}
+
+func runSingleDnsBatchItemGo(
+	item DnsBatchQueryItemGo,
+	pool []*net.Resolver,
+	addrs []string,
+	timeoutMs int,
+) DnsBatchQueryResultGo {
+	target := strings.TrimSpace(item.Target)
+	qt := strings.ToUpper(strings.TrimSpace(item.QType))
+	if qt == "" {
+		qt = "A"
+	}
+	out := DnsBatchQueryResultGo{Target: target, QType: qt}
+	if target == "" {
+		return out
+	}
+	effPool := pool
+	if len(effPool) == 0 {
+		effPool = []*net.Resolver{net.DefaultResolver}
+	}
+	to := time.Duration(timeoutMs) * time.Millisecond
+	if to < 500*time.Millisecond {
+		to = 500 * time.Millisecond
+	}
+
+	switch qt {
+	case "PTR":
+		seen := make(map[string]struct{})
+		for i := 0; i < len(effPool) && i < 2; i++ {
+			ctx, cancel := context.WithTimeout(context.Background(), to)
+			names, err := effPool[i].LookupAddr(ctx, target)
+			cancel()
+			if err == nil && len(names) > 0 {
+				for _, nm := range names {
+					clean := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(nm)), ".")
+					if clean != "" {
+						if _, ok := seen[clean]; !ok {
+							seen[clean] = struct{}{}
+							out.Records = append(out.Records, clean)
+						}
+					}
+				}
+				if len(out.Records) > 0 {
+					out.Exists = true
+					break
+				}
+			}
+		}
+		sort.Strings(out.Records)
+
+	case "TXT":
+		cleanFqdn := strings.TrimSuffix(target, ".")
+		seen := make(map[string]struct{})
+		for i := 0; i < len(effPool) && i < 2; i++ {
+			ctx, cancel := context.WithTimeout(context.Background(), to)
+			txts, err := effPool[i].LookupTXT(ctx, cleanFqdn)
+			cancel()
+			if err == nil && len(txts) > 0 {
+				for _, tx := range txts {
+					tVal := strings.TrimSpace(tx)
+					if tVal != "" {
+						if _, ok := seen[tVal]; !ok {
+							seen[tVal] = struct{}{}
+							out.Records = append(out.Records, tVal)
+						}
+					}
+				}
+				if len(out.Records) > 0 {
+					out.Exists = true
+					break
+				}
+			}
+		}
+		if !out.Exists {
+			rc, _, ok := probeExactWireDnsRcodeGo(addrs, cleanFqdn, 16, timeoutMs)
+			if ok && rc == 0 {
+				out.Exists = true
+			} else if ok && rc == 3 {
+				out.Nxdomain = true
+			}
+		}
+
+	case "AAAA":
+		cleanFqdn := strings.TrimSuffix(target, ".")
+		seen := make(map[string]struct{})
+		for i := 0; i < len(effPool) && i < 2; i++ {
+			ctx, cancel := context.WithTimeout(context.Background(), to)
+			ips, err := effPool[i].LookupIPAddr(ctx, cleanFqdn)
+			cancel()
+			if err == nil && len(ips) > 0 {
+				for _, ipa := range ips {
+					if ipa.IP != nil && ipa.IP.To4() == nil {
+						s := ipa.IP.String()
+						if _, ok := seen[s]; !ok {
+							seen[s] = struct{}{}
+							out.Records = append(out.Records, s)
+						}
+					}
+				}
+				if len(out.Records) > 0 {
+					out.Exists = true
+					break
+				}
+			}
+		}
+		sort.Strings(out.Records)
+		if !out.Exists {
+			rc, _, ok := probeExactWireDnsRcodeGo(addrs, cleanFqdn, 28, timeoutMs)
+			if ok && rc == 0 {
+				out.Exists = true
+			} else if ok && rc == 3 {
+				out.Nxdomain = true
+			}
+		}
+
+	case "EXISTS":
+		cleanFqdn := strings.TrimSuffix(target, ".")
+		if ip := net.ParseIP(cleanFqdn); ip != nil {
+			out.Exists = true
+			out.Records = []string{ip.String()}
+			return out
+		}
+		for _, qtNum := range []uint16{2, 6, 1, 28} {
+			rc, anc, ok := probeExactWireDnsRcodeGo(addrs, cleanFqdn, qtNum, timeoutMs)
+			if ok && rc == 0 {
+				out.Exists = true
+				if anc > 0 {
+					break
+				}
+				return out
+			}
+			if ok && rc == 3 {
+				out.Nxdomain = true
+				return out
+			}
+		}
+		out.Exists = true
+
+	case "CAA", "DNSKEY":
+		cleanFqdn := strings.TrimSuffix(target, ".")
+		qNum := uint16(257)
+		if qt == "DNSKEY" {
+			qNum = 48
+		}
+		recs, rc, ok := queryWireCaaOrDnskeyGo(addrs, cleanFqdn, qNum, timeoutMs)
+		if ok && rc == 3 {
+			out.Nxdomain = true
+		} else if ok && rc == 0 {
+			out.Exists = len(recs) > 0
+			out.Records = recs
+		}
+
+	default: // "A"
+		cleanFqdn := strings.TrimSuffix(target, ".")
+		seen := make(map[string]struct{})
+		for i := 0; i < len(effPool) && i < 2; i++ {
+			ctxCn, cancelCn := context.WithTimeout(context.Background(), to)
+			cn, errCn := effPool[i].LookupCNAME(ctxCn, cleanFqdn)
+			cancelCn()
+			if errCn == nil && cn != "" {
+				cleanCn := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(cn)), ".")
+				if cleanCn != "" && cleanCn != strings.ToLower(cleanFqdn) {
+					out.CNAME = cleanCn
+				}
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), to)
+			ips, err := effPool[i].LookupIPAddr(ctx, cleanFqdn)
+			cancel()
+			if err == nil && len(ips) > 0 {
+				for _, ipa := range ips {
+					if ipa.IP != nil && ipa.IP.To4() != nil {
+						s := ipa.IP.String()
+						if _, ok := seen[s]; !ok {
+							seen[s] = struct{}{}
+							out.Records = append(out.Records, s)
+						}
+					}
+				}
+				if len(out.Records) > 0 {
+					out.Exists = true
+					break
+				}
+			}
+		}
+		sort.Strings(out.Records)
+		if !out.Exists {
+			rc, _, ok := probeExactWireDnsRcodeGo(addrs, cleanFqdn, 1, timeoutMs)
+			if ok && rc == 0 {
+				out.Exists = true
+			} else if ok && rc == 3 {
+				out.Nxdomain = true
+			}
+		}
+	}
+	return out
+}
+
+func QueryDnsBatchGo(req *DnsBatchQueryReqGo) *DnsBatchQueryReportGo {
+	rep := &DnsBatchQueryReportGo{ABI: 1000, Results: []DnsBatchQueryResultGo{}}
+	if req == nil || len(req.Queries) == 0 {
+		return rep
+	}
+	if strings.TrimSpace(req.ProxyURL) != "" {
+		rep.ProxyBlocked = true
+		return rep
+	}
+	timeoutMs := req.TimeoutMs
+	if timeoutMs < 400 || timeoutMs > 10000 {
+		timeoutMs = 1800
+	}
+	conc := req.Concurrency
+	if conc < 1 {
+		conc = 16
+	}
+	if conc > 32 {
+		conc = 32
+	}
+	items := req.Queries
+	if len(items) > 512 {
+		items = items[:512]
+	}
+	addrs := collectBatchDnsAddrsGo(req.Resolvers, req.PrivateOnly)
+	var pool []*net.Resolver
+	if len(req.Resolvers) > 0 || req.PrivateOnly {
+		pool = buildSingleAddrResolversGo(addrs, timeoutMs)
+	} else {
+		pool = buildResolverPoolGo(nil, timeoutMs)
+	}
+
+	results := make([]DnsBatchQueryResultGo, len(items))
+	sem := make(chan struct{}, conc)
+	var wg sync.WaitGroup
+	for idx, qItem := range items {
+		wg.Add(1)
+		go func(pos int, it DnsBatchQueryItemGo) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			usePool := pool
+			if len(req.Resolvers) == 0 && isInternalOrLabDomainGo(it.Target) {
+				usePool = []*net.Resolver{net.DefaultResolver}
+			}
+			results[pos] = runSingleDnsBatchItemGo(it, usePool, addrs, timeoutMs)
+		}(idx, qItem)
+	}
+	wg.Wait()
+	rep.Results = results
+	return rep
+}
+
+func QueryDnsBatchFromBytesGo(raw []byte) (*DnsBatchQueryReportGo, error) {
+	var req DnsBatchQueryReqGo
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, err
+	}
+	return QueryDnsBatchGo(&req), nil
+}
+
+func QueryDnsBatchFromFileGo(path string) (*DnsBatchQueryReportGo, error) {
+	raw, err := readJsonFileOrStdinGo(path)
+	if err != nil {
+		return nil, err
+	}
+	return QueryDnsBatchFromBytesGo(raw)
+}

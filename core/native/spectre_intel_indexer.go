@@ -1,4 +1,4 @@
-// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v13.0.0, ABI=1000)
+// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v14.0.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 // Build: go build -ldflags="-s -w" -o core/native/spectre-intel-indexer *.go
 package main
@@ -168,7 +168,9 @@ func main() {
 	httpFraming := flag.String("audit-http-framing", "", "JSON input path for RFC 9112 HTTP/1.1 framing auditor")
 	auditTlsPosture := flag.String("audit-tls-posture", "", "JSON input path (or '-') for Pure-Go TLS 1.0-1.3 cipher, ALPN & X.509 chain auditor")
 	auditK8sLive := flag.String("audit-k8s-live", "", "JSON input path (or '-') for Read-Only Live Kubernetes API posture verifier")
+	auditLdapPosture := flag.String("audit-ldap-posture", "", "JSON input path (or '-') for Read-Only Authenticated AD/LDAP Directory Posture Verifier")
 	reconDns := flag.String("recon-dns", "", "JSON input path for Standalone Go DNS/Wildcard/AXFR/TLS/CDN/VHost Recon Engine")
+	queryDnsBatch := flag.String("query-dns-batch", "", "JSON input path (or '-') for Go batch DNS A/AAAA/TXT/PTR/NXDOMAIN query engine")
 	probeHttpBatch := flag.String("probe-http-batch", "", "JSON input path (or '-') for Go Stage 3 HTTP/2 batch prober")
 	httpExchange := flag.String("http-exchange", "", "JSON input path (or '-') for Go scoped & proxy-fail-closed HTTP exchange")
 	catalogWebRoutes := flag.String("catalog-web-routes", "", "JSON input path (or '-') for Go route & parameter schema cataloger")
@@ -240,6 +242,26 @@ func main() {
 
 	if *reconDns != "" {
 		res, err := RunStandaloneReconDnsFromFileGo(*reconDns)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *queryDnsBatch != "" {
+		res, err := QueryDnsBatchFromFileGo(*queryDnsBatch)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *auditLdapPosture != "" {
+		res, err := AuditLdapDirectoryPostureFromFileGo(*auditLdapPosture)
 		if err != nil {
 			os.Exit(1)
 		}
@@ -329,7 +351,7 @@ func main() {
 	}
 
 	if *showVer {
-		fmt.Printf("SPECTRE-Go-Security-Engine v13.0.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
+		fmt.Printf("SPECTRE-Go-Security-Engine v14.0.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
 			len(CompiledPslTable), len(CompiledOuiTable), len(CompiledScaTable),
 			len(CompiledCleanroomAdvisories), len(SupportedSocketPorts))
 		return

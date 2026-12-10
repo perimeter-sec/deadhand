@@ -392,13 +392,16 @@ def _persist_oci_inspect_report(
     id_m = re.search(r'^ID="?([^"\n]+)"?', os_rel, flags=re.MULTILINE)
     os_name = pretty_m.group(1) if pretty_m else (id_m.group(1) if id_m else "Linux Container")
 
+    sig_note = ""
+    if rep.get("manifest_digest"):
+        sig_note = f" | Sig: {'Yes' if rep.get('signature_present') else 'No'} | Provenance: {'Yes' if rep.get('provenance_present') else 'No'}"
     db.log_task(
         project_id,
         "SPECTRE-Intel",
         task_tool,
         "COMPLETED",
         label,
-        f"OS: {os_name} | Layers: {int(rep.get('layer_count') or 0)} | Pkgs: {int(rep.get('package_count') or 0)}",
+        f"OS: {os_name} | Layers: {int(rep.get('layer_count') or 0)} | Pkgs: {int(rep.get('package_count') or 0)}{sig_note}",
     )
     written = 0
 
@@ -577,6 +580,72 @@ def run_oci_registry_lsc_audit(
     return _persist_oci_inspect_report(db, project_id, rep, full_ref, label, "oci_registry_lsc", "OCI-REGISTRY-LSC", log_fn)
 
 
+def run_ldap_directory_posture_audit(
+    db: Any,
+    project_id: int,
+    ldap_target: str,
+    log_fn: Any = None,
+    proxy_url: str = "",
+    bind_dn: str = "",
+    bind_password: str = "",
+    base_dn: str = "",
+) -> int:
+    from core.native_bridge import fast_go_audit_ldap_posture
+
+    raw_tgt = (ldap_target or "").strip()
+    if not raw_tgt:
+        return 0
+    eff_dn = (bind_dn or os.environ.get("SPECTRE_LDAP_BIND_DN", "")).strip()
+    eff_pw = bind_password if bind_password else os.environ.get("SPECTRE_LDAP_BIND_PASSWORD", "")
+    eff_base = (base_dn or os.environ.get("SPECTRE_LDAP_BASE_DN", "")).strip()
+    rep = fast_go_audit_ldap_posture(
+        raw_tgt,
+        bind_dn=eff_dn,
+        bind_password=eff_pw,
+        base_dn=eff_base,
+        proxy_url=(proxy_url or "").strip(),
+    )
+    if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
+        return 0
+    asset_uri = str(rep.get("asset_uri") or raw_tgt)
+    host_lbl = str(rep.get("host") or asset_uri)
+    base_s = str(rep.get("base_dn") or "N/A")
+    cnt_e = int(rep.get("entries_inspected") or 0)
+    written = 0
+    for f_it in rep.get("findings") or []:
+        if not isinstance(f_it, dict) or not f_it.get("title"):
+            continue
+        qod_i = int(f_it.get("qod") or 97)
+        db.upsert_finding(
+            project_id,
+            str(f_it.get("agent") or "SPECTRE-Socket-NVT"),
+            str(f_it["title"]),
+            str(f_it.get("category") or "Directory Service Posture (LDAP)"),
+            str(f_it.get("severity") or "Medium"),
+            float(f_it.get("cvss") or 6.5),
+            str(f_it.get("vector") or "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:L/A:N"),
+            str(f_it.get("cwe") or "CWE-287"),
+            str(f_it.get("owasp") or "A07:2021 - Identification and Authentication Failures"),
+            str(f_it.get("asset") or asset_uri),
+            str(f_it.get("evidence") or ""),
+            str(f_it.get("description") or ""),
+            str(f_it.get("remediation") or ""),
+            confidence=f"Confirmed-PoC (QoD: {qod_i}%)",
+        )
+        written += 1
+    db.log_task(
+        project_id,
+        "SPECTRE-Socket-NVT",
+        "ldap_posture_lsc",
+        "COMPLETED",
+        asset_uri,
+        f"BaseDN={base_s} | Entries={cnt_e} | Findings={written}",
+    )
+    if log_fn:
+        log_fn(f"  [LDAP-POSTURE] {host_lbl} ({base_s}, {cnt_e} obyekt) tekshirildi -> {written} ta topilma.")
+    return written
+
+
 def run_credentialed_ssh_audit(
     db: Any,
     project_id: int,
@@ -595,6 +664,8 @@ def run_credentialed_ssh_audit(
         return run_local_or_rootfs_lsc_audit(db, project_id, rf_path, "rootfs-audit", log_fn=log_fn)
     if raw_tgt.lower().startswith("oci-registry://"):
         return run_oci_registry_lsc_audit(db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url)
+    if raw_tgt.lower().startswith(("ldap://", "ldaps://")):
+        return run_ldap_directory_posture_audit(db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url)
     if raw_tgt.lower().startswith("oci://"):
         return run_oci_archive_lsc_audit(db, project_id, raw_tgt[6:].strip(), log_fn=log_fn)
     if raw_tgt.lower().endswith((".tar", ".tar.gz", ".tgz")) and os.path.isfile(raw_tgt):

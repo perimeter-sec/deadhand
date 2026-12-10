@@ -1056,7 +1056,13 @@ func probeSingleCandidateReconGo(
 		"apache2 debian default page",
 		"apache2 ubuntu default page",
 		"test page for the http server",
-	)
+		" is ready. the content is to be added",
+		"web server's default page",
+		"domain default page",
+		"default web site page",
+		"cgi-sys/defaultwebpage.cgi",
+		"site successfully created",
+	) || strings.Contains(bodyLow, "cgi-sys/defaultwebpage.cgi")
 	ipOrServer := host.IP
 	if ipOrServer == "" {
 		ipOrServer = server

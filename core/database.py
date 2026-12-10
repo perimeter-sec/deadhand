@@ -704,6 +704,20 @@ class DatabaseManager:
         qod_score = int(can.get("qod_score") or 90)
         canonical_host = str(can.get("canonical_host") or "")
         with self._lock, self._get_conn() as conn:
+            tl_in = title.lower()
+            if cwe.upper() == "CWE-298" or "expired x.509 tls certificate (" in tl_in or tl_in.startswith("expired ssl/tls certificate ("):
+                if "expired x.509 tls certificate (" in tl_in:
+                    has_cls_tls = conn.execute(
+                        "SELECT 1 FROM findings WHERE project_id = ? AND title LIKE 'Expired SSL/TLS Certificate (%' LIMIT 1",
+                        (project_id,),
+                    ).fetchone()
+                    if has_cls_tls is not None:
+                        return
+                elif tl_in.startswith("expired ssl/tls certificate ("):
+                    conn.execute(
+                        "DELETE FROM findings WHERE project_id = ? AND title LIKE '%Expired X.509 TLS Certificate (%'",
+                        (project_id,),
+                    )
             if rule_id.startswith("SEM_") and canonical_host:
                 ex_sem = conn.execute(
                     "SELECT id, title, cvss_score, qod_score, triage_status FROM findings WHERE project_id = ? AND rule_id = ? AND canonical_host = ? ORDER BY id ASC LIMIT 1",
@@ -934,6 +948,7 @@ class DatabaseManager:
             ).fetchall()
             single_portal_cnt = sum(1 for r in f_rows if "authentication / login portal identified (" in str(r["title"] or "").lower())
             has_multi_portal = any("authentication / login portals identified (" in str(r["title"] or "").lower() for r in f_rows) or single_portal_cnt > 1
+            has_tls_audit_expired = any(str(r["title"] or "").lower().startswith("expired ssl/tls certificate (") for r in f_rows)
             sem_groups: dict[tuple[str, str], list[tuple[float, int, int]]] = {}
             for r in f_rows:
                 fid = int(r["id"])
@@ -964,7 +979,11 @@ class DatabaseManager:
                         conn.execute("UPDATE findings SET asset = ? WHERE id = ?", (mapped_a, fid))
                         asset = mapped_a
                 can = fast_rust_canonicalize_finding(ag, title, cat, sev_cur, cvss_cur, cwe_s, asset, evid, rc_cur, conf_cur)
-                if can.get("verdict") == "DROP" or ("authentication / login portal identified (" in tl and has_multi_portal):
+                if (
+                    can.get("verdict") == "DROP"
+                    or ("authentication / login portal identified (" in tl and has_multi_portal)
+                    or ("expired x.509 tls certificate (" in tl and has_tls_audit_expired)
+                ):
                     conn.execute("DELETE FROM findings WHERE id = ?", (fid,))
                     removed_findings += 1
                     continue
@@ -1089,16 +1108,44 @@ class DatabaseManager:
                         (self.normalize_agent_tag(tag_s, str(tr["tool"] or "")), int(tr["id"])),
                     )
                     normalized_agents += 1
-            ep_rows = conn.execute("SELECT id, url FROM endpoints WHERE project_id = ?", (project_id,)).fetchall()
+            import urllib.parse
+            catchall_origin_sc: dict[str, int] = {}
+            for hs_ca in conn.execute("SELECT url, status_code FROM http_services WHERE project_id = ?", (project_id,)).fetchall():
+                sc_ca = int(hs_ca["status_code"] or 0)
+                if sc_ca in (401, 403, 405):
+                    sp_ca = urllib.parse.urlsplit(str(hs_ca["url"] or "").strip())
+                    if sp_ca.scheme and sp_ca.netloc:
+                        catchall_origin_sc[f"{sp_ca.scheme.lower()}://{sp_ca.netloc.lower()}"] = sc_ca
+            ep_rows = conn.execute("SELECT id, url, status_code, source FROM endpoints WHERE project_id = ?", (project_id,)).fetchall()
             mime_bogus_re = re.compile(
                 r"(?i)^https?://[^/]+/(?:application|image|text|multipart|audio|video|font|zz-application)/"
                 r"|/([^/]{2,32})/\1/\1(?:/|$)"
             )
+            fuzz_flood_groups: dict[tuple[str, str], list[int]] = {}
+            fuzz_200_origins: set[str] = set()
             for er in ep_rows:
                 eu = str(er["url"] or "")
-                if "/cdn-cgi/" in eu or "%5c" in eu.lower() or "{param}{param}" in eu or mime_bogus_re.search(eu):
+                e_src = str(er["source"] or "").strip().lower()
+                e_sc = int(er["status_code"] or 0)
+                sp_e = urllib.parse.urlsplit(eu)
+                e_orig = f"{sp_e.scheme.lower()}://{sp_e.netloc.lower()}" if (sp_e.scheme and sp_e.netloc) else ""
+                is_fuzz_src = e_src.startswith(("ffuf_ac_", "dirsearch_", "gobuster_", "wfuzz_"))
+                if is_fuzz_src and e_sc == 200 and e_orig:
+                    fuzz_200_origins.add(e_orig)
+                is_root_catchall_fuzz = bool(
+                    is_fuzz_src and e_orig and e_sc in (401, 403, 405) and catchall_origin_sc.get(e_orig) == e_sc
+                )
+                if "/cdn-cgi/" in eu or "%5c" in eu.lower() or "{param}{param}" in eu or mime_bogus_re.search(eu) or is_root_catchall_fuzz:
                     conn.execute("DELETE FROM endpoints WHERE id = ?", (int(er["id"]),))
                     removed_endpoints += 1
+                    continue
+                if is_fuzz_src and e_orig and e_sc in (301, 302, 307, 308, 401, 403, 405):
+                    fuzz_flood_groups.setdefault((e_orig, e_src), []).append(int(er["id"]))
+            for (f_orig, _), f_ids in fuzz_flood_groups.items():
+                if len(f_ids) >= 24 and f_orig not in fuzz_200_origins:
+                    for fid_del in f_ids:
+                        conn.execute("DELETE FROM endpoints WHERE id = ?", (fid_del,))
+                        removed_endpoints += 1
             seen_welcome_srv: set[str] = set()
             for hs_r in conn.execute("SELECT id, title, server FROM http_services WHERE project_id = ? ORDER BY id ASC", (project_id,)).fetchall():
                 hs_t = str(hs_r["title"] or "").strip().lower()

@@ -9,10 +9,9 @@ import ssl
 import threading
 import urllib.parse
 import zipfile
-import dns.resolver
-import dns.reversename
 from typing import Any
 from core.http_engine import fetch_cached_text, is_unsafe_redirect_target
+from core.native_bridge import fast_go_query_dns_batch
 
 
 # --- / WAF ORIGIN IP UNMASKER (TRUE TLS SNI + HOST INJECTION) ---
@@ -305,43 +304,31 @@ def sweep_subnet_neighbors_and_ptr(db, project_id: int, apex_domain: str, scope,
     log_fn(f"[SPECTRE /24 Subnet PTR Sweeper] {len(neighbor_candidates)} ta qo'shni IP manzilda Reverse-DNS (PTR) tekshirilmoqda...")
     ptr_map = {}
     from core.scope_guard import ScopeGuard
+    from agents.recon_agent import register_virtual_host_ip
     t_cls = ScopeGuard.classify_target(apex_domain)
     apex_is_domain = t_cls.get("kind") == "domain"
     is_priv_apex = bool(t_cls.get("is_private"))
-    try:
-        sys_ptr_ns = list(dns.resolver.Resolver().nameservers)
-    except Exception:
-        sys_ptr_ns = []
-    ptr_resolver = dns.resolver.Resolver(configure=False)
-    pub_ns = [] if is_priv_apex else ["8.8.8.8", "1.1.1.1", "9.9.9.9"]
-    ptr_resolver.nameservers = list(dict.fromkeys(sys_ptr_ns + pub_ns)) or ["127.0.0.53"]
-    ptr_resolver.timeout = 1.0
-    ptr_resolver.lifetime = 1.4
-
-    ptr_lock = threading.Lock()
-
-    def check_neighbor(n_ip: str):
-        try:
-            rev_name = dns.reversename.from_address(n_ip)
-            ans = ptr_resolver.resolve(rev_name, "PTR", lifetime=1.4)
-            for rdata in ans:
-                ptr_host = rdata.to_text().rstrip(".").lower()
-                if ptr_host:
-                    with ptr_lock:
-                        ptr_map[n_ip] = ptr_host
-                    is_apex_sub = (not apex_is_domain) or (ptr_host == apex_domain or ptr_host.endswith("." + apex_domain))
-                    if is_apex_sub and scope.is_in_scope(ptr_host)[0]:
-                        from agents.recon_agent import register_virtual_host_ip
-                        register_virtual_host_ip(ptr_host, n_ip)
-                        db.upsert_domain(project_id, ptr_host, ip=n_ip, records={"PTR": [ptr_host]}, source="subnet_ptr_sweep")
-                        log_fn(f"  [PTR-Hit] {n_ip} -> {ptr_host}")
-        except Exception:
-            pass
-
-    ex_p = concurrent.futures.ThreadPoolExecutor(max_workers=20)
-    futs_p = [ex_p.submit(check_neighbor, n_c) for n_c in neighbor_candidates]
-    concurrent.futures.wait(futs_p, timeout=14)
-    ex_p.shutdown(wait=False, cancel_futures=True)
+    ptr_rep = fast_go_query_dns_batch(
+        [{"target": str(ip_c), "qtype": "PTR"} for ip_c in neighbor_candidates],
+        private_only=is_priv_apex,
+        concurrency=20,
+        timeout_ms=1400,
+        timeout_s=16.0,
+    )
+    for it_p in ptr_rep.get("results") or []:
+        if not isinstance(it_p, dict):
+            continue
+        n_ip = str(it_p.get("target") or "").strip()
+        for raw_ptr in it_p.get("records") or []:
+            ptr_host = str(raw_ptr or "").strip().rstrip(".").lower()
+            if not n_ip or not ptr_host:
+                continue
+            ptr_map[n_ip] = ptr_host
+            is_apex_sub = (not apex_is_domain) or (ptr_host == apex_domain or ptr_host.endswith("." + apex_domain))
+            if is_apex_sub and scope.is_in_scope(ptr_host)[0]:
+                register_virtual_host_ip(ptr_host, n_ip)
+                db.upsert_domain(project_id, ptr_host, ip=n_ip, records={"PTR": [ptr_host]}, source="subnet_ptr_sweep")
+                log_fn(f"  [PTR-Hit] {n_ip} -> {ptr_host}")
 
     if ptr_map:
         sample_ptrs = [f"{k} -> {v}" for k, v in sorted(ptr_map.items())[:12]]

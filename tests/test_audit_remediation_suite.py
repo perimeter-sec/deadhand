@@ -6935,7 +6935,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "13.0.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "14.0.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6993,7 +6993,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 13.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 14.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -8134,6 +8134,574 @@ def test_v13_sarif_partial_fingerprints_oci_uri_and_gtk_studio_parity() -> None:
         assert f'id="{dom_id}"' in studio_html, dom_id
 
 
+def test_v13_1_live_telemetry_precision_and_zero_split_brain_dns_html() -> None:
+    import http.server
+    import socketserver
+    import threading
+    from agents import cli_orchestrator, surface_prober, vuln_agent
+    from core.database import DatabaseManager
+    from core.http_engine import SpectreHttpSession
+    from core.native_bridge import (
+        fast_go_catalog_web_routes,
+        fast_go_probe_http_batch,
+        fast_go_query_dns_batch,
+        fast_rust_extract_html_surface,
+    )
+    from core.remediation_cookbook import build_safe_reproducer
+
+    # 1. TLSv1.1 / TLSv1.0 reproducer flag precision (-tls1_1 vs -tls1)
+    rep_11 = build_safe_reproducer({
+        "title": "Deprecated TLS Protocol Enabled (2 HTTPS Hosts)",
+        "category": "Cryptographic Failure (TLS)",
+        "cwe": "CWE-326",
+        "asset": "https://panel.example.org:1500",
+        "evidence": "panel.example.org:1500 (TLSv1.1 / TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA)",
+    })
+    assert "openssl s_client -tls1_1 -connect" in rep_11 and "panel.example.org:1500" in rep_11, rep_11
+    rep_10 = build_safe_reproducer({
+        "title": "Deprecated TLS Protocol Enabled (legacy.example.org)",
+        "category": "Cryptographic Failure (TLS)",
+        "cwe": "CWE-326",
+        "asset": "https://legacy.example.org",
+        "evidence": "legacy.example.org (TLSv1.0 / TLS_RSA_WITH_AES_128_CBC_SHA)",
+    })
+    assert "openssl s_client -tls1 -connect" in rep_10, rep_10
+
+    # 2. CWE-298 Expired SSL/TLS Certificate deduplication (both insertion orders + retriage + single-host safety)
+    with tempfile.TemporaryDirectory() as td:
+        db = DatabaseManager(str(Path(td) / "telemetry_v13_1.db"))
+        pid_a = db.create_project("Cwe298OrderA", "example.org", "example.org")
+        db.upsert_finding(
+            pid_a, "SPECTRE-Protocol", "[CONFIRMED] Expired X.509 TLS Certificate (sub.example.org)",
+            "Cryptographic / Certificate Misconfiguration", "Medium", 5.3, "", "CWE-298", "",
+            "https://sub.example.org:1500", "Certificate notAfter: 2025-05-04T00:00:00Z (expired 220 days ago)",
+            "Expired leaf certificate.", "Renew certificate via ACME.", "Confirmed-PoC (QoD: 95%)",
+        )
+        assert len(db.get_project_bundle(pid_a)["findings"]) == 1
+        db.upsert_finding(
+            pid_a, "SPECTRE-TLS-Audit", "Expired SSL/TLS Certificate (2 HTTPS Hosts)",
+            "Cryptographic Failure (TLS)", "Medium", 5.3, "", "CWE-298", "",
+            "https://api.example.org:1500", "api.example.org:1500: Expired | sub.example.org:1500: Expired",
+            "Expired SSL/TLS certificate.", "Renew certificate via ACME.", "Confirmed-PoC (QoD: 98%)",
+        )
+        db.upsert_finding(
+            pid_a, "SPECTRE-Protocol", "[CONFIRMED] Expired X.509 TLS Certificate (api.example.org)",
+            "Cryptographic / Certificate Misconfiguration", "Medium", 5.3, "", "CWE-298", "",
+            "https://api.example.org:1500", "Certificate notAfter: 2025-05-04T00:00:00Z (expired 220 days ago)",
+            "Expired leaf certificate.", "Renew certificate via ACME.", "Confirmed-PoC (QoD: 95%)",
+        )
+        f_a = db.get_project_bundle(pid_a)["findings"]
+        assert len(f_a) == 1 and f_a[0]["title"] == "Expired SSL/TLS Certificate (2 HTTPS Hosts)", f_a
+
+        # Pre-existing DB catch-all 401 endpoint flood cleanup on retriage
+        db.upsert_http_service(pid_a, "https://authwall.example.org", 401, "401 Unauthorized", "cloudflare", [], content_length=748)
+        for idx_f in range(30):
+            db.upsert_endpoint(pid_a, f"https://authwall.example.org/probe_{idx_f}", "GET", status_code=401, source="ffuf_ac_401")
+        db.upsert_endpoint(pid_a, "https://api.example.org/v1/orders", "POST", params=["order_id"], status_code=200, source="katana_deep")
+        rt_stats = db.retriage_and_clean_project(pid_a)
+        assert rt_stats["removed_endpoints"] == 30, rt_stats
+        rem_eps = db.get_project_bundle(pid_a)["endpoints"]
+        assert len(rem_eps) == 1 and rem_eps[0]["url"] == "https://api.example.org/v1/orders", rem_eps
+
+        # 3. Universal Dual-Baseline Catch-All Calibration (401 + 302 -> /login vs real /admin/ directory + parking stub isolation)
+        class _CatchAllHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                host_hdr = (self.headers.get("Host") or "").split(":", 1)[0].lower()
+                if host_hdr.startswith("parking."):
+                    body_p = (
+                        b"<html><head><title>Website parking.example.org is ready. "
+                        b"The content is to be added</title></head><body>ISPmanager default</body></html>"
+                    )
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html")
+                    self.send_header("Content-Length", str(len(body_p)))
+                    self.end_headers()
+                    self.wfile.write(body_p)
+                    return
+                if host_hdr.startswith("redir."):
+                    self.send_response(302)
+                    if self.path == "/admin":
+                        self.send_header("Location", "/admin/")
+                    else:
+                        self.send_header("Location", f"/sso/login?next={self.path}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if self.path == "/public-health":
+                    b_ok = b'{"ok":true}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(b_ok)))
+                    self.end_headers()
+                    self.wfile.write(b_ok)
+                    return
+                b_401 = b"<html><head><title>401 Unauthorized</title></head><body>" + (b"X" * 680) + b"</body></html>"
+                self.send_response(401)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Content-Length", str(len(b_401)))
+                self.end_headers()
+                self.wfile.write(b_401)
+
+        srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _CatchAllHandler)
+        srv.daemon_threads = True
+        port_ca = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            base_401 = f"http://127.0.0.1:{port_ca}"
+            cat_401 = fast_go_catalog_web_routes({
+                "base_url": base_401,
+                "candidates": ["api", "v1", "graphql", "metrics", "public-health"],
+                "in_scope_hosts": ["127.0.0.1"],
+                "concurrency": 4,
+                "timeout_ms": 1500,
+            })
+            routes_401 = cat_401.get("routes") or []
+            assert len(routes_401) == 1 and routes_401[0]["url"].endswith("/public-health"), routes_401
+
+            class _DummyAgent:
+                def __init__(self) -> None:
+                    self.session = SpectreHttpSession()
+                    self._soft200_meta: dict = {}
+
+            ag_d = _DummyAgent()
+            cal_401 = cli_orchestrator._calibrate_origin_soft200(ag_d, base_401, "")
+            assert cal_401[0] == "catchall:401", cal_401
+            assert cli_orchestrator._is_soft200_hit(cal_401, 401, 769) is True
+            assert cli_orchestrator._is_soft200_hit(cal_401, 200, 11) is False
+
+            cat_302 = fast_go_catalog_web_routes({
+                "base_url": f"http://redir.example.test:{port_ca}",
+                "candidates": ["dashboard", "settings", "admin"],
+                "in_scope_hosts": ["redir.example.test", "127.0.0.1"],
+                "vhost_ip_map": {"redir.example.test": "127.0.0.1"},
+                "concurrency": 4,
+                "timeout_ms": 1500,
+            })
+            routes_302 = cat_302.get("routes") or []
+            assert len(routes_302) == 1 and routes_302[0]["url"].endswith("/admin"), routes_302
+
+            # 4. Hosting panel parking stub Stage 3-5 isolation & header/portal suppression
+            pr_park = fast_go_probe_http_batch({
+                "hosts": [{
+                    "domain": "parking.example.org",
+                    "ip": "127.0.0.1",
+                    "is_hv": True,
+                    "candidates": [{"scheme": "http", "url": f"http://parking.example.org:{port_ca}", "port": port_ca, "known_live": True}],
+                }],
+                "primary_host": "example.org",
+                "in_scope_hosts": ["example.org", "parking.example.org", "127.0.0.1"],
+                "vhost_ip_map": {"parking.example.org": "127.0.0.1"},
+                "concurrency": 2,
+                "timeout_ms": 1800,
+            })
+            svcs_park = pr_park.get("services") or []
+            assert len(svcs_park) == 1 and int(svcs_park[0].get("priority_score") or 0) == 15, svcs_park
+            assert "parking.example.org" not in (pr_park.get("live_hosts") or {}), pr_park.get("live_hosts")
+
+            pid_p = db.create_project("ParkingPosture", "example.org", "example.org")
+            db.upsert_http_service(
+                pid_p, f"http://parking.example.org:{port_ca}", 200,
+                "Website parking.example.org is ready. The content is to be added",
+                "Apache", [], content_length=12109, priority_score=15,
+            )
+            surface_prober.classify_auth_portals_and_schema(db, pid_p, lambda _m: None)
+            va = vuln_agent.VulnAssessmentSuperAgent(db)
+            va._audit_http_services(pid_p, db.get_project_bundle(pid_p)["http_services"], lambda _m: None, active_dast=False)
+            assert db.get_project_bundle(pid_p)["findings"] == [], db.get_project_bundle(pid_p)["findings"]
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    # 5. Zero Split-Brain HTML5 Lexer (<script integrity> + <link rel="shortcut icon">) & Go UDS DNS Batch
+    surf_sri = fast_rust_extract_html_surface(
+        '<html><head><title>Portal</title>'
+        '<link rel="shortcut icon" href="/static/brand.png">'
+        '<script src="https://cdn.third.example/a.js" integrity="sha384-abc123"></script>'
+        '<script src="https://cdn.third.example/b.js"></script>'
+        '</head><body><a href="https://github.com/spectre-org/core">Repo</a></body></html>'
+    )
+    assert surf_sri["title"] == "Portal"
+    sc_map = {s["src"]: s.get("integrity", "") for s in surf_sri["scripts"]}
+    assert sc_map["https://cdn.third.example/a.js"] == "sha384-abc123", sc_map
+    assert sc_map["https://cdn.third.example/b.js"] == "", sc_map
+    link_hrefs = [a["href"] for a in surf_sri["anchors"] if a.get("tag") == "link"]
+    assert "/static/brand.png" in link_hrefs, link_hrefs
+
+    dns_px = fast_go_query_dns_batch(
+        [{"target": "example.org", "qtype": "A"}],
+        proxy_url="socks5h://127.0.0.1:1",
+    )
+    assert dns_px.get("proxy_blocked") is True and (dns_px.get("results") or []) == [], dns_px
+
+    if (ROOT / "workspaces" / "skills" / "sovereign_zero_wrapper_gate.py").is_file():
+        from workspaces.skills import sovereign_zero_wrapper_gate
+        st_z, errs_z = sovereign_zero_wrapper_gate.run_gate()
+        assert not errs_z, errs_z
+        assert st_z["py_requests_modules"] == 0, st_z
+        assert st_z["py_bs4_modules"] == 0, st_z
+        assert st_z["py_dns_modules"] == 0, st_z
+
+
+def test_v14_monorepo_workspace_exports_tsconfig_and_gomod_sast_graph() -> None:
+    import json
+    from agents.vuln_agent import VulnAssessmentSuperAgent
+    from core.database import DatabaseManager
+    from core.native_bridge import fast_rust_expand_changed_dependents
+
+    with tempfile.TemporaryDirectory() as td:
+        repo = Path(td)
+        (repo / "tsconfig.json").write_text(
+            "// JSONC workspace config\n{\n"
+            '  "compilerOptions": {\n'
+            '    "baseUrl": ".",\n'
+            '    "paths": {\n'
+            '      "@shared/*": ["packages/shared/src/*",],\n'
+            "    },\n"
+            "  },\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        db_pkg = repo / "packages" / "db"
+        (db_pkg / "src").mkdir(parents=True)
+        (db_pkg / "package.json").write_text(
+            json.dumps({
+                "name": "@acme/db",
+                "exports": {".": {"import": "./dist/index.js"}},
+            }),
+            encoding="utf-8",
+        )
+        (db_pkg / "src" / "index.ts").write_text(
+            "export function runRawOrderQuery(pool: any, sqlText: string) {\n"
+            "  return pool.query(sqlText);\n"
+            "}\n"
+            "export function runSafeOrderQuery(pool: any, orderId: string) {\n"
+            '  return pool.query("SELECT * FROM orders WHERE id = $1", [orderId]);\n'
+            "}\n",
+            encoding="utf-8",
+        )
+        sh_dir = repo / "packages" / "shared" / "src"
+        sh_dir.mkdir(parents=True)
+        (sh_dir / "norm.ts").write_text(
+            "export function passthroughFilter(rawVal: string) {\n"
+            "  return rawVal;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        api_dir = repo / "apps" / "api" / "src"
+        api_dir.mkdir(parents=True)
+        (api_dir / "controller.ts").write_text(
+            'import { runRawOrderQuery, runSafeOrderQuery } from "@acme/db";\n'
+            'import { passthroughFilter } from "@shared/norm";\n'
+            "export function handleList(req: any, pool: any) {\n"
+            "  const f = passthroughFilter(req.query.filter);\n"
+            "  runSafeOrderQuery(pool, req.query.id);\n"
+            "  return runRawOrderQuery(pool, f);\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        dal_dir = repo / "libs" / "dal"
+        dal_dir.mkdir(parents=True)
+        (dal_dir / "go.mod").write_text("module corp.internal/dal\n\ngo 1.22\n", encoding="utf-8")
+        (dal_dir / "store.go").write_text(
+            "package dal\n"
+            'import "database/sql"\n'
+            "func RunRawLookup(db *sql.DB, clause string) {\n"
+            '\tdb.Query("SELECT id FROM accounts WHERE " + clause)\n'
+            "}\n",
+            encoding="utf-8",
+        )
+        web_dir = repo / "services" / "web"
+        web_dir.mkdir(parents=True)
+        (web_dir / "handler.go").write_text(
+            "package web\n"
+            'import (\n\t"corp.internal/dal"\n\t"database/sql"\n\t"net/http"\n)\n'
+            "func ServeAccounts(w http.ResponseWriter, r *http.Request, db *sql.DB) {\n"
+            '\tsortExpr := r.URL.Query().Get("sort")\n'
+            "\tdal.RunRawLookup(db, sortExpr)\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        graph_files = [
+            {"path": str(p.relative_to(repo)).replace("\\", "/"), "content": p.read_text(encoding="utf-8")}
+            for p in sorted(repo.rglob("*"))
+            if p.is_file()
+        ]
+        dep_closure = fast_rust_expand_changed_dependents(["packages/db/src/index.ts"], graph_files)
+        assert "apps/api/src/controller.ts" in (dep_closure.get("reverse_dependents") or []), dep_closure
+
+        db = DatabaseManager(":memory:")
+        pid = db.create_project("MonorepoV14", "repo-audit.local", "repo-audit.local", source_code_path=str(repo))
+        va = VulnAssessmentSuperAgent(db)
+        va._run_sast_scan(pid, str(repo), lambda _m: None)
+        sast_finds = db.get_project_bundle(pid)["findings"]
+        cwe89_assets = [f["asset"] for f in sast_finds if f["cwe"] == "CWE-89"]
+        assert any("packages/db/src/index.ts:2" in a or "apps/api/src/controller.ts" in a for a in cwe89_assets), sast_finds
+        assert any("libs/dal/store.go:4" in a or "services/web/handler.go" in a for a in cwe89_assets), sast_finds
+        assert not any("packages/db/src/index.ts:5" in a for a in cwe89_assets), cwe89_assets
+
+
+def test_v14_authenticated_ldap_directory_posture_and_studio_routing() -> None:
+    import socketserver
+    import threading
+    from core.compliance_exporter import build_sarif_report, map_finding_compliance_controls
+    from core.credentialed_auditor import run_credentialed_ssh_audit, run_ldap_directory_posture_audit
+    from core.database import DatabaseManager
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+    from core.scope_guard import ScopeGuard
+
+    def _ber_len(n: int) -> bytes:
+        if n < 0x80:
+            return bytes([n])
+        raw = n.to_bytes((n.bit_length() + 7) // 8, "big")
+        return bytes([0x80 | len(raw)]) + raw
+
+    def _ber_wrap(tag: int, body: bytes) -> bytes:
+        return bytes([tag]) + _ber_len(len(body)) + body
+
+    def _ber_attr(name: str, *vals: str) -> bytes:
+        s_body = b"".join(_ber_wrap(0x04, v.encode("utf-8")) for v in vals)
+        return _ber_wrap(0x30, _ber_wrap(0x04, name.encode("utf-8")) + _ber_wrap(0x31, s_body))
+
+    def _ber_entry(mid: int, dn: str, *attrs: bytes) -> bytes:
+        op = _ber_wrap(0x04, dn.encode("utf-8")) + _ber_wrap(0x30, b"".join(attrs))
+        return _ber_wrap(0x30, _ber_wrap(0x02, bytes([mid])) + _ber_wrap(0x64, op))
+
+    def _ber_res(mid: int, op_tag: int, rc: int = 0) -> bytes:
+        op = bytes([0x0A, 0x01, rc, 0x04, 0x00, 0x04, 0x00])
+        return _ber_wrap(0x30, _ber_wrap(0x02, bytes([mid])) + _ber_wrap(op_tag, op))
+
+    def _ber_tlv(buf: bytes, off: int = 0) -> tuple[int, bytes, int]:
+        tag = buf[off]
+        lb = buf[off + 1]
+        if lb < 0x80:
+            ln, pos = lb, off + 2
+        else:
+            nb = lb & 0x7F
+            ln = int.from_bytes(buf[off + 2 : off + 2 + nb], "big")
+            pos = off + 2 + nb
+        return tag, buf[pos : pos + ln], pos + ln
+
+    class _MockBerLdapHandler(socketserver.BaseRequestHandler):
+        def handle(self) -> None:
+            self.request.settimeout(2.0)
+            authed = False
+            while True:
+                try:
+                    hdr = self.request.recv(4096)
+                except Exception:
+                    return
+                if not hdr or hdr[0] != 0x30:
+                    return
+                _, seq_b, _ = _ber_tlv(hdr, 0)
+                _, id_b, op_off = _ber_tlv(seq_b, 0)
+                op_tag, op_b, _ = _ber_tlv(seq_b, op_off)
+                mid = id_b[-1]
+                if op_tag == 0x60:
+                    _, _, n1 = _ber_tlv(op_b, 0)
+                    _, dn_b, n2 = _ber_tlv(op_b, n1)
+                    _, pw_b, _ = _ber_tlv(op_b, n2)
+                    if dn_b == b"CN=auditor,DC=corp,DC=example" and pw_b == b"ReadOnly!2026":
+                        authed = True
+                        self.request.sendall(_ber_res(mid, 0x61, 0))
+                    else:
+                        self.request.sendall(_ber_res(mid, 0x61, 49))
+                        return
+                elif op_tag == 0x63 and authed:
+                    _, base_b, s_off = _ber_tlv(op_b, 0)
+                    _, sc_b, _ = _ber_tlv(op_b, s_off)
+                    base_s, scope_i = base_b.decode("utf-8", "ignore"), sc_b[0]
+                    if base_s == "":
+                        self.request.sendall(_ber_entry(
+                            mid, "",
+                            _ber_attr("defaultNamingContext", "DC=corp,DC=example"),
+                            _ber_attr("configurationNamingContext", "CN=Configuration,DC=corp,DC=example"),
+                        ))
+                    elif base_s == "DC=corp,DC=example" and scope_i == 0:
+                        self.request.sendall(_ber_entry(
+                            mid, base_s, _ber_attr("minPwdLength", "6"), _ber_attr("lockoutThreshold", "0"),
+                        ))
+                    elif base_s == "DC=corp,DC=example" and scope_i == 2:
+                        self.request.sendall(_ber_entry(
+                            mid, "CN=svc-kerb,DC=corp,DC=example",
+                            _ber_attr("sAMAccountName", "svc-kerb"), _ber_attr("userAccountControl", "4195840"),
+                        ))
+                        self.request.sendall(_ber_entry(
+                            mid, "CN=disabled-u,DC=corp,DC=example",
+                            _ber_attr("sAMAccountName", "disabled-u"), _ber_attr("userAccountControl", "4194306"),
+                        ))
+                        self.request.sendall(_ber_entry(
+                            mid, "CN=app-deleg,DC=corp,DC=example",
+                            _ber_attr("sAMAccountName", "app-deleg"), _ber_attr("userAccountControl", "524800"),
+                        ))
+                    elif base_s.startswith("CN=Certificate Templates,"):
+                        self.request.sendall(_ber_entry(
+                            mid, "CN=FlexWeb," + base_s,
+                            _ber_attr("cn", "FlexWeb"),
+                            _ber_attr("msPKI-Certificate-Name-Flag", "1"),
+                            _ber_attr("msPKI-Enrollment-Flag", "0"),
+                            _ber_attr("pKIExtendedKeyUsage", "1.3.6.1.5.5.7.3.2"),
+                        ))
+                    self.request.sendall(_ber_res(mid, 0x65, 0))
+
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _MockBerLdapHandler)
+    srv.daemon_threads = True
+    pt_l = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        assert ScopeGuard.classify_studio_target_and_lsc("ldaps://dc01.corp.example:636", "") == (
+            "dc01.corp.example", "ldaps://dc01.corp.example:636"
+        )
+        db = DatabaseManager(":memory:")
+        pid = db.create_project("LdapV14", "127.0.0.1", "127.0.0.1")
+        uri_l = f"ldap://127.0.0.1:{pt_l}"
+        cnt = run_ldap_directory_posture_audit(
+            db, pid, uri_l, bind_dn="CN=auditor,DC=corp,DC=example", bind_password="ReadOnly!2026"
+        )
+        assert cnt == 4, cnt
+        assert run_credentialed_ssh_audit(db, pid, uri_l, lambda _m: None, proxy_url="socks5h://127.0.0.1:1") == 0
+        bnd = db.get_project_bundle(pid)
+        cwes = {f["cwe"] for f in bnd["findings"]}
+        assert cwes == {"CWE-521", "CWE-287", "CWE-269", "CWE-295"}, cwes
+        assert all("disabled-u" not in f["evidence"] for f in bnd["findings"]), bnd["findings"]
+        f_521 = next(f for f in bnd["findings"] if f["cwe"] == "CWE-521")
+        assert "ldapsearch" in build_safe_reproducer(f_521)
+        assert "MinPasswordLength" in build_fix_patch_snippet(f_521)
+        assert "PR.AA-01" in map_finding_compliance_controls(f_521)["nist_csf_2"]
+        sarif_doc = build_sarif_report(bnd)
+        uris = [r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in sarif_doc["runs"][0]["results"]]
+        assert all(u.startswith("ldap://127.0.0.1:") for u in uris), uris
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_v14_oci_referrers_cosign_zstd_and_spdx_23_sbom_export() -> None:
+    import hashlib
+    import http.server
+    import json
+    import socketserver
+    import struct
+    import threading
+    from agents import cli_orchestrator
+    from core.credentialed_auditor import run_oci_registry_lsc_audit
+    from core.database import DatabaseManager
+    from core.native_bridge import fast_go_inspect_oci_registry
+
+    tar_raw = _make_tar_bytes_py(
+        {
+            "etc/os-release": b'ID=alpine\nVERSION_ID=3.19.1\nPRETTY_NAME="Alpine Linux v3.19"\n',
+            "lib/apk/db/installed": b"P:musl\nV:1.2.4_git20230717-r4\n\n",
+            "usr/local/lib/python3.11/site-packages/pyyaml-5.3.1.dist-info/METADATA": (
+                b"Metadata-Version: 2.1\nName: PyYAML\nVersion: 5.3.1\n\n"
+            ),
+        },
+        compress_gz=False,
+    )
+    rle_z = 512 if tar_raw.endswith(b"\x00" * 512) else 0
+    raw_len = len(tar_raw) - rle_z
+    bh1 = (raw_len << 3) | (0 << 1) | (0 if rle_z else 1)
+    zst_layer = bytearray(b"\x28\xb5\x2f\xfd\xa0" + struct.pack("<I", len(tar_raw)))
+    zst_layer.extend(bytes([bh1 & 0xFF, (bh1 >> 8) & 0xFF, (bh1 >> 16) & 0xFF]))
+    zst_layer.extend(tar_raw[:raw_len])
+    if rle_z:
+        bh2 = (rle_z << 3) | (1 << 1) | 1
+        zst_layer.extend(bytes([bh2 & 0xFF, (bh2 >> 8) & 0xFF, (bh2 >> 16) & 0xFF, 0x00]))
+    zst_bytes = bytes(zst_layer)
+    zst_dig = "sha256:" + hashlib.sha256(zst_bytes).hexdigest()
+
+    cfg_bytes = b'{"config":{"User":"10001:10001","Env":["APP_ENV=prod"]}}'
+    cfg_dig = "sha256:" + hashlib.sha256(cfg_bytes).hexdigest()
+    manifest_bytes = json.dumps({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": cfg_dig, "size": len(cfg_bytes)},
+        "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar+zstd", "digest": zst_dig, "size": len(zst_bytes)}],
+    }).encode("utf-8")
+    manifest_dig = "sha256:" + hashlib.sha256(manifest_bytes).hexdigest()
+    cosign_tag = f"sha256-{manifest_dig[7:]}.sig"
+    referrers_bytes = json.dumps({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "manifests": [{
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "artifactType": "application/vnd.in-toto+json",
+            "digest": "sha256:" + ("c" * 64),
+            "size": 256,
+            "annotations": {"predicateType": "https://slsa.dev/provenance/v1"},
+        }],
+    }).encode("utf-8")
+
+    class _OciV14Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+        def do_GET(self) -> None:
+            routes = {
+                "/v2/sec/billing/manifests/v14.0": ("application/vnd.oci.image.manifest.v1+json", manifest_bytes),
+                f"/v2/sec/billing/referrers/{manifest_dig}": ("application/vnd.oci.image.index.v1+json", referrers_bytes),
+                f"/v2/sec/billing/manifests/{cosign_tag}": ("application/vnd.oci.image.manifest.v1+json", b'{"schemaVersion":2}'),
+                f"/v2/sec/billing/blobs/{cfg_dig}": ("application/json", cfg_bytes),
+                f"/v2/sec/billing/blobs/{zst_dig}": ("application/octet-stream", zst_bytes),
+            }
+            hit = routes.get(self.path)
+            if not hit:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", hit[0])
+            self.send_header("Content-Length", str(len(hit[1])))
+            self.end_headers()
+            self.wfile.write(hit[1])
+
+    srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), _OciV14Handler)
+    srv.daemon_threads = True
+    pt_o = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        img_ref = f"oci-registry://http://127.0.0.1:{pt_o}/sec/billing:v14.0"
+        rep_o = fast_go_inspect_oci_registry(img_ref)
+        assert rep_o.get("ok") is True and rep_o.get("zstd_layer_count") == 1, rep_o
+        assert rep_o.get("signature_present") is True and rep_o.get("provenance_present") is True, rep_o
+
+        with tempfile.TemporaryDirectory() as td:
+            db = DatabaseManager(":memory:")
+            pid = db.create_project("SpdxOciV14", "billing.corp.example", "billing.corp.example\n127.0.0.1")
+            db.upsert_http_service(pid, "https://billing.corp.example", 200, "Billing", "nginx/1.24.0", ["nginx/1.24.0"])
+            written = run_oci_registry_lsc_audit(db, pid, img_ref, log_fn=lambda _m: None)
+            assert written >= 1, written
+            logs = [t["summary"] for t in db.get_project_bundle(pid)["task_logs"] if t["tool"] == "oci_registry_lsc"]
+            assert logs and "Sig: Yes | Provenance: Yes" in logs[0], logs
+
+            art = cli_orchestrator.export_project_artifacts(db, pid, reports_dir=td)
+            spdx_p = Path(art["spdx_sbom_json"])
+            cdx_p = Path(art["cyclonedx_sbom_json"])
+            assert spdx_p.is_file() and cdx_p.is_file(), art
+            spdx_doc = json.loads(spdx_p.read_text(encoding="utf-8"))
+            cdx_doc = json.loads(cdx_p.read_text(encoding="utf-8"))
+            assert spdx_doc["spdxVersion"] == "SPDX-2.3" and spdx_doc["SPDXID"] == "SPDXRef-DOCUMENT", spdx_doc
+            assert len(spdx_doc["packages"]) == 1 + len(cdx_doc["components"]), (len(spdx_doc["packages"]), len(cdx_doc["components"]))
+            ext_locators = [
+                er["referenceLocator"]
+                for pkg in spdx_doc["packages"]
+                for er in (pkg.get("externalRefs") or [])
+            ]
+            assert any("pkg:pypi/pyyaml@5.3.1" in loc.lower() for loc in ext_locators), ext_locators
+            dep_rels = [r for r in spdx_doc["relationships"] if r["relationshipType"] == "DEPENDS_ON"]
+            assert len(dep_rels) == len(cdx_doc["components"]), dep_rels
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+
+
 
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
@@ -8198,4 +8766,8 @@ if __name__ == "__main__":
     test_v13_oci_deep_multi_ecosystem_jar_elf_rpm_and_gemspec_in_memory()
     test_v13_ts_path_aliases_and_barrel_reexports_sast_and_diff_graph()
     test_v13_sarif_partial_fingerprints_oci_uri_and_gtk_studio_parity()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_62_OF_62")
+    test_v13_1_live_telemetry_precision_and_zero_split_brain_dns_html()
+    test_v14_monorepo_workspace_exports_tsconfig_and_gomod_sast_graph()
+    test_v14_authenticated_ldap_directory_posture_and_studio_routing()
+    test_v14_oci_referrers_cosign_zstd_and_spdx_23_sbom_export()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_66_OF_66")

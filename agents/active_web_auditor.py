@@ -16,10 +16,12 @@ import threading
 import urllib.parse
 from typing import Any
 
-import dns.resolver
-from bs4 import BeautifulSoup
 from core.http_engine import RateLimitedHttpEngine, fetch_cached_text, is_unsafe_redirect_target
-from core.native_bridge import is_native_eligible_session
+from core.native_bridge import (
+    fast_go_query_dns_batch,
+    fast_rust_extract_html_surface,
+    is_native_eligible_session,
+)
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
@@ -308,11 +310,13 @@ def fingerprint_favicon_hash_and_tech(db, session, project_id: int, base_url: st
         if r_home.status_code == 200:
             _merge_offline_tech_fingerprints(db, project_id, base_url, html_body=r_home.text[:80000])
         if r_home.status_code == 200 and "<link" in r_home.text.lower():
-            soup = BeautifulSoup(r_home.text, "html.parser")
-            for link in soup.find_all("link", href=True):
-                rel_tokens = [str(rt).strip().lower() for rt in (link.get("rel") or [])]
-                href_raw = str(link["href"] or "").strip()
-                if ("icon" in rel_tokens or "shortcut" in rel_tokens) and "mask-icon" not in rel_tokens:
+            surf_home = fast_rust_extract_html_surface(r_home.text[:80000])
+            for link in surf_home.get("anchors") or []:
+                if not isinstance(link, dict) or str(link.get("tag") or "") != "link":
+                    continue
+                rel_tokens = [rt.strip().lower() for rt in str(link.get("rel") or "").split() if rt.strip()]
+                href_raw = str(link.get("href") or "").strip()
+                if href_raw and ("icon" in rel_tokens or "shortcut" in rel_tokens) and "mask-icon" not in rel_tokens:
                     if href_raw.lower().split("?", 1)[0].endswith(".svg"):
                         continue
                     full_ico = urllib.parse.urljoin(base_url, href_raw)
@@ -1501,15 +1505,17 @@ def hunt_broken_external_links_and_script_hijack(db, session, project_id: int, b
         r = session.get(base_url, timeout=6, verify=False)
         if r.status_code != 200:
             return 0
-        soup = BeautifulSoup(r.text, "html.parser")
+        surf_ext = fast_rust_extract_html_surface(r.text[:80000])
         base_host = (urllib.parse.urlparse(base_url).hostname or "").lower()
 
-        for sc in soup.find_all("script", src=True):
-            full_s = urllib.parse.urljoin(base_url, sc["src"])
+        for sc in surf_ext.get("scripts") or []:
+            if not isinstance(sc, dict) or not str(sc.get("src") or "").strip():
+                continue
+            full_s = urllib.parse.urljoin(base_url, str(sc["src"]).strip())
             shost = (urllib.parse.urlparse(full_s).hostname or "").lower()
             if shost and shost != base_host and "." in shost:
                 ext_script_hosts[shost] = full_s
-                if not sc.get("integrity") and not any( shost == dh or shost.endswith("." + dh) for dh in dynamic_analytics_hosts):
+                if not str(sc.get("integrity") or "").strip() and not any(shost == dh or shost.endswith("." + dh) for dh in dynamic_analytics_hosts):
                     if full_s not in missing_sri_urls:
                         missing_sri_urls.append(full_s)
 
@@ -1532,8 +1538,10 @@ def hunt_broken_external_links_and_script_hijack(db, session, project_id: int, b
                     confidence="High (QoD: 90%)",
                 )
 
-        for a in soup.find_all("a", href=True):
-            href = a["href"].strip()
+        for a in surf_ext.get("anchors") or []:
+            if not isinstance(a, dict) or str(a.get("tag") or "") != "a":
+                continue
+            href = str(a.get("href") or "").strip()
             m_gh = re.match(r"https?://(?:www\.)?github\.com/([a-zA-Z0-9\-_]+)(?:/([a-zA-Z0-9\-_\.]+))?", href)
             if m_gh and m_gh.group(1).lower() not in ("features", "pricing", "login", "join", "about", "security", "orgs"):
                 gh_links.add(f"https://github.com/{m_gh.group(1)}")
@@ -1544,16 +1552,21 @@ def hunt_broken_external_links_and_script_hijack(db, session, project_id: int, b
         return 0
 
     issues = 0
-    has_proxy = bool(getattr(session, "proxies", None))
-    if not has_proxy:
-        resolver = dns.resolver.Resolver()
-        resolver.lifetime = 3.0
-
-        # 1. Check external <script src> domains for NXDOMAIN
-        for shost, s_url in list(ext_script_hosts.items())[:15]:
-            try:
-                resolver.resolve(shost, "A")
-            except dns.resolver.NXDOMAIN:
+    px_dict = getattr(session, "proxies", None)
+    px_url_s = str(px_dict.get("https") or px_dict.get("http") or "").strip() if isinstance(px_dict, dict) else ""
+    if not px_url_s and ext_script_hosts:
+        cand_sh = list(ext_script_hosts.items())[:15]
+        dns_rep = fast_go_query_dns_batch(
+            [{"target": sh, "qtype": "A"} for sh, _ in cand_sh],
+            timeout_ms=2200,
+        )
+        nx_hosts = {
+            str(it.get("target") or "").lower()
+            for it in (dns_rep.get("results") or [])
+            if isinstance(it, dict) and bool(it.get("nxdomain"))
+        }
+        for shost, s_url in cand_sh:
+            if shost.lower() in nx_hosts:
                 issues += 1
                 db.upsert_finding(
                     project_id, "SPECTRE-Web (Script-Hijack)",
@@ -1566,8 +1579,6 @@ def hunt_broken_external_links_and_script_hijack(db, session, project_id: int, b
                     "Eskirgan tashqi <script> teglarini darhol olib tashlang va Subresource Integrity (SRI) xeshlaridan foydalaning.",
                 )
                 log_fn(f"  [SECOND-ORDER-TAKEOVER] <script src='{s_url}'> domeni NXDOMAIN qaytaruvda ({shost})!")
-            except Exception:
-                pass
 
     with _get_unauth_session(session) as ext_sess:
         # 2. Check GitHub org/user links for 404

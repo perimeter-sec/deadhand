@@ -4028,6 +4028,7 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
         return "[]".to_string();
     }
 
+    apply_workspace_manifest_module_keys(items, &mut files);
     propagate_barrel_reexports(&mut files);
 
     let mut fns_by_name: HashMap<String, Vec<usize>> = HashMap::new();
@@ -4457,6 +4458,338 @@ fn serialize_json_str_array(out: &mut String, vals: &[String]) {
     out.push(']');
 }
 
+fn join_rel_dir_path(base_dir: &str, sub_raw: &str) -> String {
+    let sub = sub_raw.trim().trim_matches(|c| matches!(c, '\'' | '"' | '`'));
+    if sub.is_empty() || sub == "." {
+        return normalize_rel_path(base_dir);
+    }
+    if base_dir.is_empty() {
+        normalize_rel_path(sub)
+    } else {
+        normalize_rel_path(&format!("{base_dir}/{sub}"))
+    }
+}
+
+fn strip_manifest_code_ext(path_s: &str) -> String {
+    let mut s = path_s.trim();
+    for ext in [".d.ts", ".d.mts", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".py", ".php"] {
+        if let Some(rest) = s.strip_suffix(ext) {
+            s = rest;
+            break;
+        }
+    }
+    s.to_string()
+}
+
+fn expand_dist_to_src_twins(norm_stem: &str) -> Vec<String> {
+    let mut out = vec![norm_stem.to_string()];
+    for build_dir in ["dist", "build", "lib", "out", "esm", "cjs"] {
+        let mid = format!("/{build_dir}/");
+        if let Some((lhs, rhs)) = norm_stem.split_once(&mid) {
+            out.push(format!("{lhs}/src/{rhs}"));
+            out.push(format!("{lhs}/{rhs}"));
+        } else {
+            let pfx = format!("{build_dir}/");
+            if let Some(rhs) = norm_stem.strip_prefix(&pfx) {
+                out.push(format!("src/{rhs}"));
+                out.push(rhs.to_string());
+            }
+        }
+    }
+    out
+}
+
+fn extract_pkg_export_target(val: &JsonVal) -> Option<&str> {
+    if let Some(s) = val.as_str() {
+        return Some(s);
+    }
+    for cond_key in ["source", "import", "default", "module", "require", "types"] {
+        if let Some(sub) = val.get(cond_key) {
+            if let Some(s) = extract_pkg_export_target(sub) {
+                return Some(s);
+            }
+        }
+    }
+    None
+}
+
+fn insert_workspace_key(fu: &mut FileUnit, raw_key: &str) {
+    let k = raw_key.trim().trim_end_matches('/');
+    if k.is_empty() {
+        return;
+    }
+    fu.module_keys.insert(k.to_string());
+    fu.module_keys.insert(k.replace('/', "."));
+}
+
+fn apply_workspace_manifest_module_keys(items: &[JsonVal], files: &mut [FileUnit]) {
+    if files.is_empty() {
+        return;
+    }
+    let mut exact_aliases: Vec<(String, String)> = Vec::new();
+    let mut prefix_aliases: Vec<(String, String, bool)> = Vec::new();
+
+    for item in items {
+        let Some(raw_p) = item.get("path").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(raw_c) = item.get("content").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if raw_c.is_empty() {
+            continue;
+        }
+        let norm_p = normalize_rel_path(raw_p);
+        if norm_p.contains("/node_modules/") || norm_p.starts_with("node_modules/") {
+            continue;
+        }
+        let (dir_p, fname) = match norm_p.rsplit_once('/') {
+            Some((d, f)) => (d, f),
+            None => ("", norm_p.as_str()),
+        };
+        let fname_low = fname.to_ascii_lowercase();
+
+        if fname_low == "package.json" {
+            let Some((doc, _)) = parse_j_val(raw_c.as_bytes(), 0, 0) else {
+                continue;
+            };
+            let pkg_name = doc.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if pkg_name.is_empty() {
+                continue;
+            }
+            for def_entry in ["src/index", "index", "src/main", "lib/index"] {
+                let stem = join_rel_dir_path(dir_p, def_entry);
+                if !stem.is_empty() {
+                    exact_aliases.push((pkg_name.to_string(), stem));
+                }
+            }
+            for fld in ["source", "module", "main", "types"] {
+                if let Some(ep) = doc.get(fld).and_then(|v| v.as_str()) {
+                    let joined = strip_manifest_code_ext(&join_rel_dir_path(dir_p, ep));
+                    for twin in expand_dist_to_src_twins(&joined) {
+                        if !twin.is_empty() {
+                            exact_aliases.push((pkg_name.to_string(), twin));
+                        }
+                    }
+                }
+            }
+            if let Some(exp_val) = doc.get("exports") {
+                if let Some(s) = exp_val.as_str() {
+                    let joined = strip_manifest_code_ext(&join_rel_dir_path(dir_p, s));
+                    for twin in expand_dist_to_src_twins(&joined) {
+                        if !twin.is_empty() {
+                            exact_aliases.push((pkg_name.to_string(), twin));
+                        }
+                    }
+                } else if let JsonVal::Obj(entries) = exp_val {
+                    for (ek, ev) in entries {
+                        let Some(target_s) = extract_pkg_export_target(ev) else {
+                            continue;
+                        };
+                        let alias_k = if ek == "." {
+                            pkg_name.to_string()
+                        } else if let Some(sub) = ek.strip_prefix("./") {
+                            format!("{pkg_name}/{sub}")
+                        } else {
+                            continue;
+                        };
+                        if alias_k.contains('*') && target_s.contains('*') {
+                            let a_pfx = alias_k.split('*').next().unwrap_or("").to_string();
+                            let t_pfx_raw = target_s.split('*').next().unwrap_or("");
+                            let joined_pfx = join_rel_dir_path(dir_p, t_pfx_raw);
+                            for twin in expand_dist_to_src_twins(&joined_pfx) {
+                                let clean_t = twin.trim_end_matches('/');
+                                if !a_pfx.is_empty() && !clean_t.is_empty() {
+                                    prefix_aliases.push((a_pfx.clone(), format!("{clean_t}/"), false));
+                                }
+                            }
+                        } else {
+                            let joined = strip_manifest_code_ext(&join_rel_dir_path(dir_p, target_s));
+                            for twin in expand_dist_to_src_twins(&joined) {
+                                if !twin.is_empty() {
+                                    exact_aliases.push((alias_k.clone(), twin));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let src_dir = join_rel_dir_path(dir_p, "src");
+            if !src_dir.is_empty() {
+                prefix_aliases.push((format!("{pkg_name}/"), format!("{src_dir}/"), false));
+            }
+            if !dir_p.is_empty() {
+                prefix_aliases.push((format!("{pkg_name}/"), format!("{dir_p}/"), false));
+            }
+        } else if (fname_low.starts_with("tsconfig") || fname_low.starts_with("jsconfig"))
+            && fname_low.ends_with(".json")
+        {
+            let stripped = strip_comments_for_lang(raw_c.as_bytes(), SourceLang::JsTs);
+            let Some((doc, _)) = parse_j_val(&stripped, 0, 0) else {
+                continue;
+            };
+            let Some(co) = doc.get("compilerOptions") else {
+                continue;
+            };
+            let base_url = co.get("baseUrl").and_then(|v| v.as_str()).unwrap_or(".");
+            let eff_base = join_rel_dir_path(dir_p, base_url);
+            if let Some(JsonVal::Obj(paths_obj)) = co.get("paths") {
+                for (pat, arr_val) in paths_obj {
+                    let Some(t_arr) = arr_val.as_arr() else {
+                        continue;
+                    };
+                    let clean_pat = pat.trim().trim_start_matches('/');
+                    for tv in t_arr {
+                        let Some(ts) = tv.as_str() else {
+                            continue;
+                        };
+                        if let (Some(a_stem), Some(t_stem)) = (clean_pat.strip_suffix("/*"), ts.trim().strip_suffix("/*")) {
+                            let target_dir = join_rel_dir_path(&eff_base, t_stem);
+                            if !a_stem.is_empty() {
+                                let t_pfx = if target_dir.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("{target_dir}/")
+                                };
+                                prefix_aliases.push((format!("{a_stem}/"), t_pfx, false));
+                            }
+                        } else {
+                            let target_stem = strip_manifest_code_ext(&join_rel_dir_path(&eff_base, ts));
+                            if !clean_pat.is_empty() && !target_stem.is_empty() {
+                                exact_aliases.push((clean_pat.to_string(), target_stem));
+                            }
+                        }
+                    }
+                }
+            }
+        } else if fname_low == "go.mod" {
+            for line in raw_c.lines() {
+                let tr = line.trim();
+                if let Some(rest) = tr.strip_prefix("module ") {
+                    let mod_path = rest.split_whitespace().next().unwrap_or("").trim().trim_matches('"');
+                    if !mod_path.is_empty() {
+                        exact_aliases.push((mod_path.to_string(), dir_p.to_string()));
+                        let d_pfx = if dir_p.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{dir_p}/")
+                        };
+                        prefix_aliases.push((format!("{mod_path}/"), d_pfx, true));
+                    }
+                    break;
+                }
+            }
+        } else if fname_low == "composer.json" {
+            let Some((doc, _)) = parse_j_val(raw_c.as_bytes(), 0, 0) else {
+                continue;
+            };
+            if let Some(JsonVal::Obj(psr4)) = doc.get("autoload").and_then(|a| a.get("psr-4")) {
+                for (ns_raw, p_val) in psr4 {
+                    let ns_clean = ns_raw.replace('\\', ".").trim_matches('.').to_string();
+                    if ns_clean.is_empty() {
+                        continue;
+                    }
+                    let mut dirs: Vec<&str> = Vec::new();
+                    if let Some(s) = p_val.as_str() {
+                        dirs.push(s);
+                    } else if let Some(arr) = p_val.as_arr() {
+                        for it in arr {
+                            if let Some(s) = it.as_str() {
+                                dirs.push(s);
+                            }
+                        }
+                    }
+                    for d_s in dirs {
+                        let t_dir = join_rel_dir_path(dir_p, d_s);
+                        let t_pfx = if t_dir.is_empty() {
+                            String::new()
+                        } else {
+                            format!("{t_dir}/")
+                        };
+                        prefix_aliases.push((format!("{ns_clean}."), t_pfx, false));
+                    }
+                }
+            }
+        }
+    }
+
+    if exact_aliases.is_empty() && prefix_aliases.is_empty() {
+        return;
+    }
+
+    for fu in files.iter_mut() {
+        let stem_owned = match fu.rel_path.rfind('.') {
+            Some(dot) => sub_to(&fu.rel_path, dot).to_string(),
+            None => fu.rel_path.clone(),
+        };
+        let stem = stem_owned.as_str();
+        let dir_owned = fu.dir_path.clone();
+        let no_idx_opt = if fu.lang == InterprocLang::Python {
+            stem.strip_suffix("/__init__")
+        } else if fu.lang == InterprocLang::JsTs {
+            stem.strip_suffix("/index")
+        } else {
+            None
+        };
+
+        for (alias_k, target_stem) in &exact_aliases {
+            if fu.lang == InterprocLang::Go {
+                if dir_owned == *target_stem {
+                    insert_workspace_key(fu, alias_k);
+                }
+            } else if stem == target_stem.as_str() || no_idx_opt == Some(target_stem.as_str()) {
+                insert_workspace_key(fu, alias_k);
+            }
+        }
+
+        for (alias_pfx, target_pfx, go_dir_mode) in &prefix_aliases {
+            if *go_dir_mode {
+                if fu.lang != InterprocLang::Go {
+                    continue;
+                }
+                let matched_rest = if target_pfx.is_empty() {
+                    Some(dir_owned.as_str())
+                } else {
+                    dir_owned.strip_prefix(target_pfx.as_str())
+                };
+                if let Some(rest) = matched_rest {
+                    if !rest.is_empty() {
+                        insert_workspace_key(fu, &format!("{alias_pfx}{rest}"));
+                    }
+                }
+                continue;
+            }
+            let matched_rest = if target_pfx.is_empty() {
+                Some(stem)
+            } else {
+                stem.strip_prefix(target_pfx.as_str())
+            };
+            if let Some(rest) = matched_rest {
+                if !rest.is_empty() {
+                    let sep_norm = if alias_pfx.ends_with('.') {
+                        rest.replace('/', ".")
+                    } else {
+                        rest.to_string()
+                    };
+                    insert_workspace_key(fu, &format!("{alias_pfx}{sep_norm}"));
+                    if let Some(rest_no_idx) = rest.strip_suffix("/index").or_else(|| rest.strip_suffix("/__init__")) {
+                        if !rest_no_idx.is_empty() {
+                            let idx_norm = if alias_pfx.ends_with('.') {
+                                rest_no_idx.replace('/', ".")
+                            } else {
+                                rest_no_idx.to_string()
+                            };
+                            insert_workspace_key(fu, &format!("{alias_pfx}{idx_norm}"));
+                        } else {
+                            insert_workspace_key(fu, alias_pfx.trim_end_matches(|c| c == '/' || c == '.'));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn propagate_barrel_reexports(files: &mut [FileUnit]) {
     let n = files.len();
     if n < 2 {
@@ -4579,9 +4912,6 @@ pub fn expand_changed_dependents_json(raw_json: &str) -> String {
             parse_imports_and_headers(&clean_src, &norm_p, lang);
         let mod_keys = build_file_module_keys(&norm_p, lang, &pkg_or_ns, &classes);
         let file_idx = files.len();
-        for mk in &mod_keys {
-            mod_key_to_files.entry(mk.clone()).or_default().push(file_idx);
-        }
         let dir_path = norm_p
             .rsplit_once('/')
             .map(|(d, _)| d.to_string())
@@ -4604,6 +4934,14 @@ pub fn expand_changed_dependents_json(raw_json: &str) -> String {
     let n = files.len();
     if n == 0 {
         return empty_resp.to_string();
+    }
+
+    apply_workspace_manifest_module_keys(items, &mut files);
+    propagate_barrel_reexports(&mut files);
+    for fu in &files {
+        for mk in &fu.module_keys {
+            mod_key_to_files.entry(mk.clone()).or_default().push(fu.file_idx);
+        }
     }
 
     let mut fwd_edges: Vec<Vec<usize>> = vec![Vec::new(); n];

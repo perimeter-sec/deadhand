@@ -497,6 +497,12 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                 "apache2 ubuntu default page",
                 "apache2 debian default page",
                 "test page for the http server",
+                " is ready. the content is to be added",
+                "web server's default page",
+                "domain default page",
+                "default web site page",
+                "cgi-sys/defaultwebpage.cgi",
+                "site successfully created",
             ]
             .iter()
             .any(|w| t_low.contains(w));

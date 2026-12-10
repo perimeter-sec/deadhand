@@ -4,12 +4,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -792,6 +794,628 @@ func probeNtlmHttpChallengeGo(scheme string, host string, disp string, port int,
 		return nil
 	}
 	return parseNtlmType2ChallengeGo(hdr.Values("WWW-Authenticate"))
+}
+
+type LdapPostureAuditReqGo struct {
+	Target       string `json:"target"`
+	Host         string `json:"host,omitempty"`
+	Port         int    `json:"port,omitempty"`
+	UseTLS       bool   `json:"use_tls"`
+	VerifyTLS    bool   `json:"verify_tls"`
+	SNI          string `json:"sni,omitempty"`
+	BindDN       string `json:"bind_dn,omitempty"`
+	BindPassword string `json:"bind_password,omitempty"`
+	BaseDN       string `json:"base_dn,omitempty"`
+	ProxyURL     string `json:"proxy_url,omitempty"`
+	TimeoutMs    int    `json:"timeout_ms,omitempty"`
+}
+
+type LdapPostureFindingGo struct {
+	Agent       string  `json:"agent"`
+	Title       string  `json:"title"`
+	Category    string  `json:"category"`
+	Severity    string  `json:"severity"`
+	CVSS        float64 `json:"cvss"`
+	Vector      string  `json:"vector"`
+	CWE         string  `json:"cwe"`
+	OWASP       string  `json:"owasp"`
+	Asset       string  `json:"asset"`
+	Evidence    string  `json:"evidence"`
+	Description string  `json:"description"`
+	Remediation string  `json:"remediation"`
+	QoD         int     `json:"qod"`
+}
+
+type LdapPostureAuditReportGo struct {
+	ABI              int                    `json:"abi"`
+	OK               bool                   `json:"ok"`
+	AssetURI         string                 `json:"asset_uri"`
+	Host             string                 `json:"host"`
+	Port             int                    `json:"port"`
+	UseTLS           bool                   `json:"use_tls"`
+	BindSucceeded    bool                   `json:"bind_succeeded"`
+	BaseDN           string                 `json:"base_dn,omitempty"`
+	ConfigDN         string                 `json:"config_dn,omitempty"`
+	DnsHostName      string                 `json:"dns_host_name,omitempty"`
+	EntriesInspected int                    `json:"entries_inspected"`
+	Error            string                 `json:"error,omitempty"`
+	Findings         []LdapPostureFindingGo `json:"findings,omitempty"`
+}
+
+type ldapBerEntryGo struct {
+	DN    string
+	Attrs map[string][]string
+}
+
+func berEncodeLenGo(n int) []byte {
+	if n < 0x80 {
+		return []byte{byte(n)}
+	}
+	if n <= 0xFF {
+		return []byte{0x81, byte(n)}
+	}
+	if n <= 0xFFFF {
+		return []byte{0x82, byte(n >> 8), byte(n)}
+	}
+	return []byte{0x83, byte(n >> 16), byte(n >> 8), byte(n)}
+}
+
+func berWrapGo(tag byte, body []byte) []byte {
+	hdr := append([]byte{tag}, berEncodeLenGo(len(body))...)
+	return append(hdr, body...)
+}
+
+func berEncodeIntGo(val int) []byte {
+	if val >= 0 && val <= 0x7F {
+		return []byte{0x02, 0x01, byte(val)}
+	}
+	if val >= 0x80 && val <= 0x7FFF {
+		return []byte{0x02, 0x02, byte(val >> 8), byte(val)}
+	}
+	return []byte{0x02, 0x04, byte(val >> 24), byte(val >> 16), byte(val >> 8), byte(val)}
+}
+
+func berDecodeTlvGo(buf []byte, off int) (byte, []byte, int, bool) {
+	if off < 0 || off+2 > len(buf) {
+		return 0, nil, len(buf), false
+	}
+	tag := buf[off]
+	b1 := buf[off+1]
+	pos := off + 2
+	var length int
+	if (b1 & 0x80) == 0 {
+		length = int(b1)
+	} else {
+		numBytes := int(b1 & 0x7F)
+		if numBytes == 0 || numBytes > 3 || pos+numBytes > len(buf) {
+			return 0, nil, len(buf), false
+		}
+		for i := 0; i < numBytes; i++ {
+			length = (length << 8) | int(buf[pos+i])
+		}
+		pos += numBytes
+	}
+	if length < 0 || pos+length > len(buf) {
+		return 0, nil, len(buf), false
+	}
+	return tag, buf[pos : pos+length], pos + length, true
+}
+
+func readBerLdapMessageGo(conn net.Conn, dur time.Duration) ([]byte, error) {
+	_ = conn.SetDeadline(time.Now().Add(dur))
+	var hdr [2]byte
+	if _, err := readFullExactGo(conn, hdr[:]); err != nil {
+		return nil, err
+	}
+	if hdr[0] != 0x30 {
+		return nil, errors.New("invalid_ldap_ber_sequence")
+	}
+	raw := []byte{hdr[0], hdr[1]}
+	var bodyLen int
+	if (hdr[1] & 0x80) == 0 {
+		bodyLen = int(hdr[1])
+	} else {
+		nb := int(hdr[1] & 0x7F)
+		if nb == 0 || nb > 3 {
+			return nil, errors.New("unsupported_ldap_ber_length")
+		}
+		lenBytes := make([]byte, nb)
+		if _, err := readFullExactGo(conn, lenBytes); err != nil {
+			return nil, err
+		}
+		raw = append(raw, lenBytes...)
+		for _, b := range lenBytes {
+			bodyLen = (bodyLen << 8) | int(b)
+		}
+	}
+	if bodyLen < 0 || bodyLen > 262144 {
+		return nil, errors.New("ldap_frame_size_exceeded")
+	}
+	body := make([]byte, bodyLen)
+	if bodyLen > 0 {
+		if _, err := readFullExactGo(conn, body); err != nil {
+			return nil, err
+		}
+	}
+	return append(raw, body...), nil
+}
+
+func readFullExactGo(r net.Conn, dst []byte) (int, error) {
+	total := 0
+	for total < len(dst) {
+		n, err := r.Read(dst[total:])
+		if n > 0 {
+			total += n
+		}
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+func buildBerSimpleBindReqGo(msgID int, bindDN string, bindPassword string) []byte {
+	var bindBody []byte
+	bindBody = append(bindBody, berEncodeIntGo(3)...)
+	bindBody = append(bindBody, berWrapGo(0x04, []byte(bindDN))...)
+	bindBody = append(bindBody, berWrapGo(0x80, []byte(bindPassword))...)
+	msgBody := append(berEncodeIntGo(msgID), berWrapGo(0x60, bindBody)...)
+	return berWrapGo(0x30, msgBody)
+}
+
+func buildBerEqFilterGo(attr string, val string) []byte {
+	var body []byte
+	body = append(body, berWrapGo(0x04, []byte(attr))...)
+	body = append(body, berWrapGo(0x04, []byte(val))...)
+	return berWrapGo(0xA3, body)
+}
+
+func buildBerPresentFilterGo(attr string) []byte {
+	return berWrapGo(0x87, []byte(attr))
+}
+
+func buildBerSearchReqFullGo(msgID int, baseDN string, scope int, sizeLim int, filterRaw []byte, attrs []string) []byte {
+	var attrSeq []byte
+	for _, a := range attrs {
+		attrSeq = append(attrSeq, berWrapGo(0x04, []byte(a))...)
+	}
+	var body []byte
+	body = append(body, berWrapGo(0x04, []byte(baseDN))...)
+	body = append(body, 0x0A, 0x01, byte(scope))
+	body = append(body, 0x0A, 0x01, 0x00)
+	body = append(body, berEncodeIntGo(sizeLim)...)
+	body = append(body, berEncodeIntGo(5)...)
+	body = append(body, 0x01, 0x01, 0x00)
+	body = append(body, filterRaw...)
+	body = append(body, berWrapGo(0x30, attrSeq)...)
+	msgBody := append(berEncodeIntGo(msgID), berWrapGo(0x63, body)...)
+	return berWrapGo(0x30, msgBody)
+}
+
+func parseBerResultCodeGo(opBody []byte) int {
+	tag, val, _, ok := berDecodeTlvGo(opBody, 0)
+	if !ok || tag != 0x0A || len(val) == 0 {
+		return -1
+	}
+	return int(val[len(val)-1])
+}
+
+func parseBerSearchEntryBodyGo(opBody []byte) (ldapBerEntryGo, bool) {
+	out := ldapBerEntryGo{Attrs: make(map[string][]string)}
+	tagDn, dnBytes, nextOff, ok := berDecodeTlvGo(opBody, 0)
+	if !ok || tagDn != 0x04 {
+		return out, false
+	}
+	out.DN = strings.TrimSpace(string(dnBytes))
+	tagAttrs, attrsBody, _, ok2 := berDecodeTlvGo(opBody, nextOff)
+	if !ok2 || tagAttrs != 0x30 {
+		return out, true
+	}
+	pos := 0
+	for pos < len(attrsBody) {
+		tSeq, seqVal, nPos, okS := berDecodeTlvGo(attrsBody, pos)
+		if !okS {
+			break
+		}
+		pos = nPos
+		if tSeq != 0x30 {
+			continue
+		}
+		tType, nameB, vOff, okN := berDecodeTlvGo(seqVal, 0)
+		if !okN || tType != 0x04 {
+			continue
+		}
+		attrKey := strings.ToLower(strings.TrimSpace(string(nameB)))
+		tSet, setVal, _, okV := berDecodeTlvGo(seqVal, vOff)
+		if !okV || (tSet != 0x31 && tSet != 0x30) {
+			continue
+		}
+		vPos := 0
+		for vPos < len(setVal) {
+			tItem, itemB, nvPos, okI := berDecodeTlvGo(setVal, vPos)
+			if !okI {
+				break
+			}
+			vPos = nvPos
+			if tItem == 0x04 {
+				out.Attrs[attrKey] = append(out.Attrs[attrKey], strings.TrimSpace(string(itemB)))
+			}
+		}
+	}
+	return out, true
+}
+
+func runBerSearchSessionGo(conn net.Conn, pkt []byte, dur time.Duration) ([]ldapBerEntryGo, int, error) {
+	_ = conn.SetDeadline(time.Now().Add(dur))
+	if _, err := conn.Write(pkt); err != nil {
+		return nil, -1, err
+	}
+	var entries []ldapBerEntryGo
+	for len(entries) < 96 {
+		frame, err := readBerLdapMessageGo(conn, dur)
+		if err != nil {
+			return entries, -1, err
+		}
+		_, seqBody, _, ok := berDecodeTlvGo(frame, 0)
+		if !ok {
+			return entries, -1, errors.New("malformed_ldap_sequence")
+		}
+		_, _, opOff, okId := berDecodeTlvGo(seqBody, 0)
+		if !okId {
+			return entries, -1, errors.New("malformed_ldap_msgid")
+		}
+		opTag, opBody, _, okOp := berDecodeTlvGo(seqBody, opOff)
+		if !okOp {
+			return entries, -1, errors.New("malformed_ldap_op")
+		}
+		switch opTag {
+		case 0x64:
+			if ent, okE := parseBerSearchEntryBodyGo(opBody); okE {
+				entries = append(entries, ent)
+			}
+		case 0x65:
+			return entries, parseBerResultCodeGo(opBody), nil
+		case 0x73:
+			continue
+		default:
+			return entries, -1, nil
+		}
+	}
+	return entries, 0, nil
+}
+
+func firstLdapAttrGo(ent ldapBerEntryGo, key string) string {
+	vals := ent.Attrs[strings.ToLower(key)]
+	if len(vals) == 0 {
+		return ""
+	}
+	return vals[0]
+}
+
+func parseSignedIntAttrGo(raw string) (int64, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+func resolveLdapTargetSpecGo(req *LdapPostureAuditReqGo) (string, int, bool, string, string) {
+	host := strings.TrimSpace(req.Host)
+	port := req.Port
+	useTLS := req.UseTLS
+	baseDN := strings.TrimSpace(req.BaseDN)
+	rawTgt := strings.TrimSpace(req.Target)
+	if rawTgt != "" {
+		if strings.HasPrefix(strings.ToLower(rawTgt), "ldap://") || strings.HasPrefix(strings.ToLower(rawTgt), "ldaps://") {
+			if u, err := url.Parse(rawTgt); err == nil && u.Hostname() != "" {
+				host = u.Hostname()
+				if strings.EqualFold(u.Scheme, "ldaps") {
+					useTLS = true
+				}
+				if pNum, pErr := strconv.Atoi(u.Port()); pErr == nil && pNum > 0 {
+					port = pNum
+				}
+				cleanPath := strings.Trim(u.Path, "/")
+				if baseDN == "" && strings.Contains(strings.ToUpper(cleanPath), "DC=") {
+					baseDN = cleanPath
+				}
+			}
+		} else if host == "" {
+			if h, pStr, err := net.SplitHostPort(rawTgt); err == nil {
+				host = h
+				if pNum, pErr := strconv.Atoi(pStr); pErr == nil && pNum > 0 {
+					port = pNum
+				}
+			} else {
+				host = rawTgt
+			}
+		}
+	}
+	if port <= 0 {
+		if useTLS {
+			port = 636
+		} else {
+			port = 389
+		}
+	}
+	if port == 636 || port == 3269 {
+		useTLS = true
+	}
+	scheme := "ldap"
+	if useTLS {
+		scheme = "ldaps"
+	}
+	assetURI := fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(host, strconv.Itoa(port)))
+	return host, port, useTLS, baseDN, assetURI
+}
+
+func AuditLdapDirectoryPostureGo(req *LdapPostureAuditReqGo) *LdapPostureAuditReportGo {
+	if req == nil {
+		return &LdapPostureAuditReportGo{ABI: 1000, Error: "nil_request"}
+	}
+	host, port, useTLS, baseDN, assetURI := resolveLdapTargetSpecGo(req)
+	rep := &LdapPostureAuditReportGo{
+		ABI:      1000,
+		AssetURI: assetURI,
+		Host:     host,
+		Port:     port,
+		UseTLS:   useTLS,
+		BaseDN:   baseDN,
+	}
+	if host == "" || port < 1 || port > 65535 {
+		rep.Error = "invalid_ldap_host_or_port"
+		return rep
+	}
+	tms := req.TimeoutMs
+	if tms < 500 || tms > 15000 {
+		tms = 4000
+	}
+	dur := time.Duration(tms) * time.Millisecond
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+
+	rawConn, dErr := dialExplicitOrGlobalProxyTcpGo(addr, strings.TrimSpace(req.ProxyURL), dur)
+	if dErr != nil {
+		rep.Error = "dial_failed: " + dErr.Error()
+		return rep
+	}
+	var conn net.Conn = rawConn
+	if useTLS {
+		sni := strings.TrimSpace(req.SNI)
+		if sni == "" && net.ParseIP(host) == nil {
+			sni = host
+		}
+		_ = rawConn.SetDeadline(time.Now().Add(dur))
+		tlsConn := tls.Client(rawConn, &tls.Config{
+			ServerName:         sni,
+			InsecureSkipVerify: !req.VerifyTLS,
+			MinVersion:         tls.VersionTLS12,
+		})
+		if hErr := tlsConn.Handshake(); hErr != nil {
+			_ = rawConn.Close()
+			rep.Error = "tls_handshake_failed: " + hErr.Error()
+			return rep
+		}
+		conn = tlsConn
+	}
+	defer func() { _ = conn.Close() }()
+
+	// Step 1: Read-Only RFC 4511 Simple Bind
+	bindReq := buildBerSimpleBindReqGo(1, strings.TrimSpace(req.BindDN), req.BindPassword)
+	_ = conn.SetDeadline(time.Now().Add(dur))
+	if _, err := conn.Write(bindReq); err != nil {
+		rep.Error = "bind_write_failed"
+		return rep
+	}
+	bindFrame, bErr := readBerLdapMessageGo(conn, dur)
+	if bErr != nil {
+		rep.Error = "bind_read_failed"
+		return rep
+	}
+	_, bSeq, _, okSeq := berDecodeTlvGo(bindFrame, 0)
+	if !okSeq {
+		rep.Error = "malformed_bind_response"
+		return rep
+	}
+	_, _, opOff, okId := berDecodeTlvGo(bSeq, 0)
+	opTag, opBody, _, okOp := berDecodeTlvGo(bSeq, opOff)
+	if !okId || !okOp || opTag != 0x61 || parseBerResultCodeGo(opBody) != 0 {
+		rep.Error = "ldap_bind_rejected"
+		return rep
+	}
+	rep.BindSucceeded = true
+	rep.OK = true
+
+	// Step 2: Query RootDSE for defaultNamingContext & configurationNamingContext
+	rootPkt := buildBerSearchReqFullGo(
+		2, "", 0, 1, buildBerPresentFilterGo("objectClass"),
+		[]string{"defaultNamingContext", "configurationNamingContext", "dnsHostName"},
+	)
+	if rootEntries, rcRoot, errR := runBerSearchSessionGo(conn, rootPkt, dur); errR == nil && rcRoot == 0 && len(rootEntries) > 0 {
+		rep.EntriesInspected += len(rootEntries)
+		if rep.BaseDN == "" {
+			rep.BaseDN = firstLdapAttrGo(rootEntries[0], "defaultNamingContext")
+		}
+		rep.ConfigDN = firstLdapAttrGo(rootEntries[0], "configurationNamingContext")
+		rep.DnsHostName = firstLdapAttrGo(rootEntries[0], "dnsHostName")
+	}
+	if rep.BaseDN == "" {
+		return rep
+	}
+	if rep.ConfigDN == "" && strings.Contains(strings.ToUpper(rep.BaseDN), "DC=") {
+		rep.ConfigDN = "CN=Configuration," + rep.BaseDN
+	}
+
+	// Step 3: Domain Password & Lockout Policy Posture (CWE-521)
+	polPkt := buildBerSearchReqFullGo(
+		3, rep.BaseDN, 0, 1, buildBerPresentFilterGo("objectClass"),
+		[]string{"minPwdLength", "lockoutThreshold", "ms-DS-MachineAccountQuota"},
+	)
+	if polEntries, rcPol, errP := runBerSearchSessionGo(conn, polPkt, dur); errP == nil && rcPol == 0 && len(polEntries) > 0 {
+		rep.EntriesInspected += len(polEntries)
+		minLenStr := firstLdapAttrGo(polEntries[0], "minPwdLength")
+		lockStr := firstLdapAttrGo(polEntries[0], "lockoutThreshold")
+		minLen, hasMin := parseSignedIntAttrGo(minLenStr)
+		lockVal, hasLock := parseSignedIntAttrGo(lockStr)
+		var polIssues []string
+		if hasMin && minLen < 8 {
+			polIssues = append(polIssues, fmt.Sprintf("minPwdLength=%d (< 8)", minLen))
+		}
+		if hasMin && hasLock && lockVal == 0 {
+			polIssues = append(polIssues, "lockoutThreshold=0 (Disabled)")
+		}
+		if len(polIssues) > 0 {
+			rep.Findings = append(rep.Findings, LdapPostureFindingGo{
+				Agent: "SPECTRE-Socket-NVT",
+				Title: fmt.Sprintf("[CONFIRMED] Weak Directory Password or Lockout Policy (%s)", host),
+				Category: "Directory Service Posture (LDAP)", Severity: "Medium", CVSS: 6.5,
+				Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N", CWE: "CWE-521",
+				OWASP: "A07:2021 - Identification and Authentication Failures",
+				Asset: assetURI,
+				Evidence: fmt.Sprintf("BaseDN=%s | %s", rep.BaseDN, strings.Join(polIssues, " | ")),
+				Description: "Active Directory domen ildiz siyosatida minimal parol uzunligi me'yordan past yoki hisobni bloklash chegarasi (`lockoutThreshold=0`) o'chirib qo'yilgan.",
+				Remediation: "Default Domain Policy GPO orqali `Minimum password length >= 14` va `Account lockout threshold = 5` qiymatlarini o'rnating.",
+				QoD: 97,
+			})
+		}
+	}
+
+	// Step 4: Principal Account Control Hygiene (PreAuth / DES -> CWE-287; Non-DC Unconstrained Delegation -> CWE-269)
+	usrPkt := buildBerSearchReqFullGo(
+		4, rep.BaseDN, 2, 64, buildBerEqFilterGo("objectClass", "user"),
+		[]string{"sAMAccountName", "userAccountControl", "servicePrincipalName"},
+	)
+	if usrEntries, rcUsr, errU := runBerSearchSessionGo(conn, usrPkt, dur); errU == nil && (rcUsr == 0 || rcUsr == 4) {
+		rep.EntriesInspected += len(usrEntries)
+		var preAuthAccts []string
+		var unconstAccts []string
+		for _, ent := range usrEntries {
+			uac, okU := parseSignedIntAttrGo(firstLdapAttrGo(ent, "userAccountControl"))
+			if !okU || (uac&0x2) != 0 {
+				continue // Skip disabled accounts (ACCOUNTDISABLE = 0x2)
+			}
+			sam := firstLdapAttrGo(ent, "sAMAccountName")
+			if sam == "" {
+				sam = ent.DN
+			}
+			if (uac&0x400000) != 0 || (uac&0x200000) != 0 {
+				var flags []string
+				if (uac & 0x400000) != 0 {
+					flags = append(flags, "DONT_REQ_PREAUTH")
+				}
+				if (uac & 0x200000) != 0 {
+					flags = append(flags, "USE_DES_KEY_ONLY")
+				}
+				if len(preAuthAccts) < 8 {
+					preAuthAccts = append(preAuthAccts, fmt.Sprintf("%s (%s)", sam, strings.Join(flags, "+")))
+				}
+			}
+			isDC := (uac & 0x2000) != 0 // SERVER_TRUST_ACCOUNT
+			if !isDC && (uac&0x80000) != 0 && len(unconstAccts) < 8 {
+				unconstAccts = append(unconstAccts, fmt.Sprintf("%s (TRUSTED_FOR_DELEGATION)", sam))
+			}
+		}
+		if len(preAuthAccts) > 0 {
+			rep.Findings = append(rep.Findings, LdapPostureFindingGo{
+				Agent: "SPECTRE-Socket-NVT",
+				Title: fmt.Sprintf("[CONFIRMED] Directory Principals Without Kerberos Pre-Authentication (%s)", host),
+				Category: "Directory Service Posture (Kerberos/LDAP)", Severity: "High", CVSS: 7.5,
+				Vector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:L/A:N", CWE: "CWE-287",
+				OWASP: "A07:2021 - Identification and Authentication Failures",
+				Asset: assetURI,
+				Evidence: fmt.Sprintf("Principals (%d): %s", len(preAuthAccts), strings.Join(preAuthAccts, ", ")),
+				Description: "Katalogdagi faol hisoblarda Kerberos dastlabki tasdiqlovi (`DONT_REQ_PREAUTH`) o'chirilgan yoki eskirgan `DES` shifri yoqilgan.",
+				Remediation: "Ko'rsatilgan hisoblarda Kerberos Pre-Authentication va faqat AES128/AES256-SHA1 shifrlashni majburiy yoqing.",
+				QoD: 97,
+			})
+		}
+		if len(unconstAccts) > 0 {
+			rep.Findings = append(rep.Findings, LdapPostureFindingGo{
+				Agent: "SPECTRE-Socket-NVT",
+				Title: fmt.Sprintf("[CONFIRMED] Unconstrained Kerberos Delegation on Non-DC Principals (%s)", host),
+				Category: "Directory Service Posture (Kerberos/LDAP)", Severity: "High", CVSS: 8.1,
+				Vector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N", CWE: "CWE-269",
+				OWASP: "A01:2021 - Broken Access Control",
+				Asset: assetURI,
+				Evidence: fmt.Sprintf("Non-DC Principals (%d): %s", len(unconstAccts), strings.Join(unconstAccts, ", ")),
+				Description: "Domain Controller bo'lmagan xizmat/kompyuter hisoblarida cheklanmagan Kerberos delegatsiyasi (`TRUSTED_FOR_DELEGATION`) yoqilgan.",
+				Remediation: "`TRUSTED_FOR_DELEGATION` bayrog'ini o'chiring va Constrained Delegation (`msDS-AllowedToDelegateTo`) ga o'tkazing.",
+				QoD: 97,
+			})
+		}
+	}
+
+	// Step 5: ADCS Certificate Template Hygiene (Enrollee-Supplies-Subject + Client Auth EKU without Manager Approval -> CWE-295)
+	if rep.ConfigDN != "" {
+		tplBase := "CN=Certificate Templates,CN=Public Key Services,CN=Services," + rep.ConfigDN
+		tplPkt := buildBerSearchReqFullGo(
+			5, tplBase, 1, 64, buildBerEqFilterGo("objectClass", "pKICertificateTemplate"),
+			[]string{"cn", "msPKI-Certificate-Name-Flag", "msPKI-Enrollment-Flag", "pKIExtendedKeyUsage"},
+		)
+		if tplEntries, rcTpl, errT := runBerSearchSessionGo(conn, tplPkt, dur); errT == nil && (rcTpl == 0 || rcTpl == 4) {
+			rep.EntriesInspected += len(tplEntries)
+			var riskyTpls []string
+			for _, ent := range tplEntries {
+				nameFlag, okN := parseSignedIntAttrGo(firstLdapAttrGo(ent, "msPKI-Certificate-Name-Flag"))
+				if !okN || (nameFlag&0x1) == 0 {
+					continue // CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT not set
+				}
+				enrFlag, _ := parseSignedIntAttrGo(firstLdapAttrGo(ent, "msPKI-Enrollment-Flag"))
+				if (enrFlag & 0x2) != 0 {
+					continue // CT_FLAG_PEND_ALL_REQUESTS (manager approval required) suppresses FP
+				}
+				hasClientAuthEku := false
+				for _, oid := range ent.Attrs["pkiextendedkeyusage"] {
+					if oid == "1.3.6.1.5.5.7.3.2" || oid == "1.3.6.1.4.1.311.20.2.2" || oid == "1.3.6.1.5.2.3.4" || oid == "2.5.29.37.0" {
+						hasClientAuthEku = true
+						break
+					}
+				}
+				if hasClientAuthEku && len(riskyTpls) < 8 {
+					cn := firstLdapAttrGo(ent, "cn")
+					if cn == "" {
+						cn = ent.DN
+					}
+					riskyTpls = append(riskyTpls, fmt.Sprintf("%s (NameFlag=%d, EnrollmentFlag=%d)", cn, nameFlag, enrFlag))
+				}
+			}
+			if len(riskyTpls) > 0 {
+				rep.Findings = append(rep.Findings, LdapPostureFindingGo{
+					Agent: "SPECTRE-Socket-NVT",
+					Title: fmt.Sprintf("[CONFIRMED] ADCS Certificate Template Allows Enrollee-Supplied Subject (%s)", host),
+					Category: "PKI / Certificate Services Posture (ADCS)", Severity: "High", CVSS: 8.8,
+					Vector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H", CWE: "CWE-295",
+					OWASP: "A02:2021 - Cryptographic Failures",
+					Asset: assetURI,
+					Evidence: fmt.Sprintf("Templates (%d): %s", len(riskyTpls), strings.Join(riskyTpls, ", ")),
+					Description: "ADCS sertifikat shabloni mijoz autentifikatsiyasi EKU bilan birga ixtiyoriy SAN ko'rsatishga (`ENROLLEE_SUPPLIES_SUBJECT`) menejer tasdig'isiz ruxsat bermoqda.",
+					Remediation: "Shablonda `Supply in the request` opsiyasini o'chirib `Build from this Active Directory information` rejimiga o'tkazing yoki `CA certificate manager approval` yoqing.",
+					QoD: 97,
+				})
+			}
+		}
+	}
+	return rep
+}
+
+func AuditLdapDirectoryPostureFromBytesGo(raw []byte) (*LdapPostureAuditReportGo, error) {
+	var req LdapPostureAuditReqGo
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return nil, err
+	}
+	return AuditLdapDirectoryPostureGo(&req), nil
+}
+
+func AuditLdapDirectoryPostureFromFileGo(path string) (*LdapPostureAuditReportGo, error) {
+	raw, err := readJsonFileOrStdinGo(path)
+	if err != nil {
+		return nil, err
+	}
+	return AuditLdapDirectoryPostureFromBytesGo(raw)
 }
 
 

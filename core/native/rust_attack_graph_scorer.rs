@@ -956,6 +956,12 @@ pub fn derive_rule_id_and_host_rs(title_l: &str, cwe: &str, asset: &str) -> (Str
     if title_l.starts_with("cleartext legacy service exposed") {
         return ("CLEARTEXT_LEGACY_SERVICE".to_string(), eff_h);
     }
+    if cwe.eq_ignore_ascii_case("CWE-298")
+        || title_l.contains("expired ssl/tls certificate")
+        || title_l.contains("expired x.509 tls certificate")
+    {
+        return ("SEM_TLS_CERT_EXPIRED".to_string(), eff_h);
+    }
     let base_t = title_l.split('(').next().unwrap_or(title_l).trim();
     let slug: String = (if base_t.is_empty() { title_l } else { base_t })
         .chars()

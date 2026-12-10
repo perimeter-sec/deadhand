@@ -33,6 +33,7 @@ type RouteCatalogHitGo struct {
 	StatusCode    int    `json:"status_code"`
 	ContentLength int    `json:"content_length"`
 	ContentType   string `json:"content_type,omitempty"`
+	Location      string `json:"location,omitempty"`
 	Words         int    `json:"words"`
 }
 
@@ -48,13 +49,50 @@ type RouteCatalogReportGo struct {
 }
 
 type routeBaselineProfileGo struct {
-	soft200    bool
-	status     int
-	baseCT     string
-	baseLen    int
-	tol        int
-	baseWords  int
-	structHash uint64
+	soft200        bool
+	catchAll       bool
+	status         int
+	baseCT         string
+	baseLen        int
+	tol            int
+	baseWords      int
+	structHash     uint64
+	redirectTarget string
+	slashCatchAll  bool
+}
+
+func normalizeRouteRedirectTargetGo(reqURL string, rawLoc string) string {
+	loc := strings.TrimSpace(rawLoc)
+	if loc == "" {
+		return ""
+	}
+	baseU, err1 := url.Parse(reqURL)
+	refU, err2 := url.Parse(loc)
+	if err1 != nil || err2 != nil {
+		return strings.ToLower(strings.SplitN(loc, "?", 2)[0])
+	}
+	resU := baseU.ResolveReference(refU)
+	resU.RawQuery = ""
+	resU.Fragment = ""
+	p := resU.Path
+	if p == "" {
+		p = "/"
+	}
+	return strings.ToLower(resU.Scheme + "://" + resU.Host + p)
+}
+
+func isTrailingSlashDirRedirectGo(reqURL string, rawLoc string) bool {
+	loc := strings.TrimSpace(rawLoc)
+	if loc == "" {
+		return false
+	}
+	baseU, err1 := url.Parse(reqURL)
+	refU, err2 := url.Parse(loc)
+	if err1 != nil || err2 != nil || strings.HasSuffix(baseU.Path, "/") {
+		return false
+	}
+	resU := baseU.ResolveReference(refU)
+	return strings.EqualFold(resU.Host, baseU.Host) && resU.Path == baseU.Path+"/"
 }
 
 func ctMajorGo(ct string) string {
@@ -62,20 +100,20 @@ func ctMajorGo(ct string) string {
 	return strings.TrimSpace(semi)
 }
 
-func fetchRouteSampleGo(
+func fetchRouteSampleWithLocGo(
 	cli *http.Client,
 	method string,
 	targetURL string,
 	hdrs map[string]string,
 	body []byte,
-) (int, string, []byte, error) {
+) (int, string, string, []byte, error) {
 	var rdr io.Reader
 	if len(body) > 0 {
 		rdr = bytes.NewReader(body)
 	}
 	req, err := http.NewRequest(method, targetURL, rdr)
 	if err != nil {
-		return 0, "", nil, err
+		return 0, "", "", nil, err
 	}
 	req.Header.Set("User-Agent", defaultReconChromeUA)
 	req.Header.Set("Accept-Encoding", "identity")
@@ -86,15 +124,27 @@ func fetchRouteSampleGo(
 	}
 	resp, dErr := cli.Do(req)
 	if dErr != nil {
-		return 0, "", nil, dErr
+		return 0, "", "", nil, dErr
 	}
 	defer resp.Body.Close()
 	ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+	loc := strings.TrimSpace(resp.Header.Get("Location"))
 	var out []byte
 	if resp.StatusCode != 204 && resp.StatusCode != 304 {
 		out, _ = io.ReadAll(io.LimitReader(resp.Body, 98304))
 	}
-	return resp.StatusCode, ct, out, nil
+	return resp.StatusCode, ct, loc, out, nil
+}
+
+func fetchRouteSampleGo(
+	cli *http.Client,
+	method string,
+	targetURL string,
+	hdrs map[string]string,
+	body []byte,
+) (int, string, []byte, error) {
+	sc, ct, _, out, err := fetchRouteSampleWithLocGo(cli, method, targetURL, hdrs, body)
+	return sc, ct, out, err
 }
 
 func calibrateRouteBaselineGo(
@@ -102,19 +152,21 @@ func calibrateRouteBaselineGo(
 	baseClean string,
 	hdrs map[string]string,
 ) (routeBaselineProfileGo, error) {
-	st1, ct1, b1, err1 := fetchRouteSampleGo(cli, "GET", baseClean+"/spectre-cal-alpha-918", hdrs, nil)
+	u1 := baseClean + "/spectre-cal-alpha-918"
+	u2 := baseClean + "/spectre-cal-bravo-742"
+	st1, ct1, loc1, b1, err1 := fetchRouteSampleWithLocGo(cli, "GET", u1, hdrs, nil)
 	if err1 != nil {
 		return routeBaselineProfileGo{}, err1
 	}
-	st2, _, b2, err2 := fetchRouteSampleGo(cli, "GET", baseClean+"/spectre-cal-bravo-742", hdrs, nil)
+	st2, _, loc2, b2, err2 := fetchRouteSampleWithLocGo(cli, "GET", u2, hdrs, nil)
 	if err2 != nil {
 		return routeBaselineProfileGo{}, err2
 	}
 	prof := routeBaselineProfileGo{status: st1, baseCT: ctMajorGo(ct1)}
+	l1, l2 := len(b1), len(b2)
+	baseLen := (l1 + l2) / 2
+	jit := absIntGo(l1 - l2)
 	if st1 == 200 && st2 == 200 {
-		l1, l2 := len(b1), len(b2)
-		baseLen := (l1 + l2) / 2
-		jit := absIntGo(l1 - l2)
 		tol := 500
 		if jit*4 > tol {
 			tol = jit * 4
@@ -125,10 +177,49 @@ func calibrateRouteBaselineGo(
 		w1 := len(strings.Fields(string(b1)))
 		w2 := len(strings.Fields(string(b2)))
 		prof.soft200 = true
+		prof.catchAll = true
 		prof.baseLen = baseLen
 		prof.tol = tol
 		prof.baseWords = (w1 + w2) / 2
 		prof.structHash = structuralHashWebBfsGo(b1)
+	} else if st1 == st2 {
+		switch st1 {
+		case 301, 302, 307, 308:
+			tol := 96
+			if jit*4 > tol {
+				tol = jit * 4
+			}
+			if int(float64(baseLen)*0.12) > tol {
+				tol = int(float64(baseLen) * 0.12)
+			}
+			nLoc1 := normalizeRouteRedirectTargetGo(u1, loc1)
+			nLoc2 := normalizeRouteRedirectTargetGo(u2, loc2)
+			sl1 := isTrailingSlashDirRedirectGo(u1, loc1)
+			sl2 := isTrailingSlashDirRedirectGo(u2, loc2)
+			if (nLoc1 != "" && nLoc1 == nLoc2) || (sl1 && sl2) || (nLoc1 == "" && nLoc2 == "" && jit <= tol) {
+				prof.catchAll = true
+				prof.baseLen = baseLen
+				prof.tol = tol
+				if !(sl1 && sl2) {
+					prof.redirectTarget = nLoc1
+				}
+				prof.slashCatchAll = sl1 && sl2
+			}
+		case 204, 401, 403, 405:
+			tol := 96
+			if jit*4 > tol {
+				tol = jit * 4
+			}
+			if int(float64(baseLen)*0.12) > tol {
+				tol = int(float64(baseLen) * 0.12)
+			}
+			if jit <= tol {
+				prof.catchAll = true
+				prof.baseLen = baseLen
+				prof.tol = tol
+				prof.structHash = structuralHashWebBfsGo(b1)
+			}
+		}
 	}
 	return prof, nil
 }
@@ -137,17 +228,43 @@ func isValidRouteHitGo(
 	hitURL string,
 	sc int,
 	ct string,
+	loc string,
 	body []byte,
 	prof routeBaselineProfileGo,
 	hasPhpExt bool,
 ) (bool, int) {
 	switch sc {
-	case 200, 204, 301, 302, 307, 401, 403, 405:
+	case 200, 204, 301, 302, 307, 308, 401, 403, 405:
 	default:
 		return false, 0
 	}
 	words := len(strings.Fields(string(body)))
 	if sc != 200 {
+		if prof.catchAll && sc == prof.status {
+			if sc == 301 || sc == 302 || sc == 307 || sc == 308 {
+				isDirSlash := isTrailingSlashDirRedirectGo(hitURL, loc)
+				if !prof.slashCatchAll && isDirSlash {
+					return true, words
+				}
+				if prof.slashCatchAll && isDirSlash {
+					return false, words
+				}
+				nHitLoc := normalizeRouteRedirectTargetGo(hitURL, loc)
+				if prof.redirectTarget != "" && nHitLoc == prof.redirectTarget {
+					return false, words
+				}
+				if prof.redirectTarget == "" && absIntGo(len(body)-prof.baseLen) <= prof.tol {
+					return false, words
+				}
+			} else {
+				if absIntGo(len(body)-prof.baseLen) <= prof.tol {
+					return false, words
+				}
+				if prof.structHash != 0 && structuralHashWebBfsGo(body) == prof.structHash && absIntGo(len(body)-prof.baseLen) <= prof.tol*2 {
+					return false, words
+				}
+			}
+		}
 		return true, words
 	}
 	sameCT := prof.baseCT == "" || ctMajorGo(ct) == "" || ctMajorGo(ct) == prof.baseCT
@@ -388,17 +505,18 @@ func CatalogWebRoutesGo(req *RouteCatalogReqGo) *RouteCatalogReportGo {
 				sem <- struct{}{}
 				defer func() { <-sem }()
 				fullU := baseClean + "/" + rel
-				sc, ct, body, err := fetchRouteSampleGo(cli, "GET", fullU, req.CustomHeaders, nil)
+				sc, ct, loc, body, err := fetchRouteSampleWithLocGo(cli, "GET", fullU, req.CustomHeaders, nil)
 				if err != nil {
 					return
 				}
-				if ok, words := isValidRouteHitGo(fullU, sc, ct, body, prof, hasPhp); ok {
+				if ok, words := isValidRouteHitGo(fullU, sc, ct, loc, body, prof, hasPhp); ok {
 					mu.Lock()
 					rep.Routes = append(rep.Routes, RouteCatalogHitGo{
 						URL:           fullU,
 						StatusCode:    sc,
 						ContentLength: len(body),
 						ContentType:   ct,
+						Location:      loc,
 						Words:         words,
 					})
 					if collectDirs && !strings.Contains(rel, ".") && len(subDirs) < 2 {

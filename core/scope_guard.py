@@ -457,7 +457,7 @@ class ScopeGuard:
         rt = str(raw_target or "").strip()
         cp = str(code_path or "").strip()
         low = rt.lower()
-        if low.startswith(("oci://", "oci-registry://", "ssh://")):
+        if low.startswith(("oci://", "oci-registry://", "ssh://", "ldap://", "ldaps://")):
             if low.startswith("oci://"):
                 return "oci-audit.local", rt
             if low.startswith("oci-registry://"):
@@ -468,7 +468,8 @@ class ScopeGuard:
                 host_part = rest.split("/", 1)[0]
                 return (host_part or "oci-registry.local"), rt
             pu_s = urlparse(rt)
-            return (pu_s.hostname or "ssh-audit.local"), rt
+            fallback_h = "ldap-audit.local" if low.startswith(("ldap://", "ldaps://")) else "ssh-audit.local"
+            return (pu_s.hostname or fallback_h), rt
         if "@" in rt and not low.startswith(("http://", "https://")):
             host_s = rt.rsplit("@", 1)[-1].split("/", 1)[0]
             return (host_s or "ssh-audit.local"), rt

@@ -1018,6 +1018,20 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 		srv.enrichStateFromReconDnsGo(&rep)
 		return marshalRpcSuccessGo(req.ID, rep), false
 
+	case "query_dns_batch":
+		rep, err := QueryDnsBatchFromBytesGo(payload)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "audit_ldap_posture":
+		rep, err := AuditLdapDirectoryPostureFromBytesGo(payload)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
 	case "probe_http_batch":
 		var r ReconHttpBatchReqGo
 		if err := json.Unmarshal(payload, &r); err != nil {

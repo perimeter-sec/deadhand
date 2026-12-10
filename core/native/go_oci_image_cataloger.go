@@ -23,19 +23,23 @@ type OciArchiveInspectReqGo struct {
 }
 
 type OciArchiveInspectReportGo struct {
-	ABI          int                     `json:"abi"`
-	OK           bool                    `json:"ok"`
-	Error        string                  `json:"error,omitempty"`
-	ArchivePath  string                  `json:"archive_path"`
-	LayerCount   int                     `json:"layer_count"`
-	OsRelease    string                  `json:"os_release"`
-	PackagesText string                  `json:"packages_text"`
-	PackageCount int                     `json:"package_count"`
-	ImageUser      string                  `json:"image_user"`
-	HasImageConfig bool                    `json:"has_image_config"`
-	RunsAsRoot     bool                    `json:"runs_as_root"`
-	EnvEntries   []string                `json:"env_entries,omitempty"`
-	Dependencies []CatalogedDependencyGo `json:"dependencies,omitempty"`
+	ABI               int                     `json:"abi"`
+	OK                bool                    `json:"ok"`
+	Error             string                  `json:"error,omitempty"`
+	ArchivePath       string                  `json:"archive_path"`
+	ManifestDigest    string                  `json:"manifest_digest,omitempty"`
+	SignaturePresent  bool                    `json:"signature_present"`
+	ProvenancePresent bool                    `json:"provenance_present"`
+	LayerCount        int                     `json:"layer_count"`
+	ZstdLayerCount    int                     `json:"zstd_layer_count,omitempty"`
+	OsRelease         string                  `json:"os_release"`
+	PackagesText      string                  `json:"packages_text"`
+	PackageCount      int                     `json:"package_count"`
+	ImageUser         string                  `json:"image_user"`
+	HasImageConfig    bool                    `json:"has_image_config"`
+	RunsAsRoot        bool                    `json:"runs_as_root"`
+	EnvEntries        []string                `json:"env_entries,omitempty"`
+	Dependencies      []CatalogedDependencyGo `json:"dependencies,omitempty"`
 }
 
 type dockerSaveManifestEntryGo struct {
@@ -166,11 +170,11 @@ func storeOciTarRegularEntryGo(
 }
 
 
-func openMaybeGzipReaderGo(raw []byte, maxBytes int64) (io.ReadCloser, error) {
+func openMaybeGzipReaderGo(raw []byte, maxBytes int64) (io.ReadCloser, bool, error) {
 	if len(raw) >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
 		gz, err := gzip.NewReader(bytes.NewReader(raw))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		return struct {
 			io.Reader
@@ -178,9 +182,16 @@ func openMaybeGzipReaderGo(raw []byte, maxBytes int64) (io.ReadCloser, error) {
 		}{
 			Reader: io.LimitReader(gz, maxBytes),
 			Closer: gz,
-		}, nil
+		}, false, nil
 	}
-	return io.NopCloser(io.LimitReader(bytes.NewReader(raw), maxBytes)), nil
+	if len(raw) >= 4 && raw[0] == 0x28 && raw[1] == 0xb5 && raw[2] == 0x2f && raw[3] == 0xfd {
+		unpacked, zErr := decodeZstdRawRleStreamGo(bufio.NewReader(bytes.NewReader(raw)), maxBytes)
+		if zErr != nil {
+			return nil, true, zErr
+		}
+		return io.NopCloser(bytes.NewReader(unpacked)), true, nil
+	}
+	return io.NopCloser(io.LimitReader(bytes.NewReader(raw), maxBytes)), false, nil
 }
 
 func parseDpkgStatusBytesGo(raw []byte, dirMode bool, maxPkgs int) []string {
@@ -355,10 +366,13 @@ func ociDigestToBlobPathGo(digest string) string {
 	return normalizeTarRelPathGo("blobs/" + parts[0] + "/" + parts[1])
 }
 
-func applyOciLayerTarBytesGo(layerRaw []byte, vfs map[string][]byte, maxEntryBytes int64) error {
-	rc, err := openMaybeGzipReaderGo(layerRaw, 256*1024*1024)
+func applyOciLayerTarBytesGo(layerRaw []byte, vfs map[string][]byte, maxEntryBytes int64) (bool, error) {
+	rc, isZstd, err := openMaybeGzipReaderGo(layerRaw, 256*1024*1024)
 	if err != nil {
-		return err
+		if isZstd && errors.Is(err, errZstdFseUnsupportedGo) {
+			return true, nil
+		}
+		return isZstd, err
 	}
 	defer rc.Close()
 	tr := tar.NewReader(rc)
@@ -368,7 +382,7 @@ func applyOciLayerTarBytesGo(layerRaw []byte, vfs map[string][]byte, maxEntryByt
 			break
 		}
 		if hErr != nil {
-			return hErr
+			return isZstd, hErr
 		}
 		clean := normalizeTarRelPathGo(hdr.Name)
 		if clean == "" {
@@ -412,7 +426,7 @@ func applyOciLayerTarBytesGo(layerRaw []byte, vfs map[string][]byte, maxEntryByt
 			storeOciTarRegularEntryGo(tr, clean, hdr.Size, vfs, maxEntryBytes)
 		}
 	}
-	return nil
+		return isZstd, nil
 }
 
 func isRootContainerUserGo(u string) bool {
@@ -434,7 +448,7 @@ func InspectOciArchiveFromBytesGo(archiveRaw []byte, labelPath string) OciArchiv
 		rep.Error = "empty_archive"
 		return rep
 	}
-	rc, err := openMaybeGzipReaderGo(archiveRaw, 512*1024*1024)
+	rc, _, err := openMaybeGzipReaderGo(archiveRaw, 512*1024*1024)
 	if err != nil {
 		rep.Error = "archive_decompress_failed"
 		return rep
@@ -506,12 +520,18 @@ func InspectOciArchiveFromBytesGo(archiveRaw []byte, labelPath string) OciArchiv
 			if !ok {
 				continue
 			}
-			if lErr := applyOciLayerTarBytesGo(blob, vfs, maxLayerEntry); lErr == nil {
+			if isZ, lErr := applyOciLayerTarBytesGo(blob, vfs, maxLayerEntry); lErr == nil {
+				if isZ {
+					rep.ZstdLayerCount++
+				}
 				rep.LayerCount++
 			}
 		}
 	} else {
-		if lErr := applyOciLayerTarBytesGo(archiveRaw, vfs, maxLayerEntry); lErr == nil && len(vfs) > 0 {
+		if isZ, lErr := applyOciLayerTarBytesGo(archiveRaw, vfs, maxLayerEntry); lErr == nil && len(vfs) > 0 {
+			if isZ {
+				rep.ZstdLayerCount = 1
+			}
 			rep.LayerCount = 1
 		}
 	}

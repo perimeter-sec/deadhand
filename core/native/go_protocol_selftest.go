@@ -2070,6 +2070,443 @@ func runPureGoGitObjectDiffWorkspaceCheckGo() (bool, string) {
 	return true, "PureGoLooseTreeDiff+LinkedWorktreeCommondir+RefTraversalGuard OK"
 }
 
+func runBatchDnsWireRcodeAndCatchAllPrecisionCheckGo() (bool, string) {
+	// 1. Verify TLSv1.1 DeprecatedCipher evidence isolation from primary TLS 1.3 cipher
+	tlsFinds := buildTlsBatchFindingsGo([]TlsHostPostureResultGo{
+		{
+			URL:                 "https://panel.example.test:1500",
+			Host:                "panel.example.test",
+			Port:                1500,
+			Reachable:           true,
+			TLSVersion:          "TLSv1.3",
+			CipherSuite:         "TLS_AES_128_GCM_SHA256",
+			DeprecatedProtocols: []string{"TLSv1.1"},
+			DeprecatedCipher:    "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+		},
+	})
+	if len(tlsFinds) != 1 || !strings.Contains(tlsFinds[0].Evidence, "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA") || strings.Contains(tlsFinds[0].Evidence, "TLS_AES_128_GCM_SHA256") {
+		return false, fmt.Sprintf("TLSv1.1 cipher evidence mismatch: %+v", tlsFinds)
+	}
+
+	// 2. Verify 401 catch-all route cataloger filters 100% of uniform 401 responses while preserving real 200 routes
+	mux401 := http.NewServeMux()
+	body401 := bytes.Repeat([]byte("Unauthorized access denied. "), 26)
+	mux401.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/real-health" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok","service":"billing"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write(body401)
+	})
+	ln401, errLn := net.Listen("tcp", "127.0.0.1:0")
+	if errLn != nil {
+		return false, "401 catch-all listener failed"
+	}
+	srv401 := &http.Server{Handler: mux401}
+	go func() { _ = srv401.Serve(ln401) }()
+	defer func() { _ = srv401.Close() }()
+
+	base401 := "http://" + ln401.Addr().String()
+	repCat := CatalogWebRoutesGo(&RouteCatalogReqGo{
+		BaseURL:      base401,
+		Candidates:   []string{"api", "admin", "v1", "graphql", "metrics", "real-health"},
+		InScopeHosts: []string{"127.0.0.1"},
+		Concurrency:  4,
+		TimeoutMs:    1500,
+	})
+	if len(repCat.Routes) != 1 || repCat.Routes[0].StatusCode != 200 || !strings.HasSuffix(repCat.Routes[0].URL, "/real-health") {
+		return false, fmt.Sprintf("401 catch-all calibration failed: %+v", repCat.Routes)
+	}
+
+	// 3. Verify Go batch DNS wire RCODE=3 NXDOMAIN vs RCODE=0 NODATA vs CAA (257) + fail-closed proxy guard
+	pc, errUdp := net.ListenPacket("udp", "127.0.0.1:0")
+	if errUdp != nil {
+		return false, "ephemeral UDP DNS listener failed"
+	}
+	defer func() { _ = pc.Close() }()
+	go func() {
+		buf := make([]byte, 1024)
+		for {
+			n, rAddr, rErr := pc.ReadFrom(buf)
+			if rErr != nil {
+				return
+			}
+			if n < 17 {
+				continue
+			}
+			qName, nextOff, ok := decodeDnsWireNameGo(buf[:n], 12)
+			if !ok || nextOff+4 > n {
+				continue
+			}
+			qType := binary.BigEndian.Uint16(buf[nextOff : nextOff+2])
+			qLow := strings.ToLower(qName)
+			resp := make([]byte, nextOff+4)
+			copy(resp, buf[:nextOff+4])
+			resp[2] = 0x81
+			if strings.HasPrefix(qLow, "dangling.") {
+				resp[3] = 0x83 // RCODE = 3 (NXDOMAIN)
+			} else if strings.HasPrefix(qLow, "caa.") && qType == 257 {
+				resp[3] = 0x80 // RCODE = 0
+				binary.BigEndian.PutUint16(resp[6:8], 1)
+				tag := []byte("issue")
+				val := []byte("letsencrypt.org")
+				rdata := append([]byte{0, byte(len(tag))}, tag...)
+				rdata = append(rdata, val...)
+				ans := []byte{0xC0, 0x0C, 0x01, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3C, 0x00, byte(len(rdata))}
+				ans = append(ans, rdata...)
+				resp = append(resp, ans...)
+			} else {
+				resp[3] = 0x80 // RCODE = 0, ANCOUNT = 0 (NODATA)
+			}
+			_, _ = pc.WriteTo(resp, rAddr)
+		}
+	}()
+
+	nsAddr := pc.LocalAddr().String()
+	repPx := QueryDnsBatchGo(&DnsBatchQueryReqGo{
+		Queries:   []DnsBatchQueryItemGo{{Target: "dangling.example.test", QType: "A"}},
+		ProxyURL:  "socks5h://127.0.0.1:1",
+		Resolvers: []string{nsAddr},
+	})
+	if !repPx.ProxyBlocked || len(repPx.Results) != 0 {
+		return false, "DNS batch proxy guard did not block UDP DNS"
+	}
+
+	repDns := QueryDnsBatchGo(&DnsBatchQueryReqGo{
+		Queries: []DnsBatchQueryItemGo{
+			{Target: "dangling.example.test", QType: "A"},
+			{Target: "nodata.example.test", QType: "A"},
+			{Target: "caa.example.test", QType: "CAA"},
+		},
+		Resolvers: []string{nsAddr},
+		TimeoutMs: 1000,
+	})
+	if len(repDns.Results) != 3 {
+		return false, "unexpected DNS batch result count"
+	}
+	if !repDns.Results[0].Nxdomain || repDns.Results[0].Exists {
+		return false, fmt.Sprintf("RCODE=3 NXDOMAIN not detected: %+v", repDns.Results[0])
+	}
+	if repDns.Results[1].Nxdomain || !repDns.Results[1].Exists {
+		return false, fmt.Sprintf("RCODE=0 NODATA misclassified as NXDOMAIN: %+v", repDns.Results[1])
+	}
+	if len(repDns.Results[2].Records) != 1 || repDns.Results[2].Records[0] != `0 issue "letsencrypt.org"` {
+		return false, fmt.Sprintf("CAA wire record parse mismatch: %+v", repDns.Results[2])
+	}
+	return true, "Tls11Cipher+CatchAll401ZeroFP+WireDnsRcode3VsNodata+Caa+ProxyGuard OK"
+}
+
+func buildBerMockAttrGo(name string, vals ...string) []byte {
+	var setB []byte
+	for _, v := range vals {
+		setB = append(setB, berWrapGo(0x04, []byte(v))...)
+	}
+	var seq []byte
+	seq = append(seq, berWrapGo(0x04, []byte(name))...)
+	seq = append(seq, berWrapGo(0x31, setB)...)
+	return berWrapGo(0x30, seq)
+}
+
+func buildBerMockEntryMsgGo(msgID int, dn string, attrs ...[]byte) []byte {
+	var attrList []byte
+	for _, a := range attrs {
+		attrList = append(attrList, a...)
+	}
+	var opBody []byte
+	opBody = append(opBody, berWrapGo(0x04, []byte(dn))...)
+	opBody = append(opBody, berWrapGo(0x30, attrList)...)
+	msg := append(berEncodeIntGo(msgID), berWrapGo(0x64, opBody)...)
+	return berWrapGo(0x30, msg)
+}
+
+func buildBerMockResultMsgGo(msgID int, opTag byte, rc int) []byte {
+	opBody := []byte{0x0A, 0x01, byte(rc), 0x04, 0x00, 0x04, 0x00}
+	msg := append(berEncodeIntGo(msgID), berWrapGo(opTag, opBody)...)
+	return berWrapGo(0x30, msg)
+}
+
+func runAuthenticatedLdapPostureCheckGo() (bool, string) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, "ldap listener failed"
+	}
+	defer func() { _ = ln.Close() }()
+
+	go func() {
+		for {
+			c, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer func() { _ = conn.Close() }()
+				authed := false
+				for {
+					frame, rErr := readBerLdapMessageGo(conn, 2*time.Second)
+					if rErr != nil {
+						return
+					}
+					_, seqB, _, ok1 := berDecodeTlvGo(frame, 0)
+					if !ok1 {
+						return
+					}
+					_, idB, opOff, ok2 := berDecodeTlvGo(seqB, 0)
+					opTag, opBody, _, ok3 := berDecodeTlvGo(seqB, opOff)
+					if !ok2 || !ok3 || len(idB) == 0 {
+						return
+					}
+					msgID := int(idB[len(idB)-1])
+					if opTag == 0x60 {
+						_, _, nOff, _ := berDecodeTlvGo(opBody, 0)
+						_, dnB, pOff, _ := berDecodeTlvGo(opBody, nOff)
+						_, pwB, _, _ := berDecodeTlvGo(opBody, pOff)
+						if string(dnB) == "CN=readonly,DC=corp,DC=example" && string(pwB) == "AuditPass!2026" {
+							authed = true
+							_, _ = conn.Write(buildBerMockResultMsgGo(msgID, 0x61, 0))
+						} else {
+							_, _ = conn.Write(buildBerMockResultMsgGo(msgID, 0x61, 49))
+							return
+						}
+						continue
+					}
+					if opTag == 0x63 && authed {
+						_, baseB, sOff, _ := berDecodeTlvGo(opBody, 0)
+						_, scopeB, _, _ := berDecodeTlvGo(opBody, sOff)
+						baseStr := string(baseB)
+						scopeVal := 0
+						if len(scopeB) > 0 {
+							scopeVal = int(scopeB[0])
+						}
+						if baseStr == "" {
+							_, _ = conn.Write(buildBerMockEntryMsgGo(
+								msgID, "",
+								buildBerMockAttrGo("defaultNamingContext", "DC=corp,DC=example"),
+								buildBerMockAttrGo("configurationNamingContext", "CN=Configuration,DC=corp,DC=example"),
+								buildBerMockAttrGo("dnsHostName", "dc01.corp.example"),
+							))
+						} else if baseStr == "DC=corp,DC=example" && scopeVal == 0 {
+							_, _ = conn.Write(buildBerMockEntryMsgGo(
+								msgID, "DC=corp,DC=example",
+								buildBerMockAttrGo("minPwdLength", "6"),
+								buildBerMockAttrGo("lockoutThreshold", "0"),
+							))
+						} else if baseStr == "DC=corp,DC=example" && scopeVal == 2 {
+							// Active DONT_REQ_PREAUTH (0x400000 = 4194304) -> TP CWE-287
+							_, _ = conn.Write(buildBerMockEntryMsgGo(
+								msgID, "CN=svc-legacy,DC=corp,DC=example",
+								buildBerMockAttrGo("sAMAccountName", "svc-legacy"),
+								buildBerMockAttrGo("userAccountControl", "4195840"),
+							))
+							// Disabled DONT_REQ_PREAUTH (0x400002 = 4194306) -> 0 FP
+							_, _ = conn.Write(buildBerMockEntryMsgGo(
+								msgID, "CN=disabled-legacy,DC=corp,DC=example",
+								buildBerMockAttrGo("sAMAccountName", "disabled-legacy"),
+								buildBerMockAttrGo("userAccountControl", "4194306"),
+							))
+							// Active non-DC TRUSTED_FOR_DELEGATION (0x80200 = 524800) -> TP CWE-269
+							_, _ = conn.Write(buildBerMockEntryMsgGo(
+								msgID, "CN=app-deleg,DC=corp,DC=example",
+								buildBerMockAttrGo("sAMAccountName", "app-deleg"),
+								buildBerMockAttrGo("userAccountControl", "524800"),
+							))
+							// Domain Controller SERVER_TRUST_ACCOUNT | TRUSTED_FOR_DELEGATION (0x82000 = 532480) -> 0 FP
+							_, _ = conn.Write(buildBerMockEntryMsgGo(
+								msgID, "CN=DC01,DC=corp,DC=example",
+								buildBerMockAttrGo("sAMAccountName", "DC01$"),
+								buildBerMockAttrGo("userAccountControl", "532480"),
+							))
+						} else if strings.HasPrefix(baseStr, "CN=Certificate Templates,") {
+							// Misconfigured ESC1-like template (NameFlag=1, EnrollmentFlag=0, ClientAuth EKU) -> TP CWE-295
+							_, _ = conn.Write(buildBerMockEntryMsgGo(
+								msgID, "CN=FlexWebClient,CN=Certificate Templates,CN=Configuration,DC=corp,DC=example",
+								buildBerMockAttrGo("cn", "FlexWebClient"),
+								buildBerMockAttrGo("msPKI-Certificate-Name-Flag", "1"),
+								buildBerMockAttrGo("msPKI-Enrollment-Flag", "0"),
+								buildBerMockAttrGo("pKIExtendedKeyUsage", "1.3.6.1.5.5.7.3.2"),
+							))
+							// Manager-approved template (NameFlag=1, EnrollmentFlag=2 PEND_ALL_REQUESTS) -> 0 FP
+							_, _ = conn.Write(buildBerMockEntryMsgGo(
+								msgID, "CN=ApprovedClient,CN=Certificate Templates,CN=Configuration,DC=corp,DC=example",
+								buildBerMockAttrGo("cn", "ApprovedClient"),
+								buildBerMockAttrGo("msPKI-Certificate-Name-Flag", "1"),
+								buildBerMockAttrGo("msPKI-Enrollment-Flag", "2"),
+								buildBerMockAttrGo("pKIExtendedKeyUsage", "1.3.6.1.5.5.7.3.2"),
+							))
+						}
+						_, _ = conn.Write(buildBerMockResultMsgGo(msgID, 0x65, 0))
+					}
+				}
+			}(c)
+		}
+	}()
+
+	ldapURI := "ldap://" + ln.Addr().String()
+	repBad := AuditLdapDirectoryPostureGo(&LdapPostureAuditReqGo{
+		Target:       ldapURI,
+		BindDN:       "CN=readonly,DC=corp,DC=example",
+		BindPassword: "wrong",
+		TimeoutMs:    1500,
+	})
+	if repBad.OK || repBad.BindSucceeded || len(repBad.Findings) != 0 {
+		return false, "rejected LDAP bind produced findings"
+	}
+
+	repPx := AuditLdapDirectoryPostureGo(&LdapPostureAuditReqGo{
+		Target:       ldapURI,
+		BindDN:       "CN=readonly,DC=corp,DC=example",
+		BindPassword: "AuditPass!2026",
+		ProxyURL:     "socks5h://127.0.0.1:1",
+		TimeoutMs:    1200,
+	})
+	if repPx.OK {
+		return false, "LDAP posture bypassed dead proxy fail-closed guard"
+	}
+
+	repOk := AuditLdapDirectoryPostureGo(&LdapPostureAuditReqGo{
+		Target:       ldapURI,
+		BindDN:       "CN=readonly,DC=corp,DC=example",
+		BindPassword: "AuditPass!2026",
+		TimeoutMs:    2000,
+	})
+	if !repOk.OK || !repOk.BindSucceeded || len(repOk.Findings) != 4 {
+		return false, fmt.Sprintf("expected 4 LDAP posture findings, got %+v", repOk)
+	}
+	blob := ""
+	for _, f := range repOk.Findings {
+		blob += f.CWE + ":" + f.Evidence + " | "
+	}
+	if strings.Contains(blob, "disabled-legacy") || strings.Contains(blob, "DC01$") || strings.Contains(blob, "ApprovedClient") {
+		return false, "LDAP posture emitted false positive on disabled/DC/manager-approved object: " + blob
+	}
+	return true, "BerLdapBind+PwdPolicy(CWE-521)+PreAuth(CWE-287)+Delegation(CWE-269)+AdcsTemplate(CWE-295)+0FP OK"
+}
+
+func encodeZstdRawRleSelfTestFrameGo(raw []byte) []byte {
+	var out bytes.Buffer
+	out.Write([]byte{0x28, 0xb5, 0x2f, 0xfd})
+	out.WriteByte(0xa0) // Single_Segment_Flag=1, FCS_Field_Size=4
+	var fcs [4]byte
+	binary.LittleEndian.PutUint32(fcs[:], uint32(len(raw)))
+	out.Write(fcs[:])
+	rleZeros := 0
+	for rleZeros < 512 && rleZeros < len(raw) && raw[len(raw)-1-rleZeros] == 0 {
+		rleZeros++
+	}
+	rawPartLen := len(raw) - rleZeros
+	if rawPartLen > 0 {
+		lastBit := uint32(0)
+		if rleZeros == 0 {
+			lastBit = 1
+		}
+		bh := (uint32(rawPartLen) << 3) | (0 << 1) | lastBit
+		out.Write([]byte{byte(bh), byte(bh >> 8), byte(bh >> 16)})
+		out.Write(raw[:rawPartLen])
+	}
+	if rleZeros > 0 {
+		bh2 := (uint32(rleZeros) << 3) | (1 << 1) | 1
+		out.Write([]byte{byte(bh2), byte(bh2 >> 8), byte(bh2 >> 16), 0x00})
+	}
+	return out.Bytes()
+}
+
+func runOciReferrersCosignAndZstdLayerCheckGo() (bool, string) {
+	tarLayer, tErr := buildInMemoryTarArchiveGo(map[string][]byte{
+		"etc/os-release":            []byte("ID=alpine\nVERSION_ID=3.19.1\n"),
+		"lib/apk/db/installed":      []byte("P:musl\nV:1.2.4_git20230717-r4\n\n"),
+		"app/node_modules/jose/package.json": []byte(`{"name":"jose","version":"5.2.3"}`),
+	})
+	if tErr != nil {
+		return false, tErr.Error()
+	}
+	zstBlob := encodeZstdRawRleSelfTestFrameGo(tarLayer)
+	zstDig := sha256DigestTagGo(zstBlob)
+	cfgRaw := []byte(`{"config":{"User":"65532:65532","Env":["PATH=/usr/bin"]}}`)
+	cfgDig := sha256DigestTagGo(cfgRaw)
+
+	signedManifest, _ := json.Marshal(map[string]any{
+		"schemaVersion": 2,
+		"mediaType":     "application/vnd.oci.image.manifest.v1+json",
+		"config":        map[string]any{"mediaType": "application/vnd.oci.image.config.v1+json", "digest": cfgDig, "size": len(cfgRaw)},
+		"layers": []map[string]any{
+			{"mediaType": "application/vnd.oci.image.layer.v1.tar+zstd", "digest": zstDig, "size": len(zstBlob)},
+		},
+	})
+	signedDig := sha256DigestTagGo(signedManifest)
+	cosignSigTag := "sha256-" + signedDig[7:] + ".sig"
+
+	unsignedManifest, _ := json.Marshal(map[string]any{
+		"schemaVersion": 2,
+		"mediaType":     "application/vnd.oci.image.manifest.v1+json",
+		"config":        map[string]any{"mediaType": "application/vnd.oci.image.config.v1+json", "digest": cfgDig, "size": len(cfgRaw)},
+		"layers": []map[string]any{
+			{"mediaType": "application/vnd.oci.image.layer.v1.tar+zstd", "digest": zstDig, "size": len(zstBlob), "annotations": map[string]string{"x": "unsigned"}},
+		},
+	})
+
+	refIndex, _ := json.Marshal(map[string]any{
+		"schemaVersion": 2,
+		"mediaType":     "application/vnd.oci.image.index.v1+json",
+		"manifests": []map[string]any{
+			{
+				"mediaType":    "application/vnd.oci.image.manifest.v1+json",
+				"artifactType": "application/vnd.in-toto+json",
+				"digest":       "sha256:" + strings.Repeat("b", 64),
+				"size":         412,
+				"annotations":  map[string]string{"predicateType": "https://slsa.dev/provenance/v1"},
+			},
+		},
+	})
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/sec/app/manifests/v2.0":
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			_, _ = w.Write(signedManifest)
+		case "/v2/sec/app/manifests/unsigned":
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			_, _ = w.Write(unsignedManifest)
+		case "/v2/sec/app/referrers/" + signedDig:
+			w.Header().Set("Content-Type", "application/vnd.oci.image.index.v1+json")
+			_, _ = w.Write(refIndex)
+		case "/v2/sec/app/manifests/" + cosignSigTag:
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			_, _ = w.Write([]byte(`{"schemaVersion":2,"layers":[]}`))
+		case "/v2/sec/app/blobs/" + cfgDig:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(cfgRaw)
+		case "/v2/sec/app/blobs/" + zstDig:
+			_, _ = w.Write(zstBlob)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	rep := InspectOciRegistryGo(OciRegistryInspectReqGo{
+		ImageRef:  "oci-registry://" + srv.URL + "/sec/app:v2.0",
+		TimeoutMs: 3000,
+	})
+	if !rep.OK || rep.ZstdLayerCount != 1 || !rep.SignaturePresent || !rep.ProvenancePresent || rep.RunsAsRoot {
+		return false, fmt.Sprintf("OCI zstd+referrers+cosign report mismatch: %+v", rep)
+	}
+	if rep.ManifestDigest != signedDig || rep.PackageCount != 1 || len(rep.Dependencies) != 1 || rep.Dependencies[0].Purl != "pkg:npm/jose@5.2.3" {
+		return false, fmt.Sprintf("OCI zstd unpacked inventory mismatch: %+v", rep)
+	}
+
+	repUnsigned := InspectOciRegistryGo(OciRegistryInspectReqGo{
+		ImageRef:  "oci-registry://" + srv.URL + "/sec/app:unsigned",
+		TimeoutMs: 3000,
+	})
+	if !repUnsigned.OK || repUnsigned.SignaturePresent || repUnsigned.ProvenancePresent || repUnsigned.ZstdLayerCount != 1 {
+		return false, fmt.Sprintf("unsigned OCI image produced attestation FP: %+v", repUnsigned)
+	}
+	return true, "OciReferrersV1_1_SLSA+CosignSig+Rfc8878ZstdRawRle+Sha256+UnsignedZeroFP OK"
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -2108,6 +2545,9 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"graphql_alias_cost_posture", runGraphqlAliasCostPostureCheckGo},
 		{"oci_registry_v2_streaming_lsc_sbom", runOciRegistryV2StreamingLscCheckGo},
 		{"pure_go_git_object_diff_workspace", runPureGoGitObjectDiffWorkspaceCheckGo},
+		{"batch_dns_wire_rcode_and_catchall_precision", runBatchDnsWireRcodeAndCatchAllPrecisionCheckGo},
+		{"authenticated_ldap_directory_posture", runAuthenticatedLdapPostureCheckGo},
+		{"oci_v1_1_referrers_cosign_and_zstd_layer", runOciReferrersCosignAndZstdLayerCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

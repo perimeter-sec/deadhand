@@ -15,12 +15,11 @@ import threading
 import urllib.parse
 from typing import Any
 
-import dns.resolver
-from bs4 import BeautifulSoup
 from core.http_engine import fetch_cached_text, is_unsafe_redirect_target
 from core.native_bridge import (
     fast_go_fetch_js_batch,
     fast_go_probe_http_batch,
+    fast_go_query_dns_batch,
     fast_rust_extract_html_surface,
     fast_rust_extract_js_surface,
     get_go_indexer_bin,
@@ -181,28 +180,36 @@ def resolve_and_probe_ipv6_dual_stack(db, session, project_id: int, apex_domain:
         return 0
     bundle = db.get_project_bundle(project_id)
     domains = bundle.get("domains", [])
-    try:
-        sys_ns_v6 = list(dns.resolver.Resolver().nameservers)
-    except Exception:
-        sys_ns_v6 = []
-    resolver = dns.resolver.Resolver(configure=False)
-    resolver.nameservers = list(dict.fromkeys(sys_ns_v6 + ["8.8.8.8", "1.1.1.1", "9.9.9.9"]))
-    resolver.timeout = 1.5
-    resolver.lifetime = 2.0
+    cand_rows = [
+        d for d in domains[:30]
+        if d.get("domain") and not bool(ScopeGuard.classify_target(str(d["domain"])).get("is_private"))
+    ]
+    if not cand_rows:
+        return 0
+    dns_rep = fast_go_query_dns_batch(
+        [{"target": str(d["domain"]), "qtype": "AAAA"} for d in cand_rows],
+        concurrency=12,
+        timeout_ms=1600,
+    )
+    aaaa_by_dom: dict[str, list[str]] = {}
+    for res_it in dns_rep.get("results") or []:
+        if isinstance(res_it, dict) and res_it.get("target"):
+            v6s = [str(r).strip() for r in (res_it.get("records") or []) if ":" in str(r)]
+            if v6s:
+                aaaa_by_dom[str(res_it["target"]).lower()] = v6s
+    if not aaaa_by_dom:
+        return 0
 
     ipv6_hits = 0
     v6_lock = threading.Lock()
 
     def _check_one_v6(d: dict):
         nonlocal ipv6_hits
-        dom_name = d["domain"]
-        if bool(ScopeGuard.classify_target(dom_name).get("is_private")):
+        dom_name = str(d["domain"])
+        v6_list = aaaa_by_dom.get(dom_name.lower()) or []
+        if not v6_list:
             return
         try:
-            ans = resolver.resolve(dom_name, "AAAA")
-            v6_list = [str(r).strip() for r in ans if ":" in str(r)]
-            if not v6_list:
-                return
             with v6_lock:
                 ipv6_hits += 1
             recs = json.loads(d.get("records_json") or "{}")
@@ -237,7 +244,7 @@ def resolve_and_probe_ipv6_dual_stack(db, session, project_id: int, apex_domain:
             pass
 
     ex_v6 = concurrent.futures.ThreadPoolExecutor(max_workers=10)
-    futs_v6 = [ex_v6.submit(_check_one_v6, d_row) for d_row in domains[:30]]
+    futs_v6 = [ex_v6.submit(_check_one_v6, d_row) for d_row in cand_rows if str(d_row["domain"]).lower() in aaaa_by_dom]
     concurrent.futures.wait(futs_v6, timeout=8)
     ex_v6.shutdown(wait=False, cancel_futures=True)
 

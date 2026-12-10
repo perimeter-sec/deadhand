@@ -765,6 +765,21 @@ class VulnAssessmentSuperAgent:
             match_fn=lambda p: p.suffix.lower() in exts and not p.name.endswith((".spec.js", ".test.js", ".spec.ts", ".test.ts")),
         )
         cand_files.sort(key=_sast_file_priority)
+        ws_manifest_names = {"package.json", "tsconfig.json", "tsconfig.base.json", "jsconfig.json", "go.mod", "composer.json"}
+        ws_manifest_items: list[dict[str, str]] = []
+        for mf in walk_safe_repo_files(
+            root,
+            max_files=160,
+            match_fn=lambda p: p.name.lower() in ws_manifest_names or (p.name.lower().startswith(("tsconfig.", "jsconfig.")) and p.suffix.lower() == ".json"),
+        )[:120]:
+            try:
+                if mf.stat().st_size <= 131072:
+                    m_rel = str(mf.relative_to(root)).replace("\\", "/").lstrip("./").lstrip("/")
+                    m_txt = mf.read_text(encoding="utf-8", errors="ignore")
+                    if m_rel and m_txt:
+                        ws_manifest_items.append({"path": m_rel, "content": m_txt})
+            except Exception:
+                continue
 
         rev_dependents_filter: set[str] | None = None
         if diff_scope is not None and diff_scope.get("ok"):
@@ -774,7 +789,7 @@ class VulnAssessmentSuperAgent:
                     f"  [DIFF-CI] Git ref '{diff_scope.get('since_ref')}' bo'yicha o'zgargan kod fayllari topilmadi (0 ta fayl)."
                 )
                 return
-            all_graph_batch: list[dict[str, str]] = []
+            all_graph_batch: list[dict[str, str]] = list(ws_manifest_items)
             for gf in cand_files[:1200]:
                 if gf.suffix.lower() not in sast_graph_exts:
                     continue
@@ -802,7 +817,7 @@ class VulnAssessmentSuperAgent:
         rule_counts: dict[str, int] = {}
         xf_verified_keys: set[tuple[str, int, str]] = set()
         reported_lines_by_path: dict[str, set[int]] = {}
-        files_batch: list[dict[str, str]] = []
+        files_batch: list[dict[str, str]] = list(ws_manifest_items)
         raw_files_data: list[tuple[Path, str, str, str, list[str]]] = []
         by_rel: dict[str, tuple[Path, list[str]]] = {}
 
@@ -1748,7 +1763,7 @@ class VulnAssessmentSuperAgent:
         kb = ScanContextKB(project_id, str(proj.get("primary_target", "")))
         kb.hydrate_from_bundle(bundle, has_auth_a=bool(self.role_a_headers), has_auth_b=bool(self.role_b_headers))
 
-        log_fn(f"--- [PHASE 2] SPECTRE v13.0.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
+        log_fn(f"--- [PHASE 2] SPECTRE v14.0.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
         has_scope_rules = bool(str(proj.get("in_scope") or "").strip())
         http_svcs = [
             s for s in bundle.get("http_services", [])

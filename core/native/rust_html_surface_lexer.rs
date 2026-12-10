@@ -702,7 +702,7 @@ pub fn extract_html_surface_json(html_s: &str) -> String {
     let mut forms: Vec<FormItem> = Vec::new();
     let mut current_form: Option<FormItem> = None;
     let mut hidden_inputs: Vec<String> = Vec::new();
-    let mut scripts: Vec<String> = Vec::new();
+    let mut scripts: Vec<(String, String)> = Vec::new();
     let mut inline_routes: Vec<String> = Vec::new();
     let mut comments: Vec<String> = Vec::new();
 
@@ -805,7 +805,8 @@ pub fn extract_html_surface_json(html_s: &str) -> String {
                             norm_scripts_set.insert(norm_b);
                         }
                         if scripts.len() < 120 {
-                            scripts.push(s_trim.to_string());
+                            let integ_val = get_attr(&attrs, "integrity").unwrap_or("").trim().to_string();
+                            scripts.push((s_trim.to_string(), integ_val));
                         }
                     }
                 }
@@ -999,12 +1000,14 @@ pub fn extract_html_surface_json(html_s: &str) -> String {
     out.push_str("],\"hidden_inputs\":");
     push_json_str_array(&mut out, &hidden_inputs);
     out.push_str(",\"scripts\":[");
-    for (idx, sc) in scripts.iter().enumerate() {
+    for (idx, (sc, integ)) in scripts.iter().enumerate() {
         if idx > 0 {
             out.push(',');
         }
         out.push_str("{\"src\":");
         push_json_str(&mut out, sc);
+        out.push_str(",\"integrity\":");
+        push_json_str(&mut out, integ);
         out.push('}');
     }
     out.push_str("],\"inline_routes\":");

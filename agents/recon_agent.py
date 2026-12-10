@@ -3,7 +3,6 @@ import shlex, socket, ssl, threading, time, urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-import dns.resolver
 import yaml
 
 from core.database import DatabaseManager
@@ -24,6 +23,7 @@ from core.native_bridge import (
     fast_go_crawl_bfs,
     fast_go_fetch_js_batch,
     fast_go_probe_http_batch,
+    fast_go_query_dns_batch,
     fast_go_recon_dns,
     fast_rust_extract_html_surface,
     get_go_indexer_bin,
@@ -1867,32 +1867,20 @@ class ReconSuperAgent:
                 except Exception:
                     pass
             if not sys_resolved:
-                try:
-                    sys_ns_pf = list(dns.resolver.Resolver().nameservers)
-                except Exception:
-                    sys_ns_pf = []
-                pf_res = dns.resolver.Resolver(configure=False)
-                pf_res.nameservers = list(dict.fromkeys(sys_ns_pf + ["8.8.8.8", "1.1.1.1", "9.9.9.9"]))
-                pf_res.timeout = 1.5
-                pf_res.lifetime = 2.5
-                apex_exists = False
-                for pf_rt in ("NS", "SOA", "A", "AAAA"):
-                    try:
-                        pf_res.resolve(apex_domain, pf_rt)
-                        apex_exists = True
-                        break
-                    except dns.resolver.NXDOMAIN:
-                        apex_exists = False
-                        break
-                    except Exception:
-                        apex_exists = True
+                pf_rep = fast_go_query_dns_batch(
+                    [{"target": apex_domain, "qtype": "EXISTS"}],
+                    timeout_ms=2000,
+                )
+                pf_items = pf_rep.get("results") or []
+                pf_it0 = pf_items[0] if (pf_items and isinstance(pf_items[0], dict)) else {}
+                apex_exists = not (bool(pf_it0.get("nxdomain")) and not bool(pf_it0.get("exists")))
                 if not apex_exists:
                     log_fn(f"[DNS-NXDOMAIN-BLOCK] '{apex_domain}' domeni tizim va global DNS da mavjud emas (ehtimoliy imlo xatosi / typo).")
                     self.db.update_project_status(project_id, "ABORTED")
                     _prog(0.0, f"NXDOMAIN: {apex_domain} topilmadi")
                     return
 
-        log_fn(f"--- [PHASE 1] SPECTRE v13.0.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
+        log_fn(f"--- [PHASE 1] SPECTRE v14.0.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
         if target_kind == "ip":
             self.db.upsert_domain(project_id, primary_host, ip=primary_host, source="primary_target")
         elif target_kind == "domain":
@@ -2234,7 +2222,27 @@ class ReconSuperAgent:
                             log_fn(f"  [Firewall-Circuit-Breaker] {dom} ({url}) ulanishni uzdi yoki javob bermayapti (WAF/CSF IP-ban) — sekin modullar o'tkazib yuborildi.")
                             continue
                     surf_sig = fast_rust_extract_html_surface(html)
-                    t_sig = str(surf_sig.get("title") or "").strip().lower()[:60]
+                    t_sig = str(surf_sig.get("title") or "").strip().lower()[:100]
+                    if dom != primary_host and (
+                        any(
+                            ps in t_sig
+                            for ps in (
+                                "welcome to nginx!",
+                                "apache2 debian default page",
+                                "apache2 ubuntu default page",
+                                "test page for the http server",
+                                " is ready. the content is to be added",
+                                "web server's default page",
+                                "domain default page",
+                                "default web site page",
+                                "cgi-sys/defaultwebpage.cgi",
+                                "site successfully created",
+                            )
+                        )
+                        or "cgi-sys/defaultwebpage.cgi" in html[:4096].lower()
+                    ):
+                        log_fn(f"  [Parking-Stub-Skip] {dom} ({url}) -> standart bo'sh hosting parking shabloni, Stage 4-6 ilova skanerlari o'tkazib yuborildi.")
+                        continue
                     if dom != primary_host and t_sig == "telegram web" and "telegram" not in apex_domain.lower() and 10000 <= len(html) <= 25000:
                         if ("reality_decoy", "telegram_web") not in scanned_app_sigs:
                             scanned_app_sigs[("reality_decoy", "telegram_web")] = dom

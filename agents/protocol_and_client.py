@@ -12,9 +12,11 @@ import threading
 import urllib.parse
 from typing import Any
 
-import dns.resolver
 from core.http_engine import fetch_cached_text
-from core.native_bridge import is_native_eligible_session
+from core.native_bridge import (
+    fast_go_query_dns_batch,
+    is_native_eligible_session,
+)
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
@@ -294,29 +296,31 @@ def validate_spf_dmarc_recursive(db, project_id: int, apex_domain: str, log_fn, 
     t_cls = ScopeGuard.classify_target(apex_domain)
     if t_cls.get("kind") != "domain" or bool(t_cls.get("is_private")):
         return {"spf_lookups": 0, "issues": []}
-    resolver = dns.resolver.Resolver()
-    resolver.lifetime = 3.0
     visited: set[str] = set()
     dangling_includes: list[str] = []
+
+    def _query_single_txt(dom_q: str) -> tuple[list[str], bool]:
+        rep_q = fast_go_query_dns_batch([{"target": dom_q, "qtype": "TXT"}], timeout_ms=2200)
+        items_q = rep_q.get("results") or []
+        if items_q and isinstance(items_q[0], dict):
+            it0 = items_q[0]
+            return [str(x) for x in (it0.get("records") or []) if x], bool(it0.get("nxdomain"))
+        return [], False
 
     def _count_spf_lookups(dom: str, depth: int = 0) -> tuple[int, str]:
         if depth > 5 or dom in visited:
             return 0, ""
         visited.add(dom)
         txt_spf = ""
-        try:
-            ans = resolver.resolve(dom, "TXT")
-            for rdata in ans:
-                s = b"".join(rdata.strings).decode("utf-8", errors="ignore")
-                if s.lower().startswith("v=spf1"):
-                    txt_spf = s
-                    break
-        except dns.resolver.NXDOMAIN:
+        txts, is_nx = _query_single_txt(dom)
+        if is_nx:
             if depth > 0:
                 dangling_includes.append(dom)
             return 0, ""
-        except Exception:
-            return 0, ""
+        for s in txts:
+            if s.lower().startswith("v=spf1"):
+                txt_spf = s
+                break
 
         if not txt_spf:
             return 0, ""
@@ -339,26 +343,24 @@ def validate_spf_dmarc_recursive(db, project_id: int, apex_domain: str, log_fn, 
 
     total_lookups, root_spf = _count_spf_lookups(apex_domain)
     dmarc_txt = ""
-    try:
-        ans_d = resolver.resolve(f"_dmarc.{apex_domain}", "TXT")
-        for rdata in ans_d:
-            s = b"".join(rdata.strings).decode("utf-8", errors="ignore")
-            if "v=dmarc1" in s.lower():
-                dmarc_txt = s
-                break
-    except Exception:
-        pass
-
     mta_sts_txt = ""
-    try:
-        ans_m = resolver.resolve(f"_mta-sts.{apex_domain}", "TXT")
-        for rdata in ans_m:
-            s = b"".join(rdata.strings).decode("utf-8", errors="ignore")
-            if "v=sts" in s.lower():
-                mta_sts_txt = s
-                break
-    except Exception:
-        pass
+    dm_rep = fast_go_query_dns_batch(
+        [
+            {"target": f"_dmarc.{apex_domain}", "qtype": "TXT"},
+            {"target": f"_mta-sts.{apex_domain}", "qtype": "TXT"},
+        ],
+        timeout_ms=2200,
+    )
+    for it_m in dm_rep.get("results") or []:
+        if not isinstance(it_m, dict):
+            continue
+        tgt_l = str(it_m.get("target") or "").lower()
+        for s in it_m.get("records") or []:
+            s_str = str(s)
+            if tgt_l.startswith("_dmarc.") and "v=dmarc1" in s_str.lower() and not dmarc_txt:
+                dmarc_txt = s_str
+            elif tgt_l.startswith("_mta-sts.") and "v=sts" in s_str.lower() and not mta_sts_txt:
+                mta_sts_txt = s_str
     if mta_sts_txt:
         db.log_task(project_id, "SPECTRE-Intel", "mta_sts", "COMPLETED", apex_domain, f"MTA-STS Enabled: {mta_sts_txt[:100]}")
 
@@ -789,19 +791,33 @@ def audit_dangling_cname_and_dns_caa(db, session, project_id: int, apex_domain: 
     if _get_go_web_suite_cache(session, project_id, f"apex:{str(apex_domain or '').lower()}") is not None:
         return 0
     bundle = db.get_project_bundle(project_id)
-    resolver = dns.resolver.Resolver()
-    resolver.timeout = 2.0
-    resolver.lifetime = 2.5
     hits = 0
-
+    cname_candidates: list[tuple[str, str]] = []
+    unique_cns: list[str] = []
+    seen_cn: set[str] = set()
     for d in bundle.get("domains", [])[:80]:
         dom = str(d.get("domain") or "").strip().lower()
         cn = str(d.get("cname") or "").strip().lower().rstrip(".")
         if not dom or not cn or cn == dom or cn.startswith("loopback:"):
             continue
-        try:
-            resolver.resolve(cn, "A")
-        except dns.resolver.NXDOMAIN:
+        cname_candidates.append((dom, cn))
+        if cn not in seen_cn:
+            seen_cn.add(cn)
+            unique_cns.append(cn)
+
+    nx_cnames: set[str] = set()
+    if unique_cns:
+        cn_rep = fast_go_query_dns_batch(
+            [{"target": c_t, "qtype": "A"} for c_t in unique_cns],
+            concurrency=16,
+            timeout_ms=2000,
+        )
+        for it_c in cn_rep.get("results") or []:
+            if isinstance(it_c, dict) and bool(it_c.get("nxdomain")):
+                nx_cnames.add(str(it_c.get("target") or "").strip().lower().rstrip("."))
+
+    for dom, cn in cname_candidates:
+        if cn in nx_cnames:
             hits += 1
             db.upsert_finding(
                 project_id, "SPECTRE-Protocol (DNS-CNAME)",
@@ -814,8 +830,6 @@ def audit_dangling_cname_and_dns_caa(db, session, project_id: int, apex_domain: 
                 confidence="Confirmed-PoC (QoD: 99%)",
             )
             continue
-        except Exception:
-            pass
 
         for prov_sfx, body_sig in CLOUD_CNAME_SIGNATURES:
             if cn.endswith(prov_sfx):
@@ -840,16 +854,21 @@ def audit_dangling_cname_and_dns_caa(db, session, project_id: int, apex_domain: 
 
     caa_vals: list[str] = []
     has_dnssec = False
-    try:
-        for rdata in resolver.resolve(apex_domain, "CAA"):
-            caa_vals.append(rdata.to_text())
-    except Exception:
-        pass
-    try:
-        if resolver.resolve(apex_domain, "DNSKEY"):
+    sec_rep = fast_go_query_dns_batch(
+        [
+            {"target": apex_domain, "qtype": "CAA"},
+            {"target": apex_domain, "qtype": "DNSKEY"},
+        ],
+        timeout_ms=2000,
+    )
+    for it_s in sec_rep.get("results") or []:
+        if not isinstance(it_s, dict):
+            continue
+        qt_s = str(it_s.get("qtype") or "").upper()
+        if qt_s == "CAA":
+            caa_vals.extend(str(x) for x in (it_s.get("records") or []) if x)
+        elif qt_s == "DNSKEY" and (it_s.get("records") or it_s.get("exists")):
             has_dnssec = True
-    except Exception:
-        pass
     db.log_task(
         project_id, "SPECTRE-Intel", "dns_caa_dnssec", "COMPLETED", apex_domain,
         f"CAA: {', '.join(caa_vals[:4]) or 'Not Configured'} | DNSSEC: {'Enabled' if has_dnssec else 'Unsigned'}",

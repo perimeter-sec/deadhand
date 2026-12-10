@@ -1556,6 +1556,7 @@ def fast_rust_audit_k8s_posture(yaml_text: str) -> list[dict]:
 _DAEMON_MAX_FRAME = 33554432
 _DAEMON_SUPPORTED_JSON_FLAGS = frozenset({
     "-recon-dns",
+    "-query-dns-batch",
     "-probe-http-batch",
     "-fetch-js-batch",
     "-crawl-bfs",
@@ -1572,6 +1573,7 @@ _DAEMON_SUPPORTED_JSON_FLAGS = frozenset({
     "-audit-http-framing",
     "-audit-tls-posture",
     "-audit-k8s-live",
+    "-audit-ldap-posture",
     "-http-exchange",
     "-catalog-web-routes",
     "-inspect-oci-archive",
@@ -2297,6 +2299,61 @@ def fast_rust_extract_html_surface(html_body: str | bytes) -> dict:
 
 def fast_go_run_web_posture_batch(payload: dict, timeout_s: float = 28.0) -> dict:
     res = _call_go_json_mode("-run-web-posture-batch", payload, timeout_s=timeout_s)
+    return res if isinstance(res, dict) else {}
+
+
+def fast_go_query_dns_batch(
+    queries: list[dict[str, str]],
+    *,
+    proxy_url: str = "",
+    resolvers: list[str] | None = None,
+    private_only: bool = False,
+    concurrency: int = 16,
+    timeout_ms: int = 1800,
+    timeout_s: float = 14.0,
+) -> dict[str, Any]:
+    if not queries:
+        return {"abi": 1000, "results": []}
+    payload: dict[str, Any] = {
+        "queries": [
+            {"target": str(q.get("target") or "").strip(), "qtype": str(q.get("qtype") or "A").strip().upper()}
+            for q in queries
+            if isinstance(q, dict) and str(q.get("target") or "").strip()
+        ],
+        "private_only": bool(private_only),
+        "concurrency": int(concurrency),
+        "timeout_ms": int(timeout_ms),
+    }
+    if proxy_url:
+        payload["proxy_url"] = str(proxy_url).strip()
+    if resolvers:
+        payload["resolvers"] = [str(r).strip() for r in resolvers if str(r).strip()]
+    res = _call_go_json_mode("-query-dns-batch", payload, timeout_s=timeout_s)
+    return res if isinstance(res, dict) else {"abi": 1000, "results": []}
+
+
+def fast_go_audit_ldap_posture(
+    target: str,
+    *,
+    bind_dn: str = "",
+    bind_password: str = "",
+    base_dn: str = "",
+    proxy_url: str = "",
+    verify_tls: bool = False,
+    timeout_ms: int = 4500,
+    timeout_s: float = 15.0,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "target": str(target or "").strip(),
+        "bind_dn": str(bind_dn or "").strip(),
+        "bind_password": str(bind_password or ""),
+        "base_dn": str(base_dn or "").strip(),
+        "verify_tls": bool(verify_tls),
+        "timeout_ms": int(timeout_ms),
+    }
+    if proxy_url:
+        payload["proxy_url"] = str(proxy_url).strip()
+    res = _call_go_json_mode("-audit-ldap-posture", payload, timeout_s=timeout_s)
     return res if isinstance(res, dict) else {}
 
 

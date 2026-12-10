@@ -17,6 +17,7 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
     raw_asset = str(finding.get("asset") or "").strip()
     title = str(finding.get("title") or "").lower()
     cat = str(finding.get("category") or "").lower()
+    cwe_u = str(finding.get("cwe") or "").upper()
 
     m_axfr_ns = re.search(r"\(@([^)\s]+)\)", raw_asset)
     if "axfr" in title or "zone transfer" in title or m_axfr_ns:
@@ -55,6 +56,14 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
     if asset.startswith("oci://"):
         raw_ar = (asset[6:].strip() or "image.tar").lstrip("-") or "image.tar"
         return f"tar -tf -- {shlex.quote(raw_ar)} | head -n 40"
+
+    if asset.startswith(("ldap://", "ldaps://")):
+        p = urllib.parse.urlparse(asset)
+        sch_l = "ldaps" if asset.lower().startswith("ldaps://") else "ldap"
+        raw_h = (p.hostname or "dc.example.org").lstrip("-") or "dc.example.org"
+        port_l = p.port or (636 if sch_l == "ldaps" else 389)
+        uri_q = shlex.quote(f"{sch_l}://{raw_h}:{port_l}")
+        return f"ldapsearch -x -H {uri_q} -b '' -s base defaultNamingContext configurationNamingContext"
 
     if asset.startswith("ssh://"):
         p = urllib.parse.urlparse(asset)
@@ -178,7 +187,11 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             p = urllib.parse.urlparse(asset)
             safe_h = (p.hostname or "target").lstrip("-") or "target"
             hp = f"{safe_h}:{p.port}" if p.port else f"{safe_h}:{'443' if p.scheme == 'https' else '80'}"
-            return f"openssl s_client -connect {shlex.quote(hp)} -servername {shlex.quote(safe_h)} </dev/null"
+            evid_l = str(finding.get("evidence") or "").lower()
+            tls_flag = ""
+            if "deprecated tls" in title or cwe_u == "CWE-326" or "tlsv1.1" in evid_l or "tlsv1.0" in evid_l:
+                tls_flag = " -tls1" if ("tlsv1.0" in evid_l and "tlsv1.1" not in evid_l) else " -tls1_1"
+            return f"openssl s_client{tls_flag} -connect {shlex.quote(hp)} -servername {shlex.quote(safe_h)} </dev/null"
         return f"curl -i -s -k -m 8 -- {q_url}"
 
     if ":" in asset and not asset.startswith("/") and (asset.endswith("/udp") or "/" not in asset):
@@ -201,6 +214,10 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
                 return f"printf 'INFO server\\r\\nQUIT\\r\\n' | nc -w 3 -- {qh} 6379"
             if port_p == "6380":
                 return f"printf 'PING\\r\\nQUIT\\r\\n' | openssl s_client -quiet -connect {qh}:6380 -servername {qh}"
+            if "deprecated tls" in title or cwe_u == "CWE-326":
+                evid_l = str(finding.get("evidence") or "").lower()
+                tls_flag = "-tls1" if ("tlsv1.0" in evid_l and "tlsv1.1" not in evid_l) else "-tls1_1"
+                return f"openssl s_client {tls_flag} -connect {qh}:{port_p} -servername {qh} </dev/null"
             if port_p in ("465", "5671", "8883", "9443", "15671"):
                 return f"openssl s_client -connect {qh}:{port_p} -servername {qh} </dev/null 2>/dev/null | openssl x509 -noout -subject -dates"
             if port_p == "10255":
@@ -568,6 +585,11 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
         return (
             "# Enforce Object Ownership & Role Guard on Every Resource Query:\n"
             "record = db.query(Order).filter_by(id=order_id, owner_id=current_user.id).first_or_404()"
+        )
+    if cwe == "CWE-521" or ("directory" in title and "password" in title):
+        return (
+            "# Enforce Enterprise Domain Password & Account Lockout Policy (GPO):\n"
+            "Set-ADDefaultDomainPasswordPolicy -Identity <domain> -MinPasswordLength 14 -LockoutThreshold 5 -ComplexityEnabled $true"
         )
     if cwe in ("CWE-306", "CWE-287") or "unauthenticated" in title or "oidc" in title:
         return (
