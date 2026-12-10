@@ -1255,6 +1255,8 @@ class DatabaseManager:
                     norm_ep_src = f"spectre_config_{e_sc or e_src.rsplit('_', 1)[-1]}"
                 elif e_src in ("katana_deep", "gospider"):
                     norm_ep_src = "spectre_http2_bfs"
+                elif e_src in ("arjun_param_miner", "spectre_param_param_miner"):
+                    norm_ep_src = "spectre_param_miner"
                 elif e_src.startswith("arjun_"):
                     norm_ep_src = f"spectre_param_{e_src.removeprefix('arjun_')}"
                 if norm_ep_src != e_src:

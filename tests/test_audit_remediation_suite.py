@@ -8747,6 +8747,8 @@ def test_v14_1_sovereign_debranding_zero_cosplay_logs_and_retriage_migration() -
         db.log_task(pid, ag_nm, legacy_t, "COMPLETED", legacy_cmd, "legacy row")
     db.upsert_endpoint(pid, "https://portal.corp.example/api/v1/health", "GET", status_code=200, source="ffuf_ac_200")
     db.upsert_endpoint(pid, "https://portal.corp.example/app/routes", "GET", status_code=200, source="katana_deep")
+    db.upsert_endpoint(pid, "https://portal.corp.example/api/v1/search", "GET", params=["filter"], status_code=200, source="arjun_param_miner")
+    db.upsert_endpoint(pid, "https://portal.corp.example/api/v1/export", "GET", params=["format"], status_code=200, source="spectre_param_param_miner")
     db.upsert_finding(
         pid, "SPECTRE-SAST", "[CONFIRMED] TruffleHog Verified Secret: github_token",
         "Cryptographic / Secret Exposure", "Critical", 9.1,
@@ -8770,6 +8772,8 @@ def test_v14_1_sovereign_debranding_zero_cosplay_logs_and_retriage_migration() -
     ep_sources = {e["url"]: e["source"] for e in bnd["endpoints"]}
     assert ep_sources["https://portal.corp.example/api/v1/health"] == "spectre_route_200", ep_sources
     assert ep_sources["https://portal.corp.example/app/routes"] == "spectre_http2_bfs", ep_sources
+    assert ep_sources["https://portal.corp.example/api/v1/search"] == "spectre_param_miner", ep_sources
+    assert ep_sources["https://portal.corp.example/api/v1/export"] == "spectre_param_miner", ep_sources
     sec_titles = [f["title"] for f in bnd["findings"] if f["cwe"] == "CWE-798"]
     assert sec_titles == ["[CONFIRMED] Verified Credential Exposure: github_token"], bnd["findings"]
 

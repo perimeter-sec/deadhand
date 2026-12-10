@@ -905,7 +905,7 @@ def mine_hidden_query_parameters(db, session, project_id: int, base_url: str, lo
 
             if 0 < len(found_for_url) <= 5:
                 discovered_total += len(found_for_url)
-                db.upsert_endpoint(project_id, target_u, method="GET", params=found_for_url, category="high_value_endpoint", risk_tags=["hidden_params"], source="arjun_param_miner")
+                db.upsert_endpoint(project_id, target_u, method="GET", params=found_for_url, category="high_value_endpoint", risk_tags=["hidden_params"], source="spectre_param_miner")
                 param_hits.append((target_u, list(found_for_url)))
                 log_fn(f"  [PARAM-MINER] {target_u} -> Yashirin parametrlar topildi: {', '.join(found_for_url)}")
         except Exception:
