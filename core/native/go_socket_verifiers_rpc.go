@@ -352,7 +352,7 @@ func ProbeSingleSocketPortEx(host string, dispHost string, logicalPort int, conn
 
 func isNonSimultPortGo(port int) bool {
 	switch port {
-	case 21, 22, 25, 88, 110, 135, 139, 143, 389, 445, 587, 636, 1022, 1433, 1521, 3268, 3269, 3306, 3389, 5432, 5900, 5985, 5986:
+	case 21, 22, 25, 88, 102, 110, 135, 139, 143, 389, 445, 502, 587, 636, 1022, 1433, 1521, 2404, 3268, 3269, 3306, 3389, 5432, 5900, 5985, 5986, 20000, 44818:
 		return true
 	}
 	return false

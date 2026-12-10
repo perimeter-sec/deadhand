@@ -6937,7 +6937,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "15.0.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "16.0.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6995,7 +6995,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 15.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 16.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -8873,6 +8873,151 @@ def test_v15_windows_msrc_kb_supersedence_and_netos_cis_psirt_zero_fp() -> None:
             assert "MITRE ATT&CK v15 T" in comp68["mitre_attack_v15"] and "NIST CSF 2.0" in comp68["nist_csf_2"], comp68
 
 
+def test_v16_ot_ics_printer_verifiers_and_rust_cis_benchmark_scorer() -> None:
+    import http.server
+    import socket
+    import socketserver
+    import struct
+    import threading
+    from core.advisory_kb import match_version_advisories
+    from core.compliance_exporter import build_cis_benchmark_report, map_finding_compliance_controls
+    from core.native_bridge import (
+        fast_go_probe_sockets,
+        fast_go_selftest_sockets,
+        fast_rust_score_cis_benchmark,
+    )
+    from core.protocol_verifiers import SUPPORTED_ACTIVE_PORTS, SUPPORTED_UDP_PORTS
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+
+    assert len(SUPPORTED_ACTIVE_PORTS) >= 90 and len(SUPPORTED_UDP_PORTS) >= 10
+    st40 = fast_go_selftest_sockets()
+    assert st40.get("all_passed") is True and int(st40.get("checks_passed") or 0) >= 40, st40
+
+    # 1. Loopback Siemens S7comm (102), OPC-UA (4840), IEC-104 (2404), and Authenticated vs Unauth IPP (631)
+    stop_t = threading.Event()
+    s7_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s7_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s7_sock.bind(("127.0.0.1", 0))
+    s7_sock.listen(4)
+    p_s7 = s7_sock.getsockname()[1]
+
+    opc_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    opc_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    opc_sock.bind(("127.0.0.1", 0))
+    opc_sock.listen(4)
+    p_opc = opc_sock.getsockname()[1]
+
+    def _serve_s7() -> None:
+        while not stop_t.is_set():
+            try:
+                c, _ = s7_sock.accept()
+            except OSError:
+                break
+            try:
+                c.settimeout(1.5)
+                r1 = c.recv(128)
+                if len(r1) >= 7 and r1[0] == 0x03 and r1[5] == 0xE0:
+                    c.sendall(b"\x03\x00\x00\x16\x11\xd0\x00\x01\x00\x02\x00\xc0\x01\x0a\xc1\x02\x01\x00\xc2\x02\x01\x02")
+                    r2 = c.recv(128)
+                    if len(r2) >= 10 and r2[7] == 0x32 and r2[8] == 0x01:
+                        c.sendall(b"\x03\x00\x00\x1b\x02\xf0\x80\x32\x03\x00\x00\x00\x01\x00\x02\x00\x08\x00\x00\xf0\x00\x00\x01\x00\x01\x01\xe0")
+                        r3 = c.recv(128)
+                        if len(r3) >= 10 and r3[7] == 0x32 and r3[8] == 0x07:
+                            szl_payload = b"6ES7 516-3AN01-0AB0\x00V 2.9.2\x00"
+                            s7_ud = b"\x32\x07\x00\x00\x02\x00\x00\x0c\x00\x24\x00\x01\x12\x08\x12\x84\x01\x01\x00\x00\x00\x00\xff\x09\x00\x20\x00\x11\x00\x00" + szl_payload
+                            tpkt = struct.pack(">BBH", 0x03, 0x00, 7 + len(s7_ud)) + b"\x02\xf0\x80" + s7_ud
+                            c.sendall(tpkt)
+            except OSError:
+                pass
+            finally:
+                c.close()
+
+    def _serve_opc() -> None:
+        while not stop_t.is_set():
+            try:
+                c, _ = opc_sock.accept()
+            except OSError:
+                break
+            try:
+                c.settimeout(1.5)
+                req = c.recv(256)
+                if len(req) >= 28 and req[:4] == b"HELF":
+                    c.sendall(b"ACKF" + struct.pack("<IIIIII", 28, 0, 65536, 65536, 16777216, 0))
+            except OSError:
+                pass
+            finally:
+                c.close()
+
+    class _IppAuthHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_POST(self):
+            ln = int(self.headers.get("Content-Length") or 0)
+            _ = self.rfile.read(ln) if ln > 0 else b""
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="CUPS-Admin"')
+            self.end_headers()
+
+    class _ThrIpp(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    ipp_auth_srv = _ThrIpp(("127.0.0.1", 0), _IppAuthHandler)
+    p_ipp_auth = ipp_auth_srv.server_address[1]
+    threading.Thread(target=_serve_s7, daemon=True).start()
+    threading.Thread(target=_serve_opc, daemon=True).start()
+    threading.Thread(target=ipp_auth_srv.serve_forever, daemon=True).start()
+    try:
+        res_ot = fast_go_probe_sockets(
+            "127.0.0.1",
+            "plant01.corp.local",
+            [(102, p_s7), (4840, p_opc), (631, p_ipp_auth)],
+            timeout_ms=1800,
+        ) or []
+        by_p = {int(r["port"]): r for r in res_ot}
+        assert 102 in by_p and by_p[102].get("has_finding") and "6ES7 516" in str(by_p[102].get("evidence") or ""), by_p
+        assert 4840 in by_p and by_p[4840].get("has_finding") and by_p[4840].get("service") == "opc-ua", by_p
+        # Authenticated IPP 401 MUST NOT trigger unauthenticated printer finding (0% FP!)
+        assert not (631 in by_p and by_p[631].get("has_finding")), by_p
+        for p_k in (102, 4840):
+            f_ot = by_p[p_k]
+            assert build_safe_reproducer(f_ot).strip() and build_fix_patch_snippet(f_ot).strip(), f_ot
+            mc = map_finding_compliance_controls(f_ot)
+            assert "MITRE ATT&CK v15 T" in mc["mitre_attack_v15"] and "NIST CSF 2.0" in mc["nist_csf_2"], mc
+    finally:
+        stop_t.set()
+        s7_sock.close()
+        opc_sock.close()
+        ipp_auth_srv.shutdown()
+        ipp_auth_srv.server_close()
+
+    # 2. Rust CIS Level-1 vs Level-2 Scorer & ICS CPE 2.3
+    assert match_version_advisories("Tridium Niagara 4.12.1.16")
+    l1 = fast_rust_score_cis_benchmark({"level": 1, "findings": [], "ports": []})
+    l2 = fast_rust_score_cis_benchmark({"level": 2, "findings": [], "ports": []})
+    assert int(l2["total_controls"]) > int(l1["total_controls"]) >= 18, (l1, l2)
+    rep_b = build_cis_benchmark_report(
+        {
+            "project": {"id": 9, "name": "CIS69", "primary_target": "plant01.corp.local"},
+            "ports": [{"host": "plant01.corp.local", "port": 502, "protocol": "tcp", "service": "modbus"}],
+            "findings": [
+                {
+                    "title": "[CONFIRMED] Cisco VTY Cleartext Telnet Administrative Transport Permitted (rtr1)",
+                    "category": "CIS Network OS Hardening / Local Security Check",
+                    "severity": "High",
+                    "cwe": "CWE-319",
+                    "asset": "iosxe://rtr1:22",
+                    "triage_status": "Open",
+                }
+            ],
+            "bug_chains": [],
+        },
+        level=2,
+    )
+    assert int(rep_b["failed_controls"]) >= 2 and float(rep_b["pass_pct"]) < 100.0, rep_b
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -8942,4 +9087,5 @@ if __name__ == "__main__":
     test_v14_oci_referrers_cosign_zstd_and_spdx_23_sbom_export()
     test_v14_1_sovereign_debranding_zero_cosplay_logs_and_retriage_migration()
     test_v15_windows_msrc_kb_supersedence_and_netos_cis_psirt_zero_fp()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_68_OF_68")
+    test_v16_ot_ics_printer_verifiers_and_rust_cis_benchmark_scorer()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_69_OF_69")

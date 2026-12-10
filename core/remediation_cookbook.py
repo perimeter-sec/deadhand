@@ -241,8 +241,26 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
                 return f"snmpget -v2c -c public -t 2 -r 1 {qh} 1.3.6.1.2.1.1.1.0"
             if is_udp_a and port_p == "623":
                 return f"ipmitool -I lanplus -H {qh} channel authcap 1 4"
+            if is_udp_a and port_p == "47808":
+                return f"printf '\\x81\\x0a\\x00\\x11\\x01\\x04\\x00\\x05\\x50\\x0c\\x0c\\x02\\x3f\\xff\\xff\\x19\\x4d' | nc -u -w 2 -- {qh} 47808 | xxd"
             if is_udp_a:
                 return f"nc -u -vz -w 2 -- {qh} {port_p}"
+            if port_p == "102":
+                return f"printf '\\x03\\x00\\x00\\x16\\x11\\xe0\\x00\\x00\\x00\\x01\\x00\\xc1\\x02\\x01\\x00\\xc2\\x02\\x01\\x02\\xc0\\x01\\x0a' | nc -w 3 -- {qh} 102 | xxd"
+            if port_p == "631":
+                return "curl -isk --max-time 6 -H 'Content-Type: application/ipp' -- " + shlex.quote(f"http://{raw_hp}:631/printers/")
+            if port_p in ("1911", "4911"):
+                return f"printf 'fox a 0 -1 fox hello\\n{{\\nfox.version=s:1.0\\nid=i:1\\n}};;\\n' | nc -w 3 -- {qh} {port_p}"
+            if port_p == "2404":
+                return f"printf '\\x68\\x04\\x43\\x00\\x00\\x00' | nc -w 3 -- {qh} 2404 | xxd"
+            if port_p == "4840":
+                return f"nc -vz -w 3 -- {qh} 4840  # OPC-UA Read-Only Binary HEL/ACK Endpoint Check"
+            if port_p == "9100" and ("pjl" in title or "printer" in cat):
+                return f"printf '\\x1b%%-12345X@PJL INFO ID\\r\\n\\x1b%%-12345X' | nc -w 3 -- {qh} 9100"
+            if port_p == "20000":
+                return f"printf '\\x05\\x64\\x05\\xc9\\x01\\x00\\x00\\x00\\x04\\xe9' | nc -w 3 -- {qh} 20000 | xxd"
+            if port_p == "44818":
+                return f"printf '\\x63\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x00SPCTOT16\\x00\\x00\\x00\\x00' | nc -w 3 -- {qh} 44818 | xxd"
             if port_p == "6379":
                 return f"printf 'INFO server\\r\\nQUIT\\r\\n' | nc -w 3 -- {qh} 6379"
             if port_p == "6380":
@@ -359,6 +377,19 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "Set-SmbServerConfiguration -EnableSMB1Protocol $false -RequireSecuritySignature $true -Force\n"
             "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name 'RunAsPPL' -Value 1 -Type DWord\n"
             "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name 'LmCompatibilityLevel' -Value 5 -Type DWord"
+        )
+
+    if "ot / ics protocol" in cat:
+        return (
+            "# Enforce ISA/IEC 62443 Purdue Level 1/2 OT DMZ Segmentation & Protocol Authentication:\n"
+            "# 1. Isolate TCP 102/502/1911/2404/4840/20000/44818 & UDP 47808 strictly behind OT Firewall\n"
+            "# 2. Enable TIA Portal CPU Full-Protection / CIP Security TLS / OPC-UA Basic256Sha256 SignAndEncrypt"
+        )
+    if "enterprise printer" in cat or "pjl" in title or ("ipp" in title and "printer" in title):
+        return (
+            "# Harden Enterprise Network Printer (CUPS IPPS + JetDirect PJL Restriction):\n"
+            "# cupsd.conf: DefaultEncryption Required | <Location /printers> AuthType Default; Require valid-user </Location>\n"
+            "# Printer EWS: Set PJL Access Password & Restrict TCP/9100 + TCP/631 to Print-Server IP Allowlist"
         )
 
     if asset_l.startswith(("panos://", "fortios://", "iosxe://", "junos://", "netos://")) or "network os" in cat:

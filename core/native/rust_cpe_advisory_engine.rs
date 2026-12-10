@@ -47,6 +47,7 @@ pub static CPE_PRODUCTS: &[CpeProductSpec] = &[
     CpeProductSpec { key: "confluence", vendor: "atlassian", slug: "confluence_server" },
     CpeProductSpec { key: "consul", vendor: "hashicorp", slug: "consul" },
     CpeProductSpec { key: "containerd", vendor: "linuxfoundation", slug: "containerd" },
+    CpeProductSpec { key: "controllogix", vendor: "rockwellautomation", slug: "controllogix_1756_firmware" },
     CpeProductSpec { key: "coredns", vendor: "coredns", slug: "coredns" },
     CpeProductSpec { key: "corosync", vendor: "corosync", slug: "corosync" },
     CpeProductSpec { key: "cortex", vendor: "cortexmetrics", slug: "cortex" },
@@ -55,6 +56,7 @@ pub static CPE_PRODUCTS: &[CpeProductSpec] = &[
     CpeProductSpec { key: "cri_o", vendor: "kubernetes", slug: "cri-o" },
     CpeProductSpec { key: "crucible", vendor: "atlassian", slug: "fisheye" },
     CpeProductSpec { key: "cubejs", vendor: "cube", slug: "cubejs" },
+    CpeProductSpec { key: "cups", vendor: "openprinting", slug: "cups" },
     CpeProductSpec { key: "dagster", vendor: "elementl", slug: "dagster" },
     CpeProductSpec { key: "datalife_engine", vendor: "dle-news", slug: "datalife_engine" },
     CpeProductSpec { key: "defectdojo", vendor: "owasp", slug: "defectdojo" },
@@ -101,6 +103,7 @@ pub static CPE_PRODUCTS: &[CpeProductSpec] = &[
     CpeProductSpec { key: "harbor", vendor: "linuxfoundation", slug: "harbor" },
     CpeProductSpec { key: "hasura", vendor: "hasura", slug: "graphql_engine" },
     CpeProductSpec { key: "headscale", vendor: "juanfont", slug: "headscale" },
+    CpeProductSpec { key: "hp_laserjet", vendor: "hp", slug: "laserjet_enterprise_firmware" },
     CpeProductSpec { key: "hugegraph", vendor: "apache", slug: "hugegraph" },
     CpeProductSpec { key: "iis", vendor: "microsoft", slug: "internet_information_services" },
     CpeProductSpec { key: "influxdb", vendor: "influxdata", slug: "influxdb" },
@@ -124,6 +127,7 @@ pub static CPE_PRODUCTS: &[CpeProductSpec] = &[
     CpeProductSpec { key: "krakend", vendor: "krakend", slug: "krakend" },
     CpeProductSpec { key: "langflow", vendor: "langflow", slug: "langflow" },
     CpeProductSpec { key: "laravel", vendor: "laravel", slug: "laravel" },
+    CpeProductSpec { key: "lexmark_printer", vendor: "lexmark", slug: "printer_firmware" },
     CpeProductSpec { key: "librechat", vendor: "danny-avila", slug: "librechat" },
     CpeProductSpec { key: "lighttpd", vendor: "lighttpd", slug: "lighttpd" },
     CpeProductSpec { key: "litellm", vendor: "berriai", slug: "litellm" },
@@ -142,6 +146,7 @@ pub static CPE_PRODUCTS: &[CpeProductSpec] = &[
     CpeProductSpec { key: "milvus", vendor: "milvus", slug: "milvus" },
     CpeProductSpec { key: "minio", vendor: "minio", slug: "minio" },
     CpeProductSpec { key: "mlflow", vendor: "lfprojects", slug: "mlflow" },
+    CpeProductSpec { key: "modicon_m340", vendor: "schneider-electric", slug: "modicon_m340_firmware" },
     CpeProductSpec { key: "mongodb", vendor: "mongodb", slug: "mongodb" },
     CpeProductSpec { key: "moodle", vendor: "moodle", slug: "moodle" },
     CpeProductSpec { key: "mosquitto", vendor: "eclipse", slug: "mosquitto" },
@@ -175,6 +180,7 @@ pub static CPE_PRODUCTS: &[CpeProductSpec] = &[
     CpeProductSpec { key: "ory_kratos", vendor: "ory", slug: "kratos" },
     CpeProductSpec { key: "owncloud", vendor: "owncloud", slug: "owncloud" },
     CpeProductSpec { key: "paloalto_panos", vendor: "paloaltonetworks", slug: "pan-os" },
+    CpeProductSpec { key: "papercut_ng", vendor: "papercut", slug: "papercut_ng" },
     CpeProductSpec { key: "pfsense", vendor: "netgate", slug: "pfsense" },
     CpeProductSpec { key: "php", vendor: "php", slug: "php" },
     CpeProductSpec { key: "pinot", vendor: "apache", slug: "pinot" },
@@ -206,6 +212,7 @@ pub static CPE_PRODUCTS: &[CpeProductSpec] = &[
     CpeProductSpec { key: "scylladb", vendor: "scylladb", slug: "scylladb" },
     CpeProductSpec { key: "seafile", vendor: "seafile", slug: "seafile" },
     CpeProductSpec { key: "seaweedfs", vendor: "seaweedfs", slug: "seaweedfs" },
+    CpeProductSpec { key: "simatic_s7", vendor: "siemens", slug: "simatic_s7_1500_cpu_firmware" },
     CpeProductSpec { key: "solr", vendor: "apache", slug: "solr" },
     CpeProductSpec { key: "sonarqube", vendor: "sonarsource", slug: "sonarqube" },
     CpeProductSpec { key: "sonicwall_sonicos", vendor: "sonicwall", slug: "sonicos" },
@@ -229,6 +236,7 @@ pub static CPE_PRODUCTS: &[CpeProductSpec] = &[
     CpeProductSpec { key: "tidb", vendor: "pingcap", slug: "tidb" },
     CpeProductSpec { key: "tomcat", vendor: "apache", slug: "tomcat" },
     CpeProductSpec { key: "traefik", vendor: "traefik", slug: "traefik" },
+    CpeProductSpec { key: "tridium_niagara", vendor: "tridium", slug: "niagara_framework" },
     CpeProductSpec { key: "triton_server", vendor: "nvidia", slug: "triton_inference_server" },
     CpeProductSpec { key: "tyk", vendor: "tyk", slug: "tyk_gateway" },
     CpeProductSpec { key: "typesense", vendor: "typesense", slug: "typesense" },
@@ -1064,6 +1072,34 @@ pub static SEMVER_ADVISORIES: &[SemverRuleSpec] = &[
     SemverRuleSpec {
         product: "fluent_bit", min_v: "2.0.0", max_v: "3.0.4", cve: "CVE-2024-4323",
         title: "Fluent Bit (< 3.0.4) Embedded HTTP Server Memory Advisory", severity: "Critical", cvss_x10: 98, cwe: "CWE-787",
+    },
+    SemverRuleSpec {
+        product: "simatic_s7", min_v: "1.0.0", max_v: "2.9.7", cve: "CVE-2022-38465",
+        title: "Siemens SIMATIC S7-1500 CPU (< V2.9.7) Global Private Key Advisory (ICS-CERT)", severity: "Critical", cvss_x10: 93, cwe: "CWE-798",
+    },
+    SemverRuleSpec {
+        product: "controllogix", min_v: "20.0.0", max_v: "33.015", cve: "CVE-2024-6242",
+        title: "Rockwell Automation ControlLogix 1756 (< 33.015) CIP Backplane Advisory (ICS-CERT)", severity: "High", cvss_x10: 84, cwe: "CWE-284",
+    },
+    SemverRuleSpec {
+        product: "modicon_m340", min_v: "2.0.0", max_v: "3.50", cve: "CVE-2020-7537",
+        title: "Schneider Electric Modicon M340 (< V3.50) Cleartext Auth Advisory (ICS-CERT)", severity: "Critical", cvss_x10: 94, cwe: "CWE-287",
+    },
+    SemverRuleSpec {
+        product: "tridium_niagara", min_v: "4.0.0", max_v: "4.13.2", cve: "CVE-2023-37574",
+        title: "Tridium Niagara Framework (< 4.13.2) BMS Certificate Validation Advisory (ICS-CERT)", severity: "High", cvss_x10: 75, cwe: "CWE-295",
+    },
+    SemverRuleSpec {
+        product: "papercut_ng", min_v: "8.0.0", max_v: "22.0.9", cve: "CVE-2023-27350",
+        title: "PaperCut NG/MF (< 22.0.9) SetupCompleted Authentication Bypass (CISA KEV)", severity: "Critical", cvss_x10: 98, cwe: "CWE-287",
+    },
+    SemverRuleSpec {
+        product: "cups", min_v: "2.0.0", max_v: "2.4.11", cve: "CVE-2024-47176",
+        title: "OpenPrinting CUPS (< 2.4.11) IPP Print Subsystem Posture Advisory", severity: "High", cvss_x10: 86, cwe: "CWE-20",
+    },
+    SemverRuleSpec {
+        product: "lexmark_printer", min_v: "0.1.0", max_v: "081.236", cve: "CVE-2023-23560",
+        title: "Lexmark Enterprise Printer Firmware (< 081.236) PostScript/PJL Advisory (CISA KEV)", severity: "Critical", cvss_x10: 90, cwe: "CWE-74",
     },
 ];
 

@@ -1011,6 +1011,38 @@
     [
       "openziti",
       "(?i)\\bopenziti[:/\\s=\\-_(]+v?(\\d+\\.\\d+(?:\\.\\d+)?)(?![.\\d])"
+    ],
+    [
+      "simatic_s7",
+      "(?i)\\b(?:simatic\\s+s7(?:-1[25]00|-300|-400)?|6es7\\s+\\d{3}-[0-9a-z\\-]+)[\\s/\\-_:()]+v?\\s*(\\d+\\.\\d+(?:\\.\\d+)?)(?![.\\d])"
+    ],
+    [
+      "controllogix",
+      "(?i)\\bcontrollogix(?:\\s+1756)?(?:\\s+firmware)?[:/\\s=\\-_(]+v?(\\d+\\.\\d+(?:\\.\\d+)?)(?![.\\d])"
+    ],
+    [
+      "modicon_m340",
+      "(?i)\\bmodicon\\s+m340(?:\\s+firmware)?[:/\\s=\\-_(]+v?(\\d+\\.\\d+(?:\\.\\d+)?)(?![.\\d])"
+    ],
+    [
+      "tridium_niagara",
+      "(?i)\\btridium\\s+niagara(?:\\s+framework)?[:/\\s=\\-_(]+v?(\\d+\\.\\d+(?:\\.\\d+)?)"
+    ],
+    [
+      "papercut_ng",
+      "(?i)\\bpapercut[\\s\\-_]+(?:ng|mf)[:/\\s=\\-_(]+v?(\\d+\\.\\d+(?:\\.\\d+)?)(?![.\\d])"
+    ],
+    [
+      "cups",
+      "(?i)\\bcups[:/\\s=\\-_(]+v?(\\d+\\.\\d+(?:\\.\\d+)?)(?![.\\d])"
+    ],
+    [
+      "lexmark_printer",
+      "(?i)\\blexmark(?:\\s+[a-z0-9\\-]+)?\\s+fw[:/\\s=\\-_(]+v?(\\d+\\.\\d+(?:\\.\\d+)?)(?![.\\d])"
+    ],
+    [
+      "hp_laserjet",
+      "(?i)\\bhp\\s+(?:color\\s+)?laserjet(?:\\s+enterprise)?(?:\\s+[a-z0-9]+)?[\\s/]+fw[:/\\s=\\-_(]+v?(\\d+\\.\\d+(?:\\.\\d+)?)(?![.\\d])"
     ]
   ],
   "cpe_vendor_product": {
@@ -2017,6 +2049,38 @@
     "openziti": [
       "netfoundry",
       "openziti"
+    ],
+    "simatic_s7": [
+      "siemens",
+      "simatic_s7_1500_cpu_firmware"
+    ],
+    "controllogix": [
+      "rockwellautomation",
+      "controllogix_1756_firmware"
+    ],
+    "modicon_m340": [
+      "schneider-electric",
+      "modicon_m340_firmware"
+    ],
+    "tridium_niagara": [
+      "tridium",
+      "niagara_framework"
+    ],
+    "papercut_ng": [
+      "papercut",
+      "papercut_ng"
+    ],
+    "cups": [
+      "openprinting",
+      "cups"
+    ],
+    "lexmark_printer": [
+      "lexmark",
+      "printer_firmware"
+    ],
+    "hp_laserjet": [
+      "hp",
+      "laserjet_enterprise_firmware"
     ]
   },
   "curated_cve_advisories": [
@@ -4645,6 +4709,97 @@
       "cwe": "CWE-89",
       "owasp": "A06:2021 - Vulnerable and Outdated Components",
       "remediation": "phpMyAdmin versiyasini >= 4.9.6 yoki >= 5.2.2 LTS relizga yangilang va tashqi kirishni cheklang."
+    },
+    {
+      "product": "simatic_s7",
+      "min": "1.0.0",
+      "max": "2.9.7",
+      "cve": "CVE-2022-38465",
+      "title": "Siemens SIMATIC S7-1500 CPU (< V2.9.7) Global Private Key Advisory (ICS-CERT)",
+      "severity": "Critical",
+      "cvss": 9.3,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
+      "cwe": "CWE-798",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "remediation": "Siemens SIMATIC S7-1500 CPU proshivkasini V2.9.7 / V3.0+ relizga yangilang va TIA Portal PG/PC TLS himoyasini yoqing."
+    },
+    {
+      "product": "controllogix",
+      "min": "20.0.0",
+      "max": "33.015",
+      "cve": "CVE-2024-6242",
+      "title": "Rockwell Automation ControlLogix 1756 (< 33.015) CIP Backplane Advisory (ICS-CERT)",
+      "severity": "High",
+      "cvss": 8.4,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:H",
+      "cwe": "CWE-284",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "remediation": "Rockwell ControlLogix 1756 proshivkasini >= 33.015 / 34.014 ga yangilang va CIP Security ni yoqing."
+    },
+    {
+      "product": "modicon_m340",
+      "min": "2.0.0",
+      "max": "3.50",
+      "cve": "CVE-2020-7537",
+      "title": "Schneider Electric Modicon M340 (< V3.50) Cleartext Auth Advisory (ICS-CERT)",
+      "severity": "Critical",
+      "cvss": 9.4,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+      "cwe": "CWE-287",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "remediation": "Schneider Modicon M340 PLC proshivkasini >= V3.50 ga yangilang va OT DMZ orqali ajrating."
+    },
+    {
+      "product": "tridium_niagara",
+      "min": "4.0.0",
+      "max": "4.13.2",
+      "cve": "CVE-2023-37574",
+      "title": "Tridium Niagara Framework (< 4.13.2) BMS Certificate Validation Advisory (ICS-CERT)",
+      "severity": "High",
+      "cvss": 7.5,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+      "cwe": "CWE-295",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "remediation": "Tridium Niagara Framework ni >= 4.13.2 / 4.14 relizga yangilang va FoxS TLS sertifikat tekshiruvini yoqing."
+    },
+    {
+      "product": "papercut_ng",
+      "min": "8.0.0",
+      "max": "22.0.9",
+      "cve": "CVE-2023-27350",
+      "title": "PaperCut NG/MF (< 22.0.9) SetupCompleted Authentication Bypass (CISA KEV)",
+      "severity": "Critical",
+      "cvss": 9.8,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+      "cwe": "CWE-287",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "remediation": "PaperCut NG/MF print-serverni >= 22.0.9 ga darhol yangilang va `:9191/:9192` boshqaruv portini yoping."
+    },
+    {
+      "product": "cups",
+      "min": "2.0.0",
+      "max": "2.4.11",
+      "cve": "CVE-2024-47176",
+      "title": "OpenPrinting CUPS (< 2.4.11) IPP Print Subsystem Posture Advisory",
+      "severity": "High",
+      "cvss": 8.6,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
+      "cwe": "CWE-20",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "remediation": "CUPS va `cups-browsed` paketlarini >= 2.4.11 security reliziga yangilang hamda UDP/TCP 631 tashqi kirishni cheklang."
+    },
+    {
+      "product": "lexmark_printer",
+      "min": "0.1.0",
+      "max": "81.236",
+      "cve": "CVE-2023-23560",
+      "title": "Lexmark Enterprise Printer Firmware (< 081.236) PostScript/PJL Advisory (CISA KEV)",
+      "severity": "Critical",
+      "cvss": 9.0,
+      "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
+      "cwe": "CWE-74",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "remediation": "Lexmark printer proshivkasini >= 081.236 reliziga yangilang va PJL/9100 portini Print-Server ACL bilan cheklang."
     }
   ],
   "distro_lsc_advisory_table": [

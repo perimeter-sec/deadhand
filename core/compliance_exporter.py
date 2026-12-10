@@ -13,6 +13,7 @@ from core.advisory_kb import extract_cpe_inventory
 from core.native_bridge import (
     fast_cvss31_score,
     fast_rust_compute_chokepoints,
+    fast_rust_score_cis_benchmark,
     fast_rust_triage_brocards_score,
 )
 
@@ -266,7 +267,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "tool": {
                 "driver": {
                     "name": "SPECTRE Hybrid Security Studio",
-                    "version": "15.0.0",
+                    "version": "16.0.0",
                     "informationUri": "https://github.com/AmaQi701/spectre-recon",
                     "rules": list(rules_map.values()),
                 }
@@ -545,6 +546,13 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.PS-01 (Configuration Management Baseline)"
         soc2 = "SOC 2 CC6.1 & CC7.1 (System & Perimeter Hardening Controls)"
         mitre = "MITRE ATT&CK v15 T1021 / T1557 (Remote Services & Management Plane Hardening)"
+    elif "ot / ics protocol" in cat or "enterprise printer" in cat:
+        api_ctrl = "API8:2023 - Security Misconfiguration (OT/ICS & Enterprise IoT Segmentation)"
+        pci = "PCI-DSS v4.0 Req 1.3.1 & Req 2.2.4 (OT/IoT Network Segmentation & Device Hardening)"
+        iso = "ISO/IEC 27001:2022 A.8.20 & A.8.22 (Segregation of Networks & OT Asset Controls)"
+        nist = "NIST CSF 2.0 PR.IR-01 & ID.AM-01 (OT/IoT Network Segmentation & Asset Inventory)"
+        soc2 = "SOC 2 CC6.6 & CC6.1 (OT DMZ Boundary & Unauthenticated Device Isolation)"
+        mitre = "MITRE ATT&CK v15 T0846 / T0886 / T1190 (ICS/OT Remote System Discovery & Perimeter Service)"
     elif "devsecops" in cat or "container registry" in cat:
         api_ctrl = "API9:2023 - Improper Inventory Management & Control Plane Hardening"
         pci = "PCI-DSS v4.0 Req 6.3.3 & Req 2.2 (Enterprise Platform Patch & Posture Baseline)"
@@ -590,6 +598,34 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         "soc2_tsc": soc2,
         "mitre_attack_v15": mitre,
     }
+
+
+def build_cis_benchmark_report(bundle: dict[str, Any], level: int = 2) -> dict[str, Any]:
+    """Evaluates project findings and open ports against 30 CIS Level-1/Level-2 controls via Rust FFI."""
+    lvl = 1 if int(level or 2) <= 1 else 2
+    f_list = [
+        {
+            "title": str(f.get("title") or ""),
+            "category": str(f.get("category") or ""),
+            "severity": str(f.get("severity") or "Medium"),
+            "cwe": str(f.get("cwe") or ""),
+            "asset": str(f.get("asset") or ""),
+            "triage_status": str(f.get("triage_status") or "Open"),
+        }
+        for f in (bundle.get("findings") or [])
+        if isinstance(f, dict)
+    ]
+    p_list = [
+        {
+            "host": str(p.get("host") or ""),
+            "port": int(p.get("port") or 0),
+            "protocol": str(p.get("protocol") or "tcp"),
+            "service": str(p.get("service") or ""),
+        }
+        for p in (bundle.get("ports") or [])
+        if isinstance(p, dict) and int(p.get("port") or 0) > 0
+    ]
+    return fast_rust_score_cis_benchmark({"level": lvl, "findings": f_list, "ports": p_list})
 
 
 def build_compliance_matrix(bundle: dict[str, Any]) -> dict[str, Any]:
@@ -651,6 +687,7 @@ def build_compliance_matrix(bundle: dict[str, Any]) -> dict[str, Any]:
             for fw, ctrls in by_framework.items()
         },
         "detailed_controls": by_framework,
+        "cis_benchmark": build_cis_benchmark_report(bundle, level=2),
     }
 
 
@@ -770,7 +807,7 @@ def build_spdx_23_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
         }
     ]
 
-    drv_ver = "15.0.0"
+    drv_ver = "16.0.0"
     try:
         sarif_meta = build_sarif_report({"findings": []})
         drv_ver = str(sarif_meta["runs"][0]["tool"]["driver"]["version"])

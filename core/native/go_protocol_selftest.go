@@ -2617,6 +2617,284 @@ func runNetosRestconfPanosFortiosCheckGo() (bool, string) {
 	return true, "PAN-OS_XML_API+FortiOS_REST_Monitor+ProxyFailClosed OK"
 }
 
+func runS7commSzlReadonlyWireCheckGo() (bool, string) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer ln.Close()
+	go func() {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		b := make([]byte, 256)
+		n1, _ := conn.Read(b)
+		if n1 < 7 || b[0] != 0x03 || b[5] != 0xE0 {
+			return
+		}
+		_, _ = conn.Write([]byte{
+			0x03, 0x00, 0x00, 0x16, 0x11, 0xD0, 0x00, 0x01,
+			0x00, 0x02, 0x00, 0xC0, 0x01, 0x0A, 0xC1, 0x02,
+			0x01, 0x00, 0xC2, 0x02, 0x01, 0x02,
+		})
+		n2, _ := conn.Read(b)
+		if n2 < 10 || b[7] != 0x32 || b[8] != 0x01 {
+			return
+		}
+		_, _ = conn.Write([]byte{
+			0x03, 0x00, 0x00, 0x1B, 0x02, 0xF0, 0x80, 0x32,
+			0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00,
+			0x08, 0x00, 0x00, 0xF0, 0x00, 0x00, 0x01, 0x00,
+			0x01, 0x01, 0xE0,
+		})
+		n3, _ := conn.Read(b)
+		if n3 < 10 || b[7] != 0x32 || b[8] != 0x07 {
+			return
+		}
+		szl := append(
+			[]byte{
+				0x32, 0x07, 0x00, 0x00, 0x02, 0x00, 0x00, 0x0C,
+				0x00, 0x24, 0x00, 0x01, 0x12, 0x08, 0x12, 0x84,
+				0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x09,
+				0x00, 0x20, 0x00, 0x11, 0x00, 0x00,
+			},
+			[]byte("6ES7 516-3AN01-0AB0\x00V 2.9.4\x00")...,
+		)
+		hdr := []byte{0x03, 0x00, 0x00, 0x00, 0x02, 0xF0, 0x80}
+		binary.BigEndian.PutUint16(hdr[2:4], uint16(len(hdr)+len(szl)))
+		_, _ = conn.Write(append(hdr, szl...))
+	}()
+	port := ln.Addr().(*net.TCPAddr).Port
+	res := verifyS7commSocketGo("127.0.0.1", "plc01.corp.local", 102, port, 1800)
+	if res == nil || !res.HasFinding || !strings.Contains(res.Evidence, "6ES7 516") {
+		return false, fmt.Sprintf("s7comm SZL 0x0011 failed: %+v", res)
+	}
+	return true, "S7comm_TPKT_COTP_SZL_0x0011_6ES7_516 OK"
+}
+
+func runEthernetIpAndDnp3Crc16WireCheckGo() (bool, string) {
+	lnEnip, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer lnEnip.Close()
+	go func() {
+		conn, aErr := lnEnip.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		req := make([]byte, 128)
+		n, _ := conn.Read(req)
+		if n < 24 || binary.LittleEndian.Uint16(req[0:2]) != 0x0063 {
+			return
+		}
+		pname := []byte("1756-L83E ControlLogix")
+		idData := make([]byte, 33+len(pname)+1)
+		binary.LittleEndian.PutUint16(idData[0:2], 1)
+		binary.LittleEndian.PutUint16(idData[18:20], 1) // Rockwell
+		binary.LittleEndian.PutUint16(idData[20:22], 14)
+		binary.LittleEndian.PutUint16(idData[22:24], 166)
+		idData[24] = 33
+		idData[25] = 11
+		idData[32] = byte(len(pname))
+		copy(idData[33:], pname)
+		cpf := make([]byte, 6+len(idData))
+		binary.LittleEndian.PutUint16(cpf[0:2], 1)
+		binary.LittleEndian.PutUint16(cpf[2:4], 0x000C)
+		binary.LittleEndian.PutUint16(cpf[4:6], uint16(len(idData)))
+		copy(cpf[6:], idData)
+		hdr := make([]byte, 24)
+		binary.LittleEndian.PutUint16(hdr[0:2], 0x0063)
+		binary.LittleEndian.PutUint16(hdr[2:4], uint16(len(cpf)))
+		copy(hdr[12:20], req[12:20])
+		_, _ = conn.Write(append(hdr, cpf...))
+	}()
+
+	lnDnp, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer lnDnp.Close()
+	go func() {
+		for i := 0; i < 2; i++ {
+			conn, aErr := lnDnp.Accept()
+			if aErr != nil {
+				return
+			}
+			_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+			req := make([]byte, 64)
+			_, _ = conn.Read(req)
+			if i == 0 {
+				// Bad CRC decoy -> must return nil
+				_, _ = conn.Write([]byte{0x05, 0x64, 0x05, 0x0B, 0x00, 0x00, 0x01, 0x00, 0xAA, 0xBB})
+			} else {
+				hdr8 := []byte{0x05, 0x64, 0x05, 0x0B, 0x00, 0x00, 0x01, 0x00}
+				crc := computeDnp3Crc16Go(hdr8)
+				pkt := make([]byte, 10)
+				copy(pkt[0:8], hdr8)
+				binary.LittleEndian.PutUint16(pkt[8:10], crc)
+				_, _ = conn.Write(pkt)
+			}
+			_ = conn.Close()
+		}
+	}()
+
+	rEnip := verifyEthernetIpCipSocketGo("127.0.0.1", "clx.corp.local", 44818, lnEnip.Addr().(*net.TCPAddr).Port, 1800)
+	if rEnip == nil || !rEnip.HasFinding || !strings.Contains(rEnip.Evidence, "Rockwell Automation") {
+		return false, fmt.Sprintf("ethernet/ip ListIdentity failed: %+v", rEnip)
+	}
+	dnpPort := lnDnp.Addr().(*net.TCPAddr).Port
+	if fp := verifyDnp3SocketGo("127.0.0.1", "rtu.corp.local", 20000, dnpPort, 1500); fp != nil {
+		return false, fmt.Sprintf("dnp3 accepted corrupted CRC16: %+v", fp)
+	}
+	rDnp := verifyDnp3SocketGo("127.0.0.1", "rtu.corp.local", 20000, dnpPort, 1500)
+	if rDnp == nil || !rDnp.HasFinding || rDnp.Service != "dnp3" {
+		return false, fmt.Sprintf("dnp3 valid CRC16 failed: %+v", rDnp)
+	}
+	return true, "EtherNetIP_CIP_0x0063+DNP3_CRC16_0xA6BC_ZeroFP OK"
+}
+
+func runOpcUaAndIec104WireCheckGo() (bool, string) {
+	lnOpc, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer lnOpc.Close()
+	go func() {
+		conn, aErr := lnOpc.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		req := make([]byte, 256)
+		n, _ := conn.Read(req)
+		if n >= 28 && string(req[0:4]) == "HELF" {
+			ack := make([]byte, 28)
+			copy(ack[0:4], []byte("ACKF"))
+			binary.LittleEndian.PutUint32(ack[4:8], 28)
+			binary.LittleEndian.PutUint32(ack[12:16], 65536)
+			binary.LittleEndian.PutUint32(ack[16:20], 65536)
+			_, _ = conn.Write(ack)
+		}
+	}()
+
+	ln104, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer ln104.Close()
+	go func() {
+		conn, aErr := ln104.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		req := make([]byte, 32)
+		n, _ := conn.Read(req)
+		if n >= 6 && req[0] == 0x68 && req[1] == 0x04 && req[2] == 0x43 {
+			_, _ = conn.Write([]byte{0x68, 0x04, 0x83, 0x00, 0x00, 0x00})
+		}
+	}()
+
+	rOpc := verifyOpcUaSocketGo("127.0.0.1", "opc.corp.local", 4840, lnOpc.Addr().(*net.TCPAddr).Port, 1600)
+	if rOpc == nil || !rOpc.HasFinding || rOpc.Service != "opc-ua" {
+		return false, fmt.Sprintf("opc-ua HEL/ACK failed: %+v", rOpc)
+	}
+	r104 := verifyIec104SocketGo("127.0.0.1", "substation.corp.local", 2404, ln104.Addr().(*net.TCPAddr).Port, 1600)
+	if r104 == nil || !r104.HasFinding || r104.Service != "iec-104" {
+		return false, fmt.Sprintf("iec-104 TESTFR failed: %+v", r104)
+	}
+	return true, "OPC_UA_Binary_HELF_ACKF+IEC_60870_5_104_TESTFR OK"
+}
+
+func runBacnetIppAndHpPjlWireCheckGo() (bool, string) {
+	uAddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	uConn, err := net.ListenUDP("udp", uAddr)
+	if err != nil {
+		return false, err.Error()
+	}
+	defer uConn.Close()
+	go func() {
+		_ = uConn.SetDeadline(time.Now().Add(3 * time.Second))
+		buf := make([]byte, 256)
+		n, rAddr, rErr := uConn.ReadFromUDP(buf)
+		if rErr != nil || n < 10 || buf[0] != 0x81 {
+			return
+		}
+		lbl := []byte("\x00JohnsonControls Metasys NAE55")
+		apdu := append([]byte{0x30, 0x50, 0x0C, 0x0C, 0x02, 0x00, 0x00, 0x01, 0x19, 0x4D, 0x3E, 0x75, byte(len(lbl))}, lbl...)
+		apdu = append(apdu, 0x3F)
+		pkt := make([]byte, 6+len(apdu))
+		pkt[0], pkt[1] = 0x81, 0x0A
+		binary.BigEndian.PutUint16(pkt[2:4], uint16(len(pkt)))
+		pkt[4], pkt[5] = 0x01, 0x00
+		copy(pkt[6:], apdu)
+		_, _ = uConn.WriteToUDP(pkt, rAddr)
+	}()
+
+	ippSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b bytes.Buffer
+		b.Write([]byte{0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x04})
+		writeA := func(tag byte, k string, v string) {
+			b.WriteByte(tag)
+			_ = binary.Write(&b, binary.BigEndian, uint16(len(k)))
+			b.WriteString(k)
+			_ = binary.Write(&b, binary.BigEndian, uint16(len(v)))
+			b.WriteString(v)
+		}
+		writeA(0x41, "printer-make-and-model", "HP LaserJet Enterprise M611")
+		writeA(0x44, "uri-authentication-supported", "none")
+		b.WriteByte(0x03)
+		w.Header().Set("Content-Type", "application/ipp")
+		_, _ = w.Write(b.Bytes())
+	}))
+	defer ippSrv.Close()
+	ippPort := ippSrv.Listener.Addr().(*net.TCPAddr).Port
+
+	lnPjl, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer lnPjl.Close()
+	go func() {
+		conn, aErr := lnPjl.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+		req := make([]byte, 128)
+		n, _ := conn.Read(req)
+		if n > 0 && bytes.Contains(req[:n], []byte("@PJL INFO ID")) {
+			_, _ = conn.Write([]byte("@PJL INFO ID\r\n\"Lexmark MS823dn FW 081.234\"\r\n\x0c"))
+		}
+	}()
+
+	rBac := verifyBacnetIpUdpSocketGo("127.0.0.1", "bms01.corp.local", uConn.LocalAddr().(*net.UDPAddr).Port, 1600)
+	if rBac == nil || !rBac.HasFinding || !strings.Contains(rBac.Evidence, "Metasys") {
+		return false, fmt.Sprintf("bacnet/ip ReadProperty failed: %+v", rBac)
+	}
+	rIpp := verifyIppPrinterSocketGo("127.0.0.1", "prn01.corp.local", 631, ippPort, 1800)
+	if rIpp == nil || !rIpp.HasFinding || !strings.Contains(rIpp.Version, "LaserJet") {
+		return false, fmt.Sprintf("ipp Get-Printer-Attributes failed: %+v", rIpp)
+	}
+	rPjl := verifyHpPjlPrinterSocketGo("127.0.0.1", "prn02.corp.local", 9100, lnPjl.Addr().(*net.TCPAddr).Port, 1600)
+	if rPjl == nil || !rPjl.HasFinding || !strings.Contains(rPjl.Version, "Lexmark") {
+		return false, fmt.Sprintf("hp-pjl INFO ID failed: %+v", rPjl)
+	}
+	return true, "BACnet_UDP_47808+IPP_RFC8011_631+HP_PJL_9100 OK"
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -2660,6 +2938,10 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"oci_v1_1_referrers_cosign_and_zstd_layer", runOciReferrersCosignAndZstdLayerCheckGo},
 		{"winrm_wsman_readonly_lsc_collector", runWinrmWsmanReadonlyLscCheckGo},
 		{"netos_restconf_panos_fortios_collector", runNetosRestconfPanosFortiosCheckGo},
+		{"s7comm_szl_0011_readonly_plc_identity", runS7commSzlReadonlyWireCheckGo},
+		{"ethernetip_cip_list_identity_and_dnp3_crc16", runEthernetIpAndDnp3Crc16WireCheckGo},
+		{"opcua_hel_ack_and_iec104_testfr", runOpcUaAndIec104WireCheckGo},
+		{"bacnet_udp_ipp_rfc8011_and_hp_pjl_printer", runBacnetIppAndHpPjlWireCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

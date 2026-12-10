@@ -2,13 +2,13 @@
 
 ## Supported Versions
 
-Security fixes and advisory updates are maintained on the current stable `v15.x` release track distributed via `main` and the RSA-4096 signed APT repository (`apt-repo`).
+Security fixes and advisory updates are maintained on the current stable `v16.x` release track distributed via `main` and the RSA-4096 signed APT repository (`apt-repo`).
 
 | Version | Supported |
 | :--- | :--- |
-| `15.0.x` | Yes |
-| `14.1.x` | Security fixes |
-| `< 14.1` | No |
+| `16.0.x` | Yes |
+| `15.0.x` | Security fixes |
+| `< 15.0` | No |
 
 ## Reporting a Vulnerability
 

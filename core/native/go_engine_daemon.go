@@ -35,11 +35,11 @@ const (
 	DaemonMaxConcurrentHeavyPorts  = 2
 )
 
-var NonSimultHeavyPortsGo = []int{22, 139, 445, 389, 636, 1433, 1521, 3389}
+var NonSimultHeavyPortsGo = []int{22, 102, 139, 445, 389, 502, 636, 1433, 1521, 2404, 3389, 20000, 44818}
 
 func IsNonSimultHeavyPortGo(port int) bool {
 	switch port {
-	case 22, 139, 445, 389, 636, 1433, 1521, 3389:
+	case 22, 102, 139, 445, 389, 502, 636, 1433, 1521, 2404, 3389, 20000, 44818:
 		return true
 	}
 	return false

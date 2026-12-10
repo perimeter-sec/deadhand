@@ -31,6 +31,7 @@ pub mod rust_sast_interproc_graph;
 pub mod rust_sca_lockfile_parser;
 pub mod rust_secret_scanner;
 pub mod rust_windows_netos_lsc;
+pub mod rust_cis_benchmark_scorer;
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -1874,6 +1875,37 @@ pub extern "C" fn spectre_rust_audit_netos_config_json(
             return -1;
         };
         let out_s = rust_windows_netos_lsc::audit_netos_config_json(in_str);
+        if write_c_buf(out_s.as_bytes(), out_ptr, out_cap) {
+            1
+        } else {
+            -2
+        }
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_score_cis_benchmark_json(
+    in_ptr: *const u8,
+    in_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if out_ptr.is_null() || out_cap < 4 {
+        return -2;
+    }
+    unsafe {
+        *out_ptr = 0;
+    }
+    if in_ptr.is_null() || in_len == 0 {
+        return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let raw = unsafe { slice::from_raw_parts(in_ptr, in_len) };
+        let Ok(in_str) = std::str::from_utf8(raw) else {
+            return -1;
+        };
+        let out_s = rust_cis_benchmark_scorer::score_cis_benchmark_json(in_str);
         if write_c_buf(out_s.as_bytes(), out_ptr, out_cap) {
             1
         } else {

@@ -567,7 +567,7 @@ func probeEnterprise80TcpSocketsGo(host string, disp string, port int, cp int, t
 	case 26257:
 		return verifyCockroachDbSocketGo(host, disp, port, cp, tms)
 	}
-	return nil
+	return probeOtIcsAndPrinterSocketsGo(host, disp, port, cp, tms)
 }
 
 func verifyTftpUdpSocketGo(host string, disp string, connectPort int, tms int) *SocketProbeResult {

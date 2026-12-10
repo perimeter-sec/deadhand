@@ -528,6 +528,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_match_distro_lsc_batch_json",
                     "spectre_rust_evaluate_windows_lsc_json",
                     "spectre_rust_audit_netos_config_json",
+                    "spectre_rust_score_cis_benchmark_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -3422,6 +3423,22 @@ def fast_rust_audit_netos_config(payload: dict[str, Any]) -> dict[str, Any]:
     return {"abi": 1000, "ok": False, "psirt_findings": [], "cis_findings": []}
 
 
+def fast_rust_score_cis_benchmark(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {
+            "abi": 1000, "ok": False, "level": 2, "total_controls": 0,
+            "passed_controls": 0, "failed_controls": 0, "pass_pct": 0.0, "grade": "F", "controls": [],
+        }
+    raw_b = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="ignore")
+    res = _call_rust_json_fn("spectre_rust_score_cis_benchmark_json", raw_b)
+    if isinstance(res, dict) and "controls" in res:
+        return res
+    return {
+        "abi": 1000, "ok": False, "level": 2, "total_controls": 0,
+        "passed_controls": 0, "failed_controls": 0, "pass_pct": 0.0, "grade": "F", "controls": [],
+    }
+
+
 def fast_go_collect_windows_posture(
     target: str,
     *,
@@ -3535,6 +3552,7 @@ CANONICAL_RUST_FFI_EXPORTS: tuple[str, ...] = (
     "spectre_rust_expand_changed_dependents_json",
     "spectre_rust_evaluate_windows_lsc_json",
     "spectre_rust_audit_netos_config_json",
+    "spectre_rust_score_cis_benchmark_json",
 )
 
 

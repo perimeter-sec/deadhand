@@ -589,6 +589,8 @@ func probeUdpAmpAndDiscoveryGo(host string, disp string, logicalPort int, connec
 		return verifyIkev2UdpSocketGo(host, disp, connectPort, tms)
 	case 5683:
 		return verifyCoapUdpSocketGo(host, disp, connectPort, tms)
+	case 47808:
+		return verifyBacnetIpUdpSocketGo(host, disp, connectPort, tms)
 	case 11211:
 		mcUdp := []byte{0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 's', 't', 'a', 't', 's', '\r', '\n'}
 		if raw, err := udpExchangeSingleGo(host, connectPort, mcUdp, tms); err == nil && bytes.Contains(raw, []byte("STAT ")) {

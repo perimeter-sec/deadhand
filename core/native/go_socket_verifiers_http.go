@@ -162,7 +162,10 @@ func probeHttpClusterEndpointsGo(host string, disp string, port int, cp int, tms
 	case 9200:
 		return verifyElasticsearchSocketGo(host, disp, port, cp, tms, false, false)
 	case 9100:
-		return verifyPrometheusSocketGo(host, disp, port, cp, tms, false)
+		if r := verifyPrometheusSocketGo(host, disp, port, cp, tms, false); r != nil {
+			return r
+		}
+		return verifyHpPjlPrinterSocketGo(host, disp, port, cp, tms)
 	case 2375, 2376:
 		return verifyDockerSocketGo(host, disp, port, cp, tms, port == 2376)
 	case 6443:
