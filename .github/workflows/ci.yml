@@ -33,6 +33,8 @@ jobs:
           rustc --edition=2021 -C opt-level=3 -C strip=debuginfo --crate-type cdylib \
             core/native/spectre_rust_core.rs -o core/native/libspectre_rust_core.so
           (cd core/native && go build -ldflags="-s -w" -o spectre-intel-indexer *.go)
+          (cd core/native && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o spectre-agent ./cmd/spectre-agent)
+          (cd core/native && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o spectre-agent-windows-amd64.exe ./cmd/spectre-agent)
 
       - name: Run SPECTRE doctor, integrity, and loopback benchmark gates
         run: |

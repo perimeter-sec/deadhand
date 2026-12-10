@@ -3623,6 +3623,66 @@ def get_fleet_agent_bin() -> Path | None:
     return opt_pf if opt_pf.is_file() else None
 
 
+def fast_go_emit_siem_webhook(
+    webhook_url: str,
+    hmac_secret: str,
+    events: list[dict[str, Any]],
+    *,
+    proxy_url: str = "",
+    in_scope: list[str] | None = None,
+    out_scope: list[str] | None = None,
+    verify_tls: bool = True,
+    timeout_ms: int = 6000,
+) -> dict[str, Any]:
+    """Delivers HMAC-SHA256 signed SIEM/CEF/Jira webhook events via Go scoped & proxy-fail-closed transport."""
+    gobin = get_go_indexer_bin()
+    if gobin is None:
+        return {"abi": EXPECTED_NATIVE_ABI, "delivered": False, "error": "go_indexer_missing"}
+    req_bytes = json.dumps(
+        {
+            "webhook_url": str(webhook_url or "").strip(),
+            "hmac_secret": str(hmac_secret or "").strip(),
+            "proxy_url": str(proxy_url or "").strip(),
+            "in_scope": list(in_scope or []),
+            "out_scope": list(out_scope or []),
+            "verify_tls": bool(verify_tls),
+            "timeout_ms": int(timeout_ms),
+            "events": list(events or []),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    try:
+        cp = _run_isolated_subproc(
+            [str(gobin), "-emit-siem-webhook", "-"],
+            input_bytes=req_bytes,
+            text_mode=True,
+            timeout=max(5.0, (timeout_ms / 1000.0) + 4.0),
+        )
+        raw_out = (cp.stdout or "").strip()
+        if raw_out:
+            obj = json.loads(raw_out)
+            if isinstance(obj, dict):
+                return obj
+    except Exception as exc:
+        return {"abi": EXPECTED_NATIVE_ABI, "delivered": False, "error": str(exc)}
+    return {"abi": EXPECTED_NATIVE_ABI, "delivered": False, "error": "webhook_emit_failed"}
+
+
+def run_go_control_plane_server(config_obj: dict[str, Any]) -> int:
+    """Starts the persistent Go Multi-User HTTPS Web-RBAC Control Plane over stdin config (`0` temp files)."""
+    gobin = get_go_indexer_bin()
+    if gobin is None:
+        return 1
+    cfg_bytes = json.dumps(config_obj, ensure_ascii=False).encode("utf-8")
+    cp = _run_isolated_subproc(
+        [str(gobin), "-control-plane", "-"],
+        input_bytes=cfg_bytes,
+        timeout=86400.0,
+    )
+    return int(cp.returncode)
+
+
 
 
 

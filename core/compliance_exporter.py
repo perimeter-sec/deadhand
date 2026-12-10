@@ -267,7 +267,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "tool": {
                 "driver": {
                     "name": "SPECTRE Hybrid Security Studio",
-                    "version": "17.0.0",
+                    "version": "18.0.0",
                     "informationUri": "https://github.com/AmaQi701/spectre-recon",
                     "rules": list(rules_map.values()),
                 }
@@ -807,7 +807,7 @@ def build_spdx_23_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
         }
     ]
 
-    drv_ver = "17.0.0"
+    drv_ver = "18.0.0"
     try:
         sarif_meta = build_sarif_report({"findings": []})
         drv_ver = str(sarif_meta["runs"][0]["tool"]["driver"]["version"])
@@ -974,4 +974,115 @@ def ingest_external_sarif_report(
             )
             ingested += 1
     return {"ingested": ingested, "refuted": refuted}
+
+
+def _cef_escape(val: object) -> str:
+    s = str(val or "").replace("\\", "\\\\").replace("|", "\\|")
+    return s.replace("\r", " ").replace("\n", " ").strip()
+
+
+def build_cef_syslog_events(bundle: dict[str, Any]) -> list[dict[str, Any]]:
+    """Builds ArcSight CEF and RFC 5424 Syslog telemetry events for SIEM ingestion (Splunk/QRadar/Wazuh/Sentinel)."""
+    proj = bundle.get("project") or {}
+    proj_name = str(proj.get("name") or proj.get("primary_target") or "spectre-project").strip()
+    events: list[dict[str, Any]] = []
+    for f in bundle.get("findings") or []:
+        if str(f.get("triage_status") or "") in ("False-Positive", "Remediated", "Risk-Accepted"):
+            continue
+        if str(f.get("severity") or "") == "Info":
+            continue
+        fid = int(f.get("id") or 0)
+        rid = str(f.get("rule_id") or f.get("cwe") or f"SPECTRE-{fid}").strip()
+        title = str(f.get("title") or "Verified Security Finding").strip()
+        sev = str(f.get("severity") or "Medium").strip()
+        cvss = float(f.get("cvss_score") or 5.0)
+        cwe = str(f.get("cwe") or "CWE-200").strip()
+        asset = str(f.get("asset") or proj_name).strip()
+        ts_raw = str(f.get("created_at") or "2026-01-01 00:00:00").strip().replace(" ", "T")
+        iso_ts = ts_raw if ts_raw.endswith("Z") else (ts_raw + "Z")
+        sev_num = max(1, min(10, int(round(cvss))))
+        cef_line = (
+            f"CEF:0|SPECTRE|EnterpriseAppSec|18.0.0|{_cef_escape(rid)}|{_cef_escape(title)}|{sev_num}|"
+            f"dst={_cef_escape(asset)} cs1Label=CWE cs1={_cef_escape(cwe)} "
+            f"cs2Label=Project cs2={_cef_escape(proj_name)} cfp1Label=CVSS cfp1={cvss:.1f}"
+        )
+        sd_title = title.replace("\\", "\\\\").replace('"', '\\"').replace("]", "\\]")[:140]
+        rfc5424 = (
+            f"<134>1 {iso_ts} spectre-control-plane spectre 1000 ID{fid or 1} "
+            f'[spectre@1000 project="{_cef_escape(proj_name)}" severity="{sev}" cwe="{cwe}" cvss="{cvss:.1f}"] '
+            f"{sd_title} ({asset})"
+        )
+        events.append({
+            "finding_id": fid,
+            "severity": sev,
+            "cvss_score": cvss,
+            "cwe": cwe,
+            "asset": asset,
+            "cef": cef_line,
+            "rfc5424_syslog": rfc5424,
+        })
+    return events
+
+
+def build_jira_v3_tickets(bundle: dict[str, Any], *, project_key: str = "SEC") -> list[dict[str, Any]]:
+    """Builds Atlassian Jira REST API v3 ADF ticket payloads for actionable verified findings."""
+    pkey = re.sub(r"[^A-Z0-9_]", "", str(project_key or "SEC").upper()) or "SEC"
+    prio_map = {"Critical": "Highest", "High": "High", "Medium": "Medium", "Low": "Low"}
+    tickets: list[dict[str, Any]] = []
+    for f in bundle.get("findings") or []:
+        if str(f.get("triage_status") or "") in ("False-Positive", "Remediated", "Risk-Accepted"):
+            continue
+        if str(f.get("severity") or "") == "Info":
+            continue
+        sev = str(f.get("severity") or "Medium")
+        cwe = str(f.get("cwe") or "CWE-200")
+        title = str(f.get("title") or "Security Finding")[:220]
+        asset = str(f.get("asset") or "-")
+        rem = str(f.get("remediation") or "Apply defensive remediation.")
+        ctrl = map_finding_compliance_controls(f)
+        body_text = (
+            f"Asset: {asset}\nSeverity: {sev} (CVSS {float(f.get('cvss_score') or 0.0):.1f}) | {cwe}\n"
+            f"MITRE ATT&CK v15: {ctrl.get('mitre_attack_v15', '-')}\n"
+            f"NIST CSF 2.0: {ctrl.get('nist_csf_2', '-')}\n\n"
+            f"Evidence:\n{str(f.get('evidence') or '-')[:900]}\n\n"
+            f"Remediation:\n{rem[:900]}"
+        )
+        tickets.append({
+            "fields": {
+                "project": {"key": pkey},
+                "issuetype": {"name": "Bug"},
+                "summary": f"[SPECTRE {sev}] {title}",
+                "priority": {"name": prio_map.get(sev, "Medium")},
+                "labels": ["spectre-appsec", f"sev-{sev.lower()}", cwe.lower()],
+                "description": {
+                    "type": "doc",
+                    "version": 1,
+                    "content": [{
+                        "type": "paragraph",
+                        "content": [{"type": "text", "text": body_text}],
+                    }],
+                },
+            }
+        })
+    return tickets
+
+
+def build_sla_executive_report(db: Any, project_id: int, *, now_ts: str | None = None) -> dict[str, Any]:
+    """Builds executive SLA compliance, MTTR, and open severity posture summary."""
+    sla_metrics = db.evaluate_project_sla_and_mttr(int(project_id), now_ts=now_ts)
+    bundle = db.get_project_bundle(int(project_id))
+    sev_counts = {"Critical": 0, "High": 0, "Medium": 0, "Low": 0}
+    for f in bundle.get("findings") or []:
+        if str(f.get("triage_status") or "") in ("False-Positive", "Remediated", "Risk-Accepted"):
+            continue
+        sv = str(f.get("severity") or "")
+        if sv in sev_counts:
+            sev_counts[sv] += 1
+    return {
+        "project": (bundle.get("project") or {}).get("name") or f"project-{project_id}",
+        "project_id": int(project_id),
+        "sla_metrics": sla_metrics,
+        "open_by_severity": sev_counts,
+        "sla_policy_hours": {"CISA_KEV": 48, "Critical": 168, "High": 720, "Medium": 2160, "Low": 4320},
+    }
 

@@ -14,22 +14,22 @@ mkdir -p "${DIST_DIR}"
 
 cat << 'EOF' > "${PKG_DIR}/DEBIAN/control"
 Package: spectre
-Version: 17.0.0
+Version: 18.0.0
 Section: security
 Priority: optional
 Architecture: amd64
 Provides: spectre-recon
-Replaces: spectre-recon (<= 17.0.0)
-Conflicts: spectre-recon (<= 17.0.0)
+Replaces: spectre-recon (<= 18.0.0)
+Conflicts: spectre-recon (<= 18.0.0)
 Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, python3-yaml, python3-cryptography, libssl3t64 | libssl3 | libssl1.1
 Recommends: ca-certificates, openssh-client
 Suggests: g++, rustc, golang-go, libssl-dev
 Maintainer: AmaQi701 <67887617+AmaQi701@users.noreply.github.com>
 Homepage: https://github.com/AmaQi701/spectre-recon
 Description: SPECTRE Sovereign Polyglot C++17/Rust/Go/Python AppSec, EASM & Compliance Studio
- Native Linux WebKit2/GTK3 & Headless CLI platform with C++17, Rust FFI (46 exports) & Go UDS Daemon (ABI 1000),
- 2,295 authentic declarative & stateful YAML NVTs, 315k+ Offline Threat Intel & 148k+ Notus Multi-Distro LSC DB,
- 402k+ MIT SecLists wordlists, 92 TCP/UDP socket verifiers, 157-format secret scanner, OCI Registry LSC, VEX SCA, and 6-lang SAST.
+ Native Linux WebKit2/GTK3, Multi-User HTTPS Web-RBAC Control Plane & CLI with C++17, Rust FFI (49 exports) & Go UDS Daemon (ABI 1000),
+ 2,295 authentic declarative & stateful YAML NVTs, 315k+ Offline Threat Intel, Notus + Windows MSRC + Network OS LSC & CIS Scorer,
+ 101 TCP/UDP/OT/ICS socket verifiers, mTLS 1.3 spectre-agent sensor, SLA/MTTR & HMAC audit chain, 157-format secrets, VEX SCA, and 6-lang SAST.
 EOF
 
 g++ -O3 -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong -std=c++17 -shared -fPIC -pthread "${ROOT_DIR}"/core/native/*.cpp -o "${ROOT_DIR}/core/native/libspectre_accel.so" -lssl -lcrypto
@@ -52,7 +52,7 @@ python3 "${ROOT_DIR}/spectre_cli.py" --rebuild-intel >/dev/null
 python3 - "${ROOT_DIR}" "${PKG_DIR}/opt/spectre" << 'PYEOF'
 import pathlib, shutil, sys
 src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-ign = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".libspectre*")
+ign = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".libspectre*", "*.db-shm", "*.db-wal", "cmd")
 for sub in ("agents", "config", "core", "intel", "plugins", "ui"):
     shutil.copytree(src / sub, dst / sub, ignore=ign, dirs_exist_ok=True)
 for fn in ("LICENSE", "THIRD_PARTY_LICENSES.md", "apex_gtk_app.py", "spectre_cli.py", "launch_apex.sh"):
@@ -61,18 +61,25 @@ PYEOF
 
 find "${PKG_DIR}/opt/spectre" -type d -exec chmod 755 {} +
 find "${PKG_DIR}/opt/spectre" -type f -exec chmod 644 {} +
-mkdir -p "${PKG_DIR}/opt/spectre/workspaces" "${PKG_DIR}/opt/spectre/reports" "${PKG_DIR}/opt/spectre/agents_bin"
-cp -f "${ROOT_DIR}/core/native/spectre-agent" "${PKG_DIR}/opt/spectre/agents_bin/spectre-agent"
-cp -f "${ROOT_DIR}/core/native/spectre-agent-windows-amd64.exe" "${PKG_DIR}/opt/spectre/agents_bin/spectre-agent-windows-amd64.exe"
-chmod 755 "${PKG_DIR}/opt/spectre/launch_apex.sh" "${PKG_DIR}/opt/spectre/apex_gtk_app.py" "${PKG_DIR}/opt/spectre/spectre_cli.py" "${PKG_DIR}/opt/spectre/core/native/spectre-intel-indexer" "${PKG_DIR}/opt/spectre/core/native/libspectre_accel.so" "${PKG_DIR}/opt/spectre/core/native/libspectre_rust_core.so" "${PKG_DIR}/opt/spectre/agents_bin/spectre-agent"
+mkdir -p "${PKG_DIR}/opt/spectre/workspaces" "${PKG_DIR}/opt/spectre/reports"
+chmod 755 \
+    "${PKG_DIR}/opt/spectre/launch_apex.sh" \
+    "${PKG_DIR}/opt/spectre/apex_gtk_app.py" \
+    "${PKG_DIR}/opt/spectre/spectre_cli.py" \
+    "${PKG_DIR}/opt/spectre/core/native/spectre-intel-indexer" \
+    "${PKG_DIR}/opt/spectre/core/native/spectre-agent" \
+    "${PKG_DIR}/opt/spectre/core/native/libspectre_accel.so" \
+    "${PKG_DIR}/opt/spectre/core/native/libspectre_rust_core.so"
 
 mkdir -p "${PKG_DIR}/usr/bin"
 ln -sf /opt/spectre/launch_apex.sh "${PKG_DIR}/usr/bin/spectre"
 ln -sf /opt/spectre/launch_apex.sh "${PKG_DIR}/usr/bin/spectre-recon"
 ln -sf /opt/spectre/spectre_cli.py "${PKG_DIR}/usr/bin/spectre-cli"
+ln -sf /opt/spectre/core/native/spectre-agent "${PKG_DIR}/usr/bin/spectre-agent"
 ln -sf /opt/spectre/launch_apex.sh "${PKG_DIR}/usr/local/bin/spectre"
 ln -sf /opt/spectre/launch_apex.sh "${PKG_DIR}/usr/local/bin/spectre-recon"
 ln -sf /opt/spectre/spectre_cli.py "${PKG_DIR}/usr/local/bin/spectre-cli"
+ln -sf /opt/spectre/core/native/spectre-agent "${PKG_DIR}/usr/local/bin/spectre-agent"
 
 cat << 'EOF' > "${PKG_DIR}/usr/share/applications/spectre-recon.desktop"
 [Desktop Entry]
@@ -80,7 +87,7 @@ Version=1.0
 Type=Application
 Name=SPECTRE Recon Studio
 GenericName=Enterprise AppSec, EASM & SAST/SCA Studio
-Comment=SPECTRE v17.0.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 315k+ Threat Intel & 148k+ Notus LSC, 2,295-NVT & 7-Framework Studio
+Comment=SPECTRE v18.0.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 315k+ Threat Intel & 148k+ Notus LSC, 2,295-NVT & 7-Framework Studio
 Exec=/bin/bash /opt/spectre/launch_apex.sh
 Path=/opt/spectre
 Icon=/opt/spectre/ui/apex-icon.svg
@@ -91,7 +98,7 @@ StartupNotify=true
 StartupWMClass=spectre-recon
 EOF
 
-dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_17.0.0_amd64.deb"
-cp -f "${DIST_DIR}/spectre_17.0.0_amd64.deb" "${DIST_DIR}/spectre-recon_17.0.0_amd64.deb"
-(cd "${DIST_DIR}" && sha256sum "spectre_17.0.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
-echo "[+] Built package: ${DIST_DIR}/spectre_17.0.0_amd64.deb"
+dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_18.0.0_amd64.deb"
+cp -f "${DIST_DIR}/spectre_18.0.0_amd64.deb" "${DIST_DIR}/spectre-recon_18.0.0_amd64.deb"
+(cd "${DIST_DIR}" && sha256sum "spectre_18.0.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
+echo "[+] Built package: ${DIST_DIR}/spectre_18.0.0_amd64.deb"

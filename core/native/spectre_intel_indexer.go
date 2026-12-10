@@ -1,4 +1,4 @@
-// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v17.0.0, ABI=1000)
+// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v18.0.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 // Build: go build -ldflags="-s -w" -o core/native/spectre-intel-indexer *.go
 package main
@@ -172,6 +172,8 @@ func main() {
 	collectWindowsPosture := flag.String("collect-windows-posture", "", "JSON input path (or '-') for Read-Only Windows WS-Management (WinRM) LSC Collector")
 	collectNetosPosture := flag.String("collect-netos-posture", "", "JSON input path (or '-') for Read-Only Enterprise Network OS (PAN-OS/FortiOS/RESTCONF) Collector")
 	fleetIngestOnce := flag.String("fleet-ingest-once", "", "JSON config (or path / '-') for mTLS 1.3 + CRL Fleet Ingest Receiver")
+	controlPlaneCfg := flag.String("control-plane", "", "JSON config (or path / '-') for Multi-User HTTPS Web-RBAC Control Plane")
+	emitSiemWebhook := flag.String("emit-siem-webhook", "", "JSON input path (or '-') for Signed SIEM/Jira/CEF Webhook Emitter")
 	reconDns := flag.String("recon-dns", "", "JSON input path for Standalone Go DNS/Wildcard/AXFR/TLS/CDN/VHost Recon Engine")
 	queryDnsBatch := flag.String("query-dns-batch", "", "JSON input path (or '-') for Go batch DNS A/AAAA/TXT/PTR/NXDOMAIN query engine")
 	probeHttpBatch := flag.String("probe-http-batch", "", "JSON input path (or '-') for Go Stage 3 HTTP/2 batch prober")
@@ -304,6 +306,25 @@ func main() {
 		return
 	}
 
+	if *controlPlaneCfg != "" {
+		if err := RunControlPlaneHttpsServerGo(*controlPlaneCfg); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *emitSiemWebhook != "" {
+		res, err := EmitSignedSiemWebhookFromFileGo(*emitSiemWebhook)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
 	if *probeHttpBatch != "" {
 		res, err := RunReconHttpProbeBatchFromFileGo(*probeHttpBatch)
 		if err != nil {
@@ -385,7 +406,7 @@ func main() {
 	}
 
 	if *showVer {
-		fmt.Printf("SPECTRE-Go-Security-Engine v17.0.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
+		fmt.Printf("SPECTRE-Go-Security-Engine v18.0.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
 			len(CompiledPslTable), len(CompiledOuiTable), len(CompiledScaTable),
 			len(CompiledCleanroomAdvisories), len(SupportedSocketPorts))
 		return

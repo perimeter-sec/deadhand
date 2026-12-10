@@ -33,7 +33,7 @@ FIND_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v17.0.0")
+    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v18.0.0")
     p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--retriage/--benchmark/--doctor/--intel-status/--rebuild-intel)")
     p.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
     p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize SPECTRE-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
@@ -62,6 +62,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mode", choices=("full", "subdomains", "ports", "web_js"), default="full")
     p.add_argument("--no-cli", action="store_true", help="Disable external CLI binaries (100%% standalone Rust/Go/C++17/Python mode)")
     p.add_argument("--db", default=str(RUNTIME_DIR / "workspaces" / "apex_state.db"), help="SQLite state DB path")
+    p.add_argument("--db-url", default="", help="Optional database DSN (sqlite:///path or postgresql://host/db)")
+    p.add_argument("--sla-report", type=int, default=0, help="Evaluate SLA compliance, MTTR, and Risk-Acceptance expiry for project ID")
+    p.add_argument("--export-cef", type=int, default=0, help="Export ArcSight CEF, RFC 5424 Syslog, and Jira v3 payloads for project ID")
+    p.add_argument("--control-plane", default="", help="JSON config path to launch Go Multi-User HTTPS Web-RBAC Control Plane")
     p.add_argument("--reports-dir", default=str(RUNTIME_DIR / "reports"), help="Output directory for HTML/MD/SARIF/SBOM/JUnit")
     p.add_argument("--diff-project", type=int, default=0, help="Compare attack-surface & finding drift against baseline project ID")
     p.add_argument("--min-qod", type=int, default=0, help="Minimum QoD %% (e.g. 90) counted toward --fail-on CI exit gate")
@@ -116,7 +120,7 @@ def _run_live_cpp_benchmark() -> int:
     r_sast = _rate(fast_sast_prefilter_mask)
     r_tech = _rate(fast_tech_fingerprint_mask)
     r_str = _rate(fast_structural_hash, iters=4)
-    print(f"SPECTRE v17.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
+    print(f"SPECTRE v18.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
     print("=" * 80)
     print(f"  1. C++17 MurmurHash3 (Favicon/Asset Fingerprint) : {r_mmh:8.1f} MB/s")
     print(f"  2. C++17 FNV-1a64 Case-Insensitive Indexer       : {r_fnv:8.1f} MB/s")
@@ -204,7 +208,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
 
     db_chk = DatabaseManager(db_path)
     projs = len(db_chk.get_projects())
-    print("SPECTRE v17.0.0 Sovereign Native Diagnostics (ABI=1000)")
+    print("SPECTRE v18.0.0 Sovereign Native Diagnostics (ABI=1000)")
     print(
         f"  [KERNELS] C++17=libspectre_accel.so (Barrier={bar_ok_n}/4) "
         f"| Rust=libspectre_rust_core.so (FFI={rust_ffi_ok}/{rust_ffi_exp}) "
@@ -220,7 +224,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
         f"| SecretFormats={sec_fmts} | BuiltinCaps={builtin_caps}/{total_caps} | ExternalScannerDeps={ext_deps}"
     )
     print(
-        f"SPECTRE_DOCTOR_OK | Version=17.0.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
+        f"SPECTRE_DOCTOR_OK | Version=18.0.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
         f"| GoIndexer={go_ok} | GoWireSelfTests={go_wire_ok}/{go_wire_tot} | IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
         f"| SocketProtocols={tcp_n}TCP+{udp_n}UDP | NVTs={nvts} | CircularStubs={circ_stubs} | CPEs={cpe_sigs} "
         f"| FaviconMMH3={fav_mmh3} | NotusLSC={distro_rows} | SecretFormats={sec_fmts} "
@@ -295,12 +299,41 @@ def main(argv: list[str] | None = None) -> int:
         return _run_live_cpp_benchmark()
     if args.doctor:
         return _run_doctor_diagnostics(args.db)
+    if args.control_plane.strip():
+        from core.native_bridge import get_go_indexer_bin
+        gobin = get_go_indexer_bin()
+        if gobin is None:
+            print("[ERR] Go native indexer binary unavailable.", file=sys.stderr)
+            return 1
+        return _sp.call([str(gobin), "-control-plane", args.control_plane.strip()])
 
     def _log(msg: str) -> None:
         print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
-    db = DatabaseManager(args.db)
+    db = DatabaseManager.from_dsn(args.db_url.strip()) if args.db_url.strip() else DatabaseManager(args.db)
     triage = TriageAndChainSuperAgent(db, args.reports_dir)
+
+    if args.sla_report > 0:
+        from core.compliance_exporter import build_sla_executive_report
+        if not db.get_project(int(args.sla_report)):
+            print(f"[ERR] Project ID {args.sla_report} not found.", file=sys.stderr)
+            return 1
+        print(json.dumps(build_sla_executive_report(db, int(args.sla_report)), indent=2, ensure_ascii=False))
+        return 0
+
+    if args.export_cef > 0:
+        from core.compliance_exporter import build_cef_syslog_events, build_jira_v3_tickets
+        if not db.get_project(int(args.export_cef)):
+            print(f"[ERR] Project ID {args.export_cef} not found.", file=sys.stderr)
+            return 1
+        db.evaluate_project_sla_and_mttr(int(args.export_cef))
+        bnd_cef = db.get_project_bundle(int(args.export_cef))
+        print(json.dumps({
+            "project_id": int(args.export_cef),
+            "cef_syslog_events": build_cef_syslog_events(bnd_cef),
+            "jira_v3_tickets": build_jira_v3_tickets(bnd_cef),
+        }, indent=2, ensure_ascii=False))
+        return 0
 
     if args.reevaluate_fleet:
         from core.credentialed_auditor import reevaluate_fleet_agents_zero_touch
@@ -351,7 +384,7 @@ def main(argv: list[str] | None = None) -> int:
             if any(
                 FIND_RANK.get(str(f.get("severity") or ""), 0) >= thresh
                 and _extract_qod_pct(str(f.get("confidence") or ""), str(f.get("title") or ""), f.get("qod_score")) >= int(args.min_qod)
-                for f in finds if f.get("triage_status") not in ("False-Positive", "Remediated")
+                for f in finds if f.get("triage_status") not in ("False-Positive", "Remediated", "Risk-Accepted")
             ):
                 return 2
         return 0
@@ -494,12 +527,13 @@ def main(argv: list[str] | None = None) -> int:
         return 130
 
     if args.fail_on != "none":
+        db.evaluate_project_sla_and_mttr(pid)
         thresh = SEV_RANK[args.fail_on]
         finds = db.get_project_bundle(pid).get("findings", [])
         if any(
             FIND_RANK.get(str(f.get("severity") or ""), 0) >= thresh
             and _extract_qod_pct(str(f.get("confidence") or ""), str(f.get("title") or ""), f.get("qod_score")) >= int(args.min_qod)
-            for f in finds if f.get("triage_status") not in ("False-Positive", "Remediated")
+            for f in finds if f.get("triage_status") not in ("False-Positive", "Remediated", "Risk-Accepted")
         ):
             return 2
     return 0

@@ -1,13 +1,16 @@
 import contextlib
 import copy
+import hashlib
+import hmac
 import ipaddress
 import json
 import os
 import queue
 import re
+import secrets
 import sqlite3
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from core.models import resolve_writable_runtime_dir
@@ -95,6 +98,30 @@ CREATE TABLE IF NOT EXISTS fleet_agents (
     inventory_json TEXT NOT NULL, package_count INTEGER DEFAULT 0,
     status TEXT DEFAULT 'ACTIVE', last_seen_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rbac_principals (
+    principal_id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, role TEXT NOT NULL,
+    password_hash TEXT DEFAULT '', oidc_subject TEXT DEFAULT '',
+    status TEXT DEFAULT 'ACTIVE', created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit_trail (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT NOT NULL,
+    actor TEXT NOT NULL, role TEXT NOT NULL, action TEXT NOT NULL,
+    target TEXT NOT NULL, prev_hash TEXT NOT NULL, entry_hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS finding_lifecycle (
+    finding_key TEXT PRIMARY KEY, project_id INTEGER NOT NULL, finding_id INTEGER DEFAULT 0,
+    severity TEXT NOT NULL, is_kev INTEGER DEFAULT 0, lifecycle_state TEXT DEFAULT 'Open',
+    owner_team TEXT DEFAULT 'SecOps', first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL,
+    sla_due_at TEXT NOT NULL, remediated_at TEXT DEFAULT '', accepted_by TEXT DEFAULT '',
+    acceptance_reason TEXT DEFAULT '', acceptance_expires_at TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS scan_schedules (
+    schedule_id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL,
+    cron_expr TEXT NOT NULL, scan_profile TEXT DEFAULT 'external_easm',
+    auto_verify_fix INTEGER DEFAULT 1, enabled INTEGER DEFAULT 1,
+    last_run_at TEXT DEFAULT '', next_run_at TEXT NOT NULL,
+    created_by TEXT DEFAULT 'OrgAdmin', created_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_domains_proj ON domains(project_id);
 CREATE INDEX IF NOT EXISTS idx_ports_proj ON ports(project_id);
 CREATE INDEX IF NOT EXISTS idx_http_proj ON http_services(project_id);
@@ -105,6 +132,8 @@ CREATE INDEX IF NOT EXISTS idx_chains_proj ON bug_chains(project_id);
 CREATE INDEX IF NOT EXISTS idx_logs_proj ON task_logs(project_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_snaps_proj ON scan_snapshots(project_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_fleet_proj ON fleet_agents(project_id);
+CREATE INDEX IF NOT EXISTS idx_lifecycle_proj ON finding_lifecycle(project_id, lifecycle_state);
+CREATE INDEX IF NOT EXISTS idx_schedules_due ON scan_schedules(enabled, next_run_at);
 """
 
 
@@ -699,7 +728,7 @@ class DatabaseManager:
         if can.get("verdict") == "DROP":
             with self._lock:
                 self._pre_ingest_dropped[int(project_id)] = self._pre_ingest_dropped.get(int(project_id), 0) + 1
-            return
+            return 0
         agent = str(can.get("agent") or self.normalize_agent_tag(agent, category, asset))
         title = str(can.get("title") or title)
         severity = str(can.get("severity") or severity)
@@ -751,8 +780,8 @@ class DatabaseManager:
                         if dup_ta:
                             conn.execute("DELETE FROM findings WHERE id = ?", (int(dup_ta["id"]),))
                         eff_st = (
-                            "False-Positive"
-                            if str(ex_sem["triage_status"] or "") == "False-Positive"
+                            str(ex_sem["triage_status"])
+                            if str(ex_sem["triage_status"] or "") in ("False-Positive", "Risk-Accepted")
                             else (triage_status or "Verified")
                         )
                         conn.execute(
@@ -776,7 +805,7 @@ class DatabaseManager:
                                 confidence or "High", eff_st, rule_id, qod_score, canonical_host, ex_id,
                             ),
                         )
-                    return
+                    return ex_id
             conn.execute(
                 """INSERT INTO findings (project_id, agent, title, category, severity, cvss_score, cvss_vector, cwe, owasp, asset, evidence, root_cause, remediation, confidence, triage_status, rule_id, qod_score, canonical_host, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -796,11 +825,16 @@ class DatabaseManager:
                 qod_score = excluded.qod_score,
                 canonical_host = CASE WHEN excluded.canonical_host != '' THEN excluded.canonical_host ELSE findings.canonical_host END,
                 triage_status = CASE
-                    WHEN findings.triage_status = 'False-Positive' THEN 'False-Positive'
+                    WHEN findings.triage_status IN ('False-Positive', 'Risk-Accepted') THEN findings.triage_status
                     ELSE excluded.triage_status
                 END""",
                 (project_id, agent, title, category, severity, cvss_val, cvss_vector or "", cwe or "", owasp or "", asset, evidence, root_cause, remediation or "", confidence or "High", triage_status or "Verified", rule_id, qod_score, canonical_host, self.now()),
             )
+            f_id_row = conn.execute(
+                "SELECT id FROM findings WHERE project_id = ? AND title = ? AND asset = ? LIMIT 1",
+                (project_id, title, asset),
+            ).fetchone()
+            return int(f_id_row["id"]) if f_id_row else 0
 
     def upsert_bug_chain(self, project_id: int, chain_title: str, severity: str, cvss_score: float, nodes: list, attack_scenario: str, impact: str, remediation: str):
         with self._lock, self._get_conn() as conn:
@@ -1419,4 +1453,449 @@ class DatabaseManager:
                     "SELECT * FROM fleet_agents ORDER BY last_seen_at DESC, agent_id ASC"
                 ).fetchall()
             return [dict(r) for r in rows]
+
+    @classmethod
+    def from_dsn(cls, dsn_or_path: str | Path | None = None) -> "DatabaseManager":
+        raw = str(dsn_or_path or "").strip()
+        if not raw or raw == ":memory:":
+            return cls(":memory:" if raw == ":memory:" else None)
+        if raw.startswith("sqlite:///"):
+            tail = raw[len("sqlite:///") :]
+            return cls(":memory:" if tail == ":memory:" else tail)
+        if raw.startswith("sqlite://"):
+            tail = raw[len("sqlite://") :]
+            return cls(":memory:" if tail in ("", ":memory:") else tail)
+        if raw.startswith(("postgresql://", "postgres://")):
+            inst = cls(":memory:")
+            inst.postgres_dsn = raw
+            return inst
+        return cls(raw)
+
+    def create_rbac_principal(
+        self,
+        username: str,
+        role: str,
+        password: str = "",
+        *,
+        oidc_subject: str = "",
+    ) -> str:
+        valid_roles = {"OrgAdmin", "SecOpsEngineer", "ComplianceAuditor", "ExecutiveReadOnly"}
+        u_clean = str(username or "").strip()
+        r_clean = str(role or "").strip()
+        if not u_clean or r_clean not in valid_roles:
+            return ""
+        pw_hash = hash_pbkdf2_password(password) if password else ""
+        if password and not pw_hash:
+            return ""
+        pid = "pr_" + secrets.token_hex(8)
+        now_s = self.now()
+        with self._get_conn(bump_rev=False):
+            self._conn.execute(
+                """
+                INSERT INTO rbac_principals (principal_id, username, role, password_hash, oidc_subject, status, created_at)
+                VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?)
+                ON CONFLICT(username) DO UPDATE SET
+                    role = excluded.role,
+                    password_hash = CASE WHEN excluded.password_hash != '' THEN excluded.password_hash ELSE rbac_principals.password_hash END,
+                    oidc_subject = CASE WHEN excluded.oidc_subject != '' THEN excluded.oidc_subject ELSE rbac_principals.oidc_subject END,
+                    status = 'ACTIVE'
+                """,
+                (pid, u_clean, r_clean, pw_hash, str(oidc_subject or ""), now_s),
+            )
+        row = self.get_rbac_principal(u_clean)
+        return str((row or {}).get("principal_id") or pid)
+
+    def get_rbac_principal(self, username: str) -> dict | None:
+        u_clean = str(username or "").strip()
+        if not u_clean:
+            return None
+        with self._read_scope() as rconn:
+            row = rconn.execute(
+                "SELECT * FROM rbac_principals WHERE username = ?",
+                (u_clean,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def list_rbac_principals(self) -> list[dict]:
+        with self._read_scope() as rconn:
+            rows = rconn.execute(
+                "SELECT principal_id, username, role, oidc_subject, status, created_at FROM rbac_principals ORDER BY username ASC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def authenticate_rbac_principal(self, username: str, password: str) -> dict | None:
+        rec = self.get_rbac_principal(username)
+        if not rec or rec.get("status") != "ACTIVE":
+            return None
+        if not verify_pbkdf2_password(password, str(rec.get("password_hash") or "")):
+            return None
+        return {k: v for k, v in rec.items() if k != "password_hash"}
+
+    def append_audit_event(
+        self,
+        actor: str,
+        role: str,
+        action: str,
+        target: str,
+        hmac_key: str,
+        *,
+        now_ts: str | None = None,
+    ) -> dict:
+        key_b = str(hmac_key or "").encode("utf-8")
+        if not key_b:
+            raise ValueError("audit hmac_key required")
+        ts = str(now_ts or self.now())
+        act_s = str(actor or "system").strip()
+        rol_s = str(role or "system").strip()
+        acn_s = str(action or "EVENT").strip()
+        tgt_s = str(target or "-").strip()
+        with self._get_conn(bump_rev=False):
+            last = self._conn.execute(
+                "SELECT seq, entry_hash FROM audit_trail ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+            next_seq = (int(last[0]) + 1) if last else 1
+            prev_h = str(last[1]) if last else AUDIT_CHAIN_GENESIS
+            msg = f"{next_seq}|{ts}|{act_s}|{rol_s}|{acn_s}|{tgt_s}|{prev_h}".encode("utf-8")
+            entry_h = hmac.new(key_b, msg, hashlib.sha256).hexdigest()
+            self._conn.execute(
+                """
+                INSERT INTO audit_trail (seq, timestamp, actor, role, action, target, prev_hash, entry_hash)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (next_seq, ts, act_s, rol_s, acn_s, tgt_s, prev_h, entry_h),
+            )
+        return {
+            "seq": next_seq,
+            "timestamp": ts,
+            "actor": act_s,
+            "role": rol_s,
+            "action": acn_s,
+            "target": tgt_s,
+            "prev_hash": prev_h,
+            "entry_hash": entry_h,
+        }
+
+    def verify_audit_trail_integrity(self, hmac_key: str) -> dict:
+        key_b = str(hmac_key or "").encode("utf-8")
+        if not key_b:
+            return {"valid": False, "checked": 0, "broken_seq": 0, "reason": "empty_hmac_key"}
+        with self._read_scope() as rconn:
+            rows = rconn.execute("SELECT * FROM audit_trail ORDER BY seq ASC").fetchall()
+        exp_prev = AUDIT_CHAIN_GENESIS
+        for idx, r in enumerate(rows):
+            exp_seq = idx + 1
+            seq = int(r["seq"])
+            if seq != exp_seq:
+                return {"valid": False, "checked": idx, "broken_seq": exp_seq, "reason": "non_contiguous_sequence"}
+            if str(r["prev_hash"]) != exp_prev:
+                return {"valid": False, "checked": idx, "broken_seq": seq, "reason": "prev_hash_chain_break"}
+            msg = f"{seq}|{r['timestamp']}|{r['actor']}|{r['role']}|{r['action']}|{r['target']}|{r['prev_hash']}".encode("utf-8")
+            comp = hmac.new(key_b, msg, hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(str(r["entry_hash"]).lower(), comp):
+                return {"valid": False, "checked": idx, "broken_seq": seq, "reason": "entry_hmac_mismatch"}
+            exp_prev = comp
+        return {"valid": True, "checked": len(rows), "broken_seq": 0, "reason": "OK"}
+
+    def sync_project_finding_lifecycles(self, project_id: int, *, now_ts: str | None = None) -> int:
+        ts_str = str(now_ts or self.now())
+        base_dt = _parse_ts(ts_str)
+        synced = 0
+        with self._get_conn(bump_rev=False):
+            f_rows = self._conn.execute(
+                "SELECT id, title, severity, asset, evidence, triage_status FROM findings WHERE project_id = ?",
+                (int(project_id),),
+            ).fetchall()
+            for fr in f_rows:
+                fid = int(fr["id"])
+                fkey = f"{int(project_id)}:{fid}"
+                sev = str(fr["severity"] or "Medium")
+                blob = f"{fr['title']} {fr['evidence']}"
+                is_kev = 1 if ("[CISA-KEV]" in blob or "CISA KEV" in blob) else 0
+                sla_h = _sla_hours_for_finding(sev, bool(is_kev))
+                due_s = _fmt_ts(base_dt + timedelta(hours=sla_h))
+                triage_st = str(fr["triage_status"] or "Verified")
+                init_state = "Remediated" if triage_st == "Remediated" else "Open"
+                rem_at = ts_str if init_state == "Remediated" else ""
+                self._conn.execute(
+                    """
+                    INSERT INTO finding_lifecycle (
+                        finding_key, project_id, finding_id, severity, is_kev, lifecycle_state,
+                        owner_team, first_seen_at, last_seen_at, sla_due_at, remediated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'SecOps', ?, ?, ?, ?)
+                    ON CONFLICT(finding_key) DO UPDATE SET
+                        severity = excluded.severity,
+                        is_kev = excluded.is_kev,
+                        last_seen_at = excluded.last_seen_at
+                    """,
+                    (fkey, int(project_id), fid, sev, is_kev, init_state, ts_str, ts_str, due_s, rem_at),
+                )
+                synced += 1
+        return synced
+
+    def transition_finding_lifecycle(
+        self,
+        project_id: int,
+        finding_id: int,
+        new_state: str,
+        *,
+        actor: str = "SecOps",
+        reason: str = "",
+        expires_at: str = "",
+        owner_team: str = "",
+        now_ts: str | None = None,
+    ) -> bool:
+        allowed = {"Open", "In-Progress", "Remediated", "Risk-Accepted"}
+        st_clean = str(new_state or "").strip()
+        if st_clean not in allowed:
+            return False
+        ts_str = str(now_ts or self.now())
+        if st_clean == "Risk-Accepted":
+            if len(str(reason or "").strip()) < 12 or not str(expires_at or "").strip():
+                raise ValueError("Risk-Accepted requires reason (>=12 chars) and expires_at timestamp")
+        self.sync_project_finding_lifecycles(project_id, now_ts=ts_str)
+        fkey = f"{int(project_id)}:{int(finding_id)}"
+        with self._get_conn():
+            rem_at = ts_str if st_clean == "Remediated" else ""
+            acc_by = str(actor or "SecOps").strip() if st_clean == "Risk-Accepted" else ""
+            acc_rsn = str(reason or "").strip() if st_clean == "Risk-Accepted" else ""
+            acc_exp = str(expires_at or "").strip() if st_clean == "Risk-Accepted" else ""
+            self._conn.execute(
+                """
+                UPDATE finding_lifecycle SET
+                    lifecycle_state = ?,
+                    remediated_at = CASE WHEN ? != '' THEN ? ELSE remediated_at END,
+                    accepted_by = ?,
+                    acceptance_reason = ?,
+                    acceptance_expires_at = ?,
+                    owner_team = CASE WHEN ? != '' THEN ? ELSE owner_team END,
+                    last_seen_at = ?
+                WHERE finding_key = ?
+                """,
+                (st_clean, rem_at, rem_at, acc_by, acc_rsn, acc_exp, owner_team, owner_team, ts_str, fkey),
+            )
+            triage_map = {
+                "Remediated": "Remediated",
+                "Risk-Accepted": "Risk-Accepted",
+                "Open": "Verified",
+                "In-Progress": "Verified",
+            }
+            self._conn.execute(
+                "UPDATE findings SET triage_status = ? WHERE id = ? AND project_id = ?",
+                (triage_map[st_clean], int(finding_id), int(project_id)),
+            )
+        return True
+
+    def evaluate_project_sla_and_mttr(self, project_id: int, *, now_ts: str | None = None) -> dict:
+        ts_str = str(now_ts or self.now())
+        now_dt = _parse_ts(ts_str)
+        self.sync_project_finding_lifecycles(project_id, now_ts=ts_str)
+        expired_reactivations = 0
+        with self._get_conn():
+            exp_rows = self._conn.execute(
+                """
+                SELECT finding_key, finding_id, acceptance_expires_at
+                FROM finding_lifecycle
+                WHERE project_id = ? AND lifecycle_state = 'Risk-Accepted' AND acceptance_expires_at != ''
+                """,
+                (int(project_id),),
+            ).fetchall()
+            for er in exp_rows:
+                if _parse_ts(str(er["acceptance_expires_at"])) <= now_dt:
+                    expired_reactivations += 1
+                    self._conn.execute(
+                        """
+                        UPDATE finding_lifecycle
+                        SET lifecycle_state = 'Open', accepted_by = '', acceptance_reason = '', acceptance_expires_at = ''
+                        WHERE finding_key = ?
+                        """,
+                        (str(er["finding_key"]),),
+                    )
+                    self._conn.execute(
+                        "UPDATE findings SET triage_status = 'Verified' WHERE id = ? AND project_id = ?",
+                        (int(er["finding_id"]), int(project_id)),
+                    )
+
+        with self._read_scope() as rconn:
+            rows = rconn.execute(
+                "SELECT * FROM finding_lifecycle WHERE project_id = ? ORDER BY finding_id ASC",
+                (int(project_id),),
+            ).fetchall()
+        total_open = 0
+        remediated_cnt = 0
+        active_accepted = 0
+        breached = 0
+        due_soon = 0
+        mttr_samples: list[float] = []
+        for r in rows:
+            st = str(r["lifecycle_state"] or "Open")
+            if st == "Remediated":
+                remediated_cnt += 1
+                if r["remediated_at"] and r["first_seen_at"]:
+                    hrs = max(0.0, (_parse_ts(str(r["remediated_at"])) - _parse_ts(str(r["first_seen_at"]))).total_seconds() / 3600.0)
+                    mttr_samples.append(hrs)
+            elif st == "Risk-Accepted":
+                active_accepted += 1
+            else:
+                total_open += 1
+                due_dt = _parse_ts(str(r["sla_due_at"]))
+                rem_h = (due_dt - now_dt).total_seconds() / 3600.0
+                if rem_h < 0.0:
+                    breached += 1
+                elif rem_h <= 48.0:
+                    due_soon += 1
+        denom = total_open + remediated_cnt
+        comp_pct = round(((denom - breached) / denom) * 100.0, 2) if denom > 0 else 100.0
+        mttr_h = round(sum(mttr_samples) / len(mttr_samples), 2) if mttr_samples else 0.0
+        return {
+            "project_id": int(project_id),
+            "evaluated_at": ts_str,
+            "total_open": total_open,
+            "remediated_count": remediated_cnt,
+            "active_risk_accepted": active_accepted,
+            "expired_reactivations": expired_reactivations,
+            "sla_breached_count": breached,
+            "sla_due_soon_count": due_soon,
+            "sla_compliance_pct": comp_pct,
+            "mttr_hours": mttr_h,
+        }
+
+    def upsert_scan_schedule(
+        self,
+        project_id: int,
+        cron_expr: str,
+        *,
+        scan_profile: str = "external_easm",
+        auto_verify_fix: bool = True,
+        created_by: str = "OrgAdmin",
+        now_ts: str | None = None,
+    ) -> int:
+        ts_str = str(now_ts or self.now())
+        next_s = compute_next_cron_run(cron_expr, ts_str)
+        with self._get_conn(bump_rev=False):
+            cur = self._conn.execute(
+                """
+                INSERT INTO scan_schedules (
+                    project_id, cron_expr, scan_profile, auto_verify_fix, enabled, last_run_at, next_run_at, created_by, created_at
+                ) VALUES (?, ?, ?, ?, 1, '', ?, ?, ?)
+                """,
+                (int(project_id), str(cron_expr).strip(), str(scan_profile), 1 if auto_verify_fix else 0, next_s, str(created_by), ts_str),
+            )
+            return int(cur.lastrowid or 0)
+
+    def get_due_scan_schedules(self, *, now_ts: str | None = None) -> list[dict]:
+        ts_str = str(now_ts or self.now())
+        with self._read_scope() as rconn:
+            rows = rconn.execute(
+                "SELECT * FROM scan_schedules WHERE enabled = 1 AND next_run_at <= ? ORDER BY next_run_at ASC",
+                (ts_str,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+
+AUDIT_CHAIN_GENESIS = "GENESIS_0000000000000000000000000000000000000000000000000000000000000000"
+PBKDF2_ITERS = 210000
+
+
+def hash_pbkdf2_password(password: str, *, iterations: int = PBKDF2_ITERS) -> str:
+    pw = str(password or "")
+    if len(pw) < 8:
+        return ""
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt, int(iterations), dklen=32)
+    return f"pbkdf2_sha256${int(iterations)}${salt.hex()}${dk.hex()}"
+
+
+def verify_pbkdf2_password(password: str, encoded: str) -> bool:
+    parts = str(encoded or "").strip().split("$")
+    if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
+        return False
+    try:
+        iters = int(parts[1])
+        salt = bytes.fromhex(parts[2])
+        exp_dk = bytes.fromhex(parts[3])
+    except Exception:
+        return False
+    if iters < 10000 or iters > 2000000 or len(salt) < 8 or len(exp_dk) != 32:
+        return False
+    got_dk = hashlib.pbkdf2_hmac("sha256", str(password or "").encode("utf-8"), salt, iters, dklen=32)
+    return hmac.compare_digest(got_dk, exp_dk)
+
+
+def translate_sqlite_to_postgres_sql(sql: str) -> str:
+    out = re.sub(
+        r"\bINTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT\b",
+        "BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY",
+        str(sql or ""),
+        flags=re.I,
+    )
+    out = re.sub(r"\?", "%s", out)
+    return out
+
+
+def _parse_ts(ts_str: str) -> datetime:
+    s = str(ts_str or "").strip().replace("T", " ").rstrip("Z")
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(s[:19], fmt)
+        except ValueError:
+            continue
+    return datetime.now()
+
+
+def _fmt_ts(dt: datetime) -> str:
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _sla_hours_for_finding(severity: str, is_kev: bool) -> int:
+    if is_kev:
+        return 48
+    sev_l = str(severity or "medium").strip().lower()
+    return {"critical": 168, "high": 720, "medium": 2160, "low": 4320}.get(sev_l, 2160)
+
+
+def _cron_field_matches(expr: str, val: int, min_v: int, max_v: int) -> bool:
+    for tok in str(expr or "*").split(","):
+        tok = tok.strip()
+        if tok == "*":
+            return True
+        step = 1
+        if "/" in tok:
+            base, step_s = tok.split("/", 1)
+            step = max(1, int(step_s))
+        else:
+            base = tok
+        if base == "*":
+            lo, hi = min_v, max_v
+        elif "-" in base:
+            a_s, b_s = base.split("-", 1)
+            lo, hi = int(a_s), int(b_s)
+        else:
+            v_exact = int(base)
+            if val == v_exact:
+                return True
+            continue
+        if lo <= val <= hi and ((val - lo) % step) == 0:
+            return True
+    return False
+
+
+def compute_next_cron_run(cron_expr: str, from_ts: str | None = None) -> str:
+    fields = str(cron_expr or "").strip().split()
+    if len(fields) != 5:
+        raise ValueError(f"Expected 5-field cron expression, got: {cron_expr!r}")
+    m_f, h_f, dom_f, mon_f, dow_f = fields
+    base = _parse_ts(from_ts or datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+    cand = base.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    for _ in range(525600):
+        cron_dow = (cand.weekday() + 1) % 7
+        if (
+            _cron_field_matches(mon_f, cand.month, 1, 12)
+            and _cron_field_matches(dom_f, cand.day, 1, 31)
+            and _cron_field_matches(dow_f, cron_dow, 0, 6)
+            and _cron_field_matches(h_f, cand.hour, 0, 23)
+            and _cron_field_matches(m_f, cand.minute, 0, 59)
+        ):
+            return _fmt_ts(cand)
+        cand += timedelta(minutes=1)
+    return _fmt_ts(base + timedelta(hours=24))
 

@@ -8,7 +8,9 @@ import (
 	"compress/zlib"
 	"context"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -3023,6 +3025,245 @@ func runFleetDeltaSha256AndZstdIngestCheckGo() (bool, string) {
 	return true, "Delta_SHA256_Heartbeat+RFC8878_Zstd_Ingest+99pct_Dedup OK"
 }
 
+func runWebRbac4RoleCsrfAndOidcPkceCheckGo() (bool, string) {
+	caPool, srvCert, _, _, _, _, _, err := generateEd25519TestPkiGo()
+	if err != nil {
+		return false, err.Error()
+	}
+	oidcPub, oidcPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return false, err.Error()
+	}
+	st := NewControlPlaneServerStateGo(
+		"selftest-rbac-audit-hmac-secret-v18",
+		"https://sso.corp.local",
+		"spectre-control-plane",
+		oidcPub,
+		"",
+	)
+	_ = st.UpsertPrincipalGo("exec01", RoleExecutiveReadOnly, "ExecReadOnly#2026")
+	_ = st.UpsertPrincipalGo("audit01", RoleComplianceAuditor, "CompAudit#2026")
+	_ = st.UpsertPrincipalGo("admin01", RoleOrgAdmin, "OrgAdminRoot#2026")
+
+	rawLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return false, err.Error()
+	}
+	tlsLn := tls.NewListener(rawLn, &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{srvCert},
+	})
+	srv := &http.Server{Handler: buildControlPlaneMuxGo(st), ErrorLog: log.New(io.Discard, "", 0)}
+	go func() { _ = srv.Serve(tlsLn) }()
+	defer srv.Close()
+	base := "https://" + rawLn.Addr().String()
+
+	cli := &http.Client{
+		Timeout: 3 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: caPool},
+		},
+	}
+
+	loginFn := func(user, pass string) (string, string, int) {
+		pl := fmt.Sprintf(`{"username":%q,"password":%q}`, user, pass)
+		resp, e := cli.Post(base+"/api/v1/auth/login", "application/json", strings.NewReader(pl))
+		if e != nil {
+			return "", "", 0
+		}
+		defer resp.Body.Close()
+		var out struct {
+			CsrfToken string `json:"csrf_token"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		sid := ""
+		for _, ck := range resp.Cookies() {
+			if ck.Name == ControlPlaneSessionCookie && ck.HttpOnly && ck.Secure && ck.SameSite == http.SameSiteStrictMode {
+				sid = ck.Value
+			}
+		}
+		return sid, out.CsrfToken, resp.StatusCode
+	}
+
+	callFn := func(method, path, sid, csrf, body string) int {
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, base+path, rdr)
+		if sid != "" {
+			req.AddCookie(&http.Cookie{Name: ControlPlaneSessionCookie, Value: sid})
+		}
+		if csrf != "" {
+			req.Header.Set("X-Spectre-Csrf", csrf)
+		}
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, e := cli.Do(req)
+		if e != nil {
+			return 0
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	if _, _, scBad := loginFn("admin01", "WrongPass#123"); scBad != 401 {
+		return false, fmt.Sprintf("expected 401 on wrong password, got %d", scBad)
+	}
+	execSid, execCsrf, sc1 := loginFn("exec01", "ExecReadOnly#2026")
+	audSid, audCsrf, sc2 := loginFn("audit01", "CompAudit#2026")
+	admSid, admCsrf, sc3 := loginFn("admin01", "OrgAdminRoot#2026")
+	if sc1 != 200 || sc2 != 200 || sc3 != 200 || execSid == "" || audSid == "" || admSid == "" {
+		return false, "PBKDF2 login or HttpOnly/Secure/SameSite=Strict cookie failed"
+	}
+
+	// ExecutiveReadOnly: SLA=200, Compliance=403, Scan=403, Admin=403
+	if callFn("GET", "/api/v1/sla/metrics", execSid, "", "") != 200 ||
+		callFn("GET", "/api/v1/compliance/export", execSid, "", "") != 403 ||
+		callFn("POST", "/api/v1/scans/start", execSid, execCsrf, `{}`) != 403 {
+		return false, "ExecutiveReadOnly RBAC boundary violated"
+	}
+	// ComplianceAuditor: Compliance=200, AuditVerify=200, Scan=403, Admin=403
+	if callFn("GET", "/api/v1/compliance/export", audSid, "", "") != 200 ||
+		callFn("GET", "/api/v1/audit/verify", audSid, "", "") != 200 ||
+		callFn("POST", "/api/v1/scans/start", audSid, audCsrf, `{}`) != 403 {
+		return false, "ComplianceAuditor RBAC boundary violated"
+	}
+
+	// OIDC PKCE S256 flow -> SecOpsEngineer
+	if callFn("POST", "/api/v1/auth/oidc/authorize", "", "", `{"state":"st0123456789abcdef","code_challenge":"x","code_challenge_method":"plain"}`) != 400 {
+		return false, "OIDC accepted insecure PKCE plain downgrade"
+	}
+	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk-spectre2026"
+	chall, _ := ComputePkceS256ChallengeGo(verifier)
+	stateTok := "state_oidc_pkce_0123456789abcdef"
+	if callFn("POST", "/api/v1/auth/oidc/authorize", "", "", fmt.Sprintf(`{"state":%q,"code_challenge":%q,"code_challenge_method":"S256"}`, stateTok, chall)) != 200 {
+		return false, "OIDC PKCE S256 authorize failed"
+	}
+	idTok, _ := SignEdDSAIdTokenGo(oidcPriv, ControlPlaneOidcClaimsGo{
+		Iss:    "https://sso.corp.local",
+		Sub:    "uid-secops-77",
+		Aud:    "spectre-control-plane",
+		Email:  "secops@corp.local",
+		Groups: []string{"spectre-secops"},
+		Iat:    time.Now().UTC().Unix() - 10,
+		Exp:    time.Now().UTC().Add(10 * time.Minute).Unix(),
+	})
+	cbBody := fmt.Sprintf(`{"state":%q,"code_verifier":%q,"id_token":%q}`, stateTok, verifier, idTok)
+	cbResp, err := cli.Post(base+"/api/v1/auth/oidc/callback", "application/json", strings.NewReader(cbBody))
+	if err != nil || cbResp.StatusCode != 200 {
+		return false, fmt.Sprintf("OIDC PKCE callback failed: %v", err)
+	}
+	var cbOut struct {
+		Role      string `json:"role"`
+		CsrfToken string `json:"csrf_token"`
+	}
+	_ = json.NewDecoder(cbResp.Body).Decode(&cbOut)
+	secSid := ""
+	for _, ck := range cbResp.Cookies() {
+		if ck.Name == ControlPlaneSessionCookie {
+			secSid = ck.Value
+		}
+	}
+	_ = cbResp.Body.Close()
+	if cbOut.Role != RoleSecOpsEngineer || secSid == "" {
+		return false, "OIDC group mapping to SecOpsEngineer failed"
+	}
+
+	// SecOpsEngineer: Scan=200 with CSRF, 403 WITHOUT CSRF, 403 on Admin!
+	if callFn("POST", "/api/v1/scans/start", secSid, "", `{}`) != 403 ||
+		callFn("POST", "/api/v1/scans/start", secSid, cbOut.CsrfToken, `{}`) != 200 ||
+		callFn("POST", "/api/v1/admin/principals", secSid, cbOut.CsrfToken, `{"username":"u2","role":"OrgAdmin","password":"Password#1234"}`) != 403 {
+		return false, "SecOpsEngineer CSRF or Admin RBAC isolation failed"
+	}
+	// OrgAdmin: Admin=200 & /studio=200
+	if callFn("POST", "/api/v1/admin/principals", admSid, admCsrf, `{"username":"u2","role":"ComplianceAuditor","password":"Password#1234"}`) != 200 ||
+		callFn("GET", "/studio", admSid, "", "") != 200 {
+		return false, "OrgAdmin principal management or /studio portal failed"
+	}
+	return true, "4Role_RBAC+PBKDF2_210k+CSRF_Strict+OIDC_PKCE_S256_EdDSA OK"
+}
+
+func runTamperEvidentHmacAuditChainAndSignedSiemCheckGo() (bool, string) {
+	auditSecret := "spectre-selftest-44-hmac-audit-key"
+	st := NewControlPlaneServerStateGo(auditSecret, "", "", nil, "")
+	st.AppendAuditEventGo("admin01", RoleOrgAdmin, "PRINCIPAL_CREATED", "secops01")
+	st.AppendAuditEventGo("secops01", RoleSecOpsEngineer, "SCAN_STARTED", "project:12")
+	st.AppendAuditEventGo("secops01", RoleSecOpsEngineer, "FINDING_RISK_ACCEPTED", "finding:88")
+
+	chain := st.SnapshotAuditChainGo()
+	if ok, bSeq, rsn := VerifyAuditChainGo(chain, []byte(auditSecret)); !ok || len(chain) != 3 {
+		return false, fmt.Sprintf("valid audit chain failed: seq=%d reason=%s", bSeq, rsn)
+	}
+
+	// Tamper 1: Alter middle row's role -> MUST break at seq=2
+	tampered := make([]ControlPlaneAuditEntryGo, len(chain))
+	copy(tampered, chain)
+	tampered[1].Role = RoleOrgAdmin
+	if ok, bSeq, _ := VerifyAuditChainGo(tampered, []byte(auditSecret)); ok || bSeq != 2 {
+		return false, fmt.Sprintf("tampered row not detected at seq=2 (ok=%v seq=%d)", ok, bSeq)
+	}
+
+	// Tamper 2: Delete row 2 -> MUST break sequence continuity at seq=2
+	deleted := []ControlPlaneAuditEntryGo{chain[0], chain[2]}
+	if ok, bSeq, _ := VerifyAuditChainGo(deleted, []byte(auditSecret)); ok || bSeq != 2 {
+		return false, fmt.Sprintf("deleted row not detected at seq=2 (ok=%v seq=%d)", ok, bSeq)
+	}
+
+	// Signed SIEM/CEF Webhook verification + IMDSv2 / Dead-Proxy Fail-Closed check
+	cefLine := FormatArcSightCefGo("18.0.0", "NVT-1042", "Unauthenticated OPC-UA", 8.2, "10.0.0.5:4840", "CWE-306")
+	if !strings.HasPrefix(cefLine, "CEF:0|SPECTRE|EnterpriseAppSec|18.0.0|") {
+		return false, "invalid ArcSight CEF format: " + cefLine
+	}
+
+	whKey := "whsec_selftest44_key"
+	var gotSig string
+	var gotBody []byte
+	tsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSig = r.Header.Get("X-Spectre-Signature-256")
+		gotBody, _ = io.ReadAll(r.Body)
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"ingested":1}`))
+	}))
+	defer tsSrv.Close()
+
+	repOk := EmitSignedSiemWebhookGo(SiemWebhookEmitRequestGo{
+		WebhookURL: tsSrv.URL + "/siem",
+		HmacSecret: whKey,
+		Events:     []any{map[string]any{"cef": cefLine}},
+	})
+	mac := hmac.New(sha256.New, []byte(whKey))
+	_, _ = mac.Write(gotBody)
+	expSig := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	if !repOk.Delivered || gotSig != expSig {
+		return false, fmt.Sprintf("signed webhook failed: %+v gotSig=%s", repOk, gotSig)
+	}
+
+	// Cloud IMDSv2 SSRF target MUST fail closed!
+	repSsrf := EmitSignedSiemWebhookGo(SiemWebhookEmitRequestGo{
+		WebhookURL: "http://169.254.169.254/latest/meta-data/",
+		HmacSecret: whKey,
+		Events:     []any{map[string]any{"cef": cefLine}},
+	})
+	if repSsrf.Delivered {
+		return false, "webhook emitter allowed SSRF to 169.254.169.254"
+	}
+
+	// Unreachable proxy MUST fail closed!
+	repDeadPx := EmitSignedSiemWebhookGo(SiemWebhookEmitRequestGo{
+		WebhookURL: tsSrv.URL + "/siem",
+		HmacSecret: whKey,
+		ProxyURL:   "http://127.0.0.1:1",
+		Events:     []any{map[string]any{"cef": cefLine}},
+	})
+	if repDeadPx.Delivered {
+		return false, "webhook emitter bypassed unreachable proxy"
+	}
+	return true, "HMAC_SHA256_AuditChain_TamperDetect+Signed_CEF_Webhook+SSRF_ProxyFailClosed OK"
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -3072,6 +3313,8 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"bacnet_udp_ipp_rfc8011_and_hp_pjl_printer", runBacnetIppAndHpPjlWireCheckGo},
 		{"fleet_mtls13_ed25519_crl_revocation_gate", runFleetMtls13CrlRevocationCheckGo},
 		{"fleet_delta_sha256_and_zstd_ingest_wire", runFleetDeltaSha256AndZstdIngestCheckGo},
+		{"web_rbac_4role_csrf_and_oidc_pkce_s256", runWebRbac4RoleCsrfAndOidcPkceCheckGo},
+		{"tamper_evident_hmac_audit_chain_and_signed_siem_webhook", runTamperEvidentHmacAuditChainAndSignedSiemCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

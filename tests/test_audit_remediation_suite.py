@@ -6937,7 +6937,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "17.0.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "18.0.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6995,7 +6995,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 17.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 18.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -9084,6 +9084,93 @@ def test_v17_fleet_agent_mtls13_ed25519_zstd_delta_and_zero_touch_reeval() -> No
             db70.close()
 
 
+def test_v18_web_rbac_oidc_audit_chain_sla_mttr_and_siem_webhooks() -> None:
+    import subprocess
+    import sys
+    import tempfile
+    from pathlib import Path
+    from core.compliance_exporter import (
+        build_cef_syslog_events,
+        build_jira_v3_tickets,
+        build_sla_executive_report,
+    )
+    from core.database import (
+        DatabaseManager,
+        compute_next_cron_run,
+        translate_sqlite_to_postgres_sql,
+    )
+    from core.models import BUNDLE_KEYS
+    from core.native_bridge import fast_go_selftest_sockets
+
+    st71 = fast_go_selftest_sockets()
+    assert st71.get("all_passed") is True and int(st71.get("checks_passed") or 0) >= 44, st71
+    det71 = st71.get("details") or {}
+    assert str(det71.get("web_rbac_4role_csrf_and_oidc_pkce_s256") or "").startswith("PASS:")
+    assert str(det71.get("tamper_evident_hmac_audit_chain_and_signed_siem_webhook") or "").startswith("PASS:")
+
+    with tempfile.TemporaryDirectory(prefix="spectre_t71_") as td71:
+        db_pf71 = Path(td71) / "cp71.db"
+        db71 = DatabaseManager.from_dsn(f"sqlite:///{db_pf71}")
+        try:
+            pid71 = db71.create_project("Test71_ControlPlane", "corp.local", "corp.local")
+            assert db71.create_rbac_principal("auditor01", "ComplianceAuditor", "Audit#Pass2026!") != ""
+            assert db71.authenticate_rbac_principal("auditor01", "WrongPass") is None
+            assert db71.authenticate_rbac_principal("auditor01", "Audit#Pass2026!")["role"] == "ComplianceAuditor"
+
+            k71 = "t71-audit-hmac-secret"
+            db71.append_audit_event("admin", "OrgAdmin", "CREATE_USER", "auditor01", k71)
+            db71.append_audit_event("auditor01", "ComplianceAuditor", "EXPORT_SARIF", f"proj:{pid71}", k71)
+            assert db71.verify_audit_trail_integrity(k71)["valid"] is True
+
+            fid71 = db71.upsert_finding(
+                pid71,
+                "SPECTRE-Web",
+                "[CONFIRMED] Unauthenticated Admin GraphQL Mutation",
+                "Broken Access Control",
+                "High",
+                8.8,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+                "CWE-306",
+                "A01:2021",
+                "https://corp.local/graphql",
+                "mutation updateRole succeeded",
+                "Missing AuthZ",
+                "Require RBAC guard",
+            )
+            assert set(db71.get_project_bundle(pid71).keys()) == set(BUNDLE_KEYS)
+            db71.sync_project_finding_lifecycles(pid71, now_ts="2026-11-01 00:00:00")
+            db71.transition_finding_lifecycle(
+                pid71,
+                fid71,
+                "Risk-Accepted",
+                actor="ciso@corp.local",
+                reason="WAF virtual patch active until 2026-11-10 release",
+                expires_at="2026-11-10 00:00:00",
+                now_ts="2026-11-01 01:00:00",
+            )
+            # Expired risk acceptance MUST reactivate and fail CI --fail-on high gate (rc == 2)!
+            m71 = db71.evaluate_project_sla_and_mttr(pid71, now_ts="2026-12-01 00:00:00")
+            assert int(m71["expired_reactivations"]) == 1 and int(m71["total_open"]) == 1, m71
+            bnd71 = db71.get_project_bundle(pid71)
+            assert len(build_cef_syslog_events(bnd71)) == 1
+            assert len(build_jira_v3_tickets(bnd71, project_key="SEC")) == 1
+            assert int(build_sla_executive_report(db71, pid71)["sla_metrics"]["total_open"]) == 1
+            assert compute_next_cron_run("30 2 * * *", "2026-12-01 01:00:00") == "2026-12-01 02:30:00"
+            assert "%s" in translate_sqlite_to_postgres_sql("SELECT * FROM findings WHERE id = ?")
+        finally:
+            db71.close()
+
+        cli_pf = Path(__file__).resolve().parent.parent / "spectre_cli.py"
+        cp_ci = subprocess.run(
+            [sys.executable, str(cli_pf), "--export-project", str(pid71), "--db", str(db_pf71), "--reports-dir", td71, "--fail-on", "high"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert cp_ci.returncode == 2, (cp_ci.returncode, cp_ci.stdout, cp_ci.stderr)
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -9155,4 +9242,5 @@ if __name__ == "__main__":
     test_v15_windows_msrc_kb_supersedence_and_netos_cis_psirt_zero_fp()
     test_v16_ot_ics_printer_verifiers_and_rust_cis_benchmark_scorer()
     test_v17_fleet_agent_mtls13_ed25519_zstd_delta_and_zero_touch_reeval()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_70_OF_70")
+    test_v18_web_rbac_oidc_audit_chain_sla_mttr_and_siem_webhooks()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_71_OF_71")
