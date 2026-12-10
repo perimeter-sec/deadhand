@@ -526,6 +526,8 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_expand_changed_dependents_json",
                     "spectre_rust_parse_lockfiles_json",
                     "spectre_rust_match_distro_lsc_batch_json",
+                    "spectre_rust_evaluate_windows_lsc_json",
+                    "spectre_rust_audit_netos_config_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -1579,6 +1581,8 @@ _DAEMON_SUPPORTED_JSON_FLAGS = frozenset({
     "-inspect-oci-archive",
     "-inspect-oci-registry",
     "-diff-git-workspace",
+    "-collect-windows-posture",
+    "-collect-netos-posture",
 })
 
 
@@ -3398,6 +3402,90 @@ def fast_rust_scan_secrets_verified(
     return {"abi": 1000, "supported_formats": 0, "asset": str(asset_label or ""), "findings": []}
 
 
+def fast_rust_evaluate_windows_lsc(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {"abi": 1000, "ok": False, "missing_patches": [], "cis_findings": []}
+    raw_b = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="ignore")
+    res = _call_rust_json_fn("spectre_rust_evaluate_windows_lsc_json", raw_b)
+    if isinstance(res, dict) and "missing_patches" in res:
+        return res
+    return {"abi": 1000, "ok": False, "missing_patches": [], "cis_findings": []}
+
+
+def fast_rust_audit_netos_config(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {"abi": 1000, "ok": False, "psirt_findings": [], "cis_findings": []}
+    raw_b = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="ignore")
+    res = _call_rust_json_fn("spectre_rust_audit_netos_config_json", raw_b)
+    if isinstance(res, dict) and "psirt_findings" in res:
+        return res
+    return {"abi": 1000, "ok": False, "psirt_findings": [], "cis_findings": []}
+
+
+def fast_go_collect_windows_posture(
+    target: str,
+    *,
+    username: str = "",
+    password: str = "",
+    bearer_token: str = "",
+    proxy_url: str = "",
+    vhost_ip_map: dict[str, str] | None = None,
+    in_scope_hosts: list[str] | None = None,
+    out_of_scope: list[str] | None = None,
+    verify_tls: bool = False,
+    timeout_ms: int = 6000,
+    timeout_s: float = 15.0,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "target": str(target or "").strip(),
+        "username": str(username or ""),
+        "password": str(password or ""),
+        "bearer_token": str(bearer_token or ""),
+        "proxy_url": str(proxy_url or "").strip(),
+        "vhost_ip_map": dict(vhost_ip_map or {}),
+        "in_scope_hosts": [str(h) for h in (in_scope_hosts or []) if str(h).strip()],
+        "out_of_scope": [str(h) for h in (out_of_scope or []) if str(h).strip()],
+        "verify_tls": bool(verify_tls),
+        "timeout_ms": int(timeout_ms),
+    }
+    res = _call_go_json_mode("-collect-windows-posture", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": 1000, "ok": False, "error": "go_windows_collector_unavailable"}
+
+
+def fast_go_collect_netos_posture(
+    target: str,
+    *,
+    config_path: str = "",
+    vendor_hint: str = "",
+    username: str = "",
+    password: str = "",
+    api_token: str = "",
+    proxy_url: str = "",
+    vhost_ip_map: dict[str, str] | None = None,
+    in_scope_hosts: list[str] | None = None,
+    out_of_scope: list[str] | None = None,
+    verify_tls: bool = False,
+    timeout_ms: int = 6000,
+    timeout_s: float = 15.0,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "target": str(target or "").strip(),
+        "config_path": str(config_path or "").strip(),
+        "vendor_hint": str(vendor_hint or "").strip(),
+        "username": str(username or ""),
+        "password": str(password or ""),
+        "api_token": str(api_token or ""),
+        "proxy_url": str(proxy_url or "").strip(),
+        "vhost_ip_map": dict(vhost_ip_map or {}),
+        "in_scope_hosts": [str(h) for h in (in_scope_hosts or []) if str(h).strip()],
+        "out_of_scope": [str(h) for h in (out_of_scope or []) if str(h).strip()],
+        "verify_tls": bool(verify_tls),
+        "timeout_ms": int(timeout_ms),
+    }
+    res = _call_go_json_mode("-collect-netos-posture", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": 1000, "ok": False, "error": "go_netos_collector_unavailable"}
+
+
 CANONICAL_RUST_FFI_EXPORTS: tuple[str, ...] = (
     "spectre_rust_abi_version",
     "spectre_rust_compare_distro_versions",
@@ -3445,6 +3533,8 @@ CANONICAL_RUST_FFI_EXPORTS: tuple[str, ...] = (
     "spectre_rust_match_distro_lsc_batch_json",
     "spectre_rust_scan_secrets_verified_json",
     "spectre_rust_expand_changed_dependents_json",
+    "spectre_rust_evaluate_windows_lsc_json",
+    "spectre_rust_audit_netos_config_json",
 )
 
 

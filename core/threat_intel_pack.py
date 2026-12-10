@@ -1,5 +1,5 @@
 """
-SPECTRE v14.1.0 Offline Threat Intelligence, SecLists & Clean-Room NVT Pack Engine
+SPECTRE v15.0.0 Offline Threat Intelligence, SecLists & Clean-Room NVT Pack Engine
 =================================================================================
 Compiles and queries a 100% copyright-clean offline intelligence pack (`intel/`):
   1. `intel/spectre_intel.db` (SQLite WAL B-Tree: KEV/CVE, IEEE OUI, Mozilla PSL, IANA Ports, Favicon MMH3, Tech Fingerprints)
@@ -904,6 +904,37 @@ def _init_intel_schema(conn: sqlite3.Connection) -> None:
             pattern TEXT NOT NULL,
             cpe23 TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS windows_msrc_lsc (
+            cve_id TEXT NOT NULL,
+            product_family TEXT NOT NULL,
+            build_major INTEGER NOT NULL,
+            min_fixed_ubr INTEGER NOT NULL,
+            fixing_kb TEXT NOT NULL,
+            superseded_by_kb TEXT NOT NULL,
+            cvss REAL NOT NULL,
+            cwe TEXT NOT NULL,
+            is_kev INTEGER NOT NULL,
+            summary TEXT NOT NULL,
+            spdx_license TEXT NOT NULL,
+            PRIMARY KEY (cve_id, build_major, fixing_kb)
+        );
+        CREATE INDEX IF NOT EXISTS idx_win_msrc_build ON windows_msrc_lsc(build_major);
+        CREATE TABLE IF NOT EXISTS netos_psirt_lsc (
+            cve_id TEXT NOT NULL,
+            vendor TEXT NOT NULL,
+            os_family TEXT NOT NULL,
+            train_prefix TEXT NOT NULL,
+            min_ver TEXT NOT NULL,
+            fixed_ver TEXT NOT NULL,
+            cvss REAL NOT NULL,
+            cwe TEXT NOT NULL,
+            is_kev INTEGER NOT NULL,
+            advisory_id TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            spdx_license TEXT NOT NULL,
+            PRIMARY KEY (cve_id, os_family, train_prefix, fixed_ver)
+        );
+        CREATE INDEX IF NOT EXISTS idx_netos_psirt_fam ON netos_psirt_lsc(os_family);
         """
     )
 
@@ -2073,9 +2104,54 @@ def apply_verified_intel_delta(
                 return {"ok": False, "applied": 0, "reason": "invalid_favicon_mmh3"}
             fav_tuples.append((hv, ps))
 
+    win_tuples: list[tuple[Any, ...]] = []
+    for raw_w in (payload_obj.get("windows_msrc_lsc") or []):
+        if not isinstance(raw_w, dict):
+            return {"ok": False, "applied": 0, "reason": "malformed_windows_msrc_entry"}
+        cid = str(raw_w.get("cve_id") or raw_w.get("cve") or "").strip().upper()
+        pfam = str(raw_w.get("product_family") or "Microsoft Windows Server").strip()
+        bmaj = int(raw_w.get("build_major") or 0)
+        min_ubr = int(raw_w.get("min_fixed_ubr") or 0)
+        fix_kb = str(raw_w.get("fixing_kb") or "").strip().upper()
+        sup_kb = str(raw_w.get("superseded_by_kb") or "").strip().upper()
+        spdx = str(raw_w.get("spdx_license") or default_spdx).strip()
+        if not cid or bmaj <= 0:
+            return {"ok": False, "applied": 0, "reason": "missing_windows_msrc_fields"}
+        if spdx in FORBIDDEN_SPDX_LICENSES or spdx not in APPROVED_SPDX_LICENSES:
+            return {"ok": False, "applied": 0, "reason": f"forbidden_spdx:{spdx}"}
+        win_tuples.append((
+            cid, pfam, bmaj, min_ubr, fix_kb, sup_kb, float(raw_w.get("cvss") or 7.8),
+            _normalize_triad_cwe(str(raw_w.get("cwe") or "CWE-1104")),
+            1 if raw_w.get("is_kev") else 0,
+            str(raw_w.get("summary") or cid)[:320], spdx,
+        ))
+
+    netos_tuples: list[tuple[Any, ...]] = []
+    for raw_n in (payload_obj.get("netos_psirt_lsc") or []):
+        if not isinstance(raw_n, dict):
+            return {"ok": False, "applied": 0, "reason": "malformed_netos_psirt_entry"}
+        cid = str(raw_n.get("cve_id") or raw_n.get("cve") or "").strip().upper()
+        vend = str(raw_n.get("vendor") or "NetworkVendor").strip()
+        os_fam = str(raw_n.get("os_family") or "").strip().lower()
+        train = str(raw_n.get("train_prefix") or "").strip()
+        min_v = str(raw_n.get("min_ver") or "0.0").strip()
+        fix_v = str(raw_n.get("fixed_ver") or "").strip()
+        adv_id = str(raw_n.get("advisory_id") or cid).strip()
+        spdx = str(raw_n.get("spdx_license") or default_spdx).strip()
+        if not cid or not os_fam or not fix_v:
+            return {"ok": False, "applied": 0, "reason": "missing_netos_psirt_fields"}
+        if spdx in FORBIDDEN_SPDX_LICENSES or spdx not in APPROVED_SPDX_LICENSES:
+            return {"ok": False, "applied": 0, "reason": f"forbidden_spdx:{spdx}"}
+        netos_tuples.append((
+            cid, vend, os_fam, train, min_v, fix_v, float(raw_n.get("cvss") or 8.1),
+            _normalize_triad_cwe(str(raw_n.get("cwe") or "CWE-1104")),
+            1 if raw_n.get("is_kev") else 0, adv_id,
+            str(raw_n.get("summary") or cid)[:320], spdx,
+        ))
+
     target_db = Path(db_path) if db_path is not None else ensure_offline_intel_pack()
     target_db.parent.mkdir(parents=True, exist_ok=True)
-    total_applied = len(cve_tuples) + len(tech_tuples) + len(fav_tuples)
+    total_applied = len(cve_tuples) + len(tech_tuples) + len(fav_tuples) + len(win_tuples) + len(netos_tuples)
     with _INTEL_LOCK:
         conn = sqlite3.connect(str(target_db))
         try:
@@ -2087,6 +2163,10 @@ def apply_verified_intel_delta(
                 conn.executemany("INSERT OR REPLACE INTO tech_fingerprints VALUES (?,?,?,?,?)", tech_tuples)
             if fav_tuples:
                 conn.executemany("INSERT OR REPLACE INTO favicon_mmh3 VALUES (?,?)", fav_tuples)
+            if win_tuples:
+                conn.executemany("INSERT OR REPLACE INTO windows_msrc_lsc VALUES (?,?,?,?,?,?,?,?,?,?,?)", win_tuples)
+            if netos_tuples:
+                conn.executemany("INSERT OR REPLACE INTO netos_psirt_lsc VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", netos_tuples)
             conn.commit()
         except Exception as exc:
             try:
@@ -2106,8 +2186,103 @@ def apply_verified_intel_delta(
         "cve_rows": len(cve_tuples),
         "tech_rows": len(tech_tuples),
         "favicon_rows": len(fav_tuples),
+        "windows_msrc_rows": len(win_tuples),
+        "netos_psirt_rows": len(netos_tuples),
         "db_path": str(target_db),
     }
+
+
+def query_offline_windows_msrc_advisories(
+    build_major: int,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    bmaj = int(build_major or 0)
+    if bmaj <= 0:
+        return []
+    target_db = Path(db_path) if db_path is not None else INTEL_DB_PATH
+    if not target_db.is_file():
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
+        try:
+            tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='windows_msrc_lsc' LIMIT 1"
+            ).fetchone()
+            if not tbl:
+                return []
+            rows = conn.execute(
+                "SELECT cve_id, product_family, build_major, min_fixed_ubr, fixing_kb, superseded_by_kb, "
+                "cvss, cwe, is_kev, summary FROM windows_msrc_lsc WHERE build_major = ?",
+                (bmaj,),
+            ).fetchall()
+            for r in rows:
+                out.append({
+                    "cve_id": str(r[0]),
+                    "product_family": str(r[1]),
+                    "build_major": int(r[2]),
+                    "min_fixed_ubr": int(r[3]),
+                    "fixing_kb": str(r[4]),
+                    "superseded_by_kb": str(r[5]),
+                    "cvss": float(r[6]),
+                    "cwe": str(r[7]),
+                    "is_kev": bool(int(r[8])),
+                    "summary": str(r[9]),
+                })
+        finally:
+            conn.close()
+    except Exception:
+        return []
+    return out
+
+
+def query_offline_netos_psirt_advisories(
+    os_family: str = "",
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    fam = str(os_family or "").strip().lower()
+    target_db = Path(db_path) if db_path is not None else INTEL_DB_PATH
+    if not target_db.is_file():
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
+        try:
+            tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='netos_psirt_lsc' LIMIT 1"
+            ).fetchone()
+            if not tbl:
+                return []
+            if fam and fam != "unknown":
+                rows = conn.execute(
+                    "SELECT cve_id, vendor, os_family, train_prefix, min_ver, fixed_ver, cvss, cwe, "
+                    "is_kev, advisory_id, summary FROM netos_psirt_lsc WHERE os_family = ?",
+                    (fam,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT cve_id, vendor, os_family, train_prefix, min_ver, fixed_ver, cvss, cwe, "
+                    "is_kev, advisory_id, summary FROM netos_psirt_lsc"
+                ).fetchall()
+            for r in rows:
+                out.append({
+                    "cve_id": str(r[0]),
+                    "vendor": str(r[1]),
+                    "os_family": str(r[2]),
+                    "train_prefix": str(r[3]),
+                    "min_ver": str(r[4]),
+                    "fixed_ver": str(r[5]),
+                    "cvss": float(r[6]),
+                    "cwe": str(r[7]),
+                    "is_kev": bool(int(r[8])),
+                    "advisory_id": str(r[9]),
+                    "summary": str(r[10]),
+                })
+        finally:
+            conn.close()
+    except Exception:
+        return []
+    return out
 
 
 

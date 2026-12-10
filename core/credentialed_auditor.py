@@ -646,6 +646,246 @@ def run_ldap_directory_posture_audit(
     return written
 
 
+def run_windows_posture_lsc_audit(
+    db: Any,
+    project_id: int,
+    winrm_target: str,
+    log_fn: Any = None,
+    proxy_url: str = "",
+    username: str = "",
+    password: str = "",
+    bearer_token: str = "",
+) -> int:
+    from core.native_bridge import fast_go_collect_windows_posture, fast_rust_evaluate_windows_lsc
+    from core.scope_guard import ScopeGuard
+    from core.threat_intel_pack import query_offline_windows_msrc_advisories
+
+    raw_tgt = (winrm_target or "").strip()
+    if not raw_tgt:
+        return 0
+    proj = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
+    sg = ScopeGuard(proj.get("in_scope") or "", proj.get("out_of_scope") or "")
+    tgt_host = ScopeGuard.extract_host(raw_tgt)
+    if sg.in_scope and tgt_host and not sg.is_in_scope(tgt_host)[0]:
+        return 0
+    eff_user = username if username else os.environ.get("SPECTRE_WINRM_USER", "")
+    eff_pw = password if password else os.environ.get("SPECTRE_WINRM_PASSWORD", "")
+    eff_tok = (bearer_token or os.environ.get("SPECTRE_WINRM_TOKEN", "")).strip()
+    rep = fast_go_collect_windows_posture(
+        raw_tgt,
+        username=eff_user,
+        password=eff_pw,
+        bearer_token=eff_tok,
+        proxy_url=(proxy_url or "").strip(),
+        in_scope_hosts=list(sg.in_scope),
+        out_of_scope=list(sg.out_of_scope),
+    )
+    if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
+        return 0
+    asset_uri = str(rep.get("asset_uri") or raw_tgt)
+    host_lbl = str(rep.get("host") or tgt_host or "windows-host")
+    bmaj = int(rep.get("build_major") or 0)
+    ubr_i = int(rep.get("ubr") or 0)
+    prod_s = str(rep.get("product_name") or "Microsoft Windows Server")
+    eval_res = fast_rust_evaluate_windows_lsc({
+        "host": host_lbl,
+        "asset_uri": asset_uri,
+        "product_name": prod_s,
+        "build_major": bmaj,
+        "ubr": ubr_i,
+        "installed_kbs": list(rep.get("installed_kbs") or []),
+        "registry": dict(rep.get("registry") or {}),
+        "extra_advisories": query_offline_windows_msrc_advisories(bmaj),
+    })
+    written = 0
+    for m_it in eval_res.get("missing_patches") or []:
+        if not isinstance(m_it, dict) or not m_it.get("title"):
+            continue
+        cvss_f = float(m_it.get("cvss") or 7.8)
+        qod_i = int(m_it.get("qod") or 99)
+        vec = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" if cvss_f >= 9.0 else "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+        db.upsert_finding(
+            project_id,
+            "SPECTRE-Socket-NVT",
+            str(m_it["title"]),
+            "Authenticated Windows MSRC Patch Audit (LSC)",
+            str(m_it.get("severity") or "High"),
+            cvss_f,
+            vec,
+            str(m_it.get("cwe") or "CWE-1104"),
+            "A06:2021 - Vulnerable and Outdated Components",
+            str(m_it.get("asset") or asset_uri),
+            str(m_it.get("evidence") or ""),
+            "Windows Build.UBR va KB supersedence grafigi bo'yicha majburiy MSRC xavfsizlik yangilanishi o'rnatilmaganligi tasdiqlandi.",
+            str(m_it.get("remediation") or ""),
+            confidence=f"Confirmed-PoC (QoD: {qod_i}%)",
+        )
+        written += 1
+    for c_it in eval_res.get("cis_findings") or []:
+        if not isinstance(c_it, dict) or not c_it.get("title"):
+            continue
+        qod_i = int(c_it.get("qod") or 99)
+        db.upsert_finding(
+            project_id,
+            "SPECTRE-Socket-NVT",
+            str(c_it["title"]),
+            "CIS Windows Benchmark / Local Security Check",
+            str(c_it.get("severity") or "High"),
+            float(c_it.get("cvss") or 7.5),
+            "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N",
+            str(c_it.get("cwe") or "CWE-287"),
+            "A05:2021 - Security Misconfiguration",
+            str(c_it.get("asset") or asset_uri),
+            str(c_it.get("evidence") or ""),
+            "Windows Registry konfiguratsiyasi CIS Benchmark qattiqlashtirish mezoniga javob bermasligi tasdiqlandi.",
+            str(c_it.get("remediation") or ""),
+            confidence=f"Confirmed-PoC (QoD: {qod_i}%)",
+        )
+        written += 1
+    eff_ubr = int(eval_res.get("effective_ubr") or ubr_i)
+    db.log_task(
+        project_id,
+        "SPECTRE-Socket-NVT",
+        "windows_msrc_lsc",
+        "COMPLETED",
+        asset_uri,
+        f"OS={prod_s} | Build={bmaj}.{eff_ubr} | Findings={written}",
+    )
+    if log_fn:
+        log_fn(f"  [WINDOWS-MSRC-LSC] {host_lbl} ({prod_s} {bmaj}.{eff_ubr}) tekshirildi -> {written} ta topilma.")
+    return written
+
+
+def run_netos_config_lsc_audit(
+    db: Any,
+    project_id: int,
+    netos_target: str,
+    log_fn: Any = None,
+    proxy_url: str = "",
+    api_token: str = "",
+    username: str = "",
+    password: str = "",
+) -> int:
+    from core.native_bridge import fast_go_collect_netos_posture, fast_rust_audit_netos_config
+    from core.scope_guard import ScopeGuard
+    from core.threat_intel_pack import query_offline_netos_psirt_advisories
+
+    raw_tgt = (netos_target or "").strip()
+    if not raw_tgt:
+        return 0
+    vendor_hint = ""
+    rest = raw_tgt
+    for pfx in ("panos://", "fortios://", "iosxe://", "junos://", "netos://"):
+        if raw_tgt.lower().startswith(pfx):
+            cand = pfx[:-3]
+            vendor_hint = "" if cand == "netos" else cand
+            rest = raw_tgt[len(pfx) :].strip()
+            break
+    if not vendor_hint and os.path.isfile(raw_tgt):
+        low_f = raw_tgt.lower()
+        for ext, fam in ((".fortios", "fortios"), (".panos", "panos"), (".iosxe", "iosxe"), (".ios", "iosxe"), (".junos", "junos")):
+            if low_f.endswith(ext):
+                vendor_hint = fam
+                break
+    proj = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
+    local_cfg = rest if os.path.isfile(rest) else (raw_tgt if os.path.isfile(raw_tgt) else "")
+    if local_cfg:
+        host_lbl = str(proj.get("primary_target") or os.path.basename(local_cfg) or "netos-snapshot").strip()
+        rep = fast_go_collect_netos_posture(host_lbl, config_path=local_cfg, vendor_hint=vendor_hint)
+        if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
+            return 0
+        asset_uri = raw_tgt if "://" in raw_tgt else f"{vendor_hint or 'netos'}://{local_cfg}"
+    else:
+        sg = ScopeGuard(proj.get("in_scope") or "", proj.get("out_of_scope") or "")
+        check_u = rest if rest.lower().startswith(("http://", "https://")) else f"https://{rest}"
+        tgt_host = ScopeGuard.extract_host(check_u)
+        if sg.in_scope and tgt_host and not sg.is_in_scope(tgt_host)[0]:
+            return 0
+        eff_tok = (api_token or os.environ.get("SPECTRE_NETOS_TOKEN", "")).strip()
+        eff_user = username if username else os.environ.get("SPECTRE_NETOS_USER", "")
+        eff_pw = password if password else os.environ.get("SPECTRE_NETOS_PASSWORD", "")
+        rep = fast_go_collect_netos_posture(
+            raw_tgt,
+            vendor_hint=vendor_hint,
+            username=eff_user,
+            password=eff_pw,
+            api_token=eff_tok,
+            proxy_url=(proxy_url or "").strip(),
+            in_scope_hosts=list(sg.in_scope),
+            out_of_scope=list(sg.out_of_scope),
+        )
+        if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
+            return 0
+        asset_uri = str(rep.get("asset_uri") or raw_tgt)
+        host_lbl = str(rep.get("host") or tgt_host or "netos-device")
+
+    fam_eff = str(rep.get("vendor_family") or vendor_hint or "").strip().lower()
+    eval_res = fast_rust_audit_netos_config({
+        "host": host_lbl,
+        "asset_uri": asset_uri,
+        "vendor_hint": fam_eff,
+        "version_banner": str(rep.get("version_banner") or ""),
+        "config_text": str(rep.get("config_text") or ""),
+        "extra_advisories": query_offline_netos_psirt_advisories(fam_eff),
+    })
+    written = 0
+    for p_it in eval_res.get("psirt_findings") or []:
+        if not isinstance(p_it, dict) or not p_it.get("title"):
+            continue
+        qod_i = int(p_it.get("qod") or 98)
+        db.upsert_finding(
+            project_id,
+            "SPECTRE-Socket-NVT",
+            str(p_it["title"]),
+            "Authenticated Network OS PSIRT Audit (LSC)",
+            str(p_it.get("severity") or "Critical"),
+            float(p_it.get("cvss") or 9.0),
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+            str(p_it.get("cwe") or "CWE-306"),
+            "A06:2021 - Vulnerable and Outdated Components",
+            str(p_it.get("asset") or asset_uri),
+            str(p_it.get("evidence") or ""),
+            "Tarmoq operatsion tizimi train-scoped PSIRT SemVer tahlili orqali zaif relizda ekanligi tasdiqlandi.",
+            str(p_it.get("remediation") or ""),
+            confidence=f"Confirmed-PoC (QoD: {qod_i}%)",
+        )
+        written += 1
+    for c_it in eval_res.get("cis_findings") or []:
+        if not isinstance(c_it, dict) or not c_it.get("title"):
+            continue
+        qod_i = int(c_it.get("qod") or 98)
+        db.upsert_finding(
+            project_id,
+            "SPECTRE-Socket-NVT",
+            str(c_it["title"]),
+            "CIS Network OS Hardening / Local Security Check",
+            str(c_it.get("severity") or "High"),
+            float(c_it.get("cvss") or 7.5),
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+            str(c_it.get("cwe") or "CWE-319"),
+            "A05:2021 - Security Misconfiguration",
+            str(c_it.get("asset") or asset_uri),
+            str(c_it.get("evidence") or ""),
+            "Tarmoq qurilmasi konfiguratsiya bloki CIS Benchmark qattiqlashtirish talabini buzishi tasdiqlandi.",
+            str(c_it.get("remediation") or ""),
+            confidence=f"Confirmed-PoC (QoD: {qod_i}%)",
+        )
+        written += 1
+    det_fam = str(eval_res.get("os_family") or fam_eff or "netos")
+    det_ver = str(eval_res.get("detected_version") or "N/A")
+    db.log_task(
+        project_id,
+        "SPECTRE-Socket-NVT",
+        "netos_cis_psirt_lsc",
+        "COMPLETED",
+        asset_uri,
+        f"Family={det_fam} | Version={det_ver} | Findings={written}",
+    )
+    if log_fn:
+        log_fn(f"  [NETOS-CIS-PSIRT] {host_lbl} ({det_fam} {det_ver}) tekshirildi -> {written} ta topilma.")
+    return written
+
+
 def run_credentialed_ssh_audit(
     db: Any,
     project_id: int,
@@ -657,16 +897,23 @@ def run_credentialed_ssh_audit(
     raw_tgt = (ssh_target or "").strip()
     if not raw_tgt:
         return 0
-    if raw_tgt.lower() in ("local", "localhost:local"):
+    low_tgt = raw_tgt.lower()
+    if low_tgt in ("local", "localhost:local"):
         return run_local_or_rootfs_lsc_audit(db, project_id, "/", "localhost", log_fn=log_fn)
     if raw_tgt.startswith("rootfs://"):
         rf_path = raw_tgt[len("rootfs://") :].strip() or "/"
         return run_local_or_rootfs_lsc_audit(db, project_id, rf_path, "rootfs-audit", log_fn=log_fn)
-    if raw_tgt.lower().startswith("oci-registry://"):
+    if low_tgt.startswith("oci-registry://"):
         return run_oci_registry_lsc_audit(db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url)
-    if raw_tgt.lower().startswith(("ldap://", "ldaps://")):
+    if low_tgt.startswith(("ldap://", "ldaps://")):
         return run_ldap_directory_posture_audit(db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url)
-    if raw_tgt.lower().startswith("oci://"):
+    if low_tgt.startswith(("winrm://", "winrms://")):
+        return run_windows_posture_lsc_audit(db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url)
+    if low_tgt.startswith(("panos://", "fortios://", "iosxe://", "junos://", "netos://")):
+        return run_netos_config_lsc_audit(db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url)
+    if low_tgt.endswith((".fortios", ".panos", ".iosxe", ".ios", ".junos")) and os.path.isfile(raw_tgt):
+        return run_netos_config_lsc_audit(db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url)
+    if low_tgt.startswith("oci://"):
         return run_oci_archive_lsc_audit(db, project_id, raw_tgt[6:].strip(), log_fn=log_fn)
     if raw_tgt.lower().endswith((".tar", ".tar.gz", ".tgz")) and os.path.isfile(raw_tgt):
         return run_oci_archive_lsc_audit(db, project_id, raw_tgt, log_fn=log_fn)

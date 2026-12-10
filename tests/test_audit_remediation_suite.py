@@ -6937,7 +6937,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "14.1.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "15.0.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6995,7 +6995,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 14.1.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 15.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -7851,7 +7851,8 @@ def test_v13_differential_git_ref_and_reverse_import_ci_mode() -> None:
 
     cli_args = build_parser().parse_args(["--source-path", str(repo_dir), "--since-git-ref", "HEAD"])
     assert cli_args.since_git_ref == "HEAD"
-    assert count_verified_rust_ffi_exports() == (46, 46)
+    ffi_ok, ffi_exp = count_verified_rust_ffi_exports()
+    assert ffi_ok == ffi_exp and ffi_ok >= 48, (ffi_ok, ffi_exp)
     st31 = fast_go_selftest_sockets()
     assert st31.get("all_passed") is True and int(st31.get("checks_passed") or 0) >= 31, st31
 
@@ -8788,6 +8789,90 @@ def test_v14_1_sovereign_debranding_zero_cosplay_logs_and_retriage_migration() -
         assert not errs_g and st_g["builtin_capabilities"] == 49, (st_g, errs_g)
 
 
+def test_v15_windows_msrc_kb_supersedence_and_netos_cis_psirt_zero_fp() -> None:
+    from core.compliance_exporter import map_finding_compliance_controls
+    from core.credentialed_auditor import run_credentialed_ssh_audit
+    from core.database import DatabaseManager
+    from core.native_bridge import (
+        fast_rust_audit_netos_config,
+        fast_rust_evaluate_windows_lsc,
+    )
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+
+    # 1. Windows Server 2019/2022 Build.UBR + KB Supersedence DAG + CIS Registry
+    rep_tp = fast_rust_evaluate_windows_lsc({
+        "host": "srv2019.corp.example",
+        "asset_uri": "winrms://srv2019.corp.example:5986",
+        "product_name": "Windows Server 2019 Standard",
+        "build_major": 17763,
+        "ubr": 5000,
+        "installed_kbs": [],
+        "registry": {"SMB1": "1", "UseLogonCredential": "1", "EnableLua": "0"},
+    })
+    tp_cves = {str(x["cve"]) for x in (rep_tp.get("missing_patches") or [])}
+    assert "CVE-2024-38063" in tp_cves and "CVE-2024-43451" in tp_cves, rep_tp
+    assert len(rep_tp.get("cis_findings") or []) >= 3, rep_tp
+
+    rep_tn = fast_rust_evaluate_windows_lsc({
+        "host": "srv2019-patched.corp.example",
+        "asset_uri": "winrms://srv2019-patched.corp.example:5986",
+        "product_name": "Windows Server 2019 Standard",
+        "build_major": 17763,
+        "ubr": 6659,
+        "installed_kbs": ["KB5046615"],
+        "registry": {"SMB1": "0", "UseLogonCredential": "0", "EnableLua": "1", "RunAsPPL": "1", "LmCompatibilityLevel": "5"},
+    })
+    assert not (rep_tn.get("missing_patches") or []) and not (rep_tn.get("cis_findings") or []), rep_tn
+
+    # 2. JunOS, FortiOS, PAN-OS & Cisco IOS-XE Config Snapshot LSC + Cross-Train Zero-FP
+    junos_tp = fast_rust_audit_netos_config({
+        "host": "mx204.corp.example",
+        "asset_uri": "junos://mx204.corp.example:22",
+        "version_banner": "JUNOS 22.4R1.10",
+        "config_text": (
+            "set system services telnet\n"
+            "set system services web-management http\n"
+            "set snmp community public authorization read-only\n"
+        ),
+    })
+    assert any(x.get("cve") == "CVE-2023-36845" for x in (junos_tp.get("psirt_findings") or [])), junos_tp
+    assert len(junos_tp.get("cis_findings") or []) >= 2, junos_tp
+
+    junos_tn = fast_rust_audit_netos_config({
+        "host": "mx204-hardened.corp.example",
+        "asset_uri": "junos://mx204-hardened.corp.example:22",
+        "version_banner": "JUNOS 22.4R3-S4",
+        "config_text": (
+            "# set system services telnet\n"
+            "inactive: set system services web-management http\n"
+            "set system services ssh root-login deny\n"
+            "set snmp community CorpTelemetry99 clients 10.50.0.0/24\n"
+        ),
+    })
+    assert not (junos_tn.get("psirt_findings") or []) and not (junos_tn.get("cis_findings") or []), junos_tn
+
+    with tempfile.TemporaryDirectory() as td68:
+        cfg_pf = Path(td68) / "edge_fw.fortios"
+        cfg_pf.write_text(
+            "#config-version=FG100F-7.4.2-FW-build2571\n"
+            "config system interface\n"
+            "    edit \"port1\"\n"
+            "        set role wan\n"
+            "        set allowaccess ping https http telnet\n"
+            "    next\n"
+            "end\n",
+            encoding="utf-8",
+        )
+        db68 = DatabaseManager(":memory:")
+        pid68 = db68.create_project("V15_NetOS_Snap", "fw.corp.example", "fw.corp.example")
+        n68 = run_credentialed_ssh_audit(db68, pid68, f"fortios://{cfg_pf}", lambda _m: None)
+        assert n68 >= 2, db68.get_project_bundle(pid68)["findings"]
+        for f68 in db68.get_project_bundle(pid68)["findings"]:
+            assert build_safe_reproducer(f68).strip() and build_fix_patch_snippet(f68).strip(), f68
+            comp68 = map_finding_compliance_controls(f68)
+            assert "MITRE ATT&CK v15 T" in comp68["mitre_attack_v15"] and "NIST CSF 2.0" in comp68["nist_csf_2"], comp68
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -8856,4 +8941,5 @@ if __name__ == "__main__":
     test_v14_authenticated_ldap_directory_posture_and_studio_routing()
     test_v14_oci_referrers_cosign_zstd_and_spdx_23_sbom_export()
     test_v14_1_sovereign_debranding_zero_cosplay_logs_and_retriage_migration()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_67_OF_67")
+    test_v15_windows_msrc_kb_supersedence_and_netos_cis_psirt_zero_fp()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_68_OF_68")

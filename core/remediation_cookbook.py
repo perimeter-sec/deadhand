@@ -65,6 +65,39 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
         uri_q = shlex.quote(f"{sch_l}://{raw_h}:{port_l}")
         return f"ldapsearch -x -H {uri_q} -b '' -s base defaultNamingContext configurationNamingContext"
 
+    if asset.lower().startswith(("winrm://", "winrms://")):
+        p = urllib.parse.urlparse(asset)
+        is_tls_w = asset.lower().startswith("winrms://")
+        raw_h = (p.hostname or "windows.example.org").lstrip("-") or "windows.example.org"
+        port_w = p.port or (5986 if is_tls_w else 5985)
+        wsman_u = f"{'https' if is_tls_w else 'http'}://{raw_h}:{port_w}/wsman"
+        return (
+            f"curl -isk --max-time 8 -X POST -H 'Content-Type: application/soap+xml;charset=UTF-8' "
+            f"-- {shlex.quote(wsman_u)}  "
+            "# PowerShell LSC: Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' CurrentBuild,UBR; Get-HotFix"
+        )
+
+    if asset.lower().startswith(("panos://", "fortios://", "iosxe://", "junos://", "netos://")):
+        sch_n, rest_n = asset.split("://", 1)
+        sch_n = sch_n.lower().strip()
+        rest_n = rest_n.strip()
+        if rest_n.startswith("/"):
+            return f"grep -nE 'version|allowaccess|telnet|http|community|permitted-ip' -- {shlex.quote(rest_n)} | head -n 40"
+        if rest_n.lower().startswith(("http://", "https://")):
+            pu_n = urllib.parse.urlparse(rest_n)
+            base_n = f"{pu_n.scheme}://{(pu_n.hostname or 'device.local').lstrip('-')}:{pu_n.port or (443 if pu_n.scheme == 'https' else 80)}"
+        else:
+            pu_n = urllib.parse.urlparse("https://" + rest_n)
+            base_n = f"https://{(pu_n.hostname or 'device.local').lstrip('-')}:{pu_n.port or 443}"
+        if sch_n == "panos":
+            return f"curl -isk --max-time 8 -H 'X-PAN-KEY: <READONLY_API_KEY>' -- {shlex.quote(base_n + '/api/?type=version')}"
+        if sch_n == "fortios":
+            return f"curl -isk --max-time 8 -H 'Authorization: Bearer <READONLY_TOKEN>' -- {shlex.quote(base_n + '/api/v2/monitor/system/status')}"
+        return (
+            "curl -isk --max-time 8 -H 'Accept: application/yang-data+json' "
+            f"-H 'Authorization: Bearer <READONLY_TOKEN>' -- {shlex.quote(base_n + '/restconf/data/Cisco-IOS-XE-native:native')}"
+        )
+
     if asset.startswith("ssh://"):
         p = urllib.parse.urlparse(asset)
         raw_h = (p.hostname or "target").lstrip("-") or "target"
@@ -313,6 +346,59 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
     cat = str(finding.get("category") or "").lower()
     title = str(finding.get("title") or "").lower()
     asset_l = str(finding.get("asset") or "").lower()
+
+    if asset_l.startswith(("winrm://", "winrms://")) or "windows msrc" in cat or "cis windows" in cat:
+        if "windows msrc" in cat or "cumulative" in title:
+            return (
+                "# Install Missing Microsoft MSRC Cumulative Security Update & Verify Build.UBR:\n"
+                "Install-WindowsUpdate -AcceptAll -AutoReboot\n"
+                "Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' -Name CurrentBuild, UBR"
+            )
+        return (
+            "# Enforce CIS Microsoft Windows Server Registry Hardening Baseline:\n"
+            "Set-SmbServerConfiguration -EnableSMB1Protocol $false -RequireSecuritySignature $true -Force\n"
+            "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name 'RunAsPPL' -Value 1 -Type DWord\n"
+            "Set-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa' -Name 'LmCompatibilityLevel' -Value 5 -Type DWord"
+        )
+
+    if asset_l.startswith(("panos://", "fortios://", "iosxe://", "junos://", "netos://")) or "network os" in cat:
+        if asset_l.startswith("fortios://") or "fortios" in title:
+            return (
+                "# Harden Fortinet FortiOS Management Plane & Apply PSIRT Maintenance Release:\n"
+                "config system interface\n"
+                "    edit \"wan1\"\n"
+                "        set allowaccess ping\n"
+                "    next\n"
+                "end\n"
+                "config system global\n"
+                "    set strong-crypto enable\n"
+                "    set admin-lockout-threshold 3\n"
+                "end"
+            )
+        if asset_l.startswith("panos://") or "pan-os" in title:
+            return (
+                "<!-- Harden Palo Alto PAN-OS Management Profile & Enforce Permitted-IP Allowlist -->\n"
+                "<interface-management-profile>\n"
+                "  <entry name=\"MGMT-STRICT\"><https>yes</https><ssh>yes</ssh><http>no</http><telnet>no</telnet>\n"
+                "    <permitted-ip><entry name=\"10.0.0.0/24\"/></permitted-ip>\n"
+                "  </entry>\n"
+                "</interface-management-profile>"
+            )
+        if asset_l.startswith("junos://") or "junos" in title:
+            return (
+                "# Harden Juniper JunOS Management Services & Upgrade to Patched JunOS Release:\n"
+                "delete system services telnet\n"
+                "delete system services web-management http\n"
+                "set system services ssh root-login deny"
+            )
+        return (
+            "! Harden Cisco IOS-XE Control/Management Plane & Upgrade to Patched Train Release:\n"
+            "no ip http server\n"
+            "no ip http secure-server\n"
+            "service password-encryption\n"
+            "line vty 0 15\n"
+            " transport input ssh"
+        )
 
     if "gitlab" in title and ("version" in title or "cve-2023-7028" in title or "kev" in cat or "devsecops" in cat or "/api/v4/version" in asset_l):
         return (

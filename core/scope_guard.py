@@ -1,5 +1,6 @@
 from collections.abc import Iterable
 import ipaddress
+import os
 import re
 import socket
 from urllib.parse import urlparse
@@ -457,7 +458,10 @@ class ScopeGuard:
         rt = str(raw_target or "").strip()
         cp = str(code_path or "").strip()
         low = rt.lower()
-        if low.startswith(("oci://", "oci-registry://", "ssh://", "ldap://", "ldaps://")):
+        if low.startswith((
+            "oci://", "oci-registry://", "ssh://", "ldap://", "ldaps://",
+            "winrm://", "winrms://", "panos://", "fortios://", "iosxe://", "junos://", "netos://",
+        )):
             if low.startswith("oci://"):
                 return "oci-audit.local", rt
             if low.startswith("oci-registry://"):
@@ -467,8 +471,22 @@ class ScopeGuard:
                     return (pu.hostname or "oci-registry.local"), rt
                 host_part = rest.split("/", 1)[0]
                 return (host_part or "oci-registry.local"), rt
+            if low.startswith(("panos://", "fortios://", "iosxe://", "junos://", "netos://")):
+                rest_n = rt.split("://", 1)[1].strip()
+                if rest_n.startswith("/") or os.path.isfile(rest_n):
+                    return "netos-audit.local", rt
+                if rest_n.lower().startswith(("http://", "https://")):
+                    pu_n = urlparse(rest_n)
+                    return (pu_n.hostname or "netos-audit.local"), rt
+                pu_n = urlparse("https://" + rest_n)
+                return (pu_n.hostname or "netos-audit.local"), rt
             pu_s = urlparse(rt)
-            fallback_h = "ldap-audit.local" if low.startswith(("ldap://", "ldaps://")) else "ssh-audit.local"
+            if low.startswith(("winrm://", "winrms://")):
+                fallback_h = "winrm-audit.local"
+            elif low.startswith(("ldap://", "ldaps://")):
+                fallback_h = "ldap-audit.local"
+            else:
+                fallback_h = "ssh-audit.local"
             return (pu_s.hostname or fallback_h), rt
         if "@" in rt and not low.startswith(("http://", "https://")):
             host_s = rt.rsplit("@", 1)[-1].split("/", 1)[0]

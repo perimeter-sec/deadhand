@@ -1,4 +1,4 @@
-// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v14.1.0, ABI=1000)
+// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v15.0.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 // Build: go build -ldflags="-s -w" -o core/native/spectre-intel-indexer *.go
 package main
@@ -169,6 +169,8 @@ func main() {
 	auditTlsPosture := flag.String("audit-tls-posture", "", "JSON input path (or '-') for Pure-Go TLS 1.0-1.3 cipher, ALPN & X.509 chain auditor")
 	auditK8sLive := flag.String("audit-k8s-live", "", "JSON input path (or '-') for Read-Only Live Kubernetes API posture verifier")
 	auditLdapPosture := flag.String("audit-ldap-posture", "", "JSON input path (or '-') for Read-Only Authenticated AD/LDAP Directory Posture Verifier")
+	collectWindowsPosture := flag.String("collect-windows-posture", "", "JSON input path (or '-') for Read-Only Windows WS-Management (WinRM) LSC Collector")
+	collectNetosPosture := flag.String("collect-netos-posture", "", "JSON input path (or '-') for Read-Only Enterprise Network OS (PAN-OS/FortiOS/RESTCONF) Collector")
 	reconDns := flag.String("recon-dns", "", "JSON input path for Standalone Go DNS/Wildcard/AXFR/TLS/CDN/VHost Recon Engine")
 	queryDnsBatch := flag.String("query-dns-batch", "", "JSON input path (or '-') for Go batch DNS A/AAAA/TXT/PTR/NXDOMAIN query engine")
 	probeHttpBatch := flag.String("probe-http-batch", "", "JSON input path (or '-') for Go Stage 3 HTTP/2 batch prober")
@@ -270,6 +272,26 @@ func main() {
 		return
 	}
 
+	if *collectWindowsPosture != "" {
+		res, err := CollectWindowsPostureFromFileGo(*collectWindowsPosture)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *collectNetosPosture != "" {
+		res, err := CollectNetOsPostureFromFileGo(*collectNetosPosture)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
 	if *probeHttpBatch != "" {
 		res, err := RunReconHttpProbeBatchFromFileGo(*probeHttpBatch)
 		if err != nil {
@@ -351,7 +373,7 @@ func main() {
 	}
 
 	if *showVer {
-		fmt.Printf("SPECTRE-Go-Security-Engine v14.1.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
+		fmt.Printf("SPECTRE-Go-Security-Engine v15.0.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
 			len(CompiledPslTable), len(CompiledOuiTable), len(CompiledScaTable),
 			len(CompiledCleanroomAdvisories), len(SupportedSocketPorts))
 		return

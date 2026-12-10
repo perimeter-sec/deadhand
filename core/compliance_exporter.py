@@ -102,7 +102,10 @@ def _extract_sarif_code_flows(
 
     default_is_src = bool(
         default_uri
-        and not default_uri.startswith(("http://", "https://", "ssh://", "oci://", "oci-registry://", "ldap://", "ldaps://"))
+        and not default_uri.startswith((
+            "http://", "https://", "ssh://", "oci://", "oci-registry://", "ldap://", "ldaps://",
+            "winrm://", "winrms://", "panos://", "fortios://", "iosxe://", "junos://", "netos://",
+        ))
         and _SRC_FILE_EXT_RE.search(default_uri)
     )
     candidate_clauses: list[str] = []
@@ -197,7 +200,10 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
         phys_loc: dict[str, Any] = {"artifactLocation": {"uri": asset}}
         parsed_uri = asset
         parsed_line = 0
-        if not asset.startswith(("http://", "https://", "ssh://", "oci://", "oci-registry://", "ldap://", "ldaps://")) and ":" in asset:
+        if not asset.startswith((
+            "http://", "https://", "ssh://", "oci://", "oci-registry://", "ldap://", "ldaps://",
+            "winrm://", "winrms://", "panos://", "fortios://", "iosxe://", "junos://", "netos://",
+        )) and ":" in asset:
             u_part, ln_part = asset.rsplit(":", 1)
             is_src_file = bool(_SRC_FILE_EXT_RE.search(u_part))
             if u_part and ln_part.isdigit() and int(ln_part) >= 1 and is_src_file:
@@ -260,7 +266,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "tool": {
                 "driver": {
                     "name": "SPECTRE Hybrid Security Studio",
-                    "version": "14.1.0",
+                    "version": "15.0.0",
                     "informationUri": "https://github.com/AmaQi701/spectre-recon",
                     "rules": list(rules_map.values()),
                 }
@@ -525,6 +531,20 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
             if "kev" in cat
             else "MITRE ATT&CK v15 T1195.002 (Compromise Software Supply Chain)"
         )
+    elif "windows msrc" in cat or "network os psirt" in cat or cwe in ("CWE-190", "CWE-416", "CWE-787"):
+        api_ctrl = "API9:2023 - Improper Inventory Management & OS/Firmware Patch Posture"
+        pci = "PCI-DSS v4.0 Req 6.3.3 & Req 2.2 (Critical OS & Network Infrastructure Patching)"
+        iso = "ISO/IEC 27001:2022 A.8.8 (Management of Technical Vulnerabilities)"
+        nist = "NIST CSF 2.0 ID.RA-01 & PR.PS-02 (Software & Firmware Maintenance)"
+        soc2 = "SOC 2 CC7.1 & CC8.1 (Enterprise OS & Perimeter Patch Lifecycle)"
+        mitre = "MITRE ATT&CK v15 T1190 / T1068 (Exploit Public-Facing Perimeter & Privilege Escalation)"
+    elif "cis windows" in cat or "cis network os" in cat:
+        api_ctrl = "API8:2023 - Security Misconfiguration (CIS Enterprise Hardening Baseline)"
+        pci = "PCI-DSS v4.0 Req 2.2.1 & Req 8.3 (System & Network Device Hardening Standards)"
+        iso = "ISO/IEC 27001:2022 A.8.9 & A.8.20 (Configuration & Network Security Management)"
+        nist = "NIST CSF 2.0 PR.PS-01 (Configuration Management Baseline)"
+        soc2 = "SOC 2 CC6.1 & CC7.1 (System & Perimeter Hardening Controls)"
+        mitre = "MITRE ATT&CK v15 T1021 / T1557 (Remote Services & Management Plane Hardening)"
     elif "devsecops" in cat or "container registry" in cat:
         api_ctrl = "API9:2023 - Improper Inventory Management & Control Plane Hardening"
         pci = "PCI-DSS v4.0 Req 6.3.3 & Req 2.2 (Enterprise Platform Patch & Posture Baseline)"
@@ -750,7 +770,7 @@ def build_spdx_23_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
         }
     ]
 
-    drv_ver = "14.1.0"
+    drv_ver = "15.0.0"
     try:
         sarif_meta = build_sarif_report({"findings": []})
         drv_ver = str(sarif_meta["runs"][0]["tool"]["driver"]["version"])

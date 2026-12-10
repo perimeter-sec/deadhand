@@ -2507,6 +2507,116 @@ func runOciReferrersCosignAndZstdLayerCheckGo() (bool, string) {
 	return true, "OciReferrersV1_1_SLSA+CosignSig+Rfc8878ZstdRawRle+Sha256+UnsignedZeroFP OK"
 }
 
+func runWinrmWsmanReadonlyLscCheckGo() (bool, string) {
+	var hitCount atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hitCount.Add(1)
+		if r.Method != http.MethodPost || !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "soap+xml") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.Header.Get("Authorization") == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/soap+xml;charset=UTF-8")
+		_, _ = w.Write([]byte(
+			`<?xml version="1.0" encoding="UTF-8"?>` +
+				`<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Body><WinPosture>` +
+				`<Caption>Microsoft Windows Server 2022 Datacenter</Caption>` +
+				`<Version>10.0.20348.2402</Version>` +
+				`<HotFixes><HotFixID>KB5036894</HotFixID><HotFixID>5037040</HotFixID></HotFixes>` +
+				`<Registry><SMB1>1</SMB1><RunAsPPL>0</RunAsPPL><LmCompatibilityLevel>2</LmCompatibilityLevel></Registry>` +
+				`</WinPosture></s:Body></s:Envelope>`,
+		))
+	}))
+	defer srv.Close()
+
+	hp := strings.TrimPrefix(srv.URL, "https://")
+	repPx := CollectWindowsPostureGo(WindowsPostureCollectReqGo{
+		Target:    "winrms://" + hp,
+		Username:  "auditor",
+		Password:  "ReadOnlyLab1!",
+		ProxyURL:  "socks5h://127.0.0.1:1",
+		TimeoutMs: 1200,
+	})
+	if repPx.OK || hitCount.Load() != 0 {
+		return false, fmt.Sprintf("winrm collector bypassed dead proxy: %+v hits=%d", repPx, hitCount.Load())
+	}
+
+	rep := CollectWindowsPostureGo(WindowsPostureCollectReqGo{
+		Target:    "winrms://" + hp,
+		Username:  "auditor",
+		Password:  "ReadOnlyLab1!",
+		TimeoutMs: 3000,
+	})
+	if !rep.OK || rep.BuildMajor != 20348 || rep.UBR != 2402 || len(rep.InstalledKBs) != 2 || rep.Registry["SMB1"] != "1" {
+		return false, fmt.Sprintf("winrm SOAP parse mismatch: %+v", rep)
+	}
+	return true, "WinRM_WSMAN_TLS_ReadOnly+Build20348.2402+KB+CISReg+ProxyFailClosed OK"
+}
+
+func runNetosRestconfPanosFortiosCheckGo() (bool, string) {
+	var netHits atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		netHits.Add(1)
+		switch {
+		case strings.Contains(r.URL.RawQuery, "type=version"):
+			if r.Header.Get("X-PAN-KEY") != "pan-ro-tok" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = w.Write([]byte(`<response status="success"><result><sw-version>11.1.2</sw-version><model>PA-850</model></result></response>`))
+		case strings.Contains(r.URL.RawQuery, "type=config"):
+			w.Header().Set("Content-Type", "application/xml")
+			panCfgXml := `<response status="success"><result><config><devices><entry><network><profiles>` +
+				`<interface-management-profile><entry name="WAN"><http>yes</http></entry></interface-management-profile>` +
+				`</profiles></network></entry></devices></config></result></response>`
+			_, _ = w.Write([]byte(panCfgXml))
+		case r.URL.Path == "/api/v2/monitor/system/status":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"success","version":"v7.4.2","results":{"version":"v7.4.2","model_name":"FortiGate-100F"}}`))
+		case r.URL.Path == "/api/v2/monitor/system/config/backup":
+			w.Header().Set("Content-Type", "text/plain")
+			_, _ = w.Write([]byte("config system interface\n    edit \"wan1\"\n        set role wan\n        set allowaccess ping https\n    next\nend\n"))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	hp := strings.TrimPrefix(srv.URL, "https://")
+	repDeadPx := CollectNetOsPostureGo(NetOsPostureCollectReqGo{
+		Target:    "panos://" + hp,
+		ApiToken:  "pan-ro-tok",
+		ProxyURL:  "http://127.0.0.1:1",
+		TimeoutMs: 1200,
+	})
+	if repDeadPx.OK || netHits.Load() != 0 {
+		return false, fmt.Sprintf("netos collector bypassed dead proxy: %+v", repDeadPx)
+	}
+
+	repPan := CollectNetOsPostureGo(NetOsPostureCollectReqGo{
+		Target:    "panos://" + hp,
+		ApiToken:  "pan-ro-tok",
+		TimeoutMs: 3000,
+	})
+	if !repPan.OK || repPan.VendorFamily != "panos" || !strings.Contains(repPan.VersionBanner, "11.1.2") || !strings.Contains(repPan.ConfigText, "<http>yes</http>") {
+		return false, fmt.Sprintf("panos collector failed: %+v", repPan)
+	}
+
+	repFgt := CollectNetOsPostureGo(NetOsPostureCollectReqGo{
+		Target:    "fortios://" + hp,
+		ApiToken:  "fgt-ro-tok",
+		TimeoutMs: 3000,
+	})
+	if !repFgt.OK || repFgt.VendorFamily != "fortios" || !strings.Contains(repFgt.VersionBanner, "7.4.2") || !strings.Contains(repFgt.ConfigText, "config system interface") {
+		return false, fmt.Sprintf("fortios collector failed: %+v", repFgt)
+	}
+	return true, "PAN-OS_XML_API+FortiOS_REST_Monitor+ProxyFailClosed OK"
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -2548,6 +2658,8 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"batch_dns_wire_rcode_and_catchall_precision", runBatchDnsWireRcodeAndCatchAllPrecisionCheckGo},
 		{"authenticated_ldap_directory_posture", runAuthenticatedLdapPostureCheckGo},
 		{"oci_v1_1_referrers_cosign_and_zstd_layer", runOciReferrersCosignAndZstdLayerCheckGo},
+		{"winrm_wsman_readonly_lsc_collector", runWinrmWsmanReadonlyLscCheckGo},
+		{"netos_restconf_panos_fortios_collector", runNetosRestconfPanosFortiosCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

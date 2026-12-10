@@ -1,0 +1,658 @@
+// SPECTRE Pure-Go Read-Only Windows WS-Management (WinRM) & Enterprise Network OS Collectors (ABI=1000)
+// SPDX-License-Identifier: MIT
+package main
+
+import (
+	"bytes"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type WindowsPostureCollectReqGo struct {
+	Target       string            `json:"target"`
+	Username     string            `json:"username,omitempty"`
+	Password     string            `json:"password,omitempty"`
+	BearerToken  string            `json:"bearer_token,omitempty"`
+	ProxyURL     string            `json:"proxy_url,omitempty"`
+	VHostIPMap   map[string]string `json:"vhost_ip_map,omitempty"`
+	InScopeHosts []string          `json:"in_scope_hosts,omitempty"`
+	OutOfScope   []string          `json:"out_of_scope,omitempty"`
+	VerifyTLS    bool              `json:"verify_tls"`
+	TimeoutMs    int               `json:"timeout_ms,omitempty"`
+}
+
+type WindowsPostureCollectReportGo struct {
+	ABI          int               `json:"abi"`
+	OK           bool              `json:"ok"`
+	AssetURI     string            `json:"asset_uri"`
+	Host         string            `json:"host"`
+	Port         int               `json:"port"`
+	UseTLS       bool              `json:"use_tls"`
+	ProductName  string            `json:"product_name,omitempty"`
+	BuildMajor   int               `json:"build_major"`
+	UBR          int               `json:"ubr"`
+	InstalledKBs []string          `json:"installed_kbs,omitempty"`
+	Registry     map[string]string `json:"registry,omitempty"`
+	Error        string            `json:"error,omitempty"`
+}
+
+type NetOsPostureCollectReqGo struct {
+	Target       string            `json:"target"`
+	ConfigPath   string            `json:"config_path,omitempty"`
+	VendorHint   string            `json:"vendor_hint,omitempty"`
+	Username     string            `json:"username,omitempty"`
+	Password     string            `json:"password,omitempty"`
+	ApiToken     string            `json:"api_token,omitempty"`
+	ProxyURL     string            `json:"proxy_url,omitempty"`
+	VHostIPMap   map[string]string `json:"vhost_ip_map,omitempty"`
+	InScopeHosts []string          `json:"in_scope_hosts,omitempty"`
+	OutOfScope   []string          `json:"out_of_scope,omitempty"`
+	VerifyTLS    bool              `json:"verify_tls"`
+	TimeoutMs    int               `json:"timeout_ms,omitempty"`
+}
+
+type NetOsPostureCollectReportGo struct {
+	ABI           int    `json:"abi"`
+	OK            bool   `json:"ok"`
+	AssetURI      string `json:"asset_uri"`
+	Host          string `json:"host"`
+	Port          int    `json:"port"`
+	VendorFamily  string `json:"vendor_family,omitempty"`
+	Model         string `json:"model,omitempty"`
+	VersionBanner string `json:"version_banner,omitempty"`
+	ConfigText    string `json:"config_text,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
+const readonlyWsmanEnumerateEnvelopeGo = `<?xml version="1.0" encoding="UTF-8"?>` +
+	`<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" ` +
+	`xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing" ` +
+	`xmlns:w="http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd" ` +
+	`xmlns:n="http://schemas.xmlsoap.org/ws/2004/09/enumeration">` +
+	`<s:Header>` +
+	`<a:Action s:mustUnderstand="true">http://schemas.xmlsoap.org/ws/2004/09/enumeration/Enumerate</a:Action>` +
+	`<w:ResourceURI s:mustUnderstand="true">http://schemas.microsoft.com/wbem/wsman/1/wmi/root/cimv2/*</w:ResourceURI>` +
+	`<a:MessageID>uuid:00000000-0000-0000-0000-50EC72E15001</a:MessageID>` +
+	`<a:ReplyTo><a:Address>http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:Address></a:ReplyTo>` +
+	`</s:Header>` +
+	`<s:Body><n:Enumerate>` +
+	`<w:OptimizeEnumeration/><w:MaxElements>128</w:MaxElements>` +
+	`<w:Filter Dialect="http://schemas.microsoft.com/wbem/wsman/1/WQL">` +
+	`SELECT Caption, Version, BuildNumber FROM Win32_OperatingSystem` +
+	`</w:Filter>` +
+	`</n:Enumerate></s:Body></s:Envelope>`
+
+var canonicalWinCisRegKeysGo = map[string]string{
+	"smb1":                     "SMB1",
+	"runasppl":                 "RunAsPPL",
+	"lmcompatibilitylevel":     "LmCompatibilityLevel",
+	"alwaysinstallelevated":    "AlwaysInstallElevated",
+	"userauthentication":       "UserAuthentication",
+	"fdenytsconnections":       "fDenyTSConnections",
+	"uselogoncredential":       "UseLogonCredential",
+	"enablelua":                "EnableLua",
+	"limitblankpassworduse":    "LimitBlankPasswordUse",
+	"requiresecuritysignature": "RequireSecuritySignature",
+	"ldapserverintegrity":      "LDAPServerIntegrity",
+}
+
+func parseWinrmEndpointTargetGo(raw string) (string, string, string, int, string, bool, error) {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return "", "", "", 0, "", false, errors.New("empty_winrm_target")
+	}
+	useTLS := true
+	norm := t
+	low := strings.ToLower(t)
+	switch {
+	case strings.HasPrefix(low, "winrms://"):
+		useTLS = true
+		norm = "https://" + t[len("winrms://"):]
+	case strings.HasPrefix(low, "winrm://"):
+		useTLS = false
+		norm = "http://" + t[len("winrm://"):]
+	case strings.HasPrefix(low, "https://"):
+		useTLS = true
+	case strings.HasPrefix(low, "http://"):
+		useTLS = false
+	default:
+		useTLS = true
+		norm = "https://" + t
+	}
+	u, err := url.Parse(norm)
+	if err != nil || u == nil || u.Hostname() == "" {
+		return "", "", "", 0, "", false, errors.New("invalid_winrm_target")
+	}
+	hostOnly := normalizeHostTokenGo(strings.Trim(u.Hostname(), "[]"))
+	if hostOnly == "" {
+		return "", "", "", 0, "", false, errors.New("empty_winrm_hostname")
+	}
+	portNum := 5986
+	if !useTLS {
+		portNum = 5985
+	}
+	if u.Port() != "" {
+		p, pErr := strconv.Atoi(u.Port())
+		if pErr != nil || p < 1 || p > 65535 {
+			return "", "", "", 0, "", false, errors.New("invalid_winrm_port")
+		}
+		portNum = p
+	}
+	epPath := u.EscapedPath()
+	if epPath == "" || epPath == "/" {
+		epPath = "/wsman"
+	}
+	httpSch := "https"
+	assetSch := "winrms"
+	if !useTLS {
+		httpSch = "http"
+		assetSch = "winrm"
+	}
+	hp := net.JoinHostPort(hostOnly, strconv.Itoa(portNum))
+	httpURL := httpSch + "://" + hp + epPath
+	assetURI := assetSch + "://" + hp
+	return httpURL, assetURI, hostOnly, portNum, epPath, useTLS, nil
+}
+
+func buildScopedCollectorHttpClientGo(
+	baseOriginURL string,
+	hostOnly string,
+	rawProxy string,
+	inScope []string,
+	outScope []string,
+	vhostMap map[string]string,
+	verifyTLS bool,
+	timeoutMs int,
+) (*http.Client, *http.Transport, error) {
+	pxClean := strings.TrimSpace(rawProxy)
+	if pxClean == "" {
+		pxClean = getSocketProxyUrlGo()
+	}
+	if pxClean != "" {
+		if _, _, _, ok := parseValidatedProxyUrlGo(pxClean); !ok {
+			return nil, nil, errors.New("invalid_proxy_url")
+		}
+	}
+	tMs := timeoutMs
+	if tMs < 400 || tMs > 30000 {
+		tMs = 6000
+	}
+	tDur := time.Duration(tMs) * time.Millisecond
+	dialer := &net.Dialer{Timeout: 4 * time.Second, KeepAlive: 8 * time.Second}
+	dialFn, px, hasProxy, allowLoopback, _ := buildScopedSafeDialContextGo(
+		dialer, pxClean, inScope, outScope, []string{baseOriginURL}, vhostMap,
+	)
+	hop0 := inScope
+	if len(hop0) == 0 && hostOnly != "" && !strings.HasSuffix(hostOnly, ".internal") {
+		hop0 = []string{hostOnly}
+	}
+	if isUnsafeTargetReconGo(baseOriginURL, hop0, outScope, allowLoopback, hasProxy) {
+		return nil, nil, errors.New("target_blocked_by_scope_or_ssrf")
+	}
+	tr := &http.Transport{
+		TLSClientConfig:       &tls.Config{InsecureSkipVerify: !verifyTLS},
+		ForceAttemptHTTP2:     false,
+		MaxIdleConns:          4,
+		MaxIdleConnsPerHost:   2,
+		IdleConnTimeout:       5 * time.Second,
+		TLSHandshakeTimeout:   4 * time.Second,
+		ResponseHeaderTimeout: tDur,
+		DialContext:           dialFn,
+	}
+	configureTransportProxyFailClosedGo(tr, px)
+	cli := &http.Client{
+		Transport: tr,
+		Timeout:   tDur + (2 * time.Second),
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	return cli, tr, nil
+}
+
+func parseWsmanSoapPostureXmlGo(xmlBytes []byte, rep *WindowsPostureCollectReportGo) {
+	dec := xml.NewDecoder(bytes.NewReader(xmlBytes))
+	var curElem string
+	var curKeyAttr string
+	inReg := false
+	seenKBs := make(map[string]struct{})
+	if rep.Registry == nil {
+		rep.Registry = make(map[string]string)
+	}
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			localLow := strings.ToLower(strings.TrimSpace(t.Name.Local))
+			curElem = localLow
+			curKeyAttr = ""
+			if localLow == "registry" {
+				inReg = true
+			}
+			for _, attr := range t.Attr {
+				al := strings.ToLower(attr.Name.Local)
+				if al == "name" || al == "key" {
+					curKeyAttr = strings.TrimSpace(attr.Value)
+				}
+			}
+		case xml.EndElement:
+			localLow := strings.ToLower(strings.TrimSpace(t.Name.Local))
+			if localLow == "registry" {
+				inReg = false
+			}
+			curElem = ""
+			curKeyAttr = ""
+		case xml.CharData:
+			val := strings.TrimSpace(string(t))
+			if val == "" || curElem == "" {
+				continue
+			}
+			if inReg && curElem != "registry" {
+				regKey := curElem
+				if curKeyAttr != "" {
+					regKey = strings.ToLower(curKeyAttr)
+				}
+				if canon, ok := canonicalWinCisRegKeysGo[regKey]; ok {
+					rep.Registry[canon] = val
+				} else if curKeyAttr != "" {
+					rep.Registry[curKeyAttr] = val
+				}
+				continue
+			}
+			switch curElem {
+			case "caption", "productname", "osname":
+				if rep.ProductName == "" {
+					rep.ProductName = val
+				}
+			case "buildnumber", "currentbuildnumber", "currentbuild":
+				if n, nErr := strconv.Atoi(val); nErr == nil && n > 0 {
+					rep.BuildMajor = n
+				}
+			case "ubr", "revision", "updatebuildrevision":
+				if n, nErr := strconv.Atoi(val); nErr == nil && n >= 0 {
+					rep.UBR = n
+				}
+			case "version":
+				// e.g. 10.0.20348.2402
+				parts := strings.Split(val, ".")
+				if len(parts) >= 3 && rep.BuildMajor == 0 {
+					if bNum, bErr := strconv.Atoi(parts[2]); bErr == nil && bNum > 0 {
+						rep.BuildMajor = bNum
+					}
+				}
+				if len(parts) >= 4 && rep.UBR == 0 {
+					if uNum, uErr := strconv.Atoi(parts[3]); uErr == nil && uNum >= 0 {
+						rep.UBR = uNum
+					}
+				}
+			case "hotfixid", "kb", "packagekb":
+				kbUp := strings.ToUpper(strings.TrimSpace(val))
+				if !strings.HasPrefix(kbUp, "KB") && len(kbUp) >= 6 {
+					allDigits := true
+					for i := 0; i < len(kbUp); i++ {
+						if kbUp[i] < '0' || kbUp[i] > '9' {
+							allDigits = false
+							break
+						}
+					}
+					if allDigits {
+						kbUp = "KB" + kbUp
+					}
+				}
+				if strings.HasPrefix(kbUp, "KB") {
+					if _, dup := seenKBs[kbUp]; !dup {
+						seenKBs[kbUp] = struct{}{}
+						rep.InstalledKBs = append(rep.InstalledKBs, kbUp)
+					}
+				}
+			default:
+				if canon, ok := canonicalWinCisRegKeysGo[curElem]; ok {
+					rep.Registry[canon] = val
+				}
+			}
+		}
+	}
+}
+
+func CollectWindowsPostureGo(req WindowsPostureCollectReqGo) WindowsPostureCollectReportGo {
+	rep := WindowsPostureCollectReportGo{ABI: 1000, Registry: make(map[string]string)}
+	httpURL, assetURI, hostOnly, portNum, _, useTLS, pErr := parseWinrmEndpointTargetGo(req.Target)
+	if pErr != nil {
+		rep.Error = pErr.Error()
+		return rep
+	}
+	rep.AssetURI = assetURI
+	rep.Host = hostOnly
+	rep.Port = portNum
+	rep.UseTLS = useTLS
+
+	sch := "https"
+	if !useTLS {
+		sch = "http"
+	}
+	originURL := sch + "://" + net.JoinHostPort(hostOnly, strconv.Itoa(portNum))
+	cli, tr, cErr := buildScopedCollectorHttpClientGo(
+		originURL, hostOnly, req.ProxyURL, req.InScopeHosts, req.OutOfScope, req.VHostIPMap, req.VerifyTLS, req.TimeoutMs,
+	)
+	if cErr != nil {
+		rep.Error = cErr.Error()
+		return rep
+	}
+	defer tr.CloseIdleConnections()
+
+	hReq, rErr := http.NewRequest(http.MethodPost, httpURL, strings.NewReader(readonlyWsmanEnumerateEnvelopeGo))
+	if rErr != nil {
+		rep.Error = rErr.Error()
+		return rep
+	}
+	hReq.Header.Set("Content-Type", "application/soap+xml;charset=UTF-8")
+	hReq.Header.Set("User-Agent", "Microsoft WinRM Client")
+	if strings.TrimSpace(req.BearerToken) != "" {
+		hReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(req.BearerToken))
+	} else if req.Username != "" || req.Password != "" {
+		b64 := base64.StdEncoding.EncodeToString([]byte(req.Username + ":" + req.Password))
+		hReq.Header.Set("Authorization", "Basic "+b64)
+	}
+
+	resp, dErr := cli.Do(hReq)
+	if dErr != nil {
+		rep.Error = dErr.Error()
+		return rep
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		rep.Error = fmt.Sprintf("winrm_http_%d", resp.StatusCode)
+		return rep
+	}
+	bodyBytes, ioErr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	if ioErr != nil {
+		rep.Error = ioErr.Error()
+		return rep
+	}
+	parseWsmanSoapPostureXmlGo(bodyBytes, &rep)
+	if rep.BuildMajor <= 0 && rep.ProductName == "" && len(rep.InstalledKBs) == 0 && len(rep.Registry) == 0 {
+		rep.Error = "winrm_empty_posture_payload"
+		return rep
+	}
+	rep.OK = true
+	return rep
+}
+
+func CollectWindowsPostureFromBytesGo(raw []byte) (WindowsPostureCollectReportGo, error) {
+	var req WindowsPostureCollectReqGo
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return WindowsPostureCollectReportGo{ABI: 1000, Error: err.Error()}, err
+	}
+	return CollectWindowsPostureGo(req), nil
+}
+
+func CollectWindowsPostureFromFileGo(path string) (WindowsPostureCollectReportGo, error) {
+	var raw []byte
+	var err error
+	if strings.TrimSpace(path) == "-" {
+		raw, err = io.ReadAll(io.LimitReader(os.Stdin, 4*1024*1024))
+	} else {
+		raw, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return WindowsPostureCollectReportGo{ABI: 1000, Error: err.Error()}, err
+	}
+	return CollectWindowsPostureFromBytesGo(raw)
+}
+
+func parseNetOsEndpointTargetGo(raw string, hint string) (string, string, string, string, int, error) {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return "", "", "", "", 0, errors.New("empty_netos_target")
+	}
+	fam := strings.ToLower(strings.TrimSpace(hint))
+	rest := t
+	for _, pfx := range []string{"panos://", "fortios://", "iosxe://", "junos://", "netos://"} {
+		if strings.HasPrefix(strings.ToLower(rest), pfx) {
+			if fam == "" {
+				fam = strings.TrimSuffix(pfx, "://")
+			}
+			rest = rest[len(pfx):]
+			break
+		}
+	}
+	if fam == "netos" {
+		fam = ""
+	}
+	httpSch := "https"
+	lowRest := strings.ToLower(rest)
+	if strings.HasPrefix(lowRest, "http://") {
+		httpSch = "http"
+		rest = rest[len("http://"):]
+	} else if strings.HasPrefix(lowRest, "https://") {
+		httpSch = "https"
+		rest = rest[len("https://"):]
+	}
+	u, err := url.Parse(httpSch + "://" + rest)
+	if err != nil || u == nil || u.Hostname() == "" {
+		return "", "", "", "", 0, errors.New("invalid_netos_target")
+	}
+	hostOnly := normalizeHostTokenGo(strings.Trim(u.Hostname(), "[]"))
+	if hostOnly == "" {
+		return "", "", "", "", 0, errors.New("empty_netos_hostname")
+	}
+	portNum := 443
+	if httpSch == "http" {
+		portNum = 80
+	}
+	if u.Port() != "" {
+		p, pErr := strconv.Atoi(u.Port())
+		if pErr != nil || p < 1 || p > 65535 {
+			return "", "", "", "", 0, errors.New("invalid_netos_port")
+		}
+		portNum = p
+	}
+	hp := net.JoinHostPort(hostOnly, strconv.Itoa(portNum))
+	originURL := httpSch + "://" + hp
+	assetSch := fam
+	if assetSch == "" {
+		assetSch = "netos"
+	}
+	assetURI := assetSch + "://" + hp
+	return fam, originURL, assetURI, hostOnly, portNum, nil
+}
+
+func extractXmlTagTextGo(xmlStr string, tag string) string {
+	low := strings.ToLower(xmlStr)
+	openT := "<" + strings.ToLower(tag) + ">"
+	closeT := "</" + strings.ToLower(tag) + ">"
+	i1 := strings.Index(low, openT)
+	if i1 < 0 {
+		return ""
+	}
+	after := xmlStr[i1+len(openT):]
+	afterLow := low[i1+len(openT):]
+	i2 := strings.Index(afterLow, closeT)
+	if i2 < 0 {
+		return ""
+	}
+	return strings.TrimSpace(after[:i2])
+}
+
+func CollectNetOsPostureGo(req NetOsPostureCollectReqGo) NetOsPostureCollectReportGo {
+	rep := NetOsPostureCollectReportGo{ABI: 1000}
+	if strings.TrimSpace(req.ConfigPath) != "" {
+		rawCfg, err := os.ReadFile(strings.TrimSpace(req.ConfigPath))
+		if err != nil {
+			rep.Error = err.Error()
+			return rep
+		}
+		if len(rawCfg) > 4*1024*1024 {
+			rawCfg = rawCfg[:4*1024*1024]
+		}
+		rep.OK = true
+		rep.AssetURI = "netos://" + strings.TrimSpace(req.ConfigPath)
+		rep.Host = strings.TrimSpace(req.Target)
+		if rep.Host == "" {
+			rep.Host = "netos-snapshot"
+		}
+		rep.VendorFamily = strings.ToLower(strings.TrimSpace(req.VendorHint))
+		rep.ConfigText = string(rawCfg)
+		return rep
+	}
+
+	fam, originURL, assetURI, hostOnly, portNum, pErr := parseNetOsEndpointTargetGo(req.Target, req.VendorHint)
+	if pErr != nil {
+		rep.Error = pErr.Error()
+		return rep
+	}
+	rep.AssetURI = assetURI
+	rep.Host = hostOnly
+	rep.Port = portNum
+	rep.VendorFamily = fam
+
+	cli, tr, cErr := buildScopedCollectorHttpClientGo(
+		originURL, hostOnly, req.ProxyURL, req.InScopeHosts, req.OutOfScope, req.VHostIPMap, req.VerifyTLS, req.TimeoutMs,
+	)
+	if cErr != nil {
+		rep.Error = cErr.Error()
+		return rep
+	}
+	defer tr.CloseIdleConnections()
+
+	doGet := func(pathAndQuery string, acceptHdr string) (int, string, error) {
+		r, err := http.NewRequest(http.MethodGet, originURL+pathAndQuery, nil)
+		if err != nil {
+			return 0, "", err
+		}
+		r.Header.Set("User-Agent", defaultReconChromeUA)
+		if acceptHdr != "" {
+			r.Header.Set("Accept", acceptHdr)
+		}
+		tok := strings.TrimSpace(req.ApiToken)
+		if tok != "" {
+			r.Header.Set("Authorization", "Bearer "+tok)
+			r.Header.Set("X-PAN-KEY", tok)
+		} else if req.Username != "" || req.Password != "" {
+			b64 := base64.StdEncoding.EncodeToString([]byte(req.Username + ":" + req.Password))
+			r.Header.Set("Authorization", "Basic "+b64)
+		}
+		resp, dErr := cli.Do(r)
+		if dErr != nil {
+			return 0, "", dErr
+		}
+		defer resp.Body.Close()
+		b, ioErr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+		if ioErr != nil {
+			return resp.StatusCode, "", ioErr
+		}
+		return resp.StatusCode, string(b), nil
+	}
+
+	// 1. Palo Alto PAN-OS XML API
+	if fam == "panos" || fam == "" {
+		scV, bodyV, errV := doGet("/api/?type=version", "application/xml")
+		if errV != nil && fam == "panos" {
+			rep.Error = errV.Error()
+			return rep
+		}
+		if scV == http.StatusOK && strings.Contains(strings.ToLower(bodyV), "<sw-version>") {
+			swVer := extractXmlTagTextGo(bodyV, "sw-version")
+			mdl := extractXmlTagTextGo(bodyV, "model")
+			rep.VendorFamily = "panos"
+			rep.Model = mdl
+			rep.VersionBanner = "PAN-OS " + swVer
+			scC, bodyC, _ := doGet("/api/?type=config&action=show", "application/xml")
+			if scC == http.StatusOK {
+				rep.ConfigText = bodyC
+			} else {
+				rep.ConfigText = bodyV
+			}
+			rep.OK = true
+			return rep
+		}
+	}
+
+	// 2. Fortinet FortiOS REST API
+	if fam == "fortios" || fam == "" {
+		scF, bodyF, errF := doGet("/api/v2/monitor/system/status", "application/json")
+		if errF != nil && fam == "fortios" {
+			rep.Error = errF.Error()
+			return rep
+		}
+		if scF == http.StatusOK && strings.Contains(strings.ToLower(bodyF), "version") {
+			var fDoc map[string]any
+			if json.Unmarshal([]byte(bodyF), &fDoc) == nil {
+				verS, _ := fDoc["version"].(string)
+				if verS == "" {
+					if resMap, ok := fDoc["results"].(map[string]any); ok {
+						verS, _ = resMap["version"].(string)
+						mdlS, _ := resMap["model_name"].(string)
+						rep.Model = mdlS
+					}
+				}
+				if verS != "" {
+					rep.VendorFamily = "fortios"
+					rep.VersionBanner = "FortiOS " + verS
+					scB, bodyB, _ := doGet("/api/v2/monitor/system/config/backup?scope=global", "text/plain")
+					if scB == http.StatusOK && strings.Contains(bodyB, "config system") {
+						rep.ConfigText = bodyB
+					}
+					rep.OK = true
+					return rep
+				}
+			}
+		}
+	}
+
+	// 3. Cisco IOS-XE / JunOS RFC 8040 RESTCONF
+	scR, bodyR, errR := doGet("/restconf/data/Cisco-IOS-XE-native:native", "application/yang-data+json")
+	if errR != nil {
+		rep.Error = errR.Error()
+		return rep
+	}
+	if scR == http.StatusOK && len(strings.TrimSpace(bodyR)) > 2 {
+		if rep.VendorFamily == "" {
+			rep.VendorFamily = "iosxe"
+		}
+		rep.ConfigText = bodyR
+		rep.OK = true
+		return rep
+	}
+
+	rep.Error = fmt.Sprintf("netos_unrecognized_or_http_%d", scR)
+	return rep
+}
+
+func CollectNetOsPostureFromBytesGo(raw []byte) (NetOsPostureCollectReportGo, error) {
+	var req NetOsPostureCollectReqGo
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return NetOsPostureCollectReportGo{ABI: 1000, Error: err.Error()}, err
+	}
+	return CollectNetOsPostureGo(req), nil
+}
+
+func CollectNetOsPostureFromFileGo(path string) (NetOsPostureCollectReportGo, error) {
+	var raw []byte
+	var err error
+	if strings.TrimSpace(path) == "-" {
+		raw, err = io.ReadAll(io.LimitReader(os.Stdin, 4*1024*1024))
+	} else {
+		raw, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return NetOsPostureCollectReportGo{ABI: 1000, Error: err.Error()}, err
+	}
+	return CollectNetOsPostureFromBytesGo(raw)
+}
