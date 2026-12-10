@@ -7,7 +7,7 @@
 **Polyglot Application Security, External Attack Surface Management, Static Analysis & Compliance Engine**
 
 [![CI](https://github.com/AmaQi701/spectre-recon/actions/workflows/ci.yml/badge.svg)](https://github.com/AmaQi701/spectre-recon/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v14.0.0-0ea5e9)](https://github.com/AmaQi701/spectre-recon/releases)
+[![Release](https://img.shields.io/badge/release-v14.1.0-0ea5e9)](https://github.com/AmaQi701/spectre-recon/releases)
 [![Kernels](https://img.shields.io/badge/kernels-Rust%20%7C%20Go%20%7C%20C%2B%2B17%20(ABI%201000)-ef4444)](core/native/)
 [![Platform](https://img.shields.io/badge/platform-Linux%20amd64%20(GTK3%20%2B%20CLI)-6366f1)](#installation-ubuntu--kali-linux--parrot-os--debian)
 [![License](https://img.shields.io/badge/license-MIT-f59e0b)](LICENSE)
@@ -20,7 +20,7 @@
 
 ## Overview
 
-**SPECTRE** (`spectre` / `spectre-cli`, **v14.0.0** — *Project SOVEREIGN*) is a 100% self-contained, offline-capable Linux defensive security engineering platform uniting External Attack Surface Management (EASM), non-destructive network and web posture verification, polyglot static analysis (SAST), symbol-aware software composition analysis (SCA/VEX), Infrastructure-as-Code (IaC) auditing, Notus-class multi-distro Local Security Checks (LSC), and multi-framework compliance reporting.
+**SPECTRE** (`spectre` / `spectre-cli`, **v14.1.0** — *Project SOVEREIGN*) is a 100% self-contained, offline-capable Linux defensive security engineering platform uniting External Attack Surface Management (EASM), non-destructive network and web posture verification, polyglot static analysis (SAST), symbol-aware software composition analysis (SCA/VEX), Infrastructure-as-Code (IaC) auditing, Notus-class multi-distro Local Security Checks (LSC), and multi-framework compliance reporting.
 
 Over 76% of the codebase is implemented as compiled native kernels (**Rust**, **Go**, and **C++17**, `ABI v1000`) operating with **49/49 built-in native capabilities**, **0 Python `requests`, `bs4`, or `dnspython` imports**, and **0 external CLI scanner wrappers** (`env PATH=""` ready). The native kernels bridge via a persistent Abstract-UDS `SO_PEERCRED` engine daemon (`-engine-daemon`) to a concurrent **SQLite WAL** asset graph, an offline **WebKit2 + GTK3** desktop workstation, and a standalone headless CI/CD runner.
 
@@ -58,7 +58,7 @@ spectre-recon/
 ├── apex_gtk_app.py               # Native Linux GTK3 + Offline WebKit2 Zinc-Obsidian Studio
 ├── spectre_cli.py                # Headless CI/CD CLI (--doctor, --benchmark, --since-git-ref, --export-project, --diff-project, --retriage)
 ├── launch_apex.sh                # Portable desktop launcher (WebKit2 DMABUF-safe GTK3 environment)
-├── build_deb.sh                  # Debian (.deb) package builder (spectre_14.0.0_amd64.deb -> /opt/spectre)
+├── build_deb.sh                  # Debian (.deb) package builder (spectre_14.1.0_amd64.deb -> /opt/spectre)
 ├── install_apt_repo.sh           # RSA-4096 signed APT repository bootstrap script
 ├── THIRD_PARTY_LICENSES.md       # SPDX-compliant open-data & public-domain provenance manifest
 ├── ui/
@@ -96,7 +96,7 @@ spectre-recon/
 └── tests/
     ├── test_integrity_gate.py            # AST, schema, signature & deterministic runtime gate
     ├── test_local_benchmark.py           # Full loopback E2E multi-protocol & multi-language benchmark
-    └── test_audit_remediation_suite.py   # 66-suite security, concurrency, FFI, Monorepo SAST/SCA, OCI/LDAP, Diff-CI, Precision/Recall & UI certification suite
+    └── test_audit_remediation_suite.py   # 67-suite security, concurrency, FFI, Monorepo SAST/SCA, OCI/LDAP, Diff-CI, Precision/Recall & UI certification suite
 ```
 
 ---
@@ -148,7 +148,7 @@ python3 spectre_cli.py --target example.org --profile enterprise_deep --mode ful
 python3 spectre_cli.py --target example.org --diff-project 1 --fail-on-drift
 # Incremental CI/CD Pull-Request Differential SAST/SCA/IaC Gate (pure-Go .git + Rust 4-hop reverse-import graph):
 python3 spectre_cli.py --source-path . --since-git-ref origin/main --fail-on high --min-qod 90
-# Fast offline artifact re-export (HTML v14.0.0 SVG, SARIF 2.1.0 codeFlows, CycloneDX 1.5 VEX, SPDX 2.3 SBOM, 7-Framework Matrix):
+# Fast offline artifact re-export (HTML v14.1.0 SVG, SARIF 2.1.0 codeFlows, CycloneDX 1.5 VEX, SPDX 2.3 SBOM, 7-Framework Matrix):
 python3 spectre_cli.py --export-project 1
 ```
 
@@ -157,7 +157,7 @@ python3 spectre_cli.py --export-project 1
 ```bash
 chmod +x build_deb.sh
 ./build_deb.sh
-sudo apt install -y ./dist/spectre_14.0.0_amd64.deb
+sudo apt install -y ./dist/spectre_14.1.0_amd64.deb
 spectre
 ```
 

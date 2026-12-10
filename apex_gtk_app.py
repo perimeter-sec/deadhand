@@ -57,7 +57,7 @@ STUDIO_HTML_PATH = BASE_DIR / "ui" / "studio_app.html"
 
 class ApexNativeWindow(Gtk.Window):
     def __init__(self):
-        super().__init__(title="SPECTRE Recon & Attack Surface Studio v14.0.0")
+        super().__init__(title="SPECTRE Recon & Attack Surface Studio v14.1.0")
         self.set_default_size(1400, 840)
         self.maximize()
         icon_path = BASE_DIR / "ui" / "apex-icon.svg"
@@ -111,7 +111,7 @@ class ApexNativeWindow(Gtk.Window):
         self.refresh_projects()
         self.refresh_tools()
         self.refresh_daemon_telemetry()
-        self.log_msg("[SPECTRE v14.0.0 Workstation] Sovereign Polyglot Rust + Go UDS Daemon + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
+        self.log_msg("[SPECTRE v14.1.0 Workstation] Sovereign Polyglot Rust + Go UDS Daemon + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
         GLib.timeout_add(220, self._flush_log_queue)
         GLib.timeout_add(2500, self._periodic_refresh)
 
@@ -132,7 +132,7 @@ class ApexNativeWindow(Gtk.Window):
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
         hb.props.title = "SPECTRE  —  Attack Surface & Security Studio"
-        hb.props.subtitle = "v14.0.0  •  Rust + Go UDS Daemon + C++17 Native Studio  •  Live Proxy :8088  •  315k+ Threat Intel & 148k+ Notus LSC"
+        hb.props.subtitle = "v14.1.0  •  Rust + Go UDS Daemon + C++17 Native Studio  •  Live Proxy :8088  •  315k+ Threat Intel & 148k+ Notus LSC"
         self.set_titlebar(hb)
 
         if WebKit2 is not None and STUDIO_HTML_PATH.is_file():
@@ -982,14 +982,14 @@ class ApexNativeWindow(Gtk.Window):
         def _exp_worker():
             res = cli_orchestrator.export_project_artifacts(self.db, pid)
             msg = (
-                "--- SPECTRE v14.0.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
+                "--- SPECTRE v14.1.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
                 f"- OASIS SARIF 2.1.0 (GitHub/DefectDojo): {res['sarif_json']}\n"
                 f"- CycloneDX 1.5 VEX SBOM (CPE + purl): {res['cyclonedx_sbom_json']}\n"
                 f"- ISO/IEC 5962 SPDX 2.3 SBOM (purl + CPE): {res['spdx_sbom_json']}\n"
                 f"- CI/CD JUnit XML Gate: {res['junit_xml']}\n"
                 f"- 7-Framework Compliance (+MITRE ATT&CK v15): {res['compliance_matrix_json']}\n"
                 f"- Burp Suite Scope JSON: {res['burp_scope_json']}\n"
-                f"- Live URLs (Nuclei/HTTPX): {res['live_urls_txt']}\n"
+                f"- Verified Live HTTP Services: {res['live_urls_txt']}\n"
                 f"- Subdomains List: {res['subdomains_txt']}\n"
                 f"- Findings CSV: {res['findings_csv']}\n"
                 f"- Full Database JSON: {res['full_json']}\n"

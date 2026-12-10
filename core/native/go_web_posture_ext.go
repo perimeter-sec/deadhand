@@ -481,7 +481,7 @@ func (e *webPostureBatchEngine) auditHiddenQueryParamsGo(
 				Params:   foundForURL,
 				Category: "high_value_endpoint",
 				RiskTags: []string{"hidden_params"},
-				Source:   "arjun_param_miner",
+				Source:   "spectre_param_miner",
 			})
 			paramHits = append(paramHits, paramHitRowGo{url: targetU, params: foundForURL})
 		}

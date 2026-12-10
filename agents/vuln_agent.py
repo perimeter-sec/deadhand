@@ -1247,7 +1247,7 @@ class VulnAssessmentSuperAgent:
                 log_fn(f"  [CPP-TELEMETRY] Authz Matrix MAD Latency Spread: {mad_v:.1f} us")
 
     @staticmethod
-    def _derive_nuclei_tech_tags(http_services: list[dict], deep_mode: bool = False) -> str:
+    def _derive_nvt_tech_tags(http_services: list[dict], deep_mode: bool = False) -> str:
         tags: list[str] = ["exposure", "misconfig", "panel", "token", "cve"]
         if deep_mode:
             tags.extend(["default-login", "takeover"])
@@ -1289,7 +1289,7 @@ class VulnAssessmentSuperAgent:
         return ",".join(tags)
 
     @staticmethod
-    def _rank_nuclei_service(svc: dict, primary_target: str, seen_titles: dict[str, int]) -> tuple[int, int, str]:
+    def _rank_nvt_service(svc: dict, primary_target: str, seen_titles: dict[str, int]) -> tuple[int, int, str]:
         raw_u = str(svc.get("url") or "").strip()
         pu = urllib.parse.urlparse(raw_u)
         hn = (pu.hostname or "").lower()
@@ -1322,12 +1322,12 @@ class VulnAssessmentSuperAgent:
         if not reg_pf.is_file():
             reg_pf = Path(__file__).resolve().parent.parent / "config" / "tools_registry.yaml"
         if not reg_pf.is_file():
-            return {"nuclei", "dalfox"}
+            return {"spectre_nvt_cluster", "spectre_yaml_nvt_v2", "spectre_reflection_ast"}
         try:
             reg_obj = yaml.safe_load(reg_pf.read_text(encoding="utf-8")) or {}
             return {str(t["id"]) for t in (reg_obj.get("tools") or []) if t.get("id") and t.get("enabled", True)}
         except Exception:
-            return {"nuclei", "dalfox"}
+            return {"spectre_nvt_cluster", "spectre_yaml_nvt_v2", "spectre_reflection_ast"}
 
     def _run_cli_vuln_scanners(
         self,
@@ -1407,13 +1407,13 @@ class VulnAssessmentSuperAgent:
                 continue
             raw_svcs.append(s)
             svc_by_url[su_n] = s
-        seen_titles_nuc: dict[str, int] = {}
+        seen_titles_nvt: dict[str, int] = {}
         ordered_svcs: list[tuple[tuple[int, int, str], dict]] = []
-        for s_cand in sorted(raw_svcs, key=lambda item: self._rank_nuclei_service(item, prim_host_clean, {})):
+        for s_cand in sorted(raw_svcs, key=lambda item: self._rank_nvt_service(item, prim_host_clean, {})):
             nt = " ".join(str(s_cand.get("title") or "").strip().lower().split())
-            ordered_svcs.append((self._rank_nuclei_service(s_cand, prim_host_clean, seen_titles_nuc), s_cand))
+            ordered_svcs.append((self._rank_nvt_service(s_cand, prim_host_clean, seen_titles_nvt), s_cand))
             if nt:
-                seen_titles_nuc[nt] = seen_titles_nuc.get(nt, 0) + 1
+                seen_titles_nvt[nt] = seen_titles_nvt.get(nt, 0) + 1
         for _, s in sorted(ordered_svcs, key=lambda pair: pair[0]):
             pu = urllib.parse.urlparse(s["url"])
             hn = (pu.hostname or "").lower()
@@ -1423,13 +1423,15 @@ class VulnAssessmentSuperAgent:
             if orig_k not in seen_nuc_origins:
                 seen_nuc_origins.add(orig_k)
                 svcs.append(s["url"])
-            if len(svcs) >= int(getattr(self, "_profile_max_nuclei", 8) or 8):
+            if len(svcs) >= int(getattr(self, "_profile_max_nvt", 8) or 8):
                 break
-        if "nuclei" in active_ids and svcs and not self._is_aborted(project_id):
+        want_nvt = "spectre_nvt_cluster" in active_ids
+        want_yaml = "spectre_yaml_nvt_v2" in active_ids
+        if (want_nvt or want_yaml) and svcs and not self._is_aborted(project_id):
             from core.nvt_declarative_engine import PLUGINS_DIR, build_host_kb_facts, load_nvt_catalog
-            nuc_tags = self._derive_nuclei_tech_tags(raw_svcs or bundle.get("http_services", []), deep_mode=is_deep_nuc)
-            auto_flag = " -as" if prof_id_cur == "enterprise_deep" else ""
-            log_fn(f"[SPECTRE-Web -> Native NVT/YAML Posture Batch] {len(svcs)} ta ustuvor veb-servisda ({nuc_tags}) qoidalari tekshirilmoqda...")
+            nvt_tags = self._derive_nvt_tech_tags(raw_svcs or bundle.get("http_services", []), deep_mode=is_deep_nuc)
+            auto_flag = " mode=deep" if prof_id_cur == "enterprise_deep" else ""
+            log_fn(f"[SPECTRE-Web -> Native NVT/YAML Posture Batch] {len(svcs)} ta ustuvor veb-servisda ({nvt_tags}) qoidalari tekshirilmoqda...")
             dast_ctx = self._build_native_dast_context(project_id)
             vh_map = dast_ctx.get("vhost_ip_map") or {}
             live_nvt_targets: list[dict] = []
@@ -1447,24 +1449,29 @@ class VulnAssessmentSuperAgent:
                     kb_str = {str(k): str(v) for k, v in raw_kb.items() if isinstance(v, str) and v}
                     live_nvt_targets.append({"url": u_s, "kb": kb_str})
             nvt_hits = 0
+            yaml_hits = 0
             if live_nvt_targets and get_go_indexer_bin() is not None:
                 nvt_rules = [r for r in load_nvt_catalog() if not r.get("passive_only")][:240]
                 rule_by_id = {str(r.get("id") or ""): r for r in nvt_rules}
-                rep_nb = fast_go_run_nvt_batch(
-                    live_nvt_targets,
-                    nvt_rules,
-                    plugins_dir=str(PLUGINS_DIR) if PLUGINS_DIR.is_dir() else "",
-                    proxy_url=prx_u,
-                    extra_headers=dast_ctx.get("auth_headers") or {},
-                    vhost_ip_map=vh_map,
-                    timeout_ms=2400,
-                    out_of_scope=dast_ctx.get("out_of_scope") or [],
-                )
-                findings_nb = list((rep_nb or {}).get("findings") or [])
-                if PLUGINS_DIR.is_dir():
+                findings_nb: list[dict] = []
+                if want_nvt:
+                    rep_nb = fast_go_run_nvt_batch(
+                        live_nvt_targets,
+                        nvt_rules,
+                        plugins_dir=str(PLUGINS_DIR) if PLUGINS_DIR.is_dir() else "",
+                        proxy_url=prx_u,
+                        extra_headers=dast_ctx.get("auth_headers") or {},
+                        vhost_ip_map=vh_map,
+                        timeout_ms=2400,
+                        out_of_scope=dast_ctx.get("out_of_scope") or [],
+                    )
+                    findings_nb.extend(list((rep_nb or {}).get("findings") or []))
+                if (want_yaml or want_nvt) and PLUGINS_DIR.is_dir():
                     for t_it in live_nvt_targets[:3]:
                         rep_yp = fast_go_run_yaml_plugins(t_it["url"], str(PLUGINS_DIR), timeout_ms=2400, proxy_url=prx_u)
-                        findings_nb.extend(list((rep_yp or {}).get("findings") or []))
+                        yp_f = list((rep_yp or {}).get("findings") or [])
+                        yaml_hits += len(yp_f)
+                        findings_nb.extend(yp_f)
                 for gf in findings_nb:
                     if not isinstance(gf, dict):
                         continue
@@ -1486,15 +1493,22 @@ class VulnAssessmentSuperAgent:
                         confidence=QoD.ACTIVE_VERIFIED,
                     )
                     nvt_hits += 1
-            self.db.log_task(
-                project_id, "SPECTRE-Web", "nuclei", "COMPLETED",
-                f"builtin:nuclei_nvt_batch{auto_flag} -tags {nuc_tags} | targets={','.join(svcs)}",
-                f"Completed native clustered NVT/YAML verification across {len(svcs)} prioritized targets ({nvt_hits} hits)",
-            )
-        if "dalfox" in active_ids:
-            self._verify_dalfox_reflection_discovery(project_id, bundle, {}, prx_u, allow_loopback, log_fn)
+            if want_nvt:
+                self.db.log_task(
+                    project_id, "SPECTRE-Web", "spectre_nvt_cluster", "COMPLETED",
+                    f"native:go_nvt_cluster{auto_flag} tags={nvt_tags} | targets={','.join(svcs)}",
+                    f"Completed native clustered NVT verification across {len(svcs)} prioritized targets ({nvt_hits} hits)",
+                )
+            if want_yaml and PLUGINS_DIR.is_dir():
+                self.db.log_task(
+                    project_id, "SPECTRE-Web", "spectre_yaml_nvt_v2", "COMPLETED",
+                    f"native:go_yaml_nvt_v2 | targets={','.join(svcs[:3])}",
+                    f"Completed stateful multi-step YAML NVT v2 checks across {min(len(svcs), 3)} targets ({yaml_hits} hits)",
+                )
+        if "spectre_reflection_ast" in active_ids:
+            self._verify_reflection_ast_discovery(project_id, bundle, {}, prx_u, allow_loopback, log_fn)
 
-    def _verify_dalfox_reflection_discovery(
+    def _verify_reflection_ast_discovery(
         self,
         project_id: int,
         bundle: dict,
@@ -1506,7 +1520,7 @@ class VulnAssessmentSuperAgent:
         _ = env
         if self._is_aborted(project_id) or get_go_indexer_bin() is None:
             return
-        max_df = int(getattr(self, "_profile_max_dalfox", 8) or 8)
+        max_df = int(getattr(self, "_profile_max_reflection", 8) or 8)
         df_urls: list[str] = []
         ep_inputs: list[dict] = []
         seen_df: set[str] = set()
@@ -1517,7 +1531,7 @@ class VulnAssessmentSuperAgent:
         eps_ordered = sorted(
             bundle.get("endpoints", []),
             key=lambda e: (
-                0 if str(e.get("source") or "").startswith(("arjun_", "js_")) else 1,
+                0 if str(e.get("source") or "").startswith(("spectre_param_", "js_")) else 1,
                 0 if str(e.get("category") or "") in ("high_value_endpoint", "api_endpoint") else 1,
             ),
         )
@@ -1595,8 +1609,8 @@ class VulnAssessmentSuperAgent:
         ]
         self._store_native_dast_findings(project_id, ref_findings, log_fn)
         self.db.log_task(
-            project_id, "SPECTRE-Web", "dalfox", "COMPLETED",
-            f"builtin:dalfox_native --only-discovery ({len(df_urls)} urls)",
+            project_id, "SPECTRE-Web", "spectre_reflection_ast", "COMPLETED",
+            f"native:go_reflection_ast ({len(df_urls)} urls)",
             f"Inspected {len(df_urls)} parameterized endpoints via Go/Rust context-aware reflection verifier ({len(ref_findings)} verified CWE-79 hits)",
         )
 
@@ -1755,15 +1769,15 @@ class VulnAssessmentSuperAgent:
         prof_v = get_scan_profile(stored_prof if (stored_prof and active_dast == bool(get_scan_profile(stored_prof).get("active_dast", True))) else fallback_prof)
         self._profile_id = str(prof_v.get("id") or "external_easm")
         self._profile_max_bola = int(prof_v.get("max_bola_endpoints") or 48)
-        self._profile_max_nuclei = int(prof_v.get("max_nuclei_targets") or 8)
-        self._profile_nuclei_timeout = float(prof_v.get("nuclei_timeout_s") or 24.0)
-        self._profile_max_dalfox = 20 if str(prof_v.get("id") or "") == "enterprise_deep" else (12 if str(prof_v.get("id") or "") == "deep_web_dast" else 8)
+        self._profile_max_nvt = int(prof_v.get("max_nvt_targets") or 8)
+        self._profile_nvt_timeout = float(prof_v.get("nvt_timeout_s") or 24.0)
+        self._profile_max_reflection = 20 if str(prof_v.get("id") or "") == "enterprise_deep" else (12 if str(prof_v.get("id") or "") == "deep_web_dast" else 8)
         self.db.update_project_status(project_id, "RUNNING_VULN_AUDIT")
 
         kb = ScanContextKB(project_id, str(proj.get("primary_target", "")))
         kb.hydrate_from_bundle(bundle, has_auth_a=bool(self.role_a_headers), has_auth_b=bool(self.role_b_headers))
 
-        log_fn(f"--- [PHASE 2] SPECTRE v14.0.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
+        log_fn(f"--- [PHASE 2] SPECTRE v14.1.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
         has_scope_rules = bool(str(proj.get("in_scope") or "").strip())
         http_svcs = [
             s for s in bundle.get("http_services", [])

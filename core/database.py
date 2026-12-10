@@ -513,7 +513,7 @@ class DatabaseManager:
                 (project_id, domain, ip, cname or "", json.dumps(merged_recs), cdn_waf or "", source or "recon", self.now()),
             )
 
-    def upsert_port(self, project_id: int, host: str, port: int, protocol: str = "tcp", ip: str = "", service: str = "", version: str = "", banner: str = "", source: str = "nmap"):
+    def upsert_port(self, project_id: int, host: str, port: int, protocol: str = "tcp", ip: str = "", service: str = "", version: str = "", banner: str = "", source: str = "spectre_socket"):
         host = (host or ip).strip().lower().rstrip(".")
         ip = (ip or "").strip()
         if not host or int(port) <= 0:
@@ -918,9 +918,66 @@ class DatabaseManager:
             else:
                 conn.execute("UPDATE findings SET triage_status = ? WHERE id = ?", (triage_status, int(finding_id)))
 
+    _LEGACY_TASK_LOG_MIGRATIONS: dict[str, tuple[str, str]] = {
+        "crtsh_builtin": ("spectre_osint_mesh", "native:osint_mesh"),
+        "subfinder": ("spectre_dns_resolver", "native:go_recon_dns"),
+        "sublist3r": ("spectre_dns_resolver", "native:go_recon_dns"),
+        "amass": ("spectre_dns_resolver", "native:go_recon_dns"),
+        "assetfinder": ("spectre_dns_resolver", "native:go_recon_dns"),
+        "chaos": ("spectre_dns_resolver", "native:go_recon_dns"),
+        "findomain": ("spectre_dns_resolver", "native:go_recon_dns"),
+        "dns_enum_builtin": ("spectre_dns_permutation", "native:go_dns_permutation"),
+        "gotator": ("spectre_dns_permutation", "native:go_dns_permutation"),
+        "dnsgen": ("spectre_dns_permutation", "native:go_dns_permutation"),
+        "dnsx": ("spectre_dns_resolver", "native:go_recon_dns"),
+        "puredns": ("spectre_dns_resolver", "native:go_recon_dns"),
+        "shuffledns": ("spectre_dns_resolver", "native:go_recon_dns"),
+        "fierce": ("spectre_dns_resolver", "native:go_recon_dns"),
+        "dig": ("spectre_dns_axfr_verifier", "native:go_dns_axfr"),
+        "cero": ("spectre_ct_san_correlator", "native:go_tls_san"),
+        "whois": ("spectre_asn_org_mapper", "native:go_asn_classifier"),
+        "tls_inspector_builtin": ("spectre_tls_asn_intel", "native:go_tls_posture"),
+        "naabu": ("spectre_epoll_portscan", "native:cpp_epoll_tcp"),
+        "nmap": ("spectre_proto_demux", "native:go_service_demux"),
+        "mapcidr": ("spectre_cidr_aggregator", "native:cidr_aggregate"),
+        "netexec": ("spectre_smb_ssh_wire", "native:go_smb_ssh_wire"),
+        "nxc": ("spectre_smb_ssh_wire", "native:go_smb_ssh_wire"),
+        "kerbrute": ("spectre_kerberos_kdc_wire", "native:go_kerberos_kdc"),
+        "http_prober_builtin": ("spectre_http_prober", "native:go_http_probe"),
+        "httprobe": ("spectre_http_prober", "native:go_http_probe"),
+        "whatweb": ("spectre_cpe_fingerprinter", "native:go_http_cpe_probe"),
+        "httpx": ("spectre_cpe_fingerprinter", "native:go_http_cpe_probe"),
+        "wafw00f": ("spectre_cdn_waf_classifier", "native:go_waf_classifier"),
+        "katana": ("spectre_http2_bfs", "native:go_http2_bfs"),
+        "gospider": ("spectre_http2_bfs", "native:go_http2_bfs"),
+        "hakrawler": ("spectre_http2_bfs", "native:go_http2_bfs"),
+        "subjs": ("spectre_js_ast_intel", "native:rust_js_deconstructor"),
+        "js_intelligence_builtin": ("spectre_js_ast_intel", "native:rust_js_deconstructor"),
+        "wayback_builtin": ("spectre_archive_cdx", "native:go_archive_cdx"),
+        "gau": ("spectre_archive_cdx", "native:go_archive_cdx"),
+        "waybackurls": ("spectre_archive_cdx", "native:go_archive_cdx"),
+        "waymore": ("spectre_archive_cdx", "native:go_archive_cdx"),
+        "openapi_swagger_builtin": ("spectre_openapi_schema", "native:go_openapi_schema"),
+        "ffuf": ("spectre_route_cataloger", "native:go_route_cataloger"),
+        "gobuster": ("spectre_route_cataloger", "native:go_route_cataloger"),
+        "wfuzz": ("spectre_route_cataloger", "native:go_route_cataloger"),
+        "dirsearch": ("spectre_config_artifact_verifier", "native:go_config_verifier"),
+        "arjun": ("spectre_param_miner", "native:go_param_bisect"),
+        "dom_route_inspector": ("spectre_dom_route_lexer", "native:rust_dom_route_lexer"),
+        "rt_headless_v8": ("spectre_dom_route_lexer", "native:rust_dom_route_lexer"),
+        "s3scanner": ("spectre_cloud_storage", "native:go_cloud_storage_acl"),
+        "nuclei": ("spectre_nvt_cluster", "native:go_nvt_cluster"),
+        "dalfox": ("spectre_reflection_ast", "native:go_reflection_ast"),
+        "trufflehog": ("spectre_secret_vault", "native:rust_secret_vault"),
+        "gitleaks": ("spectre_secret_vault", "native:rust_secret_vault"),
+        "holehe": ("spectre_contact_osint", "native:passive_contact_osint"),
+    }
+
     def retriage_and_clean_project(self, project_id: int) -> dict[str, int]:
         removed_endpoints = 0
         normalized_agents = 0
+        migrated_task_logs = 0
+        removed_task_logs = 0
         with self._lock, self._get_conn() as conn:
             removed_findings = int(self._pre_ingest_dropped.pop(int(project_id), 0))
             import hashlib as _hl_db
@@ -989,6 +1046,12 @@ class DatabaseManager:
                     continue
                 new_ag = str(can.get("agent") or ag)
                 new_t = str(can.get("title") or title)
+                if "TruffleHog Verified Secret:" in new_t:
+                    new_t = new_t.replace("TruffleHog Verified Secret:", "Verified Credential Exposure:")
+                elif "TruffleHog Candidate Secret Pattern:" in new_t:
+                    new_t = new_t.replace("TruffleHog Candidate Secret Pattern:", "Candidate Secret Pattern:")
+                elif "Gitleaks Secret Leak" in new_t:
+                    new_t = new_t.replace("Gitleaks Secret Leak", "Hardcoded Secret Exposure")
                 new_sev = str(can.get("severity") or sev_cur)
                 new_cvss = float(can.get("cvss_score") if can.get("cvss_score") is not None else cvss_cur)
                 new_cwe = str(can.get("cwe") or cwe_s)
@@ -997,6 +1060,10 @@ class DatabaseManager:
                 if m_rv_tail and "[RE-VERIFY " not in new_ev:
                     new_ev = f"{new_ev.rstrip()} {m_rv_tail.group(1)}"
                 new_rc = str(can.get("root_cause") if can.get("root_cause") is not None else rc_cur)
+                if new_rc.startswith("TruffleHog tomonidan"):
+                    new_rc = "SPECTRE Rust/C++17 CRC32 va struktura verifikatori tomonidan kodda tasdiqlangan maxfiy kalit aniqlandi."
+                elif new_rc.startswith("Gitleaks tomonidan"):
+                    new_rc = "SPECTRE Rust/C++17 entropiya va format auditori tomonidan manba kodida hardcoded kalit aniqlandi."
                 new_conf = str(can.get("confidence") or conf_cur)
                 qod_sc = int(can.get("qod_score") or 90)
                 rule_id = str(can.get("rule_id") or "")
@@ -1099,15 +1166,57 @@ class DatabaseManager:
                     for d_oid in sorted(oh_dup_ids):
                         conn.execute("DELETE FROM findings WHERE id = ?", (d_oid,))
                         removed_findings += 1
-            tl_rows = conn.execute("SELECT id, agent, tool FROM task_logs WHERE project_id = ?", (project_id,)).fetchall()
+            conn.execute(
+                "UPDATE ports SET source = 'spectre_socket' WHERE project_id = ? AND source IN ('nmap', 'naabu', 'nmap_deep_nse')",
+                (project_id,),
+            )
+            tl_rows = conn.execute(
+                "SELECT id, agent, tool, command, summary FROM task_logs WHERE project_id = ? ORDER BY id ASC",
+                (project_id,),
+            ).fetchall()
+            seen_migrated_logs: set[tuple[str, str, str]] = set()
             for tr in tl_rows:
+                tid = int(tr["id"])
                 tag_s = str(tr["agent"] or "")
+                norm_tag = tag_s
                 if tag_s.startswith(("Agent-1", "Agent-2", "Agent-3", "SPECTRE-Agent", "SPECTRE-ACT_", "SPECTRE-ActiveWeb", "SPECTRE-SchemaIAM", "SPECTRE-TLS-Audit")):
-                    conn.execute(
-                        "UPDATE task_logs SET agent = ? WHERE id = ?",
-                        (self.normalize_agent_tag(tag_s, str(tr["tool"] or "")), int(tr["id"])),
-                    )
+                    norm_tag = self.normalize_agent_tag(tag_s, str(tr["tool"] or ""))
                     normalized_agents += 1
+                raw_tool = str(tr["tool"] or "").strip()
+                raw_cmd = str(tr["command"] or "").strip()
+                mig_spec = self._LEGACY_TASK_LOG_MIGRATIONS.get(raw_tool.lower())
+                new_tool = mig_spec[0] if mig_spec else raw_tool
+                new_cmd = raw_cmd
+                if mig_spec:
+                    m_u = re.search(r"https?://[^\s|/]+(?::\d+)?", raw_cmd)
+                    if m_u:
+                        tgt_tok = m_u.group(0).rstrip("/")
+                    else:
+                        m_p = re.search(r"\([^)]+\)", raw_cmd)
+                        if m_p:
+                            tgt_tok = m_p.group(0)
+                        else:
+                            toks_c = [t for t in raw_cmd.split() if not t.startswith(("builtin:", "native:", "-")) and "=" not in t]
+                            tgt_tok = toks_c[-1] if toks_c else ""
+                    new_cmd = f"{mig_spec[1]} {tgt_tok}".strip()
+                elif new_cmd.startswith("builtin:"):
+                    new_cmd = "native:" + new_cmd.removeprefix("builtin:")
+                if mig_spec or new_tool.startswith("spectre_"):
+                    m_uk = re.search(r"https?://[^\s|/]+(?::\d+)?", new_cmd)
+                    dedup_tgt = m_uk.group(0).rstrip("/").lower() if m_uk else new_cmd.lower()
+                    dedup_key = (norm_tag, new_tool, dedup_tgt)
+                    if dedup_key in seen_migrated_logs:
+                        conn.execute("DELETE FROM task_logs WHERE id = ?", (tid,))
+                        removed_task_logs += 1
+                        continue
+                    seen_migrated_logs.add(dedup_key)
+                if norm_tag != tag_s or new_tool != raw_tool or new_cmd != raw_cmd:
+                    conn.execute(
+                        "UPDATE task_logs SET agent = ?, tool = ?, command = ? WHERE id = ?",
+                        (norm_tag, new_tool, new_cmd, tid),
+                    )
+                    if new_tool != raw_tool or new_cmd != raw_cmd:
+                        migrated_task_logs += 1
             import urllib.parse
             catchall_origin_sc: dict[str, int] = {}
             for hs_ca in conn.execute("SELECT url, status_code FROM http_services WHERE project_id = ?", (project_id,)).fetchall():
@@ -1129,7 +1238,7 @@ class DatabaseManager:
                 e_sc = int(er["status_code"] or 0)
                 sp_e = urllib.parse.urlsplit(eu)
                 e_orig = f"{sp_e.scheme.lower()}://{sp_e.netloc.lower()}" if (sp_e.scheme and sp_e.netloc) else ""
-                is_fuzz_src = e_src.startswith(("ffuf_ac_", "dirsearch_", "gobuster_", "wfuzz_"))
+                is_fuzz_src = e_src.startswith(("spectre_route_", "spectre_config_", "ffuf_ac_", "dirsearch_", "gobuster_", "wfuzz_"))
                 if is_fuzz_src and e_sc == 200 and e_orig:
                     fuzz_200_origins.add(e_orig)
                 is_root_catchall_fuzz = bool(
@@ -1139,8 +1248,19 @@ class DatabaseManager:
                     conn.execute("DELETE FROM endpoints WHERE id = ?", (int(er["id"]),))
                     removed_endpoints += 1
                     continue
+                norm_ep_src = e_src
+                if e_src.startswith(("ffuf_ac_", "gobuster_", "wfuzz_")):
+                    norm_ep_src = f"spectre_route_{e_sc or e_src.rsplit('_', 1)[-1]}"
+                elif e_src.startswith("dirsearch_"):
+                    norm_ep_src = f"spectre_config_{e_sc or e_src.rsplit('_', 1)[-1]}"
+                elif e_src in ("katana_deep", "gospider"):
+                    norm_ep_src = "spectre_http2_bfs"
+                elif e_src.startswith("arjun_"):
+                    norm_ep_src = f"spectre_param_{e_src.removeprefix('arjun_')}"
+                if norm_ep_src != e_src:
+                    conn.execute("UPDATE endpoints SET source = ? WHERE id = ?", (norm_ep_src, int(er["id"])))
                 if is_fuzz_src and e_orig and e_sc in (301, 302, 307, 308, 401, 403, 405):
-                    fuzz_flood_groups.setdefault((e_orig, e_src), []).append(int(er["id"]))
+                    fuzz_flood_groups.setdefault((e_orig, norm_ep_src), []).append(int(er["id"]))
             for (f_orig, _), f_ids in fuzz_flood_groups.items():
                 if len(f_ids) >= 24 and f_orig not in fuzz_200_origins:
                     for fid_del in f_ids:
@@ -1161,6 +1281,8 @@ class DatabaseManager:
             "removed_findings": removed_findings,
             "removed_endpoints": removed_endpoints,
             "normalized_agents": normalized_agents,
+            "migrated_task_logs": migrated_task_logs,
+            "removed_task_logs": removed_task_logs,
             "has_http_services": 1 if has_http else 0,
         }
 

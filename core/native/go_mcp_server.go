@@ -103,7 +103,7 @@ func handleMcpToolCallGo(params mcpCallParams, intelHint string) (any, *mcpError
 	case "spectre_engine_posture":
 		info := map[string]any{
 			"engine":          "SPECTRE Polyglot Native Security Engine",
-			"version":         "14.0.0",
+			"version":         "14.1.0",
 			"abi":             1000,
 			"socket_ports":    len(SupportedSocketPorts),
 			"oui_vendors":     len(CompiledOuiTable),
@@ -134,7 +134,7 @@ func handleMcpToolCallGo(params mcpCallParams, intelHint string) (any, *mcpError
 			{"id": "internal_lan", "title": "Internal LAN / Lab Subnet", "recon_mode": "ports", "active_dast": true, "socket_audit": true},
 			{"id": "deep_web_dast", "title": "Deep Web, API & Stateful AuthZ", "recon_mode": "web_js", "active_dast": true, "socket_audit": false},
 			{"id": "credentialed_compliance", "title": "Credentialed LSC, SAST/SCA & 7-Framework Compliance", "recon_mode": "full", "active_dast": false, "socket_audit": true},
-			{"id": "enterprise_deep", "title": "Enterprise Deep Full-Spectrum (49-Arsenal)", "recon_mode": "full", "active_dast": true, "socket_audit": true},
+			{"id": "enterprise_deep", "title": "Enterprise Deep Full-Spectrum (49-Native)", "recon_mode": "full", "active_dast": true, "socket_audit": true},
 		}
 		b, _ := json.Marshal(profiles)
 		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}}}, nil
@@ -239,7 +239,7 @@ func RunLocalMcpStdioServerGo(intelHintPath string) error {
 			resp.Result = map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "spectre-local-mcp", "version": "14.0.0"},
+				"serverInfo":      map[string]any{"name": "spectre-local-mcp", "version": "14.1.0"},
 			}
 		case "ping":
 			resp.Result = map[string]any{}
@@ -255,7 +255,7 @@ func RunLocalMcpStdioServerGo(intelHintPath string) error {
 				"tools": []map[string]any{
 					{
 						"name":        "spectre_engine_posture",
-						"description": "Read-only SPECTRE v14.0.0 native engine status",
+						"description": "Read-only SPECTRE v14.1.0 native engine status",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
 					{

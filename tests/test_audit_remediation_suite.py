@@ -3076,12 +3076,12 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
     assert set(SCAN_PROFILES.keys()) == expected_6, list(SCAN_PROFILES.keys())
     req_gov_keys = {
         "enable_cli", "max_origin_ips", "port_scan_ips_limit", "archive_subdomains_limit",
-        "max_deep_hosts", "max_bola_endpoints", "max_nuclei_targets", "nuclei_timeout_s", "arjun_max_endpoints",
+        "max_deep_hosts", "max_bola_endpoints", "max_nvt_targets", "nvt_timeout_s", "param_miner_max_endpoints",
     }
     for pk, pv in SCAN_PROFILES.items():
         assert req_gov_keys.issubset(pv.keys()), (pk, pv.keys())
     ed = get_scan_profile("enterprise_deep")
-    assert int(ed["max_deep_hosts"]) >= 60 and int(ed["max_nuclei_targets"]) >= 40 and int(ed["port_scan_ips_limit"]) >= 20
+    assert int(ed["max_deep_hosts"]) >= 60 and int(ed["max_nvt_targets"]) >= 40 and int(ed["port_scan_ips_limit"]) >= 20
     html_txt = (ROOT / "ui" / "studio_app.html").read_text(encoding="utf-8")
     assert '<option value="enterprise_deep">' in html_txt
     parsed_cli = build_parser().parse_args(["-t", "corp.local", "--profile", "enterprise_deep", "--no-cli"])
@@ -3099,13 +3099,13 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
     mcp_profs = json.loads(mcp_lines[1]["result"]["content"][0]["text"])
     assert {p["id"] for p in mcp_profs} == expected_6, mcp_profs
 
-    # 2) --no-cli builtin preservation + honest *_builtin toggles in run_full_recon
+    # 2) --no-cli baseline preservation + honest baseline toggles in run_full_recon
     db_t = DatabaseManager(":memory:")
     ra_t = ReconSuperAgent(db_t)
     no_cli_ids = set(ra_t.resolve_active_tool_ids(enable_cli=False))
     expected_builtins = {
-        "crtsh_builtin", "dns_enum_builtin", "tls_inspector_builtin", "http_prober_builtin",
-        "wayback_builtin", "openapi_swagger_builtin", "js_intelligence_builtin",
+        "spectre_osint_mesh", "spectre_dns_resolver", "spectre_tls_asn_intel", "spectre_http_prober",
+        "spectre_archive_cdx", "spectre_openapi_schema", "spectre_js_ast_intel",
     }
     assert no_cli_ids == expected_builtins, no_cli_ids
 
@@ -3181,11 +3181,11 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
         _mk_bin(_decoy)
 
     try:
-        # 4a) *_builtin toggle behavior inside run_full_recon
-        pid_tog = db_t.create_project("OP197B_Toggle", f"http://127.0.0.1:{pt}", "127.0.0.1", scan_profile="deep_web_dast")
+        # 4a) baseline toggle behavior inside run_full_recon
+        pid_tog = db_t.create_project("Toggle_Native", f"http://127.0.0.1:{pt}", "127.0.0.1", scan_profile="deep_web_dast")
         ra_t.run_full_recon(pid_tog, [], lambda _m: None, recon_mode="web_js")
         assert hit_paths == [], hit_paths
-        ra_t.run_full_recon(pid_tog, ["http_prober_builtin"], lambda _m: None, recon_mode="web_js")
+        ra_t.run_full_recon(pid_tog, ["spectre_http_prober"], lambda _m: None, recon_mode="web_js")
         assert "/" in hit_paths and "/swagger.json" not in hit_paths, hit_paths
 
         # 4b) Sovereign native capability execution (0 external subprocesses) + Dual-Baseline soft-200 suppression + fail-closed --proxy
@@ -3194,48 +3194,48 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
         base_u = f"http://127.0.0.1:{pt}"
         sg_loc = ScopeGuard("127.0.0.1\ncorp.local\n*.corp.local", "")
 
-        pid_mc = db_t.create_project("OP197B_MapCIDR", "corp.local", "corp.local\n*.corp.local", scan_profile="enterprise_deep")
+        pid_mc = db_t.create_project("CIDR_Native", "corp.local", "corp.local\n*.corp.local", scan_profile="enterprise_deep")
         db_t.upsert_domain(pid_mc, "a.corp.local", ip="198.51.100.11")
         db_t.upsert_domain(pid_mc, "b.corp.local", ip="198.51.100.22")
-        cli_orchestrator.run_deep_network_and_ad_tools(ra_t, pid_mc, "corp.local", {"mapcidr"}, lambda _m: None)
+        cli_orchestrator.run_deep_network_and_ad_tools(ra_t, pid_mc, "corp.local", {"spectre_cidr_aggregator"}, lambda _m: None)
         assert inv_log.read_text(encoding="utf-8") == "", inv_log.read_text(encoding="utf-8")
-        mc_logs = sorted([t for t in db_t.get_project_bundle(pid_mc)["task_logs"] if t["tool"] == "mapcidr"], key=lambda r: r["id"])
-        assert mc_logs and mc_logs[-1]["command"] == "builtin:mapcidr_aggregate" and "198.51.100.0/24" in mc_logs[-1]["summary"], mc_logs
+        mc_logs = sorted([t for t in db_t.get_project_bundle(pid_mc)["task_logs"] if t["tool"] == "spectre_cidr_aggregator"], key=lambda r: r["id"])
+        assert mc_logs and mc_logs[-1]["command"] == "native:cidr_aggregate" and "198.51.100.0/24" in mc_logs[-1]["summary"], mc_logs
 
-        pid_fz = db_t.create_project("OP197B_Fuzz", f"127.0.0.1:{pt}", "127.0.0.1", scan_profile="enterprise_deep")
+        pid_fz = db_t.create_project("Route_Native", f"127.0.0.1:{pt}", "127.0.0.1", scan_profile="enterprise_deep")
         cli_orchestrator.run_deep_web_and_fuzz_tools(
             ra_t, pid_fz, base_u, "127.0.0.1", "127.0.0.1", True, sg_loc,
-            {"dirsearch", "gobuster", "wfuzz"}, [], lambda _m: None,
+            {"spectre_config_artifact_verifier"}, [], lambda _m: None,
             phase="fuzz_only", representative_urls={base_u}, prof_spec=ed,
         )
         ep_urls = {e["url"] for e in db_t.get_project_bundle(pid_fz)["endpoints"]}
         assert f"{base_u}/swagger.json" in ep_urls and f"{base_u}/metrics" in ep_urls, ep_urls
         assert f"{base_u}/admin" not in ep_urls and f"{base_u}/.env" not in ep_urls, ep_urls
         fz_tools = {t["tool"] for t in db_t.get_project_bundle(pid_fz)["task_logs"]}
-        assert {"dirsearch", "gobuster", "wfuzz"}.issubset(fz_tools), fz_tools
+        assert "spectre_config_artifact_verifier" in fz_tools, fz_tools
 
         db_t.upsert_endpoint(pid_fz, f"{base_u}/search", "GET", params=["q"], category="web_page")
         va_t = VulnAssessmentSuperAgent(db_t)
         va_t.http_engine.scope = sg_loc
-        tags_str = va_t._derive_nuclei_tech_tags([{"tech_stack": "WordPress 6.5, GraphQL", "server": "nginx"}])
+        tags_str = va_t._derive_nvt_tech_tags([{"tech_stack": "WordPress 6.5, GraphQL", "server": "nginx"}])
         assert "wordpress" in tags_str and "graphql" in tags_str and "nginx" in tags_str, tags_str
-        va_t._run_cli_vuln_scanners(pid_fz, db_t.get_project_bundle(pid_fz), lambda _m: None, enable_cli=True, active_tool_ids=["dalfox"])
+        va_t._run_cli_vuln_scanners(pid_fz, db_t.get_project_bundle(pid_fz), lambda _m: None, enable_cli=True, active_tool_ids=["spectre_reflection_ast"])
         assert inv_log.read_text(encoding="utf-8") == "", inv_log.read_text(encoding="utf-8")
-        df_logs = [t for t in db_t.get_project_bundle(pid_fz)["task_logs"] if t["tool"] == "dalfox"]
-        assert df_logs and "builtin:dalfox_native --only-discovery" in df_logs[-1]["command"], df_logs
+        df_logs = [t for t in db_t.get_project_bundle(pid_fz)["task_logs"] if t["tool"] == "spectre_reflection_ast"]
+        assert df_logs and "native:go_reflection_ast" in df_logs[-1]["command"], df_logs
         df_finds = [f for f in db_t.get_project_bundle(pid_fz)["findings"] if f["cwe"] == "CWE-79"]
         assert len(df_finds) == 1, df_finds
 
-        # Fail-closed --proxy check across web discovery, native reflection verifier & offline mapcidr
+        # Fail-closed --proxy check across web discovery, native reflection verifier & offline CIDR aggregator
         hits_before_px = len(hit_paths)
         ra_t.session.proxies.update({"http": "http://127.0.0.1:1", "https": "http://127.0.0.1:1"})
         cli_orchestrator.run_deep_web_and_fuzz_tools(
             ra_t, pid_fz, base_u, "127.0.0.1", "127.0.0.1", True, sg_loc,
-            {"dirsearch", "gobuster", "wfuzz"}, [], lambda _m: None, phase="fuzz_only", prof_spec=ed,
+            {"spectre_config_artifact_verifier"}, [], lambda _m: None, phase="fuzz_only", prof_spec=ed,
         )
-        cli_orchestrator.run_deep_network_and_ad_tools(ra_t, pid_mc, "corp.local", {"mapcidr"}, lambda _m: None)
+        cli_orchestrator.run_deep_network_and_ad_tools(ra_t, pid_mc, "corp.local", {"spectre_cidr_aggregator"}, lambda _m: None)
         va_t.configure_context(proxy_url="http://127.0.0.1:1")
-        va_t._run_cli_vuln_scanners(pid_fz, db_t.get_project_bundle(pid_fz), lambda _m: None, enable_cli=True, active_tool_ids=["dalfox"])
+        va_t._run_cli_vuln_scanners(pid_fz, db_t.get_project_bundle(pid_fz), lambda _m: None, enable_cli=True, active_tool_ids=["spectre_reflection_ast"])
         assert len(hit_paths) == hits_before_px and inv_log.read_text(encoding="utf-8") == "", (len(hit_paths), hits_before_px)
         mc_off = [t for t in db_t.get_project_bundle(pid_mc)["task_logs"] if t["command"] == "offline:cidr_aggregate"]
         assert len(mc_off) == 1, mc_off
@@ -3771,8 +3771,8 @@ def test_op200_1_adversarial_audit_wave1_remediations() -> None:
     ag_px = ReconSuperAgent(db_px)
     ag_px.session.proxies = {"http": "http://127.0.0.1:1", "https": "http://127.0.0.1:1"}
     px_logs: list[str] = []
-    cli_orchestrator.run_deep_subdomain_tools(ag_px, pid_px, "corp.local", ScopeGuard("corp.local", ""), {"subfinder"}, px_logs.append)
-    cli_orchestrator.run_deep_cloud_osint_and_vuln_tools(ag_px, pid_px, "corp.local", "corp.local", {"s3scanner", "holehe"}, px_logs.append)
+    cli_orchestrator.run_deep_subdomain_tools(ag_px, pid_px, "corp.local", ScopeGuard("corp.local", ""), {"spectre_dns_resolver"}, px_logs.append)
+    cli_orchestrator.run_deep_cloud_osint_and_vuln_tools(ag_px, pid_px, "corp.local", "corp.local", {"spectre_cloud_storage", "spectre_contact_osint"}, px_logs.append)
     assert sum("PROXY-FAIL-CLOSED" in m for m in px_logs) == 2, px_logs
 
 
@@ -3952,7 +3952,7 @@ def test_op201_port_agnostic_service_tls_demux_and_web_promotion() -> None:
             db.upsert_domain(pid_s3, "127.0.0.1", ip="127.0.0.1", source="primary_target")
             db.upsert_port(pid_s3, "127.0.0.1", p_https_admin, "tcp", ip="127.0.0.1", service="ssl/custom-web", source="cpp_epoll_v10")
             ag_s3 = ReconSuperAgent(db)
-            ag_s3.run_full_recon(pid_s3, ["http_prober_builtin"], lambda _m: None, recon_mode="web_js")
+            ag_s3.run_full_recon(pid_s3, ["spectre_http_prober"], lambda _m: None, recon_mode="web_js")
             s3_svcs = {str(hs.get("url") or ""): str(hs.get("title") or "") for hs in db.get_project_bundle(pid_s3)["http_services"]}
             assert f"https://127.0.0.1:{p_https_admin}" in s3_svcs and "Enterprise Admin Console" in s3_svcs[f"https://127.0.0.1:{p_https_admin}"], s3_svcs
         finally:
@@ -5628,28 +5628,28 @@ def test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority() -> 
         db_z.upsert_http_service(pid_z, base_u, 200, title="WP Portal", server="nginx", tech_stack=["WordPress 6.5", "PHP"])
         db_z.upsert_endpoint(pid_z, f"{base_u}/api/v1/orders", "GET", params=[], category="api_endpoint")
 
-        # 2a. external_easm: ONLY native ffuf + GET arjun run; dirsearch/gobuster/wfuzz DO NOT duplicate-storm, 0 external subprocesses!
+        # 2a. external_easm: ONLY native spectre_route_cataloger + GET spectre_param_miner run; config_verifier does NOT duplicate-storm, 0 external subprocesses!
         cli_orchestrator.run_deep_web_and_fuzz_tools(
             ra_z, pid_z, base_u, "127.0.0.1", "127.0.0.1", True, sg_z,
-            {"ffuf", "dirsearch", "gobuster", "wfuzz", "arjun"}, [], lambda _m: None,
+            {"spectre_route_cataloger", "spectre_config_artifact_verifier", "spectre_param_miner"}, [], lambda _m: None,
             phase="fuzz_only", representative_urls={base_u}, prof_spec=get_scan_profile("external_easm"),
         )
         assert inv_pf.read_text(encoding="utf-8") == "", inv_pf.read_text(encoding="utf-8")
         easm_logs = db_z.get_project_bundle(pid_z)["task_logs"]
         easm_tools = {t["tool"] for t in easm_logs}
-        assert easm_tools == {"ffuf", "arjun"}, easm_logs
-        ff_cmd_easm = [t["command"] for t in easm_logs if t["tool"] == "ffuf"][-1]
-        arj_cmd_easm = [t["command"] for t in easm_logs if t["tool"] == "arjun"][-1]
-        assert "builtin:ffuf_native" in ff_cmd_easm and ".php" in ff_cmd_easm, ff_cmd_easm
+        assert easm_tools == {"spectre_route_cataloger", "spectre_param_miner"}, easm_logs
+        ff_cmd_easm = [t["command"] for t in easm_logs if t["tool"] == "spectre_route_cataloger"][-1]
+        arj_cmd_easm = [t["command"] for t in easm_logs if t["tool"] == "spectre_param_miner"][-1]
+        assert "native:go_route_cataloger" in ff_cmd_easm and ".php" in ff_cmd_easm, ff_cmd_easm
         assert "GET:" in arj_cmd_easm and "JSON:" not in arj_cmd_easm, arj_cmd_easm
 
         max_easm_id = max((int(t["id"]) for t in easm_logs), default=0)
 
-        # 2b. enterprise_deep: native katana -d 3, ffuf -recursion, dirsearch compact <=60-word micro-list, arjun GET+JSON, 0 gobuster/wfuzz!
+        # 2b. enterprise_deep: native spectre_http2_bfs depth=3, spectre_route_cataloger recurse=true, spectre_config_artifact_verifier compact <=60-word micro-list, spectre_param_miner GET+JSON!
         ed_prof = get_scan_profile("enterprise_deep")
         cli_orchestrator.run_deep_web_and_fuzz_tools(
             ra_z, pid_z, base_u, "127.0.0.1", "127.0.0.1", True, sg_z,
-            {"katana", "ffuf", "dirsearch", "gobuster", "wfuzz", "arjun"}, [], lambda _m: None,
+            {"spectre_http2_bfs", "spectre_route_cataloger", "spectre_config_artifact_verifier", "spectre_param_miner"}, [], lambda _m: None,
             phase="all", representative_urls={base_u}, prof_spec=ed_prof,
         )
         assert inv_pf.read_text(encoding="utf-8") == "", inv_pf.read_text(encoding="utf-8")
@@ -5658,11 +5658,10 @@ def test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority() -> 
             key=lambda r: int(r["id"]),
         )
         ed_by_tool = {t["tool"]: t["command"] for t in ed_logs}
-        assert "katana" in ed_by_tool and " -d 3 " in ed_by_tool["katana"], ed_by_tool
-        assert "ffuf" in ed_by_tool and "-recursion" in ed_by_tool["ffuf"], ed_by_tool
-        assert "gobuster" not in ed_by_tool and "wfuzz" not in ed_by_tool, ed_by_tool
-        assert "dirsearch" in ed_by_tool and int(ed_by_tool["dirsearch"].split("wl=")[1].split()[0]) <= 60, ed_by_tool
-        assert "arjun" in ed_by_tool and f"JSON:{base_u}/api/v1/orders" in ed_by_tool["arjun"], ed_by_tool
+        assert "spectre_http2_bfs" in ed_by_tool and "depth=3" in ed_by_tool["spectre_http2_bfs"], ed_by_tool
+        assert "spectre_route_cataloger" in ed_by_tool and "recurse=true" in ed_by_tool["spectre_route_cataloger"], ed_by_tool
+        assert "spectre_config_artifact_verifier" in ed_by_tool and int(ed_by_tool["spectre_config_artifact_verifier"].split("wl=")[1].split()[0]) <= 60, ed_by_tool
+        assert "spectre_param_miner" in ed_by_tool and f"JSON:{base_u}/api/v1/orders" in ed_by_tool["spectre_param_miner"], ed_by_tool
         ep_params = {
             e["url"]: json.loads(e.get("params_json") or "[]")
             for e in db_z.get_project_bundle(pid_z)["endpoints"]
@@ -5670,22 +5669,22 @@ def test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority() -> 
         assert "tenant_id" in ep_params.get(f"{base_u}/api/v1/orders", []), ep_params
 
         # 3. Smart native NVT prioritization: non-standard management ports (:8443, :8086) + API cluster beat 10 identical :443 clones
-        pid_n = db_z.create_project("OP206_Nuclei", "127.0.0.1", "127.0.0.1\ncorp.local\n*.corp.local", scan_profile="enterprise_deep")
+        pid_n = db_z.create_project("Tiered_NVT", "127.0.0.1", "127.0.0.1\ncorp.local\n*.corp.local", scan_profile="enterprise_deep")
         for idx_c in range(10):
             db_z.upsert_http_service(pid_n, f"https://c{idx_c}.corp.local", 200, title="Same Clone Portal", server="nginx", priority_score=50)
         db_z.upsert_http_service(pid_n, "https://admin.corp.local:8443", 401, title="Harbor Admin", server="nginx", tech_stack=["Harbor"], priority_score=70)
         db_z.upsert_http_service(pid_n, "http://metrics.corp.local:8086", 200, title="Grafana Console", server="grafana", tech_stack=["Grafana"], priority_score=65)
         va_z = VulnAssessmentSuperAgent(db_z)
         va_z._profile_id = "enterprise_deep"
-        va_z._profile_max_nuclei = 4
-        va_z._profile_nuclei_timeout = 15.0
-        va_z._run_cli_vuln_scanners(pid_n, db_z.get_project_bundle(pid_n), lambda _m: None, enable_cli=True, active_tool_ids=["nuclei"])
+        va_z._profile_max_nvt = 4
+        va_z._profile_nvt_timeout = 15.0
+        va_z._run_cli_vuln_scanners(pid_n, db_z.get_project_bundle(pid_n), lambda _m: None, enable_cli=True, active_tool_ids=["spectre_nvt_cluster"])
         assert inv_pf.read_text(encoding="utf-8") == "", inv_pf.read_text(encoding="utf-8")
-        nuc_logs = [t for t in db_z.get_project_bundle(pid_n)["task_logs"] if t["tool"] == "nuclei"]
+        nuc_logs = [t for t in db_z.get_project_bundle(pid_n)["task_logs"] if t["tool"] == "spectre_nvt_cluster"]
         assert nuc_logs, db_z.get_project_bundle(pid_n)["task_logs"]
         nuc_cmd_log = nuc_logs[-1]["command"]
         assert "https://admin.corp.local:8443" in nuc_cmd_log and "http://metrics.corp.local:8086" in nuc_cmd_log, nuc_cmd_log
-        assert " -as" in nuc_cmd_log and "cve" in nuc_cmd_log and "default-login" in nuc_cmd_log and "harbor" in nuc_cmd_log, nuc_cmd_log
+        assert "mode=deep" in nuc_cmd_log and "cve" in nuc_cmd_log and "default-login" in nuc_cmd_log and "harbor" in nuc_cmd_log, nuc_cmd_log
     finally:
         os.environ["PATH"] = orig_path
         srv.shutdown()
@@ -6036,11 +6035,11 @@ def test_op208_pipeline_catchup_soft200_sw_cors_and_chains() -> None:
 
         # 4. Catch-Up JS AST (via PTR VHost IP) + Post-Fuzz Delta Exposure + status_code persistence
         js_vh_u = f"http://{vh_host}:{pt208}/_next/static/chunks/pages/billing.js"
-        ra208._record_discovered_url(pid208, js_vh_u, f"http://{vh_host}:{pt208}", sg208, "katana_deep")
-        ra208._record_discovered_url(pid208, f"{u_local}/metrics", u_local, sg208, "ffuf_ac_200", status_code=200)
+        ra208._record_discovered_url(pid208, js_vh_u, f"http://{vh_host}:{pt208}", sg208, "spectre_http2_bfs")
+        ra208._record_discovered_url(pid208, f"{u_local}/metrics", u_local, sg208, "spectre_route_200", status_code=200)
         ep_by_u = {e["url"]: e for e in db208.get_project_bundle(pid208)["endpoints"]}
         assert int(ep_by_u[f"{u_local}/metrics"]["status_code"]) == 200
-        ra208._run_post_discovery_catchup(pid208, vh_host, sg208, {"js_intelligence_builtin"}, lambda _m: None)
+        ra208._run_post_discovery_catchup(pid208, vh_host, sg208, {"spectre_js_ast_intel"}, lambda _m: None)
         b_after = db208.get_project_bundle(pid208)
         js_urls_done = {j["js_url"] for j in b_after["js_assets"]}
         assert js_vh_u in js_urls_done, js_urls_done
@@ -6337,20 +6336,23 @@ def test_v12_sovereign_zero_wrapper_native_registry_and_zero_external_subproc() 
             db48.upsert_http_service(pid48, base48, 200, title="Sovereign App", server="nginx")
 
             js_list48: list[str] = []
-            dom_hits = runtime_and_network.headless_chrome_dom_and_route_renderer(
+            dom_hits = runtime_and_network.inspect_native_dom_and_lazy_routes(
                 db48, ra48.session, pid48, base48, js_list48, lambda _m: None
             )
             assert dom_hits >= 3 and f"{base48}/assets/app.js" in js_list48 and f"{base48}/assets/lazy-admin.js" in js_list48, (dom_hits, js_list48)
 
-            cli_out = ra48._run_cli(f"builtin:httpx {base48}", lambda _m: None, timeout=10, project_id=pid48)
+            cli_out = ra48._run_cli(f"native:spectre_cpe_fingerprinter {base48}", lambda _m: None, timeout=10, project_id=pid48)
             assert '"status_code": 200' in cli_out, cli_out
 
             cli_orchestrator.run_deep_cloud_osint_and_vuln_tools(
-                ra48, pid48, "127.0.0.1", "127.0.0.1", {"trufflehog", "gitleaks"}, lambda _m: None
+                ra48, pid48, "127.0.0.1", "127.0.0.1", {"spectre_secret_vault"}, lambda _m: None
             )
             va48 = VulnAssessmentSuperAgent(db48)
             va48.http_engine.scope = ScopeGuard("127.0.0.1", "")
-            va48._run_cli_vuln_scanners(pid48, db48.get_project_bundle(pid48), lambda _m: None, enable_cli=True, active_tool_ids=["nuclei", "dalfox"])
+            va48._run_cli_vuln_scanners(
+                pid48, db48.get_project_bundle(pid48), lambda _m: None,
+                enable_cli=True, active_tool_ids=["spectre_nvt_cluster", "spectre_reflection_ast"],
+            )
 
             b48 = db48.get_project_bundle(pid48)
             ep_set48 = {e["url"] for e in b48["endpoints"]}
@@ -6358,7 +6360,7 @@ def test_v12_sovereign_zero_wrapper_native_registry_and_zero_external_subproc() 
             sec_finds = [f for f in b48["findings"] if f["cwe"] == "CWE-798"]
             assert len(sec_finds) == 1 and "github_token" in sec_finds[0]["title"] and synth_ghp not in sec_finds[0]["evidence"], sec_finds
             logged_tools = {t["tool"] for t in b48["task_logs"]}
-            assert {"dom_route_inspector", "httpx", "trufflehog", "gitleaks", "nuclei"}.issubset(logged_tools), logged_tools
+            assert {"spectre_dom_route_lexer", "spectre_cpe_fingerprinter", "spectre_secret_vault", "spectre_nvt_cluster"}.issubset(logged_tools), logged_tools
 
             forbidden_bins = {
                 "nmap", "naabu", "mapcidr", "subfinder", "amass", "dnsx", "dig", "whois",
@@ -6873,7 +6875,7 @@ def test_v12_500_authentic_nvts_30_yaml_zero_circular_kev_and_120_rust_secrets()
         ra51 = ReconSuperAgent(db51, str(ROOT / "config" / "tools_registry.yaml"))
         pid51 = db51.create_project("V12_Sec", "https://corp.local", "corp.local", source_code_path=str(repo51))
         cli_orchestrator.run_deep_cloud_osint_and_vuln_tools(
-            ra51, pid51, "corp.local", "corp.local", {"trufflehog", "gitleaks"}, lambda _m: None
+            ra51, pid51, "corp.local", "corp.local", {"spectre_secret_vault"}, lambda _m: None
         )
         f51 = [f for f in db51.get_project_bundle(pid51)["findings"] if f["cwe"] == "CWE-798"]
         assert len(f51) >= 10 and all(gh_tok not in f["evidence"] and "Pr0d_K9mP2vQ8xR4nL7" not in f["evidence"] for f in f51), f51
@@ -6935,7 +6937,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "14.0.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "14.1.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6993,7 +6995,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 14.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 14.1.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -8703,6 +8705,85 @@ def test_v14_oci_referrers_cosign_zstd_and_spdx_23_sbom_export() -> None:
 
 
 
+def test_v14_1_sovereign_debranding_zero_cosplay_logs_and_retriage_migration() -> None:
+    import yaml
+    from agents.recon_agent import ReconSuperAgent
+    from core.database import DatabaseManager
+
+    root = Path(__file__).resolve().parent.parent
+    reg = yaml.safe_load((root / "config" / "tools_registry.yaml").read_text(encoding="utf-8")) or {}
+    tools = reg.get("tools") or []
+    ids = [str(t.get("id") or "") for t in tools]
+    assert len(ids) == 49 and len(set(ids)) == 49, ids
+    assert all(i.startswith("spectre_") for i in ids), ids
+    baseline_ids = {str(t["id"]) for t in tools if bool(t.get("baseline"))}
+    assert baseline_ids == {
+        "spectre_osint_mesh", "spectre_dns_resolver", "spectre_tls_asn_intel", "spectre_http_prober",
+        "spectre_archive_cdx", "spectre_openapi_schema", "spectre_js_ast_intel",
+    }, baseline_ids
+
+    db = DatabaseManager(":memory:")
+    ra = ReconSuperAgent(db, str(root / "config" / "tools_registry.yaml"))
+    st_rows = ra.get_tools_status()
+    assert len(st_rows) == 49 and all(r["installed"] and r["resolved_path"] != "builtin" for r in st_rows), st_rows[:3]
+
+    pid = db.create_project("DebrandingMigration", "portal.corp.example", "corp.example\n*.corp.example")
+    db.upsert_http_service(pid, "https://portal.corp.example", 200, "Portal", "nginx")
+    db.upsert_port(pid, "portal.corp.example", 443, "tcp", ip="198.51.100.10", service="https")
+    with db._lock, db._get_conn() as conn:
+        conn.execute("UPDATE ports SET source = 'nmap' WHERE project_id = ?", (pid,))
+    for legacy_t, legacy_cmd in (
+        ("whatweb", "builtin:whatweb_native https://portal.corp.example"),
+        ("httpx", "builtin:httpx_native -u https://portal.corp.example"),
+        ("katana", "builtin:katana_native -u https://portal.corp.example -d 2"),
+        ("gospider", "builtin:gospider_native -s https://portal.corp.example -d 2"),
+        ("hakrawler", "builtin:hakrawler_native -u https://portal.corp.example"),
+        ("trufflehog", "builtin:trufflehog_native (2 dirs)"),
+        ("gitleaks", "builtin:gitleaks_native (2 dirs)"),
+        ("nuclei", "builtin:nuclei_nvt_batch -tags exposure | targets=https://portal.corp.example"),
+        ("dalfox", "builtin:dalfox_native --only-discovery (3 urls)"),
+    ):
+        ag_nm = "SPECTRE-SAST" if legacy_t in ("trufflehog", "gitleaks") else ("SPECTRE-Web" if legacy_t in ("nuclei", "dalfox") else "SPECTRE-Recon")
+        db.log_task(pid, ag_nm, legacy_t, "COMPLETED", legacy_cmd, "legacy row")
+    db.upsert_endpoint(pid, "https://portal.corp.example/api/v1/health", "GET", status_code=200, source="ffuf_ac_200")
+    db.upsert_endpoint(pid, "https://portal.corp.example/app/routes", "GET", status_code=200, source="katana_deep")
+    db.upsert_finding(
+        pid, "SPECTRE-SAST", "[CONFIRMED] TruffleHog Verified Secret: github_token",
+        "Cryptographic / Secret Exposure", "Critical", 9.1,
+        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-798",
+        "A07:2021 - Identification and Authentication Failures",
+        "https://portal.corp.example/app.js", "Detector: github_token | Verified: True | Sample: ghp_12***abcd...",
+        "TruffleHog tomonidan kodda maxfiy kalit namunasi aniqlandi.",
+        "Rotate secret immediately.", confidence="Confirmed-PoC (QoD: 99%)",
+    )
+
+    mig = db.retriage_and_clean_project(pid)
+    assert mig["migrated_task_logs"] >= 5 and mig["removed_task_logs"] >= 4, mig
+    bnd = db.get_project_bundle(pid)
+    log_tools = [t["tool"] for t in bnd["task_logs"]]
+    assert sorted(log_tools) == [
+        "spectre_cpe_fingerprinter", "spectre_http2_bfs",
+        "spectre_nvt_cluster", "spectre_reflection_ast", "spectre_secret_vault",
+    ], bnd["task_logs"]
+    assert all(str(t["command"]).startswith("native:") for t in bnd["task_logs"]), bnd["task_logs"]
+    assert all(p["source"] == "spectre_socket" for p in bnd["ports"]), bnd["ports"]
+    ep_sources = {e["url"]: e["source"] for e in bnd["endpoints"]}
+    assert ep_sources["https://portal.corp.example/api/v1/health"] == "spectre_route_200", ep_sources
+    assert ep_sources["https://portal.corp.example/app/routes"] == "spectre_http2_bfs", ep_sources
+    sec_titles = [f["title"] for f in bnd["findings"] if f["cwe"] == "CWE-798"]
+    assert sec_titles == ["[CONFIRMED] Verified Credential Exposure: github_token"], bnd["findings"]
+
+    gate_pf = root / "workspaces" / "skills" / "sovereign_zero_wrapper_gate.py"
+    if gate_pf.is_file():
+        import importlib.util
+        spec_g = importlib.util.spec_from_file_location("sovereign_zero_wrapper_gate", gate_pf)
+        assert spec_g is not None and spec_g.loader is not None
+        mod_g = importlib.util.module_from_spec(spec_g)
+        spec_g.loader.exec_module(mod_g)
+        st_g, errs_g = mod_g.run_gate()
+        assert not errs_g and st_g["builtin_capabilities"] == 49, (st_g, errs_g)
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -8770,4 +8851,5 @@ if __name__ == "__main__":
     test_v14_monorepo_workspace_exports_tsconfig_and_gomod_sast_graph()
     test_v14_authenticated_ldap_directory_posture_and_studio_routing()
     test_v14_oci_referrers_cosign_zstd_and_spdx_23_sbom_export()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_66_OF_66")
+    test_v14_1_sovereign_debranding_zero_cosplay_logs_and_retriage_migration()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_67_OF_67")

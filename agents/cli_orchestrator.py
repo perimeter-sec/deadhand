@@ -67,27 +67,6 @@ def _offline_aggregate_cidrs(ips: list[str]) -> list[str]:
     return [str(n) for n in ipaddress.collapse_addresses(nets)]
 
 
-def _select_readonly_nse_scripts(open_ports: set[int]) -> str:
-    scripts: list[str] = ["banner"]
-    if open_ports & {80, 443, 3000, 5000, 8000, 8008, 8080, 8443, 8888, 9000, 9443, 10000}:
-        scripts.extend(["http-title", "http-headers", "http-methods"])
-    if open_ports & {443, 465, 636, 993, 995, 8443, 9443}:
-        scripts.append("ssl-cert")
-    if 21 in open_ports:
-        scripts.append("ftp-anon")
-    if 22 in open_ports:
-        scripts.extend(["ssh2-enum-algos", "ssh-hostkey"])
-    if open_ports & {139, 445}:
-        scripts.extend(["smb-os-discovery", "smb-protocols", "smb2-security-mode"])
-    if 53 in open_ports:
-        scripts.append("dns-nsid")
-    if 6379 in open_ports:
-        scripts.append("redis-info")
-    if 27017 in open_ports:
-        scripts.append("mongodb-info")
-    return ",".join(dict.fromkeys(scripts))
-
-
 # --- /TLS DEEP CERTIFICATE & EXPIRY AUDITOR ---
 def audit_ssl_certificates_deep(db, project_id: int, log_fn, session: Any = None):
     from core.native_bridge import fast_go_audit_tls_posture
@@ -1129,12 +1108,14 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
     if proxy_u:
         log_fn("  [OPSEC-Proxy] Raw DNS/AXFR resolvers skipped under --proxy.")
         total_s1 = len(agent.db.get_project_bundle(project_id).get("domains", []))
-        agent.db.log_task(project_id, "SPECTRE-Recon", "stage1_subdomain_suite", "COMPLETED", f"builtin:stage1_suite {apex_domain}", f"Total in-scope subdomains after Stage 1: {total_s1}")
+        agent.db.log_task(project_id, "SPECTRE-Recon", "stage1_subdomain_suite", "COMPLETED", f"native:stage1_subdomain_suite {apex_domain}", f"Total in-scope subdomains after Stage 1: {total_s1}")
         return
 
     dns_caps = {
-        "subfinder", "sublist3r", "amass", "assetfinder", "cero", "findomain", "chaos",
-        "fierce", "dnsgen", "gotator", "puredns", "shuffledns", "dnsx", "dig", "whois",
+        "spectre_passive_pivot_graph", "spectre_ct_san_correlator", "spectre_spf_mx_correlator",
+        "spectre_asn_org_mapper", "spectre_dns_resolver", "spectre_dns_wildcard_shield",
+        "spectre_dns_permutation", "spectre_dns_axfr_verifier", "spectre_cname_takeover",
+        "spectre_ptr_reverse_sweep", "spectre_dnssec_caa_posture",
     }
     enabled_dns = sorted(dns_caps & set(active_ids or ()))
     if enabled_dns and get_go_indexer_bin() is not None and not apex_domain.endswith((".local", ".test", ".invalid")):
@@ -1145,7 +1126,7 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
             if d.get("domain") and not str(d.get("domain") or "").startswith(("www.ns", "ns1.", "ns2."))
         ][:40]
         cand_subs: set[str] = set(seed_doms)
-        if any(k in active_ids for k in ("dnsgen", "gotator", "puredns", "shuffledns")):
+        if "spectre_dns_permutation" in active_ids:
             perm_tokens = ("api", "dev", "stage", "staging", "admin", "portal", "auth", "sso", "v2", "internal")
             for sd in seed_doms[:20]:
                 lbl0 = sd.split(".")[0]
@@ -1164,8 +1145,8 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
                 "max_wordlist_items": 180,
                 "proxy_url": "",
                 "timeout_ms": 2500,
-                "enable_tls_inspect": ("cero" in active_ids),
-                "enable_axfr": ("dig" in active_ids),
+                "enable_tls_inspect": ("spectre_ct_san_correlator" in active_ids),
+                "enable_axfr": ("spectre_dns_axfr_verifier" in active_ids),
             },
             timeout_s=24.0,
         )
@@ -1199,12 +1180,17 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
                     f"DNS server ({ns_h}) AXFR so'roviga domen zonasini ochiq qaytardi.",
                     "DNS serverda allow-transfer (AXFR) ruxsatini faqat ishonchli ikkilamchi NS IP manzillar bilan cheklang.",
                 )
-        for cap_k in ("subfinder", "dnsx", "dig"):
-            if cap_k in active_ids:
-                agent.db.log_task(project_id, "SPECTRE-Recon", cap_k, "COMPLETED", f"builtin:{cap_k} {apex_domain}", f"Native Go DNS/TLS/AXFR verified {added_cnt} hosts")
+        agent.db.log_task(
+            project_id,
+            "SPECTRE-Recon",
+            "spectre_dns_resolver",
+            "COMPLETED",
+            f"native:go_recon_dns {apex_domain} (cands={len(cand_subs)})",
+            f"Native Go wire DNS/SAN/AXFR verified {added_cnt} in-scope hosts",
+        )
 
     total_s1 = len(agent.db.get_project_bundle(project_id).get("domains", []))
-    agent.db.log_task(project_id, "SPECTRE-Recon", "stage1_subdomain_suite", "COMPLETED", f"builtin:stage1_suite {apex_domain}", f"Total in-scope subdomains after Stage 1: {total_s1}")
+    agent.db.log_task(project_id, "SPECTRE-Recon", "stage1_subdomain_suite", "COMPLETED", f"native:stage1_subdomain_suite {apex_domain}", f"Total in-scope subdomains after Stage 1: {total_s1}")
 
 
 def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, active_ids: set, log_fn, target_host_only: str = ""):
@@ -1257,13 +1243,13 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
         agent, project_id, proj_target_raw, active_scope, log_fn, cidr_ips=cidr_hosts, target_host=target_host_only,
     )
     if _get_session_proxy_url(agent):
-        log_fn("  [OPSEC-Proxy] Raw socket CLI scanners (naabu/nmap/netexec/kerbrute) skipped under --proxy.")
-        if "mapcidr" in active_ids:
+        log_fn("  [OPSEC-Proxy] Direct TCP/UDP socket sweeps skipped under --proxy.")
+        if "spectre_cidr_aggregator" in active_ids:
             px_ips = sorted({str(d.get("ip") or "").strip() for d in domains if d.get("ip")})
             off_cidrs = _offline_aggregate_cidrs(px_ips)
             if off_cidrs:
                 agent.db.log_task(
-                    project_id, "SPECTRE-Intel", "mapcidr", "COMPLETED",
+                    project_id, "SPECTRE-Intel", "spectre_cidr_aggregator", "COMPLETED",
                     "offline:cidr_aggregate", f"Offline Aggregated Subnets ({len(off_cidrs)}): {', '.join(off_cidrs[:10])}",
                 )
         return
@@ -1280,48 +1266,48 @@ def run_deep_network_and_ad_tools(agent, project_id: int, primary_host: str, act
 
     ports_now = agent.db.get_project_bundle(project_id).get("ports", [])
     live_ports = [pr for pr in ports_now if str(pr.get("source") or "").lower() != "shodan_internetdb"]
-    if port_ip_cap > 0 and "naabu" in active_ids and non_cdn_ips:
+    if port_ip_cap > 0 and "spectre_epoll_portscan" in active_ids and non_cdn_ips:
         nb_targets = non_cdn_ips[:port_ip_cap]
         agent.db.log_task(
-            project_id, "SPECTRE-Recon", "naabu", "COMPLETED",
-            f"builtin:naabu_epoll ({len(nb_targets)} IPs)",
+            project_id, "SPECTRE-Recon", "spectre_epoll_portscan", "COMPLETED",
+            f"native:cpp_epoll_tcp ({len(nb_targets)} IPs)",
             f"Native C++17 epoll verified {len(live_ports)} open ports across {len(nb_targets)} IPs",
         )
-    if port_ip_cap > 0 and "nmap" in active_ids and non_cdn_ips:
-        nmap_ips = non_cdn_ips[:min(port_ip_cap, origin_ip_cap)]
+    if port_ip_cap > 0 and "spectre_proto_demux" in active_ids and non_cdn_ips:
+        demux_ips = non_cdn_ips[:min(port_ip_cap, origin_ip_cap)]
         ver_cnt = sum(1 for pr in live_ports if str(pr.get("version") or "").strip())
         agent.db.log_task(
-            project_id, "SPECTRE-Recon", "nmap", "COMPLETED",
-            f"builtin:nmap_socket_demux ({len(nmap_ips)} IPs)",
-            f"Native Go 2-phase TLS/socket demux fingerprinted {ver_cnt} open ports across {len(nmap_ips)} IPs",
+            project_id, "SPECTRE-Recon", "spectre_proto_demux", "COMPLETED",
+            f"native:go_service_demux ({len(demux_ips)} IPs)",
+            f"Native Go 2-phase TLS/socket demux fingerprinted {ver_cnt} open ports across {len(demux_ips)} IPs",
         )
-    if "netexec" in active_ids:
+    if "spectre_smb_ssh_wire" in active_ids:
         smb_ssh = [pr for pr in live_ports if int(pr.get("port") or 0) in (22, 445)]
         if smb_ssh:
             agent.db.log_task(
-                project_id, "SPECTRE-Recon", "netexec", "COMPLETED",
-                f"builtin:netexec_smb_ssh ({len(smb_ssh)} endpoints)",
+                project_id, "SPECTRE-Recon", "spectre_smb_ssh_wire", "COMPLETED",
+                f"native:go_smb_ssh_wire ({len(smb_ssh)} endpoints)",
                 f"Native Go SMB/NTLMSSP/SSH wire verifier audited {len(smb_ssh)} service endpoints",
             )
 
-    # 3.3 Native In-Memory CIDR Subnet Aggregator
-    if "mapcidr" in active_ids:
+    # 3.5 Native In-Memory CIDR Subnet Aggregator
+    if "spectre_cidr_aggregator" in active_ids:
         all_ips = sorted({str(d.get("ip") or "").strip() for d in domains if d.get("ip")})
         if all_ips:
             cidrs = _offline_aggregate_cidrs(all_ips)
             if cidrs:
                 log_fn(f"  [SPECTRE Native CIDR Aggregator] {len(cidrs)} ta subnet agregatsiya qilindi: {', '.join(cidrs[:6])}")
                 agent.db.log_task(
-                    project_id, "SPECTRE-Intel", "mapcidr", "COMPLETED",
-                    "builtin:mapcidr_aggregate", f"Aggregated Subnets ({len(cidrs)}): {', '.join(cidrs[:10])}",
+                    project_id, "SPECTRE-Intel", "spectre_cidr_aggregator", "COMPLETED",
+                    "native:cidr_aggregate", f"Aggregated Subnets ({len(cidrs)}): {', '.join(cidrs[:10])}",
                 )
 
-    if "kerbrute" in active_ids:
+    if "spectre_kerberos_kdc_wire" in active_ids:
         krb_ports = [pr for pr in live_ports if int(pr.get("port") or 0) == 88]
         if krb_ports:
             agent.db.log_task(
-                project_id, "SPECTRE-Recon", "kerbrute", "COMPLETED",
-                f"builtin:kerbrute_kdc ({len(krb_ports)} KDCs)",
+                project_id, "SPECTRE-Recon", "spectre_kerberos_kdc_wire", "COMPLETED",
+                f"native:go_kerberos_kdc ({len(krb_ports)} KDCs)",
                 f"Native Go Kerberos AS-REQ pre-auth wire verifier audited {len(krb_ports)} KDC port(s)",
             )
 
@@ -1684,7 +1670,7 @@ def run_deep_web_and_fuzz_tools(
 
     if phase in ("all", "crawl_only"):
         if is_high_val and (not is_unresolvable_vhost or vh_ip_w) and get_go_indexer_bin() is not None:
-            if any(k in active_ids for k in ("whatweb", "httpx", "wafw00f", "httprobe")):
+            if "spectre_cpe_fingerprinter" in active_ids or "spectre_cdn_waf_classifier" in active_ids:
                 pu_c = urllib.parse.urlparse(url)
                 sch_c = (pu_c.scheme or "https").lower()
                 hn_c = (pu_c.hostname or dom).lower()
@@ -1713,17 +1699,17 @@ def run_deep_web_and_fuzz_tools(
                 ))
                 if fp_techs:
                     agent.db.merge_http_tech_stack(project_id, url, fp_techs)
-                if "whatweb" in active_ids:
-                    agent.db.log_task(project_id, "SPECTRE-Recon", "whatweb", "COMPLETED", f"builtin:whatweb_native {url}", (", ".join(fp_techs) or "Fingerprinted")[:300])
-                if "httpx" in active_ids:
-                    agent.db.log_task(project_id, "SPECTRE-Recon", "httpx", "COMPLETED", f"builtin:httpx_native -u {url}", f"Fingerprinted {len(fp_techs)} tech signals")
-                if "wafw00f" in active_ids and (dom == primary_host or (is_ent_deep and is_rep_cluster)):
-                    waf_nm = str(svc_fp.get("waf") or "").strip()
-                    agent.db.log_task(project_id, "SPECTRE-Recon", "wafw00f", "COMPLETED", f"builtin:wafw00f_native {url}", f"Detected WAF: {waf_nm}" if waf_nm else "No WAF detected")
-                if "httprobe" in active_ids and dom == primary_host and not proxy_u and not is_loopback_w:
-                    agent.db.log_task(project_id, "SPECTRE-Recon", "httprobe", "COMPLETED", f"builtin:httprobe_native {dom}", f"Verified live origin {url}")
+                waf_nm = str(svc_fp.get("waf") or "").strip()
+                waf_note = f" | WAF={waf_nm}" if waf_nm else ""
+                if "spectre_cpe_fingerprinter" in active_ids:
+                    fp_sum = (
+                        f"Consolidated {len(fp_techs)} tech/CPE signals ({', '.join(fp_techs[:6])}){waf_note}"
+                        if fp_techs
+                        else f"Fingerprinted HTTP origin{waf_note}"
+                    )[:300]
+                    agent.db.log_task(project_id, "SPECTRE-Recon", "spectre_cpe_fingerprinter", "COMPLETED", f"native:go_http_cpe_probe {url}", fp_sum)
 
-            if any(k in active_ids for k in ("katana", "gospider", "hakrawler", "subjs")):
+            if "spectre_http2_bfs" in active_ids:
                 kt_d = 3 if is_deep_prof else 2
                 kt_cap = 500 if is_ent_deep else (320 if is_deep_prof else 180)
                 js_cap = 80 if is_deep_prof else 40
@@ -1750,7 +1736,7 @@ def run_deep_web_and_fuzz_tools(
                 for ep_it in (rep_cr.get("endpoints") or [])[:kt_cap]:
                     if isinstance(ep_it, dict) and ep_it.get("url"):
                         u_rec = agent._record_discovered_url(
-                            project_id, str(ep_it["url"]), url, scope, "katana_deep",
+                            project_id, str(ep_it["url"]), url, scope, "spectre_http2_bfs",
                             method=str(ep_it.get("method") or "GET"),
                             extra_params=list(ep_it.get("params") or []),
                             status_code=int(ep_it.get("status_code") or 0),
@@ -1758,26 +1744,24 @@ def run_deep_web_and_fuzz_tools(
                         if u_rec:
                             kt_cnt += 1
                 for j_raw in (rep_cr.get("js_urls") or [])[:js_cap]:
-                    u_js = agent._record_discovered_url(project_id, str(j_raw), url, scope, "katana_deep")
+                    u_js = agent._record_discovered_url(project_id, str(j_raw), url, scope, "spectre_http2_bfs")
                     if u_js and u_js.split("?", 1)[0].lower().endswith((".js", ".mjs")):
                         kt_cnt += 1
                         with js_lock:
                             if len(js_list) < js_cap and u_js not in js_list:
                                 js_list.append(u_js)
-                if "katana" in active_ids:
-                    agent.db.log_task(project_id, "SPECTRE-Recon", "katana", "COMPLETED", f"builtin:katana_native -u {url} -d {kt_d} -jc -fx", f"Discovered {kt_cnt} URLs/JS assets")
-                if "gospider" in active_ids and (dom == primary_host or (is_ent_deep and is_rep_cluster)):
-                    gs_d = 3 if is_ent_deep else 2
-                    agent.db.log_task(project_id, "SPECTRE-Recon", "gospider", "COMPLETED", f"builtin:gospider_native -s {url} -d {gs_d}", f"Discovered {kt_cnt} links/JS assets")
-                if "hakrawler" in active_ids and not proxy_u:
-                    agent.db.log_task(project_id, "SPECTRE-Recon", "hakrawler", "COMPLETED", f"builtin:hakrawler_native -u {url}", f"Extracted {kt_cnt} links")
-                if "subjs" in active_ids and not proxy_u:
-                    agent.db.log_task(project_id, "SPECTRE-Recon", "subjs", "COMPLETED", f"builtin:subjs_native {url}", f"Collected {len(js_list)} JS bundles")
-        if run_arch and not is_loopback_w:
+                agent.db.log_task(
+                    project_id, "SPECTRE-Recon", "spectre_http2_bfs", "COMPLETED",
+                    f"native:go_http2_bfs {url} depth={kt_d}",
+                    f"Discovered {kt_cnt} URLs and {len(js_list)} JS bundles",
+                )
+        if run_arch and not is_loopback_w and "spectre_archive_cdx" in active_ids:
             arch_dom = ScopeGuard.extract_apex_domain(dom) or dom
-            for hist_id in ("gau", "waybackurls", "waymore"):
-                if hist_id in active_ids and not (hist_id == "waybackurls" and proxy_u):
-                    agent.db.log_task(project_id, "SPECTRE-Recon", hist_id, "COMPLETED", f"builtin:{hist_id}_native {arch_dom}", f"Native archive correlation completed for {arch_dom}")
+            agent.db.log_task(
+                project_id, "SPECTRE-Recon", "spectre_archive_cdx", "COMPLETED",
+                f"native:go_archive_cdx {arch_dom}",
+                f"Native CDX archive correlation completed for {arch_dom}",
+            )
         if phase == "crawl_only":
             return
 
@@ -1797,7 +1781,7 @@ def run_deep_web_and_fuzz_tools(
         or (dom == primary_host)
         or any(k in dom.split(".")[0].lower() for k in ("api", "admin", "my", "id", "auth", "sso", "portal"))
     )
-    ff_ready = ("ffuf" in active_ids) and os.path.exists(active_wl_file)
+    rc_ready = ("spectre_route_cataloger" in active_ids) and os.path.exists(active_wl_file)
     tech_exts = _derive_url_tech_extensions(agent, project_id, url, dom, is_ent_deep)
     soft_meta = ((getattr(agent, "_soft200_meta", None) or {}).get(url.rstrip("/")) or {})
     base_words_cal = int(soft_meta.get("words") or 0)
@@ -1852,39 +1836,35 @@ def run_deep_web_and_fuzz_tools(
                     hits_n += 1
         return hits_n
 
-    def _discover_ffuf_paths():
-        if not ff_ready or not is_fuzz_target:
+    def _discover_calibrated_routes():
+        if not rc_ready or not is_fuzz_target:
             return
-        ff_hits = _verify_route_wordlist_batch(active_wl_file, (72 if is_ent_deep else 48), tech_exts, is_ent_deep, "ffuf_ac")
-        ext_note = f" -e {tech_exts}" if tech_exts else ""
-        rec_note = " -recursion" if is_ent_deep else ""
-        agent.db.log_task(project_id, "SPECTRE-Recon", "ffuf", "COMPLETED", f"builtin:ffuf_native -u {url.rstrip('/')}/FUZZ{ext_note}{rec_note}", f"Discovered {ff_hits} calibrated paths")
+        rc_hits = _verify_route_wordlist_batch(active_wl_file, (72 if is_ent_deep else 48), tech_exts, is_ent_deep, "spectre_route")
+        ext_note = f" ext={tech_exts}" if tech_exts else ""
+        rec_note = " recurse=true" if is_ent_deep else ""
+        agent.db.log_task(
+            project_id, "SPECTRE-Recon", "spectre_route_cataloger", "COMPLETED",
+            f"native:go_route_cataloger {url.rstrip('/')}{ext_note}{rec_note}",
+            f"Discovered {rc_hits} calibrated routes",
+        )
 
-    def _discover_dirsearch_paths():
-        if "dirsearch" not in active_ids or not is_fuzz_target or (ff_ready and not is_ent_deep):
+    def _discover_config_artifacts():
+        if "spectre_config_artifact_verifier" not in active_ids or not is_fuzz_target or (rc_ready and not is_ent_deep):
             return
-        ds_wl = _build_compact_config_wordlist(tmp_web, url_sig_w) if ff_ready else active_wl_file
-        wl_len = len(Path(ds_wl).read_text(encoding="utf-8", errors="ignore").splitlines()) if os.path.isfile(ds_wl) else 0
-        ds_hits = _verify_route_wordlist_batch(ds_wl, 60, "", False, "dirsearch")
-        agent.db.log_task(project_id, "SPECTRE-Recon", "dirsearch", "COMPLETED", f"builtin:dirsearch_native -u {url} wl={wl_len}", f"Discovered {ds_hits} calibrated paths")
+        cfg_wl = _build_compact_config_wordlist(tmp_web, url_sig_w) if rc_ready else active_wl_file
+        wl_len = len(Path(cfg_wl).read_text(encoding="utf-8", errors="ignore").splitlines()) if os.path.isfile(cfg_wl) else 0
+        cfg_hits = _verify_route_wordlist_batch(cfg_wl, 60, "", False, "spectre_config")
+        agent.db.log_task(
+            project_id, "SPECTRE-Recon", "spectre_config_artifact_verifier", "COMPLETED",
+            f"native:go_config_verifier {url} wl={wl_len}",
+            f"Verified {cfg_hits} diagnostic/config artifact paths",
+        )
 
-    def _discover_gobuster_paths():
-        if is_unresolvable_vhost or ff_ready or "gobuster" not in active_ids or not is_fuzz_target:
-            return
-        gb_hits = _verify_route_wordlist_batch(active_wl_file, 44, "", False, "gobuster")
-        agent.db.log_task(project_id, "SPECTRE-Recon", "gobuster", "COMPLETED", f"builtin:gobuster_native -u {url}", f"Discovered {gb_hits} calibrated paths")
-
-    def _discover_wfuzz_paths():
-        if is_unresolvable_vhost or ff_ready or "wfuzz" not in active_ids or not is_fuzz_target:
-            return
-        wf_hits = _verify_route_wordlist_batch(active_wl_file, 44, "", False, "wfuzz")
-        agent.db.log_task(project_id, "SPECTRE-Recon", "wfuzz", "COMPLETED", f"builtin:wfuzz_native {url}/FUZZ", f"Discovered {wf_hits} calibrated paths")
-
-    def _discover_arjun_params():
+    def _discover_reactive_params():
         if is_unresolvable_vhost or (proxy_u and proxy_u.lower().startswith("socks")):
             return
-        arj_cap = int(prof_d.get("arjun_max_endpoints", 3))
-        if "arjun" not in active_ids or arj_cap <= 0 or not is_fuzz_target:
+        prm_cap = int(prof_d.get("param_miner_max_endpoints", 3))
+        if "spectre_param_miner" not in active_ids or prm_cap <= 0 or not is_fuzz_target:
             return
         cands_arj = [url]
         ep_rows_arj = [
@@ -1901,7 +1881,7 @@ def run_deep_web_and_fuzz_tools(
                 cur_p_len = 0
             if eu and cur_p_len <= (6 if is_deep_prof else 0) and eu not in cands_arj:
                 cands_arj.append(eu)
-            if len(cands_arj) >= arj_cap:
+            if len(cands_arj) >= prm_cap:
                 break
         param_seeds = [
             "debug", "id", "user_id", "tenant_id", "org_id", "account_id", "role", "admin",
@@ -1922,11 +1902,11 @@ def run_deep_web_and_fuzz_tools(
                     param_seeds.insert(0, cp_clean)
         json_runs = 0
         ran_specs: list[str] = []
-        for a_target in cands_arj[:arj_cap]:
+        for a_target in cands_arj[:prm_cap]:
             base_a = a_target.split("?", 1)[0]
             is_api_ep = any(tok in base_a.lower() for tok in ("/api/", "/v1/", "/v2/", "/v3/", "/graphql", "/rest/"))
             modes_arj: list[str] = ["GET"]
-            if is_deep_prof and is_api_ep and json_runs < min(4, arj_cap):
+            if is_deep_prof and is_api_ep and json_runs < min(4, prm_cap):
                 modes_arj.append("JSON")
                 json_runs += 1
             for m_arj in modes_arj:
@@ -1950,13 +1930,17 @@ def run_deep_web_and_fuzz_tools(
                     )
                     found_p = [str(x) for x in (rep_prm.get("accepted_params") or []) if x]
                 if found_p:
-                    agent._record_discovered_url(project_id, base_a, url, scope, f"arjun_{m_arj.lower()}", extra_params=found_p)
-        agent.db.log_task(project_id, "SPECTRE-Recon", "arjun", "COMPLETED", f"builtin:arjun_native {' '.join(ran_specs[:6])}", f"Probed {len(cands_arj[:arj_cap])} endpoints (JSON runs={json_runs})")
+                    agent._record_discovered_url(project_id, base_a, url, scope, f"spectre_param_{m_arj.lower()}", extra_params=found_p)
+        agent.db.log_task(
+            project_id, "SPECTRE-Recon", "spectre_param_miner", "COMPLETED",
+            f"native:go_param_bisect {' '.join(ran_specs[:6])}",
+            f"Probed {len(cands_arj[:prm_cap])} endpoints (JSON runs={json_runs})",
+        )
 
-    ex_fz = concurrent.futures.ThreadPoolExecutor(max_workers=(3 if ff_ready else 2))
+    ex_fz = concurrent.futures.ThreadPoolExecutor(max_workers=(3 if rc_ready else 2))
     futs_fz = [
         ex_fz.submit(fn)
-        for fn in (_discover_ffuf_paths, _discover_dirsearch_paths, _discover_gobuster_paths, _discover_wfuzz_paths, _discover_arjun_params)
+        for fn in (_discover_calibrated_routes, _discover_config_artifacts, _discover_reactive_params)
     ]
     concurrent.futures.wait(futs_fz, timeout=(56 if is_ent_deep else (44 if is_deep_prof else 36)))
     ex_fz.shutdown(wait=False, cancel_futures=True)
@@ -2022,7 +2006,7 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
     from core.scope_guard import ScopeGuard
 
     is_priv_apex = bool(ScopeGuard.classify_target(apex_domain).get("is_private"))
-    if proxy_ok and "s3scanner" in active_ids and not (proxy_u and proxy_u.lower().startswith("socks")):
+    if proxy_ok and "spectre_cloud_storage" in active_ids and not (proxy_u and proxy_u.lower().startswith("socks")):
         s3_cands = _collect_dynamic_s3_bucket_candidates(bundle, apex_domain)
         if s3_cands and not is_priv_apex and get_go_indexer_bin() is not None:
             b_specs = [
@@ -2062,12 +2046,12 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                     )
         if s3_cands:
             agent.db.log_task(
-                project_id, "SPECTRE-Recon", "s3scanner", "COMPLETED",
-                f"builtin:s3scanner_native ({len(s3_cands)} buckets)",
+                project_id, "SPECTRE-Recon", "spectre_cloud_storage", "COMPLETED",
+                f"native:go_cloud_storage_acl ({len(s3_cands)} buckets)",
                 f"Verified {len(s3_cands)} dynamic cloud storage bucket ACL candidates natively",
             )
 
-    # 10.1 & 10.2 TruffleHog & Gitleaks on Workspace / Source Code, Unpacked SourceMaps & Downloaded JS Cache
+    # 7.1 Native C++17/Rust 157-Format Checksum & Entropy Secret Verifier on Workspace / SourceMaps / JS Cache
     from core.http_engine import get_project_js_cache_dir
     from core.native_bridge import is_vendor_js_or_map_py
     proj = agent.db.get_project(project_id) or {}
@@ -2133,10 +2117,9 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
             return f"{v[:3]}***"
         return "***"
 
-    want_th = "trufflehog" in active_ids
-    want_gl = "gitleaks" in active_ids
+    want_sv = "spectre_secret_vault" in active_ids
     scanned_files_cnt = 0
-    if (want_th or want_gl) and scan_dirs:
+    if want_sv and scan_dirs:
         for scan_dir in scan_dirs:
             if getattr(agent, "_is_aborted", lambda _: False)(project_id):
                 break
@@ -2160,23 +2143,22 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                         continue
                 f_asset = _resolve_secret_asset_path(raw_file, scan_dir)
 
-                if want_gl:
-                    for m_az in aiza_key_re.finditer(raw_doc):
-                        ak = m_az.group(1)
-                        if ak[:48] in seen_secret_vals or not fast_is_authentic_secret(ak):
-                            continue
-                        seen_secret_vals.add(ak[:48])
-                        agent.db.upsert_finding(
-                            project_id, "SPECTRE-Web",
-                            f"Client-Side Google Browser API Key Restriction Advisory ({ak[:12]}...)",
-                            "Cloud / API Key Restriction Posture", "Low", 3.7,
-                            "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
-                            "CWE-284", "A05:2021 - Security Misconfiguration", f_asset,
-                            f"Client-Side Google Browser API Key: {ak[:20]}...{ak[-4:]} (Rule: gcp-api-key)",
-                            "Frontend/JS kodida Google Browser API kaliti ochiq joylashtirilgan; HTTP Referrer va xizmat cheklovlarini tekshirish talab etiladi.",
-                            "Google Cloud Console -> Credentials bo'limida HTTP Referrer va API xizmat cheklovlarini o'rnating.",
-                            confidence="Header-Config (QoD: 80%)",
-                        )
+                for m_az in aiza_key_re.finditer(raw_doc):
+                    ak = m_az.group(1)
+                    if ak[:48] in seen_secret_vals or not fast_is_authentic_secret(ak):
+                        continue
+                    seen_secret_vals.add(ak[:48])
+                    agent.db.upsert_finding(
+                        project_id, "SPECTRE-Web",
+                        f"Client-Side Google Browser API Key Restriction Advisory ({ak[:12]}...)",
+                        "Cloud / API Key Restriction Posture", "Low", 3.7,
+                        "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
+                        "CWE-284", "A05:2021 - Security Misconfiguration", f_asset,
+                        f"Client-Side Google Browser API Key: {ak[:20]}...{ak[-4:]} (Rule: gcp-api-key)",
+                        "Frontend/JS kodida Google Browser API kaliti ochiq joylashtirilgan; HTTP Referrer va xizmat cheklovlarini tekshirish talab etiladi.",
+                        "Google Cloud Console -> Credentials bo'limida HTTP Referrer va API xizmat cheklovlarini o'rnating.",
+                        confidence="Header-Config (QoD: 80%)",
+                    )
 
                 matched_sec_lines: set[int] = set()
                 rs_sec_rep = fast_rust_scan_secrets_verified(raw_doc, f_asset)
@@ -2196,17 +2178,15 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                     seen_secret_vals.add(t_fp)
                     seen_secret_vals.add(red_s[:48])
                     sample_s = f"{red_s} (L{r_line})" if r_line > 0 else red_s
-                    if bool(r_hit.get("checksum_verified")) and want_th:
+                    if bool(r_hit.get("checksum_verified")):
                         th_grouped.setdefault((r_id, True), []).append((f_asset, sample_s))
-                    elif want_gl:
+                    else:
                         gl_grouped.setdefault(r_id, []).append((f_asset, sample_s))
-                    elif want_th:
-                        th_grouped.setdefault((r_id, True), []).append((f_asset, sample_s))
 
                 if fast_secret_prefilter_mask(raw_b) == 0 and not matched_sec_lines:
                     continue
 
-                if want_gl and not is_js_cache_scan and not raw_file.endswith((".js", ".mjs", ".cjs", ".map", ".cache", ".html")):
+                if not is_js_cache_scan and not raw_file.endswith((".js", ".mjs", ".cjs", ".map", ".cache", ".html")):
                     for kv_m in kv_sec_re.finditer(raw_doc):
                         kv_ln = raw_doc.count("\n", 0, kv_m.start()) + 1
                         if kv_ln in matched_sec_lines:
@@ -2219,15 +2199,16 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                         seen_secret_vals.add(sv_k[:48])
                         gl_grouped.setdefault("generic-api-key", []).append((f_asset, f"{k_nm}={_redact_secret_preview(sv_k)}"))
 
-        if want_th:
-            agent.db.log_task(project_id, "SPECTRE-SAST", "trufflehog", "COMPLETED", f"builtin:trufflehog_native ({len(scan_dirs)} dirs)", f"Native C++17/Rust token checksum engine audited {scanned_files_cnt} files")
-        if want_gl:
-            agent.db.log_task(project_id, "SPECTRE-SAST", "gitleaks", "COMPLETED", f"builtin:gitleaks_native ({len(scan_dirs)} dirs)", f"Native C++17/Rust secret entropy auditor inspected {scanned_files_cnt} files")
+        agent.db.log_task(
+            project_id, "SPECTRE-SAST", "spectre_secret_vault", "COMPLETED",
+            f"native:rust_secret_vault ({len(scan_dirs)} dirs)",
+            f"Native C++17/Rust 157-format secret verifier audited {scanned_files_cnt} files",
+        )
 
     for (det, is_verified_th), th_items in th_grouped.items():
         th_asset0, th_sample0 = th_items[0]
         cnt_lbl = f" ({len(th_items)} Matches)" if len(th_items) > 1 else ""
-        th_title = f"[CONFIRMED] TruffleHog Verified Secret: {det}{cnt_lbl}" if is_verified_th else f"TruffleHog Candidate Secret Pattern: {det}{cnt_lbl}"
+        th_title = f"[CONFIRMED] Verified Credential Exposure: {det}{cnt_lbl}" if is_verified_th else f"Candidate Secret Pattern: {det}{cnt_lbl}"
         th_sev = "Critical" if is_verified_th else "Medium"
         th_cvss = 9.1 if is_verified_th else 5.8
         th_conf = "Confirmed-PoC (QoD: 99%)" if is_verified_th else "Manual-Review (QoD: 65%)"
@@ -2238,23 +2219,24 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
             project_id, "SPECTRE-SAST", th_title,
             "Cryptographic / Secret Exposure", th_sev, th_cvss, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
             "CWE-798", "A07:2021 - Identification and Authentication Failures", th_asset0, th_ev,
-            "TruffleHog tomonidan kodda maxfiy kalit namunasi aniqlandi.",
+            "SPECTRE Rust/C++17 CRC32 va struktura verifikatori tomonidan kodda tasdiqlangan maxfiy kalit aniqlandi.",
             "Kalitni darhol revoke qiling va Secret Manager ga o'tkazing.", confidence=th_conf,
         )
 
     for rule_id, gl_items in gl_grouped.items():
         gl_asset0, gl_match0 = gl_items[0]
-        gl_title = f"[CONFIRMED] Gitleaks Secret Leak ({rule_id})" if len(gl_items) == 1 else f"[CONFIRMED] Gitleaks Secret Leak ({rule_id}, {len(gl_items)} Matches)"
+        gl_title = f"[CONFIRMED] Hardcoded Secret Exposure ({rule_id})" if len(gl_items) == 1 else f"[CONFIRMED] Hardcoded Secret Exposure ({rule_id}, {len(gl_items)} Matches)"
         gl_ev = f"Rule: {rule_id} | Match: {gl_match0}" if len(gl_items) == 1 else f"Rule: {rule_id} ({len(gl_items)} matches) | " + " || ".join(f"{u_i} -> {m_i[:60]}" for u_i, m_i in gl_items[:4])
         agent.db.upsert_finding(
             project_id, "SPECTRE-SAST", gl_title,
             "Cryptographic / Secret Exposure", "High", 8.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
             "CWE-798", "A07:2021 - Identification and Authentication Failures", gl_asset0, gl_ev,
-            "Gitleaks tomonidan manba kodida hardcoded kalit aniqlandi.", "Kalitni koddan o'chiring va yangilang.", confidence="Confirmed-PoC (QoD: 95%)",
+            "SPECTRE Rust/C++17 entropiya va format auditori tomonidan manba kodida hardcoded kalit aniqlandi.",
+            "Kalitni koddan o'chiring va yangilang.", confidence="Confirmed-PoC (QoD: 95%)",
         )
 
-    # 12.1 Passive Corporate Email Inventory Correlation
-    if proxy_ok and "holehe" in active_ids and not (proxy_u and proxy_u.lower().startswith("socks")):
+    # 1.6 Passive Corporate Contact Inventory Correlation
+    if proxy_ok and "spectre_contact_osint" in active_ids and not (proxy_u and proxy_u.lower().startswith("socks")):
         corp_emails: list[str] = []
         for f in bundle.get("findings", []):
             if "Email" in str(f.get("title", "")):
@@ -2263,8 +2245,8 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                         corp_emails.append(em.lower())
         if corp_emails:
             agent.db.log_task(
-                project_id, "SPECTRE-Recon", "holehe", "COMPLETED",
-                f"builtin:holehe_passive ({len(corp_emails)} emails)",
+                project_id, "SPECTRE-Recon", "spectre_contact_osint", "COMPLETED",
+                f"native:passive_contact_osint ({len(corp_emails)} emails)",
                 f"Cataloged corporate contact addresses: {', '.join(corp_emails[:6])}",
             )
 

@@ -405,21 +405,35 @@ class ReconSuperAgent:
             log_fn("[ABORT] Barcha faol razvedka jarayonlari foydalanuvchi tomonidan to'xtatildi.")
 
     _SOVEREIGN_CAPABILITY_ALIASES: dict[str, str] = {
-        "nxc": "netexec",
-        "crtsh_builtin": "crtsh_builtin", "subfinder": "subfinder", "sublist3r": "sublist3r",
-        "amass": "amass", "assetfinder": "assetfinder", "cero": "cero", "chaos": "chaos",
-        "findomain": "findomain", "dns_enum_builtin": "dns_enum_builtin", "dnsx": "dnsx",
-        "puredns": "puredns", "shuffledns": "shuffledns", "gotator": "gotator", "dnsgen": "dnsgen",
-        "fierce": "fierce", "dig": "dig", "whois": "whois", "tls_inspector_builtin": "tls_inspector_builtin",
-        "nmap": "nmap", "naabu": "naabu", "mapcidr": "mapcidr", "http_prober_builtin": "http_prober_builtin",
-        "whatweb": "whatweb", "wafw00f": "wafw00f", "httpx": "httpx", "httprobe": "httprobe",
-        "katana": "katana", "wayback_builtin": "wayback_builtin", "gau": "gau",
-        "waybackurls": "waybackurls", "gospider": "gospider", "hakrawler": "hakrawler",
-        "waymore": "waymore", "arjun": "arjun", "openapi_swagger_builtin": "openapi_swagger_builtin",
-        "ffuf": "ffuf", "dirsearch": "dirsearch", "gobuster": "gobuster", "wfuzz": "wfuzz",
-        "js_intelligence_builtin": "js_intelligence_builtin", "subjs": "subjs", "s3scanner": "s3scanner",
-        "trufflehog": "trufflehog", "gitleaks": "gitleaks", "holehe": "holehe", "netexec": "netexec",
-        "kerbrute": "kerbrute", "nuclei": "nuclei", "dalfox": "dalfox",
+        "osint_mesh": "spectre_osint_mesh",
+        "go_recon_dns": "spectre_dns_resolver",
+        "go_tls_san": "spectre_ct_san_correlator",
+        "go_dns_axfr": "spectre_dns_axfr_verifier",
+        "go_tls_posture": "spectre_tls_asn_intel",
+        "cpp_epoll_tcp": "spectre_epoll_portscan",
+        "udp_wire_probe": "spectre_udp_datagram_prober",
+        "go_service_demux": "spectre_proto_demux",
+        "cidr_aggregate": "spectre_cidr_aggregator",
+        "go_smb_ssh_wire": "spectre_smb_ssh_wire",
+        "go_kerberos_kdc": "spectre_kerberos_kdc_wire",
+        "go_ldap_posture": "spectre_ldap_posture",
+        "go_http_probe": "spectre_http_prober",
+        "go_http_cpe_probe": "spectre_cpe_fingerprinter",
+        "rust_cpe_consolidate": "spectre_cpe_fingerprinter",
+        "go_waf_classifier": "spectre_cdn_waf_classifier",
+        "go_http2_bfs": "spectre_http2_bfs",
+        "go_archive_cdx": "spectre_archive_cdx",
+        "go_openapi_schema": "spectre_openapi_schema",
+        "go_route_cataloger": "spectre_route_cataloger",
+        "go_config_verifier": "spectre_config_artifact_verifier",
+        "go_param_bisect": "spectre_param_miner",
+        "rust_dom_route_lexer": "spectre_dom_route_lexer",
+        "rust_js_deconstructor": "spectre_js_ast_intel",
+        "go_cloud_storage_acl": "spectre_cloud_storage",
+        "go_nvt_cluster": "spectre_nvt_cluster",
+        "go_yaml_nvt_v2": "spectre_yaml_nvt_v2",
+        "go_reflection_ast": "spectre_reflection_ast",
+        "rust_secret_vault": "spectre_secret_vault",
     }
 
     def _find_binary(self, binary_name: str) -> str | None:
@@ -427,9 +441,11 @@ class ReconSuperAgent:
         b_low = b_raw.lower()
         if b_low in ("builtin", "native") or b_low.startswith(("builtin:", "native:")):
             return "builtin"
+        if b_low.startswith("spectre_"):
+            return f"native:{b_low}"
         canon = self._SOVEREIGN_CAPABILITY_ALIASES.get(b_low)
         if canon:
-            return f"builtin:{canon}"
+            return f"native:{canon}"
         return None
 
     def get_tools_status(self) -> list[dict]:
@@ -442,7 +458,8 @@ class ReconSuperAgent:
             bin_path = self._find_binary(t.get("binary", ""))
             t_copy = dict(t)
             t_copy["installed"] = bin_path is not None
-            t_copy["resolved_path"] = bin_path or "Not Installed"
+            kern_lbl = str(t.get("kernel") or "").strip()
+            t_copy["resolved_path"] = (kern_lbl or bin_path) if bin_path is not None else "Not Installed"
             result.append(t_copy)
         return result
 
@@ -451,7 +468,7 @@ class ReconSuperAgent:
             return list(dict.fromkeys(explicit_ids))
         tools = self.get_tools_status()
         if not enable_cli:
-            return [t["id"] for t in tools if str(t.get("id") or "").endswith("_builtin") and t.get("enabled", True)]
+            return [t["id"] for t in tools if bool(t.get("baseline")) and t.get("enabled", True)]
         return [t["id"] for t in tools if t.get("enabled", True) and t.get("installed")]
 
     def save_custom_tool(self, tool_data: dict):
@@ -507,9 +524,9 @@ class ReconSuperAgent:
         )
         out_lines: list[str] = []
         bound_s = max(4.0, min(float(timeout), 25.0))
-        log_fn(f"[NATIVE-CAP] builtin:{cap_id} ({target_url or target_dom or 'local'})")
+        log_fn(f"[NATIVE-CAP] native:{cap_id} ({target_url or target_dom or 'local'})")
 
-        if cap_id in ("subfinder", "amass", "assetfinder", "findomain", "cero", "dnsx", "puredns", "shuffledns", "fierce", "dig") and target_dom:
+        if cap_id in ("spectre_dns_resolver", "spectre_ct_san_correlator", "spectre_dns_axfr_verifier", "spectre_dns_permutation") and target_dom:
             apex_d = ScopeGuard.extract_apex_domain(target_dom) or target_dom
             rep_d = fast_go_recon_dns(
                 {
@@ -518,8 +535,8 @@ class ReconSuperAgent:
                     "max_wordlist_items": 60,
                     "proxy_url": prx_env,
                     "timeout_ms": 2500,
-                    "enable_tls_inspect": (cap_id == "cero"),
-                    "enable_axfr": (cap_id == "dig" and not prx_env),
+                    "enable_tls_inspect": (cap_id == "spectre_ct_san_correlator"),
+                    "enable_axfr": (cap_id == "spectre_dns_axfr_verifier" and not prx_env),
                 },
                 timeout_s=bound_s,
             )
@@ -527,8 +544,8 @@ class ReconSuperAgent:
                 if isinstance(nd, dict) and nd.get("domain"):
                     d_nm = str(nd["domain"]).strip().lower()
                     ips = nd.get("ipv4") or []
-                    out_lines.append(f"{d_nm} [A] [{ips[0]}]" if (cap_id == "dnsx" and ips) else d_nm)
-        elif cap_id in ("katana", "gospider", "hakrawler", "subjs") and target_url:
+                    out_lines.append(f"{d_nm} [A] [{ips[0]}]" if ips else d_nm)
+        elif cap_id in ("spectre_http2_bfs", "spectre_js_ast_intel") and target_url:
             depth_n = 3 if ("-d" in tokens and "3" in tokens) else 2
             apex_d = ScopeGuard.extract_apex_domain(target_dom) or target_dom
             rep_c = fast_go_crawl_bfs(
@@ -565,12 +582,12 @@ class ReconSuperAgent:
                     },
                     timeout_s=min(bound_s, 14.0),
                 )
-            if cap_id == "subjs":
+            if cap_id == "spectre_js_ast_intel":
                 out_lines.extend(js_found)
             else:
                 out_lines.extend(str(ep.get("url") or "") for ep in (rep_c.get("endpoints") or []) if isinstance(ep, dict) and ep.get("url"))
                 out_lines.extend(js_found)
-        elif cap_id in ("httpx", "whatweb", "wafw00f", "httprobe") and (target_url or target_dom):
+        elif cap_id in ("spectre_http_prober", "spectre_cpe_fingerprinter", "spectre_cdn_waf_classifier") and (target_url or target_dom):
             u_p = target_url or f"https://{target_dom}"
             pu = urllib.parse.urlparse(u_p)
             sch = (pu.scheme or "https").lower()
@@ -597,9 +614,9 @@ class ReconSuperAgent:
             live_b = Path(cf_h).read_text(encoding="utf-8", errors="ignore") if (cf_h and Path(cf_h).is_file() and not Path(cf_h).is_symlink()) else str(live_hit.get("body") or "")
             surf_h = fast_rust_extract_html_surface(live_b[:80000]) if live_b else {}
             techs = list(dict.fromkeys([str(x) for x in (svc0.get("tech_stack") or []) if x] + [str(x) for x in (surf_h.get("dom_tech_versions") or []) if x]))
-            if cap_id == "wafw00f" and svc0.get("waf"):
+            if cap_id == "spectre_cdn_waf_classifier" and svc0.get("waf"):
                 out_lines.append(f"The site {u_p} is behind {svc0['waf']}")
-            elif cap_id == "httprobe" and svc0.get("url"):
+            elif cap_id == "spectre_http_prober" and svc0.get("url"):
                 out_lines.append(str(svc0["url"]))
             elif svc0:
                 import json as _json_rc
@@ -608,7 +625,7 @@ class ReconSuperAgent:
         if project_id > 0:
             self.db.log_task(
                 project_id, "SPECTRE-Recon", cap_id, "COMPLETED",
-                f"builtin:{cap_id} {(target_url or target_dom)[:120]}".strip(),
+                f"native:{cap_id} {(target_url or target_dom)[:120]}".strip(),
                 f"Native Go/Rust execution yielded {len(out_lines)} records",
             )
         return "\n".join(x for x in out_lines if x)
@@ -696,7 +713,7 @@ class ReconSuperAgent:
                 self, project_id, base_domain, scope, log_fn,
                 max_wordlist_items=0, extra_candidates=perm_candidates, only_unresolved=True,
             )
-        self.db.log_task(project_id, "SPECTRE-Recon", "dns_enum_builtin", "COMPLETED", f"deep_dns {apex_domain}", f"Checked {len(candidates)} candidates & {len(perm_candidates)} permutations")
+        self.db.log_task(project_id, "SPECTRE-Recon", "spectre_dns_permutation", "COMPLETED", f"native:go_dns_permutation {apex_domain}", f"Checked {len(candidates)} candidates & {len(perm_candidates)} permutations")
 
 
     def _stage2_shodan_internetdb(self, project_id: int, scope: ScopeGuard, log_fn):
@@ -970,30 +987,6 @@ class ReconSuperAgent:
             self._stage1_dns_enum(project_id, host, scope, log_fn, only_unresolved=True)
 
         return tls_info
-
-    def _parse_nmap_xml(self, project_id: int, host: str, xml_text: str, log_fn):
-        if "<nmaprun" not in xml_text:
-            return
-        try:
-            xml_start = xml_text.index("<nmaprun")
-            root = ET.fromstring(xml_text[xml_start:])
-            for h in root.findall("host"):
-                addr_el = h.find("address")
-                ip_addr = addr_el.get("addr", "") if addr_el is not None else ""
-                for p in h.findall(".//port"):
-                    state_el = p.find("state")
-                    if state_el is not None and state_el.get("state") == "open":
-                        port_id = int(p.get("portid", 0))
-                        proto = p.get("protocol", "tcp")
-                        svc_el = p.find("service")
-                        svc_name = svc_el.get("name", "") if svc_el is not None else ""
-                        product = svc_el.get("product", "") if svc_el is not None else ""
-                        ver = svc_el.get("version", "") if svc_el is not None else ""
-                        full_ver = f"{product} {ver}".strip()
-                        self.db.upsert_port(project_id, host, port_id, proto, ip=ip_addr, service=svc_name, version=full_ver, source="nmap")
-                        log_fn(f"  [+] Nmap Open Port: {host}:{port_id}/{proto} ({svc_name} {full_ver})")
-        except Exception as e:
-            log_fn(f"  [!] Nmap XML parse ogohlantirish: {e}")
 
     # --- STAGE 3: WEB PROBING & TECH STACK ---
     def _stage3_http_probe(
@@ -1592,7 +1585,7 @@ class ReconSuperAgent:
             persist_go_web_posture_report,
         )
 
-        if "js_intelligence_builtin" in active_ids:
+        if "spectre_js_ast_intel" in active_ids:
             b_js = self.db.get_project_bundle(project_id)
             done_js = {
                 str(j.get("js_url") or j.get("url") or "").strip()
@@ -1634,7 +1627,7 @@ class ReconSuperAgent:
             "/debug/", "/phpinfo", "/info.php", ".bak", ".sql", ".zip", ".kdbx",
             "docker-compose", "appsettings", "application.yml", "package.json", "composer.",
         )
-        fuzz_prefixes = ("ffuf_", "dirsearch_", "gobuster_", "wfuzz_")
+        fuzz_prefixes = ("spectre_route_", "spectre_config_")
         delta_by_origin: dict[str, list[str]] = {}
         for ep_d in b_post.get("endpoints") or []:
             eu_d = str(ep_d.get("url") or "").strip()
@@ -1648,7 +1641,7 @@ class ReconSuperAgent:
             p_low_d = pu_d.path.lower()
             is_fuzz_hit = src_d.startswith(fuzz_prefixes) and sc_d not in (404, 429, 502, 503)
             is_exp_path = any(tok in p_low_d for tok in exp_tokens)
-            if not (is_fuzz_hit or (src_d in ("katana_deep", "js_intelligence", "service_worker", "gospider") and is_exp_path)):
+            if not (is_fuzz_hit or (src_d in ("spectre_http2_bfs", "js_intelligence", "service_worker", "native_dom_surface") and is_exp_path)):
                 continue
             orig_d = f"{pu_d.scheme}://{pu_d.netloc}"
             lst_d = delta_by_origin.setdefault(orig_d, [])
@@ -1704,7 +1697,7 @@ class ReconSuperAgent:
                 open_ports_by_ip.setdefault(pip, set()).add(pnum)
             src_r = str(pt.get("source") or "")
             if src_r and src_r != "shodan_internetdb":
-                if src_r in ("cpp_epoll_v10", "cpp_epoll", "naabu", "nmap", "nmap_deep_nse"):
+                if src_r in ("cpp_epoll_v10", "cpp_epoll", "spectre_socket"):
                     has_active_sweep = True
                 for pk_h in (pt.get("ip"), pt.get("host")):
                     if pk_h:
@@ -1880,7 +1873,7 @@ class ReconSuperAgent:
                     _prog(0.0, f"NXDOMAIN: {apex_domain} topilmadi")
                     return
 
-        log_fn(f"--- [PHASE 1] SPECTRE v14.0.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
+        log_fn(f"--- [PHASE 1] SPECTRE v14.1.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
         if target_kind == "ip":
             self.db.upsert_domain(project_id, primary_host, ip=primary_host, source="primary_target")
         elif target_kind == "domain":
@@ -1909,15 +1902,15 @@ class ReconSuperAgent:
                 from agents import recon_stage12_native
                 recon_stage12_native.run_native_go_stage1_dns(self, project_id, raw_primary, scope, log_fn)
             else:
-                _prog(0.15, "Stage 1/6: 8-OSINT Mesh, Subfinder, Sublist3r, Amass, Dig AXFR...")
-                if "crtsh_builtin" in active_ids:
+                _prog(0.15, "Stage 1/6: 8-Source Passive OSINT Mesh, Wire DNS & AXFR...")
+                if "spectre_osint_mesh" in active_ids:
                     self._stage1_crtsh(project_id, apex_domain, scope, log_fn)
                 cli_orchestrator.run_deep_subdomain_tools(self, project_id, apex_domain, scope, active_ids, log_fn)
-                _prog(0.30, "Stage 1/6: SecLists DNS Enum, Go Native Recon & Smart Permutations...")
-                if "dns_enum_builtin" in active_ids:
+                _prog(0.30, "Stage 1/6: SecLists DNS Enum, Go Wire Resolver & Smart Permutations...")
+                if "spectre_dns_resolver" in active_ids:
                     self._stage1_dns_enum(project_id, primary_host, scope, log_fn)
 
-        # Stage 2: Ports, Shodan, Nmap Deep NSE & NetExec
+        # Stage 2: Transport, C++17 Epoll Ports, TLS Posture & Socket Demux
         tls_info = {}
         if not skip_stage12 and recon_mode in ("full", "ports"):
             from core.plugin_runner import ScanPhase, run_plugin_safely
@@ -1927,26 +1920,26 @@ class ReconSuperAgent:
                 else 443
             )
             if target_kind == "cidr":
-                _prog(0.45, f"Stage 2/6: C++17 Epoll CIDR Sweep & Network Suite ({raw_primary})...")
+                _prog(0.45, f"Stage 2/6: C++17 Epoll CIDR Sweep & Native Socket Demux ({raw_primary})...")
                 cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, primary_host, active_ids, log_fn)
-                if "tls_inspector_builtin" in active_ids:
+                if "spectre_tls_asn_intel" in active_ids:
                     self._stage2_shodan_internetdb(project_id, scope, log_fn)
                     cli_orchestrator.enrich_asn_and_isp_intel(self.db, project_id, log_fn)
             else:
-                _prog(0.45, "Stage 2/6: TLS SAN, Shodan InternetDB & ASN/ISP...")
-                if "tls_inspector_builtin" in active_ids:
+                _prog(0.45, "Stage 2/6: X.509 TLS SAN, Shodan InternetDB & ASN/ISP...")
+                if "spectre_tls_asn_intel" in active_ids:
                     tls_info = self._stage2_tls_inspect(project_id, primary_host, scope, log_fn, tls_port=tls_port_hint)
                     self._stage2_shodan_internetdb(project_id, scope, log_fn)
                     cli_orchestrator.enrich_asn_and_isp_intel(self.db, project_id, log_fn)
-                    self.db.log_task(project_id, "SPECTRE-Recon", "tls_inspector_builtin", "COMPLETED", f"tls_shodan_asn {primary_host}", "TLS SAN + Shodan InternetDB + ASN/ISP completed")
-                _prog(0.55, f"Stage 2/6: Nmap Deep NSE, C++17 Epoll & Network Suite ({primary_host})...")
+                    self.db.log_task(project_id, "SPECTRE-Recon", "spectre_tls_asn_intel", "COMPLETED", f"native:go_tls_posture {primary_host}", "TLS SAN + Shodan InternetDB + ASN/ISP completed")
+                _prog(0.55, f"Stage 2/6: C++17 Epoll TCP/UDP & 83-Protocol Socket Demux ({primary_host})...")
                 cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, primary_host, active_ids, log_fn)
             if not has_proxy_recon and not (target_kind == "ip" and primary_host.startswith("127.")):
                 run_plugin_safely(self.db, project_id, "r1_subnet_ptr", origin_and_spa.sweep_subnet_neighbors_and_ptr, self.db, project_id, apex_domain, scope, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-            if "http_prober_builtin" in active_ids:
+            if "spectre_http_prober" in active_ids:
                 run_plugin_safely(self.db, project_id, "r1_custom_web_ports", surface_prober.probe_nonstandard_web_ports, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
             if target_kind == "domain":
-                if "http_prober_builtin" in active_ids:
+                if "spectre_http_prober" in active_ids:
                     run_plugin_safely(self.db, project_id, "r1_vhost_hunter", surface_prober.hunt_virtual_hosts, self.db, self.session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
                 run_plugin_safely(self.db, project_id, "r1_ipv6_dual_stack", runtime_and_network.resolve_and_probe_ipv6_dual_stack, self.db, self.session, project_id, apex_domain, primary_host, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             has_cpp_udp = any(pt.get("source") == "cpp_udp_v10" for pt in self.db.get_project_bundle(project_id).get("ports", []))
@@ -1970,7 +1963,7 @@ class ReconSuperAgent:
 
         # Stage 3, 4, 5, 6: Web, API & JS Bundles (Smart Priority Sorting + Parallel HTTP Sweep)
         if recon_mode in ("full", "web_js"):
-            _prog(0.70, "Stage 3-6: Parallel Web Probing, Katana SPA Crawl & JS Deconstruction...")
+            _prog(0.70, "Stage 3-6: Parallel HTTP/2 Probing, BFS Crawl & Rust JS Deconstruction...")
             hv_exact = frozenset({"id", "api", "backend", "accounts", "my", "admin", "portal", "dev", "svc", "auth", "sso", "erp", "crm", "lms", "chat", "zabbix", "git", "doc", "document", "smart", "check", "cabinet", "pay", "huquq", "login", "meta"})
             low_prefixes = ("ns1.", "ns2.", "ns3.", "ns.", "www.ns", "www.mail.")
             iso_lang_mode = False
@@ -2141,7 +2134,7 @@ class ReconSuperAgent:
                     probed_domains.add(d_p)
 
                 used_go_batch = False
-                if "http_prober_builtin" in active_ids:
+                if "spectre_http_prober" in active_ids:
                     if batch_to_probe and project_id not in self.abort_flags and is_native_eligible_session(self.session) and get_go_indexer_bin() is not None:
                         from agents import recon_stage36_native
                         go_host_specs: list[dict] = []
@@ -2183,7 +2176,7 @@ class ReconSuperAgent:
                         self.db, self.session, project_id, apex_domain, primary_host, log_fn,
                         log_fn=log_fn, phase=ScanPhase.ACT_VERIFY,
                     )
-                    if "openapi_swagger_builtin" in active_ids:
+                    if "spectre_openapi_schema" in active_ids:
                         self._probe_api_only_stub_services(project_id, probe_results, scope, log_fn)
 
                 # Phase B: Deep Inspection on top-priority unique live web services (with Smart Clone Deduplication & Tarpit Circuit-Breaker)
@@ -2269,7 +2262,7 @@ class ReconSuperAgent:
                     total_deep_cap = max(1, min(max_deep_cap, len(live_sorted)))
                     base_frac = 0.68 + 0.20 * ((deep_scanned_count - 1) / total_deep_cap)
                     step_span = 0.20 / total_deep_cap
-                    _prog(base_frac, f"Host {deep_scanned_count}/{total_deep_cap} ({dom}): BFS Crawl, Katana & JS Deconstruction...")
+                    _prog(base_frac, f"Host {deep_scanned_count}/{total_deep_cap} ({dom}): Go HTTP/2 BFS Crawl & Rust JS Deconstruction...")
                     host_t0 = time.monotonic()
                     is_high_val = (_dom_priority(dom) >= 60) and (deep_scanned_count <= max(8, max_deep_cap // 2))
                     collected_html.append(html[:50000])
@@ -2283,7 +2276,7 @@ class ReconSuperAgent:
                         run_plugin_safely(
                             self.db, project_id, "r1_stage4_html_bfs", self._stage4_html_and_wayback,
                             project_id, url, html, dom, scope, log_fn,
-                            ("wayback_builtin" in active_ids), ("openapi_swagger_builtin" in active_ids),
+                            ("spectre_archive_cdx" in active_ids), ("spectre_openapi_schema" in active_ids),
                             log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO,
                         ) or []
                     )[:60]
@@ -2291,7 +2284,7 @@ class ReconSuperAgent:
                         self, project_id, url, dom, primary_host, is_high_val, scope, active_ids, js_list, log_fn,
                         phase="crawl_only", allow_archive=allow_archive, prof_spec=prof_cfg,
                     )
-                    if "js_intelligence_builtin" in active_ids:
+                    if "spectre_js_ast_intel" in active_ids:
                         js_list = (
                             run_plugin_safely(
                                 self.db, project_id, "r1_stage6_js_deconstruct", self._stage6_js_analyzer,
@@ -2301,10 +2294,10 @@ class ReconSuperAgent:
                         )
                     if is_high_val:
                         _prog(base_frac + step_span * 0.45, f"Host {deep_scanned_count}/{total_deep_cap} ({dom}): Parallel OpenAPI, ActiveWeb, Protocol, Schema & Runtime Suites...")
-                        if "openapi_swagger_builtin" in active_ids:
+                        if "spectre_openapi_schema" in active_ids:
                             self._prefetch_go_web_posture_suite(project_id, apex_domain, url, html, scope, log_fn, js_urls=list(js_list))
                         suite_jobs = []
-                        if "openapi_swagger_builtin" in active_ids:
+                        if "spectre_openapi_schema" in active_ids:
                             suite_jobs.append(("r1_stage5_openapi", self._stage5_openapi_discovery, (project_id, url, scope, log_fn), ScanPhase.ACT_GATHER_INFO))
                             suite_jobs.append(("r1_active_web_suite", active_web_auditor.run_active_web_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY))
                         suite_jobs.extend([
@@ -2361,15 +2354,15 @@ class ReconSuperAgent:
 
             _prog(0.92, "Stage 6B/6: Adaptive Brain, SPA Manifests, Catch-Up JS/Exposures, Secrets & OSINT...")
             run_plugin_safely(self.db, project_id, "r1_adaptive_brain", origin_and_spa.run_adaptive_brain_strategy, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-            if "js_intelligence_builtin" in active_ids:
+            if "spectre_js_ast_intel" in active_ids:
                 run_plugin_safely(self.db, project_id, "r1_spa_manifests", origin_and_spa.deconstruct_spa_manifests_and_ssr_state, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_post_discovery_catchup", self._run_post_discovery_catchup, project_id, apex_domain, scope, active_ids, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-            if "js_intelligence_builtin" in active_ids:
+            if "spectre_js_ast_intel" in active_ids:
                 run_plugin_safely(self.db, project_id, "r1_deep_secrets", origin_and_spa.hunt_deep_secrets_and_uz_ecosystem, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_well_known", origin_and_spa.mine_well_known_and_mobile_links, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_oauth_redirects", origin_and_spa.trace_redirect_chains_and_oauth_flows, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
             run_plugin_safely(self.db, project_id, "r1_doc_metadata", origin_and_spa.extract_document_metadata_osint, self.db, self.session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-            if "wayback_builtin" in active_ids:
+            if "spectre_archive_cdx" in active_ids:
                 run_plugin_safely(self.db, project_id, "r1_ghost_apis", surface_prober.probe_api_versions_and_ghost_endpoints, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
             run_plugin_safely(self.db, project_id, "r1_auth_portals", surface_prober.classify_auth_portals_and_schema, self.db, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             run_plugin_safely(self.db, project_id, "r1_badsecrets", surface_prober.analyze_badsecrets_and_cookies, self.db, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
@@ -2446,7 +2439,7 @@ class ReconSuperAgent:
         log_fn(f"--- [SINGLE-HOST DEEP RECON] {target_host} ---")
 
         cancel_ev = self.cancel_events.get(project_id)
-        _prog(0.20, f"Single-Host DNS, TLS & Nmap Deep NSE: {target_host}...")
+        _prog(0.20, f"Single-Host DNS, TLS & Native C++17/Go Socket Demux: {target_host}...")
         tls_p = int(explicit_port) if explicit_port and (explicit_port in (443, 8443, 9443) or explicit_scheme == "https") else 443
         tls_info = self._stage2_tls_inspect(project_id, target_host, scope, log_fn, tls_port=tls_p, single_host_only=True)
         if project_id in self.abort_flags or (cancel_ev is not None and cancel_ev.is_set()):
@@ -2456,7 +2449,7 @@ class ReconSuperAgent:
             return
         surface_prober.probe_nonstandard_web_ports(self.db, self.session, project_id, log_fn, target_host=target_host)
 
-        _prog(0.55, f"Single-Host Deep Web, FFUF, Katana, Arjun & JS: {target_host}...")
+        _prog(0.55, f"Single-Host HTTP/2 BFS, Route Cataloger, Param Miner & Rust JS: {target_host}...")
         cand_single_urls: list[str] = []
         if explicit_port:
             sch_list = (explicit_scheme,) if explicit_scheme in ("http", "https") else (("https", "http") if explicit_port in (443, 8443, 9443) else ("http", "https"))

@@ -57,7 +57,7 @@ def _ensure_go_web_suite_host_data(
     if not is_native_eligible_session(session) or get_go_indexer_bin() is None:
         return None
     proj_active = (getattr(session, "_active_ids_by_proj", None) or {}).get(int(project_id))
-    if proj_active is not None and "openapi_swagger_builtin" not in proj_active:
+    if proj_active is not None and "spectre_openapi_schema" not in proj_active:
         return None
     norm_u = str(base_url or "").rstrip("/")
     if not norm_u:

@@ -995,16 +995,17 @@ pub fn canonicalize_finding_tsv_json(tsv_in: &str) -> String {
         return "{\"verdict\":\"DROP\",\"reason\":\"INFO_OR_EMPTY\"}".to_string();
     }
     let mut eff_cwe = cwe.to_string();
-    if (title.contains("Gitleaks Secret Leak") || tl.contains("generic-api-key")) && (
+    if (title.contains("Hardcoded Secret Exposure") || title.contains("Gitleaks Secret Leak") || tl.contains("generic-api-key")) && (
         asset.ends_with(".cache")
         || ["data-cf-beacon", "<html", "sitekey", "site_key", "recaptcha", "hcaptcha", "turnstile", "0x4aaaa"].iter().any(|k| ev_l.contains(k))
         || has_recaptcha_or_hex_fp_rs(&tl, &evid)
     ) {
-        return "{\"verdict\":\"DROP\",\"reason\":\"GITLEAKS_CACHE_OR_HEX_FP\"}".to_string();
+        return "{\"verdict\":\"DROP\",\"reason\":\"SECRET_CACHE_OR_HEX_FP\"}".to_string();
     }
-    if tl.starts_with("trufflehog candidate secret pattern:") && ev_l.contains("verified: false") {
+    if (tl.starts_with("candidate secret pattern:") || tl.starts_with("trufflehog candidate secret pattern:")) && ev_l.contains("verified: false") {
         let det_part = tl
             .trim_start_matches("trufflehog candidate secret pattern:")
+            .trim_start_matches("candidate secret pattern:")
             .split('(')
             .next()
             .unwrap_or("")

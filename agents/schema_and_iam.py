@@ -752,8 +752,8 @@ def run_schema_iam_suite(agent, project_id: int, apex_domain: str, base_url: str
             proj_done.add("sister_domains")
 
     proj_active = (getattr(agent, "_active_ids_by_proj", None) or {}).get(project_id)
-    allow_openapi = (proj_active is None) or ("openapi_swagger_builtin" in proj_active)
-    allow_js_intel = (proj_active is None) or ("js_intelligence_builtin" in proj_active)
+    allow_openapi = (proj_active is None) or ("spectre_openapi_schema" in proj_active)
+    allow_js_intel = (proj_active is None) or ("spectre_js_ast_intel" in proj_active)
 
     run_plugin_safely(db, project_id, "si_iam_keycloak", map_iam_and_keycloak_realms, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     if allow_openapi:

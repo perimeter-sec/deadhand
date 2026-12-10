@@ -1,5 +1,5 @@
 """
-SPECTRE — Headless V8 DOM, IPv6 Dual-Stack, CSP Nonce, UDP & WASM Modules
+SPECTRE — Native Rust HTML5 DOM/Route Lexer, IPv6 Dual-Stack, CSP Nonce, UDP & WASM Modules
 """
 
 from __future__ import annotations
@@ -32,11 +32,11 @@ BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
 # 1. NATIVE GO/RUST HTML5 DOM & LAZY-CHUNK ROUTE INSPECTOR
 
-_V8_RENDER_LOCK = threading.Lock()
-_V8_RENDER_COUNTS: dict[int, int] = {}
+_DOM_LEXER_LOCK = threading.Lock()
+_DOM_LEXER_COUNTS: dict[int, int] = {}
 
 
-def headless_chrome_dom_and_route_renderer(db, session, project_id: int, base_url: str, js_urls: list[str], log_fn) -> int:
+def inspect_native_dom_and_lazy_routes(db, session, project_id: int, base_url: str, js_urls: list[str], log_fn) -> int:
     from agents import cli_orchestrator, recon_stage36_native
     from core.scope_guard import ScopeGuard
 
@@ -52,11 +52,11 @@ def headless_chrome_dom_and_route_renderer(db, session, project_id: int, base_ur
     if proxy_str and not cli_orchestrator._verify_proxy_fail_closed(proxy_str):
         return 0
 
-    with _V8_RENDER_LOCK:
-        used_v8 = _V8_RENDER_COUNTS.get(int(project_id), 0)
-        if used_v8 >= 4:
+    with _DOM_LEXER_LOCK:
+        used_dom = _DOM_LEXER_COUNTS.get(int(project_id), 0)
+        if used_dom >= 4:
             return 0
-        _V8_RENDER_COUNTS[int(project_id)] = used_v8 + 1
+        _DOM_LEXER_COUNTS[int(project_id)] = used_dom + 1
 
     rendered_html = ""
     if is_native_eligible_session(session) and get_go_indexer_bin() is not None:
@@ -164,8 +164,8 @@ def headless_chrome_dom_and_route_renderer(db, session, project_id: int, base_ur
                         new_discoveries += 1
 
     db.log_task(
-        project_id, "SPECTRE-Runtime", "dom_route_inspector", "COMPLETED",
-        f"builtin:dom_route_inspector {base_url}", f"Extracted {new_discoveries} DOM/JS routes and lazy chunks",
+        project_id, "SPECTRE-Runtime", "spectre_dom_route_lexer", "COMPLETED",
+        f"native:rust_dom_route_lexer {base_url}", f"Extracted {new_discoveries} DOM/JS routes and lazy chunks",
     )
     if new_discoveries:
         log_fn(f"  [NATIVE-DOM-ROUTES] {base_url} -> Go/Rust HTML5+JS tahlilidan {new_discoveries} ta dinamik JS/route ushlandi!")
@@ -513,8 +513,8 @@ _SEEN_TIMING_BY_PROJ: dict[int, set[tuple[str, ...]]] = {}
 def clear_project_dedup_state(project_id: int) -> None:
     with _SEEN_TIMING_LOCK:
         _SEEN_TIMING_BY_PROJ.pop(project_id, None)
-    with _V8_RENDER_LOCK:
-        _V8_RENDER_COUNTS.pop(int(project_id), None)
+    with _DOM_LEXER_LOCK:
+        _DOM_LEXER_COUNTS.pop(int(project_id), None)
 
 
 def _persist_server_timing_leak(
@@ -656,11 +656,11 @@ from core.plugin_runner import ScanPhase, run_plugin_safely
 
 
 def run_runtime_network_suite(agent, project_id: int, apex_domain: str, primary_host: str, base_url: str, js_urls: list[str], log_fn) -> None:
-    log_fn(f"  [Runtime-Network-Suite] {base_url} ustida Headless V8, CSP Nonce, Semantic REST va WASM modullari ishga tushirildi...")
+    log_fn(f"  [Runtime-Network-Suite] {base_url} ustida Rust DOM Route Lexer, CSP Nonce, Semantic REST va WASM modullari ishga tushirildi...")
     db = agent.db
     session = agent.session
 
-    run_plugin_safely(db, project_id, "rt_headless_v8", headless_chrome_dom_and_route_renderer, db, session, project_id, base_url, js_urls, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+    run_plugin_safely(db, project_id, "rt_dom_route_lexer", inspect_native_dom_and_lazy_routes, db, session, project_id, base_url, js_urls, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "rt_csp_nonce", audit_csp_deep_and_static_nonce, db, session, project_id, base_url, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     run_plugin_safely(db, project_id, "rt_semantic_rest", predict_and_verify_semantic_rest_endpoints, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     run_plugin_safely(db, project_id, "rt_wasm_timing", analyze_wasm_binaries_and_server_timing, db, session, project_id, base_url, js_urls, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)

@@ -142,9 +142,9 @@ SCAN_PROFILES: dict[str, dict[str, object]] = {
         "archive_subdomains_limit": 2,
         "max_deep_hosts": 4,
         "max_bola_endpoints": 0,
-        "max_nuclei_targets": 0,
-        "nuclei_timeout_s": 12.0,
-        "arjun_max_endpoints": 0,
+        "max_nvt_targets": 0,
+        "nvt_timeout_s": 12.0,
+        "param_miner_max_endpoints": 0,
     },
     "external_easm": {
         "id": "external_easm",
@@ -160,9 +160,9 @@ SCAN_PROFILES: dict[str, dict[str, object]] = {
         "archive_subdomains_limit": 5,
         "max_deep_hosts": 16,
         "max_bola_endpoints": 48,
-        "max_nuclei_targets": 8,
-        "nuclei_timeout_s": 24.0,
-        "arjun_max_endpoints": 3,
+        "max_nvt_targets": 8,
+        "nvt_timeout_s": 24.0,
+        "param_miner_max_endpoints": 3,
     },
     "internal_lan": {
         "id": "internal_lan",
@@ -178,9 +178,9 @@ SCAN_PROFILES: dict[str, dict[str, object]] = {
         "archive_subdomains_limit": 2,
         "max_deep_hosts": 24,
         "max_bola_endpoints": 64,
-        "max_nuclei_targets": 12,
-        "nuclei_timeout_s": 30.0,
-        "arjun_max_endpoints": 4,
+        "max_nvt_targets": 12,
+        "nvt_timeout_s": 30.0,
+        "param_miner_max_endpoints": 4,
     },
     "deep_web_dast": {
         "id": "deep_web_dast",
@@ -196,9 +196,9 @@ SCAN_PROFILES: dict[str, dict[str, object]] = {
         "archive_subdomains_limit": 10,
         "max_deep_hosts": 32,
         "max_bola_endpoints": 128,
-        "max_nuclei_targets": 16,
-        "nuclei_timeout_s": 45.0,
-        "arjun_max_endpoints": 8,
+        "max_nvt_targets": 16,
+        "nvt_timeout_s": 45.0,
+        "param_miner_max_endpoints": 8,
     },
     "credentialed_compliance": {
         "id": "credentialed_compliance",
@@ -214,13 +214,13 @@ SCAN_PROFILES: dict[str, dict[str, object]] = {
         "archive_subdomains_limit": 4,
         "max_deep_hosts": 16,
         "max_bola_endpoints": 32,
-        "max_nuclei_targets": 4,
-        "nuclei_timeout_s": 18.0,
-        "arjun_max_endpoints": 0,
+        "max_nvt_targets": 4,
+        "nvt_timeout_s": 18.0,
+        "param_miner_max_endpoints": 0,
     },
     "enterprise_deep": {
         "id": "enterprise_deep",
-        "title": "Enterprise Deep Full-Spectrum (49-Arsenal)",
+        "title": "Enterprise Deep Full-Spectrum (49-Native)",
         "recon_mode": "full",
         "run_recon": True,
         "run_vuln": True,
@@ -232,9 +232,9 @@ SCAN_PROFILES: dict[str, dict[str, object]] = {
         "archive_subdomains_limit": 25,
         "max_deep_hosts": 60,
         "max_bola_endpoints": 160,
-        "max_nuclei_targets": 40,
-        "nuclei_timeout_s": 55.0,
-        "arjun_max_endpoints": 12,
+        "max_nvt_targets": 40,
+        "nvt_timeout_s": 55.0,
+        "param_miner_max_endpoints": 12,
     },
 }
 
@@ -269,11 +269,15 @@ def resolve_writable_runtime_dir(base_dir: "os.PathLike[str] | str") -> "Path":
         need_sync = not dst_reg.exists()
         if not need_sync:
             try:
+                import yaml as _y_ver
+                s_ver = (_y_ver.safe_load(src_reg.read_text(encoding="utf-8")) or {}).get("version")
+                d_ver = (_y_ver.safe_load(dst_reg.read_text(encoding="utf-8")) or {}).get("version")
                 need_sync = (
-                    src_reg.stat().st_mtime > dst_reg.stat().st_mtime + 1.0
+                    s_ver != d_ver
+                    or src_reg.stat().st_mtime > dst_reg.stat().st_mtime + 1.0
                     or dst_reg.stat().st_size + 512 < src_reg.stat().st_size
                 )
-            except OSError:
+            except Exception:
                 need_sync = True
         if need_sync:
             try:

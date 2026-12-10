@@ -741,20 +741,20 @@ def build_target_dossier(db, project_id: int, selected_domain: str = "") -> str:
         for ilg in intel_logs[:6]:
             lines.append(f"  • [{ilg['tool']}] {ilg['summary'][:120]}")
 
-    lines.append("\n◈ AMALIY PENTEST REJASI (TASK TREE)")
+    lines.append("\n◈ AMALIY HIMOYAVIY DIAGNOSTIKA REJASI (TASK TREE)")
     lines.append("─" * 68)
     port_nums = {int(p["port"]) for p in host_ports}
     if 21 in port_nums:
-        lines.append(f"  1. [FTP 21/tcp] Anonim kirishni tekshirish: nmap -p 21 --script ftp-anon {ip or selected_domain}")
+        lines.append(f"  1. [FTP 21/tcp] Cleartext va anonim kirish holatini tekshirish: spectre_proto_demux -> {ip or selected_domain}:21")
     if 445 in port_nums or 137 in port_nums:
-        lines.append(f"  2. [SMB 445/tcp] Null-session tekshiruvi: nxc smb {ip or selected_domain} -u '' -p '' --shares")
+        lines.append(f"  2. [SMB 445/tcp] SMBv2/v3 imzo talabi va NTLMSSP atributlarini tekshirish: spectre_smb_ssh_wire -> {ip or selected_domain}:445")
     if port_nums & WEB_CANDIDATE_PORTS:
         custom_p = sorted(port_nums & WEB_CANDIDATE_PORTS)
-        lines.append(f"  3. [Boshqaruv Portlari {custom_p}] Admin panellarni ko‘zdan kechirish")
+        lines.append(f"  3. [Boshqaruv Portlari {custom_p}] Admin panellar ekspozitsiyasini ko‘zdan kechirish")
     api_list = [e["url"] for e in endpoints if e.get("category") in ("api_endpoint", "high_value_endpoint")][:4]
     if api_list:
-        lines.append(f"  4. [API BOLA/IDOR] Repeater orqali avtorizatsiyani sinash: {', '.join(api_list[:2])}")
-    lines.append(f"  5. [Fuzzing] ffuf -u https://{selected_domain}/FUZZ -w ~/SecLists/Discovery/Web-Content/common.txt -ac")
+        lines.append(f"  4. [API BOLA/AuthZ] 4-rolli Stateful BOLA/Repeater orqali avtorizatsiyani sinash: {', '.join(api_list[:2])}")
+    lines.append(f"  5. [Marshrut Diagnostikasi] spectre_route_cataloger -> https://{selected_domain}/ (Dual-Baseline catch-all kalibratsiyasi bilan)")
     return "\n".join(lines)
 
 

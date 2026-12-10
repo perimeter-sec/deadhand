@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="color-scheme" content="dark">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;">
-<title>SPECTRE Studio v14.0.0</title>
+<title>SPECTRE Studio v14.1.0</title>
 <style>
 :root {
   color-scheme: dark;
@@ -199,7 +199,7 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><circle cx="12" cy="11" r="2.5" fill="#818cf8" stroke="none"/></svg>
       </div>
       <div>
-        <div class="brand-title">SPECTRE <span class="ver-pill">v14.0.0</span></div>
+        <div class="brand-title">SPECTRE <span class="ver-pill">v14.1.0</span></div>
         <div class="brand-sub">Attack Surface Studio</div>
       </div>
     </div>
@@ -235,7 +235,7 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
     </button>
     <button class="nav-item" data-page="tools" onclick="switchPage('tools', this)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-      Arsenallar <span class="nav-badge" id="nb-tools">49</span>
+      Native Modullar <span class="nav-badge" id="nb-tools">49</span>
     </button>
 
     <div class="sidebar-foot">
@@ -268,7 +268,7 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
         <option value="internal_lan">Internal LAN</option>
         <option value="deep_web_dast">Deep Web/API</option>
         <option value="credentialed_compliance">Compliance/LSC</option>
-        <option value="enterprise_deep">Enterprise Deep (49-Arsenal)</option>
+        <option value="enterprise_deep">Enterprise Deep (49-Native)</option>
       </select>
 
       <button class="btn" onclick="openModal('modal-auth')">
@@ -294,7 +294,7 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
 
     <div class="prog-strip">
       <span class="status-dot" id="st-dot"></span>
-      <span id="st-text">SPECTRE v14.0.0 tayyor — Loyiha tanlang yoki skan boshlang</span>
+      <span id="st-text">SPECTRE v14.1.0 tayyor — Loyiha tanlang yoki skan boshlang</span>
       <span id="st-daemon" class="pill pill-muted" style="margin-left:auto;font-family:var(--mono);font-size:10.5px;">UDS Daemon: Tekshirilmoqda</span>
       <span style="margin-left:8px;font-family:var(--mono);font-size:11px;color:var(--dim);" id="st-pct"></span>
       <div class="prog-fill" id="prog-fill" style="width:0%"></div>
@@ -534,7 +534,7 @@ textarea.input { resize: vertical; min-height: 76px; font-family: var(--mono); f
       <section class="page" id="page-tools">
         <div class="panel" style="height:100%;">
           <div class="panel-hdr">
-            <div class="panel-title">49-Arsenal Holati va Offline JWT / CISA KEV Tekshiruvchisi</div>
+            <div class="panel-title">49 Native Yadro Moduli va Offline JWT / CISA KEV Tekshiruvchisi</div>
             <div style="display:flex;gap:6px;align-items:center;">
               <input id="jwt-in" class="input mono" style="width:280px;" placeholder="JWT token (eyJhbGciOi...)">
               <button class="btn" onclick="auditJwt()">Audit JWT</button>
@@ -1511,7 +1511,7 @@ function renderTopology() {
 }
 function renderTools() {
   const wrap = document.getElementById('tools-table-wrap');
-  wrap.innerHTML = `<table><thead><tr><th style="width:15%">ID</th><th style="width:11%">Faol</th><th style="width:22%">Arsenal Nomi</th><th style="width:16%">Bosqich</th><th style="width:12%">Holati</th><th>Yo‘l</th></tr></thead><tbody>` +
+  wrap.innerHTML = `<table><thead><tr><th style="width:18%">ID</th><th style="width:9%">Faol</th><th style="width:25%">Native Modul Nomi</th><th style="width:16%">Bosqich</th><th style="width:10%">Holati</th><th>Kompilyatsiya Qilingan Yadro</th></tr></thead><tbody>` +
     (S.tools||[]).map(t => `<tr data-toggle-tool="${esc(t.id)}"><td class="mono">${esc(t.id)}</td><td>${t.enabled?'<span class="pill pill-ok">ON</span>':'<span class="pill pill-muted">OFF</span>'}</td><td style="font-weight:600;color:#fff">${esc(t.name)}</td><td><span class="pill pill-info">${esc(t.stage)}</span></td><td>${t.installed?'<span class="pill pill-ok">READY</span>':'<span class="pill pill-crit">MISSING</span>'}</td><td class="mono" style="color:var(--muted)">${esc(t.resolved_path||'-')}</td></tr>`).join('') + `</tbody></table>`;
 }
 
