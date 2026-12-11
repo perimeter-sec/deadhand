@@ -6,11 +6,8 @@ import ipaddress
 import os
 from pathlib import Path
 import re
-import shutil
-import signal
 import sqlite3
 import struct
-import subprocess
 import urllib.parse
 from typing import Any
 
@@ -105,16 +102,6 @@ def parse_sshd_posture(config_text: str) -> list[tuple[str, str, float, str, str
             "sshd_config faylida `HostbasedAuthentication no` o'rnating.",
         ))
     return issues
-
-
-def _resolve_ssh_binary() -> str | None:
-    found = shutil.which("ssh")
-    if found:
-        return found
-    for cand in ("/usr/bin/ssh", "/bin/ssh", "/usr/local/bin/ssh"):
-        if Path(cand).is_file():
-            return cand
-    return None
 
 
 def _is_kernel_pkg_name(pkg_or_prod: str) -> bool:
@@ -1058,6 +1045,221 @@ def reevaluate_fleet_agents_zero_touch(
     return {"agents_evaluated": evaluated, "findings_written": total_written}
 
 
+def run_smb_posture_lsc_audit(
+    db: Any,
+    project_id: int,
+    smb_target: str,
+    log_fn: Any = None,
+    proxy_url: str = "",
+    domain: str = "",
+    username: str = "",
+    password: str = "",
+    share_name: str = "",
+    inspect_path: str = "",
+) -> int:
+    from core.native_bridge import fast_go_collect_smb_posture, fast_rust_evaluate_windows_lsc
+    from core.scope_guard import ScopeGuard
+    from core.threat_intel_pack import query_offline_windows_msrc_advisories
+
+    raw_tgt = (smb_target or "").strip()
+    if not raw_tgt:
+        return 0
+    proj = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
+    sg = ScopeGuard(proj.get("in_scope") or "", proj.get("out_of_scope") or "")
+    tgt_host = ScopeGuard.extract_host(raw_tgt)
+    if sg.in_scope and tgt_host and not sg.is_in_scope(tgt_host)[0]:
+        return 0
+    eff_dom = domain if domain else os.environ.get("SPECTRE_SMB_DOMAIN", "")
+    eff_usr = username if username else os.environ.get("SPECTRE_SMB_USER", "")
+    eff_pw = password if password else os.environ.get("SPECTRE_SMB_PASSWORD", "")
+    rep = fast_go_collect_smb_posture(
+        raw_tgt,
+        domain=eff_dom,
+        username=eff_usr,
+        password=eff_pw,
+        share_name=share_name,
+        inspect_path=inspect_path,
+        proxy_url=(proxy_url or "").strip(),
+        in_scope_hosts=list(sg.in_scope),
+        out_of_scope=list(sg.out_of_scope),
+    )
+    if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
+        return 0
+    asset_uri = str(rep.get("asset_uri") or raw_tgt)
+    host_lbl = str(rep.get("host") or tgt_host or "windows-smb-host")
+    bmaj = int(rep.get("build_major") or 0)
+    ubr_i = int(rep.get("ubr") or 0)
+    prod_s = str(rep.get("product_name") or "Microsoft Windows Server")
+    eval_res = fast_rust_evaluate_windows_lsc({
+        "host": host_lbl,
+        "asset_uri": asset_uri,
+        "product_name": prod_s,
+        "build_major": bmaj,
+        "ubr": ubr_i,
+        "installed_kbs": list(rep.get("installed_kbs") or []),
+        "registry": dict(rep.get("registry") or {}),
+        "extra_advisories": query_offline_windows_msrc_advisories(bmaj),
+    })
+    written = 0
+    for m_it in eval_res.get("missing_patches") or []:
+        if not isinstance(m_it, dict) or not m_it.get("title"):
+            continue
+        cvss_f = float(m_it.get("cvss") or 7.8)
+        qod_i = int(m_it.get("qod") or 99)
+        vec = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" if cvss_f >= 9.0 else "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+        db.upsert_finding(
+            project_id,
+            "SPECTRE-Socket-NVT",
+            str(m_it["title"]),
+            "Authenticated SMB2/3 PE FileVersion MSRC Audit (LSC)",
+            str(m_it.get("severity") or "High"),
+            cvss_f,
+            vec,
+            str(m_it.get("cwe") or "CWE-1104"),
+            "A06:2021 - Vulnerable and Outdated Components",
+            str(m_it.get("asset") or asset_uri),
+            f"SMB2 PE VS_FIXEDFILEINFO ({rep.get('file_inspected', 'ntoskrnl.exe')}={rep.get('file_version', '')}): {m_it.get('evidence', '')}",
+            "SMB2/3 NTLMv2 autentifikatsiyasi orqali yadro PE faylining VS_FIXEDFILEINFO reviziyasi majburiy MSRC yamoq darajasidan pastligi tasdiqlandi.",
+            str(m_it.get("remediation") or ""),
+            confidence=f"Confirmed-PoC (QoD: {qod_i}%)",
+        )
+        written += 1
+    db.log_task(
+        project_id,
+        "SPECTRE-Socket-NVT",
+        "smb2_pe_version_lsc",
+        "COMPLETED",
+        asset_uri,
+        f"Dialect={rep.get('dialect_hex', '')} | Build={bmaj}.{ubr_i} | Findings={written}",
+    )
+    if log_fn:
+        log_fn(f"  [SMB2-PE-LSC] {host_lbl} ({bmaj}.{ubr_i}) tekshirildi -> {written} ta topilma.")
+    return written
+
+
+def run_snmp_posture_lsc_audit(
+    db: Any,
+    project_id: int,
+    snmp_target: str,
+    log_fn: Any = None,
+    proxy_url: str = "",
+    version: str = "",
+    community: str = "",
+    username: str = "",
+    auth_password: str = "",
+    priv_password: str = "",
+    security_level: str = "",
+) -> int:
+    from core.native_bridge import fast_go_collect_snmp_posture, fast_rust_audit_netos_config
+    from core.scope_guard import ScopeGuard
+    from core.threat_intel_pack import query_offline_netos_psirt_advisories
+
+    raw_tgt = (snmp_target or "").strip()
+    if not raw_tgt:
+        return 0
+    proj = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
+    sg = ScopeGuard(proj.get("in_scope") or "", proj.get("out_of_scope") or "")
+    tgt_host = ScopeGuard.extract_host(raw_tgt)
+    if sg.in_scope and tgt_host and not sg.is_in_scope(tgt_host)[0]:
+        return 0
+    rep = fast_go_collect_snmp_posture(
+        raw_tgt,
+        version=version,
+        community=community or os.environ.get("SPECTRE_SNMP_COMMUNITY", ""),
+        username=username or os.environ.get("SPECTRE_SNMP_USER", ""),
+        auth_password=auth_password or os.environ.get("SPECTRE_SNMP_AUTH_PASSWORD", ""),
+        priv_password=priv_password or os.environ.get("SPECTRE_SNMP_PRIV_PASSWORD", ""),
+        security_level=security_level,
+        proxy_url=(proxy_url or "").strip(),
+        in_scope_hosts=list(sg.in_scope),
+        out_of_scope=list(sg.out_of_scope),
+    )
+    if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
+        return 0
+    asset_uri = str(rep.get("asset_uri") or raw_tgt)
+    host_lbl = str(rep.get("host") or tgt_host or "snmp-device")
+    sys_descr = str(rep.get("sys_descr") or "")
+    fam = str(rep.get("vendor_family") or "").strip().lower()
+    pkgs = [str(p) for p in (rep.get("installed_packages") or []) if str(p).strip()]
+    written = 0
+    if bool(rep.get("default_community_exposed")):
+        db.upsert_finding(
+            project_id,
+            "SPECTRE-Socket-NVT",
+            f"[CONFIRMED] SNMPv2c Default Read Community Exposed ({host_lbl})",
+            "SNMP Default Credential / Telemetry Exposure",
+            "High",
+            7.5,
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+            "CWE-1392",
+            "A07:2021 - Identification and Authentication Failures",
+            asset_uri,
+            f"SNMPv2c sysDescr.0='{sys_descr[:120]}' | Packages={len(pkgs)}",
+            "Qurilma standart SNMPv2c community satri orqali tizim tavsifi va o'rnatilgan paketlar ro'yxatini ochiq qaytarmoqda.",
+            "SNMPv1/v2c ni o'chiring va faqat SNMPv3 USM authPriv (HMAC-SHA-256 + AES-128) rejimiga o'tkazing.",
+            confidence=QoD.ACTIVE_VERIFIED,
+        )
+        written += 1
+    if fam in ("iosxe", "fortios", "panos", "junos") and sys_descr:
+        eval_n = fast_rust_audit_netos_config({
+            "host": host_lbl,
+            "asset_uri": asset_uri,
+            "vendor_hint": fam,
+            "version_banner": sys_descr,
+            "config_text": "",
+            "extra_advisories": query_offline_netos_psirt_advisories(fam),
+        })
+        for p_it in eval_n.get("psirt_findings") or []:
+            if not isinstance(p_it, dict) or not p_it.get("title"):
+                continue
+            db.upsert_finding(
+                project_id,
+                "SPECTRE-Socket-NVT",
+                str(p_it["title"]),
+                "Authenticated SNMPv3 Network OS PSIRT Audit (LSC)",
+                str(p_it.get("severity") or "Critical"),
+                float(p_it.get("cvss") or 9.0),
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                str(p_it.get("cwe") or "CWE-1104"),
+                "A06:2021 - Vulnerable and Outdated Components",
+                asset_uri,
+                str(p_it.get("evidence") or sys_descr),
+                "SNMP sysDescr.0 MIB so'rovi orqali tarmoq operatsion tizimi zaif PSIRT versiyasida ekanligi tasdiqlandi.",
+                str(p_it.get("remediation") or ""),
+                confidence=f"Confirmed-PoC (QoD: {int(p_it.get('qod') or 98)}%)",
+            )
+            written += 1
+    if pkgs:
+        distro_hits, _ = evaluate_distro_lsc_inventory(sys_descr, "\n".join(pkgs), include_intel_db=True)
+        for d_adv in distro_hits:
+            db.upsert_finding(
+                project_id,
+                "SPECTRE-Socket-NVT",
+                f"[CONFIRMED] {d_adv['title']} ({host_lbl}) [{d_adv['cve']}]",
+                "Authenticated SNMP HOST-RESOURCES-MIB Package Audit (LSC)",
+                str(d_adv["severity"]),
+                float(d_adv["cvss"]),
+                str(d_adv["vector"]),
+                str(d_adv["cwe"]),
+                str(d_adv["owasp"]),
+                asset_uri,
+                f"SNMP hrSWInstalledName: {d_adv['pkg']} {d_adv['installed_version']} < {d_adv['fixed']}",
+                "SNMP HOST-RESOURCES-MIB paket inventari xavfsizlik yangilanishidan eski ekanligi tasdiqlandi.",
+                str(d_adv["remediation"]),
+                confidence=str(d_adv.get("confidence") or QoD.PACKAGE_LSC),
+            )
+            written += 1
+    db.log_task(
+        project_id,
+        "SPECTRE-Socket-NVT",
+        "snmp_usm_mib_lsc",
+        "COMPLETED",
+        asset_uri,
+        f"Proto={rep.get('protocol_version', '')} | Vendor={fam or 'generic'} | Pkgs={len(pkgs)} | Findings={written}",
+    )
+    return written
+
+
 def run_credentialed_ssh_audit(
     db: Any,
     project_id: int,
@@ -1065,11 +1267,48 @@ def run_credentialed_ssh_audit(
     log_fn: Any,
     ssh_key: str = "",
     proxy_url: str = "",
+    password: str = "",
+    expected_hostkey_sha256: str = "",
+    vault_id: str = "",
+    vault_master_secret: str = "",
 ) -> int:
+    from core.native_bridge import fast_go_collect_ssh_posture
+    from core.scope_guard import ScopeGuard
+
     raw_tgt = (ssh_target or "").strip()
     if not raw_tgt:
         return 0
     low_tgt = raw_tgt.lower()
+    if low_tgt.startswith("vault://") and "@" in raw_tgt[8:]:
+        v_part, inner_tgt = raw_tgt[8:].split("@", 1)
+        return run_credentialed_ssh_audit(
+            db,
+            project_id,
+            inner_tgt.strip(),
+            log_fn,
+            ssh_key=ssh_key,
+            proxy_url=proxy_url,
+            password=password,
+            expected_hostkey_sha256=expected_hostkey_sha256,
+            vault_id=v_part.strip(),
+            vault_master_secret=vault_master_secret,
+        )
+
+    vault_secrets: dict[str, str] = {}
+    if vault_id and db is not None and hasattr(db, "unseal_vault_credential"):
+        proj_v = (db.get_project(int(project_id)) if int(project_id or 0) > 0 else None) or {}
+        scope_v = str(proj_v.get("primary_target") or ScopeGuard.extract_host(raw_tgt) or "").strip().lower()
+        m_sec = vault_master_secret or os.environ.get("SPECTRE_VAULT_MASTER_KEY", "")
+        proto_v = (
+            "smb" if low_tgt.startswith("smb://")
+            else ("snmpv3" if low_tgt.startswith(("snmp://", "snmpv3://", "snmpv2c://"))
+            else ("winrm" if low_tgt.startswith(("winrm://", "winrms://")) else "ssh"))
+        )
+        unsealed = db.unseal_vault_credential(vault_id, proto_v, scope_v, m_sec)
+        if unsealed is None:
+            return 0
+        vault_secrets = unsealed
+
     if low_tgt in ("local", "localhost:local"):
         return run_local_or_rootfs_lsc_audit(db, project_id, "/", "localhost", log_fn=log_fn)
     if raw_tgt.startswith("rootfs://"):
@@ -1080,35 +1319,52 @@ def run_credentialed_ssh_audit(
     if low_tgt.startswith(("ldap://", "ldaps://")):
         return run_ldap_directory_posture_audit(db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url)
     if low_tgt.startswith(("winrm://", "winrms://")):
-        return run_windows_posture_lsc_audit(db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url)
+        return run_windows_posture_lsc_audit(
+            db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url,
+            username=vault_secrets.get("username", ""), password=vault_secrets.get("password", password),
+        )
+    if low_tgt.startswith("smb://"):
+        return run_smb_posture_lsc_audit(
+            db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url,
+            domain=vault_secrets.get("domain", ""),
+            username=vault_secrets.get("username", ""),
+            password=vault_secrets.get("password", password),
+        )
+    if low_tgt.startswith(("snmp://", "snmpv3://", "snmpv2c://")):
+        return run_snmp_posture_lsc_audit(
+            db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url,
+            community=vault_secrets.get("community", ""),
+            username=vault_secrets.get("username", ""),
+            auth_password=vault_secrets.get("auth_pw", password),
+            priv_password=vault_secrets.get("priv_pw", ""),
+        )
     if low_tgt.startswith(("panos://", "fortios://", "iosxe://", "junos://", "netos://")):
-        return run_netos_config_lsc_audit(db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url)
+        return run_netos_config_lsc_audit(
+            db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url,
+            username=vault_secrets.get("username", ""), password=vault_secrets.get("password", password),
+        )
     if low_tgt.endswith((".fortios", ".panos", ".iosxe", ".ios", ".junos")) and os.path.isfile(raw_tgt):
         return run_netos_config_lsc_audit(db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url)
     if low_tgt.startswith("oci://"):
         return run_oci_archive_lsc_audit(db, project_id, raw_tgt[6:].strip(), log_fn=log_fn)
     if raw_tgt.lower().endswith((".tar", ".tar.gz", ".tgz")) and os.path.isfile(raw_tgt):
         return run_oci_archive_lsc_audit(db, project_id, raw_tgt, log_fn=log_fn)
-    if (proxy_url or "").strip():
-        if log_fn:
-            log_fn("[PROXY-FAIL-CLOSED] --proxy faol rejimda tashqi OpenSSH to'g'ridan-to'g'ri TCP ulanishi OPSEC himoyasi bilan to'xtatildi.")
-        return 0
 
-    ssh_bin = _resolve_ssh_binary()
-    if not ssh_bin:
-        return 0
-
-    parsed_t = _parse_ssh_target_strict(ssh_target)
+    clean_ssh_tgt = raw_tgt[6:].strip() if low_tgt.startswith("ssh://") else raw_tgt
+    parsed_t = _parse_ssh_target_strict(clean_ssh_tgt)
     if parsed_t is None:
         return 0
     user_part, host_part, port_int = parsed_t
+    in_scope_list: list[str] = []
+    out_scope_list: list[str] = []
     if db is not None and hasattr(db, "get_project") and int(project_id or 0) > 0:
         proj_r = db.get_project(int(project_id)) or {}
         in_sc = str(proj_r.get("in_scope") or "").strip()
         out_sc = str(proj_r.get("out_of_scope") or "").strip()
         if in_sc or out_sc:
-            from core.scope_guard import ScopeGuard
             sg = ScopeGuard(in_sc, out_sc)
+            in_scope_list = list(sg.in_scope)
+            out_scope_list = list(sg.out_of_scope)
             if in_sc:
                 ok_sc, rsn_sc = sg.is_in_scope(host_part)
             else:
@@ -1118,79 +1374,52 @@ def run_credentialed_ssh_audit(
                 if log_fn:
                     log_fn(f"[SCOPE-BLOCKED] Credentialed SSH '{host_part}' ko'lam tashqarisida ({rsn_sc}).")
                 return 0
-    port_num = str(port_int)
-    dest_arg = f"{user_part}@{host_part}" if user_part else host_part
 
-    cmd = [
-        ssh_bin, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
-        "-o", "ConnectTimeout=5", "-p", port_num,
-    ]
+    key_pem = vault_secrets.get("ssh_private_key", "")
+    key_path = ""
     if ssh_key:
         key_clean = ssh_key.strip()
         if key_clean.startswith("-"):
             return 0
-        key_pf = Path(key_clean).expanduser().resolve()
-        if not key_pf.is_file():
-            return 0
-        cmd.extend(["-i", str(key_pf)])
-    remote_probe = (
-        "uname -sr; echo '===OS==='; (cat /etc/os-release 2>/dev/null || cat /usr/lib/os-release 2>/dev/null) | head -n 14; "
-        "echo '===LP==='; (ls -A /sys/kernel/livepatch 2>/dev/null; canonical-livepatch status 2>/dev/null | head -n 4; kpatch list 2>/dev/null | head -n 4); "
-        "echo '===PERM==='; stat -c '%n:%a' /etc/shadow /etc/passwd /var/run/docker.sock 2>/dev/null; "
-        "echo '===SSHD==='; grep -hEv '^[[:space:]]*(#|$)' /etc/ssh/sshd_config.d/*.conf /etc/ssh/sshd_config 2>/dev/null; "
-        "echo '===PKGS==='; (dpkg-query -W -f='${Package} ${Version}\\n' 2>/dev/null || "
-        "rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\\n' 2>/dev/null || "
-        "apk info -v 2>/dev/null | sed -E 's/-([0-9]+\\.[0-9]+.*)/ \\1/') | head -n 4500"
+        cand_pf = Path(key_clean).expanduser()
+        if cand_pf.is_file():
+            key_path = str(cand_pf.resolve())
+        else:
+            key_pem = key_clean
+
+    eff_user = user_part or vault_secrets.get("username", "") or os.environ.get("SPECTRE_SSH_USER", "")
+    eff_pw = password or vault_secrets.get("password", "") or os.environ.get("SPECTRE_SSH_PASSWORD", "")
+    eff_pin = expected_hostkey_sha256 or vault_secrets.get("hostkey_sha256", "") or os.environ.get("SPECTRE_SSH_HOSTKEY_SHA256", "")
+
+    rep = fast_go_collect_ssh_posture(
+        f"ssh://{host_part}:{port_int}",
+        username=eff_user,
+        password=eff_pw,
+        private_key_pem=key_pem,
+        private_key_path=key_path,
+        expected_hostkey_sha256=eff_pin,
+        mode="linux",
+        proxy_url=(proxy_url or "").strip(),
+        in_scope_hosts=in_scope_list,
+        out_of_scope=out_scope_list,
     )
-    cmd.extend(["--", dest_arg, remote_probe])
-
-    proc = None
-    try:
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
-        out_s, _ = proc.communicate(timeout=14)
-    except subprocess.TimeoutExpired:
-        if proc is not None:
-            with contextlib.suppress(Exception):
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            with contextlib.suppress(Exception):
-                proc.kill()
-            with contextlib.suppress(Exception):
-                proc.wait(timeout=1.5)
-        return 0
-    except Exception:
-        if proc is not None:
-            with contextlib.suppress(Exception):
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        return 0
-    if proc.returncode != 0 or not out_s:
+    if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
         return 0
 
-    out = out_s
-    written = 0
-    parts_os = out.split("===OS===")
-    uname_s = parts_os[0].strip()[:80]
-    rest1 = parts_os[1] if len(parts_os) > 1 else ""
-    os_rel, rest_lp = (rest1.split("===LP===", 1) + [""])[:2]
-    lp_txt, rest_perm = (rest_lp.split("===PERM===", 1) + [""])[:2]
-    perm_txt, rest2 = (rest_perm.split("===SSHD===", 1) + [""])[:2]
-    sshd_txt, pkgs_txt = (rest2.split("===PKGS===", 1) + [""])[:2]
-
-    livepatch_on = bool(lp_txt.strip()) or any(k in uname_s.lower() for k in ("kpatch", "ksplice", "livepatch"))
-    sh_read = any(ln.startswith("/etc/shadow:") and (int(ln.rsplit(":", 1)[1][-1:], 8) & 6) != 0 for ln in perm_txt.splitlines() if ":" in ln and ln.rsplit(":", 1)[1].isdigit())
-    pw_write = any(ln.startswith("/etc/passwd:") and (int(ln.rsplit(":", 1)[1][-1:], 8) & 2) != 0 for ln in perm_txt.splitlines() if ":" in ln and ln.rsplit(":", 1)[1].isdigit())
-    dk_open = any(ln.startswith("/var/run/docker.sock:") and (int(ln.rsplit(":", 1)[1][-1:], 8) & 6) != 0 for ln in perm_txt.splitlines() if ":" in ln and ln.rsplit(":", 1)[1].isdigit())
+    port_num = str(port_int)
+    uname_s = str(rep.get("kernel_version") or "")[:80]
+    os_rel = str(rep.get("os_release") or "")
+    sshd_txt = str(rep.get("sshd_config") or "")
+    pkgs_txt = str(rep.get("packages_text") or "")
+    livepatch_on = bool(rep.get("livepatch_active"))
+    sh_read = bool(rep.get("shadow_world_read"))
+    pw_write = bool(rep.get("passwd_world_write"))
+    dk_open = bool(rep.get("docker_sock_open"))
 
     pretty_m = re.search(r'PRETTY_NAME="?([^"\n]+)"?', os_rel)
-    os_name = pretty_m.group(1) if pretty_m else uname_s
-    db.log_task(project_id, "SPECTRE-Intel", "ssh_lsc_baseline", "COMPLETED", host_part, f"OS: {os_name} | Kernel: {uname_s}")
-    written += _store_cis_fs_findings(db, project_id, host_part, f"ssh://{host_part}:{port_num}", sh_read, pw_write, dk_open, None)
+    os_name = pretty_m.group(1) if pretty_m else (uname_s or "Linux")
+    db.log_task(project_id, "SPECTRE-Intel", "ssh_lsc_baseline", "COMPLETED", host_part, f"OS: {os_name} | Kernel: {uname_s} | HostKey: {rep.get('hostkey_sha256', '')}")
+    written = _store_cis_fs_findings(db, project_id, host_part, f"ssh://{host_part}:{port_num}", sh_read, pw_write, dk_open, None)
 
     for title, sev, cvss, cwe, rem in parse_sshd_posture(sshd_txt):
         db.upsert_finding(
@@ -1198,7 +1427,7 @@ def run_credentialed_ssh_audit(
             "CIS Benchmark / Local Security Check", sev, cvss,
             "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", cwe,
             "A05:2021 - Security Misconfiguration", f"ssh://{host_part}:{port_num}",
-            f"Authenticated SSH check on {host_part} ({os_name})",
+            f"Pure-Go RFC 4253 SSHv2 check on {host_part} ({os_name})",
             "Lokal sshd_config tekshiruvi xavfsizlik me'yorlariga zid sozlamani aniqladi.",
             rem, confidence=QoD.ACTIVE_VERIFIED,
         )
@@ -1242,5 +1471,5 @@ def run_credentialed_ssh_audit(
         written += 1
 
     if log_fn:
-        log_fn(f"  [CREDENTIALED-SSH] {host_part} ({os_name}) tekshirildi -> {written} ta lokal CIS/paket topilmasi.")
+        log_fn(f"  [CREDENTIALED-SSH] {host_part} ({os_name}) Pure-Go SSHv2 tekshirildi -> {written} ta lokal CIS/paket topilmasi.")
     return written

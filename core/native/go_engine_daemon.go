@@ -1046,6 +1046,33 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 		}
 		return marshalRpcSuccessGo(req.ID, rep), false
 
+	case "collect_ssh_posture":
+		rep, err := CollectSshPostureFromBytesGo(payload)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		if rep.OK && rep.Host != "" {
+			srv.State.UpsertHostFacts(rep.Host, map[string][]string{"lsc/verified": {"true"}})
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "collect_smb_posture":
+		rep, err := CollectSmb2PostureFromBytesGo(payload)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		if rep.OK && rep.Host != "" {
+			srv.State.UpsertHostFacts(rep.Host, map[string][]string{"lsc/verified": {"true"}})
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "collect_snmp_posture":
+		rep, err := CollectSnmpPostureFromBytesGo(payload)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
 	case "probe_http_batch":
 		var r ReconHttpBatchReqGo
 		if err := json.Unmarshal(payload, &r); err != nil {

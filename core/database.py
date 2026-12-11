@@ -122,6 +122,11 @@ CREATE TABLE IF NOT EXISTS scan_schedules (
     last_run_at TEXT DEFAULT '', next_run_at TEXT NOT NULL,
     created_by TEXT DEFAULT 'OrgAdmin', created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS credential_vault (
+    vault_id TEXT PRIMARY KEY, label TEXT NOT NULL, protocol TEXT NOT NULL,
+    allowed_scope TEXT NOT NULL, envelope_token TEXT NOT NULL,
+    created_by TEXT DEFAULT 'OrgAdmin', created_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_domains_proj ON domains(project_id);
 CREATE INDEX IF NOT EXISTS idx_ports_proj ON ports(project_id);
 CREATE INDEX IF NOT EXISTS idx_http_proj ON http_services(project_id);
@@ -134,6 +139,7 @@ CREATE INDEX IF NOT EXISTS idx_snaps_proj ON scan_snapshots(project_id, id DESC)
 CREATE INDEX IF NOT EXISTS idx_fleet_proj ON fleet_agents(project_id);
 CREATE INDEX IF NOT EXISTS idx_lifecycle_proj ON finding_lifecycle(project_id, lifecycle_state);
 CREATE INDEX IF NOT EXISTS idx_schedules_due ON scan_schedules(enabled, next_run_at);
+CREATE INDEX IF NOT EXISTS idx_vault_proto ON credential_vault(protocol, allowed_scope);
 """
 
 
@@ -1788,6 +1794,77 @@ class DatabaseManager:
             rows = rconn.execute(
                 "SELECT * FROM scan_schedules WHERE enabled = 1 AND next_run_at <= ? ORDER BY next_run_at ASC",
                 (ts_str,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def store_vault_credential(
+        self,
+        vault_id: str,
+        protocol: str,
+        allowed_scope: str,
+        master_secret: str,
+        secret_payload: dict[str, str],
+        *,
+        label: str = "",
+        created_by: str = "OrgAdmin",
+    ) -> bool:
+        from core.native_bridge import fast_go_seal_credential_vault
+
+        vid = str(vault_id or "").strip()
+        proto = str(protocol or "").strip().lower()
+        scope = str(allowed_scope or "").strip().lower()
+        if not vid or not proto or not scope or len(str(master_secret or "")) < 12 or not secret_payload:
+            return False
+        sealed = fast_go_seal_credential_vault(vid, proto, scope, master_secret, secret_payload)
+        tok = str(sealed.get("envelope_token") or "")
+        if not sealed.get("ok") or not tok.startswith("spvault1$"):
+            return False
+        with self._get_conn(bump_rev=False) as conn:
+            conn.execute(
+                """
+                INSERT INTO credential_vault (vault_id, label, protocol, allowed_scope, envelope_token, created_by, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(vault_id) DO UPDATE SET
+                    label = excluded.label,
+                    protocol = excluded.protocol,
+                    allowed_scope = excluded.allowed_scope,
+                    envelope_token = excluded.envelope_token,
+                    created_by = excluded.created_by
+                """,
+                (vid, str(label or vid).strip(), proto, scope, tok, str(created_by or "OrgAdmin"), self.now()),
+            )
+        return True
+
+    def unseal_vault_credential(
+        self,
+        vault_id: str,
+        protocol: str,
+        target_scope: str,
+        master_secret: str,
+    ) -> dict[str, str] | None:
+        from core.native_bridge import fast_go_unseal_credential_vault
+
+        vid = str(vault_id or "").strip()
+        proto = str(protocol or "").strip().lower()
+        scope = str(target_scope or "").strip().lower()
+        if not vid or not proto or not scope:
+            return None
+        with self._read_scope() as rconn:
+            row = rconn.execute(
+                "SELECT vault_id, protocol, allowed_scope, envelope_token FROM credential_vault WHERE vault_id = ?",
+                (vid,),
+            ).fetchone()
+        if row is None:
+            return None
+        res = fast_go_unseal_credential_vault(vid, proto, scope, master_secret, str(row["envelope_token"] or ""))
+        if not res.get("ok") or not isinstance(res.get("secret_payload"), dict):
+            return None
+        return {str(k): str(v) for k, v in res["secret_payload"].items()}
+
+    def list_vault_credentials(self) -> list[dict]:
+        with self._read_scope() as rconn:
+            rows = rconn.execute(
+                "SELECT vault_id, label, protocol, allowed_scope, created_by, created_at FROM credential_vault ORDER BY created_at DESC"
             ).fetchall()
             return [dict(r) for r in rows]
 

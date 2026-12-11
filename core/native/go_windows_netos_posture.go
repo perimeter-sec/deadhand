@@ -375,15 +375,38 @@ func CollectWindowsPostureGo(req WindowsPostureCollectReqGo) WindowsPostureColle
 		rep.Error = dErr.Error()
 		return rep
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		rep.Error = fmt.Sprintf("winrm_http_%d", resp.StatusCode)
-		return rep
-	}
-	bodyBytes, ioErr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-	if ioErr != nil {
-		rep.Error = ioErr.Error()
-		return rep
+	var bodyBytes []byte
+	if resp.StatusCode == http.StatusUnauthorized && (req.Username != "" || req.Password != "") {
+		wwwAuth := strings.ToLower(strings.Join(resp.Header.Values("WWW-Authenticate"), " "))
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 65536))
+		_ = resp.Body.Close()
+		if strings.Contains(wwwAuth, "negotiate") || strings.Contains(wwwAuth, "ntlm") {
+			scSp, bSp, spErr := doWinrmSpnegoNegotiateGo(cli, httpURL, readonlyWsmanEnumerateEnvelopeGo, req.Username, req.Password)
+			if spErr != nil {
+				rep.Error = spErr.Error()
+				return rep
+			}
+			if scSp != http.StatusOK {
+				rep.Error = fmt.Sprintf("winrm_spnego_http_%d", scSp)
+				return rep
+			}
+			bodyBytes = bSp
+		} else {
+			rep.Error = "winrm_http_401"
+			return rep
+		}
+	} else {
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			rep.Error = fmt.Sprintf("winrm_http_%d", resp.StatusCode)
+			return rep
+		}
+		var ioErr error
+		bodyBytes, ioErr = io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+		if ioErr != nil {
+			rep.Error = ioErr.Error()
+			return rep
+		}
 	}
 	parseWsmanSoapPostureXmlGo(bodyBytes, &rep)
 	if rep.BuildMajor <= 0 && rep.ProductName == "" && len(rep.InstalledKBs) == 0 && len(rep.Registry) == 0 {
@@ -437,14 +460,21 @@ func parseNetOsEndpointTargetGo(raw string, hint string) (string, string, string
 	}
 	httpSch := "https"
 	lowRest := strings.ToLower(rest)
-	if strings.HasPrefix(lowRest, "http://") {
+	if strings.HasPrefix(lowRest, "ssh://") {
+		httpSch = "ssh"
+		rest = rest[len("ssh://"):]
+	} else if strings.HasPrefix(lowRest, "http://") {
 		httpSch = "http"
 		rest = rest[len("http://"):]
 	} else if strings.HasPrefix(lowRest, "https://") {
 		httpSch = "https"
 		rest = rest[len("https://"):]
 	}
-	u, err := url.Parse(httpSch + "://" + rest)
+	parseSch := httpSch
+	if parseSch == "ssh" {
+		parseSch = "https"
+	}
+	u, err := url.Parse(parseSch + "://" + rest)
 	if err != nil || u == nil || u.Hostname() == "" {
 		return "", "", "", "", 0, errors.New("invalid_netos_target")
 	}
@@ -455,6 +485,8 @@ func parseNetOsEndpointTargetGo(raw string, hint string) (string, string, string
 	portNum := 443
 	if httpSch == "http" {
 		portNum = 80
+	} else if httpSch == "ssh" {
+		portNum = 22
 	}
 	if u.Port() != "" {
 		p, pErr := strconv.Atoi(u.Port())
@@ -521,6 +553,32 @@ func CollectNetOsPostureGo(req NetOsPostureCollectReqGo) NetOsPostureCollectRepo
 	rep.Host = hostOnly
 	rep.Port = portNum
 	rep.VendorFamily = fam
+
+	if strings.HasPrefix(originURL, "ssh://") || portNum == 22 {
+		sshRep := CollectSshPostureGo(SshPostureCollectReqGo{
+			Target:       "ssh://" + net.JoinHostPort(hostOnly, strconv.Itoa(portNum)),
+			Username:     req.Username,
+			Password:     req.Password,
+			Mode:         "netos",
+			VendorHint:   fam,
+			ProxyURL:     req.ProxyURL,
+			VHostIPMap:   req.VHostIPMap,
+			InScopeHosts: req.InScopeHosts,
+			OutOfScope:   req.OutOfScope,
+			TimeoutMs:    req.TimeoutMs,
+		})
+		if !sshRep.OK {
+			rep.Error = sshRep.Error
+			return rep
+		}
+		rep.OK = true
+		if sshRep.VendorFamily != "" {
+			rep.VendorFamily = sshRep.VendorFamily
+		}
+		rep.VersionBanner = sshRep.VersionBanner
+		rep.ConfigText = sshRep.ConfigText
+		return rep
+	}
 
 	cli, tr, cErr := buildScopedCollectorHttpClientGo(
 		originURL, hostOnly, req.ProxyURL, req.InScopeHosts, req.OutOfScope, req.VHostIPMap, req.VerifyTLS, req.TimeoutMs,

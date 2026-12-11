@@ -1586,6 +1586,9 @@ _DAEMON_SUPPORTED_JSON_FLAGS = frozenset({
     "-diff-git-workspace",
     "-collect-windows-posture",
     "-collect-netos-posture",
+    "-collect-ssh-posture",
+    "-collect-smb-posture",
+    "-collect-snmp-posture",
 })
 
 
@@ -3681,6 +3684,175 @@ def run_go_control_plane_server(config_obj: dict[str, Any]) -> int:
         timeout=86400.0,
     )
     return int(cp.returncode)
+
+
+def fast_go_seal_credential_vault(
+    vault_id: str,
+    protocol: str,
+    allowed_scope: str,
+    master_secret: str,
+    secret_payload: dict[str, str],
+) -> dict[str, Any]:
+    """Seals a credential dictionary inside an AES-256-GCM PBKDF2-SHA256 (210k) AAD-bound envelope."""
+    gobin = get_go_indexer_bin()
+    if gobin is None:
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_indexer_missing"}
+    req_bytes = json.dumps(
+        {
+            "vault_id": str(vault_id or "").strip(),
+            "protocol": str(protocol or "").strip(),
+            "allowed_scope": str(allowed_scope or "").strip(),
+            "master_secret": str(master_secret or ""),
+            "secret_payload": {str(k): str(v) for k, v in (secret_payload or {}).items()},
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    try:
+        cp = _run_isolated_subproc([str(gobin), "-vault-seal", "-"], input_bytes=req_bytes, text_mode=True, timeout=6.0)
+        raw_out = (cp.stdout or "").strip()
+        if raw_out:
+            obj = json.loads(raw_out)
+            if isinstance(obj, dict):
+                return obj
+    except Exception as exc:
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": str(exc)}
+    return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "vault_seal_failed"}
+
+
+def fast_go_unseal_credential_vault(
+    vault_id: str,
+    protocol: str,
+    allowed_scope: str,
+    master_secret: str,
+    envelope_token: str,
+) -> dict[str, Any]:
+    """Unseals and verifies an AES-256-GCM AAD-bound credential vault envelope."""
+    gobin = get_go_indexer_bin()
+    if gobin is None:
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_indexer_missing"}
+    req_bytes = json.dumps(
+        {
+            "vault_id": str(vault_id or "").strip(),
+            "protocol": str(protocol or "").strip(),
+            "allowed_scope": str(allowed_scope or "").strip(),
+            "master_secret": str(master_secret or ""),
+            "envelope_token": str(envelope_token or "").strip(),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    try:
+        cp = _run_isolated_subproc([str(gobin), "-vault-unseal", "-"], input_bytes=req_bytes, text_mode=True, timeout=6.0)
+        raw_out = (cp.stdout or "").strip()
+        if raw_out:
+            obj = json.loads(raw_out)
+            if isinstance(obj, dict):
+                return obj
+    except Exception as exc:
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": str(exc)}
+    return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "vault_unseal_failed"}
+
+
+def fast_go_collect_ssh_posture(
+    target: str,
+    *,
+    username: str = "",
+    password: str = "",
+    private_key_pem: str = "",
+    private_key_path: str = "",
+    expected_hostkey_sha256: str = "",
+    mode: str = "",
+    vendor_hint: str = "",
+    proxy_url: str = "",
+    vhost_ip_map: dict[str, str] | None = None,
+    in_scope_hosts: list[str] | None = None,
+    out_of_scope: list[str] | None = None,
+    timeout_ms: int = 8000,
+    timeout_s: float = 16.0,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "target": str(target or "").strip(),
+        "username": str(username or ""),
+        "password": str(password or ""),
+        "private_key_pem": str(private_key_pem or ""),
+        "private_key_path": str(private_key_path or ""),
+        "expected_hostkey_sha256": str(expected_hostkey_sha256 or "").strip(),
+        "mode": str(mode or "").strip(),
+        "vendor_hint": str(vendor_hint or "").strip(),
+        "proxy_url": str(proxy_url or "").strip(),
+        "vhost_ip_map": dict(vhost_ip_map or {}),
+        "in_scope_hosts": [str(h) for h in (in_scope_hosts or []) if str(h).strip()],
+        "out_of_scope": [str(h) for h in (out_of_scope or []) if str(h).strip()],
+        "timeout_ms": int(timeout_ms),
+    }
+    res = _call_go_json_mode("-collect-ssh-posture", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_ssh_collector_unavailable"}
+
+
+def fast_go_collect_smb_posture(
+    target: str,
+    *,
+    domain: str = "",
+    username: str = "",
+    password: str = "",
+    share_name: str = "",
+    inspect_path: str = "",
+    proxy_url: str = "",
+    vhost_ip_map: dict[str, str] | None = None,
+    in_scope_hosts: list[str] | None = None,
+    out_of_scope: list[str] | None = None,
+    timeout_ms: int = 6000,
+    timeout_s: float = 15.0,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "target": str(target or "").strip(),
+        "domain": str(domain or "").strip(),
+        "username": str(username or ""),
+        "password": str(password or ""),
+        "share_name": str(share_name or "").strip(),
+        "inspect_path": str(inspect_path or "").strip(),
+        "proxy_url": str(proxy_url or "").strip(),
+        "vhost_ip_map": dict(vhost_ip_map or {}),
+        "in_scope_hosts": [str(h) for h in (in_scope_hosts or []) if str(h).strip()],
+        "out_of_scope": [str(h) for h in (out_of_scope or []) if str(h).strip()],
+        "timeout_ms": int(timeout_ms),
+    }
+    res = _call_go_json_mode("-collect-smb-posture", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_smb_collector_unavailable"}
+
+
+def fast_go_collect_snmp_posture(
+    target: str,
+    *,
+    version: str = "",
+    community: str = "",
+    username: str = "",
+    auth_password: str = "",
+    priv_password: str = "",
+    security_level: str = "",
+    proxy_url: str = "",
+    in_scope_hosts: list[str] | None = None,
+    out_of_scope: list[str] | None = None,
+    timeout_ms: int = 3000,
+    timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "target": str(target or "").strip(),
+        "version": str(version or "").strip(),
+        "community": str(community or ""),
+        "username": str(username or ""),
+        "auth_password": str(auth_password or ""),
+        "priv_password": str(priv_password or ""),
+        "security_level": str(security_level or "").strip(),
+        "proxy_url": str(proxy_url or "").strip(),
+        "in_scope_hosts": [str(h) for h in (in_scope_hosts or []) if str(h).strip()],
+        "out_of_scope": [str(h) for h in (out_of_scope or []) if str(h).strip()],
+        "timeout_ms": int(timeout_ms),
+    }
+    res = _call_go_json_mode("-collect-snmp-posture", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_snmp_collector_unavailable"}
+
 
 
 

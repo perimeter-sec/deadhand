@@ -647,6 +647,13 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "sudo systemctl disable --now vsftpd proftpd inetd.socket 2>/dev/null || true\n"
             "sudo ufw deny 21/tcp && sudo ufw deny 23/tcp"
         )
+    if cwe == "CWE-1392" or "snmp" in title:
+        return (
+            "# Disable SNMPv1/v2c Default Communities & Enforce SNMPv3 USM authPriv (SHA-256 + AES-128):\n"
+            "no snmp-server community public\n"
+            "snmp-server group SECOPS v3 priv\n"
+            "snmp-server user snmp_poller SECOPS v3 auth sha <STRONG_AUTH_KEY> priv aes 128 <STRONG_PRIV_KEY>"
+        )
     if cwe in ("CWE-319", "CWE-326", "CWE-327", "CWE-295", "CWE-522") or "tls" in title:
         return (
             "ssl_protocols TLSv1.2 TLSv1.3;\n"

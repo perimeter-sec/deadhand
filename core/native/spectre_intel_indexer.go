@@ -1,4 +1,4 @@
-// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v18.0.0, ABI=1000)
+// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v19.0.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 // Build: go build -ldflags="-s -w" -o core/native/spectre-intel-indexer *.go
 package main
@@ -170,7 +170,12 @@ func main() {
 	auditK8sLive := flag.String("audit-k8s-live", "", "JSON input path (or '-') for Read-Only Live Kubernetes API posture verifier")
 	auditLdapPosture := flag.String("audit-ldap-posture", "", "JSON input path (or '-') for Read-Only Authenticated AD/LDAP Directory Posture Verifier")
 	collectWindowsPosture := flag.String("collect-windows-posture", "", "JSON input path (or '-') for Read-Only Windows WS-Management (WinRM) LSC Collector")
-	collectNetosPosture := flag.String("collect-netos-posture", "", "JSON input path (or '-') for Read-Only Enterprise Network OS (PAN-OS/FortiOS/RESTCONF) Collector")
+	collectNetosPosture := flag.String("collect-netos-posture", "", "JSON input path (or '-') for Read-Only Enterprise Network OS (PAN-OS/FortiOS/RESTCONF/SSH) Collector")
+	collectSshPosture := flag.String("collect-ssh-posture", "", "JSON input path (or '-') for Pure-Go RFC 4253/8731 SSHv2 Read-Only LSC & NetOS Collector")
+	collectSmbPosture := flag.String("collect-smb-posture", "", "JSON input path (or '-') for Read-Only Authenticated SMB2/3 PE FileVersion Collector")
+	collectSnmpPosture := flag.String("collect-snmp-posture", "", "JSON input path (or '-') for Read-Only SNMPv2c/SNMPv3 USM MIB Posture Collector")
+	vaultSeal := flag.String("vault-seal", "", "JSON input path (or '-') for AES-256-GCM Credential Vault Envelope Sealer")
+	vaultUnseal := flag.String("vault-unseal", "", "JSON input path (or '-') for AES-256-GCM Credential Vault Envelope Unsealer")
 	fleetIngestOnce := flag.String("fleet-ingest-once", "", "JSON config (or path / '-') for mTLS 1.3 + CRL Fleet Ingest Receiver")
 	controlPlaneCfg := flag.String("control-plane", "", "JSON config (or path / '-') for Multi-User HTTPS Web-RBAC Control Plane")
 	emitSiemWebhook := flag.String("emit-siem-webhook", "", "JSON input path (or '-') for Signed SIEM/Jira/CEF Webhook Emitter")
@@ -295,6 +300,56 @@ func main() {
 		return
 	}
 
+	if *collectSshPosture != "" {
+		res, err := CollectSshPostureFromFileGo(*collectSshPosture)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *collectSmbPosture != "" {
+		res, err := CollectSmb2PostureFromFileGo(*collectSmbPosture)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *collectSnmpPosture != "" {
+		res, err := CollectSnmpPostureFromFileGo(*collectSnmpPosture)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *vaultSeal != "" {
+		res, err := SealCredentialVaultFromFileGo(*vaultSeal)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *vaultUnseal != "" {
+		res, err := UnsealCredentialVaultFromFileGo(*vaultUnseal)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
 	if *fleetIngestOnce != "" {
 		res, err := RunFleetIngestOnceFromJsonGo(*fleetIngestOnce)
 		if err != nil {
@@ -406,7 +461,7 @@ func main() {
 	}
 
 	if *showVer {
-		fmt.Printf("SPECTRE-Go-Security-Engine v18.0.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
+		fmt.Printf("SPECTRE-Go-Security-Engine v19.0.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
 			len(CompiledPslTable), len(CompiledOuiTable), len(CompiledScaTable),
 			len(CompiledCleanroomAdvisories), len(SupportedSocketPorts))
 		return

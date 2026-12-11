@@ -6937,7 +6937,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "18.0.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "19.0.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6995,7 +6995,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 18.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 19.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -9171,6 +9171,68 @@ def test_v18_web_rbac_oidc_audit_chain_sla_mttr_and_siem_webhooks() -> None:
         assert cp_ci.returncode == 2, (cp_ci.returncode, cp_ci.stdout, cp_ci.stderr)
 
 
+def test_v19_enterprise_credentialed_sshv2_spnego_smb2_snmpv3_and_vault() -> None:
+    import subprocess
+
+    gate_pf = Path(__file__).resolve().parent.parent / "workspaces" / "skills" / "enterprise_credentialed_transport_gate.py"
+    cp = subprocess.run(
+        [sys.executable, str(gate_pf)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert cp.returncode == 0 and "ENTERPRISE_CREDENTIALED_TRANSPORT_GATE=PASSED" in cp.stdout, (cp.stdout, cp.stderr)
+
+    from core.credentialed_auditor import run_credentialed_ssh_audit
+    from core.database import DatabaseManager
+    from core.native_bridge import fast_go_collect_snmp_posture, fast_go_collect_ssh_posture
+
+    db72 = DatabaseManager(":memory:")
+    try:
+        pid72 = db72.create_project("Test72_CredStack", "127.0.0.1", "127.0.0.1")
+        mk = "Spectre#VaultTest72MasterKey!"
+        assert db72.store_vault_credential(
+            "v-ssh-01",
+            "ssh",
+            "127.0.0.1",
+            mk,
+            {"username": "secops", "password": "Test#Password2026!"},
+        )
+        assert db72.unseal_vault_credential("v-ssh-01", "ssh", "127.0.0.1", mk) == {
+            "username": "secops",
+            "password": "Test#Password2026!",
+        }
+        assert db72.unseal_vault_credential("v-ssh-01", "ssh", "other.corp.local", mk) is None
+        # Fail-closed proxy checks on pure-Go SSHv2 and SNMPv3 collectors
+        r_ssh_px = fast_go_collect_ssh_posture(
+            "ssh://secops@127.0.0.1:22",
+            password="x",
+            proxy_url="socks5h://127.0.0.1:1",
+            in_scope_hosts=["127.0.0.1"],
+            timeout_ms=900,
+        )
+        assert not r_ssh_px.get("ok"), r_ssh_px
+        r_snmp_px = fast_go_collect_snmp_posture(
+            "snmpv3://127.0.0.1:161",
+            username="u",
+            auth_password="a",
+            proxy_url="socks5h://127.0.0.1:1",
+            in_scope_hosts=["127.0.0.1"],
+            timeout_ms=900,
+        )
+        assert not r_snmp_px.get("ok"), r_snmp_px
+        assert run_credentialed_ssh_audit(
+            db72,
+            pid72,
+            "vault://v-ssh-01@ssh://127.0.0.1:1",
+            lambda _m: None,
+            vault_master_secret="WrongKey#00000000",
+        ) == 0
+    finally:
+        db72.close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -9243,4 +9305,5 @@ if __name__ == "__main__":
     test_v16_ot_ics_printer_verifiers_and_rust_cis_benchmark_scorer()
     test_v17_fleet_agent_mtls13_ed25519_zstd_delta_and_zero_touch_reeval()
     test_v18_web_rbac_oidc_audit_chain_sla_mttr_and_siem_webhooks()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_71_OF_71")
+    test_v19_enterprise_credentialed_sshv2_spnego_smb2_snmpv3_and_vault()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_72_OF_72")

@@ -3315,6 +3315,9 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"fleet_delta_sha256_and_zstd_ingest_wire", runFleetDeltaSha256AndZstdIngestCheckGo},
 		{"web_rbac_4role_csrf_and_oidc_pkce_s256", runWebRbac4RoleCsrfAndOidcPkceCheckGo},
 		{"tamper_evident_hmac_audit_chain_and_signed_siem_webhook", runTamperEvidentHmacAuditChainAndSignedSiemCheckGo},
+		{"pure_go_sshv2_x25519_ed25519_lsc_and_netos", runPureGoSshv2X25519Ed25519CheckGo},
+		{"ntlmv2_spnego_winrm_and_smb2_pe_version_lsc", runNtlmv2SpnegoWinrmAndSmb2PeCheckGo},
+		{"snmpv3_usm_sha256_aes128_and_aes256gcm_vault", runSnmpv3UsmAndAes256GcmVaultCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

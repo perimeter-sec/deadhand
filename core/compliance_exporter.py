@@ -267,7 +267,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "tool": {
                 "driver": {
                     "name": "SPECTRE Hybrid Security Studio",
-                    "version": "18.0.0",
+                    "version": "19.0.0",
                     "informationUri": "https://github.com/AmaQi701/spectre-recon",
                     "rules": list(rules_map.values()),
                 }
@@ -500,7 +500,7 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.IR-01 (Network Boundary & Amplification Filtering)"
         soc2 = "SOC 2 CC6.6 (External Network Boundary Controls)"
         mitre = "MITRE ATT&CK v15 T1498.002 (Reflection Amplification)"
-    elif cwe in ("CWE-1188", "CWE-636", "CWE-732") or "insecure default" in cat:
+    elif cwe in ("CWE-1188", "CWE-1392", "CWE-636", "CWE-732") or "insecure default" in cat:
         api_ctrl = "API8:2023 - Security Misconfiguration (Insecure Defaults)"
         pci = "PCI-DSS v4.0 Req 2.2.2 & Req 6.2.4 (Fail-Secure Defaults & Vendor Parameters)"
         iso = "ISO/IEC 27001:2022 A.8.9 & A.8.28 (Secure Configuration & Initialization)"
@@ -807,7 +807,7 @@ def build_spdx_23_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
         }
     ]
 
-    drv_ver = "18.0.0"
+    drv_ver = "19.0.0"
     try:
         sarif_meta = build_sarif_report({"findings": []})
         drv_ver = str(sarif_meta["runs"][0]["tool"]["driver"]["version"])
@@ -1002,7 +1002,7 @@ def build_cef_syslog_events(bundle: dict[str, Any]) -> list[dict[str, Any]]:
         iso_ts = ts_raw if ts_raw.endswith("Z") else (ts_raw + "Z")
         sev_num = max(1, min(10, int(round(cvss))))
         cef_line = (
-            f"CEF:0|SPECTRE|EnterpriseAppSec|18.0.0|{_cef_escape(rid)}|{_cef_escape(title)}|{sev_num}|"
+            f"CEF:0|SPECTRE|EnterpriseAppSec|19.0.0|{_cef_escape(rid)}|{_cef_escape(title)}|{sev_num}|"
             f"dst={_cef_escape(asset)} cs1Label=CWE cs1={_cef_escape(cwe)} "
             f"cs2Label=Project cs2={_cef_escape(proj_name)} cfp1Label=CVSS cfp1={cvss:.1f}"
         )
