@@ -1,5 +1,5 @@
 // SPECTRE Enterprise Multi-User HTTPS Web-RBAC Control Plane, OIDC PKCE S256,
-// Tamper-Evident HMAC-SHA256 Audit Chain & Signed SIEM/Webhook Emitter (v23.0.0, ABI=1000)
+// Tamper-Evident HMAC-SHA256 Audit Chain & Signed SIEM/Webhook Emitter (v24.0.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -624,11 +624,41 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 		})
 	})
 
+	mux.HandleFunc("/api/v1/i18n", func(w http.ResponseWriter, r *http.Request) {
+		applyControlPlaneSecurityHeadersGo(w)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"abi":              1000,
+			"ok":               true,
+			"default_language": "en",
+			"language_order":   []string{"en", "ru", "fr", "de", "pt", "ar", "zh", "ko", "uz"},
+			"languages": []map[string]string{
+				{"code": "en", "name": "English", "native_name": "English", "dir": "ltr"},
+				{"code": "ru", "name": "Russian", "native_name": "Русский", "dir": "ltr"},
+				{"code": "fr", "name": "French", "native_name": "Français", "dir": "ltr"},
+				{"code": "de", "name": "German", "native_name": "Deutsch", "dir": "ltr"},
+				{"code": "pt", "name": "Portuguese", "native_name": "Português", "dir": "ltr"},
+				{"code": "ar", "name": "Arabic", "native_name": "العربية", "dir": "rtl"},
+				{"code": "zh", "name": "Chinese", "native_name": "简体中文", "dir": "ltr"},
+				{"code": "ko", "name": "Korean", "native_name": "한국어", "dir": "ltr"},
+				{"code": "uz", "name": "Uzbek", "native_name": "O'zbek", "dir": "ltr"},
+			},
+		})
+	})
+
 	mux.HandleFunc("/studio", func(w http.ResponseWriter, r *http.Request) {
 		applyControlPlaneSecurityHeadersGo(w)
 		sess, ok := st.authenticateRequestGo(w, r, RoleExecutiveReadOnly, false)
 		if !ok {
 			return
+		}
+		reqLang := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lang")))
+		validLang := "en"
+		for _, cand := range []string{"en", "ru", "fr", "de", "pt", "ar", "zh", "ko", "uz"} {
+			if reqLang == cand {
+				validLang = cand
+				break
+			}
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		rawHtml := []byte("<!DOCTYPE html><html><head><title>SPECTRE Studio</title></head><body>SPECTRE Web-RBAC Portal</body></html>")
@@ -638,10 +668,11 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 			}
 		}
 		metaTag := fmt.Sprintf(
-			`<meta name="spectre-web-rbac" data-user="%s" data-role="%s" data-csrf="%s">`,
+			`<meta name="spectre-web-rbac" data-user="%s" data-role="%s" data-csrf="%s" data-lang="%s">`,
 			html.EscapeString(sess.Username),
 			html.EscapeString(sess.Role),
 			html.EscapeString(sess.CsrfToken),
+			html.EscapeString(validLang),
 		)
 		outHtml := bytes.Replace(rawHtml, []byte("<head>"), []byte("<head>\n"+metaTag), 1)
 		st.AppendAuditEventGo(sess.Username, sess.Role, "STUDIO_PORTAL_VIEW", "/studio")

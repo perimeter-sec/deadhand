@@ -267,7 +267,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "tool": {
                 "driver": {
                     "name": "SPECTRE Hybrid Security Studio",
-                    "version": "23.0.0",
+                    "version": "24.0.0",
                     "informationUri": "https://github.com/AmaQi701/spectre-recon",
                     "rules": list(rules_map.values()),
                 }
@@ -807,7 +807,7 @@ def build_spdx_23_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
         }
     ]
 
-    drv_ver = "23.0.0"
+    drv_ver = "24.0.0"
     try:
         sarif_meta = build_sarif_report({"findings": []})
         drv_ver = str(sarif_meta["runs"][0]["tool"]["driver"]["version"])
@@ -1002,7 +1002,7 @@ def build_cef_syslog_events(bundle: dict[str, Any]) -> list[dict[str, Any]]:
         iso_ts = ts_raw if ts_raw.endswith("Z") else (ts_raw + "Z")
         sev_num = max(1, min(10, int(round(cvss))))
         cef_line = (
-            f"CEF:0|SPECTRE|EnterpriseAppSec|23.0.0|{_cef_escape(rid)}|{_cef_escape(title)}|{sev_num}|"
+            f"CEF:0|SPECTRE|EnterpriseAppSec|24.0.0|{_cef_escape(rid)}|{_cef_escape(title)}|{sev_num}|"
             f"dst={_cef_escape(asset)} cs1Label=CWE cs1={_cef_escape(cwe)} "
             f"cs2Label=Project cs2={_cef_escape(proj_name)} cfp1Label=CVSS cfp1={cvss:.1f}"
         )

@@ -47,7 +47,7 @@ def _is_static_or_vendor_endpoint(url_or_path: str) -> bool:
         ".js", ".mjs", ".cjs", ".map", ".css", ".png", ".jpg", ".jpeg", ".gif",
         ".svg", ".ico", ".webp", ".woff", ".woff2", ".ttf", ".eot", ".mp4", ".mp3", ".pdf",
     ))
-from core.nvt_declarative_engine import run_declarative_nvt_catalog
+from core.nvt_declarative_engine import build_host_kb_facts, run_declarative_nvt_catalog, run_hostkb_nvt_v3_dag_audit
 from core.plugin_runner import PhaseOrchestrator, QoD, ScanContextKB, ScanPhase
 from core.protocol_verifiers import run_active_protocol_verifiers
 from core.scope_guard import ScopeGuard
@@ -1713,6 +1713,44 @@ class VulnAssessmentSuperAgent:
             run_cms_and_enterprise_nvts(self.db, self.http_engine, project_id, svcs_cur, log_fn)
             audit_ai_llm_web_surface(self.db, self.http_engine, project_id, svcs_cur, log_fn)
         run_declarative_nvt_catalog(self.db, self.http_engine, project_id, svcs_cur, log_fn)
+        if svcs_cur and is_native_eligible_engine(self.http_engine) and get_go_indexer_bin() is not None:
+            ports_cur = b_cur.get("ports", [])
+            has_lsc_verified = any(
+                "lsc" in str(f.get("category") or "").lower()
+                or "package" in str(f.get("confidence") or "").lower()
+                for f in b_cur.get("findings", [])
+            )
+            prx_v3 = str((self.http_engine.session.proxies or {}).get("http") or (self.http_engine.session.proxies or {}).get("https") or "")
+            in_sc_v3 = list(sc_g.in_scope) if (sc_g and sc_g.in_scope) else []
+            out_sc_v3 = list(sc_g.out_of_scope) if (sc_g and sc_g.out_of_scope) else []
+            seen_v3_orig: set[str] = set()
+            for svc_v3 in svcs_cur[:8]:
+                u_v3 = str(svc_v3.get("url") or "").strip().rstrip("/")
+                if not u_v3 or self.http_engine.is_host_dead(u_v3):
+                    continue
+                pu_v3 = urllib.parse.urlparse(u_v3)
+                orig_v3 = f"{pu_v3.scheme.lower()}://{pu_v3.netloc.lower()}" if pu_v3.scheme and pu_v3.netloc else u_v3.lower()
+                if orig_v3 in seen_v3_orig:
+                    continue
+                seen_v3_orig.add(orig_v3)
+                raw_kb = build_host_kb_facts(svc_v3, open_ports=ports_cur)
+                init_kb: dict[str, list[str]] = {
+                    str(k): [str(x) for x in (v if isinstance(v, (list, set, tuple)) else [v]) if str(x)]
+                    for k, v in raw_kb.items()
+                    if v
+                }
+                if has_lsc_verified:
+                    init_kb["lsc/verified"] = ["true"]
+                run_hostkb_nvt_v3_dag_audit(
+                    self.db,
+                    project_id,
+                    orig_v3,
+                    initial_host_kb=init_kb,
+                    proxy_url=prx_v3,
+                    in_scope_hosts=in_sc_v3,
+                    out_of_scope=out_sc_v3,
+                    log_fn=log_fn,
+                )
 
     def _audit_active_socket_protocols(self, project_id: int, log_fn, kb=None):
         b_cur = self.db.get_project_bundle(project_id)
@@ -1777,7 +1815,7 @@ class VulnAssessmentSuperAgent:
         kb = ScanContextKB(project_id, str(proj.get("primary_target", "")))
         kb.hydrate_from_bundle(bundle, has_auth_a=bool(self.role_a_headers), has_auth_b=bool(self.role_b_headers))
 
-        log_fn(f"--- [PHASE 2] SPECTRE v23.0.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
+        log_fn(f"--- [PHASE 2] SPECTRE v24.0.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
         has_scope_rules = bool(str(proj.get("in_scope") or "").strip())
         http_svcs = [
             s for s in bundle.get("http_services", [])

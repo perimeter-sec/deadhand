@@ -47,6 +47,7 @@ from agents.triage_chain_agent import TriageAndChainSuperAgent
 from agents.vuln_agent import VulnAssessmentSuperAgent
 from agents import active_web_auditor, cli_orchestrator, protocol_and_client, runtime_and_network, surface_prober
 from core.database import DatabaseManager
+from core.i18n_catalog import get_ordered_languages, normalize_lang_code, tr
 from core.models import SCAN_PROFILES, get_scan_profile, resolve_writable_runtime_dir
 from core.scope_guard import ScopeGuard
 
@@ -57,7 +58,7 @@ STUDIO_HTML_PATH = BASE_DIR / "ui" / "studio_app.html"
 
 class ApexNativeWindow(Gtk.Window):
     def __init__(self):
-        super().__init__(title="SPECTRE Recon & Attack Surface Studio v23.0.0")
+        super().__init__(title="SPECTRE Recon & Attack Surface Studio v24.0.0")
         self.set_default_size(1400, 840)
         self.maximize()
         icon_path = BASE_DIR / "ui" / "apex-icon.svg"
@@ -83,7 +84,11 @@ class ApexNativeWindow(Gtk.Window):
             reg_pf = BASE_DIR / "config" / "tools_registry.yaml"
         self.recon_agent = ReconSuperAgent(self.db, str(reg_pf))
         self.vuln_agent = VulnAssessmentSuperAgent(self.db, shared_session=self.recon_agent.session)
-        self.triage_agent = TriageAndChainSuperAgent(self.db, str(RUNTIME_DIR / "reports"))
+        self._lang = normalize_lang_code(os.environ.get("SPECTRE_LANG", "en"))
+        self._syncing_lang_widget = False
+        self._headerbar = None
+        self.lang_combo = None
+        self.triage_agent = TriageAndChainSuperAgent(self.db, str(RUNTIME_DIR / "reports"), lang=self._lang)
 
         self.current_project_id = None
         self.is_running_job = False
@@ -111,7 +116,7 @@ class ApexNativeWindow(Gtk.Window):
         self.refresh_projects()
         self.refresh_tools()
         self.refresh_daemon_telemetry()
-        self.log_msg("[SPECTRE v23.0.0 Workstation] Sovereign Polyglot Rust + Go UDS Daemon + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
+        self.log_msg("[SPECTRE v24.0.0 Workstation] Sovereign Polyglot Rust + Go UDS Daemon + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
         GLib.timeout_add(220, self._flush_log_queue)
         GLib.timeout_add(2500, self._periodic_refresh)
 
@@ -131,8 +136,16 @@ class ApexNativeWindow(Gtk.Window):
     def _build_ui(self):
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
-        hb.props.title = "SPECTRE  —  Attack Surface & Security Studio"
-        hb.props.subtitle = "v23.0.0  •  Rust + Go UDS Daemon + C++17 Native Studio  •  Live Proxy :8088  •  315k+ Threat Intel & 148k+ Notus LSC"
+        hb.props.title = tr("win_title", self._lang)
+        hb.props.subtitle = "v24.0.0  •  Rust + Go UDS Daemon + C++17 Native Studio  •  Live Proxy :8088  •  315k+ Threat Intel & 148k+ Notus LSC"
+        self._headerbar = hb
+        self.lang_combo = Gtk.ComboBoxText()
+        for l_meta in get_ordered_languages():
+            self.lang_combo.append(str(l_meta["code"]), str(l_meta["native_name"]))
+        self.lang_combo.set_active_id(self._lang)
+        self.lang_combo.set_tooltip_text(tr("tip_lang_select", self._lang))
+        self.lang_combo.connect("changed", self._on_gtk_lang_changed)
+        hb.pack_end(self.lang_combo)
         self.set_titlebar(hb)
 
         if WebKit2 is not None and STUDIO_HTML_PATH.is_file():
@@ -173,6 +186,10 @@ class ApexNativeWindow(Gtk.Window):
         act = str(msg.get("action") or "")
         if act == "ready":
             self._ui_ready = True
+            if not os.environ.get("SPECTRE_LANG") and msg.get("lang"):
+                self._apply_lang_state(str(msg.get("lang")), emit_to_js=False)
+            else:
+                self._js_emit("lang_sync", {"lang": self._lang})
             pending = list(self._pending_js)
             self._pending_js.clear()
             for ev_nm, pl in pending:
@@ -181,6 +198,8 @@ class ApexNativeWindow(Gtk.Window):
             self.refresh_tools()
             self.refresh_daemon_telemetry()
             self.load_bundle()
+        elif act == "set_lang":
+            self._apply_lang_state(str(msg.get("lang") or "en"), emit_to_js=False)
         elif act == "ping_daemon":
             self.refresh_daemon_telemetry()
         elif act == "select_project":
@@ -982,7 +1001,7 @@ class ApexNativeWindow(Gtk.Window):
         def _exp_worker():
             res = cli_orchestrator.export_project_artifacts(self.db, pid)
             msg = (
-                "--- SPECTRE v23.0.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
+                "--- SPECTRE v24.0.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
                 f"- OASIS SARIF 2.1.0 (GitHub/DefectDojo): {res['sarif_json']}\n"
                 f"- CycloneDX 1.5 VEX SBOM (CPE + purl): {res['cyclonedx_sbom_json']}\n"
                 f"- ISO/IEC 5962 SPDX 2.3 SBOM (purl + CPE): {res['spdx_sbom_json']}\n"
@@ -1080,16 +1099,43 @@ class ApexNativeWindow(Gtk.Window):
         self.load_bundle()
         self.log_msg(f"[MANUAL PoC] Qo'shildi: {title} ({sev})")
 
+    def _on_gtk_lang_changed(self, combo):
+        if self._syncing_lang_widget:
+            return
+        cid = combo.get_active_id() if combo is not None else "en"
+        if cid:
+            self._apply_lang_state(cid, emit_to_js=True)
+
+    def _apply_lang_state(self, raw_lang: str, *, emit_to_js: bool = True):
+        code = normalize_lang_code(raw_lang)
+        self._lang = code
+        self.triage_agent.lang = code
+        def _sync_chrome():
+            if self._headerbar is not None:
+                self._headerbar.props.title = tr("win_title", code)
+            if self.lang_combo is not None and self.lang_combo.get_active_id() != code:
+                self._syncing_lang_widget = True
+                try:
+                    self.lang_combo.set_active_id(code)
+                    self.lang_combo.set_tooltip_text(tr("tip_lang_select", code))
+                finally:
+                    self._syncing_lang_widget = False
+            return False
+        GLib.idle_add(_sync_chrome)
+        if emit_to_js:
+            self._js_emit("lang_sync", {"lang": code})
+
     def on_generate_report(self, _btn):
         if not self.current_project_id:
             return
         pid = int(self.current_project_id)
+        rep_lang = self._lang
 
         def _rep_worker():
-            res = self.triage_agent.generate_reports(pid)
-            txt = f"Hisobot fayllari saqlandi:\n- {res['markdown_path']}\n- {res['html_path']}\n\n{res['markdown_preview']}"
+            res = self.triage_agent.generate_reports(pid, lang=rep_lang)
+            txt = f"{res['markdown_path']}\n{res['html_path']}\n\n{res['markdown_preview']}"
             self._js_emit("report_text", {"text": txt})
-            self.log_msg(f"[REPORT] Hisobot tayyor: {res['markdown_path']}")
+            self.log_msg(f"[REPORT:{rep_lang}] {res['markdown_path']}")
 
         threading.Thread(target=_rep_worker, daemon=True).start()
 

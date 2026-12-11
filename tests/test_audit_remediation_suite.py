@@ -6937,7 +6937,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "23.0.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "24.0.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6995,7 +6995,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 23.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 24.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -9172,21 +9172,33 @@ def test_v18_web_rbac_oidc_audit_chain_sla_mttr_and_siem_webhooks() -> None:
 
 
 def test_v19_enterprise_credentialed_sshv2_spnego_smb2_snmpv3_and_vault() -> None:
+    import ast
     import subprocess
 
-    gate_pf = Path(__file__).resolve().parent.parent / "workspaces" / "skills" / "enterprise_credentialed_transport_gate.py"
-    cp = subprocess.run(
-        [sys.executable, str(gate_pf)],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=45,
-    )
-    assert cp.returncode == 0 and "ENTERPRISE_CREDENTIALED_TRANSPORT_GATE=PASSED" in cp.stdout, (cp.stdout, cp.stderr)
+    root_dir = Path(__file__).resolve().parent.parent
+    gate_pf = root_dir / "workspaces" / "skills" / "enterprise_credentialed_transport_gate.py"
+    if gate_pf.is_file():
+        cp = subprocess.run(
+            [sys.executable, str(gate_pf)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        assert cp.returncode == 0 and "ENTERPRISE_CREDENTIALED_TRANSPORT_GATE=PASSED" in cp.stdout, (cp.stdout, cp.stderr)
+
+    cred_pf = root_dir / "core" / "credentialed_auditor.py"
+    tree72 = ast.parse(cred_pf.read_text(encoding="utf-8"), filename=str(cred_pf))
+    for node in ast.walk(tree72):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+            assert not (node.func.value.id == "subprocess" and node.func.attr in ("run", "Popen", "call", "check_output"))
 
     from core.credentialed_auditor import run_credentialed_ssh_audit
     from core.database import DatabaseManager
-    from core.native_bridge import fast_go_collect_snmp_posture, fast_go_collect_ssh_posture
+    from core.native_bridge import fast_go_collect_snmp_posture, fast_go_collect_ssh_posture, fast_go_selftest_sockets
+
+    go_st72 = fast_go_selftest_sockets()
+    assert bool(go_st72.get("all_passed")) and int(go_st72.get("checks_passed") or 0) >= 55, go_st72
 
     db72 = DatabaseManager(":memory:")
     try:
@@ -9204,7 +9216,6 @@ def test_v19_enterprise_credentialed_sshv2_spnego_smb2_snmpv3_and_vault() -> Non
             "password": "Test#Password2026!",
         }
         assert db72.unseal_vault_credential("v-ssh-01", "ssh", "other.corp.local", mk) is None
-        # Fail-closed proxy checks on pure-Go SSHv2 and SNMPv3 collectors
         r_ssh_px = fast_go_collect_ssh_posture(
             "ssh://secops@127.0.0.1:22",
             password="x",
@@ -9236,65 +9247,203 @@ def test_v19_enterprise_credentialed_sshv2_spnego_smb2_snmpv3_and_vault() -> Non
 def test_v20_oasis_csaf_2_0_msrc_psirt_stream_and_populated_btrees() -> None:
     import subprocess
 
-    gate_pf = Path(__file__).resolve().parent.parent / "workspaces" / "skills" / "csaf_msrc_and_psirt_feed_gate.py"
-    cp = subprocess.run(
-        [sys.executable, str(gate_pf)],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=45,
+    root_dir = Path(__file__).resolve().parent.parent
+    gate_pf = root_dir / "workspaces" / "skills" / "csaf_msrc_and_psirt_feed_gate.py"
+    if gate_pf.is_file():
+        cp = subprocess.run(
+            [sys.executable, str(gate_pf)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        assert cp.returncode == 0 and "CSAF_MSRC_AND_PSIRT_FEED_GATE=PASSED" in cp.stdout, (cp.stdout, cp.stderr)
+
+    from core.native_bridge import fast_rust_audit_netos_config, fast_rust_evaluate_windows_lsc
+    from core.threat_intel_pack import (
+        ensure_offline_intel_pack,
+        get_offline_intel_status,
+        query_offline_netos_psirt_advisories,
+        query_offline_windows_msrc_advisories,
+        sync_csaf_feeds_via_go,
     )
-    assert cp.returncode == 0 and "CSAF_MSRC_AND_PSIRT_FEED_GATE=PASSED" in cp.stdout, (cp.stdout, cp.stderr)
+
+    ensure_offline_intel_pack()
+    tbls20 = (get_offline_intel_status().get("tables") or {})
+    assert int(tbls20.get("windows_msrc_lsc") or 0) >= 500, tbls20
+    assert int(tbls20.get("netos_psirt_lsc") or 0) >= 300, tbls20
+    msrc_20348 = query_offline_windows_msrc_advisories(20348)
+    assert len(msrc_20348) >= 30
+    w_vuln = fast_rust_evaluate_windows_lsc(
+        {"host": "win2022.corp", "build_major": 20348, "ubr": 100, "installed_kbs": [], "extra_advisories": msrc_20348}
+    )
+    w_patched = fast_rust_evaluate_windows_lsc(
+        {"host": "win2022.corp", "build_major": 20348, "ubr": 99999, "installed_kbs": [], "extra_advisories": msrc_20348}
+    )
+    assert len(w_vuln.get("missing_patches") or []) >= 3
+    assert len(w_patched.get("missing_patches") or []) == 0, w_patched
+    psirt_fg = query_offline_netos_psirt_advisories("fortios")
+    assert len(psirt_fg) >= 40
+    n_patched = fast_rust_audit_netos_config(
+        {"host": "fg.corp", "vendor_hint": "fortios", "version_banner": "FortiGate v7.2.10", "extra_advisories": psirt_fg}
+    )
+    assert len(n_patched.get("psirt_findings") or []) == 0, n_patched
+    with tempfile.TemporaryDirectory(prefix="spectre_t73_") as td73:
+        bad_sig = sync_csaf_feeds_via_go(
+            [{"url": "http://169.254.169.254/latest/meta-data/"}],
+            db_path=Path(td73) / "csaf73.db",
+        )
+        assert not bad_sig.get("ok"), bad_sig
 
 
 def test_v21_hostkb_detect_gate_verify_dag_and_nvt_v3_engine() -> None:
     import subprocess
 
-    gate_pf = Path(__file__).resolve().parent.parent / "workspaces" / "skills" / "hostkb_dag_and_nvt_v3_gate.py"
-    cp = subprocess.run(
-        [sys.executable, str(gate_pf)],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=45,
+    root_dir = Path(__file__).resolve().parent.parent
+    gate_pf = root_dir / "workspaces" / "skills" / "hostkb_dag_and_nvt_v3_gate.py"
+    if gate_pf.is_file():
+        cp = subprocess.run(
+            [sys.executable, str(gate_pf)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        assert cp.returncode == 0 and "HOSTKB_DAG_AND_NVT_V3_GATE=PASSED" in cp.stdout, (cp.stdout, cp.stderr)
+
+    from core.native_bridge import fast_rust_plan_nvt_v3_dag
+    from core.nvt_declarative_engine import load_nvt_v3_enterprise_pack
+
+    rules21 = load_nvt_v3_enterprise_pack()
+    assert len(rules21) >= 60
+    dag_test = fast_rust_plan_nvt_v3_dag(
+        {"lsc/verified": ["true"], "host/os_family": ["linux"], "ports/tcp": ["443"]},
+        [
+            {"id": "R-DET-1", "phase": "detect", "sets_kb": ["app/harbor=detected"]},
+            {"id": "R-VER-1", "phase": "verify", "require_kb": ["app/harbor=detected"], "detection_mode": "semver_extract"},
+            {"id": "R-BAN-1", "phase": "verify", "detection_mode": "banner_heuristic"},
+            {"id": "R-WIN-1", "phase": "verify", "exclude_kb": ["host/os_family=linux"]},
+            {"id": "R-CYC-A", "phase": "verify", "depends_on": ["R-CYC-B"]},
+            {"id": "R-CYC-B", "phase": "verify", "depends_on": ["R-CYC-A"]},
+        ],
     )
-    assert cp.returncode == 0 and "HOSTKB_DAG_AND_NVT_V3_GATE=PASSED" in cp.stdout, (cp.stdout, cp.stderr)
+    assert bool(dag_test.get("ok")) and dag_test.get("waves") == [["R-DET-1"], ["R-VER-1"]], dag_test
+    assert dag_test.get("suppressed_lsc_banner_ids") == ["R-BAN-1"], dag_test
+    assert sorted(dag_test.get("rejected_cyclic_ids") or []) == ["R-CYC-A", "R-CYC-B"], dag_test
 
 
 def test_v22_boreas_alive_discovery_and_dhcp_asset_cmdb_lifecycle() -> None:
     import subprocess
 
-    gate_pf = Path(__file__).resolve().parent.parent / "workspaces" / "skills" / "boreas_discovery_and_asset_cmdb_gate.py"
-    cp = subprocess.run(
-        [sys.executable, str(gate_pf)],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=45,
-    )
-    assert cp.returncode == 0 and "BOREAS_DISCOVERY_AND_ASSET_CMDB_GATE=PASSED" in cp.stdout, (cp.stdout, cp.stderr)
+    root_dir = Path(__file__).resolve().parent.parent
+    gate_pf = root_dir / "workspaces" / "skills" / "boreas_discovery_and_asset_cmdb_gate.py"
+    if gate_pf.is_file():
+        cp = subprocess.run(
+            [sys.executable, str(gate_pf)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        assert cp.returncode == 0 and "BOREAS_DISCOVERY_AND_ASSET_CMDB_GATE=PASSED" in cp.stdout, (cp.stdout, cp.stderr)
+
+    from core.database import DatabaseManager
+    from core.models import BUNDLE_KEYS
+    from core.native_bridge import fast_cpp_boreas_alive_probe, fast_rust_resolve_asset_identity
+
+    c_hits = fast_cpp_boreas_alive_probe(["169.254.169.254:80"], timeout_ms=250, max_concurrency=16)
+    assert c_hits == [], c_hits
+    wc_rep = fast_rust_resolve_asset_identity([
+        {"ip": "10.30.1.10", "cert_cn": "*.corp.example", "tls_spki_sha256": "aa" * 32, "open_ports": [443]},
+        {"ip": "10.30.1.11", "cert_cn": "*.corp.example", "tls_spki_sha256": "aa" * 32, "open_ports": [443]},
+    ])
+    assert len(wc_rep.get("resolved_assets") or []) == 2
+    db75 = DatabaseManager(":memory:")
+    try:
+        pid75 = db75.create_project("Test75_CMDB", "10.20.4.0/24", "10.20.4.0/24")
+        hk = "SHA256:hk_erp_01_ed25519_key"
+        r1 = db75.correlate_and_upsert_assets(pid75, [{"ip": "10.20.4.15", "fqdn": "gw.corp", "ssh_hostkey_sha256": hk}])
+        aid = r1["resolved_assets"][0]["asset_uid"]
+        db75.sync_asset_finding_scan(
+            aid, pid75, [{"rule_id": "R-AUTH", "cwe": "CWE-306", "title": "Auth Bypass", "severity": "High", "port_proto": "443/tcp"}], observed_ip="10.20.4.15"
+        )
+        db75.correlate_and_upsert_assets(pid75, [{"ip": "10.20.4.88", "fqdn": "gw.corp", "ssh_hostkey_sha256": hk}])
+        assert db75.sync_asset_finding_scan(aid, pid75, [], observed_ip="10.20.4.88")["fixed_transitions"] == 1
+        assert db75.sync_asset_finding_scan(
+            aid, pid75, [{"rule_id": "R-AUTH", "cwe": "CWE-306", "title": "Auth Bypass", "severity": "High", "port_proto": "443/tcp"}], observed_ip="10.20.4.142"
+        )["reopened_transitions"] == 1
+        from agents.triage_chain_agent import TriageAndChainSuperAgent
+
+        db75.upsert_domain(pid75, "erp.corp", "10.20.4.200", "direct")
+        TriageAndChainSuperAgent(db75).run_triage_and_chaining(pid75, lambda _m: None)
+        assert len(db75.get_enterprise_assets_cmdb(pid75)) >= 2
+        assert set(db75.get_project_bundle(pid75).keys()) == set(BUNDLE_KEYS)
+    finally:
+        db75.close()
 
 
 def test_v23_declarative_cis_stig_360_dsl_and_outbound_mtls13_zone_relay() -> None:
     import subprocess
 
-    gate_pf = (
-        Path(__file__).resolve().parent.parent
-        / "workspaces"
-        / "skills"
-        / "declarative_cis_stig_and_zone_scanner_gate.py"
-    )
-    cp = subprocess.run(
-        [sys.executable, str(gate_pf)],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=45,
-    )
-    assert cp.returncode == 0 and "DECLARATIVE_CIS_STIG_AND_ZONE_SCANNER_GATE=PASSED" in cp.stdout, (
-        cp.stdout,
-        cp.stderr,
-    )
+    root_dir = Path(__file__).resolve().parent.parent
+    gate_pf = root_dir / "workspaces" / "skills" / "declarative_cis_stig_and_zone_scanner_gate.py"
+    if gate_pf.is_file():
+        cp = subprocess.run(
+            [sys.executable, str(gate_pf)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        assert cp.returncode == 0 and "DECLARATIVE_CIS_STIG_AND_ZONE_SCANNER_GATE=PASSED" in cp.stdout, (cp.stdout, cp.stderr)
+
+    from core.compliance_exporter import evaluate_declarative_cis_stig_posture, load_declarative_cis_stig_pack
+    from core.native_bridge import count_verified_rust_ffi_exports, fast_go_selftest_sockets
+
+    pack23 = load_declarative_cis_stig_pack()
+    assert bool(pack23.get("ok")) and len(pack23.get("controls") or []) >= 360
+    ffi_ok, ffi_exp = count_verified_rust_ffi_exports()
+    assert ffi_ok >= 52 and ffi_ok == ffi_exp
+    r_bad = evaluate_declarative_cis_stig_posture(platform="linux_os", kv_facts={"/etc/shadow": "0622"})
+    assert int(r_bad.get("failed_controls") or 0) >= 1
+    go_st76 = fast_go_selftest_sockets()
+    det76 = go_st76.get("details") or {}
+    assert str(det76.get("zone_mtls13_ed25519_signed_job_and_zstd_relay") or "").startswith("PASS:")
+    assert str(det76.get("zone_tampered_sig_and_out_of_zone_cidr_containment") or "").startswith("PASS:")
+
+
+def test_v24_enterprise_9lang_i18n_parity_rtl_and_surfaces() -> None:
+    import subprocess
+
+    root_dir = Path(__file__).resolve().parent.parent
+    gate_pf = root_dir / "workspaces" / "skills" / "enterprise_9lang_i18n_parity_gate.py"
+    if gate_pf.is_file():
+        cp = subprocess.run(
+            [sys.executable, str(gate_pf)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+        assert cp.returncode == 0 and "ENTERPRISE_9LANG_I18N_PARITY_GATE=PASSED" in cp.stdout, (cp.stdout, cp.stderr)
+
+    from agents.triage_chain_agent import TriageAndChainSuperAgent
+    from core.database import DatabaseManager
+    from core.i18n_catalog import SUPPORTED_LANGUAGE_CODES, load_i18n_catalog, tr
+
+    cat24 = load_i18n_catalog()
+    tr_map24 = cat24.get("translations") or {}
+    assert SUPPORTED_LANGUAGE_CODES == ("en", "ru", "fr", "de", "pt", "ar", "zh", "ko", "uz")
+    assert tuple(tr_map24.keys()) == SUPPORTED_LANGUAGE_CODES and len(tr_map24["en"]) >= 220
+    with tempfile.TemporaryDirectory(prefix="spectre_t77_") as td77:
+        db77 = DatabaseManager(str(Path(td77) / "i18n.db"))
+        try:
+            pid77 = db77.create_project("Test77_I18N", "app.corp.local", "app.corp.local")
+            rep_ar = TriageAndChainSuperAgent(db77, reports_dir=Path(td77), lang="ar").generate_reports(pid77, lang="ar")
+            html_ar = Path(rep_ar["html_path"]).read_text(encoding="utf-8")
+            assert '<html lang="ar" dir="rtl">' in html_ar and tr("rep_title", "ar") in html_ar
+        finally:
+            db77.close()
 
 
 if __name__ == "__main__":
@@ -9374,4 +9523,5 @@ if __name__ == "__main__":
     test_v21_hostkb_detect_gate_verify_dag_and_nvt_v3_engine()
     test_v22_boreas_alive_discovery_and_dhcp_asset_cmdb_lifecycle()
     test_v23_declarative_cis_stig_360_dsl_and_outbound_mtls13_zone_relay()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_76_OF_76")
+    test_v24_enterprise_9lang_i18n_parity_rtl_and_surfaces()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_77_OF_77")

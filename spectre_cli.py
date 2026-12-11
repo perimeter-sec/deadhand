@@ -24,6 +24,7 @@ from agents.triage_chain_agent import TriageAndChainSuperAgent
 from agents.vuln_agent import VulnAssessmentSuperAgent
 from core.credentialed_auditor import run_credentialed_ssh_audit
 from core.database import DatabaseManager
+from core.i18n_catalog import SUPPORTED_LANGUAGE_CODES, get_ordered_languages, normalize_lang_code
 from core.models import SCAN_PROFILES, get_scan_profile, resolve_writable_runtime_dir
 from core.scope_guard import ScopeGuard
 
@@ -33,13 +34,13 @@ FIND_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v23.0.0")
+    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v24.0.0")
     p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--retriage/--benchmark/--doctor/--intel-status/--rebuild-intel)")
     p.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
     p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize SPECTRE-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
     p.add_argument("--reevaluate-fleet", nargs="?", const="all", default="", help="Zero-traffic instant re-evaluation of cached mTLS fleet agent inventories ('all' or project ID)")
     p.add_argument("--benchmark", action="store_true", help="Run live 1 MB C++17 + Rust + Go native kernel throughput benchmark and exit")
-    p.add_argument("--doctor", action="store_true", help="Verify C++17, Rust & Go kernels, UDS Daemon, Offline Threat Intel & Notus LSC Pack, 2,295-NVT/681-CPE catalogs, 92 socket protocols, and 49/49 native capabilities")
+    p.add_argument("--doctor", action="store_true", help="Verify C++17, Rust & Go kernels, UDS Daemon, Offline Threat Intel & Notus/CSAF LSC Pack, 2,355-NVT/681-CPE catalogs, 101 socket protocols, and 49/49 native capabilities")
     p.add_argument("--intel-status", action="store_true", help="Inspect Offline Threat Intelligence, SecLists & Clean-Room NVT Pack status and SPDX compliance")
     p.add_argument("--rebuild-intel", action="store_true", help="Compile/refresh intel/spectre_intel.db, Go-indexed SecLists wordlists, and Clean-Room KEV NVTs")
     p.add_argument("--mcp-server", action="store_true", help="Launch local read-only JSON-RPC 2.0 MCP server on stdio via Go native engine")
@@ -68,6 +69,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--discover-alive", default="", help="Run Boreas multi-probe CIDR/subnet alive & identity discovery (comma-separated CIDRs/hosts)")
     p.add_argument("--asset-cmdb", nargs="?", const="all", default="", help="Inspect Asset-Centric CMDB inventory & cross-scan finding lifecycle ('all' or project ID)")
     p.add_argument("--audit-benchmark", default="", help="Evaluate 360-control CIS/DISA STIG posture ('<platform>:<config_or_json_path>', e.g. linux_os:/etc/ssh/sshd_config)")
+    p.add_argument("--lang", choices=SUPPORTED_LANGUAGE_CODES, default=normalize_lang_code(None), help="Enterprise localization language (en, ru, fr, de, pt, ar, zh, ko, uz)")
+    p.add_argument("--list-languages", action="store_true", help="Print the 9 supported enterprise UI & report languages and exit")
     p.add_argument("--export-cef", type=int, default=0, help="Export ArcSight CEF, RFC 5424 Syslog, and Jira v3 payloads for project ID")
     p.add_argument("--control-plane", default="", help="JSON config path to launch Go Multi-User HTTPS Web-RBAC Control Plane")
     p.add_argument("--reports-dir", default=str(RUNTIME_DIR / "reports"), help="Output directory for HTML/MD/SARIF/SBOM/JUnit")
@@ -124,7 +127,7 @@ def _run_live_cpp_benchmark() -> int:
     r_sast = _rate(fast_sast_prefilter_mask)
     r_tech = _rate(fast_tech_fingerprint_mask)
     r_str = _rate(fast_structural_hash, iters=4)
-    print(f"SPECTRE v23.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
+    print(f"SPECTRE v24.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
     print("=" * 80)
     print(f"  1. C++17 MurmurHash3 (Favicon/Asset Fingerprint) : {r_mmh:8.1f} MB/s")
     print(f"  2. C++17 FNV-1a64 Case-Insensitive Indexer       : {r_fnv:8.1f} MB/s")
@@ -152,7 +155,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
         get_native_lib,
         get_rust_lib,
     )
-    from core.nvt_declarative_engine import load_nvt_catalog
+    from core.nvt_declarative_engine import load_nvt_catalog, load_nvt_v3_enterprise_pack
     from core.protocol_verifiers import SUPPORTED_ACTIVE_PORTS, SUPPORTED_UDP_PORTS
     from core.sca_engine import OFFLINE_SCA_RULES, SUPPORTED_MANIFEST_NAMES
     from core.threat_intel_pack import (
@@ -184,10 +187,11 @@ def _run_doctor_diagnostics(db_path: str) -> int:
     intel_st = get_offline_intel_status()
     spdx_errs = verify_spdx_compliance()
     nvt_list = load_nvt_catalog()
-    nvts = len(nvt_list)
+    nvt_v3_list = load_nvt_v3_enterprise_pack()
+    nvts = len(nvt_list) + len(nvt_v3_list)
     circ_stubs = sum(
-        1 for r in nvt_list
-        if any(str(k).strip().lower().startswith("cve/detected=") for k in (r.get("mandatory_keys") or []))
+        1 for r in (nvt_list + nvt_v3_list)
+        if any(str(k).strip().lower().startswith("cve/detected=") for k in ((r.get("mandatory_keys") or []) + (r.get("require_kb") or [])))
     )
     tbl_st = intel_st.get("tables") or {}
     cpe_sigs = max(int(tbl_st.get("tech_fingerprints") or 0), len(_CPE_VENDOR_PRODUCT))
@@ -214,7 +218,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
 
     db_chk = DatabaseManager(db_path)
     projs = len(db_chk.get_projects())
-    print("SPECTRE v23.0.0 Sovereign Native Diagnostics (ABI=1000)")
+    print("SPECTRE v24.0.0 Sovereign Native Diagnostics (ABI=1000)")
     print(
         f"  [KERNELS] C++17=libspectre_accel.so (Barrier={bar_ok_n}/4) "
         f"| Rust=libspectre_rust_core.so (FFI={rust_ffi_ok}/{rust_ffi_exp}) "
@@ -231,7 +235,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
         f"| SecretFormats={sec_fmts} | BuiltinCaps={builtin_caps}/{total_caps} | ExternalScannerDeps={ext_deps}"
     )
     print(
-        f"SPECTRE_DOCTOR_OK | Version=23.0.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
+        f"SPECTRE_DOCTOR_OK | Version=24.0.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
         f"| GoIndexer={go_ok} | GoWireSelfTests={go_wire_ok}/{go_wire_tot} | IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
         f"| SocketProtocols={tcp_n}TCP+{udp_n}UDP | NVTs={nvts} | CircularStubs={circ_stubs} | CPEs={cpe_sigs} "
         f"| FaviconMMH3={fav_mmh3} | NotusLSC={distro_rows} | WinMsrcLSC={win_msrc_rows} | NetOsPsirtLSC={netos_psirt_rows} "
@@ -254,6 +258,9 @@ def _run_doctor_diagnostics(db_path: str) -> int:
 def main(argv: list[str] | None = None) -> int:
     import subprocess as _sp
     args = build_parser().parse_args(argv)
+    if args.list_languages:
+        print(json.dumps({"default": "en", "languages": get_ordered_languages()}, indent=2, ensure_ascii=False))
+        return 0
     if args.mcp_server:
         from core.native_bridge import get_go_indexer_bin
         gobin = get_go_indexer_bin()
@@ -333,7 +340,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
     db = DatabaseManager.from_dsn(args.db_url.strip()) if args.db_url.strip() else DatabaseManager(args.db)
-    triage = TriageAndChainSuperAgent(db, args.reports_dir)
+    triage = TriageAndChainSuperAgent(db, args.reports_dir, lang=args.lang)
 
     if args.sla_report > 0:
         from core.compliance_exporter import build_sla_executive_report

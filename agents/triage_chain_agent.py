@@ -4,6 +4,7 @@ import urllib.parse
 from pathlib import Path
 
 from core.database import DatabaseManager
+from core.i18n_catalog import normalize_lang_code, text_direction, tr
 
 
 class TriageAndChainSuperAgent:
@@ -12,8 +13,9 @@ class TriageAndChainSuperAgent:
     Correlates findings, cookies, ports, JS sinks, and API routes per exact host/origin.
     """
 
-    def __init__(self, db: DatabaseManager, reports_dir: str | Path | None = None):
+    def __init__(self, db: DatabaseManager, reports_dir: str | Path | None = None, *, lang: str = "en"):
         self.db = db
+        self.lang = normalize_lang_code(lang)
         default_rep = Path(__file__).resolve().parent.parent / "reports"
         self.reports_dir = Path(reports_dir) if reports_dir else default_rep
         self.reports_dir.mkdir(parents=True, exist_ok=True)
@@ -110,10 +112,112 @@ class TriageAndChainSuperAgent:
         except Exception:
             pass
 
+        self._sync_project_asset_cmdb(project_id, log_fn)
         self.db.update_project_status(project_id, "AUDIT_READY_FOR_REPORT")
         log_fn("--- [PHASE 3] ASSET-BOUND GRAPH CHAINING YAKUNLANDI ---")
 
-    def generate_reports(self, project_id: int) -> dict:
+    def _sync_project_asset_cmdb(self, project_id: int, log_fn) -> None:
+        if not hasattr(self.db, "correlate_and_upsert_assets") or not hasattr(self.db, "sync_asset_finding_scan"):
+            return
+        try:
+            b_cur = self.db.get_project_bundle(project_id)
+            proj_c = b_cur.get("project") or {}
+            doms_c = b_cur.get("domains") or []
+            ports_c = b_cur.get("ports") or []
+            svcs_c = b_cur.get("http_services") or []
+            fnds_c = [
+                f for f in (b_cur.get("findings") or [])
+                if f.get("triage_status") not in ("False-Positive", "Remediated") and f.get("severity") != "Info"
+            ]
+            obs_by_key: dict[str, dict] = {}
+            ip_to_host: dict[str, str] = {}
+            known_hosts: set[str] = set()
+            for d_row in doms_c:
+                hn = str(d_row.get("domain") or "").strip().lower()
+                ip_v = str(d_row.get("ip") or "").strip()
+                if hn:
+                    known_hosts.add(hn)
+                if ip_v and hn:
+                    ip_to_host[ip_v.lower()] = hn
+                key = hn or ip_v
+                if key:
+                    obs_by_key.setdefault(key, {"fqdn": hn, "ip": ip_v, "open_ports": []})
+            for p_row in ports_c:
+                p_host = str(p_row.get("host") or "").strip().lower()
+                p_num = int(p_row.get("port") or 0)
+                if p_host:
+                    known_hosts.add(p_host)
+                    h_mapped = ip_to_host.get(p_host, p_host)
+                    is_ip = p_host.replace(".", "").isdigit()
+                    fqdn_v = "" if h_mapped.replace(".", "").isdigit() else h_mapped
+                    rec = obs_by_key.setdefault(
+                        h_mapped,
+                        {"fqdn": fqdn_v, "ip": p_host if is_ip else "", "open_ports": []},
+                    )
+                    if not rec.get("ip") and is_ip:
+                        rec["ip"] = p_host
+                    if p_num > 0 and p_num not in rec["open_ports"]:
+                        rec["open_ports"].append(p_num)
+            for s_row in svcs_c:
+                u_s = str(s_row.get("url") or "").strip()
+                h_s = (urllib.parse.urlparse(u_s).hostname or "").strip().lower()
+                if h_s:
+                    known_hosts.add(h_s)
+                    h_mapped = ip_to_host.get(h_s, h_s)
+                    is_ip = h_s.replace(".", "").isdigit()
+                    obs_by_key.setdefault(
+                        h_mapped,
+                        {"fqdn": "" if is_ip else h_mapped, "ip": h_s if is_ip else "", "open_ports": []},
+                    )
+            prim_t = str(proj_c.get("primary_target") or "").strip().lower()
+            if not obs_by_key and prim_t:
+                known_hosts.add(prim_t)
+                is_ip = prim_t.replace(".", "").isdigit()
+                obs_by_key[prim_t] = {"fqdn": "" if is_ip else prim_t, "ip": prim_t if is_ip else "", "open_ports": []}
+            if not obs_by_key:
+                return
+            corr_res = self.db.correlate_and_upsert_assets(project_id, list(obs_by_key.values()))
+            assets_out = corr_res.get("resolved_assets") or []
+            if not assets_out:
+                return
+            aid_by_host: dict[str, tuple[str, str]] = {}
+            default_aid = str(assets_out[0].get("asset_uid") or "")
+            default_ip = str(assets_out[0].get("ip") or "")
+            for a_row in assets_out:
+                aid = str(a_row.get("asset_uid") or "")
+                a_hn = str(a_row.get("fqdn") or "").strip().lower()
+                a_ip = str(a_row.get("ip") or "").strip().lower()
+                if aid and a_hn:
+                    aid_by_host[a_hn] = (aid, a_ip)
+                if aid and a_ip:
+                    aid_by_host[a_ip] = (aid, a_ip)
+            fnds_by_aid: dict[str, list[dict]] = {
+                str(a.get("asset_uid") or ""): [] for a in assets_out if a.get("asset_uid")
+            }
+            ip_by_aid: dict[str, str] = {
+                str(a.get("asset_uid") or ""): str(a.get("ip") or "") for a in assets_out if a.get("asset_uid")
+            }
+            for f_row in fnds_c:
+                f_host = self._extract_asset_host(str(f_row.get("asset") or ""), known_hosts, ip_to_host)
+                aid_t, ip_t = aid_by_host.get(f_host, (default_aid, default_ip))
+                if aid_t:
+                    if ip_t and not ip_by_aid.get(aid_t):
+                        ip_by_aid[aid_t] = ip_t
+                    fnds_by_aid.setdefault(aid_t, []).append({
+                        "rule_id": f"{f_row.get('cwe') or 'CWE-200'}:{str(f_row.get('title') or '')[:64]}",
+                        "cwe": str(f_row.get("cwe") or "CWE-200"),
+                        "title": str(f_row.get("title") or ""),
+                        "severity": str(f_row.get("severity") or "Medium"),
+                        "port_proto": "0/tcp",
+                    })
+            for aid_k, f_list in fnds_by_aid.items():
+                self.db.sync_asset_finding_scan(aid_k, project_id, f_list, observed_ip=ip_by_aid.get(aid_k, ""))
+        except Exception:
+            pass
+
+    def generate_reports(self, project_id: int, *, lang: str | None = None) -> dict:
+        eff_lang = normalize_lang_code(lang or self.lang)
+        eff_dir = text_direction(eff_lang)
         bundle = self.db.get_project_bundle(project_id)
         proj = bundle.get("project", {})
         domains = bundle.get("domains", [])
@@ -138,59 +242,59 @@ class TriageAndChainSuperAgent:
         md_path = self.reports_dir / f"{safe_name}.md"
         html_path = self.reports_dir / f"{safe_name}.html"
 
-        # Markdown Report
+        # Localized Markdown Audit Report (9 Languages: en, ru, fr, de, pt, ar, zh, ko, uz)
         md_lines = [
-            f"# SPECTRE v23.0.0 Security & Attack Surface Audit Report: {proj.get('name', '')}",
-            f"- **Asosiy Nishon (Primary Target):** `{proj.get('primary_target', '')}`",
-            f"- **In-Scope:** `{proj.get('in_scope', '')}`",
-            f"- **Sana:** `{proj.get('created_at', '')}`",
+            f"# SPECTRE v24.0.0 — {tr('rep_title', eff_lang)}: {proj.get('name', '')}",
+            f"- **{tr('rep_primary_target', eff_lang)}:** `{proj.get('primary_target', '')}`",
+            f"- **{tr('rep_in_scope', eff_lang)}:** `{proj.get('in_scope', '')}`",
+            f"- **{tr('rep_date', eff_lang)}:** `{proj.get('created_at', '')}`",
             "",
             "---",
-            "## 1. Executive Summary (Umumiy Xulosa)",
-            f"- **Aniqlangan Subdomenlar:** {len(domains)} ta",
-            f"- **Ochiq Portlar va Servislar:** {len(ports)} ta",
-            f"- **Faol HTTP/HTTPS Servislar va Panellar:** {len(http_svcs)} ta",
-            f"- **Topilgan API va Web Endpointlar:** {len(endpoints)} ta",
-            f"- **Aniqlangan Zaifliklar va Tekshiruv Nuqtalari:** {len(findings)} ta",
-            f"- **Zaifliklar Zanjiri (Bug Chains):** {len(chains)} ta",
+            f"## {tr('rep_exec_summary', eff_lang)}",
+            f"- **{tr('rep_subdomains', eff_lang)}:** {len(domains)}",
+            f"- **{tr('rep_open_ports', eff_lang)}:** {len(ports)}",
+            f"- **{tr('rep_http_services', eff_lang)}:** {len(http_svcs)}",
+            f"- **{tr('rep_api_endpoints', eff_lang)}:** {len(endpoints)}",
+            f"- **{tr('rep_verified_findings', eff_lang)}:** {len(findings)}",
+            f"- **{tr('rep_attack_chains', eff_lang)}:** {len(chains)}",
             "",
-            "### Topilgan Asosiy Subdomenlar va IP Serverlar",
+            f"### {tr('rep_top_hosts', eff_lang)}",
         ]
         for d in domains[:35]:
-            md_lines.append(f"- `{d['domain']}` -> IP: `{d.get('ip') or 'N/A'}` (Manba: `{d.get('source')}`)")
+            md_lines.append(f"- `{d['domain']}` -> IP: `{d.get('ip') or 'N/A'}` (`{d.get('source')}`)")
         md_lines.extend([
             "",
             "---",
-            "## 2. Bug Chaining Scenarios (Zaifliklar Zanjiri)",
+            f"## {tr('rep_sec_chains', eff_lang)}",
         ])
         if not chains:
-            md_lines.append("_Zanjirlangan ssenariylar aniqlanmadi._")
+            md_lines.append(f"_{tr('rep_no_chains', eff_lang)}_")
         for ch in chains:
             nodes = json.loads(ch.get("nodes_json") or "[]")
             md_lines.extend([
                 f"### {ch['chain_title']} [{ch['severity']} | CVSS: {ch['cvss_score']}]",
-                f"- **Zanjir Bosqichlari:** `{' -> '.join(nodes)}`",
-                f"- **Ssenariy:** {ch['attack_scenario']}",
-                f"- **Ta'siri (Impact):** {ch['impact']}",
-                f"- **Remediation (Yechim):** {ch['remediation']}",
+                f"- **{tr('rep_chain_steps', eff_lang)}:** `{' -> '.join(nodes)}`",
+                f"- **{tr('lbl_scenario', eff_lang)}:** {ch['attack_scenario']}",
+                f"- **{tr('lbl_impact', eff_lang)}:** {ch['impact']}",
+                f"- **{tr('rep_th_remediation', eff_lang)}:** {ch['remediation']}",
                 "",
             ])
 
-        md_lines.extend(["---", "## 3. Batafsil Zaifliklar va Audit Topilmalari (Findings)"])
+        md_lines.extend(["---", f"## {tr('rep_sec_findings', eff_lang)}"])
         for idx, f in enumerate(findings, start=1):
             md_lines.extend([
                 f"### 3.{idx}. [{f['severity']}] {f['title']} (CVSS {f['cvss_score']})",
-                f"- **Kategoriya:** {f['category']} | **CWE:** `{f['cwe']}` | **OWASP:** `{f['owasp']}`",
-                f"- **Nishon (Asset):** `{f['asset']}`",
-                f"- **Holati:** `{f['confidence']}` ({f['agent']})",
-                f"- **Texnik Dalil (Evidence):** `{f['evidence']}`",
+                f"- **{tr('th_category', eff_lang)}:** {f['category']} | **CWE:** `{f['cwe']}` | **OWASP:** `{f['owasp']}`",
+                f"- **{tr('th_asset', eff_lang)}:** `{f['asset']}`",
+                f"- **{tr('th_status', eff_lang)}:** `{f['confidence']}` ({f['agent']})",
+                f"- **{tr('sec_evidence', eff_lang)}:** `{f['evidence']}`",
                 f"- **Root Cause:** {f['root_cause']}",
-                f"- **Remediation (Yopish yo'li):** {f['remediation']}",
+                f"- **{tr('rep_th_remediation', eff_lang)}:** {f['remediation']}",
                 "",
             ])
 
         if intel_entries:
-            md_lines.extend(["---", "## 4. Arxitektura va OSINT Razvedka Xulosasi (Consolidated Recon Intel)"])
+            md_lines.extend(["---", f"## {tr('rep_sec_intel', eff_lang)}"])
             for ilg in intel_entries[:25]:
                 md_lines.append(f"- **`[{ilg.get('tool')}]`** (`{ilg.get('command')}`): {ilg.get('summary')}")
             md_lines.append("")
@@ -201,17 +305,16 @@ class TriageAndChainSuperAgent:
         fw_map = comp_mat.get("frameworks", {})
         chokepoints = comp_mat.get("chokepoint_remediations") or []
         if chokepoints:
-            md_lines.extend(["---", "## 4B. Prioritet Chokepoint Yechimlar (Minimum Hitting-Set Remediation)"])
+            md_lines.extend(["---", f"## {tr('rep_sec_chokepoints', eff_lang)}"])
             for cp_it in chokepoints:
                 md_lines.append(
                     f"- **#{cp_it.get('rank')} `{cp_it.get('chokepoint')}`**: "
-                    f"**{cp_it.get('chains_broken')}** ta zanjirni uzadi "
-                    f"(Risk kamayishi: `-{cp_it.get('risk_weight_reduced')}`)"
+                    f"**{cp_it.get('chains_broken')}** (`-{cp_it.get('risk_weight_reduced')}`)"
                 )
             md_lines.append("")
         md_lines.extend([
             "---",
-            f"## 5. Xalqaro Standartlar Muvofiqlik Matritsasi (Security Posture Score: {posture_score}/100)",
+            f"## {tr('rep_sec_compliance', eff_lang)} ({tr('rep_posture_score', eff_lang)}: {posture_score}/100)",
         ])
         for fw_label, fw_key in (
             ("OWASP Top 10:2021", "owasp_2021"),
@@ -226,7 +329,7 @@ class TriageAndChainSuperAgent:
             if ctrls:
                 md_lines.append(f"### {fw_label}")
                 for c_name, c_cnt in ctrls.items():
-                    md_lines.append(f"- `{c_name}`: **{c_cnt}** ta topilma")
+                    md_lines.append(f"- `{c_name}`: **{c_cnt}**")
                 md_lines.append("")
 
         md_content = "\n".join(md_lines)
@@ -271,8 +374,8 @@ class TriageAndChainSuperAgent:
             f"<td><code>{_html.escape(str(f['asset']))}</code></td>"
             f"<td><code>{_html.escape(str(f['evidence']))}</code>"
             f"<div style='margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;'>"
-            f"<button class='flt-btn' style='padding:3px 8px;font-size:11px;' data-cmd='{_html.escape(build_safe_reproducer(f), quote=True)}' onclick='spCopyAttr(this,\"data-cmd\")'>Copy Reproducer</button>"
-            f"<button class='flt-btn' style='padding:3px 8px;font-size:11px;' data-fix='{_html.escape(build_fix_patch_snippet(f), quote=True)}' onclick='spCopyAttr(this,\"data-fix\")'>Copy Fix Patch</button>"
+            f"<button class='flt-btn' style='padding:3px 8px;font-size:11px;' aria-label='Copy Reproducer' data-cmd='{_html.escape(build_safe_reproducer(f), quote=True)}' onclick='spCopyAttr(this,\"data-cmd\")'>{_html.escape(tr('rep_btn_copy_repro', eff_lang))}</button>"
+            f"<button class='flt-btn' style='padding:3px 8px;font-size:11px;' aria-label='Copy Fix Patch' data-fix='{_html.escape(build_fix_patch_snippet(f), quote=True)}' onclick='spCopyAttr(this,\"data-fix\")'>{_html.escape(tr('rep_btn_copy_patch', eff_lang))}</button>"
             f"</div></td>"
             f"<td>{_html.escape(str(f['remediation']))}</td></tr>"
             for f in findings
@@ -307,52 +410,56 @@ class TriageAndChainSuperAgent:
                 )
         kpi_bar = (
             f"<div style='display:flex;gap:12px;flex-wrap:wrap;margin:16px 0;'>"
-            f"<div style='background:#0d2116;border:1px solid #22c55e;padding:10px 16px;border-radius:8px;'><b>Posture Score:</b> {posture_score}/100</div>"
+            f"<div style='background:#0d2116;border:1px solid #22c55e;padding:10px 16px;border-radius:8px;'><b>{_html.escape(tr('rep_posture_score', eff_lang))}:</b> {posture_score}/100</div>"
             f"<div style='background:#1a1114;border:1px solid #7f1d1d;padding:10px 16px;border-radius:8px;'><b>Critical:</b> {crit_c}</div>"
             f"<div style='background:#1c1410;border:1px solid #9a3412;padding:10px 16px;border-radius:8px;'><b>High:</b> {high_c}</div>"
             f"<div style='background:#1a180f;border:1px solid #854d0e;padding:10px 16px;border-radius:8px;'><b>Medium:</b> {med_c}</div>"
             f"<div style='background:#0f1914;border:1px solid #166534;padding:10px 16px;border-radius:8px;'><b>Low:</b> {low_c}</div>"
             f"<div style='background:#17121e;border:1px solid #581c87;padding:10px 16px;border-radius:8px;'><b>CISA KEV:</b> {kev_c}</div>"
-            f"<div style='background:#0f172a;border:1px solid #1e3a8a;padding:10px 16px;border-radius:8px;'><b>Attack Chains:</b> {len(chains)}</div>"
+            f"<div style='background:#0f172a;border:1px solid #1e3a8a;padding:10px 16px;border-radius:8px;'><b>{_html.escape(tr('nav_chains', eff_lang))}:</b> {len(chains)}</div>"
             f"</div>"
         )
+        align_css = "right" if eff_dir == "rtl" else "left"
+        copied_js = json.dumps(tr("rep_copied", eff_lang), ensure_ascii=False)
+        no_chains_tr = f"<tr><td colspan=\"4\">{_html.escape(tr('rep_no_chains', eff_lang))}</td></tr>"
+        no_viol_tr = f"<tr><td colspan=\"3\">{_html.escape(tr('rep_no_violations', eff_lang))}</td></tr>"
         html_content = f"""<!DOCTYPE html>
-<html lang="uz"><head><meta charset="utf-8"><title>SPECTRE v23.0.0 Audit Report - {_html.escape(str(proj.get('name', '')))}</title>
+<html lang="{eff_lang}" dir="{eff_dir}"><head><meta charset="utf-8"><title>SPECTRE v24.0.0 — {_html.escape(tr('rep_title', eff_lang))} - {_html.escape(str(proj.get('name', '')))}</title>
 <style>
-body {{ font-family: "Inter", system-ui, sans-serif; background: #090c0a; color: #e2e8f0; padding: 32px; }}
+body {{ font-family: "Inter", system-ui, sans-serif; background: #090c0a; color: #e2e8f0; padding: 32px; direction: {eff_dir}; }}
 h1, h2 {{ color: #4ade80; border-bottom: 1px solid #1b2a21; padding-bottom: 8px; }}
 table {{ width: 100%; border-collapse: collapse; margin-top: 16px; background: #0f1512; border-radius: 8px; overflow: hidden; }}
-th, td {{ border: 1px solid #1b2a21; padding: 10px 12px; text-align: left; font-size: 13px; vertical-align: top; }}
+th, td {{ border: 1px solid #1b2a21; padding: 10px 12px; text-align: {align_css}; font-size: 13px; vertical-align: top; }}
 th {{ background: #13281c; color: #4ade80; font-weight: 700; }}
-code {{ color: #86efac; background: #080b09; padding: 2px 6px; border-radius: 4px; word-break: break-all; }}
+code {{ color: #86efac; background: #080b09; padding: 2px 6px; border-radius: 4px; word-break: break-all; direction: ltr; display: inline-block; }}
 .flt-bar {{ display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }}
 .flt-btn {{ background: #121b16; color: #e2e8f0; border: 1px solid #24362b; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-weight: 600; font-size: 12px; }}
 .flt-btn.active, .flt-btn:hover {{ background: #143321; color: #4ade80; border-color: #22c55e; }}
 .flt-inp {{ background: #090c0a; color: #f1f5f9; border: 1px solid #24362b; border-radius: 6px; padding: 6px 12px; min-width: 280px; font-size: 12.5px; }}
 @media print {{ body {{ background: #ffffff; color: #111827; padding: 12px; }} table, th, td {{ border-color: #d1d5db; background: #ffffff; color: #111827; }} code {{ background: #f3f4f6; color: #065f46; }} .flt-bar {{ display: none; }} }}
 </style></head><body>
-<h1>SPECTRE v23.0.0 — Enterprise Security &amp; Attack Surface Report: {_html.escape(str(proj.get('name', '')))}</h1>
-<p><b>Primary Target:</b> <code>{_html.escape(str(proj.get('primary_target', '')))}</code> | <b>In-Scope:</b> <code>{_html.escape(str(proj.get('in_scope', '')))}</code></p>
+<h1>SPECTRE v24.0.0 — {_html.escape(tr('rep_title', eff_lang))}: {_html.escape(str(proj.get('name', '')))}</h1>
+<p><b>{_html.escape(tr('rep_primary_target', eff_lang))}:</b> <code>{_html.escape(str(proj.get('primary_target', '')))}</code> | <b>{_html.escape(tr('rep_in_scope', eff_lang))}:</b> <code>{_html.escape(str(proj.get('in_scope', '')))}</code></p>
 {kpi_bar}
-<h2>Zaifliklar Zanjiri va Kill-Chain Grafikasi (Bug Chaining Scenarios — {len(chains)})</h2>
+<h2>{_html.escape(tr('rep_sec_chains', eff_lang))} ({len(chains)})</h2>
 {attack_svg_html}
-<table><thead><tr><th>Severity / CVSS</th><th>Zanjir Nomi va Bosqichlari</th><th>Hujum Ssenariysi</th><th>Remediation</th></tr></thead>
-<tbody>{chains_html or '<tr><td colspan="4">Zanjirlangan ssenariylar aniqlanmadi.</td></tr>'}</tbody></table>
-<h2>Aniqlangan Zaifliklar va Tekshiruv Nuqtalari ({len(findings)})</h2>
+<table><thead><tr><th>{_html.escape(tr('th_severity', eff_lang))} / CVSS</th><th>{_html.escape(tr('rep_th_chain_name', eff_lang))}</th><th>{_html.escape(tr('rep_th_scenario', eff_lang))}</th><th>{_html.escape(tr('rep_th_remediation', eff_lang))}</th></tr></thead>
+<tbody>{chains_html or no_chains_tr}</tbody></table>
+<h2>{_html.escape(tr('rep_sec_findings', eff_lang))} ({len(findings)})</h2>
 <div class="flt-bar">
-  <button class="flt-btn active" onclick="spSetSev('ALL', this)">All ({len(findings)})</button>
+  <button class="flt-btn active" onclick="spSetSev('ALL', this)">{_html.escape(tr('flt_all', eff_lang))} ({len(findings)})</button>
   <button class="flt-btn" onclick="spSetSev('Critical', this)">Critical ({crit_c})</button>
   <button class="flt-btn" onclick="spSetSev('High', this)">High ({high_c})</button>
   <button class="flt-btn" onclick="spSetSev('Medium', this)">Medium ({med_c})</button>
   <button class="flt-btn" onclick="spSetSev('Low', this)">Low ({low_c})</button>
   <button class="flt-btn" onclick="spSetSev('KEV', this)">CISA KEV ({kev_c})</button>
-  <input id="sp-q" class="flt-inp" type="search" placeholder="Filter by host, CVE, CWE, title..." oninput="spFilter()"/>
+  <input id="sp-q" class="flt-inp" type="search" placeholder="{_html.escape(tr('rep_filter_ph', eff_lang), quote=True)}" oninput="spFilter()"/>
 </div>
-<table id="sp-ftbl"><thead><tr><th>Severity / CVSS</th><th>Zaiflik Nomi</th><th>Asset</th><th>Dalil (Evidence)</th><th>Remediation</th></tr></thead>
+<table id="sp-ftbl"><thead><tr><th>{_html.escape(tr('th_severity', eff_lang))} / CVSS</th><th>{_html.escape(tr('rep_th_finding', eff_lang))}</th><th>{_html.escape(tr('th_asset', eff_lang))}</th><th>{_html.escape(tr('rep_th_evidence', eff_lang))}</th><th>{_html.escape(tr('rep_th_remediation', eff_lang))}</th></tr></thead>
 <tbody>{rows_html}</tbody></table>
-<h2>Xalqaro Standartlar Muvofiqlik Matritsasi (OWASP / API:2023 / PCI-DSS v4.0 / ISO 27001 / NIST CSF 2.0 / SOC 2 / MITRE ATT&amp;CK v15)</h2>
-<table><thead><tr><th>Standart (Framework)</th><th>Nazorat Bandi (Control)</th><th>Ta'sirlangan Topilmalar</th></tr></thead>
-<tbody>{comp_rows_html or '<tr><td colspan="3">Nazorat buzilishlari aniqlanmadi (100% Muvofiq).</td></tr>'}</tbody></table>
+<h2>{_html.escape(tr('rep_sec_compliance', eff_lang))} (OWASP / API:2023 / PCI-DSS v4.0 / ISO 27001 / NIST CSF 2.0 / SOC 2 / MITRE ATT&amp;CK v15)</h2>
+<table><thead><tr><th>{_html.escape(tr('rep_th_framework', eff_lang))}</th><th>{_html.escape(tr('rep_th_control', eff_lang))}</th><th>{_html.escape(tr('rep_th_affected', eff_lang))}</th></tr></thead>
+<tbody>{comp_rows_html or no_viol_tr}</tbody></table>
 <script>
 var _spSev = 'ALL';
 function spSetSev(s, btn) {{
@@ -376,7 +483,7 @@ function spCopyAttr(btn, attrName) {{
   if (navigator.clipboard && v) {{
     navigator.clipboard.writeText(v);
     var old = btn.textContent;
-    btn.textContent = 'Copied!';
+    btn.textContent = {copied_js};
     setTimeout(function(){{ btn.textContent = old; }}, 1200);
   }}
 }}
@@ -388,4 +495,6 @@ function spCopyAttr(btn, attrName) {{
             "markdown_path": str(md_path),
             "html_path": str(html_path),
             "markdown_preview": md_content,
+            "lang": eff_lang,
+            "dir": eff_dir,
         }

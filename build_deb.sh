@@ -14,22 +14,22 @@ mkdir -p "${DIST_DIR}"
 
 cat << 'EOF' > "${PKG_DIR}/DEBIAN/control"
 Package: spectre
-Version: 23.0.0
+Version: 24.0.0
 Section: security
 Priority: optional
 Architecture: amd64
 Provides: spectre-recon
-Replaces: spectre-recon (<= 23.0.0)
-Conflicts: spectre-recon (<= 23.0.0)
+Replaces: spectre-recon (<= 24.0.0)
+Conflicts: spectre-recon (<= 24.0.0)
 Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, python3-yaml, python3-cryptography, libssl3t64 | libssl3 | libssl1.1
 Recommends: ca-certificates, openssh-client
 Suggests: g++, rustc, golang-go, libssl-dev
 Maintainer: AmaQi701 <67887617+AmaQi701@users.noreply.github.com>
 Homepage: https://github.com/AmaQi701/spectre-recon
 Description: SPECTRE Sovereign Polyglot C++17/Rust/Go/Python AppSec, EASM & Compliance Studio
- Native Linux WebKit2/GTK3, Multi-User HTTPS Web-RBAC Control Plane & CLI with C++17, Rust FFI (49 exports) & Go UDS Daemon (ABI 1000),
- 2,295 authentic declarative & stateful YAML NVTs, 315k+ Offline Threat Intel, Notus + Windows MSRC + Network OS LSC & CIS Scorer,
- 101 TCP/UDP/OT/ICS socket verifiers, mTLS 1.3 spectre-agent sensor, SLA/MTTR & HMAC audit chain, 157-format secrets, VEX SCA, and 6-lang SAST.
+ Native Linux 9-Language WebKit2/GTK3 (EN/RU/FR/DE/PT/AR/ZH/KO/UZ), Multi-User HTTPS Web-RBAC Control Plane & CLI with C++17, Rust FFI (52 exports) & Go UDS Daemon (ABI 1000),
+ 2,355 authentic declarative, HostKB NVT v3 DAG & YAML NVTs, 315k+ Offline Threat Intel, CSAF 2.0 + Notus + Windows MSRC + NetOS LSC & 360-control CIS/STIG DSL,
+ Boreas discovery & Asset CMDB, 101 TCP/UDP/OT/ICS socket verifiers, SSHv2/SMB2/SNMPv3 vault, mTLS 1.3 spectre-agent & Zone Relay, VEX SCA, and 6-lang SAST.
 EOF
 
 g++ -O3 -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong -std=c++17 -shared -fPIC -pthread "${ROOT_DIR}"/core/native/*.cpp -o "${ROOT_DIR}/core/native/libspectre_accel.so" -lssl -lcrypto
@@ -87,7 +87,7 @@ Version=1.0
 Type=Application
 Name=SPECTRE Recon Studio
 GenericName=Enterprise AppSec, EASM & SAST/SCA Studio
-Comment=SPECTRE v23.0.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 315k+ Threat Intel & 148k+ Notus LSC, 2,295-NVT & 7-Framework Studio
+Comment=SPECTRE v24.0.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 315k+ Threat Intel & 148k+ Notus LSC, 2,355-NVT & 7-Framework Studio
 Exec=/bin/bash /opt/spectre/launch_apex.sh
 Path=/opt/spectre
 Icon=/opt/spectre/ui/apex-icon.svg
@@ -98,7 +98,7 @@ StartupNotify=true
 StartupWMClass=spectre-recon
 EOF
 
-dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_23.0.0_amd64.deb"
-cp -f "${DIST_DIR}/spectre_23.0.0_amd64.deb" "${DIST_DIR}/spectre-recon_23.0.0_amd64.deb"
-(cd "${DIST_DIR}" && sha256sum "spectre_23.0.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
-echo "[+] Built package: ${DIST_DIR}/spectre_23.0.0_amd64.deb"
+dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_24.0.0_amd64.deb"
+cp -f "${DIST_DIR}/spectre_24.0.0_amd64.deb" "${DIST_DIR}/spectre-recon_24.0.0_amd64.deb"
+(cd "${DIST_DIR}" && sha256sum "spectre_24.0.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
+echo "[+] Built package: ${DIST_DIR}/spectre_24.0.0_amd64.deb"
