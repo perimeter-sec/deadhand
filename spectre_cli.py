@@ -33,7 +33,7 @@ FIND_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v19.0.0")
+    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v20.0.0")
     p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--retriage/--benchmark/--doctor/--intel-status/--rebuild-intel)")
     p.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
     p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize SPECTRE-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
@@ -44,6 +44,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rebuild-intel", action="store_true", help="Compile/refresh intel/spectre_intel.db, Go-indexed SecLists wordlists, and Clean-Room KEV NVTs")
     p.add_argument("--mcp-server", action="store_true", help="Launch local read-only JSON-RPC 2.0 MCP server on stdio via Go native engine")
     p.add_argument("--sync-feeds", nargs="?", const="auto", default="", help="Stream clean-room OSV/NVD advisories via Go native engine and rebuild intel DB")
+    p.add_argument("--sync-csaf", default="", help="Sync official OASIS CSAF 2.0 / MSRC CVRF v3.0 & PSIRT JSON file or HTTPS URL into intel/spectre_intel.db")
     p.add_argument("--import-sarif", default="", help="Ingest external Semgrep/CodeQL/Trivy OASIS SARIF 2.1.0 report via 7-Gate Refuting Triage")
     p.add_argument("-n", "--name", default="", help="Project name (defaults to target host)")
     p.add_argument("--in-scope", default="", help="Comma/newline-separated in-scope rules")
@@ -120,7 +121,7 @@ def _run_live_cpp_benchmark() -> int:
     r_sast = _rate(fast_sast_prefilter_mask)
     r_tech = _rate(fast_tech_fingerprint_mask)
     r_str = _rate(fast_structural_hash, iters=4)
-    print(f"SPECTRE v19.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
+    print(f"SPECTRE v20.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
     print("=" * 80)
     print(f"  1. C++17 MurmurHash3 (Favicon/Asset Fingerprint) : {r_mmh:8.1f} MB/s")
     print(f"  2. C++17 FNV-1a64 Case-Insensitive Indexer       : {r_fnv:8.1f} MB/s")
@@ -188,6 +189,8 @@ def _run_doctor_diagnostics(db_path: str) -> int:
     tbl_st = intel_st.get("tables") or {}
     cpe_sigs = max(int(tbl_st.get("tech_fingerprints") or 0), len(_CPE_VENDOR_PRODUCT))
     fav_mmh3 = int(tbl_st.get("favicon_mmh3") or 0)
+    win_msrc_rows = int(tbl_st.get("windows_msrc_lsc") or 0)
+    netos_psirt_rows = int(tbl_st.get("netos_psirt_lsc") or 0)
     distro_rows = int(intel_st.get("distro_lsc_rows") or 0)
     sec_fmts = int((fast_rust_scan_secrets_verified("", "doctor.probe") or {}).get("supported_formats") or 0)
     tcp_n = len(SUPPORTED_ACTIVE_PORTS)
@@ -208,7 +211,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
 
     db_chk = DatabaseManager(db_path)
     projs = len(db_chk.get_projects())
-    print("SPECTRE v19.0.0 Sovereign Native Diagnostics (ABI=1000)")
+    print("SPECTRE v20.0.0 Sovereign Native Diagnostics (ABI=1000)")
     print(
         f"  [KERNELS] C++17=libspectre_accel.so (Barrier={bar_ok_n}/4) "
         f"| Rust=libspectre_rust_core.so (FFI={rust_ffi_ok}/{rust_ffi_exp}) "
@@ -220,15 +223,16 @@ def _run_doctor_diagnostics(db_path: str) -> int:
     )
     print(
         f"  [INTEL]   IntelDB={intel_st['total_db_records']} rows | NotusLSC={distro_rows} rows "
+        f"| WinMsrcLSC={win_msrc_rows} | NetOsPsirtLSC={netos_psirt_rows} "
         f"| CPE23={cpe_sigs} | FaviconMMH3={fav_mmh3} | AuthenticNVTs={nvts} | CircularStubs={circ_stubs} "
         f"| SecretFormats={sec_fmts} | BuiltinCaps={builtin_caps}/{total_caps} | ExternalScannerDeps={ext_deps}"
     )
     print(
-        f"SPECTRE_DOCTOR_OK | Version=19.0.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
+        f"SPECTRE_DOCTOR_OK | Version=20.0.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
         f"| GoIndexer={go_ok} | GoWireSelfTests={go_wire_ok}/{go_wire_tot} | IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
         f"| SocketProtocols={tcp_n}TCP+{udp_n}UDP | NVTs={nvts} | CircularStubs={circ_stubs} | CPEs={cpe_sigs} "
-        f"| FaviconMMH3={fav_mmh3} | NotusLSC={distro_rows} | SecretFormats={sec_fmts} "
-        f"| BuiltinCaps={builtin_caps}/{total_caps} | ExternalDeps={ext_deps} "
+        f"| FaviconMMH3={fav_mmh3} | NotusLSC={distro_rows} | WinMsrcLSC={win_msrc_rows} | NetOsPsirtLSC={netos_psirt_rows} "
+        f"| SecretFormats={sec_fmts} | BuiltinCaps={builtin_caps}/{total_caps} | ExternalDeps={ext_deps} "
         f"| IntelDB={intel_st['total_db_records']} | Wordlists={intel_st['total_wordlist_lines']} "
         f"| PackMB={intel_st['size_mb']} | SPDX={'OK' if not spdx_errs else 'ERR'} "
         f"| ActivePorts={tcp_n} | SCARules={sca_n} | DBProjects={projs}"
@@ -238,7 +242,8 @@ def _run_doctor_diagnostics(db_path: str) -> int:
         cpp_ok and rust_ok and rust_ffi_ok >= 45 and go_ok and go_wire_all and go_wire_ok >= 25
         and peercred_ok and bool(intel_st.get("ready")) and bar_ok_n == 4
         and nvts >= 2295 and circ_stubs == 0 and cpe_sigs >= 681 and fav_mmh3 >= 540
-        and distro_rows >= min_distro_rows and sec_fmts >= 157 and total_caps >= 49
+        and distro_rows >= min_distro_rows and win_msrc_rows >= 450 and netos_psirt_rows >= 250
+        and sec_fmts >= 157 and total_caps >= 49
         and builtin_caps == total_caps and ext_deps == 0 and tcp_n >= 83 and udp_n >= 9 and not spdx_errs
     ) else 1
 
@@ -273,6 +278,20 @@ def main(argv: list[str] | None = None) -> int:
         rep_sf = fast_go_sync_feeds(args.sync_feeds, proxy_url=px_cli)
         print(json.dumps(rep_sf or {"ok": False}, indent=2, ensure_ascii=False))
         return 0 if rep_sf else 1
+    if args.sync_csaf.strip():
+        from core.threat_intel_pack import sync_csaf_feeds_via_go
+        cs_arg = args.sync_csaf.strip()
+        if cs_arg.lower().startswith("https://"):
+            sources_cs: list[dict] = [{"feed_url": cs_arg}]
+        else:
+            cs_pf = Path(cs_arg)
+            if not cs_pf.is_file():
+                print(json.dumps({"ok": False, "error": "csaf_file_not_found"}), file=sys.stderr)
+                return 1
+            sources_cs = [{"inline_document": json.loads(cs_pf.read_text(encoding="utf-8"))}]
+        rep_cs = sync_csaf_feeds_via_go(sources_cs, proxy_url=args.proxy.strip())
+        print(json.dumps(rep_cs, indent=2, ensure_ascii=False))
+        return 0 if rep_cs.get("ok") else 1
     if args.import_sarif:
         from core.compliance_exporter import ingest_external_sarif_report
         db_imp = DatabaseManager(args.db)

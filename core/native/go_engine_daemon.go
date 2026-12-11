@@ -1073,6 +1073,13 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 		}
 		return marshalRpcSuccessGo(req.ID, rep), false
 
+	case "sync_csaf_feeds":
+		rep, err := SyncCsafFeedsFromBytesGo(payload)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
 	case "probe_http_batch":
 		var r ReconHttpBatchReqGo
 		if err := json.Unmarshal(payload, &r); err != nil {

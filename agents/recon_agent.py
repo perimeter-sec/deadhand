@@ -1873,7 +1873,7 @@ class ReconSuperAgent:
                     _prog(0.0, f"NXDOMAIN: {apex_domain} topilmadi")
                     return
 
-        log_fn(f"--- [PHASE 1] SPECTRE v19.0.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
+        log_fn(f"--- [PHASE 1] SPECTRE v20.0.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
         if target_kind == "ip":
             self.db.upsert_domain(project_id, primary_host, ip=primary_host, source="primary_target")
         elif target_kind == "domain":

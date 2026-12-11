@@ -6937,7 +6937,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "19.0.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "20.0.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6995,7 +6995,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 19.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 20.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -9233,6 +9233,20 @@ def test_v19_enterprise_credentialed_sshv2_spnego_smb2_snmpv3_and_vault() -> Non
         db72.close()
 
 
+def test_v20_oasis_csaf_2_0_msrc_psirt_stream_and_populated_btrees() -> None:
+    import subprocess
+
+    gate_pf = Path(__file__).resolve().parent.parent / "workspaces" / "skills" / "csaf_msrc_and_psirt_feed_gate.py"
+    cp = subprocess.run(
+        [sys.executable, str(gate_pf)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert cp.returncode == 0 and "CSAF_MSRC_AND_PSIRT_FEED_GATE=PASSED" in cp.stdout, (cp.stdout, cp.stderr)
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -9306,4 +9320,5 @@ if __name__ == "__main__":
     test_v17_fleet_agent_mtls13_ed25519_zstd_delta_and_zero_touch_reeval()
     test_v18_web_rbac_oidc_audit_chain_sla_mttr_and_siem_webhooks()
     test_v19_enterprise_credentialed_sshv2_spnego_smb2_snmpv3_and_vault()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_72_OF_72")
+    test_v20_oasis_csaf_2_0_msrc_psirt_stream_and_populated_btrees()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_73_OF_73")

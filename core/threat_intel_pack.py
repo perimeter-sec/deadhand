@@ -1,5 +1,5 @@
 """
-SPECTRE v19.0.0 Offline Threat Intelligence, SecLists & Clean-Room NVT Pack Engine
+SPECTRE v20.0.0 Offline Threat Intelligence, SecLists & Clean-Room NVT Pack Engine
 =================================================================================
 Compiles and queries a 100% copyright-clean offline intelligence pack (`intel/`):
   1. `intel/spectre_intel.db` (SQLite WAL B-Tree: KEV/CVE, IEEE OUI, Mozilla PSL, IANA Ports, Favicon MMH3, Tech Fingerprints)
@@ -42,6 +42,7 @@ INTEL_WORDLISTS_DIR = INTEL_DIR / "wordlists"
 INTEL_NVT_PACK_PATH = INTEL_DIR / "cleanroom_kev_nvt_pack.json"
 INTEL_OSV_STREAM_PATH = INTEL_DIR / "cleanroom_osv_nvd_stream.tsv"
 BOOTSTRAP_SEED_PATH = ROOT_DIR / "config" / "cleanroom_bootstrap_seed.json"
+CSAF_SEED_PATH = ROOT_DIR / "config" / "cleanroom_csaf_msrc_psirt_seed.json"
 LICENSES_MANIFEST_PATH = ROOT_DIR / "THIRD_PARTY_LICENSES.md"
 
 APPROVED_SPDX_LICENSES: frozenset[str] = frozenset({
@@ -1041,11 +1042,14 @@ def _populate_registries_into_db(
         "INSERT OR REPLACE INTO tech_fingerprints VALUES (?,?,?,?,?)",
         [(t["name"], t["category"], t["source"], t["pattern"], t["cpe23"]) for t in CLEANROOM_TECH_SIGNATURES],
     )
+    win_msrc_cnt, netos_psirt_cnt = _seed_msrc_and_netos_psirt_tables(conn)
     distro_lsc_cnt = int(conn.execute("SELECT COUNT(*) FROM distro_lsc_advisories").fetchone()[0])
 
     manifests = [
         ("cisa_kev_nvd_osv_cves", "US-Gov-Public-Domain", "CISA KEV (17 U.S.C. 105) + NVD/OSV Advisories", cve_count, hashlib.sha256(str(cve_count).encode()).hexdigest(), built_ts),
         ("distro_lsc_advisories", "CC-BY-4.0", "Multi-Distro Notus LSC B-Tree (Debian/Ubuntu/Alpine/Alma/Rocky/Wolfi)", max(1, distro_lsc_cnt), hashlib.sha256(str(distro_lsc_cnt).encode()).hexdigest(), built_ts),
+        ("windows_msrc_lsc", "US-Gov-Public-Domain", "CISA KEV + Microsoft MSRC CSAF 2.0 Build.UBR & KB Supersedence B-Tree", win_msrc_cnt, hashlib.sha256(str(win_msrc_cnt).encode()).hexdigest(), built_ts),
+        ("netos_psirt_lsc", "US-Gov-Public-Domain", "CISA KEV + Vendor CSAF 2.0 Train-Scoped Network OS PSIRT B-Tree", netos_psirt_cnt, hashlib.sha256(str(netos_psirt_cnt).encode()).hexdigest(), built_ts),
         ("ieee_oui_vendors", "Public-Registry-Data", "/usr/share/ieee-data (MA-L/MA-M/MA-S)" if used_ieee else "Builtin-OUI", len(oui_rows), hashlib.sha256(str(len(oui_rows)).encode()).hexdigest(), built_ts),
         ("mozilla_public_suffix", "MPL-2.0", "/usr/share/publicsuffix/public_suffix_list.dat" if used_psl else "Builtin-PSL", len(psl_rows), hashlib.sha256(str(len(psl_rows)).encode()).hexdigest(), built_ts),
         ("iana_service_ports", "Public-Registry-Data", "/etc/services (IANA Registry)", len(iana_rows), hashlib.sha256(str(len(iana_rows)).encode()).hexdigest(), built_ts),
@@ -1304,12 +1308,131 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
 
 
 def ensure_offline_intel_pack() -> Path:
-    """Ensures `intel/spectre_intel.db` and `pack_schema >= 2` `intel/cleanroom_kev_nvt_pack.json` exist on disk."""
+    """Ensures `intel/spectre_intel.db`, CSAF MSRC/PSIRT B-Trees, and `intel/cleanroom_kev_nvt_pack.json` exist on disk."""
     if not INTEL_DB_PATH.is_file() or not INTEL_NVT_PACK_PATH.is_file():
         build_offline_intel_pack()
     else:
         _refresh_kev_nvt_pack_v2_if_stale()
+        _refresh_csaf_msrc_psirt_if_empty()
     return INTEL_DB_PATH
+
+
+def _seed_msrc_and_netos_psirt_tables(conn: sqlite3.Connection) -> tuple[int, int]:
+    if not CSAF_SEED_PATH.is_file():
+        w_c = int(conn.execute("SELECT COUNT(*) FROM windows_msrc_lsc").fetchone()[0])
+        n_c = int(conn.execute("SELECT COUNT(*) FROM netos_psirt_lsc").fetchone()[0])
+        return w_c, n_c
+    doc = json.loads(CSAF_SEED_PATH.read_text(encoding="utf-8"))
+    win_tuples = [
+        (
+            str(w["cve_id"]).upper(),
+            str(w["product_family"]),
+            int(w["build_major"]),
+            int(w["min_fixed_ubr"]),
+            str(w["fixing_kb"]).upper(),
+            str(w.get("superseded_by_kb") or "").upper(),
+            float(w.get("cvss") or 7.8),
+            _normalize_triad_cwe(str(w.get("cwe") or "CWE-1104")),
+            1 if w.get("is_kev") else 0,
+            str(w.get("summary") or w["cve_id"])[:320],
+            "US-Gov-Public-Domain",
+        )
+        for w in (doc.get("windows_msrc_lsc") or [])
+    ]
+    net_tuples = [
+        (
+            str(n["cve_id"]).upper(),
+            str(n["vendor"]),
+            str(n["os_family"]).lower(),
+            str(n["train_prefix"]),
+            str(n["min_ver"]),
+            str(n["fixed_ver"]),
+            float(n.get("cvss") or 8.1),
+            _normalize_triad_cwe(str(n.get("cwe") or "CWE-1104")),
+            1 if n.get("is_kev") else 0,
+            str(n.get("advisory_id") or n["cve_id"]),
+            str(n.get("summary") or n["cve_id"])[:320],
+            "US-Gov-Public-Domain",
+        )
+        for n in (doc.get("netos_psirt_lsc") or [])
+    ]
+    if win_tuples:
+        conn.executemany("INSERT OR REPLACE INTO windows_msrc_lsc VALUES (?,?,?,?,?,?,?,?,?,?,?)", win_tuples)
+    if net_tuples:
+        conn.executemany("INSERT OR REPLACE INTO netos_psirt_lsc VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", net_tuples)
+    w_tot = int(conn.execute("SELECT COUNT(*) FROM windows_msrc_lsc").fetchone()[0])
+    n_tot = int(conn.execute("SELECT COUNT(*) FROM netos_psirt_lsc").fetchone()[0])
+    return w_tot, n_tot
+
+
+def _refresh_csaf_msrc_psirt_if_empty() -> None:
+    global _INTEL_DB_GEN
+    if not INTEL_DB_PATH.is_file() or not CSAF_SEED_PATH.is_file():
+        return
+    try:
+        with _ro_intel_db_conn(INTEL_DB_PATH) as rconn:
+            w_cnt = int(rconn.execute("SELECT COUNT(*) FROM windows_msrc_lsc").fetchone()[0])
+            n_cnt = int(rconn.execute("SELECT COUNT(*) FROM netos_psirt_lsc").fetchone()[0])
+            if w_cnt >= 450 and n_cnt >= 250:
+                return
+    except Exception:
+        pass
+    with _INTEL_LOCK:
+        conn = sqlite3.connect(str(INTEL_DB_PATH))
+        try:
+            _init_intel_schema(conn)
+            w_tot, n_tot = _seed_msrc_and_netos_psirt_tables(conn)
+            bts = int(time.time())
+            conn.executemany(
+                "INSERT OR REPLACE INTO dataset_manifest VALUES (?,?,?,?,?,?)",
+                [
+                    ("windows_msrc_lsc", "US-Gov-Public-Domain", "CISA KEV + Microsoft MSRC CSAF 2.0 Build.UBR & KB Supersedence B-Tree", w_tot, hashlib.sha256(str(w_tot).encode()).hexdigest(), bts),
+                    ("netos_psirt_lsc", "US-Gov-Public-Domain", "CISA KEV + Vendor CSAF 2.0 Train-Scoped Network OS PSIRT B-Tree", n_tot, hashlib.sha256(str(n_tot).encode()).hexdigest(), bts),
+                ],
+            )
+            conn.commit()
+            _INTEL_DB_GEN += 1
+        finally:
+            conn.close()
+
+
+def sync_csaf_feeds_via_go(
+    sources: list[dict[str, Any]],
+    *,
+    proxy_url: str = "",
+    in_scope_hosts: list[str] | None = None,
+    out_of_scope: list[str] | None = None,
+    verify_tls: bool = True,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Streams and verifies OASIS CSAF 2.0 / MSRC CVRF v3.0 & PSIRT feeds via Go and applies rows to SQLite B-Tree."""
+    from core.native_bridge import fast_go_sync_csaf_feeds
+
+    rep = fast_go_sync_csaf_feeds(
+        sources,
+        proxy_url=proxy_url,
+        in_scope_hosts=in_scope_hosts,
+        out_of_scope=out_of_scope,
+        verify_tls=verify_tls,
+    )
+    if not rep.get("ok"):
+        return {"ok": False, "applied": 0, "error": str(rep.get("error") or "csaf_sync_failed")}
+    delta_res = apply_verified_intel_delta(
+        {
+            "spdx_license": "US-Gov-Public-Domain",
+            "windows_msrc_lsc": list(rep.get("windows_msrc_lsc") or []),
+            "netos_psirt_lsc": list(rep.get("netos_psirt_lsc") or []),
+        },
+        db_path=db_path,
+    )
+    return {
+        "ok": bool(delta_res.get("ok")),
+        "documents_parsed": int(rep.get("documents_parsed") or 0),
+        "windows_msrc_rows": int(delta_res.get("windows_msrc_rows") or 0),
+        "netos_psirt_rows": int(delta_res.get("netos_psirt_rows") or 0),
+        "applied": int(delta_res.get("applied") or 0),
+        "db_path": str(delta_res.get("db_path") or ""),
+    }
 
 
 def sync_cleanroom_feeds_via_go(
@@ -1340,8 +1463,20 @@ def get_offline_intel_status(
         conn.execute("PRAGMA cache_size = -4096")
         conn.execute("PRAGMA temp_store = MEMORY")
         counts: dict[str, int] = {}
-        for tbl in ("cve_advisories", "ieee_oui", "public_suffixes", "iana_services", "favicon_mmh3", "tech_fingerprints"):
-            counts[tbl] = int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+        for tbl in (
+            "cve_advisories",
+            "ieee_oui",
+            "public_suffixes",
+            "iana_services",
+            "favicon_mmh3",
+            "tech_fingerprints",
+            "windows_msrc_lsc",
+            "netos_psirt_lsc",
+        ):
+            try:
+                counts[tbl] = int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+            except sqlite3.OperationalError:
+                counts[tbl] = 0
         try:
             distro_lsc_rows = int(conn.execute("SELECT COUNT(*) FROM distro_lsc_advisories").fetchone()[0])
         except sqlite3.OperationalError:

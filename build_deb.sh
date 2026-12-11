@@ -14,13 +14,13 @@ mkdir -p "${DIST_DIR}"
 
 cat << 'EOF' > "${PKG_DIR}/DEBIAN/control"
 Package: spectre
-Version: 19.0.0
+Version: 20.0.0
 Section: security
 Priority: optional
 Architecture: amd64
 Provides: spectre-recon
-Replaces: spectre-recon (<= 19.0.0)
-Conflicts: spectre-recon (<= 19.0.0)
+Replaces: spectre-recon (<= 20.0.0)
+Conflicts: spectre-recon (<= 20.0.0)
 Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, python3-yaml, python3-cryptography, libssl3t64 | libssl3 | libssl1.1
 Recommends: ca-certificates, openssh-client
 Suggests: g++, rustc, golang-go, libssl-dev
@@ -87,7 +87,7 @@ Version=1.0
 Type=Application
 Name=SPECTRE Recon Studio
 GenericName=Enterprise AppSec, EASM & SAST/SCA Studio
-Comment=SPECTRE v19.0.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 315k+ Threat Intel & 148k+ Notus LSC, 2,295-NVT & 7-Framework Studio
+Comment=SPECTRE v20.0.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 315k+ Threat Intel & 148k+ Notus LSC, 2,295-NVT & 7-Framework Studio
 Exec=/bin/bash /opt/spectre/launch_apex.sh
 Path=/opt/spectre
 Icon=/opt/spectre/ui/apex-icon.svg
@@ -98,7 +98,7 @@ StartupNotify=true
 StartupWMClass=spectre-recon
 EOF
 
-dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_19.0.0_amd64.deb"
-cp -f "${DIST_DIR}/spectre_19.0.0_amd64.deb" "${DIST_DIR}/spectre-recon_19.0.0_amd64.deb"
-(cd "${DIST_DIR}" && sha256sum "spectre_19.0.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
-echo "[+] Built package: ${DIST_DIR}/spectre_19.0.0_amd64.deb"
+dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_20.0.0_amd64.deb"
+cp -f "${DIST_DIR}/spectre_20.0.0_amd64.deb" "${DIST_DIR}/spectre-recon_20.0.0_amd64.deb"
+(cd "${DIST_DIR}" && sha256sum "spectre_20.0.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
+echo "[+] Built package: ${DIST_DIR}/spectre_20.0.0_amd64.deb"

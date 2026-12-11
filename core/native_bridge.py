@@ -1589,6 +1589,7 @@ _DAEMON_SUPPORTED_JSON_FLAGS = frozenset({
     "-collect-ssh-posture",
     "-collect-smb-posture",
     "-collect-snmp-posture",
+    "-sync-csaf-feeds",
 })
 
 
@@ -3852,6 +3853,29 @@ def fast_go_collect_snmp_posture(
     }
     res = _call_go_json_mode("-collect-snmp-posture", payload, timeout_s=float(timeout_s))
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_snmp_collector_unavailable"}
+
+
+def fast_go_sync_csaf_feeds(
+    sources: list[dict[str, Any]],
+    *,
+    proxy_url: str = "",
+    in_scope_hosts: list[str] | None = None,
+    out_of_scope: list[str] | None = None,
+    verify_tls: bool = True,
+    timeout_ms: int = 10000,
+    timeout_s: float = 25.0,
+) -> dict[str, Any]:
+    """Parses and verifies official OASIS CSAF 2.0 / MSRC CVRF v3.0 & PSIRT feeds via Go engine."""
+    payload: dict[str, Any] = {
+        "sources": list(sources or []),
+        "proxy_url": str(proxy_url or "").strip(),
+        "in_scope_hosts": [str(h) for h in (in_scope_hosts or []) if str(h).strip()],
+        "out_of_scope": [str(h) for h in (out_of_scope or []) if str(h).strip()],
+        "verify_tls": bool(verify_tls),
+        "timeout_ms": int(timeout_ms),
+    }
+    res = _call_go_json_mode("-sync-csaf-feeds", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_csaf_indexer_unavailable"}
 
 
 

@@ -3318,6 +3318,8 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"pure_go_sshv2_x25519_ed25519_lsc_and_netos", runPureGoSshv2X25519Ed25519CheckGo},
 		{"ntlmv2_spnego_winrm_and_smb2_pe_version_lsc", runNtlmv2SpnegoWinrmAndSmb2PeCheckGo},
 		{"snmpv3_usm_sha256_aes128_and_aes256gcm_vault", runSnmpv3UsmAndAes256GcmVaultCheckGo},
+		{"oasis_csaf_2_0_msrc_and_netos_psirt_stream_parser", runOasisCsaf20MsrcAndNetosParserCheckGo},
+		{"signed_csaf_https_feed_ed25519_and_ssrf_guard", runSignedCsafHttpsFeedEd25519AndSsrfCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()
