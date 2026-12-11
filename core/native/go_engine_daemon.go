@@ -1080,6 +1080,13 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 		}
 		return marshalRpcSuccessGo(req.ID, rep), false
 
+	case "discover_subnet_alive":
+		rep, err := RunBoreasAliveDiscoveryFromBytesGo(payload)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
 	case "run_nvt_v3_dag":
 		var r NvtV3DagRequestGo
 		if err := json.Unmarshal(payload, &r); err != nil {

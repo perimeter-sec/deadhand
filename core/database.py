@@ -127,6 +127,24 @@ CREATE TABLE IF NOT EXISTS credential_vault (
     allowed_scope TEXT NOT NULL, envelope_token TEXT NOT NULL,
     created_by TEXT DEFAULT 'OrgAdmin', created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS enterprise_assets (
+    asset_uid TEXT PRIMARY KEY, project_id INTEGER NOT NULL, primary_ip TEXT NOT NULL,
+    ip_history_json TEXT DEFAULT '[]', fqdn TEXT DEFAULT '', hostname TEXT DEFAULT '',
+    mac_address TEXT DEFAULT '', oui_vendor TEXT DEFAULT '', os_family TEXT DEFAULT 'Unknown',
+    os_version TEXT DEFAULT '', agent_id TEXT DEFAULT '', smb_machine_guid TEXT DEFAULT '',
+    ssh_hostkey_sha256 TEXT DEFAULT '', tls_spki_sha256 TEXT DEFAULT '',
+    open_ports_json TEXT DEFAULT '[]', criticality TEXT DEFAULT 'Standard',
+    correlation_source TEXT DEFAULT 'ip', dhcp_rotations INTEGER DEFAULT 0,
+    first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, scan_count INTEGER DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS asset_finding_lifecycle (
+    asset_finding_key TEXT PRIMARY KEY, asset_uid TEXT NOT NULL, project_id INTEGER NOT NULL,
+    rule_id TEXT NOT NULL, title TEXT NOT NULL, severity TEXT NOT NULL,
+    cwe TEXT DEFAULT '', port_proto TEXT DEFAULT '', state TEXT DEFAULT 'Open',
+    first_seen_at TEXT NOT NULL, last_seen_at TEXT NOT NULL, fixed_at TEXT DEFAULT '',
+    reopened_at TEXT DEFAULT '', sightings INTEGER DEFAULT 1, reopened_count INTEGER DEFAULT 0,
+    last_observed_ip TEXT DEFAULT ''
+);
 CREATE INDEX IF NOT EXISTS idx_domains_proj ON domains(project_id);
 CREATE INDEX IF NOT EXISTS idx_ports_proj ON ports(project_id);
 CREATE INDEX IF NOT EXISTS idx_http_proj ON http_services(project_id);
@@ -140,6 +158,8 @@ CREATE INDEX IF NOT EXISTS idx_fleet_proj ON fleet_agents(project_id);
 CREATE INDEX IF NOT EXISTS idx_lifecycle_proj ON finding_lifecycle(project_id, lifecycle_state);
 CREATE INDEX IF NOT EXISTS idx_schedules_due ON scan_schedules(enabled, next_run_at);
 CREATE INDEX IF NOT EXISTS idx_vault_proto ON credential_vault(protocol, allowed_scope);
+CREATE INDEX IF NOT EXISTS idx_ent_assets_proj ON enterprise_assets(project_id, last_seen_at DESC);
+CREATE INDEX IF NOT EXISTS idx_asset_fl_uid ON asset_finding_lifecycle(asset_uid, state);
 """
 
 
@@ -1865,6 +1885,234 @@ class DatabaseManager:
         with self._read_scope() as rconn:
             rows = rconn.execute(
                 "SELECT vault_id, label, protocol, allowed_scope, created_by, created_at FROM credential_vault ORDER BY created_at DESC"
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_enterprise_assets_cmdb(self, project_id: int | None = None) -> list[dict]:
+        with self._read_scope() as rconn:
+            if project_id is not None and int(project_id) > 0:
+                rows = rconn.execute(
+                    "SELECT * FROM enterprise_assets WHERE project_id = ? ORDER BY last_seen_at DESC, asset_uid ASC",
+                    (int(project_id),),
+                ).fetchall()
+            else:
+                rows = rconn.execute(
+                    "SELECT * FROM enterprise_assets ORDER BY last_seen_at DESC, asset_uid ASC"
+                ).fetchall()
+        out: list[dict] = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["ip_history"] = json.loads(d.get("ip_history_json") or "[]")
+            except Exception:
+                d["ip_history"] = []
+            try:
+                d["open_ports"] = json.loads(d.get("open_ports_json") or "[]")
+            except Exception:
+                d["open_ports"] = []
+            out.append(d)
+        return out
+
+    def correlate_and_upsert_assets(
+        self,
+        project_id: int,
+        observations: list[dict],
+        *,
+        now_ts: str | None = None,
+    ) -> dict:
+        from core.native_bridge import fast_rust_resolve_asset_identity
+
+        ts_str = str(now_ts or self.now())
+        existing = self.get_enterprise_assets_cmdb(project_id)
+        rust_rep = fast_rust_resolve_asset_identity(observations, existing_assets=existing)
+        resolved = list(rust_rep.get("resolved_assets") or [])
+        dhcp_rotations = 0
+        with self._get_conn(bump_rev=False) as conn:
+            for item in resolved:
+                uid = str(item.get("asset_uid") or "").strip()
+                if not uid:
+                    continue
+                dhcp_changed = 1 if item.get("dhcp_ip_changed") else 0
+                dhcp_rotations += dhcp_changed
+                ip_hist_s = json.dumps(list(item.get("ip_history") or []), ensure_ascii=False)
+                ports_s = json.dumps(list(item.get("open_ports") or []), ensure_ascii=False)
+                conn.execute(
+                    """
+                    INSERT INTO enterprise_assets (
+                        asset_uid, project_id, primary_ip, ip_history_json, fqdn, hostname,
+                        mac_address, oui_vendor, os_family, os_version, agent_id,
+                        smb_machine_guid, ssh_hostkey_sha256, tls_spki_sha256,
+                        open_ports_json, criticality, correlation_source, dhcp_rotations,
+                        first_seen_at, last_seen_at, scan_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                    ON CONFLICT(asset_uid) DO UPDATE SET
+                        project_id = excluded.project_id,
+                        primary_ip = excluded.primary_ip,
+                        ip_history_json = excluded.ip_history_json,
+                        fqdn = CASE WHEN excluded.fqdn != '' THEN excluded.fqdn ELSE enterprise_assets.fqdn END,
+                        hostname = CASE WHEN excluded.hostname != '' THEN excluded.hostname ELSE enterprise_assets.hostname END,
+                        mac_address = CASE WHEN excluded.mac_address != '' THEN excluded.mac_address ELSE enterprise_assets.mac_address END,
+                        oui_vendor = CASE WHEN excluded.oui_vendor != '' THEN excluded.oui_vendor ELSE enterprise_assets.oui_vendor END,
+                        os_family = CASE WHEN excluded.os_family != 'Unknown' THEN excluded.os_family ELSE enterprise_assets.os_family END,
+                        os_version = CASE WHEN excluded.os_version != '' THEN excluded.os_version ELSE enterprise_assets.os_version END,
+                        agent_id = CASE WHEN excluded.agent_id != '' THEN excluded.agent_id ELSE enterprise_assets.agent_id END,
+                        smb_machine_guid = CASE WHEN excluded.smb_machine_guid != '' THEN excluded.smb_machine_guid ELSE enterprise_assets.smb_machine_guid END,
+                        ssh_hostkey_sha256 = CASE WHEN excluded.ssh_hostkey_sha256 != '' THEN excluded.ssh_hostkey_sha256 ELSE enterprise_assets.ssh_hostkey_sha256 END,
+                        tls_spki_sha256 = CASE WHEN excluded.tls_spki_sha256 != '' THEN excluded.tls_spki_sha256 ELSE enterprise_assets.tls_spki_sha256 END,
+                        open_ports_json = excluded.open_ports_json,
+                        criticality = excluded.criticality,
+                        correlation_source = excluded.correlation_source,
+                        dhcp_rotations = enterprise_assets.dhcp_rotations + excluded.dhcp_rotations,
+                        last_seen_at = excluded.last_seen_at,
+                        scan_count = enterprise_assets.scan_count + 1
+                    """,
+                    (
+                        uid,
+                        int(project_id),
+                        str(item.get("primary_ip") or ""),
+                        ip_hist_s,
+                        str(item.get("fqdn") or ""),
+                        str(item.get("hostname") or ""),
+                        str(item.get("mac_address") or ""),
+                        str(item.get("oui_vendor") or ""),
+                        str(item.get("os_family") or "Unknown"),
+                        str(item.get("os_version") or ""),
+                        str(item.get("agent_id") or ""),
+                        str(item.get("smb_machine_guid") or ""),
+                        str(item.get("ssh_hostkey_sha256") or ""),
+                        str(item.get("tls_spki_sha256") or ""),
+                        ports_s,
+                        str(item.get("criticality") or "Standard"),
+                        str(item.get("correlation_source") or "ip"),
+                        dhcp_changed,
+                        ts_str,
+                        ts_str,
+                    ),
+                )
+        return {
+            "ok": bool(rust_rep.get("ok")),
+            "resolved_count": len(resolved),
+            "dhcp_rotations_detected": dhcp_rotations,
+            "resolved_assets": resolved,
+        }
+
+    def sync_asset_finding_scan(
+        self,
+        asset_uid: str,
+        project_id: int,
+        observed_findings: list[dict],
+        *,
+        observed_ip: str = "",
+        full_rescan: bool = True,
+        now_ts: str | None = None,
+    ) -> dict:
+        uid = str(asset_uid or "").strip()
+        if not uid:
+            return {"ok": False, "open_count": 0, "fixed_count": 0, "reopened_count": 0}
+        ts_str = str(now_ts or self.now())
+        ip_s = str(observed_ip or "").strip()
+        seen_keys: set[str] = set()
+        new_cnt = 0
+        reopened_cnt = 0
+        fixed_cnt = 0
+
+        with self._get_conn(bump_rev=False) as conn:
+            prev_rows = {
+                str(r["asset_finding_key"]): dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM asset_finding_lifecycle WHERE asset_uid = ?",
+                    (uid,),
+                ).fetchall()
+            }
+            for f in observed_findings or []:
+                rid = str(f.get("rule_id") or "").strip()
+                title = str(f.get("title") or rid or "Finding").strip()
+                port_proto = str(f.get("port_proto") or "").strip().lower()
+                sig = rid.lower() if rid else hashlib.sha256(title.lower().encode("utf-8")).hexdigest()[:16]
+                af_key = f"{uid}:{sig}:{port_proto}" if port_proto else f"{uid}:{sig}"
+                seen_keys.add(af_key)
+                sev = str(f.get("severity") or "Medium").strip()
+                cwe = str(f.get("cwe") or "").strip()
+                prev = prev_rows.get(af_key)
+                if prev is None:
+                    new_cnt += 1
+                    conn.execute(
+                        """
+                        INSERT INTO asset_finding_lifecycle (
+                            asset_finding_key, asset_uid, project_id, rule_id, title, severity,
+                            cwe, port_proto, state, first_seen_at, last_seen_at, fixed_at,
+                            reopened_at, sightings, reopened_count, last_observed_ip
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Open', ?, ?, '', '', 1, 0, ?)
+                        """,
+                        (af_key, uid, int(project_id), rid or sig, title, sev, cwe, port_proto, ts_str, ts_str, ip_s),
+                    )
+                elif str(prev.get("state") or "Open") == "Fixed":
+                    reopened_cnt += 1
+                    conn.execute(
+                        """
+                        UPDATE asset_finding_lifecycle SET
+                            state = 'Reopened',
+                            severity = ?,
+                            last_seen_at = ?,
+                            reopened_at = ?,
+                            sightings = sightings + 1,
+                            reopened_count = reopened_count + 1,
+                            last_observed_ip = CASE WHEN ? != '' THEN ? ELSE last_observed_ip END
+                        WHERE asset_finding_key = ?
+                        """,
+                        (sev, ts_str, ts_str, ip_s, ip_s, af_key),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE asset_finding_lifecycle SET
+                            severity = ?,
+                            last_seen_at = ?,
+                            sightings = sightings + 1,
+                            last_observed_ip = CASE WHEN ? != '' THEN ? ELSE last_observed_ip END
+                        WHERE asset_finding_key = ?
+                        """,
+                        (sev, ts_str, ip_s, ip_s, af_key),
+                    )
+            if full_rescan:
+                for af_key, prev in prev_rows.items():
+                    if af_key not in seen_keys and str(prev.get("state") or "") in ("Open", "Reopened"):
+                        fixed_cnt += 1
+                        conn.execute(
+                            """
+                            UPDATE asset_finding_lifecycle SET
+                                state = 'Fixed',
+                                fixed_at = ?
+                            WHERE asset_finding_key = ?
+                            """,
+                            (ts_str, af_key),
+                        )
+            rows_after = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM asset_finding_lifecycle WHERE asset_uid = ? ORDER BY asset_finding_key ASC",
+                    (uid,),
+                ).fetchall()
+            ]
+        open_now = sum(1 for r in rows_after if str(r.get("state")) in ("Open", "Reopened"))
+        return {
+            "ok": True,
+            "asset_uid": uid,
+            "new_findings": new_cnt,
+            "open_count": open_now,
+            "fixed_transitions": fixed_cnt,
+            "reopened_transitions": reopened_cnt,
+            "records": rows_after,
+        }
+
+    def get_asset_finding_history(self, asset_uid: str) -> list[dict]:
+        uid = str(asset_uid or "").strip()
+        if not uid:
+            return []
+        with self._read_scope() as rconn:
+            rows = rconn.execute(
+                "SELECT * FROM asset_finding_lifecycle WHERE asset_uid = ? ORDER BY first_seen_at ASC, asset_finding_key ASC",
+                (uid,),
             ).fetchall()
             return [dict(r) for r in rows]
 

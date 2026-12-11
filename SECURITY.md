@@ -2,13 +2,13 @@
 
 ## Supported Versions
 
-Security fixes and advisory updates are maintained on the current stable `v21.x` release track distributed via `main` and the RSA-4096 signed APT repository (`apt-repo`).
+Security fixes and advisory updates are maintained on the current stable `v22.x` release track distributed via `main` and the RSA-4096 signed APT repository (`apt-repo`).
 
 | Version | Supported |
 | :--- | :--- |
-| `21.0.x` | Yes |
-| `20.0.x` | Security fixes |
-| `< 20.0` | No |
+| `22.0.x` | Yes |
+| `21.0.x` | Security fixes |
+| `< 21.0` | No |
 
 ## Reporting a Vulnerability
 

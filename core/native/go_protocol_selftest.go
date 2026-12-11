@@ -3322,6 +3322,8 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"signed_csaf_https_feed_ed25519_and_ssrf_guard", runSignedCsafHttpsFeedEd25519AndSsrfCheckGo},
 		{"hostkb_detect_gate_verify_zero_blind_probes", runHostKbDetectGateVerifyZeroBlindProbesCheckGo},
 		{"nvt_v3_tcp_wire_and_lsc_banner_suppression", runNvtV3TcpWireAndLscBannerSuppressionCheckGo},
+		{"boreas_subnet_alive_discovery_and_identity_signals", runBoreasSubnetAliveAndIdentityCheckGo},
+		{"boreas_scope_imds_block_and_proxy_failclosed", runBoreasScopeImdsAndProxyFailClosedCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

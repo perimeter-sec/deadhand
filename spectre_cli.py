@@ -33,7 +33,7 @@ FIND_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v21.0.0")
+    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v22.0.0")
     p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--retriage/--benchmark/--doctor/--intel-status/--rebuild-intel)")
     p.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
     p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize SPECTRE-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
@@ -65,6 +65,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--db", default=str(RUNTIME_DIR / "workspaces" / "apex_state.db"), help="SQLite state DB path")
     p.add_argument("--db-url", default="", help="Optional database DSN (sqlite:///path or postgresql://host/db)")
     p.add_argument("--sla-report", type=int, default=0, help="Evaluate SLA compliance, MTTR, and Risk-Acceptance expiry for project ID")
+    p.add_argument("--discover-alive", default="", help="Run Boreas multi-probe CIDR/subnet alive & identity discovery (comma-separated CIDRs/hosts)")
+    p.add_argument("--asset-cmdb", nargs="?", const="all", default="", help="Inspect Asset-Centric CMDB inventory & cross-scan finding lifecycle ('all' or project ID)")
     p.add_argument("--export-cef", type=int, default=0, help="Export ArcSight CEF, RFC 5424 Syslog, and Jira v3 payloads for project ID")
     p.add_argument("--control-plane", default="", help="JSON config path to launch Go Multi-User HTTPS Web-RBAC Control Plane")
     p.add_argument("--reports-dir", default=str(RUNTIME_DIR / "reports"), help="Output directory for HTML/MD/SARIF/SBOM/JUnit")
@@ -121,7 +123,7 @@ def _run_live_cpp_benchmark() -> int:
     r_sast = _rate(fast_sast_prefilter_mask)
     r_tech = _rate(fast_tech_fingerprint_mask)
     r_str = _rate(fast_structural_hash, iters=4)
-    print(f"SPECTRE v21.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
+    print(f"SPECTRE v22.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
     print("=" * 80)
     print(f"  1. C++17 MurmurHash3 (Favicon/Asset Fingerprint) : {r_mmh:8.1f} MB/s")
     print(f"  2. C++17 FNV-1a64 Case-Insensitive Indexer       : {r_fnv:8.1f} MB/s")
@@ -211,7 +213,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
 
     db_chk = DatabaseManager(db_path)
     projs = len(db_chk.get_projects())
-    print("SPECTRE v21.0.0 Sovereign Native Diagnostics (ABI=1000)")
+    print("SPECTRE v22.0.0 Sovereign Native Diagnostics (ABI=1000)")
     print(
         f"  [KERNELS] C++17=libspectre_accel.so (Barrier={bar_ok_n}/4) "
         f"| Rust=libspectre_rust_core.so (FFI={rust_ffi_ok}/{rust_ffi_exp}) "
@@ -228,7 +230,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
         f"| SecretFormats={sec_fmts} | BuiltinCaps={builtin_caps}/{total_caps} | ExternalScannerDeps={ext_deps}"
     )
     print(
-        f"SPECTRE_DOCTOR_OK | Version=21.0.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
+        f"SPECTRE_DOCTOR_OK | Version=22.0.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
         f"| GoIndexer={go_ok} | GoWireSelfTests={go_wire_ok}/{go_wire_tot} | IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
         f"| SocketProtocols={tcp_n}TCP+{udp_n}UDP | NVTs={nvts} | CircularStubs={circ_stubs} | CPEs={cpe_sigs} "
         f"| FaviconMMH3={fav_mmh3} | NotusLSC={distro_rows} | WinMsrcLSC={win_msrc_rows} | NetOsPsirtLSC={netos_psirt_rows} "
@@ -338,6 +340,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[ERR] Project ID {args.sla_report} not found.", file=sys.stderr)
             return 1
         print(json.dumps(build_sla_executive_report(db, int(args.sla_report)), indent=2, ensure_ascii=False))
+        return 0
+
+    if args.discover_alive.strip():
+        from core.native_bridge import fast_go_discover_subnet_alive
+        tgts_da = [x.strip() for x in re.split(r"[,\n]+", args.discover_alive) if x.strip()]
+        in_sc = [x.strip() for x in re.split(r"[,\n]+", args.in_scope) if x.strip()] or tgts_da
+        out_sc = [x.strip() for x in re.split(r"[,\n]+", args.out_of_scope) if x.strip()]
+        rep_da = fast_go_discover_subnet_alive(tgts_da, in_scope_hosts=in_sc, out_of_scope=out_sc, proxy_url=px_cli)
+        print(json.dumps(rep_da, indent=2, ensure_ascii=False))
+        return 0 if rep_da.get("ok") else 1
+
+    if args.asset_cmdb:
+        c_pid = int(args.asset_cmdb) if str(args.asset_cmdb).isdigit() and int(args.asset_cmdb) > 0 else None
+        assets_list = db.get_enterprise_assets_cmdb(c_pid)
+        print(json.dumps({"ok": True, "asset_count": len(assets_list), "assets": assets_list}, indent=2, ensure_ascii=False))
         return 0
 
     if args.export_cef > 0:

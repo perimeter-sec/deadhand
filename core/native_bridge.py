@@ -382,6 +382,12 @@ def get_native_lib() -> ctypes.CDLL | None:
                         ctypes.POINTER(ctypes.c_int), ctypes.c_size_t,
                     ]
                     lib.spectre_cpp_concurrency_variance_gate.restype = ctypes.c_int
+                if hasattr(lib, "spectre_cpp_boreas_alive_probe"):
+                    lib.spectre_cpp_boreas_alive_probe.argtypes = [
+                        ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_size_t,
+                        ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t,
+                    ]
+                    lib.spectre_cpp_boreas_alive_probe.restype = ctypes.c_int
                 _LIB = lib
         except Exception:
             _LIB = None
@@ -532,6 +538,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_audit_netos_config_json",
                     "spectre_rust_score_cis_benchmark_json",
                     "spectre_rust_plan_nvt_v3_dag_json",
+                    "spectre_rust_resolve_asset_identity_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -1592,6 +1599,7 @@ _DAEMON_SUPPORTED_JSON_FLAGS = frozenset({
     "-collect-snmp-posture",
     "-sync-csaf-feeds",
     "-run-nvt-v3-dag",
+    "-discover-subnet-alive",
 })
 
 
@@ -3562,6 +3570,7 @@ CANONICAL_RUST_FFI_EXPORTS: tuple[str, ...] = (
     "spectre_rust_audit_netos_config_json",
     "spectre_rust_score_cis_benchmark_json",
     "spectre_rust_plan_nvt_v3_dag_json",
+    "spectre_rust_resolve_asset_identity_json",
 )
 
 
@@ -3923,6 +3932,96 @@ def fast_go_run_nvt_v3_dag(
     }
     res = _call_go_json_mode("-run-nvt-v3-dag", payload, timeout_s=float(timeout_s))
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_nvt_v3_unavailable"}
+
+
+def fast_cpp_boreas_alive_probe(
+    targets: list[str],
+    tcp_ports: list[int] | None = None,
+    *,
+    timeout_ms: int = 450,
+    max_concurrency: int = 128,
+) -> list[dict[str, Any]]:
+    """Executes C++17 Boreas multi-probe (opportunistic ICMP + epoll TCP) alive sweep."""
+    clean_tgts = [str(t).strip() for t in (targets or []) if str(t).strip()]
+    if not clean_tgts:
+        return []
+    lib = get_native_lib()
+    if lib is None or not hasattr(lib, "spectre_cpp_boreas_alive_probe"):
+        return []
+    ports = [int(p) for p in (tcp_ports or [443, 80, 22, 445, 3389, 5985, 8443]) if 1 <= int(p) <= 65535]
+    c_ports = (ctypes.c_int * len(ports))(*ports) if ports else None
+    out_results: list[dict[str, Any]] = []
+    for idx in range(0, len(clean_tgts), 256):
+        chunk = clean_tgts[idx : idx + 256]
+        csv_b = ",".join(chunk).encode("ascii", errors="ignore")
+        cap = max(8192, len(chunk) * 96)
+        buf = ctypes.create_string_buffer(cap)
+        rc = int(
+            lib.spectre_cpp_boreas_alive_probe(
+                csv_b, c_ports, len(ports), int(timeout_ms), int(max_concurrency), buf, cap
+            )
+        )
+        if rc > 0:
+            for ln in buf.value.decode("ascii", errors="ignore").splitlines():
+                parts = ln.split("|")
+                if len(parts) == 4:
+                    out_results.append({
+                        "target": parts[0],
+                        "method": parts[1],
+                        "port": int(parts[2]) if parts[2].isdigit() else 0,
+                        "rtt_us": int(parts[3]) if parts[3].lstrip("-").isdigit() else 0,
+                    })
+    return out_results
+
+
+def fast_go_discover_subnet_alive(
+    targets: list[str],
+    *,
+    tcp_ports: list[int] | None = None,
+    in_scope_hosts: list[str] | None = None,
+    out_of_scope: list[str] | None = None,
+    proxy_url: str = "",
+    vhost_ip_map: dict[str, str] | None = None,
+    verify_tls: bool = False,
+    collect_identity: bool = True,
+    max_hosts: int = 1024,
+    concurrency: int = 32,
+    timeout_ms: int = 900,
+    timeout_s: float = 25.0,
+) -> dict[str, Any]:
+    """Expands CIDRs/ranges and runs Boreas alive + TLS SPKI / SSHv2 HostKey identity discovery via Go."""
+    payload: dict[str, Any] = {
+        "targets": [str(t).strip() for t in (targets or []) if str(t).strip()],
+        "tcp_ports": [int(p) for p in (tcp_ports or []) if 1 <= int(p) <= 65535],
+        "in_scope_hosts": [str(h) for h in (in_scope_hosts or []) if str(h).strip()],
+        "out_of_scope": [str(h) for h in (out_of_scope or []) if str(h).strip()],
+        "proxy_url": str(proxy_url or "").strip(),
+        "vhost_ip_map": dict(vhost_ip_map or {}),
+        "verify_tls": bool(verify_tls),
+        "collect_identity": bool(collect_identity),
+        "max_hosts": int(max_hosts),
+        "concurrency": int(concurrency),
+        "timeout_ms": int(timeout_ms),
+    }
+    res = _call_go_json_mode("-discover-subnet-alive", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "alive_hosts": []}
+
+
+def fast_rust_resolve_asset_identity(
+    observations: list[dict[str, Any]],
+    existing_assets: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Resolves persistent Asset UUIDs across DHCP IP changes using 7-tier Rust identity consolidation."""
+    raw_b = json.dumps(
+        {
+            "existing_assets": list(existing_assets or []),
+            "observations": list(observations or []),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    res = _call_rust_json_fn("spectre_rust_resolve_asset_identity_json", raw_b)
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "resolved_assets": []}
 
 
 

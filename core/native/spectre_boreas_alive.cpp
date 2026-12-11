@@ -1,0 +1,417 @@
+// SPECTRE Boreas-Class Multi-Probe Alive Discovery Kernel (C++17 epoll + Opportunistic ICMP)
+// SPDX-License-Identifier: MIT
+// Compiled into libspectre_accel.so with -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong
+
+#include <arpa/inet.h>
+#include <cerrno>
+#include <chrono>
+#include <cstdint>
+#include <cstring>
+#include <netinet/in.h>
+#include <string>
+#include <sys/epoll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+
+struct BoreasTargetEntry {
+    std::string raw_label;
+    std::string ip_str;
+    bool is_v6{false};
+    bool is_loopback{false};
+    int pinned_port{0};
+    struct in_addr addr4{};
+    struct in6_addr addr6{};
+    bool alive{false};
+    std::string method;
+    int responsive_port{0};
+    int64_t rtt_us{0};
+};
+
+uint16_t compute_rfc1071_checksum(const uint8_t* buf, size_t len) {
+    uint32_t sum = 0;
+    size_t i = 0;
+    while (i + 1 < len) {
+        uint16_t word = (static_cast<uint16_t>(buf[i]) << 8) | static_cast<uint16_t>(buf[i + 1]);
+        sum += word;
+        i += 2;
+    }
+    if (i < len) {
+        sum += static_cast<uint16_t>(buf[i]) << 8;
+    }
+    while ((sum >> 16) != 0) {
+        sum = (sum & 0xFFFFU) + (sum >> 16);
+    }
+    return static_cast<uint16_t>(~sum & 0xFFFFU);
+}
+
+bool parse_boreas_target_token(const std::string& tok, BoreasTargetEntry& out) {
+    if (tok.empty() || tok.size() > 128) return false;
+    out = BoreasTargetEntry{};
+    out.raw_label = tok;
+    std::string host_part = tok;
+    int port_val = 0;
+
+    if (tok.front() == '[') {
+        size_t rb = tok.find(']');
+        if (rb == std::string::npos) return false;
+        host_part = tok.substr(1, rb - 1);
+        if (rb + 2 <= tok.size() && tok[rb + 1] == ':') {
+            for (size_t k = rb + 2; k < tok.size(); ++k) {
+                if (tok[k] < '0' || tok[k] > '9') return false;
+                port_val = port_val * 10 + (tok[k] - '0');
+                if (port_val > 65535) return false;
+            }
+        }
+    } else {
+        size_t first_colon = tok.find(':');
+        size_t last_colon = tok.rfind(':');
+        if (first_colon != std::string::npos && first_colon == last_colon) {
+            host_part = tok.substr(0, first_colon);
+            for (size_t k = first_colon + 1; k < tok.size(); ++k) {
+                if (tok[k] < '0' || tok[k] > '9') return false;
+                port_val = port_val * 10 + (tok[k] - '0');
+                if (port_val > 65535) return false;
+            }
+        }
+    }
+
+    out.ip_str = host_part;
+    out.pinned_port = port_val;
+    if (inet_pton(AF_INET, host_part.c_str(), &out.addr4) == 1) {
+        out.is_v6 = false;
+        uint32_t h_ip = ntohl(out.addr4.s_addr);
+        if ((h_ip & 0xFFFF0000U) == 0xA9FE0000U || h_ip == 0U || h_ip == 0xFFFFFFFFU) {
+            return false; // Block link-local IMDS 169.254.0.0/16 & broadcast
+        }
+        out.is_loopback = ((h_ip & 0xFF000000U) == 0x7F000000U);
+        return true;
+    }
+    if (inet_pton(AF_INET6, host_part.c_str(), &out.addr6) == 1) {
+        out.is_v6 = true;
+        if (IN6_IS_ADDR_LINKLOCAL(&out.addr6) || IN6_IS_ADDR_MULTICAST(&out.addr6) ||
+            IN6_IS_ADDR_UNSPECIFIED(&out.addr6)) {
+            return false;
+        }
+        out.is_loopback = IN6_IS_ADDR_LOOPBACK(&out.addr6);
+        return true;
+    }
+    return false;
+}
+
+void run_opportunistic_icmp_stage(std::vector<BoreasTargetEntry>& targets, int wait_ms) {
+    bool any_eligible = false;
+    for (const auto& t : targets) {
+        if (!t.is_v6 && !t.is_loopback && t.pinned_port == 0) {
+            any_eligible = true;
+            break;
+        }
+    }
+    if (!any_eligible) return;
+
+    bool is_raw = true;
+    int fd = socket(AF_INET, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_ICMP);
+    if (fd < 0) {
+        is_raw = false;
+        fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_ICMP);
+    }
+    if (fd < 0) return;
+
+    using SteadyClock = std::chrono::steady_clock;
+    const uint16_t ident = static_cast<uint16_t>(getpid() & 0xFFFF);
+    auto t0 = SteadyClock::now();
+    size_t sent_cnt = 0;
+
+    for (size_t idx = 0; idx < targets.size(); ++idx) {
+        const auto& t = targets[idx];
+        if (t.is_v6 || t.is_loopback || t.pinned_port > 0) continue;
+        uint8_t pkt[16] = {0};
+        pkt[0] = 8; // ICMP Echo Request
+        pkt[1] = 0;
+        pkt[4] = static_cast<uint8_t>((ident >> 8) & 0xFFU);
+        pkt[5] = static_cast<uint8_t>(ident & 0xFFU);
+        uint16_t seq = static_cast<uint16_t>((idx + 1) & 0xFFFFU);
+        pkt[6] = static_cast<uint8_t>((seq >> 8) & 0xFFU);
+        pkt[7] = static_cast<uint8_t>(seq & 0xFFU);
+        std::memcpy(pkt + 8, "SPECTRE1", 8);
+        uint16_t csum = compute_rfc1071_checksum(pkt, sizeof(pkt));
+        pkt[2] = static_cast<uint8_t>((csum >> 8) & 0xFFU);
+        pkt[3] = static_cast<uint8_t>(csum & 0xFFU);
+
+        struct sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_addr = t.addr4;
+        ssize_t sr = sendto(fd, pkt, sizeof(pkt), 0, reinterpret_cast<struct sockaddr*>(&dst), sizeof(dst));
+        if (sr > 0) sent_cnt++;
+    }
+
+    if (sent_cnt == 0) {
+        close(fd);
+        return;
+    }
+
+    int epfd = epoll_create1(EPOLL_CLOEXEC);
+    if (epfd < 0) {
+        close(fd);
+        return;
+    }
+    struct epoll_event ev{};
+    ev.events = EPOLLIN;
+    ev.data.fd = fd;
+    epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev);
+
+    int cap_ms = wait_ms < 40 ? 40 : (wait_ms > 200 ? 200 : wait_ms);
+    while (true) {
+        auto now_tp = SteadyClock::now();
+        auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now_tp - t0).count();
+        if (elapsed >= cap_ms) break;
+        struct epoll_event rev{};
+        int n = epoll_wait(epfd, &rev, 1, 15);
+        if (n <= 0) continue;
+        while (true) {
+            uint8_t rbuf[256];
+            struct sockaddr_in src{};
+            socklen_t slen = sizeof(src);
+            ssize_t r = recvfrom(fd, rbuf, sizeof(rbuf), MSG_DONTWAIT, reinterpret_cast<struct sockaddr*>(&src), &slen);
+            if (r <= 0) break;
+            size_t icmp_off = 0;
+            if (is_raw && r >= 28 && (rbuf[0] >> 4) == 4) {
+                icmp_off = static_cast<size_t>(rbuf[0] & 0x0FU) * 4U;
+            }
+            if (static_cast<size_t>(r) < icmp_off + 8) continue;
+            if (rbuf[icmp_off] != 0) continue; // ICMP Echo Reply == 0
+            auto rtt = std::chrono::duration_cast<std::chrono::microseconds>(SteadyClock::now() - t0).count();
+            for (auto& t : targets) {
+                if (!t.is_v6 && !t.alive && t.addr4.s_addr == src.sin_addr.s_addr) {
+                    t.alive = true;
+                    t.method = is_raw ? "icmp_raw" : "icmp_dgram";
+                    t.responsive_port = 0;
+                    t.rtt_us = rtt > 0 ? rtt : 1;
+                }
+            }
+        }
+    }
+    close(epfd);
+    close(fd);
+}
+
+} // namespace
+
+extern "C" {
+
+int spectre_cpp_boreas_alive_probe(
+    const char* ip_csv,
+    const int* tcp_ports,
+    size_t num_ports,
+    int timeout_ms,
+    int max_concurrency,
+    char* out_buf,
+    size_t out_cap
+) {
+    if (!out_buf || out_cap == 0) return 0;
+    out_buf[0] = '\0';
+    if (!ip_csv) return 0;
+
+    int eff_timeout = timeout_ms < 50 ? 50 : (timeout_ms > 5000 ? 5000 : timeout_ms);
+    int win_cap = max_concurrency < 8 ? 8 : (max_concurrency > 512 ? 512 : max_concurrency);
+
+    std::vector<BoreasTargetEntry> targets;
+    const char* p = ip_csv;
+    while (*p != '\0' && targets.size() < 4096) {
+        while (*p == ',' || *p == '\n' || *p == '\r' || *p == ' ' || *p == '\t') ++p;
+        if (*p == '\0') break;
+        const char* q = p;
+        while (*q != '\0' && *q != ',' && *q != '\n' && *q != '\r' && *q != ' ' && *q != '\t') ++q;
+        std::string tok(p, static_cast<size_t>(q - p));
+        BoreasTargetEntry ent;
+        if (parse_boreas_target_token(tok, ent)) {
+            targets.push_back(ent);
+        }
+        p = q;
+    }
+    if (targets.empty()) return 0;
+
+    std::vector<int> default_ports = {443, 80, 22, 445, 3389, 5985, 8443};
+    std::vector<int> clean_ports;
+    if (tcp_ports && num_ports > 0) {
+        for (size_t i = 0; i < num_ports && clean_ports.size() < 128; ++i) {
+            if (tcp_ports[i] >= 1 && tcp_ports[i] <= 65535) {
+                clean_ports.push_back(tcp_ports[i]);
+            }
+        }
+    }
+    if (clean_ports.empty()) {
+        clean_ports = default_ports;
+    }
+
+    run_opportunistic_icmp_stage(targets, eff_timeout / 2);
+
+    struct ProbeTask {
+        size_t target_idx;
+        int port;
+    };
+    std::vector<ProbeTask> tasks;
+    for (size_t ti = 0; ti < targets.size(); ++ti) {
+        if (targets[ti].pinned_port > 0) {
+            tasks.push_back({ti, targets[ti].pinned_port});
+        } else {
+            for (int pt : clean_ports) {
+                tasks.push_back({ti, pt});
+            }
+        }
+    }
+
+    int epfd = epoll_create1(EPOLL_CLOEXEC);
+    if (epfd >= 0 && !tasks.empty()) {
+        using SteadyClock = std::chrono::steady_clock;
+        struct EpollSlot {
+            int fd{-1};
+            size_t target_idx{0};
+            int port{0};
+            bool active{false};
+            SteadyClock::time_point start_tp;
+        };
+        std::vector<EpollSlot> slots(static_cast<size_t>(win_cap));
+        size_t next_idx = 0;
+        size_t active_cnt = 0;
+
+        auto close_slot = [&](size_t s_idx) {
+            EpollSlot& sl = slots[s_idx];
+            if (!sl.active) return;
+            epoll_ctl(epfd, EPOLL_CTL_DEL, sl.fd, nullptr);
+            close(sl.fd);
+            sl.fd = -1;
+            sl.active = false;
+            active_cnt--;
+        };
+
+        auto launch_slot = [&](size_t s_idx, SteadyClock::time_point now_tp) -> bool {
+            while (next_idx < tasks.size()) {
+                ProbeTask tk = tasks[next_idx++];
+                BoreasTargetEntry& tgt = targets[tk.target_idx];
+                if (tgt.alive && tgt.responsive_port > 0) continue;
+
+                int dom = tgt.is_v6 ? AF_INET6 : AF_INET;
+                int fd = socket(dom, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+                if (fd < 0) continue;
+                int rc = -1;
+                if (tgt.is_v6) {
+                    struct sockaddr_in6 sa6{};
+                    sa6.sin6_family = AF_INET6;
+                    sa6.sin6_port = htons(static_cast<uint16_t>(tk.port));
+                    sa6.sin6_addr = tgt.addr6;
+                    rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa6), sizeof(sa6));
+                } else {
+                    struct sockaddr_in sa4{};
+                    sa4.sin_family = AF_INET;
+                    sa4.sin_port = htons(static_cast<uint16_t>(tk.port));
+                    sa4.sin_addr = tgt.addr4;
+                    rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa4), sizeof(sa4));
+                }
+                if (rc == 0) {
+                    close(fd);
+                    tgt.alive = true;
+                    tgt.method = "tcp_open";
+                    tgt.responsive_port = tk.port;
+                    if (tgt.rtt_us <= 0) tgt.rtt_us = 10;
+                    continue;
+                }
+                if (errno == ECONNREFUSED && !tgt.is_loopback && tgt.pinned_port == 0) {
+                    close(fd);
+                    if (!tgt.alive) {
+                        tgt.alive = true;
+                        tgt.method = "tcp_rst";
+                        tgt.responsive_port = tk.port;
+                        tgt.rtt_us = 15;
+                    }
+                    continue;
+                }
+                if (errno != EINPROGRESS) {
+                    close(fd);
+                    continue;
+                }
+                EpollSlot& sl = slots[s_idx];
+                sl.fd = fd;
+                sl.target_idx = tk.target_idx;
+                sl.port = tk.port;
+                sl.active = true;
+                sl.start_tp = now_tp;
+                struct epoll_event ev{};
+                ev.events = EPOLLOUT | EPOLLERR | EPOLLHUP;
+                ev.data.u32 = static_cast<uint32_t>(s_idx);
+                epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev);
+                active_cnt++;
+                return true;
+            }
+            return false;
+        };
+
+        auto t_start = SteadyClock::now();
+        for (size_t s = 0; s < slots.size() && next_idx < tasks.size(); ++s) {
+            launch_slot(s, t_start);
+        }
+
+        std::vector<struct epoll_event> events(128);
+        while (active_cnt > 0) {
+            int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), 15);
+            auto now_tp = SteadyClock::now();
+            for (int i = 0; i < n; ++i) {
+                size_t s_idx = static_cast<size_t>(events[static_cast<size_t>(i)].data.u32);
+                if (s_idx >= slots.size() || !slots[s_idx].active) continue;
+                EpollSlot& sl = slots[s_idx];
+                int so_err = 0;
+                socklen_t elen = sizeof(so_err);
+                int g_rc = getsockopt(sl.fd, SOL_SOCKET, SO_ERROR, &so_err, &elen);
+                auto rtt = std::chrono::duration_cast<std::chrono::microseconds>(now_tp - sl.start_tp).count();
+                BoreasTargetEntry& tgt = targets[sl.target_idx];
+                if (g_rc == 0 && so_err == 0) {
+                    tgt.alive = true;
+                    tgt.method = "tcp_open";
+                    tgt.responsive_port = sl.port;
+                    tgt.rtt_us = rtt > 0 ? rtt : 1;
+                } else if (g_rc == 0 && so_err == ECONNREFUSED && !tgt.is_loopback && tgt.pinned_port == 0) {
+                    if (!tgt.alive) {
+                        tgt.alive = true;
+                        tgt.method = "tcp_rst";
+                        tgt.responsive_port = sl.port;
+                        tgt.rtt_us = rtt > 0 ? rtt : 1;
+                    }
+                }
+                close_slot(s_idx);
+                launch_slot(s_idx, now_tp);
+            }
+            for (size_t s = 0; s < slots.size(); ++s) {
+                if (!slots[s].active) continue;
+                BoreasTargetEntry& tgt = targets[slots[s].target_idx];
+                auto el_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now_tp - slots[s].start_tp).count();
+                if ((tgt.alive && tgt.responsive_port > 0) || el_ms >= eff_timeout) {
+                    close_slot(s);
+                    launch_slot(s, now_tp);
+                }
+            }
+        }
+        close(epfd);
+    }
+
+    std::string out_lines;
+    int alive_cnt = 0;
+    for (const auto& t : targets) {
+        if (!t.alive) continue;
+        alive_cnt++;
+        std::string ln = t.raw_label + "|" + t.method + "|" +
+            std::to_string(t.responsive_port) + "|" + std::to_string(t.rtt_us) + "\n";
+        if (out_lines.size() + ln.size() < out_cap) {
+            out_lines += ln;
+        }
+    }
+    size_t copy_n = out_lines.size() < (out_cap - 1) ? out_lines.size() : (out_cap - 1);
+    if (copy_n > 0) {
+        std::memcpy(out_buf, out_lines.data(), copy_n);
+    }
+    out_buf[copy_n] = '\0';
+    return alive_cnt;
+}
+
+} // extern "C"
