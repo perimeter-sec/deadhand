@@ -871,3 +871,89 @@ def run_declarative_nvt_catalog(
         log_fn(f"  [DECLARATIVE-NVT] {len(rules)} ta NVT qoidasidan {total_written} ta tasdiqlangan holat aniqlandi.")
     return total_written
 
+
+NVT_V3_ENTERPRISE_PACK_PATH = Path(__file__).resolve().parent.parent / "config" / "nvt_v3_enterprise_pack.json"
+
+
+def load_nvt_v3_enterprise_pack(pack_path: Path | None = None) -> list[dict[str, Any]]:
+    pf = Path(pack_path) if pack_path is not None else NVT_V3_ENTERPRISE_PACK_PATH
+    if not pf.is_file():
+        return []
+    doc = json.loads(pf.read_text(encoding="utf-8"))
+    return [r for r in (doc.get("rules") or []) if isinstance(r, dict) and r.get("id")]
+
+
+def run_hostkb_nvt_v3_dag_audit(
+    db: Any,
+    project_id: int,
+    target_url: str,
+    *,
+    initial_host_kb: dict[str, list[str]] | None = None,
+    rules: list[dict[str, Any]] | None = None,
+    proxy_url: str = "",
+    in_scope_hosts: list[str] | None = None,
+    out_of_scope: list[str] | None = None,
+    log_fn: Any = None,
+) -> dict[str, Any]:
+    """Plans Kahn topological Detect->Gate->Verify waves in Rust and executes zero-blind-probe NVT v3 in Go."""
+    from core.native_bridge import fast_go_run_nvt_v3_dag, fast_rust_plan_nvt_v3_dag
+
+    active_rules = list(rules) if rules is not None else load_nvt_v3_enterprise_pack()
+    if not active_rules or not str(target_url or "").strip():
+        return {"ok": False, "findings_written": 0, "requests_saved_by_kb": 0}
+    kb_map = dict(initial_host_kb or {})
+    plan = fast_rust_plan_nvt_v3_dag(kb_map, active_rules)
+    waves = list(plan.get("waves") or [])
+    parsed_u = urllib.parse.urlsplit(str(target_url).strip())
+    host_only = (parsed_u.hostname or "").strip().lower()
+    rep = fast_go_run_nvt_v3_dag(
+        target_url,
+        active_rules,
+        host=host_only,
+        host_kb=kb_map,
+        waves=waves,
+        proxy_url=proxy_url,
+        in_scope_hosts=in_scope_hosts,
+        out_of_scope=out_of_scope,
+    )
+    written = 0
+    if db is not None and int(project_id or 0) > 0:
+        for f_it in rep.get("findings") or []:
+            if not isinstance(f_it, dict) or not f_it.get("title"):
+                continue
+            qod_i = int(f_it.get("qod") or 95)
+            db.upsert_finding(
+                project_id,
+                "SPECTRE-Web",
+                str(f_it["title"]),
+                str(f_it.get("category") or "KB-Gated Enterprise NVT v3"),
+                str(f_it.get("severity") or "High"),
+                float(f_it.get("cvss") or 8.0),
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+                str(f_it.get("cwe") or "CWE-306"),
+                str(f_it.get("owasp") or "A05:2021 - Security Misconfiguration"),
+                str(f_it.get("asset") or target_url),
+                str(f_it.get("evidence") or ""),
+                str(f_it.get("description") or "HostKB DAG 2-bosqichli tekshiruvi orqali tasdiqlandi."),
+                str(f_it.get("remediation") or "Xizmatni yangilang va tarmoq kirishini cheklang."),
+                confidence=f"Confirmed-PoC (QoD: {qod_i}%)",
+            )
+            written += 1
+        db.log_task(
+            project_id,
+            "SPECTRE-Web",
+            "spectre_nvt_v3_dag",
+            "COMPLETED",
+            target_url,
+            f"Sent={rep.get('requests_sent', 0)} | SavedByKB={rep.get('requests_saved_by_kb', 0)} | Findings={written}",
+        )
+    if log_fn and written > 0:
+        log_fn(f"  [HOSTKB-NVT-V3] {host_only} -> {written} ta topilma (SavedByKB={rep.get('requests_saved_by_kb', 0)}).")
+    return {
+        "ok": bool(rep.get("ok")),
+        "plan": plan,
+        "report": rep,
+        "findings_written": written,
+        "requests_saved_by_kb": int(rep.get("requests_saved_by_kb") or 0),
+    }
+

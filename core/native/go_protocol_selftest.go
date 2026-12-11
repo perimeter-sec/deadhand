@@ -3320,6 +3320,8 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"snmpv3_usm_sha256_aes128_and_aes256gcm_vault", runSnmpv3UsmAndAes256GcmVaultCheckGo},
 		{"oasis_csaf_2_0_msrc_and_netos_psirt_stream_parser", runOasisCsaf20MsrcAndNetosParserCheckGo},
 		{"signed_csaf_https_feed_ed25519_and_ssrf_guard", runSignedCsafHttpsFeedEd25519AndSsrfCheckGo},
+		{"hostkb_detect_gate_verify_zero_blind_probes", runHostKbDetectGateVerifyZeroBlindProbesCheckGo},
+		{"nvt_v3_tcp_wire_and_lsc_banner_suppression", runNvtV3TcpWireAndLscBannerSuppressionCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

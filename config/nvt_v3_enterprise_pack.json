@@ -1,0 +1,1566 @@
+{
+  "schema_version": "21.0.0",
+  "nvt_engine_v": 3,
+  "spdx_license": "SPECTRE-Clean-Room",
+  "rules": [
+    {
+      "id": "NVT3-DETECT-GRAFANA",
+      "title": "Detect Grafana Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/grafana=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/health",
+          "status": 200,
+          "match_all": [
+            "\"database\"",
+            "\"version\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-GRAFANA",
+      "title": "[CONFIRMED] Outdated Grafana Instance Below Patched 10.4.2 Advisory",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 8.1,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/grafana=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Grafana exposure or unpatched revision.",
+      "remediation": "Upgrade Grafana to >= 10.4.2.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/health",
+          "status": 200,
+          "match_all": [
+            "\"version\""
+          ],
+          "extractors": [
+            {
+              "name": "grafana_ver",
+              "type": "json",
+              "pattern": "version",
+              "group": 1
+            }
+          ],
+          "version_constraints": [
+            {
+              "variable": "grafana_ver",
+              "min_inc": "8.0.0",
+              "max_excl": "10.4.2"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-GITLAB",
+      "title": "Detect GitLab Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/gitlab=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/users/sign_in",
+          "status": 200,
+          "match_all": [
+            "gitlab"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-GITLAB",
+      "title": "[CONFIRMED] Outdated GitLab Instance Exposing Unpatched API Revision",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 8.8,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/gitlab=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed GitLab exposure or unpatched revision.",
+      "remediation": "Upgrade GitLab CE/EE to >= 17.2.7.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/v4/version",
+          "status": 200,
+          "match_all": [
+            "\"version\"",
+            "\"revision\""
+          ],
+          "extractors": [
+            {
+              "name": "gitlab_ver",
+              "type": "json",
+              "pattern": "version",
+              "group": 1
+            }
+          ],
+          "version_constraints": [
+            {
+              "variable": "gitlab_ver",
+              "min_inc": "14.0.0",
+              "max_excl": "17.2.7"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-HARBOR",
+      "title": "Detect Harbor Registry Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/harbor=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/v2.0/systeminfo",
+          "status": 200,
+          "match_all": [
+            "\"harbor_version\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-HARBOR",
+      "title": "[CONFIRMED] Outdated Harbor Container Registry Below 2.10.3",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 8.1,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/harbor=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Harbor Registry exposure or unpatched revision.",
+      "remediation": "Upgrade Harbor Registry to >= 2.10.3.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/v2.0/systeminfo",
+          "status": 200,
+          "match_all": [
+            "\"harbor_version\""
+          ],
+          "extractors": [
+            {
+              "name": "harbor_ver",
+              "type": "json",
+              "pattern": "harbor_version",
+              "group": 1
+            }
+          ],
+          "version_constraints": [
+            {
+              "variable": "harbor_ver",
+              "min_inc": "2.0.0",
+              "max_excl": "2.10.3"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-SONARQUBE",
+      "title": "Detect SonarQube Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/sonarqube=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/system/status",
+          "status": 200,
+          "match_all": [
+            "\"status\"",
+            "\"version\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-SONARQUBE",
+      "title": "[CONFIRMED] Outdated SonarQube Server Below LTS 9.9.6 Patch",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 7.8,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/sonarqube=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed SonarQube exposure or unpatched revision.",
+      "remediation": "Upgrade SonarQube to >= 9.9.6 LTS.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/system/status",
+          "status": 200,
+          "match_all": [
+            "\"version\""
+          ],
+          "extractors": [
+            {
+              "name": "sonarqube_ver",
+              "type": "json",
+              "pattern": "version",
+              "group": 1
+            }
+          ],
+          "version_constraints": [
+            {
+              "variable": "sonarqube_ver",
+              "min_inc": "8.0.0",
+              "max_excl": "9.9.6"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-KEYCLOAK",
+      "title": "Detect Keycloak Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/keycloak=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/realms/master/.well-known/openid-configuration",
+          "status": 200,
+          "match_all": [
+            "\"issuer\"",
+            "\"token_endpoint\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-KEYCLOAK",
+      "title": "[CONFIRMED] Unauthenticated Keycloak Admin ServerInfo Telemetry",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 8.2,
+      "cwe": "CWE-306",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/keycloak=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Keycloak exposure or unpatched revision.",
+      "remediation": "Restrict /admin/* endpoints to internal management network and enforce admin RBAC.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/admin/serverinfo",
+          "status": 200,
+          "match_all": [
+            "\"systemInfo\"",
+            "\"version\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-ARGOCD",
+      "title": "Detect Argo CD Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/argocd=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/version",
+          "status": 200,
+          "match_all": [
+            "\"Version\"",
+            "\"ArgoCD\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-ARGOCD",
+      "title": "[CONFIRMED] Outdated Argo CD Control Plane Below 2.11.7",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 8.4,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/argocd=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Argo CD exposure or unpatched revision.",
+      "remediation": "Upgrade Argo CD to >= 2.11.7.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/version",
+          "status": 200,
+          "match_all": [
+            "\"Version\""
+          ],
+          "extractors": [
+            {
+              "name": "argocd_ver",
+              "type": "regex",
+              "pattern": "\"Version\"\\s*:\\s*\"v?([0-9]+\\.[0-9]+\\.[0-9]+)",
+              "group": 1
+            }
+          ],
+          "version_constraints": [
+            {
+              "variable": "argocd_ver",
+              "min_inc": "2.0.0",
+              "max_excl": "2.11.7"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-VAULT",
+      "title": "Detect HashiCorp Vault Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/vault=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/v1/sys/seal-status",
+          "status": 200,
+          "match_all": [
+            "\"sealed\"",
+            "\"initialized\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-VAULT",
+      "title": "[CONFIRMED] Uninitialized HashiCorp Vault Cluster Exposed",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "Critical",
+      "cvss": 9.8,
+      "cwe": "CWE-306",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/vault=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed HashiCorp Vault exposure or unpatched revision.",
+      "remediation": "Run 'vault operator init' immediately and restrict Vault API network ACLs.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/v1/sys/health",
+          "status": 200,
+          "match_all": [
+            "\"initialized\":false"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-CONSUL",
+      "title": "Detect HashiCorp Consul Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/consul=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/v1/status/leader",
+          "status": 200,
+          "match_all": [
+            "\":\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-CONSUL",
+      "title": "[CONFIRMED] Unauthenticated HashiCorp Consul Agent Configuration API",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 8.6,
+      "cwe": "CWE-306",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/consul=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed HashiCorp Consul exposure or unpatched revision.",
+      "remediation": "Enable Consul ACLs with default_policy = 'deny'.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/v1/agent/self",
+          "status": 200,
+          "match_all": [
+            "\"Config\"",
+            "\"Datacenter\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-PROMETHEUS",
+      "title": "Detect Prometheus Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/prometheus=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/-/ready",
+          "status": 200,
+          "match_all": [
+            "prometheus"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-PROMETHEUS",
+      "title": "[CONFIRMED] Unauthenticated Prometheus Scrape Targets & Service Discovery",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 7.5,
+      "cwe": "CWE-200",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/prometheus=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Prometheus exposure or unpatched revision.",
+      "remediation": "Place Prometheus behind reverse-proxy mTLS/OAuth2 authentication.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/v1/targets",
+          "status": 200,
+          "match_all": [
+            "\"activeTargets\"",
+            "\"scrapeUrl\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-KIBANA",
+      "title": "Detect Elastic Kibana Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/kibana=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/status",
+          "status": 200,
+          "match_all": [
+            "\"status\"",
+            "\"overall\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-KIBANA",
+      "title": "[CONFIRMED] Unauthenticated Kibana Saved Objects API",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 8.2,
+      "cwe": "CWE-306",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/kibana=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Elastic Kibana exposure or unpatched revision.",
+      "remediation": "Enable Elasticsearch/Kibana X-Pack Security authentication.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/saved_objects/_find?type=index-pattern",
+          "status": 200,
+          "match_all": [
+            "\"saved_objects\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-TRAEFIK",
+      "title": "Detect Traefik Proxy Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/traefik=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/dashboard/",
+          "status": 200,
+          "match_all": [
+            "traefik"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-TRAEFIK",
+      "title": "[CONFIRMED] Unauthenticated Traefik Reverse-Proxy Raw Routing Table",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 7.8,
+      "cwe": "CWE-306",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/traefik=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Traefik Proxy exposure or unpatched revision.",
+      "remediation": "Disable --api.insecure=true and protect Traefik dashboard with BasicAuth/ForwardAuth.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/rawdata",
+          "status": 200,
+          "match_all": [
+            "\"routers\"",
+            "\"services\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-PORTAINER",
+      "title": "Detect Portainer Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/portainer=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/system/status",
+          "status": 200,
+          "match_all": [
+            "\"Version\"",
+            "\"InstanceID\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-PORTAINER",
+      "title": "[CONFIRMED] Uninitialized Portainer Admin Account Setup Exposed",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "Critical",
+      "cvss": 9.4,
+      "cwe": "CWE-306",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/portainer=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Portainer exposure or unpatched revision.",
+      "remediation": "Initialize the Portainer administrator account or restrict management port 9000/9443.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/users/admin/check",
+          "status": 404,
+          "match_all": []
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-SOLR",
+      "title": "Detect Apache Solr Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/solr=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/solr/",
+          "status": 200,
+          "match_all": [
+            "solr"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-SOLR",
+      "title": "[CONFIRMED] Unauthenticated Apache Solr Admin Cores API",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "Critical",
+      "cvss": 9.1,
+      "cwe": "CWE-306",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/solr=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Apache Solr exposure or unpatched revision.",
+      "remediation": "Enable BasicAuthPlugin and RuleBasedAuthorizationPlugin in security.json.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/solr/admin/cores?wt=json",
+          "status": 200,
+          "match_all": [
+            "\"responseHeader\"",
+            "\"status\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-COUCHDB",
+      "title": "Detect Apache CouchDB Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/couchdb=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/",
+          "status": 200,
+          "match_all": [
+            "\"couchdb\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-COUCHDB",
+      "title": "[CONFIRMED] Unauthenticated Apache CouchDB Database Enumeration",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "Critical",
+      "cvss": 9.1,
+      "cwe": "CWE-306",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/couchdb=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Apache CouchDB exposure or unpatched revision.",
+      "remediation": "Set require_valid_user = true in CouchDB local.ini.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/_all_dbs",
+          "status": 200,
+          "match_all": [
+            "\"_users\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-CLICKHOUSE",
+      "title": "Detect ClickHouse Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/clickhouse=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/ping",
+          "status": 200,
+          "match_all": [
+            "ok"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-CLICKHOUSE",
+      "title": "[CONFIRMED] Unauthenticated ClickHouse HTTP SQL Query Interface",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 8.6,
+      "cwe": "CWE-306",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 96,
+      "require_kb": [
+        "app/clickhouse=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed ClickHouse exposure or unpatched revision.",
+      "remediation": "Configure password/TLS authentication for the default ClickHouse user in users.xml.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/?query=SELECT%20version()",
+          "status": 200,
+          "match_all": [
+            "."
+          ],
+          "extractors": [
+            {
+              "name": "clickhouse_ver",
+              "type": "regex",
+              "pattern": "([0-9]+\\.[0-9]+\\.[0-9]+)",
+              "group": 1
+            }
+          ],
+          "version_constraints": [
+            {
+              "variable": "clickhouse_ver",
+              "min_inc": "21.0.0",
+              "max_excl": "24.3.6"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-METABASE",
+      "title": "Detect Metabase Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/metabase=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/health",
+          "status": 200,
+          "match_all": [
+            "\"status\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-METABASE",
+      "title": "[CONFIRMED] Exposed Metabase Setup-Token Configuration Property",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "Critical",
+      "cvss": 9.8,
+      "cwe": "CWE-306",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/metabase=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Metabase exposure or unpatched revision.",
+      "remediation": "Upgrade Metabase to >= 0.46.6.1 and block external access to /api/session/properties.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/session/properties",
+          "status": 200,
+          "match_all": [
+            "\"setup-token\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-NEXTCLOUD",
+      "title": "Detect Nextcloud Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/nextcloud=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/status.php",
+          "status": 200,
+          "match_all": [
+            "\"installed\"",
+            "\"versionstring\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-NEXTCLOUD",
+      "title": "[CONFIRMED] Outdated Nextcloud Server Below 28.0.6 Security Update",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 7.8,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/nextcloud=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Nextcloud exposure or unpatched revision.",
+      "remediation": "Upgrade Nextcloud Server to >= 28.0.6.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/status.php",
+          "status": 200,
+          "match_all": [
+            "\"versionstring\""
+          ],
+          "extractors": [
+            {
+              "name": "nextcloud_ver",
+              "type": "json",
+              "pattern": "versionstring",
+              "group": 1
+            }
+          ],
+          "version_constraints": [
+            {
+              "variable": "nextcloud_ver",
+              "min_inc": "24.0.0",
+              "max_excl": "28.0.6"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-OWNCLOUD",
+      "title": "Detect ownCloud Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/owncloud=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/status.php",
+          "status": 200,
+          "match_all": [
+            "\"ownCloud\"",
+            "\"versionstring\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-OWNCLOUD",
+      "title": "[CONFIRMED] Outdated ownCloud Server Below 10.13.4 Release",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 8.4,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/owncloud=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed ownCloud exposure or unpatched revision.",
+      "remediation": "Upgrade ownCloud Server to >= 10.13.4.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/status.php",
+          "status": 200,
+          "match_all": [
+            "\"versionstring\""
+          ],
+          "extractors": [
+            {
+              "name": "owncloud_ver",
+              "type": "json",
+              "pattern": "versionstring",
+              "group": 1
+            }
+          ],
+          "version_constraints": [
+            {
+              "variable": "owncloud_ver",
+              "min_inc": "10.0.0",
+              "max_excl": "10.13.4"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-NEXUS",
+      "title": "Detect Sonatype Nexus Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/nexus=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/service/rest/v1/status",
+          "status": 200,
+          "match_all": [
+            "nexus"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-NEXUS",
+      "title": "[CONFIRMED] Unauthenticated Sonatype Nexus Public Component Enumeration",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "Medium",
+      "cvss": 6.5,
+      "cwe": "CWE-200",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/nexus=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Sonatype Nexus exposure or unpatched revision.",
+      "remediation": "Disable anonymous repository browse access in Sonatype Nexus.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/service/rest/v1/components?repository=maven-public",
+          "status": 200,
+          "match_all": [
+            "\"items\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-ARTIFACTORY",
+      "title": "Detect JFrog Artifactory Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/artifactory=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/artifactory/api/system/ping",
+          "status": 200,
+          "match_all": [
+            "ok"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-ARTIFACTORY",
+      "title": "[CONFIRMED] Outdated JFrog Artifactory Instance Below 7.77.6",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 8.1,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/artifactory=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed JFrog Artifactory exposure or unpatched revision.",
+      "remediation": "Upgrade JFrog Artifactory to >= 7.77.6.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/artifactory/api/system/version",
+          "status": 200,
+          "match_all": [
+            "\"version\""
+          ],
+          "extractors": [
+            {
+              "name": "artifactory_ver",
+              "type": "json",
+              "pattern": "version",
+              "group": 1
+            }
+          ],
+          "version_constraints": [
+            {
+              "variable": "artifactory_ver",
+              "min_inc": "7.0.0",
+              "max_excl": "7.77.6"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-JENKINS",
+      "title": "Detect Jenkins CI Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/jenkins=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/login",
+          "status": 200,
+          "match_all": [
+            "jenkins"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-JENKINS",
+      "title": "[CONFIRMED] Unauthenticated Jenkins Controller Overall-Read API",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 8.2,
+      "cwe": "CWE-306",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/jenkins=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Jenkins CI exposure or unpatched revision.",
+      "remediation": "Revoke Anonymous Overall/Read permissions in Jenkins Matrix Authorization.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/json",
+          "status": 200,
+          "match_all": [
+            "\"jobs\"",
+            "\"nodeDescription\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-SUPERSET",
+      "title": "Detect Apache Superset Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/superset=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/health",
+          "status": 200,
+          "match_all": [
+            "ok"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-SUPERSET",
+      "title": "[CONFIRMED] Unauthenticated Apache Superset Security Roles API",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 8.6,
+      "cwe": "CWE-306",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/superset=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Apache Superset exposure or unpatched revision.",
+      "remediation": "Set AUTH_ROLE_PUBLIC = None and rotate SECRET_KEY in superset_config.py.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/v1/security/roles/",
+          "status": 200,
+          "match_all": [
+            "\"result\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-AIRFLOW",
+      "title": "Detect Apache Airflow Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/airflow=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/health",
+          "status": 200,
+          "match_all": [
+            "\"metadatabase\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-AIRFLOW",
+      "title": "[CONFIRMED] Exposed Apache Airflow Runtime Configuration Endpoint",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 8.6,
+      "cwe": "CWE-200",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/airflow=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Apache Airflow exposure or unpatched revision.",
+      "remediation": "Set expose_config = False in airflow.cfg and require RBAC API authentication.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/v1/config",
+          "status": 200,
+          "match_all": [
+            "\"sections\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-MINIO",
+      "title": "Detect MinIO Storage Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/minio=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/minio/health/live",
+          "status": 200,
+          "match_all": []
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-MINIO",
+      "title": "[CONFIRMED] Unauthenticated MinIO Cluster Prometheus Metrics Endpoint",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "Medium",
+      "cvss": 6.5,
+      "cwe": "CWE-200",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/minio=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed MinIO Storage exposure or unpatched revision.",
+      "remediation": "Set MINIO_PROMETHEUS_AUTH_TYPE=jwt to require bearer authentication.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/minio/v2/metrics/cluster",
+          "status": 200,
+          "match_all": [
+            "minio_cluster_"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-RABBITMQ",
+      "title": "Detect RabbitMQ Management Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/rabbitmq=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/overview",
+          "status": 200,
+          "match_all": [
+            "rabbitmq"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-RABBITMQ",
+      "title": "[CONFIRMED] Unauthenticated RabbitMQ Management Overview API",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 8.1,
+      "cwe": "CWE-306",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/rabbitmq=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed RabbitMQ Management exposure or unpatched revision.",
+      "remediation": "Enforce strong credentials and bind RabbitMQ management listener 15672 to internal VLAN.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/overview",
+          "status": 200,
+          "match_all": [
+            "\"rabbitmq_version\"",
+            "\"cluster_name\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-ZABBIX",
+      "title": "Detect Zabbix Monitoring Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/zabbix=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/index.php",
+          "status": 200,
+          "match_all": [
+            "zabbix"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-ZABBIX",
+      "title": "[CONFIRMED] Publicly Reachable Zabbix JSON-RPC Management Endpoint",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "Medium",
+      "cvss": 6.5,
+      "cwe": "CWE-200",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/zabbix=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Zabbix Monitoring exposure or unpatched revision.",
+      "remediation": "Restrict api_jsonrpc.php access via reverse-proxy IP allowlists.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api_jsonrpc.php",
+          "status": 200,
+          "match_all": [
+            "\"jsonrpc\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-VCENTER",
+      "title": "Detect VMware vCenter Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/vcenter=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/ui/",
+          "status": 200,
+          "match_all": [
+            "vsphere"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-VCENTER",
+      "title": "[CONFIRMED] Externally Exposed VMware vCenter SOAP vimService Endpoint",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "Medium",
+      "cvss": 6.5,
+      "cwe": "CWE-200",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/vcenter=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed VMware vCenter exposure or unpatched revision.",
+      "remediation": "Isolate vCenter Server management interfaces strictly inside dedicated management VLAN.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/sdk/vimServiceVersions.xml",
+          "status": 200,
+          "match_all": [
+            "urn:vim25"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-NETSCALER",
+      "title": "Detect Citrix NetScaler Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/netscaler=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/logon/LogonPoint/index.html",
+          "status": 200,
+          "match_all": [
+            "citrix"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-NETSCALER",
+      "title": "[CONFIRMED] Exposed Citrix NetScaler AAA OIDC Discovery Endpoint",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "Medium",
+      "cvss": 6.5,
+      "cwe": "CWE-200",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/netscaler=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Citrix NetScaler exposure or unpatched revision.",
+      "remediation": "Verify NetScaler Gateway build parity and restrict AAA IdP metadata if unused.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/oauth/idp/.well-known/openid-configuration",
+          "status": 200,
+          "match_all": [
+            "\"issuer\"",
+            "\"jwks_uri\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-BIGIP",
+      "title": "Detect F5 BIG-IP TMUI Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/bigip=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/tmui/login.jsp",
+          "status": 200,
+          "match_all": [
+            "big-ip"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-BIGIP",
+      "title": "[CONFIRMED] Unauthenticated F5 BIG-IP iControl REST Version Endpoint",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "Critical",
+      "cvss": 9.8,
+      "cwe": "CWE-306",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/bigip=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed F5 BIG-IP TMUI exposure or unpatched revision.",
+      "remediation": "Block external access to /mgmt/* and TMUI on self-IPs immediately.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/mgmt/tm/sys/version",
+          "status": 200,
+          "match_all": [
+            "\"entries\""
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-WEBLOGIC",
+      "title": "Detect Oracle WebLogic Service Fingerprint",
+      "phase": "detect",
+      "sets_kb": [
+        "app/weblogic=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/console/login/LoginForm.jsp",
+          "status": 200,
+          "match_all": [
+            "weblogic"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-WEBLOGIC",
+      "title": "[CONFIRMED] Externally Reachable Oracle WebLogic Administration Console",
+      "phase": "verify",
+      "detection_mode": "active_config",
+      "category": "KB-Gated Enterprise NVT v3",
+      "severity": "High",
+      "cvss": 7.5,
+      "cwe": "CWE-284",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 95,
+      "require_kb": [
+        "app/weblogic=detected"
+      ],
+      "description": "HostKB-gated 2-phase verification confirmed Oracle WebLogic exposure or unpatched revision.",
+      "remediation": "Disable Administration Console on public channels using WebLogic Network Access Points.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/console/css/login.css",
+          "status": 200,
+          "match_all": [
+            "weblogic"
+          ]
+        }
+      ]
+    }
+  ]
+}

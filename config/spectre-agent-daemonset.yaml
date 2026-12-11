@@ -24,7 +24,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: spectre-agent
-          image: ghcr.io/amaqi701/spectre-agent:20.0.0
+          image: ghcr.io/amaqi701/spectre-agent:21.0.0
           args:
             - "-server=https://spectre-control-plane.spectre-security.svc:8444"
             - "-cert=/etc/spectre-mtls/tls.crt"

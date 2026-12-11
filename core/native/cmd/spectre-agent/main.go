@@ -1,4 +1,4 @@
-// SPECTRE Ultra-Light Outbound mTLS 1.3 + Ed25519-Pinned Fleet Sensor (`spectre-agent` v20.0.0, ABI 1000)
+// SPECTRE Ultra-Light Outbound mTLS 1.3 + Ed25519-Pinned Fleet Sensor (`spectre-agent` v21.0.0, ABI 1000)
 // SPDX-License-Identifier: MIT
 // Zero inbound listening sockets, < 15 MB RSS memory ceiling, 2-phase SHA-256 delta + RFC 8878 zstd push.
 package main
@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const SpectreAgentVersion = "20.0.0"
+const SpectreAgentVersion = "21.0.0"
 
 type FleetAgentInventory struct {
 	ABI              int               `json:"abi"`

@@ -531,6 +531,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_evaluate_windows_lsc_json",
                     "spectre_rust_audit_netos_config_json",
                     "spectre_rust_score_cis_benchmark_json",
+                    "spectre_rust_plan_nvt_v3_dag_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -1590,6 +1591,7 @@ _DAEMON_SUPPORTED_JSON_FLAGS = frozenset({
     "-collect-smb-posture",
     "-collect-snmp-posture",
     "-sync-csaf-feeds",
+    "-run-nvt-v3-dag",
 })
 
 
@@ -3559,6 +3561,7 @@ CANONICAL_RUST_FFI_EXPORTS: tuple[str, ...] = (
     "spectre_rust_evaluate_windows_lsc_json",
     "spectre_rust_audit_netos_config_json",
     "spectre_rust_score_cis_benchmark_json",
+    "spectre_rust_plan_nvt_v3_dag_json",
 )
 
 
@@ -3876,6 +3879,50 @@ def fast_go_sync_csaf_feeds(
     }
     res = _call_go_json_mode("-sync-csaf-feeds", payload, timeout_s=float(timeout_s))
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_csaf_indexer_unavailable"}
+
+
+def fast_rust_plan_nvt_v3_dag(host_kb: dict[str, Any], rules: list[dict[str, Any]]) -> dict[str, Any]:
+    """Executes Kahn topological Detect->Gate->Verify DAG planning & LSC-over-Banner suppression in Rust."""
+    raw = json.dumps(
+        {"host_kb": dict(host_kb or {}), "rules": list(rules or [])},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    res = _call_rust_json_fn("spectre_rust_plan_nvt_v3_dag_json", raw)
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "waves": []}
+
+
+def fast_go_run_nvt_v3_dag(
+    target: str,
+    rules: list[dict[str, Any]],
+    *,
+    host: str = "",
+    host_kb: dict[str, list[str]] | None = None,
+    waves: list[list[str]] | None = None,
+    proxy_url: str = "",
+    vhost_ip_map: dict[str, str] | None = None,
+    in_scope_hosts: list[str] | None = None,
+    out_of_scope: list[str] | None = None,
+    verify_tls: bool = False,
+    timeout_ms: int = 5000,
+    timeout_s: float = 25.0,
+) -> dict[str, Any]:
+    """Executes 2-Phase Detect->HostKB->Verify NVT v3 HTTP & Socket DAG waves via Go native engine."""
+    payload: dict[str, Any] = {
+        "target": str(target or "").strip(),
+        "host": str(host or "").strip(),
+        "host_kb": {str(k): [str(x) for x in (v or [])] for k, v in (host_kb or {}).items()},
+        "rules": list(rules or []),
+        "waves": [list(w) for w in (waves or [])],
+        "proxy_url": str(proxy_url or "").strip(),
+        "vhost_ip_map": dict(vhost_ip_map or {}),
+        "in_scope_hosts": [str(h) for h in (in_scope_hosts or []) if str(h).strip()],
+        "out_of_scope": [str(h) for h in (out_of_scope or []) if str(h).strip()],
+        "verify_tls": bool(verify_tls),
+        "timeout_ms": int(timeout_ms),
+    }
+    res = _call_go_json_mode("-run-nvt-v3-dag", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_nvt_v3_unavailable"}
 
 
 

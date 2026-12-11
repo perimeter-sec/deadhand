@@ -1080,6 +1080,26 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 		}
 		return marshalRpcSuccessGo(req.ID, rep), false
 
+	case "run_nvt_v3_dag":
+		var r NvtV3DagRequestGo
+		if err := json.Unmarshal(payload, &r); err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		_, daemonFacts := srv.State.QueryHostFacts(r.Host, "")
+		if len(daemonFacts) > 0 {
+			if r.InitialHostKB == nil {
+				r.InitialHostKB = make(map[string][]string)
+			}
+			for fk, fv := range daemonFacts {
+				r.InitialHostKB[fk] = append(r.InitialHostKB[fk], fv...)
+			}
+		}
+		rep := RunNvtV3DagGo(r)
+		if rep.OK && rep.Host != "" && len(rep.DetectedFacts) > 0 {
+			srv.State.UpsertHostFacts(rep.Host, rep.DetectedFacts)
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
 	case "probe_http_batch":
 		var r ReconHttpBatchReqGo
 		if err := json.Unmarshal(payload, &r); err != nil {

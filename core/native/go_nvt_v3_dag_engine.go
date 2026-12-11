@@ -1,0 +1,768 @@
+// SPECTRE Native Go HostKB Detect->Gate->Verify Multi-Step NVT v3 HTTP & Socket Engine (ABI=1000)
+// SPDX-License-Identifier: MIT
+package main
+
+import (
+	"bytes"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type NvtV3StepGo struct {
+	Transport          string                  `json:"transport,omitempty"` // "http" (default), "tcp", "tls"
+	Port               int                     `json:"port,omitempty"`
+	Method             string                  `json:"method,omitempty"`
+	Path               string                  `json:"path,omitempty"`
+	Headers            map[string]string       `json:"headers,omitempty"`
+	Body               string                  `json:"body,omitempty"`
+	SendASCII          string                  `json:"send_ascii,omitempty"`
+	SendHex            string                  `json:"send_hex,omitempty"`
+	Status             int                     `json:"status,omitempty"`
+	StatusAny          []int                   `json:"status_any,omitempty"`
+	MatchAll           []string                `json:"match_all,omitempty"`
+	MatchAny           []string                `json:"match_any,omitempty"`
+	MatchRegex         []string                `json:"match_regex,omitempty"`
+	HeaderMatchAny     []string                `json:"header_match_any,omitempty"`
+	NegativeStatus     []int                   `json:"negative_status,omitempty"`
+	NegativeWords      []string                `json:"negative_words,omitempty"`
+	Extractors         []YamlExtractorSpec     `json:"extractors,omitempty"`
+	VersionConstraints []YamlVersionConstraint `json:"version_constraints,omitempty"`
+}
+
+type NvtV3RuleGo struct {
+	ID            string        `json:"id"`
+	Title         string        `json:"title"`
+	Phase         string        `json:"phase,omitempty"`          // "detect" or "verify"
+	DetectionMode string        `json:"detection_mode,omitempty"` // "active_config", "semver_extract", "banner_heuristic"
+	Category      string        `json:"category,omitempty"`
+	Severity      string        `json:"severity,omitempty"`
+	CVSS          float64       `json:"cvss,omitempty"`
+	CWE           string        `json:"cwe,omitempty"`
+	OWASP         string        `json:"owasp,omitempty"`
+	QoD           int           `json:"qod,omitempty"`
+	Description   string        `json:"description,omitempty"`
+	Remediation   string        `json:"remediation,omitempty"`
+	DependsOn     []string      `json:"depends_on,omitempty"`
+	SetsKB        []string      `json:"sets_kb,omitempty"`
+	RequireKB     []string      `json:"require_kb,omitempty"`
+	RequireAnyKB  []string      `json:"require_any_kb,omitempty"`
+	ExcludeKB     []string      `json:"exclude_kb,omitempty"`
+	RequirePorts  []string      `json:"require_ports,omitempty"`
+	Steps         []NvtV3StepGo `json:"steps"`
+}
+
+type NvtV3FindingGo struct {
+	RuleID      string  `json:"rule_id"`
+	Title       string  `json:"title"`
+	Category    string  `json:"category"`
+	Severity    string  `json:"severity"`
+	CVSS        float64 `json:"cvss"`
+	CWE         string  `json:"cwe"`
+	OWASP       string  `json:"owasp"`
+	QoD         int     `json:"qod"`
+	Asset       string  `json:"asset"`
+	Evidence    string  `json:"evidence"`
+	Description string  `json:"description"`
+	Remediation string  `json:"remediation"`
+}
+
+type NvtV3DagRequestGo struct {
+	Target        string              `json:"target"`
+	Host          string              `json:"host,omitempty"`
+	InitialHostKB map[string][]string `json:"host_kb,omitempty"`
+	Rules         []NvtV3RuleGo       `json:"rules"`
+	Waves         [][]string          `json:"waves,omitempty"`
+	ProxyURL      string              `json:"proxy_url,omitempty"`
+	VHostIPMap    map[string]string   `json:"vhost_ip_map,omitempty"`
+	InScopeHosts  []string            `json:"in_scope_hosts,omitempty"`
+	OutOfScope    []string            `json:"out_of_scope,omitempty"`
+	VerifyTLS     bool                `json:"verify_tls"`
+	TimeoutMs     int                 `json:"timeout_ms,omitempty"`
+}
+
+type NvtV3DagReportGo struct {
+	ABI                    int                 `json:"abi"`
+	OK                     bool                `json:"ok"`
+	Host                   string              `json:"host"`
+	DetectedFacts          map[string][]string `json:"detected_facts"`
+	ExecutedDetectIDs      []string            `json:"executed_detect_ids,omitempty"`
+	ExecutedVerifyIDs      []string            `json:"executed_verify_ids,omitempty"`
+	SkippedByHostKB        []string            `json:"skipped_by_host_kb,omitempty"`
+	SuppressedLscBannerIDs []string            `json:"suppressed_lsc_banner_ids,omitempty"`
+	RequestsSent           int                 `json:"requests_sent"`
+	RequestsSavedByKB      int                 `json:"requests_saved_by_kb"`
+	Findings               []NvtV3FindingGo    `json:"findings,omitempty"`
+	Error                  string              `json:"error,omitempty"`
+}
+
+var reForbiddenSocketWriteCmdV3Go = regexp.MustCompile(
+	`(?is)\b(?:flushall|flushdb|config\s+set|slaveof|replicaof|eval\b|script\s+load|shutdown|drop\s+table|delete\s+from|rm\s+-[rf])\b`,
+)
+
+type v3OriginBaselineGo struct {
+	calibrated bool
+	status     int
+	baseLen    int
+	threshold  int
+	titleLow   string
+}
+
+func extractHtmlTitleLowV3Go(body string) string {
+	low := strings.ToLower(body)
+	if len(low) > 16384 {
+		low = low[:16384]
+	}
+	i1 := strings.Index(low, "<title")
+	if i1 < 0 {
+		return ""
+	}
+	gt := strings.IndexByte(low[i1:], '>')
+	if gt < 0 {
+		return ""
+	}
+	start := i1 + gt + 1
+	i2 := strings.Index(low[start:], "</title>")
+	if i2 < 0 {
+		return ""
+	}
+	return strings.TrimSpace(low[start : start+i2])
+}
+
+func calibrateOriginBaselineV3Go(cli *http.Client, baseOrigin string, sentCounter *int) v3OriginBaselineGo {
+	var b v3OriginBaselineGo
+	r1, e1 := http.NewRequest(http.MethodGet, baseOrigin+"/spectre-v3-cal-99182", nil)
+	r2, e2 := http.NewRequest(http.MethodGet, baseOrigin+"/spectre-v3-cal-44821", nil)
+	if e1 != nil || e2 != nil {
+		return b
+	}
+	r1.Header.Set("User-Agent", defaultReconChromeUA)
+	r2.Header.Set("User-Agent", defaultReconChromeUA)
+
+	resp1, err1 := cli.Do(r1)
+	if err1 != nil {
+		return b
+	}
+	*sentCounter++
+	body1, _ := io.ReadAll(io.LimitReader(resp1.Body, 262144))
+	_ = resp1.Body.Close()
+
+	resp2, err2 := cli.Do(r2)
+	if err2 != nil {
+		return b
+	}
+	*sentCounter++
+	body2, _ := io.ReadAll(io.LimitReader(resp2.Body, 262144))
+	_ = resp2.Body.Close()
+
+	l1, l2 := len(body1), len(body2)
+	jitter := l1 - l2
+	if jitter < 0 {
+		jitter = -jitter
+	}
+	thresh := 500
+	if jitter*4 > thresh {
+		thresh = jitter * 4
+	}
+	if int(float64(l1)*0.12) > thresh {
+		thresh = int(float64(l1) * 0.12)
+	}
+	b.calibrated = true
+	b.status = resp1.StatusCode
+	b.baseLen = l1
+	b.threshold = thresh
+	b.titleLow = extractHtmlTitleLowV3Go(string(body1))
+	return b
+}
+
+func isSoft200CloneV3Go(base v3OriginBaselineGo, status int, body string, ct string) bool {
+	if !base.calibrated || base.status != 200 || status != 200 {
+		return false
+	}
+	ctLow := strings.ToLower(ct)
+	if strings.Contains(ctLow, "application/json") && strings.HasPrefix(strings.TrimSpace(body), "{") {
+		return false
+	}
+	diff := len(body) - base.baseLen
+	if diff < 0 {
+		diff = -diff
+	}
+	tCand := extractHtmlTitleLowV3Go(body)
+	if base.titleLow != "" && tCand == base.titleLow && diff <= base.threshold {
+		return true
+	}
+	if base.titleLow == "" && tCand == "" && diff <= (base.threshold/2) && strings.Contains(strings.ToLower(body), "<html") {
+		return true
+	}
+	return false
+}
+
+func hostKbHasFactV3Go(kb map[string][]string, expr string) bool {
+	norm := strings.ToLower(strings.TrimSpace(expr))
+	if norm == "" {
+		return false
+	}
+	if eq := strings.IndexByte(norm, '='); eq > 0 {
+		k := strings.TrimSpace(norm[:eq])
+		v := strings.TrimSpace(norm[eq+1:])
+		for _, item := range kb[k] {
+			if strings.ToLower(strings.TrimSpace(item)) == v {
+				return true
+			}
+		}
+		return false
+	}
+	return len(kb[norm]) > 0
+}
+
+func hostKbSetFactV3Go(kb map[string][]string, expr string) {
+	raw := strings.TrimSpace(expr)
+	if raw == "" {
+		return
+	}
+	k := strings.ToLower(raw)
+	v := "true"
+	if eq := strings.IndexByte(raw, '='); eq > 0 {
+		k = strings.ToLower(strings.TrimSpace(raw[:eq]))
+		v = strings.TrimSpace(raw[eq+1:])
+	}
+	if k == "" || v == "" {
+		return
+	}
+	for _, existing := range kb[k] {
+		if strings.EqualFold(existing, v) {
+			return
+		}
+	}
+	kb[k] = append(kb[k], v)
+}
+
+func ruleSatisfiesLiveKbV3Go(r *NvtV3RuleGo, kb map[string][]string) bool {
+	for _, ex := range r.ExcludeKB {
+		if hostKbHasFactV3Go(kb, ex) {
+			return false
+		}
+	}
+	openPorts := append([]string{}, kb["ports/tcp"]...)
+	openPorts = append(openPorts, kb["ports/udp"]...)
+	if len(openPorts) > 0 && len(r.RequirePorts) > 0 {
+		pMatch := false
+		for _, rp := range r.RequirePorts {
+			for _, op := range openPorts {
+				if strings.TrimSpace(rp) == strings.TrimSpace(op) {
+					pMatch = true
+					break
+				}
+			}
+			if pMatch {
+				break
+			}
+		}
+		if !pMatch {
+			return false
+		}
+	}
+	for _, rk := range r.RequireKB {
+		if !hostKbHasFactV3Go(kb, rk) {
+			return false
+		}
+	}
+	if len(r.RequireAnyKB) > 0 {
+		anyOK := false
+		for _, rak := range r.RequireAnyKB {
+			if hostKbHasFactV3Go(kb, rak) {
+				anyOK = true
+				break
+			}
+		}
+		if !anyOK {
+			return false
+		}
+	}
+	return true
+}
+
+func evalStepPayloadAndExtractV3Go(
+	st *NvtV3StepGo,
+	status int,
+	hdrs http.Header,
+	body string,
+	vars map[string]string,
+) (bool, string) {
+	for _, ns := range st.NegativeStatus {
+		if status == ns {
+			return false, ""
+		}
+	}
+	if st.Status > 0 && status != st.Status {
+		return false, ""
+	}
+	if len(st.StatusAny) > 0 {
+		sOK := false
+		for _, sa := range st.StatusAny {
+			if status == sa {
+				sOK = true
+				break
+			}
+		}
+		if !sOK {
+			return false, ""
+		}
+	}
+	bodyLow := strings.ToLower(body)
+	hdrFlatLow := strings.ToLower(flattenHeadersPreserveCaseGo(hdrs))
+	for _, nw := range st.NegativeWords {
+		if nw != "" && strings.Contains(bodyLow, strings.ToLower(nw)) {
+			return false, ""
+		}
+	}
+	for _, ma := range st.MatchAll {
+		if ma != "" && !strings.Contains(bodyLow, strings.ToLower(ma)) {
+			return false, ""
+		}
+	}
+	if len(st.MatchAny) > 0 {
+		mOK := false
+		for _, my := range st.MatchAny {
+			if my != "" && strings.Contains(bodyLow, strings.ToLower(my)) {
+				mOK = true
+				break
+			}
+		}
+		if !mOK {
+			return false, ""
+		}
+	}
+	if len(st.HeaderMatchAny) > 0 {
+		hOK := false
+		for _, hm := range st.HeaderMatchAny {
+			if hm != "" && strings.Contains(hdrFlatLow, strings.ToLower(hm)) {
+				hOK = true
+				break
+			}
+		}
+		if !hOK {
+			return false, ""
+		}
+	}
+	for _, rxStr := range st.MatchRegex {
+		rx, err := regexp.Compile(rxStr)
+		if err != nil || !rx.MatchString(body) {
+			return false, ""
+		}
+	}
+
+	for _, ex := range st.Extractors {
+		if ex.Name == "" {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(ex.Type)) {
+		case "json":
+			val := extractJsonDotPathGo(body, ex.Pattern)
+			if val != "" {
+				vars[ex.Name] = val
+			}
+		case "header":
+			val := strings.TrimSpace(hdrs.Get(ex.Pattern))
+			if val != "" {
+				vars[ex.Name] = val
+			}
+		case "regex":
+			src := body
+			if strings.EqualFold(ex.Part, "header") {
+				src = flattenHeadersPreserveCaseGo(hdrs)
+			}
+			if rx, err := regexp.Compile(ex.Pattern); err == nil {
+				m := rx.FindStringSubmatch(src)
+				grp := ex.Group
+				if grp <= 0 {
+					grp = 1
+				}
+				if grp < len(m) && strings.TrimSpace(m[grp]) != "" {
+					vars[ex.Name] = strings.TrimSpace(m[grp])
+				}
+			}
+		}
+	}
+
+	var verEv string
+	for _, vc := range st.VersionConstraints {
+		vVal := strings.TrimSpace(vars[vc.Variable])
+		if vVal == "" || !compareSemVerConstraintGo(vVal, vc.MinInc, vc.MaxExcl) {
+			return false, ""
+		}
+		verEv = fmt.Sprintf("%s=%s (< %s)", vc.Variable, vVal, vc.MaxExcl)
+	}
+	return true, verEv
+}
+
+func executeSingleTcpOrTlsStepV3Go(
+	st *NvtV3StepGo,
+	hostClean string,
+	defPort int,
+	req *NvtV3DagRequestGo,
+	tDur time.Duration,
+	vars map[string]string,
+	sentCounter *int,
+) (bool, string, string) {
+	portNum := st.Port
+	if portNum <= 0 {
+		portNum = defPort
+	}
+	if portNum <= 0 {
+		return false, "", ""
+	}
+	var probeBytes []byte
+	if st.SendHex != "" {
+		b, err := hex.DecodeString(strings.TrimSpace(st.SendHex))
+		if err != nil {
+			return false, "", ""
+		}
+		probeBytes = b
+	} else if st.SendASCII != "" {
+		interp, okI := interpolateTemplateGo(st.SendASCII, vars, "raw")
+		if !okI {
+			interp = st.SendASCII
+		}
+		probeBytes = []byte(interp)
+	}
+	if len(probeBytes) > 4096 || reForbiddenSocketWriteCmdV3Go.Match(probeBytes) {
+		return false, "", ""
+	}
+	rawConn, err := dialScopedCredentialedTcpGo(
+		hostClean, portNum, req.ProxyURL, req.InScopeHosts, req.OutOfScope, req.VHostIPMap, tDur,
+	)
+	if err != nil {
+		return false, "", ""
+	}
+	conn := rawConn
+	if strings.EqualFold(st.Transport, "tls") {
+		tlsConn := tls.Client(rawConn, &tls.Config{
+			ServerName:         hostClean,
+			InsecureSkipVerify: !req.VerifyTLS,
+		})
+		_ = tlsConn.SetDeadline(time.Now().Add(tDur))
+		if hErr := tlsConn.Handshake(); hErr != nil {
+			_ = rawConn.Close()
+			return false, "", ""
+		}
+		conn = tlsConn
+	}
+	defer conn.Close()
+	*sentCounter++
+	_ = conn.SetDeadline(time.Now().Add(tDur))
+	if len(probeBytes) > 0 {
+		if _, wErr := conn.Write(probeBytes); wErr != nil {
+			return false, "", ""
+		}
+	}
+	respBuf, _ := io.ReadAll(io.LimitReader(conn, 65536))
+	if len(respBuf) == 0 {
+		return false, "", ""
+	}
+	ok, verEv := evalStepPayloadAndExtractV3Go(st, 200, http.Header{}, string(respBuf), vars)
+	if !ok {
+		return false, "", ""
+	}
+	asset := fmt.Sprintf("%s://%s", strings.ToLower(strings.TrimSpace(st.Transport)), net.JoinHostPort(hostClean, strconv.Itoa(portNum)))
+	ev := verEv
+	if ev == "" {
+		ev = fmt.Sprintf("Wire response (%dB) matched %s:%d", len(respBuf), hostClean, portNum)
+	}
+	return true, asset, ev
+}
+
+func parseNvtV3TargetOriginGo(rawTarget, rawHost string) (string, string, int, error) {
+	t := strings.TrimSpace(rawTarget)
+	if t == "" {
+		t = strings.TrimSpace(rawHost)
+	}
+	if t == "" {
+		return "", "", 0, errors.New("empty_nvt_v3_target")
+	}
+	if !strings.Contains(t, "://") {
+		t = "http://" + t
+	}
+	u, err := url.Parse(t)
+	if err != nil || u == nil || u.Hostname() == "" {
+		return "", "", 0, errors.New("invalid_nvt_v3_target")
+	}
+	hClean := normalizeHostTokenGo(strings.Trim(u.Hostname(), "[]"))
+	portNum := 80
+	if strings.EqualFold(u.Scheme, "https") {
+		portNum = 443
+	}
+	if u.Port() != "" {
+		if pn, e2 := strconv.Atoi(u.Port()); e2 == nil && pn > 0 && pn <= 65535 {
+			portNum = pn
+		}
+	}
+	sch := strings.ToLower(u.Scheme)
+	if sch != "http" && sch != "https" {
+		sch = "http"
+	}
+	baseOrigin := sch + "://" + net.JoinHostPort(hClean, strconv.Itoa(portNum))
+	return baseOrigin, hClean, portNum, nil
+}
+
+func RunNvtV3DagGo(req NvtV3DagRequestGo) NvtV3DagReportGo {
+	rep := NvtV3DagReportGo{ABI: 1000, DetectedFacts: make(map[string][]string)}
+	baseOrigin, hostClean, defPort, pErr := parseNvtV3TargetOriginGo(req.Target, req.Host)
+	if pErr != nil {
+		rep.Error = pErr.Error()
+		return rep
+	}
+	rep.Host = hostClean
+
+	kb := make(map[string][]string)
+	for k, vals := range req.InitialHostKB {
+		kl := strings.ToLower(strings.TrimSpace(k))
+		if kl != "" {
+			kb[kl] = append([]string{}, vals...)
+		}
+	}
+	lscVerified := hostKbHasFactV3Go(kb, "lsc/verified=true")
+
+	ruleMap := make(map[string]*NvtV3RuleGo, len(req.Rules))
+	var orderedWaves [][]string
+	if len(req.Waves) > 0 {
+		for i := range req.Rules {
+			r := &req.Rules[i]
+			if r.ID != "" {
+				ruleMap[r.ID] = r
+			}
+		}
+		orderedWaves = req.Waves
+	} else {
+		var wDetect, wVerify []string
+		for i := range req.Rules {
+			r := &req.Rules[i]
+			if r.ID == "" {
+				continue
+			}
+			ruleMap[r.ID] = r
+			ph := strings.ToLower(strings.TrimSpace(r.Phase))
+			if ph == "detect" || (ph == "" && len(r.SetsKB) > 0) {
+				wDetect = append(wDetect, r.ID)
+			} else {
+				wVerify = append(wVerify, r.ID)
+			}
+		}
+		sort.Strings(wDetect)
+		sort.Strings(wVerify)
+		if len(wDetect) > 0 {
+			orderedWaves = append(orderedWaves, wDetect)
+		}
+		if len(wVerify) > 0 {
+			orderedWaves = append(orderedWaves, wVerify)
+		}
+	}
+
+	tMs := req.TimeoutMs
+	if tMs < 400 || tMs > 30000 {
+		tMs = 5000
+	}
+	tDur := time.Duration(tMs) * time.Millisecond
+
+	cli, tr, cErr := buildScopedCollectorHttpClientGo(
+		baseOrigin, hostClean, req.ProxyURL, req.InScopeHosts, req.OutOfScope, req.VHostIPMap, req.VerifyTLS, tMs,
+	)
+	if cErr != nil {
+		rep.Error = cErr.Error()
+		return rep
+	}
+	defer tr.CloseIdleConnections()
+
+	var baseline v3OriginBaselineGo
+	didCalibrate := false
+
+	for _, wave := range orderedWaves {
+		for _, rid := range wave {
+			rule, exists := ruleMap[rid]
+			if !exists || len(rule.Steps) == 0 {
+				continue
+			}
+			if lscVerified && strings.EqualFold(strings.TrimSpace(rule.DetectionMode), "banner_heuristic") {
+				rep.SuppressedLscBannerIDs = append(rep.SuppressedLscBannerIDs, rule.ID)
+				rep.RequestsSavedByKB += len(rule.Steps)
+				continue
+			}
+			if !ruleSatisfiesLiveKbV3Go(rule, kb) {
+				rep.SkippedByHostKB = append(rep.SkippedByHostKB, rule.ID)
+				rep.RequestsSavedByKB += len(rule.Steps)
+				continue
+			}
+
+			vars := make(map[string]string)
+			allMatched := true
+			var lastAsset, lastEv string
+
+			for sIdx := range rule.Steps {
+				st := &rule.Steps[sIdx]
+				trans := strings.ToLower(strings.TrimSpace(st.Transport))
+				if trans == "tcp" || trans == "tls" {
+					okT, asT, evT := executeSingleTcpOrTlsStepV3Go(st, hostClean, defPort, &req, tDur, vars, &rep.RequestsSent)
+					if !okT {
+						allMatched = false
+						break
+					}
+					lastAsset, lastEv = asT, evT
+					continue
+				}
+
+				if !didCalibrate {
+					baseline = calibrateOriginBaselineV3Go(cli, baseOrigin, &rep.RequestsSent)
+					didCalibrate = true
+				}
+				method := strings.ToUpper(strings.TrimSpace(st.Method))
+				if method == "" {
+					method = "GET"
+				}
+				pathInterp, okP := interpolateTemplateGo(st.Path, vars, "url")
+				if !okP || pathInterp == "" {
+					pathInterp = st.Path
+				}
+				bodyInterp, okB := interpolateTemplateGo(st.Body, vars, "json")
+				if !okB {
+					bodyInterp = st.Body
+				}
+				if vErr := validateDefensiveReadOnlyHttpStepGo(method, pathInterp, bodyInterp); vErr != nil {
+					allMatched = false
+					break
+				}
+				fullURL := baseOrigin + pathInterp
+				var bodyReader io.Reader
+				if bodyInterp != "" {
+					bodyReader = bytes.NewReader([]byte(bodyInterp))
+				}
+				hReq, rErr := http.NewRequest(method, fullURL, bodyReader)
+				if rErr != nil {
+					allMatched = false
+					break
+				}
+				hReq.Header.Set("User-Agent", defaultReconChromeUA)
+				for hk, hv := range st.Headers {
+					hvI, okH := interpolateTemplateGo(hv, vars, "raw")
+					if !okH {
+						hvI = hv
+					}
+					hReq.Header.Set(hk, hvI)
+				}
+				resp, doErr := cli.Do(hReq)
+				if doErr != nil {
+					allMatched = false
+					break
+				}
+				rep.RequestsSent++
+				respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 524288))
+				_ = resp.Body.Close()
+				bodyStr := string(respBytes)
+
+				if isSoft200CloneV3Go(baseline, resp.StatusCode, bodyStr, resp.Header.Get("Content-Type")) {
+					allMatched = false
+					break
+				}
+				okStep, verEv := evalStepPayloadAndExtractV3Go(st, resp.StatusCode, resp.Header, bodyStr, vars)
+				if !okStep {
+					allMatched = false
+					break
+				}
+				lastAsset = fullURL
+				if verEv != "" {
+					lastEv = fmt.Sprintf("%s %s -> HTTP %d | %s", method, pathInterp, resp.StatusCode, verEv)
+				} else {
+					lastEv = fmt.Sprintf("%s %s -> HTTP %d (%dB verified)", method, pathInterp, resp.StatusCode, len(respBytes))
+				}
+			}
+
+			ph := strings.ToLower(strings.TrimSpace(rule.Phase))
+			isDetect := ph == "detect" || (ph == "" && len(rule.SetsKB) > 0)
+			if isDetect {
+				rep.ExecutedDetectIDs = append(rep.ExecutedDetectIDs, rule.ID)
+			} else {
+				rep.ExecutedVerifyIDs = append(rep.ExecutedVerifyIDs, rule.ID)
+			}
+
+			if !allMatched {
+				continue
+			}
+			for _, sk := range rule.SetsKB {
+				skI, okS := interpolateTemplateGo(sk, vars, "raw")
+				if !okS {
+					skI = sk
+				}
+				hostKbSetFactV3Go(kb, skI)
+				hostKbSetFactV3Go(rep.DetectedFacts, skI)
+			}
+			if !isDetect && strings.TrimSpace(rule.Title) != "" {
+				sev := strings.TrimSpace(rule.Severity)
+				if sev == "" {
+					sev = "High"
+				}
+				cvss := rule.CVSS
+				if cvss <= 0 {
+					cvss = 7.5
+				}
+				cwe := strings.TrimSpace(rule.CWE)
+				if cwe == "" {
+					cwe = "CWE-306"
+				}
+				owasp := strings.TrimSpace(rule.OWASP)
+				if owasp == "" {
+					owasp = "A05:2021 - Security Misconfiguration"
+				}
+				qod := rule.QoD
+				if qod <= 0 {
+					qod = 95
+				}
+				cat := strings.TrimSpace(rule.Category)
+				if cat == "" {
+					cat = "KB-Gated Enterprise NVT v3"
+				}
+				rep.Findings = append(rep.Findings, NvtV3FindingGo{
+					RuleID:      rule.ID,
+					Title:       rule.Title,
+					Category:    cat,
+					Severity:    sev,
+					CVSS:        cvss,
+					CWE:         cwe,
+					OWASP:       owasp,
+					QoD:         qod,
+					Asset:       lastAsset,
+					Evidence:    lastEv,
+					Description: rule.Description,
+					Remediation: rule.Remediation,
+				})
+			}
+		}
+	}
+	rep.OK = true
+	return rep
+}
+
+func RunNvtV3DagFromBytesGo(raw []byte) (NvtV3DagReportGo, error) {
+	var req NvtV3DagRequestGo
+	if err := json.Unmarshal(raw, &req); err != nil {
+		return NvtV3DagReportGo{ABI: 1000, Error: err.Error()}, err
+	}
+	return RunNvtV3DagGo(req), nil
+}
+
+func RunNvtV3DagFromFileGo(path string) (NvtV3DagReportGo, error) {
+	raw, err := readJsonFileOrStdinGo(path)
+	if err != nil {
+		return NvtV3DagReportGo{ABI: 1000, Error: err.Error()}, err
+	}
+	return RunNvtV3DagFromBytesGo(raw)
+}
