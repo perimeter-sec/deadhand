@@ -1,4 +1,4 @@
-// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v22.0.0, ABI=1000)
+// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v23.0.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 // Build: go build -ldflags="-s -w" -o core/native/spectre-intel-indexer *.go
 package main
@@ -179,6 +179,7 @@ func main() {
 	syncCsafFeeds := flag.String("sync-csaf-feeds", "", "JSON input path (or '-') for OASIS CSAF 2.0 / MSRC CVRF v3.0 & PSIRT Feed Indexer")
 	runNvtV3Dag := flag.String("run-nvt-v3-dag", "", "JSON input path (or '-') for HostKB Detect->Gate->Verify Multi-Step NVT v3 Engine")
 	discoverSubnetAlive := flag.String("discover-subnet-alive", "", "JSON input path (or '-') for Boreas-Class Subnet Alive & Identity Discovery")
+	zoneHubOnce := flag.String("zone-hub-once", "", "JSON config (or path / '-') for mTLS 1.3 + Ed25519 Signed Remote Zone Scanner Hub")
 	fleetIngestOnce := flag.String("fleet-ingest-once", "", "JSON config (or path / '-') for mTLS 1.3 + CRL Fleet Ingest Receiver")
 	controlPlaneCfg := flag.String("control-plane", "", "JSON config (or path / '-') for Multi-User HTTPS Web-RBAC Control Plane")
 	emitSiemWebhook := flag.String("emit-siem-webhook", "", "JSON input path (or '-') for Signed SIEM/Jira/CEF Webhook Emitter")
@@ -383,6 +384,17 @@ func main() {
 		return
 	}
 
+	if *zoneHubOnce != "" {
+		res, err := RunZoneHubOnceFromJsonGo(*zoneHubOnce)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
 	if *fleetIngestOnce != "" {
 		res, err := RunFleetIngestOnceFromJsonGo(*fleetIngestOnce)
 		if err != nil {
@@ -494,7 +506,7 @@ func main() {
 	}
 
 	if *showVer {
-		fmt.Printf("SPECTRE-Go-Security-Engine v22.0.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
+		fmt.Printf("SPECTRE-Go-Security-Engine v23.0.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
 			len(CompiledPslTable), len(CompiledOuiTable), len(CompiledScaTable),
 			len(CompiledCleanroomAdvisories), len(SupportedSocketPorts))
 		return

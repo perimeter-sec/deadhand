@@ -1,5 +1,5 @@
 // SPECTRE Enterprise Multi-User HTTPS Web-RBAC Control Plane, OIDC PKCE S256,
-// Tamper-Evident HMAC-SHA256 Audit Chain & Signed SIEM/Webhook Emitter (v22.0.0, ABI=1000)
+// Tamper-Evident HMAC-SHA256 Audit Chain & Signed SIEM/Webhook Emitter (v23.0.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 

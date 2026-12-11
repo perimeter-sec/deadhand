@@ -3324,6 +3324,8 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"nvt_v3_tcp_wire_and_lsc_banner_suppression", runNvtV3TcpWireAndLscBannerSuppressionCheckGo},
 		{"boreas_subnet_alive_discovery_and_identity_signals", runBoreasSubnetAliveAndIdentityCheckGo},
 		{"boreas_scope_imds_block_and_proxy_failclosed", runBoreasScopeImdsAndProxyFailClosedCheckGo},
+		{"zone_mtls13_ed25519_signed_job_and_zstd_relay", runZoneMtls13Ed25519SignedJobAndZstdRelayCheckGo},
+		{"zone_tampered_sig_and_out_of_zone_cidr_containment", runZoneTamperedSigAndDualCustodyCidrCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

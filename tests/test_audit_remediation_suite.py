@@ -6937,7 +6937,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "22.0.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "23.0.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6995,7 +6995,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 22.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 23.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -9275,6 +9275,28 @@ def test_v22_boreas_alive_discovery_and_dhcp_asset_cmdb_lifecycle() -> None:
     assert cp.returncode == 0 and "BOREAS_DISCOVERY_AND_ASSET_CMDB_GATE=PASSED" in cp.stdout, (cp.stdout, cp.stderr)
 
 
+def test_v23_declarative_cis_stig_360_dsl_and_outbound_mtls13_zone_relay() -> None:
+    import subprocess
+
+    gate_pf = (
+        Path(__file__).resolve().parent.parent
+        / "workspaces"
+        / "skills"
+        / "declarative_cis_stig_and_zone_scanner_gate.py"
+    )
+    cp = subprocess.run(
+        [sys.executable, str(gate_pf)],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert cp.returncode == 0 and "DECLARATIVE_CIS_STIG_AND_ZONE_SCANNER_GATE=PASSED" in cp.stdout, (
+        cp.stdout,
+        cp.stderr,
+    )
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -9351,4 +9373,5 @@ if __name__ == "__main__":
     test_v20_oasis_csaf_2_0_msrc_psirt_stream_and_populated_btrees()
     test_v21_hostkb_detect_gate_verify_dag_and_nvt_v3_engine()
     test_v22_boreas_alive_discovery_and_dhcp_asset_cmdb_lifecycle()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_75_OF_75")
+    test_v23_declarative_cis_stig_360_dsl_and_outbound_mtls13_zone_relay()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_76_OF_76")

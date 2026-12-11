@@ -267,7 +267,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "tool": {
                 "driver": {
                     "name": "SPECTRE Hybrid Security Studio",
-                    "version": "22.0.0",
+                    "version": "23.0.0",
                     "informationUri": "https://github.com/AmaQi701/spectre-recon",
                     "rules": list(rules_map.values()),
                 }
@@ -807,7 +807,7 @@ def build_spdx_23_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
         }
     ]
 
-    drv_ver = "22.0.0"
+    drv_ver = "23.0.0"
     try:
         sarif_meta = build_sarif_report({"findings": []})
         drv_ver = str(sarif_meta["runs"][0]["tool"]["driver"]["version"])
@@ -1002,7 +1002,7 @@ def build_cef_syslog_events(bundle: dict[str, Any]) -> list[dict[str, Any]]:
         iso_ts = ts_raw if ts_raw.endswith("Z") else (ts_raw + "Z")
         sev_num = max(1, min(10, int(round(cvss))))
         cef_line = (
-            f"CEF:0|SPECTRE|EnterpriseAppSec|22.0.0|{_cef_escape(rid)}|{_cef_escape(title)}|{sev_num}|"
+            f"CEF:0|SPECTRE|EnterpriseAppSec|23.0.0|{_cef_escape(rid)}|{_cef_escape(title)}|{sev_num}|"
             f"dst={_cef_escape(asset)} cs1Label=CWE cs1={_cef_escape(cwe)} "
             f"cs2Label=Project cs2={_cef_escape(proj_name)} cfp1Label=CVSS cfp1={cvss:.1f}"
         )
@@ -1085,4 +1085,58 @@ def build_sla_executive_report(db: Any, project_id: int, *, now_ts: str | None =
         "open_by_severity": sev_counts,
         "sla_policy_hours": {"CISA_KEV": 48, "Critical": 168, "High": 720, "Medium": 2160, "Low": 4320},
     }
+
+
+DECLARATIVE_CIS_STIG_PACK_PATH = Path(__file__).resolve().parent.parent / "config" / "cis_stig_declarative_pack.json"
+
+
+def load_declarative_cis_stig_pack(pack_path: Path | None = None) -> dict[str, Any]:
+    """Loads and SHA-256-verifies the 360-control declarative CIS Level-1/2 & DISA STIG pack."""
+    pf = pack_path or DECLARATIVE_CIS_STIG_PACK_PATH
+    if not pf.is_file():
+        return {"ok": False, "error": "pack_not_found", "controls": [], "platforms": []}
+    doc = json.loads(pf.read_text(encoding="utf-8"))
+    controls = list(doc.get("controls") or [])
+    exp_sha = str(doc.get("controls_sha256") or "").strip().lower()
+    canon_b = json.dumps(controls, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    got_sha = hashlib.sha256(canon_b).hexdigest()
+    if exp_sha and got_sha != exp_sha:
+        return {"ok": False, "error": "controls_sha256_integrity_mismatch", "controls": [], "platforms": []}
+    return {
+        "ok": True,
+        "schema": str(doc.get("schema") or ""),
+        "platforms": list(doc.get("platforms") or []),
+        "total_controls": len(controls),
+        "controls_sha256": got_sha,
+        "controls": controls,
+    }
+
+
+def evaluate_declarative_cis_stig_posture(
+    *,
+    platform: str = "all",
+    framework: str = "",
+    max_level: int = 2,
+    kv_facts: dict[str, Any] | None = None,
+    config_text: str = "",
+    strict_missing: bool = False,
+) -> dict[str, Any]:
+    """Evaluates host/device configuration posture against the 360-control signed CIS/DISA STIG pack via Rust FFI."""
+    from core.native_bridge import fast_rust_evaluate_declarative_benchmarks
+
+    pack = load_declarative_cis_stig_pack()
+    if not pack.get("ok"):
+        return {"abi": 1000, "ok": False, "error": str(pack.get("error") or "pack_error"), "failed_items": []}
+    rep = fast_rust_evaluate_declarative_benchmarks(
+        pack["controls"],
+        platform=platform,
+        framework=framework,
+        max_level=max_level,
+        kv_facts=kv_facts,
+        config_text=config_text,
+        strict_missing=strict_missing,
+    )
+    rep["pack_verified_sha256"] = pack["controls_sha256"]
+    rep["pack_total_controls"] = pack["total_controls"]
+    return rep
 

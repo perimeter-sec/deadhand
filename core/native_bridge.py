@@ -539,6 +539,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_score_cis_benchmark_json",
                     "spectre_rust_plan_nvt_v3_dag_json",
                     "spectre_rust_resolve_asset_identity_json",
+                    "spectre_rust_evaluate_declarative_benchmarks_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -3571,6 +3572,7 @@ CANONICAL_RUST_FFI_EXPORTS: tuple[str, ...] = (
     "spectre_rust_score_cis_benchmark_json",
     "spectre_rust_plan_nvt_v3_dag_json",
     "spectre_rust_resolve_asset_identity_json",
+    "spectre_rust_evaluate_declarative_benchmarks_json",
 )
 
 
@@ -4022,6 +4024,34 @@ def fast_rust_resolve_asset_identity(
     ).encode("utf-8")
     res = _call_rust_json_fn("spectre_rust_resolve_asset_identity_json", raw_b)
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "resolved_assets": []}
+
+
+def fast_rust_evaluate_declarative_benchmarks(
+    controls: list[dict[str, Any]],
+    *,
+    platform: str = "all",
+    framework: str = "",
+    max_level: int = 2,
+    kv_facts: dict[str, Any] | None = None,
+    config_text: str = "",
+    strict_missing: bool = False,
+) -> dict[str, Any]:
+    """Evaluates declarative CIS Level-1/2 & DISA STIG controls via Rust memory-safe DSL kernel."""
+    raw_b = json.dumps(
+        {
+            "platform": str(platform or "all").strip(),
+            "framework": str(framework or "").strip(),
+            "max_level": str(max(1, min(2, int(max_level)))),
+            "strict_missing": "true" if strict_missing else "false",
+            "kv_facts": {str(k): str(v) for k, v in (kv_facts or {}).items()},
+            "config_text": str(config_text or ""),
+            "controls": list(controls or []),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    res = _call_rust_json_fn("spectre_rust_evaluate_declarative_benchmarks_json", raw_b)
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "failed_items": []}
 
 
 

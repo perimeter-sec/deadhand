@@ -1,4 +1,4 @@
-// SPECTRE Ultra-Light Outbound mTLS 1.3 + Ed25519-Pinned Fleet Sensor (`spectre-agent` v22.0.0, ABI 1000)
+// SPECTRE Ultra-Light Outbound mTLS 1.3 + Ed25519-Pinned Fleet Sensor (`spectre-agent` v23.0.0, ABI 1000)
 // SPDX-License-Identifier: MIT
 // Zero inbound listening sockets, < 15 MB RSS memory ceiling, 2-phase SHA-256 delta + RFC 8878 zstd push.
 package main
@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const SpectreAgentVersion = "22.0.0"
+const SpectreAgentVersion = "23.0.0"
 
 type FleetAgentInventory struct {
 	ABI              int               `json:"abi"`
@@ -243,6 +243,10 @@ func main() {
 	hostOverride := flag.String("hostname", "", "Logical hostname override")
 	rootPrefix := flag.String("root-prefix", "/", "Filesystem root prefix (Linux/Container read-only inspection)")
 	runOnce := flag.Bool("once", false, "Execute single delta inventory check/push and exit")
+	zoneRelayOnce := flag.Bool("zone-relay-once", false, "Poll and execute one Ed25519-signed CIDR-scoped Zone Discovery job over outbound mTLS 1.3")
+	zoneID := flag.String("zone-id", "", "Isolated VLAN/DMZ/OT zone identifier for -zone-relay-once")
+	allowedZoneCidrs := flag.String("allowed-zone-cidrs", "", "Comma-separated locally permitted CIDRs for Dual-Custody Zone containment")
+	jobVerifyPubHex := flag.String("job-verify-pubkey", "", "Hex-encoded Ed25519 public key verifying signed Zone Discovery jobs")
 	intervalSec := flag.Int("interval", 300, "Continuous delta sync interval in seconds")
 	printInv := flag.Bool("print-inventory", false, "Print collected host inventory JSON to stdout and exit")
 	showVer := flag.Bool("version", false, "Print spectre-agent version and exit")
@@ -283,6 +287,14 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "mtls_init_error: %v\n", err)
 		os.Exit(1)
+	}
+
+	if *zoneRelayOnce {
+		if err := runEdgeZoneRelayOnce(cli, *serverURL, effID, *zoneID, *allowedZoneCidrs, *jobVerifyPubHex); err != nil {
+			fmt.Fprintf(os.Stderr, "zone_relay_failed: %v\n", err)
+			os.Exit(1)
+		}
+		return
 	}
 
 	step := func() error {
