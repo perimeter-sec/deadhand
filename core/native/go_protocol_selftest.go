@@ -3178,12 +3178,43 @@ func runWebRbac4RoleCsrfAndOidcPkceCheckGo() (bool, string) {
 		callFn("POST", "/api/v1/admin/principals", secSid, cbOut.CsrfToken, `{"username":"u2","role":"OrgAdmin","password":"Password#1234"}`) != 403 {
 		return false, "SecOpsEngineer CSRF or Admin RBAC isolation failed"
 	}
-	// OrgAdmin: Admin=200 & /studio=200
-	if callFn("POST", "/api/v1/admin/principals", admSid, admCsrf, `{"username":"u2","role":"ComplianceAuditor","password":"Password#1234"}`) != 200 ||
-		callFn("GET", "/studio", admSid, "", "") != 200 {
-		return false, "OrgAdmin principal management or /studio portal failed"
+	st.mu.Lock()
+	st.projects = []map[string]any{{"id": 1, "name": "CorpPortal", "primary_target": "https://portal.corp.local"}}
+	st.findings = []map[string]any{{"id": 101, "project_id": 1, "finding_key": "proj:1:finding:101", "title": "TLS Weak Cipher", "severity": "High", "triage_status": "Verified"}}
+	st.recomputeSlaLockedGo()
+	st.mu.Unlock()
+	// Strict lifecycle allowlist (400 on bogus state) + /api/v1/studio/ipc set_triage RBAC & state mutation
+	if callFn("POST", "/api/v1/findings/lifecycle", secSid, cbOut.CsrfToken, `{"finding_id":101,"state":"BogusInvalidState"}`) != 400 ||
+		callFn("POST", "/api/v1/studio/ipc", execSid, execCsrf, `{"action":"set_triage","project_id":1,"finding_id":101,"status":"Remediated"}`) != 403 ||
+		callFn("POST", "/api/v1/studio/ipc", secSid, cbOut.CsrfToken, `{"action":"set_triage","project_id":1,"finding_id":101,"status":"Remediated"}`) != 200 {
+		return false, "Lifecycle state allowlist or /api/v1/studio/ipc set_triage RBAC failed"
 	}
-	return true, "4Role_RBAC+PBKDF2_210k+CSRF_Strict+OIDC_PKCE_S256_EdDSA OK"
+	st.mu.RLock()
+	trAfter, _ := st.findings[0]["triage_status"].(string)
+	remAfter := st.slaMetrics.RemediatedCount
+	st.mu.RUnlock()
+	if trAfter != "Remediated" || remAfter != 1 {
+		return false, fmt.Sprintf("studio/ipc set_triage did not mutate state: status=%q rem=%d", trAfter, remAfter)
+	}
+
+	// OrgAdmin: Admin=200 & /studio=200 + strict zero unsafe-inline script-src CSP
+	if callFn("POST", "/api/v1/admin/principals", admSid, admCsrf, `{"username":"u2","role":"ComplianceAuditor","password":"Password#1234"}`) != 200 ||
+		callFn("GET", "/api/v1/projects", execSid, "", "") != 200 {
+		return false, "OrgAdmin principal management or /api/v1/projects failed"
+	}
+	stReq, _ := http.NewRequest("GET", base+"/studio", nil)
+	stReq.AddCookie(&http.Cookie{Name: ControlPlaneSessionCookie, Value: admSid})
+	stResp, stErr := cli.Do(stReq)
+	if stErr != nil || stResp.StatusCode != 200 {
+		return false, "OrgAdmin /studio portal failed"
+	}
+	cspHdr := stResp.Header.Get("Content-Security-Policy")
+	_, _ = io.Copy(io.Discard, stResp.Body)
+	_ = stResp.Body.Close()
+	if strings.Contains(cspHdr, "script-src 'unsafe-inline'") {
+		return false, "Control plane /studio leaked script-src 'unsafe-inline': " + cspHdr
+	}
+	return true, "4Role_RBAC+PBKDF2_210k+CSRF_Strict+OIDC_PKCE_S256_EdDSA+StrictCSP OK"
 }
 
 func runTamperEvidentHmacAuditChainAndSignedSiemCheckGo() (bool, string) {

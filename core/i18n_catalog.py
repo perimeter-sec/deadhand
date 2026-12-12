@@ -70,3 +70,50 @@ def tr(key: str, lang: str | None = None, **kwargs: Any) -> str:
         for k, v in kwargs.items():
             template = template.replace("{" + str(k) + "}", str(v))
     return template
+
+
+def localize_severity(sev: str | None, lang: str | None = None) -> str:
+    raw = str(sev or "").strip()
+    key_map = {
+        "critical": "sev_critical",
+        "high": "sev_high",
+        "medium": "sev_medium",
+        "low": "sev_low",
+    }
+    k = key_map.get(raw.lower())
+    return tr(k, lang) if k else raw
+
+
+def localize_triage_status(status: str | None, lang: str | None = None) -> str:
+    raw = str(status or "").strip()
+    key_map = {
+        "verified": "st_verified",
+        "remediated": "st_remediated",
+        "risk-accepted": "st_risk_accepted",
+        "manual-review": "st_manual_review",
+    }
+    k = key_map.get(raw.lower())
+    return tr(k, lang) if k else raw
+
+
+def localize_finding_category(cat: str | None, lang: str | None = None) -> str:
+    raw = str(cat or "").strip()
+    code = normalize_lang_code(lang)
+    if code == DEFAULT_LANGUAGE or not raw:
+        return raw
+    low = raw.lower()
+    if "sast" in low or "static" in low or "taint" in low:
+        return tr("cat_sast", code)
+    if "sca" in low or "supply" in low or "dependen" in low or "sbom" in low:
+        return tr("cat_sca", code)
+    if "ci/cd" in low or "cicd" in low or "workflow" in low or "pipeline" in low:
+        return tr("cat_cicd", code)
+    if "iac" in low or "container" in low or "docker" in low or "k8s" in low or "kubernetes" in low:
+        return tr("cat_iac", code)
+    if "bola" in low or "auth" in low or "jwt" in low or "oidc" in low or "rbac" in low:
+        return tr("cat_authz", code)
+    if "socket" in low or "network" in low or "protocol" in low or "tls" in low or "dns" in low:
+        return tr("cat_network", code)
+    if "web" in low or "api" in low or "cors" in low or "csp" in low or "header" in low:
+        return tr("cat_web_api", code)
+    return raw

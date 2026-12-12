@@ -3693,12 +3693,33 @@ def run_go_control_plane_server(config_obj: dict[str, Any]) -> int:
     if gobin is None:
         return 1
     cfg_bytes = json.dumps(config_obj, ensure_ascii=False).encode("utf-8")
-    cp = _run_isolated_subproc(
+    proc = subprocess.Popen(
         [str(gobin), "-control-plane", "-"],
-        input_bytes=cfg_bytes,
-        timeout=86400.0,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
     )
-    return int(cp.returncode)
+    try:
+        proc.communicate(input=cfg_bytes, timeout=86400.0)
+    except BaseException:
+        with contextlib.suppress(Exception):
+            os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=2.5)
+        except Exception:
+            with contextlib.suppress(Exception):
+                os.killpg(proc.pid, signal.SIGKILL)
+            with contextlib.suppress(Exception):
+                proc.kill()
+            with contextlib.suppress(Exception):
+                proc.wait(timeout=1.5)
+        for stream in (proc.stdin, proc.stdout, proc.stderr):
+            if stream is not None:
+                with contextlib.suppress(Exception):
+                    stream.close()
+        raise
+    return int(proc.returncode or 0)
 
 
 def fast_go_seal_credential_vault(

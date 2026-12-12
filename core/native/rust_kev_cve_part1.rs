@@ -15,8 +15,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2002-0367",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-287",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "smss.exe debugging subsystem in Microsoft Windows does not properl",
@@ -29,8 +29,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2004-0210",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A privilege elevation vulnerability exists in the POSIX subsystem.",
@@ -43,7 +43,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2004-1464",
         vendor: "Cisco",
         product: "IOS",
-        cpe23: "cpe:2.3:a:cisco:ios:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:cisco:ios:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -58,10 +58,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2005-2773",
         vendor: "Hewlett Packard (HP)",
         product: "OpenView Network Node Manager",
-        cpe23: concat!(
-            "cpe:2.3:a:hewlett_packard_hp:openview_network_node_manager:*:*:*:*",
-            ":*:*:*:*"
-        ),
+        cpe23: "cpe:2.3:a:hewlett_packard_hp:openview_network_node_manager:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -75,7 +72,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Struts 1",
         cpe23: "cpe:2.3:a:apache:struts_1:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 75, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "ActionForm in Apache Struts versions before 1.2.9 with BeanUtils 1",
@@ -136,7 +133,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Acrobat and Reader",
         cpe23: "cpe:2.3:a:adobe:acrobat_and_reader:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Acrobat and Reader contain a buffer overflow vulnerability t",
@@ -149,7 +146,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2008-0015",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -211,7 +208,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2008-4128",
         vendor: "Cisco",
         product: "IOS",
-        cpe23: "cpe:2.3:a:cisco:ios:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:cisco:ios:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -232,7 +229,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2008-4250",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-94",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -304,7 +301,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Office",
         cpe23: "cpe:2.3:a:microsoft:office:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Office contains a buffer overflow vulnerability that all",
@@ -318,7 +315,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Reader and Acrobat",
         cpe23: "cpe:2.3:a:adobe:reader_and_acrobat:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Stack-based buffer overflow in Adobe Reader and Adobe Acrobat allo",
@@ -330,7 +327,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2009-1123",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -345,7 +342,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "phpMyAdmin",
         product: "phpMyAdmin",
         cpe23: "cpe:2.3:a:phpmyadmin:phpmyadmin:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-94",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-94",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Setup script used to generate configuration can be fooled using a ",
@@ -394,8 +391,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2009-2055",
         vendor: "Cisco",
         product: "IOS XR",
-        cpe23: "cpe:2.3:a:cisco:ios_xr:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:cisco:ios_xr:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Cisco IOS XR,when BGP is the configured routing feature, allows re",
@@ -422,7 +419,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Acrobat and Reader",
         cpe23: "cpe:2.3:a:adobe:acrobat_and_reader:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Acrobat and Reader contain a heap-based buffer overflow vuln",
@@ -453,7 +450,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "BlazeDS",
         cpe23: "cpe:2.3:a:adobe:blazeds:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-200",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Adobe BlazeDS, which is utilized in LifeCycle and Coldfusion, cont",
@@ -466,7 +463,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Acrobat and Reader",
         cpe23: "cpe:2.3:a:adobe:acrobat_and_reader:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Use-after-free vulnerability in Adobe Acrobat and Reader allows re",
@@ -492,7 +489,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2010-0232",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -507,7 +504,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Internet Explorer",
         cpe23: "cpe:2.3:a:microsoft:internet_explorer:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Internet Explorer contains an use-after-free vulnerabili",
@@ -542,7 +539,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Internet Explorer",
         cpe23: "cpe:2.3:a:microsoft:internet_explorer:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Internet Explorer contains an use-after-free vulnerabili",
@@ -576,7 +573,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Flash Player contains a memory corruption vulnerability that",
@@ -593,7 +590,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Red Hat",
         product: "JBoss",
         cpe23: "cpe:2.3:a:red_hat:jboss:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-200",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Unauthenticated access to the JBoss Application Server Web Console",
@@ -623,7 +620,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2010-2568",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -640,7 +637,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "PowerPoint",
         cpe23: "cpe:2.3:a:microsoft:powerpoint:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft PowerPoint contains a buffer overflow vulnerability that",
@@ -667,7 +664,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Acrobat and Reader",
         cpe23: "cpe:2.3:a:adobe:acrobat_and_reader:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Acrobat and Reader contain a stack-based buffer overflow vul",
@@ -680,8 +677,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2010-3035",
         vendor: "Cisco",
         product: "IOS XR",
-        cpe23: "cpe:2.3:a:cisco:ios_xr:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:cisco:ios_xr:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Cisco IOS XR, when BGP is the configured routing feature, allows r",
@@ -694,7 +691,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Office",
         cpe23: "cpe:2.3:a:microsoft:office:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A stack-based buffer overflow vulnerability exists in the parsing ",
@@ -727,7 +724,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2010-3904",
         vendor: "Linux",
         product: "Kernel",
-        cpe23: "cpe:2.3:a:linux:kernel:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -765,7 +762,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Exim",
         product: "Exim",
         cpe23: "cpe:2.3:a:exim:exim:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Heap-based buffer overflow in the string_vformat function in strin",
@@ -779,7 +776,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Exim",
         product: "Exim",
         cpe23: "cpe:2.3:a:exim:exim:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 78, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Exim allows local users to gain privileges by leveraging the abili",
@@ -792,8 +789,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2010-4398",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Stack-based buffer overflow in the RtlQueryRegistryValues function",
@@ -834,7 +831,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Flash Player contains an unspecified vulnerability that allo",
@@ -851,7 +848,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Flash Player contains a vulnerability that allows remote att",
@@ -882,10 +879,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2011-1889",
         vendor: "Microsoft",
         product: "Forefront Threat Management Gateway (TMG)",
-        cpe23: concat!(
-            "cpe:2.3:a:microsoft:forefront_threat_management_gateway_tmg:*:*:*:",
-            "*:*:*:*:*"
-        ),
+        cpe23: "cpe:2.3:a:microsoft:forefront_threat_management_gateway_tmg:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -900,10 +894,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2011-2005",
         vendor: "Microsoft",
         product: "Ancillary Function Driver (afd.sys)",
-        cpe23: concat!(
-            "cpe:2.3:a:microsoft:ancillary_function_driver_afd.sys:*:*:*:*:*:*:",
-            "*:*"
-        ),
+        cpe23: "cpe:2.3:a:microsoft:ancillary_function_driver_afd.sys:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -918,7 +909,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Reader and Acrobat",
         cpe23: "cpe:2.3:a:adobe:reader_and_acrobat:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The Universal 3D (U3D) component in Adobe Reader and Acrobat conta",
@@ -944,7 +935,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2011-3402",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -978,7 +969,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "D-Link",
         product: "DIR-300 Router",
         cpe23: "cpe:2.3:a:d-link:dir-300_router:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-200",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The D-Link DIR-300 router stores cleartext passwords, which allows",
@@ -993,7 +984,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2012-0151",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -1024,7 +1015,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Struts 2",
         cpe23: "cpe:2.3:a:apache:struts_2:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The ExceptionDelegator component in Apache Struts 2 before 2.2.3.1",
@@ -1066,7 +1057,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Flash Player contains a memory corruption vulnerability that",
@@ -1099,7 +1090,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Unspecified vulnerability in Adobe Flash Player allows remote atta",
@@ -1159,10 +1150,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2012-1854",
         vendor: "Microsoft",
         product: "Visual Basic for Applications (VBA)",
-        cpe23: concat!(
-            "cpe:2.3:a:microsoft:visual_basic_for_applications_vba:*:*:*:*:*:*:",
-            "*:*"
-        ),
+        cpe23: "cpe:2.3:a:microsoft:visual_basic_for_applications_vba:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -1209,7 +1197,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Flash Player contains a memory corruption vulnerability that",
@@ -1225,7 +1213,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Word",
         cpe23: "cpe:2.3:a:microsoft:word:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Word allows attackers to execute remote code or cause a ",
@@ -1265,7 +1253,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Internet Explorer",
         cpe23: "cpe:2.3:a:microsoft:internet_explorer:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Internet Explorer contains a use-after-free vulnerabilit",
@@ -1284,7 +1272,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Internet Explorer",
         cpe23: "cpe:2.3:a:microsoft:internet_explorer:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Internet Explorer contains a use-after-free vulnerabilit",
@@ -1298,7 +1286,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-190",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Flash Player contains an integer overflow vulnerability that",
@@ -1374,7 +1362,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "ColdFusion",
         cpe23: "cpe:2.3:a:adobe:coldfusion:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-287",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Coldfusion contains an authentication bypass vulnerability, ",
@@ -1388,7 +1376,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "ColdFusion",
         cpe23: "cpe:2.3:a:adobe:coldfusion:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-22",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Coldfusion contains a directory traversal vulnerability, whi",
@@ -1443,7 +1431,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Reader",
         cpe23: "cpe:2.3:a:adobe:reader:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A buffer overflow vulnerability exists in Adobe Reader which allow",
@@ -1490,7 +1478,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Office",
         cpe23: "cpe:2.3:a:microsoft:office:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Office contains a buffer overflow vulnerability that all",
@@ -1518,7 +1506,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Mozilla",
         product: "Firefox",
         cpe23: "cpe:2.3:a:mozilla:firefox:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-200",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Mozilla Firefox does not properly initialize data structures for t",
@@ -1533,7 +1521,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Mozilla",
         product: "Firefox and Thunderbird",
         cpe23: "cpe:2.3:a:mozilla:firefox_and_thunderbird:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Mozilla Firefox and Thunderbird do not properly handle onreadystat",
@@ -1547,8 +1535,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2013-2094",
         vendor: "Linux",
         product: "Kernel",
-        cpe23: "cpe:2.3:a:linux:kernel:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
+        cvss_x10: 84, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Linux kernel fails to check all 64 bits of attr.config passed by u",
@@ -1563,7 +1551,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Struts",
         cpe23: "cpe:2.3:a:apache:struts:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Apache Struts allows remote attackers to execute arbitrary Object-",
@@ -1604,7 +1592,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Internet Explorer",
         cpe23: "cpe:2.3:a:microsoft:internet_explorer:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-416",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Use-after-free vulnerability in Microsoft Internet Explorer allows",
@@ -1617,8 +1605,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2013-2596",
         vendor: "Linux",
         product: "Kernel",
-        cpe23: "cpe:2.3:a:linux:kernel:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
+        cvss_x10: 78, severity: "High", cwe: "CWE-190",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Linux kernel fb_mmap function in drivers/video/fbmem.c contains an",
@@ -1632,7 +1620,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Code Aurora",
         product: "ACDB Audio Driver",
         cpe23: "cpe:2.3:a:code_aurora:acdb_audio_driver:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The Code Aurora audio calibration database (acdb) audio driver con",
@@ -1647,7 +1635,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Reader and Acrobat",
         cpe23: "cpe:2.3:a:adobe:reader_and_acrobat:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-190",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Integer overflow vulnerability in Adobe Reader and Acrobat allows ",
@@ -1677,7 +1665,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Reader and Acrobat",
         cpe23: "cpe:2.3:a:adobe:reader_and_acrobat:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Reader and Acrobat contain a memory corruption vulnerability",
@@ -1725,7 +1713,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Silverlight",
         cpe23: "cpe:2.3:a:microsoft:silverlight:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-200",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Silverlight does not properly validate pointers during a",
@@ -1742,7 +1730,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Internet Explorer",
         cpe23: "cpe:2.3:a:microsoft:internet_explorer:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A use-after-free vulnerability exists within CDisplayPointer in Mi",
@@ -1782,8 +1770,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2013-3918",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Windows contains an out-of-bounds write vulnerability in",
@@ -1841,7 +1829,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2013-5065",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -1869,8 +1857,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2013-6282",
         vendor: "Linux",
         product: "Kernel",
-        cpe23: "cpe:2.3:a:linux:kernel:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The get_user and put_user API functions of the Linux kernel fail t",
@@ -1900,7 +1888,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Rails",
         product: "Ruby on Rails",
         cpe23: "cpe:2.3:a:rails:ruby_on_rails:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-22",
+        cvss_x10: 75, severity: "High", cwe: "CWE-22",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Directory traversal vulnerability in actionpack/lib/abstract_contr",
@@ -1915,7 +1903,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "OpenSSL",
         product: "OpenSSL",
         cpe23: "cpe:2.3:a:openssl:openssl:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 75, severity: "High", cwe: "CWE-200",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The TLS and DTLS implementations in OpenSSL do not properly handle",
@@ -1928,8 +1916,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2014-0196",
         vendor: "Linux",
         product: "Kernel",
-        cpe23: "cpe:2.3:a:linux:kernel:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
+        cvss_x10: 55, severity: "Medium", cwe: "CWE-362",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Linux Kernel contains a race condition vulnerability within the n_",
@@ -1947,7 +1935,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Internet Explorer",
         cpe23: "cpe:2.3:a:microsoft:internet_explorer:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Use-after-free vulnerability in Microsoft Internet Explorer allows",
@@ -1960,7 +1948,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Reader and Acrobat",
         cpe23: "cpe:2.3:a:adobe:reader_and_acrobat:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Reader and Acrobat contain a use-after-free vulnerability wh",
@@ -1973,7 +1961,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-190",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Flash Player contains an integer underflow vulnerability tha",
@@ -2078,8 +2066,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2014-1812",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Microsoft Windows Active Directory contains a privilege escalation",
@@ -2127,7 +2115,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Elastic",
         product: "Elasticsearch",
         cpe23: "cpe:2.3:a:elastic:elasticsearch:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-284",
+        cvss_x10: 81, severity: "High", cwe: "CWE-284",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Elasticsearch enables dynamic scripting, which allows remote attac",
@@ -2139,8 +2127,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2014-3153",
         vendor: "Linux",
         product: "Kernel",
-        cpe23: "cpe:2.3:a:linux:kernel:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-284",
+        cpe23: "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
+        cvss_x10: 78, severity: "High", cwe: "CWE-284",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The futex_requeue function in kernel/futex.c in Linux kernel does ",
@@ -2153,11 +2141,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2014-3931",
         vendor: "Looking Glass",
         product: "Multi-Router Looking Glass (MRLG)",
-        cpe23: concat!(
-            "cpe:2.3:a:looking_glass:multi-router_looking_glass_mrlg:*:*:*:*:*:",
-            "*:*:*"
-        ),
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:a:looking_glass:multi-router_looking_glass_mrlg:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Multi-Router Looking Glass (MRLG) contains a buffer overflow vulne",
@@ -2174,10 +2159,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2014-4077",
         vendor: "Microsoft",
         product: "Input Method Editor (IME) Japanese",
-        cpe23: concat!(
-            "cpe:2.3:a:microsoft:input_method_editor_ime_japanese:*:*:*:*:*:*:*",
-            ":*"
-        ),
+        cpe23: "cpe:2.3:a:microsoft:input_method_editor_ime_japanese:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -2194,7 +2176,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Win32k",
         cpe23: "cpe:2.3:a:microsoft:win32k:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Win32k contains an unspecified vulnerability that allows",
@@ -2206,7 +2188,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2014-4114",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -2234,7 +2216,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2014-4148",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-94",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -2248,7 +2230,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apple",
         product: "OS X",
         cpe23: "cpe:2.3:a:apple:os_x:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Heap-based buffer overflow in IOHIDFamily in Apple OS X, which aff",
@@ -2262,7 +2244,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "GNU",
         product: "Bourne-Again Shell (Bash)",
         cpe23: "cpe:2.3:a:gnu:bourne-again_shell_bash:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-78",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-78",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "GNU Bash through 4.3 processes trailing strings after function def",
@@ -2307,10 +2289,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2014-6324",
         vendor: "Microsoft",
         product: "Kerberos Key Distribution Center (KDC)",
-        cpe23: concat!(
-            "cpe:2.3:a:microsoft:kerberos_key_distribution_center_kdc:*:*:*:*:*",
-            ":*:*:*"
-        ),
+        cpe23: "cpe:2.3:a:microsoft:kerberos_key_distribution_center_kdc:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -2324,7 +2303,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2014-6332",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -2337,7 +2316,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2014-6352",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-94",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -2351,7 +2330,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "GNU",
         product: "Bourne-Again Shell (Bash)",
         cpe23: "cpe:2.3:a:gnu:bourne-again_shell_bash:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-78",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-78",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "GNU Bash through 4.3 processes trailing strings after function def",
@@ -2399,7 +2378,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Stack-based buffer overflow in Adobe Flash Player allows attackers",
@@ -2414,7 +2393,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2015-0016",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-22",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -2476,7 +2455,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Use-after-free vulnerability in Adobe Flash Player allows remote a",
@@ -2491,10 +2470,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2015-0666",
         vendor: "Cisco",
         product: "Prime Data Center Network Manager (DCNM)",
-        cpe23: concat!(
-            "cpe:2.3:a:cisco:prime_data_center_network_manager_dcnm:*:*:*:*:*:*",
-            ":*:*"
-        ),
+        cpe23: "cpe:2.3:a:cisco:prime_data_center_network_manager_dcnm:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-22",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -2539,7 +2515,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Elastic",
         product: "Elasticsearch",
         cpe23: "cpe:2.3:a:elastic:elasticsearch:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-284",
+        cvss_x10: 81, severity: "High", cwe: "CWE-284",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The Groovy scripting engine in Elasticsearch allows remote attacke",
@@ -2594,7 +2570,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2015-1671",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -2622,8 +2598,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2015-1769",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A privilege escalation vulnerability exists when the Windows Mount",
@@ -2665,11 +2641,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2015-2291",
         vendor: "Intel",
         product: "Ethernet Diagnostics Driver for Windows",
-        cpe23: concat!(
-            "cpe:2.3:a:intel:ethernet_diagnostics_driver_for_windows:*:*:*:*:*:",
-            "*:*:*"
-        ),
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:a:intel:ethernet_diagnostics_driver_for_windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-400",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Intel ethernet diagnostics driver for Windows IQVW32.sys and IQVW6",
@@ -2683,7 +2656,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Win32k",
         cpe23: "cpe:2.3:a:microsoft:win32k:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Win32k.sys in the kernel-mode drivers in Microsoft Windows allows ",
@@ -2710,7 +2683,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Internet Explorer",
         cpe23: "cpe:2.3:a:microsoft:internet_explorer:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "JScript in Microsoft Internet Explorer allows remote attackers to ",
@@ -2724,7 +2697,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "PowerPoint",
         cpe23: "cpe:2.3:a:microsoft:powerpoint:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft PowerPoint allows remote attackers to execute arbitrary ",
@@ -2738,7 +2711,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Internet Explorer",
         cpe23: "cpe:2.3:a:microsoft:internet_explorer:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Internet Explorer contains a memory corruption vulnerabi",
@@ -2751,7 +2724,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2015-2426",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -2766,7 +2739,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Internet Explorer",
         cpe23: "cpe:2.3:a:microsoft:internet_explorer:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Internet Explorer contains a memory corruption vulnerabi",
@@ -2849,7 +2822,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Heap-based buffer overflow vulnerability in Adobe Flash Player all",
@@ -2865,7 +2838,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Red Hat",
         product: "Libuser",
         cpe23: "cpe:2.3:a:red_hat:libuser:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 74, severity: "High", cwe: "CWE-362",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Red Hat libuser contains a race condition vulnerability that allow",
@@ -2884,7 +2857,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "ProFTPD",
         product: "ProFTPD",
         cpe23: "cpe:2.3:a:proftpd:proftpd:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-284",
+        cvss_x10: 100, severity: "Critical", cwe: "CWE-284",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "ProFTPD contains an improper access control vulnerability that cou",
@@ -2957,7 +2930,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A use-after-free vulnerability exists within the ActionScript 3 By",
@@ -2974,7 +2947,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Use-after-free vulnerability in the DisplayObject class in the Act",
@@ -2991,7 +2964,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Use-after-free vulnerability in the BitmapData class in the Action",
@@ -3008,7 +2981,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Red Hat",
         product: "Automatic Bug Reporting Tool",
         cpe23: "cpe:2.3:a:red_hat:automatic_bug_reporting_tool:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Red Hat Automatic Bug Reporting Tool (ABRT) contains a privilege e",
@@ -3029,7 +3002,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Jenkins",
         product: "Jenkins User Interface (UI)",
         cpe23: "cpe:2.3:a:jenkins:jenkins_user_interface_ui:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-200",
+        cvss_x10: 75, severity: "High", cwe: "CWE-200",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Jenkins User Interface (UI) contains an information disclosure vul",
@@ -3043,7 +3016,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "ISC",
         product: "BIND",
         cpe23: "cpe:2.3:a:isc:bind:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 75, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "ISC BIND contains a data processing errors vulnerability that coul",
@@ -3061,7 +3034,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2015-6175",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -3107,7 +3080,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2015-7755",
         vendor: "Juniper",
         product: "ScreenOS",
-        cpe23: "cpe:2.3:a:juniper:screenos:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:juniper:screenos:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-287",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -3126,12 +3099,9 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-190",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
-        summary: concat!(
-            "Integer overflow in Adobe Flash Player allows attackers to execute",
-            " code."
-        ),
+        summary: "Integer overflow in Adobe Flash Player allows attackers to execute code.",
         remediation: concat!(
             "The impacted product is end-of-life and should be disconnected if ",
             "still in use."
@@ -3142,7 +3112,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Silverlight",
         cpe23: "cpe:2.3:a:microsoft:silverlight:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-400",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Microsoft Silverlight mishandles negative offsets during decoding,",
@@ -3158,7 +3128,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2016-0040",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -3171,8 +3141,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2016-0099",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists in Microsoft Windows i",
@@ -3186,10 +3156,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2016-0151",
         vendor: "Microsoft",
         product: "Client-Server Run-time Subsystem (CSRSS)",
-        cpe23: concat!(
-            "cpe:2.3:a:microsoft:client-server_run-time_subsystem_csrss:*:*:*:*",
-            ":*:*:*:*"
-        ),
+        cpe23: "cpe:2.3:a:microsoft:client-server_run-time_subsystem_csrss:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -3218,7 +3185,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Win32k",
         cpe23: "cpe:2.3:a:microsoft:win32k:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Win32k contains an unspecified vulnerability that allows",
@@ -3231,7 +3198,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Win32k",
         cpe23: "cpe:2.3:a:microsoft:win32k:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Microsoft Win32k contains an unspecified vulnerability that allows",
@@ -3243,7 +3210,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2016-0185",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -3258,7 +3225,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Internet Explorer",
         cpe23: "cpe:2.3:a:microsoft:internet_explorer:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-400",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "The Microsoft JScript nd VBScript engines, as used in Internet Exp",
@@ -3273,7 +3240,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Rails",
         product: "Ruby on Rails",
         cpe23: "cpe:2.3:a:rails:ruby_on_rails:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-22",
+        cvss_x10: 75, severity: "High", cwe: "CWE-22",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Directory traversal vulnerability in Action View in Ruby on Rails ",
@@ -3286,7 +3253,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player and AIR",
         cpe23: "cpe:2.3:a:adobe:flash_player_and_air:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Use-after-free vulnerability in Adobe Flash Player and Adobe AIR a",
@@ -3302,7 +3269,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "PHP",
         product: "PHPMailer",
         cpe23: "cpe:2.3:a:php:phpmailer:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-78",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-78",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "PHPMailer contains a command injection vulnerability because it fa",
@@ -3322,7 +3289,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player and AIR",
         cpe23: "cpe:2.3:a:adobe:flash_player_and_air:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-190",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Integer overflow vulnerability in Adobe Flash Player and AIR allow",
@@ -3338,7 +3305,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "NETGEAR",
         product: "WNR2000v5 Router",
         cpe23: "cpe:2.3:a:netgear:wnr2000v5_router:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The NETGEAR WNR2000v5 router contains a buffer overflow which can ",
@@ -3351,7 +3318,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-400",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Adobe Flash Player allows remote attackers to cause a denial of se",
@@ -3382,10 +3349,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2016-1555",
         vendor: "NETGEAR",
         product: "Wireless Access Point (WAP) Devices",
-        cpe23: concat!(
-            "cpe:2.3:a:netgear:wireless_access_point_wap_devices:*:*:*:*:*:*:*:",
-            "*"
-        ),
+        cpe23: "cpe:2.3:a:netgear:wireless_access_point_wap_devices:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-78",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -3400,7 +3364,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Google",
         product: "Chromium V8",
         cpe23: "cpe:2.3:a:google:chromium_v8:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-125",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Google Chromium V8 Engine contains an out-of-bounds read vulnerabi",
@@ -3461,7 +3425,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Struts",
         cpe23: "cpe:2.3:a:apache:struts:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-78",
+        cvss_x10: 81, severity: "High", cwe: "CWE-78",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Apache Struts contains a command injection vulnerability that coul",
@@ -3480,7 +3444,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "ActiveMQ",
         cpe23: "cpe:2.3:a:apache:activemq:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The Fileserver web application in Apache ActiveMQ allows remote at",
@@ -3523,8 +3487,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2016-3309",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists when the Windows kerne",
@@ -3553,7 +3517,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2016-3393",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-284",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -3585,7 +3549,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "SolarWinds",
         product: "Virtualization Manager",
         cpe23: "cpe:2.3:a:solarwinds:virtualization_manager:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "SolarWinds Virtualization Manager allows for privilege escalation ",
@@ -3598,7 +3562,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "ImageMagick",
         product: "ImageMagick",
         cpe23: "cpe:2.3:a:imagemagick:imagemagick:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 84, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "ImageMagick contains an improper input validation vulnerability th",
@@ -3616,7 +3580,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "ImageMagick",
         product: "ImageMagick",
         cpe23: "cpe:2.3:a:imagemagick:imagemagick:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-284",
+        cvss_x10: 55, severity: "Medium", cwe: "CWE-284",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "ImageMagick contains an unspecified vulnerability that could allow",
@@ -3630,7 +3594,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "ImageMagick",
         product: "ImageMagick",
         cpe23: "cpe:2.3:a:imagemagick:imagemagick:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 55, severity: "Medium", cwe: "CWE-918",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "ImageMagick contains an unspecified vulnerability that allows atta",
@@ -3692,7 +3656,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Shiro",
         cpe23: "cpe:2.3:a:apache:shiro:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-284",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-284",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Apache Shiro contains a vulnerability which may allow remote attac",
@@ -3707,7 +3671,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Trihedral",
         product: "VTScada (formerly VTS)",
         cpe23: "cpe:2.3:a:trihedral:vtscada_formerly_vts:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The WAP interface in Trihedral VTScada (formerly VTS) allows remot",
@@ -3719,7 +3683,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2016-4655",
         vendor: "Apple",
         product: "iOS",
-        cpe23: "cpe:2.3:a:apple:ios:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:apple:ios:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-200",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -3732,8 +3696,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2016-4656",
         vendor: "Apple",
         product: "iOS",
-        cpe23: "cpe:2.3:a:apple:ios:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:apple:ios:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A memory corruption vulnerability in Apple iOS kernel allows attac",
@@ -3746,8 +3710,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2016-4657",
         vendor: "Apple",
         product: "iOS",
-        cpe23: "cpe:2.3:a:apple:ios:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:apple:ios:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Apple iOS WebKit contains a memory corruption vulnerability that a",
@@ -3762,8 +3726,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2016-5195",
         vendor: "Linux",
         product: "Kernel",
-        cpe23: "cpe:2.3:a:linux:kernel:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
+        cvss_x10: 70, severity: "High", cwe: "CWE-362",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Race condition in mm/gup.c in the Linux kernel allows local users ",
@@ -3806,7 +3770,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "Adaptive Security Appliance (ASA)",
         cpe23: "cpe:2.3:a:cisco:adaptive_security_appliance_asa:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A buffer overflow vulnerability in the Simple Network Management P",
@@ -3865,7 +3829,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Edge",
         cpe23: "cpe:2.3:a:microsoft:edge:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 75, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The Chakra JavaScript scripting engine in Microsoft Edge allows re",
@@ -3879,7 +3843,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Edge",
         cpe23: "cpe:2.3:a:microsoft:edge:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 75, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The Chakra JavaScript scripting engine in Microsoft Edge allows re",
@@ -3893,7 +3857,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Win32k",
         cpe23: "cpe:2.3:a:microsoft:win32k:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Microsoft Win32k kernel-mode driver fails to properly handle objec",
@@ -3906,7 +3870,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2016-7256",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-284",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -3955,7 +3919,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Use-after-free vulnerability in Adobe Flash Player Windows and OS ",
@@ -3971,7 +3935,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Flash Player has an exploitable use-after-free vulnerability",
@@ -3987,7 +3951,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Siemens",
         product: "SIMATIC CP",
         cpe23: "cpe:2.3:a:siemens:simatic_cp:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "An improper privilege management vulnerability exists within the S",
@@ -4001,7 +3965,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Tomcat",
         cpe23: "cpe:2.3:a:apache:tomcat:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-284",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-284",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Apache Tomcat contains an unspecified vulnerability that allows fo",
@@ -4016,11 +3980,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2016-9079",
         vendor: "Mozilla",
         product: "Firefox, Firefox ESR, and Thunderbird",
-        cpe23: concat!(
-            "cpe:2.3:a:mozilla:firefox_firefox_esr_and_thunderbird:*:*:*:*:*:*:",
-            "*:*"
-        ),
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:a:mozilla:firefox_firefox_esr_and_thunderbird:*:*:*:*:*:*:*:*",
+        cvss_x10: 75, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Mozilla Firefox, Firefox ESR, and Thunderbird contain a use-after-",
@@ -4034,7 +3995,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "SAP",
         product: "NetWeaver",
         cpe23: "cpe:2.3:a:sap:netweaver:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-611",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "SAP NetWeaver Application Server Java Platforms contains an unspec",
@@ -4062,7 +4023,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2017-0005",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -4090,7 +4051,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Edge and Internet Explorer",
         cpe23: "cpe:2.3:a:microsoft:edge_and_internet_explorer:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-843",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Edge and Internet Explorer have a type confusion vulnera",
@@ -4115,8 +4076,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2017-0101",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists when the Windows Trans",
@@ -4128,7 +4089,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2017-0143",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -4167,7 +4128,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2017-0146",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -4208,7 +4169,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Internet Explorer",
         cpe23: "cpe:2.3:a:microsoft:internet_explorer:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Internet Explorer contains a memory corruption vulnerabi",
@@ -4236,7 +4197,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Internet Explorer",
         cpe23: "cpe:2.3:a:microsoft:internet_explorer:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A privilege escalation vulnerability exists when Internet Explorer",
@@ -4249,8 +4210,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2017-0213",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Microsoft Windows COM Aggregate Marshaler allows for privilege esc",
@@ -4276,7 +4237,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Office",
         cpe23: "cpe:2.3:a:microsoft:office:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Office contains a use-after-free vulnerability which can",
@@ -4299,7 +4260,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Win32k",
         cpe23: "cpe:2.3:a:microsoft:win32k:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Win32k contains a privilege escalation vulnerability due",
@@ -4312,7 +4273,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2017-1000253",
         vendor: "Linux",
         product: "Kernel",
-        cpe23: "cpe:2.3:a:linux:kernel:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -4330,7 +4291,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Jenkins",
         product: "Jenkins",
         cpe23: "cpe:2.3:a:jenkins:jenkins:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-502",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Jenkins contains a remote code execution vulnerability. This vulne",
@@ -4350,7 +4311,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Primetek",
         product: "Primefaces Application",
         cpe23: "cpe:2.3:a:primetek:primefaces_application:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Primetek Primefaces is vulnerable to a weak encryption flaw result",
@@ -4376,7 +4337,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-843",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Flash Player contains a type confusion vulnerability which c",
@@ -4391,10 +4352,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2017-11317",
         vendor: "Telerik",
         product: "User Interface (UI) for ASP.NET AJAX",
-        cpe23: concat!(
-            "cpe:2.3:a:telerik:user_interface_ui_for_asp.net_ajax:*:*:*:*:*:*:*",
-            ":*"
-        ),
+        cpe23: "cpe:2.3:a:telerik:user_interface_ui_for_asp.net_ajax:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -4408,10 +4366,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2017-11357",
         vendor: "Telerik",
         product: "User Interface (UI) for ASP.NET AJAX",
-        cpe23: concat!(
-            "cpe:2.3:a:telerik:user_interface_ui_for_asp.net_ajax:*:*:*:*:*:*:*",
-            ":*"
-        ),
+        cpe23: "cpe:2.3:a:telerik:user_interface_ui_for_asp.net_ajax:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -4482,7 +4437,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS software",
         cpe23: "cpe:2.3:a:cisco:ios_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the implementation of Network Address Translati",
@@ -4496,7 +4451,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS software",
         cpe23: "cpe:2.3:a:cisco:ios_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the implementation of a protocol in Cisco Integ",
@@ -4511,7 +4466,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS software",
         cpe23: "cpe:2.3:a:cisco:ios_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "There is a vulnerability in the implementation of the Common Indus",
@@ -4526,7 +4481,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS software",
         cpe23: "cpe:2.3:a:cisco:ios_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "There is a vulnerability in the implementation of the Common Indus",
@@ -4541,7 +4496,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS software",
         cpe23: "cpe:2.3:a:cisco:ios_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the implementation of the PROFINET Discovery an",
@@ -4556,7 +4511,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS and IOS XE Software",
         cpe23: "cpe:2.3:a:cisco:ios_and_ios_xe_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the Internet Key Exchange Version 2 (IKEv2) mod",
@@ -4572,7 +4527,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "Catalyst 6800 Series Switches",
         cpe23: "cpe:2.3:a:cisco:catalyst_6800_series_switches:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the Virtual Private LAN Service (VPLS) code of ",
@@ -4601,7 +4556,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS XE Software",
         cpe23: "cpe:2.3:a:cisco:ios_xe_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the Border Gateway Protocol (BGP) over an Ether",
@@ -4632,7 +4587,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Tomcat",
         cpe23: "cpe:2.3:a:apache:tomcat:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 81, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "When running Apache Tomcat, it is possible to upload a JSP file to",
@@ -4665,7 +4620,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2017-15944",
         vendor: "Palo Alto Networks",
         product: "PAN-OS",
-        cpe23: "cpe:2.3:a:palo_alto_networks:pan-os:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:paloaltonetworks:pan-os:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -4679,7 +4634,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Roundcube",
         product: "Roundcube Webmail",
         cpe23: "cpe:2.3:a:roundcube:roundcube_webmail:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 78, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Roundcube Webmail contains a file disclosure vulnerability caused ",
@@ -4705,10 +4660,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2017-18362",
         vendor: "Kaseya",
         product: "Virtual System/Server Administrator (VSA)",
-        cpe23: concat!(
-            "cpe:2.3:a:kaseya:virtual_system_server_administrator_vsa:*:*:*:*:*",
-            ":*:*:*"
-        ),
+        cpe23: "cpe:2.3:a:kaseya:virtual_system_server_administrator_vsa:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-89",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -4809,7 +4761,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Google",
         product: "Chromium V8",
         cpe23: "cpe:2.3:a:google:chromium_v8:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-843",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Google Chromium V8 Engine contains a type confusion vulnerability ",
@@ -4862,7 +4814,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
             "cpe:2.3:a:intel:active_management_technology_amt_small_business_te",
             "chnology_sbt_and_standard_manageability:*:*:*:*:*:*:*:*"
         ),
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Intel products contain a vulnerability which can allow attackers t",
@@ -4886,10 +4838,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
     KevCveRecord {
         cve_id: "CVE-2017-6316",
         vendor: "Citrix",
-        product: concat!(
-            "NetScaler SD-WAN Enterprise, CloudBridge Virtual WAN, and XenMobil",
-            "e Server"
-        ),
+        product: "NetScaler SD-WAN Enterprise, CloudBridge Virtual WAN, and XenMobile Server",
         cpe23: concat!(
             "cpe:2.3:a:citrix:netscaler_sd-wan_enterprise_cloudbridge_virtual_w",
             "an_and_xenmobile_server:*:*:*:*:*:*:*:*"
@@ -4942,7 +4891,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS and IOS XE Software",
         cpe23: "cpe:2.3:a:cisco:ios_and_ios_xe_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the UDP processing code of Cisco IOS and IOS XE",
@@ -4957,7 +4906,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS and IOS XE Software",
         cpe23: "cpe:2.3:a:cisco:ios_and_ios_xe_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the Autonomic Networking feature of Cisco IOS S",
@@ -5089,7 +5038,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "NETGEAR",
         product: "Multiple Devices",
         cpe23: "cpe:2.3:a:netgear:multiple_devices:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Multiple NETGEAR devices contain a buffer overflow vulnerability t",
@@ -5120,11 +5069,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2017-7269",
         vendor: "Microsoft",
         product: "Internet Information Services (IIS)",
-        cpe23: concat!(
-            "cpe:2.3:a:microsoft:internet_information_services_iis:*:*:*:*:*:*:",
-            "*:*"
-        ),
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:a:microsoft:internet_information_services_iis:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Windows Server 2003 R2 contains a buffer overflow vulner",
@@ -5171,7 +5117,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Artifex",
         product: "Ghostscript",
         cpe23: "cpe:2.3:a:artifex:ghostscript:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 78, severity: "High", cwe: "CWE-843",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Artifex Ghostscript allows -dSAFER bypass and remote command execu",
@@ -5183,7 +5129,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2017-8464",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -5213,7 +5159,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2017-8543",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -5254,7 +5200,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Progress",
         product: "ASP.NET AJAX and Sitefinity",
         cpe23: "cpe:2.3:a:progress:asp.net_ajax_and_sitefinity:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-79",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Progress Telerik UI for ASP.NET AJAX and Sitefinity have a cryptog",
@@ -5270,7 +5216,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Struts 1",
         cpe23: "cpe:2.3:a:apache:struts_1:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The Struts 1 plugin in Apache Struts might allow remote code execu",
@@ -5284,7 +5230,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Struts",
         cpe23: "cpe:2.3:a:apache:struts:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-502",
+        cvss_x10: 81, severity: "High", cwe: "CWE-502",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Apache Struts REST Plugin uses an XStreamHandler with an instance ",
@@ -5298,7 +5244,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "DotNetNuke (DNN)",
         product: "DotNetNuke (DNN)",
         cpe23: "cpe:2.3:a:dotnetnuke_dnn:dotnetnuke_dnn:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-502",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "DotNetNuke (DNN) contains a vulnerability that may allow for remot",
@@ -5311,7 +5257,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "PHPUnit",
         product: "PHPUnit",
         cpe23: "cpe:2.3:a:phpunit:phpunit:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-94",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-94",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "PHPUnit allows remote attackers to execute arbitrary PHP code via ",
@@ -5341,7 +5287,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "Secure Access Control System (ACS)",
         cpe23: "cpe:2.3:a:cisco:secure_access_control_system_acs:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-502",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in Java deserialization used by Cisco Secure Acces",
@@ -5357,7 +5303,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS and IOS XE Software",
         cpe23: "cpe:2.3:a:cisco:ios_and_ios_xe_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the quality of service (QoS) subsystem of Cisco",
@@ -5372,7 +5318,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS Software",
         cpe23: "cpe:2.3:a:cisco:ios_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the crypto engine of the Cisco Integrated Servi",
@@ -5385,15 +5331,12 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
     KevCveRecord {
         cve_id: "CVE-2018-0155",
         vendor: "Cisco",
-        product: concat!(
-            "Catalyst 4500 Series Switches and Cisco Catalyst 4500-X Series Swi",
-            "tches"
-        ),
+        product: "Catalyst 4500 Series Switches and Cisco Catalyst 4500-X Series Switches",
         cpe23: concat!(
             "cpe:2.3:a:cisco:catalyst_4500_series_switches_and_cisco_catalyst_4",
             "500-x_series_switches:*:*:*:*:*:*:*:*"
         ),
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the Bidirectional Forwarding Detection (BFD) of",
@@ -5408,11 +5351,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-0156",
         vendor: "Cisco",
         product: "IOS Software and Cisco IOS XE Software",
-        cpe23: concat!(
-            "cpe:2.3:a:cisco:ios_software_and_cisco_ios_xe_software:*:*:*:*:*:*",
-            ":*:*"
-        ),
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:a:cisco:ios_software_and_cisco_ios_xe_software:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the Smart Install feature of Cisco IOS Software",
@@ -5426,11 +5366,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-0158",
         vendor: "Cisco",
         product: "IOS Software and Cisco IOS XE Software",
-        cpe23: concat!(
-            "cpe:2.3:a:cisco:ios_software_and_cisco_ios_xe_software:*:*:*:*:*:*",
-            ":*:*"
-        ),
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:a:cisco:ios_software_and_cisco_ios_xe_software:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the implementation of Internet Key Exchange Ver",
@@ -5445,11 +5382,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-0159",
         vendor: "Cisco",
         product: "IOS Software and Cisco IOS XE Software",
-        cpe23: concat!(
-            "cpe:2.3:a:cisco:ios_software_and_cisco_ios_xe_software:*:*:*:*:*:*",
-            ":*:*"
-        ),
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:a:cisco:ios_software_and_cisco_ios_xe_software:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the implementation of Internet Key Exchange Ver",
@@ -5465,7 +5399,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS Software",
         cpe23: "cpe:2.3:a:cisco:ios_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the Simple Network Management Protocol (SNMP) s",
@@ -5480,7 +5414,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS, XR, and XE Software",
         cpe23: "cpe:2.3:a:cisco:ios_xr_and_xe_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "There is a buffer overflow vulnerability in the Link Layer Discove",
@@ -5496,7 +5430,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS and IOS XE",
         cpe23: "cpe:2.3:a:cisco:ios_and_ios_xe:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Cisco IOS and IOS XE Software improperly validates packet data, al",
@@ -5511,7 +5445,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS and IOS XE Software",
         cpe23: "cpe:2.3:a:cisco:ios_and_ios_xe_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the DHCP option 82 encapsulation functionality ",
@@ -5525,7 +5459,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS and IOS XE Software",
         cpe23: "cpe:2.3:a:cisco:ios_and_ios_xe_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the Cisco IOS Software and Cisco IOS XE Softwar",
@@ -5540,7 +5474,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS XE Software",
         cpe23: "cpe:2.3:a:cisco:ios_xe_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the DHCP option 82 encapsulation functionality ",
@@ -5554,7 +5488,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS, XR, and XE Software",
         cpe23: "cpe:2.3:a:cisco:ios_xr_and_xe_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Format string vulnerability in the Link Layer Discovery Protocol (",
@@ -5570,7 +5504,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS Software",
         cpe23: "cpe:2.3:a:cisco:ios_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the Login Enhancements (Login Block) feature of",
@@ -5585,7 +5519,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "IOS Software",
         cpe23: "cpe:2.3:a:cisco:ios_software:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A vulnerability in the Login Enhancements (Login Block) feature of",
@@ -5600,7 +5534,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "Adaptive Security Appliance (ASA)",
         cpe23: "cpe:2.3:a:cisco:adaptive_security_appliance_asa:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-200",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Cisco Adaptive Security Appliance (ASA) contains an improper input",
@@ -5644,7 +5578,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-0824",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-502",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -5662,7 +5596,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Jenkins",
         product: "Jenkins Stapler Web Framework",
         cpe23: "cpe:2.3:a:jenkins:jenkins_stapler_web_framework:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-502",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-502",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A code execution vulnerability exists in the Stapler web framework",
@@ -5674,10 +5608,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-10561",
         vendor: "Dasan",
         product: "Gigabit Passive Optical Network (GPON) Routers",
-        cpe23: concat!(
-            "cpe:2.3:a:dasan:gigabit_passive_optical_network_gpon_routers:*:*:*",
-            ":*:*:*:*:*"
-        ),
+        cpe23: "cpe:2.3:a:dasan:gigabit_passive_optical_network_gpon_routers:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-287",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -5694,10 +5625,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-10562",
         vendor: "Dasan",
         product: "Gigabit Passive Optical Network (GPON) Routers",
-        cpe23: concat!(
-            "cpe:2.3:a:dasan:gigabit_passive_optical_network_gpon_routers:*:*:*",
-            ":*:*:*:*:*"
-        ),
+        cpe23: "cpe:2.3:a:dasan:gigabit_passive_optical_network_gpon_routers:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-78",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -5729,7 +5657,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Struts",
         cpe23: "cpe:2.3:a:apache:struts:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 81, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Apache Struts contains a vulnerability that allows for remote code",
@@ -5772,7 +5700,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-13379",
         vendor: "Fortinet",
         product: "FortiOS",
-        cpe23: "cpe:2.3:a:fortinet:fortios:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:fortinet:fortios:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-22",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -5802,7 +5730,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Fortinet",
         product: "FortiOS and FortiProxy",
         cpe23: "cpe:2.3:a:fortinet:fortios_and_fortiproxy:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-787",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A heap buffer overflow in Fortinet FortiOS and FortiProxy may caus",
@@ -5830,8 +5758,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-14634",
         vendor: "Linux",
         product: "Kernel",
-        cpe23: "cpe:2.3:a:linux:kernel:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
+        cvss_x10: 78, severity: "High", cwe: "CWE-190",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Linux Kernel contains an integer overflow vulnerability in the cre",
@@ -5850,7 +5778,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Red Hat",
         product: "JBoss RichFaces Framework",
         cpe23: "cpe:2.3:a:red_hat:jboss_richfaces_framework:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-94",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-94",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Red Hat JBoss RichFaces Framework contains an expression language ",
@@ -5871,17 +5799,14 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cpe23: "cpe:2.3:a:lg:n1a1_nas:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-78",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
-        summary: concat!(
-            "LG N1A1 NAS 3718.510 is affected by a remote code execution vulner",
-            "ability."
-        ),
+        summary: "LG N1A1 NAS 3718.510 is affected by a remote code execution vulnerability.",
         remediation: "Apply updates per vendor instructions.",
     },
     KevCveRecord {
         cve_id: "CVE-2018-14847",
         vendor: "MikroTik",
         product: "RouterOS",
-        cpe23: "cpe:2.3:a:mikrotik:routeros:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:mikrotik:routeros:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-22",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -5915,7 +5840,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Laravel",
         product: "Laravel Framework",
         cpe23: "cpe:2.3:a:laravel:laravel_framework:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-502",
+        cvss_x10: 81, severity: "High", cwe: "CWE-502",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Laravel Framework contains a deserialization of untrusted data vul",
@@ -5933,7 +5858,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "DotNetNuke (DNN)",
         product: "DotNetNuke (DNN)",
         cpe23: "cpe:2.3:a:dotnetnuke_dnn:dotnetnuke_dnn:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 75, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "DotNetNuke (DNN) contains an inadequate encryption strength vulner",
@@ -5960,7 +5885,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-416",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Adobe Flash Player com.adobe.tvsdk.mediacore.metadata Use After Fr",
@@ -5992,7 +5917,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Google",
         product: "Chromium V8",
         cpe23: "cpe:2.3:a:google:chromium_v8:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Google Chromium V8 Engine contains out-of-bounds write vulnerabili",
@@ -6008,7 +5933,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "DotNetNuke (DNN)",
         product: "DotNetNuke (DNN)",
         cpe23: "cpe:2.3:a:dotnetnuke_dnn:dotnetnuke_dnn:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 75, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "DotNetNuke (DNN) contains an inadequate encryption strength vulner",
@@ -6168,22 +6093,16 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "RARLAB",
         product: "WinRAR",
         cpe23: "cpe:2.3:a:rarlab:winrar:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-22",
         is_kev: true, ransomware: "Known", epss_permille: 850,
-        summary: concat!(
-            "WinRAR Absolute Path Traversal vulnerability leads to Remote Code ",
-            "Execution"
-        ),
+        summary: "WinRAR Absolute Path Traversal vulnerability leads to Remote Code Execution",
         remediation: "Apply updates per vendor instructions.",
     },
     KevCveRecord {
         cve_id: "CVE-2018-20753",
         vendor: "Kaseya",
         product: "Virtual System/Server Administrator (VSA)",
-        cpe23: concat!(
-            "cpe:2.3:a:kaseya:virtual_system_server_administrator_vsa:*:*:*:*:*",
-            ":*:*:*"
-        ),
+        cpe23: "cpe:2.3:a:kaseya:virtual_system_server_administrator_vsa:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -6258,7 +6177,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-416",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Adobe Flash Player contains a use-after-free vulnerability that co",
@@ -6300,7 +6219,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Adobe",
         product: "Flash Player",
         cpe23: "cpe:2.3:a:adobe:flash_player:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Adobe Flash Player have a stack-based buffer overflow vulnerabilit",
@@ -6330,7 +6249,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Google",
         product: "Chromium V8",
         cpe23: "cpe:2.3:a:google:chromium_v8:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-190",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Google Chromium V8 Engine contains an integer overflow vulnerabili",
@@ -6364,7 +6283,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Exim",
         product: "Exim",
         cpe23: "cpe:2.3:a:exim:exim:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-787",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Exim contains a buffer overflow vulnerability in the base64d funct",
@@ -6405,8 +6324,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-7445",
         vendor: "MikroTik",
         product: "RouterOS",
-        cpe23: "cpe:2.3:a:mikrotik:routeros:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:mikrotik:routeros:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "In MikroTik RouterOS, a stack-based buffer overflow occurs when pr",
@@ -6435,7 +6354,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Drupal",
         product: "Core",
         cpe23: "cpe:2.3:a:drupal:core:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-94",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A remote code execution vulnerability exists within multiple subsy",
@@ -6466,7 +6385,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Win32k",
         cpe23: "cpe:2.3:a:microsoft:win32k:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists in Windows when the Wi",
@@ -6478,7 +6397,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-8174",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -6493,7 +6412,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "ChakraCore",
         product: "ChakraCore scripting engine",
         cpe23: "cpe:2.3:a:chakracore:chakracore_scripting_engine:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 75, severity: "High", cwe: "CWE-843",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The ChakraCore scripting engine contains a type confusion vulnerab",
@@ -6505,10 +6424,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-8373",
         vendor: "Microsoft",
         product: "Internet Explorer Scripting Engine",
-        cpe23: concat!(
-            "cpe:2.3:a:microsoft:internet_explorer_scripting_engine:*:*:*:*:*:*",
-            ":*:*"
-        ),
+        cpe23: "cpe:2.3:a:microsoft:internet_explorer_scripting_engine:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -6521,11 +6437,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-8405",
         vendor: "Microsoft",
         product: "DirectX Graphics Kernel (DXGKRNL)",
-        cpe23: concat!(
-            "cpe:2.3:a:microsoft:directx_graphics_kernel_dxgkrnl:*:*:*:*:*:*:*:",
-            "*"
-        ),
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:a:microsoft:directx_graphics_kernel_dxgkrnl:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "An elevation of privilege vulnerability exists when the DirectX Gr",
@@ -6538,11 +6451,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-8406",
         vendor: "Microsoft",
         product: "DirectX Graphics Kernel (DXGKRNL)",
-        cpe23: concat!(
-            "cpe:2.3:a:microsoft:directx_graphics_kernel_dxgkrnl:*:*:*:*:*:*:*:",
-            "*"
-        ),
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:a:microsoft:directx_graphics_kernel_dxgkrnl:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "An elevation of privilege vulnerability exists when the DirectX Gr",
@@ -6555,7 +6465,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-8414",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -6568,8 +6478,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-8440",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "An elevation of privilege vulnerability exists when Windows improp",
@@ -6595,7 +6505,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Exchange Server",
         cpe23: "cpe:2.3:a:microsoft:exchange_server:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists in Microsoft Exchange ",
@@ -6610,7 +6520,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Win32k",
         cpe23: "cpe:2.3:a:microsoft:win32k:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A privilege escalation vulnerability exists when Windows improperl",
@@ -6624,8 +6534,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-8611",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A privilege escalation vulnerability exists when the Windows kerne",
@@ -6637,8 +6547,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2018-8639",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Microsoft Windows Win32k contains an improper resource shutdown or",
@@ -6688,7 +6598,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Solr",
         cpe23: "cpe:2.3:a:apache:solr:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-94",
+        cvss_x10: 72, severity: "High", cwe: "CWE-94",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The optional Apache Solr module DataImportHandler contains a code ",
@@ -6701,7 +6611,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "HTTP Server",
         cpe23: "cpe:2.3:a:apache:http_server:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 78, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Apache HTTP Server, with MPM event, worker or prefork, code execut",
@@ -6746,7 +6656,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-0543",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-287",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -6777,7 +6687,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Internet Explorer",
         cpe23: "cpe:2.3:a:microsoft:internet_explorer:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-200",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "An information disclosure vulnerability exists when Internet Explo",
@@ -6791,8 +6701,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-0703",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-200",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "An information disclosure vulnerability exists in the way that the",
@@ -6835,7 +6745,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Win32k",
         cpe23: "cpe:2.3:a:microsoft:win32k:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Win32k contains a privilege escalation vulnerability whe",
@@ -6850,7 +6760,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Win32k",
         cpe23: "cpe:2.3:a:microsoft:win32k:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Microsoft Win32k contains an unspecified vulnerability due to it f",
@@ -6865,7 +6775,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Win32k",
         cpe23: "cpe:2.3:a:microsoft:win32k:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Win32k contains a privilege escalation vulnerability due",
@@ -6879,8 +6789,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-0841",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists when Windows AppXSVC i",
@@ -6894,7 +6804,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Win32k",
         cpe23: "cpe:2.3:a:microsoft:win32k:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Microsoft Win32k fails to properly handle objects in memory causin",
@@ -6907,8 +6817,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-0863",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Windows Error Reporting (WER) contains a privilege escal",
@@ -6921,8 +6831,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-0880",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A local elevation of privilege vulnerability exists in how splwow6",
@@ -6952,7 +6862,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Jenkins",
         product: "Script Security Plugin",
         cpe23: "cpe:2.3:a:jenkins:script_security_plugin:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 99, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Jenkins Script Security Plugin contains a protection mechanism fai",
@@ -6965,7 +6875,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Jenkins",
         product: "Matrix Project Plugin",
         cpe23: "cpe:2.3:a:jenkins:matrix_project_plugin:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 99, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Jenkins Matrix Project plugin contains a vulnerability which can a",
@@ -6992,7 +6902,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Exim",
         product: "Mail Transfer Agent (MTA)",
         cpe23: "cpe:2.3:a:exim:mail_transfer_agent_mta:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-78",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-78",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Improper validation of recipient address in deliver_message() func",
@@ -7004,8 +6914,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-1064",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists when Windows AppXSVC i",
@@ -7038,7 +6948,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Task Scheduler",
         cpe23: "cpe:2.3:a:microsoft:task_scheduler:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists in the way the Task Sc",
@@ -7051,7 +6961,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "MongoDB",
         product: "mongo-express",
         cpe23: "cpe:2.3:a:mongodb:mongo-express:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 99, severity: "Critical", cwe: "CWE-78",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "mongo-express before 0.54.0 is vulnerable to Remote Code Execution",
@@ -7096,8 +7006,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-1129",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists when Windows AppXSVC i",
@@ -7110,8 +7020,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-1130",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists when Windows AppX Depl",
@@ -7124,7 +7034,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Win32k",
         cpe23: "cpe:2.3:a:microsoft:win32k:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A privilege escalation vulnerability exists in Windows when the Wi",
@@ -7150,10 +7060,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-11539",
         vendor: "Ivanti",
         product: "Pulse Connect Secure and Pulse Policy Secure",
-        cpe23: concat!(
-            "cpe:2.3:a:ivanti:pulse_connect_secure_and_pulse_policy_secure:*:*:",
-            "*:*:*:*:*:*"
-        ),
+        cpe23: "cpe:2.3:a:ivanti:pulse_connect_secure_and_pulse_policy_secure:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-78",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -7182,7 +7089,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Atlassian",
         product: "Jira Server and Data Center",
         cpe23: "cpe:2.3:a:atlassian:jira_server_and_data_center:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-94",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Atlassian Jira Server and Data Center contain a server-side templa",
@@ -7195,10 +7102,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-11634",
         vendor: "Citrix",
         product: "Workspace Application and Receiver for Windows",
-        cpe23: concat!(
-            "cpe:2.3:a:citrix:workspace_application_and_receiver_for_windows:*:",
-            "*:*:*:*:*:*:*"
-        ),
+        cpe23: "cpe:2.3:a:citrix:workspace_application_and_receiver_for_windows:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -7213,7 +7117,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Mozilla",
         product: "Firefox and Thunderbird",
         cpe23: "cpe:2.3:a:mozilla:firefox_and_thunderbird:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-843",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Mozilla Firefox and Thunderbird contain a type confusion vulnerabi",
@@ -7227,7 +7131,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Mozilla",
         product: "Firefox and Thunderbird",
         cpe23: "cpe:2.3:a:mozilla:firefox_and_thunderbird:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 100, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Mozilla Firefox and Thunderbird contain a sandbox escape vulnerabi",
@@ -7239,8 +7143,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-1214",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Windows Common Log File System (CLFS) driver improperly ",
@@ -7253,8 +7157,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-1215",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Microsoft Windows contains an unspecified vulnerability due to the",
@@ -7268,8 +7172,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-1253",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists when the Windows AppX ",
@@ -7317,8 +7221,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-1315",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists when Windows Error Rep",
@@ -7332,8 +7236,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-1322",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists when Windows improperl",
@@ -7347,8 +7251,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-13272",
         vendor: "Linux",
         product: "Kernel",
-        cpe23: "cpe:2.3:a:linux:kernel:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-284",
+        cpe23: "cpe:2.3:o:linux:linux_kernel:*:*:*:*:*:*:*:*",
+        cvss_x10: 78, severity: "High", cwe: "CWE-284",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Kernel/ptrace.c in Linux kernel mishandles contains an improper pr",
@@ -7362,7 +7266,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Citrix",
         product: "StoreFront Server",
         cpe23: "cpe:2.3:a:citrix:storefront_server:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-611",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Citrix StoreFront Server contains an XML External Entity (XXE) pro",
@@ -7391,7 +7295,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Google",
         product: "Chrome WebAudio",
         cpe23: "cpe:2.3:a:google:chrome_webaudio:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Google Chrome WebAudio contains a use-after-free vulnerability tha",
@@ -7404,8 +7308,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-1385",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists when the Windows AppX ",
@@ -7418,7 +7322,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-1388",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-284",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -7432,8 +7336,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-1405",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists when the Windows UPnP ",
@@ -7460,7 +7364,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Win32k",
         cpe23: "cpe:2.3:a:microsoft:win32k:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "A privilege escalation vulnerability exists in Windows when the Wi",
@@ -7516,7 +7420,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-1579",
         vendor: "Palo Alto Networks",
         product: "PAN-OS",
-        cpe23: "cpe:2.3:a:palo_alto_networks:pan-os:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:paloaltonetworks:pan-os:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -7560,7 +7464,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "SIMalliance",
         product: "Toolbox Browser",
         cpe23: "cpe:2.3:a:simalliance:toolbox_browser:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-78",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "SIMalliance Toolbox Browser contains an command injection vulnerab",
@@ -7609,10 +7513,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-1653",
         vendor: "Cisco",
         product: "Small Business RV320 and RV325 Routers",
-        cpe23: concat!(
-            "cpe:2.3:a:cisco:small_business_rv320_and_rv325_routers:*:*:*:*:*:*",
-            ":*:*"
-        ),
+        cpe23: "cpe:2.3:a:cisco:small_business_rv320_and_rv325_routers:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-284",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -7658,7 +7559,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Exim",
         product: "Exim Internet Mailer",
         cpe23: "cpe:2.3:a:exim:exim_internet_mailer:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Exim contains an out-of-bounds write vulnerability which can allow",
@@ -7671,7 +7572,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Mozilla",
         product: "Firefox and Thunderbird",
         cpe23: "cpe:2.3:a:mozilla:firefox_and_thunderbird:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-843",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Mozilla Firefox and Thunderbird contain a type confusion vulnerabi",
@@ -7685,7 +7586,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Solr",
         cpe23: "cpe:2.3:a:apache:solr:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 75, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The Apache Solr VelocityResponseWriter plug-in contains an unspeci",
@@ -7805,10 +7706,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
     KevCveRecord {
         cve_id: "CVE-2019-19781",
         vendor: "Citrix",
-        product: concat!(
-            "Application Delivery Controller (ADC), Gateway, and SD-WAN WANOP A",
-            "ppliance"
-        ),
+        product: "Application Delivery Controller (ADC), Gateway, and SD-WAN WANOP Appliance",
         cpe23: concat!(
             "cpe:2.3:a:citrix:application_delivery_controller_adc_gateway_and_s",
             "d-wan_wanop_appliance:*:*:*:*:*:*:*:*"
@@ -7858,7 +7756,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Android",
         product: "Android Kernel",
         cpe23: "cpe:2.3:a:android:android_kernel:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 78, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Android Kernel contains a use-after-free vulnerability in binder.c",
@@ -7872,11 +7770,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-2616",
         vendor: "Oracle",
         product: "BI Publisher (Formerly XML Publisher)",
-        cpe23: concat!(
-            "cpe:2.3:a:oracle:bi_publisher_formerly_xml_publisher:*:*:*:*:*:*:*",
-            ":*"
-        ),
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:a:oracle:bi_publisher_formerly_xml_publisher:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-287",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Oracle BI Publisher, formerly XML Publisher, contains an unspecifi",
@@ -7903,8 +7798,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-3010",
         vendor: "Oracle",
         product: "Solaris",
-        cpe23: "cpe:2.3:a:oracle:solaris:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:oracle:solaris:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Oracle Solaris component: XScreenSaver contains an unspecified vul",
@@ -7916,10 +7811,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-3396",
         vendor: "Atlassian",
         product: "Confluence Server and Data Server",
-        cpe23: concat!(
-            "cpe:2.3:a:atlassian:confluence_server_and_data_server:*:*:*:*:*:*:",
-            "*:*"
-        ),
+        cpe23: "cpe:2.3:a:atlassian:confluence_server_and_data_server:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-22",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -7933,10 +7825,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-3398",
         vendor: "Atlassian",
         product: "Confluence Server and Data Center",
-        cpe23: concat!(
-            "cpe:2.3:a:atlassian:confluence_server_and_data_center:*:*:*:*:*:*:",
-            "*:*"
-        ),
+        cpe23: "cpe:2.3:a:atlassian:confluence_server_and_data_center:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-22",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -7952,7 +7841,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Meta Platforms",
         product: "WhatsApp",
         cpe23: "cpe:2.3:a:meta_platforms:whatsapp:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A buffer overflow vulnerability in WhatsApp VOIP stack allowed rem",
@@ -7995,7 +7884,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Rails",
         product: "Ruby on Rails",
         cpe23: "cpe:2.3:a:rails:ruby_on_rails:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-22",
+        cvss_x10: 75, severity: "High", cwe: "CWE-22",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Rails Ruby on Rails contains a path traversal vulnerability in Act",
@@ -8014,7 +7903,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "VMware",
         product: "VMware ESXi and Horizon DaaS",
         cpe23: "cpe:2.3:a:vmware:vmware_esxi_and_horizon_daas:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-787",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "VMware ESXi and Horizon Desktop as a Service (DaaS) OpenSLP contai",
@@ -8028,7 +7917,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-5591",
         vendor: "Fortinet",
         product: "FortiOS",
-        cpe23: "cpe:2.3:a:fortinet:fortios:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:fortinet:fortios:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-306",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -8044,7 +7933,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Google",
         product: "Chrome Blink",
         cpe23: "cpe:2.3:a:google:chrome_blink:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 65, severity: "Medium", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Google Chrome Blink contains a heap use-after-free vulnerability t",
@@ -8058,7 +7947,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Google",
         product: "Chromium V8",
         cpe23: "cpe:2.3:a:google:chromium_v8:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 65, severity: "Medium", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Google Chromium V8 Engine contains an out-of-bounds write vulnerab",
@@ -8088,7 +7977,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Drupal",
         product: "Core",
         cpe23: "cpe:2.3:a:drupal:core:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-502",
+        cvss_x10: 75, severity: "High", cwe: "CWE-502",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "In Drupal Core, some field types do not properly sanitize data fro",
@@ -8101,7 +7990,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-6693",
         vendor: "Fortinet",
         product: "FortiOS",
-        cpe23: "cpe:2.3:a:fortinet:fortios:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:fortinet:fortios:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-798",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -8134,7 +8023,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-7193",
         vendor: "QNAP",
         product: "QTS",
-        cpe23: "cpe:2.3:a:qnap:qts:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:qnap:qts:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -8197,17 +8086,14 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
             "erability that allows an attacker to conduct remote code execution",
             "."
         ),
-        remediation: concat!(
-            "Contact the vendor for guidance on remediating firmware, per their",
-            " advisory."
-        ),
+        remediation: "Contact the vendor for guidance on remediating firmware, per their advisory.",
     },
     KevCveRecord {
         cve_id: "CVE-2019-7286",
         vendor: "Apple",
         product: "Multiple Products",
         cpe23: "cpe:2.3:a:apple:multiple_products:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Apple iOS, macOS, watchOS, and tvOS contain a memory corruption vu",
@@ -8219,7 +8105,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-7287",
         vendor: "Apple",
         product: "iOS",
-        cpe23: "cpe:2.3:a:apple:ios:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:apple:ios:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -8263,10 +8149,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cpe23: "cpe:2.3:a:elastic:kibana:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-94",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
-        summary: concat!(
-            "Kibana contain an arbitrary code execution flaw in the Timelion vi",
-            "sualizer."
-        ),
+        summary: "Kibana contain an arbitrary code execution flaw in the Timelion visualizer.",
         remediation: "Apply updates per vendor instructions.",
     },
     KevCveRecord {
@@ -8274,8 +8157,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "npm",
         product: "bootstrap",
         cpe23: "cpe:2.3:a:npm:bootstrap:*:*:*:*:*:*:*:*",
-        cvss_x10: 61, severity: "Medium", cwe: "CWE-1104",
-        is_kev: false, ransomware: "Unknown", epss_permille: 200,
+        cvss_x10: 61, severity: "Medium", cwe: "CWE-79",
+        is_kev: false, ransomware: "Unknown", epss_permille: 150,
         summary: "npm bootstrap vulnerability advisory",
         remediation: "Upgrade bootstrap to >= 4.3.1",
     },
@@ -8298,7 +8181,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apple",
         product: "Multiple Products",
         cpe23: "cpe:2.3:a:apple:multiple_products:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-843",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A type confusion issue affecting multiple Apple products allows pr",
@@ -8311,8 +8194,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2019-8526",
         vendor: "Apple",
         product: "macOS",
-        cpe23: "cpe:2.3:a:apple:macos:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:apple:macos:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Apple macOS contains a use-after-free vulnerability that could all",
@@ -8325,7 +8208,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apple",
         product: "Multiple Products",
         cpe23: "cpe:2.3:a:apple:multiple_products:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "A use-after-free vulnerability in Apple iOS, macOS, tvOS, and watc",
@@ -8384,7 +8267,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Synacor",
         product: "Zimbra Collaboration Suite (ZCS)",
         cpe23: "cpe:2.3:a:synacor:zimbra_collaboration_suite_zcs:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-611",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Synacor Zimbra Collaboration Suite (ZCS) contains an improper rest",
@@ -8450,7 +8333,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Android",
         product: "Android Kernel",
         cpe23: "cpe:2.3:a:android:android_kernel:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 78, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Android Kernel binder_transaction of binder.c contains an out-of-b",
@@ -8466,7 +8349,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "MediaTek",
         product: "Multiple Chipsets",
         cpe23: "cpe:2.3:a:mediatek:multiple_chipsets:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Multiple MediaTek chipsets contain an insufficient input validatio",
@@ -8481,8 +8364,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-0601",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 75, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Windows CryptoAPI (Crypt32.dll) contains a spoofing vuln",
@@ -8516,7 +8399,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Update Notification Manager",
         cpe23: "cpe:2.3:a:microsoft:update_notification_manager:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-269",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Microsoft Update Notification Manager contains an unspecified vuln",
@@ -8556,8 +8439,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-0683",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Windows Installer contains a privilege escalation vulner",
@@ -8583,7 +8466,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-0787",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-284",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -8628,7 +8511,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-0938",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -8658,7 +8541,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-0986",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -8685,10 +8568,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-10181",
         vendor: "Sumavision",
         product: "Enhanced Multimedia Router (EMR)",
-        cpe23: concat!(
-            "cpe:2.3:a:sumavision:enhanced_multimedia_router_emr:*:*:*:*:*:*:*:",
-            "*"
-        ),
+        cpe23: "cpe:2.3:a:sumavision:enhanced_multimedia_router_emr:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -8728,7 +8608,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-1020",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -8759,8 +8639,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-1027",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "An elevation of privilege vulnerability exists in the way that the",
@@ -8791,7 +8671,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Win32k",
         cpe23: "cpe:2.3:a:microsoft:win32k:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Win32k contains a privilege escalation vulnerability whe",
@@ -8821,7 +8701,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         product: "jquery",
         cpe23: "cpe:2.3:a:jquery:jquery:*:*:*:*:*:*:*:*",
         cvss_x10: 61, severity: "Medium", cwe: "CWE-79",
-        is_kev: false, ransomware: "Unknown", epss_permille: 250,
+        is_kev: false, ransomware: "Unknown", epss_permille: 150,
         summary: "Outdated jQuery (< 3.5.0) DOM HTML Prefilter Advisory",
         remediation: "Frontend jQuery kutubxonasini 3.7.1+ versiyasiga yangilang.",
     },
@@ -8864,11 +8744,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-1147",
         vendor: "Microsoft",
         product: ".NET Framework, SharePoint, Visual Studio",
-        cpe23: concat!(
-            "cpe:2.3:a:microsoft:.net_framework_sharepoint_visual_studio:*:*:*:",
-            "*:*:*:*:*"
-        ),
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:a:microsoft:.net_framework_sharepoint_visual_studio:*:*:*:*:*:*:*:*",
+        cvss_x10: 78, severity: "High", cwe: "CWE-502",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft .NET Framework, Microsoft SharePoint, and Visual Studio ",
@@ -8884,7 +8761,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "SaltStack",
         product: "Salt",
         cpe23: "cpe:2.3:a:saltstack:salt:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-287",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "SaltStack Salt contains an authentication bypass vulnerability in ",
@@ -8900,7 +8777,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "SaltStack",
         product: "Salt",
         cpe23: "cpe:2.3:a:saltstack:salt:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-22",
+        cvss_x10: 65, severity: "Medium", cwe: "CWE-22",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "SaltStack Salt contains a path traversal vulnerability in the salt",
@@ -8932,12 +8809,9 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Treck TCP/IP stack",
         product: "IPv6",
         cpe23: "cpe:2.3:a:treck_tcp_ip_stack:ipv6:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-125",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
-        summary: concat!(
-            "The Treck TCP/IP stack contains an IPv6 out-of-bounds read vulnera",
-            "bility."
-        ),
+        summary: "The Treck TCP/IP stack contains an IPv6 out-of-bounds read vulnerability.",
         remediation: "Apply updates per vendor instructions.",
     },
     KevCveRecord {
@@ -8974,7 +8848,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Roundcube",
         product: "Roundcube Webmail",
         cpe23: "cpe:2.3:a:roundcube:roundcube_webmail:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-78",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-78",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Roundcube Webmail contains an remote code execution vulnerability ",
@@ -8987,7 +8861,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-12812",
         vendor: "Fortinet",
         product: "FortiOS",
-        cpe23: "cpe:2.3:a:fortinet:fortios:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:fortinet:fortios:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-287",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -9002,7 +8876,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-1350",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -9018,12 +8892,9 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Drupal",
         product: "Drupal core",
         cpe23: "cpe:2.3:a:drupal:drupal_core:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 75, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
-        summary: concat!(
-            "Improper sanitization in the extension file names is present in Dr",
-            "upal core."
-        ),
+        summary: "Improper sanitization in the extension file names is present in Drupal core.",
         remediation: "Apply updates per vendor instructions.",
     },
     KevCveRecord {
@@ -9045,7 +8916,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Airflow's Experimental API",
         cpe23: "cpe:2.3:a:apache:airflow_s_experimental_api:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-306",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-306",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "The previous default setting for Airflow's Experimental API was to",
@@ -9058,7 +8929,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Roundcube",
         product: "Webmail",
         cpe23: "cpe:2.3:a:roundcube:webmail:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 61, severity: "Medium", cwe: "CWE-79",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Roundcube Webmail contains a cross-site scripting (XSS) vulnerabil",
@@ -9076,11 +8947,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         product: "openssh",
         cpe23: "cpe:2.3:a:openbsd:openssh:*:*:*:*:*:*:*:*",
         cvss_x10: 64, severity: "Medium", cwe: "CWE-203",
-        is_kev: false, ransomware: "Unknown", epss_permille: 250,
-        summary: concat!(
-            "Legacy OpenSSH (< 8.5) Cryptographic & Privilege Escalation Adviso",
-            "ry"
-        ),
+        is_kev: false, ransomware: "Unknown", epss_permille: 150,
+        summary: "Legacy OpenSSH (< 8.5) Cryptographic & Privilege Escalation Advisory",
         remediation: "OpenSSH xizmatini zamonaviy LTS versiyasiga yangilang.",
     },
     KevCveRecord {
@@ -9089,7 +8957,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         product: "pyyaml",
         cpe23: "cpe:2.3:a:pypi:pyyaml:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
-        is_kev: false, ransomware: "Unknown", epss_permille: 200,
+        is_kev: false, ransomware: "Unknown", epss_permille: 150,
         summary: "PyPI pyyaml vulnerability advisory",
         remediation: "Upgrade pyyaml to >= 5.4.0",
     },
@@ -9097,7 +8965,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-1464",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -9112,7 +8980,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Oracle",
         product: "WebLogic Server",
         cpe23: "cpe:2.3:a:oracle:weblogic_server:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-502",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Oracle WebLogic Server, a product within the Fusion Middleware sui",
@@ -9130,7 +8998,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Microsoft",
         product: "Netlogon",
         cpe23: "cpe:2.3:a:microsoft:netlogon:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
+        cvss_x10: 100, severity: "Critical", cwe: "CWE-287",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
             "Microsoft's Netlogon Remote Protocol (MS-NRPC) contains a privileg",
@@ -9173,10 +9041,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-14871",
         vendor: "Oracle",
         product: "Solaris and Zettabyte File System (ZFS)",
-        cpe23: concat!(
-            "cpe:2.3:a:oracle:solaris_and_zettabyte_file_system_zfs:*:*:*:*:*:*",
-            ":*:*"
-        ),
+        cpe23: "cpe:2.3:a:oracle:solaris_and_zettabyte_file_system_zfs:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -9219,7 +9084,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Sophos",
         product: "XG Firewall",
         cpe23: "cpe:2.3:a:sophos:xg_firewall:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Sophos XG Firewall contains a buffer overflow vulnerability that a",
@@ -9269,7 +9134,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Google",
         product: "Chrome FreeType",
         cpe23: "cpe:2.3:a:google:chrome_freetype:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 65, severity: "Medium", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Google Chrome uses FreeType, an open-source software library to re",
@@ -9285,7 +9150,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Google",
         product: "Chromium V8",
         cpe23: "cpe:2.3:a:google:chromium_v8:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-843",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Google Chromium V8 Engine contains a type confusion vulnerability ",
@@ -9301,7 +9166,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Google",
         product: "Chrome for Android UI",
         cpe23: "cpe:2.3:a:google:chrome_for_android_ui:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Google Chrome for Android UI contains a heap buffer overflow vulne",
@@ -9316,7 +9181,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Google",
         product: "Chromium V8",
         cpe23: "cpe:2.3:a:google:chromium_v8:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 81, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Google Chromium V8 Engine contains an inappropriate implementation",
@@ -9332,7 +9197,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Google",
         product: "Chrome",
         cpe23: "cpe:2.3:a:google:chrome:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 81, severity: "High", cwe: "CWE-416",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Google Chrome contains a use-after-free vulnerability that allows ",
@@ -9345,7 +9210,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-1631",
         vendor: "Juniper",
         product: "Junos OS",
-        cpe23: "cpe:2.3:a:juniper:junos_os:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:juniper:junos_os:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-22",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -9362,7 +9227,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "SaltStack",
         product: "Salt",
         cpe23: "cpe:2.3:a:saltstack:salt:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-78",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-78",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "SaltStack Salt allows an unauthenticated user with network access ",
@@ -9376,8 +9241,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-17087",
         vendor: "Microsoft",
         product: "Windows",
-        cpe23: "cpe:2.3:a:microsoft:windows:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cpe23: "cpe:2.3:o:microsoft:windows:*:*:*:*:*:*:*:*",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Microsoft Windows kernel contains an unspecified vulnerability tha",
@@ -9431,7 +9296,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Flink",
         cpe23: "cpe:2.3:a:apache:flink:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 75, severity: "High", cwe: "CWE-22",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Apache Flink contains an improper access control vulnerability tha",
@@ -9448,7 +9313,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Struts",
         cpe23: "cpe:2.3:a:apache:struts:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Forced Object-Graph Navigation Language (OGNL) evaluation in Apach",
@@ -9462,7 +9327,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apache",
         product: "Tomcat",
         cpe23: "cpe:2.3:a:apache:tomcat:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-284",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Apache Tomcat treats Apache JServ Protocol (AJP) connections as ha",
@@ -9490,8 +9355,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "maven",
         product: "org.apache.shiro:shiro-core",
         cpe23: "cpe:2.3:a:maven:org.apache.shiro_shiro-core:*:*:*:*:*:*:*:*",
-        cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
-        is_kev: false, ransomware: "Unknown", epss_permille: 200,
+        cvss_x10: 98, severity: "Critical", cwe: "CWE-287",
+        is_kev: false, ransomware: "Unknown", epss_permille: 150,
         summary: "Maven org.apache.shiro:shiro-core vulnerability advisory",
         remediation: "Upgrade org.apache.shiro:shiro-core to >= 1.6.0",
     },
@@ -9499,7 +9364,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-2021",
         vendor: "Palo Alto Networks",
         product: "PAN-OS",
-        cpe23: "cpe:2.3:a:palo_alto_networks:pan-os:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:paloaltonetworks:pan-os:*:*:*:*:*:*:*:*",
         cvss_x10: 98, severity: "Critical", cwe: "CWE-1104",
         is_kev: true, ransomware: "Known", epss_permille: 850,
         summary: concat!(
@@ -9536,7 +9401,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
             "cpe:2.3:a:trend_micro:apex_one_officescan_and_worry-free_business_",
             "security:*:*:*:*:*:*:*:*"
         ),
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-269",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Trend Micro Apex One, OfficeScan, and Worry-Free Business Security",
@@ -9633,10 +9498,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cpe23: "cpe:2.3:a:sophos:sg_utm:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-78",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
-        summary: concat!(
-            "A remote code execution vulnerability exists in the WebAdmin of So",
-            "phos SG UTM."
-        ),
+        summary: "A remote code execution vulnerability exists in the WebAdmin of Sophos SG UTM.",
         remediation: "Apply updates per vendor instructions.",
     },
     KevCveRecord {
@@ -9691,8 +9553,8 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "go",
         product: "github.com/golang-jwt/jwt",
         cpe23: "cpe:2.3:a:go:github.com_golang-jwt_jwt:*:*:*:*:*:*:*:*",
-        cvss_x10: 75, severity: "High", cwe: "CWE-1104",
-        is_kev: false, ransomware: "Unknown", epss_permille: 200,
+        cvss_x10: 75, severity: "High", cwe: "CWE-287",
+        is_kev: false, ransomware: "Unknown", epss_permille: 150,
         summary: "Go github.com/golang-jwt/jwt vulnerability advisory",
         remediation: "Upgrade github.com/golang-jwt/jwt to >= 3.2.2",
     },
@@ -9728,7 +9590,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Apple",
         product: "Multiple Products",
         cpe23: "cpe:2.3:a:apple:multiple_products:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-843",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Apple iOS, iPadOS, macOS, and watchOS contain a type confusion vul",
@@ -9773,7 +9635,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "PEAR",
         product: "Archive_Tar",
         cpe23: "cpe:2.3:a:pear:archive_tar:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 78, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "PEAR Archive_Tar allows an unserialization attack because phar: is",
@@ -9789,7 +9651,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "D-Link",
         product: "DIR-825 R1 Devices",
         cpe23: "cpe:2.3:a:d-link:dir-825_r1_devices:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-787",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "D-Link DIR-825 R1 devices contain a buffer overflow vulnerability ",
@@ -9819,7 +9681,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Zyxel",
         product: "Multiple Products",
         cpe23: "cpe:2.3:a:zyxel:multiple_products:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-798",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Zyxel firewalls (ATP, USG, VM) and AP Controllers (NXC2500 and NXC",
@@ -9832,7 +9694,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-3118",
         vendor: "Cisco",
         product: "IOS XR",
-        cpe23: "cpe:2.3:a:cisco:ios_xr:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:cisco:ios_xr:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -9864,7 +9726,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Cisco",
         product: "Cisco IP Phones",
         cpe23: "cpe:2.3:a:cisco:cisco_ip_phones:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-400",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Cisco IP Phones contain an improper input validation vulnerability",
@@ -9877,10 +9739,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
     KevCveRecord {
         cve_id: "CVE-2020-3259",
         vendor: "Cisco",
-        product: concat!(
-            "Adaptive Security Appliance (ASA) and Firepower Threat Defense (FT",
-            "D)"
-        ),
+        product: "Adaptive Security Appliance (ASA) and Firepower Threat Defense (FTD)",
         cpe23: concat!(
             "cpe:2.3:a:cisco:adaptive_security_appliance_asa_and_firepower_thre",
             "at_defense_ftd:*:*:*:*:*:*:*:*"
@@ -9918,15 +9777,12 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
     KevCveRecord {
         cve_id: "CVE-2020-3452",
         vendor: "Cisco",
-        product: concat!(
-            "Adaptive Security Appliance (ASA) and Firepower Threat Defense (FT",
-            "D)"
-        ),
+        product: "Adaptive Security Appliance (ASA) and Firepower Threat Defense (FTD)",
         cpe23: concat!(
             "cpe:2.3:a:cisco:adaptive_security_appliance_asa_and_firepower_thre",
             "at_defense_ftd:*:*:*:*:*:*:*:*"
         ),
-        cvss_x10: 88, severity: "High", cwe: "CWE-1104",
+        cvss_x10: 88, severity: "High", cwe: "CWE-22",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Cisco Adaptive Security Appliance (ASA) and Firepower Threat Defen",
@@ -9941,7 +9797,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-3566",
         vendor: "Cisco",
         product: "IOS XR",
-        cpe23: "cpe:2.3:a:cisco:ios_xr:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:cisco:ios_xr:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -9957,7 +9813,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         cve_id: "CVE-2020-3569",
         vendor: "Cisco",
         product: "IOS XR",
-        cpe23: "cpe:2.3:a:cisco:ios_xr:*:*:*:*:*:*:*:*",
+        cpe23: "cpe:2.3:o:cisco:ios_xr:*:*:*:*:*:*:*:*",
         cvss_x10: 88, severity: "High", cwe: "CWE-1104",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
@@ -9974,7 +9830,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "Roundcube",
         product: "Roundcube Webmail",
         cpe23: "cpe:2.3:a:roundcube:roundcube_webmail:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-79",
+        cvss_x10: 61, severity: "Medium", cwe: "CWE-79",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "Roundcube Webmail contains a cross-site scripting (XSS) vulnerabil",
@@ -9987,10 +9843,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
     KevCveRecord {
         cve_id: "CVE-2020-3580",
         vendor: "Cisco",
-        product: concat!(
-            "Adaptive Security Appliance (ASA) and Firepower Threat Defense (FT",
-            "D)"
-        ),
+        product: "Adaptive Security Appliance (ASA) and Firepower Threat Defense (FTD)",
         cpe23: concat!(
             "cpe:2.3:a:cisco:adaptive_security_appliance_asa_and_firepower_thre",
             "at_defense_ftd:*:*:*:*:*:*:*:*"
@@ -10011,7 +9864,7 @@ pub static KEV_CVE_PART1: &[KevCveRecord] = &[
         vendor: "PEAR",
         product: "Archive_Tar",
         cpe23: "cpe:2.3:a:pear:archive_tar:*:*:*:*:*:*:*:*",
-        cvss_x10: 88, severity: "High", cwe: "CWE-22",
+        cvss_x10: 75, severity: "High", cwe: "CWE-22",
         is_kev: true, ransomware: "Unknown", epss_permille: 650,
         summary: concat!(
             "PEAR Archive_Tar Tar.php allows write operations with directory tr",

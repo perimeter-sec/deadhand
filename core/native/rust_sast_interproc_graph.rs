@@ -185,6 +185,7 @@ struct FnSummary {
     fn_name: String,
     decl_line: usize,
     param_names: Vec<String>,
+    param_field_bindings: Vec<Option<(usize, String)>>,
     self_field_reads: Vec<String>,
     is_route_entrypoint: bool,
     tainted_params: u32,
@@ -493,6 +494,123 @@ fn extract_quoted_literal(s: &str) -> Option<&str> {
     None
 }
 
+fn coalesce_header_lines(clean_src: &str, lang: InterprocLang) -> Vec<String> {
+    let raw_lines: Vec<&str> = clean_src.lines().collect();
+    let mut out: Vec<String> = Vec::with_capacity(raw_lines.len());
+    let mut i = 0usize;
+    while i < raw_lines.len() {
+        let ln = raw_lines[i].trim();
+        if ln.is_empty() {
+            i += 1;
+            continue;
+        }
+        match lang {
+            InterprocLang::Python if ln.starts_with("from ") || ln.starts_with("import ") => {
+                let mut acc = ln.to_string();
+                let mut look = i + 1;
+                while (count_paren_delta(&acc) > 0 || acc.ends_with('\\'))
+                    && look < raw_lines.len()
+                    && look <= i + 32
+                {
+                    if acc.ends_with('\\') {
+                        acc.pop();
+                    }
+                    let nxt = raw_lines[look].trim();
+                    if !nxt.is_empty() {
+                        acc.push(' ');
+                        acc.push_str(nxt);
+                    }
+                    look += 1;
+                }
+                out.push(acc);
+                i = look;
+            }
+            InterprocLang::JsTs => {
+                let is_imp = (ln.starts_with("import ") || ln.starts_with("import{"))
+                    && !ln.starts_with("import(");
+                let is_reexp = ln.starts_with("export {")
+                    || ln.starts_with("export{")
+                    || ln.starts_with("export *")
+                    || ln.starts_with("export type {");
+                let is_c_req = (ln.starts_with("const ") || ln.starts_with("let ") || ln.starts_with("var "))
+                    && ln.contains('{')
+                    && !ln.contains(';')
+                    && !ln.contains("=>");
+                if is_imp || is_reexp {
+                    let mut acc = ln.to_string();
+                    let mut look = i + 1;
+                    while look < raw_lines.len() && look <= i + 32 {
+                        let open_d = count_stmt_open_delta(&acc, true);
+                        let done = if acc.contains('{') || is_reexp {
+                            open_d <= 0
+                                && acc.contains(" from ")
+                                && extract_quoted_literal(
+                                    acc.rsplit_once(" from ").map(|(_, r)| r).unwrap_or(""),
+                                )
+                                .is_some()
+                        } else {
+                            open_d <= 0
+                                && (acc.ends_with(';')
+                                    || extract_quoted_literal(&acc).is_some())
+                                && !acc.ends_with(',')
+                                && !acc.ends_with("from")
+                        };
+                        if done {
+                            break;
+                        }
+                        let nxt = raw_lines[look].trim();
+                        if !nxt.is_empty() {
+                            acc.push(' ');
+                            acc.push_str(nxt);
+                        }
+                        look += 1;
+                    }
+                    out.push(acc);
+                    i = look;
+                } else if is_c_req {
+                    let mut acc = ln.to_string();
+                    let mut look = i + 1;
+                    while (count_stmt_open_delta(&acc, true) > 0 || acc.trim_end().ends_with('='))
+                        && look < raw_lines.len()
+                        && look <= i + 32
+                    {
+                        let nxt = raw_lines[look].trim();
+                        if !nxt.is_empty() {
+                            acc.push(' ');
+                            acc.push_str(nxt);
+                        }
+                        look += 1;
+                    }
+                    out.push(acc);
+                    i = look;
+                } else {
+                    out.push(ln.to_string());
+                    i += 1;
+                }
+            }
+            InterprocLang::Php if ln.starts_with("use ") && !ln.contains(';') => {
+                let mut acc = ln.to_string();
+                let mut look = i + 1;
+                while !acc.contains(';') && look < raw_lines.len() && look <= i + 32 {
+                    let nxt = raw_lines[look].trim();
+                    if !nxt.is_empty() {
+                        acc.push(' ');
+                        acc.push_str(nxt);
+                    }
+                    look += 1;
+                }
+                out.push(acc);
+                i = look;
+            }
+            _ => {
+                out.push(ln.to_string());
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
 fn parse_imports_and_headers(
     clean_src: &str,
     rel_path: &str,
@@ -517,7 +635,8 @@ fn parse_imports_and_headers(
     let mut imports_cp = false;
     let mut in_go_import_block = false;
 
-    for raw_ln in clean_src.lines() {
+    let logical_headers = coalesce_header_lines(clean_src, lang);
+    for raw_ln in &logical_headers {
         let ln = raw_ln.trim();
         if ln.is_empty() {
             continue;
@@ -728,7 +847,23 @@ fn parse_imports_and_headers(
                         .replace('\\', ".");
                 } else if let Some(rest) = ln.strip_prefix("use ") {
                     let u = rest.trim_end_matches(';').trim();
-                    if let Some((orig, alias)) = u.split_once(" as ") {
+                    if let (Some(bo), Some(bc)) = (u.find('{'), u.rfind('}')) {
+                        let ns_pfx = sub_to(u, bo).trim();
+                        for item in sub_str(u, bo + 1, bc).split(',') {
+                            let it = item.trim();
+                            if it.is_empty() {
+                                continue;
+                            }
+                            if let Some((orig, alias)) = it.split_once(" as ") {
+                                let full_u = format!("{ns_pfx}{}", orig.trim());
+                                add_sym_import(&mut sym_imports, alias, &full_u, None);
+                            } else {
+                                let full_u = format!("{ns_pfx}{it}");
+                                let short = it.rsplit('\\').next().unwrap_or(it);
+                                add_sym_import(&mut sym_imports, short, &full_u, None);
+                            }
+                        }
+                    } else if let Some((orig, alias)) = u.split_once(" as ") {
                         add_sym_import(&mut sym_imports, alias, orig, None);
                     } else if let Some(short) = u.rsplit('\\').next() {
                         add_sym_import(&mut sym_imports, short, u, None);
@@ -912,20 +1047,92 @@ fn is_route_decorator_or_attr(attr_blob: &str) -> bool {
     false
 }
 
+fn strip_top_level_default_eq(s: &str) -> &str {
+    let b = s.as_bytes();
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'\'' | b'"' | b'`' => {
+                let q = b[i];
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == q {
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'(' | b'[' | b'{' | b'<' => depth += 1,
+            b')' | b']' | b'}' | b'>' => {
+                if depth > 0 {
+                    depth -= 1;
+                }
+            }
+            b'=' if depth == 0 => {
+                let next = if i + 1 < b.len() { b[i + 1] } else { 0 };
+                if next != b'>' && next != b'=' {
+                    return sub_to(s, i).trim();
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    s.trim()
+}
+
+fn parse_jsts_destruct_param_pairs(pattern: &str) -> Vec<(String, String)> {
+    let t = pattern.trim();
+    let Some(bo) = t.find('{') else {
+        return Vec::new();
+    };
+    let bc = t.rfind('}').unwrap_or(t.len());
+    if bc <= bo {
+        return Vec::new();
+    }
+    let mut pairs = Vec::new();
+    for item in split_top_level_commas(sub_str(t, bo + 1, bc)) {
+        let no_def = strip_top_level_default_eq(item);
+        let clean_it = no_def.trim().trim_start_matches("...");
+        if clean_it.is_empty() {
+            continue;
+        }
+        let (prop_k, local_v) = if let Some((k, v)) = split_top_level_colon(clean_it) {
+            (k.trim(), v.trim())
+        } else {
+            (clean_it, clean_it)
+        };
+        if !prop_k.is_empty()
+            && !local_v.is_empty()
+            && prop_k.bytes().all(|c| is_ident_b(c, false))
+            && local_v.bytes().all(|c| is_ident_b(c, false))
+        {
+            pairs.push((prop_k.to_string(), local_v.to_string()));
+        }
+    }
+    pairs
+}
+
 fn parse_fn_params(
     raw_params: &str,
     lang: InterprocLang,
     has_route_attr: bool,
     field_types: &mut HashMap<String, String>,
     is_ctor: bool,
-) -> (Vec<String>, bool, u32) {
+) -> (Vec<String>, Vec<Option<(usize, String)>>, bool, u32) {
     let mut names: Vec<String> = Vec::new();
+    let mut bindings: Vec<Option<(usize, String)>> = Vec::new();
     let mut is_entry = has_route_attr;
     let mut tainted_mask = 0u32;
     let parts = split_top_level_commas(raw_params);
 
     if lang == InterprocLang::Go {
-        for p in parts {
+        for (arg_pos, p) in parts.into_iter().enumerate() {
             let p_trim = p.trim();
             if p_trim.is_empty() {
                 continue;
@@ -941,11 +1148,13 @@ fn parse_fn_params(
             let nm = p_trim.split_whitespace().next().unwrap_or("").trim();
             if !nm.is_empty() && nm != "_" {
                 names.push(nm.to_string());
+                bindings.push(Some((arg_pos, String::new())));
             }
         }
-        return (names, is_entry, tainted_mask);
+        return (names, bindings, is_entry, tainted_mask);
     }
 
+    let mut eff_arg_pos = 0usize;
     for p in parts {
         let mut s = p.trim();
         if s.is_empty() {
@@ -975,12 +1184,14 @@ fn parse_fn_params(
         }
         match lang {
             InterprocLang::Python => {
-                let no_def = s.split('=').next().unwrap_or(s).trim();
-                let (nm_raw, ty_raw) = no_def.split_once(':').unwrap_or((no_def, ""));
+                let no_def = strip_top_level_default_eq(s);
+                let (nm_raw, ty_raw) = split_top_level_colon(no_def).unwrap_or((no_def, ""));
                 let nm = nm_raw.trim().trim_start_matches('*').trim();
                 if matches!(nm, "" | "self" | "cls") {
                     continue;
                 }
+                let cur_pos = eff_arg_pos;
+                eff_arg_pos += 1;
                 let p_idx = names.len();
                 if nm == "request" || nm == "req" {
                     is_entry = true;
@@ -994,12 +1205,15 @@ fn parse_fn_params(
                     tainted_mask |= 1u32 << p_idx;
                 }
                 names.push(nm.to_string());
+                bindings.push(Some((cur_pos, String::new())));
             }
             InterprocLang::JsTs => {
-                let no_def = s.split('=').next().unwrap_or(s).trim();
+                let cur_pos = eff_arg_pos;
+                eff_arg_pos += 1;
+                let no_def = strip_top_level_default_eq(s);
                 let mut lhs = no_def;
                 let mut ty_part = "";
-                if let Some((l, r)) = no_def.split_once(':') {
+                if let Some((l, r)) = split_top_level_colon(no_def) {
                     lhs = l.trim();
                     ty_part = r.trim();
                 }
@@ -1019,7 +1233,31 @@ fn parse_fn_params(
                     }
                 }
                 let nm = clean_lhs.trim_end_matches('?').trim();
-                if nm.is_empty() || nm.starts_with('{') || nm.starts_with('[') {
+                if nm.starts_with('{') {
+                    let is_req_ty = has_route_attr
+                        || ty_part.contains("Request")
+                        || ty_part.contains("Context");
+                    if is_req_ty {
+                        is_entry = true;
+                    }
+                    for (prop_k, local_v) in parse_jsts_destruct_param_pairs(nm) {
+                        let p_idx = names.len();
+                        if p_idx < 30
+                            && (param_annotated_taint
+                                || (is_req_ty
+                                    && matches!(
+                                        prop_k.as_str(),
+                                        "query" | "body" | "params" | "headers" | "cookies"
+                                    )))
+                        {
+                            tainted_mask |= 1u32 << p_idx;
+                        }
+                        names.push(local_v);
+                        bindings.push(Some((cur_pos, prop_k)));
+                    }
+                    continue;
+                }
+                if nm.is_empty() || nm.starts_with('[') {
                     continue;
                 }
                 if (is_ctor || lhs.contains("private ") || lhs.contains("readonly "))
@@ -1039,8 +1277,11 @@ fn parse_fn_params(
                     tainted_mask |= 1u32 << p_idx;
                 }
                 names.push(nm.to_string());
+                bindings.push(Some((cur_pos, String::new())));
             }
             InterprocLang::Java | InterprocLang::Php | InterprocLang::CSharp => {
+                let cur_pos = eff_arg_pos;
+                eff_arg_pos += 1;
                 while s.starts_with('@') || s.starts_with('[') {
                     let close_ch = if s.starts_with('[') { ']' } else { ')' };
                     if s.starts_with('@') && !s.split_whitespace().next().unwrap_or("").contains('(') {
@@ -1056,7 +1297,7 @@ fn parse_fn_params(
                         break;
                     }
                 }
-                let no_def = s.split('=').next().unwrap_or(s).trim();
+                let no_def = strip_top_level_default_eq(s);
                 let toks: Vec<&str> = no_def
                     .split_whitespace()
                     .filter(|t| !matches!(*t, "final" | "private" | "public" | "protected" | "readonly"))
@@ -1106,16 +1347,24 @@ fn parse_fn_params(
                 }
                 if !nm.is_empty() {
                     names.push(nm);
+                    bindings.push(Some((cur_pos, String::new())));
                 }
             }
             _ => {}
         }
     }
-    (names, is_entry, tainted_mask)
+    (names, bindings, is_entry, tainted_mask)
 }
 
-fn find_body_brace_span(lines: &[&str], open_line_idx: usize) -> (usize, usize, usize, usize) {
+fn find_body_brace_span_ex(
+    lines: &[&str],
+    open_line_idx: usize,
+    wait_for_arrow: bool,
+) -> (usize, usize, usize, usize) {
     let mut depth = 0i32;
+    let mut paren_depth = 0i32;
+    let mut angle_depth = 0i32;
+    let mut seen_arrow = !wait_for_arrow;
     let mut started = false;
     let mut open_pos = (open_line_idx, 0usize);
     for (idx, ln) in lines.iter().enumerate().skip(open_line_idx) {
@@ -1137,17 +1386,44 @@ fn find_body_brace_span(lines: &[&str], open_line_idx: usize) -> (usize, usize, 
                         i += 1;
                     }
                 }
+                b'(' if !started => paren_depth += 1,
+                b')' if !started => {
+                    if paren_depth > 0 {
+                        paren_depth -= 1;
+                    }
+                }
+                b'=' if !started && i + 1 < b.len() && b[i + 1] == b'>' => {
+                    if paren_depth <= 1 {
+                        seen_arrow = true;
+                    }
+                    i += 1;
+                }
+                b'<' if !started && paren_depth == 0 => angle_depth += 1,
+                b'>' if !started && paren_depth == 0 && angle_depth > 0 => angle_depth -= 1,
                 b'{' => {
                     if !started {
+                        if wait_for_arrow {
+                            if !seen_arrow {
+                                i += 1;
+                                continue;
+                            }
+                        } else if paren_depth > 0 || angle_depth > 0 {
+                            i += 1;
+                            continue;
+                        }
                         open_pos = (idx, i);
                         started = true;
+                        depth = 1;
+                    } else {
+                        depth += 1;
                     }
-                    depth += 1;
                 }
                 b'}' => {
-                    depth -= 1;
-                    if started && depth <= 0 {
-                        return (open_pos.0, open_pos.1, idx, i);
+                    if started {
+                        depth -= 1;
+                        if depth <= 0 {
+                            return (open_pos.0, open_pos.1, idx, i);
+                        }
                     }
                 }
                 _ => {}
@@ -1161,17 +1437,18 @@ fn find_body_brace_span(lines: &[&str], open_line_idx: usize) -> (usize, usize, 
 }
 
 fn find_matching_close_brace_line(lines: &[&str], open_line_idx: usize) -> usize {
-    find_body_brace_span(lines, open_line_idx).2
+    find_body_brace_span_ex(lines, open_line_idx, false).2
 }
 
 fn build_c_body_ir_stmts(
     lines: &[&str],
     brace_line: usize,
+    wait_for_arrow: bool,
     lang: InterprocLang,
     local_var_types: &mut HashMap<String, String>,
     file_field_types: &mut HashMap<String, String>,
 ) -> (usize, Vec<IrStmt>) {
-    let (o_ln, o_col, c_ln, c_col) = find_body_brace_span(lines, brace_line);
+    let (o_ln, o_col, c_ln, c_col) = find_body_brace_span_ex(lines, brace_line, wait_for_arrow);
     let mut sliced: Vec<&str> = vec![""; lines.len()];
     if o_ln == c_ln && o_ln < lines.len() {
         sliced[o_ln] = sub_str(lines[o_ln], o_col + 1, c_col);
@@ -1216,15 +1493,29 @@ fn build_ir_stmts_from_lines(
             continue;
         }
         let start_lineno = idx + 1;
+        let include_braces = lang == InterprocLang::Python
+            || (lang == InterprocLang::JsTs
+                && (raw.starts_with("return {")
+                    || raw.starts_with("return ({")
+                    || split_assignment(raw, lang)
+                        .map(|(_, r)| r.starts_with('{'))
+                        .unwrap_or(false)));
         let mut acc = raw.to_string();
-        let mut paren_diff = count_paren_delta(raw);
+        let mut open_diff = count_stmt_open_delta(raw, include_braces);
         let mut look = idx + 1;
-        while paren_diff > 0 && look <= end_idx && look < lines.len() && look <= idx + 6 {
+        while (open_diff > 0 || (lang == InterprocLang::Python && acc.ends_with('\\')))
+            && look <= end_idx
+            && look < lines.len()
+            && look <= idx + 32
+        {
+            if lang == InterprocLang::Python && acc.ends_with('\\') {
+                acc.pop();
+            }
             let nxt = lines[look].trim();
             if !nxt.is_empty() {
                 acc.push(' ');
                 acc.push_str(nxt);
-                paren_diff += count_paren_delta(nxt);
+                open_diff += count_stmt_open_delta(nxt, include_braces);
             }
             look += 1;
         }
@@ -1294,6 +1585,37 @@ fn count_paren_delta(s: &str) -> i32 {
             }
             b'(' => d += 1,
             b')' => d -= 1,
+            _ => {}
+        }
+        i += 1;
+    }
+    d
+}
+
+fn count_stmt_open_delta(s: &str, include_braces: bool) -> i32 {
+    let b = s.as_bytes();
+    let mut d = 0i32;
+    let mut i = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'\'' | b'"' | b'`' => {
+                let q = b[i];
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == q {
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'(' | b'[' => d += 1,
+            b')' | b']' => d -= 1,
+            b'{' if include_braces => d += 1,
+            b'}' if include_braces => d -= 1,
             _ => {}
         }
         i += 1;
@@ -1720,6 +2042,7 @@ fn collect_self_field_reads_in_stmts(stmts: &[IrStmt], recv_var: Option<&str>) -
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_empty_fn_summary(
     fn_id: usize,
     file_idx: usize,
@@ -1728,6 +2051,7 @@ fn make_empty_fn_summary(
     fn_name: String,
     decl_line: usize,
     param_names: Vec<String>,
+    param_field_bindings: Vec<Option<(usize, String)>>,
     is_route_entrypoint: bool,
     tainted_params: u32,
     local_var_types: HashMap<String, String>,
@@ -1741,6 +2065,7 @@ fn make_empty_fn_summary(
         fn_name,
         decl_line,
         param_names,
+        param_field_bindings,
         self_field_reads: self_reads,
         is_route_entrypoint,
         tainted_params,
@@ -1815,7 +2140,10 @@ fn extract_functions_for_file(
                 let decl_line = i + 1;
                 let mut sig = dr.to_string();
                 let mut sig_end = i;
-                while !sig.contains(')') && sig_end + 1 < lines.len() && sig_end < i + 6 {
+                while (!sig.contains('(') || count_paren_delta(&sig) > 0)
+                    && sig_end + 1 < lines.len()
+                    && sig_end < i + 32
+                {
                     sig_end += 1;
                     sig.push(' ');
                     sig.push_str(lines[sig_end].trim());
@@ -1827,8 +2155,13 @@ fn extract_functions_for_file(
                     .trim()
                     .to_string();
                 let p_open = sig.find('(').map(|p| p + 1).unwrap_or(0);
-                let p_close = sig.rfind(')').unwrap_or(sig.len());
-                let raw_params = sub_str(&sig, p_open, p_close);
+                let after_p = sub_from(&sig, p_open);
+                let raw_params = if let Some(pc_rel) = find_matching_paren(after_p) {
+                    sub_to(after_p, pc_rel)
+                } else {
+                    let p_close = sig.rfind(')').unwrap_or(sig.len());
+                    sub_str(&sig, p_open, p_close)
+                };
                 let has_route = is_route_decorator_or_attr(&pending_decor);
                 pending_decor.clear();
 
@@ -1846,7 +2179,7 @@ fn extract_functions_for_file(
                     if b_paren <= 0 && ki <= indent {
                         break;
                     }
-                    b_paren += count_paren_delta(kt);
+                    b_paren += count_stmt_open_delta(kt, true);
                     body_end = k;
                     k += 1;
                 }
@@ -1854,7 +2187,7 @@ fn extract_functions_for_file(
                     *item = true;
                 }
                 let is_ctor = fn_name == "__init__";
-                let (param_names, is_entry, tainted_params) = parse_fn_params(
+                let (param_names, param_bindings, is_entry, tainted_params) = parse_fn_params(
                     raw_params,
                     lang,
                     has_route,
@@ -1880,6 +2213,7 @@ fn extract_functions_for_file(
                     fn_name,
                     decl_line,
                     param_names,
+                    param_bindings,
                     is_entry,
                     tainted_params,
                     local_types,
@@ -1953,7 +2287,7 @@ fn extract_functions_for_file(
                         .as_ref()
                         .map(|(c, _)| c == &parsed_hdr.fn_name)
                         .unwrap_or(false);
-                let (param_names, is_entry, tainted_params) = parse_fn_params(
+                let (param_names, param_bindings, is_entry, tainted_params) = parse_fn_params(
                     &parsed_hdr.raw_params,
                     lang,
                     has_route,
@@ -1961,16 +2295,37 @@ fn extract_functions_for_file(
                     is_ctor,
                 );
                 let mut local_types = HashMap::new();
-                let stmts = if let Some(single_expr) = parsed_hdr.expr_body {
-                    covered[i] = true;
-                    vec![IrStmt::Return {
-                        line: i + 1,
-                        expr: single_expr,
-                    }]
+                if let Some(single_expr) = parsed_hdr.expr_body {
+                    let end_cov = parsed_hdr.brace_line.max(i);
+                    for item in covered.iter_mut().take(end_cov + 1).skip(i) {
+                        *item = true;
+                    }
+                    i = end_cov + 1;
+                    let fn_id = *next_fn_id;
+                    *next_fn_id += 1;
+                    summaries.push(make_empty_fn_summary(
+                        fn_id,
+                        file_idx,
+                        parsed_hdr.recv_class.or_else(|| cur_class.as_ref().map(|(c, _)| c.clone())),
+                        parsed_hdr.recv_var.as_deref(),
+                        parsed_hdr.fn_name,
+                        parsed_hdr.decl_line,
+                        param_names,
+                        param_bindings,
+                        is_entry,
+                        tainted_params,
+                        local_types,
+                        vec![IrStmt::Return {
+                            line: parsed_hdr.decl_line,
+                            expr: single_expr,
+                        }],
+                    ));
+                    continue;
                 } else {
                     let (body_end, s) = build_c_body_ir_stmts(
                         &lines,
-                        parsed_hdr.brace_line,
+                        i,
+                        parsed_hdr.is_arrow,
                         lang,
                         &mut local_types,
                         file_field_types,
@@ -1989,30 +2344,14 @@ fn extract_functions_for_file(
                         parsed_hdr.fn_name,
                         parsed_hdr.decl_line,
                         param_names,
+                        param_bindings,
                         is_entry,
                         tainted_params,
                         local_types,
                         s,
                     ));
                     continue;
-                };
-                let fn_id = *next_fn_id;
-                *next_fn_id += 1;
-                summaries.push(make_empty_fn_summary(
-                    fn_id,
-                    file_idx,
-                    parsed_hdr.recv_class.or_else(|| cur_class.as_ref().map(|(c, _)| c.clone())),
-                    parsed_hdr.recv_var.as_deref(),
-                    parsed_hdr.fn_name,
-                    parsed_hdr.decl_line,
-                    param_names,
-                    is_entry,
-                    tainted_params,
-                    local_types,
-                    stmts,
-                ));
-                i += 1;
-                continue;
+                }
             }
             if !trimmed.starts_with('@') && !trimmed.starts_with('[') {
                 pending_attrs.clear();
@@ -2023,16 +2362,43 @@ fn extract_functions_for_file(
 
     let mut top_lines: Vec<&str> = Vec::with_capacity(lines.len());
     let mut any_top = false;
+    let mut skip_import_until = 0usize;
     for (idx, &ln) in lines.iter().enumerate() {
         let t = ln.trim();
-        let is_import_or_pkg = t.starts_with("import ")
+        let is_import_start = t.starts_with("import ")
+            || t.starts_with("import{")
             || t.starts_with("from ")
+            || t.starts_with("export {")
+            || t.starts_with("export{")
+            || t.starts_with("export *")
+            || t.starts_with("export type {")
             || t.starts_with("package ")
             || t.starts_with("namespace ")
             || t.starts_with("using ")
             || t.starts_with("use ")
             || t.starts_with("<?php");
-        if covered[idx] || is_import_or_pkg {
+        if is_import_start && !covered[idx] {
+            if lang == InterprocLang::Python && (t.starts_with("from ") || t.starts_with("import ")) {
+                let mut d = count_paren_delta(t);
+                let mut k = idx;
+                while (d > 0 || lines[k].trim().ends_with('\\')) && k + 1 < lines.len() && k < idx + 32 {
+                    k += 1;
+                    d += count_paren_delta(lines[k].trim());
+                }
+                skip_import_until = skip_import_until.max(k + 1);
+            } else if lang == InterprocLang::JsTs
+                && (t.starts_with("import ") || t.starts_with("import{") || t.starts_with("export {") || t.starts_with("export{") || t.starts_with("export type {"))
+            {
+                let mut d = count_stmt_open_delta(t, true);
+                let mut k = idx;
+                while d > 0 && k + 1 < lines.len() && k < idx + 32 {
+                    k += 1;
+                    d += count_stmt_open_delta(lines[k].trim(), true);
+                }
+                skip_import_until = skip_import_until.max(k + 1);
+            }
+        }
+        if covered[idx] || is_import_start || idx < skip_import_until {
             top_lines.push("");
         } else {
             if !t.is_empty() && t != "}" && t != "{" {
@@ -2062,6 +2428,7 @@ fn extract_functions_for_file(
                 "<module>".to_string(),
                 1,
                 Vec::new(),
+                Vec::new(),
                 true,
                 0,
                 local_types,
@@ -2080,7 +2447,87 @@ struct ParsedHeader {
     decl_line: usize,
     brace_line: usize,
     is_route_cb: bool,
+    is_arrow: bool,
     expr_body: Option<String>,
+}
+
+fn find_arrow_at_max_paren(s: &str, max_paren_depth: i32) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut p_depth = 0i32;
+    let mut i = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'\'' | b'"' | b'`' => {
+                let q = b[i];
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == q {
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'(' => p_depth += 1,
+            b')' => {
+                if p_depth > 0 {
+                    p_depth -= 1;
+                }
+            }
+            b'=' if i + 1 < b.len() && b[i + 1] == b'>' => {
+                if p_depth <= max_paren_depth {
+                    return Some(i);
+                }
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn has_top_level_body_brace(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut p_depth = 0i32;
+    let mut a_depth = 0i32;
+    let mut i = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'\'' | b'"' | b'`' => {
+                let q = b[i];
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == q {
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'(' => p_depth += 1,
+            b')' => {
+                if p_depth > 0 {
+                    p_depth -= 1;
+                }
+            }
+            b'=' if i + 1 < b.len() && b[i + 1] == b'>' => {
+                i += 1;
+            }
+            b'<' if p_depth == 0 => a_depth += 1,
+            b'>' if p_depth == 0 && a_depth > 0 => a_depth -= 1,
+            b'{' if p_depth == 0 && a_depth == 0 => return true,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
 }
 
 fn match_c_like_fn_header(
@@ -2090,21 +2537,76 @@ fn match_c_like_fn_header(
     cur_class: Option<&str>,
 ) -> Option<ParsedHeader> {
     let ln = lines[idx].trim();
+    if ln.is_empty()
+        || ln.starts_with("if ")
+        || ln.starts_with("if(")
+        || ln.starts_with("for ")
+        || ln.starts_with("for(")
+        || ln.starts_with("while ")
+        || ln.starts_with("while(")
+        || ln.starts_with("switch ")
+        || ln.starts_with("switch(")
+        || ln.starts_with("return ")
+        || ln == "return;"
+        || ln.starts_with("throw ")
+    {
+        return None;
+    }
     let decl_line = idx + 1;
     let mut sig = ln.to_string();
-    let mut brace_line = idx;
-    if ln.contains('(') && !ln.contains('{') && !ln.contains(';') && idx + 1 < lines.len() {
-        let nxt = lines[idx + 1].trim();
-        if nxt.starts_with('{') || nxt.contains(") {") || nxt.contains("=>") {
-            sig.push(' ');
-            sig.push_str(nxt);
-            brace_line = idx + 1;
+    let mut hdr_end = idx;
+    let could_be_hdr = ln.contains('(')
+        || (lang == InterprocLang::JsTs && ln.contains('=') && !ln.ends_with(';'));
+    if could_be_hdr {
+        while count_paren_delta(&sig) > 0 && hdr_end + 1 < lines.len() && hdr_end < idx + 32 {
+            hdr_end += 1;
+            let nxt = lines[hdr_end].trim();
+            if !nxt.is_empty() {
+                sig.push(' ');
+                sig.push_str(nxt);
+            }
+        }
+        if !has_top_level_body_brace(&sig)
+            && !sig.trim_end().ends_with(';')
+            && hdr_end + 1 < lines.len()
+            && hdr_end < idx + 32
+        {
+            let nxt = lines[hdr_end + 1].trim();
+            if nxt.starts_with('{')
+                || nxt.contains(") {")
+                || nxt.contains("=>")
+                || find_arrow_at_max_paren(&sig, 1).is_some()
+            {
+                hdr_end += 1;
+                sig.push(' ');
+                sig.push_str(nxt);
+            }
+        }
+        if matches!(lang, InterprocLang::JsTs | InterprocLang::CSharp) {
+            if let Some(ap) = find_arrow_at_max_paren(&sig, 1) {
+                let after_first = sub_from(&sig, ap + 2).trim();
+                if !after_first.starts_with('{') {
+                    while (sub_from(&sig, ap + 2).trim().is_empty()
+                        || count_stmt_open_delta(sub_from(&sig, ap + 2), false) > 0)
+                        && hdr_end + 1 < lines.len()
+                        && hdr_end < idx + 32
+                    {
+                        hdr_end += 1;
+                        let nxt = lines[hdr_end].trim();
+                        if !nxt.is_empty() {
+                            sig.push(' ');
+                            sig.push_str(nxt);
+                        }
+                    }
+                }
+            }
         }
     }
+    let brace_line = hdr_end;
 
     if lang == InterprocLang::Go {
         let rest = sig.strip_prefix("func ")?;
-        if !sig.contains('{') {
+        if !has_top_level_body_brace(&sig) {
             return None;
         }
         let mut recv_class = None;
@@ -2140,13 +2642,14 @@ fn match_c_like_fn_header(
             decl_line,
             brace_line,
             is_route_cb: false,
+            is_arrow: false,
             expr_body: None,
         });
     }
 
     if lang == InterprocLang::Php {
         let f_pos = sig.find("function ")?;
-        if !sig.contains('{') {
+        if !has_top_level_body_brace(&sig) {
             return None;
         }
         let after_fn = sub_from(sig.as_str(), f_pos + 9).trim_start();
@@ -2165,24 +2668,29 @@ fn match_c_like_fn_header(
             decl_line,
             brace_line,
             is_route_cb: false,
+            is_arrow: false,
             expr_body: None,
         });
     }
 
     if lang == InterprocLang::JsTs {
-        for r_verb in [".get(", ".post(", ".put(", ".delete(", ".patch(", ".all("] {
+        for r_verb in [".get(", ".post(", ".put(", ".delete(", ".patch(", ".all(", ".use("] {
             if let Some(vp) = sig.find(r_verb) {
                 let recv_r = sub_to(&sig, vp).trim();
                 let recv_tail = recv_r.rsplit('.').next().unwrap_or(recv_r).to_ascii_lowercase();
-                if matches!(recv_tail.as_str(), "app" | "router" | "server" | "fastify" | "api")
+                if matches!(recv_tail.as_str(), "app" | "router" | "server" | "fastify" | "api" | "hono")
                     || recv_tail.ends_with("router")
                 {
-                    if let Some(arrow_pos) = sig.find("=>") {
+                    if let Some(arrow_pos) = find_arrow_at_max_paren(&sig, 1) {
                         let before_arrow = sub_to(&sig, arrow_pos).trim_end();
                         let raw_p = extract_trailing_arrow_params(before_arrow);
                         let after_arrow = sub_from(&sig, arrow_pos + 2).trim();
                         let expr_b = if !after_arrow.starts_with('{') {
-                            Some(after_arrow.trim_end_matches(')').trim_end_matches(';').to_string())
+                            let mut eb = after_arrow.trim_end_matches(';').trim();
+                            if eb.ends_with(')') && count_paren_delta(eb) < 0 {
+                                eb = eb.trim_end_matches(')').trim();
+                            }
+                            Some(eb.to_string())
                         } else {
                             None
                         };
@@ -2194,6 +2702,7 @@ fn match_c_like_fn_header(
                             decl_line,
                             brace_line,
                             is_route_cb: true,
+                            is_arrow: true,
                             expr_body: expr_b,
                         });
                     }
@@ -2201,7 +2710,7 @@ fn match_c_like_fn_header(
             }
         }
         if let Some(fp) = sig.find("function ") {
-            if sig.contains('{') {
+            if has_top_level_body_brace(&sig) {
                 let after_f = sub_from(&sig, fp + 9).trim_start();
                 let po = after_f.find('(')?;
                 let fn_name = sub_to(after_f, po).split('<').next().unwrap_or("").trim();
@@ -2216,17 +2725,39 @@ fn match_c_like_fn_header(
                         decl_line,
                         brace_line,
                         is_route_cb: false,
+                        is_arrow: false,
                         expr_body: None,
                     });
                 }
             }
         }
-        if let Some(arrow_pos) = sig.find("=>") {
+        if let Some(arrow_pos) = find_arrow_at_max_paren(&sig, 0) {
             let before_arrow = sub_to(&sig, arrow_pos);
             if let Some((lhs_decl, rhs_params)) = before_arrow.split_once('=') {
                 let mut lhs_c = lhs_decl.trim();
-                for kw in ["export ", "const ", "let ", "var "] {
-                    lhs_c = lhs_c.strip_prefix(kw).unwrap_or(lhs_c).trim();
+                loop {
+                    let mut stripped_any = false;
+                    for kw in [
+                        "export ",
+                        "default ",
+                        "public ",
+                        "private ",
+                        "protected ",
+                        "readonly ",
+                        "static ",
+                        "async ",
+                        "const ",
+                        "let ",
+                        "var ",
+                    ] {
+                        if let Some(rest) = lhs_c.strip_prefix(kw) {
+                            lhs_c = rest.trim();
+                            stripped_any = true;
+                        }
+                    }
+                    if !stripped_any {
+                        break;
+                    }
                 }
                 let fn_name = lhs_c.split(':').next().unwrap_or(lhs_c).trim();
                 if !fn_name.is_empty() && fn_name.bytes().all(|b| is_ident_b(b, false)) {
@@ -2245,6 +2776,7 @@ fn match_c_like_fn_header(
                         decl_line,
                         brace_line,
                         is_route_cb: false,
+                        is_arrow: true,
                         expr_body: expr_b,
                     });
                 }
@@ -2253,8 +2785,13 @@ fn match_c_like_fn_header(
     }
 
     if cur_class.is_some() || lang == InterprocLang::Java || lang == InterprocLang::CSharp {
-        let has_brace = sig.contains('{');
-        let cs_expr = lang == InterprocLang::CSharp && sig.contains("=>");
+        let has_brace = has_top_level_body_brace(&sig);
+        let cs_arrow = if lang == InterprocLang::CSharp {
+            find_arrow_at_max_paren(&sig, 0)
+        } else {
+            None
+        };
+        let cs_expr = cs_arrow.is_some();
         if !has_brace && !cs_expr {
             return None;
         }
@@ -2283,9 +2820,8 @@ fn match_c_like_fn_header(
         }
         let after_po = sub_from(&sig, po + 1);
         let pc = find_matching_paren(after_po)?;
-        let expr_b = if !has_brace && cs_expr {
-            sig.split_once("=>")
-                .map(|(_, r)| r.trim().trim_end_matches(';').to_string())
+        let expr_b = if !has_brace {
+            cs_arrow.map(|ap| sub_from(&sig, ap + 2).trim().trim_end_matches(';').to_string())
         } else {
             None
         };
@@ -2297,6 +2833,7 @@ fn match_c_like_fn_header(
             decl_line,
             brace_line,
             is_route_cb: false,
+            is_arrow: !has_brace && cs_expr,
             expr_body: expr_b,
         });
     }
@@ -2806,10 +3343,27 @@ fn resolve_callees(
     fns: &[FnSummary],
     fns_by_name: &HashMap<String, Vec<usize>>,
 ) -> Vec<usize> {
+    let mut matched = Vec::new();
+    if recv.is_none() {
+        if let Some(imps) = caller_file.symbol_imports.get(fn_name) {
+            for imp in imps {
+                let want_name = imp.orig_sym.as_deref().unwrap_or(fn_name);
+                if let Some(orig_cands) = fns_by_name.get(want_name) {
+                    for &fid in orig_cands {
+                        if files[fns[fid].file_idx].module_keys.contains(&imp.mod_hint) {
+                            matched.push(fid);
+                        }
+                    }
+                }
+            }
+            if !matched.is_empty() {
+                return matched;
+            }
+        }
+    }
     let Some(cand_ids) = fns_by_name.get(fn_name) else {
         return Vec::new();
     };
-    let mut matched = Vec::new();
 
     if let Some(raw_r) = recv {
         let r = raw_r.trim();
@@ -2930,6 +3484,55 @@ fn eval_callee_arg_and_self_taint(
     depth: usize,
 ) -> TaintVal {
     if p_idx < cal.param_names.len() {
+        if let Some(Some((target_pos, prop_k))) = cal.param_field_bindings.get(p_idx) {
+            if !prop_k.is_empty() {
+                if let Some(&raw_a) = call_args.get(*target_pos) {
+                    let (_, clean_a) = strip_kw_arg(raw_a);
+                    let obj_fields = parse_object_literal_fields(clean_a);
+                    if !obj_fields.is_empty() {
+                        for (fk, fv) in obj_fields {
+                            if fk == *prop_k {
+                                let (at, _) = eval_expr_taint(&fv, vars, ctx, depth + 1);
+                                return at;
+                            }
+                        }
+                        return TaintVal::default();
+                    }
+                    let base_a = clean_a.trim().trim_start_matches('$').replace("->", ".");
+                    let base_pfx = format!("{base_a}.");
+                    if vars.keys().any(|k| k.starts_with(&base_pfx)) {
+                        return vars
+                            .get(&format!("{base_a}.{prop_k}"))
+                            .copied()
+                            .unwrap_or_default();
+                    }
+                    let (at, _) = eval_expr_taint(
+                        &format!("({clean_a}).{prop_k}"),
+                        vars,
+                        ctx,
+                        depth + 1,
+                    );
+                    return at;
+                }
+                return TaintVal::default();
+            }
+            for (a_idx, &raw_a) in call_args.iter().enumerate() {
+                let (kw_opt, clean_a) = strip_kw_arg(raw_a);
+                let matched = if let Some(kw) = kw_opt {
+                    cal.param_names
+                        .get(p_idx)
+                        .map(|pn| pn.trim_start_matches('$') == kw)
+                        .unwrap_or(false)
+                } else {
+                    a_idx == *target_pos
+                };
+                if matched {
+                    let (at, _) = eval_expr_taint(clean_a, vars, ctx, depth + 1);
+                    return at;
+                }
+            }
+            return TaintVal::default();
+        }
         for (a_idx, &raw_a) in call_args.iter().enumerate() {
             let (bound_idx, clean_a) = bind_arg_index(a_idx, raw_a, &cal.param_names);
             if bound_idx == p_idx {
@@ -2950,6 +3553,111 @@ fn eval_callee_arg_and_self_taint(
     TaintVal::default()
 }
 
+fn split_inline_arrow_callback(arg_raw: &str) -> Option<(String, String)> {
+    let arg = arg_raw.trim();
+    let arrow_pos = find_arrow_at_max_paren(arg, 0)?;
+    let before = sub_to(arg, arrow_pos).trim();
+    let raw_p = extract_trailing_arrow_params(before);
+    let first_p = split_top_level_commas(&raw_p)
+        .into_iter()
+        .next()
+        .unwrap_or("")
+        .trim();
+    let no_def = strip_top_level_default_eq(first_p);
+    let p_nm = split_top_level_colon(no_def)
+        .map(|(l, _)| l.trim())
+        .unwrap_or(no_def)
+        .trim();
+    if p_nm.is_empty() || !p_nm.bytes().all(|c| is_ident_b(c, false)) {
+        return None;
+    }
+    let mut body = sub_from(arg, arrow_pos + 2).trim();
+    if body.starts_with('{') && body.ends_with('}') && body.len() >= 2 {
+        body = sub_str(body, 1, body.len() - 1).trim().trim_end_matches(';').trim();
+        if let Some(ret_e) = strip_return_kw(body) {
+            body = ret_e.trim();
+        }
+    }
+    Some((p_nm.to_string(), body.to_string()))
+}
+
+fn split_trailing_arrow_hof_chain(expr: &str) -> Option<(&str, String, String)> {
+    let t = expr.trim();
+    if !t.ends_with(')') {
+        return None;
+    }
+    let b = t.as_bytes();
+    let mut depth = 0i32;
+    let mut open_idx = None;
+    let mut k = b.len();
+    while k > 0 {
+        k -= 1;
+        match b[k] {
+            b')' => depth += 1,
+            b'(' => {
+                depth -= 1;
+                if depth == 0 {
+                    open_idx = Some(k);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let lp = open_idx?;
+    if lp == 0 {
+        return None;
+    }
+    let head = sub_to(t, lp).trim_end();
+    let dot_pos = head.rfind('.')?;
+    let m_name = sub_from(head, dot_pos + 1).trim();
+    if !matches!(m_name, "then" | "map" | "flatMap" | "forEach" | "filter") {
+        return None;
+    }
+    let recv_expr = sub_to(head, dot_pos).trim();
+    if recv_expr.is_empty() {
+        return None;
+    }
+    let inside = sub_str(t, lp + 1, t.len() - 1);
+    let first_arg = split_top_level_commas(inside).into_iter().next()?;
+    let (cb_param, cb_body) = split_inline_arrow_callback(first_arg)?;
+    Some((recv_expr, cb_param, cb_body))
+}
+
+fn augment_stmt_callback_vars(
+    expr: &str,
+    base_vars: &HashMap<String, TaintVal>,
+    ctx: &EvalCtx<'_>,
+) -> Option<HashMap<String, TaintVal>> {
+    if ctx.caller_file.lang != InterprocLang::JsTs || !expr.contains("=>") {
+        return None;
+    }
+    let mut cur = expr.trim();
+    if let Some(r) = cur.strip_prefix("await ") {
+        cur = r.trim();
+    }
+    let mut chain: Vec<(&str, String)> = Vec::new();
+    let mutprobe = cur;
+    let mut cur_p = mutprobe;
+    for _ in 0..4 {
+        if let Some((recv_e, p_nm, _)) = split_trailing_arrow_hof_chain(cur_p) {
+            chain.push((recv_e, p_nm));
+            cur_p = recv_e.strip_prefix("await ").unwrap_or(recv_e).trim();
+        } else {
+            break;
+        }
+    }
+    if chain.is_empty() {
+        return None;
+    }
+    let mut aug = base_vars.clone();
+    for (recv_e, p_nm) in chain.into_iter().rev() {
+        let (rtv, _) = eval_expr_taint(recv_e, &aug, ctx, 1);
+        aug.insert(p_nm, rtv);
+    }
+    Some(aug)
+}
+
 fn eval_expr_taint(
     expr: &str,
     vars: &HashMap<String, TaintVal>,
@@ -2962,6 +3670,14 @@ fn eval_expr_taint(
     }
     if trimmed.is_empty() || depth > 6 {
         return (TaintVal::default(), false);
+    }
+    if ctx.caller_file.lang == InterprocLang::JsTs && trimmed.contains("=>") {
+        if let Some((recv_expr, cb_param, cb_body)) = split_trailing_arrow_hof_chain(trimmed) {
+            let (recv_tv, _) = eval_expr_taint(recv_expr, vars, ctx, depth + 1);
+            let mut cb_vars = vars.clone();
+            cb_vars.insert(cb_param, recv_tv);
+            return eval_expr_taint(&cb_body, &cb_vars, ctx, depth + 1);
+        }
     }
     if let Some(after_lp) = trimmed.strip_prefix('(') {
         if let Some(pc) = find_matching_paren(after_lp) {
@@ -4108,12 +4824,15 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
                 );
             }
 
+            let cb_vars_opt = augment_stmt_callback_vars(expr_ref, &vars, &ctx);
+            let eff_vars = cb_vars_opt.as_ref().unwrap_or(&vars);
+
             for call in extract_calls_outer_and_inner(expr_ref) {
                 if let Some(lhs_vs) = lhs_opt {
                     let nl = call.name.to_ascii_lowercase();
                     if nl == "preparestatement" || (file.lang == InterprocLang::Php && nl == "prepare") {
                         if let Some(a0) = call.args.first() {
-                            let (tv0, _) = eval_expr_taint(a0, &vars, &ctx, 0);
+                            let (tv0, _) = eval_expr_taint(a0, eff_vars, &ctx, 0);
                             if !tv0.is_tainted() {
                                 for lv in lhs_vs {
                                     prepared_vars.insert(lv.clone());
@@ -4127,7 +4846,7 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
                     file.lang,
                     file.imports_child_process,
                     &prepared_vars,
-                    &vars,
+                    eff_vars,
                     &ctx,
                 ) {
                     record_sink_observation(
@@ -4176,6 +4895,9 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
                     cur_line: line,
                 };
 
+                let cb_vars_opt = augment_stmt_callback_vars(expr_ref, &vars, &ctx);
+                let eff_vars = cb_vars_opt.as_ref().unwrap_or(&vars);
+
                 for call in extract_calls_outer_and_inner(expr_ref) {
                     if is_builtin_sanitizer_call(call.recv.as_deref(), &call.name) {
                         continue;
@@ -4201,7 +4923,7 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
                         let total_slots = (callee.param_names.len() + callee.self_field_reads.len()).min(30);
                         for p_idx in 0..total_slots {
                             let arg_tv = eval_callee_arg_and_self_taint(
-                                callee, call.recv.as_deref(), &arg_refs, p_idx, &vars, &ctx, 0,
+                                callee, call.recv.as_deref(), &arg_refs, p_idx, eff_vars, &ctx, 0,
                             );
                             if !arg_tv.is_tainted() {
                                 continue;

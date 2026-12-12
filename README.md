@@ -7,7 +7,7 @@
 **Polyglot Application Security, External Attack Surface Management, Static Analysis & Compliance Engine**
 
 [![CI](https://github.com/AmaQi701/spectre-recon/actions/workflows/ci.yml/badge.svg)](https://github.com/AmaQi701/spectre-recon/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/badge/release-v24.0.0-0ea5e9)](https://github.com/AmaQi701/spectre-recon/releases)
+[![Release](https://img.shields.io/badge/release-v24.1.0-0ea5e9)](https://github.com/AmaQi701/spectre-recon/releases)
 [![Kernels](https://img.shields.io/badge/kernels-Rust%20%7C%20Go%20%7C%20C%2B%2B17%20(ABI%201000)-ef4444)](core/native/)
 [![Platform](https://img.shields.io/badge/platform-Linux%20amd64%20(GTK3%20%2B%20CLI)-6366f1)](#installation-ubuntu--kali-linux--parrot-os--debian)
 [![License](https://img.shields.io/badge/license-MIT-f59e0b)](LICENSE)
@@ -20,7 +20,7 @@
 
 ## Overview
 
-**SPECTRE** (`spectre` / `spectre-cli` / `spectre-agent`, **v24.0.0** — *Project SOVEREIGN*) is a 100% self-contained, offline-capable Linux defensive security engineering platform uniting External Attack Surface Management (EASM), `Boreas`-class subnet alive discovery & 7-tier DHCP-resilient Asset CMDB lifecycle tracking, non-destructive network, OT/ICS/SCADA & Enterprise Printer wire verification (`101` protocols), pure-Go credentialed SSHv2/NTLMv2-SMB2/SNMPv3 posture transports with AES-256-GCM vaulting, ultra-light outbound mTLS 1.3 + Ed25519-pinned cross-platform fleet sensors & remote zone scanner relays (`Linux`, `Windows`, `Kubernetes DaemonSet`, `< 15 MB RSS`), Multi-User HTTPS Web-RBAC Control Plane (`4` RBAC roles, OIDC PKCE `S256` SSO, tamper-evident `HMAC-SHA256` audit chain, SLA/MTTR & timed Risk-Acceptance lifecycle, signed SIEM CEF/Syslog/Jira emitters), polyglot static analysis (SAST), symbol-aware software composition analysis (SCA/VEX), Infrastructure-as-Code (IaC) auditing, OASIS CSAF 2.0 + Notus + Windows MSRC + Enterprise Network OS Local Security Checks (LSC), `HostKB` topological `Detect -> Gate -> Verify` NVT v3 DAG planning, `360`-control declarative CIS Level-1/2 & DISA STIG benchmarking across 10 platforms, and 9-language enterprise global localization (`EN, RU, FR, DE, PT, AR [RTL], ZH, KO, UZ`).
+**SPECTRE** (`spectre` / `spectre-cli` / `spectre-agent`, **v24.1.0** — *Project SOVEREIGN*) is a 100% self-contained, offline-capable Linux defensive security engineering platform uniting External Attack Surface Management (EASM), `Boreas`-class subnet alive discovery & 7-tier DHCP-resilient Asset CMDB lifecycle tracking, non-destructive network, OT/ICS/SCADA & Enterprise Printer wire verification (`101` protocols), pure-Go credentialed SSHv2/NTLMv2-SMB2/SNMPv3 posture transports with AES-256-GCM vaulting, ultra-light outbound mTLS 1.3 + Ed25519-pinned cross-platform fleet sensors & remote zone scanner relays (`Linux`, `Windows`, `Kubernetes DaemonSet`, `< 15 MB RSS`), Multi-User HTTPS Web-RBAC Control Plane (`4` RBAC roles, OIDC PKCE `S256` SSO, tamper-evident `HMAC-SHA256` audit chain, SLA/MTTR & timed Risk-Acceptance lifecycle, signed SIEM CEF/Syslog/Jira emitters), polyglot static analysis (SAST), symbol-aware software composition analysis (SCA/VEX), Infrastructure-as-Code (IaC) auditing, OASIS CSAF 2.0 + Notus + Windows MSRC + Enterprise Network OS Local Security Checks (LSC), `HostKB` topological `Detect -> Gate -> Verify` NVT v3 DAG planning, `360`-control declarative CIS Level-1/2 & DISA STIG benchmarking across 10 platforms, and 9-language enterprise global localization (`EN, RU, FR, DE, PT, AR [RTL], ZH, KO, UZ`).
 
 Over 75% of the codebase is implemented as compiled native kernels (**Rust**, **Go**, and **C++17**, `ABI v1000`) operating with **49/49 built-in native capabilities**, **0 Python `requests`, `bs4`, or `dnspython` imports**, and **0 external CLI scanner wrappers** (`env PATH=""` ready). The native kernels bridge via a persistent Abstract-UDS `SO_PEERCRED` engine daemon (`-engine-daemon`) to a concurrent **SQLite WAL** asset graph, an offline **9-language WebKit2 + GTK3** desktop workstation, and a standalone headless CI/CD runner.
 
@@ -58,7 +58,7 @@ spectre-recon/
 ├── apex_gtk_app.py               # Native Linux GTK3 + Offline WebKit2 Zinc-Obsidian Studio
 ├── spectre_cli.py                # Headless CI/CD CLI (--doctor, --benchmark, --since-git-ref, --export-project, --diff-project, --retriage)
 ├── launch_apex.sh                # Portable desktop launcher (WebKit2 DMABUF-safe GTK3 environment)
-├── build_deb.sh                  # Debian (.deb) package builder (spectre_24.0.0_amd64.deb -> /opt/spectre)
+├── build_deb.sh                  # Debian (.deb) package builder (spectre_24.1.0_amd64.deb -> /opt/spectre)
 ├── install_apt_repo.sh           # RSA-4096 signed APT repository bootstrap script
 ├── THIRD_PARTY_LICENSES.md       # SPDX-compliant open-data & public-domain provenance manifest
 ├── ui/
@@ -97,7 +97,7 @@ spectre-recon/
 │   ├── threat_intel_pack.py      # Offline SQLite WAL Threat-Intel builder (315.6k+ records, 148.2k+ Notus LSC, 402k+ SecLists)
 │   ├── remediation_cookbook.py   # 1-Click safe curl/openssl reproducers & ready-to-apply fix patches
 │   ├── compliance_exporter.py    # SARIF 2.1.0 (codeFlows), CycloneDX 1.5 VEX, SPDX 2.3 SBOM, JUnit, CIS L1/L2, SLA/MTTR & 7-Framework exporter
-│   └── database.py               # Per-thread read-only SQLite WAL (+PostgreSQL DSN adapter) Asset Graph & RBAC/SLA/Audit manager
+│   └── database.py               # Per-thread read-only SQLite WAL Asset Graph, CMDB & RBAC/SLA/Audit manager
 ├── agents/                       # 3-phase EASM, vulnerability posture & attack-graph orchestration
 └── tests/
     ├── test_integrity_gate.py            # AST, schema, signature & deterministic runtime gate
@@ -168,7 +168,7 @@ python3 spectre_cli.py --export-project 1 --lang ar
 ```bash
 chmod +x build_deb.sh
 ./build_deb.sh
-sudo apt install -y ./dist/spectre_24.0.0_amd64.deb
+sudo apt install -y ./dist/spectre_24.1.0_amd64.deb
 spectre
 ```
 
@@ -179,6 +179,14 @@ python3 tests/test_integrity_gate.py
 python3 tests/test_local_benchmark.py
 python3 tests/test_audit_remediation_suite.py
 ```
+
+---
+
+## Operational Notes & Architectural Trade-Offs
+
+- **Fresh-Clone Bootstrap vs Full Threat-Intel Feed Sync:** A clean `git clone` ships compiled `.rodata` shards (`1,992` CISA KEV/CVE advisories + `10` EOL runtime advisories = `2,002` `.rodata` records, `681` CPE 2.3 fingerprints, `540` Favicon MMH3 hashes, `515` declarative NVTs, `60` NVT v3 DAG rules, and `360` CIS/DISA STIG controls) plus `config/cleanroom_bootstrap_seed.json` so `spectre_cli.py --doctor` and all static/network verifiers work immediately offline (`env PATH=""`). Run `python3 spectre_cli.py --sync-feeds` (or install the `.deb` package) to populate the full `315,600+` CVE/EPSS/OSV and `148,226` Multi-Distro Notus LSC B-Tree inside `intel/spectre_intel.db`.
+- **Zero-Browser Lexical SPA Cartography:** To eliminate headless Chromium subprocess overhead and sandbox attack surface (`Law 33`), SPA discovery uses Go HTTP/2 BFS crawling paired with Rust HTML5/JS/Webpack/Vite chunk synthesis and `.js.map` unpacking (`core/native/rust_html_surface_lexer.rs`). For heavily obfuscated runtime-only WebAssembly/SPA flows, route interactive browser traffic through the built-in loopback proxy (`127.0.0.1:8088`) to capture authenticated API schemas.
+- **Sovereign SQLite WAL Persistence:** Runtime state is stored in concurrent SQLite WAL mode (`--db` / `sqlite:///path/to/apex_state.db`) and synchronized atomically (`0600`) with the Go HTTPS Web-RBAC Control Plane (`--serve-https`). Unconfigured `postgresql://` DSNs fail closed rather than falling back to ephemeral in-memory storage.
 
 ---
 

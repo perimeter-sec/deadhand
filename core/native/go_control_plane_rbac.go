@@ -1,5 +1,5 @@
 // SPECTRE Enterprise Multi-User HTTPS Web-RBAC Control Plane, OIDC PKCE S256,
-// Tamper-Evident HMAC-SHA256 Audit Chain & Signed SIEM/Webhook Emitter (v24.0.0, ABI=1000)
+// Tamper-Evident HMAC-SHA256 Audit Chain & Signed SIEM/Webhook Emitter (v24.1.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -25,9 +25,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -313,6 +315,25 @@ type ControlPlaneSlaSnapshotGo struct {
 	MttrHours            float64 `json:"mttr_hours"`
 }
 
+type ControlPlaneScanJobGo struct {
+	JobID       string `json:"job_id"`
+	ProjectID   int    `json:"project_id,omitempty"`
+	Target      string `json:"target"`
+	Profile     string `json:"profile"`
+	Status      string `json:"status"`
+	RequestedBy string `json:"requested_by"`
+	CreatedAt   string `json:"created_at"`
+}
+
+type ControlPlanePersistedStateGo struct {
+	Principals []ControlPlanePrincipalGo  `json:"principals"`
+	AuditLog   []ControlPlaneAuditEntryGo `json:"audit_log"`
+	Projects   []map[string]any           `json:"projects"`
+	Findings   []map[string]any           `json:"findings"`
+	ScanJobs   []ControlPlaneScanJobGo    `json:"scan_jobs,omitempty"`
+	SlaMetrics ControlPlaneSlaSnapshotGo  `json:"sla_metrics"`
+}
+
 type ControlPlaneServerStateGo struct {
 	mu             sync.RWMutex
 	auditKey       []byte
@@ -320,10 +341,14 @@ type ControlPlaneServerStateGo struct {
 	oidcAudience   string
 	oidcPubKey     ed25519.PublicKey
 	studioHtmlPath string
+	stateFilePath  string
 	principals     map[string]ControlPlanePrincipalGo
 	sessions       map[string]controlPlaneSessionGo
 	pkceStates     map[string]controlPlanePkceStateGo
 	auditLog       []ControlPlaneAuditEntryGo
+	projects       []map[string]any
+	findings       []map[string]any
+	scanJobs       []ControlPlaneScanJobGo
 	slaMetrics     ControlPlaneSlaSnapshotGo
 }
 
@@ -349,14 +374,171 @@ func NewControlPlaneServerStateGo(
 		principals:     make(map[string]ControlPlanePrincipalGo),
 		sessions:       make(map[string]controlPlaneSessionGo),
 		pkceStates:     make(map[string]controlPlanePkceStateGo),
+		projects:       []map[string]any{},
+		findings:       []map[string]any{},
+		scanJobs:       []ControlPlaneScanJobGo{},
 		slaMetrics: ControlPlaneSlaSnapshotGo{
-			TotalOpen:        3,
-			RemediatedCount:  9,
+			TotalOpen:        0,
+			RemediatedCount:  0,
 			SlaBreachedCount: 0,
 			SlaCompliancePct: 100.0,
-			MttrHours:        14.5,
+			MttrHours:        0.0,
 		},
 	}
+}
+
+func extractFindingIntGo(v any) int {
+	switch tv := v.(type) {
+	case float64:
+		return int(tv)
+	case int:
+		return tv
+	case int64:
+		return int(tv)
+	case json.Number:
+		iv, _ := tv.Int64()
+		return int(iv)
+	case string:
+		iv, _ := strconv.Atoi(strings.TrimSpace(tv))
+		return iv
+	default:
+		return 0
+	}
+}
+
+func isAllowedFindingLifecycleStateGo(raw string) (canonicalTriage string, canonicalLifecycle string, ok bool) {
+	switch strings.TrimSpace(raw) {
+	case "Open":
+		return "Verified", "Open", true
+	case "In-Progress":
+		return "Verified", "In-Progress", true
+	case "Verified":
+		return "Verified", "Open", true
+	case "Manual-Review":
+		return "Manual-Review", "Open", true
+	case "Remediated":
+		return "Remediated", "Remediated", true
+	case "Risk-Accepted":
+		return "Risk-Accepted", "Risk-Accepted", true
+	case "False-Positive":
+		return "False-Positive", "False-Positive", true
+	default:
+		return "", "", false
+	}
+}
+
+func (st *ControlPlaneServerStateGo) recomputeSlaLockedGo() {
+	if len(st.findings) == 0 {
+		return
+	}
+	openCnt := 0
+	remCnt := 0
+	riskCnt := 0
+	for _, f := range st.findings {
+		tst, _ := f["triage_status"].(string)
+		switch strings.TrimSpace(tst) {
+		case "Remediated":
+			remCnt++
+		case "Risk-Accepted":
+			riskCnt++
+		case "False-Positive":
+			continue
+		default:
+			openCnt++
+		}
+	}
+	st.slaMetrics.TotalOpen = openCnt
+	st.slaMetrics.RemediatedCount = remCnt
+	st.slaMetrics.ActiveRiskAccepted = riskCnt
+	denom := openCnt + remCnt
+	if denom > 0 {
+		breached := st.slaMetrics.SlaBreachedCount
+		if breached > openCnt {
+			breached = openCnt
+		}
+		pct := 100.0 * (1.0 - (float64(breached) / float64(denom)))
+		if pct < 0 {
+			pct = 0
+		}
+		st.slaMetrics.SlaCompliancePct = float64(int(pct*100+0.5)) / 100.0
+	} else {
+		st.slaMetrics.SlaCompliancePct = 100.0
+	}
+}
+
+func (st *ControlPlaneServerStateGo) persistStateLockedGo() {
+	if strings.TrimSpace(st.stateFilePath) == "" {
+		return
+	}
+	prList := make([]ControlPlanePrincipalGo, 0, len(st.principals))
+	for _, p := range st.principals {
+		prList = append(prList, p)
+	}
+	snap := ControlPlanePersistedStateGo{
+		Principals: prList,
+		AuditLog:   st.auditLog,
+		Projects:   st.projects,
+		Findings:   st.findings,
+		ScanJobs:   st.scanJobs,
+		SlaMetrics: st.slaMetrics,
+	}
+	raw, err := json.MarshalIndent(snap, "", "  ")
+	if err != nil {
+		return
+	}
+	tmpPath := st.stateFilePath + ".tmp"
+	if err := os.WriteFile(tmpPath, raw, 0600); err != nil {
+		return
+	}
+	_ = os.Rename(tmpPath, st.stateFilePath)
+}
+
+func (st *ControlPlaneServerStateGo) BindStateFileGo(path string) error {
+	clean := strings.TrimSpace(path)
+	if clean == "" {
+		return nil
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.stateFilePath = clean
+	raw, err := os.ReadFile(clean)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			st.persistStateLockedGo()
+			return nil
+		}
+		return err
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil
+	}
+	var loaded ControlPlanePersistedStateGo
+	if err := json.Unmarshal(raw, &loaded); err != nil {
+		return err
+	}
+	if len(loaded.AuditLog) > 0 {
+		if ok, _, rsn := VerifyAuditChainGo(loaded.AuditLog, st.auditKey); !ok {
+			return errors.New("persisted_audit_chain_tampered:" + rsn)
+		}
+		st.auditLog = loaded.AuditLog
+	}
+	for _, p := range loaded.Principals {
+		if strings.TrimSpace(p.Username) != "" && strings.HasPrefix(p.PasswordHash, "pbkdf2_sha256$") {
+			st.principals[p.Username] = p
+		}
+	}
+	if loaded.Projects != nil {
+		st.projects = loaded.Projects
+	}
+	if loaded.Findings != nil {
+		st.findings = loaded.Findings
+	}
+	if loaded.ScanJobs != nil {
+		st.scanJobs = loaded.ScanJobs
+	}
+	st.slaMetrics = loaded.SlaMetrics
+	st.recomputeSlaLockedGo()
+	return nil
 }
 
 func (st *ControlPlaneServerStateGo) UpsertPrincipalGo(username, role, password string) error {
@@ -370,6 +552,7 @@ func (st *ControlPlaneServerStateGo) UpsertPrincipalGo(username, role, password 
 	}
 	st.mu.Lock()
 	st.principals[u] = ControlPlanePrincipalGo{Username: u, Role: role, PasswordHash: pwHash}
+	st.persistStateLockedGo()
 	st.mu.Unlock()
 	return nil
 }
@@ -395,6 +578,7 @@ func (st *ControlPlaneServerStateGo) AppendAuditEventGo(actor, role, action, tar
 		EntryHash: eh,
 	}
 	st.auditLog = append(st.auditLog, entry)
+	st.persistStateLockedGo()
 	return entry
 }
 
@@ -445,13 +629,35 @@ func (st *ControlPlaneServerStateGo) issueSessionGo(w http.ResponseWriter, usern
 	return csrfTok, nil
 }
 
+func computeHtmlScriptSha256CspGo(htmlDoc []byte) string {
+	openIdx := bytes.Index(htmlDoc, []byte("<script>"))
+	if openIdx < 0 {
+		return "'none'"
+	}
+	bodyStart := openIdx + len("<script>")
+	closeRel := bytes.Index(htmlDoc[bodyStart:], []byte("</script>"))
+	if closeRel < 0 {
+		return "'none'"
+	}
+	sum := sha256.Sum256(htmlDoc[bodyStart : bodyStart+closeRel])
+	return "'sha256-" + base64.StdEncoding.EncodeToString(sum[:]) + "'"
+}
+
 func applyControlPlaneSecurityHeadersGo(w http.ResponseWriter) {
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set(
 		"Content-Security-Policy",
-		"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'; frame-ancestors 'none';",
+		"default-src 'none'; script-src 'none'; style-src 'none'; img-src 'none'; connect-src 'self'; frame-ancestors 'none';",
+	)
+}
+
+func applyControlPlaneHtmlCspGo(w http.ResponseWriter, htmlDoc []byte) {
+	scriptPol := computeHtmlScriptSha256CspGo(htmlDoc)
+	w.Header().Set(
+		"Content-Security-Policy",
+		"default-src 'none'; style-src 'unsafe-inline'; script-src "+scriptPol+"; img-src data:; connect-src 'self'; frame-ancestors 'none';",
 	)
 }
 
@@ -675,8 +881,31 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 			html.EscapeString(validLang),
 		)
 		outHtml := bytes.Replace(rawHtml, []byte("<head>"), []byte("<head>\n"+metaTag), 1)
+		applyControlPlaneHtmlCspGo(w, outHtml)
 		st.AppendAuditEventGo(sess.Username, sess.Role, "STUDIO_PORTAL_VIEW", "/studio")
 		_, _ = w.Write(outHtml)
+	})
+
+	mux.HandleFunc("/api/v1/projects", func(w http.ResponseWriter, r *http.Request) {
+		applyControlPlaneSecurityHeadersGo(w)
+		w.Header().Set("Content-Type", "application/json")
+		sess, ok := st.authenticateRequestGo(w, r, RoleExecutiveReadOnly, false)
+		if !ok {
+			return
+		}
+		st.mu.RLock()
+		projs := make([]map[string]any, len(st.projects))
+		copy(projs, st.projects)
+		findCnt := len(st.findings)
+		jobCnt := len(st.scanJobs)
+		st.mu.RUnlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":            true,
+			"viewer_role":   sess.Role,
+			"projects":      projs,
+			"finding_count": findCnt,
+			"queued_scans":  jobCnt,
+		})
 	})
 
 	mux.HandleFunc("/api/v1/sla/metrics", func(w http.ResponseWriter, r *http.Request) {
@@ -703,10 +932,37 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 		if !ok {
 			return
 		}
+		st.mu.RLock()
+		cefEvents := make([]string, 0, len(st.findings))
+		sevRollup := map[string]int{"Critical": 0, "High": 0, "Medium": 0, "Low": 0}
+		for _, f := range st.findings {
+			tst, _ := f["triage_status"].(string)
+			if tst == "False-Positive" || tst == "Remediated" {
+				continue
+			}
+			sev, _ := f["severity"].(string)
+			if _, okS := sevRollup[sev]; okS {
+				sevRollup[sev]++
+			}
+			rID, _ := f["rule_id"].(string)
+			if rID == "" {
+				rID = "SPECTRE-FINDING"
+			}
+			tit, _ := f["title"].(string)
+			ass, _ := f["asset"].(string)
+			cwe, _ := f["cwe"].(string)
+			cvss, _ := f["cvss_score"].(float64)
+			cefEvents = append(cefEvents, FormatArcSightCefGo("24.1.0", rID, tit, cvss, ass, cwe))
+		}
+		slaSnap := st.slaMetrics
+		st.mu.RUnlock()
 		st.AppendAuditEventGo(sess.Username, sess.Role, "COMPLIANCE_EXPORT", "/api/v1/compliance/export")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":         true,
-			"frameworks": []string{"NIST_CSF_2.0", "ISO_27001", "PCI_DSS_4.0", "SOC2", "CIS_L1_L2", "SARIF_2.1.0", "SPDX_2.3"},
+			"ok":               true,
+			"frameworks":       []string{"NIST_CSF_2.0", "ISO_27001", "PCI_DSS_4.0", "SOC2", "CIS_L1_L2", "SARIF_2.1.0", "SPDX_2.3"},
+			"open_by_severity": sevRollup,
+			"cef_events":       cefEvents,
+			"sla_metrics":      slaSnap,
 		})
 	})
 
@@ -738,8 +994,48 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 		if !ok {
 			return
 		}
-		st.AppendAuditEventGo(sess.Username, sess.Role, "SCAN_STARTED", "/api/v1/scans/start")
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "started_by": sess.Username})
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 16384))
+		var req struct {
+			ProjectID int    `json:"project_id"`
+			Target    string `json:"target"`
+			Profile   string `json:"profile"`
+		}
+		_ = json.Unmarshal(body, &req)
+		tok, _ := randomHexTokenGo(8)
+		jobID := "job_" + tok
+		prof := strings.TrimSpace(req.Profile)
+		if prof == "" {
+			prof = "external_easm"
+		}
+		tgt := strings.TrimSpace(req.Target)
+		if tgt == "" && req.ProjectID > 0 {
+			tgt = fmt.Sprintf("project:%d", req.ProjectID)
+		}
+		job := ControlPlaneScanJobGo{
+			JobID:       jobID,
+			ProjectID:   req.ProjectID,
+			Target:      tgt,
+			Profile:     prof,
+			Status:      "QUEUED",
+			RequestedBy: sess.Username,
+			CreatedAt:   time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+		}
+		st.mu.Lock()
+		st.scanJobs = append(st.scanJobs, job)
+		st.persistStateLockedGo()
+		st.mu.Unlock()
+		auditTarget := "/api/v1/scans/start"
+		if tgt != "" {
+			auditTarget = jobID + ":" + tgt
+		}
+		st.AppendAuditEventGo(sess.Username, sess.Role, "SCAN_STARTED", auditTarget)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":         true,
+			"started_by": sess.Username,
+			"job_id":     jobID,
+			"status":     job.Status,
+			"profile":    prof,
+		})
 	})
 
 	mux.HandleFunc("/api/v1/findings/lifecycle", func(w http.ResponseWriter, r *http.Request) {
@@ -756,17 +1052,65 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 16384))
 		var req struct {
 			FindingKey string `json:"finding_key"`
+			FindingID  int    `json:"finding_id"`
 			State      string `json:"state"`
 			ExpiresAt  string `json:"expires_at"`
 			Reason     string `json:"reason"`
 		}
 		_ = json.Unmarshal(body, &req)
-		if req.State == "Risk-Accepted" && (strings.TrimSpace(req.ExpiresAt) == "" || len(strings.TrimSpace(req.Reason)) < 12) {
+		req.State = strings.TrimSpace(req.State)
+		triageSt, lcSt, okState := isAllowedFindingLifecycleStateGo(req.State)
+		if !okState {
+			http.Error(w, `{"error":"invalid_lifecycle_state"}`, http.StatusBadRequest)
+			return
+		}
+		if lcSt == "Risk-Accepted" && (strings.TrimSpace(req.ExpiresAt) == "" || len(strings.TrimSpace(req.Reason)) < 12) {
 			http.Error(w, `{"error":"risk_acceptance_requires_expiry_and_reason"}`, http.StatusBadRequest)
 			return
 		}
-		st.AppendAuditEventGo(sess.Username, sess.Role, "FINDING_"+strings.ToUpper(req.State), req.FindingKey)
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "state": req.State})
+		nowUtc := time.Now().UTC().Format("2006-01-02 15:04:05")
+		updated := false
+		st.mu.Lock()
+		for idx := range st.findings {
+			fk, _ := st.findings[idx]["finding_key"].(string)
+			fid := extractFindingIntGo(st.findings[idx]["id"])
+			if (req.FindingKey != "" && fk == req.FindingKey) || (req.FindingID > 0 && fid == req.FindingID) {
+				st.findings[idx]["triage_status"] = triageSt
+				st.findings[idx]["lifecycle_state"] = lcSt
+				if lcSt == "Remediated" {
+					st.findings[idx]["remediated_at"] = nowUtc
+					st.findings[idx]["accepted_by"] = ""
+					st.findings[idx]["acceptance_reason"] = ""
+					st.findings[idx]["acceptance_expires_at"] = ""
+				} else if lcSt == "Risk-Accepted" {
+					st.findings[idx]["remediated_at"] = ""
+					st.findings[idx]["acceptance_expires_at"] = strings.TrimSpace(req.ExpiresAt)
+					st.findings[idx]["acceptance_reason"] = strings.TrimSpace(req.Reason)
+					st.findings[idx]["accepted_by"] = sess.Username
+				} else {
+					st.findings[idx]["remediated_at"] = ""
+					st.findings[idx]["accepted_by"] = ""
+					st.findings[idx]["acceptance_reason"] = ""
+					st.findings[idx]["acceptance_expires_at"] = ""
+				}
+				updated = true
+			}
+		}
+		st.recomputeSlaLockedGo()
+		slaSnap := st.slaMetrics
+		st.persistStateLockedGo()
+		st.mu.Unlock()
+		auditTarget := req.FindingKey
+		if auditTarget == "" && req.FindingID > 0 {
+			auditTarget = fmt.Sprintf("finding:%d", req.FindingID)
+		}
+		st.AppendAuditEventGo(sess.Username, sess.Role, "FINDING_"+strings.ToUpper(req.State), auditTarget)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":          true,
+			"state":       req.State,
+			"updated":     updated,
+			"sla_metrics": slaSnap,
+		})
 	})
 
 	mux.HandleFunc("/api/v1/studio/ipc", func(w http.ResponseWriter, r *http.Request) {
@@ -778,12 +1122,15 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 		}
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 65536))
 		var req struct {
-			Action string `json:"action"`
+			Action    string `json:"action"`
+			ProjectID int    `json:"project_id"`
+			FindingID int    `json:"finding_id"`
+			Status    string `json:"status"`
 		}
 		_ = json.Unmarshal(body, &req)
 		minRole := RoleSecOpsEngineer
 		switch req.Action {
-		case "ready", "ping_daemon", "select_project", "surface_brief":
+		case "ready", "ping_daemon", "select_project", "surface_brief", "set_lang":
 			minRole = RoleExecutiveReadOnly
 		case "generate_report", "export_artifacts":
 			minRole = RoleComplianceAuditor
@@ -794,8 +1141,67 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 		if !ok {
 			return
 		}
+		if req.Action == "set_triage" {
+			triageSt, lcSt, okState := isAllowedFindingLifecycleStateGo(req.Status)
+			if !okState || req.FindingID <= 0 || lcSt == "Risk-Accepted" {
+				http.Error(w, `{"error":"invalid_studio_triage_request"}`, http.StatusBadRequest)
+				return
+			}
+			nowUtc := time.Now().UTC().Format("2006-01-02 15:04:05")
+			st.mu.Lock()
+			for idx := range st.findings {
+				fid := extractFindingIntGo(st.findings[idx]["id"])
+				fpid := extractFindingIntGo(st.findings[idx]["project_id"])
+				if fid == req.FindingID && (req.ProjectID <= 0 || fpid == req.ProjectID) {
+					st.findings[idx]["triage_status"] = triageSt
+					st.findings[idx]["lifecycle_state"] = lcSt
+					if lcSt == "Remediated" {
+						st.findings[idx]["remediated_at"] = nowUtc
+					} else {
+						st.findings[idx]["remediated_at"] = ""
+					}
+					st.findings[idx]["accepted_by"] = ""
+					st.findings[idx]["acceptance_reason"] = ""
+					st.findings[idx]["acceptance_expires_at"] = ""
+				}
+			}
+			st.recomputeSlaLockedGo()
+			st.persistStateLockedGo()
+			st.mu.Unlock()
+		}
+		st.mu.RLock()
+		projs := make([]map[string]any, len(st.projects))
+		copy(projs, st.projects)
+		selPid := req.ProjectID
+		if selPid <= 0 && len(projs) > 0 {
+			selPid = extractFindingIntGo(projs[0]["id"])
+		}
+		projFindings := []map[string]any{}
+		var selProj map[string]any
+		for _, pr := range projs {
+			if extractFindingIntGo(pr["id"]) == selPid {
+				selProj = pr
+				break
+			}
+		}
+		for _, f := range st.findings {
+			fpid := extractFindingIntGo(f["project_id"])
+			if selPid <= 0 || fpid == selPid {
+				projFindings = append(projFindings, f)
+			}
+		}
+		slaSnap := st.slaMetrics
+		st.mu.RUnlock()
 		st.AppendAuditEventGo(sess.Username, sess.Role, "STUDIO_IPC_"+strings.ToUpper(req.Action), "/api/v1/studio/ipc")
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "action": req.Action, "role": sess.Role})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ok":          true,
+			"action":      req.Action,
+			"role":        sess.Role,
+			"projects":    projs,
+			"project":     selProj,
+			"findings":    projFindings,
+			"sla_metrics": slaSnap,
+		})
 	})
 
 	mux.HandleFunc("/api/v1/admin/principals", func(w http.ResponseWriter, r *http.Request) {
@@ -921,7 +1327,7 @@ func EmitSignedSiemWebhookGo(req SiemWebhookEmitRequestGo) SiemWebhookEmitReport
 		return rep
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("User-Agent", "SPECTRE-ControlPlane-Webhook/18.0")
+	httpReq.Header.Set("User-Agent", "SPECTRE-ControlPlane-Webhook/24.1")
 	httpReq.Header.Set("X-Spectre-Timestamp", tsStr)
 	httpReq.Header.Set("X-Spectre-Signature-256", sigHeader)
 
@@ -960,6 +1366,8 @@ type ControlPlaneServerConfigGo struct {
 	OidcIssuer     string                    `json:"oidc_issuer,omitempty"`
 	OidcAudience   string                    `json:"oidc_audience,omitempty"`
 	StudioHtmlPath string                    `json:"studio_html_path,omitempty"`
+	StateFile      string                    `json:"state_file,omitempty"`
+	ReadyFile      string                    `json:"ready_file,omitempty"`
 	Principals     []ControlPlanePrincipalGo `json:"principals,omitempty"`
 }
 
@@ -989,10 +1397,16 @@ func RunControlPlaneHttpsServerGo(cfgPathOrJson string) error {
 	st := NewControlPlaneServerStateGo(
 		cfg.AuditSecret, cfg.OidcIssuer, cfg.OidcAudience, nil, cfg.StudioHtmlPath,
 	)
+	if cfg.StateFile != "" {
+		if err := st.BindStateFileGo(cfg.StateFile); err != nil {
+			return err
+		}
+	}
 	for _, p := range cfg.Principals {
 		if strings.HasPrefix(p.PasswordHash, "pbkdf2_sha256$") {
 			st.mu.Lock()
 			st.principals[p.Username] = p
+			st.persistStateLockedGo()
 			st.mu.Unlock()
 		}
 	}
@@ -1012,5 +1426,31 @@ func RunControlPlaneHttpsServerGo(cfgPathOrJson string) error {
 		IdleTimeout:       30 * time.Second,
 		ErrorLog:          log.New(io.Discard, "", 0),
 	}
-	return srv.Serve(tlsLn)
+	if cfg.ReadyFile != "" {
+		meta, _ := json.Marshal(map[string]any{"abi": 1000, "listen_addr": ln.Addr().String()})
+		_ = os.WriteFile(cfg.ReadyFile, meta, 0o600)
+	}
+	sigCtx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSig()
+	errCh := make(chan error, 1)
+	go func() {
+		sErr := srv.Serve(tlsLn)
+		if sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
+			errCh <- sErr
+			return
+		}
+		errCh <- nil
+	}()
+	var serveErr error
+	select {
+	case <-sigCtx.Done():
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = srv.Shutdown(shutCtx)
+		cancel()
+	case serveErr = <-errCh:
+	}
+	st.mu.Lock()
+	st.persistStateLockedGo()
+	st.mu.Unlock()
+	return serveErr
 }

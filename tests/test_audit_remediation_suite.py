@@ -6937,7 +6937,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "24.0.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "24.1.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6995,7 +6995,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 24.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 24.1.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -9446,6 +9446,402 @@ def test_v24_enterprise_9lang_i18n_parity_rtl_and_surfaces() -> None:
             db77.close()
 
 
+def test_v24_deep_audit_failclosed_rbac_csp_multiline_sast_and_kev_cpe() -> None:
+    import base64
+    import hashlib
+    import json
+    import subprocess
+    import time
+    import spectre_cli
+    from agents.recon_agent import ReconSuperAgent, SpectreReconEngine
+    from agents.triage_chain_agent import SpectreTriageEngine, TriageAndChainSuperAgent
+    from agents.vuln_agent import SpectreVulnAuditor, VulnAssessmentSuperAgent
+    from core.database import DatabaseManager
+    from core.i18n_catalog import localize_finding_category, localize_severity, tr
+    from core.native_bridge import (
+        fast_go_selftest_sockets,
+        fast_rust_analyze_cross_file_sast,
+        fast_rust_expand_changed_dependents,
+        fast_rust_lookup_cve,
+    )
+
+    # 1) Canonical Engine Classes & Backwards-Compatible Aliases
+    assert SpectreReconEngine is ReconSuperAgent
+    assert SpectreVulnAuditor is VulnAssessmentSuperAgent
+    assert SpectreTriageEngine is TriageAndChainSuperAgent
+
+    # 2) Fail-Closed PostgreSQL DSN Guard + Control-Plane State Export/Sync
+    blocked_pg = False
+    try:
+        DatabaseManager.from_dsn("postgresql://secops:secret@127.0.0.1:5432/spectre")
+    except RuntimeError as exc:
+        blocked_pg = "refusing silent in-memory fallback" in str(exc)
+    assert blocked_pg, "Expected PostgreSQL DSN to fail closed instead of silent :memory: data loss"
+    eph_db = DatabaseManager.from_dsn("postgresql://secops:secret@127.0.0.1:5432/spectre", allow_ephemeral_fallback=True)
+    eph_db.close()
+
+    with tempfile.TemporaryDirectory(prefix="spectre_t78_") as td78:
+        td_p = Path(td78)
+        db78 = DatabaseManager(str(td_p / "state78.db"))
+        try:
+            pid78 = db78.create_project("Test78_CP", "app.corp.local", "app.corp.local")
+            db78.create_rbac_principal("auditor1", "ComplianceAuditor", password="StrongAuditor#2026!")
+            db78.upsert_finding(
+                pid78, "SPECTRE-SAST", "Parameterized Query Missing", "SAST", "High", 8.4,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", "CWE-89", "A03:2021",
+                "src/orders.py:18", "SQL sink line 18", "String formatting in SQL", "Use bound parameters",
+            )
+            cp_state = db78.export_control_plane_state()
+            assert len(cp_state["projects"]) == 1 and len(cp_state["findings"]) == 1
+            assert cp_state["sla_metrics"]["total_open"] == 1
+            cp_state["findings"][0]["triage_status"] = "Remediated"
+            sync_rep = db78.sync_control_plane_state(cp_state)
+            assert sync_rep["synced_findings"] == 1
+            assert db78.get_project_bundle(pid78)["findings"][0]["triage_status"] == "Remediated"
+            sla_after_rem = db78.evaluate_project_sla_and_mttr(pid78)
+            assert int(sla_after_rem["total_open"]) == 0 and int(sla_after_rem["remediated_count"]) == 1, sla_after_rem
+
+            # 3) Deep 9-Language Report Localization + Risk-Accepted SLA/MTTR Round-Trip
+            fid78_2 = db78.upsert_finding(
+                pid78, "SPECTRE-SAST", "Cross-File Query Sink", "SAST", "Critical", 9.8,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "CWE-89", "A03:2021",
+                "src/repo.py:44", "SQL query interpolation", "Tainted parameter", "Use prepared statements",
+            )
+            rep_uz = SpectreTriageEngine(db78, reports_dir=td_p, lang="uz").generate_reports(pid78, lang="uz")
+            md_uz = Path(rep_uz["markdown_path"]).read_text(encoding="utf-8")
+            html_uz = Path(rep_uz["html_path"]).read_text(encoding="utf-8")
+            assert tr("rep_root_cause", "uz") in md_uz and localize_finding_category("SAST", "uz") in md_uz
+            assert localize_severity("Critical", "uz") in html_uz and "spSetSev('Critical', this)" in html_uz
+
+            cp_state2 = db78.export_control_plane_state()
+            for f_it in cp_state2["findings"]:
+                if int(f_it["id"]) == int(fid78_2):
+                    f_it["triage_status"] = "Risk-Accepted"
+                    f_it["accepted_by"] = "ciso@corp.local"
+                    f_it["acceptance_reason"] = "Compensating WAF virtual patch until maintenance window"
+                    f_it["acceptance_expires_at"] = "2026-12-20 00:00:00"
+            db78.sync_control_plane_state(cp_state2)
+            sla_ra = db78.evaluate_project_sla_and_mttr(pid78, now_ts="2026-12-15 00:00:00")
+            assert int(sla_ra["total_open"]) == 0 and int(sla_ra["remediated_count"]) == 1 and int(sla_ra["active_risk_accepted"]) == 1, sla_ra
+            sla_exp = db78.evaluate_project_sla_and_mttr(pid78, now_ts="2026-12-25 00:00:00")
+            assert int(sla_exp["expired_reactivations"]) == 1 and int(sla_exp["total_open"]) == 1, sla_exp
+        finally:
+            db78.close()
+
+        # 4) CLI Flags, Live --serve-https SIGTERM + Crash-Recovery, State Allowlist & Persistent -serve-fleet-ingest
+        p_args = spectre_cli.build_parser().parse_args([
+            "--cis-level", "1",
+            "--enroll-agent", "sensor-node-01",
+            "--enroll-dir", str(td_p / "pki"),
+            "--serve-https", "127.0.0.1:18443",
+            "--bootstrap-user", "secadmin:StrongPass#2026!:Admin",
+        ])
+        assert p_args.cis_level == 1 and p_args.enroll_agent == "sensor-node-01"
+        enr_out = spectre_cli._enroll_mtls_fleet_agent("sensor-node-01", str(td_p / "pki"))
+        assert enr_out["ok"] is True and len(enr_out["server_spki_sha256"]) == 64
+        assert Path(enr_out["agent_cert"]).is_file() and Path(enr_out["ca_cert"]).is_file()
+
+        import signal as _sig
+        import ssl as _ssl
+        import urllib.error as _uerr
+        import urllib.request as _ureq
+        from core.native_bridge import get_go_indexer_bin
+
+        cp_ready_pf = td_p / "cp_ready.json"
+        cp_state_pf = td_p / "cp_state.json"
+        cp_cfg_pf = td_p / "cp_cfg.json"
+        cp_cfg_pf.write_text(
+            json.dumps({
+                "server_cert": enr_out["server_cert"],
+                "server_key": str(td_p / "pki" / "server.key"),
+                "ready_file": str(cp_ready_pf),
+                "state_file": str(cp_state_pf),
+            }),
+            encoding="utf-8",
+        )
+        cp_proc = subprocess.Popen(
+            [
+                sys.executable, str(ROOT / "spectre_cli.py"),
+                "--db", str(td_p / "state78.db"),
+                "--serve-https", "127.0.0.1:0",
+                "--bootstrap-user", "secadmin:StrongPass#2026!:Admin",
+                "--control-plane", str(cp_cfg_pf),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            deadline = time.time() + 8.0
+            while not cp_ready_pf.is_file() and time.time() < deadline:
+                time.sleep(0.05)
+            assert cp_ready_pf.is_file(), "Control plane ready_file not created"
+            cp_addr = json.loads(cp_ready_pf.read_text(encoding="utf-8"))["listen_addr"]
+            tls_ctx = _ssl.create_default_context(cafile=enr_out["ca_cert"])
+            login_req = _ureq.Request(
+                f"https://{cp_addr}/api/v1/auth/login",
+                data=json.dumps({"username": "secadmin", "password": "StrongPass#2026!"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with _ureq.urlopen(login_req, context=tls_ctx, timeout=4.0) as lresp:
+                ck_hdr = lresp.headers.get("Set-Cookie") or ""
+                csrf_tok = json.loads(lresp.read().decode("utf-8"))["csrf_token"]
+            sid_m = re.search(r"spectre_cp_sid=([^;\s]+)", ck_hdr)
+            assert sid_m and csrf_tok
+            auth_hdrs = {
+                "Content-Type": "application/json",
+                "Cookie": f"spectre_cp_sid={sid_m.group(1)}",
+                "X-Spectre-Csrf": csrf_tok,
+            }
+            bad_code = 0
+            try:
+                _ureq.urlopen(
+                    _ureq.Request(
+                        f"https://{cp_addr}/api/v1/findings/lifecycle",
+                        data=json.dumps({"finding_id": fid78_2, "state": "InvalidArbitraryState"}).encode("utf-8"),
+                        headers=auth_hdrs,
+                        method="POST",
+                    ),
+                    context=tls_ctx,
+                    timeout=4.0,
+                )
+            except _uerr.HTTPError as he:
+                bad_code = int(he.code)
+            assert bad_code == 400, f"Expected HTTP 400 on invalid lifecycle state, got {bad_code}"
+
+            ipc_req = _ureq.Request(
+                f"https://{cp_addr}/api/v1/studio/ipc",
+                data=json.dumps({"action": "set_triage", "project_id": pid78, "finding_id": fid78_2, "status": "Remediated"}).encode("utf-8"),
+                headers=auth_hdrs,
+                method="POST",
+            )
+            with _ureq.urlopen(ipc_req, context=tls_ctx, timeout=4.0) as iresp:
+                ipc_out = json.loads(iresp.read().decode("utf-8"))
+            assert ipc_out["ok"] is True and int(ipc_out["sla_metrics"]["remediated_count"]) == 2, ipc_out
+            cp_proc.send_signal(_sig.SIGTERM)
+            cp_proc.wait(timeout=6.0)
+        finally:
+            if cp_proc.poll() is None:
+                cp_proc.kill()
+                cp_proc.wait(timeout=2.0)
+
+        db78_verify = DatabaseManager(str(td_p / "state78.db"))
+        try:
+            sla_sigterm = db78_verify.evaluate_project_sla_and_mttr(pid78)
+            assert int(sla_sigterm["total_open"]) == 0 and int(sla_sigterm["remediated_count"]) == 2, sla_sigterm
+        finally:
+            db78_verify.close()
+
+        # Simulate orphaned crash state_file recovery on next startup (must NOT be clobbered before sync!)
+        orphaned_obj = json.loads(cp_state_pf.read_text(encoding="utf-8"))
+        for f_o in orphaned_obj.get("findings") or []:
+            if int(f_o["id"]) == int(fid78_2):
+                f_o["triage_status"] = "Manual-Review"
+                f_o["lifecycle_state"] = "Open"
+        cp_state_pf.write_text(json.dumps(orphaned_obj), encoding="utf-8")
+        cp_ready2_pf = td_p / "cp_ready2.json"
+        cp_cfg_pf.write_text(
+            json.dumps({
+                "server_cert": enr_out["server_cert"],
+                "server_key": str(td_p / "pki" / "server.key"),
+                "ready_file": str(cp_ready2_pf),
+                "state_file": str(cp_state_pf),
+            }),
+            encoding="utf-8",
+        )
+        cp_proc2 = subprocess.Popen(
+            [
+                sys.executable, str(ROOT / "spectre_cli.py"),
+                "--db", str(td_p / "state78.db"),
+                "--serve-https", "127.0.0.1:0",
+                "--control-plane", str(cp_cfg_pf),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            deadline2 = time.time() + 8.0
+            while not cp_ready2_pf.is_file() and time.time() < deadline2:
+                time.sleep(0.05)
+            assert cp_ready2_pf.is_file()
+            cp_proc2.send_signal(_sig.SIGTERM)
+            cp_proc2.wait(timeout=6.0)
+        finally:
+            if cp_proc2.poll() is None:
+                cp_proc2.kill()
+                cp_proc2.wait(timeout=2.0)
+
+        db78_rec = DatabaseManager(str(td_p / "state78.db"))
+        try:
+            sla_rec = db78_rec.evaluate_project_sla_and_mttr(pid78)
+            assert int(sla_rec["total_open"]) == 1 and int(sla_rec["remediated_count"]) == 1, sla_rec
+        finally:
+            db78_rec.close()
+
+        # Persistent -serve-fleet-ingest: survives >1 mTLS 1.3 ingests and persists 0600 output on SIGTERM
+        fl_ready_pf = td_p / "fleet_ready.json"
+        fl_out_pf = td_p / "fleet_out.json"
+        fl_cfg_pf = td_p / "fleet_cfg.json"
+        fl_cfg_pf.write_text(
+            json.dumps({
+                "listen_addr": "127.0.0.1:0",
+                "server_cert": enr_out["server_cert"],
+                "server_key": str(td_p / "pki" / "server.key"),
+                "client_ca": enr_out["ca_cert"],
+                "ready_file": str(fl_ready_pf),
+                "output_file": str(fl_out_pf),
+            }),
+            encoding="utf-8",
+        )
+        fl_proc = subprocess.Popen(
+            [str(get_go_indexer_bin()), "-serve-fleet-ingest", str(fl_cfg_pf)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            deadline_fl = time.time() + 6.0
+            while not fl_ready_pf.is_file() and time.time() < deadline_fl:
+                time.sleep(0.05)
+            assert fl_ready_pf.is_file(), "Fleet ingest ready_file not created"
+            fl_addr = json.loads(fl_ready_pf.read_text(encoding="utf-8"))["listen_addr"]
+            mtls_ctx = _ssl.create_default_context(cafile=enr_out["ca_cert"])
+            mtls_ctx.load_cert_chain(certfile=enr_out["agent_cert"], keyfile=enr_out["agent_key"])
+            for ag_id in ("sensor-node-01", "sensor-node-02"):
+                ing_req = _ureq.Request(
+                    f"https://{fl_addr}/api/v1/fleet/ingest",
+                    data=json.dumps({"abi": 1000, "agent_id": ag_id, "hostname": ag_id, "os_type": "linux", "package_count": 12}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with _ureq.urlopen(ing_req, context=mtls_ctx, timeout=4.0) as fresp:
+                    assert fresp.status == 200
+            fl_proc.send_signal(_sig.SIGTERM)
+            fl_proc.wait(timeout=5.0)
+        finally:
+            if fl_proc.poll() is None:
+                fl_proc.kill()
+                fl_proc.wait(timeout=2.0)
+        fl_saved = json.loads(fl_out_pf.read_text(encoding="utf-8"))
+        assert {r["agent_id"] for r in fl_saved.get("inventories") or []} == {"sensor-node-01", "sensor-node-02"}, fl_saved
+
+    # 5) Studio Strict SHA-256 <script> CSP & Go Control-Plane Strict CSP Self-Test
+    st_bytes = (ROOT / "ui" / "studio_app.html").read_bytes()
+    st_txt = st_bytes.decode("utf-8")
+    assert "script-src 'unsafe-inline'" not in st_txt
+    sc_i = st_bytes.index(b"<script>") + 8
+    sc_j = st_bytes.index(b"</script>", sc_i)
+    assert not re.search(r"\bon(?:click|change|input|submit)\s*=", st_bytes[: sc_i - 8].decode("utf-8"), re.I)
+    exp_csp_sha = "sha256-" + base64.b64encode(hashlib.sha256(st_bytes[sc_i:sc_j]).digest()).decode("ascii")
+    assert f"script-src '{exp_csp_sha}'" in st_txt
+    m_i18n_js = re.search(r"^const I18N_9 = (\{.*\});$", st_txt, flags=re.M)
+    assert m_i18n_js is not None
+    studio_i18n_obj = json.loads(m_i18n_js.group(1))
+    from core.i18n_catalog import load_i18n_catalog
+    cat_tr78 = load_i18n_catalog()["translations"]
+    assert set(studio_i18n_obj["en"].keys()) == set(cat_tr78["en"].keys()) and len(studio_i18n_obj["en"]) == 238
+    go_st78 = fast_go_selftest_sockets()
+    assert int(go_st78.get("checks_passed") or 0) >= 55 and go_st78.get("all_passed") is True
+    assert "StrictCSP OK" in str((go_st78.get("details") or {}).get("web_rbac_4role_csrf_and_oidc_pkce_s256") or "")
+
+    # 6) Multiline Imports, 10+ Line Signatures, Class Arrow Methods, Destructured Params & .then() Sanitizer
+    py_ml = [
+        {
+            "path": "svc/api/routes.py",
+            "content": (
+                "from fastapi import APIRouter, Depends\n"
+                "from svc.data.store import (\n"
+                "    noop_tag,\n"
+                "    fetch_item_row as exec_item_lookup,\n"
+                ")\n"
+                "router = APIRouter()\n"
+                "@router.get('/items')\n"
+                "async def list_items(\n"
+                "    db = Depends(get_db),\n"
+                "    a1: str = '1',\n"
+                "    a2: str = '2',\n"
+                "    a3: str = '3',\n"
+                "    a4: str = '4',\n"
+                "    a5: str = '5',\n"
+                "    a6: str = '6',\n"
+                "    item_key: str = '',\n"
+                "):\n"
+                "    return exec_item_lookup(\n"
+                "        db,\n"
+                "        'c1',\n"
+                "        'c2',\n"
+                "        'c3',\n"
+                "        'c4',\n"
+                "        'c5',\n"
+                "        'c6',\n"
+                "        'c7',\n"
+                "        item_key,\n"
+                "    )\n"
+            ),
+        },
+        {
+            "path": "svc/data/store.py",
+            "content": (
+                "def noop_tag(v: str) -> str:\n"
+                "    return 'ok'\n"
+                "def fetch_item_row(conn, c1, c2, c3, c4, c5, c6, c7, key_val: str):\n"
+                "    q = f\"SELECT id FROM items WHERE item_key = '{key_val}'\"\n"
+                "    return conn.execute(q)\n"
+            ),
+        },
+    ]
+    assert len(fast_rust_analyze_cross_file_sast(py_ml)) == 1
+    assert "svc/api/routes.py" in (fast_rust_expand_changed_dependents(["svc/data/store.py"], py_ml).get("reverse_dependents") or [])
+
+    ts_ml = [
+        {
+            "path": "web/ctrl/catalog.ts",
+            "content": (
+                "import {\n"
+                "  runByDestructFilter,\n"
+                "  runByCode,\n"
+                "} from '../db/catalogRepo';\n"
+                "export class CatalogCtrl {\n"
+                "  public handleGet = async (\n"
+                "    req: Request,\n"
+                "    res: Response,\n"
+                "  ) => {\n"
+                "    const safeNum = await Promise.resolve(req.query.num).then(v => parseInt(v, 10));\n"
+                "    runByCode(safeNum);\n"
+                "    return runByDestructFilter({\n"
+                "      limit: 10,\n"
+                "      filter: req.query.q,\n"
+                "    });\n"
+                "  };\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "web/db/catalogRepo.ts",
+            "content": (
+                "export const runByCode = (codeVal: number) =>\n"
+                "  db.query(`SELECT id FROM catalog WHERE num = ${codeVal}`);\n"
+                "export const runByDestructFilter = ({\n"
+                "  filter,\n"
+                "  limit = 20,\n"
+                "}: { filter: string; limit?: number }) =>\n"
+                "  db.query(`SELECT id FROM catalog WHERE label = '${filter}'`);\n"
+            ),
+        },
+    ]
+    ts_hits = fast_rust_analyze_cross_file_sast(ts_ml)
+    assert len(ts_hits) == 1 and ts_hits[0]["cwe"] == "CWE-89", ts_hits
+
+    # 7) Enriched .rodata OS CPE 2.3 & Authentic CWE Metadata
+    win_kev = fast_rust_lookup_cve("CVE-2002-0367") or {}
+    ios_kev = fast_rust_lookup_cve("CVE-2004-1464") or {}
+    assert str(win_kev.get("cpe23") or "").startswith("cpe:2.3:o:microsoft:windows:")
+    assert str(win_kev.get("cwe") or "") not in ("", "CWE-1104")
+    assert str(ios_kev.get("cpe23") or "").startswith("cpe:2.3:o:cisco:ios:")
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -9524,4 +9920,5 @@ if __name__ == "__main__":
     test_v22_boreas_alive_discovery_and_dhcp_asset_cmdb_lifecycle()
     test_v23_declarative_cis_stig_360_dsl_and_outbound_mtls13_zone_relay()
     test_v24_enterprise_9lang_i18n_parity_rtl_and_surfaces()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_77_OF_77")
+    test_v24_deep_audit_failclosed_rbac_csp_multiline_sast_and_kev_cpe()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_78_OF_78")

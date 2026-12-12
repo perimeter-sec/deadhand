@@ -42,9 +42,9 @@ Gdk.set_program_class("spectre-recon")
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
-from agents.recon_agent import ReconSuperAgent, clear_virtual_host_ip_map
-from agents.triage_chain_agent import TriageAndChainSuperAgent
-from agents.vuln_agent import VulnAssessmentSuperAgent
+from agents.recon_agent import SpectreReconEngine, clear_virtual_host_ip_map
+from agents.triage_chain_agent import SpectreTriageEngine
+from agents.vuln_agent import SpectreVulnAuditor
 from agents import active_web_auditor, cli_orchestrator, protocol_and_client, runtime_and_network, surface_prober
 from core.database import DatabaseManager
 from core.i18n_catalog import get_ordered_languages, normalize_lang_code, tr
@@ -58,7 +58,7 @@ STUDIO_HTML_PATH = BASE_DIR / "ui" / "studio_app.html"
 
 class ApexNativeWindow(Gtk.Window):
     def __init__(self):
-        super().__init__(title="SPECTRE Recon & Attack Surface Studio v24.0.0")
+        super().__init__(title="SPECTRE Recon & Attack Surface Studio v24.1.0")
         self.set_default_size(1400, 840)
         self.maximize()
         icon_path = BASE_DIR / "ui" / "apex-icon.svg"
@@ -82,13 +82,13 @@ class ApexNativeWindow(Gtk.Window):
         reg_pf = RUNTIME_DIR / "config" / "tools_registry.yaml"
         if not reg_pf.is_file():
             reg_pf = BASE_DIR / "config" / "tools_registry.yaml"
-        self.recon_agent = ReconSuperAgent(self.db, str(reg_pf))
-        self.vuln_agent = VulnAssessmentSuperAgent(self.db, shared_session=self.recon_agent.session)
+        self.recon_agent = SpectreReconEngine(self.db, str(reg_pf))
+        self.vuln_agent = SpectreVulnAuditor(self.db, shared_session=self.recon_agent.session)
         self._lang = normalize_lang_code(os.environ.get("SPECTRE_LANG", "en"))
         self._syncing_lang_widget = False
         self._headerbar = None
         self.lang_combo = None
-        self.triage_agent = TriageAndChainSuperAgent(self.db, str(RUNTIME_DIR / "reports"), lang=self._lang)
+        self.triage_agent = SpectreTriageEngine(self.db, str(RUNTIME_DIR / "reports"), lang=self._lang)
 
         self.current_project_id = None
         self.is_running_job = False
@@ -116,7 +116,7 @@ class ApexNativeWindow(Gtk.Window):
         self.refresh_projects()
         self.refresh_tools()
         self.refresh_daemon_telemetry()
-        self.log_msg("[SPECTRE v24.0.0 Workstation] Sovereign Polyglot Rust + Go UDS Daemon + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
+        self.log_msg("[SPECTRE v24.1.0 Workstation] Sovereign Polyglot Rust + Go UDS Daemon + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
         GLib.timeout_add(220, self._flush_log_queue)
         GLib.timeout_add(2500, self._periodic_refresh)
 
@@ -137,7 +137,7 @@ class ApexNativeWindow(Gtk.Window):
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
         hb.props.title = tr("win_title", self._lang)
-        hb.props.subtitle = "v24.0.0  •  Rust + Go UDS Daemon + C++17 Native Studio  •  Live Proxy :8088  •  315k+ Threat Intel & 148k+ Notus LSC"
+        hb.props.subtitle = "v24.1.0  •  Rust + Go UDS Daemon + C++17 Native Studio  •  Live Proxy :8088  •  315k+ Threat Intel & 148k+ Notus LSC"
         self._headerbar = hb
         self.lang_combo = Gtk.ComboBoxText()
         for l_meta in get_ordered_languages():
@@ -1001,7 +1001,7 @@ class ApexNativeWindow(Gtk.Window):
         def _exp_worker():
             res = cli_orchestrator.export_project_artifacts(self.db, pid)
             msg = (
-                "--- SPECTRE v24.0.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
+                "--- SPECTRE v24.1.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
                 f"- OASIS SARIF 2.1.0 (GitHub/DefectDojo): {res['sarif_json']}\n"
                 f"- CycloneDX 1.5 VEX SBOM (CPE + purl): {res['cyclonedx_sbom_json']}\n"
                 f"- ISO/IEC 5962 SPDX 2.3 SBOM (purl + CPE): {res['spdx_sbom_json']}\n"
@@ -1210,8 +1210,11 @@ class ApexNativeWindow(Gtk.Window):
         threading.Thread(target=_worker, daemon=True).start()
 
 
+SpectreStudioWindow = ApexNativeWindow
+
+
 if __name__ == "__main__":
-    win = ApexNativeWindow()
+    win = SpectreStudioWindow()
     win.connect("destroy", Gtk.main_quit)
     win.show_all()
     win.present()

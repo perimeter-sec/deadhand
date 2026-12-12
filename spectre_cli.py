@@ -19,9 +19,9 @@ BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
 from agents import cli_orchestrator
-from agents.recon_agent import ReconSuperAgent, clear_virtual_host_ip_map
-from agents.triage_chain_agent import TriageAndChainSuperAgent
-from agents.vuln_agent import VulnAssessmentSuperAgent
+from agents.recon_agent import SpectreReconEngine, clear_virtual_host_ip_map
+from agents.triage_chain_agent import SpectreTriageEngine
+from agents.vuln_agent import SpectreVulnAuditor
 from core.credentialed_auditor import run_credentialed_ssh_audit
 from core.database import DatabaseManager
 from core.i18n_catalog import SUPPORTED_LANGUAGE_CODES, get_ordered_languages, normalize_lang_code
@@ -34,7 +34,7 @@ FIND_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v24.0.0")
+    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v24.1.0")
     p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--retriage/--benchmark/--doctor/--intel-status/--rebuild-intel)")
     p.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
     p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize SPECTRE-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
@@ -64,7 +64,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mode", choices=("full", "subdomains", "ports", "web_js"), default="full")
     p.add_argument("--no-cli", action="store_true", help="Disable external CLI binaries (100%% standalone Rust/Go/C++17/Python mode)")
     p.add_argument("--db", default=str(RUNTIME_DIR / "workspaces" / "apex_state.db"), help="SQLite state DB path")
-    p.add_argument("--db-url", default="", help="Optional database DSN (sqlite:///path or postgresql://host/db)")
+    p.add_argument("--db-url", default="", help="Optional SQLite WAL database DSN (e.g. sqlite:///path/to/apex_state.db)")
+    p.add_argument("--cis-level", choices=(0, 1, 2), type=int, default=0, help="CIS Benchmark evaluation level (1 or 2)")
+    p.add_argument("--enroll-agent", default="", help="Enroll an outbound mTLS 1.3 + Ed25519-pinned fleet sensor ID")
+    p.add_argument("--enroll-dir", default=str(RUNTIME_DIR / "workspaces" / "fleet_pki"), help="Directory for mTLS 1.3 fleet PKI bundle")
+    p.add_argument("--serve-https", default="", help="Launch Multi-User HTTPS Web-RBAC Control Plane on HOST:PORT (e.g. 127.0.0.1:8443)")
+    p.add_argument("--bootstrap-user", default="", help="Bootstrap Web-RBAC principal ('username:password:Role', e.g. secadmin:Pass#2026!:Admin)")
     p.add_argument("--sla-report", type=int, default=0, help="Evaluate SLA compliance, MTTR, and Risk-Acceptance expiry for project ID")
     p.add_argument("--discover-alive", default="", help="Run Boreas multi-probe CIDR/subnet alive & identity discovery (comma-separated CIDRs/hosts)")
     p.add_argument("--asset-cmdb", nargs="?", const="all", default="", help="Inspect Asset-Centric CMDB inventory & cross-scan finding lifecycle ('all' or project ID)")
@@ -79,6 +84,248 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fail-on-drift", action="store_true", help="Return exit code 3 if new High/Critical drift is detected vs --diff-project")
     p.add_argument("--fail-on", choices=("none", "low", "medium", "high", "critical"), default="none", help="CI/CD exit code 2 gate")
     return p
+
+
+def _normalize_bootstrap_role(raw_role: str) -> str:
+    r = str(raw_role or "").strip()
+    aliases = {
+        "admin": "OrgAdmin",
+        "orgadmin": "OrgAdmin",
+        "secops": "SecOpsEngineer",
+        "secopsengineer": "SecOpsEngineer",
+        "auditor": "ComplianceAuditor",
+        "complianceauditor": "ComplianceAuditor",
+        "executive": "ExecutiveReadOnly",
+        "executivereadonly": "ExecutiveReadOnly",
+    }
+    return aliases.get(r.lower(), r)
+
+
+def _enroll_mtls_fleet_agent(agent_id: str, enroll_dir_raw: str) -> dict:
+    import datetime
+    import hashlib
+    import ipaddress
+    import os
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    aid = str(agent_id or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]{2,64}", aid):
+        return {"ok": False, "error": "invalid_agent_id"}
+    out_dir = Path(enroll_dir_raw).expanduser().resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(out_dir, 0o700)
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    ca_crt_pf = out_dir / "ca.crt"
+    ca_key_pf = out_dir / "ca.key"
+    if ca_crt_pf.is_file() and ca_key_pf.is_file():
+        ca_cert = x509.load_pem_x509_certificate(ca_crt_pf.read_bytes())
+        ca_key = serialization.load_pem_private_key(ca_key_pf.read_bytes(), password=None)
+        ca_name = ca_cert.subject
+    else:
+        ca_key = ed25519.Ed25519PrivateKey.generate()
+        ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "SPECTRE-Fleet-Root-CA")])
+        ca_ski = x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key())
+        ca_cert = (
+            x509.CertificateBuilder()
+            .subject_name(ca_name)
+            .issuer_name(ca_name)
+            .public_key(ca_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(hours=1))
+            .not_valid_after(now + datetime.timedelta(days=365))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=1), critical=True)
+            .add_extension(
+                x509.KeyUsage(
+                    digital_signature=True, content_commitment=False, key_encipherment=False,
+                    data_encipherment=False, key_agreement=False, key_cert_sign=True,
+                    crl_sign=True, encipher_only=False, decipher_only=False,
+                ),
+                critical=True,
+            )
+            .add_extension(ca_ski, critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski), critical=False)
+            .sign(ca_key, algorithm=None)
+        )
+        ca_crt_pf.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+        ca_key_pf.write_bytes(
+            ca_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        )
+        os.chmod(ca_key_pf, 0o600)
+
+    ca_aki = x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key())
+    srv_crt_pf = out_dir / "server.crt"
+    srv_key_pf = out_dir / "server.key"
+    if srv_crt_pf.is_file() and srv_key_pf.is_file():
+        srv_cert = x509.load_pem_x509_certificate(srv_crt_pf.read_bytes())
+        srv_pub_der = srv_cert.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    else:
+        srv_key = ed25519.Ed25519PrivateKey.generate()
+        srv_pub_der = srv_key.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        srv_cert = (
+            x509.CertificateBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "fleet.spectre.local")]))
+            .issuer_name(ca_name)
+            .public_key(srv_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(hours=1))
+            .not_valid_after(now + datetime.timedelta(days=90))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(srv_key.public_key()), critical=False)
+            .add_extension(ca_aki, critical=False)
+            .add_extension(
+                x509.SubjectAlternativeName([
+                    x509.DNSName("localhost"),
+                    x509.DNSName("fleet.spectre.local"),
+                    x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+                ]),
+                critical=False,
+            )
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .sign(ca_key, algorithm=None)
+        )
+        srv_crt_pf.write_bytes(srv_cert.public_bytes(serialization.Encoding.PEM))
+        srv_key_pf.write_bytes(
+            srv_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        )
+        os.chmod(srv_key_pf, 0o600)
+
+    spki_sha256 = hashlib.sha256(srv_pub_der).hexdigest()
+    cli_key = ed25519.Ed25519PrivateKey.generate()
+    cli_cert = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, aid)]))
+        .issuer_name(ca_name)
+        .public_key(cli_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(hours=1))
+        .not_valid_after(now + datetime.timedelta(days=90))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(cli_key.public_key()), critical=False)
+        .add_extension(ca_aki, critical=False)
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+        .sign(ca_key, algorithm=None)
+    )
+    cli_crt_pf = out_dir / f"{aid}.crt"
+    cli_key_pf = out_dir / f"{aid}.key"
+    cli_crt_pf.write_bytes(cli_cert.public_bytes(serialization.Encoding.PEM))
+    cli_key_pf.write_bytes(
+        cli_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    )
+    os.chmod(cli_key_pf, 0o600)
+    fp_sha256 = hashlib.sha256(cli_cert.public_bytes(serialization.Encoding.DER)).hexdigest()
+    manifest = {
+        "ok": True,
+        "agent_id": aid,
+        "ca_cert": str(ca_crt_pf),
+        "server_cert": str(srv_crt_pf),
+        "agent_cert": str(cli_crt_pf),
+        "agent_key": str(cli_key_pf),
+        "server_spki_sha256": spki_sha256,
+        "agent_cert_fingerprint_sha256": fp_sha256,
+    }
+    man_pf = out_dir / f"{aid}_enrollment.json"
+    man_pf.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    os.chmod(man_pf, 0o600)
+    return manifest
+
+
+def _launch_bridged_control_plane(
+    db: DatabaseManager,
+    *,
+    listen_addr: str = "",
+    bootstrap_spec: str = "",
+    config_arg: str = "",
+) -> int:
+    import os
+    import secrets
+    import signal
+    from core.native_bridge import run_go_control_plane_server
+
+    cp_dir = RUNTIME_DIR / "workspaces" / "control_plane_pki"
+    cp_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(cp_dir, 0o700)
+
+    cfg_obj: dict = {}
+    if config_arg.strip():
+        c_trim = config_arg.strip()
+        if c_trim.startswith("{"):
+            cfg_obj = json.loads(c_trim)
+        elif Path(c_trim).is_file():
+            cfg_obj = json.loads(Path(c_trim).read_text(encoding="utf-8"))
+
+    state_pf = Path(str(cfg_obj.get("state_file") or (cp_dir / "control_plane_state.json")))
+    state_pf.parent.mkdir(parents=True, exist_ok=True)
+    if state_pf.is_file():
+        try:
+            db.sync_control_plane_state(json.loads(state_pf.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+
+    if bootstrap_spec.strip():
+        parts = bootstrap_spec.strip().split(":")
+        if len(parts) < 3:
+            print("[ERR] --bootstrap-user requires 'username:password:Role'", file=sys.stderr)
+            return 1
+        b_user = parts[0].strip()
+        b_role = _normalize_bootstrap_role(parts[-1])
+        b_pass = ":".join(parts[1:-1])
+        if not db.create_rbac_principal(b_user, b_role, b_pass):
+            print(f"[ERR] Invalid RBAC principal or password (<8 chars) for role '{b_role}'.", file=sys.stderr)
+            return 1
+
+    hmac_pf = cp_dir / "audit_hmac.key"
+    if hmac_pf.is_file():
+        audit_sec = hmac_pf.read_text(encoding="utf-8").strip()
+    else:
+        audit_sec = secrets.token_hex(32)
+        hmac_pf.write_text(audit_sec, encoding="utf-8")
+        os.chmod(hmac_pf, 0o600)
+
+    if not cfg_obj.get("server_cert") or not cfg_obj.get("server_key"):
+        pki_bundle = _enroll_mtls_fleet_agent("control-plane-local", str(cp_dir))
+        cfg_obj["server_cert"] = pki_bundle["server_cert"]
+        cfg_obj["server_key"] = str(cp_dir / "server.key")
+
+    exported = db.export_control_plane_state()
+    tmp_pf = state_pf.with_name(state_pf.name + ".tmp")
+    tmp_pf.write_text(json.dumps(exported, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.chmod(tmp_pf, 0o600)
+    os.replace(tmp_pf, state_pf)
+
+    cfg_obj["listen_addr"] = listen_addr.strip() or str(cfg_obj.get("listen_addr") or "127.0.0.1:8443")
+    cfg_obj["audit_secret"] = str(cfg_obj.get("audit_secret") or audit_sec)
+    cfg_obj["studio_html_path"] = str(cfg_obj.get("studio_html_path") or (BASE_DIR / "ui" / "studio_app.html"))
+    cfg_obj["state_file"] = str(state_pf)
+    cfg_obj["principals"] = exported["principals"]
+
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
+    prev_sigint = signal.getsignal(signal.SIGINT)
+
+    def _handle_stop_signal(_signum: int, _frame: object) -> None:
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, _handle_stop_signal)
+    signal.signal(signal.SIGINT, _handle_stop_signal)
+    try:
+        return run_go_control_plane_server(cfg_obj)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 0
+    finally:
+        signal.signal(signal.SIGTERM, prev_sigterm)
+        signal.signal(signal.SIGINT, prev_sigint)
+        if state_pf.is_file():
+            try:
+                db.sync_control_plane_state(json.loads(state_pf.read_text(encoding="utf-8")))
+            except Exception:
+                pass
 
 
 def _extract_qod_pct(conf_str: str, title_str: str = "", qod_col: object = None) -> int:
@@ -127,7 +374,7 @@ def _run_live_cpp_benchmark() -> int:
     r_sast = _rate(fast_sast_prefilter_mask)
     r_tech = _rate(fast_tech_fingerprint_mask)
     r_str = _rate(fast_structural_hash, iters=4)
-    print(f"SPECTRE v24.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
+    print(f"SPECTRE v24.1.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
     print("=" * 80)
     print(f"  1. C++17 MurmurHash3 (Favicon/Asset Fingerprint) : {r_mmh:8.1f} MB/s")
     print(f"  2. C++17 FNV-1a64 Case-Insensitive Indexer       : {r_fnv:8.1f} MB/s")
@@ -218,7 +465,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
 
     db_chk = DatabaseManager(db_path)
     projs = len(db_chk.get_projects())
-    print("SPECTRE v24.0.0 Sovereign Native Diagnostics (ABI=1000)")
+    print("SPECTRE v24.1.0 Sovereign Native Diagnostics (ABI=1000)")
     print(
         f"  [KERNELS] C++17=libspectre_accel.so (Barrier={bar_ok_n}/4) "
         f"| Rust=libspectre_rust_core.so (FFI={rust_ffi_ok}/{rust_ffi_exp}) "
@@ -235,7 +482,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
         f"| SecretFormats={sec_fmts} | BuiltinCaps={builtin_caps}/{total_caps} | ExternalScannerDeps={ext_deps}"
     )
     print(
-        f"SPECTRE_DOCTOR_OK | Version=24.0.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
+        f"SPECTRE_DOCTOR_OK | Version=24.1.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
         f"| GoIndexer={go_ok} | GoWireSelfTests={go_wire_ok}/{go_wire_tot} | IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
         f"| SocketProtocols={tcp_n}TCP+{udp_n}UDP | NVTs={nvts} | CircularStubs={circ_stubs} | CPEs={cpe_sigs} "
         f"| FaviconMMH3={fav_mmh3} | NotusLSC={distro_rows} | WinMsrcLSC={win_msrc_rows} | NetOsPsirtLSC={netos_psirt_rows} "
@@ -328,19 +575,28 @@ def main(argv: list[str] | None = None) -> int:
         return _run_live_cpp_benchmark()
     if args.doctor:
         return _run_doctor_diagnostics(args.db)
-    if args.control_plane.strip():
-        from core.native_bridge import get_go_indexer_bin
-        gobin = get_go_indexer_bin()
-        if gobin is None:
-            print("[ERR] Go native indexer binary unavailable.", file=sys.stderr)
-            return 1
-        return _sp.call([str(gobin), "-control-plane", args.control_plane.strip()])
+    if args.enroll_agent.strip():
+        rep_enr = _enroll_mtls_fleet_agent(args.enroll_agent.strip(), args.enroll_dir)
+        print(json.dumps(rep_enr, indent=2, ensure_ascii=False))
+        return 0 if rep_enr.get("ok") else 1
 
     def _log(msg: str) -> None:
         print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
 
-    db = DatabaseManager.from_dsn(args.db_url.strip()) if args.db_url.strip() else DatabaseManager(args.db)
-    triage = TriageAndChainSuperAgent(db, args.reports_dir, lang=args.lang)
+    try:
+        db = DatabaseManager.from_dsn(args.db_url.strip()) if args.db_url.strip() else DatabaseManager(args.db)
+    except RuntimeError as exc:
+        print(f"[DB-FAIL-CLOSED] {exc}", file=sys.stderr)
+        return 1
+
+    if args.control_plane.strip() or args.serve_https.strip():
+        return _launch_bridged_control_plane(
+            db,
+            listen_addr=args.serve_https.strip(),
+            bootstrap_spec=args.bootstrap_user.strip(),
+            config_arg=args.control_plane.strip(),
+        )
+    triage = SpectreTriageEngine(db, args.reports_dir, lang=args.lang)
 
     if args.sla_report > 0:
         from core.compliance_exporter import build_sla_executive_report
@@ -379,7 +635,13 @@ def main(argv: list[str] | None = None) -> int:
                     kv_bm = parsed_bm
             else:
                 cfg_txt = raw_bm
-        rep_bm = evaluate_declarative_cis_stig_posture(platform=plat_bm or "all", kv_facts=kv_bm, config_text=cfg_txt)
+        eff_cis_lv = int(args.cis_level) if int(args.cis_level) in (1, 2) else 2
+        rep_bm = evaluate_declarative_cis_stig_posture(
+            platform=plat_bm or "all",
+            max_level=eff_cis_lv,
+            kv_facts=kv_bm,
+            config_text=cfg_txt,
+        )
         print(json.dumps(rep_bm, indent=2, ensure_ascii=False))
         return 0 if rep_bm.get("ok") else 1
 
@@ -489,7 +751,7 @@ def main(argv: list[str] | None = None) -> int:
     reg_pf = RUNTIME_DIR / "config" / "tools_registry.yaml"
     if not reg_pf.is_file():
         reg_pf = BASE_DIR / "config" / "tools_registry.yaml"
-    recon = ReconSuperAgent(db, str(reg_pf))
+    recon = SpectreReconEngine(db, str(reg_pf))
     recon.session.cookies.clear()
     if args.auth_a.strip():
         if ":" in args.auth_a:
@@ -510,7 +772,7 @@ def main(argv: list[str] | None = None) -> int:
                 auth_cfg_obj = json.loads(cfg_pf.read_text(encoding="utf-8"))
             except Exception:
                 auth_cfg_obj = {}
-    vuln = VulnAssessmentSuperAgent(db, shared_session=recon.session)
+    vuln = SpectreVulnAuditor(db, shared_session=recon.session)
     vuln.configure_context(
         primary_auth=args.auth_a,
         secondary_auth=args.auth_b,
@@ -568,6 +830,12 @@ def main(argv: list[str] | None = None) -> int:
         db.save_scan_checkpoint(pid, "completed", completed_phases, scan_profile=str(prof_spec["id"]), status="AUDIT_READY_FOR_REPORT")
         rep = triage.generate_reports(pid)
         art = cli_orchestrator.export_project_artifacts(db, pid, reports_dir=args.reports_dir)
+        if int(args.cis_level) in (1, 2):
+            from core.compliance_exporter import build_cis_benchmark_report
+            cis_rep = build_cis_benchmark_report(db.get_project_bundle(pid), level=int(args.cis_level))
+            cis_pf = Path(args.reports_dir) / f"project_{pid}_cis_l{int(args.cis_level)}.json"
+            cis_pf.write_text(json.dumps(cis_rep, indent=2, ensure_ascii=False), encoding="utf-8")
+            _log(f"[CIS LEVEL-{args.cis_level}] Score={cis_rep.get('compliance_pct', 100.0)}% -> {cis_pf}")
         _log(
             f"[COMPLETE] HTML: {rep['html_path']} | SARIF: {art['sarif_json']} "
             f"| SBOM: {art['cyclonedx_sbom_json']} | JUnit: {art['junit_xml']} | Compliance: {art['compliance_matrix_json']}"

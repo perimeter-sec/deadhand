@@ -4,10 +4,17 @@ import urllib.parse
 from pathlib import Path
 
 from core.database import DatabaseManager
-from core.i18n_catalog import normalize_lang_code, text_direction, tr
+from core.i18n_catalog import (
+    localize_finding_category,
+    localize_severity,
+    localize_triage_status,
+    normalize_lang_code,
+    text_direction,
+    tr,
+)
 
 
-class TriageAndChainSuperAgent:
+class SpectreTriageEngine:
     """
     Phase 3 Engine: Asset-Bound Attack Graph Correlation, Triage & Report Studio.
     Correlates findings, cookies, ports, JS sinks, and API routes per exact host/origin.
@@ -244,7 +251,7 @@ class TriageAndChainSuperAgent:
 
         # Localized Markdown Audit Report (9 Languages: en, ru, fr, de, pt, ar, zh, ko, uz)
         md_lines = [
-            f"# SPECTRE v24.0.0 — {tr('rep_title', eff_lang)}: {proj.get('name', '')}",
+            f"# SPECTRE v24.1.0 — {tr('rep_title', eff_lang)}: {proj.get('name', '')}",
             f"- **{tr('rep_primary_target', eff_lang)}:** `{proj.get('primary_target', '')}`",
             f"- **{tr('rep_in_scope', eff_lang)}:** `{proj.get('in_scope', '')}`",
             f"- **{tr('rep_date', eff_lang)}:** `{proj.get('created_at', '')}`",
@@ -271,8 +278,9 @@ class TriageAndChainSuperAgent:
             md_lines.append(f"_{tr('rep_no_chains', eff_lang)}_")
         for ch in chains:
             nodes = json.loads(ch.get("nodes_json") or "[]")
+            ch_sev_lbl = localize_severity(ch.get("severity"), eff_lang)
             md_lines.extend([
-                f"### {ch['chain_title']} [{ch['severity']} | CVSS: {ch['cvss_score']}]",
+                f"### {ch['chain_title']} [{ch_sev_lbl} | CVSS: {ch['cvss_score']}]",
                 f"- **{tr('rep_chain_steps', eff_lang)}:** `{' -> '.join(nodes)}`",
                 f"- **{tr('lbl_scenario', eff_lang)}:** {ch['attack_scenario']}",
                 f"- **{tr('lbl_impact', eff_lang)}:** {ch['impact']}",
@@ -282,13 +290,16 @@ class TriageAndChainSuperAgent:
 
         md_lines.extend(["---", f"## {tr('rep_sec_findings', eff_lang)}"])
         for idx, f in enumerate(findings, start=1):
+            sev_lbl = localize_severity(f.get("severity"), eff_lang)
+            cat_lbl = localize_finding_category(f.get("category"), eff_lang)
+            tst_lbl = localize_triage_status(f.get("triage_status") or "Verified", eff_lang)
             md_lines.extend([
-                f"### 3.{idx}. [{f['severity']}] {f['title']} (CVSS {f['cvss_score']})",
-                f"- **{tr('th_category', eff_lang)}:** {f['category']} | **CWE:** `{f['cwe']}` | **OWASP:** `{f['owasp']}`",
+                f"### 3.{idx}. [{sev_lbl}] {f['title']} (CVSS {f['cvss_score']})",
+                f"- **{tr('th_category', eff_lang)}:** {cat_lbl} | **CWE:** `{f['cwe']}` | **OWASP:** `{f['owasp']}`",
                 f"- **{tr('th_asset', eff_lang)}:** `{f['asset']}`",
-                f"- **{tr('th_status', eff_lang)}:** `{f['confidence']}` ({f['agent']})",
+                f"- **{tr('th_status', eff_lang)}:** {tst_lbl} — `{f['confidence']}` ({f['agent']})",
                 f"- **{tr('sec_evidence', eff_lang)}:** `{f['evidence']}`",
-                f"- **Root Cause:** {f['root_cause']}",
+                f"- **{tr('rep_root_cause', eff_lang)}:** {f['root_cause']}",
                 f"- **{tr('rep_th_remediation', eff_lang)}:** {f['remediation']}",
                 "",
             ])
@@ -367,10 +378,10 @@ class TriageAndChainSuperAgent:
 
         rows_html = "".join(
             f"<tr class='f-row' data-sev='{_html.escape(str(f['severity']), quote=True)}' data-kev='{'1' if '[CISA-KEV' in str(f.get('evidence', '')) else '0'}'>"
-            f"<td><b>{_html.escape(str(f['severity']))}</b> ({_html.escape(str(f['cvss_score']))})"
+            f"<td><b>{_html.escape(localize_severity(f.get('severity'), eff_lang))}</b> ({_html.escape(str(f['cvss_score']))})"
             + ("<br><span style='background:#7f1d1d;color:#fecaca;padding:1px 5px;border-radius:3px;font-size:11px;font-weight:700;'>CISA KEV</span>" if "[CISA-KEV" in str(f.get("evidence", "")) else "")
-            + f"<br><small>{_html.escape(str(f.get('confidence', '')))}</small></td>"
-            f"<td>{_html.escape(str(f['title']))}<br><small>{_html.escape(str(f['cwe']))} | {_html.escape(str(f['owasp']))}</small></td>"
+            + f"<br><small>{_html.escape(localize_triage_status(f.get('triage_status') or 'Verified', eff_lang))} · {_html.escape(str(f.get('confidence', '')))}</small></td>"
+            f"<td>{_html.escape(str(f['title']))}<br><small>{_html.escape(localize_finding_category(f.get('category'), eff_lang))} | {_html.escape(str(f['cwe']))} | {_html.escape(str(f['owasp']))}</small></td>"
             f"<td><code>{_html.escape(str(f['asset']))}</code></td>"
             f"<td><code>{_html.escape(str(f['evidence']))}</code>"
             f"<div style='margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;'>"
@@ -381,7 +392,7 @@ class TriageAndChainSuperAgent:
             for f in findings
         )
         chains_html = "".join(
-            f"<tr><td><b>{_html.escape(str(ch['severity']))}</b> ({_html.escape(str(ch['cvss_score']))})</td>"
+            f"<tr><td><b>{_html.escape(localize_severity(ch.get('severity'), eff_lang))}</b> ({_html.escape(str(ch['cvss_score']))})</td>"
             f"<td><b>{_html.escape(str(ch['chain_title']))}</b><br><small><code>{_html.escape(' -> '.join(json.loads(ch.get('nodes_json') or '[]')))}</code></small></td>"
             f"<td>{_html.escape(str(ch['attack_scenario']))}</td>"
             f"<td>{_html.escape(str(ch['remediation']))}</td></tr>"
@@ -408,13 +419,17 @@ class TriageAndChainSuperAgent:
                     f"<td><code>{_html.escape(ctrl_n)}</code></td>"
                     f"<td><b>{cnt_n}</b></td></tr>"
                 )
+        lbl_crit = _html.escape(localize_severity("Critical", eff_lang))
+        lbl_high = _html.escape(localize_severity("High", eff_lang))
+        lbl_med = _html.escape(localize_severity("Medium", eff_lang))
+        lbl_low = _html.escape(localize_severity("Low", eff_lang))
         kpi_bar = (
             f"<div style='display:flex;gap:12px;flex-wrap:wrap;margin:16px 0;'>"
             f"<div style='background:#0d2116;border:1px solid #22c55e;padding:10px 16px;border-radius:8px;'><b>{_html.escape(tr('rep_posture_score', eff_lang))}:</b> {posture_score}/100</div>"
-            f"<div style='background:#1a1114;border:1px solid #7f1d1d;padding:10px 16px;border-radius:8px;'><b>Critical:</b> {crit_c}</div>"
-            f"<div style='background:#1c1410;border:1px solid #9a3412;padding:10px 16px;border-radius:8px;'><b>High:</b> {high_c}</div>"
-            f"<div style='background:#1a180f;border:1px solid #854d0e;padding:10px 16px;border-radius:8px;'><b>Medium:</b> {med_c}</div>"
-            f"<div style='background:#0f1914;border:1px solid #166534;padding:10px 16px;border-radius:8px;'><b>Low:</b> {low_c}</div>"
+            f"<div style='background:#1a1114;border:1px solid #7f1d1d;padding:10px 16px;border-radius:8px;'><b>{lbl_crit}:</b> {crit_c}</div>"
+            f"<div style='background:#1c1410;border:1px solid #9a3412;padding:10px 16px;border-radius:8px;'><b>{lbl_high}:</b> {high_c}</div>"
+            f"<div style='background:#1a180f;border:1px solid #854d0e;padding:10px 16px;border-radius:8px;'><b>{lbl_med}:</b> {med_c}</div>"
+            f"<div style='background:#0f1914;border:1px solid #166534;padding:10px 16px;border-radius:8px;'><b>{lbl_low}:</b> {low_c}</div>"
             f"<div style='background:#17121e;border:1px solid #581c87;padding:10px 16px;border-radius:8px;'><b>CISA KEV:</b> {kev_c}</div>"
             f"<div style='background:#0f172a;border:1px solid #1e3a8a;padding:10px 16px;border-radius:8px;'><b>{_html.escape(tr('nav_chains', eff_lang))}:</b> {len(chains)}</div>"
             f"</div>"
@@ -424,7 +439,7 @@ class TriageAndChainSuperAgent:
         no_chains_tr = f"<tr><td colspan=\"4\">{_html.escape(tr('rep_no_chains', eff_lang))}</td></tr>"
         no_viol_tr = f"<tr><td colspan=\"3\">{_html.escape(tr('rep_no_violations', eff_lang))}</td></tr>"
         html_content = f"""<!DOCTYPE html>
-<html lang="{eff_lang}" dir="{eff_dir}"><head><meta charset="utf-8"><title>SPECTRE v24.0.0 — {_html.escape(tr('rep_title', eff_lang))} - {_html.escape(str(proj.get('name', '')))}</title>
+<html lang="{eff_lang}" dir="{eff_dir}"><head><meta charset="utf-8"><title>SPECTRE v24.1.0 — {_html.escape(tr('rep_title', eff_lang))} - {_html.escape(str(proj.get('name', '')))}</title>
 <style>
 body {{ font-family: "Inter", system-ui, sans-serif; background: #090c0a; color: #e2e8f0; padding: 32px; direction: {eff_dir}; }}
 h1, h2 {{ color: #4ade80; border-bottom: 1px solid #1b2a21; padding-bottom: 8px; }}
@@ -438,7 +453,7 @@ code {{ color: #86efac; background: #080b09; padding: 2px 6px; border-radius: 4p
 .flt-inp {{ background: #090c0a; color: #f1f5f9; border: 1px solid #24362b; border-radius: 6px; padding: 6px 12px; min-width: 280px; font-size: 12.5px; }}
 @media print {{ body {{ background: #ffffff; color: #111827; padding: 12px; }} table, th, td {{ border-color: #d1d5db; background: #ffffff; color: #111827; }} code {{ background: #f3f4f6; color: #065f46; }} .flt-bar {{ display: none; }} }}
 </style></head><body>
-<h1>SPECTRE v24.0.0 — {_html.escape(tr('rep_title', eff_lang))}: {_html.escape(str(proj.get('name', '')))}</h1>
+<h1>SPECTRE v24.1.0 — {_html.escape(tr('rep_title', eff_lang))}: {_html.escape(str(proj.get('name', '')))}</h1>
 <p><b>{_html.escape(tr('rep_primary_target', eff_lang))}:</b> <code>{_html.escape(str(proj.get('primary_target', '')))}</code> | <b>{_html.escape(tr('rep_in_scope', eff_lang))}:</b> <code>{_html.escape(str(proj.get('in_scope', '')))}</code></p>
 {kpi_bar}
 <h2>{_html.escape(tr('rep_sec_chains', eff_lang))} ({len(chains)})</h2>
@@ -448,10 +463,10 @@ code {{ color: #86efac; background: #080b09; padding: 2px 6px; border-radius: 4p
 <h2>{_html.escape(tr('rep_sec_findings', eff_lang))} ({len(findings)})</h2>
 <div class="flt-bar">
   <button class="flt-btn active" onclick="spSetSev('ALL', this)">{_html.escape(tr('flt_all', eff_lang))} ({len(findings)})</button>
-  <button class="flt-btn" onclick="spSetSev('Critical', this)">Critical ({crit_c})</button>
-  <button class="flt-btn" onclick="spSetSev('High', this)">High ({high_c})</button>
-  <button class="flt-btn" onclick="spSetSev('Medium', this)">Medium ({med_c})</button>
-  <button class="flt-btn" onclick="spSetSev('Low', this)">Low ({low_c})</button>
+  <button class="flt-btn" onclick="spSetSev('Critical', this)">{lbl_crit} ({crit_c})</button>
+  <button class="flt-btn" onclick="spSetSev('High', this)">{lbl_high} ({high_c})</button>
+  <button class="flt-btn" onclick="spSetSev('Medium', this)">{lbl_med} ({med_c})</button>
+  <button class="flt-btn" onclick="spSetSev('Low', this)">{lbl_low} ({low_c})</button>
   <button class="flt-btn" onclick="spSetSev('KEV', this)">CISA KEV ({kev_c})</button>
   <input id="sp-q" class="flt-inp" type="search" placeholder="{_html.escape(tr('rep_filter_ph', eff_lang), quote=True)}" oninput="spFilter()"/>
 </div>
@@ -498,3 +513,6 @@ function spCopyAttr(btn, attrName) {{
             "lang": eff_lang,
             "dir": eff_dir,
         }
+
+
+TriageAndChainSuperAgent = SpectreTriageEngine

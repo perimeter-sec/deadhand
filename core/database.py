@@ -907,6 +907,19 @@ class DatabaseManager:
     def update_finding_triage(self, finding_id: int, triage_status: str):
         with self._lock, self._get_conn() as conn:
             conn.execute("UPDATE findings SET triage_status = ? WHERE id = ?", (triage_status, int(finding_id)))
+            if triage_status in {"Remediated", "False-Positive", "Verified", "Manual-Review"}:
+                lc_st = "Remediated" if triage_status == "Remediated" else ("False-Positive" if triage_status == "False-Positive" else "Open")
+                rem_ts = self.now() if lc_st == "Remediated" else ""
+                conn.execute(
+                    """
+                    UPDATE finding_lifecycle SET
+                        lifecycle_state = ?,
+                        remediated_at = CASE WHEN ? != '' THEN ? ELSE '' END,
+                        accepted_by = '', acceptance_reason = '', acceptance_expires_at = ''
+                    WHERE finding_id = ?
+                    """,
+                    (lc_st, rem_ts, rem_ts, int(finding_id)),
+                )
 
     @staticmethod
     def normalize_agent_tag(agent: str, category: str = "", asset: str = "") -> str:
@@ -1481,7 +1494,12 @@ class DatabaseManager:
             return [dict(r) for r in rows]
 
     @classmethod
-    def from_dsn(cls, dsn_or_path: str | Path | None = None) -> "DatabaseManager":
+    def from_dsn(
+        cls,
+        dsn_or_path: str | Path | None = None,
+        *,
+        allow_ephemeral_fallback: bool = False,
+    ) -> "DatabaseManager":
         raw = str(dsn_or_path or "").strip()
         if not raw or raw == ":memory:":
             return cls(":memory:" if raw == ":memory:" else None)
@@ -1492,10 +1510,194 @@ class DatabaseManager:
             tail = raw[len("sqlite://") :]
             return cls(":memory:" if tail in ("", ":memory:") else tail)
         if raw.startswith(("postgresql://", "postgres://")):
-            inst = cls(":memory:")
-            inst.postgres_dsn = raw
-            return inst
+            if allow_ephemeral_fallback:
+                inst = cls(":memory:")
+                inst.postgres_dsn = raw
+                return inst
+            raise RuntimeError(
+                "PostgreSQL DSN is not active in sovereign SQLite WAL runtime; "
+                "refusing silent in-memory fallback to prevent scan data loss. "
+                "Use a persistent sqlite:///path/to/apex_state.db DSN or --db path."
+            )
         return cls(raw)
+
+    def export_control_plane_state(self) -> dict:
+        projects = self.get_projects()
+        all_findings: list[dict] = []
+        agg_open = 0
+        agg_rem = 0
+        agg_risk = 0
+        agg_exp = 0
+        agg_breach = 0
+        mttr_vals: list[float] = []
+        for pr in projects:
+            pid = int(pr["id"])
+            sla = self.evaluate_project_sla_and_mttr(pid)
+            agg_open += int(sla.get("total_open") or 0)
+            agg_rem += int(sla.get("remediated_count") or 0)
+            agg_risk += int(sla.get("active_risk_accepted") or 0)
+            agg_exp += int(sla.get("expired_reactivations") or 0)
+            agg_breach += int(sla.get("sla_breached_count") or 0)
+            if float(sla.get("mttr_hours") or 0.0) > 0:
+                mttr_vals.append(float(sla["mttr_hours"]))
+        denom = max(1, agg_open + agg_rem)
+        comp_pct = round(max(0.0, 100.0 * (1.0 - (agg_breach / float(denom)))), 2) if (agg_open + agg_rem) > 0 else 100.0
+        avg_mttr = round(sum(mttr_vals) / len(mttr_vals), 2) if mttr_vals else 0.0
+        with self._read_scope() as rconn:
+            lc_map = {
+                (int(lr["project_id"]), int(lr["finding_id"])): dict(lr)
+                for lr in rconn.execute("SELECT * FROM finding_lifecycle").fetchall()
+            }
+            for r in rconn.execute("SELECT * FROM findings ORDER BY cvss_score DESC, id DESC").fetchall():
+                fc = dict(r)
+                fc["finding_key"] = f"proj:{fc['project_id']}:finding:{fc['id']}"
+                lc = lc_map.get((int(fc["project_id"]), int(fc["id"])))
+                if lc:
+                    fc["lifecycle_state"] = str(lc.get("lifecycle_state") or "")
+                    fc["remediated_at"] = str(lc.get("remediated_at") or "")
+                    fc["accepted_by"] = str(lc.get("accepted_by") or "")
+                    fc["acceptance_reason"] = str(lc.get("acceptance_reason") or "")
+                    fc["acceptance_expires_at"] = str(lc.get("acceptance_expires_at") or "")
+                all_findings.append(fc)
+            p_rows = [
+                {
+                    "username": str(r["username"]),
+                    "role": str(r["role"]),
+                    "password_hash": str(r["password_hash"] or ""),
+                }
+                for r in rconn.execute(
+                    "SELECT username, role, password_hash FROM rbac_principals WHERE status = 'ACTIVE' ORDER BY username ASC"
+                ).fetchall()
+            ]
+            a_rows = [
+                {
+                    "seq": int(r["seq"]),
+                    "timestamp": str(r["timestamp"]),
+                    "actor": str(r["actor"]),
+                    "role": str(r["role"]),
+                    "action": str(r["action"]),
+                    "target": str(r["target"]),
+                    "prev_hash": str(r["prev_hash"]),
+                    "entry_hash": str(r["entry_hash"]),
+                }
+                for r in rconn.execute("SELECT * FROM audit_trail ORDER BY seq ASC").fetchall()
+            ]
+        return {
+            "principals": p_rows,
+            "audit_log": a_rows,
+            "projects": projects,
+            "findings": all_findings,
+            "sla_metrics": {
+                "total_open": agg_open,
+                "remediated_count": agg_rem,
+                "active_risk_accepted": agg_risk,
+                "expired_reactivations": agg_exp,
+                "sla_breached_count": agg_breach,
+                "sla_compliance_pct": comp_pct,
+                "mttr_hours": avg_mttr,
+            },
+        }
+
+    def sync_control_plane_state(self, state_obj: dict) -> dict:
+        if not isinstance(state_obj, dict):
+            return {"synced_principals": 0, "synced_findings": 0, "synced_audits": 0}
+        now_s = self.now()
+        n_pr = 0
+        n_fn = 0
+        n_au = 0
+        distinct_pids = {
+            int((f or {}).get("project_id") or 0)
+            for f in (state_obj.get("findings") or [])
+            if int((f or {}).get("project_id") or 0) > 0
+        }
+        for pid_seed in sorted(distinct_pids):
+            self.sync_project_finding_lifecycles(pid_seed, now_ts=now_s)
+        state_map = {
+            "Open": ("Verified", "Open"),
+            "In-Progress": ("Verified", "In-Progress"),
+            "Verified": ("Verified", "Open"),
+            "Manual-Review": ("Manual-Review", "Open"),
+            "Remediated": ("Remediated", "Remediated"),
+            "Risk-Accepted": ("Risk-Accepted", "Risk-Accepted"),
+            "False-Positive": ("False-Positive", "False-Positive"),
+        }
+        with self._get_conn(bump_rev=True):
+            for pr in state_obj.get("principals") or []:
+                u = str((pr or {}).get("username") or "").strip()
+                r = str((pr or {}).get("role") or "").strip()
+                pw = str((pr or {}).get("password_hash") or "").strip()
+                if not u or r not in {"OrgAdmin", "SecOpsEngineer", "ComplianceAuditor", "ExecutiveReadOnly"}:
+                    continue
+                self._conn.execute(
+                    """
+                    INSERT INTO rbac_principals (principal_id, username, role, password_hash, oidc_subject, status, created_at)
+                    VALUES (?, ?, ?, ?, '', 'ACTIVE', ?)
+                    ON CONFLICT(username) DO UPDATE SET
+                        role = excluded.role,
+                        password_hash = CASE WHEN excluded.password_hash != '' THEN excluded.password_hash ELSE rbac_principals.password_hash END,
+                        status = 'ACTIVE'
+                    """,
+                    ("pr_" + secrets.token_hex(8), u, r, pw, now_s),
+                )
+                n_pr += 1
+            for f in state_obj.get("findings") or []:
+                fid = int((f or {}).get("id") or 0)
+                pid = int((f or {}).get("project_id") or 0)
+                raw_st = str((f or {}).get("triage_status") or (f or {}).get("lifecycle_state") or "").strip()
+                if fid <= 0 or pid <= 0 or raw_st not in state_map:
+                    continue
+                tst, lc_st = state_map[raw_st]
+                rem_at = ""
+                acc_by = ""
+                acc_rsn = ""
+                acc_exp = ""
+                if lc_st == "Remediated":
+                    rem_at = str((f or {}).get("remediated_at") or "").strip() or now_s
+                elif lc_st == "Risk-Accepted":
+                    acc_by = str((f or {}).get("accepted_by") or "SecOps").strip()
+                    acc_rsn = str((f or {}).get("acceptance_reason") or "").strip()
+                    acc_exp = str((f or {}).get("acceptance_expires_at") or "").strip()
+                    if len(acc_rsn) < 12 or not acc_exp:
+                        continue
+                self._conn.execute("UPDATE findings SET triage_status = ? WHERE id = ? AND project_id = ?", (tst, fid, pid))
+                self._conn.execute(
+                    """
+                    UPDATE finding_lifecycle SET
+                        lifecycle_state = ?,
+                        remediated_at = CASE WHEN ? != '' THEN ? WHEN ? != 'Remediated' THEN '' ELSE remediated_at END,
+                        accepted_by = ?,
+                        acceptance_reason = ?,
+                        acceptance_expires_at = ?,
+                        last_seen_at = ?
+                    WHERE finding_key = ?
+                    """,
+                    (lc_st, rem_at, rem_at, lc_st, acc_by, acc_rsn, acc_exp, now_s, f"{pid}:{fid}"),
+                )
+                n_fn += 1
+            existing_max_seq = int(
+                (self._conn.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM audit_trail").fetchone() or {"m": 0})["m"]
+            )
+            for ae in state_obj.get("audit_log") or []:
+                sq = int((ae or {}).get("seq") or 0)
+                if sq > existing_max_seq:
+                    self._conn.execute(
+                        """
+                        INSERT INTO audit_trail (seq, timestamp, actor, role, action, target, prev_hash, entry_hash)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            sq,
+                            str(ae.get("timestamp") or now_s),
+                            str(ae.get("actor") or "system"),
+                            str(ae.get("role") or "OrgAdmin"),
+                            str(ae.get("action") or "EVENT"),
+                            str(ae.get("target") or ""),
+                            str(ae.get("prev_hash") or ""),
+                            str(ae.get("entry_hash") or ""),
+                        ),
+                    )
+                    n_au += 1
+        return {"synced_principals": n_pr, "synced_findings": n_fn, "synced_audits": n_au}
 
     def create_rbac_principal(
         self,
@@ -1761,6 +1963,8 @@ class DatabaseManager:
                     mttr_samples.append(hrs)
             elif st == "Risk-Accepted":
                 active_accepted += 1
+            elif st == "False-Positive":
+                continue
             else:
                 total_open += 1
                 due_dt = _parse_ts(str(r["sla_due_at"]))

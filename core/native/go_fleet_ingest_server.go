@@ -25,9 +25,11 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -259,7 +261,17 @@ func buildFleetIngestMuxGo(st *FleetIngestServerStateGo, onIngestDone func()) ht
 
 		st.mu.Lock()
 		st.knownHashes[rec.AgentID] = strings.ToLower(strings.TrimSpace(rec.InventorySha256))
-		st.ingested = append(st.ingested, rec)
+		replaced := false
+		for idx := range st.ingested {
+			if st.ingested[idx].AgentID == rec.AgentID {
+				st.ingested[idx] = rec
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			st.ingested = append(st.ingested, rec)
+		}
 		st.mu.Unlock()
 		st.ingestCount.Add(1)
 
@@ -397,6 +409,138 @@ func RunFleetIngestOnceFromJsonGo(rawArg string) (map[string]any, error) {
 		_ = os.WriteFile(cfg.OutputFile, b, 0o600)
 	}
 	return res, nil
+}
+
+func RunFleetIngestPersistentFromJsonGo(rawArg string) error {
+	var payload []byte
+	trimmed := strings.TrimSpace(rawArg)
+	if trimmed == "-" {
+		var err error
+		payload, err = io.ReadAll(io.LimitReader(os.Stdin, 2*1024*1024))
+		if err != nil {
+			return err
+		}
+	} else if strings.HasPrefix(trimmed, "{") {
+		payload = []byte(trimmed)
+	} else {
+		var err error
+		payload, err = os.ReadFile(trimmed)
+		if err != nil {
+			return err
+		}
+	}
+
+	var cfg FleetIngestOnceConfigGo
+	if err := json.Unmarshal(payload, &cfg); err != nil {
+		return err
+	}
+	srvCert, err := tls.LoadX509KeyPair(cfg.ServerCert, cfg.ServerKey)
+	if err != nil {
+		return err
+	}
+	caBytes, err := os.ReadFile(cfg.ClientCA)
+	if err != nil {
+		return err
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caBytes) {
+		return errors.New("invalid_client_ca_pem")
+	}
+
+	addr := strings.TrimSpace(cfg.ListenAddr)
+	if addr == "" {
+		addr = "127.0.0.1:9443"
+	}
+	rawLn, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	actualAddr := rawLn.Addr().String()
+
+	st := NewFleetIngestServerStateGo(cfg.RevokedSerials, cfg.KnownHashes)
+	if cfg.OutputFile != "" {
+		if prevRaw, rErr := os.ReadFile(cfg.OutputFile); rErr == nil && len(prevRaw) > 2 {
+			var prevObj struct {
+				Inventories []FleetIngestAgentRecordGo `json:"inventories"`
+			}
+			if json.Unmarshal(prevRaw, &prevObj) == nil {
+				st.mu.Lock()
+				for _, rec := range prevObj.Inventories {
+					if rec.AgentID != "" {
+						st.ingested = append(st.ingested, rec)
+						if rec.InventorySha256 != "" {
+							st.knownHashes[rec.AgentID] = strings.ToLower(rec.InventorySha256)
+						}
+					}
+				}
+				st.mu.Unlock()
+			}
+		}
+	}
+
+	var persistMu sync.Mutex
+	persistFleetSnap := func() {
+		if strings.TrimSpace(cfg.OutputFile) == "" {
+			return
+		}
+		persistMu.Lock()
+		defer persistMu.Unlock()
+		snap := map[string]any{
+			"abi":         1000,
+			"ok":          true,
+			"listen_addr": actualAddr,
+			"inventories": st.SnapshotInventories(),
+		}
+		rawSnap, mErr := json.MarshalIndent(snap, "", "  ")
+		if mErr != nil {
+			return
+		}
+		tmpPf := cfg.OutputFile + ".tmp"
+		if os.WriteFile(tmpPf, rawSnap, 0o600) == nil {
+			_ = os.Rename(tmpPf, cfg.OutputFile)
+		}
+	}
+
+	tcfg := buildFleetMtls13TlsConfigGo(srvCert, pool, st)
+	tlsLn := tls.NewListener(rawLn, tcfg)
+	srv := &http.Server{
+		ErrorLog:          log.New(io.Discard, "", 0),
+		Handler:           buildFleetIngestMuxGo(st, persistFleetSnap),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       20 * time.Second,
+		WriteTimeout:      20 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	if cfg.ReadyFile != "" {
+		meta, _ := json.Marshal(map[string]any{"abi": 1000, "listen_addr": actualAddr})
+		_ = os.WriteFile(cfg.ReadyFile, meta, 0o600)
+	}
+	persistFleetSnap()
+
+	sigCtx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSig()
+
+	errCh := make(chan error, 1)
+	go func() {
+		sErr := srv.Serve(tlsLn)
+		if sErr != nil && !errors.Is(sErr, http.ErrServerClosed) {
+			errCh <- sErr
+			return
+		}
+		errCh <- nil
+	}()
+
+	var serveErr error
+	select {
+	case <-sigCtx.Done():
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = srv.Shutdown(shutCtx)
+		cancel()
+	case serveErr = <-errCh:
+	}
+	persistFleetSnap()
+	return serveErr
 }
 
 func generateEd25519TestPkiGo() (caPool *x509.CertPool, srvCert tls.Certificate, spkiHex string, validCli tls.Certificate, revokedCli tls.Certificate, revokedSerial string, rogueCli tls.Certificate, err error) {

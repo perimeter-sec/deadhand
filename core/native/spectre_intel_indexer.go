@@ -1,4 +1,4 @@
-// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v24.0.0, ABI=1000)
+// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v24.1.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 // Build: go build -ldflags="-s -w" -o core/native/spectre-intel-indexer *.go
 package main
@@ -181,7 +181,9 @@ func main() {
 	discoverSubnetAlive := flag.String("discover-subnet-alive", "", "JSON input path (or '-') for Boreas-Class Subnet Alive & Identity Discovery")
 	zoneHubOnce := flag.String("zone-hub-once", "", "JSON config (or path / '-') for mTLS 1.3 + Ed25519 Signed Remote Zone Scanner Hub")
 	fleetIngestOnce := flag.String("fleet-ingest-once", "", "JSON config (or path / '-') for mTLS 1.3 + CRL Fleet Ingest Receiver")
+	serveFleetIngest := flag.String("serve-fleet-ingest", "", "JSON config (or path / '-') alias for mTLS 1.3 Fleet Ingest Server")
 	controlPlaneCfg := flag.String("control-plane", "", "JSON config (or path / '-') for Multi-User HTTPS Web-RBAC Control Plane")
+	serveControlPlane := flag.String("serve-control-plane", "", "JSON config (or path / '-') alias for HTTPS Web-RBAC Control Plane")
 	emitSiemWebhook := flag.String("emit-siem-webhook", "", "JSON input path (or '-') for Signed SIEM/Jira/CEF Webhook Emitter")
 	reconDns := flag.String("recon-dns", "", "JSON input path for Standalone Go DNS/Wildcard/AXFR/TLS/CDN/VHost Recon Engine")
 	queryDnsBatch := flag.String("query-dns-batch", "", "JSON input path (or '-') for Go batch DNS A/AAAA/TXT/PTR/NXDOMAIN query engine")
@@ -395,8 +397,8 @@ func main() {
 		return
 	}
 
-	if *fleetIngestOnce != "" {
-		res, err := RunFleetIngestOnceFromJsonGo(*fleetIngestOnce)
+	if strings.TrimSpace(*fleetIngestOnce) != "" {
+		res, err := RunFleetIngestOnceFromJsonGo(strings.TrimSpace(*fleetIngestOnce))
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			os.Exit(1)
@@ -406,8 +408,20 @@ func main() {
 		return
 	}
 
-	if *controlPlaneCfg != "" {
-		if err := RunControlPlaneHttpsServerGo(*controlPlaneCfg); err != nil {
+	if strings.TrimSpace(*serveFleetIngest) != "" {
+		if err := RunFleetIngestPersistentFromJsonGo(strings.TrimSpace(*serveFleetIngest)); err != nil {
+			fmt.Fprintln(os.Stderr, err.Error())
+			os.Exit(1)
+		}
+		return
+	}
+
+	cpCfgVal := strings.TrimSpace(*controlPlaneCfg)
+	if cpCfgVal == "" {
+		cpCfgVal = strings.TrimSpace(*serveControlPlane)
+	}
+	if cpCfgVal != "" {
+		if err := RunControlPlaneHttpsServerGo(cpCfgVal); err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
 			os.Exit(1)
 		}
@@ -506,7 +520,7 @@ func main() {
 	}
 
 	if *showVer {
-		fmt.Printf("SPECTRE-Go-Security-Engine v24.0.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
+		fmt.Printf("SPECTRE-Go-Security-Engine v24.1.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
 			len(CompiledPslTable), len(CompiledOuiTable), len(CompiledScaTable),
 			len(CompiledCleanroomAdvisories), len(SupportedSocketPorts))
 		return

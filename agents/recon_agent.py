@@ -93,7 +93,7 @@ if not hasattr(socket, "_spectre_orig_getaddrinfo"):
     socket.getaddrinfo = _spectre_vhost_getaddrinfo
 
 
-class ReconSuperAgent:
+class SpectreReconEngine:
     """
     Phase 1 Engine: Autonomous Reconnaissance & Attack Surface Mapper.
     YAML Registry dagi barcha CLI vositalarni va ichki (built-in) razvedka
@@ -1873,7 +1873,7 @@ class ReconSuperAgent:
                     _prog(0.0, f"NXDOMAIN: {apex_domain} topilmadi")
                     return
 
-        log_fn(f"--- [PHASE 1] SPECTRE v24.0.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
+        log_fn(f"--- [PHASE 1] SPECTRE v24.1.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
         if target_kind == "ip":
             self.db.upsert_domain(project_id, primary_host, ip=primary_host, source="primary_target")
         elif target_kind == "domain":
@@ -2530,4 +2530,7 @@ class ReconSuperAgent:
         run_plugin_safely(self.db, project_id, "r1_single_cloud_vuln_cli", cli_orchestrator.run_deep_cloud_osint_and_vuln_tools, self, project_id, apex_domain, target_host, active_ids, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
         _prog(1.0, f"Deep Scan Completed: {target_host}")
         log_fn(f"--- [SINGLE-HOST DEEP RECON YAKUNLANDI] {target_host} ---")
+
+
+ReconSuperAgent = SpectreReconEngine
 
