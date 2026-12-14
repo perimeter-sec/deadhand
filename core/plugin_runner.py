@@ -138,7 +138,18 @@ class ScanContextKB:
             if svc.get("server"):
                 self.add_fact("Tech/detected", str(svc["server"]).strip())
                 self.add_fact("tech/stack", str(svc["server"]).strip())
-            for t_item in json.loads(svc.get("tech_stack") or "[]"):
+            raw_ts = svc.get("tech_stack")
+            if isinstance(raw_ts, list):
+                ts_items = raw_ts
+            elif isinstance(raw_ts, str) and raw_ts.strip():
+                try:
+                    parsed_ts = json.loads(raw_ts)
+                    ts_items = parsed_ts if isinstance(parsed_ts, list) else [raw_ts.strip()]
+                except Exception:
+                    ts_items = [x.strip() for x in raw_ts.split(",") if x.strip()]
+            else:
+                ts_items = []
+            for t_item in ts_items:
                 if t_item:
                     self.add_fact("Tech/detected", str(t_item))
                     self.add_fact("tech/stack", str(t_item))
@@ -147,7 +158,17 @@ class ScanContextKB:
             if not u:
                 continue
             self.add_fact("Endpoints/all", u)
-            if json.loads(ep.get("params_json") or "[]"):
+            raw_ep_p = ep.get("params_json")
+            has_ep_params = False
+            if isinstance(raw_ep_p, list):
+                has_ep_params = bool(raw_ep_p)
+            elif isinstance(raw_ep_p, str) and raw_ep_p.strip():
+                try:
+                    parsed_ep_p = json.loads(raw_ep_p)
+                    has_ep_params = bool(parsed_ep_p) if isinstance(parsed_ep_p, (list, dict)) else False
+                except Exception:
+                    has_ep_params = False
+            if has_ep_params:
                 self.add_fact("Endpoints/parameterized", u)
             rt_raw = str(ep.get("risk_tags_json") or "")
             if (
@@ -395,9 +416,12 @@ class PhaseOrchestrator:
         flat_order = [name for wave in waves for name in wave if name in by_name]
         total = max(1, len(flat_order))
         done_waves: set[str] = set()
+        ckpt_waves: dict[str, Any] = {}
         if resume_skip_completed and hasattr(self.db, "get_project_checkpoint"):
             ckpt = self.db.get_project_checkpoint(self.project_id) or {}
             done_waves = {str(w) for w in (ckpt.get("completed_waves") or [])}
+            if isinstance(ckpt.get("waves"), dict):
+                ckpt_waves = dict(ckpt.get("waves") or {})
         canon_hosts = [str(d).strip().lower() for d in self.kb.get_facts("Host/domains") if str(d).strip()]
         if not canon_hosts and self.kb.primary_host:
             canon_hosts = [str(self.kb.primary_host).strip().lower()]
@@ -411,10 +435,14 @@ class PhaseOrchestrator:
                 continue
             wave_id = f"vuln_wave_{w_idx}"
             if resume_skip_completed and wave_id in done_waves:
-                if self.log_fn:
-                    self.log_fn(f"  [CHECKPOINT-SKIP] {wave_id} ({', '.join(wave_names)}) checkpointdan o'tkazib yuborildi.")
-                step_idx += len(wave_names)
-                continue
+                w_entry = ckpt_waves.get(wave_id) if isinstance(ckpt_waves.get(wave_id), dict) else {}
+                w_meta = w_entry.get("meta") if isinstance(w_entry.get("meta"), dict) else {}
+                saved_plugins = w_meta.get("plugins")
+                if saved_plugins is None or [str(x) for x in saved_plugins] == wave_names:
+                    if self.log_fn:
+                        self.log_fn(f"  [CHECKPOINT-SKIP] {wave_id} ({', '.join(wave_names)}) checkpointdan o'tkazib yuborildi.")
+                    step_idx += len(wave_names)
+                    continue
             for p_name in wave_names:
                 if abort_check is not None and abort_check():
                     return results

@@ -338,10 +338,15 @@ def build_engine_posture_transport_ctx(
     http_engine: Any,
     project_id: int,
     extra_auth_headers: dict[str, str] | None = None,
+    target_urls: list[str] | None = None,
 ) -> dict[str, Any]:
     sess = getattr(http_engine, "session", None)
     px_map = getattr(sess, "proxies", None) or {}
-    proxy_url = str(px_map.get("https") or px_map.get("http") or "").strip() if isinstance(px_map, dict) else ""
+    proxy_url = ""
+    if isinstance(px_map, dict) and px_map:
+        proxy_url = str(px_map.get("https") or px_map.get("http") or px_map.get("all") or next(iter(px_map.values()), "")).strip()
+        if not proxy_url or not proxy_url.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+            proxy_url = "http://127.0.0.1:1"
     auth_hdrs: dict[str, str] = {}
     for hk, hv in (getattr(sess, "headers", None) or {}).items():
         if str(hk).lower() in ("authorization", "cookie", "x-api-key") and hv:
@@ -349,9 +354,18 @@ def build_engine_posture_transport_ctx(
     jar = getattr(sess, "cookies", None)
     if jar and "Cookie" not in auth_hdrs and "cookie" not in auth_hdrs:
         try:
-            pairs = [f"{c.name}={c.value}" for c in jar if getattr(c, "name", None)]
-            if pairs:
-                auth_hdrs["Cookie"] = "; ".join(pairs[:25])
+            from core.http_engine import serialize_cookie_jar_for_urls
+            eff_urls = list(target_urls or [])
+            if not eff_urls and db is not None and hasattr(db, "get_project_bundle"):
+                bnd_ck = db.get_project_bundle(project_id) or {}
+                eff_urls = [
+                    str(s.get("url") or "")
+                    for s in (bnd_ck.get("http_services") or [])
+                    if isinstance(s, dict) and s.get("url")
+                ][:16]
+            ck_hdr = serialize_cookie_jar_for_urls(jar, eff_urls, limit=25)
+            if ck_hdr:
+                auth_hdrs["Cookie"] = ck_hdr
         except Exception:
             pass
     for src_auth in (getattr(http_engine, "extra_auth_headers", None), extra_auth_headers):
@@ -363,8 +377,11 @@ def build_engine_posture_transport_ctx(
     in_scope_hosts: list[str] = []
     out_of_scope: list[str] = []
     if scope_obj is not None:
-        in_scope_hosts = [str(s).lstrip("*.") for s in (getattr(scope_obj, "in_scope", None) or []) if s]
-        out_of_scope = [str(s).lstrip("*.") for s in (getattr(scope_obj, "out_of_scope", None) or []) if s]
+        if hasattr(scope_obj, "serialize_native_lists"):
+            in_scope_hosts, out_of_scope = scope_obj.serialize_native_lists()
+        else:
+            in_scope_hosts = [str(s).removeprefix("*.") for s in (getattr(scope_obj, "in_scope", None) or []) if s]
+            out_of_scope = [str(s).removeprefix("*.") for s in (getattr(scope_obj, "out_of_scope", None) or []) if s]
 
     existing_confirmed: list[str] = []
     vhost_ip_map: dict[str, str] = {}
@@ -376,8 +393,7 @@ def build_engine_posture_transport_ctx(
                 if proj_row.get("in_scope") or proj_row.get("out_of_scope"):
                     from core.scope_guard import ScopeGuard
                     sg_fb = ScopeGuard(str(proj_row.get("in_scope") or ""), str(proj_row.get("out_of_scope") or ""))
-                    in_scope_hosts = [str(s).lstrip("*.") for s in (sg_fb.in_scope or []) if s]
-                    out_of_scope = [str(s).lstrip("*.") for s in (sg_fb.out_of_scope or []) if s]
+                    in_scope_hosts, out_of_scope = sg_fb.serialize_native_lists()
             for ex_f in bnd.get("findings", []):
                 if "[CONFIRMED]" in str(ex_f.get("title") or ""):
                     ex_u = str(ex_f.get("asset") or "").split("?", 1)[0].rstrip("/").lower()
@@ -395,8 +411,8 @@ def build_engine_posture_transport_ctx(
         "vhost_ip_map": vhost_ip_map,
         "auth_headers": auth_hdrs,
         "proxy_url": proxy_url,
-        "in_scope_hosts": in_scope_hosts[:60],
-        "out_of_scope": out_of_scope[:60],
+        "in_scope_hosts": in_scope_hosts,
+        "out_of_scope": out_of_scope,
     }
 
 
@@ -471,7 +487,7 @@ def run_cms_and_enterprise_nvts(
             total_hits += int(fut.result() or 0)
         except Exception:
             pass
-    if total_hits:
+    if total_hits and log_fn:
         log_fn(f"  [CMS/ENTERPRISE-NVT] Kalibratsiyalangan dasturiy tekshiruv: {total_hits} ta tasdiqlangan holat topildi.")
     return total_hits
 

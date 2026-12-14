@@ -10,10 +10,11 @@ from core.native_bridge import (
     fast_rust_consolidate_cpe,
     fast_rust_lookup_cve,
     fast_rust_match_distro_lsc_batch,
+    get_rust_lib,
 )
 
 _SEMVER_RE = re.compile(
-    r"(?i)^(?:\d+:)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:p(\d+)|([a-z]{1,3})(?![a-z0-9]))?(?:[-~](rc|alpha|beta|pre|dev)(\d*))?"
+    r"(?i)^(?:\d+:)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.(\d+)|p(\d+)|([a-z]{1,3})(?![a-z0-9]))?(?:[-~]?(rc|alpha|beta|pre|dev)(\d*)|(?<![a-z])(a|b)(\d+))?"
 )
 _NOISE_BRACKETS_RE = re.compile(r"(?i)\[(?:http-title|ssl-cert|http-robots\.txt|http-favicon):[^\]]*\]")
 _HTML_TITLE_TAG_RE = re.compile(r"(?is)<title\b[^>]*>.*?</title>")
@@ -26,7 +27,12 @@ OFFLINE_DISTRO_LSC_RULES: tuple[dict[str, Any], ...] = DISTRO_LSC_ADVISORY_TABLE
 
 def build_cpe23(product: str, version: str) -> str:
     """Formats a canonical NIST CPE 2.3 string (`cpe:2.3:a:vendor:product:version:...`)."""
-    vendor, p_slug = _CPE_VENDOR_PRODUCT.get(product, (product, product))
+    p_key = str(product or "").strip().lower()
+    if p_key in _CPE_VENDOR_PRODUCT:
+        vendor, p_slug = _CPE_VENDOR_PRODUCT[p_key]
+    else:
+        fallback_slug = re.sub(r"[^a-z0-9._\-]+", "_", p_key).strip("_") or "unknown"
+        vendor, p_slug = fallback_slug, fallback_slug
     clean_v = re.sub(r"[^a-zA-Z0-9._\-]", "", version or "*") or "*"
     return f"cpe:2.3:a:{vendor}:{p_slug}:{clean_v}:*:*:*:*:*:*:*"
 
@@ -64,15 +70,22 @@ def parse_semver(version_str: str) -> tuple[int, int, int, int, int] | None:
     if m.group(4):
         sub = int(m.group(4))
     elif m.group(5):
+        sub = int(m.group(5))
+    elif m.group(6):
         sub = 0
-        for ch in m.group(5).lower():
+        for ch in m.group(6).lower():
             sub = sub * 26 + (ord(ch) - ord("a") + 1)
     else:
         sub = 0
-    if m.group(6):
-        tag_l = m.group(6).lower()
+    if m.group(7):
+        tag_l = m.group(7).lower()
         tag_base = {"dev": -400, "alpha": -300, "beta": -200, "pre": -150, "rc": -100}.get(tag_l, -100)
-        tag_num = int(m.group(7)) if m.group(7) else 0
+        tag_num = int(m.group(8)) if m.group(8) else 0
+        pre = tag_base + min(tag_num, 89)
+    elif m.group(9):
+        tag_l = m.group(9).lower()
+        tag_base = -300 if tag_l == "a" else -200
+        tag_num = int(m.group(10)) if m.group(10) else 0
         pre = tag_base + min(tag_num, 89)
     else:
         pre = 0
@@ -471,10 +484,11 @@ def evaluate_distro_lsc_inventory(
         if not inst_ver:
             continue
         covered_products.add(str(row["product"]))
+        has_rs = get_rust_lib() is not None
         rs_hits = fast_rust_match_distro_lsc_batch(
             [{"pkg": matched_pkg, "installed": inst_ver, "candidates": [{"cve": str(row["cve"]), "min_ver": "*", "fixed_ver": str(row["fixed"]), "cvss": float(row["cvss"]), "cwe": str(row["cwe"])}]}]
-        )
-        is_vuln = bool(rs_hits) if rs_hits is not None else (
+        ) if has_rs else None
+        is_vuln = bool(rs_hits) if (has_rs and rs_hits is not None) else (
             fast_distro_pkg_comparable(inst_ver, str(row["fixed"])) and compare_distro_versions(inst_ver, str(row["fixed"])) < 0
         )
         if is_vuln:

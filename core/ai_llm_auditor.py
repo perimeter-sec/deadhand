@@ -365,7 +365,7 @@ def audit_ai_code_and_mcp_configs(
             if only_rel_files is None:
                 return True
             try:
-                rel = str(pf.resolve().relative_to(root)).replace("\\", "/").lstrip("./").lstrip("/")
+                rel = str(pf.resolve().relative_to(root)).replace("\\", "/").removeprefix("./").lstrip("/")
             except ValueError:
                 return False
             return rel in only_rel_files
@@ -389,11 +389,11 @@ def audit_ai_code_and_mcp_configs(
                         if tok.startswith("AIza"):
                             db.upsert_finding(
                                 project_id, "SPECTRE-AI-Security",
-                                f"Client-Side Google Browser API Key Restriction Advisory ({tok[:12]}...)",
+                                f"Client-Side Google Browser API Key Restriction Advisory ({tok[:16]}...)",
                                 "API Key Restriction Posture", "Low", 3.7,
                                 "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-284",
                                 "A05:2021 - Security Misconfiguration", str(fp),
-                                f"Client-Side Google Browser API Key ({fp.name}): {tok[:20]}...{tok[-4:]}",
+                                f"Client-Side Google Browser API Key ({fp.name}): {tok[:16]}...{tok[-4:]}",
                                 f"`{fp.name}` faylida ochiq Google Browser API kaliti (`AIza...`) topildi; HTTP Referrer va API kvota cheklovlari tekshirilishi zarur.",
                                 "Google Cloud Console -> Credentials bo'limida ushbu `AIza...` kalit uchun HTTP Referrer allowlist va faqat kerakli API xizmatlari cheklovini o'rnating.",
                                 confidence=QoD.HEADER_CONFIG,
@@ -439,11 +439,21 @@ def audit_ai_code_and_mcp_configs(
                         pkg_arg = pos_args[0] if pos_args else ""
                         unpinned_npx = "npx" in cmd_s and "-y" in args_l and bool(pkg_arg) and "@" not in pkg_arg.lstrip("@")
                         if unpinned_npx or "0.0.0.0" in joined:
+                            safe_joined = re.sub(
+                                r"(?i)(--?(?:token|api[-_]?key|secret|password)(?:=|\s+))(\S+)",
+                                r"\1[REDACTED]",
+                                joined,
+                            )
+                            safe_joined = re.sub(
+                                r"\b(?:sk-[A-Za-z0-9_\-]{12,}|ghp_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z\-_]{16,})\b",
+                                "[REDACTED]",
+                                safe_joined,
+                            )
                             db.upsert_finding(
                                 project_id, "SPECTRE-AI-Security", f"Unpinned or Publicly Bound MCP Server Config ({s_name})",
                                 "AI Supply-Chain / MCP Misconfiguration", "High", 7.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
                                 "CWE-829", "LLM03:2025 - Supply Chain Vulnerabilities", str(fp),
-                                f"mcpServers.{s_name}: {joined[:120]}",
+                                f"mcpServers.{s_name}: {safe_joined[:120]}",
                                 "MCP konfiguratsiyasida versiyasi qadalmagan (`npx -y`) paket yoki `0.0.0.0` tarmoq bog'lanishi aniqlandi.",
                                 "MCP server paketlarini aniq versiya bilan qadang va `127.0.0.1` ga cheklang.",
                                 confidence=QoD.STATIC_SAST,

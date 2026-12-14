@@ -77,8 +77,8 @@ def probe_nonstandard_web_ports(db, session, project_id: int, log_fn, target_hos
             targets.append((canon_h, pnum, res_ip))
 
     from core.scope_guard import ScopeGuard
-    sess_px = getattr(session, "proxies", None) or {}
-    proxy_u = str(sess_px.get("https") or sess_px.get("http") or "").strip() if isinstance(sess_px, dict) else ""
+    from agents.cli_orchestrator import _get_session_proxy_url
+    proxy_u = _get_session_proxy_url(session)
     cand_port_list = sorted(WEB_CANDIDATE_PORTS)
     for dip, canon_h in list(ip_to_canon_host.items())[:6]:
         missing_pts = [p for p in cand_port_list if (dip, p) not in seen_ip_port]
@@ -232,35 +232,26 @@ def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
         return
 
     def _vhost_fetch(scheme: str, ip_a: str, host_hdr: str) -> tuple[int, bytes, str]:
-        if scheme == "https":
-            import ssl as _ssl
-            ctx = _ssl.create_default_context()
-            ctx.check_hostname = False
-            ctx.verify_mode = _ssl.CERT_NONE
-            req_b = (
-                f"GET / HTTP/1.1\r\nHost: {host_hdr}\r\n"
-                "User-Agent: Mozilla/5.0 (X11; Linux x86_64) SPECTRE/10.1\r\n"
-                "Accept: text/html,*/*\r\nConnection: close\r\n\r\n"
-            ).encode("ascii", errors="ignore")
-            with socket.create_connection((ip_a, 443), timeout=3.5) as raw_s:
-                with ctx.wrap_socket(raw_s, server_hostname=host_hdr) as tls_s:
-                    tls_s.settimeout(3.5)
-                    tls_s.sendall(req_b)
-                    chunks = []
-                    total = 0
-                    while total < 131072:
-                        ch = tls_s.recv(8192)
-                        if not ch:
-                            break
-                        chunks.append(ch)
-                        total += len(ch)
-            raw_resp = b"".join(chunks)
-            hdr_b, _, body_b = raw_resp.partition(b"\r\n\r\n")
-            m_st = re.match(rb"^HTTP/\d(?:\.\d)?\s+(\d{3})", hdr_b)
-            code = int(m_st.group(1)) if m_st else 0
-            return code, body_b, body_b[:50000].decode("utf-8", errors="ignore")
-        r_vh = session.get(f"http://{ip_a}", headers={"Host": host_hdr}, timeout=3.5, verify=False, allow_redirects=False)
-        return r_vh.status_code, r_vh.content, r_vh.text[:50000]
+        from core.native_bridge import fast_go_http_exchange
+
+        fmt_ip = f"[{ip_a}]" if (":" in ip_a and not ip_a.startswith("[")) else ip_a
+        rep_vh = fast_go_http_exchange(
+            "GET",
+            f"{scheme}://{fmt_ip}/",
+            headers={
+                "Host": host_hdr,
+                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) SPECTRE/24.1",
+                "Accept": "text/html,*/*",
+            },
+            verify_tls=False,
+            follow_redirects=False,
+            max_bytes=131072,
+            timeout_ms=3500,
+        )
+        if isinstance(rep_vh, dict) and rep_vh.get("ok"):
+            body_b = bytes(rep_vh.get("body_bytes") or b"")
+            return int(rep_vh.get("status_code") or 0), body_b, body_b[:50000].decode("utf-8", errors="ignore")
+        return 0, b"", ""
 
     from core.native_bridge import fast_epoll_multi_host_probe
     open_web_by_ip = fast_epoll_multi_host_probe(unique_ips, [443, 80], timeout_ms=700, max_concurrency=16)
@@ -317,7 +308,7 @@ def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
                     if main_len > 0 and title == main_title and abs(len(b_c) - main_len) <= max(500, int(main_len * 0.15)):
                         return
                     from agents.recon_agent import register_virtual_host_ip
-                    register_virtual_host_ip(cand_vhost, ip)
+                    register_virtual_host_ip(cand_vhost, ip, scope_id=str(project_id))
                     db.upsert_domain(project_id, cand_vhost, ip=ip, source="vhost_fuzz")
                     db.upsert_finding(
                         project_id, "SPECTRE-Origin", f"Hidden VirtualHost Discovered ({cand_vhost} on {ip})",
@@ -403,6 +394,8 @@ def hunt_cloud_and_storage_buckets(db, session, project_id: int, apex_domain: st
         if int(rep_cb.get("abi") or 0) == 1000:
             persist_go_web_posture_report(db, project_id, rep_cb)
             return
+        if proxy_str:
+            return
 
     cloud_xml_Payloads: list[dict] = []
     xml_lock = concurrent.futures.ThreadPoolExecutor  # type-hint safe marker
@@ -430,7 +423,7 @@ def hunt_cloud_and_storage_buckets(db, session, project_id: int, apex_domain: st
                         confidence=QoD.ACTIVE_VERIFIED,
                     )
                 return
-            if status_c == 200 and any(sig in chunk for sig in ("Index of /", "Directory listing for")):
+            if status_c == 200 and re.search(r"<(?:title|h1)[^>]*>\s*(?:Index of /|Directory listing for)", chunk, re.I):
                 db.upsert_finding(
                     project_id, "SPECTRE-Recon", f"Open Directory / Bucket Listing ({url})",
                     "Storage / Bucket Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
@@ -496,30 +489,42 @@ def verify_jwt_weak_secret(token: str) -> str | None:
 
 
 def analyze_badsecrets_and_cookies(db, project_id: int, apex_domain: str, log_fn):
+    from core.native_bridge import fast_rust_is_exempt_cookie
+
+    if not apex_domain:
+        return
     http_svcs = db.get_project_bundle(project_id).get("http_services", [])
     exempt_ck_prefixes = (
         "__ddg", "__cf_", "cf_", "_cf", "_ga", "_gid",
         "_gat", "_ym_", "_fbp", "_fbc", "_gcl_", "__utm", "_pk_", "qrator_",
         "incap_ses_", "visid_incap_", "ak_bmsc", "bm_sz", "xsrf-token", "csrftoken", "_csrf",
     )
+    dom_attr_re = re.compile(r"(?:^|;)\s*domain\s*=\s*\.?" + re.escape(apex_domain.lower().strip(".")) + r"\s*(?:;|$)", re.I)
+    wildcard_samples: list[tuple[str, str]] = []
     for svc in http_svcs:
         url = svc["url"]
         cookies = json.loads(svc.get("cookies_json") or "[]")
         for ck in cookies:
-            raw = ck.get("raw", "")
+            raw = str(ck.get("raw") or "")
             ck_name = str(ck.get("name") or raw.split("=", 1)[0]).strip().lower()
-            if ck_name.startswith(exempt_ck_prefixes):
+            if not ck_name or ck_name.startswith(exempt_ck_prefixes) or fast_rust_is_exempt_cookie(ck_name):
                 continue
-            if f"domain=.{apex_domain}" in raw.lower() or f"domain={apex_domain}" in raw.lower():
-                db.upsert_finding(
-                    project_id, "SPECTRE-Schema", f"Cross-Subdomain Wildcard Cookie Scope (.{apex_domain})",
-                    "Session Management / Subdomain Risk", "Medium", 6.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
-                    "CWE-565", "A07:2021 - Identification and Authentication Failures", apex_domain,
-                    f"Sample Host: {url} | Cookie shared across all *.{apex_domain} subdomains: {raw[:140]}",
-                    f"Cookie Domain=.{apex_domain} qilib belgilangani sababli barcha subdomenlarga yuboriladi.",
-                    "Sessiya cookie'larida Domain atributini faqat aniq host uchun cheklang (HostOnly cookie).",
-                )
-                log_fn(f"  [!] Wildcard Cookie Scope (.{apex_domain}) aniqlandi: {url}")
+            attr_part = raw.split(";", 1)[1] if ";" in raw else ""
+            if attr_part and dom_attr_re.search(";" + attr_part):
+                wildcard_samples.append((url, raw[:140]))
+                break
+    if wildcard_samples:
+        u0, raw0 = wildcard_samples[0]
+        extra_note = f" (+{len(wildcard_samples) - 1} hosts)" if len(wildcard_samples) > 1 else ""
+        db.upsert_finding(
+            project_id, "SPECTRE-Schema", f"Cross-Subdomain Wildcard Cookie Scope (.{apex_domain})",
+            "Session Management / Subdomain Risk", "Medium", 6.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+            "CWE-565", "A07:2021 - Identification and Authentication Failures", apex_domain,
+            f"Sample Host: {u0}{extra_note} | Cookie shared across all *.{apex_domain} subdomains: {raw0}",
+            f"Cookie Domain=.{apex_domain} qilib belgilangani sababli barcha subdomenlarga yuboriladi.",
+            "Sessiya cookie'larida Domain atributini faqat aniq host uchun cheklang (HostOnly cookie).",
+        )
+        log_fn(f"  [!] Wildcard Cookie Scope (.{apex_domain}) aniqlandi: {u0}{extra_note}")
 
 
 
@@ -549,10 +554,11 @@ def build_custom_wordlist_and_params(db, project_id: int, apex_domain: str, log_
     w_dir.mkdir(parents=True, exist_ok=True)
     w_path = w_dir / f"project_{project_id}_custom_wordlist.txt"
     p_path = w_dir / f"project_{project_id}_custom_params.txt"
-    combined = sorted(words | params)
-    w_path.write_text("\n".join(combined), encoding="utf-8")
     p_clean = sorted(p for p in params if isinstance(p, str) and re.match(r"^[a-zA-Z0-9_\-]{1,40}$", p))
-    if p_clean:
+    combined = sorted(words | set(p_clean))
+    if not w_path.is_symlink():
+        w_path.write_text("\n".join(combined), encoding="utf-8")
+    if p_clean and not p_path.is_symlink():
         p_path.write_text("\n".join(p_clean), encoding="utf-8")
     log_fn(f"[SPECTRE Wordlist Miner] Nishonga xos {len(combined)} ta unikal so'z va parametr lug'ati yaratildi: {w_path}")
     return str(w_path)
@@ -806,13 +812,18 @@ def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session:
         if int(rep_gh.get("abi") or 0) == 1000:
             persist_go_web_posture_report(db, project_id, rep_gh)
             return
+        if proxy_str:
+            return
 
     if session is not None:
         http_client = session
         req_hdrs = None
     else:
         from core.http_engine import RateLimitedHttpEngine
-        http_client = RateLimitedHttpEngine().session
+        from core.scope_guard import ScopeGuard
+        pr_gh = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
+        sg_gh = ScopeGuard(str(pr_gh.get("in_scope") or ""), str(pr_gh.get("out_of_scope") or ""))
+        http_client = RateLimitedHttpEngine(scope=sg_gh).session
         req_hdrs = {
             "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         }
@@ -855,7 +866,7 @@ def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session:
         p_u = urllib.parse.urlparse(mut_url)
         origin = f"{p_u.scheme}://{p_u.netloc}"
         cal_stat, cal_len, cal_hash, cal_sk, cal_jit = host_cal.get(origin, (-1, -1, "", 0, 0))
-        tol_s = max(80, cal_jit * 4, int(max(0, cal_len) * 0.12))
+        tol_s = max(500, cal_jit * 4, int(max(0, cal_len) * 0.12))
         try:
             with http_client.get(mut_url, headers=req_hdrs, timeout=(2.5, 3.0), verify=False, allow_redirects=False, stream=True) as r:
                 chunk_b, chunk_h, chunk_sk = _read_capped(r)
@@ -885,7 +896,7 @@ def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session:
         p_u = urllib.parse.urlparse(wb_url)
         origin = f"{p_u.scheme}://{p_u.netloc}"
         cal_stat, cal_len, cal_hash, cal_sk, cal_jit = host_cal.get(origin, (-1, -1, "", 0, 0))
-        tol_g = max(80, cal_jit * 4, int(max(0, cal_len) * 0.12))
+        tol_g = max(500, cal_jit * 4, int(max(0, cal_len) * 0.12))
         try:
             with http_client.get(wb_url, headers=req_hdrs, timeout=(2.5, 3.0), verify=False, allow_redirects=False, stream=True) as r:
                 chunk_b, chunk_h, chunk_sk = _read_capped(r)

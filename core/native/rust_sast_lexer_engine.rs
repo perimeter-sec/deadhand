@@ -10,6 +10,7 @@ pub enum SourceLang {
     Go,
     Java,
     Php,
+    CSharp,
 }
 
 impl SourceLang {
@@ -20,6 +21,13 @@ impl SourceLang {
             }
             if tag.eq_ignore_ascii_case(b"js")
                 || tag.eq_ignore_ascii_case(b"ts")
+                || tag.eq_ignore_ascii_case(b"jsx")
+                || tag.eq_ignore_ascii_case(b"tsx")
+                || tag.eq_ignore_ascii_case(b"mjs")
+                || tag.eq_ignore_ascii_case(b"cjs")
+                || tag.eq_ignore_ascii_case(b"mts")
+                || tag.eq_ignore_ascii_case(b"cts")
+                || tag.eq_ignore_ascii_case(b"vue")
                 || tag.eq_ignore_ascii_case(b"javascript")
                 || tag.eq_ignore_ascii_case(b"typescript")
             {
@@ -34,6 +42,12 @@ impl SourceLang {
             if tag.eq_ignore_ascii_case(b"php") {
                 return Self::Php;
             }
+            if tag.eq_ignore_ascii_case(b"cs")
+                || tag.eq_ignore_ascii_case(b"csharp")
+                || tag.eq_ignore_ascii_case(b"c#")
+            {
+                return Self::CSharp;
+            }
         }
         sniff_language(src)
     }
@@ -47,10 +61,16 @@ fn sniff_language(src: &[u8]) -> SourceLang {
     if contains_subslice(win, b"package ") && contains_subslice(win, b"func ") {
         return SourceLang::Go;
     }
+    if contains_subslice(win, b"using System") {
+        return SourceLang::CSharp;
+    }
     if contains_subslice(win, b"public class ") || contains_subslice(win, b"import java.") {
         return SourceLang::Java;
     }
-    if contains_subslice(win, b"def ") || contains_subslice(win, b"import ") && contains_subslice(win, b":\n") {
+    if contains_subslice(win, b"def ")
+        || (contains_subslice(win, b"import ")
+            && (contains_subslice(win, b":\n") || contains_subslice(win, b":\r\n")))
+    {
         return SourceLang::Python;
     }
     if !win.is_empty() && win[0] == b'#' && !win.starts_with(b"#!") {
@@ -103,7 +123,7 @@ fn is_js_regex_keyword(ident: &[u8]) -> bool {
 pub fn can_start_js_regex(prev_non_ws: u8, last_ident: &[u8]) -> bool {
     if matches!(
         prev_non_ws,
-        0 | b'(' | b',' | b'=' | b':' | b'[' | b'!' | b'&' | b'|' | b'?' | b'{' | b'}' | b';' | b'\n' | b'+' | b'-' | b'*' | b'%' | b'~' | b'^' | b'<' | b'>'
+        0 | b'(' | b',' | b'=' | b':' | b'[' | b'!' | b'&' | b'|' | b'?' | b'{' | b'}' | b';' | b'\n' | b'+' | b'-' | b'*' | b'%' | b'~' | b'^' | b'>'
     ) {
         return true;
     }
@@ -137,6 +157,7 @@ fn strip_python(src: &[u8]) -> Vec<u8> {
             }
             continue;
         }
+
         if b == b'\'' || b == b'"' {
             let q = b;
             out.push(q);
@@ -245,6 +266,33 @@ fn strip_c_like(src: &[u8], lang: SourceLang) -> Vec<u8> {
                 out.push(b' ');
                 i += 1;
             }
+            continue;
+        }
+
+        if lang == SourceLang::CSharp
+            && ((b == b'@' && i + 1 < n && src[i + 1] == b'"')
+                || (b == b'$' && i + 2 < n && src[i + 1] == b'@' && src[i + 2] == b'"')
+                || (b == b'@' && i + 2 < n && src[i + 1] == b'$' && src[i + 2] == b'"'))
+        {
+            let pfx_len = if src[i + 1] == b'"' { 2 } else { 3 };
+            out.extend_from_slice(&src[i..i + pfx_len]);
+            i += pfx_len;
+            while i < n {
+                if src[i] == b'"' && i + 1 < n && src[i + 1] == b'"' {
+                    out.push(b'"');
+                    out.push(b'"');
+                    i += 2;
+                    continue;
+                }
+                out.push(src[i]);
+                if src[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            prev_non_ws = b'"';
+            last_ident.clear();
             continue;
         }
 

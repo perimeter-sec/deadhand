@@ -69,6 +69,7 @@ fn char_order_deb(ch: Option<u8>) -> i32 {
     match ch {
         Some(b'~') => -2,
         None => -1,
+        Some(b'^') => 0,
         Some(c) if c.is_ascii_alphabetic() => c as i32,
         Some(c) => (c as i32) + 256,
     }
@@ -106,8 +107,40 @@ pub(crate) fn cmp_deb_rpm_part(part_a: &[u8], part_b: &[u8]) -> i32 {
     0
 }
 
+fn strip_rpm_arch_suffix(mut s: &[u8]) -> &[u8] {
+    for ar in [
+        b".x86_64".as_slice(),
+        b".aarch64".as_slice(),
+        b".noarch".as_slice(),
+        b".s390x".as_slice(),
+        b".ppc64le".as_slice(),
+        b".i686".as_slice(),
+    ] {
+        if s.len() > ar.len() && s.ends_with(ar) {
+            s = &s[..s.len() - ar.len()];
+            break;
+        }
+    }
+    s
+}
+
+fn strip_modular_and_rpm_arch(mut s: &[u8]) -> &[u8] {
+    if let Some(at_idx) = s.iter().position(|&b| b == b'@') {
+        if at_idx > 0 {
+            s = &s[..at_idx];
+        }
+    }
+    s = strip_rpm_arch_suffix(s);
+    if let Some(at_idx) = s.iter().position(|&b| b == b'@') {
+        if at_idx > 0 {
+            s = &s[..at_idx];
+        }
+    }
+    s
+}
+
 fn parse_distro_bytes(raw: &[u8]) -> (u64, &[u8], &[u8]) {
-    let mut s = trim_ascii(raw);
+    let mut s = strip_modular_and_rpm_arch(trim_ascii(raw));
     let mut epoch = 0u64;
     if let Some(colon) = s.iter().position(|&b| b == b':') {
         let ep_part = &s[..colon];
@@ -137,6 +170,17 @@ pub(crate) fn cmp_distro_ver_bytes(b1: &[u8], b2: &[u8]) -> i32 {
     cmp_deb_rpm_part(rev1, rev2)
 }
 
+const MAX_FFI_SLICE_LEN: usize = 256 * 1024 * 1024;
+
+#[inline]
+fn ffi_slice<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
+    if ptr.is_null() || len == 0 || len > MAX_FFI_SLICE_LEN || len > (isize::MAX as usize) {
+        None
+    } else {
+        Some(unsafe { slice::from_raw_parts(ptr, len) })
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn spectre_rust_compare_distro_versions(
     v1_ptr: *const u8,
@@ -144,16 +188,19 @@ pub extern "C" fn spectre_rust_compare_distro_versions(
     v2_ptr: *const u8,
     v2_len: usize,
 ) -> i32 {
+    if (v1_len > MAX_FFI_SLICE_LEN && !v1_ptr.is_null()) || (v2_len > MAX_FFI_SLICE_LEN && !v2_ptr.is_null()) {
+        return 0;
+    }
     catch_unwind(AssertUnwindSafe(|| {
-        let b1 = if v1_ptr.is_null() || v1_len == 0 { &[][..] } else { unsafe { slice::from_raw_parts(v1_ptr, v1_len) } };
-        let b2 = if v2_ptr.is_null() || v2_len == 0 { &[][..] } else { unsafe { slice::from_raw_parts(v2_ptr, v2_len) } };
+        let b1 = ffi_slice(v1_ptr, v1_len).unwrap_or(&[]);
+        let b2 = ffi_slice(v2_ptr, v2_len).unwrap_or(&[]);
         cmp_distro_ver_bytes(b1, b2)
     }))
     .unwrap_or(0)
 }
 
 fn write_c_buf(src: &[u8], out_ptr: *mut u8, out_cap: usize) -> bool {
-    if out_ptr.is_null() || out_cap == 0 || src.len() + 1 > out_cap {
+    if out_ptr.is_null() || out_cap == 0 || src.len() >= out_cap || out_cap > (isize::MAX as usize) {
         return false;
     }
     unsafe {
@@ -170,15 +217,23 @@ pub extern "C" fn spectre_rust_topological_waves(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 2 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 2 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe { *out_ptr = 0; }
     if spec_ptr.is_null() || spec_len == 0 {
         return 0;
     }
+    let Some(raw_bytes) = ffi_slice(spec_ptr, spec_len) else {
+        return -1;
+    };
     catch_unwind(AssertUnwindSafe(|| {
-        let raw_bytes = unsafe { slice::from_raw_parts(spec_ptr, spec_len) };
         let spec_str = match std::str::from_utf8(raw_bytes) {
             Ok(s) => s,
             Err(_) => return -2,
@@ -280,108 +335,150 @@ pub extern "C" fn spectre_rust_topological_waves(
         if !write_c_buf(encoded.as_bytes(), out_ptr, out_cap) {
             return -2;
         }
-        waves.len() as i32
+        i32::try_from(waves.len()).unwrap_or(i32::MAX)
     }))
     .unwrap_or(-2)
 }
 
-#[inline]
+#[inline(always)]
 fn match_ci_rs(slice: &[u8], lit_lower: &[u8]) -> bool {
-    if slice.len() < lit_lower.len() {
+    let n = lit_lower.len();
+    let Some(sub) = slice.get(..n) else {
+        return false;
+    };
+    if n >= 2 && sub[1].to_ascii_lowercase() != lit_lower[1] {
         return false;
     }
-    for (i, &lc) in lit_lower.iter().enumerate() {
-        if slice[i].to_ascii_lowercase() != lc {
-            return false;
-        }
+    if n >= 3 && sub[n - 1].to_ascii_lowercase() != lit_lower[n - 1] {
+        return false;
     }
-    true
+    sub.eq_ignore_ascii_case(lit_lower)
+}
+
+const fn build_sast_pair_table() -> [u8; 65536] {
+    let mut t = [0u8; 65536];
+    let pairs: &[([u8; 2], u8)] = &[
+        (*b"==", 1), (*b"!=", 1), (*b"eq", 1), (*b"ec", 1), (*b"ex", 1),
+        (*b"ve", 1 | 8), (*b"al", 1 | 8), (*b"pa", 1 | 2), (*b"in", 1),
+        (*b"po", 2), (*b"pu", 2), (*b".p", 2), (*b".d", 2),
+        (*b"de", 2 | 8), (*b"ro", 2), (*b"[h", 2),
+        (*b"ba", 4), (*b"wa", 4), (*b"cr", 4), (*b"co", 4 | 8), (*b"qu", 4), (*b"st", 4),
+        (*b"en", 8), (*b"pr", 8), (*b"ss", 8), (*b"ge", 8), (*b"tl", 8),
+    ];
+    let mut k = 0usize;
+    while k < pairs.len() {
+        let l0 = pairs[k].0[0];
+        let l1 = pairs[k].0[1];
+        let bits = pairs[k].1;
+        let u0 = if l0 >= b'a' && l0 <= b'z' { l0 - 32 } else { l0 };
+        let u1 = if l1 >= b'a' && l1 <= b'z' { l1 - 32 } else { l1 };
+        t[(l0 as usize) | ((l1 as usize) << 8)] |= bits;
+        t[(u0 as usize) | ((l1 as usize) << 8)] |= bits;
+        t[(l0 as usize) | ((u1 as usize) << 8)] |= bits;
+        t[(u0 as usize) | ((u1 as usize) << 8)] |= bits;
+        k += 1;
+    }
+    t
+}
+
+static SAST_PAIR_BITS: [u8; 65536] = build_sast_pair_table();
+
+#[inline(always)]
+fn eval_sast_at(rem: &[u8], b0: u8, mask: &mut u32) {
+    match b0.to_ascii_lowercase() {
+        b'=' => { if (*mask & 1) == 0 && rem.len() >= 2 && rem[1] == b'=' { *mask |= 1; } }
+        b'!' => { if (*mask & 1) == 0 && rem.len() >= 2 && rem[1] == b'=' { *mask |= 1; } }
+        b'e' => {
+            if (*mask & 1) == 0 && (match_ci_rs(rem, b"equals") || match_ci_rs(rem, b"ecb") || match_ci_rs(rem, b"extractall")) { *mask |= 1; }
+            if (*mask & 8) == 0 && match_ci_rs(rem, b"environ") { *mask |= 8; }
+        }
+        b'v' => { if (*mask & 9) != 9 && match_ci_rs(rem, b"verify") { *mask |= 1 | 8; } }
+        b'a' => {
+            if (*mask & 1) == 0 && match_ci_rs(rem, b"algorithms") { *mask |= 1; }
+            if (*mask & 8) == 0 && match_ci_rs(rem, b"allow_all") { *mask |= 8; }
+        }
+        b'p' => {
+            if (*mask & 1) == 0 && match_ci_rs(rem, b"parseclaimsjwt") { *mask |= 1; }
+            if (*mask & 2) == 0 && (match_ci_rs(rem, b"postmapping") || match_ci_rs(rem, b"putmapping") || match_ci_rs(rem, b"patchmapping")) { *mask |= 2; }
+            if (*mask & 8) == 0 && match_ci_rs(rem, b"process.env") { *mask |= 8; }
+        }
+        b'i' => { if (*mask & 1) == 0 && match_ci_rs(rem, b"insecureignoresignature") { *mask |= 1; } }
+        b'.' => {
+            if (*mask & 2) == 0 && (match_ci_rs(rem, b".post(") || match_ci_rs(rem, b".put(") || match_ci_rs(rem, b".delete(") || match_ci_rs(rem, b".patch(")) { *mask |= 2; }
+        }
+        b'd' => {
+            if (*mask & 2) == 0 && match_ci_rs(rem, b"deletemapping") { *mask |= 2; }
+            if (*mask & 8) == 0 && match_ci_rs(rem, b"debug") { *mask |= 8; }
+        }
+        b'r' => { if (*mask & 2) == 0 && match_ci_rs(rem, b"route::") { *mask |= 2; } }
+        b'[' => { if (*mask & 2) == 0 && match_ci_rs(rem, b"[http") { *mask |= 2; } }
+        b'b' => { if (*mask & 4) == 0 && match_ci_rs(rem, b"balance") { *mask |= 4; } }
+        b'w' => { if (*mask & 4) == 0 && match_ci_rs(rem, b"wallet") { *mask |= 4; } }
+        b'c' => {
+            if (*mask & 4) == 0 && (match_ci_rs(rem, b"credit") || match_ci_rs(rem, b"coupon_count")) { *mask |= 4; }
+            if (*mask & 8) == 0 && (match_ci_rs(rem, b"config") || match_ci_rs(rem, b"cors")) { *mask |= 8; }
+        }
+        b'q' => { if (*mask & 4) == 0 && match_ci_rs(rem, b"quota") { *mask |= 4; } }
+        b's' => {
+            if (*mask & 4) == 0 && match_ci_rs(rem, b"stock") { *mask |= 4; }
+            if (*mask & 8) == 0 && match_ci_rs(rem, b"ssl") { *mask |= 8; }
+        }
+        b'g' => { if (*mask & 8) == 0 && match_ci_rs(rem, b"getenv") { *mask |= 8; } }
+        b't' => { if (*mask & 8) == 0 && match_ci_rs(rem, b"tls") { *mask |= 8; } }
+        _ => {}
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn spectre_rust_sast_prefilter_mask(data_ptr: *const u8, data_len: usize) -> u32 {
-    if data_ptr.is_null() || data_len < 2 {
+    if data_ptr.is_null() || data_len < 2 || data_len > MAX_FFI_SLICE_LEN {
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| {
         let data = unsafe { slice::from_raw_parts(data_ptr, data_len) };
         let mut mask = 0u32;
-    for i in 0..data_len {
-        let rem = &data[i..];
-        match rem[0].to_ascii_lowercase() {
-            b'=' => {
-                if (mask & 1) == 0 && rem.len() >= 2 && rem[1] == b'=' { mask |= 1; }
+        let lim = data_len - 1;
+        let mut i = 0usize;
+        while i + 4 <= lim {
+            let inv = (!mask) as u8;
+            let w0 = (data[i] as usize) | ((data[i + 1] as usize) << 8);
+            let w1 = (data[i + 1] as usize) | ((data[i + 2] as usize) << 8);
+            let w2 = (data[i + 2] as usize) | ((data[i + 3] as usize) << 8);
+            let w3 = (data[i + 3] as usize) | ((data[i + 4] as usize) << 8);
+            if ((SAST_PAIR_BITS[w0] | SAST_PAIR_BITS[w1] | SAST_PAIR_BITS[w2] | SAST_PAIR_BITS[w3]) & inv) == 0 {
+                i += 4;
+                continue;
             }
-            b'!' => {
-                if (mask & 1) == 0 && rem.len() >= 2 && rem[1] == b'=' { mask |= 1; }
+            let end_s = i + 4;
+            while i < end_s {
+                let ws = (data[i] as usize) | ((data[i + 1] as usize) << 8);
+                if (SAST_PAIR_BITS[ws] & ((!mask) as u8)) != 0 {
+                    eval_sast_at(&data[i..], data[i], &mut mask);
+                }
+                i += 1;
             }
-            b'e' => {
-                if (mask & 1) == 0 && (match_ci_rs(rem, b"equals") || match_ci_rs(rem, b"ecb") || match_ci_rs(rem, b"extractall")) { mask |= 1; }
-                if (mask & 8) == 0 && match_ci_rs(rem, b"environ") { mask |= 8; }
+            if mask == 0x0F {
+                return mask;
             }
-            b'v' => {
-                if (mask & 9) != 9 && match_ci_rs(rem, b"verify") { mask |= 1 | 8; }
-            }
-            b'a' => {
-                if (mask & 1) == 0 && match_ci_rs(rem, b"algorithms") { mask |= 1; }
-                if (mask & 8) == 0 && match_ci_rs(rem, b"allow_all") { mask |= 8; }
-            }
-            b'p' => {
-                if (mask & 1) == 0 && match_ci_rs(rem, b"parseclaimsjwt") { mask |= 1; }
-                if (mask & 2) == 0 && (match_ci_rs(rem, b"postmapping") || match_ci_rs(rem, b"putmapping") || match_ci_rs(rem, b"patchmapping")) { mask |= 2; }
-                if (mask & 8) == 0 && match_ci_rs(rem, b"process.env") { mask |= 8; }
-            }
-            b'i' => {
-                if (mask & 1) == 0 && match_ci_rs(rem, b"insecureignoresignature") { mask |= 1; }
-            }
-            b'.' => {
-                if (mask & 2) == 0 && (match_ci_rs(rem, b".post(") || match_ci_rs(rem, b".put(") || match_ci_rs(rem, b".delete(") || match_ci_rs(rem, b".patch(")) { mask |= 2; }
-            }
-            b'd' => {
-                if (mask & 2) == 0 && match_ci_rs(rem, b"deletemapping") { mask |= 2; }
-                if (mask & 8) == 0 && match_ci_rs(rem, b"debug") { mask |= 8; }
-            }
-            b'r' => {
-                if (mask & 2) == 0 && match_ci_rs(rem, b"route::") { mask |= 2; }
-            }
-            b'[' => {
-                if (mask & 2) == 0 && match_ci_rs(rem, b"[http") { mask |= 2; }
-            }
-            b'b' => {
-                if (mask & 4) == 0 && match_ci_rs(rem, b"balance") { mask |= 4; }
-            }
-            b'w' => {
-                if (mask & 4) == 0 && match_ci_rs(rem, b"wallet") { mask |= 4; }
-            }
-            b'c' => {
-                if (mask & 4) == 0 && (match_ci_rs(rem, b"credit") || match_ci_rs(rem, b"coupon_count")) { mask |= 4; }
-                if (mask & 8) == 0 && (match_ci_rs(rem, b"config") || match_ci_rs(rem, b"cors")) { mask |= 8; }
-            }
-            b'q' => {
-                if (mask & 4) == 0 && match_ci_rs(rem, b"quota") { mask |= 4; }
-            }
-            b's' => {
-                if (mask & 4) == 0 && match_ci_rs(rem, b"stock") { mask |= 4; }
-                if (mask & 8) == 0 && match_ci_rs(rem, b"ssl") { mask |= 8; }
-            }
-            b'g' => {
-                if (mask & 8) == 0 && match_ci_rs(rem, b"getenv") { mask |= 8; }
-            }
-            b't' => {
-                if (mask & 8) == 0 && match_ci_rs(rem, b"tls") { mask |= 8; }
-            }
-            _ => {}
         }
-        if mask == 0x0F { break; }
-    }
-    mask
+        while i < lim {
+            let ws = (data[i] as usize) | ((data[i + 1] as usize) << 8);
+            if (SAST_PAIR_BITS[ws] & ((!mask) as u8)) != 0 {
+                eval_sast_at(&data[i..], data[i], &mut mask);
+                if mask == 0x0F {
+                    return mask;
+                }
+            }
+            i += 1;
+        }
+        mask
     }))
     .unwrap_or(0)
 }
 
 #[no_mangle]
 pub extern "C" fn spectre_rust_cvss31_score(vec_ptr: *const u8, vec_len: usize) -> f64 {
-    if vec_ptr.is_null() || vec_len == 0 {
+    if vec_ptr.is_null() || vec_len == 0 || vec_len > MAX_FFI_SLICE_LEN {
         return 0.0;
     }
     catch_unwind(AssertUnwindSafe(|| {
@@ -415,20 +512,28 @@ pub extern "C" fn spectre_rust_cvss31_score(vec_ptr: *const u8, vec_len: usize) 
         }
         let v_up = vb[0].to_ascii_uppercase();
         if k_raw.eq_ignore_ascii_case("AV") {
+            if av >= 0.0 { return 0.0; }
             av = match v_up { b'N' => 0.85, b'A' => 0.62, b'L' => 0.55, b'P' => 0.20, _ => return 0.0 };
         } else if k_raw.eq_ignore_ascii_case("AC") {
+            if ac >= 0.0 { return 0.0; }
             ac = match v_up { b'L' => 0.77, b'H' => 0.44, _ => return 0.0 };
         } else if k_raw.eq_ignore_ascii_case("PR") {
+            if pr_tok != 0 { return 0.0; }
             if matches!(v_up, b'N' | b'L' | b'H') { pr_tok = v_up; } else { return 0.0; }
         } else if k_raw.eq_ignore_ascii_case("UI") {
+            if ui >= 0.0 { return 0.0; }
             ui = match v_up { b'N' => 0.85, b'R' => 0.62, _ => return 0.0 };
         } else if k_raw.eq_ignore_ascii_case("S") {
+            if scope_tok != 0 { return 0.0; }
             if matches!(v_up, b'U' | b'C') { scope_tok = v_up; } else { return 0.0; }
         } else if k_raw.eq_ignore_ascii_case("C") {
+            if c_w >= 0.0 { return 0.0; }
             c_w = match v_up { b'H' => 0.56, b'L' => 0.22, b'N' => 0.0, _ => return 0.0 };
         } else if k_raw.eq_ignore_ascii_case("I") {
+            if i_w >= 0.0 { return 0.0; }
             i_w = match v_up { b'H' => 0.56, b'L' => 0.22, b'N' => 0.0, _ => return 0.0 };
         } else if k_raw.eq_ignore_ascii_case("A") {
+            if a_w >= 0.0 { return 0.0; }
             a_w = match v_up { b'H' => 0.56, b'L' => 0.22, b'N' => 0.0, _ => return 0.0 };
         } else {
             return 0.0;
@@ -489,7 +594,7 @@ pub extern "C" fn spectre_rust_is_valid_dns_label(ptr: *const u8, len: usize) ->
 
 #[no_mangle]
 pub extern "C" fn spectre_rust_tech_fingerprint_mask(data_ptr: *const u8, data_len: usize) -> u32 {
-    if data_ptr.is_null() || data_len < 4 {
+    if data_ptr.is_null() || data_len < 4 || data_len > MAX_FFI_SLICE_LEN {
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| {
@@ -565,7 +670,13 @@ pub extern "C" fn spectre_rust_lookup_cve_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 2 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 2 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe { *out_ptr = 0; }
@@ -573,7 +684,9 @@ pub extern "C" fn spectre_rust_lookup_cve_json(
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(cve_ptr, cve_len) };
+        let Some(raw) = ffi_slice(cve_ptr, cve_len) else {
+            return 0;
+        };
         let cve_str = match std::str::from_utf8(raw) {
             Ok(s) => s,
             Err(_) => return 0,
@@ -596,7 +709,13 @@ pub extern "C" fn spectre_rust_consolidate_cpe_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe { *out_ptr = 0; }
@@ -604,7 +723,9 @@ pub extern "C" fn spectre_rust_consolidate_cpe_json(
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(obs_ptr, obs_len) };
+        let Some(raw) = ffi_slice(obs_ptr, obs_len) else {
+            return -1;
+        };
         let obs_str = match std::str::from_utf8(raw) {
             Ok(s) => s,
             Err(_) => return -1,
@@ -625,7 +746,13 @@ pub extern "C" fn spectre_rust_strip_comments(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 2 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 2 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe { *out_ptr = 0; }
@@ -633,9 +760,11 @@ pub extern "C" fn spectre_rust_strip_comments(
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(src_ptr, src_len) };
+        let Some(raw) = ffi_slice(src_ptr, src_len) else {
+            return -1;
+        };
         let cleaned = rust_sast_lexer_engine::strip_comments_preserve_lines(raw);
-        if write_c_buf(&cleaned, out_ptr, out_cap) {
+        if cleaned.len() <= i32::MAX as usize && write_c_buf(&cleaned, out_ptr, out_cap) {
             return cleaned.len() as i32;
         }
         -2
@@ -648,7 +777,7 @@ pub extern "C" fn spectre_rust_lexical_metrics(
     src_ptr: *const u8,
     src_len: usize,
 ) -> u64 {
-    if src_ptr.is_null() || src_len == 0 {
+    if src_ptr.is_null() || src_len == 0 || src_len > MAX_FFI_SLICE_LEN {
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| {
@@ -668,7 +797,13 @@ pub extern "C" fn spectre_rust_strip_comments_lang(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 2 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 2 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe { *out_ptr = 0; }
@@ -676,15 +811,19 @@ pub extern "C" fn spectre_rust_strip_comments_lang(
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(src_ptr, src_len) };
+        let Some(raw) = ffi_slice(src_ptr, src_len) else {
+            return -1;
+        };
         let ltag = if lang_ptr.is_null() || lang_len == 0 {
             &[][..]
+        } else if let Some(lt) = ffi_slice(lang_ptr, lang_len) {
+            lt
         } else {
-            unsafe { slice::from_raw_parts(lang_ptr, lang_len) }
+            return -1;
         };
         let lang = rust_sast_lexer_engine::SourceLang::from_tag_or_sniff(ltag, raw);
         let cleaned = rust_sast_lexer_engine::strip_comments_for_lang(raw, lang);
-        if write_c_buf(&cleaned, out_ptr, out_cap) {
+        if cleaned.len() <= i32::MAX as usize && write_c_buf(&cleaned, out_ptr, out_cap) {
             return cleaned.len() as i32;
         }
         -2
@@ -698,7 +837,7 @@ pub extern "C" fn spectre_rust_triage_brocards_score(
     tsv_len: usize,
     qod: i32,
 ) -> i32 {
-    if tsv_ptr.is_null() || tsv_len == 0 {
+    if tsv_ptr.is_null() || tsv_len == 0 || tsv_len > MAX_FFI_SLICE_LEN {
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| {
@@ -792,10 +931,12 @@ fn extract_json_id_pairs<'a>(body: &'a str) -> Vec<(&'a str, &'a str)> {
                             }
                             ve += 1;
                         }
-                        if ve < bytes.len() && ve > vs {
-                            let val = &body[vs..ve];
-                            if val != "null" && val != "0" {
-                                out.push((key, val));
+                        if ve < bytes.len() {
+                            if ve > vs {
+                                let val = &body[vs..ve];
+                                if val != "null" && val != "0" {
+                                    out.push((key, val));
+                                }
                             }
                             i = ve + 1;
                             continue;
@@ -833,10 +974,13 @@ pub extern "C" fn spectre_rust_verify_access_diff(
 ) -> i32 {
     if path_ptr.is_null()
         || path_len == 0
+        || path_len > MAX_FFI_SLICE_LEN
         || body_a_ptr.is_null()
         || body_a_len < 16
+        || body_a_len > MAX_FFI_SLICE_LEN
         || body_b_ptr.is_null()
         || body_b_len < 16
+        || body_b_len > MAX_FFI_SLICE_LEN
     {
         return 0;
     }
@@ -878,7 +1022,13 @@ pub extern "C" fn spectre_rust_score_attack_graph(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe { *out_ptr = 0; }
@@ -886,7 +1036,9 @@ pub extern "C" fn spectre_rust_score_attack_graph(
         return if write_c_buf(b"[]", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
+        let Some(raw) = ffi_slice(tsv_ptr, tsv_len) else {
+            return -1;
+        };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -906,7 +1058,13 @@ pub extern "C" fn spectre_rust_refute_triage_7gate(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe { *out_ptr = 0; }
@@ -914,7 +1072,9 @@ pub extern "C" fn spectre_rust_refute_triage_7gate(
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
+        let Some(raw) = ffi_slice(tsv_ptr, tsv_len) else {
+            return -1;
+        };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -936,7 +1096,13 @@ pub extern "C" fn spectre_rust_taint_flow_v2(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe { *out_ptr = 0; }
@@ -944,11 +1110,15 @@ pub extern "C" fn spectre_rust_taint_flow_v2(
         return if write_c_buf(b"[]", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let src_raw = unsafe { slice::from_raw_parts(src_ptr, src_len) };
+        let Some(src_raw) = ffi_slice(src_ptr, src_len) else {
+            return -1;
+        };
         let ltag = if lang_ptr.is_null() || lang_len == 0 {
             &[][..]
+        } else if let Some(lt) = ffi_slice(lang_ptr, lang_len) {
+            lt
         } else {
-            unsafe { slice::from_raw_parts(lang_ptr, lang_len) }
+            return -1;
         };
         let json_s = rust_attack_graph_scorer::analyze_taint_flow_v2_json(src_raw, ltag);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
@@ -966,7 +1136,13 @@ pub extern "C" fn spectre_rust_audit_k8s_posture(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe { *out_ptr = 0; }
@@ -974,7 +1150,9 @@ pub extern "C" fn spectre_rust_audit_k8s_posture(
         return if write_c_buf(b"[]", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(yaml_ptr, yaml_len) };
+        let Some(raw) = ffi_slice(yaml_ptr, yaml_len) else {
+            return -1;
+        };
         let Ok(yaml_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -996,7 +1174,13 @@ pub extern "C" fn spectre_rust_extract_js_surface_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe { *out_ptr = 0; }
@@ -1004,12 +1188,15 @@ pub extern "C" fn spectre_rust_extract_js_surface_json(
         return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let src_raw = unsafe { slice::from_raw_parts(src_ptr, src_len) };
+        let Some(src_raw) = ffi_slice(src_ptr, src_len) else {
+            return -1;
+        };
         let url_s = if url_ptr.is_null() || url_len == 0 {
             ""
-        } else {
-            let u_raw = unsafe { slice::from_raw_parts(url_ptr, url_len) };
+        } else if let Some(u_raw) = ffi_slice(url_ptr, url_len) {
             std::str::from_utf8(u_raw).unwrap_or("")
+        } else {
+            return -1;
         };
         let json_s = rust_js_sourcemap_extractor::extract_js_surface_json(src_raw, url_s);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
@@ -1027,7 +1214,13 @@ pub extern "C" fn spectre_rust_parse_sourcemap_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe { *out_ptr = 0; }
@@ -1035,7 +1228,9 @@ pub extern "C" fn spectre_rust_parse_sourcemap_json(
         return if write_c_buf(b"{\"valid\":false}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let map_raw = unsafe { slice::from_raw_parts(map_ptr, map_len) };
+        let Some(map_raw) = ffi_slice(map_ptr, map_len) else {
+            return -1;
+        };
         let json_s = rust_js_sourcemap_extractor::parse_sourcemap_bundle_json(map_raw);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
             return 1;
@@ -1052,7 +1247,13 @@ pub extern "C" fn spectre_rust_distro_pkg_comparable(
     fix_ptr: *const u8,
     fix_len: usize,
 ) -> i32 {
-    if inst_ptr.is_null() || fix_ptr.is_null() || inst_len == 0 || fix_len == 0 {
+    if inst_ptr.is_null()
+        || fix_ptr.is_null()
+        || inst_len == 0
+        || fix_len == 0
+        || inst_len > MAX_FFI_SLICE_LEN
+        || fix_len > MAX_FFI_SLICE_LEN
+    {
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| {
@@ -1086,7 +1287,7 @@ pub extern "C" fn spectre_rust_is_authentic_secret(
     val_ptr: *const u8,
     val_len: usize,
 ) -> i32 {
-    if val_ptr.is_null() || val_len == 0 {
+    if val_ptr.is_null() || val_len == 0 || val_len > MAX_FFI_SLICE_LEN {
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| {
@@ -1116,7 +1317,13 @@ pub extern "C" fn spectre_rust_verify_reflection_context_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1130,13 +1337,16 @@ pub extern "C" fn spectre_rust_verify_reflection_context_json(
         };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let body_b = unsafe { slice::from_raw_parts(body_ptr, body_len) };
+        let (Some(body_b), Some(marker_b)) = (ffi_slice(body_ptr, body_len), ffi_slice(marker_ptr, marker_len)) else {
+            return -1;
+        };
         let ctype_b = if ctype_ptr.is_null() || ctype_len == 0 {
             &b"text/html"[..]
+        } else if let Some(ct) = ffi_slice(ctype_ptr, ctype_len) {
+            ct
         } else {
-            unsafe { slice::from_raw_parts(ctype_ptr, ctype_len) }
+            return -1;
         };
-        let marker_b = unsafe { slice::from_raw_parts(marker_ptr, marker_len) };
         let json_s = rust_dast_context_analyzer::analyze_reflection_context_json(body_b, ctype_b, marker_b);
         if write_c_buf(json_s.as_bytes(), out_ptr, out_cap) {
             1
@@ -1154,7 +1364,13 @@ pub extern "C" fn spectre_rust_verify_authz_ownership_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1164,7 +1380,9 @@ pub extern "C" fn spectre_rust_verify_authz_ownership_json(
         return if write_c_buf(b"[]", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
+        let Some(raw) = ffi_slice(tsv_ptr, tsv_len) else {
+            return -1;
+        };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1185,7 +1403,13 @@ pub extern "C" fn spectre_rust_audit_jwt_and_oidc_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1195,7 +1419,9 @@ pub extern "C" fn spectre_rust_audit_jwt_and_oidc_json(
         return if write_c_buf(b"[]", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
+        let Some(raw) = ffi_slice(tsv_ptr, tsv_len) else {
+            return -1;
+        };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1216,7 +1442,13 @@ pub extern "C" fn spectre_rust_verify_sca_reachability_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1226,7 +1458,9 @@ pub extern "C" fn spectre_rust_verify_sca_reachability_json(
         return if write_c_buf(b"[]", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
+        let Some(raw) = ffi_slice(tsv_ptr, tsv_len) else {
+            return -1;
+        };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1247,7 +1481,13 @@ pub extern "C" fn spectre_rust_verify_token_checksum_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1257,7 +1497,9 @@ pub extern "C" fn spectre_rust_verify_token_checksum_json(
         return if write_c_buf(b"[]", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
+        let Some(raw) = ffi_slice(tsv_ptr, tsv_len) else {
+            return -1;
+        };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1278,7 +1520,13 @@ pub extern "C" fn spectre_rust_compute_chokepoint_remediations_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1288,7 +1536,9 @@ pub extern "C" fn spectre_rust_compute_chokepoint_remediations_json(
         return if write_c_buf(b"[]", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
+        let Some(raw) = ffi_slice(tsv_ptr, tsv_len) else {
+            return -1;
+        };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1309,7 +1559,13 @@ pub extern "C" fn spectre_rust_audit_http_posture_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1319,7 +1575,9 @@ pub extern "C" fn spectre_rust_audit_http_posture_json(
         return if write_c_buf(b"{\"findings\":[],\"jwt_cookies\":[]}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
+        let Some(raw) = ffi_slice(tsv_ptr, tsv_len) else {
+            return -1;
+        };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1336,7 +1594,13 @@ pub extern "C" fn spectre_rust_audit_open_ports_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1346,7 +1610,9 @@ pub extern "C" fn spectre_rust_audit_open_ports_json(
         return if write_c_buf(b"[]", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
+        let Some(raw) = ffi_slice(tsv_ptr, tsv_len) else {
+            return -1;
+        };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1363,7 +1629,13 @@ pub extern "C" fn spectre_rust_consolidate_js_surface_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1373,7 +1645,9 @@ pub extern "C" fn spectre_rust_consolidate_js_surface_json(
         return if write_c_buf(b"[]", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
+        let Some(raw) = ffi_slice(tsv_ptr, tsv_len) else {
+            return -1;
+        };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1388,7 +1662,7 @@ pub extern "C" fn spectre_rust_is_exempt_cookie(
     name_ptr: *const u8,
     name_len: usize,
 ) -> i32 {
-    if name_ptr.is_null() || name_len == 0 {
+    if name_ptr.is_null() || name_len == 0 || name_len > MAX_FFI_SLICE_LEN {
         return 0;
     }
     catch_unwind(AssertUnwindSafe(|| {
@@ -1412,7 +1686,13 @@ pub extern "C" fn spectre_rust_canonicalize_finding_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1422,7 +1702,9 @@ pub extern "C" fn spectre_rust_canonicalize_finding_json(
         return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
+        let Some(raw) = ffi_slice(tsv_ptr, tsv_len) else {
+            return -1;
+        };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1439,7 +1721,13 @@ pub extern "C" fn spectre_rust_analyze_sast_polyglot_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1449,7 +1737,9 @@ pub extern "C" fn spectre_rust_analyze_sast_polyglot_json(
         return if write_c_buf(b"[]", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
+        let Some(raw) = ffi_slice(tsv_ptr, tsv_len) else {
+            return -1;
+        };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1466,7 +1756,13 @@ pub extern "C" fn spectre_rust_audit_iac_and_cicd_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1476,7 +1772,9 @@ pub extern "C" fn spectre_rust_audit_iac_and_cicd_json(
         return if write_c_buf(b"[]", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(tsv_ptr, tsv_len) };
+        let Some(raw) = ffi_slice(tsv_ptr, tsv_len) else {
+            return -1;
+        };
         let Ok(tsv_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1493,7 +1791,13 @@ pub extern "C" fn spectre_rust_extract_html_surface_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1503,7 +1807,9 @@ pub extern "C" fn spectre_rust_extract_html_surface_json(
         return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(html_ptr, html_len) };
+        let Some(raw) = ffi_slice(html_ptr, html_len) else {
+            return -1;
+        };
         let Ok(html_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1520,7 +1826,13 @@ pub extern "C" fn spectre_rust_correlate_and_build_chains_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1530,7 +1842,9 @@ pub extern "C" fn spectre_rust_correlate_and_build_chains_json(
         return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(json_ptr, json_len) };
+        let Some(raw) = ffi_slice(json_ptr, json_len) else {
+            return -1;
+        };
         let Ok(json_s) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1547,7 +1861,13 @@ pub extern "C" fn spectre_rust_analyze_cross_file_sast_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1557,7 +1877,9 @@ pub extern "C" fn spectre_rust_analyze_cross_file_sast_json(
         return if write_c_buf(b"[]", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(in_ptr, in_len) };
+        let Some(raw) = ffi_slice(in_ptr, in_len) else {
+            return -1;
+        };
         let Ok(in_str) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1578,7 +1900,13 @@ pub extern "C" fn spectre_rust_parse_lockfiles_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1588,7 +1916,9 @@ pub extern "C" fn spectre_rust_parse_lockfiles_json(
         return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(in_ptr, in_len) };
+        let Some(raw) = ffi_slice(in_ptr, in_len) else {
+            return -1;
+        };
         let Ok(in_str) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1608,11 +1938,19 @@ fn json_esc_lsc(raw: &str) -> String {
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) >= 0x20 => out.push(c),
-            _ => {}
+            c if (c as u32) < 0x20 => {
+                let v = c as u32;
+                let hx = b"0123456789abcdef";
+                out.push_str("\\u00");
+                out.push(hx[((v >> 4) & 0xF) as usize] as char);
+                out.push(hx[(v & 0xF) as usize] as char);
+            }
+            c => out.push(c),
         }
     }
     out
@@ -1684,16 +2022,29 @@ pub(crate) fn match_distro_lsc_batch_payload_json(in_str: &str) -> String {
                 continue;
             }
             if !min_v.is_empty() && min_v != "*" && min_v != "0" {
-                let (ep_m, up_m, _) = parse_distro_bytes(min_v.as_bytes());
-                if !up_m.is_empty() && ep_m == ep_i && cmp_distro_ver_bytes(inst_ver.as_bytes(), min_v.as_bytes()) < 0 {
-                    continue;
+                let (ep_m, up_m, rev_m) = parse_distro_bytes(min_v.as_bytes());
+                if !up_m.is_empty() {
+                    let below_min = if min_v.contains(':') {
+                        if ep_i != ep_m {
+                            ep_i < ep_m
+                        } else {
+                            let c_up = cmp_deb_rpm_part(up_i, up_m);
+                            if c_up != 0 { c_up < 0 } else { cmp_deb_rpm_part(rev_i, rev_m) < 0 }
+                        }
+                    } else {
+                        let c_up = cmp_deb_rpm_part(up_i, up_m);
+                        if c_up != 0 { c_up < 0 } else { cmp_deb_rpm_part(rev_i, rev_m) < 0 }
+                    };
+                    if below_min {
+                        continue;
+                    }
                 }
             }
             if cmp_distro_ver_bytes(inst_ver.as_bytes(), fix_v.as_bytes()) < 0 {
                 if seen_cves.insert(cve.to_string()) {
                     matched_cves.push(cve.to_string());
                 }
-                let cvss_v = c_node.get("cvss").and_then(|v| v.as_str()).and_then(|s| s.trim().parse::<f64>().ok()).unwrap_or(0.0);
+                let cvss_v = c_node.get("cvss").and_then(|v| v.as_str()).and_then(|s| s.trim().parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(0.0);
                 let cwe_v = c_node.get("cwe").and_then(|v| v.as_str()).unwrap_or("").trim();
                 if cvss_v > best_cvss {
                     best_cvss = cvss_v;
@@ -1728,7 +2079,13 @@ pub extern "C" fn spectre_rust_match_distro_lsc_batch_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1738,7 +2095,9 @@ pub extern "C" fn spectre_rust_match_distro_lsc_batch_json(
         return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(in_ptr, in_len) };
+        let Some(raw) = ffi_slice(in_ptr, in_len) else {
+            return -1;
+        };
         let Ok(in_str) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1761,7 +2120,13 @@ pub extern "C" fn spectre_rust_scan_secrets_verified_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1771,14 +2136,18 @@ pub extern "C" fn spectre_rust_scan_secrets_verified_json(
         return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let src_raw = unsafe { slice::from_raw_parts(src_ptr, src_len) };
+        let Some(src_raw) = ffi_slice(src_ptr, src_len) else {
+            return -1;
+        };
         let Ok(src_s) = std::str::from_utf8(src_raw) else {
             return -1;
         };
         let asset_s = if asset_ptr.is_null() || asset_len == 0 {
             ""
         } else {
-            let a_raw = unsafe { slice::from_raw_parts(asset_ptr, asset_len) };
+            let Some(a_raw) = ffi_slice(asset_ptr, asset_len) else {
+                return -1;
+            };
             let Ok(a_s) = std::str::from_utf8(a_raw) else {
                 return -1;
             };
@@ -1801,7 +2170,13 @@ pub extern "C" fn spectre_rust_expand_changed_dependents_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1811,7 +2186,9 @@ pub extern "C" fn spectre_rust_expand_changed_dependents_json(
         return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(in_ptr, in_len) };
+        let Some(raw) = ffi_slice(in_ptr, in_len) else {
+            return -1;
+        };
         let Ok(in_str) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1832,7 +2209,13 @@ pub extern "C" fn spectre_rust_evaluate_windows_lsc_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1842,7 +2225,9 @@ pub extern "C" fn spectre_rust_evaluate_windows_lsc_json(
         return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(in_ptr, in_len) };
+        let Some(raw) = ffi_slice(in_ptr, in_len) else {
+            return -1;
+        };
         let Ok(in_str) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1863,7 +2248,13 @@ pub extern "C" fn spectre_rust_audit_netos_config_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1873,7 +2264,9 @@ pub extern "C" fn spectre_rust_audit_netos_config_json(
         return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(in_ptr, in_len) };
+        let Some(raw) = ffi_slice(in_ptr, in_len) else {
+            return -1;
+        };
         let Ok(in_str) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1894,7 +2287,13 @@ pub extern "C" fn spectre_rust_score_cis_benchmark_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1904,7 +2303,9 @@ pub extern "C" fn spectre_rust_score_cis_benchmark_json(
         return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(in_ptr, in_len) };
+        let Some(raw) = ffi_slice(in_ptr, in_len) else {
+            return -1;
+        };
         let Ok(in_str) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1925,7 +2326,13 @@ pub extern "C" fn spectre_rust_plan_nvt_v3_dag_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1935,7 +2342,9 @@ pub extern "C" fn spectre_rust_plan_nvt_v3_dag_json(
         return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(in_ptr, in_len) };
+        let Some(raw) = ffi_slice(in_ptr, in_len) else {
+            return -1;
+        };
         let Ok(in_str) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1956,7 +2365,13 @@ pub extern "C" fn spectre_rust_resolve_asset_identity_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1966,7 +2381,9 @@ pub extern "C" fn spectre_rust_resolve_asset_identity_json(
         return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(in_ptr, in_len) };
+        let Some(raw) = ffi_slice(in_ptr, in_len) else {
+            return -1;
+        };
         let Ok(in_str) = std::str::from_utf8(raw) else {
             return -1;
         };
@@ -1987,7 +2404,13 @@ pub extern "C" fn spectre_rust_evaluate_declarative_benchmarks_json(
     out_ptr: *mut u8,
     out_cap: usize,
 ) -> i32 {
-    if out_ptr.is_null() || out_cap < 4 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
         return -2;
     }
     unsafe {
@@ -1997,7 +2420,9 @@ pub extern "C" fn spectre_rust_evaluate_declarative_benchmarks_json(
         return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
     }
     catch_unwind(AssertUnwindSafe(|| {
-        let raw = unsafe { slice::from_raw_parts(in_ptr, in_len) };
+        let Some(raw) = ffi_slice(in_ptr, in_len) else {
+            return -1;
+        };
         let Ok(in_str) = std::str::from_utf8(raw) else {
             return -1;
         };

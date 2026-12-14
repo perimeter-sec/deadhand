@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -34,7 +36,7 @@ FIND_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v24.1.0")
+    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v24.2.0")
     p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--retriage/--benchmark/--doctor/--intel-status/--rebuild-intel)")
     p.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
     p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize SPECTRE-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
@@ -64,7 +66,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mode", choices=("full", "subdomains", "ports", "web_js"), default="full")
     p.add_argument("--no-cli", action="store_true", help="Disable external CLI binaries (100%% standalone Rust/Go/C++17/Python mode)")
     p.add_argument("--db", default=str(RUNTIME_DIR / "workspaces" / "apex_state.db"), help="SQLite state DB path")
-    p.add_argument("--db-url", default="", help="Optional SQLite WAL database DSN (e.g. sqlite:///path/to/apex_state.db)")
+    p.add_argument("--db-url", default="", help="Optional SQLite WAL database DSN (e.g. sqlite:////abs/path/to/apex_state.db)")
     p.add_argument("--cis-level", choices=(0, 1, 2), type=int, default=0, help="CIS Benchmark evaluation level (1 or 2)")
     p.add_argument("--enroll-agent", default="", help="Enroll an outbound mTLS 1.3 + Ed25519-pinned fleet sensor ID")
     p.add_argument("--enroll-dir", default=str(RUNTIME_DIR / "workspaces" / "fleet_pki"), help="Directory for mTLS 1.3 fleet PKI bundle")
@@ -84,6 +86,112 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--fail-on-drift", action="store_true", help="Return exit code 3 if new High/Critical drift is detected vs --diff-project")
     p.add_argument("--fail-on", choices=("none", "low", "medium", "high", "critical"), default="none", help="CI/CD exit code 2 gate")
     return p
+
+
+def _write_secure_file(pf: Path, data: bytes, mode: int = 0o600) -> None:
+    import threading
+    if pf.is_symlink() or (pf.parent.exists() and pf.parent.is_symlink()):
+        raise RuntimeError(f"Refusing to write through symlink: {pf}")
+    pf.parent.mkdir(parents=True, exist_ok=True)
+    tmp_pf = pf.with_name(f".{pf.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(tmp_pf), flags, mode)
+    fd_owned = True
+    try:
+        os.fchmod(fd, mode)
+        fh = os.fdopen(fd, "wb")
+        fd_owned = False
+        with fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_pf, pf)
+    except Exception:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
+
+
+def _sanitize_cli_auth_header(raw_auth: str) -> tuple[str, str] | None:
+    clean = re.sub(r"[\x00-\x1f\x7f]+", "", str(raw_auth or "")).strip()
+    if not clean:
+        return None
+    if clean.lower().startswith(("bearer ", "basic ")):
+        return ("Authorization", clean)
+    if ":" in clean:
+        k_raw, v_raw = clean.split(":", 1)
+        k_cl = k_raw.strip()
+        v_cl = v_raw.strip()
+        if (
+            k_cl
+            and v_cl
+            and re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", k_cl)
+            and k_cl.lower() not in (
+                "host",
+                "content-length",
+                "transfer-encoding",
+                "connection",
+                "upgrade",
+                "te",
+                "trailer",
+                "proxy-authorization",
+            )
+        ):
+            return (k_cl, v_cl)
+        return None
+    return ("Cookie", clean)
+
+
+def _is_valid_proxy_url(raw_px: str) -> bool:
+    s = (raw_px or "").strip()
+    if not s:
+        return True
+    if any(c.isspace() or ord(c) < 32 for c in s):
+        return False
+    try:
+        p = urllib.parse.urlparse(s)
+        pt = p.port
+    except ValueError:
+        return False
+    if (p.scheme or "").lower() not in ("http", "https", "socks5", "socks5h"):
+        return False
+    if not (p.hostname or "").strip():
+        return False
+    return pt is None or (1 <= int(pt) <= 65535)
+
+
+def _redact_cli_proxy(raw_px: str) -> str:
+    try:
+        p = urllib.parse.urlsplit((raw_px or "").strip())
+        if p.username or p.password or "@" in (p.netloc or ""):
+            h_fmt = f"[{p.hostname}]" if (p.hostname and ":" in p.hostname) else (p.hostname or "proxy")
+            try:
+                pt = p.port
+            except ValueError:
+                pt = None
+            netloc = f"***@{h_fmt}:{pt}" if pt else f"***@{h_fmt}"
+            return urllib.parse.urlunsplit((p.scheme, netloc, p.path, "", ""))
+    except Exception:
+        return "<invalid-proxy-url>"
+    return (raw_px or "").strip()
+
+
+def _open_cli_db(args: argparse.Namespace) -> DatabaseManager:
+    dsn = getattr(args, "db_url", "").strip()
+    return DatabaseManager.from_dsn(dsn if dsn else args.db)
+
+
+def _parse_all_or_pid(raw_val: str, flag_name: str) -> tuple[bool, int | None]:
+    s = str(raw_val or "").strip()
+    if s.lower() == "all":
+        return True, None
+    if s.isdigit() and int(s) > 0:
+        return True, int(s)
+    print(f"[ERR] {flag_name} requires 'all' or a positive integer project ID (got '{s}').", file=sys.stderr)
+    return False, None
 
 
 def _normalize_bootstrap_role(raw_role: str) -> str:
@@ -114,13 +222,18 @@ def _enroll_mtls_fleet_agent(agent_id: str, enroll_dir_raw: str) -> dict:
     aid = str(agent_id or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_.\-]{2,64}", aid):
         return {"ok": False, "error": "invalid_agent_id"}
-    out_dir = Path(enroll_dir_raw).expanduser().resolve()
+    exp_enroll = Path(enroll_dir_raw).expanduser()
+    if exp_enroll.is_symlink():
+        return {"ok": False, "error": "symlink_enroll_dir"}
+    out_dir = exp_enroll.resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(out_dir, 0o700)
     now = datetime.datetime.now(datetime.timezone.utc)
 
     ca_crt_pf = out_dir / "ca.crt"
     ca_key_pf = out_dir / "ca.key"
+    if ca_crt_pf.is_symlink() or ca_key_pf.is_symlink():
+        return {"ok": False, "error": "symlink_ca_artifact"}
     if ca_crt_pf.is_file() and ca_key_pf.is_file():
         ca_cert = x509.load_pem_x509_certificate(ca_crt_pf.read_bytes())
         ca_key = serialization.load_pem_private_key(ca_key_pf.read_bytes(), password=None)
@@ -150,15 +263,20 @@ def _enroll_mtls_fleet_agent(agent_id: str, enroll_dir_raw: str) -> dict:
             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski), critical=False)
             .sign(ca_key, algorithm=None)
         )
-        ca_crt_pf.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
-        ca_key_pf.write_bytes(
-            ca_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        _write_secure_file(ca_crt_pf, ca_cert.public_bytes(serialization.Encoding.PEM), mode=0o644)
+        _write_secure_file(
+            ca_key_pf,
+            ca_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()),
+            mode=0o600,
         )
-        os.chmod(ca_key_pf, 0o600)
 
     ca_aki = x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key())
     srv_crt_pf = out_dir / "server.crt"
     srv_key_pf = out_dir / "server.key"
+    cli_crt_pf_chk = out_dir / f"{aid}.crt"
+    cli_key_pf_chk = out_dir / f"{aid}.key"
+    if srv_crt_pf.is_symlink() or srv_key_pf.is_symlink() or cli_crt_pf_chk.is_symlink() or cli_key_pf_chk.is_symlink():
+        return {"ok": False, "error": "symlink_fleet_artifact"}
     if srv_crt_pf.is_file() and srv_key_pf.is_file():
         srv_cert = x509.load_pem_x509_certificate(srv_crt_pf.read_bytes())
         srv_pub_der = srv_cert.public_key().public_bytes(
@@ -185,17 +303,19 @@ def _enroll_mtls_fleet_agent(agent_id: str, enroll_dir_raw: str) -> dict:
                     x509.DNSName("localhost"),
                     x509.DNSName("fleet.spectre.local"),
                     x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+                    x509.IPAddress(ipaddress.ip_address("::1")),
                 ]),
                 critical=False,
             )
             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
             .sign(ca_key, algorithm=None)
         )
-        srv_crt_pf.write_bytes(srv_cert.public_bytes(serialization.Encoding.PEM))
-        srv_key_pf.write_bytes(
-            srv_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        _write_secure_file(srv_crt_pf, srv_cert.public_bytes(serialization.Encoding.PEM), mode=0o644)
+        _write_secure_file(
+            srv_key_pf,
+            srv_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()),
+            mode=0o600,
         )
-        os.chmod(srv_key_pf, 0o600)
 
     spki_sha256 = hashlib.sha256(srv_pub_der).hexdigest()
     cli_key = ed25519.Ed25519PrivateKey.generate()
@@ -215,11 +335,12 @@ def _enroll_mtls_fleet_agent(agent_id: str, enroll_dir_raw: str) -> dict:
     )
     cli_crt_pf = out_dir / f"{aid}.crt"
     cli_key_pf = out_dir / f"{aid}.key"
-    cli_crt_pf.write_bytes(cli_cert.public_bytes(serialization.Encoding.PEM))
-    cli_key_pf.write_bytes(
-        cli_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+    _write_secure_file(cli_crt_pf, cli_cert.public_bytes(serialization.Encoding.PEM), mode=0o644)
+    _write_secure_file(
+        cli_key_pf,
+        cli_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()),
+        mode=0o600,
     )
-    os.chmod(cli_key_pf, 0o600)
     fp_sha256 = hashlib.sha256(cli_cert.public_bytes(serialization.Encoding.DER)).hexdigest()
     manifest = {
         "ok": True,
@@ -232,8 +353,7 @@ def _enroll_mtls_fleet_agent(agent_id: str, enroll_dir_raw: str) -> dict:
         "agent_cert_fingerprint_sha256": fp_sha256,
     }
     man_pf = out_dir / f"{aid}_enrollment.json"
-    man_pf.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    os.chmod(man_pf, 0o600)
+    _write_secure_file(man_pf, json.dumps(manifest, indent=2).encode("utf-8"), mode=0o600)
     return manifest
 
 
@@ -256,14 +376,29 @@ def _launch_bridged_control_plane(
     cfg_obj: dict = {}
     if config_arg.strip():
         c_trim = config_arg.strip()
-        if c_trim.startswith("{"):
-            cfg_obj = json.loads(c_trim)
-        elif Path(c_trim).is_file():
-            cfg_obj = json.loads(Path(c_trim).read_text(encoding="utf-8"))
+        try:
+            if c_trim.startswith("{"):
+                parsed_cp = json.loads(c_trim)
+            else:
+                cp_pf = Path(c_trim)
+                if cp_pf.is_symlink() or not cp_pf.is_file():
+                    print(f"[ERR] --control-plane file not accessible: {c_trim}", file=sys.stderr)
+                    return 1
+                parsed_cp = json.loads(cp_pf.read_text(encoding="utf-8"))
+        except Exception as exc:
+            print(f"[ERR] Invalid --control-plane JSON: {exc}", file=sys.stderr)
+            return 1
+        if not isinstance(parsed_cp, dict):
+            print("[ERR] --control-plane JSON must be an object.", file=sys.stderr)
+            return 1
+        cfg_obj = parsed_cp
 
     state_pf = Path(str(cfg_obj.get("state_file") or (cp_dir / "control_plane_state.json")))
+    if state_pf.is_symlink():
+        print(f"[ERR] Refusing symlinked control-plane state file: {state_pf}", file=sys.stderr)
+        return 1
     state_pf.parent.mkdir(parents=True, exist_ok=True)
-    if state_pf.is_file():
+    if state_pf.is_file() and not state_pf.is_symlink():
         try:
             db.sync_control_plane_state(json.loads(state_pf.read_text(encoding="utf-8")))
         except Exception:
@@ -282,22 +417,29 @@ def _launch_bridged_control_plane(
             return 1
 
     hmac_pf = cp_dir / "audit_hmac.key"
-    if hmac_pf.is_file():
+    if hmac_pf.is_file() and not hmac_pf.is_symlink():
         audit_sec = hmac_pf.read_text(encoding="utf-8").strip()
     else:
         audit_sec = secrets.token_hex(32)
-        hmac_pf.write_text(audit_sec, encoding="utf-8")
-        os.chmod(hmac_pf, 0o600)
+        _write_secure_file(hmac_pf, audit_sec.encode("utf-8"), mode=0o600)
 
     if not cfg_obj.get("server_cert") or not cfg_obj.get("server_key"):
         pki_bundle = _enroll_mtls_fleet_agent("control-plane-local", str(cp_dir))
+        if not pki_bundle.get("ok") or not pki_bundle.get("server_cert"):
+            print(f"[ERR] Control-plane TLS PKI enrollment failed: {pki_bundle.get('error', 'unknown')}", file=sys.stderr)
+            return 1
         cfg_obj["server_cert"] = pki_bundle["server_cert"]
         cfg_obj["server_key"] = str(cp_dir / "server.key")
 
     exported = db.export_control_plane_state()
     tmp_pf = state_pf.with_name(state_pf.name + ".tmp")
-    tmp_pf.write_text(json.dumps(exported, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.chmod(tmp_pf, 0o600)
+    if tmp_pf.is_symlink() or state_pf.is_symlink():
+        print(f"[ERR] Refusing symlinked control-plane state file: {state_pf}", file=sys.stderr)
+        return 1
+    _write_secure_file(tmp_pf, json.dumps(exported, indent=2, ensure_ascii=False).encode("utf-8"), mode=0o600)
+    if state_pf.is_symlink():
+        print(f"[ERR] Refusing symlinked control-plane state file: {state_pf}", file=sys.stderr)
+        return 1
     os.replace(tmp_pf, state_pf)
 
     cfg_obj["listen_addr"] = listen_addr.strip() or str(cfg_obj.get("listen_addr") or "127.0.0.1:8443")
@@ -321,7 +463,7 @@ def _launch_bridged_control_plane(
     finally:
         signal.signal(signal.SIGTERM, prev_sigterm)
         signal.signal(signal.SIGINT, prev_sigint)
-        if state_pf.is_file():
+        if state_pf.is_file() and not state_pf.is_symlink():
             try:
                 db.sync_control_plane_state(json.loads(state_pf.read_text(encoding="utf-8")))
             except Exception:
@@ -374,7 +516,7 @@ def _run_live_cpp_benchmark() -> int:
     r_sast = _rate(fast_sast_prefilter_mask)
     r_tech = _rate(fast_tech_fingerprint_mask)
     r_str = _rate(fast_structural_hash, iters=4)
-    print(f"SPECTRE v24.1.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
+    print(f"SPECTRE v24.2.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
     print("=" * 80)
     print(f"  1. C++17 MurmurHash3 (Favicon/Asset Fingerprint) : {r_mmh:8.1f} MB/s")
     print(f"  2. C++17 FNV-1a64 Case-Insensitive Indexer       : {r_fnv:8.1f} MB/s")
@@ -385,10 +527,10 @@ def _run_live_cpp_benchmark() -> int:
     print(f"  7. Rust Tech-Fingerprint HTTP/Cookie Automaton   : {r_tech:8.1f} MB/s")
     print(f"  8. C++17 Structural DOM/JSON Soft-200 Skeleton   : {r_str:8.1f} MB/s")
     print("=" * 80)
-    return 0 if (lib is not None and rlib is not None) else 1
+    return 0 if (lib is not None and rlib is not None and gobin is not None) else 1
 
 
-def _run_doctor_diagnostics(db_path: str) -> int:
+def _run_doctor_diagnostics(db_path: str, db_url: str = "") -> int:
     import os as _os
     import yaml as _yaml
     from core.advisory_kb import _CPE_VENDOR_PRODUCT
@@ -463,9 +605,14 @@ def _run_doctor_diagnostics(db_path: str) -> int:
     )
     ext_deps = max(0, total_caps - builtin_caps)
 
-    db_chk = DatabaseManager(db_path)
+    try:
+        db_chk = DatabaseManager.from_dsn(db_url.strip() if db_url.strip() else db_path)
+    except RuntimeError as exc:
+        print(f"[DB-FAIL-CLOSED] {exc}", file=sys.stderr)
+        return 1
     projs = len(db_chk.get_projects())
-    print("SPECTRE v24.1.0 Sovereign Native Diagnostics (ABI=1000)")
+    db_chk.close()
+    print("SPECTRE v24.2.0 Sovereign Native Diagnostics (ABI=1000)")
     print(
         f"  [KERNELS] C++17=libspectre_accel.so (Barrier={bar_ok_n}/4) "
         f"| Rust=libspectre_rust_core.so (FFI={rust_ffi_ok}/{rust_ffi_exp}) "
@@ -482,7 +629,7 @@ def _run_doctor_diagnostics(db_path: str) -> int:
         f"| SecretFormats={sec_fmts} | BuiltinCaps={builtin_caps}/{total_caps} | ExternalScannerDeps={ext_deps}"
     )
     print(
-        f"SPECTRE_DOCTOR_OK | Version=24.1.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
+        f"SPECTRE_DOCTOR_OK | Version=24.2.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
         f"| GoIndexer={go_ok} | GoWireSelfTests={go_wire_ok}/{go_wire_tot} | IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
         f"| SocketProtocols={tcp_n}TCP+{udp_n}UDP | NVTs={nvts} | CircularStubs={circ_stubs} | CPEs={cpe_sigs} "
         f"| FaviconMMH3={fav_mmh3} | NotusLSC={distro_rows} | WinMsrcLSC={win_msrc_rows} | NetOsPsirtLSC={netos_psirt_rows} "
@@ -516,8 +663,11 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return _sp.call([str(gobin), "-mcp-server"])
     px_cli = (args.proxy or "").strip()
-    if px_cli and not px_cli.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
-        print(f"[PROXY-FAIL-CLOSED] Unsupported --proxy scheme: {px_cli}", file=sys.stderr)
+    if px_cli and not _is_valid_proxy_url(px_cli):
+        print(f"[PROXY-FAIL-CLOSED] Unsupported or malformed --proxy URL: {_redact_cli_proxy(px_cli)}", file=sys.stderr)
+        return 1
+    if int(args.min_qod) < 0 or int(args.min_qod) > 100:
+        print(f"[ERR] --min-qod must be between 0 and 100 (got {args.min_qod}).", file=sys.stderr)
         return 1
     if args.sync_feeds:
         if args.sync_feeds == "auto":
@@ -525,39 +675,100 @@ def main(argv: list[str] | None = None) -> int:
             st_sf = sync_cleanroom_feeds_via_go(proxy_url=px_cli)
             print(json.dumps(st_sf, indent=2, ensure_ascii=False))
             return 0 if st_sf.get("ready") else 1
-        sf_pf = Path(args.sync_feeds)
-        if sf_pf.is_file() and (sf_pf.suffix.lower() == ".json" or Path(str(sf_pf) + ".sig").is_file()):
+        sf_pf = Path(args.sync_feeds).expanduser()
+        if sf_pf.is_symlink():
+            print(json.dumps({"ok": False, "error": "symlink_feed_path_blocked"}), file=sys.stderr)
+            return 1
+        is_bundle_cand = (
+            sf_pf.suffix.lower() == ".json"
+            or Path(str(sf_pf) + ".sig").exists()
+            or Path(str(sf_pf) + ".ed25519").exists()
+        )
+        if is_bundle_cand:
+            if not sf_pf.is_file():
+                print(json.dumps({"ok": False, "error": "signed_feed_bundle_not_found"}), file=sys.stderr)
+                return 1
             from core.feed_updater import verify_and_apply_signed_feed_bundle
             rep_sig = verify_and_apply_signed_feed_bundle(sf_pf)
             print(json.dumps(rep_sig, indent=2, ensure_ascii=False))
             return 0 if rep_sig.get("ok") and rep_sig.get("verified") else 1
         from core.native_bridge import fast_go_sync_feeds
-        rep_sf = fast_go_sync_feeds(args.sync_feeds, proxy_url=px_cli)
+        rep_sf = fast_go_sync_feeds(str(sf_pf), proxy_url=px_cli)
         print(json.dumps(rep_sf or {"ok": False}, indent=2, ensure_ascii=False))
-        return 0 if rep_sf else 1
+        return 0 if (isinstance(rep_sf, dict) and bool(rep_sf.get("ok", True))) else 1
     if args.sync_csaf.strip():
+        from core.http_engine import is_unsafe_redirect_target
         from core.threat_intel_pack import sync_csaf_feeds_via_go
         cs_arg = args.sync_csaf.strip()
         if cs_arg.lower().startswith("https://"):
+            cs_host = (urllib.parse.urlparse(cs_arg).hostname or "").strip()
+            if not cs_host or is_unsafe_redirect_target(cs_arg, ScopeGuard(cs_host, ""), proxy_active=bool(px_cli)):
+                print(json.dumps({"ok": False, "error": "unsafe_csaf_feed_url"}), file=sys.stderr)
+                return 1
             sources_cs: list[dict] = [{"feed_url": cs_arg}]
         else:
             cs_pf = Path(cs_arg)
-            if not cs_pf.is_file():
+            if cs_pf.is_symlink() or not cs_pf.is_file():
                 print(json.dumps({"ok": False, "error": "csaf_file_not_found"}), file=sys.stderr)
                 return 1
-            sources_cs = [{"inline_document": json.loads(cs_pf.read_text(encoding="utf-8"))}]
-        rep_cs = sync_csaf_feeds_via_go(sources_cs, proxy_url=args.proxy.strip())
+            try:
+                cs_doc = json.loads(cs_pf.read_text(encoding="utf-8"))
+            except Exception:
+                print(json.dumps({"ok": False, "error": "invalid_csaf_json"}), file=sys.stderr)
+                return 1
+            if not isinstance(cs_doc, dict):
+                print(json.dumps({"ok": False, "error": "invalid_csaf_json"}), file=sys.stderr)
+                return 1
+            sources_cs = [{"inline_document": cs_doc}]
+        rep_cs = sync_csaf_feeds_via_go(sources_cs, proxy_url=px_cli)
         print(json.dumps(rep_cs, indent=2, ensure_ascii=False))
         return 0 if rep_cs.get("ok") else 1
     if args.import_sarif:
         from core.compliance_exporter import ingest_external_sarif_report
-        db_imp = DatabaseManager(args.db)
-        pid_imp = int(args.export_project) if args.export_project > 0 else db_imp.create_project(
-            args.name or "sarif-import", args.target or "repo-audit", args.in_scope or "*", args.out_of_scope, args.source_path
-        )
-        rep_imp = ingest_external_sarif_report(args.import_sarif, db_imp, pid_imp)
+        sarif_pf = Path(args.import_sarif.strip()).expanduser()
+        if sarif_pf.is_symlink() or not sarif_pf.is_file():
+            print(f"[ERR] SARIF file not found or symlink: {args.import_sarif}", file=sys.stderr)
+            return 1
+        try:
+            sarif_doc = json.loads(sarif_pf.read_text(encoding="utf-8"))
+        except Exception as exc:
+            print(f"[ERR] Invalid SARIF JSON: {exc}", file=sys.stderr)
+            return 1
+        if not isinstance(sarif_doc, dict) or not isinstance(sarif_doc.get("runs"), list):
+            print("[ERR] Invalid SARIF 2.1.0 structure (missing 'runs' array).", file=sys.stderr)
+            return 1
+        try:
+            db_imp = _open_cli_db(args)
+        except RuntimeError as exc:
+            print(f"[DB-FAIL-CLOSED] {exc}", file=sys.stderr)
+            return 1
+        if int(args.export_project) > 0:
+            pid_imp = int(args.export_project)
+            if not db_imp.get_project(pid_imp):
+                db_imp.close()
+                print(f"[ERR] Project ID {pid_imp} not found in DB.", file=sys.stderr)
+                return 1
+        else:
+            pid_imp = db_imp.create_project(
+                args.name or "sarif-import", args.target or "repo-audit.local", args.in_scope or "*", args.out_of_scope, args.source_path
+            )
+        rep_imp = ingest_external_sarif_report(str(sarif_pf), db_imp, pid_imp)
         rep_imp["project_id"] = pid_imp
         print(json.dumps(rep_imp, indent=2, ensure_ascii=False))
+        if not rep_imp.get("ok", True):
+            db_imp.close()
+            return 1
+        if args.fail_on != "none":
+            thresh_i = SEV_RANK[args.fail_on]
+            finds_i = db_imp.get_project_bundle(pid_imp).get("findings", [])
+            if any(
+                FIND_RANK.get(str(f.get("severity") or ""), 0) >= thresh_i
+                and _extract_qod_pct(str(f.get("confidence") or ""), str(f.get("title") or ""), f.get("qod_score")) >= int(args.min_qod)
+                for f in finds_i if f.get("triage_status") not in ("False-Positive", "Remediated", "Risk-Accepted")
+            ):
+                db_imp.close()
+                return 2
+        db_imp.close()
         return 0
     if args.rebuild_intel:
         from core.threat_intel_pack import build_offline_intel_pack
@@ -574,21 +785,33 @@ def main(argv: list[str] | None = None) -> int:
     if args.benchmark:
         return _run_live_cpp_benchmark()
     if args.doctor:
-        return _run_doctor_diagnostics(args.db)
+        try:
+            return _run_doctor_diagnostics(args.db, args.db_url)
+        except RuntimeError as exc:
+            print(f"[DB-FAIL-CLOSED] {exc}", file=sys.stderr)
+            return 1
     if args.enroll_agent.strip():
         rep_enr = _enroll_mtls_fleet_agent(args.enroll_agent.strip(), args.enroll_dir)
         print(json.dumps(rep_enr, indent=2, ensure_ascii=False))
         return 0 if rep_enr.get("ok") else 1
 
+    from core.compliance_exporter import redact_export_credentials
+
     def _log(msg: str) -> None:
-        print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+        print(f"[{time.strftime('%H:%M:%S')}] {redact_export_credentials(msg)}", flush=True)
 
     try:
-        db = DatabaseManager.from_dsn(args.db_url.strip()) if args.db_url.strip() else DatabaseManager(args.db)
+        db = _open_cli_db(args)
     except RuntimeError as exc:
         print(f"[DB-FAIL-CLOSED] {exc}", file=sys.stderr)
         return 1
+    try:
+        return _run_main_with_db(args, db, px_cli, _log)
+    finally:
+        db.close()
 
+
+def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str, _log: object) -> int:
     if args.control_plane.strip() or args.serve_https.strip():
         return _launch_bridged_control_plane(
             db,
@@ -616,7 +839,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if rep_da.get("ok") else 1
 
     if args.asset_cmdb:
-        c_pid = int(args.asset_cmdb) if str(args.asset_cmdb).isdigit() and int(args.asset_cmdb) > 0 else None
+        ok_c, c_pid = _parse_all_or_pid(args.asset_cmdb, "--asset-cmdb")
+        if not ok_c:
+            return 1
+        if c_pid is not None and not db.get_project(c_pid):
+            print(f"[ERR] Project ID {c_pid} not found.", file=sys.stderr)
+            return 1
         assets_list = db.get_enterprise_assets_cmdb(c_pid)
         print(json.dumps({"ok": True, "asset_count": len(assets_list), "assets": assets_list}, indent=2, ensure_ascii=False))
         return 0
@@ -624,15 +852,31 @@ def main(argv: list[str] | None = None) -> int:
     if args.audit_benchmark.strip():
         from core.compliance_exporter import evaluate_declarative_cis_stig_posture
         spec_bm = args.audit_benchmark.strip()
-        plat_bm, _, path_bm = spec_bm.partition(":")
+        plat_bm, has_colon_bm, path_bm = spec_bm.partition(":")
+        if not has_colon_bm and any(ch in plat_bm for ch in ("/", "\\", ".")):
+            print(
+                f"[ERR] --audit-benchmark requires '<platform>:<config_or_json_path>' (got '{spec_bm}').",
+                file=sys.stderr,
+            )
+            return 1
         cfg_txt = ""
         kv_bm: dict = {}
-        if path_bm and Path(path_bm).is_file():
-            raw_bm = Path(path_bm).read_text(encoding="utf-8", errors="ignore")
+        if has_colon_bm or path_bm:
+            bm_pf = Path(path_bm.strip()).expanduser() if path_bm.strip() else None
+            if bm_pf is None or bm_pf.is_symlink() or not bm_pf.is_file():
+                print(f"[ERR] --audit-benchmark target file not found or symlink: '{path_bm}'", file=sys.stderr)
+                return 1
+            raw_bm = bm_pf.read_text(encoding="utf-8", errors="ignore")
             if path_bm.lower().endswith(".json"):
-                parsed_bm = json.loads(raw_bm)
-                if isinstance(parsed_bm, dict):
-                    kv_bm = parsed_bm
+                try:
+                    parsed_bm = json.loads(raw_bm)
+                except Exception as exc:
+                    print(f"[ERR] Invalid --audit-benchmark JSON: {exc}", file=sys.stderr)
+                    return 1
+                if not isinstance(parsed_bm, dict):
+                    print("[ERR] --audit-benchmark JSON must be a key/value object.", file=sys.stderr)
+                    return 1
+                kv_bm = parsed_bm
             else:
                 cfg_txt = raw_bm
         eff_cis_lv = int(args.cis_level) if int(args.cis_level) in (1, 2) else 2
@@ -642,6 +886,9 @@ def main(argv: list[str] | None = None) -> int:
             kv_facts=kv_bm,
             config_text=cfg_txt,
         )
+        if int(rep_bm.get("catalog_controls") or 0) <= 0:
+            print(f"[ERR] Unknown --audit-benchmark platform '{plat_bm}' (0 controls matched).", file=sys.stderr)
+            return 1
         print(json.dumps(rep_bm, indent=2, ensure_ascii=False))
         return 0 if rep_bm.get("ok") else 1
 
@@ -661,13 +908,27 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.reevaluate_fleet:
         from core.credentialed_auditor import reevaluate_fleet_agents_zero_touch
-        f_pid = int(args.reevaluate_fleet) if str(args.reevaluate_fleet).isdigit() and int(args.reevaluate_fleet) > 0 else None
+        ok_fl, f_pid = _parse_all_or_pid(args.reevaluate_fleet, "--reevaluate-fleet")
+        if not ok_fl:
+            return 1
+        if f_pid is not None and not db.get_project(f_pid):
+            print(f"[ERR] Project ID {f_pid} not found.", file=sys.stderr)
+            return 1
         rep_fl = reevaluate_fleet_agents_zero_touch(db, f_pid, log_fn=_log)
         print(json.dumps({"ok": True, **rep_fl}, indent=2, ensure_ascii=False))
         return 0
 
     if args.retriage:
-        pids = [int(args.retriage)] if str(args.retriage).isdigit() and int(args.retriage) > 0 else [int(pr["id"]) for pr in db.get_projects()]
+        ok_rt, rt_pid_one = _parse_all_or_pid(args.retriage, "--retriage")
+        if not ok_rt:
+            return 1
+        if rt_pid_one is not None:
+            if not db.get_project(rt_pid_one):
+                print(f"[ERR] Project ID {rt_pid_one} not found.", file=sys.stderr)
+                return 1
+            pids = [rt_pid_one]
+        else:
+            pids = [int(pr["id"]) for pr in db.get_projects()]
         total_stats = {"projects": 0, "removed_findings": 0, "removed_endpoints": 0, "normalized_agents": 0}
         for r_pid in pids:
             if not db.get_project(r_pid):
@@ -688,9 +949,18 @@ def main(argv: list[str] | None = None) -> int:
         if not db.get_project(pid):
             print(f"[ERR] Project ID {pid} not found in DB.", file=sys.stderr)
             return 1
+        if args.diff_project > 0 and not db.get_project(int(args.diff_project)):
+            print(f"[ERR] Baseline --diff-project ID {args.diff_project} not found in DB.", file=sys.stderr)
+            return 1
         triage.run_triage_and_chaining(pid, _log)
         rep = triage.generate_reports(pid)
         art = cli_orchestrator.export_project_artifacts(db, pid, reports_dir=args.reports_dir)
+        if int(args.cis_level) in (1, 2):
+            from core.compliance_exporter import build_cis_benchmark_report
+            cis_rep_e = build_cis_benchmark_report(db.get_project_bundle(pid), level=int(args.cis_level))
+            cis_pf_e = Path(args.reports_dir) / f"project_{pid}_cis_l{int(args.cis_level)}.json"
+            _write_secure_file(cis_pf_e, json.dumps(cis_rep_e, indent=2, ensure_ascii=False).encode("utf-8"), mode=0o644)
+            _log(f"[CIS LEVEL-{args.cis_level}] Score={cis_rep_e.get('compliance_pct', 100.0)}% -> {cis_pf_e}")
         _log(f"[EXPORT-ONLY COMPLETE] HTML: {rep['html_path']} | SARIF: {art['sarif_json']} | Compliance: {art['compliance_matrix_json']}")
         if args.diff_project > 0:
             from core.surface_diff_engine import compute_project_diff, format_diff_report_text
@@ -699,10 +969,13 @@ def main(argv: list[str] | None = None) -> int:
                 db.get_project_bundle(pid),
                 min_qod=int(args.min_qod),
             )
+            diff_pf_e = Path(args.reports_dir) / f"project_{pid}_vs_{args.diff_project}_drift.json"
+            _write_secure_file(diff_pf_e, json.dumps(diff_obj, indent=2, ensure_ascii=False).encode("utf-8"), mode=0o644)
             _log("\n" + format_diff_report_text(diff_obj))
             if args.fail_on_drift and diff_obj["drift_level"] in ("CRITICAL_DRIFT", "HIGH_DRIFT"):
                 return 3
         if args.fail_on != "none":
+            db.evaluate_project_sla_and_mttr(pid)
             thresh = SEV_RANK[args.fail_on]
             finds = db.get_project_bundle(pid).get("findings", [])
             if any(
@@ -714,19 +987,58 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     clear_virtual_host_ip_map()
-    px_cli = args.proxy.strip()
-    if px_cli and not px_cli.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
-        print(f"[PROXY-FAIL-CLOSED] Unsupported --proxy scheme: {px_cli}", file=sys.stderr)
+    if args.diff_project > 0 and not db.get_project(int(args.diff_project)):
+        print(f"[ERR] Baseline --diff-project ID {args.diff_project} not found in DB.", file=sys.stderr)
         return 1
+    if args.source_path.strip():
+        sp_chk = Path(args.source_path.strip()).expanduser()
+        if sp_chk.is_symlink() or not sp_chk.exists():
+            print(f"[ERR] --source-path not found or symlink: {args.source_path}", file=sys.stderr)
+            return 1
+    if args.ssh_key.strip() and not args.ssh_key.lstrip().startswith("-----BEGIN "):
+        kp_chk = Path(args.ssh_key.strip()).expanduser()
+        if kp_chk.is_symlink() or not kp_chk.is_file():
+            print(f"[ERR] --ssh-key file not found or symlink: {args.ssh_key}", file=sys.stderr)
+            return 1
+    auth_cfg_obj: dict = {}
+    if args.auth_config.strip():
+        cfg_pf = Path(args.auth_config.strip()).expanduser()
+        if cfg_pf.is_symlink() or not cfg_pf.is_file():
+            print(f"[ERR] --auth-config file not found or symlink: {args.auth_config}", file=sys.stderr)
+            return 1
+        try:
+            parsed_ac = json.loads(cfg_pf.read_text(encoding="utf-8"))
+        except Exception as exc:
+            print(f"[ERR] Invalid --auth-config JSON: {exc}", file=sys.stderr)
+            return 1
+        if not isinstance(parsed_ac, dict):
+            print("[ERR] --auth-config JSON must be an object.", file=sys.stderr)
+            return 1
+        auth_cfg_obj = parsed_ac
 
     completed_phases: list[str] = []
-    local_whitebox_only = False
+    eff_lsc_target = args.ssh_audit.strip()
+    eff_since_git_ref = args.since_git_ref.strip()
+    skip_net_recon = False
     if args.resume_project > 0:
         pid = int(args.resume_project)
         proj_res = db.get_project(pid)
         if not proj_res:
             print(f"[ERR] Project ID {pid} not found for --resume-project.", file=sys.stderr)
             return 1
+        res_pt = str(proj_res.get("primary_target") or "").strip().lower()
+        res_notes = str(proj_res.get("notes") or "").strip()
+        if res_notes.startswith("{"):
+            try:
+                notes_obj = json.loads(res_notes) or {}
+                if isinstance(notes_obj, dict):
+                    if not eff_lsc_target:
+                        eff_lsc_target = str(notes_obj.get("lsc_target") or "").strip()
+                    if not eff_since_git_ref:
+                        eff_since_git_ref = str(notes_obj.get("since_git_ref") or "").strip()
+            except Exception:
+                pass
+        skip_net_recon = res_pt in ("repo-audit.local", "oci-audit.local", "netos-audit.local") or eff_lsc_target.lower().startswith(("oci://", "oci-registry://"))
         ckpt = db.get_scan_checkpoint(pid)
         completed_phases = list(ckpt.get("completed_phases") or [])
         prof_id = args.profile.strip() or str(ckpt.get("scan_profile") or proj_res.get("scan_profile") or "external_easm")
@@ -735,48 +1047,39 @@ def main(argv: list[str] | None = None) -> int:
         _log(f"[RESUME] Resuming Project #{pid} ({proj_res['name']}) | Profile={prof_spec['id']} | Completed={completed_phases}")
     else:
         raw_tgt = args.target.strip()
-        if not raw_tgt and args.source_path.strip():
-            local_whitebox_only = True
-            raw_tgt = "repo-audit.local"
-        target, default_in_sc = ScopeGuard.normalize_project_target(raw_tgt)
+        norm_in_tgt, derived_lsc = ScopeGuard.classify_studio_target_and_lsc(raw_tgt or eff_lsc_target, args.source_path.strip())
+        if derived_lsc and not eff_lsc_target:
+            eff_lsc_target = derived_lsc
+        target, default_in_sc = ScopeGuard.normalize_project_target(norm_in_tgt)
         if not target:
             print("[ERR] Invalid --target specified.", file=sys.stderr)
             return 1
-        prof_id = args.profile.strip() or ("credentialed_compliance" if local_whitebox_only else "external_easm")
+        skip_net_recon = target in ("repo-audit.local", "oci-audit.local", "netos-audit.local") or eff_lsc_target.lower().startswith(("oci://", "oci-registry://"))
+        prof_id = args.profile.strip() or ("credentialed_compliance" if (skip_net_recon or eff_lsc_target) else "external_easm")
         prof_spec = get_scan_profile(prof_id)
         eff_mode = str(prof_spec["recon_mode"]) if args.profile.strip() else args.mode
         in_sc = args.in_scope.strip() or default_in_sc
-        pid = db.create_project(args.name or target, target, in_sc, args.out_of_scope, args.source_path, scan_profile=str(prof_spec["id"]))
+        notes_cli = json.dumps({"lsc_target": eff_lsc_target, "since_git_ref": args.since_git_ref.strip()}, ensure_ascii=False) if (eff_lsc_target or args.since_git_ref.strip()) else ""
+        pid = db.create_project(args.name or target, target, in_sc, args.out_of_scope, args.source_path, notes=notes_cli, scan_profile=str(prof_spec["id"]))
 
     reg_pf = RUNTIME_DIR / "config" / "tools_registry.yaml"
     if not reg_pf.is_file():
         reg_pf = BASE_DIR / "config" / "tools_registry.yaml"
     recon = SpectreReconEngine(db, str(reg_pf))
     recon.session.cookies.clear()
-    if args.auth_a.strip():
-        if ":" in args.auth_a:
-            hk, hv = args.auth_a.split(":", 1)
-            recon.session.headers[hk.strip()] = hv.strip()
-        else:
-            recon.session.headers["Cookie"] = args.auth_a.strip()
+    parsed_cli_auth = _sanitize_cli_auth_header(args.auth_a)
+    if parsed_cli_auth is not None:
+        recon.session.headers[parsed_cli_auth[0]] = parsed_cli_auth[1]
     if px_cli:
         recon.session.proxies.update({"http": px_cli, "https": px_cli})
         if hasattr(recon, "osint_session"):
             recon.osint_session.proxies.update({"http": px_cli, "https": px_cli})
 
-    auth_cfg_obj: dict = {}
-    if args.auth_config.strip():
-        cfg_pf = Path(args.auth_config.strip()).expanduser()
-        if cfg_pf.is_file():
-            try:
-                auth_cfg_obj = json.loads(cfg_pf.read_text(encoding="utf-8"))
-            except Exception:
-                auth_cfg_obj = {}
     vuln = SpectreVulnAuditor(db, shared_session=recon.session)
     vuln.configure_context(
         primary_auth=args.auth_a,
         secondary_auth=args.auth_b,
-        proxy_url=args.proxy,
+        proxy_url=px_cli,
         admin_auth=args.auth_admin,
         admin_login=auth_cfg_obj.get("admin_login") if isinstance(auth_cfg_obj, dict) else None,
         role_a_login=auth_cfg_obj.get("role_a_login") if isinstance(auth_cfg_obj, dict) else None,
@@ -785,28 +1088,34 @@ def main(argv: list[str] | None = None) -> int:
         admin_refresh=(auth_cfg_obj.get("admin_refresh") or auth_cfg_obj.get("admin_refresh_spec")) if isinstance(auth_cfg_obj, dict) else None,
         role_a_refresh=(auth_cfg_obj.get("role_a_refresh") or auth_cfg_obj.get("role_a_refresh_spec")) if isinstance(auth_cfg_obj, dict) else None,
         role_b_refresh=(auth_cfg_obj.get("role_b_refresh") or auth_cfg_obj.get("role_b_refresh_spec")) if isinstance(auth_cfg_obj, dict) else None,
-        since_git_ref=args.since_git_ref,
+        since_git_ref=eff_since_git_ref,
     )
 
     cur_phase = "init"
     try:
         eff_enable_cli = (not args.no_cli) and bool(prof_spec.get("enable_cli", True))
         active_override = recon.resolve_active_tool_ids(enable_cli=eff_enable_cli)
-        if (not local_whitebox_only) and bool(prof_spec.get("run_recon", True)) and "recon" not in completed_phases:
+        if (not skip_net_recon) and bool(prof_spec.get("run_recon", True)) and "recon" not in completed_phases:
             cur_phase = "recon"
             db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="RUNNING_RECON")
-            recon.run_full_recon(pid, active_override, _log, recon_mode=eff_mode)
+            recon.run_full_recon(
+                pid,
+                active_override,
+                _log,
+                recon_mode=eff_mode,
+                resume_skip_completed=bool(int(args.resume_project or 0) > 0),
+            )
             completed_phases.append("recon")
             db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="RECON_COMPLETED")
-        if args.ssh_audit.strip() and "ssh_lsc" not in completed_phases:
+        if eff_lsc_target and "ssh_lsc" not in completed_phases:
             cur_phase = "ssh_lsc"
             run_credentialed_ssh_audit(
                 db,
                 pid,
-                args.ssh_audit.strip(),
+                eff_lsc_target,
                 _log,
                 ssh_key=args.ssh_key.strip(),
-                proxy_url=args.proxy.strip(),
+                proxy_url=px_cli,
             )
             completed_phases.append("ssh_lsc")
             db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="LSC_COMPLETED")
@@ -818,9 +1127,11 @@ def main(argv: list[str] | None = None) -> int:
                 _log,
                 enable_cli=eff_enable_cli,
                 progress_fn=lambda f, m: _log(f"[PROGRESS {int(f * 100)}%] {m}"),
-                active_dast=bool(prof_spec.get("active_dast", True)),
-                socket_audit=bool(prof_spec.get("socket_audit", True)),
+                active_dast=(not skip_net_recon) and bool(prof_spec.get("active_dast", True)),
+                socket_audit=(not skip_net_recon) and bool(prof_spec.get("socket_audit", True)),
                 active_tool_ids=active_override,
+                resume_skip_completed=bool(int(args.resume_project or 0) > 0),
+                since_git_ref=eff_since_git_ref,
             )
             completed_phases.append("vuln")
             db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="VULN_AUDIT_COMPLETED")
@@ -834,7 +1145,7 @@ def main(argv: list[str] | None = None) -> int:
             from core.compliance_exporter import build_cis_benchmark_report
             cis_rep = build_cis_benchmark_report(db.get_project_bundle(pid), level=int(args.cis_level))
             cis_pf = Path(args.reports_dir) / f"project_{pid}_cis_l{int(args.cis_level)}.json"
-            cis_pf.write_text(json.dumps(cis_rep, indent=2, ensure_ascii=False), encoding="utf-8")
+            _write_secure_file(cis_pf, json.dumps(cis_rep, indent=2, ensure_ascii=False).encode("utf-8"), mode=0o644)
             _log(f"[CIS LEVEL-{args.cis_level}] Score={cis_rep.get('compliance_pct', 100.0)}% -> {cis_pf}")
         _log(
             f"[COMPLETE] HTML: {rep['html_path']} | SARIF: {art['sarif_json']} "
@@ -846,7 +1157,7 @@ def main(argv: list[str] | None = None) -> int:
             curr_b = db.get_project_bundle(pid)
             diff_obj = compute_project_diff(base_b, curr_b, min_qod=int(args.min_qod))
             diff_path = Path(args.reports_dir) / f"project_{pid}_vs_{args.diff_project}_drift.json"
-            diff_path.write_text(json.dumps(diff_obj, indent=2, ensure_ascii=False), encoding="utf-8")
+            _write_secure_file(diff_path, json.dumps(diff_obj, indent=2, ensure_ascii=False).encode("utf-8"), mode=0o644)
             _log("\n" + format_diff_report_text(diff_obj))
             if args.fail_on_drift and diff_obj["drift_level"] in ("CRITICAL_DRIFT", "HIGH_DRIFT"):
                 return 3

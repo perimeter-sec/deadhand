@@ -86,7 +86,12 @@ fn normalize_fact_token(raw: &str) -> String {
     raw.trim().to_ascii_lowercase()
 }
 
-fn kb_matches_token(kb_tokens: &HashSet<String>, kb_keys: &HashSet<String>, expr: &str) -> bool {
+fn kb_matches_token_with_dyn(
+    kb_tokens: &HashSet<String>,
+    kb_keys: &HashSet<String>,
+    dyn_keys: &HashSet<String>,
+    expr: &str,
+) -> bool {
     let norm = normalize_fact_token(expr);
     if norm.is_empty() {
         return false;
@@ -94,10 +99,15 @@ fn kb_matches_token(kb_tokens: &HashSet<String>, kb_keys: &HashSet<String>, expr
     if kb_tokens.contains(&norm) {
         return true;
     }
-    if !norm.contains('=') && kb_keys.contains(&norm) {
-        return true;
+    if let Some((k_part, _)) = norm.split_once('=') {
+        return dyn_keys.contains(k_part.trim());
     }
-    false
+    kb_keys.contains(&norm)
+}
+
+fn kb_matches_token(kb_tokens: &HashSet<String>, kb_keys: &HashSet<String>, expr: &str) -> bool {
+    let empty_dyn: HashSet<String> = HashSet::new();
+    kb_matches_token_with_dyn(kb_tokens, kb_keys, &empty_dyn, expr)
 }
 
 pub fn plan_nvt_v3_dag_json(input_json: &str) -> String {
@@ -143,6 +153,10 @@ pub fn plan_nvt_v3_dag_json(input_json: &str) -> String {
                 }
                 kb_tokens.insert(format!("{}={}", k_low, v_low));
                 if k_low == "ports/tcp" || k_low == "ports/udp" || k_low == "ports" {
+                    let p_digits: String = v_low.chars().take_while(|c| c.is_ascii_digit()).collect();
+                    if !p_digits.is_empty() {
+                        open_ports.insert(p_digits);
+                    }
                     open_ports.insert(v_low);
                 }
             }
@@ -187,6 +201,7 @@ pub fn plan_nvt_v3_dag_json(input_json: &str) -> String {
         }
     }
 
+    let all_known_ids: HashSet<String> = parsed_rules.iter().map(|r| r.id.clone()).collect();
     let mut suppressed_lsc_banner_ids: Vec<String> = Vec::new();
     let mut skipped_kb_ids: Vec<String> = Vec::new();
     let mut stage1_rules: Vec<&NvtV3RuleMeta> = Vec::new();
@@ -223,52 +238,190 @@ pub fn plan_nvt_v3_dag_json(input_json: &str) -> String {
                 continue;
             }
         }
-        for sk in &rule.sets_kb {
-            let norm_sk = normalize_fact_token(sk);
-            if !norm_sk.is_empty() {
-                producible_tokens.insert(norm_sk.clone());
-                producer_by_fact
-                    .entry(norm_sk.clone())
-                    .or_default()
-                    .push(rule.id.clone());
-                if let Some((k_part, _)) = norm_sk.split_once('=') {
-                    let k_clean = k_part.trim().to_string();
-                    producible_keys.insert(k_clean.clone());
-                    producer_by_fact
-                        .entry(k_clean)
-                        .or_default()
-                        .push(rule.id.clone());
-                } else {
-                    producible_keys.insert(norm_sk);
+        stage1_rules.push(rule);
+    }
+
+    let stage1_ids: HashSet<String> = stage1_rules.iter().map(|r| r.id.clone()).collect();
+    let mut stage1_deps_map: HashMap<&str, &[String]> = HashMap::new();
+    for r in &stage1_rules {
+        stage1_deps_map.insert(r.id.as_str(), r.depends_on.as_slice());
+    }
+    let is_in_dep_cycle = |start: &str, target: &str| -> bool {
+        let mut stack: Vec<&str> = vec![start];
+        let mut vis: HashSet<&str> = HashSet::new();
+        while let Some(cur) = stack.pop() {
+            if cur == target {
+                return true;
+            }
+            if !vis.insert(cur) {
+                continue;
+            }
+            if let Some(& nxt_list) = stage1_deps_map.get(cur) {
+                for nx in nxt_list {
+                    stack.push(nx.as_str());
                 }
             }
         }
-        stage1_rules.push(rule);
+        false
+    };
+    let mut producible_dyn_keys: HashSet<String> = HashSet::new();
+
+    // Monotonic forward fixed-point KB closure so ungrounded/skipped rules never pollute producible_tokens
+    let mut kb_eligible_ids: HashSet<String> = HashSet::new();
+    loop {
+        let mut progressed = false;
+        for rule in &stage1_rules {
+            if kb_eligible_ids.contains(&rule.id) {
+                continue;
+            }
+            let has_missing_or_skipped_dep = rule.depends_on.iter().any(|d| {
+                d != &rule.id && (!all_known_ids.contains(d) || !stage1_ids.contains(d))
+            });
+            if has_missing_or_skipped_dep {
+                continue;
+            }
+            let non_cyclic_deps_unmet = rule.depends_on.iter().any(|d| {
+                d != &rule.id && !kb_eligible_ids.contains(d) && !is_in_dep_cycle(d, &rule.id)
+            });
+            if non_cyclic_deps_unmet {
+                continue;
+            }
+            let mut req_ok = true;
+            for rk in &rule.require_kb {
+                if !kb_matches_token_with_dyn(&producible_tokens, &producible_keys, &producible_dyn_keys, rk) {
+                    req_ok = false;
+                    break;
+                }
+            }
+            if req_ok && !rule.require_any_kb.is_empty() {
+                let mut any_ok = false;
+                for rak in &rule.require_any_kb {
+                    if kb_matches_token_with_dyn(&producible_tokens, &producible_keys, &producible_dyn_keys, rak) {
+                        any_ok = true;
+                        break;
+                    }
+                }
+                if !any_ok {
+                    req_ok = false;
+                }
+            }
+            if req_ok {
+                kb_eligible_ids.insert(rule.id.clone());
+                progressed = true;
+                let self_or_dep_cyclic = rule.depends_on.iter().any(|d| is_in_dep_cycle(d, &rule.id));
+                if !self_or_dep_cyclic {
+                    for sk in &rule.sets_kb {
+                        let norm_sk = normalize_fact_token(sk);
+                        if !norm_sk.is_empty() {
+                            producible_tokens.insert(norm_sk.clone());
+                            producer_by_fact
+                                .entry(norm_sk.clone())
+                                .or_default()
+                                .push(rule.id.clone());
+                            if let Some((k_part, v_part)) = norm_sk.split_once('=') {
+                                let k_clean = k_part.trim().to_string();
+                                if v_part.contains("{{") {
+                                    producible_dyn_keys.insert(k_clean.clone());
+                                }
+                                producible_keys.insert(k_clean.clone());
+                                producer_by_fact
+                                    .entry(k_clean)
+                                    .or_default()
+                                    .push(rule.id.clone());
+                            } else {
+                                producible_keys.insert(norm_sk);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+
+    // Joint fixed-point pruning of skipped/suppressed depends_on targets and downstream KB facts
+    loop {
+        let mut pruned_any = false;
+        for rule in &stage1_rules {
+            if !kb_eligible_ids.contains(&rule.id) {
+                continue;
+            }
+            let missing_known_dep = rule
+                .depends_on
+                .iter()
+                .any(|d| d != &rule.id && (!all_known_ids.contains(d) || !kb_eligible_ids.contains(d)));
+            let mut req_ok = !missing_known_dep;
+            if req_ok {
+                for rk in &rule.require_kb {
+                    if !kb_matches_token_with_dyn(&producible_tokens, &producible_keys, &producible_dyn_keys, rk) {
+                        req_ok = false;
+                        break;
+                    }
+                }
+            }
+            if req_ok && !rule.require_any_kb.is_empty() {
+                let mut any_ok = false;
+                for rak in &rule.require_any_kb {
+                    if kb_matches_token_with_dyn(&producible_tokens, &producible_keys, &producible_dyn_keys, rak) {
+                        any_ok = true;
+                        break;
+                    }
+                }
+                if !any_ok {
+                    req_ok = false;
+                }
+            }
+            if !req_ok {
+                kb_eligible_ids.remove(&rule.id);
+                pruned_any = true;
+            }
+        }
+        if !pruned_any {
+            break;
+        }
+        producible_tokens = kb_tokens.clone();
+        producible_keys = kb_keys.clone();
+        producible_dyn_keys.clear();
+        producer_by_fact.clear();
+        for rule in &stage1_rules {
+            if !kb_eligible_ids.contains(&rule.id) {
+                continue;
+            }
+            if rule.depends_on.iter().any(|d| is_in_dep_cycle(d, &rule.id)) {
+                continue;
+            }
+            for sk in &rule.sets_kb {
+                let norm_sk = normalize_fact_token(sk);
+                if !norm_sk.is_empty() {
+                    producible_tokens.insert(norm_sk.clone());
+                    producer_by_fact
+                        .entry(norm_sk.clone())
+                        .or_default()
+                        .push(rule.id.clone());
+                    if let Some((k_part, v_part)) = norm_sk.split_once('=') {
+                        let k_clean = k_part.trim().to_string();
+                        if v_part.contains("{{") {
+                            producible_dyn_keys.insert(k_clean.clone());
+                        }
+                        producible_keys.insert(k_clean.clone());
+                        producer_by_fact
+                            .entry(k_clean)
+                            .or_default()
+                            .push(rule.id.clone());
+                    } else {
+                        producible_keys.insert(norm_sk);
+                    }
+                }
+            }
+        }
     }
 
     let mut active_rules: Vec<&NvtV3RuleMeta> = Vec::new();
     let mut active_ids: HashSet<String> = HashSet::new();
     for rule in stage1_rules {
-        let mut req_ok = true;
-        for rk in &rule.require_kb {
-            if !kb_matches_token(&producible_tokens, &producible_keys, rk) {
-                req_ok = false;
-                break;
-            }
-        }
-        if req_ok && !rule.require_any_kb.is_empty() {
-            let mut any_ok = false;
-            for rak in &rule.require_any_kb {
-                if kb_matches_token(&producible_tokens, &producible_keys, rak) {
-                    any_ok = true;
-                    break;
-                }
-            }
-            if !any_ok {
-                req_ok = false;
-            }
-        }
-        if !req_ok {
+        if !kb_eligible_ids.contains(&rule.id) {
             skipped_kb_ids.push(rule.id.clone());
             continue;
         }
@@ -276,7 +429,7 @@ pub fn plan_nvt_v3_dag_json(input_json: &str) -> String {
         active_rules.push(rule);
     }
 
-    // Build Kahn topological dependency graph (edges: prerequisite -> dependent)
+    // Build Kahn topological dependency graph (edges: prerequisite -> dependent; self-loops retained for cycle rejection)
     let mut in_deg: HashMap<String, usize> = HashMap::new();
     let mut adj: HashMap<String, Vec<String>> = HashMap::new();
     let mut phase_by_id: HashMap<String, String> = HashMap::new();
@@ -289,17 +442,38 @@ pub fn plan_nvt_v3_dag_json(input_json: &str) -> String {
     for rule in &active_rules {
         let mut prereqs: HashSet<String> = HashSet::new();
         for dep in &rule.depends_on {
-            if dep != &rule.id && active_ids.contains(dep) {
+            if active_ids.contains(dep) {
                 prereqs.insert(dep.clone());
             }
         }
-        for req_expr in rule.require_kb.iter().chain(rule.require_any_kb.iter()) {
+        let any_kb_already_satisfied = !rule.require_any_kb.is_empty()
+            && rule
+                .require_any_kb
+                .iter()
+                .any(|rak| kb_matches_token(&kb_tokens, &kb_keys, rak));
+        let any_slice: &[String] = if any_kb_already_satisfied {
+            &[]
+        } else {
+            &rule.require_any_kb
+        };
+        for req_expr in rule.require_kb.iter().chain(any_slice.iter()) {
             let norm = normalize_fact_token(req_expr);
             if !kb_matches_token(&kb_tokens, &kb_keys, &norm) {
                 if let Some(prods) = producer_by_fact.get(&norm) {
                     for p_id in prods {
                         if p_id != &rule.id && active_ids.contains(p_id) {
                             prereqs.insert(p_id.clone());
+                        }
+                    }
+                } else if let Some((k_part, _)) = norm.split_once('=') {
+                    let k_clean = k_part.trim();
+                    if producible_dyn_keys.contains(k_clean) {
+                        if let Some(prods) = producer_by_fact.get(k_clean) {
+                            for p_id in prods {
+                                if p_id != &rule.id && active_ids.contains(p_id) {
+                                    prereqs.insert(p_id.clone());
+                                }
+                            }
                         }
                     }
                 }

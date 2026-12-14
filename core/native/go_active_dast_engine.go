@@ -177,6 +177,7 @@ type activeDastRunner struct {
 	allowLoopback   bool
 	allowPrivate    bool
 	explicitOrigins map[string]bool
+	explicitHosts   map[string]bool
 	vhostMap        map[string]string
 	timeout         time.Duration
 	mu              sync.Mutex
@@ -217,6 +218,14 @@ func newActiveDastRunner(req ActiveDastRequest) *activeDastRunner {
 		dialer, req.ProxyURL, req.InScopeHosts, req.OutOfScope, explicitTargets, req.VHostIPMap,
 	)
 	explicitOrigins := buildExplicitOriginSetGo(explicitTargets)
+	explicitHosts := make(map[string]bool, len(explicitTargets))
+	for _, rawT := range explicitTargets {
+		if puT, eT := url.Parse(strings.TrimSpace(rawT)); eT == nil && puT != nil {
+			if nhT := normalizeHostTokenGo(strings.Trim(puT.Hostname(), "[]")); nhT != "" {
+				explicitHosts[nhT] = true
+			}
+		}
+	}
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		MaxIdleConns:        32,
@@ -264,6 +273,7 @@ func newActiveDastRunner(req ActiveDastRequest) *activeDastRunner {
 		allowLoopback:   allowLoopback,
 		allowPrivate:    allowPrivate,
 		explicitOrigins: explicitOrigins,
+		explicitHosts:   explicitHosts,
 		vhostMap:        vh,
 		timeout:         tDur,
 		failByOrigin:    make(map[string]int),
@@ -368,14 +378,22 @@ func (r *activeDastRunner) doRequest(
 	}
 	if includeAuth {
 		for k, v := range r.req.AuthHeaders {
-			if k != "" && v != "" {
-				hReq.Header.Set(k, v)
+			if k != "" && v != "" && !strings.EqualFold(k, "proxy-authorization") {
+				if strings.EqualFold(k, "host") {
+					hReq.Host = strings.TrimSpace(v)
+				} else {
+					hReq.Header.Set(k, v)
+				}
 			}
 		}
 	}
 	for k, v := range extraHeaders {
-		if k != "" {
-			hReq.Header.Set(k, v)
+		if k != "" && !strings.EqualFold(k, "proxy-authorization") {
+			if strings.EqualFold(k, "host") {
+				hReq.Host = strings.TrimSpace(v)
+			} else {
+				hReq.Header.Set(k, v)
+			}
 		}
 	}
 	t0 := time.Now()
@@ -411,7 +429,10 @@ func (r *activeDastRunner) getOriginSoft200(u *url.URL) dastSoft200Cal {
 	p1 := orig + "/spectre-dast-404-a9182"
 	p2 := orig + "/spectre-dast-404-b7341"
 	resp1, e1 := r.doRequest("GET", p1, "", nil, nil, false)
-	if e1 == nil && resp1.Status == 200 {
+	if e1 != nil {
+		return dastSoft200Cal{}
+	}
+	if resp1.Status == 200 {
 		resp2, e2 := r.doRequest("GET", p2, "", nil, nil, false)
 		jit := 0
 		if e2 == nil {
@@ -532,7 +553,7 @@ func (r *activeDastRunner) inspectVerboseDebugTrace(urlStr, hostK string, status
 		if mSub := reDastNodeStackGo.FindStringSubmatch(sample); len(mSub) >= 2 && r.markSeen("dbg:"+hostK+":Node.js Stack Trace") {
 			firstLine := strings.TrimSpace(mSub[1])
 			if len(firstLine) > 80 {
-				firstLine = firstLine[:80]
+				firstLine = truncateValidUTF8Go(strings.ToValidUTF8(firstLine, ""), 80)
 			}
 			r.emitFinding(ActiveDastFinding{
 				Agent:       "SPECTRE-Web",
@@ -921,12 +942,20 @@ func (r *activeDastRunner) probeParamReflection(
 		if st < 0 {
 			st = 0
 		}
+		for st < len(snippet) && (snippet[st]&0xC0) == 0x80 {
+			st++
+		}
 		en := st + 122880
-		if en > len(snippet) {
+		if en >= len(snippet) {
 			en = len(snippet)
+		} else {
+			for en > st && (snippet[en]&0xC0) == 0x80 {
+				en--
+			}
 		}
 		snippet = snippet[st:en]
 	}
+	snippet = strings.ToValidUTF8(snippet, "")
 	r.emitReflection(ActiveDastReflectionCandidate{
 		URL:         uRef,
 		Host:        hostK,
@@ -1089,12 +1118,20 @@ func hasXfhPoisonEvidenceGo(resp *dastHttpResp) (bool, string) {
 		if m := reDastXfhAttrGo.Find(resp.Body[:lim]); len(m) > 0 {
 			ev := string(m)
 			if len(ev) > 96 {
-				ev = ev[:96]
+				ev = truncateValidUTF8Go(strings.ToValidUTF8(ev, ""), 96)
 			}
 			return true, "HTML link/meta reflected unkeyed host: " + ev
 		}
 	}
 	return false, ""
+}
+
+func tlsSniServerNameGo(rawHost string) string {
+	clean := strings.TrimRight(strings.Trim(strings.TrimSpace(rawHost), "[]"), ".")
+	if clean == "" || net.ParseIP(clean) != nil {
+		return ""
+	}
+	return clean
 }
 
 func (r *activeDastRunner) dialRawOriginConn(u *url.URL) (net.Conn, error) {
@@ -1131,6 +1168,13 @@ func (r *activeDastRunner) dialRawOriginConn(u *url.URL) (net.Conn, error) {
 					return nil, fmt.Errorf("out_of_scope_vhost_ip")
 				}
 			}
+			if !r.allowLoopback && isLoopbackHostOrIPGo(ip) {
+				return nil, fmt.Errorf("unscoped_loopback_vhost_ip_blocked")
+			}
+			if isPrivateRFC1918OrULAGo(ip) &&
+				!isPrivateAllowedForDialHostGo(host, ip, r.req.InScopeHosts, r.req.OutOfScope, r.explicitHosts) {
+				return nil, fmt.Errorf("unscoped_private_vhost_ip_blocked")
+			}
 			dialHost = ip
 		}
 		addr := net.JoinHostPort(dialHost, port)
@@ -1143,7 +1187,7 @@ func (r *activeDastRunner) dialRawOriginConn(u *url.URL) (net.Conn, error) {
 	if strings.EqualFold(u.Scheme, "https") || strings.EqualFold(u.Scheme, "wss") {
 		tlsConn := tls.Client(rawConn, &tls.Config{
 			InsecureSkipVerify: true,
-			ServerName:         host,
+			ServerName:         tlsSniServerNameGo(host),
 			NextProtos:         []string{"http/1.1"},
 		})
 		if err := tlsConn.Handshake(); err != nil {
@@ -1169,6 +1213,9 @@ func (r *activeDastRunner) inspectRawWireRfc9112(u *url.URL, hostK string) {
 	if hostHdr == "" {
 		hostHdr = hostK
 	}
+	if strings.ContainsAny(reqPath+hostHdr, "\r\n") {
+		return
+	}
 	wireReq := fmt.Sprintf(
 		"HEAD %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SPECTRE-Framing-Audit/10.0\r\nConnection: close\r\n\r\n",
 		reqPath, hostHdr,
@@ -1176,7 +1223,7 @@ func (r *activeDastRunner) inspectRawWireRfc9112(u *url.URL, hostK string) {
 	if _, err := conn.Write([]byte(wireReq)); err != nil {
 		return
 	}
-	br := bufio.NewReaderSize(conn, 16384)
+	br := bufio.NewReaderSize(io.LimitReader(conn, 65536), 16384)
 	statusLine, err := br.ReadString('\n')
 	if err != nil || !strings.HasPrefix(statusLine, "HTTP/") {
 		return
@@ -1353,6 +1400,9 @@ func (r *activeDastRunner) performRfc6455Handshake(u *url.URL, originHdr string,
 	if hostHdr == "" {
 		hostHdr = u.Hostname()
 	}
+	if strings.ContainsAny(reqURI+hostHdr+originHdr, "\r\n") {
+		return 0, false
+	}
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "GET %s HTTP/1.1\r\n", reqURI)
 	fmt.Fprintf(&sb, "Host: %s\r\n", hostHdr)
@@ -1373,7 +1423,7 @@ func (r *activeDastRunner) performRfc6455Handshake(u *url.URL, originHdr string,
 	if _, err := conn.Write([]byte(sb.String())); err != nil {
 		return 0, false
 	}
-	br := bufio.NewReaderSize(conn, 8192)
+	br := bufio.NewReaderSize(io.LimitReader(conn, 65536), 8192)
 	stLine, err := br.ReadString('\n')
 	if err != nil || !strings.HasPrefix(stLine, "HTTP/") {
 		return 0, false

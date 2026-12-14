@@ -31,11 +31,15 @@ def _rows_from_rust(raw_res: Any) -> list[tuple[str, str, float, str, str]]:
     return out
 
 
-def _norm_yaml_node(node: Any) -> Any:
+def _norm_yaml_node(node: Any, _budget: list[int] | None = None, _depth: int = 0) -> Any:
+    b = [25000] if _budget is None else _budget
+    b[0] -= 1
+    if b[0] < 0 or _depth > 48:
+        raise ValueError("yaml_node_budget_exceeded")
     if isinstance(node, dict):
-        return {("on" if k is True else str(k)): _norm_yaml_node(v) for k, v in node.items()}
+        return {("on" if k is True else str(k)): _norm_yaml_node(v, b, _depth + 1) for k, v in node.items()}
     if isinstance(node, list):
-        return [_norm_yaml_node(x) for x in node]
+        return [_norm_yaml_node(x, b, _depth + 1) for x in node]
     if node is None or isinstance(node, (bool, int, float, str)):
         return node
     return str(node)
@@ -57,7 +61,10 @@ def _yaml_to_ast_json(content: str) -> str:
             return ""
     if not isinstance(doc, dict) or not doc:
         return ""
-    return json.dumps(_norm_yaml_node(doc), ensure_ascii=False, separators=(",", ":"))
+    try:
+        return json.dumps(_norm_yaml_node(doc), ensure_ascii=False, separators=(",", ":"))
+    except ValueError:
+        return ""
 
 
 def audit_cicd_and_app_configs(filename: str, content: str) -> list[tuple[str, str, float, str, str]]:
@@ -105,7 +112,7 @@ def run_cicd_and_registry_audit(
             if only_rel_files is None:
                 return True
             try:
-                rel = str(pf.resolve().relative_to(root_res)).replace("\\", "/").lstrip("./").lstrip("/")
+                rel = str(pf.resolve().relative_to(root_res)).replace("\\", "/").removeprefix("./").lstrip("/")
             except ValueError:
                 return False
             return rel in only_rel_files
@@ -121,7 +128,7 @@ def run_cicd_and_registry_audit(
         )
         for wf in wf_files[:30]:
             try:
-                txt = wf.read_text(encoding="utf-8", errors="ignore")[:150000]
+                txt = wf.read_text(encoding="utf-8", errors="ignore")[:524288]
             except Exception:
                 continue
             for title, sev, cvss, cwe, rem in audit_github_workflow_yaml(txt):
@@ -146,7 +153,7 @@ def run_cicd_and_registry_audit(
             fn_l = rc_file.name.lower()
             if fn_l in extra_cfg_names:
                 try:
-                    rtxt = rc_file.read_text(encoding="utf-8", errors="ignore")[:65536]
+                    rtxt = rc_file.read_text(encoding="utf-8", errors="ignore")[:524288]
                 except Exception:
                     continue
                 combined = (

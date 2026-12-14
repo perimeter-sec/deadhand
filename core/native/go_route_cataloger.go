@@ -118,8 +118,12 @@ func fetchRouteSampleWithLocGo(
 	req.Header.Set("User-Agent", defaultReconChromeUA)
 	req.Header.Set("Accept-Encoding", "identity")
 	for k, v := range hdrs {
-		if k != "" && v != "" {
-			req.Header.Set(k, v)
+		if k != "" && v != "" && !strings.EqualFold(k, "proxy-authorization") {
+			if strings.EqualFold(k, "host") {
+				req.Host = strings.TrimSpace(v)
+			} else {
+				req.Header.Set(k, v)
+			}
 		}
 	}
 	resp, dErr := cli.Do(req)
@@ -468,6 +472,9 @@ func CatalogWebRoutesGo(req *RouteCatalogReqGo) *RouteCatalogReportGo {
 	seen := make(map[string]bool, len(req.Candidates)*2)
 	var queue []string
 	for _, rawW := range req.Candidates {
+		if len(queue) >= 25000 {
+			break
+		}
 		w := strings.TrimLeft(strings.TrimSpace(rawW), "/")
 		if w == "" || seen[w] {
 			continue
@@ -476,7 +483,7 @@ func CatalogWebRoutesGo(req *RouteCatalogReqGo) *RouteCatalogReportGo {
 		queue = append(queue, w)
 		if len(req.Extensions) > 0 && !strings.Contains(w, ".") {
 			for i, ex := range req.Extensions {
-				if i >= 2 {
+				if i >= 2 || len(queue) >= 25000 {
 					break
 				}
 				we := w + strings.TrimSpace(ex)
@@ -499,10 +506,10 @@ func CatalogWebRoutesGo(req *RouteCatalogReqGo) *RouteCatalogReportGo {
 
 	runBatch := func(items []string, collectDirs bool) {
 		for _, item := range items {
+			sem <- struct{}{}
 			wg.Add(1)
 			go func(rel string) {
 				defer wg.Done()
-				sem <- struct{}{}
 				defer func() { <-sem }()
 				fullU := baseClean + "/" + rel
 				sc, ct, loc, body, err := fetchRouteSampleWithLocGo(cli, "GET", fullU, req.CustomHeaders, nil)

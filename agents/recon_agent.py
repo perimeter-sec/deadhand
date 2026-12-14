@@ -8,6 +8,8 @@ import yaml
 from core.database import DatabaseManager
 from core.http_engine import (
     _SENSITIVE_AUTH_HEADERS,
+    _UNSAFE_METADATA_HOSTNAMES,
+    _canonical_http_origin,
     SpectreConnectionError,
     SpectreConnectTimeout,
     SpectreHttpError,
@@ -52,9 +54,11 @@ def set_virtual_host_scope(scope_id: str = "default") -> contextvars.Token:
 def register_virtual_host_ip(host: str, ip_addr: str, scope_id: str | None = None) -> None:
     h_clean, ip_clean = (host or "").strip().lower().strip("[]"), (ip_addr or "").strip().strip("[]")
     if h_clean and ip_clean and h_clean != ip_clean:
+        eff_scope = str(scope_id or _ACTIVE_VHOST_SCOPE.get() or "default")
         with _VHOST_MAP_LOCK:
-            _SCOPED_VHOST_MAPS.setdefault(str(scope_id or _ACTIVE_VHOST_SCOPE.get() or "default"), {})[h_clean] = ip_clean
-            _VIRTUAL_HOST_IP_MAP[h_clean] = ip_clean
+            _SCOPED_VHOST_MAPS.setdefault(eff_scope, {})[h_clean] = ip_clean
+            if eff_scope == "default":
+                _VIRTUAL_HOST_IP_MAP[h_clean] = ip_clean
 
 def clear_virtual_host_ip_map(scope_id: str | None = None) -> None:
     with _VHOST_MAP_LOCK:
@@ -91,6 +95,20 @@ def _spectre_vhost_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
 if not hasattr(socket, "_spectre_orig_getaddrinfo"):
     socket._spectre_orig_getaddrinfo = _ORIG_SOCKET_GETADDRINFO
     socket.getaddrinfo = _spectre_vhost_getaddrinfo
+
+
+class _ScopedHttpCache(collections.OrderedDict):
+    def __contains__(self, key: object) -> bool:
+        if isinstance(key, tuple) and len(key) == 2:
+            return any(
+                isinstance(k, tuple)
+                and (
+                    (len(k) == 3 and k[1] == key[0] and k[2] == key[1])
+                    or (len(k) >= 2 and k[0] == key[0] and k[1] == key[1])
+                )
+                for k in self.keys()
+            )
+        return super().__contains__(key)
 
 
 class SpectreReconEngine:
@@ -146,6 +164,7 @@ class SpectreReconEngine:
     def __init__(self, db: DatabaseManager, registry_path: str | Path | None = None):
         self.db = db
         default_reg = Path(__file__).resolve().parent.parent / "config" / "tools_registry.yaml"
+        self._explicit_registry = registry_path is not None
         self.registry_path = Path(registry_path) if registry_path else default_reg
         self.session = SpectreHttpSession()
         self.session.headers.update({
@@ -175,7 +194,7 @@ class SpectreReconEngine:
         _native_osint_get._spectre_unpatched = True
         self.osint_session.get = _native_osint_get
         self._active_scope: ScopeGuard | None = None
-        self._http_get_cache: collections.OrderedDict[tuple[str, bool], object] = collections.OrderedDict()
+        self._http_get_cache: _ScopedHttpCache = _ScopedHttpCache()
         self._cache_lock = threading.Lock()
         self._probe_tls = threading.local()
         self._host_fail_counts: dict[str, int] = {}
@@ -188,6 +207,7 @@ class SpectreReconEngine:
         self._seen_archive_ips: set[tuple[int, str]] = set()
         self._web_posture_cache: dict[tuple[int, str], dict] = {}
         self.session._web_posture_cache = self._web_posture_cache
+        self.session._web_posture_cache_lock = self._cache_lock
         _orig_get = self.session.get
         _orig_post = self.session.post
         _orig_head = self.session.head
@@ -210,8 +230,8 @@ class SpectreReconEngine:
             want_redirects = bool(kwargs.pop("allow_redirects", True))
             cur_url = str(url)
             cur_fn = fn
-            init_p = urllib.parse.urlparse(cur_url)
-            init_orig = f"{init_p.scheme}://{init_p.netloc}".lower() if init_p.netloc else ""
+            _, init_orig = _canonical_http_origin(cur_url)
+            crossed_origin = False
             max_hops = 4 if want_redirects else 0
 
             for hop in range(max_hops + 1):
@@ -229,27 +249,35 @@ class SpectreReconEngine:
                     try:
                         hop0_ips = [ipaddress.ip_address(h_only)]
                     except ValueError:
-                        if h_only in ("localhost", "metadata.google.internal", "metadata", "instance-data") or h_only.endswith((".localhost", ".internal")):
+                        if h_only in _UNSAFE_METADATA_HOSTNAMES:
+                            raise SpectreInvalidURL(f"Blocked cloud metadata host: {cur_url}")
+                        if h_only == "localhost" or h_only.endswith((".localhost", ".internal")):
                             if not (has_explicit_in_scope and sc_cur.is_in_scope(cur_url)[0]):
                                 raise SpectreInvalidURL(f"Blocked internal/metadata host: {cur_url}")
                         hop0_ips = [] if px_on else (sc_cur or ScopeGuard("", ""))._resolve_host_ips(h_only)
                     for ip0 in hop0_ips:
-                        if ip0.is_loopback or ip0.is_link_local or ip0.is_multicast or ip0.is_unspecified:
+                        if ScopeGuard.is_cloud_metadata_or_nonroutable_ip(ip0):
+                            raise SpectreInvalidURL(f"Blocked cloud metadata/non-routable IP ({ip0}): {cur_url}")
+                        eff_ip0 = ScopeGuard._unwrap_ip(ip0)
+                        if eff_ip0.is_loopback or eff_ip0.is_link_local or eff_ip0.is_multicast or eff_ip0.is_unspecified:
                             explicit_ok = has_explicit_in_scope and (
-                                sc_cur.is_in_scope(str(ip0))[0]
-                                or (ip0.is_loopback and h_only == "localhost" and sc_cur.is_in_scope(cur_url)[0])
+                                sc_cur.is_in_scope(str(eff_ip0))[0]
+                                or sc_cur.is_in_scope(str(ip0))[0]
+                                or (eff_ip0.is_loopback and h_only == "localhost" and sc_cur.is_in_scope(cur_url)[0])
                             )
                             if not explicit_ok:
                                 raise SpectreInvalidURL(f"Blocked loopback/link-local/metadata IP ({ip0}): {cur_url}")
-                h_key = f"{p_u.scheme}://{p_u.netloc}".lower() if p_u.netloc else h_only
-                ip_key = self._host_to_ip.get(h_only, "")
+                _, cur_orig = _canonical_http_origin(cur_url)
+                if hop > 0 and cur_orig != init_orig:
+                    crossed_origin = True
+                h_key = cur_orig or (f"{p_u.scheme}://{p_u.netloc}".lower() if p_u.netloc else h_only)
                 with self._cache_lock:
-                    if h_key and (h_key in self._dead_hosts or h_only in self._dead_hosts or (ip_key and ip_key in self._dead_hosts)):
+                    if h_key and h_key in self._dead_hosts:
                         raise SpectreConnectTimeout(f"Circuit-Breaker: {h_key} unreachable")
 
                 hop_kw = dict(kwargs)
                 hop_kw["allow_redirects"] = False
-                need_strip_auth = (hop > 0 and h_key != init_orig) or (
+                need_strip_auth = crossed_origin or (
                     self._active_scope is not None
                     and bool(self._active_scope.in_scope)
                     and not self._active_scope.is_in_scope(cur_url)[0]
@@ -257,7 +285,7 @@ class SpectreReconEngine:
                 if need_strip_auth:
                     hop_kw.pop("cookies", None)
                     merged_h = dict(self.session.headers)
-                    if isinstance(hop_kw.get("headers"), dict):
+                    if isinstance(hop_kw.get("headers"), collections.abc.Mapping):
                         merged_h.update(hop_kw["headers"])
                     for hk in list(merged_h.keys()):
                         if hk.lower() in _SENSITIVE_AUTH_HEADERS or hk.lower() == "cookie":
@@ -326,6 +354,12 @@ class SpectreReconEngine:
                             cur_fn = _orig_get
                             kwargs.pop("data", None)
                             kwargs.pop("json", None)
+                            if isinstance(kwargs.get("headers"), dict):
+                                kwargs["headers"] = {
+                                    hk: hv
+                                    for hk, hv in kwargs["headers"].items()
+                                    if str(hk).lower() not in ("content-type", "content-length", "transfer-encoding")
+                                }
                         cur_url = nxt_url
                         continue
                     return resp
@@ -346,7 +380,7 @@ class SpectreReconEngine:
         def _cached_session_get(url, **kwargs):
             bypass_cache = bool(kwargs.pop("_bypass_cache", False))
             if not bypass_cache and not kwargs.get("headers") and not kwargs.get("stream") and not kwargs.get("params"):
-                ckey = (str(url), bool(kwargs.get("allow_redirects", True)))
+                ckey = (self._http_cache_context_sig(), str(url), bool(kwargs.get("allow_redirects", True)))
                 with self._cache_lock:
                     if ckey in self._http_get_cache:
                         self._http_get_cache.move_to_end(ckey)
@@ -448,10 +482,74 @@ class SpectreReconEngine:
             return f"native:{canon}"
         return None
 
+    def _http_cache_context_sig(self) -> str:
+        scope_k = str(_ACTIVE_VHOST_SCOPE.get() or "default")
+        px_u = cli_orchestrator._get_session_proxy_url(self.session)
+        auth_parts: list[str] = []
+        for hk, hv in sorted((getattr(self.session, "headers", None) or {}).items()):
+            if str(hk).lower() in _SENSITIVE_AUTH_HEADERS or str(hk).lower() == "cookie":
+                auth_parts.append(f"{str(hk).lower()}={hv}")
+        jar = getattr(self.session, "cookies", None)
+        if jar:
+            try:
+                for ck in jar:
+                    cn = getattr(ck, "name", "")
+                    cv = getattr(ck, "value", "")
+                    cd = getattr(ck, "domain", "")
+                    if cn:
+                        auth_parts.append(f"ck:{cd}:{cn}={cv}")
+            except Exception:
+                pass
+        auth_dig = hashlib.sha256("|".join(auth_parts).encode("utf-8", errors="ignore")).hexdigest()[:16] if auth_parts else "anon"
+        return f"{scope_k}|{px_u}|{auth_dig}"
+
+    def _is_registry_writable_in_place(self) -> bool:
+        target = self.registry_path
+        return bool(
+            (target.exists() and os.access(target, os.W_OK) and os.access(target.parent, os.W_OK))
+            or (not target.exists() and target.parent.is_dir() and os.access(target.parent, os.W_OK))
+        )
+
+    def _get_readable_registry_path(self) -> Path:
+        if not getattr(self, "_explicit_registry", False) or not self._is_registry_writable_in_place():
+            from core.models import resolve_writable_runtime_dir
+            rt_reg = resolve_writable_runtime_dir(self.registry_path.parent.parent) / "config" / self.registry_path.name
+            if rt_reg.is_file() and not rt_reg.is_symlink():
+                return rt_reg
+        return self.registry_path
+
+    def _get_writable_registry_path(self) -> Path:
+        target = self.registry_path
+        if target.is_symlink():
+            raise OSError(f"Refusing to write symlinked registry: {target}")
+        if self._is_registry_writable_in_place():
+            return target
+        from core.models import resolve_writable_runtime_dir
+        rt_reg = resolve_writable_runtime_dir(target.parent.parent) / "config" / target.name
+        if rt_reg.is_symlink():
+            raise OSError(f"Refusing to write symlinked runtime registry: {rt_reg}")
+        return rt_reg
+
+    def _atomic_write_registry(self, yaml_text: str) -> Path:
+        out_pf = self._get_writable_registry_path()
+        if out_pf.is_symlink() or (out_pf.parent.exists() and out_pf.parent.is_symlink()):
+            raise OSError(f"Refusing symlinked registry path: {out_pf}")
+        out_pf.parent.mkdir(parents=True, exist_ok=True)
+        tmp_pf = out_pf.with_name(f".{out_pf.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(tmp_pf), flags, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(yaml_text.encode("utf-8"))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_pf, out_pf)
+        return out_pf
+
     def get_tools_status(self) -> list[dict]:
-        if not self.registry_path.exists():
+        reg_pf = self._get_readable_registry_path()
+        if not reg_pf.exists() or reg_pf.is_symlink():
             return []
-        data = yaml.safe_load(self.registry_path.read_text(encoding="utf-8")) or {}
+        data = yaml.safe_load(reg_pf.read_text(encoding="utf-8")) or {}
         tools = data.get("tools", [])
         result = []
         for t in tools:
@@ -472,24 +570,27 @@ class SpectreReconEngine:
         return [t["id"] for t in tools if t.get("enabled", True) and t.get("installed")]
 
     def save_custom_tool(self, tool_data: dict):
-        data = yaml.safe_load(self.registry_path.read_text(encoding="utf-8")) or {"version": "2.0", "tools": []}
+        src_pf = self._get_readable_registry_path()
+        raw_txt = src_pf.read_text(encoding="utf-8") if (src_pf.is_file() and not src_pf.is_symlink()) else ""
+        data = yaml.safe_load(raw_txt) or {"version": "2.0", "tools": []}
         tools = [t for t in data.get("tools", []) if t.get("id") != tool_data.get("id")]
         tools.append(tool_data)
         data["tools"] = tools
-        self.registry_path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        self._atomic_write_registry(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
 
     def toggle_tool(self, tool_id: str, enabled: bool):
-        data = yaml.safe_load(self.registry_path.read_text(encoding="utf-8")) or {}
+        src_pf = self._get_readable_registry_path()
+        raw_txt = src_pf.read_text(encoding="utf-8") if (src_pf.is_file() and not src_pf.is_symlink()) else ""
+        data = yaml.safe_load(raw_txt) or {}
         for t in data.get("tools", []):
             if t.get("id") == tool_id:
                 t["enabled"] = bool(enabled)
-        self.registry_path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        self._atomic_write_registry(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
 
     def _run_cli(self, cmd: str | list[str], log_fn, timeout: int = 45, project_id: int = 0) -> str:
         if self._is_aborted(project_id):
             return ""
-        sess_px = getattr(self.session, "proxies", None) or {}
-        prx_env = str(sess_px.get("https") or sess_px.get("http") or "").strip() if isinstance(sess_px, dict) else ""
+        prx_env = cli_orchestrator._get_session_proxy_url(self.session)
         if prx_env and not cli_orchestrator._verify_proxy_fail_closed(prx_env):
             return ""
 
@@ -566,7 +667,7 @@ class SpectreReconEngine:
                 },
                 timeout_s=bound_s,
             )
-            js_found = [str(j) for j in (rep_c.get("js_urls") or []) if j]
+            js_found = [str(j) for j in (rep_c.get("js_bundles") or rep_c.get("js_urls") or []) if j]
             if js_found and js_cdir:
                 fast_go_fetch_js_batch(
                     {
@@ -828,90 +929,54 @@ class SpectreReconEngine:
         port_num = int(tls_port) if tls_port else 443
         host_kind = str(ScopeGuard.classify_target(host).get("kind") or "domain")
         sni_val = host if host_kind == "domain" else None
-        with _VHOST_MAP_LOCK:
-            mapped_ip = _VIRTUAL_HOST_IP_MAP.get(host.lower(), "")
+        mapped_ip = _lookup_scoped_vhost_ip(host.lower())
         if not mapped_ip:
             with self._cache_lock:
                 mapped_ip = self._host_to_ip.get(host.lower(), "")
         origin_ip_hint = host if host_kind == "ip" else mapped_ip
         sess_px = getattr(self.session, "proxies", None) or {}
-        proxy_u = str(sess_px.get("https") or sess_px.get("http") or "").strip() if isinstance(sess_px, dict) else ""
+        proxy_u = ""
+        if isinstance(sess_px, dict) and sess_px:
+            proxy_u = str(sess_px.get("https") or sess_px.get("http") or sess_px.get("all") or next(iter(sess_px.values()), "")).strip()
+            if not proxy_u or not proxy_u.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+                proxy_u = "http://127.0.0.1:1"
         dial_host = origin_ip_hint or host
-        if proxy_u:
-            try:
-                from core.native_bridge import fast_go_recon_dns
-                go_dial = f"{ScopeGuard.format_url_host(dial_host)}:{port_num}"
-                go_tls = fast_go_recon_dns(
-                    {
-                        "apex_domain": "",
-                        "known_ips": [go_dial],
-                        "sni_host": sni_val or "",
-                        "proxy_url": proxy_u,
-                        "enable_tls_inspect": True,
-                        "timeout_ms": 2200,
-                    },
-                    timeout_s=6.0,
+        try:
+            from core.native_bridge import fast_go_audit_tls_posture, fast_go_recon_dns
+
+            go_dial = f"{ScopeGuard.format_url_host(dial_host)}:{port_num}"
+            go_tls = fast_go_recon_dns(
+                {
+                    "apex_domain": "",
+                    "known_ips": [go_dial],
+                    "sni_host": sni_val or "",
+                    "proxy_url": proxy_u,
+                    "enable_tls_inspect": True,
+                    "timeout_ms": 2200,
+                },
+                timeout_s=6.0,
+            )
+            for nd_t in go_tls.get("resolved_domains") or []:
+                tc = nd_t.get("tls_cert") or {}
+                if tc:
+                    tls_info["version"] = "TLS (Proxy-Inspected)" if proxy_u else "TLS (Native-Go)"
+                    tls_info["issuer"] = tc.get("issuer_cn", "")
+                    tls_info["notAfter"] = tc.get("not_after", "")
+                    sans = list(tc.get("sans") or [])
+                    break
+            if not proxy_u and tls_info:
+                tls_p = fast_go_audit_tls_posture(
+                    [{"host": sni_val or dial_host, "ip": origin_ip_hint or "", "port": port_num}],
+                    timeout_ms=2200,
                 )
-                for nd_t in go_tls.get("resolved_domains") or []:
-                    tc = nd_t.get("tls_cert") or {}
-                    if tc:
-                        tls_info["version"] = "TLS (Proxy-Inspected)"
-                        tls_info["issuer"] = tc.get("issuer_cn", "")
-                        tls_info["notAfter"] = tc.get("not_after", "")
-                        sans = list(tc.get("sans") or [])
-                        break
-            except Exception:
-                return tls_info
-        else:
-            try:
-                ctx = ssl.create_default_context()
-                if not sni_val:
-                    ctx.check_hostname = False
-                with socket.create_connection((dial_host, port_num), timeout=5) as sock:
-                    with ctx.wrap_socket(sock, server_hostname=sni_val) as ssock:
-                        cert = ssock.getpeercert()
-                        tls_info["version"] = ssock.version()
-                        tls_info["cipher"] = ssock.cipher()[0] if ssock.cipher() else ""
-                        tls_info["notAfter"] = cert.get("notAfter", "")
-                        issuer_dict = {k: v for tup in cert.get("issuer", ()) for k, v in tup}
-                        tls_info["issuer"] = issuer_dict.get("organizationName") or issuer_dict.get("commonName") or ""
-                        sans = [v for k, v in cert.get("subjectAltName", []) if k == "DNS"]
-            except ssl.SSLCertVerificationError:
-                try:
-                    from core.native_bridge import fast_go_recon_dns
-                    go_dial = f"{ScopeGuard.format_url_host(dial_host)}:{port_num}"
-                    go_tls = fast_go_recon_dns(
-                        {
-                            "apex_domain": "",
-                            "known_ips": [go_dial],
-                            "sni_host": sni_val or "",
-                            "enable_tls_inspect": True,
-                            "timeout_ms": 1800,
-                        },
-                        timeout_s=5.0,
-                    )
-                    for nd_t in go_tls.get("resolved_domains") or []:
-                        tc = nd_t.get("tls_cert") or {}
-                        if tc:
-                            tls_info["version"] = tls_info.get("version") or "TLS (Self-Signed/Unverified)"
-                            tls_info["issuer"] = tc.get("issuer_cn", "")
-                            tls_info["notAfter"] = tc.get("not_after", "")
-                            sans = list(tc.get("sans") or [])
-                            break
-                except Exception:
-                    pass
-                try:
-                    ctx_u = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-                    ctx_u.check_hostname = False
-                    ctx_u.verify_mode = ssl.CERT_NONE
-                    with socket.create_connection((dial_host, port_num), timeout=5) as sock:
-                        with ctx_u.wrap_socket(sock, server_hostname=sni_val) as ssock:
-                            tls_info["version"] = ssock.version() or tls_info.get("version", "")
-                            tls_info["cipher"] = ssock.cipher()[0] if ssock.cipher() else ""
-                except Exception:
-                    pass
-            except Exception:
-                return tls_info
+                t_res = (tls_p.get("results") or [{}])[0] if isinstance(tls_p, dict) and tls_p.get("results") else {}
+                if isinstance(t_res, dict):
+                    if t_res.get("tls_version"):
+                        tls_info["version"] = str(t_res["tls_version"])
+                    if t_res.get("cipher_suite"):
+                        tls_info["cipher"] = str(t_res["cipher_suite"])
+        except Exception:
+            return tls_info
 
         if tls_info.get("version"):
             tls_info["san_count"] = len(sans)
@@ -921,7 +986,7 @@ class SpectreReconEngine:
                 clean_san = san.lower().lstrip("*.")
                 if clean_san and scope.is_in_scope(clean_san)[0]:
                     if can_bind_ip:
-                        register_virtual_host_ip(clean_san, origin_ip_hint)
+                        register_virtual_host_ip(clean_san, origin_ip_hint, scope_id=str(project_id))
                         with self._cache_lock:
                             self._host_to_ip.setdefault(clean_san, origin_ip_hint)
                     self.db.upsert_domain(
@@ -1383,8 +1448,10 @@ class SpectreReconEngine:
                 for u_var in dict.fromkeys([base_url, norm_u]):
                     uh20 = hashlib.sha256(str(u_var).encode("utf-8", errors="ignore")).hexdigest()[:20]
                     cf = js_cdir / f"u_{uh20}.cache"
-                    if not cf.is_symlink():
-                        cf.write_text(html_body[:350000], encoding="utf-8", errors="ignore")
+                    if not cf.is_symlink() and not js_cdir.is_symlink():
+                        fd_c = os.open(str(cf), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                        with os.fdopen(fd_c, "wb") as fhc:
+                            fhc.write(html_body[:350000].encode("utf-8", errors="ignore"))
             except Exception:
                 pass
         vhost_map, proxy_str = recon_stage36_native._collect_vhost_and_proxy(self, project_id)
@@ -1496,9 +1563,10 @@ class SpectreReconEngine:
         log_fn(f"[Stage 6] {len(clean_js_urls[:40])} ta JavaScript bundle fayllarini Rust AST/Lexical dvigateli orqali dekonstruksiya qilish boshlandi...")
         discovered_chunks = set()
         js_cache_dir = get_project_js_cache_dir(project_id)
-        if not hasattr(self, "_seen_js_by_proj"):
-            self._seen_js_by_proj: dict[int, set[str]] = {}
-        seen_js_names = self._seen_js_by_proj.setdefault(project_id, set())
+        with self._cache_lock:
+            if not hasattr(self, "_seen_js_by_proj"):
+                self._seen_js_by_proj: dict[int, set[str]] = {}
+            seen_js_names = self._seen_js_by_proj.setdefault(project_id, set())
 
         def _record_rust_js_result(u_item: str, content: str) -> None:
             rust_chunks, rust_maps, handled_rs = recon_stage36_native.analyze_js_bundle_with_rust(
@@ -1527,8 +1595,10 @@ class SpectreReconEngine:
                     try:
                         uh20 = hashlib.sha256(u_item.encode("utf-8", errors="ignore")).hexdigest()[:20]
                         cf = js_cache_dir / f"u_{uh20}.js"
-                        if not cf.is_symlink():
-                            cf.write_text(content, encoding="utf-8", errors="ignore")
+                        if not cf.is_symlink() and not js_cache_dir.is_symlink():
+                            fd_j = os.open(str(cf), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+                            with os.fdopen(fd_j, "wb") as fhj:
+                                fhj.write(content.encode("utf-8", errors="ignore"))
                     except Exception:
                         pass
                 _record_rust_js_result(u_item, content)
@@ -1588,9 +1658,9 @@ class SpectreReconEngine:
         if "spectre_js_ast_intel" in active_ids:
             b_js = self.db.get_project_bundle(project_id)
             done_js = {
-                str(j.get("js_url") or j.get("url") or "").strip()
+                str(j.get("js_url") or "").strip()
                 for j in (b_js.get("js_assets") or [])
-                if str(j.get("js_url") or j.get("url") or "").strip()
+                if str(j.get("js_url") or "").strip()
             }
             js_by_origin: dict[str, list[str]] = {}
             total_pending_js = 0
@@ -1605,7 +1675,7 @@ class SpectreReconEngine:
                     continue
                 orig_u = f"{pu.scheme}://{pu.netloc}"
                 with self._cache_lock:
-                    if orig_u in self._dead_hosts or (pu.hostname or "").lower() in self._dead_hosts:
+                    if orig_u in self._dead_hosts:
                         continue
                 bucket = js_by_origin.setdefault(orig_u, [])
                 if eu not in bucket and len(bucket) < 30:
@@ -1614,7 +1684,7 @@ class SpectreReconEngine:
                 if total_pending_js >= 75:
                     break
             for orig_u, pend_list in list(js_by_origin.items())[:10]:
-                if project_id in self.abort_flags:
+                if self._is_aborted(project_id):
                     return
                 self._stage6_js_analyzer(project_id, pend_list, orig_u, scope, log_fn)
 
@@ -1740,6 +1810,7 @@ class SpectreReconEngine:
         log_fn,
         recon_mode: str = "full",
         progress_fn=None,
+        cancel_event: threading.Event | None = None,
         *,
         resume_skip_completed: bool = False,
     ):
@@ -1806,11 +1877,17 @@ class SpectreReconEngine:
         self.session._active_ids_by_proj = self._active_ids_by_proj
 
         self.abort_flags.discard(project_id)
+        if cancel_event is not None:
+            self.cancel_events[project_id] = cancel_event
+        if self._is_aborted(project_id):
+            self.db.update_project_status(project_id, "ABORTED")
+            return
         active_web_auditor.clear_project_dedup_state(project_id)
         protocol_and_client.clear_project_dedup_state(project_id)
         runtime_and_network.clear_project_dedup_state(project_id)
-        if hasattr(self, "_seen_js_by_proj"):
-            self._seen_js_by_proj.pop(project_id, None)
+        with self._cache_lock:
+            if hasattr(self, "_seen_js_by_proj"):
+                self._seen_js_by_proj.pop(project_id, None)
         with self._apex_suite_lock:
             self._ran_apex_suites.pop(project_id, None)
         seed_doms = self.db.get_project_bundle(project_id).get("domains", [])
@@ -1828,13 +1905,13 @@ class SpectreReconEngine:
                 s_ip = (sd.get("ip") or "").strip()
                 if s_nm and s_ip:
                     self._host_to_ip[s_nm] = s_ip
-        with _VHOST_MAP_LOCK:
-            _VIRTUAL_HOST_IP_MAP.clear()
+        set_virtual_host_scope(str(project_id))
+        clear_virtual_host_ip_map(str(project_id))
         for sd in seed_doms:
             s_nm = (sd.get("domain") or "").strip().lower()
             s_ip = (sd.get("ip") or "").strip()
             if s_nm and s_ip:
-                register_virtual_host_ip(s_nm, s_ip)
+                register_virtual_host_ip(s_nm, s_ip, scope_id=str(project_id))
         get_project_js_cache_dir(project_id).mkdir(parents=True, exist_ok=True)
         before_snap = surface_prober.take_recon_snapshot(self.db, project_id)
         collected_html: list[str] = []
@@ -1873,7 +1950,7 @@ class SpectreReconEngine:
                     _prog(0.0, f"NXDOMAIN: {apex_domain} topilmadi")
                     return
 
-        log_fn(f"--- [PHASE 1] SPECTRE v24.1.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
+        log_fn(f"--- [PHASE 1] SPECTRE v24.2.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
         if target_kind == "ip":
             self.db.upsert_domain(project_id, primary_host, ip=primary_host, source="primary_target")
         elif target_kind == "domain":
@@ -1887,12 +1964,32 @@ class SpectreReconEngine:
             else {}
         )
         done_recon_waves = {str(w) for w in (ckpt_init.get("completed_waves") or [])}
-        done_stage36_hosts = {
+        waves_map = ckpt_init.get("waves") or {}
+        done_full_s36_hosts = {
             str(h).strip().lower()
-            for h in (((ckpt_init.get("waves") or {}).get("recon_stage3_6") or {}).get("completed_hosts") or [])
+            for h in ((waves_map.get("recon_stage3_6") or {}).get("completed_hosts") or [])
             if str(h).strip()
         }
+        done_crawl_hosts = done_full_s36_hosts | {
+            str(h).strip().lower()
+            for h in ((waves_map.get("recon_stage3_5_crawl") or {}).get("completed_hosts") or [])
+            if str(h).strip()
+        }
+        done_fuzz_hosts = done_full_s36_hosts | {
+            str(h).strip().lower()
+            for h in ((waves_map.get("recon_stage6a_fuzz") or {}).get("completed_hosts") or [])
+            if str(h).strip()
+        }
+        done_stage36_hosts = done_crawl_hosts
         skip_stage12 = bool(resume_skip_completed and "recon_stage1_2" in done_recon_waves)
+        skip_stage6b = bool(resume_skip_completed and ("recon_stage3_6" in done_recon_waves or "recon_stage6b_posture" in done_recon_waves))
+
+        if has_proxy_recon:
+            px_chk_u = cli_orchestrator._get_session_proxy_url(self)
+            if not px_chk_u or not cli_orchestrator._verify_proxy_fail_closed(px_chk_u):
+                log_fn(f"[PROXY-FAIL-CLOSED] Sozlangan proksi ({px_chk_u or 'invalid'}) mavjud emas — razvedka to'xtatildi.")
+                self.db.update_project_status(project_id, "ABORTED")
+                return
 
         # Stage 1: Subdomains & OSINT (or IP/CIDR Native Preparation)
         if skip_stage12:
@@ -1907,7 +2004,7 @@ class SpectreReconEngine:
                     self._stage1_crtsh(project_id, apex_domain, scope, log_fn)
                 cli_orchestrator.run_deep_subdomain_tools(self, project_id, apex_domain, scope, active_ids, log_fn)
                 _prog(0.30, "Stage 1/6: SecLists DNS Enum, Go Wire Resolver & Smart Permutations...")
-                if "spectre_dns_resolver" in active_ids:
+                if "spectre_dns_resolver" in active_ids and not has_proxy_recon:
                     self._stage1_dns_enum(project_id, primary_host, scope, log_fn)
 
         # Stage 2: Transport, C++17 Epoll Ports, TLS Posture & Socket Demux
@@ -1946,7 +2043,7 @@ class SpectreReconEngine:
             if not has_cpp_udp and not has_proxy_recon and not (target_kind == "ip" and explicit_port and primary_host.startswith("127.")):
                 run_plugin_safely(self.db, project_id, "r1_udp_prober", runtime_and_network.probe_udp_services_safe, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
 
-        if not skip_stage12 and project_id not in self.abort_flags and hasattr(self.db, "save_project_checkpoint"):
+        if not skip_stage12 and not self._is_aborted(project_id) and hasattr(self.db, "save_project_checkpoint"):
             s12_hosts = [
                 str(d.get("domain") or "").strip().lower()
                 for d in self.db.get_project_bundle(project_id).get("domains", [])
@@ -2013,7 +2110,7 @@ class SpectreReconEngine:
                     for dm_k, dm_ip in dom_ip_map.items():
                         if dm_ip:
                             self._host_to_ip[dm_k.lower()] = dm_ip
-                            register_virtual_host_ip(dm_k, dm_ip)
+                            register_virtual_host_ip(dm_k, dm_ip, scope_id=str(project_id))
 
                 alt_web_ports_static = {
                     3000, 4443, 5000, 5001, 5601, 7001, 7443, 8000, 8006, 8008, 8080, 8081,
@@ -2311,13 +2408,21 @@ class SpectreReconEngine:
                         ex_hs.shutdown(wait=False, cancel_futures=True)
                     host_crawl_dur = time.monotonic() - host_t0
                     fuzz_candidates.append((dom, url, is_high_val, list(js_list), host_crawl_dur))
-                    if project_id not in self.abort_flags and hasattr(self.db, "save_project_checkpoint"):
+                    if not self._is_aborted(project_id) and hasattr(self.db, "save_project_checkpoint"):
                         self.db.save_project_checkpoint(
                             project_id,
-                            "recon_stage3_6",
+                            "recon_stage3_5_crawl",
                             [dom.lower()],
                             meta={"pass_num": pass_num, "deep_scanned": deep_scanned_count},
                         )
+
+            if resume_skip_completed and (done_crawl_hosts - done_fuzz_hosts):
+                pending_fz = done_crawl_hosts - done_fuzz_hosts
+                for svc_fz in self.db.get_project_bundle(project_id).get("http_services", []):
+                    u_fz = str(svc_fz.get("url") or "").strip()
+                    d_fz = ScopeGuard.extract_host(u_fz).lower()
+                    if u_fz and d_fz in pending_fz and all(x[0].lower() != d_fz for x in fuzz_candidates):
+                        fuzz_candidates.append((d_fz, u_fz, _dom_priority(d_fz) >= 90, [], 1.0))
 
             _prog(0.86, "Stage 6A/6: DOM Clone Clustering & Custom Project Vocabulary Synthesis...")
             from core.plugin_runner import ScanPhase, run_plugin_safely
@@ -2339,43 +2444,53 @@ class SpectreReconEngine:
             fuzz_loop_t0 = time.monotonic()
             fuzz_loop_budget = max(180.0, float(int(prof_cfg.get("max_deep_hosts") or 16)) * 22.0)
             for fz_dom, fz_url, fz_hv, fz_js, fz_crawl_dur in fuzz_candidates:
-                if project_id in self.abort_flags:
+                if self._is_aborted(project_id):
                     break
+                if resume_skip_completed and fz_dom.lower() in done_fuzz_hosts:
+                    continue
                 if rep_url_set and fz_url.rstrip("/") not in rep_url_set and fz_dom != primary_host:
                     log_fn(f"  [DOM-Cluster-Dedup] {fz_dom} ({fz_url}) -> klon shablon vakili emas, takroriy CLI kashfiyot o'tkazib yuborildi.")
-                    continue
-                if fz_dom == primary_host or (fz_crawl_dur < 90.0 and (time.monotonic() - fuzz_loop_t0) < fuzz_loop_budget):
+                elif fz_dom == primary_host or (fz_crawl_dur < 90.0 and (time.monotonic() - fuzz_loop_t0) < fuzz_loop_budget):
                     cli_orchestrator.run_deep_web_and_fuzz_tools(
                         self, project_id, fz_url, fz_dom, primary_host, fz_hv, scope, active_ids, fz_js, log_fn,
                         phase="fuzz_only", custom_wordlist=str(custom_wl_path), representative_urls=rep_url_set, prof_spec=prof_cfg,
                     )
                 else:
                     log_fn(f"  [Time-Budget-Guard] {fz_dom} da tahlil 90s dan oshdi — ortiqcha kashfiyot o'tkazib yuborildi.")
+                if not self._is_aborted(project_id) and hasattr(self.db, "save_project_checkpoint"):
+                    self.db.save_project_checkpoint(project_id, "recon_stage6a_fuzz", [fz_dom.lower()])
 
-            _prog(0.92, "Stage 6B/6: Adaptive Brain, SPA Manifests, Catch-Up JS/Exposures, Secrets & OSINT...")
-            run_plugin_safely(self.db, project_id, "r1_adaptive_brain", origin_and_spa.run_adaptive_brain_strategy, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-            if "spectre_js_ast_intel" in active_ids:
-                run_plugin_safely(self.db, project_id, "r1_spa_manifests", origin_and_spa.deconstruct_spa_manifests_and_ssr_state, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-            run_plugin_safely(self.db, project_id, "r1_post_discovery_catchup", self._run_post_discovery_catchup, project_id, apex_domain, scope, active_ids, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-            if "spectre_js_ast_intel" in active_ids:
-                run_plugin_safely(self.db, project_id, "r1_deep_secrets", origin_and_spa.hunt_deep_secrets_and_uz_ecosystem, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-            run_plugin_safely(self.db, project_id, "r1_well_known", origin_and_spa.mine_well_known_and_mobile_links, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-            run_plugin_safely(self.db, project_id, "r1_oauth_redirects", origin_and_spa.trace_redirect_chains_and_oauth_flows, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-            run_plugin_safely(self.db, project_id, "r1_doc_metadata", origin_and_spa.extract_document_metadata_osint, self.db, self.session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-            if "spectre_archive_cdx" in active_ids:
-                run_plugin_safely(self.db, project_id, "r1_ghost_apis", surface_prober.probe_api_versions_and_ghost_endpoints, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-            run_plugin_safely(self.db, project_id, "r1_auth_portals", surface_prober.classify_auth_portals_and_schema, self.db, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-            run_plugin_safely(self.db, project_id, "r1_badsecrets", surface_prober.analyze_badsecrets_and_cookies, self.db, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-            run_plugin_safely(self.db, project_id, "r1_ssl_deep", cli_orchestrator.audit_ssl_certificates_deep, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-            run_plugin_safely(self.db, project_id, "r1_osint_emails", surface_prober.harvest_emails_and_osint, self.db, project_id, apex_domain, collected_html, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_END)
-            run_plugin_safely(self.db, project_id, "r1_cloud_vuln_cli", cli_orchestrator.run_deep_cloud_osint_and_vuln_tools, self, project_id, apex_domain, primary_host, active_ids, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-            if project_id not in self.abort_flags and hasattr(self.db, "save_project_checkpoint"):
-                self.db.save_project_checkpoint(
-                    project_id,
-                    "recon_stage3_6",
-                    sorted(probed_domains) or [primary_host.lower()],
-                    meta={"recon_mode": recon_mode, "probed_count": len(probed_domains)},
-                )
+            if not skip_stage6b and not self._is_aborted(project_id):
+                _prog(0.92, "Stage 6B/6: Adaptive Brain, SPA Manifests, Catch-Up JS/Exposures, Secrets & OSINT...")
+                run_plugin_safely(self.db, project_id, "r1_adaptive_brain", origin_and_spa.run_adaptive_brain_strategy, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
+                if "spectre_js_ast_intel" in active_ids:
+                    run_plugin_safely(self.db, project_id, "r1_spa_manifests", origin_and_spa.deconstruct_spa_manifests_and_ssr_state, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+                run_plugin_safely(self.db, project_id, "r1_post_discovery_catchup", self._run_post_discovery_catchup, project_id, apex_domain, scope, active_ids, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
+                if "spectre_js_ast_intel" in active_ids:
+                    run_plugin_safely(self.db, project_id, "r1_deep_secrets", origin_and_spa.hunt_deep_secrets_and_uz_ecosystem, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+                run_plugin_safely(self.db, project_id, "r1_well_known", origin_and_spa.mine_well_known_and_mobile_links, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+                run_plugin_safely(self.db, project_id, "r1_oauth_redirects", origin_and_spa.trace_redirect_chains_and_oauth_flows, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
+                run_plugin_safely(self.db, project_id, "r1_doc_metadata", origin_and_spa.extract_document_metadata_osint, self.db, self.session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+                if "spectre_archive_cdx" in active_ids:
+                    run_plugin_safely(self.db, project_id, "r1_ghost_apis", surface_prober.probe_api_versions_and_ghost_endpoints, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
+                run_plugin_safely(self.db, project_id, "r1_auth_portals", surface_prober.classify_auth_portals_and_schema, self.db, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+                run_plugin_safely(self.db, project_id, "r1_badsecrets", surface_prober.analyze_badsecrets_and_cookies, self.db, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+                run_plugin_safely(self.db, project_id, "r1_ssl_deep", cli_orchestrator.audit_ssl_certificates_deep, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
+                run_plugin_safely(self.db, project_id, "r1_osint_emails", surface_prober.harvest_emails_and_osint, self.db, project_id, apex_domain, collected_html, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_END)
+                run_plugin_safely(self.db, project_id, "r1_cloud_vuln_cli", cli_orchestrator.run_deep_cloud_osint_and_vuln_tools, self, project_id, apex_domain, primary_host, active_ids, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
+                if not self._is_aborted(project_id) and hasattr(self.db, "save_project_checkpoint"):
+                    done_h_out = sorted(probed_domains) or [primary_host.lower()]
+                    self.db.save_project_checkpoint(project_id, "recon_stage6b_posture", done_h_out)
+                    self.db.save_project_checkpoint(
+                        project_id,
+                        "recon_stage3_6",
+                        done_h_out,
+                        meta={"recon_mode": recon_mode, "probed_count": len(probed_domains)},
+                    )
+
+        if self._is_aborted(project_id):
+            self.db.update_project_status(project_id, "ABORTED")
+            return
 
         surface_prober.log_incremental_diff(before_snap, self.db, project_id, log_fn)
         _prog(1.0, "Recon Completed.")
@@ -2396,6 +2511,13 @@ class SpectreReconEngine:
         log_fn("--- [PHASE 1] SPECTRE DEEP RECON YAKUNLANDI ---")
 
     def run_single_subdomain_deep_recon(self, project_id: int, target_host: str, log_fn, progress_fn=None):
+        tok_vh = set_virtual_host_scope(str(project_id))
+        try:
+            return self._run_single_subdomain_deep_recon_scoped(project_id, target_host, log_fn, progress_fn=progress_fn)
+        finally:
+            _ACTIVE_VHOST_SCOPE.reset(tok_vh)
+
+    def _run_single_subdomain_deep_recon_scoped(self, project_id: int, target_host: str, log_fn, progress_fn=None):
         def _prog(frac: float, text: str):
             if progress_fn:
                 try:
@@ -2409,6 +2531,10 @@ class SpectreReconEngine:
         scope = ScopeGuard(proj["in_scope"], proj["out_of_scope"])
         self._active_scope = scope
         self.osint_session.proxies = dict(getattr(self.session, "proxies", None) or {})
+        px_single = cli_orchestrator._get_session_proxy_url(self.session)
+        if px_single and not cli_orchestrator._verify_proxy_fail_closed(px_single):
+            log_fn(f"[PROXY-FAIL-CLOSED] Single-host recon to'xtatildi: proksi ({px_single}) mavjud emas.")
+            return
         t_info = ScopeGuard.classify_target(target_host)
         target_host = t_info.get("host") or ScopeGuard.extract_host(target_host)
         explicit_port = t_info.get("explicit_port") or t_info.get("port")
@@ -2432,7 +2558,7 @@ class SpectreReconEngine:
                     self._host_to_ip[sd["domain"].lower()] = sd["ip"]
         for sd in dom_bundle:
             if sd.get("domain") and sd.get("ip"):
-                register_virtual_host_ip(sd["domain"], sd["ip"])
+                register_virtual_host_ip(sd["domain"], sd["ip"], scope_id=str(project_id))
         active_ids = {t["id"] for t in self.get_tools_status() if t.get("enabled") and t.get("installed")}
         apex_domain = ScopeGuard.extract_apex_domain(target_host)
         url_host = ScopeGuard.format_url_host(target_host)

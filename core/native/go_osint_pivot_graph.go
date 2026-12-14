@@ -41,6 +41,7 @@ type OsintPivotReport struct {
 var knownCdnVendorsGo = []string{
 	"cloudflare", "cloudfront", "akamai", "fastly", "imperva",
 	"incapsula", "qrator", "ddos-guard", "sucuri", "azure front door",
+	"gcore", "stormwall", "servicepipe", "variti", "external-parking", "fortiguard",
 }
 
 func isCdnProtectedNodeGo(n OsintAssetNode) bool {
@@ -95,7 +96,8 @@ func sanSetIntersectsGo(a, b []string, domA, domB string) bool {
 
 func BuildOsintPivotGraphGo(nodes []OsintAssetNode) OsintPivotReport {
 	var cdnNodes []OsintAssetNode
-	var directNodes []OsintAssetNode
+	var rawDirectNodes []OsintAssetNode
+	cdnIPSet := make(map[string]bool)
 	for _, n := range nodes {
 		n.Domain = strings.ToLower(strings.TrimSpace(n.Domain))
 		n.IP = strings.TrimSpace(n.IP)
@@ -103,9 +105,24 @@ func BuildOsintPivotGraphGo(nodes []OsintAssetNode) OsintPivotReport {
 			continue
 		}
 		if isCdnProtectedNodeGo(n) {
+			if ipC := parseNormalizedIPGo(n.IP); ipC != nil {
+				n.IP = ipC.String()
+				cdnIPSet[n.IP] = true
+			}
 			cdnNodes = append(cdnNodes, n)
-		} else if n.IP != "" && !strings.HasPrefix(n.IP, "127.") && n.IP != "0.0.0.0" {
-			directNodes = append(directNodes, n)
+		} else if n.IP != "" {
+			ip := parseNormalizedIPGo(n.IP)
+			if ip == nil || isCloudMetadataAddrGo(n.IP) || isSpecialNonRoutableIPGo(ip) || isLoopbackHostOrIPGo(n.IP) {
+				continue
+			}
+			n.IP = ip.String()
+			rawDirectNodes = append(rawDirectNodes, n)
+		}
+	}
+	directNodes := make([]OsintAssetNode, 0, len(rawDirectNodes))
+	for _, dn := range rawDirectNodes {
+		if !cdnIPSet[dn.IP] {
+			directNodes = append(directNodes, dn)
 		}
 	}
 

@@ -116,12 +116,16 @@ class SpectreVulnAuditor:
 
     @staticmethod
     def _parse_auth_header(raw_auth: str) -> dict[str, str]:
-        s = (raw_auth or "").strip()
+        s = re.sub(r"[\r\n\x00]+", "", (raw_auth or "")).strip()
         if not s:
             return {}
+        if s.lower().startswith(("bearer ", "basic ")):
+            return {"Authorization": s}
         if ":" in s:
             k, v = s.split(":", 1)
-            return {k.strip(): v.strip()}
+            k_cl = re.sub(r"[^!#$%&'*+\-.^_`|~0-9A-Za-z]", "", k.strip())
+            if k_cl:
+                return {k_cl: v.strip()}
         return {"Cookie": s}
 
     def configure_context(
@@ -142,9 +146,15 @@ class SpectreVulnAuditor:
         role_b_refresh_spec: dict | None = None,
         since_git_ref: str = "",
     ) -> None:
+        from core.http_engine import _SENSITIVE_AUTH_HEADERS
         self.admin_headers = self._parse_auth_header(admin_auth)
         self.role_a_headers = self._parse_auth_header(primary_auth)
         self.role_b_headers = self._parse_auth_header(secondary_auth)
+        for hk in list(self.session.headers.keys()):
+            if hk.lower() in _SENSITIVE_AUTH_HEADERS or hk.lower() == "cookie":
+                self.session.headers.pop(hk, None)
+        if hasattr(self.session, "cookies") and hasattr(self.session.cookies, "clear"):
+            self.session.cookies.clear()
         self.http_engine.extra_auth_headers = dict(self.role_a_headers)
         self.admin_login_spec = dict(admin_login) if isinstance(admin_login, dict) else None
         self.role_a_login_spec = dict(role_a_login) if isinstance(role_a_login, dict) else None
@@ -311,8 +321,9 @@ class SpectreVulnAuditor:
             raw_title_c = str(svc.get("title") or "").strip()[:50]
             if scode == 403 and int(svc.get("content_length") or 0) <= 768 and "403" in raw_title_c.lower():
                 continue
+            orig_cors = f"{(p_cur.scheme or 'https').lower()}://{p_cur.netloc.lower()}"
             cors_tpl = (str(svc.get("server") or ""), raw_title_c or f"api:{host_only}", int(svc.get("content_length") or 0) // 2048)
-            if cors_tpl not in seen_cors_templates and host_only not in cors_dead_hosts and not self.http_engine.is_host_dead(url):
+            if cors_tpl not in seen_cors_templates and orig_cors not in cors_dead_hosts and not self.http_engine.is_host_dead(url):
                 seen_cors_templates.add(cors_tpl)
                 seen_cors_urls.add(url_key)
                 if is_std_port:
@@ -336,8 +347,9 @@ class SpectreVulnAuditor:
 
         if not handled_cors_go:
             for url in cors_candidates:
-                host_only = (urllib.parse.urlparse(url).hostname or "").lower()
-                if host_only in cors_dead_hosts or self.http_engine.is_host_dead(url):
+                p_cu = urllib.parse.urlparse(url)
+                orig_cu = f"{(p_cu.scheme or 'https').lower()}://{p_cu.netloc.lower()}"
+                if orig_cu in cors_dead_hosts or self.http_engine.is_host_dead(url):
                     continue
                 try:
                     r_cors = self.http_engine.request(
@@ -373,7 +385,7 @@ class SpectreVulnAuditor:
                             confidence=QoD.ACTIVE_VERIFIED,
                         )
                 except OSError:
-                    cors_dead_hosts.add(host_only)
+                    cors_dead_hosts.add(orig_cu)
                 except Exception:
                     pass
 
@@ -388,7 +400,7 @@ class SpectreVulnAuditor:
             if e.get("category") in ("api_endpoint", "high_value_endpoint") or "/api" in str(e.get("url") or "").lower()
         }
         prim_t = str((b_cur.get("project") or {}).get("primary_target") or "").strip().lower()
-        prim_h = (urllib.parse.urlparse(prim_t).hostname or prim_t.split("/")[0].split(":")[0]).lower()
+        prim_h = (ScopeGuard.extract_host(prim_t) or urllib.parse.urlparse(prim_t).hostname or "").lower()
         cors_rows = [
             f for f in (b_cur.get("findings") or [])
             if str(f.get("cwe") or "") == "CWE-942"
@@ -490,10 +502,14 @@ class SpectreVulnAuditor:
             dh = non_cdn_dom_ip.get(raw_h, "") or pt_ip or ip_to_primary_dom.get(raw_h, raw_h)
             blob_p = f"{pt.get('version', '')} {pt.get('banner', '')}"
             if dh and distro_re.search(blob_p):
-                distro_hosts.add(dh)
-                host_os_map.setdefault(dh, "linux")
+                for dk_alias in (dh, raw_h, pt_ip.lower()):
+                    if dk_alias:
+                        distro_hosts.add(dk_alias)
+                        host_os_map.setdefault(dk_alias, "linux")
             elif dh and any(wk in blob_p.lower() for wk in ("windows", "microsoft-iis", "win32")):
-                host_os_map.setdefault(dh, "windows")
+                for dk_alias in (dh, raw_h, pt_ip.lower()):
+                    if dk_alias:
+                        host_os_map.setdefault(dk_alias, "windows")
 
         grouped: dict[tuple[str, str], dict] = {}
 
@@ -503,8 +519,10 @@ class SpectreVulnAuditor:
             origin_ip = non_cdn_dom_ip.get(raw_h, "")
             dedup_host = origin_ip or ip_to_primary_dom.get(raw_h, raw_h)
             if dedup_host and distro_re.search(str(svc.get("server") or "")):
-                distro_hosts.add(dedup_host)
-                host_os_map.setdefault(dedup_host, "linux")
+                for dk_alias in (dedup_host, raw_h, origin_ip.lower()):
+                    if dk_alias:
+                        distro_hosts.add(dk_alias)
+                        host_os_map.setdefault(dk_alias, "linux")
             hdrs_l = {str(k).lower(): str(v) for k, v in json.loads(svc.get("headers_json") or "{}").items()}
             segments = [
                 str(svc.get("server") or ""),
@@ -550,7 +568,8 @@ class SpectreVulnAuditor:
             for adv in match_version_advisories(combined, host_os_hint=host_os_map.get(dedup_host, "")):
                 sig = (dedup_host, adv["cve"])
                 if sig not in grouped:
-                    grouped[sig] = {"adv": adv, "primary_asset": f"{disp_host}:{pnum}", "vhosts": [disp_host], "banner": combined.replace("\n", " | ")[:120], "is_port": True, "shodan_only": is_shodan_pt}
+                    disp_fmt = f"[{disp_host}]" if (":" in disp_host and not disp_host.startswith("[")) else disp_host
+                    grouped[sig] = {"adv": adv, "primary_asset": f"{disp_fmt}:{pnum}", "vhosts": [disp_host], "banner": combined.replace("\n", " | ")[:120], "is_port": True, "shodan_only": is_shodan_pt}
                 else:
                     if not is_shodan_pt:
                         grouped[sig]["shodan_only"] = False
@@ -586,6 +605,8 @@ class SpectreVulnAuditor:
                     by_cve[cve_id]["shodan_only"] = False
                 if not is_bp and not is_shodan_c:
                     by_cve[cve_id]["is_bp"] = False
+                    by_cve[cve_id]["adv"] = adv
+                    by_cve[cve_id]["is_port"] = item["is_port"]
                     by_cve[cve_id]["primary_asset"] = item["primary_asset"]
                     by_cve[cve_id]["banner"] = item["banner"]
         for item_c in by_cve.values():
@@ -674,6 +695,13 @@ class SpectreVulnAuditor:
         self._store_rust_posture_findings(project_id, rs_js_findings)
 
 
+    @staticmethod
+    def _clean_rel_repo_path(raw_p: str) -> str:
+        s = str(raw_p or "").strip().replace("\\", "/")
+        while s.startswith("./"):
+            s = s[2:]
+        return s.lstrip("/")
+
     def _resolve_differential_git_scope(
         self,
         code_path_str: str,
@@ -701,12 +729,12 @@ class SpectreVulnAuditor:
             repo_root = src_root
         changed_rel: set[str] = set()
         for rel_p in rep.get("changed_files") or []:
-            rp_s = str(rel_p or "").strip().replace("\\", "/").lstrip("./").lstrip("/")
+            rp_s = self._clean_rel_repo_path(rel_p)
             if not rp_s:
                 continue
             try:
                 abs_p = (repo_root / rp_s).resolve()
-                sub_rel = str(abs_p.relative_to(src_root)).replace("\\", "/").lstrip("./").lstrip("/")
+                sub_rel = self._clean_rel_repo_path(str(abs_p.relative_to(src_root)))
                 if sub_rel:
                     changed_rel.add(sub_rel)
             except (OSError, ValueError):
@@ -774,7 +802,7 @@ class SpectreVulnAuditor:
         )[:120]:
             try:
                 if mf.stat().st_size <= 131072:
-                    m_rel = str(mf.relative_to(root)).replace("\\", "/").lstrip("./").lstrip("/")
+                    m_rel = self._clean_rel_repo_path(str(mf.relative_to(root)))
                     m_txt = mf.read_text(encoding="utf-8", errors="ignore")
                     if m_rel and m_txt:
                         ws_manifest_items.append({"path": m_rel, "content": m_txt})
@@ -794,7 +822,7 @@ class SpectreVulnAuditor:
                 if gf.suffix.lower() not in sast_graph_exts:
                     continue
                 try:
-                    g_rel = str(gf.relative_to(root)).replace("\\", "/").lstrip("./").lstrip("/")
+                    g_rel = self._clean_rel_repo_path(str(gf.relative_to(root)))
                     g_txt = gf.read_text(encoding="utf-8", errors="ignore")
                     if g_rel and g_txt:
                         all_graph_batch.append({"path": g_rel, "content": g_txt})
@@ -805,7 +833,7 @@ class SpectreVulnAuditor:
             active_closure_set = set(dep_rep.get("active_closure") or []) | rev_dependents_filter
             files = [
                 pf for pf in cand_files
-                if str(pf.relative_to(root)).replace("\\", "/").lstrip("./").lstrip("/") in active_closure_set
+                if self._clean_rel_repo_path(str(pf.relative_to(root))) in active_closure_set
             ][:600]
             log_fn(
                 f"  [DIFF-CI] Git ref '{diff_scope.get('since_ref')}' ({str(diff_scope.get('base_commit') or '')[:10]}): "
@@ -827,7 +855,7 @@ class SpectreVulnAuditor:
                 sfx = fpath.suffix.lower()
                 lines = raw_src.splitlines()
                 rel_fname = str(fpath.relative_to(root)).replace("\\", "/")
-                norm_rel = rel_fname.lstrip("./").lstrip("/")
+                norm_rel = self._clean_rel_repo_path(rel_fname)
                 reported_lines_by_path[str(fpath)] = set()
                 raw_files_data.append((fpath, sfx, rel_fname, raw_src, lines))
                 if sfx in (".py", ".js", ".jsx", ".ts", ".tsx", ".vue", ".go", ".java", ".php", ".cs"):
@@ -840,7 +868,7 @@ class SpectreVulnAuditor:
             try:
                 xf_hits = fast_rust_analyze_cross_file_sast(files_batch)
                 for xh in xf_hits:
-                    sink_rel = str(xh.get("sink_file") or "").replace("\\", "/").lstrip("./").lstrip("/")
+                    sink_rel = self._clean_rel_repo_path(xh.get("sink_file") or "")
                     sink_ln = int(xh.get("sink_line") or 0)
                     cwe_s = str(xh.get("cwe") or "").upper()
                     r_title = str(xh.get("title") or "")
@@ -853,9 +881,9 @@ class SpectreVulnAuditor:
                     sink_abs_path = str(sink_fpath)
                     call_chain = str(xh.get("call_chain") or f"{xh.get('entry_file')}:{xh.get('entry_line')} -> {sink_rel}:{sink_ln}")
                     if rev_dependents_filter is not None:
-                        entry_rel = str(xh.get("entry_file") or "").replace("\\", "/").lstrip("./").lstrip("/")
+                        entry_rel = self._clean_rel_repo_path(xh.get("entry_file") or "")
                         chain_files = {
-                            st.rsplit(":", 1)[0].replace("\\", "/").lstrip("./").lstrip("/")
+                            self._clean_rel_repo_path(st.rsplit(":", 1)[0])
                             for st in call_chain.split(" -> ")
                             if ":" in st
                         }
@@ -886,7 +914,7 @@ class SpectreVulnAuditor:
                 pass
 
         for fpath, sfx, rel_fname, raw_src, lines in raw_files_data:
-            if rev_dependents_filter is not None and rel_fname.lstrip("./").lstrip("/") not in rev_dependents_filter:
+            if rev_dependents_filter is not None and self._clean_rel_repo_path(rel_fname) not in rev_dependents_filter:
                 continue
             try:
                 if sfx == ".py":
@@ -961,23 +989,46 @@ class SpectreVulnAuditor:
                 pass
         log_fn(f"  [+] SAST yakunlandi: {len(files)} ta fayl tekshirildi, {hits} ta xavfli qator topildi.")
 
+    def _extract_fail_closed_proxy_url(self) -> str:
+        px_direct = str(getattr(self, "proxy_url", "") or "").strip()
+        if px_direct:
+            if not px_direct.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+                return "http://127.0.0.1:1"
+            return px_direct
+        px_map = getattr(self.session, "proxies", None) or {}
+        if isinstance(px_map, dict) and px_map:
+            cand = str(px_map.get("https") or px_map.get("http") or px_map.get("all") or next(iter(px_map.values()), "")).strip()
+            if not cand or not cand.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+                return "http://127.0.0.1:1"
+            return cand
+        return ""
+
     def _build_native_dast_context(self, project_id: int) -> dict:
+        from agents import recon_stage36_native
+        from agents.recon_agent import _SCOPED_VHOST_MAPS, _VHOST_MAP_LOCK, _VIRTUAL_HOST_IP_MAP
+
         b_cur = self.db.get_project_bundle(project_id)
-        vh_map: dict[str, str] = {}
+        with _VHOST_MAP_LOCK:
+            vh_map: dict[str, str] = dict(_VIRTUAL_HOST_IP_MAP)
+            scoped_vh = _SCOPED_VHOST_MAPS.get(str(project_id)) or _SCOPED_VHOST_MAPS.get(int(project_id))
+            if isinstance(scoped_vh, dict):
+                vh_map.update(scoped_vh)
         for d in b_cur.get("domains", []):
             dom_s = str(d.get("domain") or "").strip().lower()
-            ip_s = str(d.get("ip") or "").strip()
+            ip_s = str(d.get("ip") or "").split(",")[0].strip()
             if dom_s and ip_s and not d.get("cdn_waf"):
-                vh_map[dom_s] = ip_s.split(",")[0].strip()
+                vh_map[dom_s] = ip_s
         sg = getattr(self.http_engine, "scope", None)
-        in_sc = list(getattr(sg, "in_scope_rules", None) or getattr(sg, "in_scope", None) or [])
-        out_sc = list(getattr(sg, "out_of_scope_rules", None) or getattr(sg, "out_of_scope", None) or [])
+        if sg is not None:
+            in_sc, out_sc = recon_stage36_native.serialize_scope_lists(sg)
+        else:
+            in_sc, out_sc = [], []
         return {
             "vhost_ip_map": vh_map,
             "auth_headers": dict(self.role_a_headers or {}),
-            "in_scope_hosts": [str(x) for x in in_sc if str(x).strip()],
-            "out_of_scope": [str(x) for x in out_sc if str(x).strip()],
-            "proxy_url": str(getattr(self, "proxy_url", "") or self.session.proxies.get("http") or ""),
+            "in_scope_hosts": in_sc,
+            "out_of_scope": out_sc,
+            "proxy_url": self._extract_fail_closed_proxy_url(),
         }
 
     def _store_native_dast_findings(self, project_id: int, findings: list[dict], log_fn) -> None:
@@ -1003,12 +1054,43 @@ class SpectreVulnAuditor:
             )
             log_fn(f"  [NATIVE-DAST] {f['title']} (QoD: {qod_v}%)")
 
+    @staticmethod
+    def _parse_tech_stack_items(raw_ts: Any) -> list[str]:
+        if isinstance(raw_ts, list):
+            return [str(x).strip() for x in raw_ts if str(x).strip()]
+        s = str(raw_ts or "").strip()
+        if not s or s == "[]":
+            return []
+        if s.startswith("["):
+            try:
+                arr = json.loads(s)
+                if isinstance(arr, list):
+                    return [str(x).strip() for x in arr if str(x).strip()]
+            except Exception:
+                return []
+        return [x.strip() for x in s.split(",") if x.strip()]
+
+    @staticmethod
+    def _is_redirect_or_stub_service(svc: dict) -> bool:
+        sc = int(svc.get("status_code") or 0)
+        cl = int(svc.get("content_length") or 0)
+        tl = str(svc.get("title") or "").strip()
+        if sc in (301, 302, 303, 307, 308, 400, 404, 410) or sc >= 500:
+            return True
+        if tl.startswith(("Redirect (", "External Redirect", "Meta-Refresh ->")):
+            return True
+        if 0 < cl < 64 and sc != 401:
+            return True
+        return False
+
     def _audit_http_methods_and_overrides(self, project_id: int, http_services: list[dict], log_fn):
         http_services = self._refresh_scoped_http_services(project_id, http_services)
         done_origs = getattr(self, "_coalesced_http_methods_by_proj", {}).get(project_id, set())
         svc_urls: list[str] = []
         seen_origs: set[str] = set(done_origs)
         for s in (http_services or [])[:12]:
+            if self._is_redirect_or_stub_service(s):
+                continue
             u_s = str(s.get("url") or "").strip().rstrip("/")
             if not u_s or self.http_engine.is_host_dead(u_s):
                 continue
@@ -1186,7 +1268,7 @@ class SpectreVulnAuditor:
         ][:max_bola_cap]
         if not api_cands and not self.race_candidates:
             return
-        proxy_str = str((self.session.proxies or {}).get("https") or (self.session.proxies or {}).get("http") or "").strip()
+        proxy_str = self._extract_fail_closed_proxy_url()
         ctx_base = self._build_native_dast_context(project_id)
         b_cur = self.db.get_project_bundle(project_id)
         svc_urls = [str(s.get("url") or "") for s in b_cur.get("http_services", [])[:8] if s.get("url")]
@@ -1301,7 +1383,7 @@ class SpectreVulnAuditor:
         hv_tokens = ("api", "admin", "portal", "auth", "sso", "id", "git", "gitlab", "jenkins", "grafana", "harbor", "jira", "vpn", "panel", "console")
         if (primary_target and hn == primary_target) or any(tok in first_lbl for tok in hv_tokens):
             score += 25
-        if str(svc.get("tech_stack") or "").strip():
+        if SpectreVulnAuditor._parse_tech_stack_items(svc.get("tech_stack")):
             score += 12
         if int(svc.get("status_code") or 0) == 401:
             score += 8
@@ -1340,7 +1422,7 @@ class SpectreVulnAuditor:
         if not enable_cli:
             return
         from agents.cli_orchestrator import _verify_proxy_fail_closed
-        prx_u = str(getattr(self, "proxy_url", "") or self.session.proxies.get("https") or self.session.proxies.get("http") or "").strip()
+        prx_u = self._extract_fail_closed_proxy_url()
         if prx_u and not _verify_proxy_fail_closed(prx_u):
             log_fn(f"  [PROXY-FAIL-CLOSED] Phase 2 CLI skanerlari to'xtatildi: proksi ({prx_u}) mavjud emas.")
             return
@@ -1348,8 +1430,8 @@ class SpectreVulnAuditor:
         svcs: list[str] = []
         seen_nuc_origins: set[tuple[str, str, int]] = set()
         prim_tgt = str((self.db.get_project(project_id) or {}).get("primary_target") or "").lower().strip()
-        prim_host_clean = (urllib.parse.urlparse(prim_tgt).hostname or prim_tgt.split("/")[0].split(":")[0]).lower()
-        allow_loopback = ("127.0.0.1" in prim_tgt) or ("localhost" in prim_tgt)
+        prim_host_clean = (ScopeGuard.extract_host(prim_tgt) or urllib.parse.urlparse(prim_tgt).hostname or "").lower()
+        allow_loopback = any(tok in prim_tgt for tok in ("127.0.0.1", "localhost", "::1"))
         prof_id_cur = str(getattr(self, "_profile_id", "") or "").lower()
         is_deep_nuc = prof_id_cur in ("enterprise_deep", "deep_web_dast")
         https_live_nuc = {
@@ -1394,7 +1476,7 @@ class SpectreVulnAuditor:
                 tl_n = str(s.get("title") or "").strip().lower()
                 cl_n = int(s.get("content_length") or 0)
                 raw_ts = s.get("tech_stack")
-                ts_items = raw_ts if isinstance(raw_ts, list) else str(raw_ts or "").split(",")
+                ts_items = self._parse_tech_stack_items(raw_ts)
                 app_ts = [
                     str(t).strip().lower().split("/")[0].split()[0]
                     for t in ts_items
@@ -1417,7 +1499,7 @@ class SpectreVulnAuditor:
         for _, s in sorted(ordered_svcs, key=lambda pair: pair[0]):
             pu = urllib.parse.urlparse(s["url"])
             hn = (pu.hostname or "").lower()
-            if not hn or (hn in ("127.0.0.1", "localhost") and not allow_loopback):
+            if not hn or (hn in ("127.0.0.1", "localhost", "::1") and not allow_loopback):
                 continue
             orig_k = (pu.scheme or "https", hn, pu.port or (443 if pu.scheme == "https" else 80))
             if orig_k not in seen_nuc_origins:
@@ -1458,7 +1540,7 @@ class SpectreVulnAuditor:
                     rep_nb = fast_go_run_nvt_batch(
                         live_nvt_targets,
                         nvt_rules,
-                        plugins_dir=str(PLUGINS_DIR) if PLUGINS_DIR.is_dir() else "",
+                        plugins_dir=str(PLUGINS_DIR) if (want_yaml and PLUGINS_DIR.is_dir()) else "",
                         proxy_url=prx_u,
                         extra_headers=dast_ctx.get("auth_headers") or {},
                         vhost_ip_map=vh_map,
@@ -1466,7 +1548,7 @@ class SpectreVulnAuditor:
                         out_of_scope=dast_ctx.get("out_of_scope") or [],
                     )
                     findings_nb.extend(list((rep_nb or {}).get("findings") or []))
-                if (want_yaml or want_nvt) and PLUGINS_DIR.is_dir():
+                if want_yaml and PLUGINS_DIR.is_dir():
                     for t_it in live_nvt_targets[:3]:
                         rep_yp = fast_go_run_yaml_plugins(t_it["url"], str(PLUGINS_DIR), timeout_ms=2400, proxy_url=prx_u)
                         yp_f = list((rep_yp or {}).get("findings") or [])
@@ -1545,7 +1627,7 @@ class SpectreVulnAuditor:
                 continue
             pu = urllib.parse.urlparse(eu)
             hn = (pu.hostname or "").lower()
-            if not hn or (hn in ("127.0.0.1", "localhost") and not allow_loopback):
+            if not hn or (hn in ("127.0.0.1", "localhost", "::1") and not allow_loopback):
                 continue
             if not prx_u and hn not in vh_map and hn not in ("127.0.0.1", "localhost", "::1") and not hn.endswith((".local", ".test", ".invalid")):
                 if hn not in df_dns_cache:
@@ -1656,6 +1738,8 @@ class SpectreVulnAuditor:
                         covered_hm.add(orig_al)
                     merged_targets.append({"url": orig_a, "skip_cms": True, "skip_http_methods": not do_hm})
             for svc_m in svcs_cur[:12]:
+                if self._is_redirect_or_stub_service(svc_m):
+                    continue
                 u_m = str(svc_m.get("url") or "").strip().rstrip("/")
                 if not u_m or self.http_engine.is_host_dead(u_m):
                     continue
@@ -1720,11 +1804,14 @@ class SpectreVulnAuditor:
                 or "package" in str(f.get("confidence") or "").lower()
                 for f in b_cur.get("findings", [])
             )
-            prx_v3 = str((self.http_engine.session.proxies or {}).get("http") or (self.http_engine.session.proxies or {}).get("https") or "")
-            in_sc_v3 = list(sc_g.in_scope) if (sc_g and sc_g.in_scope) else []
-            out_sc_v3 = list(sc_g.out_of_scope) if (sc_g and sc_g.out_of_scope) else []
+            from agents import recon_stage36_native
+
+            prx_v3 = self._extract_fail_closed_proxy_url()
+            in_sc_v3, out_sc_v3 = recon_stage36_native.serialize_scope_lists(sc_g) if sc_g is not None else ([], [])
             seen_v3_orig: set[str] = set()
             for svc_v3 in svcs_cur[:8]:
+                if self._is_redirect_or_stub_service(svc_v3):
+                    continue
                 u_v3 = str(svc_v3.get("url") or "").strip().rstrip("/")
                 if not u_v3 or self.http_engine.is_host_dead(u_v3):
                     continue
@@ -1778,6 +1865,38 @@ class SpectreVulnAuditor:
         resume_skip_completed: bool = False,
         since_git_ref: str = "",
     ):
+        from agents.recon_agent import _ACTIVE_VHOST_SCOPE, set_virtual_host_scope
+        tok_vh = set_virtual_host_scope(str(project_id))
+        try:
+            return self._run_assessment_scoped(
+                project_id,
+                log_fn,
+                enable_cli=enable_cli,
+                progress_fn=progress_fn,
+                cancel_event=cancel_event,
+                active_dast=active_dast,
+                socket_audit=socket_audit,
+                active_tool_ids=active_tool_ids,
+                resume_skip_completed=resume_skip_completed,
+                since_git_ref=since_git_ref,
+            )
+        finally:
+            _ACTIVE_VHOST_SCOPE.reset(tok_vh)
+
+    def _run_assessment_scoped(
+        self,
+        project_id: int,
+        log_fn,
+        enable_cli: bool = True,
+        progress_fn=None,
+        cancel_event: threading.Event | None = None,
+        active_dast: bool = True,
+        socket_audit: bool = True,
+        active_tool_ids: list[str] | set[str] | None = None,
+        *,
+        resume_skip_completed: bool = False,
+        since_git_ref: str = "",
+    ):
         bundle = self.db.get_project_bundle(project_id)
         proj = bundle.get("project", {})
         if not proj:
@@ -1791,6 +1910,8 @@ class SpectreVulnAuditor:
             return
         sg_cur = ScopeGuard(str(proj.get("in_scope", "")), str(proj.get("out_of_scope", "")))
         self.http_engine.scope = sg_cur
+        if hasattr(self.http_engine, "session") and self.http_engine.session is not None:
+            self.http_engine.session.scope = sg_cur
         self.http_engine.extra_auth_headers = dict(self.role_a_headers or {})
         self.http_engine.reset()
         if hasattr(self, "_coalesced_http_methods_by_proj"):
@@ -1800,7 +1921,7 @@ class SpectreVulnAuditor:
             d_host = str(d_row.get("domain") or "").strip().lower()
             d_ip = str(d_row.get("ip") or "").split(",")[0].strip()
             if d_host and d_ip and not d_row.get("cdn_waf"):
-                register_virtual_host_ip(d_host, d_ip)
+                register_virtual_host_ip(d_host, d_ip, scope_id=str(project_id))
         from core.models import get_scan_profile
         stored_prof = str(proj.get("scan_profile") or "").strip().lower()
         fallback_prof = "deep_web_dast" if (active_dast and not socket_audit) else ("external_easm" if active_dast else "credentialed_compliance")
@@ -1814,8 +1935,16 @@ class SpectreVulnAuditor:
 
         kb = ScanContextKB(project_id, str(proj.get("primary_target", "")))
         kb.hydrate_from_bundle(bundle, has_auth_a=bool(self.role_a_headers), has_auth_b=bool(self.role_b_headers))
+        if resume_skip_completed:
+            for svc_h in bundle.get("http_services", []):
+                for cpe_h in extract_cpe_inventory(f"{svc_h.get('server', '')}\n{svc_h.get('tech_stack', '')}"):
+                    kb.add_fact("CPE/inventory", cpe_h)
+            for pt_h in bundle.get("ports", []):
+                if str(pt_h.get("source") or "").strip().lower() != "shodan_internetdb":
+                    for cpe_h in extract_cpe_inventory(f"{pt_h.get('service', '')}\n{pt_h.get('version', '')}\n{pt_h.get('banner', '')}"):
+                        kb.add_fact("CPE/inventory", cpe_h)
 
-        log_fn(f"--- [PHASE 2] SPECTRE v24.1.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
+        log_fn(f"--- [PHASE 2] SPECTRE v24.2.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
         has_scope_rules = bool(str(proj.get("in_scope") or "").strip())
         http_svcs = [
             s for s in bundle.get("http_services", [])
@@ -1961,19 +2090,19 @@ class SpectreVulnAuditor:
             run_web_and_js_sca_audit(self.db, self.http_engine, project_id, eps, log_fn, allow_online_osv=enable_cli, active_fetch=bool(active_dast))
 
             enrich_project_findings_with_kev(self.db, project_id, log_fn, allow_online_epss=enable_cli, proxies=sess_px)
+            if hasattr(self.db, "save_project_checkpoint"):
+                v_hosts = [
+                    str(d.get("domain") or "").strip().lower()
+                    for d in bundle.get("domains", [])
+                    if str(d.get("domain") or "").strip()
+                ] or [str(proj.get("primary_target") or "project_global").strip().lower()]
+                self.db.save_project_checkpoint(
+                    project_id,
+                    "vuln_enrichment",
+                    v_hosts,
+                    meta={"cpe_count": len(kb.get_facts("CPE/inventory")), "executed_plugins": kb.executed_plugins},
+                )
         cpe_cnt = len(kb.get_facts("CPE/inventory"))
-        if hasattr(self.db, "save_project_checkpoint"):
-            v_hosts = [
-                str(d.get("domain") or "").strip().lower()
-                for d in bundle.get("domains", [])
-                if str(d.get("domain") or "").strip()
-            ] or [str(proj.get("primary_target") or "project_global").strip().lower()]
-            self.db.save_project_checkpoint(
-                project_id,
-                "vuln_enrichment",
-                v_hosts,
-                meta={"cpe_count": cpe_cnt, "executed_plugins": kb.executed_plugins},
-            )
         log_fn(f"  [KB-GATEKEEPER] Executed: {kb.executed_plugins} | Skipped (0 ms): {kb.skipped_plugins} | CPE 2.3 Inventory: {cpe_cnt}")
         self.db.update_project_status(project_id, "VULN_AUDIT_COMPLETED")
         log_fn("--- [PHASE 2] ZAIFLIKLAR VA AVTORIZATSIYA TAHLILI YAKUNLANDI ---")

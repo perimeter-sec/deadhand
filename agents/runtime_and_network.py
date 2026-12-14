@@ -94,13 +94,25 @@ def inspect_native_dom_and_lazy_routes(db, session, project_id: int, base_url: s
     surf = fast_rust_extract_html_surface(rendered_html[:80000])
     new_discoveries = 0
     cand_js: list[str] = []
+    px_dom = bool(proxy_str)
+    base_h_dom = target_h.lower()
+
+    def _is_dom_url_allowed(u_chk: str) -> bool:
+        if scope.in_scope:
+            if not scope.is_in_scope(u_chk)[0]:
+                return False
+        else:
+            if ScopeGuard.extract_host(u_chk).lower() != base_h_dom:
+                return False
+        return not is_unsafe_redirect_target(u_chk, scope, proxy_active=px_dom)
+
     for raw_sc in list(surf.get("scripts") or []) + list(surf.get("preload_scripts") or []):
         sc_src = str(raw_sc.get("src") or "") if isinstance(raw_sc, dict) else str(raw_sc or "")
         if not sc_src.strip():
             continue
         full_js = urllib.parse.urljoin(base_url, sc_src.strip())
         clean_js = full_js.split("?", 1)[0].lower()
-        if clean_js.endswith((".js", ".mjs")) and (not scope.in_scope or scope.is_in_scope(full_js)[0]):
+        if clean_js.endswith((".js", ".mjs")) and _is_dom_url_allowed(full_js):
             if full_js not in js_urls:
                 js_urls.append(full_js)
                 db.upsert_endpoint(project_id, full_js, method="GET", params=[], category="javascript", source="native_dom_surface")
@@ -113,10 +125,10 @@ def inspect_native_dom_and_lazy_routes(db, session, project_id: int, base_url: s
             href = str(raw_href.get("href") or raw_href.get("action") or "").strip()
         else:
             href = str(raw_href or "").strip()
-        if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+        if not href or href.startswith(("#", "//", "javascript:", "mailto:", "tel:")):
             continue
         full_ep = urllib.parse.urljoin(base_url, href.split("#", 1)[0])
-        if not scope.in_scope or scope.is_in_scope(full_ep)[0]:
+        if _is_dom_url_allowed(full_ep):
             ep_cat = "api_endpoint" if any(k in full_ep.lower() for k in ("/api/", "/v1/", "/v2/", "/graphql", "/trpc")) else "web_page"
             db.upsert_endpoint(project_id, full_ep.split("?", 1)[0], method="GET", params=[], category=ep_cat, source="native_dom_surface")
             new_discoveries += 1
@@ -151,14 +163,20 @@ def inspect_native_dom_and_lazy_routes(db, session, project_id: int, base_url: s
             if not isinstance(j_surf, dict) or j_surf.get("is_vendor"):
                 continue
             for rt in list(j_surf.get("routes") or []) + list(j_surf.get("grpc_web_routes") or []):
-                full_rt = urllib.parse.urljoin(base_url, str(rt))
-                if not scope.in_scope or scope.is_in_scope(full_rt)[0]:
+                rt_s = str(rt or "")
+                if rt_s.startswith("//"):
+                    continue
+                full_rt = urllib.parse.urljoin(base_url, rt_s)
+                if _is_dom_url_allowed(full_rt):
                     db.upsert_endpoint(project_id, full_rt.split("?", 1)[0], method="GET", params=[], category="api_endpoint", source="native_dom_surface")
                     new_discoveries += 1
             for chk in j_surf.get("chunks") or []:
-                full_ck = urllib.parse.urljoin(ju or base_url, str(chk))
+                chk_s = str(chk or "")
+                if chk_s.startswith("//"):
+                    continue
+                full_ck = urllib.parse.urljoin(ju or base_url, chk_s)
                 if full_ck.split("?", 1)[0].lower().endswith((".js", ".mjs")) and full_ck not in js_urls:
-                    if not scope.in_scope or scope.is_in_scope(full_ck)[0]:
+                    if _is_dom_url_allowed(full_ck):
                         js_urls.append(full_ck)
                         db.upsert_endpoint(project_id, full_ck, method="GET", params=[], category="javascript", source="native_dom_surface")
                         new_discoveries += 1
@@ -191,10 +209,36 @@ def resolve_and_probe_ipv6_dual_stack(db, session, project_id: int, apex_domain:
         concurrency=12,
         timeout_ms=1600,
     )
+    import ipaddress as _ipa6
+
+    def _is_public_routable_ipv6(addr_s: str) -> bool:
+        try:
+            ip6 = _ipa6.IPv6Address(str(addr_s or "").strip())
+        except ValueError:
+            return False
+        if ScopeGuard.is_cloud_metadata_or_nonroutable_ip(ip6):
+            return False
+        eff = ScopeGuard._unwrap_ip(ip6)
+        return bool(
+            eff.is_global
+            and not (
+                eff.is_private
+                or eff.is_loopback
+                or eff.is_link_local
+                or eff.is_reserved
+                or eff.is_multicast
+                or eff.is_unspecified
+            )
+        )
+
     aaaa_by_dom: dict[str, list[str]] = {}
     for res_it in dns_rep.get("results") or []:
         if isinstance(res_it, dict) and res_it.get("target"):
-            v6s = [str(r).strip() for r in (res_it.get("records") or []) if ":" in str(r)]
+            v6s = [
+                str(r).strip()
+                for r in (res_it.get("records") or [])
+                if ":" in str(r) and _is_public_routable_ipv6(str(r).strip())
+            ]
             if v6s:
                 aaaa_by_dom[str(res_it["target"]).lower()] = v6s
     if not aaaa_by_dom:
@@ -212,7 +256,11 @@ def resolve_and_probe_ipv6_dual_stack(db, session, project_id: int, apex_domain:
         try:
             with v6_lock:
                 ipv6_hits += 1
-            recs = json.loads(d.get("records_json") or "{}")
+            try:
+                raw_recs = json.loads(d.get("records_json") or "{}")
+                recs = raw_recs if isinstance(raw_recs, dict) else {}
+            except Exception:
+                recs = {}
             recs["AAAA"] = v6_list
             db.upsert_domain(
                 project_id, dom_name, ip=d.get("ip", ""), cname=d.get("cname", ""),
@@ -302,19 +350,23 @@ def audit_csp_deep_and_static_nonce(db, session, project_id: int, base_url: str,
         ws_eps = set()
         for raw_match in host_re.findall(csp1):
             h_only = raw_match.split("/")[0].split(":")[0].lower().lstrip("*.")
-            if (h_only == apex_domain or h_only.endswith("." + apex_domain)) and (not scope_c.in_scope or scope_c.is_in_scope(h_only)[0]):
+            if (
+                (h_only == apex_domain or h_only.endswith("." + apex_domain))
+                and (scope_c.is_in_scope(h_only)[0] if scope_c.in_scope else not scope_c.is_out_of_scope(h_only, proxy_active=True)[0])
+            ):
                 csp_subs.add(h_only)
                 db.upsert_domain(project_id, h_only, source="csp_directive")
+        px_csp = bool(getattr(session, "proxies", None))
         for ws_m in re.findall(r"(wss?://[a-zA-Z0-9.\-_:/]+)", csp1):
             ws_http = "https://" + ws_m.split("://", 1)[1]
-            if not scope_c.in_scope or scope_c.is_in_scope(ws_http)[0]:
+            if (not scope_c.in_scope or scope_c.is_in_scope(ws_http)[0]) and not is_unsafe_redirect_target(ws_http, scope_c, proxy_active=px_csp):
                 ws_eps.add(ws_m)
                 db.upsert_endpoint(project_id, ws_m, method="GET", params=[], category="api_endpoint", risk_tags=["csp_websocket"], source="csp_connect_src")
 
         for rep_m in re.findall(r"(?:report-uri|report-to)\s+([^\s;]+)", csp1):
-            if rep_m.startswith("/") or rep_m.startswith("http"):
+            if (rep_m.startswith("/") and not rep_m.startswith("//")) or rep_m.startswith(("http://", "https://")):
                 full_rep = urllib.parse.urljoin(base_url, rep_m)
-                if not scope_c.in_scope or scope_c.is_in_scope(full_rep)[0]:
+                if (not scope_c.in_scope or scope_c.is_in_scope(full_rep)[0]) and not is_unsafe_redirect_target(full_rep, scope_c, proxy_active=px_csp):
                     db.upsert_endpoint(project_id, full_rep, method="POST", params=[], category="api_endpoint", risk_tags=["csp_collector"], source="csp_report_uri")
 
         if csp_subs or ws_eps:
@@ -392,18 +444,21 @@ def predict_and_verify_semantic_rest_endpoints(db, session, project_id: int, bas
     if not base_resources:
         return 0
 
-    cal_hash, cal_len, cal_status, cal_jitter = "", -1, -1, 0
+    from core.native_bridge import fast_structural_hash
+
+    cal_hash, cal_shash, cal_len, cal_status, cal_jitter = "", 0, -1, -1, 0
     try:
         rc1 = session.get(urllib.parse.urljoin(base_url, "/api/v999_spectre_nonexistent/check"), timeout=4, verify=False, allow_redirects=False)
         rc2 = session.get(urllib.parse.urljoin(base_url, "/api/v998_spectre_nonexistent/verify"), timeout=4, verify=False, allow_redirects=False)
         cal_status = rc1.status_code
-        cal_len = len(rc1.text)
-        cal_jitter = abs(cal_len - len(rc2.text))
+        cal_len = (len(rc1.text) + len(rc2.text)) // 2
+        cal_jitter = abs(len(rc1.text) - len(rc2.text))
         cal_hash = hashlib.sha256(rc1.text.encode("utf-8", errors="ignore")).hexdigest()
+        cal_shash = fast_structural_hash(rc1.text[:16384])
     except Exception:
         pass
 
-    tol_sem = max(25, cal_jitter * 4, int(max(0, cal_len) * 0.12))
+    tol_sem = max(500, cal_jitter * 4, int(max(0, cal_len) * 0.12))
     verified_preds: list[str] = []
     pred_lock = threading.Lock()
     sem_pairs = [
@@ -418,8 +473,13 @@ def predict_and_verify_semantic_rest_endpoints(db, session, project_id: int, bas
             r = session.get(cand_u, timeout=3.5, verify=False, allow_redirects=False)
             if r.status_code == 200 and len(r.text) > 20 and "application/json" in r.headers.get("Content-Type", "").lower():
                 rh = hashlib.sha256(r.text.encode("utf-8", errors="ignore")).hexdigest()
+                r_shash = fast_structural_hash(r.text[:16384])
                 low_t = r.text.lower()
-                is_diff = (cal_status != 200) or (rh != cal_hash and abs(len(r.text) - cal_len) > tol_sem)
+                is_diff = (cal_status != 200) or (
+                    rh != cal_hash
+                    and (not cal_shash or r_shash != cal_shash)
+                    and abs(len(r.text) - cal_len) > tol_sem
+                )
                 if is_diff and '"not found"' not in low_t and '"status":404' not in low_t:
                     with pred_lock:
                         verified_preds.append(cand_p)
@@ -453,54 +513,61 @@ NTP_MODE3_PKT = b"\x1b" + (47 * b"\x00")
 
 
 def probe_udp_services_safe(db, project_id: int, log_fn, session=None) -> int:
+    from core.native_bridge import fast_go_probe_udp_sockets, get_go_indexer_bin
+    from core.scope_guard import ScopeGuard
+
     if session is not None and getattr(session, "proxies", None):
         return 0
+    if get_go_indexer_bin() is None:
+        return 0
     bundle = db.get_project_bundle(project_id)
-    cdn_keywords = ("cloudflare", "akamai", "fastly", "cloudfront", "incapsula")
-    target_ips = []
+    proj = bundle.get("project") or {}
+    sg = ScopeGuard(str(proj.get("in_scope") or ""), str(proj.get("out_of_scope") or ""))
+    cdn_keywords = (
+        "cloudflare", "akamai", "fastly", "cloudfront", "incapsula", "imperva",
+        "ddos-guard", "servicepipe", "stormwall", "variti", "gcore", "sucuri", "qrator", "external-parking",
+    )
+    target_ips: list[str] = []
     for d in bundle.get("domains", []):
-        ip = (d.get("ip") or "").strip()
-        cdn = (d.get("cdn_waf") or "").lower()
-        if ip and "." in ip and not any(k in cdn for k in cdn_keywords) and ip not in target_ips:
-            target_ips.append(ip)
+        if d.get("in_scope") is False or d.get("in_scope") == 0:
+            continue
+        ip = str(d.get("ip") or "").split(",")[0].strip()
+        cdn = str(d.get("cdn_waf") or "").lower()
+        if not ip or "." not in ip or any(k in cdn for k in cdn_keywords) or ip in target_ips:
+            continue
+        if sg.out_of_scope and sg.is_out_of_scope(ip, proxy_active=True)[0]:
+            continue
+        target_ips.append(ip)
 
     hits = 0
     for ip in target_ips[:4]:
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s_udp:
-                s_udp.settimeout(1.8)
-                s_udp.sendto(SNMP_PUBLIC_SYSDESCR_PKT, (ip, 161))
-                data, _ = s_udp.recvfrom(2048)
-                has_snmp_exc = any(tag in data for tag in (b"\x80\x00", b"\x81\x00", b"\x82\x00"))
-                if data and len(data) > 28 and b"public" in data and b"\xa2" in data and not has_snmp_exc:
-                    ascii_sys = "".join(chr(b) if 32 <= b < 127 else " " for b in data[24:]).strip()
-                    if len(ascii_sys) >= 4:
-                        hits += 1
-                        db.upsert_port(project_id, ip, 161, "udp", ip=ip, service="snmp", version=ascii_sys[:120], source="udp_prober")
-                        db.upsert_finding(
-                            project_id, "SPECTRE-Runtime (UDP-Inspector)",
-                            f"[CONFIRMED] Exposed SNMP Service with Default 'public' Community ({ip}:161/udp)",
-                            "Network Service Exposure", "Critical", 9.1,
-                            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-287", "A05:2021 - Security Misconfiguration",
-                            f"{ip}:161/udp", f"SNMPv2c community 'public' sysDescr.0: {ascii_sys[:180]}",
-                            "Serverda UDP 161 (SNMP) porti standart 'public' kaliti bilan tashqi internet uchun ochiq qoldirilgan.",
-                            "SNMP xizmatini tashqi interfeysdan Firewall orqali yoping va SNMPv3 autentifikatsiyasiga o'ting.",
-                        )
-                        log_fn(f"  [UDP-SNMP-HIT] {ip}:161/udp -> 'public' sysDescr: {ascii_sys[:80]}!")
-        except Exception:
-            pass
-
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s_ntp:
-                s_ntp.settimeout(1.5)
-                s_ntp.sendto(NTP_MODE3_PKT, (ip, 123))
-                ndata, _ = s_ntp.recvfrom(1024)
-                if ndata and len(ndata) >= 48:
-                    hits += 1
-                    db.upsert_port(project_id, ip, 123, "udp", ip=ip, service="ntp", version="NTPv3/v4", source="udp_prober")
-                    log_fn(f"  [UDP-NTP] {ip}:123/udp ochiq (NTP javob olindi).")
-        except Exception:
-            pass
+        u_items = fast_go_probe_udp_sockets(ip, ip, [(161, 161), (123, 123)], timeout_ms=1600) or []
+        for it in u_items:
+            if not isinstance(it, dict):
+                continue
+            p_num = int(it.get("port") or 0)
+            svc_nm = str(it.get("classified_service") or it.get("service") or "").strip()
+            ver_s = str(it.get("version") or it.get("banner") or "").strip()
+            if p_num > 0 and svc_nm:
+                hits += 1
+                db.upsert_port(project_id, ip, p_num, "udp", ip=ip, service=svc_nm, version=ver_s[:120], source="udp_prober")
+            if it.get("has_finding"):
+                db.upsert_finding(
+                    project_id,
+                    "SPECTRE-Runtime (UDP-Inspector)",
+                    str(it.get("title") or f"[CONFIRMED] Exposed UDP Service ({ip}:{p_num}/udp)"),
+                    str(it.get("category") or "Network Service Exposure"),
+                    str(it.get("severity") or "High"),
+                    float(it.get("cvss") or 7.5),
+                    str(it.get("vector") or "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"),
+                    str(it.get("cwe") or "CWE-287"),
+                    str(it.get("owasp") or "A05:2021 - Security Misconfiguration"),
+                    f"{ip}:{p_num}/udp",
+                    str(it.get("evidence") or ver_s)[:220],
+                    str(it.get("description") or "UDP servis tashqi interfeysda ochiq qoldirilgan."),
+                    str(it.get("remediation") or "UDP xizmatni Firewall orqali cheklang."),
+                )
+                log_fn(f"  [UDP-HIT] {ip}:{p_num}/udp -> {it.get('title') or svc_nm}")
     return hits
 
 
@@ -629,14 +696,28 @@ def analyze_wasm_binaries_and_server_timing(db, session, project_id: int, base_u
         except Exception:
             pass
 
+    base_h_wasm = (urllib.parse.urlparse(base_url).hostname or "").lower()
     str_re = re.compile(rb"((?:/api/v\d+/|/api/|/v1/|/v2/|https?://)[a-zA-Z0-9_\-/\.?=&:]{4,100})")
     for wu in sorted(wasm_urls)[:5]:
         try:
             rw = session.get(wu, timeout=6, verify=False)
             if rw.status_code == 200 and rw.content.startswith(b"\x00asm"):
                 wasm_eps = sorted({m.decode("ascii", errors="ignore") for m in str_re.findall(rw.content[:500000])})
+                kept_wasm_eps: list[str] = []
                 for wep in wasm_eps:
-                    db.upsert_endpoint(project_id, urllib.parse.urljoin(base_url, wep), method="GET", params=[], category="api_endpoint", risk_tags=["wasm_binary"], source="wasm_extractor")
+                    if wep.startswith("//"):
+                        continue
+                    full_wep = urllib.parse.urljoin(base_url, wep)
+                    if wasm_scope.in_scope:
+                        if not wasm_scope.is_in_scope(full_wep)[0]:
+                            continue
+                    else:
+                        if (urllib.parse.urlparse(full_wep).hostname or "").lower() != base_h_wasm:
+                            continue
+                    if is_unsafe_redirect_target(full_wep, wasm_scope, proxy_active=px_w):
+                        continue
+                    kept_wasm_eps.append(wep)
+                    db.upsert_endpoint(project_id, full_wep, method="GET", params=[], category="api_endpoint", risk_tags=["wasm_binary"], source="wasm_extractor")
                 hits += 1
                 db.log_task(
                     project_id,
@@ -644,9 +725,9 @@ def analyze_wasm_binaries_and_server_timing(db, session, project_id: int, base_u
                     "wasm_deconstructed",
                     "COMPLETED",
                     wu,
-                    f"WASM ({len(rw.content)}B, {len(wasm_eps)} routes): {', '.join(wasm_eps[:8])}",
+                    f"WASM ({len(rw.content)}B, {len(kept_wasm_eps)} routes): {', '.join(kept_wasm_eps[:8])}",
                 )
-                log_fn(f"  [WASM-BINARY] {wu} -> {len(wasm_eps)} ta endpoint tiklandi!")
+                log_fn(f"  [WASM-BINARY] {wu} -> {len(kept_wasm_eps)} ta endpoint tiklandi!")
         except Exception:
             pass
     return hits

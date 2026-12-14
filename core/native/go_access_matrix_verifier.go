@@ -192,6 +192,50 @@ func isAuthzErrorEnvelopeGo(body string) bool {
 		return true
 	}
 	low := strings.ToLower(trimmed)
+	if strings.Contains(low, "<form") &&
+		(strings.Contains(low, `type="password"`) || strings.Contains(low, `type='password'`) || strings.Contains(low, "type=password")) {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var obj map[string]any
+		if json.Unmarshal([]byte(trimmed), &obj) == nil {
+			_, hasData := obj["data"]
+			dataNil := !hasData || obj["data"] == nil
+			_, hasResult := obj["result"]
+			resNil := !hasResult || obj["result"] == nil
+			if errV, hasErr := obj["error"]; hasErr && errV != nil && errV != false && errV != "" && dataNil && resNil {
+				return true
+			}
+			if errsV, hasErrs := obj["errors"]; hasErrs && dataNil && resNil {
+				if arr, ok := errsV.([]any); ok && len(arr) > 0 {
+					return true
+				}
+			}
+			for _, sk := range []string{"status", "statusCode", "status_code", "code"} {
+				if sv, ok := obj[sk]; ok && sv != nil {
+					sStr := strings.ToUpper(strings.TrimSpace(toScalarStringAuthzGo(sv)))
+					switch sStr {
+					case "401", "403", "404", "UNAUTHORIZED", "FORBIDDEN", "UNAUTHENTICATED", "PERMISSION_DENIED", "ACCESS_DENIED", "NOT_FOUND":
+						return true
+					}
+				}
+			}
+			for _, mk := range []string{"message", "detail", "reason", "title", "error_description"} {
+				if mv, ok := obj[mk].(string); ok && mv != "" {
+					ml := strings.ToLower(mv)
+					for _, kw := range []string{
+						"access denied", "permission denied", "not authorized", "unauthorized",
+						"unauthenticated", "forbidden", "invalid token", "expired token",
+						"login required", "authentication required", "insufficient permissions",
+					} {
+						if strings.Contains(ml, kw) {
+							return true
+						}
+					}
+				}
+			}
+		}
+	}
 	var bCompact strings.Builder
 	bCompact.Grow(len(low))
 	for i := 0; i < len(low); i++ {
@@ -251,8 +295,13 @@ func hasSharedOwnerFieldGo(bodyA string, bodyB string) bool {
 		"account_id": true, "accountId": true, "customer_id": true, "customerId": true,
 		"email": true,
 	}
+	_, isJsonRpcA := mapA["jsonrpc"]
+	_, isJsonRpcB := mapB["jsonrpc"]
 	matchedAny := false
 	for _, k := range ownerKeys {
+		if k == "id" && (isJsonRpcA || isJsonRpcB) {
+			continue
+		}
 		va, okA := mapA[k]
 		vb, okB := mapB[k]
 		if !okA || !okB || va == nil || vb == nil {
@@ -275,11 +324,22 @@ func hasSharedOwnerFieldGo(bodyA string, bodyB string) bool {
 }
 
 func toScalarStringAuthzGo(v any) string {
-	b, err := json.Marshal(v)
-	if err != nil {
+	switch tv := v.(type) {
+	case string:
+		s := strings.TrimSpace(tv)
+		if s == "null" || s == "true" || s == "false" || s == "{}" || s == "[]" {
+			return ""
+		}
+		return s
+	case float64, float32, int, int64, int32, uint64, uint32, json.Number:
+		b, err := json.Marshal(tv)
+		if err != nil {
+			return ""
+		}
+		return strings.Trim(string(b), `"`)
+	default:
 		return ""
 	}
-	return strings.Trim(string(b), `"`)
 }
 
 func hydrateAccessMatrixProbeGo(p *AccessMatrixProbe, method string) {
@@ -297,47 +357,78 @@ func hydrateAccessMatrixProbeGo(p *AccessMatrixProbe, method string) {
 			p.AdminBody = ""
 		}
 	}
-	if p.AdminBody != "" && !isAuthzErrorEnvelopeGo(p.AdminBody) {
-		if p.AdminLen == 0 {
-			p.AdminLen = len(p.AdminBody)
-		}
-		if p.AdminHash == 0 {
-			p.AdminHash = structuralHashWebBfsGo([]byte(p.AdminBody))
-		}
-		if p.BodySnippet == "" {
-			p.BodySnippet = p.AdminBody
-		}
-	}
-	if p.UserABody != "" && !isAuthzErrorEnvelopeGo(p.UserABody) {
-		if p.UserALen == 0 {
-			p.UserALen = len(p.UserABody)
-		}
-		if p.UserAHash == 0 {
-			p.UserAHash = structuralHashWebBfsGo([]byte(p.UserABody))
-		}
-		if p.BodySnippet == "" {
-			p.BodySnippet = p.UserABody
+	if p.AdminBody != "" {
+		if isAuthzErrorEnvelopeGo(p.AdminBody) {
+			p.AdminStatus = 403
+			p.AdminLen = 0
+			p.AdminHash = 0
+		} else {
+			if p.AdminLen == 0 {
+				p.AdminLen = len(p.AdminBody)
+			}
+			if p.AdminHash == 0 {
+				p.AdminHash = structuralHashWebBfsGo([]byte(p.AdminBody))
+			}
+			if p.BodySnippet == "" {
+				p.BodySnippet = p.AdminBody
+			}
 		}
 	}
-	if p.UserBBody != "" && !isAuthzErrorEnvelopeGo(p.UserBBody) {
-		if p.UserBLen == 0 {
-			p.UserBLen = len(p.UserBBody)
-		}
-		if p.UserBHash == 0 {
-			p.UserBHash = structuralHashWebBfsGo([]byte(p.UserBBody))
+	if p.UserABody != "" {
+		if isAuthzErrorEnvelopeGo(p.UserABody) {
+			p.UserAStatus = 403
+			p.UserALen = 0
+			p.UserAHash = 0
+		} else {
+			if p.UserALen == 0 {
+				p.UserALen = len(p.UserABody)
+			}
+			if p.UserAHash == 0 {
+				p.UserAHash = structuralHashWebBfsGo([]byte(p.UserABody))
+			}
+			if p.BodySnippet == "" {
+				p.BodySnippet = p.UserABody
+			}
 		}
 	}
-	if p.AnonBody != "" && !isAuthzErrorEnvelopeGo(p.AnonBody) {
-		if p.AnonLen == 0 {
-			p.AnonLen = len(p.AnonBody)
+	if p.UserBBody != "" {
+		if isAuthzErrorEnvelopeGo(p.UserBBody) {
+			p.UserBStatus = 403
+			p.UserBLen = 0
+			p.UserBHash = 0
+		} else {
+			if p.UserBLen == 0 {
+				p.UserBLen = len(p.UserBBody)
+			}
+			if p.UserBHash == 0 {
+				p.UserBHash = structuralHashWebBfsGo([]byte(p.UserBBody))
+			}
 		}
-		if p.AnonHash == 0 {
-			p.AnonHash = structuralHashWebBfsGo([]byte(p.AnonBody))
+	}
+	if p.AnonBody != "" {
+		if isAuthzErrorEnvelopeGo(p.AnonBody) {
+			p.AnonStatus = 403
+			p.AnonLen = 0
+			p.AnonHash = 0
+		} else {
+			if p.AnonLen == 0 {
+				p.AnonLen = len(p.AnonBody)
+			}
+			if p.AnonHash == 0 {
+				p.AnonHash = structuralHashWebBfsGo([]byte(p.AnonBody))
+			}
 		}
 	}
 	if !p.HasOwnerMatch && p.UserABody != "" && p.UserBBody != "" && !isPublicCatalogRouteGo(p.Endpoint) {
 		p.HasOwnerMatch = hasSharedOwnerFieldGo(p.UserABody, p.UserBBody)
 	}
+}
+
+func roleSnippetOrFallbackGo(roleBody string, fallbackSnippet string) string {
+	if strings.TrimSpace(roleBody) != "" {
+		return roleBody
+	}
+	return fallbackSnippet
 }
 
 func EvaluateAccessMatrixGo(probes []AccessMatrixProbe) []AccessMatrixFinding {
@@ -351,8 +442,12 @@ func EvaluateAccessMatrixGo(probes []AccessMatrixProbe) []AccessMatrixFinding {
 		if isPublicCatalogRouteGo(p.Endpoint) && !isPrivilegedAdminRouteGo(p.Endpoint, method) {
 			continue
 		}
+		adminSnip := roleSnippetOrFallbackGo(p.AdminBody, p.BodySnippet)
+		anonSnip := roleSnippetOrFallbackGo(p.AnonBody, p.BodySnippet)
+		userASnip := roleSnippetOrFallbackGo(p.UserABody, p.BodySnippet)
+		userBSnip := roleSnippetOrFallbackGo(p.UserBBody, p.BodySnippet)
 		if p.AdminStatus == 200 && p.AnonStatus == 200 && isPrivilegedAdminRouteGo(p.Endpoint, method) {
-			if !isDecoyOrStubSnippetGo(p.BodySnippet, p.AnonLen) {
+			if !isDecoyOrStubSnippetGo(adminSnip, p.AdminLen) && !isDecoyOrStubSnippetGo(anonSnip, p.AnonLen) {
 				tol := dualBaselineToleranceGo(p.AdminLen, p.BaseJitter)
 				if absIntGo(p.AdminLen-p.AnonLen) <= tol && p.AdminHash != 0 && p.AdminHash == p.AnonHash {
 					findings = append(findings, AccessMatrixFinding{
@@ -368,11 +463,11 @@ func EvaluateAccessMatrixGo(probes []AccessMatrixProbe) []AccessMatrixFinding {
 				}
 			}
 		}
-		if p.AnonStatus != 401 && p.AnonStatus != 403 {
+		if p.AnonStatus != 401 && p.AnonStatus != 403 && p.AnonStatus != 404 && (p.AnonStatus < 301 || p.AnonStatus > 308) {
 			continue
 		}
 		if p.AdminStatus == 200 && p.UserAStatus == 200 && isPrivilegedAdminRouteGo(p.Endpoint, method) {
-			if !isDecoyOrStubSnippetGo(p.BodySnippet, p.UserALen) {
+			if !isDecoyOrStubSnippetGo(adminSnip, p.AdminLen) && !isDecoyOrStubSnippetGo(userASnip, p.UserALen) {
 				tol := dualBaselineToleranceGo(p.AdminLen, p.BaseJitter)
 				if absIntGo(p.AdminLen-p.UserALen) <= tol && p.AdminHash != 0 && p.AdminHash == p.UserAHash {
 					findings = append(findings, AccessMatrixFinding{
@@ -389,7 +484,7 @@ func EvaluateAccessMatrixGo(probes []AccessMatrixProbe) []AccessMatrixFinding {
 			}
 		}
 		if p.UserAStatus == 200 && p.UserBStatus == 200 && routeHasObjectIdentifierGo(p.Endpoint) && p.HasOwnerMatch {
-			if !isDecoyOrStubSnippetGo(p.BodySnippet, p.UserBLen) {
+			if !isDecoyOrStubSnippetGo(userASnip, p.UserALen) && !isDecoyOrStubSnippetGo(userBSnip, p.UserBLen) {
 				tol := dualBaselineToleranceGo(p.UserALen, p.BaseJitter)
 				if absIntGo(p.UserALen-p.UserBLen) <= tol && p.UserAHash != 0 && p.UserAHash == p.UserBHash {
 					findings = append(findings, AccessMatrixFinding{
@@ -515,7 +610,7 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 		return nil, errors.New("missing replay url")
 	}
 	uParsed, err := url.Parse(strings.TrimSpace(req.URL))
-	if err != nil || (uParsed.Scheme != "http" && uParsed.Scheme != "https") || isCloudMetadataAddrGo(uParsed.Hostname()) {
+	if err != nil || (uParsed.Scheme != "http" && uParsed.Scheme != "https") || strings.TrimSpace(uParsed.Hostname()) == "" || isCloudMetadataAddrGo(uParsed.Hostname()) {
 		return nil, errors.New("unsafe or invalid replay url")
 	}
 	method := strings.ToUpper(strings.TrimSpace(req.Method))
@@ -528,6 +623,8 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 	tMs := req.TimeoutMs
 	if tMs <= 0 {
 		tMs = 5000
+	} else if tMs > 30000 {
+		tMs = 30000
 	}
 	tDur := time.Duration(tMs) * time.Millisecond
 	dialer := &net.Dialer{Timeout: tDur, KeepAlive: 4 * time.Second}
@@ -547,6 +644,7 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 			return http.ErrUseLastResponse
 		},
 	}
+	defer cli.CloseIdleConnections()
 
 	sendTarget := func(targetU string, mVerb string, roleAuth string, withBody bool) (int, string) {
 		var rdr io.Reader
@@ -588,9 +686,9 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 		return sendTarget(uParsed.String(), method, roleAuth, true)
 	}
 	snip := func(s string) string {
-		t := strings.TrimSpace(s)
+		t := strings.TrimSpace(strings.ToValidUTF8(s, ""))
 		if len(t) > 220 {
-			return t[:220] + "..."
+			return truncateValidUTF8Go(t, 220) + "..."
 		}
 		return t
 	}
@@ -633,18 +731,31 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 
 	rawAnonStatus := stAnon
 	rawAnonBody := bodyAnon
-	if stAnon == 200 && len(bodyAnon) > 0 {
+	if (stAnon == 200 && len(bodyAnon) > 0) || (stA1 == 200 && len(bodyA1) > 0) || (stB == 200 && len(bodyB) > 0) {
 		originRoot := uParsed.Scheme + "://" + uParsed.Host
-		calSt1, calB1 := sendTarget(originRoot+"/.spectre-bola-cal-a91f", "GET", "", false)
-		_, calB2 := sendTarget(originRoot+"/.spectre-bola-cal-b73c", "GET", "", false)
+		calSt1, calB1 := sendTarget(originRoot+"/spectre-bola-cal-a91f", "GET", "", false)
+		_, calB2 := sendTarget(originRoot+"/spectre-bola-cal-b73c", "GET", "", false)
 		if calSt1 == 200 && len(calB1) > 0 {
 			calJit := absIntGo(len(calB1) - len(calB2))
 			calTol := dualBaselineToleranceGo(len(calB1), calJit)
 			calHash := structuralHashWebBfsGo([]byte(calB1))
-			anonHash := structuralHashWebBfsGo([]byte(bodyAnon))
-			if absIntGo(len(calB1)-len(bodyAnon)) <= calTol && calHash != 0 && calHash == anonHash {
+			isClone := func(st int, b string) bool {
+				if st != 200 || len(b) == 0 || calHash == 0 {
+					return false
+				}
+				return absIntGo(len(calB1)-len(b)) <= calTol && structuralHashWebBfsGo([]byte(b)) == calHash
+			}
+			if isClone(stAnon, bodyAnon) {
 				stAnon = 404
 				bodyAnon = ""
+			}
+			if isClone(stA1, bodyA1) {
+				stA1 = 404
+				bodyA1 = ""
+			}
+			if isClone(stB, bodyB) {
+				stB = 404
+				bodyB = ""
 			}
 		}
 	}

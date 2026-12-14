@@ -183,6 +183,12 @@ func classifyGreetingBytesGo(raw []byte, port int) *ClassifiedPortServiceGo {
 	}
 	if reDemuxFtpBanner.MatchString(firstLine) {
 		ver := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(firstLine, "220-"), "220"))
+		if port == 25 || port == 465 || port == 587 || port == 2525 {
+			return &ClassifiedPortServiceGo{
+				Port: port, Transport: "tcp", Protocol: "smtp",
+				Version: ver, Banner: firstLine, QoD: 90,
+			}
+		}
 		return &ClassifiedPortServiceGo{
 			Port: port, Transport: "tcp", Protocol: "ftp",
 			Version: ver, Banner: firstLine, QoD: 92,
@@ -254,6 +260,7 @@ func httpDemuxProbeGo(
 			return dialRawOrProxyTcpGo(addr, dur)
 		},
 	}
+	defer tr.CloseIdleConnections()
 	cli := &http.Client{
 		Transport: tr,
 		Timeout:   dur,
@@ -936,19 +943,19 @@ func verifyClassifiedServiceGo(
 	case "amqp", "amqps":
 		res = verifyAmqpSocketGo(host, dispHost, logicalPort, connectPort, vTms, cls.UseTLS)
 	case "kong-admin":
-		res = verifyTritonGrpcOrKongAdminSocketGo(host, dispHost, logicalPort, connectPort, vTms)
+		res = verifyTritonGrpcOrKongAdminSocketGo(host, dispHost, logicalPort, connectPort, vTms, cls.UseTLS)
 	case "alertmanager":
-		res = verifyAlertmanagerSocketGo(host, dispHost, logicalPort, connectPort, vTms)
+		res = verifyAlertmanagerSocketGo(host, dispHost, logicalPort, connectPort, vTms, cls.UseTLS)
 	case "ollama":
-		res = verifyOllamaSocketGo(host, dispHost, logicalPort, connectPort, vTms)
+		res = verifyOllamaSocketGo(host, dispHost, logicalPort, connectPort, vTms, cls.UseTLS)
 	case "qdrant":
-		res = verifyQdrantSocketGo(host, dispHost, logicalPort, connectPort, vTms)
+		res = verifyQdrantSocketGo(host, dispHost, logicalPort, connectPort, vTms, cls.UseTLS)
 	case "milvus":
-		res = verifyMilvusSocketGo(host, dispHost, logicalPort, connectPort, vTms)
+		res = verifyMilvusSocketGo(host, dispHost, logicalPort, connectPort, vTms, cls.UseTLS)
 	case "cockroachdb":
 		res = verifyCockroachDbSocketGo(host, dispHost, logicalPort, connectPort, vTms)
 	case "grpc":
-		res = verifyGrpcReflectionSocketGo(host, dispHost, logicalPort, connectPort, vTms)
+		res = verifyGrpcReflectionSocketGo(host, dispHost, logicalPort, connectPort, vTms, cls.UseTLS)
 	}
 	return enrichSocketResultWithDemuxGo(res, dispHost, logicalPort, cls)
 }
@@ -974,10 +981,9 @@ func RunSocketDemuxBatchFromBytesGo(raw []byte) (*SocketDemuxBatchReportGo, stri
 		return nil, "", err
 	}
 	reqPx := strings.TrimSpace(req.ProxyURL)
-	prevPx := getSocketProxyUrlGo()
-	if reqPx != prevPx {
-		setSocketProxyUrlGo(reqPx)
-		defer setSocketProxyUrlGo(prevPx)
+	if reqPx != "" && reqPx != getSocketProxyUrlGo() {
+		leavePx := enterStandaloneSocketProxyScopeGo(reqPx)
+		defer leavePx()
 	}
 	dispH := strings.TrimSpace(req.DispHost)
 	if dispH == "" {

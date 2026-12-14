@@ -2086,7 +2086,7 @@
       "name": "PrestoDB Coordinator",
       "category": "Relational/NoSQL/Time-Series Databases",
       "source": "header",
-      "pattern": "(?i)\\bx-presto- query-id\\b|/ui/vendor/presto",
+      "pattern": "(?i)\\bx-presto-query-id\\b|/ui/vendor/presto",
       "cpe23": "cpe:2.3:a:prestodb:presto:*:*:*:*:*:*:*:*"
     },
     {
@@ -2156,7 +2156,7 @@
       "name": "Meilisearch Engine",
       "category": "Relational/NoSQL/Time-Series Databases",
       "source": "html",
-      "pattern": "meilisearch- mini-dashboard|Meilisearch\\s+API",
+      "pattern": "meilisearch-mini-dashboard|Meilisearch\\s+API",
       "cpe23": "cpe:2.3:a:meilisearch:meilisearch:*:*:*:*:*:*:*:*"
     },
     {

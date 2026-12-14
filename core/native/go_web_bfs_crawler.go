@@ -5,7 +5,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -156,6 +155,22 @@ func structuralHashWebBfsGo(data []byte) uint64 {
 	}
 	mixedCount := 0
 	for i := pos; i < len(data); i++ {
+		if i+3 < len(data) && data[i] == '<' && data[i+1] == '!' && data[i+2] == '-' && data[i+3] == '-' {
+			k := i + 4
+			closed := false
+			for k+2 < len(data) {
+				if data[k] == '-' && data[k+1] == '-' && data[k+2] == '>' {
+					i = k + 2
+					closed = true
+					break
+				}
+				k++
+			}
+			if !closed {
+				break
+			}
+			continue
+		}
 		if data[i] == '<' && i+1 < len(data) {
 			k := i + 1
 			closing := false
@@ -183,10 +198,24 @@ func structuralHashWebBfsGo(data []byte) uint64 {
 					tlen++
 				}
 				mixedCount++
-				for k < len(data) && data[k] != '>' {
+				inSQ := false
+				inDQ := false
+				for k < len(data) {
+					ch := data[k]
+					if ch == '\'' && !inDQ {
+						inSQ = !inSQ
+					} else if ch == '"' && !inSQ {
+						inDQ = !inDQ
+					} else if ch == '>' && !inSQ && !inDQ {
+						break
+					}
 					k++
 				}
-				i = k
+				if k < len(data) {
+					i = k
+				} else {
+					i = len(data) - 1
+				}
 			}
 		}
 	}
@@ -239,6 +268,9 @@ func dualBaselineThresholdWebBfsGo(baseLen int, baseJitter int) int {
 }
 
 func truncateValidUTF8Go(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
 	if len(s) <= maxBytes {
 		return s
 	}
@@ -335,37 +367,18 @@ func canonicalHostPortWebBfsGo(u *url.URL) string {
 }
 
 func matchScopeRuleWebBfsGo(hostClean string, parsedIP net.IP, rawRule string) bool {
-	r := strings.ToLower(strings.TrimSpace(rawRule))
-	if r == "" {
-		return false
+	if parsedIP == nil {
+		parsedIP = parseNormalizedIPGo(hostClean)
 	}
-	if strings.Contains(r, "://") {
-		if pu, err := url.Parse(r); err == nil && pu.Hostname() != "" {
-			r = strings.ToLower(pu.Hostname())
-		}
-	}
-	r = strings.TrimPrefix(r, "*.")
-	r = strings.Trim(r, "[]")
-	if r == "" {
-		return false
-	}
-	if strings.Contains(r, "/") {
-		if _, ipNet, err := net.ParseCIDR(r); err == nil && parsedIP != nil {
-			return ipNet.Contains(parsedIP)
-		}
-	}
-	if ruleIP := net.ParseIP(r); ruleIP != nil && parsedIP != nil {
-		return ruleIP.Equal(parsedIP)
-	}
-	return hostClean == r || strings.HasSuffix(hostClean, "."+r)
+	return matchScopeRuleReconGo(hostClean, parsedIP, rawRule)
 }
 
 func isHostInScopeWebBfsGo(hostRaw string, req *WebBfsCrawlRequest, baseHost string) bool {
-	h := strings.ToLower(strings.Trim(strings.TrimSpace(hostRaw), "[]"))
+	h := normalizeHostTokenGo(hostRaw)
 	if h == "" {
 		return false
 	}
-	parsedIP := net.ParseIP(h)
+	parsedIP := parseNormalizedIPGo(h)
 	for _, oos := range req.OutOfScope {
 		if matchScopeRuleWebBfsGo(h, parsedIP, oos) {
 			return false
@@ -390,16 +403,34 @@ func isHostInScopeWebBfsGo(hostRaw string, req *WebBfsCrawlRequest, baseHost str
 	return false
 }
 
-func newWebBfsHttpClientGo(req *WebBfsCrawlRequest, timeout time.Duration) *http.Client {
-	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 10 * time.Second}
-	vhostMap := make(map[string]string, len(req.VHostIPMap))
-	for k, v := range req.VHostIPMap {
-		kh := strings.ToLower(strings.Trim(strings.TrimSpace(k), "[]"))
-		vip := strings.Trim(strings.TrimSpace(v), "[]")
-		if kh != "" && vip != "" {
-			vhostMap[kh] = vip
+type spectrePslAdapterGo struct{}
+
+func (spectrePslAdapterGo) PublicSuffix(domain string) string {
+	d := strings.Trim(strings.ToLower(strings.TrimSpace(domain)), ".")
+	if d == "" {
+		return ""
+	}
+	parts := strings.Split(d, ".")
+	for i := 0; i < len(parts); i++ {
+		cand := strings.Join(parts[i:], ".")
+		if LookupPslBinaryGo(cand) {
+			return cand
 		}
 	}
+	return parts[len(parts)-1]
+}
+
+func (spectrePslAdapterGo) String() string {
+	return "spectre-rodata-psl-v1"
+}
+
+var SpectreCookieJarPslGo cookiejar.PublicSuffixList = spectrePslAdapterGo{}
+
+func newWebBfsHttpClientGo(req *WebBfsCrawlRequest, timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 10 * time.Second}
+	dialFn, _, _, _, _ := buildScopedSafeDialContextGo(
+		dialer, req.ProxyURL, req.InScopeHosts, req.OutOfScope, []string{req.BaseURL}, req.VHostIPMap,
+	)
 	tr := &http.Transport{
 		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true},
 		ForceAttemptHTTP2:     true,
@@ -408,19 +439,10 @@ func newWebBfsHttpClientGo(req *WebBfsCrawlRequest, timeout time.Duration) *http
 		IdleConnTimeout:       15 * time.Second,
 		TLSHandshakeTimeout:   timeout,
 		ResponseHeaderTimeout: timeout,
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err == nil {
-				cleanH := strings.ToLower(strings.Trim(host, "[]"))
-				if mappedIP, ok := vhostMap[cleanH]; ok && mappedIP != "" {
-					addr = net.JoinHostPort(mappedIP, port)
-				}
-			}
-			return dialer.DialContext(ctx, network, addr)
-		},
+		DialContext:           dialFn,
 	}
 	configureTransportProxyFailClosedGo(tr, req.ProxyURL)
-	jar, _ := cookiejar.New(nil)
+	jar, _ := cookiejar.New(&cookiejar.Options{PublicSuffixList: SpectreCookieJarPslGo})
 	return &http.Client{
 		Transport: tr,
 		Jar:       jar,
@@ -476,9 +498,23 @@ func (st *webBfsState) fetchURL(method, targetURL string, reqBody []byte, ctype 
 	if ctype != "" {
 		req.Header.Set("Content-Type", ctype)
 	}
+	sameOrigin := canonicalOriginKeyGo(req.URL) == canonicalOriginKeyGo(st.baseURL)
+	downgradedScheme := strings.EqualFold(st.baseURL.Scheme, "https") && strings.EqualFold(req.URL.Scheme, "http")
 	for hk, hv := range st.req.CustomHeaders {
 		ck := textproto.CanonicalMIMEHeaderKey(strings.TrimSpace(hk))
 		if ck != "" && strings.TrimSpace(hv) != "" {
+			if strings.EqualFold(ck, "Proxy-Authorization") {
+				continue
+			}
+			if (!sameOrigin || downgradedScheme) && isSensitiveAuthHeaderReconGo(ck) {
+				continue
+			}
+			if strings.EqualFold(ck, "Host") {
+				if sameOrigin {
+					req.Host = strings.TrimSpace(hv)
+				}
+				continue
+			}
 			req.Header.Set(ck, hv)
 		}
 	}
@@ -756,16 +792,27 @@ func extractParentApiPathsGo(cleanPath string) []string {
 	return parents
 }
 
+func (st *webBfsState) isSameCrawlOrigin(rawU string) bool {
+	if rawU == "" {
+		return false
+	}
+	pu, err := url.Parse(rawU)
+	if err != nil || pu == nil {
+		return false
+	}
+	return canonicalOriginKeyGo(pu) == canonicalOriginKeyGo(st.baseURL)
+}
+
 func (st *webBfsState) extractResponseHeaderSurface(pageURL string, hdr http.Header) []string {
 	var links []string
 	if hdr == nil {
 		return links
 	}
 	addSameHost := func(u string) {
-		if u == "" {
+		if !st.isSameCrawlOrigin(u) {
 			return
 		}
-		if pu, err := url.Parse(u); err == nil && strings.EqualFold(pu.Hostname(), st.baseHost) {
+		if pu, err := url.Parse(u); err == nil {
 			if !isStaticSkipPathWebBfsGo(pu.Path) && !strings.HasSuffix(strings.ToLower(pu.Path), ".js") {
 				links = append(links, u)
 			}
@@ -819,10 +866,9 @@ func (st *webBfsState) extractHTMLSurface(pageURL string, htmlBytes []byte) []st
 		tag := strings.ToLower(string(m[1]))
 		href := pickAttrSubmatchGo(m, 2, 3)
 		fullU := st.recordDiscoveredURL(href, pageURL, "GET", "go_bfs_html", nil, 0, false)
-		if tag == "a" && fullU != "" {
+		if tag == "a" && st.isSameCrawlOrigin(fullU) {
 			if pu, err := url.Parse(fullU); err == nil {
-				sameOrig := strings.EqualFold(pu.Hostname(), st.baseHost) && effectivePortWebBfsGo(pu) == st.basePort
-				if sameOrig && !isStaticSkipPathWebBfsGo(pu.Path) && !strings.HasSuffix(strings.ToLower(pu.Path), ".js") {
+				if !isStaticSkipPathWebBfsGo(pu.Path) && !strings.HasSuffix(strings.ToLower(pu.Path), ".js") {
 					sameOriginLinks = append(sameOriginLinks, fullU)
 				}
 			}
@@ -837,7 +883,7 @@ func (st *webBfsState) extractHTMLSurface(pageURL string, htmlBytes []byte) []st
 	for _, m := range reWebMetaRefreshGo.FindAllSubmatch(win, 10) {
 		refU := strings.TrimSpace(string(m[1]))
 		fullU := st.recordDiscoveredURL(refU, pageURL, "GET", "go_meta_refresh", nil, 0, false)
-		if fullU != "" {
+		if st.isSameCrawlOrigin(fullU) {
 			sameOriginLinks = append(sameOriginLinks, fullU)
 		}
 	}
@@ -905,7 +951,7 @@ func (st *webBfsState) extractHTMLSurface(pageURL string, htmlBytes []byte) []st
 		cTxt := strings.TrimSpace(string(cm[1]))
 		if len(cTxt) > 6 && !strings.Contains(strings.ToLower(cTxt), "social") && reWebCommentKwGo.MatchString(cTxt) {
 			if len(cTxt) > 140 {
-				cTxt = cTxt[:140]
+				cTxt = truncateValidUTF8Go(cTxt, 140)
 			}
 			st.mu.Lock()
 			if len(st.commentSet) < 12 {
@@ -1084,7 +1130,7 @@ func (st *webBfsState) probeActiveSurface(conc int) []string {
 							v := strings.TrimSpace(strings.SplitN(parts[1], "#", 2)[0])
 							if (k == "disallow" || k == "allow" || k == "sitemap") && v != "" && v != "/" && !strings.Contains(v, "*") {
 								fu := st.recordDiscoveredURL(v, baseRoot, "GET", "go_robots_txt", nil, 0, false)
-								if fu != "" && !isStaticSkipPathWebBfsGo(fu) {
+								if st.isSameCrawlOrigin(fu) && !isStaticSkipPathWebBfsGo(fu) {
 									seedMu.Lock()
 									extraSeeds = append(extraSeeds, fu)
 									seedMu.Unlock()
@@ -1098,7 +1144,7 @@ func (st *webBfsState) probeActiveSurface(conc int) []string {
 					st.recordDiscoveredURL(u, baseRoot, "GET", "go_sitemap", nil, 200, false)
 					for _, lm := range reWebSitemapLocGo.FindAllStringSubmatch(txt, 80) {
 						fu := st.recordDiscoveredURL(lm[1], baseRoot, "GET", "go_sitemap_xml", nil, 0, false)
-						if fu != "" && !isStaticSkipPathWebBfsGo(fu) {
+						if st.isSameCrawlOrigin(fu) && !isStaticSkipPathWebBfsGo(fu) {
 							seedMu.Lock()
 							extraSeeds = append(extraSeeds, fu)
 							seedMu.Unlock()
@@ -1147,7 +1193,7 @@ func (st *webBfsState) probeActiveSurface(conc int) []string {
 					if validEnv {
 						evSnip := trimL
 						if len(evSnip) > 120 {
-							evSnip = evSnip[:120]
+							evSnip = truncateValidUTF8Go(evSnip, 120)
 						}
 						st.addFinding(WebBfsFinding{
 							Module: "SPECTRE-Web (Env-Audit)", Title: "Exposed Environment File (/.env)",
@@ -1273,8 +1319,14 @@ func (st *webBfsState) mineDifferentialParams() {
 
 func RunStandaloneWebBfsCrawlerGo(req *WebBfsCrawlRequest) (*WebBfsCrawlReport, error) {
 	parsedBase, err := url.Parse(strings.TrimSpace(req.BaseURL))
-	if err != nil || (parsedBase.Scheme != "http" && parsedBase.Scheme != "https") || parsedBase.Hostname() == "" {
+	if err != nil || (parsedBase.Scheme != "http" && parsedBase.Scheme != "https") || parsedBase.Hostname() == "" || isCloudMetadataAddrGo(parsedBase.Hostname()) {
 		return nil, fmt.Errorf("invalid base_url")
+	}
+	if len(req.OutOfScope) > 0 && !isHostInScopeReconGo(parsedBase.Hostname(), nil, req.OutOfScope) {
+		return nil, fmt.Errorf("base_url host excluded by out_of_scope")
+	}
+	if len(req.InScopeHosts) > 0 && !isHostInScopeReconGo(parsedBase.Hostname(), req.InScopeHosts, req.OutOfScope) {
+		return nil, fmt.Errorf("base_url host outside in_scope_hosts")
 	}
 	maxDepth := req.MaxDepth
 	if maxDepth <= 0 {
@@ -1311,6 +1363,7 @@ func RunStandaloneWebBfsCrawlerGo(req *WebBfsCrawlRequest) (*WebBfsCrawlReport, 
 		commentSet:  make(map[string]struct{}),
 		findingKeys: make(map[string]struct{}),
 	}
+	defer st.client.CloseIdleConnections()
 
 	st.calibrateSoft200()
 
@@ -1322,10 +1375,8 @@ func RunStandaloneWebBfsCrawlerGo(req *WebBfsCrawlRequest) (*WebBfsCrawlReport, 
 		if err0 == nil {
 			frontier = append(frontier, st.extractResponseHeaderSurface(parsedBase.String(), hdr0)...)
 			if (sc0 == 301 || sc0 == 302 || sc0 == 307 || sc0 == 308) && hdr0.Get("Location") != "" {
-				if ru := st.recordDiscoveredURL(hdr0.Get("Location"), parsedBase.String(), "GET", "go_root_redirect", nil, sc0, false); ru != "" {
-					if rpu, pErr := url.Parse(ru); pErr == nil && strings.EqualFold(rpu.Hostname(), st.baseHost) {
-						frontier = append(frontier, ru)
-					}
+				if ru := st.recordDiscoveredURL(hdr0.Get("Location"), parsedBase.String(), "GET", "go_root_redirect", nil, sc0, false); st.isSameCrawlOrigin(ru) {
+					frontier = append(frontier, ru)
 				}
 			} else if sc0 == 200 && len(body0) >= 32 {
 				frontier = append(frontier, st.extractHTMLSurface(parsedBase.String(), body0)...)
@@ -1422,10 +1473,8 @@ func RunStandaloneWebBfsCrawlerGo(req *WebBfsCrawlRequest) (*WebBfsCrawlReport, 
 				_ = st.extractResponseHeaderSurface(targetU, hdr)
 				if (sc == 301 || sc == 302 || sc == 303 || sc == 307 || sc == 308) && hdr.Get("Location") != "" {
 					ru := st.recordDiscoveredURL(hdr.Get("Location"), targetU, "GET", "go_bfs_redirect", nil, sc, false)
-					if ru != "" {
-						if lp, err := url.Parse(ru); err == nil && strings.EqualFold(lp.Hostname(), st.baseHost) {
-							hits[i] = pageHit{u: targetU, loc: ru}
-						}
+					if st.isSameCrawlOrigin(ru) {
+						hits[i] = pageHit{u: targetU, loc: ru}
 					}
 					return
 				}

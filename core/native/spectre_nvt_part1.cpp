@@ -6636,38 +6636,52 @@ static const NativeNvtSpec* bsearch_nvt_part1(const std::string& key) {
 }
 
 int spectre_cpp_lookup_nvt_json(const char* id_ptr, size_t id_len, char* out_buf, size_t out_cap) {
-    if (!out_buf || out_cap < 4) return -2;
-    out_buf[0] = '\0';
+    if (!out_buf) return -1;
+    if (out_cap > 0) out_buf[0] = '\0';
     if (!id_ptr || id_len == 0 || id_len > 128) return 0;
-    std::string key(id_ptr, id_len);
-    const NativeNvtSpec* hit = bsearch_nvt_part1(key);
-    if (!hit) hit = spectre_rodata::lookup_nvt_part2(key.c_str());
-    if (!hit) return 0;
-    char cvss_s[16];
-    std::snprintf(cvss_s, sizeof(cvss_s), "%u.%u", hit->cvss_x10 / 10U, hit->cvss_x10 % 10U);
-    std::string js = "{\"id\":\"" + json_esc_nvt(hit->id)
-        + "\",\"title\":\"" + json_esc_nvt(hit->title)
-        + "\",\"category\":\"" + json_esc_nvt(hit->category)
-        + "\",\"severity\":\"" + json_esc_nvt(hit->severity)
-        + "\",\"cvss\":" + cvss_s
-        + ",\"cwe\":\"" + json_esc_nvt(hit->cwe)
-        + "\",\"path\":\"" + json_esc_nvt(hit->path)
-        + "\",\"status\":" + std::to_string(hit->status)
-        + ",\"mandatory_gate\":\"" + json_esc_nvt(hit->mandatory_gate) + "\"}";
-    if (js.size() + 1 > out_cap) return -2;
-    std::memcpy(out_buf, js.data(), js.size());
-    out_buf[js.size()] = '\0';
-    return 1;
+    if (std::memchr(id_ptr, '\0', id_len) != nullptr) return 0;
+    if (out_cap < 4) return -2;
+    try {
+        std::string key(id_ptr, id_len);
+        const NativeNvtSpec* hit = bsearch_nvt_part1(key);
+        if (!hit) hit = spectre_rodata::lookup_nvt_part2(key.c_str());
+        if (!hit) return 0;
+        char cvss_s[16];
+        std::snprintf(cvss_s, sizeof(cvss_s), "%u.%u", hit->cvss_x10 / 10U, hit->cvss_x10 % 10U);
+        std::string js = "{\"id\":\"" + json_esc_nvt(hit->id)
+            + "\",\"title\":\"" + json_esc_nvt(hit->title)
+            + "\",\"category\":\"" + json_esc_nvt(hit->category)
+            + "\",\"severity\":\"" + json_esc_nvt(hit->severity)
+            + "\",\"cvss\":" + cvss_s
+            + ",\"cwe\":\"" + json_esc_nvt(hit->cwe)
+            + "\",\"path\":\"" + json_esc_nvt(hit->path)
+            + "\",\"status\":" + std::to_string(hit->status)
+            + ",\"mandatory_gate\":\"" + json_esc_nvt(hit->mandatory_gate) + "\"}";
+        if (js.size() + 1 > out_cap) return -2;
+        std::memcpy(out_buf, js.data(), js.size());
+        out_buf[js.size()] = '\0';
+        return 1;
+    } catch (...) {
+        out_buf[0] = '\0';
+        return -1;
+    }
 }
 int spectre_cpp_lookup_favicon_mmh3(int32_t hash_val, char* out_buf, size_t out_cap) {
-    if (!out_buf || out_cap < 2) return 0;
+    if (!out_buf) return -1;
+    if (out_cap < 2) {
+        if (out_cap > 0) out_buf[0] = '\0';
+        return -2;
+    }
     out_buf[0] = '\0';
     const size_t n = sizeof(kFaviconTable) / sizeof(kFaviconTable[0]);
     auto it = std::lower_bound(kFaviconTable, kFaviconTable + n, hash_val,
         [](const FaviconSpec& a, int32_t v) { return a.mmh3 < v; });
     if (it != kFaviconTable + n && it->mmh3 == hash_val) {
-        std::strncpy(out_buf, it->product, out_cap - 1);
-        out_buf[out_cap - 1] = '\0';
+        const size_t plen = std::strlen(it->product);
+        if (plen + 1 > out_cap) {
+            return -2;
+        }
+        std::memcpy(out_buf, it->product, plen + 1);
         return 1;
     }
     return 0;

@@ -155,7 +155,7 @@ func verifyEthernetIpCipSocketGo(host string, disp string, port int, cp int, tms
 	}
 	itemType := binary.LittleEndian.Uint16(raw[26:28])
 	itemLen := int(binary.LittleEndian.Uint16(raw[28:30]))
-	if itemType != 0x000C || itemLen < 24 || 30+itemLen > len(raw) {
+	if itemType != 0x000C || itemLen < 26 || 30+itemLen > len(raw) {
 		return nil
 	}
 	idData := raw[30 : 30+itemLen]
@@ -487,7 +487,8 @@ func verifyHpPjlPrinterSocketGo(host string, disp string, port int, cp int, tms 
 	ap := joinDispHostPortGo(disp, port)
 	pjlProbe := []byte("\x1b%-12345X@PJL INFO ID\r\n\x1b%-12345X")
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{pjlProbe}, tms, false, false)
-	if err != nil || len(raw) < 12 || !bytes.Contains(bytes.ToUpper(raw), []byte("@PJL INFO ID")) {
+	if err != nil || len(raw) < 12 || bytes.Contains(raw, []byte("\x1b%-12345X")) ||
+		!bytes.HasPrefix(bytes.TrimLeft(bytes.ToUpper(raw), "\r\n\x00 "), []byte("@PJL INFO ID")) {
 		return nil
 	}
 	model := "HP JetDirect PJL Printer"

@@ -299,7 +299,7 @@ func (e *webPostureBatchEngine) auditFaviconAndOriginGo(
 	for _, ipRaw := range tgt.CandidateIPs[:limIPs] {
 		ipClean := normalizeHostTokenGo(ipRaw)
 		parsedIP := parseNormalizedIPGo(ipClean)
-		if parsedIP == nil || isCloudMetadataAddrGo(ipClean) {
+		if parsedIP == nil || isSpecialNonRoutableIPGo(parsedIP) || isCloudMetadataAddrGo(ipClean) {
 			continue
 		}
 		isOOS := false
@@ -315,7 +315,7 @@ func (e *webPostureBatchEngine) auditFaviconAndOriginGo(
 		if !e.allowLoopback && isLoopbackHostOrIPGo(ipClean) {
 			continue
 		}
-		if parsedIP.IsPrivate() &&
+		if isPrivateRFC1918OrULAGo(ipClean) &&
 			!isPrivateAllowedForDialHostGo(baseHost, ipClean, e.req.InScopeHosts, e.req.OutOfScope, e.explicitHosts) {
 			continue
 		}
@@ -1198,8 +1198,12 @@ func (e *webPostureBatchEngine) auditCspDeepAndStaticNonceGo(
 		return
 	}
 
+	cspSep := "?"
+	if strings.Contains(baseURL, "?") {
+		cspSep = "&"
+	}
 	_, hdr2, _ := e.fetchGo(
-		true, "GET", baseURL,
+		true, "GET", baseURL+cspSep+"_spcsp="+randomHexNonceGo(4),
 		map[string]string{"Cache-Control": "no-cache", "Pragma": "no-cache"},
 		nil, 16384,
 	)
@@ -1212,10 +1216,12 @@ func (e *webPostureBatchEngine) auditCspDeepAndStaticNonceGo(
 			hdr2.Get("CF-Cache-Status"),
 			hdr2.Get("X-Cache"),
 			hdr2.Get("X-Cache-Hits"),
+			hdr2.Get("X-Drupal-Cache"),
 			hdr2.Get("Age"),
 		}, " "))
 		ageVal, ageErr := strconv.Atoi(strings.TrimSpace(hdr2.Get("Age")))
-		isCdnCached := strings.Contains(cacheBlob, "HIT") || (ageErr == nil && ageVal > 0)
+		varnishHit := len(strings.Fields(strings.TrimSpace(hdr2.Get("X-Varnish")))) >= 2
+		isCdnCached := strings.Contains(cacheBlob, "HIT") || (ageErr == nil && ageVal > 0) || varnishHit
 		if !isCdnCached && csp2 != "" {
 			n1 := make(map[string]bool)
 			for _, m := range rePostureCspNonceGo.FindAllStringSubmatch(csp1, 16) {
@@ -1278,8 +1284,8 @@ func (e *webPostureBatchEngine) auditCspDeepAndStaticNonceGo(
 			continue
 		}
 		wsM := m[1]
-		if wu, err := url.Parse(wsM); err == nil && wu != nil &&
-			isHostInScopeReconGo(wu.Hostname(), e.req.InScopeHosts, e.req.OutOfScope) {
+		wsHttpCheck := strings.Replace(strings.Replace(wsM, "wss://", "https://", 1), "ws://", "http://", 1)
+		if e.isTargetURLInBatchScopeGo(wsHttpCheck) {
 			e.addEndpointGo(WebPostureEndpointGo{
 				URL:      wsM,
 				Method:   "GET",
@@ -1296,7 +1302,7 @@ func (e *webPostureBatchEngine) auditCspDeepAndStaticNonceGo(
 		repRaw := m[1]
 		if strings.HasPrefix(repRaw, "/") || strings.HasPrefix(strings.ToLower(repRaw), "http") {
 			fullRep := resolvePostureRefURLGo(baseURL, repRaw)
-			if fullRep != "" && (len(e.req.InScopeHosts) == 0 || isURLInScopeReconGo(fullRep, e.req.InScopeHosts, e.req.OutOfScope)) {
+			if fullRep != "" && e.isTargetURLInBatchScopeGo(fullRep) {
 				e.addEndpointGo(WebPostureEndpointGo{
 					URL:      fullRep,
 					Method:   "POST",
@@ -1531,7 +1537,7 @@ func (e *webPostureBatchEngine) auditWasmAndServerTimingGo(
 			sort.Strings(wasmEps)
 			for _, wep := range wasmEps {
 				fullEp := resolvePostureRefURLGo(baseURL, wep)
-				if fullEp != "" && (len(e.req.InScopeHosts) == 0 || isURLInScopeReconGo(fullEp, e.req.InScopeHosts, e.req.OutOfScope)) {
+				if fullEp != "" && e.isTargetURLInBatchScopeGo(fullEp) {
 					e.addEndpointGo(WebPostureEndpointGo{
 						URL:      fullEp,
 						Method:   "GET",

@@ -64,9 +64,23 @@ var CompiledCleanroomAdvisories = []CleanroomAdvisoryRow{
 	{
 		"CVE-2024-3400", "paloaltonetworks", "pan-os",
 		"cpe:2.3:o:paloaltonetworks:pan-os:*:*:*:*:*:*:*:*",
-		"10.2.0", "11.1.2", 10.0, "Critical", "CWE-78", 1,
-		"PAN-OS GlobalProtect telemetry input validation issue",
-		"Apply official Palo Alto Networks PAN-OS update", "US-Gov-Public-Domain",
+		"10.2.0", "10.2.9", 10.0, "Critical", "CWE-78", 1,
+		"PAN-OS GlobalProtect telemetry input validation issue (10.2 branch)",
+		"Upgrade PAN-OS 10.2 to >= 10.2.9-h1", "US-Gov-Public-Domain",
+	},
+	{
+		"CVE-2024-3400", "paloaltonetworks", "pan-os",
+		"cpe:2.3:o:paloaltonetworks:pan-os:*:*:*:*:*:*:*:*",
+		"11.0.0", "11.0.4", 10.0, "Critical", "CWE-78", 1,
+		"PAN-OS GlobalProtect telemetry input validation issue (11.0 branch)",
+		"Upgrade PAN-OS 11.0 to >= 11.0.4-h1", "US-Gov-Public-Domain",
+	},
+	{
+		"CVE-2024-3400", "paloaltonetworks", "pan-os",
+		"cpe:2.3:o:paloaltonetworks:pan-os:*:*:*:*:*:*:*:*",
+		"11.1.0", "11.1.3", 10.0, "Critical", "CWE-78", 1,
+		"PAN-OS GlobalProtect telemetry input validation issue (11.1 branch)",
+		"Upgrade PAN-OS 11.1 to >= 11.1.2-h3 / 11.1.3", "US-Gov-Public-Domain",
 	},
 	{
 		"CVE-2024-21762", "fortinet", "fortios", "cpe:2.3:o:fortinet:fortios:*:*:*:*:*:*:*:*",
@@ -102,9 +116,21 @@ var CompiledCleanroomAdvisories = []CleanroomAdvisoryRow{
 	},
 	{
 		"CVE-2024-23897", "jenkins", "jenkins", "cpe:2.3:a:jenkins:jenkins:*:*:*:*:*:*:*:*",
-		"2.0", "2.442", 9.8, "Critical", "CWE-22", 1,
-		"Jenkins CLI args4j file path parsing issue",
-		"Upgrade Jenkins to >= 2.442 or LTS >= 2.426.3", "US-Gov-Public-Domain",
+		"2.0", "2.426.3", 9.8, "Critical", "CWE-22", 1,
+		"Jenkins CLI args4j file path parsing issue (LTS <= 2.426.2)",
+		"Upgrade Jenkins LTS to >= 2.426.3", "US-Gov-Public-Domain",
+	},
+	{
+		"CVE-2024-23897", "jenkins", "jenkins", "cpe:2.3:a:jenkins:jenkins:*:*:*:*:*:*:*:*",
+		"2.427", "2.440.1", 9.8, "Critical", "CWE-22", 1,
+		"Jenkins CLI args4j file path parsing issue (2.427-2.440 branch)",
+		"Upgrade Jenkins LTS to >= 2.440.1", "US-Gov-Public-Domain",
+	},
+	{
+		"CVE-2024-23897", "jenkins", "jenkins", "cpe:2.3:a:jenkins:jenkins:*:*:*:*:*:*:*:*",
+		"2.441", "2.442", 9.8, "Critical", "CWE-22", 1,
+		"Jenkins CLI args4j file path parsing issue (2.441 weekly branch)",
+		"Upgrade Jenkins to >= 2.442", "US-Gov-Public-Domain",
 	},
 	{
 		"CVE-2023-46604", "apache", "activemq", "cpe:2.3:a:apache:activemq:*:*:*:*:*:*:*:*",
@@ -115,9 +141,23 @@ var CompiledCleanroomAdvisories = []CleanroomAdvisoryRow{
 	{
 		"CVE-2024-38816", "vmware", "spring_framework",
 		"cpe:2.3:a:vmware:spring_framework:*:*:*:*:*:*:*:*",
-		"5.3.0", "6.1.13", 7.5, "High", "CWE-22", 1,
-		"Spring Framework WebFlux static resource path traversal",
-		"Upgrade Spring Framework to >= 6.1.13", "US-Gov-Public-Domain",
+		"5.3.0", "5.3.40", 7.5, "High", "CWE-22", 1,
+		"Spring Framework WebFlux static resource path traversal (5.3 branch)",
+		"Upgrade Spring Framework 5.3 to >= 5.3.40", "US-Gov-Public-Domain",
+	},
+	{
+		"CVE-2024-38816", "vmware", "spring_framework",
+		"cpe:2.3:a:vmware:spring_framework:*:*:*:*:*:*:*:*",
+		"6.0.0", "6.0.24", 7.5, "High", "CWE-22", 1,
+		"Spring Framework WebFlux static resource path traversal (6.0 branch)",
+		"Upgrade Spring Framework 6.0 to >= 6.0.24", "US-Gov-Public-Domain",
+	},
+	{
+		"CVE-2024-38816", "vmware", "spring_framework",
+		"cpe:2.3:a:vmware:spring_framework:*:*:*:*:*:*:*:*",
+		"6.1.0", "6.1.13", 7.5, "High", "CWE-22", 1,
+		"Spring Framework WebFlux static resource path traversal (6.1 branch)",
+		"Upgrade Spring Framework 6.1 to >= 6.1.13", "US-Gov-Public-Domain",
 	},
 	{
 		"CVE-2024-50379", "apache", "tomcat", "cpe:2.3:a:apache:tomcat:*:*:*:*:*:*:*:*",

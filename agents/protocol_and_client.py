@@ -12,7 +12,7 @@ import threading
 import urllib.parse
 from typing import Any
 
-from core.http_engine import fetch_cached_text
+from core.http_engine import fetch_cached_text, is_unsafe_redirect_target
 from core.native_bridge import (
     fast_go_query_dns_batch,
     is_native_eligible_session,
@@ -27,8 +27,15 @@ def _get_go_web_suite_cache(session: Any, project_id: int, key: str) -> dict[str
     cache = getattr(session, "_web_posture_cache", None)
     if not isinstance(cache, dict):
         return None
-    hit = cache.get((int(project_id), str(key or "").rstrip("/")))
-    return hit if isinstance(hit, dict) else None
+    lk = getattr(session, "_web_posture_cache_lock", None) or _ARCHIVE_DEDUP_LOCK
+    with lk:
+        hit = cache.get((int(project_id), str(key or "").rstrip("/")))
+    if not isinstance(hit, dict) or hit.get("_failed"):
+        return None
+    done = hit.get("checks_completed")
+    if isinstance(done, list) and "web_suite" not in done:
+        return None
+    return hit
 
 
 # 1. VCS (.git/config & .git/logs/HEAD) METADATA & COMMIT HISTORY PARSER
@@ -44,7 +51,12 @@ def audit_vcs_metadata_exposure(db, session, project_id: int, base_url: str, log
         rc = session.get(cfg_url, timeout=5, verify=False, allow_redirects=False)
         if rc.status_code == 200 and "[core]" in rc.text and "repositoryformatversion" in rc.text:
             hits += 1
-            remotes = re.findall(r"url\s*=\s*([^\r\n]+)", rc.text)
+            raw_remotes = re.findall(r"url\s*=\s*([^\r\n]+)", rc.text)
+            remotes = [
+                re.sub(r"(://)([^/@\s]+):([^/@\s]+)@", r"\1***:***@", rm.strip())
+                for rm in raw_remotes
+                if rm.strip()
+            ]
             branches = re.findall(r'\[branch\s+"([^"]+)"\]', rc.text)
             db.upsert_finding(
                 project_id, "SPECTRE-Protocol (VCS-Auditor)",
@@ -91,7 +103,7 @@ def audit_static_routing_headers(db, session, project_id: int, base_url: str, lo
         u = urllib.parse.urljoin(base_url, pfx)
         try:
             r = session.get(u, timeout=4.5, verify=False, allow_redirects=False)
-            if r.status_code == 200 and ("Index of /" in r.text or "<title>Directory listing" in r.text):
+            if r.status_code == 200 and re.search(r"<(?:title|h1)[^>]*>\s*(?:Index of /|Directory listing)", r.text[:16384], re.I):
                 issues += 1
                 files_listed = re.findall(r'href="([^"?/][^"]*)"', r.text)[:8]
                 db.upsert_finding(
@@ -431,8 +443,10 @@ def parse_service_worker_manifests(db, session, project_id: int, base_url: str, 
     sw_paths = ("/sw.js", "/service-worker.js", "/ngsw.json", "/manifest.json", "/manifest.webmanifest", "/asset-manifest.json")
     wb_re = re.compile(r'["\']url["\']\s*:\s*["\']([^"\']+)["\']')
     discovered_routes: set[str] = set()
-    proj_sw = db.get_project(project_id) if hasattr(db, "get_project") else None
-    sg_sw = ScopeGuard(proj_sw.get("in_scope") or "", proj_sw.get("out_of_scope") or "") if isinstance(proj_sw, dict) and proj_sw.get("in_scope") else None
+    proj_sw = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
+    sg_sw = ScopeGuard(str(proj_sw.get("in_scope") or ""), str(proj_sw.get("out_of_scope") or ""))
+    px_sw = bool(getattr(session, "proxies", None))
+    base_host_sw = (urllib.parse.urlparse(base_url).hostname or "").lower()
 
     for sp in sw_paths:
         u = urllib.parse.urljoin(base_url, sp)
@@ -459,10 +473,16 @@ def parse_service_worker_manifests(db, session, project_id: int, base_url: str, 
 
     actionable_routes: list[str] = []
     for rt in sorted(discovered_routes):
-        if _is_sw_static_media_asset(rt):
+        if not rt or rt.startswith("//") or _is_sw_static_media_asset(rt):
             continue
         full_rt = urllib.parse.urljoin(base_url, rt)
-        if sg_sw is not None and not sg_sw.is_in_scope(full_rt)[0]:
+        if sg_sw.in_scope:
+            if not sg_sw.is_in_scope(full_rt)[0]:
+                continue
+        else:
+            if (urllib.parse.urlparse(full_rt).hostname or "").lower() != base_host_sw:
+                continue
+        if is_unsafe_redirect_target(full_rt, sg_sw, proxy_active=px_sw):
             continue
         actionable_routes.append(rt)
         if len(actionable_routes) <= 60:
@@ -505,19 +525,29 @@ def inspect_http_protocol_and_proxy_topology(db, session, project_id: int, base_
 
 def audit_oauth_oidc_parameters(db, project_id: int, base_url: str, log_fn) -> int:
     bundle = db.get_project_bundle(project_id)
+    p_base = urllib.parse.urlparse(str(base_url or ""))
+    base_orig = f"{p_base.scheme.lower()}://{p_base.netloc.lower()}" if (p_base.scheme and p_base.netloc) else ""
     issues = 0
     for ep in bundle.get("endpoints", []):
-        u = ep.get("url", "")
+        u = str(ep.get("url") or "")
+        if not u:
+            continue
+        parsed = urllib.parse.urlparse(u)
+        if base_orig and f"{parsed.scheme.lower()}://{parsed.netloc.lower()}" != base_orig:
+            continue
+        path_low = (parsed.path or "/").lower()
+        if any(seg in path_low for seg in ("/token", "/userinfo", "/revoke", "/introspect", "/jwks", "/.well-known/")):
+            continue
         try:
             stored_params = {str(p).strip() for p in json.loads(ep.get("params_json") or "[]") if p}
         except Exception:
             stored_params = set()
-        if not any(k in u.lower() for k in ("/oauth", "/authorize", "/connect/authorize", "client_id=", "redirect_uri=")) and not ({"client_id", "redirect_uri"} & stored_params):
-            continue
-        parsed = urllib.parse.urlparse(u)
         qs = urllib.parse.parse_qs(parsed.query)
         all_pkeys = set(qs.keys()) | stored_params
-        if "client_id" not in all_pkeys and "redirect_uri" not in all_pkeys:
+        is_authz_path = any(k in path_low for k in ("/authorize", "/oauth/auth", "/connect/authorize", "/protocol/openid-connect/auth"))
+        if "client_id" not in all_pkeys:
+            continue
+        if not is_authz_path and "redirect_uri" not in all_pkeys and "response_type" not in all_pkeys:
             continue
         flaws = []
         if "state" not in all_pkeys:
@@ -528,7 +558,8 @@ def audit_oauth_oidc_parameters(db, project_id: int, base_url: str, log_fn) -> i
         if "token" in rtype:
             flaws.append("Deprecated Implicit Flow ('response_type=token')")
         redir = " ".join(qs.get("redirect_uri", []))
-        if redir.startswith("http://") and not redir.startswith(("http://localhost", "http://127.0.0.1")):
+        redir_low = redir.lower()
+        if redir_low.startswith("http://") and not redir_low.startswith(("http://localhost", "http://127.0.0.1", "http://[::1]")):
             flaws.append(f"Cleartext HTTP redirect_uri ({redir})")
 
         if flaws:

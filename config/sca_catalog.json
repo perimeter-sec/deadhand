@@ -13,6 +13,15 @@
       "eco": "npm",
       "pkg": "axios",
       "min": "0.8.1",
+      "max": "0.28.0",
+      "cve": "CVE-2023-45857",
+      "sev": "Medium",
+      "cvss": 6.5
+    },
+    {
+      "eco": "npm",
+      "pkg": "axios",
+      "min": "1.0.0",
       "max": "1.6.2",
       "cve": "CVE-2023-45857",
       "sev": "Medium",
@@ -49,6 +58,15 @@
       "eco": "npm",
       "pkg": "bootstrap",
       "min": "2.0.0",
+      "max": "3.4.1",
+      "cve": "CVE-2019-8331",
+      "sev": "Medium",
+      "cvss": 6.1
+    },
+    {
+      "eco": "npm",
+      "pkg": "bootstrap",
+      "min": "4.0.0",
       "max": "4.3.1",
       "cve": "CVE-2019-8331",
       "sev": "Medium",
@@ -112,6 +130,15 @@
       "eco": "npm",
       "pkg": "semver",
       "min": "6.0.0",
+      "max": "6.3.1",
+      "cve": "CVE-2022-25883",
+      "sev": "High",
+      "cvss": 7.5
+    },
+    {
+      "eco": "npm",
+      "pkg": "semver",
+      "min": "7.0.0",
       "max": "7.5.2",
       "cve": "CVE-2022-25883",
       "sev": "High",
@@ -121,6 +148,15 @@
       "eco": "npm",
       "pkg": "ws",
       "min": "7.0.0",
+      "max": "7.5.10",
+      "cve": "CVE-2024-37890",
+      "sev": "High",
+      "cvss": 7.5
+    },
+    {
+      "eco": "npm",
+      "pkg": "ws",
+      "min": "8.0.0",
       "max": "8.17.1",
       "cve": "CVE-2024-37890",
       "sev": "High",
@@ -130,6 +166,15 @@
       "eco": "npm",
       "pkg": "socket.io-parser",
       "min": "3.0.0",
+      "max": "3.4.3",
+      "cve": "CVE-2023-32695",
+      "sev": "High",
+      "cvss": 7.5
+    },
+    {
+      "eco": "npm",
+      "pkg": "socket.io-parser",
+      "min": "4.0.0",
       "max": "4.2.3",
       "cve": "CVE-2023-32695",
       "sev": "High",
@@ -211,6 +256,15 @@
       "eco": "PyPI",
       "pkg": "urllib3",
       "min": "1.20.0",
+      "max": "1.26.18",
+      "cve": "CVE-2023-45803",
+      "sev": "Medium",
+      "cvss": 4.2
+    },
+    {
+      "eco": "PyPI",
+      "pkg": "urllib3",
+      "min": "2.0.0",
       "max": "2.0.7",
       "cve": "CVE-2023-45803",
       "sev": "Medium",
@@ -247,6 +301,15 @@
       "eco": "Packagist",
       "pkg": "guzzlehttp/guzzle",
       "min": "6.0.0",
+      "max": "6.5.8",
+      "cve": "CVE-2022-31090",
+      "sev": "High",
+      "cvss": 8.1
+    },
+    {
+      "eco": "Packagist",
+      "pkg": "guzzlehttp/guzzle",
+      "min": "7.0.0",
       "max": "7.4.5",
       "cve": "CVE-2022-31090",
       "sev": "High",
@@ -292,7 +355,25 @@
       "eco": "PyPI",
       "pkg": "django",
       "min": "3.2.0",
+      "max": "3.2.25",
+      "cve": "CVE-2024-27351",
+      "sev": "High",
+      "cvss": 7.5
+    },
+    {
+      "eco": "PyPI",
+      "pkg": "django",
+      "min": "4.0.0",
       "max": "4.2.11",
+      "cve": "CVE-2024-27351",
+      "sev": "High",
+      "cvss": 7.5
+    },
+    {
+      "eco": "PyPI",
+      "pkg": "django",
+      "min": "5.0.0",
+      "max": "5.0.3",
       "cve": "CVE-2024-27351",
       "sev": "High",
       "cvss": 7.5
@@ -364,6 +445,15 @@
       "eco": "Packagist",
       "pkg": "symfony/http-kernel",
       "min": "4.4.0",
+      "max": "5.4.35",
+      "cve": "CVE-2024-24598",
+      "sev": "High",
+      "cvss": 7.5
+    },
+    {
+      "eco": "Packagist",
+      "pkg": "symfony/http-kernel",
+      "min": "6.0.0",
       "max": "6.4.3",
       "cve": "CVE-2024-24598",
       "sev": "High",
@@ -463,7 +553,25 @@
       "eco": "RubyGems",
       "pkg": "rails",
       "min": "6.0.0",
-      "max": "7.0.4",
+      "max": "6.0.6.1",
+      "cve": "CVE-2023-22795",
+      "sev": "High",
+      "cvss": 7.5
+    },
+    {
+      "eco": "RubyGems",
+      "pkg": "rails",
+      "min": "6.1.0",
+      "max": "6.1.7.1",
+      "cve": "CVE-2023-22795",
+      "sev": "High",
+      "cvss": 7.5
+    },
+    {
+      "eco": "RubyGems",
+      "pkg": "rails",
+      "min": "7.0.0",
+      "max": "7.0.4.1",
       "cve": "CVE-2023-22795",
       "sev": "High",
       "cvss": 7.5
@@ -517,6 +625,15 @@
       "eco": "NuGet",
       "pkg": "system.text.json",
       "min": "4.6.0",
+      "max": "6.0.10",
+      "cve": "CVE-2024-43485",
+      "sev": "High",
+      "cvss": 7.5
+    },
+    {
+      "eco": "NuGet",
+      "pkg": "system.text.json",
+      "min": "8.0.0",
       "max": "8.0.5",
       "cve": "CVE-2024-43485",
       "sev": "High",
@@ -535,7 +652,34 @@
       "eco": "NuGet",
       "pkg": "microsoft.data.sqlclient",
       "min": "1.0.0",
-      "max": "5.1.4",
+      "max": "2.1.7",
+      "cve": "CVE-2024-0056",
+      "sev": "High",
+      "cvss": 8.7
+    },
+    {
+      "eco": "NuGet",
+      "pkg": "microsoft.data.sqlclient",
+      "min": "3.0.0",
+      "max": "3.1.5",
+      "cve": "CVE-2024-0056",
+      "sev": "High",
+      "cvss": 8.7
+    },
+    {
+      "eco": "NuGet",
+      "pkg": "microsoft.data.sqlclient",
+      "min": "4.0.0",
+      "max": "4.0.5",
+      "cve": "CVE-2024-0056",
+      "sev": "High",
+      "cvss": 8.7
+    },
+    {
+      "eco": "NuGet",
+      "pkg": "microsoft.data.sqlclient",
+      "min": "5.0.0",
+      "max": "5.1.3",
       "cve": "CVE-2024-0056",
       "sev": "High",
       "cvss": 8.7
@@ -562,6 +706,33 @@
       "eco": "Maven",
       "pkg": "org.springframework.security:spring-security-web",
       "min": "5.6.0",
+      "max": "5.7.12",
+      "cve": "CVE-2024-22257",
+      "sev": "High",
+      "cvss": 8.2
+    },
+    {
+      "eco": "Maven",
+      "pkg": "org.springframework.security:spring-security-web",
+      "min": "5.8.0",
+      "max": "5.8.11",
+      "cve": "CVE-2024-22257",
+      "sev": "High",
+      "cvss": 8.2
+    },
+    {
+      "eco": "Maven",
+      "pkg": "org.springframework.security:spring-security-web",
+      "min": "6.0.0",
+      "max": "6.1.8",
+      "cve": "CVE-2024-22257",
+      "sev": "High",
+      "cvss": 8.2
+    },
+    {
+      "eco": "Maven",
+      "pkg": "org.springframework.security:spring-security-web",
+      "min": "6.2.0",
       "max": "6.2.3",
       "cve": "CVE-2024-22257",
       "sev": "High",
@@ -571,6 +742,51 @@
       "eco": "Maven",
       "pkg": "org.postgresql:postgresql",
       "min": "42.0.0",
+      "max": "42.2.28",
+      "cve": "CVE-2024-1597",
+      "sev": "Critical",
+      "cvss": 9.8
+    },
+    {
+      "eco": "Maven",
+      "pkg": "org.postgresql:postgresql",
+      "min": "42.3.0",
+      "max": "42.3.9",
+      "cve": "CVE-2024-1597",
+      "sev": "Critical",
+      "cvss": 9.8
+    },
+    {
+      "eco": "Maven",
+      "pkg": "org.postgresql:postgresql",
+      "min": "42.4.0",
+      "max": "42.4.4",
+      "cve": "CVE-2024-1597",
+      "sev": "Critical",
+      "cvss": 9.8
+    },
+    {
+      "eco": "Maven",
+      "pkg": "org.postgresql:postgresql",
+      "min": "42.5.0",
+      "max": "42.5.5",
+      "cve": "CVE-2024-1597",
+      "sev": "Critical",
+      "cvss": 9.8
+    },
+    {
+      "eco": "Maven",
+      "pkg": "org.postgresql:postgresql",
+      "min": "42.6.0",
+      "max": "42.6.1",
+      "cve": "CVE-2024-1597",
+      "sev": "Critical",
+      "cvss": 9.8
+    },
+    {
+      "eco": "Maven",
+      "pkg": "org.postgresql:postgresql",
+      "min": "42.7.0",
       "max": "42.7.2",
       "cve": "CVE-2024-1597",
       "sev": "Critical",
@@ -580,6 +796,15 @@
       "eco": "Maven",
       "pkg": "org.apache.tomcat.embed:tomcat-embed-core",
       "min": "9.0.0",
+      "max": "9.0.86",
+      "cve": "CVE-2024-24549",
+      "sev": "High",
+      "cvss": 7.5
+    },
+    {
+      "eco": "Maven",
+      "pkg": "org.apache.tomcat.embed:tomcat-embed-core",
+      "min": "10.1.0",
       "max": "10.1.19",
       "cve": "CVE-2024-24549",
       "sev": "High",
@@ -760,6 +985,15 @@
       "eco": "npm",
       "pkg": "vite",
       "min": "4.0.0",
+      "max": "4.5.3",
+      "cve": "CVE-2024-31207",
+      "sev": "Medium",
+      "cvss": 6.5
+    },
+    {
+      "eco": "npm",
+      "pkg": "vite",
+      "min": "5.0.0",
       "max": "5.2.6",
       "cve": "CVE-2024-31207",
       "sev": "Medium",
@@ -796,7 +1030,34 @@
       "eco": "Go",
       "pkg": "github.com/docker/docker",
       "min": "20.0.0",
+      "max": "23.0.15",
+      "cve": "CVE-2024-41110",
+      "sev": "Critical",
+      "cvss": 9.9
+    },
+    {
+      "eco": "Go",
+      "pkg": "github.com/docker/docker",
+      "min": "25.0.0",
       "max": "25.0.6",
+      "cve": "CVE-2024-41110",
+      "sev": "Critical",
+      "cvss": 9.9
+    },
+    {
+      "eco": "Go",
+      "pkg": "github.com/docker/docker",
+      "min": "26.0.0",
+      "max": "26.1.5",
+      "cve": "CVE-2024-41110",
+      "sev": "Critical",
+      "cvss": 9.9
+    },
+    {
+      "eco": "Go",
+      "pkg": "github.com/docker/docker",
+      "min": "27.0.0",
+      "max": "27.1.1",
       "cve": "CVE-2024-41110",
       "sev": "Critical",
       "cvss": 9.9
@@ -805,6 +1066,24 @@
       "eco": "Maven",
       "pkg": "ch.qos.logback:logback-core",
       "min": "1.2.0",
+      "max": "1.2.13",
+      "cve": "CVE-2023-6378",
+      "sev": "High",
+      "cvss": 7.5
+    },
+    {
+      "eco": "Maven",
+      "pkg": "ch.qos.logback:logback-core",
+      "min": "1.3.0",
+      "max": "1.3.14",
+      "cve": "CVE-2023-6378",
+      "sev": "High",
+      "cvss": 7.5
+    },
+    {
+      "eco": "Maven",
+      "pkg": "ch.qos.logback:logback-core",
+      "min": "1.4.0",
       "max": "1.4.14",
       "cve": "CVE-2023-6378",
       "sev": "High",

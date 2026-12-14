@@ -23,8 +23,9 @@ import (
 )
 
 var (
-	socketProxyMu    sync.RWMutex
-	socketProxyUrlGo string
+	socketProxyMu         sync.RWMutex
+	socketProxyOverrideMu sync.Mutex
+	socketProxyUrlGo      string
 )
 
 func getSocketProxyUrlGo() string {
@@ -40,6 +41,16 @@ func setSocketProxyUrlGo(v string) {
 	socketProxyMu.Unlock()
 }
 
+func enterStandaloneSocketProxyScopeGo(reqPx string) func() {
+	socketProxyOverrideMu.Lock()
+	prevPx := getSocketProxyUrlGo()
+	setSocketProxyUrlGo(reqPx)
+	return func() {
+		setSocketProxyUrlGo(prevPx)
+		socketProxyOverrideMu.Unlock()
+	}
+}
+
 func joinDispHostPortGo(disp string, port int) string {
 	clean := strings.Trim(strings.TrimSpace(disp), "[]")
 	return net.JoinHostPort(clean, strconv.Itoa(port))
@@ -52,8 +63,8 @@ type SocketProbeSpec struct {
 }
 
 func dedupSocketProbeSpecsGo(specs []SocketProbeSpec) []SocketProbeSpec {
-	if len(specs) <= 1 {
-		return specs
+	if len(specs) == 0 {
+		return nil
 	}
 	seen := make(map[[2]int]bool, len(specs))
 	out := make([]SocketProbeSpec, 0, len(specs))
@@ -63,7 +74,7 @@ func dedupSocketProbeSpecsGo(specs []SocketProbeSpec) []SocketProbeSpec {
 			cp = sp.LogicalPort
 		}
 		k := [2]int{sp.LogicalPort, cp}
-		if sp.LogicalPort <= 0 || seen[k] {
+		if sp.LogicalPort <= 0 || sp.LogicalPort > 65535 || cp <= 0 || cp > 65535 || seen[k] {
 			continue
 		}
 		seen[k] = true
@@ -204,14 +215,44 @@ func dialRawOrProxyTcpGo(addr string, dur time.Duration) (net.Conn, error) {
 }
 
 func dialExplicitOrGlobalProxyTcpGo(addr string, proxyOverride string, dur time.Duration) (net.Conn, error) {
-	if tHostChk, _, sErr := net.SplitHostPort(addr); sErr == nil && isCloudMetadataAddrGo(tHostChk) {
-		return nil, errors.New("cloud metadata target blocked")
+	if strings.ContainsAny(addr, " \t\r\n") {
+		return nil, errors.New("invalid target address")
+	}
+	if tHostChk, _, sErr := net.SplitHostPort(addr); sErr == nil {
+		cleanChk := strings.Trim(strings.TrimSpace(tHostChk), "[]")
+		if isCloudMetadataAddrGo(cleanChk) {
+			return nil, errors.New("cloud metadata target blocked")
+		}
+		if litIP := net.ParseIP(cleanChk); litIP != nil && isSpecialNonRoutableIPGo(litIP) {
+			return nil, errors.New("non-routable target blocked")
+		}
 	}
 	pRaw := strings.TrimSpace(proxyOverride)
 	if pRaw == "" {
 		pRaw = getSocketProxyUrlGo()
 	}
 	if pRaw == "" {
+		if tHost, tPort, sErr := net.SplitHostPort(addr); sErr == nil {
+			cleanTH := strings.Trim(strings.TrimSpace(tHost), "[]")
+			if net.ParseIP(cleanTH) == nil {
+				rCtx, cancel := context.WithTimeout(context.Background(), dur)
+				ips, lErr := net.DefaultResolver.LookupIPAddr(rCtx, cleanTH)
+				cancel()
+				if lErr != nil || len(ips) == 0 {
+					return nil, errors.New("dns resolution failed")
+				}
+				var safeIP string
+				for _, ipa := range ips {
+					if ipa.IP == nil || isSpecialNonRoutableIPGo(ipa.IP) || isCloudMetadataAddrGo(ipa.IP.String()) {
+						return nil, errors.New("cloud metadata or link-local dns-rebinding blocked")
+					}
+					if safeIP == "" {
+						safeIP = ipa.IP.String()
+					}
+				}
+				addr = net.JoinHostPort(safeIP, tPort)
+			}
+		}
 		d := net.Dialer{Timeout: dur}
 		return d.Dial("tcp", addr)
 	}
@@ -328,13 +369,22 @@ func dialExplicitOrGlobalProxyTcpGo(addr string, proxyOverride string, dur time.
 				return nil, dErr
 			}
 		}
+		_ = rawConn.SetDeadline(time.Time{})
 		return rawConn, nil
 	}
 
 	if sch == "http" || sch == "https" {
 		pConn := rawConn
 		if sch == "https" {
-			tlsP := tls.Client(rawConn, &tls.Config{InsecureSkipVerify: true, ServerName: pu.Hostname()})
+			pxHost := strings.Trim(pu.Hostname(), "[]")
+			tlsCfg := &tls.Config{
+				MinVersion:         tls.VersionTLS12,
+				InsecureSkipVerify: isLoopbackHostOrIPGo(pxHost),
+			}
+			if pxHost != "" && net.ParseIP(pxHost) == nil {
+				tlsCfg.ServerName = pxHost
+			}
+			tlsP := tls.Client(rawConn, tlsCfg)
 			if tErr := tlsP.Handshake(); tErr != nil {
 				_ = rawConn.Close()
 				return nil, tErr
@@ -365,11 +415,20 @@ func dialExplicitOrGlobalProxyTcpGo(addr string, proxyOverride string, dur time.
 				break
 			}
 		}
+		if !bytes.HasSuffix(hdrBuf, []byte("\r\n\r\n")) {
+			_ = pConn.Close()
+			return nil, errors.New("http connect proxy header too large")
+		}
 		hdrStr := string(hdrBuf)
-		if !strings.HasPrefix(hdrStr, "HTTP/1.1 200") && !strings.HasPrefix(hdrStr, "HTTP/1.0 200") {
+		is200 := strings.HasPrefix(hdrStr, "HTTP/1.1 200 ") ||
+			strings.HasPrefix(hdrStr, "HTTP/1.1 200\r\n") ||
+			strings.HasPrefix(hdrStr, "HTTP/1.0 200 ") ||
+			strings.HasPrefix(hdrStr, "HTTP/1.0 200\r\n")
+		if !is200 {
 			_ = pConn.Close()
 			return nil, errors.New("http connect proxy rejected")
 		}
+		_ = pConn.SetDeadline(time.Time{})
 		return pConn, nil
 	}
 
@@ -472,6 +531,7 @@ func httpSocketProbeWithHdrSniGo(
 			return dialRawOrProxyTcpGo(addr, dur)
 		},
 	}
+	defer tr.CloseIdleConnections()
 	cli := &http.Client{
 		Transport: tr,
 		Timeout:   dur,

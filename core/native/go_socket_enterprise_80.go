@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -35,6 +37,7 @@ func httpSocketProbeJsonPostSniGo(
 			return dialRawOrProxyTcpGo(addr, dur)
 		},
 	}
+	defer tr.CloseIdleConnections()
 	cli := &http.Client{
 		Transport: tr,
 		Timeout:   dur,
@@ -62,7 +65,11 @@ func httpSocketProbeJsonPostSniGo(
 	}
 	for hk, hv := range extraHdrs {
 		if hk != "" && hv != "" {
-			req.Header.Set(hk, hv)
+			if strings.EqualFold(hk, "Host") {
+				req.Host = hv
+			} else {
+				req.Header.Set(hk, hv)
+			}
 		}
 	}
 	resp, err := cli.Do(req)
@@ -285,7 +292,7 @@ func verifyCockroachDbSocketGo(host string, disp string, port int, cp int, tms i
 	copy(pkt[8:], body)
 	for _, useTLS := range []bool{false, true} {
 		raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{pkt}, tms, false, useTLS)
-		if err == nil && len(raw) >= 9 && raw[0] == 'R' {
+		if err == nil && len(raw) >= 9 && raw[0] == 'R' && binary.BigEndian.Uint32(raw[1:5]) >= 8 && binary.BigEndian.Uint32(raw[1:5]) <= 1024 {
 			ac := binary.BigEndian.Uint32(raw[5:9])
 			if ac == 0 {
 				res := makeFindingGo(disp, port, "cockroachdb", "CockroachDB (--insecure)", "PGWire AuthCode=0",
@@ -309,10 +316,28 @@ func verifyCockroachDbSocketGo(host string, disp string, port int, cp int, tms i
 	return nil
 }
 
+func isValidJrmpProtocolAckGo(raw []byte) bool {
+	if len(raw) < 7 || raw[0] != 0x4E {
+		return false
+	}
+	hostLen := int(binary.BigEndian.Uint16(raw[1:3]))
+	if hostLen < 1 || hostLen > 255 || len(raw) < 3+hostLen+4 {
+		return false
+	}
+	for i := 0; i < hostLen; i++ {
+		ch := raw[3+i]
+		if ch < 0x21 || ch > 0x7E {
+			return false
+		}
+	}
+	ackPort := binary.BigEndian.Uint32(raw[3+hostLen : 3+hostLen+4])
+	return ackPort >= 1 && ackPort <= 65535
+}
+
 func verifyJmxAdminSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("JRMI\x00\x02\x4b")}, tms, false, false)
-	if err == nil && len(raw) >= 1 && raw[0] == 0x4E {
+	if err == nil && isValidJrmpProtocolAckGo(raw) {
 		return makeFindingGo(disp, port, "jmx-rmi", "Java JMX Remote Admin", "JRMI ProtocolAck 0x4E",
 			fmt.Sprintf("[CONFIRMED] Exposed Java JMX Remote Management Endpoint (%s)", ap),
 			"RPC / Management Surface", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
@@ -341,16 +366,23 @@ func verifyEtcdPeerSocketGo(host string, disp string, port int, cp int, tms int)
 	return verifyEtcdSocketGo(host, disp, port, cp, tms, false)
 }
 
-func verifyQdrantSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
+func verifyQdrantSocketGo(host string, disp string, port int, cp int, tms int, useTLS ...bool) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
-	code, hdr, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/collections", tms)
+	tlsFlag := len(useTLS) > 0 && useTLS[0]
+	sch := "http"
+	if tlsFlag {
+		sch = "https"
+	}
+	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/collections", tms)
 	if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) && strings.Contains(body, `"collections"`) && strings.Contains(body, `"result"`) {
-		return makeFindingGo(disp, port, "qdrant", "Qdrant Vector DB", truncStrGo(body, 140),
+		res := makeFindingGo(disp, port, "qdrant", "Qdrant Vector DB", truncStrGo(body, 140),
 			fmt.Sprintf("[CONFIRMED] Unauthenticated Qdrant AI Vector Database API (%s)", ap),
 			"AI / Vector Database Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-			"CWE-306", "A05:2021 - Security Misconfiguration", "http://"+ap+"/collections", "GET /collections HTTP 200",
+			"CWE-306", "A05:2021 - Security Misconfiguration", sch+"://"+ap+"/collections", "GET /collections HTTP 200",
 			"Qdrant vektor ma'lumotlar bazasi API kalitisiz kolleksiyalar ro'yxatini ochiq qaytarmoqda.",
 			"Qdrant konfiguratsiyasida `service.api_key` va TLS shifrlashni yoqing.", 99)
+		res.UseTLS = tlsFlag
+		return res
 	}
 	return nil
 }
@@ -397,21 +429,28 @@ func verifyTritonOrChromaHttpSocketGo(host string, disp string, port int, cp int
 	return nil
 }
 
-func verifyTritonGrpcOrKongAdminSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
+func verifyTritonGrpcOrKongAdminSocketGo(host string, disp string, port int, cp int, tms int, useTLS ...bool) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
-	code, hdr, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/", tms)
+	tlsFlag := len(useTLS) > 0 && useTLS[0]
+	sch := "http"
+	if tlsFlag {
+		sch = "https"
+	}
+	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/", tms)
 	if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) && strings.Contains(strings.ToLower(body), `"welcome to kong"`) && strings.Contains(body, `"configuration"`) {
-		return makeFindingGo(disp, port, "kong-admin", "Kong API Gateway Admin", truncStrGo(body, 140),
+		res := makeFindingGo(disp, port, "kong-admin", "Kong API Gateway Admin", truncStrGo(body, 140),
 			fmt.Sprintf("[CONFIRMED] Unauthenticated Kong API Gateway Admin Interface (%s)", ap),
 			"Gateway / Infrastructure Exposure", "Critical", 9.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
-			"CWE-306", "A05:2021 - Security Misconfiguration", "http://"+ap+"/", "GET / Kong Admin Configuration HTTP 200",
+			"CWE-306", "A05:2021 - Security Misconfiguration", sch+"://"+ap+"/", "GET / Kong Admin Configuration HTTP 200",
 			"Kong API Gateway ma'muriy boshqaruv porti (`:8001`) tashqi tarmoqqa parolsiz ochiq qoldirilgan.",
 			"`admin_listen = 127.0.0.1:8001` o'rnating va Kong RBAC yoqing.", 99)
+		res.UseTLS = tlsFlag
+		return res
 	}
 	h2Preface := append([]byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00)
-	raw, gErr := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{h2Preface}, tms, false, false)
+	raw, gErr := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{h2Preface}, tms, false, tlsFlag)
 	if gErr == nil && len(raw) >= 9 && raw[3] == 0x04 {
-		return &SocketProbeResult{Host: disp, Port: port, Service: "triton-grpc", Version: "Triton gRPC Inference", Banner: "HTTP/2 gRPC SETTINGS"}
+		return &SocketProbeResult{Host: disp, Port: port, Service: "triton-grpc", Version: "Triton gRPC Inference", Banner: "HTTP/2 gRPC SETTINGS", UseTLS: tlsFlag}
 	}
 	return nil
 }
@@ -430,16 +469,23 @@ func verifyPrometheusServerSocketGo(host string, disp string, port int, cp int, 
 	return nil
 }
 
-func verifyAlertmanagerSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
+func verifyAlertmanagerSocketGo(host string, disp string, port int, cp int, tms int, useTLS ...bool) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
-	code, hdr, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/api/v2/status", tms)
+	tlsFlag := len(useTLS) > 0 && useTLS[0]
+	sch := "http"
+	if tlsFlag {
+		sch = "https"
+	}
+	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/api/v2/status", tms)
 	if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) && strings.Contains(body, `"versionInfo"`) && strings.Contains(body, `"config"`) {
-		return makeFindingGo(disp, port, "alertmanager", "Prometheus Alertmanager", truncStrGo(body, 140),
+		res := makeFindingGo(disp, port, "alertmanager", "Prometheus Alertmanager", truncStrGo(body, 140),
 			fmt.Sprintf("[CONFIRMED] Unauthenticated Prometheus Alertmanager API (%s)", ap),
 			"Monitoring / Telemetry Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-			"CWE-306", "A05:2021 - Security Misconfiguration", "http://"+ap+"/api/v2/status", "GET /api/v2/status HTTP 200",
+			"CWE-306", "A05:2021 - Security Misconfiguration", sch+"://"+ap+"/api/v2/status", "GET /api/v2/status HTTP 200",
 			"Prometheus Alertmanager v2 API autentifikatsiyasiz konfiguratsiya va xabarnoma kanallarini oshkor qilmoqda.",
 			"Alertmanager `--web.config.file` orqali BasicAuth/mTLS o'rnating va `:9093` portini yoping.", 99)
+		res.UseTLS = tlsFlag
+		return res
 	}
 	return nil
 }
@@ -459,7 +505,9 @@ func verifyVmwareWso2ConsoleSocketGo(host string, disp string, port int, cp int,
 func verifyKubeletReadOnlySocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
 	code, hdr, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/pods", tms)
-	if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) && strings.Contains(body, `"items"`) && strings.Contains(body, `"metadata"`) {
+	if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) &&
+		(strings.Contains(body, `"PodList"`) || strings.Contains(body, `"apiVersion"`)) &&
+		strings.Contains(body, `"items"`) && strings.Contains(body, `"metadata"`) {
 		return makeFindingGo(disp, port, "kubelet-readonly", "Kubernetes Kubelet RO", "Kubelet :10255 /pods 200",
 			fmt.Sprintf("[CONFIRMED] Unauthenticated Kubernetes Kubelet Read-Only Port (%s)", ap),
 			"Container / Cluster Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
@@ -470,58 +518,128 @@ func verifyKubeletReadOnlySocketGo(host string, disp string, port int, cp int, t
 	return nil
 }
 
-func verifyOllamaSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
+func verifyOllamaSocketGo(host string, disp string, port int, cp int, tms int, useTLS ...bool) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
-	code, hdr, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/api/tags", tms)
+	tlsFlag := len(useTLS) > 0 && useTLS[0]
+	sch := "http"
+	if tlsFlag {
+		sch = "https"
+	}
+	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/api/tags", tms)
 	if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) && strings.Contains(body, `"models"`) {
-		return makeFindingGo(disp, port, "ollama", "Ollama LLM Runtime", truncStrGo(body, 140),
+		res := makeFindingGo(disp, port, "ollama", "Ollama LLM Runtime", truncStrGo(body, 140),
 			fmt.Sprintf("[CONFIRMED] Unauthenticated Ollama LLM Model Runtime API (%s)", ap),
 			"AI / ML Inference Exposure", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-			"CWE-306", "A05:2021 - Security Misconfiguration", "http://"+ap+"/api/tags", "GET /api/tags HTTP 200",
+			"CWE-306", "A05:2021 - Security Misconfiguration", sch+"://"+ap+"/api/tags", "GET /api/tags HTTP 200",
 			"Ollama LLM xizmati tashqi interfeysda autentifikatsiyasiz modellarni boshqarishga ruxsat bermoqda.",
 			"`OLLAMA_HOST=127.0.0.1:11434` o'rnating va reverse-proxy ustida Bearer autentifikatsiya qo'llang.", 99)
+		res.UseTLS = tlsFlag
+		return res
 	}
 	return nil
 }
 
-func verifyMilvusSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
+func verifyMilvusSocketGo(host string, disp string, port int, cp int, tms int, useTLS ...bool) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
-	code, hdr, body, err := httpSocketProbeJsonPostSniGo("http", host, disp, cp, "/v2/vectordb/collections/list", "{}", nil, tms)
-	if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) && strings.Contains(body, `"code"`) && strings.Contains(body, `"data"`) && !strings.Contains(strings.ToLower(body), "unauth") {
-		return makeFindingGo(disp, port, "milvus", "Milvus Vector DB", truncStrGo(body, 140),
-			fmt.Sprintf("[CONFIRMED] Unauthenticated Milvus AI Vector Database API (%s)", ap),
-			"AI / Vector Database Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-			"CWE-306", "A05:2021 - Security Misconfiguration", "http://"+ap+"/v2/vectordb/collections/list", truncStrGo(body, 120),
-			"Milvus vektor ma'lumotlar bazasi autentifikatsiyasiz (`common.security.authorizationEnabled: false`) RAG kolleksiyalarini qaytarmoqda.",
-			"`milvus.yaml` ichida `authorizationEnabled: true` va TLS shifrlashni yoqing.", 99)
+	tlsFlag := len(useTLS) > 0 && useTLS[0]
+	sch := "http"
+	if tlsFlag {
+		sch = "https"
+	}
+	code, hdr, body, err := httpSocketProbeJsonPostSniGo(sch, host, disp, cp, "/v2/vectordb/collections/list", "{}", nil, tms)
+	if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) {
+		var mObj map[string]any
+		if json.Unmarshal([]byte(body), &mObj) == nil {
+			codeNum, okC := mObj["code"].(float64)
+			_, okArr := mObj["data"].([]any)
+			if okC && int(codeNum) == 0 && okArr {
+				res := makeFindingGo(disp, port, "milvus", "Milvus Vector DB", truncStrGo(body, 140),
+					fmt.Sprintf("[CONFIRMED] Unauthenticated Milvus AI Vector Database API (%s)", ap),
+					"AI / Vector Database Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+					"CWE-306", "A05:2021 - Security Misconfiguration", sch+"://"+ap+"/v2/vectordb/collections/list", truncStrGo(body, 120),
+					"Milvus vektor ma'lumotlar bazasi autentifikatsiyasiz (`common.security.authorizationEnabled: false`) RAG kolleksiyalarini qaytarmoqda.",
+					"`milvus.yaml` ichida `authorizationEnabled: true` va TLS shifrlashni yoqing.", 99)
+				res.UseTLS = tlsFlag
+				return res
+			}
+		}
 	}
 	h2Preface := append([]byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00)
-	if raw, gErr := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{h2Preface}, tms, false, false); gErr == nil && len(raw) >= 9 && raw[3] == 0x04 {
-		return &SocketProbeResult{Host: disp, Port: port, Service: "milvus", Version: "Milvus gRPC", Banner: "Milvus HTTP/2 gRPC SETTINGS"}
+	if raw, gErr := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{h2Preface}, tms, false, tlsFlag); gErr == nil && len(raw) >= 9 && raw[3] == 0x04 {
+		return &SocketProbeResult{Host: disp, Port: port, Service: "milvus", Version: "Milvus gRPC", Banner: "Milvus HTTP/2 gRPC SETTINGS", UseTLS: tlsFlag}
 	}
 	return nil
 }
 
-func verifyGrpcReflectionSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
+func hasValidGrpcReflectionListRespGo(body string) bool {
+	raw := []byte(strings.TrimSpace(body))
+	if dec, err := base64.StdEncoding.DecodeString(strings.TrimSpace(body)); err == nil && len(dec) >= 6 {
+		raw = dec
+	}
+	if len(raw) < 7 || raw[0] != 0x00 {
+		return false
+	}
+	msgLen := int(binary.BigEndian.Uint32(raw[1:5]))
+	if msgLen < 2 || msgLen > 65536 || len(raw) < 5+msgLen {
+		return false
+	}
+	msg := raw[5 : 5+msgLen]
+	// ServerReflectionResponse.list_services_response is field 6 wire-type 2 (0x32), containing printable service name
+	if !bytes.Contains(msg, []byte{0x32}) && !bytes.Contains(msg, []byte("grpc.reflection")) {
+		return false
+	}
+	printableRun := 0
+	for _, b := range msg {
+		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' {
+			printableRun++
+			if printableRun >= 4 {
+				return true
+			}
+		} else {
+			printableRun = 0
+		}
+	}
+	return false
+}
+
+func verifyGrpcReflectionSocketGo(host string, disp string, port int, cp int, tms int, useTLS ...bool) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
+	tlsFlag := len(useTLS) > 0 && useTLS[0]
+	sch := "http"
+	if tlsFlag {
+		sch = "https"
+	}
 	reflHdrs := map[string]string{
 		"X-Grpc-Web":   "1",
 		"Content-Type": "application/grpc-web-text",
 		"Accept":       "application/grpc-web-text",
 	}
-	code, hdr, body, err := httpSocketProbeJsonPostSniGo("http", host, disp, cp, "/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo", "", reflHdrs, minIntGo(tms, 900))
-	if err == nil && code == 200 && strings.Contains(strings.ToLower(hdr.Get("Content-Type")), "application/grpc") && hdr.Get("Grpc-Status") != "12" && hdr.Get("Grpc-Status") != "16" && len(body) >= 5 {
-		return makeFindingGo(disp, port, "grpc", "gRPC ServerReflection", "gRPC Reflection Active",
+	// gRPC-Web-Text base64 frame for ServerReflectionRequest{list_services: "*"} ([0x00, 0x00,0x00,0x00,0x03, 0x3a,0x01,0x2a])
+	code, hdr, body, err := httpSocketProbeJsonPostSniGo(
+		sch, host, disp, cp,
+		"/grpc.reflection.v1alpha.ServerReflection/ServerReflectionInfo",
+		"AAAAAAM6ASo=", reflHdrs, minIntGo(tms, 900),
+	)
+	grpcSt := strings.TrimSpace(hdr.Get("Grpc-Status"))
+	if err == nil && code == 200 && strings.Contains(strings.ToLower(hdr.Get("Content-Type")), "application/grpc") &&
+		(grpcSt == "" || grpcSt == "0") && hasValidGrpcReflectionListRespGo(body) {
+		res := makeFindingGo(disp, port, "grpc", "gRPC ServerReflection", "gRPC Reflection Active",
 			fmt.Sprintf("[CONFIRMED] Unauthenticated gRPC Server Reflection API (%s)", ap),
 			"RPC / Schema Exposure", "Medium", 5.3, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
 			"CWE-200", "A05:2021 - Security Misconfiguration", ap, "gRPC ServerReflectionInfo HTTP 200",
 			"gRPC xizmatida `ServerReflection` autentifikatsiyasiz protobuf servis va metod sxemalarini oshkor qilmoqda.",
 			"Production muhitida `reflection.Register(...)` ni o'chiring va mTLS / JWT interceptor yoqing.", 95)
+		res.UseTLS = tlsFlag
+		return res
 	}
 	h2Preface := append([]byte("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00)
-	raw, hErr := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{h2Preface}, tms, false, false)
+	raw, hErr := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{h2Preface}, tms, false, tlsFlag)
 	if hErr == nil && len(raw) >= 9 && raw[3] == 0x04 && raw[5] == 0x00 && raw[6] == 0x00 && raw[7] == 0x00 && raw[8] == 0x00 {
-		return &SocketProbeResult{Host: disp, Port: port, Service: "grpc", Version: "gRPC HTTP/2 (h2c)", Banner: "HTTP/2 SETTINGS Frame Confirmed"}
+		verLbl := "gRPC HTTP/2 (h2c)"
+		if tlsFlag {
+			verLbl = "gRPC HTTP/2 (TLS)"
+		}
+		return &SocketProbeResult{Host: disp, Port: port, Service: "grpc", Version: verLbl, Banner: "HTTP/2 SETTINGS Frame Confirmed", UseTLS: tlsFlag}
 	}
 	return nil
 }

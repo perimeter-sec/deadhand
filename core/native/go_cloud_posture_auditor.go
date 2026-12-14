@@ -65,6 +65,12 @@ func auditIamJsonGo(asset string, content string) []CloudPostureFinding {
 	}
 	stmts, ok := doc["Statement"].([]any)
 	if !ok {
+		if singleStmt, sOk := doc["Statement"].(map[string]any); sOk {
+			stmts = []any{singleStmt}
+			ok = true
+		}
+	}
+	if !ok {
 		if bindings, bok := doc["bindings"].([]any); bok {
 			for _, rawB := range bindings {
 				bm, mok := rawB.(map[string]any)
@@ -108,25 +114,62 @@ func auditIamJsonGo(asset string, content string) []CloudPostureFinding {
 				Detail:        "IAM Policy grants Effect=Allow with Action=* and Resource=*",
 			})
 		}
-		if stringOrSliceContainsGo(act, "sts:AssumeRole") {
+		hasExactAssumeRole := false
+		switch av := act.(type) {
+		case string:
+			al := strings.ToLower(strings.TrimSpace(av))
+			hasExactAssumeRole = al == "sts:assumerole" || al == "sts:*"
+		case []any:
+			for _, elem := range av {
+				if es, ok := elem.(string); ok {
+					al := strings.ToLower(strings.TrimSpace(es))
+					if al == "sts:assumerole" || al == "sts:*" {
+						hasExactAssumeRole = true
+						break
+					}
+				}
+			}
+		}
+		if hasExactAssumeRole {
 			cond, hasCond := st["Condition"].(map[string]any)
 			condTxt := ""
 			if hasCond {
 				cb, _ := json.Marshal(cond)
 				condTxt = strings.ToLower(string(cb))
 			}
-			if pr, hasPr := st["Principal"].(map[string]any); hasPr {
-				pb, _ := json.Marshal(pr)
-				pLow := strings.ToLower(string(pb))
-				if strings.Contains(pLow, "arn:aws:iam::") && !strings.Contains(condTxt, "sts:externalid") {
-					res = append(res, CloudPostureFinding{
-						Asset:         asset,
-						RuleID:        "CLOUD_IAM_ASSUMEROLE_CONFUSED_DEPUTY",
-						CWE:           "CWE-863",
-						Severity:      "High",
-						ConfidenceQoD: 88,
-						Detail:        "Cross-account sts:AssumeRole trust policy lacks sts:ExternalId condition",
-					})
+			hasConfusedDeputyGuard := strings.Contains(condTxt, "sts:externalid") ||
+				strings.Contains(condTxt, "aws:principalorgid") ||
+				strings.Contains(condTxt, "aws:sourceaccount") ||
+				strings.Contains(condTxt, "aws:sourcearn")
+			if prStr, isStrPr := st["Principal"].(string); isStrPr && strings.TrimSpace(prStr) == "*" && !hasConfusedDeputyGuard {
+				res = append(res, CloudPostureFinding{
+					Asset:         asset,
+					RuleID:        "CLOUD_IAM_ASSUMEROLE_CONFUSED_DEPUTY",
+					CWE:           "CWE-863",
+					Severity:      "Critical",
+					ConfidenceQoD: 96,
+					Detail:        "Wildcard Principal=* sts:AssumeRole trust policy lacks org/ExternalId restriction",
+				})
+			} else if pr, hasPr := st["Principal"].(map[string]any); hasPr {
+				awsPr, hasAwsPr := pr["AWS"]
+				if hasAwsPr {
+					pb, _ := json.Marshal(awsPr)
+					pLow := strings.ToLower(string(pb))
+					isWildcardAws := stringOrSliceHasStarGo(awsPr)
+					if (isWildcardAws || strings.Contains(pLow, "arn:aws:iam::")) && !hasConfusedDeputyGuard {
+						sev := "High"
+						if isWildcardAws {
+							sev = "Critical"
+						}
+						res = append(res, CloudPostureFinding{
+							Asset:         asset,
+							RuleID:        "CLOUD_IAM_ASSUMEROLE_CONFUSED_DEPUTY",
+							CWE:           "CWE-863",
+							Severity:      sev,
+							ConfidenceQoD: 88,
+							Detail:        "Cross-account or wildcard sts:AssumeRole trust policy lacks sts:ExternalId condition",
+						})
+					}
 				}
 			}
 		}
@@ -142,6 +185,10 @@ func AuditCloudPostureGo(items []CloudPostureInput) []CloudPostureFinding {
 		case "iam_json":
 			out = append(out, auditIamJsonGo(it.Asset, it.Content)...)
 		case "bucket_xml":
+			trimLow := strings.TrimSpace(low)
+			if strings.HasPrefix(trimLow, "<!doctype html") || strings.HasPrefix(trimLow, "<html") || !strings.HasPrefix(trimLow, "<") {
+				continue
+			}
 			if strings.Contains(low, "<code") && (strings.Contains(low, "accessdenied") || strings.Contains(low, "resourcenotfound") || strings.Contains(low, "publicaccessnotpermitted") || strings.Contains(low, "authenticationfailed")) {
 				continue
 			}
@@ -166,7 +213,26 @@ func AuditCloudPostureGo(items []CloudPostureInput) []CloudPostureFinding {
 				})
 			}
 			if strings.Contains(low, "<accesscontrolpolicy") && (strings.Contains(low, "groups/global/allusers") || strings.Contains(low, "groups/global/authenticatedusers")) {
-				if strings.Contains(low, "<permission>write</permission>") || strings.Contains(low, "<permission>full_control</permission>") || strings.Contains(low, "<permission>write_acp</permission>") {
+				hasPubWrite := false
+				hasPubRead := false
+				grants := strings.Split(low, "<grant>")
+				if len(grants) <= 1 {
+					grants = []string{low}
+				}
+				for _, gBlk := range grants {
+					if endIdx := strings.Index(gBlk, "</grant>"); endIdx >= 0 {
+						gBlk = gBlk[:endIdx]
+					}
+					if !strings.Contains(gBlk, "groups/global/allusers") && !strings.Contains(gBlk, "groups/global/authenticatedusers") {
+						continue
+					}
+					if strings.Contains(gBlk, "<permission>write</permission>") || strings.Contains(gBlk, "<permission>full_control</permission>") || strings.Contains(gBlk, "<permission>write_acp</permission>") {
+						hasPubWrite = true
+					} else if strings.Contains(gBlk, "<permission>read</permission>") || strings.Contains(gBlk, "<permission>read_acp</permission>") {
+						hasPubRead = true
+					}
+				}
+				if hasPubWrite {
 					out = append(out, CloudPostureFinding{
 						Asset:         it.Asset,
 						RuleID:        "CLOUD_BUCKET_PUBLIC_WRITE_ACL",
@@ -175,7 +241,7 @@ func AuditCloudPostureGo(items []CloudPostureInput) []CloudPostureFinding {
 						ConfidenceQoD: 98,
 						Detail:        "S3 AccessControlPolicy grants AllUsers/AuthenticatedUsers WRITE or FULL_CONTROL permission",
 					})
-				} else if strings.Contains(low, "<permission>read</permission>") || strings.Contains(low, "<permission>read_acp</permission>") {
+				} else if hasPubRead {
 					out = append(out, CloudPostureFinding{
 						Asset:         it.Asset,
 						RuleID:        "CLOUD_BUCKET_PUBLIC_READ_ACL",
@@ -187,7 +253,27 @@ func AuditCloudPostureGo(items []CloudPostureInput) []CloudPostureFinding {
 				}
 			}
 		default:
-			if strings.Contains(low, `acl = "public-read`) || strings.Contains(low, "allusers") || strings.Contains(low, "allauthenticatedusers") {
+			var cleanLines []string
+			for _, rawLn := range strings.Split(low, "\n") {
+				ln := strings.TrimSpace(rawLn)
+				if strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, "//") {
+					continue
+				}
+				if idx := strings.Index(ln, " #"); idx >= 0 {
+					ln = ln[:idx]
+				}
+				if idx := strings.Index(ln, " //"); idx >= 0 {
+					ln = ln[:idx]
+				}
+				if ln != "" {
+					cleanLines = append(cleanLines, ln)
+				}
+			}
+			iacLow := strings.Join(cleanLines, "\n")
+			if strings.Contains(iacLow, `acl = "public-read`) || strings.Contains(iacLow, `acl="public-read`) ||
+				strings.Contains(iacLow, `"allusers"`) || strings.Contains(iacLow, "'allusers'") ||
+				strings.Contains(iacLow, ":allusers") || strings.Contains(iacLow, "/allusers") ||
+				strings.Contains(iacLow, `"allauthenticatedusers"`) || strings.Contains(iacLow, "'allauthenticatedusers'") {
 				out = append(out, CloudPostureFinding{
 					Asset:         it.Asset,
 					RuleID:        "CLOUD_STORAGE_PUBLIC_ACL_IAC",
@@ -197,7 +283,7 @@ func AuditCloudPostureGo(items []CloudPostureInput) []CloudPostureFinding {
 					Detail:        "Cloud storage IaC grants public-read / allUsers access",
 				})
 			}
-			if strings.Contains(low, `http_tokens = "optional"`) || strings.Contains(low, `http_tokens="optional"`) {
+			if strings.Contains(iacLow, `http_tokens = "optional"`) || strings.Contains(iacLow, `http_tokens="optional"`) {
 				out = append(out, CloudPostureFinding{
 					Asset:         it.Asset,
 					RuleID:        "CLOUD_IMDSV1_TOKEN_OPTIONAL",

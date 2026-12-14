@@ -14,14 +14,14 @@ mkdir -p "${DIST_DIR}"
 
 cat << 'EOF' > "${PKG_DIR}/DEBIAN/control"
 Package: spectre
-Version: 24.1.0
+Version: 24.2.0
 Section: security
 Priority: optional
 Architecture: amd64
 Provides: spectre-recon
-Replaces: spectre-recon (<= 24.1.0)
-Conflicts: spectre-recon (<= 24.1.0)
-Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, python3-yaml, python3-cryptography, libssl3t64 | libssl3 | libssl1.1
+Replaces: spectre-recon (<= 24.2.0)
+Conflicts: spectre-recon (<= 24.2.0)
+Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, python3-yaml, python3-cryptography, python3-urllib3, libssl3t64 | libssl3 | libssl1.1
 Recommends: ca-certificates, openssh-client
 Suggests: g++, rustc, golang-go, libssl-dev
 Maintainer: AmaQi701 <67887617+AmaQi701@users.noreply.github.com>
@@ -32,7 +32,9 @@ Description: SPECTRE Sovereign Polyglot C++17/Rust/Go/Python AppSec, EASM & Comp
  Boreas discovery & Asset CMDB, 101 TCP/UDP/OT/ICS socket verifiers, SSHv2/SMB2/SNMPv3 vault, mTLS 1.3 spectre-agent & Zone Relay, VEX SCA, and 6-lang SAST.
 EOF
 
-g++ -O3 -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong -std=c++17 -shared -fPIC -pthread "${ROOT_DIR}"/core/native/*.cpp -o "${ROOT_DIR}/core/native/libspectre_accel.so" -lssl -lcrypto
+g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong -std=c++17 \
+    -shared -fPIC -pthread "${ROOT_DIR}"/core/native/*.cpp \
+    -o "${ROOT_DIR}/core/native/libspectre_accel.so" -lssl -lcrypto
 
 RUSTC_BIN="$(command -v rustc || true)"
 if [ -z "${RUSTC_BIN}" ] && [ -x "${HOME}/.cargo/bin/rustc" ]; then
@@ -50,28 +52,37 @@ GO_BIN="$(command -v go || true)"
 python3 "${ROOT_DIR}/spectre_cli.py" --rebuild-intel >/dev/null
 
 python3 - "${ROOT_DIR}" "${PKG_DIR}/opt/spectre" << 'PYEOF'
-import pathlib, shutil, sys
+import pathlib, shutil, sqlite3, sys
 src, dst = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-ign = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".libspectre*", "*.db-shm", "*.db-wal", "cmd")
+def _no_symlink_ignore(cur_dir: str, names: list[str]) -> set[str]:
+    cur_p = pathlib.Path(cur_dir)
+    for nm in names:
+        if (cur_p / nm).is_symlink():
+            raise RuntimeError(f"Refusing to dereference symlink into .deb: {cur_p / nm}")
+    return set(shutil.ignore_patterns(
+        "__pycache__", "*.pyc", "*.pyo", ".libspectre*", ".spectre_native_build*.lock", ".spectre-*.tmp.*", ".*.tmp.*", "*.db-shm", "*.db-wal", "spectre_intel.db", "cmd"
+    )(cur_dir, names))
 for sub in ("agents", "config", "core", "intel", "plugins", "ui"):
-    shutil.copytree(src / sub, dst / sub, ignore=ign, dirs_exist_ok=True)
+    shutil.copytree(src / sub, dst / sub, ignore=_no_symlink_ignore, dirs_exist_ok=True)
+src_db, dst_db = src / "intel" / "spectre_intel.db", dst / "intel" / "spectre_intel.db"
+if src_db.is_file():
+    s_conn = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True)
+    d_conn = sqlite3.connect(str(dst_db))
+    try:
+        s_conn.backup(d_conn)
+        d_conn.execute("PRAGMA journal_mode=DELETE;")
+        d_conn.commit()
+    finally:
+        d_conn.close()
+        s_conn.close()
 for fn in ("LICENSE", "THIRD_PARTY_LICENSES.md", "apex_gtk_app.py", "spectre_cli.py", "launch_apex.sh"):
-    shutil.copy2(src / fn, dst / fn)
+    fp = src / fn
+    if fp.is_symlink():
+        raise RuntimeError(f"Refusing to package root symlink: {fp}")
+    shutil.copy2(fp, dst / fn)
 PYEOF
 
-find "${PKG_DIR}/opt/spectre" -type d -exec chmod 755 {} +
-find "${PKG_DIR}/opt/spectre" -type f -exec chmod 644 {} +
-mkdir -p "${PKG_DIR}/opt/spectre/workspaces" "${PKG_DIR}/opt/spectre/reports"
-chmod 755 \
-    "${PKG_DIR}/opt/spectre/launch_apex.sh" \
-    "${PKG_DIR}/opt/spectre/apex_gtk_app.py" \
-    "${PKG_DIR}/opt/spectre/spectre_cli.py" \
-    "${PKG_DIR}/opt/spectre/core/native/spectre-intel-indexer" \
-    "${PKG_DIR}/opt/spectre/core/native/spectre-agent" \
-    "${PKG_DIR}/opt/spectre/core/native/libspectre_accel.so" \
-    "${PKG_DIR}/opt/spectre/core/native/libspectre_rust_core.so"
-
-mkdir -p "${PKG_DIR}/usr/bin"
+mkdir -p "${PKG_DIR}/opt/spectre/workspaces" "${PKG_DIR}/opt/spectre/reports" "${PKG_DIR}/usr/bin"
 ln -sf /opt/spectre/launch_apex.sh "${PKG_DIR}/usr/bin/spectre"
 ln -sf /opt/spectre/launch_apex.sh "${PKG_DIR}/usr/bin/spectre-recon"
 ln -sf /opt/spectre/spectre_cli.py "${PKG_DIR}/usr/bin/spectre-cli"
@@ -87,7 +98,7 @@ Version=1.0
 Type=Application
 Name=SPECTRE Recon Studio
 GenericName=Enterprise AppSec, EASM & SAST/SCA Studio
-Comment=SPECTRE v24.1.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 315k+ Threat Intel & 148k+ Notus LSC, 2,355-NVT & 7-Framework Studio
+Comment=SPECTRE v24.2.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 315k+ Threat Intel & 148k+ Notus LSC, 2,355-NVT & 7-Framework Studio
 Exec=/bin/bash /opt/spectre/launch_apex.sh
 Path=/opt/spectre
 Icon=/opt/spectre/ui/apex-icon.svg
@@ -98,7 +109,18 @@ StartupNotify=true
 StartupWMClass=spectre-recon
 EOF
 
-dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_24.1.0_amd64.deb"
-cp -f "${DIST_DIR}/spectre_24.1.0_amd64.deb" "${DIST_DIR}/spectre-recon_24.1.0_amd64.deb"
-(cd "${DIST_DIR}" && sha256sum "spectre_24.1.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
-echo "[+] Built package: ${DIST_DIR}/spectre_24.1.0_amd64.deb"
+find "${PKG_DIR}" -type d -exec chmod 0755 {} +
+find "${PKG_DIR}" -type f -exec chmod 0644 {} +
+chmod 0755 \
+    "${PKG_DIR}/opt/spectre/launch_apex.sh" \
+    "${PKG_DIR}/opt/spectre/apex_gtk_app.py" \
+    "${PKG_DIR}/opt/spectre/spectre_cli.py" \
+    "${PKG_DIR}/opt/spectre/core/native/spectre-intel-indexer" \
+    "${PKG_DIR}/opt/spectre/core/native/spectre-agent" \
+    "${PKG_DIR}/opt/spectre/core/native/libspectre_accel.so" \
+    "${PKG_DIR}/opt/spectre/core/native/libspectre_rust_core.so"
+
+dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_24.2.0_amd64.deb"
+cp -f "${DIST_DIR}/spectre_24.2.0_amd64.deb" "${DIST_DIR}/spectre-recon_24.2.0_amd64.deb"
+(cd "${DIST_DIR}" && sha256sum "spectre_24.2.0_amd64.deb" "spectre-recon_24.2.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
+echo "[+] Built package: ${DIST_DIR}/spectre_24.2.0_amd64.deb"

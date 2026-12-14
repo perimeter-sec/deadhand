@@ -63,7 +63,11 @@ class _CachedNativeHttpResponse:
 
 def _collect_vhost_and_proxy(agent, project_id: int = 0) -> tuple[dict[str, str], str]:
     proxy_map = getattr(agent.session, "proxies", None) or {}
-    proxy_str = str(proxy_map.get("https") or proxy_map.get("http") or "").strip() if isinstance(proxy_map, dict) else ""
+    proxy_str = ""
+    if isinstance(proxy_map, dict) and proxy_map:
+        proxy_str = str(proxy_map.get("https") or proxy_map.get("http") or proxy_map.get("all") or next(iter(proxy_map.values()), "")).strip()
+        if not proxy_str or not proxy_str.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+            proxy_str = "http://127.0.0.1:1"
     from agents.recon_agent import (
         _ACTIVE_VHOST_SCOPE,
         _SCOPED_VHOST_MAPS,
@@ -78,9 +82,10 @@ def _collect_vhost_and_proxy(agent, project_id: int = 0) -> tuple[dict[str, str]
         if isinstance(cur_scope_map, dict):
             vhost_map.update(cur_scope_map)
         if project_id > 0:
-            proj_scope_map = _SCOPED_VHOST_MAPS.get(int(project_id))
-            if isinstance(proj_scope_map, dict):
-                vhost_map.update(proj_scope_map)
+            for sk_p in (str(project_id), int(project_id)):
+                proj_scope_map = _SCOPED_VHOST_MAPS.get(sk_p)
+                if isinstance(proj_scope_map, dict):
+                    vhost_map.update(proj_scope_map)
     with agent._cache_lock:
         for hk, hip in getattr(agent, "_host_to_ip", {}).items():
             if hk and hip:
@@ -99,10 +104,12 @@ def _collect_vhost_and_proxy(agent, project_id: int = 0) -> tuple[dict[str, str]
 
 
 def serialize_scope_lists(scope: ScopeGuard) -> tuple[list[str], list[str]]:
-    def _norm_scope_item(raw_item: str) -> str:
+    def _norm_scope_item(raw_item: str, *, is_out: bool = False) -> str:
         s_it = (raw_item or "").strip()
         if not s_it:
             return ""
+        if is_out and s_it.startswith("/") and not s_it.startswith("//"):
+            return s_it
         if s_it.startswith("*."):
             s_it = s_it[2:]
         info = ScopeGuard.classify_target(s_it)
@@ -110,24 +117,27 @@ def serialize_scope_lists(scope: ScopeGuard) -> tuple[list[str], list[str]]:
             return str(info.get("cidr") or s_it)
         return str(info.get("host") or s_it).lower().strip("[]")
 
-    in_hosts = [x for x in (_norm_scope_item(s) for s in getattr(scope, "in_scope", [])) if x]
-    out_hosts = [x for x in (_norm_scope_item(s) for s in getattr(scope, "out_of_scope", [])) if x]
-    return in_hosts[:120], out_hosts[:120]
+    in_hosts = [x for x in (_norm_scope_item(s, is_out=False) for s in getattr(scope, "in_scope", [])) if x]
+    out_hosts = [x for x in (_norm_scope_item(s, is_out=True) for s in getattr(scope, "out_of_scope", [])) if x]
+    return in_hosts[:2000], out_hosts[:2000]
 
 
-def collect_session_auth_headers(session) -> dict[str, str]:
+def collect_session_auth_headers(session, target_urls: list[str] | None = None) -> dict[str, str]:
+    from core.http_engine import _SENSITIVE_AUTH_HEADERS, serialize_cookie_jar_for_urls
+
     headers: dict[str, str] = {}
     if session is None:
         return headers
+    allow_auth_keys = (_SENSITIVE_AUTH_HEADERS - {"proxy-authorization"}) | {"cookie"}
     try:
         for hk, hv in (getattr(session, "headers", None) or {}).items():
-            if hk.lower() in ("authorization", "cookie", "x-api-key") and hv:
+            if hk.lower() in allow_auth_keys and hv:
                 headers[str(hk)] = str(hv)
         jar = getattr(session, "cookies", None)
         if jar and "Cookie" not in headers and "cookie" not in headers:
-            pairs = [f"{c.name}={c.value}" for c in jar if getattr(c, "name", None)]
-            if pairs:
-                headers["Cookie"] = "; ".join(pairs[:25])
+            ck_hdr = serialize_cookie_jar_for_urls(jar, target_urls, limit=25)
+            if ck_hdr:
+                headers["Cookie"] = ck_hdr
     except Exception:
         pass
     return headers
@@ -149,13 +159,18 @@ def build_session_transport_ctx(
     )
 
     px_map = getattr(session, "proxies", None) or {}
-    proxy_str = str(px_map.get("https") or px_map.get("http") or "").strip() if isinstance(px_map, dict) else ""
+    proxy_str = ""
+    if isinstance(px_map, dict) and px_map:
+        proxy_str = str(px_map.get("https") or px_map.get("http") or px_map.get("all") or next(iter(px_map.values()), "")).strip()
+        if not proxy_str or not proxy_str.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+            proxy_str = "http://127.0.0.1:1"
     vhost_map: dict[str, str] = {}
     with _VHOST_MAP_LOCK:
         vhost_map.update(_VIRTUAL_HOST_IP_MAP)
-        s_map = _SCOPED_VHOST_MAPS.get(_ACTIVE_VHOST_SCOPE.get())
-        if isinstance(s_map, dict):
-            vhost_map.update(s_map)
+        for scope_k in (_ACTIVE_VHOST_SCOPE.get(), str(project_id), int(project_id)):
+            s_map = _SCOPED_VHOST_MAPS.get(scope_k)
+            if isinstance(s_map, dict):
+                vhost_map.update(s_map)
     for d_r in domains_rows or []:
         if isinstance(d_r, dict) and d_r.get("domain") and d_r.get("ip"):
             dip = str(d_r["ip"]).split(",")[0].strip()
@@ -167,7 +182,7 @@ def build_session_transport_ctx(
     in_hosts, out_hosts = serialize_scope_lists(scope) if scope is not None else ([], [])
     auth_hdrs = collect_session_auth_headers(session)
     js_cdir = str(get_project_js_cache_dir(project_id)) if project_id > 0 else ""
-    return proxy_str, vhost_map, in_hosts[:60], out_hosts[:60], auth_hdrs, js_cdir
+    return proxy_str, vhost_map, in_hosts, out_hosts, auth_hdrs, js_cdir
 
 
 def run_native_go_stage45_crawler(
@@ -189,8 +204,8 @@ def run_native_go_stage45_crawler(
     req_payload = {
         "base_url": base_url,
         "apex_domain": apex_dom,
-        "in_scope_hosts": in_hosts[:60],
-        "out_of_scope": out_hosts[:60],
+        "in_scope_hosts": in_hosts,
+        "out_of_scope": out_hosts,
         "vhost_ip_map": vhost_map,
         "proxy_url": proxy_str,
         "custom_headers": collect_session_auth_headers(agent.session),
@@ -349,7 +364,7 @@ def analyze_js_bundle_with_rust(
             if host:
                 agent.db.upsert_domain(project_id, host, source="js_bundle")
             valid_eps.add(ep)
-        elif ep.startswith("/"):
+        elif ep.startswith("/") and not ep.startswith("//"):
             valid_eps.add(ep)
 
     next_actions = sorted({str(a).strip().lower() for a in (rep.get("next_actions") or []) if a})
@@ -428,6 +443,8 @@ def analyze_js_bundle_with_rust(
             )
 
     for gr in grpc_routes[:32]:
+        if gr.startswith("//"):
+            continue
         full_gu = gr if gr.lower().startswith(("http://", "https://")) else urllib.parse.urljoin(base_url, gr)
         p_gu = urllib.parse.urlsplit(full_gu)
         clean_gu = urllib.parse.urlunsplit((p_gu.scheme, p_gu.netloc, p_gu.path or "/", "", ""))
@@ -565,8 +582,15 @@ def run_native_go_stage3_batch(
                 "Reverse-proxy (Nginx/HAProxy) da X-Upstream, Via va X-Backend-Server headerlarini tozalang.",
             )
     if isinstance(rep.get("host_statuses"), dict):
-        for h_st_v in rep["host_statuses"].values():
-            agent._probe_tls.last_status = int(h_st_v or 0)
+        hs_map = rep["host_statuses"]
+        if len(host_specs) == 1:
+            only_d = str(host_specs[0].get("domain") or "").lower()
+            if only_d in hs_map:
+                agent._probe_tls.last_status = int(hs_map[only_d] or 0)
+            elif hs_map:
+                agent._probe_tls.last_status = int(next(iter(hs_map.values())) or 0)
+        elif hs_map:
+            agent._probe_tls.last_status = int(next(reversed(list(hs_map.values()))) or 0)
     svc_by_url: dict[str, dict] = {}
     for svc in rep.get("services") or []:
         if not isinstance(svc, dict) or not svc.get("url"):
@@ -633,9 +657,14 @@ def run_native_go_stage3_batch(
                     body_text=body_txt,
                     headers=dict(svc_meta.get("headers") or {}),
                 )
+                ctx_sig = (
+                    agent._http_cache_context_sig()
+                    if hasattr(agent, "_http_cache_context_sig")
+                    else str(project_id)
+                )
                 with agent._cache_lock:
                     for redir_flag in (True, False):
-                        ck = (s_url_live, redir_flag)
+                        ck = (ctx_sig, s_url_live, redir_flag)
                         agent._http_get_cache[ck] = resp_c
                         agent._http_get_cache.move_to_end(ck)
                     while len(agent._http_get_cache) > 1200:

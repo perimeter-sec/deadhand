@@ -259,6 +259,14 @@ fn classify_os_and_criticality(
     (os_family, os_ver, criticality)
 }
 
+fn normalize_ssh_hostkey_fp(raw: &str) -> String {
+    let t = raw.trim();
+    if t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return t.to_ascii_lowercase();
+    }
+    t.to_string()
+}
+
 fn parse_existing_asset(obj: &[(String, JsonVal)]) -> Option<CmdbAssetRecord> {
     let uid = val_str(obj_get(obj, "asset_uid"));
     if uid.is_empty() {
@@ -269,22 +277,37 @@ fn parse_existing_asset(obj: &[(String, JsonVal)]) -> Option<CmdbAssetRecord> {
     if !primary_ip.is_empty() && !ip_hist.contains(&primary_ip) {
         ip_hist.push(primary_ip.clone());
     }
-    let fqdn = val_str(obj_get(obj, "fqdn")).to_ascii_lowercase();
+    let fqdn = val_str(obj_get(obj, "fqdn"))
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let cert_cn = val_str(obj_get(obj, "cert_cn"))
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let cert_is_wildcard = fqdn.starts_with("*.")
+        || cert_cn.starts_with("*.")
+        || val_str(obj_get(obj, "cert_is_wildcard")).eq_ignore_ascii_case("true");
+    let tls_spki = if cert_is_wildcard {
+        String::new()
+    } else {
+        val_str(obj_get(obj, "tls_spki_sha256")).to_ascii_lowercase()
+    };
     Some(CmdbAssetRecord {
         asset_uid: uid,
         primary_ip,
         ip_history: ip_hist,
         fqdn: fqdn.clone(),
-        hostname: val_str(obj_get(obj, "hostname")).to_ascii_lowercase(),
+        hostname: val_str(obj_get(obj, "hostname"))
+            .trim_end_matches('.')
+            .to_ascii_lowercase(),
         mac_address: normalize_mac(&val_str(obj_get(obj, "mac_address"))),
         oui_vendor: val_str(obj_get(obj, "oui_vendor")),
         os_family: val_str(obj_get(obj, "os_family")),
         os_version: val_str(obj_get(obj, "os_version")),
         agent_id: val_str(obj_get(obj, "agent_id")),
         smb_machine_guid: val_str(obj_get(obj, "smb_machine_guid")).to_ascii_lowercase(),
-        ssh_hostkey_sha256: val_str(obj_get(obj, "ssh_hostkey_sha256")),
-        tls_spki_sha256: val_str(obj_get(obj, "tls_spki_sha256")).to_ascii_lowercase(),
-        cert_is_wildcard: fqdn.starts_with("*."),
+        ssh_hostkey_sha256: normalize_ssh_hostkey_fp(&val_str(obj_get(obj, "ssh_hostkey_sha256"))),
+        tls_spki_sha256: tls_spki,
+        cert_is_wildcard,
         open_ports: val_ports_vec(obj_get(obj, "open_ports")),
         criticality: val_str(obj_get(obj, "criticality")),
         correlation_source: val_str(obj_get(obj, "correlation_source")),
@@ -320,10 +343,23 @@ fn match_tier(existing: &CmdbAssetRecord, cand: &CmdbAssetRecord) -> Option<(&'s
     if !cand.agent_id.is_empty() && existing.agent_id == cand.agent_id {
         return Some(("agent_id", 100));
     }
-    if !cand.smb_machine_guid.is_empty() && existing.smb_machine_guid == cand.smb_machine_guid {
+    let agent_conflict = !existing.agent_id.is_empty()
+        && !cand.agent_id.is_empty()
+        && existing.agent_id != cand.agent_id;
+    if !cand.smb_machine_guid.is_empty()
+        && existing.smb_machine_guid == cand.smb_machine_guid
+        && !agent_conflict
+    {
         return Some(("smb_machine_guid", 98));
     }
-    if !cand.ssh_hostkey_sha256.is_empty() && existing.ssh_hostkey_sha256 == cand.ssh_hostkey_sha256 {
+    let smb_conflict = !existing.smb_machine_guid.is_empty()
+        && !cand.smb_machine_guid.is_empty()
+        && existing.smb_machine_guid != cand.smb_machine_guid;
+    if !cand.ssh_hostkey_sha256.is_empty()
+        && existing.ssh_hostkey_sha256 == cand.ssh_hostkey_sha256
+        && !agent_conflict
+        && !smb_conflict
+    {
         return Some(("ssh_hostkey_sha256", 96));
     }
     if !cand.tls_spki_sha256.is_empty()
@@ -427,14 +463,20 @@ pub fn resolve_asset_identity_json(input_json: &str) -> String {
                 continue;
             };
             let ip = val_str(obj_get(o, "ip"));
-            let mut fqdn = val_str(obj_get(o, "fqdn")).to_ascii_lowercase();
-            let cert_cn = val_str(obj_get(o, "cert_cn")).to_ascii_lowercase();
+            let mut fqdn = val_str(obj_get(o, "fqdn"))
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
+            let cert_cn = val_str(obj_get(o, "cert_cn"))
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
             let cert_is_wildcard = cert_cn.starts_with("*.") || fqdn.starts_with("*.");
             if fqdn.is_empty() && !cert_cn.is_empty() && !cert_cn.starts_with("*.") {
                 fqdn = cert_cn;
             }
             let hostname = {
-                let h = val_str(obj_get(o, "hostname")).to_ascii_lowercase();
+                let h = val_str(obj_get(o, "hostname"))
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase();
                 if !h.is_empty() {
                     h
                 } else if let Some((short_h, _)) = fqdn.split_once('.') {
@@ -445,15 +487,25 @@ pub fn resolve_asset_identity_json(input_json: &str) -> String {
             };
             let agent_id = val_str(obj_get(o, "agent_id"));
             let smb_guid = val_str(obj_get(o, "smb_machine_guid")).to_ascii_lowercase();
-            let ssh_hk = val_str(obj_get(o, "ssh_hostkey_sha256"));
-            let tls_spki = val_str(obj_get(o, "tls_spki_sha256")).to_ascii_lowercase();
+            let ssh_hk = normalize_ssh_hostkey_fp(&val_str(obj_get(o, "ssh_hostkey_sha256")));
+            let tls_spki = if cert_is_wildcard {
+                String::new()
+            } else {
+                val_str(obj_get(o, "tls_spki_sha256")).to_ascii_lowercase()
+            };
             let mac = normalize_mac(&val_str(obj_get(o, "mac_address")));
             let oui_vendor = val_str(obj_get(o, "oui_vendor"));
             let os_hint = val_str(obj_get(o, "os_release"));
             let banners = val_str(obj_get(o, "banners"));
             let ports = val_ports_vec(obj_get(o, "open_ports"));
 
-            if ip.is_empty() && fqdn.is_empty() && agent_id.is_empty() && ssh_hk.is_empty() {
+            if ip.is_empty()
+                && fqdn.is_empty()
+                && agent_id.is_empty()
+                && ssh_hk.is_empty()
+                && smb_guid.is_empty()
+                && mac.is_empty()
+            {
                 continue;
             }
 

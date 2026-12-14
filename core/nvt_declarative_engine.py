@@ -165,6 +165,18 @@ def _has_valid_nvt_fields(r: Any) -> bool:
     )
 
 
+def _check_yaml_node_budget(node: Any, _budget: list[int] | None = None, _depth: int = 0) -> bool:
+    b = [25000] if _budget is None else _budget
+    b[0] -= 1
+    if b[0] < 0 or _depth > 48:
+        return False
+    if isinstance(node, dict):
+        return all(_check_yaml_node_budget(v, b, _depth + 1) for v in node.values())
+    if isinstance(node, list):
+        return all(_check_yaml_node_budget(x, b, _depth + 1) for x in node)
+    return True
+
+
 def parse_custom_yaml_nvt(raw_yaml: str) -> list[dict[str, Any]]:
     """Parses native SPECTRE YAML rules or Nuclei-compatible HTTP YAML templates (including negative matchers)."""
     import yaml
@@ -173,6 +185,8 @@ def parse_custom_yaml_nvt(raw_yaml: str) -> list[dict[str, Any]]:
     try:
         doc = yaml.safe_load(raw_yaml)
     except Exception:
+        return []
+    if not _check_yaml_node_budget(doc):
         return []
     if isinstance(doc, list):
         return [r for r in doc if _has_valid_nvt_fields(r)]
@@ -187,11 +201,13 @@ def parse_custom_yaml_nvt(raw_yaml: str) -> list[dict[str, Any]]:
     if doc.get("id") and info.get("name") and isinstance(reqs, list) and reqs and len(reqs) <= 4:
         sev_map = {"critical": ("Critical", 9.1), "high": ("High", 7.8), "medium": ("Medium", 5.8), "low": ("Low", 3.7)}
         sev_lbl, cvss_v = sev_map.get(str(info.get("severity") or "medium").lower(), ("Medium", 5.8))
-        cwe_id = str(
-            (info.get("classification") or {}).get("cwe-id", ["CWE-200"])[0]
-            if isinstance((info.get("classification") or {}).get("cwe-id"), list)
-            else "CWE-200"
-        )
+        raw_cwes = (info.get("classification") or {}).get("cwe-id") if isinstance(info.get("classification"), dict) else None
+        if isinstance(raw_cwes, list) and raw_cwes:
+            cwe_id = str(raw_cwes[0])
+        elif isinstance(raw_cwes, str) and raw_cwes.strip():
+            cwe_id = raw_cwes.strip()
+        else:
+            cwe_id = "CWE-200"
         rem_txt = str(info.get("remediation") or "Custom YAML NVT qoidasi asosida ushbu endpoint ruxsatini cheklang.")
         built_steps: list[dict[str, Any]] = []
         cookie_reuse = False
@@ -404,7 +420,8 @@ def _is_calibrated_hit(resp: Any, rule: dict[str, Any], cal: tuple[int, int, str
         ct_hdr = str(resp.headers.get("Content-Type") or "").lower()
         if not any(c in ct_hdr for c in ct_any):
             return False
-    raw_hdrs = "\n".join(f"{k}: {v}" for k, v in (resp.headers or {}).items()).lower()
+    raw_hdrs_orig = "\n".join(f"{k}: {v}" for k, v in (resp.headers or {}).items())
+    raw_hdrs = raw_hdrs_orig.lower()
     neg_hdrs = [str(x).lower() for x in (rule.get("negative_header_any") or []) if str(x)]
     if neg_hdrs and any(nh in raw_hdrs for nh in neg_hdrs):
         return False
@@ -413,7 +430,7 @@ def _is_calibrated_hit(resp: Any, rule: dict[str, Any], cal: tuple[int, int, str
     if any(ex in low_b for ex in neg_w):
         return False
     for nrx in (rule.get("negative_regex") or []):
-        if nrx and (re.search(str(nrx), body) or re.search(str(nrx), raw_hdrs)):
+        if nrx and (re.search(str(nrx), body) or re.search(str(nrx), raw_hdrs_orig)):
             return False
     hdr_any = [str(x).lower() for x in (rule.get("header_any") or []) + (rule.get("header_match_any") or []) if str(x)]
     req_all = [str(m).lower() for m in (rule.get("match_all") or []) if str(m)]
@@ -640,7 +657,7 @@ def run_declarative_nvt_catalog(
                     existing_confirmed_urls.add(ex_as)
             for d_row in bnd.get("domains", []):
                 dn = str(d_row.get("domain") or "").strip().lower()
-                dip = str(d_row.get("ip") or "").strip()
+                dip = str(d_row.get("ip") or "").split(",")[0].strip()
                 dw = str(d_row.get("cdn_waf") or "").strip()
                 if dn:
                     if dw:
@@ -710,13 +727,31 @@ def run_declarative_nvt_catalog(
 
     go_batch_rep: dict[str, Any] | None = None
     if type(http_engine).__module__ == "core.http_engine":
-        proxy_u = str(proxies_map.get("https") or proxies_map.get("http") or "").strip() if isinstance(proxies_map, dict) else ""
+        proxy_u = ""
+        if isinstance(proxies_map, dict) and proxies_map:
+            proxy_u = str(proxies_map.get("https") or proxies_map.get("http") or proxies_map.get("all") or next(iter(proxies_map.values()), "")).strip()
+            if not proxy_u or not proxy_u.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+                proxy_u = "http://127.0.0.1:1"
         skip_h = {"user-agent", "accept", "accept-encoding", "connection"}
         extra_hdrs = {
             str(hk): str(hv)
             for hk, hv in (getattr(sess_obj, "headers", None) or {}).items()
             if str(hk).lower() not in skip_h and hv
         }
+        eng_auth = getattr(http_engine, "extra_auth_headers", None)
+        if isinstance(eng_auth, dict):
+            for ak, av in eng_auth.items():
+                if ak and av:
+                    extra_hdrs[str(ak)] = str(av)
+        jar = getattr(sess_obj, "cookies", None)
+        if jar and "Cookie" not in extra_hdrs and "cookie" not in extra_hdrs:
+            try:
+                from core.http_engine import serialize_cookie_jar_for_urls
+                ck_hdr = serialize_cookie_jar_for_urls(jar, [t_u for t_u, _ in targets[:16]], limit=25)
+                if ck_hdr:
+                    extra_hdrs["Cookie"] = ck_hdr
+            except Exception:
+                pass
         go_targets = []
         for t_url, t_kb in targets[:16]:
             kb_str_map = {str(k): str(v) for k, v in t_kb.items() if isinstance(v, str) and v}
@@ -899,22 +934,43 @@ def run_hostkb_nvt_v3_dag_audit(
     from core.native_bridge import fast_go_run_nvt_v3_dag, fast_rust_plan_nvt_v3_dag
 
     active_rules = list(rules) if rules is not None else load_nvt_v3_enterprise_pack()
-    if not active_rules or not str(target_url or "").strip():
+    raw_u = str(target_url or "").strip()
+    if not active_rules or not raw_u:
         return {"ok": False, "findings_written": 0, "requests_saved_by_kb": 0}
+    parsed_u = urllib.parse.urlsplit(raw_u)
+    host_only = (parsed_u.hostname or "").strip().lower()
+    if parsed_u.scheme.lower() not in ("http", "https") or not host_only:
+        return {"ok": False, "findings_written": 0, "requests_saved_by_kb": 0, "error": "invalid_http_target"}
+    eff_in_scope = list(in_scope_hosts) if in_scope_hosts is not None else None
+    eff_out_scope = list(out_of_scope) if out_of_scope is not None else None
+    if db is not None and hasattr(db, "get_project") and int(project_id or 0) > 0:
+        proj_r = db.get_project(int(project_id)) or {}
+        in_s = str(proj_r.get("in_scope") or "").strip()
+        out_s = str(proj_r.get("out_of_scope") or "").strip()
+        if in_s or out_s:
+            from core.scope_guard import ScopeGuard
+            sg = ScopeGuard(in_s, out_s)
+            px_on = bool(str(proxy_url or "").strip())
+            if sg.out_of_scope and sg.is_out_of_scope(raw_u, proxy_active=px_on)[0]:
+                return {"ok": False, "findings_written": 0, "requests_saved_by_kb": 0, "error": "out_of_scope"}
+            if sg.in_scope and not sg.is_in_scope(raw_u, proxy_active=px_on)[0]:
+                return {"ok": False, "findings_written": 0, "requests_saved_by_kb": 0, "error": "not_in_scope"}
+            if eff_in_scope is None:
+                eff_in_scope = list(sg.in_scope)
+            if eff_out_scope is None:
+                eff_out_scope = list(sg.out_of_scope)
     kb_map = dict(initial_host_kb or {})
     plan = fast_rust_plan_nvt_v3_dag(kb_map, active_rules)
     waves = list(plan.get("waves") or [])
-    parsed_u = urllib.parse.urlsplit(str(target_url).strip())
-    host_only = (parsed_u.hostname or "").strip().lower()
     rep = fast_go_run_nvt_v3_dag(
-        target_url,
+        raw_u,
         active_rules,
         host=host_only,
         host_kb=kb_map,
         waves=waves,
         proxy_url=proxy_url,
-        in_scope_hosts=in_scope_hosts,
-        out_of_scope=out_of_scope,
+        in_scope_hosts=eff_in_scope,
+        out_of_scope=eff_out_scope,
     )
     written = 0
     if db is not None and int(project_id or 0) > 0:

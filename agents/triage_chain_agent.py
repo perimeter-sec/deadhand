@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import re
 import urllib.parse
@@ -21,21 +22,73 @@ class SpectreTriageEngine:
     """
 
     def __init__(self, db: DatabaseManager, reports_dir: str | Path | None = None, *, lang: str = "en"):
+        from core.models import resolve_writable_runtime_dir
         self.db = db
         self.lang = normalize_lang_code(lang)
-        default_rep = Path(__file__).resolve().parent.parent / "reports"
+        default_rep = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent) / "reports"
         self.reports_dir = Path(reports_dir) if reports_dir else default_rep
+        if self.reports_dir.is_symlink():
+            raise RuntimeError(f"Refusing symlinked reports directory: {self.reports_dir}")
         self.reports_dir.mkdir(parents=True, exist_ok=True)
+
+    @staticmethod
+    def _atomic_write_report_nofollow(target_pf: Path, text_data: str) -> None:
+        import os
+        import threading
+
+        if target_pf.is_symlink() or (target_pf.parent.exists() and target_pf.parent.is_symlink()):
+            raise RuntimeError(f"Refusing to overwrite symlinked report: {target_pf}")
+        target_pf.parent.mkdir(parents=True, exist_ok=True)
+        tmp_pf = target_pf.with_name(f".{target_pf.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(str(tmp_pf), flags, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(text_data.encode("utf-8"))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_pf, target_pf)
+
+    @staticmethod
+    def _parse_chain_nodes(raw_nodes: object) -> list[str]:
+        if isinstance(raw_nodes, list):
+            return [str(x) for x in raw_nodes if x is not None]
+        try:
+            arr = json.loads(str(raw_nodes or "[]"))
+            return [str(x) for x in arr if x is not None] if isinstance(arr, list) else []
+        except Exception:
+            return []
+
+    @staticmethod
+    def _is_info_severity(sev_val: object) -> bool:
+        return str(sev_val or "").strip().lower() == "info"
+
+    @staticmethod
+    def _is_ip_literal(val: str) -> bool:
+        cand = (val or "").strip().strip("[]")
+        if not cand:
+            return False
+        try:
+            ipaddress.ip_address(cand)
+            return True
+        except ValueError:
+            return False
 
     @staticmethod
     def _extract_asset_host(asset_str: str, known_hosts: set[str], ip_to_host: dict[str, str]) -> str:
         s = (asset_str or "").strip()
         if not s:
             return ""
-        if s.startswith(("http://", "https://")):
-            h = (urllib.parse.urlparse(s).hostname or "").lower()
-            return ip_to_host.get(h, h)
-        first = s.split()[0].split(":")[0].strip("()").lower()
+        if "://" in s and not s.startswith("/"):
+            h = (urllib.parse.urlparse(s).hostname or "").strip().lower()
+            if h:
+                return ip_to_host.get(h, h)
+        tok0 = re.sub(r"/(?:tcp|udp)$", "", s.split()[0], flags=re.I).strip("()")
+        if tok0.startswith("[") and "]" in tok0:
+            first = tok0[1 : tok0.index("]")].lower()
+        elif tok0.count(":") >= 2:
+            first = tok0.lower()
+        else:
+            first = tok0.split(":", 1)[0].lower()
         if first in ip_to_host:
             return ip_to_host[first]
         if first in known_hosts:
@@ -134,7 +187,7 @@ class SpectreTriageEngine:
             svcs_c = b_cur.get("http_services") or []
             fnds_c = [
                 f for f in (b_cur.get("findings") or [])
-                if f.get("triage_status") not in ("False-Positive", "Remediated") and f.get("severity") != "Info"
+                if f.get("triage_status") not in ("False-Positive", "Remediated") and not self._is_info_severity(f.get("severity"))
             ]
             obs_by_key: dict[str, dict] = {}
             ip_to_host: dict[str, str] = {}
@@ -155,14 +208,14 @@ class SpectreTriageEngine:
                 if p_host:
                     known_hosts.add(p_host)
                     h_mapped = ip_to_host.get(p_host, p_host)
-                    is_ip = p_host.replace(".", "").isdigit()
-                    fqdn_v = "" if h_mapped.replace(".", "").isdigit() else h_mapped
+                    is_ip = self._is_ip_literal(p_host)
+                    fqdn_v = "" if self._is_ip_literal(h_mapped) else h_mapped
                     rec = obs_by_key.setdefault(
                         h_mapped,
-                        {"fqdn": fqdn_v, "ip": p_host if is_ip else "", "open_ports": []},
+                        {"fqdn": fqdn_v, "ip": p_host.strip("[]") if is_ip else "", "open_ports": []},
                     )
                     if not rec.get("ip") and is_ip:
-                        rec["ip"] = p_host
+                        rec["ip"] = p_host.strip("[]")
                     if p_num > 0 and p_num not in rec["open_ports"]:
                         rec["open_ports"].append(p_num)
             for s_row in svcs_c:
@@ -171,15 +224,15 @@ class SpectreTriageEngine:
                 if h_s:
                     known_hosts.add(h_s)
                     h_mapped = ip_to_host.get(h_s, h_s)
-                    is_ip = h_s.replace(".", "").isdigit()
+                    is_ip = self._is_ip_literal(h_s)
                     obs_by_key.setdefault(
                         h_mapped,
-                        {"fqdn": "" if is_ip else h_mapped, "ip": h_s if is_ip else "", "open_ports": []},
+                        {"fqdn": "" if self._is_ip_literal(h_mapped) else h_mapped, "ip": h_s if is_ip else "", "open_ports": []},
                     )
-            prim_t = str(proj_c.get("primary_target") or "").strip().lower()
-            if not obs_by_key and prim_t:
+            prim_t = str(proj_c.get("primary_target") or "").strip().lower().strip("[]")
+            if not obs_by_key and prim_t and not prim_t.startswith("/"):
                 known_hosts.add(prim_t)
-                is_ip = prim_t.replace(".", "").isdigit()
+                is_ip = self._is_ip_literal(prim_t)
                 obs_by_key[prim_t] = {"fqdn": "" if is_ip else prim_t, "ip": prim_t if is_ip else "", "open_ports": []}
             if not obs_by_key:
                 return
@@ -205,7 +258,16 @@ class SpectreTriageEngine:
                 str(a.get("asset_uid") or ""): str(a.get("ip") or "") for a in assets_out if a.get("asset_uid")
             }
             for f_row in fnds_c:
-                f_host = self._extract_asset_host(str(f_row.get("asset") or ""), known_hosts, ip_to_host)
+                raw_as = str(f_row.get("asset") or "").strip()
+                ag_nm = str(f_row.get("agent") or "").strip()
+                ch_raw = str(f_row.get("canonical_host") or "").strip().lower().strip("[]")
+                f_host = ""
+                if ch_raw and ch_raw != "project_global":
+                    f_host = ip_to_host.get(ch_raw, ch_raw)
+                if not f_host:
+                    f_host = self._extract_asset_host(raw_as, known_hosts, ip_to_host)
+                if not f_host and ag_nm in ("SPECTRE-SAST", "SPECTRE-IaC", "SPECTRE-CICD", "SPECTRE-SCA") and "://" not in raw_as:
+                    continue
                 aid_t, ip_t = aid_by_host.get(f_host, (default_aid, default_ip))
                 if aid_t:
                     if ip_t and not ip_by_aid.get(aid_t):
@@ -233,7 +295,7 @@ class SpectreTriageEngine:
         endpoints = bundle.get("endpoints", [])
         findings = [
             f for f in bundle.get("findings", [])
-            if f.get("triage_status") not in ("False-Positive", "Remediated") and f.get("severity") != "Info"
+            if f.get("triage_status") not in ("False-Positive", "Remediated") and not self._is_info_severity(f.get("severity"))
         ]
         intel_entries = []
         seen_intel: set[str] = set()
@@ -249,10 +311,13 @@ class SpectreTriageEngine:
         md_path = self.reports_dir / f"{safe_name}.md"
         html_path = self.reports_dir / f"{safe_name}.html"
 
+        from core.compliance_exporter import build_compliance_matrix, redact_export_credentials
+        safe_prim_tgt = redact_export_credentials(proj.get("primary_target", ""))
+
         # Localized Markdown Audit Report (9 Languages: en, ru, fr, de, pt, ar, zh, ko, uz)
         md_lines = [
-            f"# SPECTRE v24.1.0 — {tr('rep_title', eff_lang)}: {proj.get('name', '')}",
-            f"- **{tr('rep_primary_target', eff_lang)}:** `{proj.get('primary_target', '')}`",
+            f"# SPECTRE v24.2.0 — {tr('rep_title', eff_lang)}: {redact_export_credentials(proj.get('name', ''))}",
+            f"- **{tr('rep_primary_target', eff_lang)}:** `{safe_prim_tgt}`",
             f"- **{tr('rep_in_scope', eff_lang)}:** `{proj.get('in_scope', '')}`",
             f"- **{tr('rep_date', eff_lang)}:** `{proj.get('created_at', '')}`",
             "",
@@ -277,14 +342,14 @@ class SpectreTriageEngine:
         if not chains:
             md_lines.append(f"_{tr('rep_no_chains', eff_lang)}_")
         for ch in chains:
-            nodes = json.loads(ch.get("nodes_json") or "[]")
+            nodes = [redact_export_credentials(str(n)) for n in self._parse_chain_nodes(ch.get("nodes_json"))]
             ch_sev_lbl = localize_severity(ch.get("severity"), eff_lang)
             md_lines.extend([
-                f"### {ch['chain_title']} [{ch_sev_lbl} | CVSS: {ch['cvss_score']}]",
+                f"### {redact_export_credentials(ch.get('chain_title', ''))} [{ch_sev_lbl} | CVSS: {ch.get('cvss_score', '')}]",
                 f"- **{tr('rep_chain_steps', eff_lang)}:** `{' -> '.join(nodes)}`",
-                f"- **{tr('lbl_scenario', eff_lang)}:** {ch['attack_scenario']}",
-                f"- **{tr('lbl_impact', eff_lang)}:** {ch['impact']}",
-                f"- **{tr('rep_th_remediation', eff_lang)}:** {ch['remediation']}",
+                f"- **{tr('lbl_scenario', eff_lang)}:** {redact_export_credentials(ch.get('attack_scenario', ''))}",
+                f"- **{tr('lbl_impact', eff_lang)}:** {redact_export_credentials(ch.get('impact', ''))}",
+                f"- **{tr('rep_th_remediation', eff_lang)}:** {redact_export_credentials(ch.get('remediation', ''))}",
                 "",
             ])
 
@@ -294,20 +359,22 @@ class SpectreTriageEngine:
             cat_lbl = localize_finding_category(f.get("category"), eff_lang)
             tst_lbl = localize_triage_status(f.get("triage_status") or "Verified", eff_lang)
             md_lines.extend([
-                f"### 3.{idx}. [{sev_lbl}] {f['title']} (CVSS {f['cvss_score']})",
-                f"- **{tr('th_category', eff_lang)}:** {cat_lbl} | **CWE:** `{f['cwe']}` | **OWASP:** `{f['owasp']}`",
-                f"- **{tr('th_asset', eff_lang)}:** `{f['asset']}`",
-                f"- **{tr('th_status', eff_lang)}:** {tst_lbl} — `{f['confidence']}` ({f['agent']})",
-                f"- **{tr('sec_evidence', eff_lang)}:** `{f['evidence']}`",
-                f"- **{tr('rep_root_cause', eff_lang)}:** {f['root_cause']}",
-                f"- **{tr('rep_th_remediation', eff_lang)}:** {f['remediation']}",
+                f"### 3.{idx}. [{sev_lbl}] {redact_export_credentials(f.get('title', ''))} (CVSS {f.get('cvss_score', '')})",
+                f"- **{tr('th_category', eff_lang)}:** {cat_lbl} | **CWE:** `{f.get('cwe', '')}` | **OWASP:** `{f.get('owasp', '')}`",
+                f"- **{tr('th_asset', eff_lang)}:** `{redact_export_credentials(f.get('asset', ''))}`",
+                f"- **{tr('th_status', eff_lang)}:** {tst_lbl} — `{f.get('confidence', '')}` ({f.get('agent', '')})",
+                f"- **{tr('sec_evidence', eff_lang)}:** `{redact_export_credentials(f.get('evidence', ''))}`",
+                f"- **{tr('rep_root_cause', eff_lang)}:** {redact_export_credentials(f.get('root_cause', ''))}",
+                f"- **{tr('rep_th_remediation', eff_lang)}:** {redact_export_credentials(f.get('remediation', ''))}",
                 "",
             ])
 
         if intel_entries:
             md_lines.extend(["---", f"## {tr('rep_sec_intel', eff_lang)}"])
             for ilg in intel_entries[:25]:
-                md_lines.append(f"- **`[{ilg.get('tool')}]`** (`{ilg.get('command')}`): {ilg.get('summary')}")
+                ilg_cmd = redact_export_credentials(ilg.get("command") or "")
+                ilg_sum = redact_export_credentials(ilg.get("summary") or "")
+                md_lines.append(f"- **`[{ilg.get('tool')}]`** (`{ilg_cmd}`): {ilg_sum}")
             md_lines.append("")
 
         from core.compliance_exporter import build_compliance_matrix
@@ -318,8 +385,9 @@ class SpectreTriageEngine:
         if chokepoints:
             md_lines.extend(["---", f"## {tr('rep_sec_chokepoints', eff_lang)}"])
             for cp_it in chokepoints:
+                cp_lbl = redact_export_credentials(cp_it.get("chokepoint") or "")
                 md_lines.append(
-                    f"- **#{cp_it.get('rank')} `{cp_it.get('chokepoint')}`**: "
+                    f"- **#{cp_it.get('rank')} `{cp_lbl}`**: "
                     f"**{cp_it.get('chains_broken')}** (`-{cp_it.get('risk_weight_reduced')}`)"
                 )
             md_lines.append("")
@@ -344,7 +412,7 @@ class SpectreTriageEngine:
                 md_lines.append("")
 
         md_content = "\n".join(md_lines)
-        md_path.write_text(md_content, encoding="utf-8")
+        self._atomic_write_report_nofollow(md_path, md_content)
 
         # HTML Printable & Interactive CISO Report Portal v8.0 (100% offline, CSP-clean, escaped)
         import html as _html
@@ -352,14 +420,14 @@ class SpectreTriageEngine:
 
         svg_items = []
         for idx_c, ch in enumerate(chains[:6]):
-            nodes_l = (json.loads(ch.get("nodes_json") or "[]") + ["Target Impact"])[:3]
+            nodes_l = (self._parse_chain_nodes(ch.get("nodes_json")) + ["Target Impact"])[:3]
             while len(nodes_l) < 3:
                 nodes_l.append("Impact")
             y0 = 22 + idx_c * 52
             stroke_c = "#ef4444" if ch.get("severity") == "Critical" else "#f97316"
             for col_i, nd_txt in enumerate(nodes_l):
                 x0 = 18 + col_i * 310
-                lbl = _html.escape(str(nd_txt)[:34])
+                lbl = _html.escape(redact_export_credentials(str(nd_txt))[:34])
                 svg_items.append(
                     f"<rect x='{x0}' y='{y0}' width='265' height='36' rx='6' fill='#111c16' stroke='{stroke_c}' stroke-width='1.4'/>"
                     f"<text x='{x0 + 12}' y='{y0 + 22}' fill='#e2e8f0' font-size='11.5' font-family='monospace'>{lbl}</text>"
@@ -381,21 +449,21 @@ class SpectreTriageEngine:
             f"<td><b>{_html.escape(localize_severity(f.get('severity'), eff_lang))}</b> ({_html.escape(str(f['cvss_score']))})"
             + ("<br><span style='background:#7f1d1d;color:#fecaca;padding:1px 5px;border-radius:3px;font-size:11px;font-weight:700;'>CISA KEV</span>" if "[CISA-KEV" in str(f.get("evidence", "")) else "")
             + f"<br><small>{_html.escape(localize_triage_status(f.get('triage_status') or 'Verified', eff_lang))} · {_html.escape(str(f.get('confidence', '')))}</small></td>"
-            f"<td>{_html.escape(str(f['title']))}<br><small>{_html.escape(localize_finding_category(f.get('category'), eff_lang))} | {_html.escape(str(f['cwe']))} | {_html.escape(str(f['owasp']))}</small></td>"
-            f"<td><code>{_html.escape(str(f['asset']))}</code></td>"
-            f"<td><code>{_html.escape(str(f['evidence']))}</code>"
+            f"<td>{_html.escape(redact_export_credentials(f['title']))}<br><small>{_html.escape(localize_finding_category(f.get('category'), eff_lang))} | {_html.escape(str(f['cwe']))} | {_html.escape(str(f['owasp']))}</small></td>"
+            f"<td><code>{_html.escape(redact_export_credentials(f['asset']))}</code></td>"
+            f"<td><code>{_html.escape(redact_export_credentials(f['evidence']))}</code>"
             f"<div style='margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;'>"
             f"<button class='flt-btn' style='padding:3px 8px;font-size:11px;' aria-label='Copy Reproducer' data-cmd='{_html.escape(build_safe_reproducer(f), quote=True)}' onclick='spCopyAttr(this,\"data-cmd\")'>{_html.escape(tr('rep_btn_copy_repro', eff_lang))}</button>"
             f"<button class='flt-btn' style='padding:3px 8px;font-size:11px;' aria-label='Copy Fix Patch' data-fix='{_html.escape(build_fix_patch_snippet(f), quote=True)}' onclick='spCopyAttr(this,\"data-fix\")'>{_html.escape(tr('rep_btn_copy_patch', eff_lang))}</button>"
             f"</div></td>"
-            f"<td>{_html.escape(str(f['remediation']))}</td></tr>"
+            f"<td>{_html.escape(redact_export_credentials(f['remediation']))}</td></tr>"
             for f in findings
         )
         chains_html = "".join(
-            f"<tr><td><b>{_html.escape(localize_severity(ch.get('severity'), eff_lang))}</b> ({_html.escape(str(ch['cvss_score']))})</td>"
-            f"<td><b>{_html.escape(str(ch['chain_title']))}</b><br><small><code>{_html.escape(' -> '.join(json.loads(ch.get('nodes_json') or '[]')))}</code></small></td>"
-            f"<td>{_html.escape(str(ch['attack_scenario']))}</td>"
-            f"<td>{_html.escape(str(ch['remediation']))}</td></tr>"
+            f"<tr><td><b>{_html.escape(localize_severity(ch.get('severity'), eff_lang))}</b> ({_html.escape(str(ch.get('cvss_score', '')))})</td>"
+            f"<td><b>{_html.escape(redact_export_credentials(str(ch.get('chain_title', ''))))}</b><br><small><code>{_html.escape(' -> '.join(redact_export_credentials(str(n)) for n in self._parse_chain_nodes(ch.get('nodes_json'))))}</code></small></td>"
+            f"<td>{_html.escape(redact_export_credentials(str(ch.get('attack_scenario', ''))))}</td>"
+            f"<td>{_html.escape(redact_export_credentials(str(ch.get('remediation', ''))))}</td></tr>"
             for ch in chains
         )
         crit_c = sum(1 for f in findings if f.get("severity") == "Critical")
@@ -435,11 +503,18 @@ class SpectreTriageEngine:
             f"</div>"
         )
         align_css = "right" if eff_dir == "rtl" else "left"
-        copied_js = json.dumps(tr("rep_copied", eff_lang), ensure_ascii=False)
+        copied_js = (
+            json.dumps(tr("rep_copied", eff_lang), ensure_ascii=False)
+            .replace("</", "<\\/")
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        )
         no_chains_tr = f"<tr><td colspan=\"4\">{_html.escape(tr('rep_no_chains', eff_lang))}</td></tr>"
         no_viol_tr = f"<tr><td colspan=\"3\">{_html.escape(tr('rep_no_violations', eff_lang))}</td></tr>"
+        safe_proj_name = redact_export_credentials(str(proj.get("name", "")))
+        safe_in_scope = redact_export_credentials(str(proj.get("in_scope", "")))
         html_content = f"""<!DOCTYPE html>
-<html lang="{eff_lang}" dir="{eff_dir}"><head><meta charset="utf-8"><title>SPECTRE v24.1.0 — {_html.escape(tr('rep_title', eff_lang))} - {_html.escape(str(proj.get('name', '')))}</title>
+<html lang="{eff_lang}" dir="{eff_dir}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;"><title>SPECTRE v24.2.0 — {_html.escape(tr('rep_title', eff_lang))} - {_html.escape(safe_proj_name)}</title>
 <style>
 body {{ font-family: "Inter", system-ui, sans-serif; background: #090c0a; color: #e2e8f0; padding: 32px; direction: {eff_dir}; }}
 h1, h2 {{ color: #4ade80; border-bottom: 1px solid #1b2a21; padding-bottom: 8px; }}
@@ -453,8 +528,8 @@ code {{ color: #86efac; background: #080b09; padding: 2px 6px; border-radius: 4p
 .flt-inp {{ background: #090c0a; color: #f1f5f9; border: 1px solid #24362b; border-radius: 6px; padding: 6px 12px; min-width: 280px; font-size: 12.5px; }}
 @media print {{ body {{ background: #ffffff; color: #111827; padding: 12px; }} table, th, td {{ border-color: #d1d5db; background: #ffffff; color: #111827; }} code {{ background: #f3f4f6; color: #065f46; }} .flt-bar {{ display: none; }} }}
 </style></head><body>
-<h1>SPECTRE v24.1.0 — {_html.escape(tr('rep_title', eff_lang))}: {_html.escape(str(proj.get('name', '')))}</h1>
-<p><b>{_html.escape(tr('rep_primary_target', eff_lang))}:</b> <code>{_html.escape(str(proj.get('primary_target', '')))}</code> | <b>{_html.escape(tr('rep_in_scope', eff_lang))}:</b> <code>{_html.escape(str(proj.get('in_scope', '')))}</code></p>
+<h1>SPECTRE v24.2.0 — {_html.escape(tr('rep_title', eff_lang))}: {_html.escape(safe_proj_name)}</h1>
+<p><b>{_html.escape(tr('rep_primary_target', eff_lang))}:</b> <code>{_html.escape(safe_prim_tgt)}</code> | <b>{_html.escape(tr('rep_in_scope', eff_lang))}:</b> <code>{_html.escape(safe_in_scope)}</code></p>
 {kpi_bar}
 <h2>{_html.escape(tr('rep_sec_chains', eff_lang))} ({len(chains)})</h2>
 {attack_svg_html}
@@ -504,7 +579,7 @@ function spCopyAttr(btn, attrName) {{
 }}
 </script>
 </body></html>"""
-        html_path.write_text(html_content, encoding="utf-8")
+        self._atomic_write_report_nofollow(html_path, html_content)
 
         return {
             "markdown_path": str(md_path),

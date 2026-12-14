@@ -349,14 +349,33 @@ func (e *webPostureBatchEngine) runEnterprisePanelChecksGo(
 	}
 	var phpCal *postureCalProfileGo
 	for _, sp := range specs {
-		stEp, _, bEp := e.fetchGo(false, "GET", baseURL+sp.path, nil, nil, 24576)
+		stEp, hdrEp, bEp := e.fetchGo(false, "GET", baseURL+sp.path, nil, nil, 24576)
+		if stEp != 200 {
+			continue
+		}
 		sEp := string(bEp)
+		ctEp := ""
+		if hdrEp != nil {
+			ctEp = hdrEp.Get("Content-Type")
+		}
 		normB := strings.ReplaceAll(strings.ToLower(sEp), " ", "")
 		epNoSp := strings.ReplaceAll(strings.ToLower(sp.path), " ", "")
 		epBase := strings.SplitN(epNoSp, "?", 2)[0]
 		strippedB := strings.ReplaceAll(strings.ReplaceAll(normB, epNoSp, ""), epBase, "")
 		if isPostureSoft200Go(stEp, sEp, cal) || !strings.Contains(strippedB, sp.sig) {
 			continue
+		}
+		if (strings.HasSuffix(sp.path, ".log") || sp.path == "/api/json" || strings.Contains(sp.path, "/metrics/")) &&
+			isHtmlLikeVcsBodyGo(ctEp, sEp) {
+			continue
+		}
+		if sp.path == "/api/json" {
+			hasJenkinsHdr := hdrEp != nil && hdrEp.Get("X-Jenkins") != ""
+			hasJenkinsJson := json.Valid(bEp) && (strings.Contains(normB, `"_class":"hudson.`) ||
+				strings.Contains(normB, `"nodedescription":`) || strings.Contains(normB, `"assignedlabels":`))
+			if !hasJenkinsHdr && !hasJenkinsJson {
+				continue
+			}
 		}
 		if strings.HasPrefix(sp.path, "/zabbix") {
 			if strings.Contains(normB, "sign-in") || strings.Contains(normB, `name="password"`) {

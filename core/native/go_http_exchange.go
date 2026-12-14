@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -290,16 +291,22 @@ func RunHttpExchangeGo(req *HttpExchangeReqGo) *HttpExchangeRespGo {
 			return &HttpExchangeRespGo{ABI: 1000, OK: false, Error: rErr.Error(), ErrorKind: "invalid_url"}
 		}
 		hReq.Header.Set("User-Agent", defaultReconChromeUA)
-		stripAuth := hop > 0 && originKeyForExchangeGo(curPU) != initOrigin
+		stripAuth := hop > 0 && (originKeyForExchangeGo(curPU) != initOrigin ||
+			(strings.EqualFold(pu.Scheme, "https") && strings.EqualFold(curPU.Scheme, "http")))
 		for hk, hv := range req.Headers {
 			if hk == "" {
+				continue
+			}
+			if strings.EqualFold(hk, "proxy-authorization") {
 				continue
 			}
 			if stripAuth && isSensitiveAuthHeaderReconGo(hk) {
 				continue
 			}
 			if strings.EqualFold(hk, "host") {
-				hReq.Host = hv
+				if !stripAuth {
+					hReq.Host = hv
+				}
 			} else {
 				hReq.Header.Set(hk, hv)
 			}
@@ -334,7 +341,10 @@ func RunHttpExchangeGo(req *HttpExchangeReqGo) *HttpExchangeRespGo {
 				return &HttpExchangeRespGo{ABI: 1000, OK: false, Error: "HTTPS downgrade blocked", ErrorKind: "invalid_url"}
 			}
 			allowRedirLoopback := len(req.InScopeHosts) > 0 && allowLoopback
-			if hasBlockedPathPrefixExchangeGo(nxtU, req.OutOfScopePaths) ||
+			redirHost := normalizeHostTokenGo(strings.Trim(nxtU.Hostname(), "[]"))
+			crossHostUnscopedPrivate := len(req.InScopeHosts) == 0 && redirHost != initHost &&
+				(isPrivateRFC1918OrULAGo(redirHost) || isInternalCorpOrLabHostGo(redirHost) || isSafeSingleLabelExplicitHostGo(redirHost))
+			if crossHostUnscopedPrivate || hasBlockedPathPrefixExchangeGo(nxtU, req.OutOfScopePaths) ||
 				isUnsafeTargetReconGo(nxtStr, req.InScopeHosts, req.OutOfScope, allowRedirLoopback, hasProxy) {
 				// Match RateLimitedHttpEngine & ReconSuperAgent parity: stop at redirect response without following unsafe target.
 				hdrOut := flattenHttpHeadersExchangeGo(resp.Header)
@@ -403,18 +413,69 @@ func RunHttpExchangeGo(req *HttpExchangeReqGo) *HttpExchangeRespGo {
 	}
 }
 
+func stripPathMatrixSegmentsGo(rawPath string) string {
+	if !strings.Contains(rawPath, ";") {
+		return rawPath
+	}
+	segs := strings.Split(rawPath, "/")
+	for i, seg := range segs {
+		if idx := strings.IndexByte(seg, ';'); idx >= 0 {
+			segs[i] = seg[:idx]
+		}
+	}
+	out := strings.Join(segs, "/")
+	if out == "" {
+		return "/"
+	}
+	return out
+}
+
 func hasBlockedPathPrefixExchangeGo(u *url.URL, blockedPaths []string) bool {
 	if u == nil || len(blockedPaths) == 0 {
 		return false
 	}
-	pLow := strings.ToLower(u.Path)
+	rawSrc := u.RawPath
+	if rawSrc == "" {
+		rawSrc = u.Path
+	}
+	pLow := strings.ToLower(strings.ReplaceAll(u.Path, "\\", "/"))
 	if pLow == "" {
 		pLow = "/"
 	}
+	pClean := path.Clean(pLow)
+	pDec := strings.ToLower(strings.ReplaceAll(rawSrc, "\\", "/"))
+	for pass := 0; pass < 2; pass++ {
+		if unesc, err := url.PathUnescape(pDec); err == nil && unesc != "" {
+			next := strings.ToLower(strings.ReplaceAll(unesc, "\\", "/"))
+			if next == pDec {
+				break
+			}
+			pDec = next
+		} else {
+			break
+		}
+	}
+	if !strings.HasPrefix(pDec, "/") {
+		pDec = "/" + pDec
+	}
+	pDecClean := path.Clean(stripPathMatrixSegmentsGo(pDec))
+	pNoMatrix := path.Clean(stripPathMatrixSegmentsGo(pLow))
+	matchSeg := func(cand, pref string) bool {
+		if pref == "/" {
+			return true
+		}
+		return cand == pref || strings.HasPrefix(cand, pref+"/")
+	}
 	for _, bp := range blockedPaths {
 		bClean := strings.ToLower(strings.TrimSpace(bp))
-		if bClean != "" && strings.HasPrefix(bClean, "/") && strings.HasPrefix(pLow, bClean) {
-			return true
+		if bClean != "" && strings.HasPrefix(bClean, "/") {
+			bNorm := path.Clean(bClean)
+			if strings.HasPrefix(pLow, bClean) ||
+				matchSeg(pClean, bNorm) ||
+				matchSeg(pDecClean, bNorm) ||
+				matchSeg(pNoMatrix, bNorm) {
+				return true
+			}
 		}
 	}
 	return false

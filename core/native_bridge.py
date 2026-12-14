@@ -15,6 +15,7 @@ import ctypes
 import fcntl
 import hashlib
 import hmac
+import itertools
 import json
 import math
 import os
@@ -73,11 +74,30 @@ EXPECTED_NATIVE_ABI = 1000
 
 @contextlib.contextmanager
 def _cross_process_build_lock():
+    import tempfile
     uid = os.getuid() if hasattr(os, "getuid") else 0
-    lock_path = Path(f"/tmp/spectre_native_build_{uid}.lock")
+    xdg_rt = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    lock_dir: Path | None = None
+    if xdg_rt and os.path.isdir(xdg_rt) and not os.path.islink(xdg_rt) and os.access(xdg_rt, os.W_OK):
+        lock_dir = Path(xdg_rt)
+    else:
+        cand_rt = Path(tempfile.gettempdir()) / f"spectre_runtime_{uid}"
+        try:
+            cand_rt.mkdir(mode=0o700, parents=True, exist_ok=True)
+            lst = cand_rt.lstat()
+            if not cand_rt.is_symlink() and lst.st_uid == uid:
+                os.chmod(cand_rt, 0o700)
+                lock_dir = cand_rt
+        except OSError:
+            lock_dir = None
+    if lock_dir is None:
+        yield
+        return
+    lock_path = lock_dir / f".spectre_native_build_{uid}.lock"
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     fd = -1
     try:
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(str(lock_path), flags, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     except Exception:
@@ -92,6 +112,54 @@ def _cross_process_build_lock():
                 os.close(fd)
             except Exception:
                 pass
+
+
+_I32_MIN = -2147483648
+_I32_MAX = 2147483647
+_I64_MIN = -(1 << 63)
+_I64_MAX = (1 << 63) - 1
+
+
+def _clamp_i32(val: Any, default: int = 0) -> int:
+    if isinstance(val, bool):
+        return int(val)
+    if isinstance(val, int):
+        return _I32_MIN if val < _I32_MIN else (_I32_MAX if val > _I32_MAX else val)
+    if isinstance(val, float):
+        if math.isnan(val):
+            return default
+        if val == float("inf"):
+            return _I32_MAX
+        if val == float("-inf"):
+            return _I32_MIN
+        iv = int(val)
+        return _I32_MIN if iv < _I32_MIN else (_I32_MAX if iv > _I32_MAX else iv)
+    try:
+        iv = int(val)
+        return _I32_MIN if iv < _I32_MIN else (_I32_MAX if iv > _I32_MAX else iv)
+    except Exception:
+        return default
+
+
+def _clamp_i64(val: Any, default: int = 0) -> int:
+    if isinstance(val, bool):
+        return int(val)
+    if isinstance(val, int):
+        return _I64_MIN if val < _I64_MIN else (_I64_MAX if val > _I64_MAX else val)
+    if isinstance(val, float):
+        if math.isnan(val):
+            return default
+        if val == float("inf"):
+            return _I64_MAX
+        if val == float("-inf"):
+            return _I64_MIN
+        iv = int(val)
+        return _I64_MIN if iv < _I64_MIN else (_I64_MAX if iv > _I64_MAX else iv)
+    try:
+        iv = int(val)
+        return _I64_MIN if iv < _I64_MIN else (_I64_MAX if iv > _I64_MAX else iv)
+    except Exception:
+        return default
 
 
 def _as_bytes(val: str | bytes | bytearray | memoryview) -> bytes:
@@ -267,7 +335,7 @@ def get_native_lib() -> ctypes.CDLL | None:
                     try:
                         _run_isolated_subproc(
                             [
-                                "g++", "-O3", "-Wall", "-Wextra",
+                                "g++", "-O3", "-Werror", "-Wall", "-Wextra",
                                 "-D_FORTIFY_SOURCE=2", "-fstack-protector-strong",
                                 "-std=c++17", "-shared", "-fPIC", "-pthread",
                                 *[str(p) for p in cpp_files],
@@ -277,6 +345,9 @@ def get_native_lib() -> ctypes.CDLL | None:
                             check=True,
                         )
                         os.replace(tmp_so, SO_PATH)
+                    except Exception:
+                        if not SO_PATH.exists():
+                            raise
                     finally:
                         tmp_so.unlink(missing_ok=True)
             if SO_PATH.exists():
@@ -333,11 +404,12 @@ def get_native_lib() -> ctypes.CDLL | None:
                 if hasattr(lib, "spectre_secret_prefilter_mask"):
                     lib.spectre_secret_prefilter_mask.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
                     lib.spectre_secret_prefilter_mask.restype = ctypes.c_uint32
-                if hasattr(lib, "spectre_cpp_abi_version"):
-                    lib.spectre_cpp_abi_version.argtypes = []
-                    lib.spectre_cpp_abi_version.restype = ctypes.c_uint32
-                    if int(lib.spectre_cpp_abi_version()) != EXPECTED_NATIVE_ABI:
-                        return None
+                if not hasattr(lib, "spectre_cpp_abi_version"):
+                    return None
+                lib.spectre_cpp_abi_version.argtypes = []
+                lib.spectre_cpp_abi_version.restype = ctypes.c_uint32
+                if int(lib.spectre_cpp_abi_version()) != EXPECTED_NATIVE_ABI:
+                    return None
                 if hasattr(lib, "spectre_dual_baseline_threshold"):
                     lib.spectre_dual_baseline_threshold.argtypes = [ctypes.c_int, ctypes.c_int]
                     lib.spectre_dual_baseline_threshold.restype = ctypes.c_int
@@ -421,6 +493,9 @@ def get_rust_lib() -> ctypes.CDLL | None:
                             check=True,
                         )
                         os.replace(tmp_rs, RUST_SO_PATH)
+                    except Exception:
+                        if not RUST_SO_PATH.exists():
+                            raise
                     finally:
                         tmp_rs.unlink(missing_ok=True)
             if RUST_SO_PATH.exists():
@@ -676,21 +751,25 @@ def fast_jwt_hmac_audit(
     raw_sig_b = _as_bytes(raw_sig)
     if not bits or not sig_in_b or not raw_sig_b or not candidates:
         return None
+    has_empty_cand = any(c == "" for c in candidates if isinstance(c, str))
     lib = get_native_lib()
     if lib is not None:
-        enc_cands = [c.encode("utf-8", errors="ignore") for c in candidates if c]
+        enc_cands = [cb for c in candidates if isinstance(c, str) and c and (cb := c.encode("utf-8", errors="ignore"))]
         if enc_cands:
             out_cap = max(256, max(len(c) for c in enc_cands) + 16)
             out_buf = ctypes.create_string_buffer(out_cap)
-            if hasattr(lib, "spectre_jwt_verify_wordlist_bin") and all(b"\x00" not in c for c in enc_cands):
-                joined_bin = b"\x00".join(enc_cands) + b"\x00"
-                found = int(lib.spectre_jwt_verify_wordlist_bin(
-                    sig_in_b, len(sig_in_b), raw_sig_b, len(raw_sig_b), bits, joined_bin, len(joined_bin), out_buf, out_cap
-                ))
-                if found == 1:
-                    return out_buf.value.decode("utf-8", errors="ignore")
-                if found == 0:
-                    return None
+            try:
+                if hasattr(lib, "spectre_jwt_verify_wordlist_bin") and all(b"\x00" not in c for c in enc_cands):
+                    joined_bin = b"\x00".join(enc_cands) + b"\x00"
+                    found = int(lib.spectre_jwt_verify_wordlist_bin(
+                        sig_in_b, len(sig_in_b), raw_sig_b, len(raw_sig_b), bits, joined_bin, len(joined_bin), out_buf, out_cap
+                    ))
+                    if found == 1:
+                        return out_buf.value.decode("utf-8", errors="ignore")
+                    if found == 0 and not has_empty_cand:
+                        return None
+            finally:
+                ctypes.memset(out_buf, 0, out_cap)
     digest_fn = {256: hashlib.sha256, 384: hashlib.sha384, 512: hashlib.sha512}[bits]
     for cand in candidates:
         if hmac.compare_digest(hmac.new(cand.encode("utf-8", errors="ignore"), sig_in_b, digest_fn).digest(), raw_sig_b):
@@ -715,7 +794,7 @@ def fast_epoll_tcp_probe(ip_addr: str, ports: list[int], timeout_ms: int = 900) 
         c_ports = arr_t(*chunk)
         out_cap = max(4096, len(chunk) * 300)
         out_buf = ctypes.create_string_buffer(out_cap)
-        lib.spectre_epoll_tcp_probe(ip_b, c_ports, len(chunk), int(timeout_ms), out_buf, out_cap)
+        lib.spectre_epoll_tcp_probe(ip_b, c_ports, len(chunk), _clamp_i32(timeout_ms, 900), out_buf, out_cap)
         for ln in out_buf.value.decode("ascii", errors="ignore").splitlines():
             if ":" in ln:
                 p_s, hx_s = ln.split(":", 1)
@@ -734,42 +813,46 @@ def fast_epoll_multi_host_probe(
     max_concurrency: int = 256,
 ) -> dict[str, dict[int, bytes]]:
     clean_ips = [str(ip).strip() for ip in (ip_list or []) if str(ip).strip()]
-    valid_ports = [
+    valid_ports = list(dict.fromkeys(
         int(p) for p in (ports or [])
         if isinstance(p, (int, str)) and str(p).lstrip("-").isdigit() and 1 <= int(p) <= 65535
-    ]
+    ))
     if not clean_ips or not valid_ports:
         return {}
+    t_ms = _clamp_i32(timeout_ms, 750)
+    max_c = _clamp_i32(max_concurrency, 256)
     lib = get_native_lib()
     if lib is None or not hasattr(lib, "spectre_epoll_multi_host_probe"):
         out_fallback: dict[str, dict[int, bytes]] = {}
         for ip_s in clean_ips:
-            res = fast_epoll_tcp_probe(ip_s, valid_ports, timeout_ms=timeout_ms)
+            res = fast_epoll_tcp_probe(ip_s, valid_ports, timeout_ms=t_ms)
             if res:
                 out_fallback[ip_s] = res
         return out_fallback
     discovered: dict[str, dict[int, bytes]] = {}
-    arr_t = ctypes.c_int * len(valid_ports)
-    c_ports = arr_t(*valid_ports)
-    for idx in range(0, len(clean_ips), 64):
-        ip_chunk = clean_ips[idx : idx + 64]
-        ips_b = ("\n".join(ip_chunk) + "\n").encode("ascii", errors="ignore")
-        out_cap = max(32768, len(ip_chunk) * len(valid_ports) * 320)
-        out_buf = ctypes.create_string_buffer(out_cap)
-        lib.spectre_epoll_multi_host_probe(
-            ips_b, c_ports, len(valid_ports), int(timeout_ms), int(max_concurrency), out_buf, out_cap,
-        )
-        raw_out = out_buf.value.decode("ascii", errors="ignore")
-        for ln in raw_out.splitlines():
-            parts = ln.rsplit(":", 2)
-            if len(parts) == 3:
-                ip_s, p_s, hx_s = parts
-                if p_s.isdigit() and 1 <= int(p_s) <= 65535 and ip_s in ip_chunk:
-                    try:
-                        banner_b = bytes.fromhex(hx_s.strip()) if hx_s.strip() else b""
-                    except Exception:
-                        banner_b = b""
-                    discovered.setdefault(ip_s, {})[int(p_s)] = banner_b
+    for p_idx in range(0, len(valid_ports), 512):
+        p_chunk = valid_ports[p_idx : p_idx + 512]
+        arr_t = ctypes.c_int * len(p_chunk)
+        c_ports = arr_t(*p_chunk)
+        for idx in range(0, len(clean_ips), 64):
+            ip_chunk = clean_ips[idx : idx + 64]
+            ips_b = ("\n".join(ip_chunk) + "\n").encode("ascii", errors="ignore")
+            out_cap = max(32768, len(ip_chunk) * len(p_chunk) * 320)
+            out_buf = ctypes.create_string_buffer(out_cap)
+            lib.spectre_epoll_multi_host_probe(
+                ips_b, c_ports, len(p_chunk), t_ms, max_c, out_buf, out_cap,
+            )
+            raw_out = out_buf.value.decode("ascii", errors="ignore")
+            for ln in raw_out.splitlines():
+                parts = ln.rsplit(":", 2)
+                if len(parts) == 3:
+                    ip_s, p_s, hx_s = parts
+                    if p_s.isdigit() and 1 <= int(p_s) <= 65535 and ip_s in ip_chunk:
+                        try:
+                            banner_b = bytes.fromhex(hx_s.strip()) if hx_s.strip() else b""
+                        except Exception:
+                            banner_b = b""
+                        discovered.setdefault(ip_s, {})[int(p_s)] = banner_b
     return discovered
 
 
@@ -781,31 +864,33 @@ def fast_udp_service_probe(
     if not ip_addr:
         return {}
     udp_ports = ports or [53, 123, 137, 161, 500, 1900, 5353, 11211]
-    valid_ports = [
+    valid_ports = list(dict.fromkeys(
         int(p) for p in udp_ports
         if isinstance(p, (int, str)) and str(p).lstrip("-").isdigit() and 1 <= int(p) <= 65535
-    ]
+    ))
     if not valid_ports:
         return {}
     lib = get_native_lib()
     if lib is None or not hasattr(lib, "spectre_udp_service_probe"):
         return {}
-    arr_t = ctypes.c_int * len(valid_ports)
-    c_ports = arr_t(*valid_ports)
-    out_cap = max(4096, len(valid_ports) * 300)
-    out_buf = ctypes.create_string_buffer(out_cap)
-    lib.spectre_udp_service_probe(
-        ip_addr.encode("ascii", errors="ignore"), c_ports, len(valid_ports), int(timeout_ms), out_buf, out_cap,
-    )
+    t_ms = _clamp_i32(timeout_ms, 450)
+    ip_b = ip_addr.encode("ascii", errors="ignore")
     discovered: dict[int, bytes] = {}
-    for ln in out_buf.value.decode("ascii", errors="ignore").splitlines():
-        if ":" in ln:
-            p_s, hx_s = ln.split(":", 1)
-            if p_s.isdigit():
-                try:
-                    discovered[int(p_s)] = bytes.fromhex(hx_s.strip()) if hx_s.strip() else b""
-                except Exception:
-                    discovered[int(p_s)] = b""
+    for idx in range(0, len(valid_ports), 64):
+        p_chunk = valid_ports[idx : idx + 64]
+        arr_t = ctypes.c_int * len(p_chunk)
+        c_ports = arr_t(*p_chunk)
+        out_cap = max(4096, len(p_chunk) * 300)
+        out_buf = ctypes.create_string_buffer(out_cap)
+        lib.spectre_udp_service_probe(ip_b, c_ports, len(p_chunk), t_ms, out_buf, out_cap)
+        for ln in out_buf.value.decode("ascii", errors="ignore").splitlines():
+            if ":" in ln:
+                p_s, hx_s = ln.split(":", 1)
+                if p_s.isdigit():
+                    try:
+                        discovered[int(p_s)] = bytes.fromhex(hx_s.strip()) if hx_s.strip() else b""
+                    except Exception:
+                        discovered[int(p_s)] = b""
     return discovered
 
 
@@ -840,6 +925,116 @@ def fast_hamming64(a: int, b: int) -> int:
     return (ua ^ ub).bit_count()
 
 
+def _pure_python_structural_hash(data: bytes) -> int:
+    n = len(data)
+    pos = 0
+    while pos < n and data[pos] <= 0x20:
+        pos += 1
+    if pos >= n:
+        return 0
+    h = 14695981039346656037
+    first = data[pos]
+    if first in (0x7B, 0x5B):  # '{' or '['
+        in_str = False
+        esc = False
+        key_buf: list[int] = []
+        for i in range(pos, n):
+            c = data[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif c == 0x5C:
+                    esc = True
+                elif c == 0x22:
+                    in_str = False
+                    k = i + 1
+                    while k < n and data[k] <= 0x20:
+                        k += 1
+                    if k < n and data[k] == 0x3A:
+                        h = ((h ^ 0x22) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+                        for kb in key_buf:
+                            h = ((h ^ kb) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+                        h = ((h ^ 0x3A) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+                    key_buf.clear()
+                elif len(key_buf) < 48:
+                    key_buf.append(c + 32 if 0x41 <= c <= 0x5A else c)
+            elif c == 0x22:
+                in_str = True
+                key_buf.clear()
+            elif c in (0x7B, 0x7D, 0x5B, 0x5D):
+                h = ((h ^ c) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+        return h
+
+    mixed_count = 0
+    if 0x3C in data[pos : min(n, 512)]:
+        i = pos
+        while i < n:
+            if data[i] == 0x3C and i + 1 < n:
+                if i + 3 < n and data[i + 1 : i + 4] == b"!--":
+                    end_idx = data.find(b"-->", i + 4)
+                    if end_idx < 0:
+                        break
+                    i = end_idx + 3
+                    continue
+                k = i + 1
+                closing = False
+                if data[k] == 0x2F:
+                    closing = True
+                    k += 1
+                if k < n and (0x61 <= data[k] <= 0x7A or 0x41 <= data[k] <= 0x5A):
+                    h = ((h ^ 0x3C) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+                    if closing:
+                        h = ((h ^ 0x2F) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+                    tlen = 0
+                    while k < n and tlen < 24:
+                        tc = data[k]
+                        if not (0x61 <= tc <= 0x7A or 0x41 <= tc <= 0x5A or 0x30 <= tc <= 0x39):
+                            break
+                        if 0x41 <= tc <= 0x5A:
+                            tc += 32
+                        h = ((h ^ tc) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+                        k += 1
+                        tlen += 1
+                    mixed_count += 1
+                    in_sq = False
+                    in_dq = False
+                    while k < n:
+                        ch_b = data[k]
+                        if ch_b == 0x27 and not in_dq:
+                            in_sq = not in_sq
+                        elif ch_b == 0x22 and not in_sq:
+                            in_dq = not in_dq
+                        elif ch_b == 0x3E and not in_sq and not in_dq:
+                            break
+                        k += 1
+                    i = (k + 1) if k < n else n
+                    continue
+            i += 1
+        if mixed_count > 0:
+            return h
+
+    line_start = True
+    w_len = 0
+    for i in range(pos, min(n, pos + 4096)):
+        c = data[i]
+        if c == 0x0A:
+            h = ((h ^ 0x0A) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+            line_start = True
+            w_len = 0
+        elif c <= 0x20:
+            if w_len > 0:
+                line_start = False
+        elif c in (0x3A, 0x3D, 0x5B, 0x5D):
+            h = ((h ^ c) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+            line_start = False
+        elif line_start and w_len < 16:
+            if 0x41 <= c <= 0x5A:
+                c += 32
+            h = ((h ^ c) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+            w_len += 1
+    return h
+
+
 def fast_structural_hash(text_or_bytes: str | bytes | bytearray | memoryview) -> int:
     b = _as_bytes(text_or_bytes)
     if not b:
@@ -847,22 +1042,7 @@ def fast_structural_hash(text_or_bytes: str | bytes | bytearray | memoryview) ->
     lib = get_native_lib()
     if lib is not None and hasattr(lib, "spectre_structural_hash"):
         return int(lib.spectre_structural_hash(b, len(b)))
-    import re as _re
-    s = b.decode("utf-8", errors="ignore").lstrip()
-    if not s:
-        return 0
-    if s[0] in "{[":
-        keys = _re.findall(r'"([A-Za-z0-9_\-]{1,48})"\s*:', s)
-        skel = ("json:" + ",".join(k.lower() for k in keys)).encode("utf-8")
-    elif "<" in s[:512]:
-        tags = _re.findall(r"<(/?[A-Za-z][A-Za-z0-9]{0,23})", s)
-        skel = ("html:" + ",".join(t.lower() for t in tags)).encode("utf-8")
-    else:
-        skel = ("txt:" + "".join(ch for ch in s if ch in "\n:=[]")).encode("utf-8")
-    h = 14695981039346656037
-    for ch in skel:
-        h = ((h ^ ch) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
-    return h
+    return _pure_python_structural_hash(b)
 
 
 def fast_secret_prefilter_mask(text_or_bytes: str | bytes | bytearray | memoryview) -> int:
@@ -887,10 +1067,12 @@ def fast_secret_prefilter_mask(text_or_bytes: str | bytes | bytearray | memoryvi
 
 
 def fast_dual_baseline_threshold(base_len: int, base_jitter: int) -> int:
+    bl = _clamp_i32(base_len, 0)
+    bj = _clamp_i32(base_jitter, 0)
     lib = get_native_lib()
     if lib is not None and hasattr(lib, "spectre_dual_baseline_threshold"):
-        return int(lib.spectre_dual_baseline_threshold(int(base_len), int(base_jitter)))
-    return max(500, max(0, int(base_jitter)) * 4, int(max(0, int(base_len)) * 0.12))
+        return int(lib.spectre_dual_baseline_threshold(bl, bj))
+    return min(_I32_MAX, max(500, max(0, bj) * 4, int(max(0, bl) * 0.12)))
 
 
 def fast_nvt_body_sig_mask(text_or_bytes: str | bytes | bytearray | memoryview) -> int:
@@ -997,6 +1179,9 @@ def get_go_indexer_bin() -> Path | None:
                             check=True,
                         )
                         os.replace(tmp_go, GO_BIN_PATH)
+                    except Exception:
+                        if not GO_BIN_PATH.is_file():
+                            raise
                     finally:
                         tmp_go.unlink(missing_ok=True)
             if GO_BIN_PATH.is_file():
@@ -1069,23 +1254,46 @@ def fast_cpp_lookup_nvt(nvt_id: str) -> dict | None:
     lib = get_native_lib()
     if lib is None or not hasattr(lib, "spectre_cpp_lookup_nvt_json"):
         return None
-    out_buf = ctypes.create_string_buffer(2048)
-    rc = int(lib.spectre_cpp_lookup_nvt_json(b, len(b), out_buf, 2048))
-    if rc == 1:
-        try:
-            return _json.loads(out_buf.value.decode("utf-8", errors="ignore"))
-        except Exception:
-            return None
+    for out_cap in (2048, 16384):
+        out_buf = ctypes.create_string_buffer(out_cap)
+        rc = int(lib.spectre_cpp_lookup_nvt_json(b, len(b), out_buf, out_cap))
+        if rc == 1:
+            try:
+                return _json.loads(out_buf.value.decode("utf-8", errors="ignore"))
+            except Exception:
+                return None
+        if rc != -2:
+            break
     return None
 
 
 def fast_cpp_lookup_favicon_mmh3(hash_val: int) -> str:
+    if isinstance(hash_val, bool):
+        return ""
+    if isinstance(hash_val, float):
+        if not math.isfinite(hash_val) or hash_val != int(hash_val):
+            return ""
+        hv = int(hash_val)
+    else:
+        try:
+            hv = int(hash_val)
+        except Exception:
+            return ""
+    if hv < _I32_MIN or hv > 0xFFFFFFFF:
+        return ""
+    if hv > _I32_MAX:
+        hv -= 0x100000000
     lib = get_native_lib()
     if lib is None or not hasattr(lib, "spectre_cpp_lookup_favicon_mmh3"):
         return ""
-    out_buf = ctypes.create_string_buffer(128)
-    rc = int(lib.spectre_cpp_lookup_favicon_mmh3(int(hash_val), out_buf, 128))
-    return out_buf.value.decode("utf-8", errors="ignore") if rc == 1 else ""
+    for out_cap in (128, 512, 2048):
+        out_buf = ctypes.create_string_buffer(out_cap)
+        rc = int(lib.spectre_cpp_lookup_favicon_mmh3(hv, out_buf, out_cap))
+        if rc == 1:
+            return out_buf.value.decode("utf-8", errors="ignore")
+        if rc != -2:
+            break
+    return ""
 
 
 def fast_go_classify_sockets(
@@ -1107,7 +1315,7 @@ def fast_go_classify_sockets(
             "banner_hint": str(hints.get(int(lp)) or ""),
         }
         for lp, cp in port_specs
-        if int(lp) > 0
+        if 1 <= int(lp) <= 65535 and 1 <= int(cp) <= 65535
     ]
     if not ports_payload:
         return {"abi": 1000, "classified_services": [], "results": []}
@@ -1214,7 +1422,10 @@ def fast_go_probe_udp_sockets(
     gobin = get_go_indexer_bin()
     if gobin is None or not host or not port_specs:
         return None
-    spec_str = ",".join(f"{lp}:{cp}" if lp != cp else str(lp) for lp, cp in port_specs)
+    valid_specs = [(int(lp), int(cp)) for lp, cp in port_specs if 1 <= int(lp) <= 65535 and 1 <= int(cp) <= 65535]
+    if not valid_specs:
+        return []
+    spec_str = ",".join(f"{lp}:{cp}" if lp != cp else str(lp) for lp, cp in valid_specs)
     cmd = [
         str(gobin),
         "-probe-host", str(host),
@@ -1390,13 +1601,25 @@ def fast_rust_strip_comments(code_or_bytes: str | bytes | bytearray | memoryview
     return b.decode("utf-8", errors="ignore")
 
 
+def _even_median_f64(sorted_vals: list[float]) -> float:
+    n = len(sorted_vals)
+    if n == 0:
+        return 0.0
+    mid = n // 2
+    return sorted_vals[mid] if (n % 2 == 1) else 0.5 * (sorted_vals[mid - 1] + sorted_vals[mid])
+
+
 def fast_cpp_barrier_selftest(worker_count: int = 8, timeout_ms: int = 1000) -> tuple[int, int]:
+    wc = _clamp_i32(worker_count, 0)
+    tms = _clamp_i32(timeout_ms, 1000)
+    if wc < 1:
+        return 0, 0
     lib = get_native_lib()
     if lib is not None and hasattr(lib, "spectre_cpp_barrier_selftest"):
         spread = ctypes.c_int64(0)
-        ok_n = int(lib.spectre_cpp_barrier_selftest(int(worker_count), int(timeout_ms), ctypes.byref(spread)))
+        ok_n = int(lib.spectre_cpp_barrier_selftest(wc, tms, ctypes.byref(spread)))
         return ok_n, int(spread.value)
-    return int(worker_count), 0
+    return min(32, wc), 0
 
 
 def fast_rust_triage_brocards_score(
@@ -1405,22 +1628,23 @@ def fast_rust_triage_brocards_score(
     rlib = get_rust_lib()
     payload = f"{severity}\t{cwe}\t{asset}\t{evidence}\t{remediation}".encode("utf-8", errors="ignore")
     if rlib is not None and hasattr(rlib, "spectre_rust_triage_brocards_score"):
-        return int(rlib.spectre_rust_triage_brocards_score(payload, len(payload), int(qod)))
+        return int(rlib.spectre_rust_triage_brocards_score(payload, len(payload), _clamp_i32(qod, 80)))
     return 0 if (severity or "").lower() in ("info", "informational", "") else 80
 
 
 def fast_cpp_mad_latency_us(samples_us: list[int]) -> float:
     if not samples_us or len(samples_us) < 2:
         return 0.0
+    capped = [_clamp_i64(x, 0) for x in samples_us[:4096]]
     lib = get_native_lib()
     if lib is not None and hasattr(lib, "spectre_cpp_mad_latency_us"):
-        arr_t = ctypes.c_int64 * len(samples_us)
-        c_arr = arr_t(*[int(x) for x in samples_us])
-        return float(lib.spectre_cpp_mad_latency_us(c_arr, len(samples_us)))
-    s = sorted(float(max(0, x)) for x in samples_us)
-    m = s[len(s) // 2]
+        arr_t = ctypes.c_int64 * len(capped)
+        c_arr = arr_t(*capped)
+        return float(lib.spectre_cpp_mad_latency_us(c_arr, len(capped)))
+    s = sorted(float(max(0, x)) for x in capped)
+    m = _even_median_f64(s)
     d = sorted(abs(x - m) for x in s)
-    return d[len(d) // 2] * 1.4826
+    return _even_median_f64(d) * 1.4826
 
 
 def fast_go_sync_feeds(
@@ -1468,31 +1692,61 @@ def fast_rust_verify_access_diff(url_path: str, body_a: str, body_b: str) -> boo
 
 
 def fast_cpp_chronos_jitter_zscore(baseline_us: list[int], candidate_us: int) -> float:
-    if not baseline_us or len(baseline_us) < 3 or candidate_us <= 0:
+    if not baseline_us or len(baseline_us) < 3:
         return 0.0
+    cand = _clamp_i64(candidate_us, 0)
+    if cand <= 0:
+        return 0.0
+    capped = [_clamp_i64(x, 0) for x in baseline_us[:1024]]
     lib = get_native_lib()
     if lib is not None and hasattr(lib, "spectre_cpp_chronos_jitter_zscore"):
-        arr_t = ctypes.c_int64 * len(baseline_us)
-        c_arr = arr_t(*[int(x) for x in baseline_us])
-        return float(lib.spectre_cpp_chronos_jitter_zscore(c_arr, len(baseline_us), int(candidate_us)))
-    med = sorted(float(max(0, x)) for x in baseline_us)[len(baseline_us) // 2]
-    scale = max(500.0, med * 0.08, fast_cpp_mad_latency_us(baseline_us))
-    return max(0.0, (float(candidate_us) - med) / scale)
+        arr_t = ctypes.c_int64 * len(capped)
+        c_arr = arr_t(*capped)
+        return float(lib.spectre_cpp_chronos_jitter_zscore(c_arr, len(capped), cand))
+    s = sorted(float(max(0, x)) for x in capped)
+    med = _even_median_f64(s)
+    iqr_scale = (s[(len(s) * 3) // 4] - s[len(s) // 4]) * 0.7413
+    scale = max(500.0, med * 0.08, iqr_scale, fast_cpp_mad_latency_us(capped))
+    return max(0.0, (float(cand) - med) / scale)
 
 
 def fast_cpp_concurrency_variance(
     burst_us: list[int], status_codes: list[int], body_lengths: list[int]
 ) -> int:
-    n = min(len(burst_us), len(status_codes), len(body_lengths))
+    if not burst_us or not status_codes or not body_lengths:
+        return 0
+    n = min(len(burst_us), len(status_codes), len(body_lengths), 256)
     if n < 3:
         return 0
+    u_cap = [_clamp_i64(x, 0) for x in burst_us[:n]]
+    s_cap = [_clamp_i32(x, 0) for x in status_codes[:n]]
+    b_cap = [_clamp_i32(x, 0) for x in body_lengths[:n]]
     lib = get_native_lib()
     if lib is not None and hasattr(lib, "spectre_cpp_concurrency_variance_gate"):
-        u_arr = (ctypes.c_int64 * n)(*[int(x) for x in burst_us[:n]])
-        s_arr = (ctypes.c_int * n)(*[int(x) for x in status_codes[:n]])
-        b_arr = (ctypes.c_int * n)(*[int(x) for x in body_lengths[:n]])
+        u_arr = (ctypes.c_int64 * n)(*u_cap)
+        s_arr = (ctypes.c_int * n)(*s_cap)
+        b_arr = (ctypes.c_int * n)(*b_cap)
         return int(lib.spectre_cpp_concurrency_variance_gate(u_arr, s_arr, b_arr, n))
-    return 0
+    ok_2xx = sum(1 for sc in s_cap if 200 <= sc < 300)
+    conflict_4xx = sum(1 for sc in s_cap if sc in (400, 409, 422, 429))
+    server_5xx = sum(1 for sc in s_cap if 500 <= sc < 600)
+    b_clamped = [max(0, bl) for bl in b_cap]
+    drift = 85 if (ok_2xx >= 2 and conflict_4xx >= 1) else (
+        75 if (ok_2xx >= 1 and server_5xx >= 1) else (
+            60 if (ok_2xx == n and (max(b_clamped) - min(b_clamped)) > 512) else 0
+        )
+    )
+    if drift == 0:
+        return 0
+    score = drift
+    if all(u > 0 for u in u_cap):
+        spread = max(u_cap) - min(u_cap)
+        mad_sig = fast_cpp_mad_latency_us(u_cap)
+        if spread <= 25000 and mad_sig <= 15000.0:
+            score += 10
+        elif spread > 500000:
+            score -= 15
+    return max(0, min(96, score))
 
 
 def _call_rust_json_fn(sym_name: str, payload: bytes) -> list | dict | None:
@@ -1501,8 +1755,9 @@ def _call_rust_json_fn(sym_name: str, payload: bytes) -> list | dict | None:
     if rlib is None or not hasattr(rlib, sym_name):
         return None
     fn = getattr(rlib, sym_name)
+    max_cap = 16777216
     cap = max(16384, min(len(payload) * 4, 1048576))
-    while cap <= 16777216:
+    while True:
         buf = ctypes.create_string_buffer(cap)
         rc = int(fn(payload, len(payload), buf, cap))
         if rc >= 0:
@@ -1510,9 +1765,9 @@ def _call_rust_json_fn(sym_name: str, payload: bytes) -> list | dict | None:
                 return _json.loads(buf.value.decode("utf-8", errors="ignore") or "[]")
             except Exception:
                 return None
-        if rc != -2:
+        if rc != -2 or cap >= max_cap:
             break
-        cap *= 2
+        cap = min(max_cap, cap * 2)
     return None
 
 
@@ -1522,8 +1777,9 @@ def _call_rust_dual_json_fn(sym_name: str, b1: bytes, b2: bytes, default_empty: 
     if rlib is None or not hasattr(rlib, sym_name):
         return None
     fn = getattr(rlib, sym_name)
+    max_cap = 16777216
     cap = max(16384, min(len(b1) * 2, 262144))
-    while cap <= 16777216:
+    while True:
         buf = ctypes.create_string_buffer(cap)
         rc = int(fn(b1, len(b1), b2, len(b2), buf, cap))
         if rc >= 0:
@@ -1531,9 +1787,9 @@ def _call_rust_dual_json_fn(sym_name: str, b1: bytes, b2: bytes, default_empty: 
                 return _json.loads(buf.value.decode("utf-8", errors="ignore") or default_empty)
             except Exception:
                 return None
-        if rc != -2:
+        if rc != -2 or cap >= max_cap:
             break
-        cap *= 2
+        cap = min(max_cap, cap * 2)
     return None
 
 
@@ -1649,12 +1905,17 @@ class SpectreNativeDaemonClient:
         self._idle_conns: collections.deque[socket.socket] = collections.deque()
         self._proc: subprocess.Popen | None = None
         self._owner_pid: int = 0
-        self._bin_mtime: float = 0.0
+        self._bin_sig: tuple[int, int, int] = (0, 0, 0)
         self._token: str = ""
         self._cli_addr: str = ""
         self._uds_addr: str = ""
-        self._req_seq: int = 0
+        self._req_counter = itertools.count(1)
         atexit.register(self.close)
+
+    _ALLOW_DAEMON_ENV = (
+        "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "XDG_RUNTIME_DIR",
+        "SSL_CERT_FILE", "SSL_CERT_DIR", "USER", "LOGNAME", "LANG", "LC_ALL",
+    )
 
     def _drain_pool(self) -> None:
         with self._pool_lock:
@@ -1663,55 +1924,55 @@ class SpectreNativeDaemonClient:
                 with contextlib.suppress(Exception):
                     s.close()
 
-    def _connect_new_socket(self, timeout_s: float = 2.0) -> socket.socket:
+    def _connect_new_socket(self, timeout_s: float = 2.0, uds_addr: str = "") -> socket.socket:
+        target_addr = uds_addr or self._uds_addr
+        if not target_addr:
+            raise OSError("daemon UDS address uninitialized")
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(max(0.4, float(timeout_s)))
         try:
-            s.connect(self._uds_addr)
+            s.connect(target_addr)
             return s
         except BaseException:
             with contextlib.suppress(Exception):
                 s.close()
             raise
 
-    def _ensure_started(self) -> bool:
+    def _ensure_started_snapshot(self) -> tuple[bool, str, str]:
         if _is_go_daemon_disabled():
-            return False
+            return False, "", ""
         gobin = get_go_indexer_bin()
         if gobin is None or not gobin.is_file():
-            return False
+            return False, "", ""
         cur_pid = os.getpid()
-        cur_mtime = gobin.stat().st_mtime
-        if (
-            self._proc is not None
-            and self._owner_pid == cur_pid
-            and self._bin_mtime == cur_mtime
-            and self._proc.poll() is None
-            and self._uds_addr
-        ):
-            return True
+        st = gobin.stat()
+        cur_sig = (int(st.st_mtime_ns), int(st.st_size), int(st.st_ino))
 
         with self._lock:
             if (
                 self._proc is not None
                 and self._owner_pid == cur_pid
-                and self._bin_mtime == cur_mtime
+                and self._bin_sig == cur_sig
                 and self._proc.poll() is None
                 and self._uds_addr
+                and self._token
             ):
-                return True
+                return True, self._uds_addr, self._token
             if self._proc is not None and self._owner_pid == cur_pid:
                 self._shutdown_proc_unlocked()
             else:
                 self._drain_pool()
                 self._proc = None
+                self._uds_addr = ""
+                self._cli_addr = ""
+                self._token = ""
 
             uid = os.getuid() if hasattr(os, "getuid") else 0
             raw_name = f"spectre_engine_{uid}_{cur_pid}_{os.urandom(6).hex()}"
             cli_addr = f"@{raw_name}"
             uds_addr = f"\x00{raw_name}"
             tok = os.urandom(32).hex()
-            child_env = dict(os.environ)
+            child_env = {k: os.environ[k] for k in self._ALLOW_DAEMON_ENV if k in os.environ}
             child_env["SPECTRE_DAEMON_TOKEN"] = tok
 
             proc = subprocess.Popen(
@@ -1722,35 +1983,51 @@ class SpectreNativeDaemonClient:
                 env=child_env,
                 start_new_session=True,
             )
-            self._proc = proc
-            self._owner_pid = cur_pid
-            self._bin_mtime = cur_mtime
-            self._token = tok
-            self._cli_addr = cli_addr
-            self._uds_addr = uds_addr
 
             for _ in range(45):
                 if proc.poll() is not None:
                     break
+                probe_s: socket.socket | None = None
                 try:
-                    probe_s = self._connect_new_socket(timeout_s=1.0)
+                    probe_s = self._connect_new_socket(timeout_s=1.0, uds_addr=uds_addr)
                     resp = _exchange_uds_rpc_frame(
                         probe_s,
                         {"id": "boot", "method": "ping", "token": tok},
                         timeout_s=1.5,
                     )
                     res_obj = resp.get("result") if isinstance(resp.get("result"), dict) else {}
-                    if resp.get("ok") is True and int(res_obj.get("abi") or 0) >= EXPECTED_NATIVE_ABI:
+                    if (
+                        resp.get("ok") is True
+                        and str(resp.get("id") or "") == "boot"
+                        and int(res_obj.get("abi") or 0) >= EXPECTED_NATIVE_ABI
+                    ):
+                        self._proc = proc
+                        self._owner_pid = cur_pid
+                        self._bin_sig = cur_sig
+                        self._token = tok
+                        self._cli_addr = cli_addr
+                        self._uds_addr = uds_addr
                         with self._pool_lock:
                             self._idle_conns.append(probe_s)
-                        return True
+                        return True, uds_addr, tok
                     with contextlib.suppress(Exception):
                         probe_s.close()
+                    probe_s = None
                 except Exception:
+                    if probe_s is not None:
+                        with contextlib.suppress(Exception):
+                            probe_s.close()
                     time.sleep(0.015)
 
+            self._proc = proc
+            self._uds_addr = uds_addr
+            self._cli_addr = cli_addr
+            self._token = tok
             self._shutdown_proc_unlocked()
-            return False
+            return False, "", ""
+
+    def _ensure_started(self) -> bool:
+        return self._ensure_started_snapshot()[0]
 
     def _shutdown_proc_unlocked(self) -> None:
         self._drain_pool()
@@ -1806,7 +2083,8 @@ class SpectreNativeDaemonClient:
         if _is_go_daemon_disabled():
             return False, None
         for attempt in (0, 1):
-            if not self._ensure_started():
+            ok_start, snap_addr, snap_tok = self._ensure_started_snapshot()
+            if not ok_start:
                 return False, None
             sock: socket.socket | None = None
             with self._pool_lock:
@@ -1814,12 +2092,16 @@ class SpectreNativeDaemonClient:
                     sock = self._idle_conns.pop()
             try:
                 if sock is None:
-                    sock = self._connect_new_socket(timeout_s=min(2.5, max(0.8, float(timeout_s))))
-                self._req_seq += 1
+                    sock = self._connect_new_socket(
+                        timeout_s=min(2.5, max(0.8, float(timeout_s))),
+                        uds_addr=snap_addr,
+                    )
+                req_seq = next(self._req_counter)
+                req_id = f"r{req_seq}"
                 req_msg: dict[str, Any] = {
-                    "id": f"r{self._req_seq}",
+                    "id": req_id,
                     "method": str(method),
-                    "token": self._token,
+                    "token": snap_tok,
                     "timeout_s": float(timeout_s),
                 }
                 if proxy_url:
@@ -1829,31 +2111,29 @@ class SpectreNativeDaemonClient:
                 if payload is not None:
                     req_msg["payload"] = payload
                 resp = _exchange_uds_rpc_frame(sock, req_msg, timeout_s=float(timeout_s))
-                with self._pool_lock:
-                    if len(self._idle_conns) < 8:
-                        self._idle_conns.append(sock)
-                        sock = None
-                if sock is not None:
-                    with contextlib.suppress(Exception):
-                        sock.close()
+                resp_id = str(resp.get("id") or "")
+                if resp_id and resp_id != req_id:
+                    raise ValueError(f"daemon rpc id mismatch: expected {req_id}, got {resp_id}")
                 if resp.get("ok") is True:
+                    with self._pool_lock:
+                        if len(self._idle_conns) < 8 and self._uds_addr == snap_addr:
+                            self._idle_conns.append(sock)
+                            sock = None
                     return True, resp.get("result")
                 return True, None
             except (TimeoutError, socket.timeout):
-                if sock is not None:
-                    with contextlib.suppress(Exception):
-                        sock.close()
                 return True, None
             except (OSError, EOFError, ValueError):
-                if sock is not None:
-                    with contextlib.suppress(Exception):
-                        sock.close()
                 if attempt == 0:
                     with self._lock:
                         if self._proc is not None and self._proc.poll() is not None:
                             self._shutdown_proc_unlocked()
                     continue
                 return False, None
+            finally:
+                if sock is not None:
+                    with contextlib.suppress(Exception):
+                        sock.close()
         return False, None
 
 
@@ -2002,6 +2282,7 @@ def fast_go_verify_bola_live(
     return res if isinstance(res, dict) else None
 
 
+_GO_CACHE_LOCK = threading.Lock()
 _GO_PSL_CACHE: dict[str, bool] = {}
 _GO_OUI_CACHE: dict[str, dict | None] = {}
 
@@ -2010,8 +2291,9 @@ def fast_go_lookup_psl(suffix: str) -> bool:
     sfx = (suffix or "").strip(".").lower()
     if not sfx:
         return False
-    if sfx in _GO_PSL_CACHE:
-        return _GO_PSL_CACHE[sfx]
+    with _GO_CACHE_LOCK:
+        if sfx in _GO_PSL_CACHE:
+            return _GO_PSL_CACHE[sfx]
     gobin = get_go_indexer_bin()
     if gobin is None:
         return False
@@ -2022,8 +2304,9 @@ def fast_go_lookup_psl(suffix: str) -> bool:
             timeout=3.0,
         )
         ok = proc.returncode == 0 and proc.stdout.strip().lower() == "true"
-        if len(_GO_PSL_CACHE) < 4096:
-            _GO_PSL_CACHE[sfx] = ok
+        with _GO_CACHE_LOCK:
+            if len(_GO_PSL_CACHE) < 4096:
+                _GO_PSL_CACHE[sfx] = ok
         return ok
     except Exception:
         return False
@@ -2034,8 +2317,9 @@ def fast_go_lookup_oui(mac_addr: str) -> dict | None:
     raw = (mac_addr or "").strip()
     if not raw:
         return None
-    if raw in _GO_OUI_CACHE:
-        return _GO_OUI_CACHE[raw]
+    with _GO_CACHE_LOCK:
+        if raw in _GO_OUI_CACHE:
+            return _GO_OUI_CACHE[raw]
     gobin = get_go_indexer_bin()
     if gobin is None:
         return None
@@ -2047,8 +2331,9 @@ def fast_go_lookup_oui(mac_addr: str) -> dict | None:
         )
         hit = _json.loads(proc.stdout.strip()) if proc.returncode == 0 and proc.stdout.strip() else None
         res = hit if isinstance(hit, dict) else None
-        if len(_GO_OUI_CACHE) < 2048:
-            _GO_OUI_CACHE[raw] = res
+        with _GO_CACHE_LOCK:
+            if len(_GO_OUI_CACHE) < 2048:
+                _GO_OUI_CACHE[raw] = res
         return res
     except Exception:
         return None
@@ -2414,20 +2699,39 @@ def persist_go_web_posture_report(db: object, project_id: int, report: dict) -> 
                             techs.append(tn)
                 if techs:
                     db.merge_http_tech_stack(project_id, str(h_url), techs)
+    sg_wp = None
+    if hasattr(db, "get_project"):
+        with contextlib.suppress(Exception):
+            pr_wp = db.get_project(project_id) or {}
+            if pr_wp.get("in_scope") or pr_wp.get("out_of_scope"):
+                from core.scope_guard import ScopeGuard
+                sg_wp = ScopeGuard(str(pr_wp.get("in_scope") or ""), str(pr_wp.get("out_of_scope") or ""))
     if hasattr(db, "upsert_domain"):
         for d_it in (report.get("discovered_domains") or []):
             if isinstance(d_it, dict) and d_it.get("domain"):
+                d_str = str(d_it["domain"]).strip()
+                if sg_wp is not None and (
+                    (sg_wp.out_of_scope and sg_wp.is_out_of_scope(d_str, proxy_active=True)[0])
+                    or (sg_wp.in_scope and not sg_wp.is_in_scope(d_str, proxy_active=True)[0])
+                ):
+                    continue
                 db.upsert_domain(
                     project_id,
-                    str(d_it["domain"]),
+                    d_str,
                     source=str(d_it.get("source") or "go_web_posture"),
                 )
     if hasattr(db, "upsert_endpoint"):
         for ep_it in (report.get("endpoints") or []):
             if isinstance(ep_it, dict) and ep_it.get("url"):
+                ep_u = str(ep_it["url"]).strip()
+                if sg_wp is not None and (
+                    (sg_wp.out_of_scope and sg_wp.is_out_of_scope(ep_u, proxy_active=True)[0])
+                    or (sg_wp.in_scope and not sg_wp.is_in_scope(ep_u, proxy_active=True)[0])
+                ):
+                    continue
                 db.upsert_endpoint(
                     project_id,
-                    str(ep_it["url"]),
+                    ep_u,
                     method=str(ep_it.get("method") or "GET"),
                     params=[str(p) for p in (ep_it.get("params") or []) if p],
                     category=str(ep_it.get("category") or "api_endpoint"),
@@ -2486,30 +2790,34 @@ def fast_soft200_is_clone(
     max_hamming: int = 4,
 ) -> bool:
     b = _as_bytes(cand_body)
-    if not b or base_len <= 0:
+    bl = _clamp_i32(base_len, 0)
+    bj = _clamp_i32(base_jitter, 0)
+    mh_raw = _clamp_i32(max_hamming, 4)
+    mh = mh_raw if 0 <= mh_raw <= 16 else 4
+    if not b or bl <= 0:
         return False
     lib = get_native_lib()
     if lib is not None and hasattr(lib, "spectre_soft200_is_clone"):
         return int(
             lib.spectre_soft200_is_clone(
-                int(base_len),
-                int(base_jitter),
+                bl,
+                bj,
                 int(base_struct_hash) & 0xFFFFFFFFFFFFFFFF,
                 int(base_simhash) & 0xFFFFFFFFFFFFFFFF,
                 b,
                 len(b),
-                int(max_hamming),
+                mh,
             )
         ) == 1
-    thr = fast_dual_baseline_threshold(base_len, base_jitter)
-    diff = abs(len(b) - int(base_len))
+    thr = fast_dual_baseline_threshold(bl, bj)
+    diff = abs(len(b) - bl)
     c_struct = fast_structural_hash(b)
     if base_struct_hash and c_struct == (int(base_struct_hash) & 0xFFFFFFFFFFFFFFFF):
-        if diff <= max(thr, int(base_len * 0.20)):
+        if diff <= max(thr, int(bl * 0.20)):
             return True
     if base_simhash and diff <= thr:
         c_sim = fast_simhash64(b)
-        if c_sim and fast_hamming64(base_simhash, c_sim) <= int(max_hamming):
+        if c_sim and fast_hamming64(base_simhash, c_sim) <= mh:
             return True
     return False
 
@@ -2561,8 +2869,9 @@ def fast_rust_verify_reflection_context(
         return {"executable": False, "in_exec_script": False, "verdict": "NONE", "qod": 0, "detail": ""}
     rlib = get_rust_lib()
     if rlib is not None and hasattr(rlib, "spectre_rust_verify_reflection_context_json"):
+        max_cap = 1048576
         cap = 8192
-        while cap <= 1048576:
+        while True:
             buf = ctypes.create_string_buffer(cap)
             rc = int(
                 rlib.spectre_rust_verify_reflection_context_json(
@@ -2576,9 +2885,9 @@ def fast_rust_verify_reflection_context(
                         return obj
                 except Exception:
                     break
-            if rc != -2:
+            if rc != -2 or cap >= max_cap:
                 break
-            cap *= 2
+            cap = min(max_cap, cap * 2)
     return {"executable": False, "in_exec_script": False, "verdict": "NONE", "qod": 0, "detail": ""}
 
 
@@ -2680,23 +2989,35 @@ def fast_threat_bt_score(
     acr: int = 5,
 ) -> float:
     """Computes Threat-Adjusted CVSS-BT / VPR Priority Score (`0.0..10.0`) via Rust FFI."""
-    if base_cvss <= 0.0:
+    try:
+        cvss_f = float(base_cvss)
+    except (TypeError, ValueError):
         return 0.0
+    if not math.isfinite(cvss_f) or cvss_f <= 0.0:
+        return 0.0
+    try:
+        epss_f = float(epss_prob)
+        if not math.isfinite(epss_f):
+            epss_f = 0.0
+    except (TypeError, ValueError):
+        epss_f = 0.0
+    qod_i = _clamp_i32(qod, 85)
+    acr_i = _clamp_i32(acr, 5)
     rlib = get_rust_lib()
     if rlib is not None and hasattr(rlib, "spectre_rust_threat_bt_score"):
         return float(
             rlib.spectre_rust_threat_bt_score(
-                float(base_cvss), 1 if is_kev else 0, float(epss_prob), int(qod), int(acr)
+                cvss_f, 1 if is_kev else 0, epss_f, qod_i, acr_i
             )
         )
-    epss_c = min(1.0, max(0.0, epss_prob / 100.0 if epss_prob > 1.0 else epss_prob))
-    acr_c = max(1, min(10, int(acr) if acr > 0 else 5))
+    epss_c = min(1.0, max(0.0, epss_f / 100.0 if epss_f > 1.0 else epss_f))
+    acr_c = max(1, min(10, acr_i if acr_i > 0 else 5))
     raw = (
-        min(10.0, max(0.1, float(base_cvss)))
+        min(10.0, max(0.1, cvss_f))
         + (1.15 if is_kev else 0.0)
         + epss_c * 0.95
         + (acr_c - 5) * 0.14
-    ) * (0.86 if qod < 70 else (1.04 if qod >= 95 else 1.0))
+    ) * (0.86 if qod_i < 70 else (1.04 if qod_i >= 95 else 1.0))
     return round(min(10.0, max(0.1, raw)), 1)
 
 
@@ -3152,7 +3473,7 @@ def fast_rust_audit_open_ports(
                 if ":" in cl_a:
                     h_part, p_part = cl_a.rsplit(":", 1)
                     if p_part.isdigit():
-                        ah, ap = h_part.strip().lower(), int(p_part)
+                        ah, ap = h_part.strip().strip("[]").lower(), int(p_part)
             if ah and ap > 0:
                 res_ip = dom_to_ip.get(ah, "")
                 if not res_ip:
@@ -3615,30 +3936,47 @@ def get_fleet_agent_bin() -> Path | None:
         if go_bin:
             with _BUILD_LOCK:
                 with _cross_process_build_lock():
+                    need_lnx = (not lnx_pf.is_file()) or any(
+                        p.stat().st_mtime > lnx_pf.stat().st_mtime for p in ag_sources
+                    )
+                    need_win = (not win_pf.is_file()) or any(
+                        p.stat().st_mtime > win_pf.stat().st_mtime for p in ag_sources
+                    )
                     base_env = dict(os.environ)
                     base_env["CGO_ENABLED"] = "0"
                     if need_lnx:
                         env_l = {**base_env, "GOOS": "linux", "GOARCH": "amd64"}
+                        tmp_l = NATIVE_DIR / f".spectre-agent.tmp.{os.getpid()}.{threading.get_ident()}"
                         with contextlib.suppress(Exception):
                             _run_isolated_subproc(
-                                [go_bin, "build", "-ldflags=-s -w", "-o", str(lnx_pf), "./cmd/spectre-agent"],
+                                [go_bin, "build", "-ldflags=-s -w", "-o", str(tmp_l), "./cmd/spectre-agent"],
                                 cwd=str(NATIVE_DIR),
                                 env=env_l,
                                 timeout=60.0,
+                                check=True,
                             )
+                            os.replace(tmp_l, lnx_pf)
                     if need_win:
                         env_w = {**base_env, "GOOS": "windows", "GOARCH": "amd64"}
+                        tmp_w = NATIVE_DIR / f".spectre-agent-win.tmp.{os.getpid()}.{threading.get_ident()}.exe"
                         with contextlib.suppress(Exception):
                             _run_isolated_subproc(
-                                [go_bin, "build", "-ldflags=-s -w", "-o", str(win_pf), "./cmd/spectre-agent"],
+                                [go_bin, "build", "-ldflags=-s -w", "-o", str(tmp_w), "./cmd/spectre-agent"],
                                 cwd=str(NATIVE_DIR),
                                 env=env_w,
                                 timeout=60.0,
+                                check=True,
                             )
-    if lnx_pf.is_file():
+                            os.replace(tmp_w, win_pf)
+    if lnx_pf.is_file() and not lnx_pf.is_symlink():
         return lnx_pf
-    opt_pf = Path("/opt/spectre/agents/spectre-agent")
-    return opt_pf if opt_pf.is_file() else None
+    for cand_opt in (
+        Path("/opt/spectre/core/native/spectre-agent"),
+        Path("/opt/spectre/agents/spectre-agent"),
+    ):
+        if cand_opt.is_file() and not cand_opt.is_symlink():
+            return cand_opt
+    return None
 
 
 def fast_go_emit_siem_webhook(
@@ -3971,17 +4309,21 @@ def fast_cpp_boreas_alive_probe(
     lib = get_native_lib()
     if lib is None or not hasattr(lib, "spectre_cpp_boreas_alive_probe"):
         return []
-    ports = [int(p) for p in (tcp_ports or [443, 80, 22, 445, 3389, 5985, 8443]) if 1 <= int(p) <= 65535]
+    ports = list(dict.fromkeys(
+        int(p) for p in (tcp_ports or [443, 80, 22, 445, 3389, 5985, 8443]) if 1 <= int(p) <= 65535
+    ))
     c_ports = (ctypes.c_int * len(ports))(*ports) if ports else None
+    t_ms = _clamp_i32(timeout_ms, 450)
+    max_c = _clamp_i32(max_concurrency, 128)
     out_results: list[dict[str, Any]] = []
     for idx in range(0, len(clean_tgts), 256):
         chunk = clean_tgts[idx : idx + 256]
         csv_b = ",".join(chunk).encode("ascii", errors="ignore")
-        cap = max(8192, len(chunk) * 96)
+        cap = max(16384, len(chunk) * 192)
         buf = ctypes.create_string_buffer(cap)
         rc = int(
             lib.spectre_cpp_boreas_alive_probe(
-                csv_b, c_ports, len(ports), int(timeout_ms), int(max_concurrency), buf, cap
+                csv_b, c_ports, len(ports), t_ms, max_c, buf, cap
             )
         )
         if rc > 0:

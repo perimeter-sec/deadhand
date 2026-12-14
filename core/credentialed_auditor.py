@@ -16,6 +16,58 @@ from core.plugin_runner import QoD
 
 _SSH_USER_RE = re.compile(r"^[a-zA-Z0-9._][a-zA-Z0-9._\-]{0,63}$")
 _SSH_HOST_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9.\-]{0,252}$")
+_EXACT_LSC_PKG_MAP = {"openssh-server": "openssh", "apache2": "apache", "httpd": "apache"}
+
+
+def _normalize_lsc_pkg_name(raw_pkg: str) -> str:
+    base = (raw_pkg or "").strip().split(":", 1)[0].lower()
+    if base in _EXACT_LSC_PKG_MAP:
+        return _EXACT_LSC_PKG_MAP[base]
+    return base.removesuffix("-server")
+
+
+def _check_credentialed_scope(
+    db: Any,
+    project_id: int,
+    raw_uri: str,
+    proxy_url: str = "",
+) -> tuple[bool, Any, str]:
+    from core.scope_guard import ScopeGuard
+
+    proj = (db.get_project(int(project_id)) if (db is not None and hasattr(db, "get_project") and int(project_id or 0) > 0) else None) or {}
+    sg = ScopeGuard(proj.get("in_scope") or "", proj.get("out_of_scope") or "")
+    rest = (raw_uri or "").strip()
+    outer_scheme = ""
+    if "://" in rest:
+        outer_scheme, rest = rest.split("://", 1)
+        outer_scheme = outer_scheme.strip().lower()
+        if outer_scheme in ("oci-registry", "panos", "fortios", "iosxe", "junos", "netos"):
+            rest_l = rest.lstrip("/")
+            if rest_l.lower().startswith(("http://", "https://")):
+                _, rest = rest_l.split("://", 1)
+            else:
+                rest = rest_l
+    if "://" in rest:
+        return False, sg, ""
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    if outer_scheme == "oci-registry" and authority:
+        has_slash = "/" in rest.split("?", 1)[0].split("#", 1)[0]
+        if (not has_slash) or ("." not in authority and ":" not in authority and authority.lower() != "localhost"):
+            authority = "registry-1.docker.io"
+    if "@" in authority:
+        authority = authority.rsplit("@", 1)[-1]
+    auth_url_part = authority
+    if auth_url_part and not auth_url_part.startswith("[") and auth_url_part.count(":") >= 2:
+        auth_url_part = f"[{auth_url_part}]"
+    tgt_host = ScopeGuard.extract_host(f"https://{auth_url_part}") if auth_url_part else ""
+    if not tgt_host:
+        return False, sg, ""
+    px_active = bool((proxy_url or "").strip())
+    if sg.out_of_scope and sg.is_out_of_scope(tgt_host, proxy_active=px_active)[0]:
+        return False, sg, tgt_host
+    if sg.in_scope and not sg.is_in_scope(tgt_host, proxy_active=px_active)[0]:
+        return False, sg, tgt_host
+    return True, sg, tgt_host
 
 
 def _parse_ssh_target_strict(ssh_target: str) -> tuple[str, str, int] | None:
@@ -328,7 +380,7 @@ def run_local_or_rootfs_lsc_audit(
     for pln in pkgs_txt.splitlines():
         ps = pln.strip().split(None, 1)
         if len(ps) == 2:
-            pkg_n = ps[0].split(":", 1)[0].replace("openssh-server", "openssh").replace("apache2", "apache").replace("httpd", "apache").replace("-server", "")
+            pkg_n = _normalize_lsc_pkg_name(ps[0])
             ver_no_epoch = ps[1].split(":", 1)[-1] if re.match(r"^\d+:", ps[1]) else ps[1]
             norm_lines.append(f"{pkg_n} {ver_no_epoch}")
     for adv in match_version_advisories(f"{os_name}\n" + "\n".join(norm_lines)):
@@ -463,7 +515,7 @@ def _persist_oci_inspect_report(
         for pln in pkgs_txt.splitlines():
             ps = pln.strip().split(None, 1)
             if len(ps) == 2:
-                pkg_n = ps[0].split(":", 1)[0].replace("openssh-server", "openssh").replace("apache2", "apache").replace("httpd", "apache").replace("-server", "")
+                pkg_n = _normalize_lsc_pkg_name(ps[0])
                 ver_no_epoch = ps[1].split(":", 1)[-1] if re.match(r"^\d+:", ps[1]) else ps[1]
                 norm_lines.append(f"{pkg_n} {ver_no_epoch}")
         for adv in match_version_advisories(f"{os_name}\n" + "\n".join(norm_lines)):
@@ -530,7 +582,7 @@ def run_oci_archive_lsc_audit(
     clean_ar = (archive_path or "").strip()
     if clean_ar.lower().startswith("oci://"):
         clean_ar = clean_ar[6:].strip()
-    if not clean_ar or not os.path.isfile(clean_ar):
+    if not clean_ar or os.path.islink(clean_ar) or not os.path.isfile(clean_ar):
         return 0
     rep = fast_go_inspect_oci_archive(clean_ar)
     if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
@@ -555,6 +607,9 @@ def run_oci_registry_lsc_audit(
     if not raw_ref:
         return 0
     full_ref = raw_ref if raw_ref.lower().startswith("oci-registry://") else f"oci-registry://{raw_ref}"
+    sc_ok, _, _ = _check_credentialed_scope(db, project_id, full_ref, proxy_url=proxy_url)
+    if not sc_ok:
+        return 0
     rep = fast_go_inspect_oci_registry(
         full_ref,
         proxy_url=(proxy_url or "").strip(),
@@ -581,6 +636,9 @@ def run_ldap_directory_posture_audit(
 
     raw_tgt = (ldap_target or "").strip()
     if not raw_tgt:
+        return 0
+    sc_ok, _, _ = _check_credentialed_scope(db, project_id, raw_tgt, proxy_url=proxy_url)
+    if not sc_ok:
         return 0
     eff_dn = (bind_dn or os.environ.get("SPECTRE_LDAP_BIND_DN", "")).strip()
     eff_pw = bind_password if bind_password else os.environ.get("SPECTRE_LDAP_BIND_PASSWORD", "")
@@ -644,28 +702,26 @@ def run_windows_posture_lsc_audit(
     bearer_token: str = "",
 ) -> int:
     from core.native_bridge import fast_go_collect_windows_posture, fast_rust_evaluate_windows_lsc
-    from core.scope_guard import ScopeGuard
     from core.threat_intel_pack import query_offline_windows_msrc_advisories
 
     raw_tgt = (winrm_target or "").strip()
     if not raw_tgt:
         return 0
-    proj = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
-    sg = ScopeGuard(proj.get("in_scope") or "", proj.get("out_of_scope") or "")
-    tgt_host = ScopeGuard.extract_host(raw_tgt)
-    if sg.in_scope and tgt_host and not sg.is_in_scope(tgt_host)[0]:
+    sc_ok, sg, tgt_host = _check_credentialed_scope(db, project_id, raw_tgt, proxy_url=proxy_url)
+    if not sc_ok:
         return 0
     eff_user = username if username else os.environ.get("SPECTRE_WINRM_USER", "")
     eff_pw = password if password else os.environ.get("SPECTRE_WINRM_PASSWORD", "")
     eff_tok = (bearer_token or os.environ.get("SPECTRE_WINRM_TOKEN", "")).strip()
+    in_sc_w, out_sc_w = sg.serialize_native_lists()
     rep = fast_go_collect_windows_posture(
         raw_tgt,
         username=eff_user,
         password=eff_pw,
         bearer_token=eff_tok,
         proxy_url=(proxy_url or "").strip(),
-        in_scope_hosts=list(sg.in_scope),
-        out_of_scope=list(sg.out_of_scope),
+        in_scope_hosts=in_sc_w,
+        out_of_scope=out_sc_w,
     )
     if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
         return 0
@@ -754,7 +810,6 @@ def run_netos_config_lsc_audit(
     password: str = "",
 ) -> int:
     from core.native_bridge import fast_go_collect_netos_posture, fast_rust_audit_netos_config
-    from core.scope_guard import ScopeGuard
     from core.threat_intel_pack import query_offline_netos_psirt_advisories
 
     raw_tgt = (netos_target or "").strip()
@@ -768,14 +823,17 @@ def run_netos_config_lsc_audit(
             vendor_hint = "" if cand == "netos" else cand
             rest = raw_tgt[len(pfx) :].strip()
             break
-    if not vendor_hint and os.path.isfile(raw_tgt):
+    if not vendor_hint and not os.path.islink(raw_tgt) and os.path.isfile(raw_tgt):
         low_f = raw_tgt.lower()
         for ext, fam in ((".fortios", "fortios"), (".panos", "panos"), (".iosxe", "iosxe"), (".ios", "iosxe"), (".junos", "junos")):
             if low_f.endswith(ext):
                 vendor_hint = fam
                 break
     proj = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
-    local_cfg = rest if os.path.isfile(rest) else (raw_tgt if os.path.isfile(raw_tgt) else "")
+    local_cfg = (
+        rest if (rest and not os.path.islink(rest) and os.path.isfile(rest))
+        else (raw_tgt if (raw_tgt and not os.path.islink(raw_tgt) and os.path.isfile(raw_tgt)) else "")
+    )
     if local_cfg:
         host_lbl = str(proj.get("primary_target") or os.path.basename(local_cfg) or "netos-snapshot").strip()
         rep = fast_go_collect_netos_posture(host_lbl, config_path=local_cfg, vendor_hint=vendor_hint)
@@ -783,14 +841,13 @@ def run_netos_config_lsc_audit(
             return 0
         asset_uri = raw_tgt if "://" in raw_tgt else f"{vendor_hint or 'netos'}://{local_cfg}"
     else:
-        sg = ScopeGuard(proj.get("in_scope") or "", proj.get("out_of_scope") or "")
-        check_u = rest if rest.lower().startswith(("http://", "https://")) else f"https://{rest}"
-        tgt_host = ScopeGuard.extract_host(check_u)
-        if sg.in_scope and tgt_host and not sg.is_in_scope(tgt_host)[0]:
+        sc_ok, sg, tgt_host = _check_credentialed_scope(db, project_id, rest, proxy_url=proxy_url)
+        if not sc_ok:
             return 0
         eff_tok = (api_token or os.environ.get("SPECTRE_NETOS_TOKEN", "")).strip()
         eff_user = username if username else os.environ.get("SPECTRE_NETOS_USER", "")
         eff_pw = password if password else os.environ.get("SPECTRE_NETOS_PASSWORD", "")
+        in_sc_n, out_sc_n = sg.serialize_native_lists()
         rep = fast_go_collect_netos_posture(
             raw_tgt,
             vendor_hint=vendor_hint,
@@ -798,8 +855,8 @@ def run_netos_config_lsc_audit(
             password=eff_pw,
             api_token=eff_tok,
             proxy_url=(proxy_url or "").strip(),
-            in_scope_hosts=list(sg.in_scope),
-            out_of_scope=list(sg.out_of_scope),
+            in_scope_hosts=in_sc_n,
+            out_of_scope=out_sc_n,
         )
         if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
             return 0
@@ -1058,20 +1115,18 @@ def run_smb_posture_lsc_audit(
     inspect_path: str = "",
 ) -> int:
     from core.native_bridge import fast_go_collect_smb_posture, fast_rust_evaluate_windows_lsc
-    from core.scope_guard import ScopeGuard
     from core.threat_intel_pack import query_offline_windows_msrc_advisories
 
     raw_tgt = (smb_target or "").strip()
     if not raw_tgt:
         return 0
-    proj = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
-    sg = ScopeGuard(proj.get("in_scope") or "", proj.get("out_of_scope") or "")
-    tgt_host = ScopeGuard.extract_host(raw_tgt)
-    if sg.in_scope and tgt_host and not sg.is_in_scope(tgt_host)[0]:
+    sc_ok, sg, tgt_host = _check_credentialed_scope(db, project_id, raw_tgt, proxy_url=proxy_url)
+    if not sc_ok:
         return 0
     eff_dom = domain if domain else os.environ.get("SPECTRE_SMB_DOMAIN", "")
     eff_usr = username if username else os.environ.get("SPECTRE_SMB_USER", "")
     eff_pw = password if password else os.environ.get("SPECTRE_SMB_PASSWORD", "")
+    in_sc_m, out_sc_m = sg.serialize_native_lists()
     rep = fast_go_collect_smb_posture(
         raw_tgt,
         domain=eff_dom,
@@ -1080,8 +1135,8 @@ def run_smb_posture_lsc_audit(
         share_name=share_name,
         inspect_path=inspect_path,
         proxy_url=(proxy_url or "").strip(),
-        in_scope_hosts=list(sg.in_scope),
-        out_of_scope=list(sg.out_of_scope),
+        in_scope_hosts=in_sc_m,
+        out_of_scope=out_sc_m,
     )
     if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
         return 0
@@ -1151,17 +1206,15 @@ def run_snmp_posture_lsc_audit(
     security_level: str = "",
 ) -> int:
     from core.native_bridge import fast_go_collect_snmp_posture, fast_rust_audit_netos_config
-    from core.scope_guard import ScopeGuard
     from core.threat_intel_pack import query_offline_netos_psirt_advisories
 
     raw_tgt = (snmp_target or "").strip()
     if not raw_tgt:
         return 0
-    proj = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
-    sg = ScopeGuard(proj.get("in_scope") or "", proj.get("out_of_scope") or "")
-    tgt_host = ScopeGuard.extract_host(raw_tgt)
-    if sg.in_scope and tgt_host and not sg.is_in_scope(tgt_host)[0]:
+    sc_ok, sg, tgt_host = _check_credentialed_scope(db, project_id, raw_tgt, proxy_url=proxy_url)
+    if not sc_ok:
         return 0
+    in_sc_p, out_sc_p = sg.serialize_native_lists()
     rep = fast_go_collect_snmp_posture(
         raw_tgt,
         version=version,
@@ -1171,8 +1224,8 @@ def run_snmp_posture_lsc_audit(
         priv_password=priv_password or os.environ.get("SPECTRE_SNMP_PRIV_PASSWORD", ""),
         security_level=security_level,
         proxy_url=(proxy_url or "").strip(),
-        in_scope_hosts=list(sg.in_scope),
-        out_of_scope=list(sg.out_of_scope),
+        in_scope_hosts=in_sc_p,
+        out_of_scope=out_sc_p,
     )
     if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
         return 0
@@ -1296,15 +1349,49 @@ def run_credentialed_ssh_audit(
 
     vault_secrets: dict[str, str] = {}
     if vault_id and db is not None and hasattr(db, "unseal_vault_credential"):
+        is_local_v = (
+            low_tgt in ("local", "localhost:local")
+            or raw_tgt.startswith("rootfs://")
+            or low_tgt.startswith("oci://")
+            or (
+                low_tgt.endswith((".fortios", ".panos", ".iosxe", ".ios", ".junos", ".tar", ".tar.gz", ".tgz"))
+                and not os.path.islink(raw_tgt)
+                and os.path.isfile(raw_tgt)
+            )
+        )
         proj_v = (db.get_project(int(project_id)) if int(project_id or 0) > 0 else None) or {}
-        scope_v = str(proj_v.get("primary_target") or ScopeGuard.extract_host(raw_tgt) or "").strip().lower()
+        extr_h = ""
+        if not is_local_v:
+            sc_ok_v, _, extr_h = _check_credentialed_scope(db, project_id, raw_tgt, proxy_url=proxy_url)
+            if not sc_ok_v:
+                return 0
         m_sec = vault_master_secret or os.environ.get("SPECTRE_VAULT_MASTER_KEY", "")
         proto_v = (
             "smb" if low_tgt.startswith("smb://")
             else ("snmpv3" if low_tgt.startswith(("snmp://", "snmpv3://", "snmpv2c://"))
-            else ("winrm" if low_tgt.startswith(("winrm://", "winrms://")) else "ssh"))
+            else ("winrm" if low_tgt.startswith(("winrm://", "winrms://"))
+            else ("ldap" if low_tgt.startswith(("ldap://", "ldaps://"))
+            else ("oci-registry" if low_tgt.startswith("oci-registry://")
+            else ("netos" if low_tgt.startswith(("panos://", "fortios://", "iosxe://", "junos://", "netos://")) else "ssh")))))
         )
-        unsealed = db.unseal_vault_credential(vault_id, proto_v, scope_v, m_sec)
+        cand_scopes = [
+            s.strip().lower()
+            for s in (
+                extr_h,
+                ScopeGuard.extract_apex_domain(extr_h) if extr_h else "",
+                str(proj_v.get("primary_target") or ""),
+            )
+            if s and s.strip()
+        ]
+        unsealed = None
+        for scope_v in dict.fromkeys(cand_scopes):
+            unsealed = db.unseal_vault_credential(vault_id, proto_v, scope_v, m_sec)
+            if unsealed is None and proto_v == "netos":
+                cand_scheme = low_tgt.split("://", 1)[0]
+                if cand_scheme != "netos":
+                    unsealed = db.unseal_vault_credential(vault_id, cand_scheme, scope_v, m_sec)
+            if unsealed is not None:
+                break
         if unsealed is None:
             return 0
         vault_secrets = unsealed
@@ -1315,13 +1402,22 @@ def run_credentialed_ssh_audit(
         rf_path = raw_tgt[len("rootfs://") :].strip() or "/"
         return run_local_or_rootfs_lsc_audit(db, project_id, rf_path, "rootfs-audit", log_fn=log_fn)
     if low_tgt.startswith("oci-registry://"):
-        return run_oci_registry_lsc_audit(db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url)
+        return run_oci_registry_lsc_audit(
+            db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url,
+            bearer_token=vault_secrets.get("bearer_token", vault_secrets.get("token", "")),
+        )
     if low_tgt.startswith(("ldap://", "ldaps://")):
-        return run_ldap_directory_posture_audit(db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url)
+        return run_ldap_directory_posture_audit(
+            db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url,
+            bind_dn=vault_secrets.get("bind_dn", vault_secrets.get("username", "")),
+            bind_password=vault_secrets.get("bind_password", vault_secrets.get("password", password)),
+        )
     if low_tgt.startswith(("winrm://", "winrms://")):
         return run_windows_posture_lsc_audit(
             db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url,
-            username=vault_secrets.get("username", ""), password=vault_secrets.get("password", password),
+            username=vault_secrets.get("username", ""),
+            password=vault_secrets.get("password", password),
+            bearer_token=vault_secrets.get("bearer_token", vault_secrets.get("token", "")),
         )
     if low_tgt.startswith("smb://"):
         return run_smb_posture_lsc_audit(
@@ -1341,13 +1437,15 @@ def run_credentialed_ssh_audit(
     if low_tgt.startswith(("panos://", "fortios://", "iosxe://", "junos://", "netos://")):
         return run_netos_config_lsc_audit(
             db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url,
-            username=vault_secrets.get("username", ""), password=vault_secrets.get("password", password),
+            api_token=vault_secrets.get("api_token", vault_secrets.get("token", "")),
+            username=vault_secrets.get("username", ""),
+            password=vault_secrets.get("password", password),
         )
-    if low_tgt.endswith((".fortios", ".panos", ".iosxe", ".ios", ".junos")) and os.path.isfile(raw_tgt):
+    if low_tgt.endswith((".fortios", ".panos", ".iosxe", ".ios", ".junos")) and not os.path.islink(raw_tgt) and os.path.isfile(raw_tgt):
         return run_netos_config_lsc_audit(db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url)
     if low_tgt.startswith("oci://"):
         return run_oci_archive_lsc_audit(db, project_id, raw_tgt[6:].strip(), log_fn=log_fn)
-    if raw_tgt.lower().endswith((".tar", ".tar.gz", ".tgz")) and os.path.isfile(raw_tgt):
+    if raw_tgt.lower().endswith((".tar", ".tar.gz", ".tgz")) and not os.path.islink(raw_tgt) and os.path.isfile(raw_tgt):
         return run_oci_archive_lsc_audit(db, project_id, raw_tgt, log_fn=log_fn)
 
     clean_ssh_tgt = raw_tgt[6:].strip() if low_tgt.startswith("ssh://") else raw_tgt
@@ -1363,12 +1461,15 @@ def run_credentialed_ssh_audit(
         out_sc = str(proj_r.get("out_of_scope") or "").strip()
         if in_sc or out_sc:
             sg = ScopeGuard(in_sc, out_sc)
-            in_scope_list = list(sg.in_scope)
-            out_scope_list = list(sg.out_of_scope)
+            in_scope_list, out_scope_list = sg.serialize_native_lists()
+            px_ssh_on = bool((proxy_url or "").strip())
             if in_sc:
-                ok_sc, rsn_sc = sg.is_in_scope(host_part)
+                ok_sc, rsn_sc = sg.is_in_scope(host_part, proxy_active=px_ssh_on)
             else:
-                ok_sc = not any(sg._matches_rule(host_part, r, is_out_of_scope=True) for r in sg.out_of_scope)
+                ok_sc = not any(
+                    sg._matches_rule(host_part, r, is_out_of_scope=True, allow_dns_lookup=(not px_ssh_on))
+                    for r in sg.out_of_scope
+                )
                 rsn_sc = "Out-of-Scope"
             if not ok_sc:
                 if log_fn:
@@ -1382,6 +1483,8 @@ def run_credentialed_ssh_audit(
         if key_clean.startswith("-"):
             return 0
         cand_pf = Path(key_clean).expanduser()
+        if cand_pf.is_symlink():
+            return 0
         if cand_pf.is_file():
             key_path = str(cand_pf.resolve())
         else:
@@ -1390,9 +1493,10 @@ def run_credentialed_ssh_audit(
     eff_user = user_part or vault_secrets.get("username", "") or os.environ.get("SPECTRE_SSH_USER", "")
     eff_pw = password or vault_secrets.get("password", "") or os.environ.get("SPECTRE_SSH_PASSWORD", "")
     eff_pin = expected_hostkey_sha256 or vault_secrets.get("hostkey_sha256", "") or os.environ.get("SPECTRE_SSH_HOSTKEY_SHA256", "")
+    ssh_url_host = ScopeGuard.format_url_host(host_part)
 
     rep = fast_go_collect_ssh_posture(
-        f"ssh://{host_part}:{port_int}",
+        f"ssh://{ssh_url_host}:{port_int}",
         username=eff_user,
         password=eff_pw,
         private_key_pem=key_pem,
@@ -1419,14 +1523,15 @@ def run_credentialed_ssh_audit(
     pretty_m = re.search(r'PRETTY_NAME="?([^"\n]+)"?', os_rel)
     os_name = pretty_m.group(1) if pretty_m else (uname_s or "Linux")
     db.log_task(project_id, "SPECTRE-Intel", "ssh_lsc_baseline", "COMPLETED", host_part, f"OS: {os_name} | Kernel: {uname_s} | HostKey: {rep.get('hostkey_sha256', '')}")
-    written = _store_cis_fs_findings(db, project_id, host_part, f"ssh://{host_part}:{port_num}", sh_read, pw_write, dk_open, None)
+    ssh_asset_uri = f"ssh://{ssh_url_host}:{port_num}"
+    written = _store_cis_fs_findings(db, project_id, host_part, ssh_asset_uri, sh_read, pw_write, dk_open, None)
 
     for title, sev, cvss, cwe, rem in parse_sshd_posture(sshd_txt):
         db.upsert_finding(
             project_id, "SPECTRE-Socket-NVT", f"{title} ({host_part})",
             "CIS Benchmark / Local Security Check", sev, cvss,
             "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", cwe,
-            "A05:2021 - Security Misconfiguration", f"ssh://{host_part}:{port_num}",
+            "A05:2021 - Security Misconfiguration", ssh_asset_uri,
             f"Pure-Go RFC 4253 SSHv2 check on {host_part} ({os_name})",
             "Lokal sshd_config tekshiruvi xavfsizlik me'yorlariga zid sozlamani aniqladi.",
             rem, confidence=QoD.ACTIVE_VERIFIED,
@@ -1440,7 +1545,7 @@ def run_credentialed_ssh_audit(
         db.upsert_finding(
             project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] {d_adv['title']} ({host_part}) [{d_adv['cve']}]",
             "Authenticated Package Audit (LSC)", d_adv["severity"], float(d_adv["cvss"]), d_adv["vector"],
-            d_adv["cwe"], d_adv["owasp"], f"ssh://{host_part}:{port_num}",
+            d_adv["cwe"], d_adv["owasp"], ssh_asset_uri,
             f"Distro LSC revision check: {d_adv['pkg']} {d_adv['installed_version']} < {d_adv['fixed']} | {d_adv.get('cpe23', '')}",
             "Distro paket reviziyasi xavfsizlik yangilanishidan eski ekanligi aniq tasdiqlandi.",
             d_adv["remediation"], confidence=str(d_adv.get("confidence") or QoD.PACKAGE_LSC),
@@ -1451,7 +1556,7 @@ def run_credentialed_ssh_audit(
     for pln in pkgs_txt.splitlines():
         ps = pln.strip().split(None, 1)
         if len(ps) == 2:
-            pkg_n = ps[0].replace("openssh-server", "openssh").replace("apache2", "apache").replace("httpd", "apache").replace("-server", "")
+            pkg_n = _normalize_lsc_pkg_name(ps[0])
             ver_no_epoch = ps[1].split(":", 1)[-1] if re.match(r"^\d+:", ps[1]) else ps[1]
             norm_lines.append(f"{pkg_n} {ver_no_epoch}")
     norm_pkgs = "\n".join(norm_lines)
@@ -1463,7 +1568,7 @@ def run_credentialed_ssh_audit(
         db.upsert_finding(
             project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] {adv['title']} ({host_part}) [{adv['cve']}]",
             "Authenticated Package Audit (LSC)", adv["severity"], float(adv["cvss"]), adv["vector"],
-            adv["cwe"], adv["owasp"], f"ssh://{host_part}:{port_num}",
+            adv["cwe"], adv["owasp"], ssh_asset_uri,
             f"Authenticated dpkg/rpm inventory: {adv['product']} {adv['detected_version']} | {adv.get('cpe23', '')}",
             "Lokal paket inventarizatsiyasi orqali eskirgan tizim paketi tasdiqlandi.",
             adv["remediation"], confidence=QoD.ACTIVE_VERIFIED,

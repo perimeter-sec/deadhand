@@ -26,6 +26,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -61,18 +62,129 @@ type localProxyCA struct {
 	leafCnt  atomic.Int32
 }
 
+var errProxyReqBodyTooLarge = errors.New("request body exceeds 2 MiB proxy capture limit")
+
+func writeAtomic0600FileGo(targetPath string, data []byte) error {
+	cleanPath := filepath.Clean(strings.TrimSpace(targetPath))
+	if cleanPath == "" || cleanPath == "." || cleanPath == "/" {
+		return errors.New("invalid atomic write target path")
+	}
+	if fi, err := os.Lstat(cleanPath); err == nil {
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return errors.New("refusing to overwrite symlink or non-regular file")
+		}
+	}
+	dir := filepath.Dir(cleanPath)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	dirFi, err := os.Lstat(dir)
+	if err != nil || dirFi.Mode()&os.ModeSymlink != 0 || !dirFi.IsDir() {
+		return errors.New("parent directory must be a non-symlink directory")
+	}
+	tmpF, err := os.CreateTemp(dir, ".spectre_tmp_*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmpF.Name()
+	if err := tmpF.Chmod(0600); err != nil {
+		_ = tmpF.Close()
+		return err
+	}
+	if _, err := tmpF.Write(data); err != nil {
+		_ = tmpF.Close()
+		return err
+	}
+	if err := tmpF.Sync(); err != nil {
+		_ = tmpF.Close()
+		return err
+	}
+	if err := tmpF.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, cleanPath)
+}
+
+func readBoundedRegularFileGo(targetPath string, maxBytes int64) ([]byte, os.FileInfo, error) {
+	cleanPath := filepath.Clean(strings.TrimSpace(targetPath))
+	fi, err := os.Lstat(cleanPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return nil, nil, errors.New("refusing to read symlink or non-regular file")
+	}
+	if maxBytes > 0 && fi.Size() > maxBytes {
+		return nil, nil, errors.New("file exceeds bounded read ceiling")
+	}
+	f, err := os.Open(cleanPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	fStat, err := f.Stat()
+	if err != nil || !os.SameFile(fi, fStat) || !fStat.Mode().IsRegular() {
+		return nil, nil, errors.New("file identity changed during open")
+	}
+	limit := maxBytes
+	if limit <= 0 {
+		limit = 16 * 1024 * 1024
+	}
+	buf, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, nil, err
+	}
+	if int64(len(buf)) > limit {
+		return nil, nil, errors.New("file stream exceeded bounded read ceiling")
+	}
+	return buf, fStat, nil
+}
+
+func resolveDefaultProxyCaDirGo() string {
+	xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR"))
+	if xdg != "" {
+		if fi, err := os.Lstat(xdg); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Uid == uint32(os.Getuid()) {
+				return filepath.Join(xdg, "spectre", "proxy_ca")
+			}
+		}
+	}
+	return filepath.Join(os.TempDir(), fmt.Sprintf("spectre-proxy-ca-%d", os.Getuid()))
+}
+
+func isOwnedByCurrentUidGo(fi os.FileInfo) bool {
+	if fi == nil {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok || st == nil {
+		return true
+	}
+	return st.Uid == uint32(os.Getuid())
+}
+
 func loadOrCreateLocalProxyCA(caDir string) (*localProxyCA, error) {
 	if strings.TrimSpace(caDir) == "" {
-		caDir = os.TempDir()
+		caDir = resolveDefaultProxyCaDirGo()
 	}
+	caDir = filepath.Clean(strings.TrimSpace(caDir))
 	if err := os.MkdirAll(caDir, 0700); err != nil {
 		return nil, err
+	}
+	dirFi, err := os.Lstat(caDir)
+	if err != nil || dirFi.Mode()&os.ModeSymlink != 0 || !dirFi.IsDir() || !isOwnedByCurrentUidGo(dirFi) {
+		return nil, errors.New("proxy CA directory must be a non-symlink directory owned by current UID")
+	}
+	if caDir != "/tmp" && caDir != filepath.Clean(os.TempDir()) {
+		if err := os.Chmod(caDir, 0700); err != nil {
+			return nil, err
+		}
 	}
 	crtPath := filepath.Join(caDir, "spectre_proxy_ca.crt")
 	keyPath := filepath.Join(caDir, "spectre_proxy_ca.key")
 
-	if crtPem, e1 := os.ReadFile(crtPath); e1 == nil {
-		if keyPem, e2 := os.ReadFile(keyPath); e2 == nil {
+	if crtPem, crtFi, e1 := readBoundedRegularFileGo(crtPath, 65536); e1 == nil && isOwnedByCurrentUidGo(crtFi) {
+		if keyPem, keyFi, e2 := readBoundedRegularFileGo(keyPath, 65536); e2 == nil && isOwnedByCurrentUidGo(keyFi) && keyFi.Mode().Perm()&0077 == 0 {
 			pair, e3 := tls.X509KeyPair(crtPem, keyPem)
 			if e3 == nil && len(pair.Certificate) > 0 {
 				parsed, e4 := x509.ParseCertificate(pair.Certificate[0])
@@ -121,10 +233,10 @@ func loadOrCreateLocalProxyCA(caDir string) (*localProxyCA, error) {
 	}
 	crtBuf := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyBuf := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDer})
-	if err := os.WriteFile(crtPath, crtBuf, 0644); err != nil {
+	if err := writeAtomic0600FileGo(keyPath, keyBuf); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(keyPath, keyBuf, 0600); err != nil {
+	if err := writeAtomic0600FileGo(crtPath, crtBuf); err != nil {
 		return nil, err
 	}
 	return &localProxyCA{cert: parsed, key: priv, certPath: crtPath}, nil
@@ -164,10 +276,14 @@ func (ca *localProxyCA) issueLeafCert(hostOnly string) (*tls.Certificate, error)
 	if err != nil {
 		return nil, err
 	}
+	parsedLeaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, err
+	}
 	leaf := &tls.Certificate{
 		Certificate: [][]byte{der, ca.cert.Raw},
 		PrivateKey:  priv,
-		Leaf:        tmpl,
+		Leaf:        parsedLeaf,
 	}
 	if ca.leafCnt.Add(1) <= 512 {
 		ca.leafMap.Store(cleanHost, leaf)
@@ -191,18 +307,31 @@ type readCloserPair struct {
 	io.Closer
 }
 
+func sameListenPortGo(portA string, portB string) bool {
+	aTrim := strings.TrimSpace(portA)
+	bTrim := strings.TrimSpace(portB)
+	if aTrim == "" || bTrim == "" {
+		return false
+	}
+	if aTrim == bTrim {
+		return true
+	}
+	na, errA := strconv.Atoi(aTrim)
+	nb, errB := strconv.Atoi(bTrim)
+	return errA == nil && errB == nil && na > 0 && na == nb
+}
+
 func (p *liveProxyServer) isBlockedIP(ip net.IP, port string) bool {
 	if ip == nil {
 		return false
 	}
-	if ip4 := ip.To4(); ip4 != nil {
-		ip = ip4
-	}
-	ipStr := strings.ToLower(ip.String())
-	if ip.IsLinkLocalUnicast() || ipStr == "169.254.169.254" || ipStr == "100.100.100.200" || ipStr == "fd00:ec2::254" {
+	if isSpecialNonRoutableIPGo(ip) || isCloudMetadataAddrGo(ip.String()) {
 		return true
 	}
-	if ip.IsLoopback() && port == p.listenPort {
+	if ip.IsLoopback() && sameListenPortGo(port, p.listenPort) {
+		return true
+	}
+	if v4 := unwrapEmbeddedIPv4Go(ip); v4 != nil && v4.IsLoopback() && sameListenPortGo(port, p.listenPort) {
 		return true
 	}
 	return false
@@ -277,14 +406,14 @@ func (p *liveProxyServer) isBlockedTarget(hostPort string) bool {
 	if err != nil {
 		h = hostPort
 	}
-	hLow := strings.ToLower(strings.Trim(h, "[]"))
-	if hLow == "169.254.169.254" || hLow == "100.100.100.200" || hLow == "fd00:ec2::254" || hLow == "metadata.google.internal" {
+	hNorm := normalizeHostTokenGo(strings.Trim(h, "[]"))
+	if hNorm == "" || isCloudMetadataAddrGo(hNorm) {
 		return true
 	}
-	if hLow == "localhost" && port == p.listenPort {
+	if (hNorm == "localhost" || strings.HasSuffix(hNorm, ".localhost")) && sameListenPortGo(port, p.listenPort) {
 		return true
 	}
-	if ip := net.ParseIP(hLow); ip != nil {
+	if ip := parseNormalizedIPGo(hNorm); ip != nil {
 		return p.isBlockedIP(ip, port)
 	}
 	return false
@@ -298,12 +427,15 @@ func (p *liveProxyServer) dialSafeUpstream(ctx context.Context, addr string) (ne
 	if err != nil {
 		return nil, err
 	}
-	cleanH := strings.Trim(h, "[]")
+	cleanH := normalizeHostTokenGo(strings.Trim(h, "[]"))
+	if cleanH == "" {
+		return nil, errors.New("empty proxy upstream host")
+	}
 	if strings.TrimSpace(p.upstreamProxy) != "" {
 		return dialExplicitOrGlobalProxyTcpGo(addr, p.upstreamProxy, 8*time.Second)
 	}
 	d := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 15 * time.Second}
-	if parsedIP := net.ParseIP(cleanH); parsedIP != nil {
+	if parsedIP := parseNormalizedIPGo(cleanH); parsedIP != nil {
 		if p.isBlockedIP(parsedIP, port) {
 			return nil, errors.New("proxy target ip blocked by loopback/metadata guard")
 		}
@@ -313,11 +445,14 @@ func (p *liveProxyServer) dialSafeUpstream(ctx context.Context, addr string) (ne
 	if rErr != nil || len(ips) == 0 {
 		return nil, errors.New("dns resolution failed")
 	}
-	hLow := strings.ToLower(cleanH)
-	isExplicitLocalhost := hLow == "localhost" || strings.HasSuffix(hLow, ".localhost")
+	isExplicitLocalhost := cleanH == "localhost" || strings.HasSuffix(cleanH, ".localhost")
+	allowInternalPriv := isInternalCorpOrLabHostGo(cleanH) || isSafeSingleLabelExplicitHostGo(cleanH)
 	for _, ipa := range ips {
-		if (!isExplicitLocalhost && ipa.IP.IsLoopback()) || p.isBlockedIP(ipa.IP, port) {
+		if (!isExplicitLocalhost && isLoopbackHostOrIPGo(ipa.IP.String())) || p.isBlockedIP(ipa.IP, port) {
 			return nil, errors.New("dns rebinding to loopback/metadata blocked")
+		}
+		if !isExplicitLocalhost && !allowInternalPriv && isPrivateRFC1918OrULAGo(ipa.IP.String()) {
+			return nil, errors.New("public domain dns rebinding to private network blocked")
 		}
 	}
 	return d.DialContext(ctx, "tcp", net.JoinHostPort(ips[0].IP.String(), port))
@@ -347,8 +482,12 @@ func (p *liveProxyServer) roundTripAndCapture(req *http.Request, schemeOverride 
 	if schemeOverride != "" {
 		outURL.Scheme = schemeOverride
 	}
+	outURL.Scheme = strings.ToLower(strings.TrimSpace(outURL.Scheme))
 	if outURL.Scheme == "" {
 		outURL.Scheme = "http"
+	}
+	if outURL.Scheme != "http" && outURL.Scheme != "https" {
+		return nil, errors.New("unsupported upstream proxy scheme")
 	}
 	if hostOverride != "" {
 		outURL.Host = hostOverride
@@ -367,8 +506,11 @@ func (p *liveProxyServer) roundTripAndCapture(req *http.Request, schemeOverride 
 	var reqPreview []byte
 	var rawBody []byte
 	if req.Body != nil {
-		rawBody, _ = io.ReadAll(io.LimitReader(req.Body, 2*1024*1024))
+		rawBody, _ = io.ReadAll(io.LimitReader(req.Body, 2*1024*1024+1))
 		_ = req.Body.Close()
+		if len(rawBody) > 2*1024*1024 {
+			return nil, errProxyReqBodyTooLarge
+		}
 		if len(rawBody) > 8192 {
 			reqPreview = rawBody[:8192]
 		} else {
@@ -400,8 +542,14 @@ func (p *liveProxyServer) roundTripAndCapture(req *http.Request, schemeOverride 
 	bodyLenReport := int64(len(respBytes))
 	if len(respBytes) <= 4*1024*1024 {
 		_ = origBody.Close()
-		resp.ContentLength = int64(len(respBytes))
-		resp.Header.Set("Content-Length", fmt.Sprintf("%d", len(respBytes)))
+		isBodyless := strings.EqualFold(req.Method, http.MethodHead) ||
+			resp.StatusCode == http.StatusNoContent ||
+			resp.StatusCode == http.StatusNotModified ||
+			(resp.StatusCode >= 100 && resp.StatusCode < 200)
+		if !isBodyless || len(respBytes) > 0 {
+			resp.ContentLength = int64(len(respBytes))
+			resp.Header.Set("Content-Length", fmt.Sprintf("%d", len(respBytes)))
+		}
 		resp.Body = io.NopCloser(bytes.NewReader(respBytes))
 	} else {
 		if resp.ContentLength > 0 {
@@ -418,7 +566,8 @@ func (p *liveProxyServer) roundTripAndCapture(req *http.Request, schemeOverride 
 
 	ct := resp.Header.Get("Content-Type")
 	if !isNoisyBinaryAssetGo(&outURL, ct) {
-		prevStr := truncateValidUTF8Go(string(respBytes), 6144)
+		prevStr := strings.ToValidUTF8(truncateValidUTF8Go(string(respBytes), 6144), "\uFFFD")
+		reqBodySafe := strings.ToValidUTF8(truncateValidUTF8Go(string(reqPreview), 8192), "\uFFFD")
 		respFull := fmt.Sprintf("HTTP/1.1 %s\n%s\n\n%s", resp.Status, formatHeaderPreviewGo(resp.Header, false), prevStr)
 		p.emit(ProxyCaptureEvent{
 			Type:        "proxy_entry",
@@ -433,7 +582,7 @@ func (p *liveProxyServer) roundTripAndCapture(req *http.Request, schemeOverride 
 			ContentType: ct,
 			Params:      extractQueryKeysGo(&outURL),
 			ReqHeaders:  reqHdrText,
-			ReqBody:     string(reqPreview),
+			ReqBody:     reqBodySafe,
 			RespPreview: respFull,
 		})
 	}
@@ -516,6 +665,8 @@ func (p *liveProxyServer) handleConnect(w http.ResponseWriter, r *http.Request) 
 	hostHeader := hostOnly
 	if portOnly != "443" {
 		hostHeader = net.JoinHostPort(hostOnly, portOnly)
+	} else if strings.Contains(hostOnly, ":") && !strings.HasPrefix(hostOnly, "[") {
+		hostHeader = "[" + hostOnly + "]"
 	}
 	for reqIdx := 0; reqIdx < 32; reqIdx++ {
 		_ = tlsConn.SetReadDeadline(time.Now().Add(30 * time.Second))
@@ -526,12 +677,16 @@ func (p *liveProxyServer) handleConnect(w http.ResponseWriter, r *http.Request) 
 		resp, err := p.roundTripAndCapture(subReq, "https", hostHeader)
 		_ = tlsConn.SetWriteDeadline(time.Now().Add(45 * time.Second))
 		if err != nil {
-			_, _ = tlsConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n"))
+			if errors.Is(err, errProxyReqBodyTooLarge) {
+				_, _ = tlsConn.Write([]byte("HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+			} else {
+				_, _ = tlsConn.Write([]byte("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
+			}
 			return
 		}
 		wErr := resp.Write(tlsConn)
 		_ = resp.Body.Close()
-		if wErr != nil {
+		if wErr != nil || subReq.Close || resp.Close || (resp.ContentLength < 0 && len(resp.TransferEncoding) == 0) {
 			return
 		}
 	}
@@ -544,6 +699,10 @@ func (p *liveProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := p.roundTripAndCapture(r, "", "")
 	if err != nil {
+		if errors.Is(err, errProxyReqBodyTooLarge) {
+			http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "Upstream proxy error: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -554,7 +713,7 @@ func (p *liveProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, 64*1024*1024))
 }
 
 func RunLiveHttpProxyGo(addr string, enableMitm bool, caDir string, upstreamProxy string) error {
@@ -588,10 +747,21 @@ func RunLiveHttpProxyGo(addr string, enableMitm bool, caDir string, upstreamProx
 	}
 	_, actualPort, _ := net.SplitHostPort(srv.listenAddr)
 	srv.listenPort = actualPort
+	upstreamProxyHP := ""
+	if srv.upstreamProxy != "" {
+		upstreamProxyHP = resolveProxyHostPortGo(srv.upstreamProxy)
+		if upstreamProxyHP == "" || sameCanonicalHostPortGo(upstreamProxyHP, srv.listenAddr) {
+			_ = ln.Close()
+			return errors.New("invalid or self-referential upstream proxy URL for live proxy (fail-closed)")
+		}
+	}
 	tr := &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		DialContext: func(ctx context.Context, _, dialAddr string) (net.Conn, error) {
-			if strings.TrimSpace(srv.upstreamProxy) != "" {
+			if srv.upstreamProxy != "" {
+				if upstreamProxyHP == "" || !sameCanonicalHostPortGo(dialAddr, upstreamProxyHP) {
+					return nil, errors.New("upstream proxy dial mismatch blocked (fail-closed)")
+				}
 				return (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 15 * time.Second}).DialContext(ctx, "tcp", dialAddr)
 			}
 			return srv.dialSafeUpstream(ctx, dialAddr)
@@ -601,6 +771,7 @@ func RunLiveHttpProxyGo(addr string, enableMitm bool, caDir string, upstreamProx
 		IdleConnTimeout:       30 * time.Second,
 	}
 	configureTransportProxyFailClosedGo(tr, srv.upstreamProxy)
+	defer tr.CloseIdleConnections()
 	srv.transport = tr
 	srv.emit(ProxyCaptureEvent{
 		Type:       "proxy_ready",
@@ -611,12 +782,24 @@ func RunLiveHttpProxyGo(addr string, enableMitm bool, caDir string, upstreamProx
 	httpSrv := &http.Server{
 		Handler:           srv,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    65536,
 	}
 	sigCh := make(chan os.Signal, 1)
+	doneCh := make(chan struct{})
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer func() {
+		signal.Stop(sigCh)
+		close(doneCh)
+	}()
 	go func() {
-		<-sigCh
-		_ = ln.Close()
+		select {
+		case <-sigCh:
+			_ = ln.Close()
+		case <-doneCh:
+		}
 	}()
 	err = httpSrv.Serve(ln)
 	if errors.Is(err, net.ErrClosed) || errors.Is(err, http.ErrServerClosed) {

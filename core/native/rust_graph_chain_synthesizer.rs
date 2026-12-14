@@ -59,7 +59,7 @@ fn j_i64(node: &JsonVal, key: &str) -> i64 {
             if let Ok(v) = t.parse::<i64>() {
                 v
             } else if let Ok(fv) = t.parse::<f64>() {
-                fv as i64
+                if fv.is_finite() { fv as i64 } else { 0 }
             } else {
                 0
             }
@@ -83,7 +83,12 @@ fn j_pos_digits_i32(node: &JsonVal, key: &str) -> Option<i32> {
 
 fn j_f64(node: &JsonVal, key: &str, default_val: f64) -> f64 {
     match node.get(key) {
-        Some(JsonVal::Str(s)) => s.trim().parse::<f64>().unwrap_or(default_val),
+        Some(JsonVal::Str(s)) => s
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .unwrap_or(default_val),
         _ => default_val,
     }
 }
@@ -207,8 +212,10 @@ fn extract_asset_host(
     let tok0 = s.split_whitespace().next().unwrap_or("");
     let raw_first = if let Some(v6_in) = tok0.strip_prefix('[') {
         v6_in.split_once(']').map(|(v6, _)| v6).unwrap_or(v6_in)
-    } else {
+    } else if tok0.matches(':').count() == 1 {
         tok0.split(':').next().unwrap_or("")
+    } else {
+        tok0
     };
     let first = raw_first
         .trim_matches(|c| c == '(' || c == ')')
@@ -339,8 +346,22 @@ fn has_ascii_word(s: &str, word: &[u8]) -> bool {
 }
 
 fn has_bola_bfla_idor_word(tl: &str) -> bool {
-    let chars: Vec<char> = tl.chars().collect();
-    let is_w = |c: char| c.is_alphanumeric() || c == '_';
+    let cleaned: String = tl
+        .split_whitespace()
+        .filter(|tok| {
+            let t = tok.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '\'' | '"' | ',' | ';'));
+            !t.starts_with("http://")
+                && !t.starts_with("https://")
+                && !t.contains('/')
+                && !t.ends_with(".js")
+                && !t.ends_with(".map")
+                && !t.ends_with(".html")
+                && !t.ends_with(".ts")
+        })
+        .collect::<Vec<&str>>()
+        .join(" ");
+    let chars: Vec<char> = cleaned.chars().collect();
+    let is_w = |c: char| c.is_alphanumeric();
     let targets: [&[char]; 3] = [&['b', 'o', 'l', 'a'], &['b', 'f', 'l', 'a'], &['i', 'd', 'o', 'r']];
     let mut i = 0usize;
     while i + 4 <= chars.len() {
@@ -355,6 +376,20 @@ fn has_bola_bfla_idor_word(tl: &str) -> bool {
         i += 1;
     }
     false
+}
+
+fn is_low_qod_or_passive_unverified(f: &FindingRow) -> bool {
+    f.triage_status == "Manual-Review"
+        || f.qod_score < 80
+        || f.rule_id == "SEM_PASSIVE_SHODAN_CVE"
+        || [
+            "Passive Shodan Cache",
+            "OS Distro Backport Possible",
+            "QoD: 60%",
+            "Manual-Review",
+        ]
+        .iter()
+        .any(|sc| f.confidence.contains(sc))
 }
 
 fn strip_hosts_count_tag(title: &str) -> String {
@@ -605,6 +640,9 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
                 | "G2_DECOY_OR_DEFAULT_STUB"
                 | "G3_TEST_FIXTURE_PATH"
                 | "G4_SANITIZER_PRESENT"
+                | "G5_VENDOR_SOURCEMAP_FP"
+                | "G5_PUBLIC_WIDGET_SITEKEY"
+                | "G5_HEX_DIGEST_OR_IDENTIFIER_FP"
         );
         if matches!(verdict_s.as_str(), "REFUTED_FALSE_POSITIVE" | "REFUTED")
             && (hard_decoy_or_san
@@ -668,7 +706,18 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
                 row.triage_status = "Verified".to_string();
             }
             verified_count += 1;
-        } else if conf_val.contains("Manual-Review") {
+        } else if conf_val.contains("Manual-Review") || qod_num < 70 {
+            if cur_status == "Open" {
+                if fid > 0 {
+                    triage_updates.push(TriageMutation {
+                        id: fid,
+                        triage_status: "Manual-Review",
+                        confidence: None,
+                        qod_score: None,
+                    });
+                }
+                row.triage_status = "Manual-Review".to_string();
+            }
             manual_count += 1;
         } else {
             verified_count += 1;
@@ -745,13 +794,24 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
     let mut sast_sinks: Vec<FindingRow> = Vec::new();
 
     for svc in http_svcs {
+        let scode = j_i64(svc, "status_code");
+        let st_t_low = j_str(svc, "title").to_ascii_lowercase();
+        let st_srv_low = j_str(svc, "server").to_ascii_lowercase();
+        if matches!(scode, 301 | 302 | 303 | 307 | 308 | 400 | 404 | 410 | 502 | 503 | 504 | 520..=530)
+            || (scode == 403 && (st_srv_low.contains("cloudflare") || st_t_low.is_empty() || st_t_low == "403 forbidden"))
+        {
+            continue;
+        }
         let h = extract_asset_host(&j_str(svc, "url"), &known_hosts, &sorted_known, &ip_to_host);
-        if h.is_empty() || parking_hosts.contains(&h) {
+        if h.is_empty() || parking_hosts.contains(&h) || h.chars().any(char::is_whitespace) {
             continue;
         }
         let g = get_or_insert_host(&mut graph, &mut host_order, &h);
         g.has_web = true;
         for ck in j_nested_arr(svc, "cookies_json", "cookies") {
+            if ck.as_obj().is_none() {
+                continue;
+            }
             let ck_name_raw = j_str(&ck, "name");
             let ck_n = if ck_name_raw.is_empty() {
                 "session".to_string()
@@ -761,7 +821,8 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
             if is_exempt_cookie_name_rs(&ck_n) {
                 continue;
             }
-            if !j_bool(&ck, "httponly") {
+            let ck_raw_l = j_str(&ck, "raw").to_ascii_lowercase();
+            if !j_bool(&ck, "httponly") && !has_semicolon_httponly_word(&ck_raw_l) {
                 g.weak_cookies.push(ck_n);
             }
         }
@@ -785,7 +846,7 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
             .cloned()
             .or_else(|| ip_to_host.get(pt_ip).cloned())
             .unwrap_or(raw_pt_h);
-        if !h.is_empty() && !parking_hosts.contains(&h) {
+        if !h.is_empty() && !parking_hosts.contains(&h) && !h.chars().any(char::is_whitespace) {
             let p_num = j_i64(pt, "port");
             let proto = j_str(pt, "protocol");
             let svc_opt = j_str_opt(pt, "service");
@@ -843,10 +904,12 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
 
     let mut finding_hosts: Vec<String> = Vec::with_capacity(active_findings.len());
     for (f, can_host_raw) in &active_findings {
+        let is_low_qod = is_low_qod_or_passive_unverified(f);
         let tl = f.title.to_ascii_lowercase();
         let cat_l = f.category.to_ascii_lowercase();
-        if cat_l.contains("sast")
-            || (f.asset.contains(':') && f.asset.contains('/') && !f.asset.starts_with("http"))
+        if !is_low_qod
+            && (cat_l.contains("sast")
+                || (f.asset.contains(':') && f.asset.contains('/') && !f.asset.starts_with("http")))
         {
             if [
                 "sql injection",
@@ -867,7 +930,9 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         if h.is_empty() {
             let ch_raw = can_host_raw.trim().to_ascii_lowercase();
             if !ch_raw.is_empty() && ch_raw != "project_global" {
-                let ch_host = if ch_raw.contains(':') && !ch_raw.starts_with('[') {
+                let ch_host = if let Some(v6_in) = ch_raw.strip_prefix('[') {
+                    v6_in.split(']').next().unwrap_or(&ch_raw)
+                } else if ch_raw.matches(':').count() == 1 {
                     ch_raw.split(':').next().unwrap_or(&ch_raw)
                 } else {
                     &ch_raw
@@ -879,7 +944,7 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
             }
         }
         finding_hosts.push(h.clone());
-        if h.is_empty() {
+        if h.is_empty() || is_low_qod {
             continue;
         }
         let is_cors_hit = tl.contains("cors")
@@ -911,7 +976,9 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         } else {
             tl.as_str()
         };
-        if tl.contains("cookie")
+        if (f.cwe == "CWE-614" || f.cwe == "CWE-1004" || tl.contains("cookie flag") || tl.contains("httponly"))
+            && f.cwe != "CWE-565"
+            && !tl.contains("wildcard cookie scope")
             && g.weak_cookies.is_empty()
             && !has_httponly_ev
             && !is_exempt_cookie_name_rs(ck_cand)
@@ -920,6 +987,7 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         }
         if (tl.contains("dom xss") || tl.contains("reflection") || tl.contains("xss"))
             && !tl.contains("x-forwarded-host")
+            && !tl.contains("x-xss-protection")
         {
             g.xss_sinks.push(f.title.clone());
         }
@@ -949,12 +1017,19 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         if !is_gkey_adv && (cat_l.contains("cloud") || tl.contains("aws ") || tl.contains("gcp ")) {
             g.cloud_keys.push(f.clone());
         }
+        let is_version_adv = cat_l.contains("outdated")
+            || cat_l.contains("vulnerable components")
+            || cat_l.contains("vulnerable & outdated")
+            || tl.contains("advisory")
+            || matches!(f.cwe.as_str(), "CWE-1104" | "CWE-1395");
         if !is_gkey_adv
+            && !is_version_adv
             && cat_l != "hidden attack surface"
             && !tl.contains("cors")
             && !cat_l.starts_with("cors")
             && !agent_l.contains("manualtestguide")
             && (has_bola_bfla_idor_word(&tl)
+                || has_bola_bfla_idor_word(&cat_l)
                 || tl.contains("unauthenticated access")
                 || tl.contains("privilege escalation")
                 || cat_l.contains("access control")
@@ -1225,6 +1300,9 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         let mut has_cloud_h = 0;
         let mut has_k8s_h = 0;
         for (idx_f, (f_it, _)) in active_findings.iter().enumerate() {
+            if is_low_qod_or_passive_unverified(f_it) {
+                continue;
+            }
             let fh = &finding_hosts[idx_f];
             let f_cat_l = f_it.category.to_ascii_lowercase();
             let f_tl_l = f_it.title.to_ascii_lowercase();
@@ -1267,9 +1345,11 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         } else {
             5
         };
+        let safe_host_tsv = clean_tsv_col(host);
+        let safe_host_col = safe_host_tsv.trim_start_matches('#');
         let tsv_row = format!(
             "{}\t{:.1}\t{}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-            host,
+            if safe_host_col.is_empty() { "host" } else { safe_host_col },
             max_cv,
             has_kev,
             epss_pct,
@@ -1611,14 +1691,15 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
             let asset_ip = if starts_with_http_scheme(asset_or) {
                 extract_url_hostname(asset_or)
             } else {
-                asset_or
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .split(':')
-                    .next()
-                    .unwrap_or("")
-                    .to_ascii_lowercase()
+                let tok0 = asset_or.split_whitespace().next().unwrap_or("");
+                let raw_tok = if let Some(v6_in) = tok0.strip_prefix('[') {
+                    v6_in.split_once(']').map(|(v6, _)| v6).unwrap_or(v6_in)
+                } else if tok0.matches(':').count() == 1 {
+                    tok0.split(':').next().unwrap_or("")
+                } else {
+                    tok0
+                };
+                raw_tok.to_ascii_lowercase()
             };
             if !asset_ip.is_empty() && prim_own_ips.contains(&asset_ip) {
                 continue;
@@ -1702,8 +1783,10 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
 
     if !http_svcs.is_empty() {
         if let Some((cf0, _)) = active_findings.iter().find(|(f, _)| {
-            let tl = f.title.to_ascii_lowercase();
-            tl.contains("dangling dns cname") || tl.contains("unclaimed cloud cname")
+            !is_low_qod_or_passive_unverified(f) && {
+                let tl = f.title.to_ascii_lowercase();
+                tl.contains("dangling dns cname") || tl.contains("unclaimed cloud cname")
+            }
         }) {
             let ex_h = extract_asset_host(&cf0.asset, &known_hosts, &sorted_known, &ip_to_host);
             let c_host = if !ex_h.is_empty() { ex_h } else { cf0.asset.clone() };
@@ -1747,7 +1830,8 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
 
     if !all_api_eps.is_empty() {
         if let Some((sf0, _)) = active_findings.iter().find(|(f, _)| {
-            f.title.to_ascii_lowercase().contains("exposed javascript sourcemap")
+            !is_low_qod_or_passive_unverified(f)
+                && f.title.to_ascii_lowercase().contains("exposed javascript sourcemap")
                 && !is_vendor_js_asset(&f.asset)
         }) {
             push_chain(
@@ -1773,6 +1857,9 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
     }
 
     if let Some((ic0, _)) = active_findings.iter().find(|(f, _)| {
+        if is_low_qod_or_passive_unverified(f) {
+            return false;
+        }
         let tl = f.title.to_ascii_lowercase();
         [
             "docker daemon",
@@ -1818,17 +1905,19 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
     }
 
     let cicd_first = active_findings.iter().map(|(f, _)| f).find(|f| {
-        matches!(f.agent.as_str(), "SPECTRE-CICD" | "Agent-2 (CICD-Auditor)")
-            || f.category.to_ascii_lowercase().contains("ci/cd")
+        !is_low_qod_or_passive_unverified(f)
+            && (matches!(f.agent.as_str(), "SPECTRE-CICD" | "Agent-2 (CICD-Auditor)")
+                || f.category.to_ascii_lowercase().contains("ci/cd"))
     });
     let iac_sca_first = active_findings.iter().map(|(f, _)| f).find(|f| {
-        matches!(
-            f.agent.as_str(),
-            "SPECTRE-IaC" | "SPECTRE-SCA" | "Agent-2 (IaC-Auditor)" | "Agent-2 (SCA-Engine)"
-        ) || {
-            let cl = f.category.to_ascii_lowercase();
-            cl.contains("iac") || cl.contains("container") || cl.contains("sca")
-        }
+        !is_low_qod_or_passive_unverified(f)
+            && (matches!(
+                f.agent.as_str(),
+                "SPECTRE-IaC" | "SPECTRE-SCA" | "Agent-2 (IaC-Auditor)" | "Agent-2 (SCA-Engine)"
+            ) || {
+                let cl = f.category.to_ascii_lowercase();
+                cl.contains("iac") || cl.contains("container") || cl.contains("sca")
+            })
     });
     if let (Some(cf0), Some(isf0)) = (cicd_first, iac_sca_first) {
         let is_crit = cf0.severity == "Critical" || isf0.severity == "Critical";
@@ -1857,7 +1946,8 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
     }
 
     let ai_first = active_findings.iter().map(|(f, _)| f).find(|f| {
-        !is_google_browser_key_advisory(f)
+        !is_low_qod_or_passive_unverified(f)
+            && !is_google_browser_key_advisory(f)
             && (matches!(f.agent.as_str(), "SPECTRE-AI-Security" | "Agent-2 (AI-Posture)") || {
                 let cl = f.category.to_ascii_lowercase();
                 cl.contains("ai /")

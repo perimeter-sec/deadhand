@@ -249,11 +249,19 @@ fn json_esc_sec(raw: &str) -> String {
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) >= 0x20 => out.push(c),
-            _ => {}
+            c if (c as u32) < 0x20 => {
+                let v = c as u32;
+                let hx = b"0123456789abcdef";
+                out.push_str("\\u00");
+                out.push(hx[((v >> 4) & 0xF) as usize] as char);
+                out.push(hx[(v & 0xF) as usize] as char);
+            }
+            c => out.push(c),
         }
     }
     out
@@ -547,7 +555,17 @@ fn push_hit(
     }
 }
 
+#[inline]
+fn floor_char_boundary_sec(s: &str, idx: usize) -> usize {
+    let mut e = idx.min(s.len());
+    while e > 0 && !s.is_char_boundary(e) {
+        e -= 1;
+    }
+    e
+}
+
 fn scan_pem_and_service_account(src: &str, hits: &mut Vec<SecretHit>, seen_fps: &mut HashSet<String>) {
+
     const PEM_HEADERS: &[(&str, &str, &str)] = &[
         ("-----BEGIN RSA PRIVATE KEY-----", "pem_rsa_private_key", "PEM RSA Key"),
         ("-----BEGIN EC PRIVATE KEY-----", "pem_ec_private_key", "PEM EC Key"),
@@ -562,7 +580,9 @@ fn scan_pem_and_service_account(src: &str, hits: &mut Vec<SecretHit>, seen_fps: 
                 let abs_pos = search_from + rel_pos;
                 let line_no = src.get(..abs_pos).map(|p| p.bytes().filter(|&b| b == b'\n').count() + 1).unwrap_or(1);
                 let after = src.get(abs_pos + hdr.len()..).unwrap_or("");
-                let body_end = after.find("-----END ").unwrap_or_else(|| after.len().min(512));
+                let body_end = after
+                    .find("-----END ")
+                    .unwrap_or_else(|| floor_char_boundary_sec(after, 512));
                 let body_raw = after.get(..body_end).unwrap_or("");
                 let clean_b64: String = body_raw
                     .chars()
@@ -579,9 +599,12 @@ fn scan_pem_and_service_account(src: &str, hits: &mut Vec<SecretHit>, seen_fps: 
         }
     }
     if src.contains("\"service_account\"") && src.contains("\"private_key_id\"") {
-        if let Some(pk_pos) = src.find("\"private_key_id\"") {
+        let mut pk_from = 0usize;
+        while let Some(rel_pk) = src.get(pk_from..).and_then(|s| s.find("\"private_key_id\"")) {
+            let pk_pos = pk_from + rel_pk;
             let line_no = src.get(..pk_pos).map(|p| p.bytes().filter(|&b| b == b'\n').count() + 1).unwrap_or(1);
-            let win = src.get(pk_pos..src.len().min(pk_pos + 240)).unwrap_or("");
+            let win_end = floor_char_boundary_sec(src, pk_pos + 240);
+            let win = src.get(pk_pos..win_end).unwrap_or("");
             for seg in win.split('"') {
                 let sb = seg.as_bytes();
                 if sb.len() == 40 && sb.iter().all(|b| b.is_ascii_hexdigit()) && !is_placeholder_token(seg) {
@@ -593,6 +616,7 @@ fn scan_pem_and_service_account(src: &str, hits: &mut Vec<SecretHit>, seen_fps: 
                     }
                 }
             }
+            pk_from = pk_pos + 16;
         }
     }
 }
@@ -600,7 +624,13 @@ fn scan_pem_and_service_account(src: &str, hits: &mut Vec<SecretHit>, seen_fps: 
 fn is_demo_dsn_host_or_cred(user: &str, pass: &str, host: &str) -> bool {
     let ul = user.to_ascii_lowercase();
     let pl = pass.to_ascii_lowercase();
-    let hl = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+    let hl = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(rest).to_ascii_lowercase()
+    } else if host.matches(':').count() > 1 {
+        host.to_ascii_lowercase()
+    } else {
+        host.split(':').next().unwrap_or(host).to_ascii_lowercase()
+    };
     if pass.len() < 8 || ul == pl || is_placeholder_token(pass) {
         return true;
     }
@@ -640,7 +670,9 @@ fn scan_dsn_and_webhooks_in_line(line: &str, line_no: usize, hits: &mut Vec<Secr
                         let host_part = host_and_path.split('/').next().unwrap_or(host_and_path).split('?').next().unwrap_or(host_and_path);
                         let ent = shannon_entropy_x100(pwd.as_bytes());
                         if !is_demo_dsn_host_or_cred(usr, pwd, host_part) && ent >= 290 {
-                            let red = format!("{}{}:***@{}", sch, usr.get(..usr.len().min(12)).unwrap_or(usr), host_part.get(..host_part.len().min(32)).unwrap_or(host_part));
+                            let u_cap = floor_char_boundary_sec(usr, 12);
+                            let h_cap = floor_char_boundary_sec(host_part, 32);
+                            let red = format!("{}{}:***@{}", sch, &usr[..u_cap], &host_part[..h_cap]);
                             push_hit(hits, seen_fps, rid, prov, "Critical", 91, line_no, pwd, red, true, ent);
                         }
                     }
@@ -808,40 +840,47 @@ fn normalize_key_ident(raw_lhs: &str) -> String {
     last_tok.to_ascii_lowercase().replace('-', "_")
 }
 
-fn scan_contextual_kv_in_line(line: &str, line_no: usize, hits: &mut Vec<SecretHit>, seen_fps: &mut HashSet<String>) {
-    let trimmed = line.trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
-        return;
+fn find_unquoted_kv_sep(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut in_sq = false;
+    let mut in_dq = false;
+    let mut esc = false;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if esc {
+            esc = false;
+            continue;
+        }
+        if b == b'\\' && (in_sq || in_dq) {
+            esc = true;
+            continue;
+        }
+        if b == b'\'' && !in_dq {
+            in_sq = !in_sq;
+        } else if b == b'"' && !in_sq {
+            in_dq = !in_dq;
+        } else if !in_sq && !in_dq && (b == b'=' || b == b':') {
+            return Some(idx);
+        }
     }
-    let sep_pos = trimmed.find('=').or_else(|| trimmed.find(':'));
-    let Some(sp) = sep_pos else {
-        return;
-    };
-    let lhs = trimmed.get(..sp).unwrap_or("");
-    let rhs_raw = trimmed.get(sp + 1..).unwrap_or("").trim();
-    if rhs_raw.starts_with("//") {
-        return;
-    }
-    let key_norm = normalize_key_ident(lhs);
+    None
+}
+
+fn eval_single_contextual_kv_pair(
+    key_norm: &str,
+    val: &str,
+    line_low: &str,
+    line_no: usize,
+    hits: &mut Vec<SecretHit>,
+    seen_fps: &mut HashSet<String>,
+) {
     if key_norm.is_empty() {
         return;
     }
-    let val = if let Some(q_ch) = rhs_raw.chars().next().filter(|&c| matches!(c, '"' | '\'' | '`')) {
-        let inner = rhs_raw.get(1..).unwrap_or("");
-        let end_q = inner.find(q_ch).unwrap_or(inner.len());
-        inner.get(..end_q).unwrap_or("")
-    } else {
-        let end_u = rhs_raw
-            .find(|c: char| c.is_ascii_whitespace() || matches!(c, ';' | ',' | '#'))
-            .unwrap_or(rhs_raw.len());
-        rhs_raw.get(..end_u).unwrap_or("")
-    };
     let vb = val.as_bytes();
     if vb.len() < 16 || vb.len() > 140 || val.contains("://") || val.starts_with("${") || val.starts_with('$') {
         return;
     }
-    let line_low = trimmed.to_ascii_lowercase();
-    if is_public_captcha_or_widget_key(val, &line_low) || is_placeholder_token(val) {
+    if is_public_captcha_or_widget_key(val, line_low) || is_placeholder_token(val) {
         return;
     }
     let is_hex = vb.iter().all(|b| b.is_ascii_hexdigit());
@@ -865,6 +904,86 @@ fn scan_contextual_kv_in_line(line: &str, line_no: usize, hits: &mut Vec<SecretH
         let red = format!("{}={}", key_norm, redact_secret_preview(val));
         push_hit(hits, seen_fps, cspec.rule_id, cspec.provider, cspec.severity, cspec.cvss_x10, line_no, val, red, false, ent);
         break;
+    }
+}
+
+fn extract_rhs_kv_value(rhs_raw: &str) -> (&str, usize) {
+    if rhs_raw.starts_with("\\\"") || rhs_raw.starts_with("\\'") {
+        let esc_q = &rhs_raw[..2];
+        let inner = rhs_raw.get(2..).unwrap_or("");
+        let end_q = inner.find(esc_q).unwrap_or(inner.len());
+        let consumed = (2 + end_q + 2).min(rhs_raw.len());
+        (inner.get(..end_q).unwrap_or(""), consumed)
+    } else if let Some(q_ch) = rhs_raw.chars().next().filter(|&c| matches!(c, '"' | '\'' | '`')) {
+        let inner = rhs_raw.get(1..).unwrap_or("");
+        let mut end_q = inner.len();
+        let ib = inner.as_bytes();
+        let mut idx_q = 0usize;
+        while idx_q < ib.len() {
+            if ib[idx_q] == b'\\' {
+                idx_q += 2;
+                continue;
+            }
+            if ib[idx_q] == (q_ch as u8) {
+                end_q = idx_q;
+                break;
+            }
+            idx_q += 1;
+        }
+        let consumed = (1 + end_q + 1).min(rhs_raw.len());
+        (inner.get(..end_q).unwrap_or(""), consumed)
+    } else {
+        let end_u = rhs_raw
+            .find(|c: char| c.is_ascii_whitespace() || matches!(c, ';' | ',' | '#' | '}' | ']'))
+            .unwrap_or(rhs_raw.len());
+        (rhs_raw.get(..end_u).unwrap_or(""), end_u)
+    }
+}
+
+fn scan_contextual_kv_in_line(line: &str, line_no: usize, hits: &mut Vec<SecretHit>, seen_fps: &mut HashSet<String>) {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+        return;
+    }
+    let line_low = trimmed.to_ascii_lowercase();
+    if let Some(sp) = find_unquoted_kv_sep(trimmed) {
+        let lhs = trimmed.get(..sp).unwrap_or("");
+        let rhs_raw = trimmed.get(sp + 1..).unwrap_or("").trim();
+        if !rhs_raw.starts_with("//") {
+            let key_norm = normalize_key_ident(lhs);
+            let (val, _) = extract_rhs_kv_value(rhs_raw);
+            eval_single_contextual_kv_pair(&key_norm, val, &line_low, line_no, hits, seen_fps);
+        }
+    }
+    // Also scan multi-key minified JSON and escaped JSON `\"key\":\"val\"` pairs on the same line (bounded <= 48 pairs)
+    if trimmed.contains(':') || trimmed.contains("\\\"") {
+        let bytes = trimmed.as_bytes();
+        let mut cursor = 0usize;
+        let mut scanned = 0usize;
+        while cursor < bytes.len() && scanned < 48 {
+            let Some(rel_c) = bytes[cursor..].iter().position(|&b| b == b':') else {
+                break;
+            };
+            let c_idx = cursor + rel_c;
+            if c_idx + 1 < bytes.len() && bytes[c_idx + 1] == b'/' {
+                cursor = c_idx + 2;
+                continue;
+            }
+            scanned += 1;
+            let lhs_win_start = {
+                let mut a = c_idx.saturating_sub(64);
+                while a < c_idx && !trimmed.is_char_boundary(a) {
+                    a += 1;
+                }
+                a
+            };
+            let lhs_slice = trimmed.get(lhs_win_start..c_idx).unwrap_or("");
+            let key_norm = normalize_key_ident(lhs_slice);
+            let rhs_slice = trimmed.get(c_idx + 1..).unwrap_or("").trim_start();
+            let (val, _) = extract_rhs_kv_value(rhs_slice);
+            eval_single_contextual_kv_pair(&key_norm, val, &line_low, line_no, hits, seen_fps);
+            cursor = c_idx + 1;
+        }
     }
 }
 

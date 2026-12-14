@@ -13,7 +13,15 @@ fn json_esc_vex(raw: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {}
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000C}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                let b = c as u8;
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.push_str("\\u00");
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
             c => out.push(c),
         }
     }
@@ -232,7 +240,7 @@ fn source_imports_token(cleaned_src: &str, lang_ext: &str, tok: &str) -> bool {
                     }
                 }
             }
-            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "vue" => {
+            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" | "vue" => {
                 for q in ['\'', '"', '`'] {
                     if ln.contains(&format!("{}{}{}", q, tok, q)) || ln.contains(&format!("{}{}/", q, tok)) {
                         if ln.contains("import") || ln.contains("require") || ln.contains("from ") || ln.contains("from\"") || ln.contains("from'") {
@@ -309,7 +317,7 @@ fn source_imports_token(cleaned_src: &str, lang_ext: &str, tok: &str) -> bool {
             }
         }
     }
-    if matches!(ext.as_str(), "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "vue") {
+    if matches!(ext.as_str(), "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" | "vue") {
         return js_multiline_dynamic_imports_tok(cleaned_src, tok);
     }
     false
@@ -441,7 +449,13 @@ pub fn verify_sca_reachability_tsv_json(tsv: &str) -> String {
             } else {
                 format!("*.{}", ext)
             };
-            let src_bytes = b64url_decode_vex(raw_col.as_bytes()).unwrap_or_else(|| raw_col.as_bytes().to_vec());
+            let src_bytes = if !raw_col.as_bytes().iter().any(|b| b.is_ascii_whitespace()) {
+                b64url_decode_vex(raw_col.as_bytes())
+                    .filter(|dec| std::str::from_utf8(dec).is_ok())
+                    .unwrap_or_else(|| raw_col.as_bytes().to_vec())
+            } else {
+                raw_col.as_bytes().to_vec()
+            };
             let lang = SourceLang::from_tag_or_sniff(ext.as_bytes(), &src_bytes);
             let stripped = strip_comments_for_lang(&src_bytes, lang);
             if let Ok(clean_s) = std::str::from_utf8(&stripped) {
@@ -667,7 +681,12 @@ pub fn compute_chokepoint_remediations_tsv_json(tsv: &str) -> String {
             continue;
         }
         let cid = cols[0].trim().to_string();
-        let weight = cols[1].trim().parse::<f64>().unwrap_or(5.0);
+        let weight = cols[1]
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+            .unwrap_or(5.0);
         let nodes: Vec<String> = cols[2]
             .split('|')
             .map(|s| s.trim().to_string())

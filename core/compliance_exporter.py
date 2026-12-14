@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import html
 import json
 import math
+import os
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -18,10 +21,76 @@ from core.native_bridge import (
 )
 
 _XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_URI_USERINFO_CRED_RE = re.compile(
+    r"(\b[A-Za-z][A-Za-z0-9+.\-]*://)(?!\*\*\*:\*\*\*@)([^/\s@:'\"<>]+):([^/\s@'\"<>]+)@"
+)
+_AUTH_HDR_SECRET_RE = re.compile(
+    r"(?i)\b(Authorization\s*:\s*(?:Bearer|Basic|Token)\s+)(?![<*])([A-Za-z0-9._~+/=\-]{12,})"
+)
+_API_KEY_HDR_SECRET_RE = re.compile(
+    r"(?i)\b((?:X-Api-Key|Api-Key|X-PAN-KEY)\s*:\s*)(?![<*])([A-Za-z0-9._~+/=\-]{12,})"
+)
+_BEARER_TOKEN_SECRET_RE = re.compile(
+    r"(?i)\b(Bearer\s+)(?![<*])(eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})"
+)
+_STANDALONE_JWT_SECRET_RE = re.compile(
+    r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}\b"
+)
+
+
+def redact_export_credentials(val: object) -> str:
+    s = str(val if val is not None else "")
+    if not s:
+        return ""
+    if "://" in s and "@" in s:
+        s = _URI_USERINFO_CRED_RE.sub(r"\1***:***@", s)
+    if ":" in s:
+        s = _AUTH_HDR_SECRET_RE.sub(r"\1<REDACTED>", s)
+        s = _API_KEY_HDR_SECRET_RE.sub(r"\1<REDACTED>", s)
+    if "eyJ" in s:
+        s = _BEARER_TOKEN_SECRET_RE.sub(r"\1<REDACTED>", s)
+        s = _STANDALONE_JWT_SECRET_RE.sub("<REDACTED_JWT>", s)
+    return s
+
+
+def _safe_cvss(val: object, default: float = 5.0) -> float:
+    try:
+        v = float(val) if val is not None and str(val).strip() != "" else default
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(v):
+        return default
+    return round(max(0.0, min(10.0, v)), 1)
+
+
+def _atomic_write_nofollow_0600(pf: Path, content: str) -> None:
+    if pf.is_symlink() or (pf.parent.exists() and pf.parent.is_symlink()):
+        raise RuntimeError(f"Refusing to write compliance export through symlink: {pf}")
+    pf.parent.mkdir(parents=True, exist_ok=True)
+    tmp_pf = pf.with_name(f".{pf.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(tmp_pf), flags, 0o600)
+    fd_owned = True
+    try:
+        os.fchmod(fd, 0o600)
+        fh = os.fdopen(fd, "wb")
+        fd_owned = False
+        with fh:
+            fh.write(content.encode("utf-8"))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_pf, pf)
+    except Exception:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        raise
 
 
 def _xml_clean(val: object, max_len: int = 0) -> str:
-    s = _XML_CTRL_RE.sub("", str(val or ""))
+    s = _XML_CTRL_RE.sub("", redact_export_credentials(val))
     if max_len > 0:
         s = s[:max_len]
     return html.escape(s, quote=True)
@@ -94,7 +163,9 @@ def _extract_sarif_code_flows(
     default_uri: str,
     default_line: int,
 ) -> list[dict[str, Any]]:
-    raw_blob = f"{finding.get('evidence') or ''}\n{finding.get('root_cause') or ''}"
+    raw_blob = redact_export_credentials(
+        f"{finding.get('evidence') or ''}\n{finding.get('root_cause') or ''}"
+    )
     if "->" not in raw_blob:
         return []
     clean_blob = _URL_TOKEN_RE.sub(" ", raw_blob)
@@ -176,7 +247,11 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
     for f in findings:
         sev = str(f.get("severity") or "Medium").strip().capitalize()
         cwe = str(f.get("cwe") or "CWE-200")
-        title = str(f.get("title") or "Security Finding")
+        cvss_val = _safe_cvss(f.get("cvss_score"), 5.0)
+        title = re.sub(r"[\r\n\t]+", " ", redact_export_credentials(f.get("title") or "Security Finding")).strip() or "Security Finding"
+        ev_clean = redact_export_credentials(f.get("evidence") or "")
+        rc_clean = redact_export_credentials(f.get("root_cause") or title)
+        rem_clean = redact_export_credentials(f.get("remediation") or "")
         typed_rid = re.sub(r"[^A-Za-z0-9._\-]", "_", str(f.get("rule_id") or "").strip()).strip("_")
         if typed_rid and typed_rid != "GENERAL_SECURITY_FINDING":
             rule_id = typed_rid if typed_rid.upper().startswith("CWE-") else f"{cwe}_{typed_rid}"
@@ -190,14 +265,14 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             rules_map[rule_id] = {
                 "id": rule_id,
                 "shortDescription": {"text": title},
-                "fullDescription": {"text": str(f.get("root_cause") or title)},
-                "help": {"text": str(f.get("remediation") or "")},
+                "fullDescription": {"text": rc_clean},
+                "help": {"text": rem_clean},
                 "properties": {
                     "tags": [cwe, str(f.get("owasp") or ""), str(f.get("category") or "")],
-                    "security-severity": str(f.get("cvss_score") or 5.0),
+                    "security-severity": str(cvss_val),
                 },
             }
-        asset = str(f.get("asset") or "target").strip()
+        asset = redact_export_credentials(str(f.get("asset") or "target").strip())
         phys_loc: dict[str, Any] = {"artifactLocation": {"uri": asset}}
         parsed_uri = asset
         parsed_line = 0
@@ -233,21 +308,21 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
         rule_asset_fp = hashlib.sha256(
             f"{rule_id}\n{cwe}\n{canon_uri}".encode("utf-8", errors="ignore")
         ).hexdigest()[:32]
-        norm_ev_fp = re.sub(r"\bLine\s+\d+:\s*", "", str(f.get("evidence") or "")).strip()[:200]
+        norm_ev_fp = re.sub(r"\bLine\s+\d+:\s*", "", ev_clean).strip()[:200]
         line_fp = hashlib.sha256(
             f"{rule_id}\n{canon_uri}\n{norm_ev_fp}".encode("utf-8", errors="ignore")
         ).hexdigest()[:32]
         res_entry: dict[str, Any] = {
             "ruleId": rule_id,
             "level": sev_to_level.get(sev, "warning"),
-            "message": {"text": f"{title} | Evidence: {f.get('evidence', '')}"},
+            "message": {"text": f"{title} | Evidence: {ev_clean}"},
             "locations": [{"physicalLocation": phys_loc}],
             "partialFingerprints": {
                 "primaryLocationLineHash": f"{line_fp}:1" if parsed_line >= 1 else f"{rule_asset_fp}:1",
                 "spectreRuleAssetHash/v1": rule_asset_fp,
             },
             "properties": {
-                "cvss": f.get("cvss_score"),
+                "cvss": cvss_val,
                 "confidence": conf_s,
                 "qodScore": qod_v,
                 "canonicalHost": str(f.get("canonical_host") or ""),
@@ -267,7 +342,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "tool": {
                 "driver": {
                     "name": "SPECTRE Hybrid Security Studio",
-                    "version": "24.1.0",
+                    "version": "24.2.0",
                     "informationUri": "https://github.com/AmaQi701/spectre-recon",
                     "rules": list(rules_map.values()),
                 }
@@ -281,9 +356,7 @@ def export_sarif_210(bundle: dict[str, Any], out_path: str | Path | None = None)
     """Builds and optionally writes an OASIS SARIF 2.1.0 report with cross-file `codeFlows`."""
     sarif_doc = build_sarif_report(bundle)
     if out_path is not None:
-        pf = Path(out_path)
-        pf.parent.mkdir(parents=True, exist_ok=True)
-        pf.write_text(json.dumps(sarif_doc, indent=2, ensure_ascii=False), encoding="utf-8")
+        _atomic_write_nofollow_0600(Path(out_path), json.dumps(sarif_doc, indent=2, ensure_ascii=False))
     return sarif_doc
 
 
@@ -333,10 +406,10 @@ def build_cyclonedx_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
         sev = str(f.get("severity") or "Medium").strip().capitalize()
         if sev == "Info":
             continue
-        ev = str(f.get("evidence") or "")
-        title = str(f.get("title") or "")
+        ev = redact_export_credentials(f.get("evidence") or "")
+        title = redact_export_credentials(f.get("title") or "")
         sev_low = sev.lower()
-        cvss = float(f.get("cvss_score") or 5.0)
+        cvss = _safe_cvss(f.get("cvss_score"), 5.0)
         for purl_full, p_ver in purl_re.findall(ev):
             p_name = purl_full.split("/", 1)[-1].rsplit("@", 1)[0].replace("%40", "@")
             if purl_full not in seen_refs:
@@ -437,7 +510,7 @@ def build_cyclonedx_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
                     }
                 vulnerabilities.append(v_entry)
 
-    root_app_lbl = str(proj.get("primary_target") or proj.get("name") or "target")
+    root_app_lbl = redact_export_credentials(proj.get("primary_target") or proj.get("name") or "target")
     return {
         "bomFormat": "CycloneDX",
         "specVersion": "1.5",
@@ -603,27 +676,47 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
 def build_cis_benchmark_report(bundle: dict[str, Any], level: int = 2) -> dict[str, Any]:
     """Evaluates project findings and open ports against 30 CIS Level-1/Level-2 controls via Rust FFI."""
     lvl = 1 if int(level or 2) <= 1 else 2
-    f_list = [
-        {
+    f_list: list[dict[str, Any]] = []
+    for f in (bundle.get("findings") or []):
+        if not isinstance(f, dict):
+            continue
+        tst = str(f.get("triage_status") or "Open")
+        if tst in ("False-Positive", "Remediated", "Risk-Accepted"):
+            continue
+        sev = str(f.get("severity") or "Medium").strip()
+        if sev.capitalize() == "Info":
+            continue
+        conf_s = str(f.get("confidence") or "")
+        rq = f.get("qod_score")
+        if rq is not None and str(rq).isdigit() and int(rq) > 0:
+            qod_v = int(rq)
+        else:
+            m_q = re.search(r"QoD:\s*(\d+)%", conf_s)
+            qod_v = int(m_q.group(1)) if m_q else 85
+        if qod_v < 80:
+            continue
+        f_list.append({
             "title": str(f.get("title") or ""),
             "category": str(f.get("category") or ""),
-            "severity": str(f.get("severity") or "Medium"),
+            "severity": sev,
             "cwe": str(f.get("cwe") or ""),
             "asset": str(f.get("asset") or ""),
-            "triage_status": str(f.get("triage_status") or "Open"),
-        }
-        for f in (bundle.get("findings") or [])
-        if isinstance(f, dict)
-    ]
+            "triage_status": tst,
+            "confidence": conf_s,
+            "qod_score": qod_v,
+        })
     p_list = [
         {
             "host": str(p.get("host") or ""),
             "port": int(p.get("port") or 0),
             "protocol": str(p.get("protocol") or "tcp"),
             "service": str(p.get("service") or ""),
+            "source": str(p.get("source") or ""),
         }
         for p in (bundle.get("ports") or [])
-        if isinstance(p, dict) and int(p.get("port") or 0) > 0
+        if isinstance(p, dict)
+        and int(p.get("port") or 0) > 0
+        and str(p.get("source") or "").strip().lower() != "shodan_internetdb"
     ]
     return fast_rust_score_cis_benchmark({"level": lvl, "findings": f_list, "ports": p_list})
 
@@ -665,16 +758,22 @@ def build_compliance_matrix(bundle: dict[str, Any]) -> dict[str, Any]:
         entry = {
             "id": f.get("id"),
             "severity": sev,
-            "cvss": f.get("cvss_score"),
-            "title": f.get("title"),
+            "cvss": _safe_cvss(f.get("cvss_score"), 5.0),
+            "title": redact_export_credentials(f.get("title") or ""),
             "cwe": f.get("cwe"),
-            "asset": f.get("asset"),
+            "asset": redact_export_credentials(f.get("asset") or ""),
         }
         for fw_key, ctrl_name in mapped.items():
             by_framework[fw_key].setdefault(ctrl_name, []).append(entry)
 
     posture_score = max(0, int(round(100.0 - min(95.0, penalty))))
-    chokepoints = fast_rust_compute_chokepoints(bundle.get("bug_chains") or [])
+    raw_chokepoints = fast_rust_compute_chokepoints(bundle.get("bug_chains") or [])
+    chokepoints = [
+        {**cp, "chokepoint": redact_export_credentials(cp.get("chokepoint") or "")}
+        if isinstance(cp, dict)
+        else cp
+        for cp in (raw_chokepoints or [])
+    ]
     return {
         "posture_score": posture_score,
         "total_verified_findings": len(findings),
@@ -693,7 +792,7 @@ def build_compliance_matrix(bundle: dict[str, Any]) -> dict[str, Any]:
 
 def build_junit_xml(bundle: dict[str, Any]) -> str:
     proj = bundle.get("project") or {}
-    target_nm = html.escape(str(proj.get("primary_target") or proj.get("name") or "target"), quote=True)
+    target_nm = _xml_clean(proj.get("primary_target") or proj.get("name") or "target", 180)
     findings = [
         f for f in bundle.get("findings", [])
         if f.get("triage_status") not in ("False-Positive", "Remediated")
@@ -732,13 +831,13 @@ def export_cyclonedx_15_vex(bundle: dict[str, Any], out_path: str | Path | None 
     """Builds and optionally writes a CycloneDX 1.5 SBOM + VEX reachability justification document."""
     cdx_doc = build_cyclonedx_sbom(bundle)
     if out_path is not None:
-        pf = Path(out_path)
-        pf.parent.mkdir(parents=True, exist_ok=True)
-        pf.write_text(json.dumps(cdx_doc, indent=2, ensure_ascii=False), encoding="utf-8")
+        _atomic_write_nofollow_0600(Path(out_path), json.dumps(cdx_doc, indent=2, ensure_ascii=False))
     return cdx_doc
 
 
 def export_compliance_suite(bundle: dict[str, Any], out_dir: Path, project_id: int) -> dict[str, str]:
+    if out_dir.is_symlink():
+        raise RuntimeError(f"Refusing symlinked compliance export directory: {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
     sarif_p = out_dir / f"project_{project_id}_findings.sarif.json"
     sbom_p = out_dir / f"project_{project_id}_sbom.cdx.json"
@@ -748,8 +847,8 @@ def export_compliance_suite(bundle: dict[str, Any], out_dir: Path, project_id: i
     export_sarif_210(bundle, sarif_p)
     export_cyclonedx_15_vex(bundle, sbom_p)
     export_spdx_23_sbom(bundle, spdx_p)
-    junit_p.write_text(build_junit_xml(bundle), encoding="utf-8")
-    comp_p.write_text(json.dumps(build_compliance_matrix(bundle), indent=2, ensure_ascii=False), encoding="utf-8")
+    _atomic_write_nofollow_0600(junit_p, build_junit_xml(bundle))
+    _atomic_write_nofollow_0600(comp_p, json.dumps(build_compliance_matrix(bundle), indent=2, ensure_ascii=False))
     return {
         "sarif_json": str(sarif_p),
         "cyclonedx_sbom_json": str(sbom_p),
@@ -777,7 +876,7 @@ def build_spdx_23_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
 
     cdx = build_cyclonedx_sbom(bundle)
     proj = bundle.get("project") or {}
-    root_name = str(proj.get("primary_target") or proj.get("name") or "spectre-target").strip() or "spectre-target"
+    root_name = redact_export_credentials(str(proj.get("primary_target") or proj.get("name") or "spectre-target").strip()) or "spectre-target"
     created_raw = str(proj.get("created_at") or "").strip()
     if re.match(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}", created_raw):
         created_iso = created_raw[:19].replace(" ", "T") + "Z"
@@ -807,7 +906,7 @@ def build_spdx_23_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
         }
     ]
 
-    drv_ver = "24.1.0"
+    drv_ver = "24.2.0"
     try:
         sarif_meta = build_sarif_report({"findings": []})
         drv_ver = str(sarif_meta["runs"][0]["tool"]["driver"]["version"])
@@ -879,9 +978,7 @@ def build_spdx_23_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
 def export_spdx_23_sbom(bundle: dict[str, Any], out_path: str | Path | None = None) -> dict[str, Any]:
     doc = build_spdx_23_sbom(bundle)
     if out_path is not None:
-        pf = Path(out_path)
-        pf.parent.mkdir(parents=True, exist_ok=True)
-        pf.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+        _atomic_write_nofollow_0600(Path(out_path), json.dumps(doc, indent=2, ensure_ascii=False))
     return doc
 
 
@@ -889,43 +986,60 @@ def ingest_external_sarif_report(
     sarif_path: str | Path,
     db: Any,
     project_id: int,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """Ingests Semgrep/CodeQL/Trivy OASIS SARIF 2.1.0 findings via the 7-Gate Refuting Triage Pipeline."""
     from core.native_bridge import fast_rust_refute_triage_7gate
 
     pf = Path(sarif_path)
-    if not pf.is_file() or pf.stat().st_size > (64 * 1024 * 1024):
-        return {"ingested": 0, "refuted": 0}
+    if pf.is_symlink() or not pf.is_file() or pf.stat().st_size > (64 * 1024 * 1024):
+        return {"ok": False, "ingested": 0, "refuted": 0}
     try:
         doc = json.loads(pf.read_text(encoding="utf-8", errors="ignore"))
     except Exception:
-        return {"ingested": 0, "refuted": 0}
+        return {"ok": False, "ingested": 0, "refuted": 0}
+    if not isinstance(doc, dict):
+        return {"ok": False, "ingested": 0, "refuted": 0}
 
     level_to_sev = {"error": ("High", 8.1), "warning": ("Medium", 5.8), "note": ("Low", 3.5)}
     ingested = 0
     refuted = 0
-    for run in (doc.get("runs") or []):
+    runs_raw = doc.get("runs")
+    for run in (runs_raw if isinstance(runs_raw, list) else []):
         if not isinstance(run, dict):
             continue
-        drv = (run.get("tool") or {}).get("driver") or {}
+        tool_obj = run.get("tool")
+        drv_raw = tool_obj.get("driver") if isinstance(tool_obj, dict) else {}
+        drv = drv_raw if isinstance(drv_raw, dict) else {}
         tool_name = str(drv.get("name") or "SARIF-Tool").strip()[:36]
         rule_lookup: dict[str, dict[str, Any]] = {}
-        for r_item in (drv.get("rules") or []):
+        rules_raw = drv.get("rules")
+        for r_item in (rules_raw if isinstance(rules_raw, list) else []):
             if isinstance(r_item, dict) and r_item.get("id"):
                 rule_lookup[str(r_item["id"])] = r_item
 
-        for res in (run.get("results") or []):
+        results_raw = run.get("results")
+        for res in (results_raw if isinstance(results_raw, list) else []):
             if not isinstance(res, dict):
                 continue
             rid = str(res.get("ruleId") or "EXTERNAL-RULE")
             r_meta = rule_lookup.get(rid) or {}
             lvl = str(res.get("level") or "warning").lower()
             sev, cvss = level_to_sev.get(lvl, ("Medium", 5.8))
-            props = {**(r_meta.get("properties") or {}), **(res.get("properties") or {})}
-            if str(props.get("security-severity") or "").replace(".", "", 1).isdigit():
-                sc_f = float(props["security-severity"])
-                cvss = round(min(10.0, max(1.0, sc_f)), 1)
-                sev = "Critical" if cvss >= 9.0 else ("High" if cvss >= 7.0 else ("Medium" if cvss >= 4.0 else "Low"))
+            rm_props = r_meta.get("properties")
+            rs_props = res.get("properties")
+            props = {
+                **(rm_props if isinstance(rm_props, dict) else {}),
+                **(rs_props if isinstance(rs_props, dict) else {}),
+            }
+            raw_sec_sev = str(props.get("security-severity") or "").strip()
+            if raw_sec_sev:
+                try:
+                    sc_f = float(raw_sec_sev)
+                    if math.isfinite(sc_f) and sc_f > 0.0:
+                        cvss = round(min(10.0, max(1.0, sc_f)), 1)
+                        sev = "Critical" if cvss >= 9.0 else ("High" if cvss >= 7.0 else ("Medium" if cvss >= 4.0 else "Low"))
+                except ValueError:
+                    pass
 
             cwe = "CWE-200"
             for tg in (props.get("tags") or []):
@@ -938,16 +1052,28 @@ def ingest_external_sarif_report(
                 if m_rid:
                     cwe = m_rid.group(1).upper()
 
-            locs = res.get("locations") or []
+            locs_raw = res.get("locations")
+            locs = locs_raw if isinstance(locs_raw, list) else []
             uri = "repo-artifact"
             line_no = 0
             if locs and isinstance(locs[0], dict):
-                pl = locs[0].get("physicalLocation") or {}
-                uri = str((pl.get("artifactLocation") or {}).get("uri") or "repo-artifact")
-                line_no = int((pl.get("region") or {}).get("startLine") or 0)
+                pl_raw = locs[0].get("physicalLocation")
+                pl = pl_raw if isinstance(pl_raw, dict) else {}
+                al_raw = pl.get("artifactLocation")
+                al = al_raw if isinstance(al_raw, dict) else {}
+                uri = str(al.get("uri") or "repo-artifact")
+                rg_raw = pl.get("region")
+                rg = rg_raw if isinstance(rg_raw, dict) else {}
+                raw_ln = rg.get("startLine")
+                try:
+                    line_no = max(0, int(raw_ln)) if raw_ln is not None else 0
+                except (TypeError, ValueError):
+                    line_no = 0
             asset = f"{uri}:{line_no}" if line_no > 0 else uri
-            msg_txt = str((res.get("message") or {}).get("text") or rid).strip()[:300]
-            rem_txt = str((r_meta.get("help") or {}).get("text") or "Review finding and apply parameterized/safe API pattern.").strip()[:260]
+            msg_obj = res.get("message")
+            msg_txt = str((msg_obj.get("text") if isinstance(msg_obj, dict) else msg_obj) or rid).strip()[:300]
+            hlp_obj = r_meta.get("help")
+            rem_txt = str((hlp_obj.get("text") if isinstance(hlp_obj, dict) else hlp_obj) or "Review finding and apply parameterized/safe API pattern.").strip()[:260]
             if len(rem_txt) < 10:
                 rem_txt = "Apply framework-recommended defensive remediation."
 
@@ -976,41 +1102,61 @@ def ingest_external_sarif_report(
     return {"ingested": ingested, "refuted": refuted}
 
 
+_SIEM_CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+
+
 def _cef_escape(val: object) -> str:
-    s = str(val or "").replace("\\", "\\\\").replace("|", "\\|")
-    return s.replace("\r", " ").replace("\n", " ").strip()
+    s = _SIEM_CTRL_RE.sub(" ", str(val or "")).replace("\\", "\\\\").replace("|", "\\|")
+    return s.strip()
+
+
+def _cef_ext_escape(val: object) -> str:
+    s = _SIEM_CTRL_RE.sub(" ", str(val or "")).replace("\\", "\\\\").replace("=", "\\=")
+    return s.strip()
+
+
+def _rfc5424_sd_escape(val: object) -> str:
+    s = _SIEM_CTRL_RE.sub(" ", str(val or "")).replace("\\", "\\\\").replace('"', '\\"').replace("]", "\\]")
+    return s.strip()
 
 
 def build_cef_syslog_events(bundle: dict[str, Any]) -> list[dict[str, Any]]:
     """Builds ArcSight CEF and RFC 5424 Syslog telemetry events for SIEM ingestion (Splunk/QRadar/Wazuh/Sentinel)."""
     proj = bundle.get("project") or {}
-    proj_name = str(proj.get("name") or proj.get("primary_target") or "spectre-project").strip()
+    proj_name = redact_export_credentials(
+        str(proj.get("name") or proj.get("primary_target") or "spectre-project").strip()
+    )
     events: list[dict[str, Any]] = []
     for f in bundle.get("findings") or []:
         if str(f.get("triage_status") or "") in ("False-Positive", "Remediated", "Risk-Accepted"):
             continue
-        if str(f.get("severity") or "") == "Info":
+        sev = str(f.get("severity") or "Medium").strip().capitalize()
+        if sev == "Info":
             continue
         fid = int(f.get("id") or 0)
         rid = str(f.get("rule_id") or f.get("cwe") or f"SPECTRE-{fid}").strip()
-        title = str(f.get("title") or "Verified Security Finding").strip()
-        sev = str(f.get("severity") or "Medium").strip()
-        cvss = float(f.get("cvss_score") or 5.0)
+        title = redact_export_credentials(str(f.get("title") or "Verified Security Finding").strip())
+        cvss = _safe_cvss(f.get("cvss_score"), 5.0)
         cwe = str(f.get("cwe") or "CWE-200").strip()
-        asset = str(f.get("asset") or proj_name).strip()
-        ts_raw = str(f.get("created_at") or "2026-01-01 00:00:00").strip().replace(" ", "T")
-        iso_ts = ts_raw if ts_raw.endswith("Z") else (ts_raw + "Z")
+        asset = redact_export_credentials(str(f.get("asset") or proj_name).strip())
+        ts_raw = str(f.get("created_at") or "").strip()
+        if re.match(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}", ts_raw):
+            iso_ts = ts_raw[:19].replace(" ", "T") + "Z"
+        else:
+            iso_ts = "2026-01-01T00:00:00Z"
         sev_num = max(1, min(10, int(round(cvss))))
         cef_line = (
-            f"CEF:0|SPECTRE|EnterpriseAppSec|24.1.0|{_cef_escape(rid)}|{_cef_escape(title)}|{sev_num}|"
-            f"dst={_cef_escape(asset)} cs1Label=CWE cs1={_cef_escape(cwe)} "
-            f"cs2Label=Project cs2={_cef_escape(proj_name)} cfp1Label=CVSS cfp1={cvss:.1f}"
+            f"CEF:0|SPECTRE|EnterpriseAppSec|24.2.0|{_cef_escape(rid)}|{_cef_escape(title)}|{sev_num}|"
+            f"dst={_cef_ext_escape(asset)} cs1Label=CWE cs1={_cef_ext_escape(cwe)} "
+            f"cs2Label=Project cs2={_cef_ext_escape(proj_name)} cfp1Label=CVSS cfp1={cvss:.1f}"
         )
-        sd_title = title.replace("\\", "\\\\").replace('"', '\\"').replace("]", "\\]")[:140]
+        sd_title = _rfc5424_sd_escape(title)[:140]
+        sd_asset = _SIEM_CTRL_RE.sub(" ", asset).strip()
         rfc5424 = (
             f"<134>1 {iso_ts} spectre-control-plane spectre 1000 ID{fid or 1} "
-            f'[spectre@1000 project="{_cef_escape(proj_name)}" severity="{sev}" cwe="{cwe}" cvss="{cvss:.1f}"] '
-            f"{sd_title} ({asset})"
+            f'[spectre@1000 project="{_rfc5424_sd_escape(proj_name)}" severity="{_rfc5424_sd_escape(sev)}" '
+            f'cwe="{_rfc5424_sd_escape(cwe)}" cvss="{cvss:.1f}"] '
+            f"{sd_title} ({sd_asset})"
         )
         events.append({
             "finding_id": fid,
@@ -1032,19 +1178,23 @@ def build_jira_v3_tickets(bundle: dict[str, Any], *, project_key: str = "SEC") -
     for f in bundle.get("findings") or []:
         if str(f.get("triage_status") or "") in ("False-Positive", "Remediated", "Risk-Accepted"):
             continue
-        if str(f.get("severity") or "") == "Info":
+        sev = str(f.get("severity") or "Medium").strip().capitalize()
+        if sev == "Info":
             continue
-        sev = str(f.get("severity") or "Medium")
         cwe = str(f.get("cwe") or "CWE-200")
-        title = str(f.get("title") or "Security Finding")[:220]
-        asset = str(f.get("asset") or "-")
-        rem = str(f.get("remediation") or "Apply defensive remediation.")
+        cwe_lbl = re.sub(r"[^a-z0-9._\-]+", "-", cwe.lower()).strip("-") or "cwe-200"
+        sev_lbl = re.sub(r"[^a-z0-9._\-]+", "-", sev.lower()).strip("-") or "medium"
+        title = re.sub(r"[\r\n\t]+", " ", redact_export_credentials(f.get("title") or "Security Finding")).strip()[:220]
+        asset = redact_export_credentials(f.get("asset") or "-")
+        ev_jira = redact_export_credentials(f.get("evidence") or "-")
+        rem = redact_export_credentials(f.get("remediation") or "Apply defensive remediation.")
+        cvss_j = _safe_cvss(f.get("cvss_score"), 0.0)
         ctrl = map_finding_compliance_controls(f)
         body_text = (
-            f"Asset: {asset}\nSeverity: {sev} (CVSS {float(f.get('cvss_score') or 0.0):.1f}) | {cwe}\n"
+            f"Asset: {asset}\nSeverity: {sev} (CVSS {cvss_j:.1f}) | {cwe}\n"
             f"MITRE ATT&CK v15: {ctrl.get('mitre_attack_v15', '-')}\n"
             f"NIST CSF 2.0: {ctrl.get('nist_csf_2', '-')}\n\n"
-            f"Evidence:\n{str(f.get('evidence') or '-')[:900]}\n\n"
+            f"Evidence:\n{ev_jira[:900]}\n\n"
             f"Remediation:\n{rem[:900]}"
         )
         tickets.append({
@@ -1053,7 +1203,7 @@ def build_jira_v3_tickets(bundle: dict[str, Any], *, project_key: str = "SEC") -
                 "issuetype": {"name": "Bug"},
                 "summary": f"[SPECTRE {sev}] {title}",
                 "priority": {"name": prio_map.get(sev, "Medium")},
-                "labels": ["spectre-appsec", f"sev-{sev.lower()}", cwe.lower()],
+                "labels": ["spectre-appsec", f"sev-{sev_lbl}", cwe_lbl],
                 "description": {
                     "type": "doc",
                     "version": 1,
@@ -1075,11 +1225,11 @@ def build_sla_executive_report(db: Any, project_id: int, *, now_ts: str | None =
     for f in bundle.get("findings") or []:
         if str(f.get("triage_status") or "") in ("False-Positive", "Remediated", "Risk-Accepted"):
             continue
-        sv = str(f.get("severity") or "")
+        sv = str(f.get("severity") or "").strip().capitalize()
         if sv in sev_counts:
             sev_counts[sv] += 1
     return {
-        "project": (bundle.get("project") or {}).get("name") or f"project-{project_id}",
+        "project": redact_export_credentials((bundle.get("project") or {}).get("name") or f"project-{project_id}"),
         "project_id": int(project_id),
         "sla_metrics": sla_metrics,
         "open_by_severity": sev_counts,
@@ -1093,14 +1243,19 @@ DECLARATIVE_CIS_STIG_PACK_PATH = Path(__file__).resolve().parent.parent / "confi
 def load_declarative_cis_stig_pack(pack_path: Path | None = None) -> dict[str, Any]:
     """Loads and SHA-256-verifies the 360-control declarative CIS Level-1/2 & DISA STIG pack."""
     pf = pack_path or DECLARATIVE_CIS_STIG_PACK_PATH
-    if not pf.is_file():
+    if pf.is_symlink() or not pf.is_file():
         return {"ok": False, "error": "pack_not_found", "controls": [], "platforms": []}
-    doc = json.loads(pf.read_text(encoding="utf-8"))
+    try:
+        doc = json.loads(pf.read_text(encoding="utf-8"))
+    except Exception:
+        return {"ok": False, "error": "pack_invalid_json", "controls": [], "platforms": []}
+    if not isinstance(doc, dict):
+        return {"ok": False, "error": "pack_invalid_root", "controls": [], "platforms": []}
     controls = list(doc.get("controls") or [])
     exp_sha = str(doc.get("controls_sha256") or "").strip().lower()
     canon_b = json.dumps(controls, sort_keys=True, separators=(",", ":")).encode("utf-8")
     got_sha = hashlib.sha256(canon_b).hexdigest()
-    if exp_sha and got_sha != exp_sha:
+    if not re.fullmatch(r"[0-9a-f]{64}", exp_sha) or not hmac.compare_digest(got_sha, exp_sha):
         return {"ok": False, "error": "controls_sha256_integrity_mismatch", "controls": [], "platforms": []}
     return {
         "ok": True,

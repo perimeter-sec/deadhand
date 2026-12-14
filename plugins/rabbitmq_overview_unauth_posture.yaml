@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 id: YAML-NVT-029
-title: Unauthenticated RabbitMQ Management Overview & Cluster Nodes Verified via Stateful
-  Probe
+title: "Unauthenticated RabbitMQ Management Overview & Cluster Nodes Verified via Stateful Probe"
 category: Message Broker Exposure
 severity: High
 cvss: 8.6
@@ -47,5 +46,4 @@ steps:
   - Sign In - SSO
   - Telegram Web
   - Bearer token required
-remediation: Restrict RabbitMQ Management HTTP API (:15672) to internal admin subnets,
-  disable guest user, and enforce strong credentials.
+remediation: "Restrict RabbitMQ Management HTTP API (:15672) to internal admin subnets, disable guest user, and enforce strong credentials."

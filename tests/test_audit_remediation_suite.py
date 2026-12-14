@@ -6937,7 +6937,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "24.1.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "24.2.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6995,7 +6995,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 24.1.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 24.2.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -9842,6 +9842,3997 @@ def test_v24_deep_audit_failclosed_rbac_csp_multiline_sast_and_kev_cpe() -> None
     assert str(ios_kev.get("cpe23") or "").startswith("cpe:2.3:o:cisco:ios:")
 
 
+def test_v24_1_native_kernels_float_utf8_snmpv3_and_psl_regression() -> None:
+    import math
+    import subprocess
+    from core.native_bridge import (
+        fast_go_lookup_psl,
+        fast_rust_canonicalize_finding,
+        get_go_indexer_bin,
+        get_rust_lib,
+    )
+
+    rlib = get_rust_lib()
+    assert rlib is not None
+    # 1) Rust float NaN/Inf sanitization across Bradley-Terry & canonical ingest
+    bt_nan = float(rlib.spectre_rust_threat_bt_score(float("nan"), 1, float("inf"), 99, 1))
+    assert math.isfinite(bt_nan) and 0.0 <= bt_nan <= 100.0
+    canon_utf8 = fast_rust_canonicalize_finding(
+        "SPECTRE-Web",
+        "Posture Check " + ("\u0423\u0437\u0431" * 120),
+        "Security Misconfiguration",
+        "High",
+        float("nan"),
+        "CWE-200",
+        "https://portal.example.test/api",
+        "Header check " + ("\u0627\u0644\u0639\u0631\u0628\u064a\u0629" * 90),
+        "Root cause",
+        "Confirmed-PoC (QoD: 95%)",
+    )
+    assert isinstance(canon_utf8, dict) and math.isfinite(float(canon_utf8.get("cvss_score") or 0.0))
+
+    # 2) Go Mozilla PSL wildcard & exception rules + C++17 NVT rodata lookup
+    from core.native_bridge import fast_cpp_lookup_nvt
+    assert fast_go_lookup_psl("ward.kawasaki.jp") is True
+    assert fast_go_lookup_psl("city.kawasaki.jp") is False
+    assert ScopeGuard.extract_apex_domain("portal.city.kawasaki.jp") == "city.kawasaki.jp"
+    assert ScopeGuard.extract_apex_domain("portal.ward.kawasaki.jp") == "portal.ward.kawasaki.jp"
+    assert fast_cpp_lookup_nvt("NONEXISTENT-NVT-ID") is None
+    gobin = get_go_indexer_bin()
+    assert gobin is not None and gobin.is_file()
+
+
+def test_v24_1_python_scope_rbac_ast_cef_and_checkpoint_regression() -> None:
+    from agents import protocol_and_client, schema_and_iam
+    from agents.triage_chain_agent import SpectreTriageEngine
+    from agents.vuln_agent import SpectreVulnAuditor
+    from core import compliance_exporter, credentialed_auditor, sast_ast_engine, sca_engine
+    from core.database import DatabaseManager
+    from core.http_engine import SpectreHttpSession, is_unsafe_redirect_target
+    from core.scope_guard import ScopeGuard
+
+    # 1) ScopeGuard ipv4_mapped IPv6, CDN exact domain match, path OOS & non-canonical IPv4 SSRF block
+    sg = ScopeGuard("example.test", "/logout")
+    assert sg.is_in_scope("https://mycloudflare.com/api", proxy_active=True)[0] is False
+    assert sg.is_in_scope("https://app.example.test/logout", proxy_active=True)[0] is False
+    assert is_unsafe_redirect_target("http://[::ffff:169.254.169.254]/latest", sg, proxy_active=True) is True
+    assert is_unsafe_redirect_target("http://2130706433/", sg, proxy_active=True) is True
+
+    # 2) Credentialed user@host URI ScopeGuard fail-closed & package name normalization
+    db = DatabaseManager(":memory:")
+    pid = db.create_project("RegV241", "corp.example.test", "corp.example.test", "blocked.corp.example.test")
+    assert credentialed_auditor._check_credentialed_scope(db, pid, "winrm://admin@evil.other.test:5986")[0] is False
+    assert credentialed_auditor._check_credentialed_scope(db, pid, "smb://admin@blocked.corp.example.test")[0] is False
+    assert credentialed_auditor._check_credentialed_scope(db, pid, "oci-registry://http://corp.example.test:5000/org/app:v1")[0] is True
+    assert credentialed_auditor._normalize_lsc_pkg_name("lighttpd") == "lighttpd"
+    assert sca_engine._is_private_or_scoped_pkg("passport-local") is False
+    assert sca_engine._is_private_or_scoped_pkg("internal-slot") is False
+
+    # 3) Python AST int() sanitizer, Web-RBAC In-Progress sync, _failed cache guard, IPv6 CMDB & RFC 5424/CEF escaping
+    hits, _ = sast_ast_engine.analyze_python_ast_taint(
+        "def f(cursor, *, tid: str):\n    n = int(tid)\n    cursor.execute(f'SELECT 1 FROM t WHERE id={n}')\n"
+    )
+    assert len(hits) == 0
+    sess = SpectreHttpSession()
+    sess._web_posture_cache = {(pid, "https://corp.example.test"): {"_failed": True, "checks_completed": []}}
+    assert protocol_and_client._get_go_web_suite_cache(sess, pid, "https://corp.example.test") is None
+    assert schema_and_iam._get_go_web_suite_cache(sess, pid, "https://corp.example.test") is None
+    assert SpectreVulnAuditor._parse_auth_header("Bearer tok123") == {"Authorization": "Bearer tok123"}
+    assert SpectreTriageEngine._extract_asset_host("[2001:db8::9]:8443", {"2001:db8::9"}, {}) == "2001:db8::9"
+
+    db.upsert_finding(
+        pid, "SPECTRE-Web", '[CONFIRMED] Header Check [Prod] | k=1', "Misconfig", "High", 7.5,
+        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-200", "A05:2021",
+        "https://corp.example.test/api?a=1&b=2", "Verified", "RC", "Rem",
+    )
+    cp = db.export_control_plane_state()
+    cp["findings"][0]["lifecycle_state"] = "In-Progress"
+    db.sync_control_plane_state(cp)
+    assert db.export_control_plane_state()["findings"][0]["lifecycle_state"] == "In-Progress"
+    ev = compliance_exporter.build_cef_syslog_events(db.get_project_bundle(pid))[0]
+    assert "a\\=1&b\\=2" in ev["cef"] and "\\|" in ev["cef"]
+
+
+def test_round1_cpp17_imds_boreas_barrier_nvt_and_ctypes_clamp() -> None:
+    import ctypes
+    import hashlib
+    import hmac
+    from core.native_bridge import (
+        fast_cpp_barrier_selftest,
+        fast_cpp_boreas_alive_probe,
+        fast_cpp_chronos_jitter_zscore,
+        fast_cpp_concurrency_variance,
+        fast_cpp_lookup_favicon_mmh3,
+        fast_dual_baseline_threshold,
+        fast_epoll_multi_host_probe,
+        fast_epoll_tcp_probe,
+        fast_jwt_hmac_audit,
+        fast_udp_service_probe,
+        get_native_lib,
+    )
+
+    clib = get_native_lib()
+    assert clib is not None
+
+    # 1) Boreas & epoll IMDS / IPv4-mapped IPv6 / port-0 / pipe-injection guards
+    assert fast_cpp_boreas_alive_probe(["[::ffff:169.254.169.254]:80", "169.254.169.254:80", "0.0.0.1:80"]) == []
+    assert fast_cpp_boreas_alive_probe(["::ffff:127.0.0.1", "127.0.0.1:0", "[::1]|x|1|1", "[::1]:"]) == []
+    assert fast_epoll_tcp_probe("::ffff:169.254.169.254", [80], timeout_ms=60) == {}
+    assert fast_epoll_multi_host_probe(["::ffff:169.254.169.254", "0.0.0.1"], [80], timeout_ms=60) == {}
+    assert fast_udp_service_probe("169.254.169.254", [53], timeout_ms=60) == {}
+
+    # 2) C++ NVT embedded-NUL parity, NULL rc=-1, and Favicon small-buffer rc=-2 auto-scaling
+    assert int(clib.spectre_cpp_lookup_nvt_json(b"NVT-INFRA-001", 13, None, 0)) == -1
+    nbuf = ctypes.create_string_buffer(512)
+    assert int(clib.spectre_cpp_lookup_nvt_json(b"NVT-KEV-CVE-2024-50302\x00x", 24, nbuf, 512)) == 0
+    tiny5 = ctypes.create_string_buffer(5)
+    assert int(clib.spectre_cpp_lookup_favicon_mmh3(81586312, tiny5, 5)) == -2
+    assert fast_cpp_lookup_favicon_mmh3(81586312) == "Jenkins"
+    assert fast_cpp_lookup_favicon_mmh3((1 << 32) + 81586312) == ""
+
+    # 3) Concurrency variance zero-timestamp guard & barrier spread init
+    assert fast_cpp_concurrency_variance([0, 0, 0], [200, 200, 409], [100, 100, 50]) == 85
+    assert fast_cpp_concurrency_variance([1000, 1020, 1010], [200, 200, 409], [100, 100, 50]) == 95
+    assert fast_cpp_barrier_selftest(0, 100) == (0, 0)
+
+    # 4) ctypes integer wraparound / NaN / Inf clamping & empty-key JWT HMAC
+    assert fast_dual_baseline_threshold(3_000_000_000, 0) == int(2147483647 * 0.12)
+    assert fast_dual_baseline_threshold(0, 3_000_000_000) == 2147483647
+    assert fast_cpp_chronos_jitter_zscore([1000, 1010, 1020], 1 << 63) > 1e9
+    assert fast_cpp_chronos_jitter_zscore([1000, 1010, 1020], float("nan")) == 0.0
+    empty_sig = hmac.new(b"", b"hdr.pay", hashlib.sha256).digest()
+    assert fast_jwt_hmac_audit(b"hdr.pay", empty_sig, "HS256", ["", "wrong-key"]) == ""
+
+
+def test_round2_rust_jsx_lexer_sast_dast_jwt_and_utf8_secrets() -> None:
+    import base64
+    import json
+    from core.native_bridge import (
+        fast_rust_analyze_cross_file_sast,
+        fast_rust_audit_jwt_and_oidc,
+        fast_rust_extract_js_surface,
+        fast_rust_sast_polyglot,
+        fast_rust_scan_secrets_verified,
+        fast_rust_verify_reflection_context,
+    )
+
+    # 1) JSX/TSX closing tags must not corrupt comment stripping or hide fetch() endpoints
+    tsx_commented = (
+        "export const View = () => <div>ok</div>; /*\n"
+        'db.query("SELECT * FROM users WHERE id = " + req.query.id);\n'
+        "*/\n"
+    )
+    assert fast_rust_sast_polyglot("BASELINE_SINKS", "src/View.tsx", tsx_commented) == []
+    jsx_btn = 'const btn = () => <span>Save</span>; fetch("/api/v2/billing/invoices", { method: "POST" });\n'
+    js_surf = fast_rust_extract_js_surface(jsx_btn, "https://app.example.test/OrderButton.jsx")
+    assert isinstance(js_surf, dict) and "/api/v2/billing/invoices" in (js_surf.get("routes") or [])
+
+    # 2) BASELINE_SINKS parameterized named SQL, post-call '+', PHP PDO->exec, and static dangerouslySetInnerHTML
+    assert fast_rust_sast_polyglot("BASELINE_SINKS", "src/repo.php", "$stmt = $conn->execute('SELECT id FROM users WHERE id = :id', ['id' => $uid]);\n") == []
+    assert fast_rust_sast_polyglot("BASELINE_SINKS", "src/audit.ts", 'const n = (await client.query("SELECT count(*) FROM audit_logs")).rowCount + 1;\n') == []
+    assert fast_rust_sast_polyglot("BASELINE_SINKS", "src/mig.php", "$this->pdo->exec($ddlStatement);\n") == []
+    assert fast_rust_sast_polyglot("BASELINE_SINKS", "src/Icon.tsx", '<span dangerouslySetInnerHTML={{ __html: "&mdash;" }} />\n') == []
+
+    # 3) Inter-procedural SAST: CQRS .execute(dto) zero-FP, Python triple-quoted f-string TP, and CWE-specific sanitizer
+    cqrs_files = [
+        {"path": "create_user.usecase.ts", "content": "export class CreateUserUseCase {\n  execute(dto) { return { name: dto.name }; }\n}\n"},
+        {"path": "user.controller.ts", "content": 'import { CreateUserUseCase } from "./create_user.usecase";\nexport class UserController {\n  constructor(private uc: CreateUserUseCase) {}\n  @Put("/users")\n  update(req) { return this.uc.execute(req.body); }\n}\n'},
+    ]
+    assert fast_rust_analyze_cross_file_sast(cqrs_files) == []
+
+    triple_f_files = [
+        {"path": "repo.py", "content": 'def find_item(cursor, q):\n    sql = f"""SELECT id,\n title FROM items WHERE title LIKE \'%{q}%\'"""\n    return cursor.execute(sql)\n'},
+        {"path": "routes.py", "content": 'from repo import find_item\n@bp.get("/search")\ndef search(q: str):\n    safe_h = html.escape(q)\n    return find_item(db_cursor, safe_h)\n'},
+    ]
+    tf_hits = fast_rust_analyze_cross_file_sast(triple_f_files)
+    assert len(tf_hits) == 1 and tf_hits[0]["cwe"] == "CWE-89", tf_hits
+
+    # 4) UTF-8 multi-byte boundary safety in GCP Service Account JSON secret scanner
+    gcp_utf8 = json.dumps({
+        "type": "service_account",
+        "private_key_id": "8f3d91a4c72e05b6d194f2a83c7e50b169d42a8f",
+        "client_email": "ci@prod.iam.gserviceaccount.com",
+        "note": "\ud1a0\ud070 \uc124\uc815 " * 30,
+    }, ensure_ascii=False)
+    sec_rep = fast_rust_scan_secrets_verified(gcp_utf8, "config.json")
+    sec_list = sec_rep.get("findings", []) if isinstance(sec_rep, dict) else (sec_rep or [])
+    assert any(h.get("rule_id") == "gcp_service_account_json" for h in sec_list), sec_rep
+
+    # 5) DAST reflection context: <title>canary</title> & JS regex zero-FP, template ${canary} TP
+    r_title = fast_rust_verify_reflection_context("<html><head><title>sp7x</title><link rel='icon'></head></html>", "text/html", "sp7x")
+    assert isinstance(r_title, dict) and r_title.get("executable") is False and r_title.get("verdict") == "SAFE_INERT_RAWTEXT", r_title
+    r_regex = fast_rust_verify_reflection_context('<script>const f = x => x.replace(/"/g, ""); const msg = "sp7x";</script>', "text/html", "sp7x")
+    assert isinstance(r_regex, dict) and r_regex.get("executable") is False and r_regex.get("verdict") == "SAFE_JS_ESCAPED", r_regex
+    r_tpl = fast_rust_verify_reflection_context("<script>const msg = `hello ${sp7x}`;</script>", "text/html", "sp7x")
+    assert isinstance(r_tpl, dict) and r_tpl.get("executable") is True and r_tpl.get("verdict") == "JS_CODE_EXPRESSION", r_tpl
+
+    # 6) JWT analyzer: businessName zero-FP, forged iss->jku TP, nested jwk alg:none TP
+    b64u = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")
+    benign_jwt = f"{b64u({'alg': 'RS256', 'typ': 'JWT'})}.{b64u({'sub': 'u1', 'businessName': 'Acme LLC', 'has_password': True, 'exp': 1893456000})}.sig123"
+    jwt_rep1 = fast_rust_audit_jwt_and_oidc([{"kind": "JWT", "asset": "https://api.corp.test", "value": benign_jwt}])
+    assert not any(f.get("rule") == "JWT_SENSITIVE_CLAIM_EXPOSURE" for f in jwt_rep1), jwt_rep1
+
+    forged_jku = f"{b64u({'jwk': {'kty': 'RSA', 'alg': 'RS256'}, 'jku': 'https://evil-keys.org/jwks.json', 'alg': 'none'})}.{b64u({'iss': 'https://evil-keys.org', 'sub': 'admin', 'exp': 1893456000})}.sig123"
+    jwt_rep2 = fast_rust_audit_jwt_and_oidc([{"kind": "JWT", "asset": "https://api.corp.test", "value": forged_jku}])
+    rules2 = {f.get("rule") for f in jwt_rep2}
+    assert "JWT_UNTRUSTED_KEY_URL" in rules2 and "JWT_ALG_NONE_OR_UNSIGNED" in rules2, jwt_rep2
+
+
+def test_round3_rust_chains_lsc_cpe_dag_cmdb_and_cis() -> None:
+    from core.native_bridge import (
+        fast_compare_distro_versions,
+        fast_rust_audit_netos_config,
+        fast_rust_canonicalize_finding,
+        fast_rust_consolidate_cpe,
+        fast_rust_correlate_and_build_chains,
+        fast_rust_evaluate_declarative_benchmarks,
+        fast_rust_is_exempt_cookie,
+        fast_rust_plan_nvt_v3_dag,
+        fast_rust_resolve_asset_identity,
+    )
+
+    # 1) Passive Shodan QoD 60% & Uzbek 'bola' filename zero-FP vs HORIZONTAL_BOLA TP in Graph Chainer
+    rep_fp = fast_rust_correlate_and_build_chains({
+        "project": {"primary_target": "app.corp.test"},
+        "domains": [{"domain": "app.corp.test", "ip": "198.51.100.10", "cdn_waf": ""}],
+        "endpoints": [{"url": "https://app.corp.test/api/v1/profile", "method": "GET", "category": "api_endpoint"}],
+        "findings": [
+            {
+                "id": 1, "agent": "SPECTRE-Web",
+                "title": "Cisco IOS XE Web UI Privilege Escalation Advisory [CVE-2023-20198]",
+                "category": "Vulnerable & Outdated Components", "severity": "Critical", "cvss_score": 10.0,
+                "cwe": "CWE-284", "asset": "app.corp.test:443", "evidence": "[Passive Shodan Cache]",
+                "remediation": "Upgrade IOS XE", "confidence": "Manual-Review (QoD: 60% [Passive Shodan Cache])",
+                "triage_status": "Open", "qod_score": 60,
+            },
+            {
+                "id": 2, "agent": "SPECTRE-JS",
+                "title": "DOM XSS Sink in bola-widget.js",
+                "category": "Cross-Site Scripting (DOM Review)", "severity": "Medium", "cvss_score": 5.4,
+                "cwe": "CWE-79", "asset": "https://app.corp.test/assets/bola-widget.js", "evidence": "innerHTML",
+                "remediation": "Use textContent", "confidence": "Static-SAST (QoD: 80%)",
+                "triage_status": "Open", "qod_score": 80,
+            },
+        ],
+    })
+    assert not any("BOLA" in str(c.get("chain_title", "")) for c in (rep_fp.get("chains") or [])), rep_fp
+
+    rep_tp = fast_rust_correlate_and_build_chains({
+        "project": {"primary_target": "app.corp.test"},
+        "domains": [{"domain": "app.corp.test", "ip": "198.51.100.10", "cdn_waf": ""}],
+        "endpoints": [{"url": "https://app.corp.test/api/v1/orders/101", "method": "GET", "category": "api_endpoint"}],
+        "findings": [{
+            "id": 3, "agent": "SPECTRE-AuthZ",
+            "title": "[CONFIRMED] HORIZONTAL_BOLA on GET /api/v1/orders/101",
+            "category": "BOLA", "severity": "High", "cvss_score": 8.2,
+            "cwe": "CWE-639", "asset": "https://app.corp.test/api/v1/orders/101", "evidence": "Role-B accessed Role-A",
+            "remediation": "Enforce owner check", "confidence": "Confirmed-PoC (QoD: 95%)",
+            "triage_status": "Open", "qod_score": 95,
+        }],
+    })
+    assert any("BOLA" in str(c.get("chain_title", "")) for c in (rep_tp.get("chains") or [])), rep_tp
+
+    # 2) Law 8 cookie exemptions (_abck, __Host-xsrf) & Low/Medium QoD normalization
+    assert fast_rust_is_exempt_cookie("_abck") is True
+    assert fast_rust_is_exempt_cookie("__Host-xsrf") is True
+    c_low = fast_rust_canonicalize_finding(
+        "SPECTRE-Recon", "Minor Header Hint", "Surface", "Low", 3.1, "CWE-200",
+        "https://app.corp.test", "Header: X-Custom", "RC", "Low",
+    )
+    assert isinstance(c_low, dict) and int(c_low.get("qod_score") or 0) == 60, c_low
+
+    # 3) JunOS 22.4R1-EVO PSIRT TP, Next.js 14.2.25-canary.1 & Jenkins 2.442.0-rc1 CPE TP, RPM .x86_64 parity
+    junos_rep = fast_rust_audit_netos_config({"host": "rtr01", "vendor_hint": "junos", "version_banner": "JUNOS 22.4R1-EVO", "config_text": ""})
+    assert any(f.get("cve") == "CVE-2023-36845" for f in (junos_rep.get("psirt_findings") or [])), junos_rep
+    cpe_rep = fast_rust_consolidate_cpe("Framework: Next.js/14.2.25-canary.1\nServer: Jenkins/2.442.0-rc1\n")
+    adv_cves = {a.get("cve") for item in cpe_rep for a in (item.get("advisories") or [])}
+    assert "CVE-2025-29927" in adv_cves and "CVE-2024-23897" in adv_cves, cpe_rep
+    assert fast_compare_distro_versions("8.7p1-38.el9_4", "8.7p1-38.el9_4.x86_64") == 0
+
+    # 4) NVT v3 DAG transitive prune soundness, CMDB distinct agent_id conflict guard, and CIS VTY telnet rejection
+    dag_pr = fast_rust_plan_nvt_v3_dag(
+        {"os": ["linux"]},
+        [
+            {"id": "A", "phase": "detect", "exclude_kb": ["os=linux"], "sets_kb": ["win/smb=1"]},
+            {"id": "B", "phase": "detect", "depends_on": ["A"], "sets_kb": ["app/x=1"]},
+            {"id": "C", "phase": "verify", "require_kb": ["app/x=1"]},
+        ],
+    )
+    assert dag_pr.get("waves") == [] and dag_pr.get("eligible_verify_ids") == [], dag_pr
+
+    cmdb_rep = fast_rust_resolve_asset_identity(
+        [{"ip": "10.0.0.11", "agent_id": "agt-2", "ssh_hostkey_sha256": "SHA256:clonedKey"}],
+        [{"asset_uid": "ast_1", "primary_ip": "10.0.0.10", "agent_id": "agt-1", "ssh_hostkey_sha256": "SHA256:clonedKey"}],
+    )
+    res_assets = cmdb_rep.get("resolved_assets") or []
+    assert len(res_assets) == 1 and res_assets[0].get("agent_id") == "agt-2" and res_assets[0].get("asset_uid") != "ast_1", cmdb_rep
+
+    cis_vty = fast_rust_evaluate_declarative_benchmarks(
+        [{"id": "CIS-IOS-VTY-SSH", "platform": "cisco_iosxe", "framework": "CIS", "level": 1, "operator": "line_present", "expected": "transport input ssh"}],
+        platform="cisco_iosxe",
+        config_text="line vty 0 4\n transport input ssh telnet\n",
+    )
+    assert int(cis_vty.get("failed_controls") or 0) == 1, cis_vty
+
+
+def test_round4_go_daemon_proxy_ssrf_dns_and_crawler() -> None:
+    import http.server
+    import subprocess
+    import threading
+    from core.native_bridge import fast_go_crawl_bfs, fast_go_http_exchange, get_go_indexer_bin
+
+    # 1) NAT64 / 6to4 / 0.0.0.0 / Azure / Oracle IMDS & NAT64-loopback SSRF blocks
+    for blocked_u in (
+        "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/",
+        "http://[2002:a9fe:a9fe::1]/",
+        "http://0.0.0.0:80/",
+        "http://168.63.129.16/",
+        "http://192.0.0.192/opc/v2/instance/",
+    ):
+        res_blk = fast_go_http_exchange("GET", blocked_u, timeout_ms=800)
+        assert not res_blk.get("ok"), (blocked_u, res_blk)
+
+    res_nat64_lo = fast_go_http_exchange(
+        "GET", "http://[64:ff9b::7f00:1]:8080/", strict_block_unscoped_loopback=True, timeout_ms=800
+    )
+    assert not res_nat64_lo.get("ok"), res_nat64_lo
+
+    # 2) Positive local HTTP exchange: Proxy-Authorization stripped + cross-host RFC1918 redirect not followed
+    seen_hdrs: dict[str, str] = {}
+
+    class _R4Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):  # noqa: ANN001
+            return
+
+        def do_GET(self):  # noqa: N802
+            for hk, hv in self.headers.items():
+                seen_hdrs[hk.lower()] = hv
+            if self.path == "/redir-priv":
+                self.send_response(302)
+                self.send_header("Location", "http://192.168.250.99/admin")
+                self.end_headers()
+                return
+            body = b'<html><body><a href="/local-ok">ok</a><a href="http://127.0.0.1:9/other-port">skip</a></body></html>'
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _R4Handler)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        base_u = f"http://127.0.0.1:{port}"
+        rx = fast_go_http_exchange(
+            "GET",
+            base_u + "/redir-priv",
+            headers={"Proxy-Authorization": "Basic c2VjcmV0", "X-Vault-Token": "hvs.test"},
+            follow_redirects=True,
+            timeout_ms=1500,
+        )
+        assert rx.get("ok") and int(rx.get("status_code") or 0) == 302, rx
+        assert "proxy-authorization" not in seen_hdrs, seen_hdrs
+
+        # 3) Web BFS Crawler: OutOfScope BaseURL rejected; valid same-origin crawled without cross-port drift
+        bfs_oos = fast_go_crawl_bfs({"base_url": base_u, "out_of_scope": ["127.0.0.1"], "max_pages": 4, "timeout_ms": 1200})
+        assert not (bfs_oos.get("endpoints") or []), bfs_oos
+        bfs_ok = fast_go_crawl_bfs({"base_url": base_u, "max_pages": 4, "max_depth": 1, "timeout_ms": 1500})
+        ep_urls = {e.get("url") for e in (bfs_ok.get("endpoints") or [])}
+        assert f"{base_u}/local-ok" in ep_urls, ep_urls
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # 4) Daemon fail-closed on empty auth token
+    gobin = get_go_indexer_bin()
+    assert gobin is not None
+    env_empty = dict(os.environ)
+    env_empty.pop("SPECTRE_EMPTY_TEST_TOK", None)
+    p = subprocess.run(
+        [str(gobin), "-engine-daemon", f"@spectre_empty_tok_{os.getpid()}", "-daemon-token-env", "SPECTRE_EMPTY_TEST_TOK"],
+        env=env_empty,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert p.returncode != 0 and "empty daemon auth token forbidden" in (p.stderr or ""), (p.returncode, p.stderr)
+
+
+def test_round5_go_sockets_ber4_ldap_nvt_v3_and_rfc9112() -> None:
+    import http.server
+    import socket
+    import threading
+    from core.native_bridge import (
+        fast_go_audit_http_framing,
+        fast_go_audit_ldap_posture,
+        fast_go_run_nvt_v3_dag,
+    )
+
+    # 1) RFC 9112: Apache 200 Upgrade:h2c & blank TE are 0-FP; 101 Upgrade:h2c is TP
+    fr_fp = fast_go_audit_http_framing([
+        {"asset": "https://a.example", "status_code": 200, "raw_headers": {"Upgrade": ["h2c"], "Content-Length": ["12"], "Transfer-Encoding": ["  "]}},
+    ])
+    assert fr_fp == [], fr_fp
+    fr_tp = fast_go_audit_http_framing([
+        {"asset": "http://a.example", "status_code": 101, "raw_headers": {"Upgrade": ["h2c"]}},
+    ])
+    assert len(fr_tp) == 1 and fr_tp[0].get("rule_id") == "HTTP_H2C_CLEARTEXT_UPGRADE", fr_tp
+
+    # 2) LDAP SSRF block + Windows AD 4-byte (0x84) BER definite-length frame decoding
+    for bad_ldap in ("ldap://169.254.169.254:389", "ldap://[64:ff9b::a9fe:a9fe]:389", "ldap://0.0.0.0:389"):
+        l_blk = fast_go_audit_ldap_posture(bad_ldap, timeout_ms=800)
+        assert l_blk.get("error") == "invalid_ldap_host_or_port", (bad_ldap, l_blk)
+
+    def _ber_wrap_84(tag: int, body: bytes) -> bytes:
+        n = len(body)
+        return bytes([tag, 0x84, (n >> 24) & 0xFF, (n >> 16) & 0xFF, (n >> 8) & 0xFF, n & 0xFF]) + body
+
+    def _ber_tlv(tag: int, body: bytes) -> bytes:
+        assert len(body) < 128
+        return bytes([tag, len(body)]) + body
+
+    ln = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ln.bind(("127.0.0.1", 0))
+    ln.listen(2)
+    lport = ln.getsockname()[1]
+
+    def _mock_ad_84() -> None:
+        try:
+            conn, _ = ln.accept()
+            conn.settimeout(2.0)
+            with conn:
+                # 1) BindRequest -> 0x84 BindResponse (resultCode=0)
+                _ = conn.recv(512)
+                bind_op = _ber_tlv(0x61, b"\x0a\x01\x00\x04\x00\x04\x00")
+                conn.sendall(_ber_wrap_84(0x30, b"\x02\x01\x01" + bind_op))
+                # 2) RootDSE Search -> 0x84 SearchResultEntry + 0x84 SearchResultDone
+                _ = conn.recv(1024)
+                attr_seq = _ber_tlv(0x30, _ber_tlv(0x04, b"defaultNamingContext") + _ber_tlv(0x31, _ber_tlv(0x04, b"DC=ad4b,DC=local")))
+                ent_op = _ber_wrap_84(0x64, _ber_tlv(0x04, b"") + _ber_tlv(0x30, attr_seq))
+                done_op = _ber_tlv(0x65, b"\x0a\x01\x00\x04\x00\x04\x00")
+                conn.sendall(_ber_wrap_84(0x30, b"\x02\x01\x02" + ent_op) + _ber_wrap_84(0x30, b"\x02\x01\x02" + done_op))
+                # Drain subsequent searches with empty SearchResultDone
+                for mid in range(3, 10):
+                    req_b = conn.recv(1024)
+                    if not req_b:
+                        break
+                    conn.sendall(_ber_wrap_84(0x30, bytes([0x02, 0x01, mid]) + done_op))
+        except OSError:
+            pass
+
+    t_ad = threading.Thread(target=_mock_ad_84, daemon=True)
+    t_ad.start()
+    try:
+        l_ok = fast_go_audit_ldap_posture(f"ldap://127.0.0.1:{lport}", bind_dn="CN=svc,DC=ad4b,DC=local", bind_password="pw", timeout_ms=2000)
+        assert l_ok.get("bind_succeeded") is True and l_ok.get("base_dn") == "DC=ad4b,DC=local", l_ok
+    finally:
+        ln.close()
+
+    # 3) NVT v3 JSON Soft-200 clone suppression & default status=200 enforcement
+    class _V3Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):  # noqa: ANN001
+            return
+
+        def do_GET(self):  # noqa: N802
+            if self.path == "/err404":
+                b = b'{"secret_token":"exposed_marker"}'
+                self.send_response(404)
+            elif self.path == "/real-admin":
+                b = b'{"cluster_admin_dump":true,"nodes":["n1","n2"],"secret_key_hash":"abcdef"}'
+                self.send_response(200)
+            else:
+                # JSON Soft-200 catch-all with dynamic path reflection
+                b = ('{"error":"not_found","message":"missing route","trace":"' + self.path[-8:] + '"}').encode()
+                self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+    v3_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _V3Handler)
+    v3_port = v3_srv.server_address[1]
+    threading.Thread(target=v3_srv.serve_forever, daemon=True).start()
+    try:
+        v3_rep = fast_go_run_nvt_v3_dag(
+            f"http://127.0.0.1:{v3_port}",
+            [
+                {"id": "NVT-JSON-SOFT200-FP", "phase": "verify", "title": "Soft200 JSON FP", "severity": "High", "cvss": 7.5, "cwe": "CWE-200", "steps": [{"transport": "http", "method": "GET", "path": "/missing-api", "match_all": ["missing route"]}]},
+                {"id": "NVT-404-DEFAULT200-FP", "phase": "verify", "title": "404 Reflection FP", "severity": "High", "cvss": 7.5, "cwe": "CWE-200", "steps": [{"transport": "http", "method": "GET", "path": "/err404", "match_all": ["exposed_marker"]}]},
+                {"id": "NVT-REAL-ADMIN-TP", "phase": "verify", "title": "Real Admin Dump TP", "severity": "High", "cvss": 8.2, "cwe": "CWE-200", "steps": [{"transport": "http", "method": "GET", "path": "/real-admin", "match_all": ["cluster_admin_dump"]}]},
+            ],
+            waves=[["NVT-JSON-SOFT200-FP", "NVT-404-DEFAULT200-FP", "NVT-REAL-ADMIN-TP"]],
+            timeout_ms=2000,
+        )
+        hit_ids = {f.get("rule_id") for f in (v3_rep.get("findings") or [])}
+        assert hit_ids == {"NVT-REAL-ADMIN-TP"}, v3_rep
+    finally:
+        v3_srv.shutdown()
+        v3_srv.server_close()
+
+
+def test_round6_go_web_posture_bola_rsc_cloud_and_osint() -> None:
+    import http.server
+    import threading
+    from core.native_bridge import (
+        fast_go_audit_cloud_posture,
+        fast_go_osint_pivot_graph,
+        fast_go_run_stateful_authz,
+        fast_go_verify_access_matrix,
+    )
+
+    # 1) Access Matrix: HTTP 200 descriptive error JSON, HTML password login form, & JSON-RPC id=1 are 0-FP; real owner match is TP
+    am_fp = fast_go_verify_access_matrix([
+        {
+            "endpoint": "/admin/users", "method": "GET",
+            "anon_status": 401, "admin_status": 200, "admin_body": '{"users":["root","ops"]}',
+            "user_a_status": 200, "user_a_body": '{"error":"Permission denied: SuperAdmin role required"}',
+        },
+        {
+            "endpoint": "/admin/settings", "method": "GET",
+            "anon_status": 200, "anon_body": '<html><body><form action="/login"><input type="password" name="pw"></form></body></html>',
+            "admin_status": 200, "admin_body": '{"settings":{"sso":true}}',
+        },
+        {
+            "endpoint": "/api/v1/rpc/101", "method": "POST",
+            "anon_status": 401,
+            "user_a_status": 200, "user_a_body": '{"jsonrpc":"2.0","id":1,"result":{"locale":"en"}}',
+            "user_b_status": 200, "user_b_body": '{"jsonrpc":"2.0","id":1,"result":{"locale":"uz"}}',
+        },
+    ])
+    assert am_fp == [], am_fp
+
+    am_tp = fast_go_verify_access_matrix([
+        {
+            "endpoint": "/api/v1/wallets/101", "method": "GET",
+            "anon_status": 401,
+            "user_a_status": 200, "user_a_body": '{"owner_id":"usr_101","balance":9500}',
+            "user_b_status": 200, "user_b_body": '{"owner_id":"usr_101","balance":9500}',
+        },
+    ])
+    assert len(am_tp) == 1 and am_tp[0].get("class") == "HORIZONTAL_BOLA", am_tp
+
+    # 2) Next.js RSC Flight distinct per-user data is 0-FP vs cross-role shared owner data is TP
+    act_safe = "a" * 40
+    act_vuln = "b" * 40
+
+    class _RscR6Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):  # noqa: ANN001
+            return
+
+        def do_POST(self):  # noqa: N802
+            clen = int(self.headers.get("Content-Length") or 0)
+            if clen > 0:
+                _ = self.rfile.read(clen)
+            act = (self.headers.get("Next-Action") or "").strip().lower()
+            auth = (self.headers.get("Authorization") or "").strip()
+            if act not in (act_safe, act_vuln):
+                self.send_response(404)
+                self.end_headers()
+                return
+            if not auth:
+                self.send_response(401)
+                self.end_headers()
+                return
+            if act == act_safe:
+                who = "Alice" if "role-a" in auth else "Bob"
+                payload = f'0:["$@1"]\n1:{{"displayName":"{who}","theme":"dark"}}\n'.encode()
+            else:
+                payload = b'0:["$@1"]\n1:{"owner_id":"usr_alice","secretApiKey":"sk_live_demo123"}\n'
+            self.send_response(200)
+            self.send_header("Content-Type", "text/x-component")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    rsc_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RscR6Handler)
+    rsc_port = rsc_srv.server_address[1]
+    threading.Thread(target=rsc_srv.serve_forever, daemon=True).start()
+    try:
+        rsc_u = f"http://127.0.0.1:{rsc_port}/dashboard"
+        authz_rep = fast_go_run_stateful_authz({
+            "http_services": [f"http://127.0.0.1:{rsc_port}"],
+            "endpoints": [
+                {"url": rsc_u, "method": "POST", "risk_tags": ["NEXT_SERVER_ACTION", f"next-action:{act_safe}", f"next-action:{act_vuln}"]},
+            ],
+            "role_a_auth": {"Authorization": "Bearer role-a-token"},
+            "role_b_auth": {"Authorization": "Bearer role-b-token"},
+            "timeout_ms": 2000,
+        })
+        titles = [f.get("title", "") for f in (authz_rep.get("findings") or [])]
+        assert any(act_vuln[:10] in t for t in titles) and not any(act_safe[:10] in t for t in titles), titles
+    finally:
+        rsc_srv.shutdown()
+        rsc_srv.server_close()
+
+    # 3) Cloud Posture: OIDC AssumeRoleWithWebIdentity, HTML <ListBucketResult>, & commented IaC are 0-FP; AWS Cross-Account AssumeRole is TP
+    cp_hits = fast_go_audit_cloud_posture([
+        {
+            "asset": "irsa-trust.json", "kind": "iam_json",
+            "content": '{"Statement":[{"Effect":"Allow","Action":"sts:AssumeRoleWithWebIdentity","Principal":{"Federated":"arn:aws:iam::111122223333:oidc-provider/token.actions.githubusercontent.com"}}]}',
+        },
+        {
+            "asset": "docs.html", "kind": "bucket_xml",
+            "content": "<!DOCTYPE html><html><body>Example <ListBucketResult><Contents></Contents></ListBucketResult></body></html>",
+        },
+        {
+            "asset": "main.tf", "kind": "iac",
+            "content": '# acl = "public-read"\nvariable "allow_allusers_flag" { default = false }\n',
+        },
+        {
+            "asset": "cross-acct.json", "kind": "iam_json",
+            "content": '{"Statement":[{"Effect":"Allow","Action":"sts:AssumeRole","Principal":{"AWS":"arn:aws:iam::999988887777:root"}}]}',
+        },
+    ])
+    assert len(cp_hits) == 1 and cp_hits[0].get("asset") == "cross-acct.json", cp_hits
+
+    # 4) OSINT Pivot Graph: filters metadata, non-IPs, and shared CDN edge IPs while unmasking true direct origin
+    piv = fast_go_osint_pivot_graph([
+        {"domain": "app.corp.test", "ip": "104.21.10.5", "cdn_waf": "Cloudflare", "cert_serial": "01aa22bb33cc", "favicon_mmh3": 778899},
+        {"domain": "untagged-cdn.corp.test", "ip": "104.21.10.5", "cdn_waf": "", "cert_serial": "01aa22bb33cc", "favicon_mmh3": 778899},
+        {"domain": "meta.corp.test", "ip": "169.254.169.254", "cdn_waf": "", "cert_serial": "01aa22bb33cc", "favicon_mmh3": 778899},
+        {"domain": "bad.corp.test", "ip": "external-parking", "cdn_waf": "", "cert_serial": "01aa22bb33cc", "favicon_mmh3": 778899},
+        {"domain": "origin-mail.corp.test", "ip": "198.51.100.77", "cdn_waf": "", "cert_serial": "01aa22bb33cc", "favicon_mmh3": 778899},
+    ])
+    assert isinstance(piv, dict)
+    cand_ips = [c.get("candidate_origin_ip") for c in (piv.get("unmask_candidates") or [])]
+    assert cand_ips == ["198.51.100.77"] and int(piv.get("direct_origin_pool") or 0) == 1, piv
+
+
+def test_round7_go_rbac_oidc_fleet_zone_mcp_and_agent() -> None:
+    import hashlib
+    import json
+    import ssl as _ssl
+    import subprocess
+    import time
+    import urllib.error as _uerr
+    import urllib.request as _ureq
+    import spectre_cli
+    from core.database import hash_pbkdf2_password
+    from core.native_bridge import get_fleet_agent_bin, get_go_indexer_bin
+
+    gobin = get_go_indexer_bin()
+    agbin = get_fleet_agent_bin()
+    assert gobin is not None and agbin is not None
+
+    with tempfile.TemporaryDirectory(prefix="spectre_r7_") as td:
+        td_p = Path(td)
+        # 1) Agent root-prefix symlink escape & sensitive-basename confinement
+        rootfs = td_p / "rootfs"
+        (rootfs / "etc" / "ssh").mkdir(parents=True)
+        (rootfs / "usr" / "lib").mkdir(parents=True)
+        (rootfs / "var" / "lib" / "dpkg").mkdir(parents=True)
+        (rootfs / "etc" / "shadow").write_text("root:$6$secret:19000:0:99999:7:::\n", encoding="utf-8")
+        outside_sec = td_p / "outside_secret.txt"
+        outside_sec.write_text("HOST_OUTSIDE_SECRET", encoding="utf-8")
+        (rootfs / "etc" / "ssh" / "sshd_config").symlink_to(outside_sec)
+        (rootfs / "etc" / "os-release").symlink_to(rootfs / "etc" / "shadow")
+        (rootfs / "usr" / "lib" / "os-release").write_text('ID=debian\nVERSION_ID="12"\n', encoding="utf-8")
+        (rootfs / "var" / "lib" / "dpkg" / "status").write_text(
+            "Package: curl\nStatus: install ok installed\nVersion: 7.88.1-10+deb12u8\n\n", encoding="utf-8"
+        )
+        ag_run = subprocess.run(
+            [str(agbin), "-print-inventory", "-root-prefix", str(rootfs), "-agent-id", "r7-node"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8.0,
+        )
+        assert ag_run.returncode == 0, ag_run.stderr
+        ag_inv = json.loads(ag_run.stdout.strip())
+        assert "HOST_OUTSIDE_SECRET" not in str(ag_inv.get("sshd_config") or ""), ag_inv
+        assert "root:$6$" not in str(ag_inv.get("os_release") or ""), ag_inv
+        assert "ID=debian" in str(ag_inv.get("os_release") or "") and int(ag_inv.get("package_count") or 0) == 1
+
+        # 2) MCP stdio: missing .sha256 fails closed, path traversal fails closed, >1MiB line survives
+        feed_dir = td_p / "intel"
+        feed_dir.mkdir(parents=True)
+        feed_f = feed_dir / "pack.json"
+        feed_f.write_text('{"ok":true}', encoding="utf-8")
+        mcp_in = "\n".join([
+            '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spectre_verify_feed_manifest","arguments":{"path":"pack.json"}}}',
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"spectre_verify_feed_manifest","arguments":{"path":"../outside_secret.txt"}}}',
+            '{"jsonrpc":"2.0","id":3,"method":"ping","pad":"' + ("A" * 1060000) + '"}',
+            '{"jsonrpc":"2.0","id":4,"method":"ping"}',
+        ]) + "\n"
+        mcp_cp = subprocess.run(
+            [str(gobin), "-mcp-server", "-intel-tsv", str(feed_f)],
+            input=mcp_in, capture_output=True, text=True, timeout=8.0,
+        )
+        assert mcp_cp.returncode == 0
+        mcp_lines = [json.loads(x) for x in mcp_cp.stdout.strip().splitlines() if x.strip()]
+        assert len(mcp_lines) == 4, mcp_lines
+        r1_obj = json.loads(mcp_lines[0]["result"]["content"][0]["text"])
+        r2_obj = json.loads(mcp_lines[1]["result"]["content"][0]["text"])
+        assert r1_obj.get("verified") is False and r1_obj.get("manifest_present") is False, r1_obj
+        assert r2_obj.get("verified") is False and "invalid" in str(r2_obj.get("reason") or ""), r2_obj
+        assert mcp_lines[2]["error"]["code"] == -32600 and mcp_lines[3].get("result") == {}, mcp_lines[2:]
+        (feed_dir / "pack.json.sha256").write_text(hashlib.sha256(b'{"ok":true}').hexdigest() + "  pack.json\n", encoding="utf-8")
+        mcp_ok = subprocess.run(
+            [str(gobin), "-mcp-server", "-intel-tsv", str(feed_f)],
+            input='{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"spectre_verify_feed_manifest","arguments":{"path":"pack.json"}}}\n',
+            capture_output=True, text=True, timeout=8.0,
+        )
+        r5_obj = json.loads(json.loads(mcp_ok.stdout.strip())["result"]["content"][0]["text"])
+        assert r5_obj.get("verified") is True, r5_obj
+
+        # 3) Control Plane RBAC: uppercase DELETE_PROJECT blocked for SecOps, Executive evidence redaction, logout & 405
+        pki = spectre_cli._enroll_mtls_fleet_agent("r7-agent", str(td_p / "pki"))
+        cp_state = td_p / "cp_state.json"
+        cp_state.write_text(json.dumps({
+            "projects": [{"id": 1, "name": "R7Proj", "primary_target": "https://app.corp.local"}],
+            "findings": [{"id": 7, "project_id": 1, "title": "R7 Leak", "severity": "High", "evidence": "SECRET_RAW_PROOF", "triage_status": "Verified"}],
+        }), encoding="utf-8")
+        cp_ready = td_p / "cp_ready.json"
+        cp_cfg = td_p / "cp_cfg.json"
+        cp_cfg.write_text(json.dumps({
+            "listen_addr": "127.0.0.1:0",
+            "server_cert": pki["server_cert"],
+            "server_key": str(td_p / "pki" / "server.key"),
+            "audit_secret": "r7-hmac-audit-key-0123456789abcdef",
+            "state_file": str(cp_state),
+            "ready_file": str(cp_ready),
+            "principals": [
+                {"username": "sec1", "role": "SecOpsEngineer", "password_hash": hash_pbkdf2_password("SecOps#Pass2026")},
+                {"username": "exec1", "role": "ExecutiveReadOnly", "password_hash": hash_pbkdf2_password("ExecRo#Pass2026")},
+            ],
+        }), encoding="utf-8")
+        cp_proc = subprocess.Popen(
+            [str(gobin), "-serve-control-plane", str(cp_cfg)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        try:
+            dl = time.time() + 5.0
+            while not cp_ready.is_file() and time.time() < dl:
+                time.sleep(0.05)
+            assert cp_ready.is_file()
+            cp_addr = json.loads(cp_ready.read_text(encoding="utf-8"))["listen_addr"]
+            ctx = _ssl.create_default_context(cafile=pki["ca_cert"])
+
+            def _cp_req(method: str, path: str, body_d: dict | None = None, sid: str = "", csrf: str = "") -> tuple[int, dict, str]:
+                raw_b = json.dumps(body_d).encode("utf-8") if body_d is not None else None
+                hdrs: dict[str, str] = {}
+                if raw_b is not None:
+                    hdrs["Content-Type"] = "application/json"
+                if sid:
+                    hdrs["Cookie"] = f"spectre_cp_sid={sid}"
+                if csrf:
+                    hdrs["X-Spectre-Csrf"] = csrf
+                rq = _ureq.Request(f"https://{cp_addr}{path}", data=raw_b, headers=hdrs, method=method)
+                try:
+                    with _ureq.urlopen(rq, context=ctx, timeout=4.0) as rs:
+                        ck = rs.headers.get("Set-Cookie") or ""
+                        return rs.status, json.loads(rs.read().decode("utf-8") or "{}"), ck
+                except _uerr.HTTPError as he:
+                    return he.code, {}, ""
+
+            sc_m, _, _ = _cp_req("POST", "/api/v1/i18n", {})
+            assert sc_m == 405, sc_m
+            sc_l1, d_l1, ck1 = _cp_req("POST", "/api/v1/auth/login", {"username": "sec1", "password": "SecOps#Pass2026"})
+            assert sc_l1 == 200
+            sec_sid = ck1.split("spectre_cp_sid=", 1)[1].split(";", 1)[0]
+            sec_csrf = d_l1["csrf_token"]
+            sc_del, _, _ = _cp_req("POST", "/api/v1/studio/ipc", {"action": "DELETE_PROJECT", "project_id": 1}, sec_sid, sec_csrf)
+            assert sc_del == 403, sc_del
+
+            sc_l2, d_l2, ck2 = _cp_req("POST", "/api/v1/auth/login", {"username": "exec1", "password": "ExecRo#Pass2026"})
+            assert sc_l2 == 200
+            ex_sid = ck2.split("spectre_cp_sid=", 1)[1].split(";", 1)[0]
+            ex_csrf = d_l2["csrf_token"]
+            sc_sel, d_sel, _ = _cp_req("POST", "/api/v1/studio/ipc", {"action": "select_project", "project_id": 1}, ex_sid, ex_csrf)
+            assert sc_sel == 200 and d_sel["findings"][0]["evidence"] == "[REDACTED_EXECUTIVE_READONLY]", d_sel
+            sc_out, _, _ = _cp_req("POST", "/api/v1/auth/logout", {}, ex_sid, ex_csrf)
+            assert sc_out == 200
+            sc_after, _, _ = _cp_req("GET", "/api/v1/projects", None, ex_sid, "")
+            assert sc_after == 401, sc_after
+        finally:
+            cp_proc.kill()
+            cp_proc.wait(timeout=3.0)
+
+
+def test_round8_go_git_bomb_zstd_stream_oci_csaf_and_vault() -> None:
+    import hashlib
+    import io
+    import json
+    import struct
+    import tarfile
+    import time
+    import zlib
+    from core.native_bridge import (
+        fast_go_collect_netos_posture,
+        fast_go_diff_git_workspace,
+        fast_go_inspect_oci_archive,
+        fast_go_seal_credential_vault,
+    )
+
+    with tempfile.TemporaryDirectory(prefix="spectre_r8_") as td:
+        td_p = Path(td)
+        # 1) Git Merkle-DAG bomb (16^6 = 16.7M virtual nodes in 7 objects) defeated in <1.0s
+        repo = td_p / "bomb_repo"
+        git_dir = repo / ".git"
+        (git_dir / "objects").mkdir(parents=True)
+        (git_dir / "refs" / "heads").mkdir(parents=True)
+
+        def _write_obj(otype: str, body: bytes) -> str:
+            full = f"{otype} {len(body)}\x00".encode("ascii") + body
+            sha = hashlib.sha1(full).hexdigest()
+            od = git_dir / "objects" / sha[:2]
+            od.mkdir(parents=True, exist_ok=True)
+            (od / sha[2:]).write_bytes(zlib.compress(full))
+            return sha
+
+        leaf_blob = _write_obj("blob", b"print('safe')\n")
+        cur_tree = _write_obj("tree", b"100644 app.py\x00" + bytes.fromhex(leaf_blob))
+        for lvl in range(6):
+            entries = b"".join(
+                f"40000 d{lvl}_{k}\x00".encode("ascii") + bytes.fromhex(cur_tree)
+                for k in range(16)
+            )
+            cur_tree = _write_obj("tree", entries)
+        bomb_commit = _write_obj(
+            "commit",
+            f"tree {cur_tree}\nauthor A <a@b.c> 1700000000 +0000\ncommitter A <a@b.c> 1700000000 +0000\n\nbomb\n".encode("ascii"),
+        )
+        (git_dir / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        (git_dir / "refs" / "heads" / "main").write_text(bomb_commit + "\n", encoding="utf-8")
+        t0 = time.monotonic()
+        diff_bomb = fast_go_diff_git_workspace(str(repo), "HEAD")
+        elapsed = time.monotonic() - t0
+        assert diff_bomb.get("ok") is False and "visit_budget" in str(diff_bomb.get("error") or "") and elapsed < 2.0, (diff_bomb, elapsed)
+
+        # 2) Streaming Zstd OCI layer + per-layer whiteout isolation + tampered OCI blob digest rejection
+        def _mk_tar(files: list[tuple[str, bytes]]) -> bytes:
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w") as tf:
+                for nm, data in files:
+                    ti = tarfile.TarInfo(nm)
+                    ti.size = len(data)
+                    tf.addfile(ti, io.BytesIO(data))
+            return buf.getvalue()
+
+        def _wrap_zstd_raw(payload: bytes) -> bytes:
+            # RFC 8878 magic + FHD=0xA0 (Single_Segment=1, FCS=4B) + 1 Raw block (<=128KiB)
+            assert len(payload) <= 131072
+            bh = (len(payload) << 3) | 1
+            return b"\x28\xb5\x2f\xfd\xa0" + struct.pack("<I", len(payload)) + bytes([bh & 0xFF, (bh >> 8) & 0xFF, (bh >> 16) & 0xFF]) + payload
+
+        layer1 = _wrap_zstd_raw(_mk_tar([
+            ("etc/os-release", b'ID=alpine\nVERSION_ID="3.19.1"\n'),
+            ("etc/.wh.os-release", b""),  # Same-layer out-of-order whiteout MUST NOT delete same-layer etc/os-release!
+            ("lib/apk/db/installed", b"P:busybox\nV:1.36.1-r15\n\n"),
+        ]))
+        l1_sha = hashlib.sha256(layer1).hexdigest()
+        cfg_raw = b'{"config":{"User":"1001"}}'
+        cfg_sha = hashlib.sha256(cfg_raw).hexdigest()
+        m_raw = json.dumps({
+            "schemaVersion": 2,
+            "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": f"sha256:{cfg_sha}"},
+            "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar+zstd", "digest": f"sha256:{l1_sha}"}],
+        }).encode("utf-8")
+        m_sha = hashlib.sha256(m_raw).hexdigest()
+        idx_raw = json.dumps({"schemaVersion": 2, "manifests": [{"digest": f"sha256:{m_sha}"}]}).encode("utf-8")
+        good_oci = td_p / "good_oci.tar"
+        good_oci.write_bytes(_mk_tar([
+            ("index.json", idx_raw),
+            (f"blobs/sha256/{m_sha}", m_raw),
+            (f"blobs/sha256/{cfg_sha}", cfg_raw),
+            (f"blobs/sha256/{l1_sha}", layer1),
+        ]))
+        oci_ok = fast_go_inspect_oci_archive(str(good_oci))
+        assert oci_ok.get("ok") is True and int(oci_ok.get("zstd_layer_count") or 0) == 1, oci_ok
+        assert "ID=alpine" in str(oci_ok.get("os_release") or "") and int(oci_ok.get("package_count") or 0) == 1, oci_ok
+
+        bad_oci = td_p / "bad_oci.tar"
+        bad_oci.write_bytes(_mk_tar([
+            ("index.json", idx_raw),
+            (f"blobs/sha256/{m_sha}", m_raw),
+            (f"blobs/sha256/{cfg_sha}", cfg_raw),
+            (f"blobs/sha256/{l1_sha}", layer1[:-1] + bytes([layer1[-1] ^ 0xFF])),
+        ]))
+        oci_bad = fast_go_inspect_oci_archive(str(bad_oci))
+        assert oci_bad.get("ok") is False and "digest_mismatch" in str(oci_bad.get("error") or ""), oci_bad
+
+        # 3) Vault AAD delimiter injection rejection & NetOS cleartext HTTP credential block
+        v_bad = fast_go_seal_credential_vault("dc01|inject", "smb", "corp.local", "MasterSecret#2026!", {"password": "pw"})
+        assert v_bad.get("ok") is False, v_bad
+        net_clear = fast_go_collect_netos_posture(
+            "http://198.51.100.25:80",
+            api_token="panos-super-secret-token",
+            in_scope_hosts=["198.51.100.25"],
+        )
+        assert net_clear.get("ok") is False and "cleartext_http_refused" in str(net_clear.get("error") or ""), net_clear
+
+
+def test_round9_python_scope_daemon_cookie_rfc6265bis_and_db_wal() -> None:
+    import ipaddress
+    from core.database import DatabaseManager
+    from core.http_engine import RateLimitedHttpEngine, SpectreCookieJar, _canonical_http_origin
+    from core.native_bridge import fast_go_daemon_ping, get_go_daemon_client
+    from core.plugin_runner import PhaseOrchestrator, ScanContextKB, ScanPhase
+    from core.scope_guard import ScopeGuard
+
+    # 1) ScopeGuard: IPv6-only %zone, normalized OOS paths (%xx, .., ;matrix, //host, host/path), NAT64/6to4/Teredo unwrap
+    assert ScopeGuard.extract_host("https://example.com%2eexternal.invalid/") == ""
+    assert ScopeGuard.extract_host("http://[fe80::1%25eth0]:8080/health") == "fe80::1"
+    assert str(ScopeGuard._unwrap_ip(ipaddress.ip_address("64:ff9b::7f00:1"))) == "127.0.0.1"
+    assert str(ScopeGuard._unwrap_ip(ipaddress.ip_address("2002:7f00:0001::1"))) == "127.0.0.1"
+    sg = ScopeGuard("example.com", "/logout, /admin, 127.0.0.0/8")
+    assert sg.is_in_scope("https://example.com/api/../%6c%6f%67%6f%75%74")[0] is False
+    assert sg.is_in_scope("https://example.com/admin;jsessionid=99/users")[0] is False
+    assert sg.is_in_scope("//example.com/logout")[0] is False
+    assert sg.is_in_scope("example.com/logout")[0] is False
+    assert sg.is_in_scope("https://example.com/api/v1/profile")[0] is True
+    assert sg.is_out_of_scope("64:ff9b::7f00:1", proxy_active=True)[0] is True
+
+    # 2) SpectreNativeDaemonClient atomic snapshot + ping + canonical HTTP origin & RFC 6265bis cookies
+    ping = fast_go_daemon_ping()
+    assert int(ping.get("abi") or 0) >= 1000, ping
+    ok_snap, snap_addr, snap_tok = get_go_daemon_client()._ensure_started_snapshot()
+    assert ok_snap is True and snap_addr and len(snap_tok) == 64
+
+    assert _canonical_http_origin("HTTPS://App.Example.com:443/v1") == ("app.example.com", "https://app.example.com")
+    assert _canonical_http_origin("http://App.Example.com:80/v1") == ("app.example.com", "http://app.example.com")
+    assert RateLimitedHttpEngine._parse_keys("https://app.example.com:443/a") == ("app.example.com", "https://app.example.com")
+
+    jar = SpectreCookieJar()
+    assert jar.ingest_set_cookie("__Host-sid=bad1; Path=/", origin_url="https://app.example.com/") is None
+    assert jar.ingest_set_cookie("__Host-sid=bad2; Secure; Domain=example.com; Path=/", origin_url="https://app.example.com/") is None
+    assert jar.ingest_set_cookie("__Host-sid=bad3; Secure; Path=/v1", origin_url="https://app.example.com/v1") is None
+    assert jar.ingest_set_cookie("__Host-sid=good; Secure; Path=/", origin_url="https://app.example.com/") is not None
+    # Non-secure HTTP origin MUST NOT overwrite or expire an existing Secure cookie!
+    assert jar.ingest_set_cookie("__Host-sid=mitm; Path=/", origin_url="http://app.example.com/") is None
+    assert jar.ingest_set_cookie("__Host-sid=gone; Max-Age=0; Path=/", origin_url="http://app.example.com/") is None
+    assert "good" in " ".join(jar.pairs_for_url("https://app.example.com/dashboard"))
+    assert jar.ingest_set_cookie("bad_ctl=val\x00x; Secure; Path=/", origin_url="https://app.example.com/") is None
+
+    # 3) DatabaseManager WAL snapshot, NAT64 domain poison guard, strict Risk-Accepted ts, audit chain sync & wave topology check
+    with tempfile.TemporaryDirectory(prefix="spectre_r9_") as td:
+        db = DatabaseManager(Path(td) / "r9.db")
+        try:
+            pid = db.create_project("R9", "example.com", "example.com", "/logout")
+            db.upsert_domain(pid, "api.example.com", ip="64:ff9b::7f00:1", source="recon")
+            db.upsert_endpoint(pid, "https://example.com/v1/../logout", "GET")
+            db.upsert_endpoint(pid, "https://example.com/v1/items", "GET")
+            b = db.get_project_bundle(pid)
+            dom_row = [d for d in b["domains"] if d["domain"] == "api.example.com"][0]
+            assert dom_row["ip"] == "" and "loopback:" in dom_row["cname"], dom_row
+            ep_urls = [e["url"] for e in b["endpoints"]]
+            assert "https://example.com/v1/items" in ep_urls and len(ep_urls) == 1, ep_urls
+
+            fid = db.upsert_finding(
+                pid, "SPECTRE-Web", "[CONFIRMED] Test SQLi Finding", "Injection", "High",
+                8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", "CWE-89", "A03:2021",
+                "https://example.com/v1/items", "HTTP/1.1 200 OK | baseline_diff=920",
+                "Parameterized query missing", "Use prepared statements",
+            )
+            assert fid > 0
+            bad_ts_caught = False
+            try:
+                db.transition_finding_lifecycle(pid, fid, "Risk-Accepted", reason="Compensating WAF virtual patch active", expires_at="not-a-timestamp")
+            except ValueError:
+                bad_ts_caught = True
+            assert bad_ts_caught is True
+            assert db.transition_finding_lifecycle(pid, fid, "Remediated", now_ts="2026-12-13 10:00:00") is True
+            assert db.transition_finding_lifecycle(pid, fid, "Open", now_ts="2026-12-13 11:00:00") is True
+            cp_exp = db.export_control_plane_state()
+            f_exp = [x for x in cp_exp["findings"] if int(x["id"]) == fid][0]
+            assert f_exp["remediated_at"] == "", f_exp
+
+            ev1 = db.append_audit_event("admin|inj", "OrgAdmin", "LOGIN", "studio", "hmac_r9_secret")
+            assert "|" not in ev1["actor"]
+            # Gap / broken prev_hash in sync_control_plane_state MUST fail closed
+            res_sync = db.sync_control_plane_state({
+                "audit_log": [
+                    {"seq": 2, "timestamp": "2026-12-13 12:00:00", "actor": "a", "role": "OrgAdmin", "action": "X", "target": "t", "prev_hash": "WRONG", "entry_hash": "a" * 64},
+                ]
+            })
+            assert res_sync["synced_audits"] == 0
+            assert db.verify_audit_trail_integrity("hmac_r9_secret")["valid"] is True
+
+            # PhaseOrchestrator wave checkpoint must re-run wave when plugin topology changes
+            ran: list[str] = []
+            kb = ScanContextKB(pid, "example.com", "example.com")
+            orch1 = PhaseOrchestrator(db, pid, kb)
+            orch1.register("plug_a", ScanPhase.ACT_VERIFY, lambda: ran.append("a"))
+            orch1.execute_all(resume_skip_completed=False)
+            assert ran == ["a"]
+            ran.clear()
+            orch2 = PhaseOrchestrator(db, pid, kb)
+            orch2.register("plug_a", ScanPhase.ACT_VERIFY, lambda: ran.append("a"))
+            orch2.register("plug_b", ScanPhase.ACT_VERIFY, lambda: ran.append("b"))
+            orch2.execute_all(resume_skip_completed=True)
+            assert ran == ["a", "b"], ran
+        finally:
+            db.close()
+
+
+def test_round10_cookbook_cis_ed25519_feed_yaml_budget_and_cred_scope() -> None:
+    import json
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from core.advisory_kb import build_cpe23
+    from core.compliance_exporter import (
+        build_cef_syslog_events,
+        build_cis_benchmark_report,
+        load_declarative_cis_stig_pack,
+    )
+    from core.credentialed_auditor import _check_credentialed_scope
+    from core.database import DatabaseManager
+    from core.feed_updater import (
+        sign_feed_bundle_ed25519,
+        verify_and_apply_signed_feed_bundle,
+        verify_feed_manifest_sha256,
+    )
+    from core.iac_auditor import audit_k8s_yaml
+    from core.nvt_declarative_engine import parse_custom_yaml_nvt, run_hostkb_nvt_v3_dag_audit
+    from core.remediation_cookbook import build_offline_host_playbook, build_safe_reproducer
+    from core.sast_ast_engine import analyze_python_ast_taint
+    from core.surface_diff_engine import compute_project_diff
+
+    # 1) Cookbook: ANSI/newline stripping, -- option-injection barrier, bad port & IPv6 bracketing
+    rep_file = build_safe_reproducer({"asset": "-e/app/views.py:42", "title": "SQLi", "cwe": "CWE-89"})
+    assert "sed -n '39,45p' -- " in rep_file, rep_file
+    rep_ls = build_safe_reproducer({"asset": "--help", "title": "Config", "category": "sca"})
+    assert "ls -la -- " in rep_ls, rep_ls
+    rep_badp = build_safe_reproducer({"asset": "ldap://dc.corp.local:99999", "title": "LDAP"})
+    assert ":389" in rep_badp, rep_badp
+    rep_v6 = build_safe_reproducer({"asset": "[2001:db8::10]:9200", "title": "Elastic"})
+    assert "http://[2001:db8::10]:9200/" in rep_v6, rep_v6
+    pb = build_offline_host_playbook(
+        "app.corp.local", "10.10.10.5", [443], ["https://app.corp.local"],
+        [{"severity": "High", "title": "Line1\nrm -rf /\x1b[31m", "asset": "https://app.corp.local"}],
+    )
+    assert "\nrm -rf /" not in pb and "\x1b" not in pb, pb
+
+    # 2) Compliance Exporter: CIS low-QoD/Risk-Accepted filtering, syslog timestamp & CIS STIG SHA-256 fail-closed
+    cis_rep = build_cis_benchmark_report({
+        "findings": [
+            {"title": "Heuristic Banner", "severity": "High", "cwe": "CWE-1104", "triage_status": "Verified", "qod_score": 60},
+            {"title": "Accepted Item", "severity": "High", "cwe": "CWE-287", "triage_status": "Risk-Accepted", "qod_score": 95},
+        ],
+        "ports": [{"host": "example.com", "port": 23, "protocol": "tcp", "service": "telnet", "source": "shodan_internetdb"}],
+    })
+    assert int(cis_rep.get("failed_controls") or 0) == 0, cis_rep
+    ev_cef = build_cef_syslog_events({
+        "project": {"name": "P10"},
+        "findings": [
+            {"id": 1, "title": "Info leak", "severity": "info", "triage_status": "Verified"},
+            {"id": 2, "title": "Real\nHit", "severity": "High", "cvss_score": 8.0, "cwe": "CWE-89", "asset": "a", "created_at": "BAD TS WITH SPACES", "triage_status": "Verified"},
+        ],
+    })
+    assert len(ev_cef) == 1 and "2026-01-01T00:00:00Z" in ev_cef[0]["rfc5424_syslog"], ev_cef
+
+    with tempfile.TemporaryDirectory(prefix="spectre_r10_") as td:
+        td_p = Path(td)
+        unsigned_pack = td_p / "unsigned_cis.json"
+        unsigned_pack.write_text(json.dumps({"schema": "v1", "controls": [{"id": "C1"}]}), encoding="utf-8")
+        assert load_declarative_cis_stig_pack(unsigned_pack)["ok"] is False
+
+        # 3) Feed manifest fail-closed without .sha256 + Ed25519 outer spdx_license tamper detection
+        raw_feed = td_p / "feed.tsv"
+        raw_feed.write_bytes(b"CVE-2026-0001\ta\tb\n")
+        assert verify_feed_manifest_sha256(raw_feed)["verified"] is False
+
+        sk = Ed25519PrivateKey.generate()
+        priv_pem = sk.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
+        pub_pem = sk.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+        env = sign_feed_bundle_ed25519(
+            {"cve_advisories": [{"cve_id": "CVE-2026-88101", "vendor": "acme", "product": "srv", "min_ver": "1.0.0", "max_ver": "1.2.0", "cvss": 8.1}]},
+            priv_pem,
+            spdx_license="CC-BY-4.0",
+        )
+        tampered_spdx = dict(env)
+        tampered_spdx["spdx_license"] = "MIT"
+        b_pf = td_p / "spdx_tamper.json"
+        b_pf.write_text(json.dumps(tampered_spdx), encoding="utf-8")
+        res_t = verify_and_apply_signed_feed_bundle(b_pf, public_key_pem=pub_pem, db_path=td_p / "d.db")
+        assert res_t["ok"] is False and res_t["reason"] == "envelope_spdx_tampered", res_t
+
+        # 4) Credentialed scope: nested scheme rejection, Docker Hub shorthand & NVT v3 DAG OOS block
+        db = DatabaseManager(":memory:")
+        try:
+            pid = db.create_project("R10Scope", "corp.local", "corp.local", "oos.corp.local")
+            assert _check_credentialed_scope(db, pid, "https://evil.example/x?u=https://corp.local")[0] is False
+            assert _check_credentialed_scope(db, pid, "oci-registry://library/alpine:3.19")[0] is False
+            assert _check_credentialed_scope(db, pid, "ssh://svc@db.corp.local:22")[0] is True
+            dag_oos = run_hostkb_nvt_v3_dag_audit(db, pid, "https://oos.corp.local")
+            assert dag_oos["ok"] is False and dag_oos.get("error") == "out_of_scope", dag_oos
+        finally:
+            db.close()
+
+    # 5) YAML Billion-Laughs budget (<= 16 anchors & <= 64 * aliases), empty cwe-id: [], Python AST requests.request & CPE slug
+    yaml_bomb = "\n".join(
+        ["a0: &a0 [1, 2, 3, 4]"]
+        + [f"a{i}: &a{i} [*a{i-1}, *a{i-1}, *a{i-1}, *a{i-1}]" for i in range(1, 9)]
+        + ["apiVersion: v1", "kind: Pod", "spec: *a8"]
+    )
+    assert audit_k8s_yaml(yaml_bomb) == []
+    empty_cwe_nvt = """
+id: custom-r10
+info:
+  name: Test Custom Rule
+  severity: medium
+  classification:
+    cwe-id: []
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/healthz"
+    matchers:
+      - type: word
+        words:
+          - "status_ok_unique_token"
+"""
+    parsed_nvt = parse_custom_yaml_nvt(empty_cwe_nvt)
+    assert len(parsed_nvt) == 1 and parsed_nvt[0]["cwe"] == "CWE-200", parsed_nvt
+
+    py_ssrf_hits, _ = analyze_python_ast_taint(
+        "import requests\ndef handler(user_url, flag):\n    target = user_url\n    if flag:\n        target = 'https://safe.local'\n    requests.request('GET', target)\n"
+    )
+    assert any(h.get("cwe") == "CWE-918" for h in py_ssrf_hits), py_ssrf_hits
+    assert build_cpe23("My Custom App:Enterprise", "1.2.3").count(":") == 12
+    diff_rep = compute_project_diff(
+        {"project": {"id": 1}, "findings": []},
+        {"project": {"id": 2}, "findings": [{"title": "Crit", "severity": "critical", "cvss_score": 9.8, "cwe": "CWE-89", "asset": "a", "triage_status": "Verified"}]},
+    )
+    assert diff_rep["drift_level"] == "CRITICAL_DRIFT", diff_rep
+
+
+def test_round11_recon_proxy_scope_vhost_cache_and_secrets() -> None:
+    import types
+    from agents import cli_orchestrator, origin_and_spa, recon_stage36_native, surface_prober
+    from agents.recon_agent import SpectreReconEngine
+    from core.database import DatabaseManager
+    from core.http_engine import SpectreInvalidURL
+    from core.scope_guard import ScopeGuard
+
+    # 1) Fail-closed proxy extraction
+    s_none = types.SimpleNamespace(proxies={})
+    s_all = types.SimpleNamespace(proxies={"all": "socks5h://127.0.0.1:9050"})
+    s_bad = types.SimpleNamespace(proxies={"http": "ftp://127.0.0.1:21"})
+    assert cli_orchestrator._get_session_proxy_url(s_none) == ""
+    assert cli_orchestrator._get_session_proxy_url(s_all) == "socks5h://127.0.0.1:9050"
+    assert cli_orchestrator._get_session_proxy_url(s_bad) == "http://127.0.0.1:1"
+
+    # 2) Scope serialization preserves /path OOS rules & >60 hosts; auth headers preserve X-Auth-Token
+    many_oos = "\n".join(["/logout", "/admin/delete"] + [f"oos{i}.corp.local" for i in range(75)])
+    sg_r11 = ScopeGuard("*.corp.local", many_oos)
+    in_h, out_h = recon_stage36_native.serialize_scope_lists(sg_r11)
+    assert "corp.local" in in_h
+    assert "/logout" in out_h and "/admin/delete" in out_h and len(out_h) == 77, len(out_h)
+    fake_sess = types.SimpleNamespace(
+        headers={
+            "Authorization": "Bearer tokA",
+            "X-Auth-Token": "xauth1",
+            "Api-Key": "ak1",
+            "Proxy-Authorization": "Basic secret",
+        },
+        cookies=[],
+    )
+    hdrs_col = recon_stage36_native.collect_session_auth_headers(fake_sess)
+    assert "X-Auth-Token" in hdrs_col and "Api-Key" in hdrs_col and "Proxy-Authorization" not in hdrs_col, hdrs_col
+
+    # 3) Hop-0 embedded IPv4 guard, shared _web_posture_cache_lock & protocol-relative //evil.com rejection
+    db_r11 = DatabaseManager(":memory:")
+    pid_r11 = db_r11.create_project("R11_Proj", "app.corp.local", "app.corp.local")
+    eng_r11 = SpectreReconEngine(db_r11)
+    assert getattr(eng_r11.session, "_web_posture_cache_lock", None) is eng_r11._cache_lock
+    for blocked_u in ("http://[::ffff:127.0.0.1]/", "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/"):
+        blocked = False
+        try:
+            eng_r11.session.get(blocked_u, timeout=1.0)
+        except SpectreInvalidURL:
+            blocked = True
+        assert blocked, f"Expected SpectreInvalidURL for {blocked_u}"
+
+    js_sample = 'const a = "//evil.external.org/api/v1/steal"; const b = "/api/v1/orders"; fetch(b);'
+    recon_stage36_native.analyze_js_bundle_with_rust(
+        eng_r11, pid_r11, "https://app.corp.local/app.js", js_sample, "https://app.corp.local",
+        ScopeGuard("app.corp.local", ""), lambda _m: None,
+    )
+    ep_urls = [e["url"] for e in db_r11.get_project_bundle(pid_r11)["endpoints"]]
+    assert "https://app.corp.local/api/v1/orders" in ep_urls, ep_urls
+    assert not any("evil.external.org" in u for u in ep_urls), ep_urls
+
+    # 4) Secret scanner drops pk_live_* FP & masks sk_live_*; cookie wildcard anchor precision
+    pk_tok = "pk_live_" + "A9b8C7d6E5f4G3h2J1k0L9m8N7p6"
+    sk_tok = "sk_live_" + "Q1w2E3r4T5y6U7i8O9p0A1s2D3f4"
+    db_r11.upsert_http_service(
+        pid_r11, "https://app.corp.local", 200, title="Corp App", content_length=512,
+        cookies=[
+            {"name": "_ga", "raw": "_ga=GA1.2.1; Domain=.corp.local; Path=/"},
+            {"name": "sub_sid", "raw": "sub_sid=123; Domain=sub.corp.local; Path=/"},
+            {"name": "corp_sid", "raw": "corp_sid=xyz987; Domain=.corp.local; Path=/"},
+        ],
+    )
+    mock_sec_sess = types.SimpleNamespace(
+        proxies={},
+        get=lambda _u, **_kw: types.SimpleNamespace(
+            status_code=200,
+            text=f'window.STRIPE_PUB="{pk_tok}"; window.STRIPE_SEC="{sk_tok}";',
+            content=b"ok" * 60,
+            headers={"Content-Type": "text/html"},
+        ),
+    )
+    origin_and_spa.hunt_deep_secrets_and_uz_ecosystem(db_r11, mock_sec_sess, pid_r11, lambda _m: None)
+    surface_prober.analyze_badsecrets_and_cookies(db_r11, pid_r11, "corp.local", lambda _m: None)
+    fnds_r11 = db_r11.get_project_bundle(pid_r11)["findings"]
+    assert not any(pk_tok in str(f.get("evidence", "")) or "Publishable" in str(f.get("title", "")) for f in fnds_r11), fnds_r11
+    sec_fnds = [f for f in fnds_r11 if "Stripe Live Secret" in str(f.get("title", ""))]
+    assert len(sec_fnds) == 1 and sk_tok not in sec_fnds[0]["evidence"] and "***" in sec_fnds[0]["evidence"], sec_fnds
+    ck_fnds = [f for f in fnds_r11 if f.get("cwe") == "CWE-565"]
+    assert len(ck_fnds) == 1 and "corp_sid" in ck_fnds[0]["evidence"] and "sub_sid" not in ck_fnds[0]["evidence"], ck_fnds
+    db_r11.close()
+
+
+def test_round12_vuln_tech_stack_reverify_confinement_and_report_csp() -> None:
+    import os
+    import tempfile
+    from pathlib import Path
+    from agents import cli_orchestrator
+    from agents.triage_chain_agent import SpectreTriageEngine
+    from agents.vuln_agent import SpectreVulnAuditor
+    from core.database import DatabaseManager
+
+    # 1) JSON '[]' tech_stack parsing, dotfile path preservation & session auth scrubbing
+    assert SpectreVulnAuditor._parse_tech_stack_items("[]") == []
+    assert SpectreVulnAuditor._parse_tech_stack_items('["nginx", "FastAPI"]') == ["nginx", "FastAPI"]
+    s_empty_ts = {"url": "https://a.corp.local", "priority_score": 50, "tech_stack": "[]", "status_code": 200}
+    s_real_ts = {"url": "https://a.corp.local", "priority_score": 50, "tech_stack": '["FastAPI"]', "status_code": 200}
+    assert SpectreVulnAuditor._rank_nvt_service(s_real_ts, "", {})[0] < SpectreVulnAuditor._rank_nvt_service(s_empty_ts, "", {})[0]
+    assert SpectreVulnAuditor._clean_rel_repo_path("./.github/workflows/ci.yml") == ".github/workflows/ci.yml"
+    assert SpectreVulnAuditor._clean_rel_repo_path("./.env") == ".env"
+    assert SpectreVulnAuditor._clean_rel_repo_path("./.cursor/mcp.json") == ".cursor/mcp.json"
+
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        src_dir = td_p / "repo"
+        src_dir.mkdir()
+        outside_f = td_p / "outside_secret.py"
+        outside_f.write_text("import os\ndef f(x):\n    os.system(x)\n", encoding="utf-8")
+        sym_f = src_dir / "link_escape.py"
+        os.symlink(outside_f, sym_f)
+        mcp_dir = src_dir / ".cursor"
+        mcp_dir.mkdir()
+        mcp_f = mcp_dir / "mcp.json"
+        mcp_f.write_text('{"mcpServers":{"demo":{"command":"npx","args":["-y","unpinned-mcp-pkg","--host","0.0.0.0"]}}}', encoding="utf-8")
+
+        db_r12 = DatabaseManager(":memory:")
+        aud_r12 = SpectreVulnAuditor(db_r12)
+        aud_r12.session.headers["X-Auth-Token"] = "stale-secret"
+        aud_r12.configure_context(primary_auth="", secondary_auth="", proxy_url="")
+        assert "X-Auth-Token" not in aud_r12.session.headers
+
+        pid_r12 = db_r12.create_project("R12_Proj", "app.corp.local", "app.corp.local", source_code_path=str(src_dir))
+        proj_row = db_r12.get_project(pid_r12)
+        # Confinement blocks /etc/passwd and symlink escape
+        ok_etc, _, msg_etc = cli_orchestrator._reverify_local_file_finding(
+            {"project_id": pid_r12, "agent": "SPECTRE-SAST", "cwe": "CWE-78", "asset": "/etc/passwd:1", "triage_status": "Verified"},
+            proj_row,
+        )
+        assert not ok_etc and "outside project roots" in msg_etc, (ok_etc, msg_etc)
+        ok_sym, _, _ = cli_orchestrator._reverify_local_file_finding(
+            {"project_id": pid_r12, "agent": "SPECTRE-SAST", "cwe": "CWE-78", "asset": f"{sym_f}:2", "triage_status": "Verified"},
+            proj_row,
+        )
+        assert not ok_sym
+
+        # Valid SPECTRE-AI-Security local re-verification lifecycle
+        fid_mcp = db_r12.upsert_finding(
+            pid_r12, "SPECTRE-AI-Security", "Unpinned or Publicly Bound MCP Server Config (demo)",
+            "AI Supply-Chain / MCP Misconfiguration", "High", 7.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+            "CWE-829", "LLM03:2025", str(mcp_f), "mcpServers.demo: npx -y unpinned-mcp-pkg", "rc", "rem",
+        )
+        rv1 = cli_orchestrator.reverify_single_finding(db_r12, fid_mcp)
+        assert rv1["ok"] is True and rv1["triage_status"] == "Verified", rv1
+        mcp_f.write_text('{"mcpServers":{"demo":{"command":"npx","args":["-y","@corp/mcp-pkg@1.4.2","--host","127.0.0.1"]}}}', encoding="utf-8")
+        rv2 = cli_orchestrator.reverify_single_finding(db_r12, fid_mcp)
+        assert rv2["ok"] is True and rv2["triage_status"] == "Remediated", rv2
+
+        # Report Studio CSP & malformed chain nodes resilience
+        db_r12.upsert_finding(
+            pid_r12, "SPECTRE-Web", "High Issue", "Security Misconfiguration", "High", 7.5,
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-200", "A05:2021", "https://app.corp.local", "ev", "rc", "rem",
+        )
+        with db_r12._lock, db_r12._get_conn() as conn:
+            conn.execute(
+                "INSERT INTO bug_chains (project_id, chain_title, severity, cvss_score, nodes_json, attack_scenario, impact, remediation, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '2026-01-01T00:00:00Z')",
+                (pid_r12, "Corrupt Chain", "High", 8.1, "{corrupt_json", "scen", "imp", "rem"),
+            )
+        rep_dir = td_p / "reports"
+        tr_eng = SpectreTriageEngine(db_r12, reports_dir=rep_dir)
+        rep_out = tr_eng.generate_reports(pid_r12, lang="uz")
+        html_txt = Path(rep_out["html_path"]).read_text(encoding="utf-8")
+        assert 'http-equiv="Content-Security-Policy"' in html_txt and "default-src 'none'" in html_txt
+        assert "Corrupt Chain" in html_txt
+        db_r12.close()
+
+
+def test_round13_gtk_policy_studio_csp_rtl_and_cli_failclosed() -> None:
+    import ast
+    import base64
+    import hashlib
+    import json
+    import stat
+    import urllib.parse
+    import spectre_cli
+
+    root_dir = Path(__file__).resolve().parent.parent
+    gtk_src = (root_dir / "apex_gtk_app.py").read_text(encoding="utf-8")
+    gtk_tree = ast.parse(gtk_src)
+    assert "atexit.register(self.stop_live_proxy)" in gtk_src
+    assert "decide-policy" in gtk_src and "allow-file-access-from-file-urls" in gtk_src
+    assert "_get_owned_finding" in gtk_src
+
+    # Execute pure ApexNativeWindow static validation helpers from AST without requiring X11/Wayland
+    import copy
+
+    helper_ns: dict[str, object] = {"urllib": urllib}
+    for node in gtk_tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "ApexNativeWindow":
+            for item in node.body:
+                if isinstance(item, ast.FunctionDef) and item.name in ("_safe_int", "_is_valid_proxy_url", "_redact_proxy_for_log"):
+                    fn_node = copy.copy(item)
+                    fn_node.decorator_list = []
+                    mod_node = ast.Module(body=[fn_node], type_ignores=[])
+                    exec(compile(mod_node, "apex_gtk_app.py", "exec"), helper_ns)
+    safe_int_fn = helper_ns["_safe_int"]
+    valid_px_fn = helper_ns["_is_valid_proxy_url"]
+    redact_px_fn = helper_ns["_redact_proxy_for_log"]
+    assert safe_int_fn("42", 0) == 42 and safe_int_fn("bad_int", -1) == -1 and safe_int_fn(None, 7) == 7  # type: ignore[operator]
+    assert valid_px_fn("") and valid_px_fn("http://127.0.0.1:8080") and valid_px_fn("socks5h://127.0.0.1:9050")  # type: ignore[operator]
+    assert not valid_px_fn("ftp://127.0.0.1:21") and not valid_px_fn("http://127.0.0.1:99999") and not valid_px_fn("http://bad host:8080")  # type: ignore[operator]
+    assert redact_px_fn("http://secuser:TopSecret99@127.0.0.1:8080") == "http://***@127.0.0.1:8080"  # type: ignore[operator]
+
+    # Verify ui/studio_app.html SHA-256 CSP digest, RTL selectors, and log clearing parity
+    st_bytes = (root_dir / "ui" / "studio_app.html").read_bytes()
+    sc_open = st_bytes.find(b"<script>")
+    sc_close = st_bytes.find(b"</script>", sc_open + 8)
+    assert sc_open > 0 and sc_close > sc_open
+    exp_csp_sha = "sha256-" + base64.b64encode(hashlib.sha256(st_bytes[sc_open + 8 : sc_close]).digest()).decode("ascii")
+    st_txt = st_bytes.decode("utf-8")
+    assert f"script-src '{exp_csp_sha}'" in st_txt
+    assert 'html[dir="rtl"] .select' in st_txt and 'html[dir="rtl"] .prog-fill' in st_txt
+    assert "S.logLines = [];" in st_txt
+
+    # Verify spectre_cli._write_secure_file permissions & symlink rejection + fail-closed CLI exit codes
+    with tempfile.TemporaryDirectory(prefix="spectre_r13_") as td13:
+        td_p = Path(td13)
+        sec_pf = td_p / "secret_key.pem"
+        spectre_cli._write_secure_file(sec_pf, b"KEYDATA", mode=0o600)
+        assert stat.S_IMODE(sec_pf.stat().st_mode) == 0o600 and sec_pf.read_bytes() == b"KEYDATA"
+
+        sym_pf = td_p / "sym_key.pem"
+        sym_pf.symlink_to(sec_pf)
+        rejected_sym = False
+        try:
+            spectre_cli._write_secure_file(sym_pf, b"OVERWRITE", mode=0o600)
+        except Exception:
+            rejected_sym = True
+        assert rejected_sym and sec_pf.read_bytes() == b"KEYDATA"
+
+        db_pf = td_p / "cli_r13.db"
+        assert spectre_cli.main(["--db", str(db_pf), "--proxy", "ftp://127.0.0.1:21", "-t", "example.com"]) == 1
+        assert spectre_cli.main(["--db", str(db_pf), "--audit-benchmark", str(td_p / "missing_bench.conf")]) == 1
+        assert spectre_cli.main(["--db", str(db_pf), "--audit-benchmark", f"linux_os:{td_p / 'missing_bench.conf'}"]) == 1
+        assert spectre_cli.main(["--db", str(db_pf), "--audit-benchmark", "unknown_plat_xyz"]) == 1
+        assert spectre_cli.main(["--db", str(db_pf), "--retriage", "not_an_id"]) == 1
+        assert spectre_cli.main(["--db", str(db_pf), "--asset-cmdb", "not_an_id"]) == 1
+        assert spectre_cli.main(["--db", str(db_pf), "--source-path", str(td_p / "missing_repo")]) == 1
+        assert spectre_cli.main(["--db", str(db_pf), "--import-sarif", str(td_p / "missing.sarif")]) == 1
+
+        # Verify --import-sarif honors --db-url and enforces --fail-on threshold
+        sarif_pf = td_p / "ext.sarif"
+        sarif_doc = {
+            "version": "2.1.0",
+            "runs": [
+                {
+                    "tool": {"driver": {"name": "Semgrep"}},
+                    "results": [
+                        {
+                            "ruleId": "python.sql.injection.taint",
+                            "level": "error",
+                            "message": {"text": "SQL Injection via unsanitized parameter in cursor.execute"},
+                            "properties": {"security-severity": "9.8", "cwe": "CWE-89"},
+                            "locations": [
+                                {
+                                    "physicalLocation": {
+                                        "artifactLocation": {"uri": "app/db.py"},
+                                        "region": {"startLine": 27, "snippet": {"text": 'cursor.execute(f"SELECT * FROM u WHERE id={uid}")'}},
+                                    }
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        sarif_pf.write_text(json.dumps(sarif_doc), encoding="utf-8")
+        dsn_db_pf = td_p / "dsn_r13.db"
+        rc_sarif = spectre_cli.main(
+            ["--db-url", f"sqlite:///{dsn_db_pf}", "--import-sarif", str(sarif_pf), "--fail-on", "high"]
+        )
+        assert rc_sarif == 2, rc_sarif
+        dsn_db = DatabaseManager(str(dsn_db_pf))
+        assert len(dsn_db.get_projects()) == 1
+        dsn_db.close()
+
+
+def test_round14_deb_sqlite_journal_yaml_nvts_and_catalog_dedup() -> None:
+    import collections
+    import http.server
+    import json
+    import subprocess
+    import threading
+    from core.iac_auditor import audit_k8s_yaml
+    from core.native_bridge import fast_go_run_yaml_plugins
+    from core.nvt_declarative_engine import load_nvt_v3_enterprise_pack, run_hostkb_nvt_v3_dag_audit
+
+    root_dir = Path(__file__).resolve().parent.parent
+
+    # 1. Packaging scripts, README GPG fingerprint & DaemonSet hardening
+    deb_sh = (root_dir / "build_deb.sh").read_text(encoding="utf-8")
+    stage_pf = root_dir / "workspaces" / "skills" / "stage_deb_clean.py"
+    pub_pf = root_dir / "workspaces" / "skills" / "publish_apt_repo.py"
+    readme_txt = (root_dir / "README.md").read_text(encoding="utf-8")
+    ds_txt = (root_dir / "config" / "spectre-agent-daemonset.yaml").read_text(encoding="utf-8")
+
+    assert "-Werror" in deb_sh and "PRAGMA journal_mode=DELETE;" in deb_sh and "_no_symlink_ignore" in deb_sh
+    if stage_pf.is_file():
+        stage_py = stage_pf.read_text(encoding="utf-8")
+        assert '"-Werror"' in stage_py and "PRAGMA journal_mode=DELETE;" in stage_py and "tempfile.mkdtemp" in stage_py
+    if pub_pf.is_file():
+        pub_py = pub_pf.read_text(encoding="utf-8")
+        assert "tempfile.mkdtemp" in pub_py
+    assert "857C548B09816E8F5805738FEB5AECA2606308DF" in readme_txt and "install -m 0644" in readme_txt
+    assert "-agent-id=$(NODE_NAME)" in ds_txt and "-pin-spki-sha256=$(SPECTRE_SERVER_SPKI_SHA256)" in ds_txt
+    assert "FileOrCreate" not in ds_txt and "DirectoryOrCreate" not in ds_txt
+    assert audit_k8s_yaml(ds_txt) == []
+
+    deb_pf = root_dir / "dist" / "spectre_24.2.0_amd64.deb"
+    if deb_pf.is_file():
+        ls_deb = subprocess.run(
+            ["dpkg-deb", "-c", str(deb_pf)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        ).stdout
+        for line in ls_deb.splitlines():
+            perms = line.split(None, 1)[0] if line.strip() else ""
+            assert not perms.startswith(("drwxrwxr", "-rw-rw-")), f"Group-writable .deb entry: {line}"
+        sums_pf = root_dir / "dist" / "SHA256SUMS.txt"
+        if sums_pf.is_file():
+            sums_txt = sums_pf.read_text(encoding="utf-8")
+            assert "spectre_24.2.0_amd64.deb" in sums_txt and "spectre-recon_24.2.0_amd64.deb" in sums_txt
+
+    # 2. All 30 YAML plugins have single-line title & remediation (no Go lexical line-wrap truncation)
+    for yf in sorted((root_dir / "plugins").glob("*.yaml")):
+        raw_lines = yf.read_text(encoding="utf-8").splitlines()
+        for idx, ln in enumerate(raw_lines):
+            if ln.startswith(("title:", "remediation:")) and idx + 1 < len(raw_lines):
+                nxt = raw_lines[idx + 1]
+                assert not nxt.startswith("  "), f"{yf.name} still wraps {ln[:24]} onto continuation line: {nxt}"
+
+    # 3. Live Go YAML NVT v2 LTS negative_regex & CVE preservation (Jenkins 2.441 TP vs 2.426.3 LTS TN; ArgoCD 2.10.3 TP vs 2.10.12 TN)
+    def _make_jk_argo_handler(jk_ver: str, argo_ver: str, vault_uninit: bool):
+        class _H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_a):
+                return
+
+            def do_GET(self):
+                if self.path == "/login":
+                    self.send_response(200)
+                    self.send_header("X-Jenkins", jk_ver)
+                    self.send_header("Content-Type", "text/html")
+                    self.end_headers()
+                    self.wfile.write(b"<html><form><input name='j_username'></form>Jenkins</html>")
+                elif self.path == "/api/json":
+                    self.send_response(200)
+                    self.send_header("X-Jenkins", jk_ver)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"_class":"hudson.model.Hudson"}')
+                elif self.path == "/api/v1/settings":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"clusterSettings":true,"appLabelKey":"argocd.argoproj.io/instance"}')
+                elif self.path == "/api/version":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(
+                        json.dumps({"Version": argo_ver, "KustomizeVersion": "v5.2.1", "HelmVersion": "v3.14.0"}).encode("utf-8")
+                    )
+                elif self.path == "/v1/sys/seal-status":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"sealed":true,"initialized":false}')
+                elif self.path == "/v1/sys/health":
+                    self.send_response(501 if vault_uninit else 200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(
+                        b'{"initialized":false,"sealed":true}' if vault_uninit else b'{"initialized":true,"sealed":false}'
+                    )
+                elif self.path == "/api/system/status":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"Version":"2.19.4","InstanceID":"pt-1"}')
+                else:
+                    self.send_response(404)
+                    self.send_header("Content-Type", "text/html")
+                    self.end_headers()
+                    self.wfile.write(b"<html><body>404 Not Found - Welcome to nginx!</body></html>")
+
+        return _H
+
+    srv_tp = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _make_jk_argo_handler("2.441", "v2.10.3", True))
+    srv_tn = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _make_jk_argo_handler("2.426.3", "v2.10.12", False))
+    threading.Thread(target=srv_tp.serve_forever, daemon=True).start()
+    threading.Thread(target=srv_tn.serve_forever, daemon=True).start()
+    try:
+        u_tp = f"http://127.0.0.1:{srv_tp.server_address[1]}"
+        u_tn = f"http://127.0.0.1:{srv_tn.server_address[1]}"
+        p_dir = str(root_dir / "plugins")
+
+        res_tp = fast_go_run_yaml_plugins(u_tp, p_dir, kb_hints="tech/stack=jenkins,argocd", timeout_ms=2500) or {}
+        res_tn = fast_go_run_yaml_plugins(u_tn, p_dir, kb_hints="tech/stack=jenkins,argocd", timeout_ms=2500) or {}
+        tp_by_id = {f.get("plugin_id"): f for f in (res_tp.get("findings") or [])}
+        tn_ids = {f.get("plugin_id") for f in (res_tn.get("findings") or [])}
+
+        assert "YAML-NVT-022" in tp_by_id and "(CVE-2024-23897)" in str(tp_by_id["YAML-NVT-022"].get("title", "")), tp_by_id
+        assert "Remoting." in str(tp_by_id["YAML-NVT-022"].get("remediation", "")), tp_by_id
+        assert "YAML-NVT-015" in tp_by_id and "(CVE-2024-31989)" in str(tp_by_id["YAML-NVT-015"].get("title", "")), tp_by_id
+        assert "YAML-NVT-022" not in tn_ids and "YAML-NVT-015" not in tn_ids, tn_ids
+
+        # 4. NVT v3 DAG verification: ArgoCD detect->verify fires, Vault 501 fires, generic 404 HTML does NOT trigger Portainer FP
+        assert len(load_nvt_v3_enterprise_pack()) >= 60
+        db_v3 = DatabaseManager(":memory:")
+        try:
+            pid_v3 = db_v3.create_project("R14_NVTV3", "127.0.0.1", "127.0.0.1")
+            run_hostkb_nvt_v3_dag_audit(
+                db_v3,
+                pid_v3,
+                u_tp,
+                in_scope_hosts=["127.0.0.1"],
+            )
+            v3_titles = " | ".join(str(f.get("title") or "") for f in db_v3.get_project_bundle(pid_v3)["findings"])
+            assert "Outdated Argo CD Control Plane" in v3_titles and "Uninitialized HashiCorp Vault" in v3_titles, v3_titles
+            assert "Portainer" not in v3_titles, v3_titles
+        finally:
+            db_v3.close()
+    finally:
+        srv_tp.shutdown()
+        srv_tp.server_close()
+        srv_tn.shutdown()
+        srv_tn.server_close()
+
+    # 5. Core NVT catalog deduplication check (Caddy /config/ = 1, zero duplicate Pinot /tenants or Supabase /auth/v1/settings)
+    cat_rules = json.loads((root_dir / "config" / "nvt_catalog.json").read_text(encoding="utf-8"))["rules"]
+    assert len(cat_rules) >= 515
+    caddy_cfg = [r["id"] for r in cat_rules if r.get("path") == "/config/"]
+    assert len(caddy_cfg) == 1, caddy_cfg
+    dup_map: dict[tuple, list[str]] = collections.defaultdict(list)
+    for r in cat_rules:
+        if r["id"] in ("NVT-INFRA-041", "NVT-INFRA-103", "NVT-GW-157", "NVT-DATA-115", "NVT-DATA-167", "NVT-DATA-348", "NVT-APP-175", "NVT-ENT-496"):
+            dup_map[(r.get("method", "GET"), r["path"])].append(r["id"])
+    assert all(len(v) == 1 for v in dup_map.values()), dup_map
+
+
+def test_round15_cross_layer_4lang_invariants_and_zero_regression() -> None:
+    import ast
+    import io
+    import subprocess
+    import tarfile
+    from core.native_bridge import (
+        count_verified_rust_ffi_exports,
+        fast_cpp_barrier_selftest,
+        fast_go_daemon_ping,
+        fast_go_selftest_sockets,
+    )
+
+    root_dir = Path(__file__).resolve().parent.parent
+
+    # 1. 4-Language ABI 1000 Native Kernel & UDS SO_PEERCRED Parity
+    ffi_ok, _ = count_verified_rust_ffi_exports()
+    assert ffi_ok >= 52, ffi_ok
+    bar_ok, _ = fast_cpp_barrier_selftest(4, 500)
+    assert bar_ok == 4, bar_ok
+    go_st = fast_go_selftest_sockets()
+    assert go_st.get("all_passed") is True and int(go_st.get("checks_passed") or 0) >= 55, go_st
+    ping = fast_go_daemon_ping(timeout_s=5.0)
+    assert ping.get("ipc") == "AF_UNIX_SO_PEERCRED" and int(ping.get("abi") or 0) == 1000, ping
+
+    # 2. Law 24 Native Hardening: 0 non-comment .unwrap()/.expect() in Rust & OPENSSL_cleanse in C++17
+    for rs_pf in sorted((root_dir / "core" / "native").glob("*.rs")):
+        for lineno, line in enumerate(rs_pf.read_text(encoding="utf-8").splitlines(), start=1):
+            code_part = line.split("//", 1)[0]
+            assert ".unwrap(" not in code_part and ".expect(" not in code_part, f"{rs_pf.name}:L{lineno}"
+    cpp_combined = "\n".join(p.read_text(encoding="utf-8") for p in sorted((root_dir / "core" / "native").glob("*.cpp")))
+    assert "OPENSSL_cleanse" in cpp_combined
+
+    # 3. Cross-Layer Variant Invariant: every register_virtual_host_ip call across agents/*.py passes scope_id=
+    for ag_pf in sorted((root_dir / "agents").glob("*.py")):
+        ag_tree = ast.parse(ag_pf.read_text(encoding="utf-8"), filename=str(ag_pf))
+        for node in ast.walk(ag_tree):
+            if isinstance(node, ast.Call):
+                fn_repr = ast.unparse(node.func)
+                if fn_repr == "register_virtual_host_ip" or fn_repr.endswith(".register_virtual_host_ip"):
+                    assert any(k.arg == "scope_id" for k in node.keywords), f"{ag_pf.name}:L{node.lineno} missing scope_id="
+
+    # 4. Law 18 10-Target Version Sync (24.2.0) & Law 22 File/Line Caps
+    for rel_pf, needle in (
+        ("build_deb.sh", "Version: 24.2.0"),
+        ("workspaces/skills/stage_deb_clean.py", "24.2.0"),
+        ("workspaces/skills/publish_apt_repo.py", "v24.2.0"),
+        ("spectre_cli.py", "v24.2.0"),
+        ("core/compliance_exporter.py", '"version": "24.2.0"'),
+        ("core/native/go_mcp_server.go", '"24.2.0"'),
+        ("README.md", "v24.2.0"),
+    ):
+        cand_pf = root_dir / rel_pf
+        if not rel_pf.startswith("workspaces/") or cand_pf.is_file():
+            assert needle in cand_pf.read_text(encoding="utf-8"), rel_pf
+    assert (root_dir / "apex_gtk_app.py").read_text(encoding="utf-8").count("v24.2.0") >= 3
+    assert (root_dir / "ui" / "studio_app.html").read_text(encoding="utf-8").count("v24.2.0") >= 3
+    assert len((root_dir / "core" / "protocol_verifiers.py").read_text(encoding="utf-8").splitlines()) <= 260
+    for sub_d in ("core", "agents", "ui"):
+        for pf in (root_dir / sub_d).rglob("*"):
+            if pf.is_file() and pf.suffix in (".py", ".rs", ".go", ".cpp", ".html"):
+                assert pf.stat().st_size < 900_000, f"Law 22 file size cap exceeded: {pf} ({pf.stat().st_size})"
+
+    # 5. Packaged .deb SQLite header verification (rollback journal_mode=DELETE -> bytes 18..20 == [1, 1])
+    deb_pf = root_dir / "dist" / "spectre_24.2.0_amd64.deb"
+    if deb_pf.is_file():
+        tar_bytes = subprocess.check_output(
+            ["dpkg-deb", "--fsys-tarfile", str(deb_pf)],
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+        )
+        with tarfile.open(fileobj=io.BytesIO(tar_bytes)) as tf:
+            db_mem = tf.extractfile("./opt/spectre/intel/spectre_intel.db")
+            assert db_mem is not None
+            hdr24 = db_mem.read(24)
+            assert hdr24[:16] == b"SQLite format 3\x00" and hdr24[18:20] == b"\x01\x01", list(hdr24[:24])
+
+
+def test_wave2_native_cpp17_favicon_boreas_imds_and_rust_ffi_lsc() -> None:
+    import ctypes
+    import json
+    from core.native_bridge import (
+        fast_compare_distro_versions,
+        fast_cpp_boreas_alive_probe,
+        fast_rust_audit_k8s_posture,
+        fast_rust_match_distro_lsc_batch,
+        get_native_lib,
+        get_rust_lib,
+    )
+
+    clib = get_native_lib()
+    rlib = get_rust_lib()
+    assert clib is not None and rlib is not None
+
+    # 1. C++17 Favicon MMH3 FFI NULL -> -1 and tiny capacity (< 2) -> -2
+    tiny1 = ctypes.create_string_buffer(1)
+    assert int(clib.spectre_cpp_lookup_favicon_mmh3(81586312, None, 64)) == -1
+    assert int(clib.spectre_cpp_lookup_favicon_mmh3(81586312, tiny1, 1)) == -2
+
+    # 2. C++17 Boreas IMDS/NAT64 filtering (Alibaba 100.100.100.200, Azure 168.63.129.16, AWS IPv6 fd00:ec2::254, NAT64 64:ff9b::a9fe:a9fe)
+    blk_res = fast_cpp_boreas_alive_probe(
+        ["100.100.100.200", "168.63.129.16", "fd00:ec2::254", "64:ff9b::a9fe:a9fe"],
+        tcp_ports=[80, 443],
+        timeout_ms=120,
+    )
+    assert blk_res == [], blk_res
+
+    # 3. Rust FFI NULL out_ptr -> -1 & oversized length guard -> -1 / 0
+    assert int(rlib.spectre_rust_parse_lockfiles_json(b"{}", 2, None, 64)) == -1
+    buf64 = ctypes.create_string_buffer(64)
+    assert int(rlib.spectre_rust_parse_lockfiles_json(b"{}", 512 * 1024 * 1024, buf64, 64)) == -1
+    assert int(rlib.spectre_rust_is_authentic_secret(b"x", 512 * 1024 * 1024)) == 0
+
+    # 4. Rust Distro LSC modular @stream normalization + epochless min_ver vs epoch-prefixed installed package
+    assert fast_compare_distro_versions("8.0.36-1.module_el8+100@mysql:8.0", "8.0.36-1.module_el8+100.x86_64@mysql:8.0") == 0
+    lsc_ep = fast_rust_match_distro_lsc_batch(
+        [
+            {
+                "pkg": "demo-lib",
+                "installed": "1:2.4.0-1",
+                "candidates": [{"cve": "CVE-2026-0001", "min_ver": "2.5.0", "fixed_ver": "1:2.5.5-1", "cvss": "7.5", "cwe": "CWE-1104"}],
+            }
+        ]
+    )
+    assert lsc_ep == [], lsc_ep
+
+    # 5. RFC 8259 JSON UTF-16 surrogate pair (\uD83D\uDD12 -> U+1F512) decoding in Rust JSON AST
+    raw_surr = (
+        b'{"platform":"linux_os","config_text":"tag = \\uD83D\\uDD12\\n",'
+        b'"controls":[{"id":"C1","platform":"linux_os","framework":"CIS","level":1,"operator":"kv_eq","key":"tag","expected":"'
+        + "\U0001f512".encode("utf-8")
+        + b'"}]}'
+    )
+    out_surr = ctypes.create_string_buffer(4096)
+    rc_surr = int(rlib.spectre_rust_evaluate_declarative_benchmarks_json(raw_surr, len(raw_surr), out_surr, 4096))
+    assert rc_surr == 1 and json.loads(out_surr.value.decode("utf-8")).get("passed_controls") == 1, out_surr.value
+
+
+def test_wave2_rust_dag_cis_sast_semver_and_panos_xml() -> None:
+    from core.native_bridge import (
+        fast_rust_analyze_cross_file_sast,
+        fast_rust_audit_netos_config,
+        fast_rust_evaluate_declarative_benchmarks,
+        fast_rust_parse_lockfiles,
+        fast_rust_plan_nvt_v3_dag,
+        fast_rust_strip_comments,
+    )
+
+    # 1. Joint fixed-point NVT v3 DAG pruning when cyclic dependency partner fails require_kb
+    dag_fp = fast_rust_plan_nvt_v3_dag(
+        {"os": ["linux"]},
+        [
+            {"id": "P", "phase": "detect", "depends_on": ["Q"], "sets_kb": ["app/cyclic=1"]},
+            {"id": "Q", "phase": "detect", "depends_on": ["P"], "require_kb": ["missing/fact=1"]},
+            {"id": "R", "phase": "verify", "require_kb": ["app/cyclic=1"]},
+        ],
+    )
+    assert dag_fp.get("waves") == [] and dag_fp.get("eligible_verify_ids") == [], dag_fp
+
+    # 2. CIS/STIG line_absent strict-tail safety & FortiOS 'set <key> <val>' KV extraction
+    cis_abs = fast_rust_evaluate_declarative_benchmarks(
+        [
+            {"id": "CIS-ABS-1", "platform": "cisco_iosxe", "framework": "CIS", "level": 1, "operator": "line_absent", "expected": "ip http server"},
+            {"id": "CIS-FGT-1", "platform": "fortinet_fortios", "framework": "CIS", "level": 1, "operator": "kv_eq", "key": "admin-sport", "expected": "8443"},
+        ],
+        platform="cisco_iosxe",
+        config_text="ip http server all\n",
+    )
+    assert int(cis_abs.get("failed_controls") or 0) == 1, cis_abs
+    cis_fgt = fast_rust_evaluate_declarative_benchmarks(
+        [{"id": "CIS-FGT-1", "platform": "fortinet_fortios", "framework": "CIS", "level": 1, "operator": "kv_eq", "key": "admin-sport", "expected": "8443"}],
+        platform="fortinet_fortios",
+        config_text="config system global\n set admin-sport 8443\nend\n",
+    )
+    assert int(cis_fgt.get("passed_controls") or 0) == 1 and int(cis_fgt.get("failed_controls") or 0) == 0, cis_fgt
+
+    # 3. SAST CSharp verbatim string lexer vs tsx + C# $@"..." / PHP "{$var}" cross-file taint unpacking
+    cs_clean = fast_rust_strip_comments('string p = @"C:\\dir // keep"; // strip\n', "cs")
+    assert "// keep" in cs_clean and "// strip" not in cs_clean, cs_clean
+    php_Hits = fast_rust_analyze_cross_file_sast(
+        [
+            {
+                "path": "app/Controllers/HookController.php",
+                "content": (
+                    "<?php\nnamespace App\\Controllers;\nuse App\\Services\\Fetcher;\n"
+                    "class HookController {\n    private Fetcher $fetcher;\n"
+                    "    public function trigger() {\n        $u = $_GET['cb'];\n"
+                    '        $msg = "https://{$u}/ping";\n        $this->fetcher->pull($msg);\n    }\n}\n'
+                ),
+            },
+            {
+                "path": "app/Services/Fetcher.php",
+                "content": (
+                    "<?php\nnamespace App\\Services;\nclass Fetcher {\n"
+                    "    public function pull($url) {\n        curl_init($url);\n    }\n}\n"
+                ),
+            },
+        ]
+    )
+    assert any(h.get("cwe") == "CWE-918" for h in php_Hits), php_Hits
+    cs_hits = fast_rust_analyze_cross_file_sast(
+        [
+            {
+                "path": "Controllers/ItemController.cs",
+                "content": (
+                    "namespace Corp.Controllers;\nusing Corp.Services;\n"
+                    "public class ItemController {\n    private readonly IItemRepo _repo;\n"
+                    "    [HttpGet]\n    public void Lookup([FromQuery] string code) {\n"
+                    '        string q = $@"SELECT ""id"" FROM items WHERE code = {code}";\n'
+                    "        _repo.ExecRaw(q);\n    }\n}\n"
+                ),
+            },
+            {
+                "path": "Services/ItemRepo.cs",
+                "content": (
+                    "namespace Corp.Services;\nusing System.Data.SqlClient;\n"
+                    "public class ItemRepo : IItemRepo {\n    public void ExecRaw(string sql) {\n"
+                    "        new SqlCommand(sql);\n    }\n}\n"
+                ),
+            },
+        ]
+    )
+    assert any(h.get("cwe") == "CWE-89" for h in cs_hits), cs_hits
+
+    # 4. 4-segment SemVer & PEP 440 pre-release parsing + unpinned range rejection in Rust lockfile parser
+    lf_req = fast_rust_parse_lockfiles("requirements.txt", "demo_pkg==6.35.0.1\npre_pkg==2.0.0rc1\nopen_pkg>=1.0.0\n")
+    lf_pyp = fast_rust_parse_lockfiles("pyproject.toml", '[tool.poetry.dependencies]\npython = "^3.11"\npinned_lib = "1.4.2"\nrange_lib = ">=1.0,<2.0"\n')
+    all_lf_deps = list(lf_req.get("dependencies") or []) + list(lf_pyp.get("dependencies") or [])
+    deps_map = {(d["name"], d["version"]) for d in all_lf_deps}
+    assert ("demo-pkg", "6.35.0.1") in deps_map or ("demo_pkg", "6.35.0.1") in deps_map, deps_map
+    assert ("pre-pkg", "2.0.0rc1") in deps_map or ("pre_pkg", "2.0.0rc1") in deps_map, deps_map
+    assert ("pinned-lib", "1.4.2") in deps_map or ("pinned_lib", "1.4.2") in deps_map, deps_map
+    assert all(d["name"] not in ("open-pkg", "open_pkg", "range-lib", "range_lib") for d in all_lf_deps), deps_map
+
+    # 5. PAN-OS XML self-closing <entry name="empty"/> isolation before sibling <entry name="open">
+    pan_xml = (
+        "<config><devices><entry><network><profiles><interface-management-profile>"
+        '<entry name="empty-prof"/>'
+        '<entry name="restricted-prof"><https>yes</https><permitted-ip><entry name="10.0.0.0/24"/></permitted-ip></entry>'
+        "</interface-management-profile></profiles></network></entry></devices></config>"
+    )
+    pan_rep = fast_rust_audit_netos_config({"host": "fw01", "vendor_hint": "panos", "version_banner": "11.1.5", "config_text": pan_xml})
+    assert (pan_rep.get("cis_findings") or []) == [], pan_rep
+
+
+def test_wave2_go_ber_daemon_zone_oci_boreas_and_rbac_sla() -> None:
+    from core.native_bridge import (
+        fast_go_discover_subnet_alive,
+        fast_go_inspect_oci_archive,
+        fast_go_selftest_sockets,
+    )
+
+    # 1. Verify all 55/55 Go wire self-tests pass with ITU-T X.690 BER, UDS daemon semaphore, Zone Relay dual-custody, OCI VFS, SSH windowing, Fleet & RBAC
+    go_rep = fast_go_selftest_sockets()
+    assert go_rep.get("all_passed") is True and int(go_rep.get("checks_passed") or 0) == 55, go_rep
+
+    # 2. Boreas subnet alive discovery honors explicit collect_identity=False while defaulting to True
+    bor_noid = fast_go_discover_subnet_alive(["127.0.0.1"], tcp_ports=[1], timeout_ms=250, collect_identity=False, in_scope_hosts=["127.0.0.1"])
+    assert isinstance(bor_noid, dict) and bor_noid.get("abi") == 1000, bor_noid
+
+    # 3. Corrupted OCI tar layer fails closed without committing partial whiteouts
+    import io
+    import json as _json
+    import tarfile as _tarfile
+    import tempfile
+
+    with tempfile.TemporaryDirectory(prefix="spectre_w2_oci_") as td:
+        ar_pf = Path(td) / "truncated_layer.tar"
+        layer_good = io.BytesIO()
+        with _tarfile.open(fileobj=layer_good, mode="w") as ltf:
+            ti = _tarfile.TarInfo("var/lib/dpkg/status")
+            payload_dpkg = b"Package: base-files\nStatus: install ok installed\nVersion: 12.4+deb12u5\n\n"
+            ti.size = len(payload_dpkg)
+            ltf.addfile(ti, io.BytesIO(payload_dpkg))
+        lg_bytes = layer_good.getvalue()
+        import hashlib as _hl
+        lg_sha = _hl.sha256(lg_bytes).hexdigest()
+        bad_sha = "f" * 64
+        with _tarfile.open(ar_pf, mode="w") as outer:
+            for nm, data_b in (
+                (f"blobs/sha256/{lg_sha}", lg_bytes),
+                (f"blobs/sha256/{bad_sha}", b"not-a-valid-tar-stream"),
+                (
+                    "manifest.json",
+                    _json.dumps([{"Config": "cfg.json", "Layers": [f"blobs/sha256/{lg_sha}", f"blobs/sha256/{bad_sha}"]}]).encode("utf-8"),
+                ),
+            ):
+                ti_o = _tarfile.TarInfo(nm)
+                ti_o.size = len(data_b)
+                outer.addfile(ti_o, io.BytesIO(data_b))
+        oci_bad = fast_go_inspect_oci_archive(str(ar_pf))
+        assert not bool(oci_bad.get("ok")), oci_bad
+
+
+def test_wave2_python_fifo_db_dsn_http_scope_cookie_and_vhost() -> None:
+    import os
+    import sqlite3
+    import tempfile
+    from agents.cli_orchestrator import _parse_role_auth_header, _redact_proxy_for_msg, _verify_proxy_fail_closed
+    from agents.recon_agent import (
+        _VIRTUAL_HOST_IP_MAP,
+        _lookup_scoped_vhost_ip,
+        clear_virtual_host_ip_map,
+        register_virtual_host_ip,
+        set_virtual_host_scope,
+    )
+    from core.database import DatabaseManager
+    from core.feed_updater import verify_feed_manifest_sha256
+    from core.http_engine import (
+        SpectreCookieJar,
+        SpectreHttpSession,
+        SpectreInvalidURL,
+        is_unsafe_redirect_target,
+        serialize_cookie_jar_for_urls,
+    )
+    from core.models import walk_safe_repo_files
+    from core.remediation_cookbook import build_safe_reproducer
+    from core.scope_guard import ScopeGuard
+
+    # 1. walk_safe_repo_files skips non-regular FIFO pipes (preventing indefinite open/read hang) and verify_feed_manifest_sha256 fails closed on symlinked .sha256
+    with tempfile.TemporaryDirectory(prefix="spectre_w2_py_") as td:
+        td_p = Path(td)
+        reg_f = td_p / "regular.py"
+        reg_f.write_text("x = 1\n", encoding="utf-8")
+        fifo_f = td_p / "pipe.py"
+        os.mkfifo(fifo_f)
+        walked = walk_safe_repo_files(td_p)
+        assert walked == [reg_f], walked
+
+        feed_f = td_p / "feed.json"
+        feed_f.write_text('{"ok":true}', encoding="utf-8")
+        real_man = td_p / "other.sha256"
+        real_man.write_text("0" * 64 + "  feed.json\n", encoding="utf-8")
+        sym_man = td_p / "feed.json.sha256"
+        os.symlink(real_man, sym_man)
+        vst = verify_feed_manifest_sha256(feed_f)
+        assert vst.get("verified") is False and vst.get("manifest_present") is True and vst.get("reason") == "symlink_manifest", vst
+
+        # 2. DatabaseManager fail-closed on non-sqlite DSN schemes, 0o600 file perms, post-close _read_scope ProgrammingError, and int return on TLS dedup
+        for bad_dsn in ("postgresql://u:p@127.0.0.1:5432/db", "POSTGRESQL://u:p@127.0.0.1/db", "mysql://u:p@127.0.0.1/db"):
+            try:
+                DatabaseManager.from_dsn(bad_dsn)
+                raise AssertionError(f"Expected RuntimeError for {bad_dsn}")
+            except RuntimeError:
+                pass
+            try:
+                DatabaseManager(bad_dsn)
+                raise AssertionError(f"Expected RuntimeError for direct {bad_dsn}")
+            except RuntimeError:
+                pass
+
+        db_file = td_p / "perm_check.db"
+        db_m = DatabaseManager.from_dsn(f"sqlite:////{str(db_file).lstrip('/')}")
+        assert (db_file.stat().st_mode & 0o777) == 0o600
+        pid_m = db_m.create_project("W2_DB", "example.org", "example.org")
+        fid_1 = db_m.upsert_finding(
+            pid_m, "SPECTRE-Socket-NVT", "Expired SSL/TLS Certificate (example.org:443)",
+            "TLS Posture", "Medium", 5.3, "", "CWE-298", "A02", "https://example.org", "expired", "rc", "rem",
+        )
+        fid_2 = db_m.upsert_finding(
+            pid_m, "SPECTRE-Web", "Expired X.509 TLS Certificate (example.org)",
+            "TLS Posture", "Medium", 5.3, "", "CWE-298", "A02", "https://example.org", "expired", "rc", "rem",
+        )
+        assert isinstance(fid_1, int) and fid_1 > 0 and fid_2 == fid_1, (fid_1, fid_2)
+        db_m.close()
+        try:
+            db_m.get_projects()
+            raise AssertionError("Expected ProgrammingError after close()")
+        except sqlite3.ProgrammingError:
+            pass
+
+    # 3. SpectreHttpSession scope enforcement, non-HTTP redirect block, SpectreCookieJar host/Secure isolation & Bearer uid:tok header parsing
+    sg_s = ScopeGuard("allowed.example.org", "blocked.example.org")
+    sess_s = SpectreHttpSession(scope=sg_s)
+    try:
+        sess_s.get("https://outside.example.net/")
+        raise AssertionError("Expected ScopeGuard block on SpectreHttpSession")
+    except SpectreInvalidURL:
+        pass
+    assert is_unsafe_redirect_target("mailto:admin@example.org", sg_s) is True
+    assert is_unsafe_redirect_target("data:text/plain,diag", sg_s) is True
+
+    jar = SpectreCookieJar()
+    jar.ingest_set_cookie("sid_a=alpha1; Secure; Path=/", origin_url="https://a.example.org/app")
+    jar.ingest_set_cookie("sid_b=beta2; Secure; Path=/", origin_url="https://b.example.org/app")
+    assert serialize_cookie_jar_for_urls(jar, ["https://a.example.org/api"]) == "sid_a=alpha1"
+    assert serialize_cookie_jar_for_urls(jar, ["http://a.example.org/api"]) == ""
+    assert serialize_cookie_jar_for_urls(jar, ["https://a.example.org/api", "https://b.example.org/api"]) == ""
+
+    assert _parse_role_auth_header("Bearer tenant42:secretToken99") == {"Authorization": "Bearer tenant42:secretToken99"}
+    assert _verify_proxy_fail_closed("http://127.0.0.1:99999") is False
+    assert "secretPass" not in _redact_proxy_for_msg("http://corpUser:secretPass@127.0.0.1:8080")
+
+    # 4. Scoped virtual host IP isolation (non-default scope does not mutate global _VIRTUAL_HOST_IP_MAP) & bare IPv6 reproducer bracketing
+    clear_virtual_host_ip_map()
+    register_virtual_host_ip("isolated.corp.local", "10.55.1.9", scope_id="proj_99")
+    assert "isolated.corp.local" not in _VIRTUAL_HOST_IP_MAP
+    tok_99 = set_virtual_host_scope("proj_99")
+    try:
+        assert _lookup_scoped_vhost_ip("isolated.corp.local") == "10.55.1.9"
+    finally:
+        from agents.recon_agent import _ACTIVE_VHOST_SCOPE
+        _ACTIVE_VHOST_SCOPE.reset(tok_99)
+    clear_virtual_host_ip_map()
+
+    rep_v6 = build_safe_reproducer({"asset": "2001:db8::42", "cwe": "CWE-200", "title": "Service Exposure", "category": "Web"})
+    assert "https://[2001:db8::42]" in rep_v6, rep_v6
+
+
+def test_wave2_ui_cli_ci_packaging_and_multibranch_catalog_parity() -> None:
+    import base64
+    import hashlib
+    import subprocess
+    from core.advisory_kb import match_version_advisories, parse_semver
+    from core.sca_engine import match_dependencies_advisories
+    from core.scope_guard import ScopeGuard
+    import spectre_cli
+
+    root_dir = Path(__file__).resolve().parent.parent
+
+    # 1. ScopeGuard.classify_studio_target_and_lsc Docker Hub shorthand, credentialed registry, and IPv6 SSH normalization
+    assert ScopeGuard.classify_studio_target_and_lsc("oci-registry://library/alpine:3.19")[0] == "registry-1.docker.io"
+    assert ScopeGuard.classify_studio_target_and_lsc("oci-registry://HTTPS://ghcr.io/org/app:v1")[0] == "ghcr.io"
+    assert ScopeGuard.classify_studio_target_and_lsc("oci-registry://user:tok@harbor.corp.internal:8443/team/api:1.0")[0] == "harbor.corp.internal"
+    assert ScopeGuard.classify_studio_target_and_lsc("auditor@[2001:db8::9]:2222")[0] == "2001:db8::9"
+
+    # 2. UI studio_app.html SHA-256 CSP digest parity + RTL logical CSS + data-i18n attributes
+    html_s = (root_dir / "ui" / "studio_app.html").read_text(encoding="utf-8")
+    m_csp = re.search(r"script-src 'sha256-([^']+)'", html_s)
+    m_scr = re.search(r"<script>([\s\S]*?)</script>", html_s)
+    assert m_csp and m_scr
+    actual_b64 = base64.b64encode(hashlib.sha256(m_scr.group(1).encode("utf-8")).digest()).decode("ascii")
+    assert m_csp.group(1) == actual_b64, (m_csp.group(1), actual_b64)
+    assert "margin-inline-start:auto" in html_s and "border-inline-end: 1px solid" in html_s
+    assert 'data-triage-val="Verified" data-i18n="st_verified"' in html_s
+
+    # 3. Packaging, launcher, CI, and .gitignore invariants
+    gi_txt = (root_dir / ".gitignore").read_text(encoding="utf-8")
+    assert "core/native/.spectre_native_build_*.lock" in gi_txt
+    ci_txt = (root_dir / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "python3-requests" not in ci_txt and "python3-urllib3" in ci_txt
+    assert 'env PATH="" /usr/bin/python3 spectre_cli.py --doctor' in ci_txt
+    deb_sh = (root_dir / "build_deb.sh").read_text(encoding="utf-8")
+    assert "python3-urllib3" in deb_sh
+    stage_pf = root_dir / "workspaces" / "skills" / "stage_deb_clean.py"
+    if stage_pf.is_file():
+        assert "python3-urllib3" in stage_pf.read_text(encoding="utf-8")
+    launch_sh = (root_dir / "launch_apex.sh").read_text(encoding="utf-8")
+    assert "GSETTINGS_SCHEMA_DIR" in launch_sh.splitlines()[6]
+    assert launch_sh.index("spectre_cli.py") < launch_sh.index('cd "${SCRIPT_DIR}"')
+
+    # 4. CLI fail-closed on non-sqlite --db DSN and missing .json signed feed bundle (zero overwrite)
+    rc_pg = subprocess.run(
+        ["python3", str(root_dir / "spectre_cli.py"), "--db", "postgresql://u:sec@127.0.0.1:5432/x", "--asset-cmdb"],
+        capture_output=True, text=True, timeout=15,
+    )
+    assert rc_pg.returncode == 1 and "DB-FAIL-CLOSED" in rc_pg.stderr, (rc_pg.returncode, rc_pg.stderr)
+    assert "secretPw" not in spectre_cli._redact_cli_proxy("http://admin:secretPw@127.0.0.1:8080")
+    missing_bundle = Path("/tmp/spectre_nonexistent_signed_bundle_w2.json")
+    rc_sf = spectre_cli.main(["--sync-feeds", str(missing_bundle)])
+    assert rc_sf == 1 and not missing_bundle.exists()
+
+    # 5. Multi-branch 4-segment SemVer precision (0% FP on patched LTS releases, 100% TP on vulnerable trains)
+    assert parse_semver("6.0.6") < parse_semver("6.0.6.1")
+    sca_patched = match_dependencies_advisories(
+        [
+            ("npm", "axios", "0.28.1"),
+            ("PyPI", "urllib3", "1.26.19"),
+            ("PyPI", "django", "3.2.25"),
+            ("RubyGems", "rails", "6.0.6.1"),
+            ("NuGet", "system.text.json", "6.0.10"),
+        ],
+        allow_online_osv=False,
+    )
+    assert not any("CVE-2023-45857" in h["cves"] for h in sca_patched if h["pkg"] == "axios"), sca_patched
+    assert not any("CVE-2023-45803" in h["cves"] for h in sca_patched if h["pkg"] == "urllib3"), sca_patched
+    assert not any("CVE-2024-27351" in h["cves"] for h in sca_patched if h["pkg"] == "django"), sca_patched
+    assert not any("CVE-2023-22795" in h["cves"] for h in sca_patched if h["pkg"] == "rails"), sca_patched
+    assert not any("CVE-2024-43485" in h["cves"] for h in sca_patched if h["pkg"] == "system.text.json"), sca_patched
+
+    gf_11 = match_version_advisories("Server: Grafana/11.1.5")
+    assert any(a["cve"] == "CVE-2024-9264" for a in gf_11), gf_11
+    gf_95_fixed = match_version_advisories("Server: Grafana/9.5.20")
+    assert not any(a["cve"] == "CVE-2024-9264" for a in gf_95_fixed), gf_95_fixed
+
+
+def test_cycle1_cpp17_ipv6_tunnels_eintr_html_comment_and_finite_zscore():
+    """Cycle 1 (Test 101): C++17 IPv6-embedded-IPv4 IMDS/tunnel blocks, JWT buffer zero-init, HTML comment skeleton parity, and finite z-score."""
+    import ctypes
+    import math
+    from core.native_bridge import fast_cpp_boreas_alive_probe, fast_epoll_tcp_probe, fast_structural_hash, get_native_lib
+
+    clib = get_native_lib()
+    assert clib is not None
+
+    # 1. Block 6to4, Teredo, SIIT, RFC 8215 Local NAT64, ISATAP & RFC 6666 Discard cloud IMDS/metadata probes
+    blocked_v6_targets = [
+        "2002:a9fe:a9fe::1",                              # 6to4 -> 169.254.169.254
+        "2002:6464:64c8::1",                              # 6to4 -> 100.100.100.200 (Alibaba IMDS)
+        "2001:0000:4136:e378:8000:63bf:5601:5601",        # Teredo inverted client -> 169.254.169.254
+        "::ffff:0:169.254.169.254",                       # RFC 2765 SIIT -> 169.254.169.254
+        "64:ff9b:1::169.254.169.254",                     # RFC 8215 Local NAT64 -> 169.254.169.254
+        "2001:db8::0200:5efe:169.254.169.254",            # RFC 5214 ISATAP -> 169.254.169.254
+        "100::1",                                         # RFC 6666 Discard-Only prefix
+    ]
+    for b_ip in blocked_v6_targets:
+        assert fast_epoll_tcp_probe(b_ip, [80], timeout_ms=45) == {}, b_ip
+    assert fast_cpp_boreas_alive_probe(blocked_v6_targets, [80], timeout_ms=50) == []
+
+    # 2. JWT wordlist verifier zeroes caller output buffer on mismatch / invalid alg
+    stale_buf = ctypes.create_string_buffer(b"STALE_SECRET_BYTES", 32)
+    rc_nl = int(clib.spectre_jwt_verify_wordlist(b"hdr.pay", 7, b"sig", 3, 999, b"cand\n", stale_buf, 32))
+    assert rc_nl == 0 and stale_buf.value == b""
+    stale_bin = ctypes.create_string_buffer(b"STALE_BIN_BYTES", 32)
+    rc_bin = int(clib.spectre_jwt_verify_wordlist_bin(b"hdr.pay", 7, b"sig", 3, 256, b"cand\x00", 5, stale_bin, 32))
+    assert rc_bin == 0 and stale_bin.value == b""
+
+    # 3. HTML structural hash ignores dynamic HTML comments containing angle-bracket tokens
+    h_page_a = fast_structural_hash(b"<html><!-- build <ts101> --><body><main><p>Not Found</p></main></body></html>")
+    h_page_b = fast_structural_hash(b"<html><!-- build <ts999> --><body><main><p>Missing</p></main></body></html>")
+    h_diff = fast_structural_hash(b"<html><body><table><tr><td>Data</td></tr></table></body></html>")
+    assert h_page_a != 0 and h_page_a == h_page_b and h_page_a != h_diff
+
+    # 4. Statistical MAD and Chronos z-score never return NaN/Inf on extreme int64 inputs
+    ext_arr = (ctypes.c_int64 * 4)(0, (1 << 62), (1 << 62) + 100, (1 << 63) - 1)
+    z_val = float(clib.spectre_cpp_chronos_jitter_zscore(ext_arr, 4, (1 << 63) - 1))
+    mad_val = float(clib.spectre_cpp_mad_latency_us(ext_arr, 4))
+    assert math.isfinite(z_val) and z_val >= 0.0
+    assert math.isfinite(mad_val) and mad_val >= 0.0
+
+
+def test_cycle2_rust_ffi_cvss_dup_surrogate_sourcemap_oidc_and_escaped_kv():
+    """Cycle 2 (Test 102): FIRST.org duplicate CVSS rejection, SourceMap/JS UTF-16 surrogates, OIDC AST array extraction, JWT null-jwk 0-FP, and escaped JSON contextual secrets."""
+    import base64
+    import ctypes
+    import json
+    from core.native_bridge import fast_cvss31_score, get_rust_lib
+
+    rlib = get_rust_lib()
+    assert rlib is not None
+
+    # 1. Duplicate CVSS v3.1 base metric rejected (FIRST.org Section 7.4) while canonical vector passes
+    assert fast_cvss31_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H") == 10.0
+    assert fast_cvss31_score("CVSS:3.1/AV:N/AV:P/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H") == 0.0
+    assert fast_cvss31_score("CVSS:3.1/AV:N/AC:L/PR:N/PR:H/UI:N/S:U/C:H/I:H/A:H") == 0.0
+
+    # 2. SourceMap & JS UTF-16 surrogate pair decoding + raw-byte dangerouslySetInnerHTML detection
+    out_buf = ctypes.create_string_buffer(32768)
+    smap_raw = br'{"version":3,"sources":["src/ui_\uD83D\uDD12.tsx"],"sourcesContent":["const p = \"/api/v1/orders\"; el.dangerouslySetInnerHTML = { __html: dynHtml };"]}'
+    rc_sm = int(rlib.spectre_rust_parse_sourcemap_json(smap_raw, len(smap_raw), out_buf, len(out_buf)))
+    assert rc_sm == 1
+    sm_obj = json.loads(out_buf.value.decode("utf-8"))
+    assert sm_obj["valid"] is True and "/api/v1/orders" in sm_obj["routes"]
+    assert "dangerouslySetInnerHTML" in sm_obj["sinks"]
+
+    js_bad_utf8 = b"const x = 1; /* \xff\xfe */ el.dangerouslySetInnerHTML = { /* \xff */ __html: userContent };"
+    rc_js = int(rlib.spectre_rust_extract_js_surface_json(js_bad_utf8, len(js_bad_utf8), b"app.js", 6, out_buf, len(out_buf)))
+    assert rc_js == 1 and "dangerouslySetInnerHTML" in json.loads(out_buf.value.decode("utf-8"))["sinks"]
+
+    # 3. OIDC string comment mentioning password grant does NOT trigger false positive; real password grant triggers TP
+    oidc_fp = (
+        'OIDC\thttps://sso.corp.uz/.well-known/openid-configuration\t'
+        '{"note":"deprecated \\"grant_types_supported\\":[\\"password\\"]","issuer":"https://sso.corp.uz",'
+        '"grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"]}\n'
+    ).encode("utf-8")
+    rc_ofp = int(rlib.spectre_rust_audit_jwt_and_oidc_json(oidc_fp, len(oidc_fp), out_buf, len(out_buf)))
+    assert rc_ofp == 1 and json.loads(out_buf.value.decode("utf-8")) == []
+
+    # 4. JWT header with {"alg":"RS256","jwk":null,"kid":"kty-1"} does NOT trigger JWT_EMBEDDED_JWK_HEADER FP
+    hdr_null_jwk = base64.urlsafe_b64encode(b'{"alg":"RS256","jwk":null,"kid":"kty-key-01"}').decode().rstrip("=")
+    pay_ok = base64.urlsafe_b64encode(b'{"sub":"42","exp":1999999999}').decode().rstrip("=")
+    jwt_null_tsv = f"JWT\thttps://api.corp.uz\t{hdr_null_jwk}.{pay_ok}.sigPart123\n".encode("utf-8")
+    rc_jfp = int(rlib.spectre_rust_audit_jwt_and_oidc_json(jwt_null_tsv, len(jwt_null_tsv), out_buf, len(out_buf)))
+    assert rc_jfp == 1 and "JWT_EMBEDDED_JWK_HEADER" not in out_buf.value.decode("utf-8")
+
+    # 5. Contextual secret scanner detects escaped JSON key-value credentials (\"okta_api_token\": \"...\")
+    esc_sec = br'const boot = "{\"okta_api_token\":\"00k9LmN2pQrS7tUvW4xYz8BcDeFgHiJkL1mN2pQrS7\"}";'
+    rc_sec = int(rlib.spectre_rust_scan_secrets_verified_json(esc_sec, len(esc_sec), b"boot.js", 7, out_buf, len(out_buf)))
+    assert rc_sec == 1
+    sec_hits = json.loads(out_buf.value.decode("utf-8"))["findings"]
+    assert any(h["rule_id"] == "okta_api_token" for h in sec_hits), sec_hits
+
+
+def test_cycle3_rust_sast_csharp_verbatim_mts_interproc_and_param_sql_v2():
+    """Cycle 3 (Test 103): C# verbatim string preservation in SAST & 4-hop graph, .mts/.d.mts module handling, and single-placeholder ? parameterized SQL 0-FP in taint v2."""
+    import ctypes
+    import json
+    from core.native_bridge import get_rust_lib
+
+    rlib = get_rust_lib()
+    assert rlib is not None
+    out_buf = ctypes.create_string_buffer(65536)
+
+    # 1. C# verbatim interpolated string $@"... //keep ..." preserves literal // inside string and detects CWE-89
+    cs_src = (
+        "using System.Data.SqlClient;\n"
+        "public class OrderRepo {\n"
+        "    public void Lookup(HttpRequest Request, SqlConnection conn) {\n"
+        "        var uid = Request.Query[\"id\"];\n"
+        "        var q = $@\"SELECT * FROM orders --hdr //not_comment WHERE id = '{uid}'\";\n"
+        "        var cmd = new SqlCommand(q, conn);\n"
+        "    }\n"
+        "}\n"
+    )
+    cs_pay = f"TAINT\tOrderRepo.cs\n{cs_src}".encode("utf-8")
+    rc_cs = int(rlib.spectre_rust_analyze_sast_polyglot_json(cs_pay, len(cs_pay), out_buf, len(out_buf)))
+    assert rc_cs == 1
+    cs_res = json.loads(out_buf.value.decode("utf-8"))
+    assert any(f.get("cwe") == "CWE-89" for f in cs_res.get("findings", [])), cs_res
+
+    # 2. Cross-file .mts TypeScript ESM 2-hop taint flow succeeds while .d.mts type declarations produce 0 FP
+    mts_files = json.dumps([
+        {
+            "path": "src/types/db.d.mts",
+            "content": "export declare function runRawSql(client: any, q: string): Promise<any>;\n",
+        },
+        {
+            "path": "src/repo/db.mts",
+            "content": (
+                "export async function runRawSql(client: any, rawFilter: string) {\n"
+                "  return client.query(`SELECT * FROM invoices WHERE ref = '${rawFilter}'`);\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "src/routes/orders.mts",
+            "content": (
+                "import { runRawSql } from '../repo/db.mts';\n"
+                "export async function handleOrder(req: any, dbClient: any) {\n"
+                "  const refId = req.query.ref;\n"
+                "  return await runRawSql(dbClient, refId);\n"
+                "}\n"
+            ),
+        },
+    ]).encode("utf-8")
+    rc_mts = int(rlib.spectre_rust_analyze_cross_file_sast_json(mts_files, len(mts_files), out_buf, len(out_buf)))
+    assert rc_mts == 1
+    mts_hits = json.loads(out_buf.value.decode("utf-8"))
+    assert any(h.get("cwe") == "CWE-89" and h.get("sink_file") == "src/repo/db.mts" for h in mts_hits), mts_hits
+    assert not any("db.d.mts" in h.get("sink_file", "") for h in mts_hits)
+
+    dmts_taint = b"TAINT\tsrc/types/db.d.mts\nconst q = req.query.id; db.query(`SELECT * FROM t WHERE id = ${q}`);\n"
+    rc_dmts = int(rlib.spectre_rust_analyze_sast_polyglot_json(dmts_taint, len(dmts_taint), out_buf, len(out_buf)))
+    assert rc_dmts == 1 and json.loads(out_buf.value.decode("utf-8")).get("findings") == []
+
+    # 3. Taint v2 single-placeholder '?' parameterized SQL produces 0 FP; string concatenation produces CWE-89 TP
+    safe_single_ph = (
+        b"def fetch_row(cursor, request):\n"
+        b"    acct_id = request.args.get('id')\n"
+        b"    cursor.execute(\"SELECT * FROM accounts WHERE id = ?\", (acct_id,))\n"
+    )
+    rc_safe = int(rlib.spectre_rust_taint_flow_v2(safe_single_ph, len(safe_single_ph), b"py", 2, out_buf, len(out_buf)))
+    assert rc_safe == 1 and json.loads(out_buf.value.decode("utf-8")) == []
+
+    unsafe_concat = (
+        b"def fetch_row_dyn(cursor, request):\n"
+        b"    acct_id = request.args.get('id')\n"
+        b"    cursor.execute(\"SELECT * FROM accounts WHERE id = \" + acct_id)\n"
+    )
+    rc_uns = int(rlib.spectre_rust_taint_flow_v2(unsafe_concat, len(unsafe_concat), b"py", 2, out_buf, len(out_buf)))
+    assert rc_uns == 1 and any(x["cwe"] == "CWE-89" for x in json.loads(out_buf.value.decode("utf-8")))
+
+
+def test_cycle4_rust_sca_alias_cis_hex_octal_fortios_nested_cmdb_dot_and_k8s_localtime():
+    """Cycle 4 (Test 104): SCA npm: aliases & URL #egg fragments, CIS/STIG hex DWORD & st_mode octal masking, FortiOS nested config blocks, CMDB trailing-dot FQDN correlation, and K8s /etc/localtime 0-FP."""
+    import ctypes
+    import json
+    from core.native_bridge import get_rust_lib
+
+    rlib = get_rust_lib()
+    assert rlib is not None
+    out_buf = ctypes.create_string_buffer(65536)
+
+    # 1. SCA npm: package aliases in package.json / yarn.lock + requirements.txt git+http://...#egg=
+    sca_bundle = json.dumps([
+        {"filename": "package.json", "content": '{"dependencies":{"legacy-lodash":"npm:lodash@4.17.20"}}'},
+        {"filename": "yarn.lock", "content": '"str-w@npm:string-width@^4.2.0":\n  version: 4.2.3\n'},
+        {"filename": "requirements.txt", "content": "git+http://git.corp.internal/pkg.git#egg=corp_pkg\nrequests==2.31.0 # inline note\n"},
+    ]).encode("utf-8")
+    rc_sca = int(rlib.spectre_rust_parse_lockfiles_json(sca_bundle, len(sca_bundle), out_buf, len(out_buf)))
+    assert rc_sca == 1
+    sca_obj = json.loads(out_buf.value.decode("utf-8"))
+    dep_names = {(d["name"], d["version"]) for d in sca_obj["dependencies"]}
+    assert ("lodash", "4.17.20") in dep_names and ("string-width", "4.2.3") in dep_names and ("requests", "2.31.0") in dep_names, dep_names
+    assert any("#egg=corp_pkg" in r["url"] and r["insecure_http"] is True for r in sca_obj["registry_urls"]), sca_obj["registry_urls"]
+
+    # 2. Declarative CIS/STIG DSL: Windows REG_DWORD hex 0x5 and Linux 6-digit st_mode octal 100600
+    cis_pay = json.dumps({
+        "platform": "all",
+        "max_level": "2",
+        "kv_facts": {
+            "lmcompatibilitylevel": "0x5",
+            "bad_lm": "0x2",
+            "shadow_mode": "100600",
+            "world_shadow": "100644",
+        },
+        "controls": [
+            {"id": "C1", "platform": "all", "framework": "CIS", "level": "1", "operator": "kv_int_ge", "key": "lmcompatibilitylevel", "expected": "5"},
+            {"id": "C2", "platform": "all", "framework": "CIS", "level": "1", "operator": "kv_int_ge", "key": "bad_lm", "expected": "5"},
+            {"id": "C3", "platform": "all", "framework": "CIS", "level": "1", "operator": "octal_perm_max", "key": "shadow_mode", "expected": "0600"},
+            {"id": "C4", "platform": "all", "framework": "CIS", "level": "1", "operator": "octal_perm_max", "key": "world_shadow", "expected": "0600"},
+        ],
+    }).encode("utf-8")
+    rc_cis = int(rlib.spectre_rust_evaluate_declarative_benchmarks_json(cis_pay, len(cis_pay), out_buf, len(out_buf)))
+    assert rc_cis == 1
+    cis_res = json.loads(out_buf.value.decode("utf-8"))
+    assert cis_res["passed_ids"] == ["C1", "C3"], cis_res
+    assert [x["id"] for x in cis_res["failed_items"]] == ["C2", "C4"], cis_res
+
+    # 3. FortiOS nested `config ipv6 ... end` inside `edit "wan1"` preserves WAN exposure; Cisco `no ip http server` overrides earlier line
+    forti_pay = json.dumps({
+        "host": "fg-edge-01",
+        "vendor_hint": "fortios",
+        "config_text": (
+            "#config-version=FG100F-7.4.4-FW-build2662\n"
+            "config system interface\n"
+            "    edit \"wan1\"\n"
+            "        set role wan\n"
+            "        set allowaccess ping https ssh http\n"
+            "        config ipv6\n"
+            "            set ip6-allowaccess ping\n"
+            "        end\n"
+            "    next\n"
+            "end\n"
+        ),
+    }).encode("utf-8")
+    rc_fg = int(rlib.spectre_rust_audit_netos_config_json(forti_pay, len(forti_pay), out_buf, len(out_buf)))
+    assert rc_fg == 1
+    fg_cis = json.loads(out_buf.value.decode("utf-8"))["cis_findings"]
+    assert any("Exposed on WAN Interface" in f["title"] for f in fg_cis) and any("Cleartext Administrative" in f["title"] for f in fg_cis), fg_cis
+
+    cisco_pay = json.dumps({
+        "host": "isr-core-01",
+        "vendor_hint": "iosxe",
+        "version_banner": "Cisco IOS XE Software, Version 17.9.5a",
+        "config_text": "ip http server\nno ip http server\nservice password-encryption\n",
+    }).encode("utf-8")
+    rc_ci = int(rlib.spectre_rust_audit_netos_config_json(cisco_pay, len(cisco_pay), out_buf, len(out_buf)))
+    assert rc_ci == 1 and json.loads(out_buf.value.decode("utf-8"))["cis_findings"] == []
+
+    # 4. CMDB trailing-dot FQDN PTR record correlates to existing canonical FQDN without duplication
+    cmdb_pay = json.dumps({
+        "existing_assets": [{"asset_uid": "ast_dc01_fixed", "fqdn": "dc01.corp.internal", "primary_ip": "10.20.1.10"}],
+        "observations": [{"fqdn": "DC01.CORP.INTERNAL.", "ip": "10.20.1.11", "open_ports": ["389", "636"]}],
+    }).encode("utf-8")
+    rc_cm = int(rlib.spectre_rust_resolve_asset_identity_json(cmdb_pay, len(cmdb_pay), out_buf, len(out_buf)))
+    assert rc_cm == 1
+    cm_obj = json.loads(out_buf.value.decode("utf-8"))
+    assert cm_obj["resolved_count"] == 1 and cm_obj["resolved_assets"][0]["asset_uid"] == "ast_dc01_fixed"
+    assert cm_obj["dhcp_rotations_detected"] == 1
+
+    # 5. K8s raw YAML posture: /etc/localtime hostPath is exempted (0 FP), /etc/shadow hostPath triggers CWE-250
+    k8s_safe = b"apiVersion: v1\nkind: Pod\nmetadata:\n  name: tz-pod\nspec:\n  volumes:\n    - name: tz\n      hostPath:\n        path: /etc/localtime\n"
+    rc_ks = int(rlib.spectre_rust_audit_k8s_posture(k8s_safe, len(k8s_safe), out_buf, len(out_buf)))
+    assert rc_ks == 1 and json.loads(out_buf.value.decode("utf-8")) == []
+
+    k8s_bad = b"apiVersion: v1\nkind: Pod\nmetadata:\n  name: shadow-pod\nspec:\n  volumes:\n    - name: sh\n      hostPath:\n        path: /etc/shadow\n"
+    rc_kb = int(rlib.spectre_rust_audit_k8s_posture(k8s_bad, len(k8s_bad), out_buf, len(out_buf)))
+    assert rc_kb == 1 and any(x["rule"] == "K8S_SENSITIVE_HOSTPATH" for x in json.loads(out_buf.value.decode("utf-8")))
+
+
+def test_cycle5_go_isatap_imds_dns_exists_daemon_dot_and_html_comment_nvt() -> None:
+    """Test 105 (Cycle 5): Go ISATAP/Discard6666/EKS IMDS block, DNS EXISTS timeout 0-FP, daemon trailing-dot HostKB & HTML comment Soft-200."""
+    import http.server
+    import json
+    import subprocess
+    import threading
+    from core.native_bridge import (
+        fast_go_daemon_kb_clear,
+        fast_go_daemon_kb_snapshot,
+        fast_go_daemon_kb_upsert,
+    )
+
+    go_bin = Path(__file__).resolve().parent.parent / "core" / "native" / "spectre-intel-indexer"
+    assert go_bin.is_file()
+
+    # 1. Boreas / Go IP filter blocks ISATAP-embedded AWS IMDS, EKS Pod Identity fd00:ec2::23, and RFC 6666 Discard 100::1
+    boreas_req = json.dumps({
+        "targets": [
+            "2001:db8::5efe:169.254.169.254",
+            "2001:db8::200:5efe:169.254.169.254",
+            "fd00:ec2::23",
+            "169.254.170.23",
+            "100::1",
+        ],
+        "in_scope_hosts": ["2001:db8::/32", "fd00::/8", "169.254.0.0/16", "100::/64"],
+        "timeout_ms": 400,
+    }).encode("utf-8")
+    p_bor = subprocess.run([str(go_bin), "-discover-subnet-alive", "-"], input=boreas_req, capture_output=True, timeout=10, check=True)
+    bor_rep = json.loads(p_bor.stdout.decode("utf-8"))
+    assert bor_rep["alive_hosts"] == [] and bor_rep["blocked_out_of_scope"] == 5, bor_rep
+
+    # 2. -query-dns-batch EXISTS query against unreachable UDP resolver port must NOT false-positive exists=True
+    dns_req = json.dumps({
+        "queries": [{"target": "offline.corp.invalid", "qtype": "EXISTS"}],
+        "resolvers": ["127.0.0.1:1"],
+        "private_only": True,
+        "timeout_ms": 450,
+    }).encode("utf-8")
+    p_dns = subprocess.run([str(go_bin), "-query-dns-batch", "-"], input=dns_req, capture_output=True, timeout=10, check=True)
+    dns_res = json.loads(p_dns.stdout.decode("utf-8"))["results"][0]
+    assert dns_res["exists"] is False and dns_res["nxdomain"] is False, dns_res
+
+    # 3. Go Engine Daemon normalizes trailing DNS root dot ("api.corp.local." == "api.corp.local") in HostKB
+    fast_go_daemon_kb_clear("api.corp.local")
+    up_res = fast_go_daemon_kb_upsert("api.corp.local.", {"http/server": ["nginx/1.26.2"]})
+    assert up_res, up_res
+    snap_kb = fast_go_daemon_kb_snapshot("API.CORP.LOCAL")
+    assert "nginx/1.26.2" in json.dumps(snap_kb), snap_kb
+    fast_go_daemon_kb_clear("api.corp.local.")
+
+    # 4. Clustered NVT Dual-Baseline Soft-200 ignores dynamic <tag>-like tokens inside HTML <!-- ... --> comments
+    class _SoftCommentHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if self.path == "/real-admin-metrics":
+                body = b'{"metrics_ready":true,"service_version":"2.4.1"}'
+                ct = "application/json"
+            else:
+                tok = self.path.strip("/").replace("-", "_") or "root"
+                body = f"<html><head><title>Portal</title></head><body><!-- trace <{tok}_node> --><div>App Shell Ready</div></body></html>".encode("utf-8")
+                ct = "text/html"
+            self.send_response(200)
+            self.send_header("Content-Type", ct)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *_args):
+            return
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _SoftCommentHandler)
+    port = httpd.server_address[1]
+    th = threading.Thread(target=httpd.serve_forever, daemon=True)
+    th.start()
+    try:
+        nvt_req = json.dumps({
+            "targets": [{"url": f"http://127.0.0.1:{port}", "kb": {}}],
+            "rules": [
+                {
+                    "id": "NVT-SOFT-COMMENT-FP",
+                    "title": "Soft200 HTML Comment Trap",
+                    "category": "Misconfiguration",
+                    "severity": "Medium",
+                    "cvss": 5.3,
+                    "cwe": "CWE-200",
+                    "method": "GET",
+                    "path": "/nonexistent-config",
+                    "status": 200,
+                    "match_all": ["App Shell Ready"],
+                    "remediation": "Restrict exposure.",
+                },
+                {
+                    "id": "NVT-REAL-METRICS-TP",
+                    "title": "Exposed Metrics Endpoint",
+                    "category": "Misconfiguration",
+                    "severity": "Medium",
+                    "cvss": 5.3,
+                    "cwe": "CWE-200",
+                    "method": "GET",
+                    "path": "/real-admin-metrics",
+                    "status": 200,
+                    "match_all": ["\"metrics_ready\":true"],
+                    "remediation": "Restrict metrics.",
+                },
+            ],
+            "timeout_ms": 1500,
+        }).encode("utf-8")
+        p_nvt = subprocess.run([str(go_bin), "-run-nvt-batch", "-"], input=nvt_req, capture_output=True, timeout=10, check=True)
+        nvt_hits = [f["plugin_id"] for f in json.loads(p_nvt.stdout.decode("utf-8")).get("findings") or []]
+        assert nvt_hits == ["NVT-REAL-METRICS-TP"], nvt_hits
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_cycle6_go_snmp_ipv6_imds_ldap_ber_rc256_smb_path_and_k8s_live_hostpath() -> None:
+    """Test 106 (Cycle 6): Go SNMPv3 pure-IPv6 IMDS/loopback block, LDAP multi-byte BER RC=0x1000, SMB2 path confine & K8s live hostPath."""
+    import http.server
+    import json
+    import socket
+    import subprocess
+    import threading
+
+    go_bin = Path(__file__).resolve().parent.parent / "core" / "native" / "spectre-intel-indexer"
+    assert go_bin.is_file()
+
+    # 1. -collect-snmp-posture blocks pure-IPv6 IMDSv2 [fd00:ec2::254], link-local [fe80::1], Discard [100::1], and out-of-scope [::1]
+    for bad_snmp in ("[fd00:ec2::254]:161", "[fd00:ec2::23]:161", "[fe80::1]:161", "[100::1]:161", "[::1]:161"):
+        p_sn = subprocess.run(
+            [str(go_bin), "-collect-snmp-posture", "-"],
+            input=json.dumps({
+                "target": f"snmpv3://{bad_snmp}",
+                "username": "auditor",
+                "auth_password": "Auth#ReadOnly2026",
+                "in_scope_hosts": ["2001:db8::/32"],
+                "timeout_ms": 500,
+            }).encode("utf-8"),
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+        sn_rep = json.loads(p_sn.stdout.decode("utf-8"))
+        assert sn_rep["ok"] is False and ("blocked" in sn_rep.get("error", "")), (bad_snmp, sn_rep)
+
+    # 2. -collect-smb-posture rejects traversal (`..`) and NTFS ADS (`:`) in inspect_path & share_name before dialling
+    for bad_smb in (
+        {"target": "smb://127.0.0.1:445", "username": "u", "password": "p", "inspect_path": r"..\..\SAM"},
+        {"target": "smb://127.0.0.1:445", "username": "u", "password": "p", "inspect_path": r"System32\ntoskrnl.exe:$DATA"},
+        {"target": "smb://127.0.0.1:445", "username": "u", "password": "p", "share_name": r"ADMIN$\..\C$"},
+    ):
+        p_sm = subprocess.run(
+            [str(go_bin), "-collect-smb-posture", "-"],
+            input=json.dumps(bad_smb).encode("utf-8"),
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+        sm_rep = json.loads(p_sm.stdout.decode("utf-8"))
+        assert sm_rep["ok"] is False, sm_rep
+
+    # 3. -audit-ldap-posture rejects 2-byte BER ENUMERATED result code 0x1000 (trailing byte 0x00 != LDAP_SUCCESS)
+    ldap_srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ldap_srv.bind(("127.0.0.1", 0))
+    ldap_srv.listen(2)
+    lport = ldap_srv.getsockname()[1]
+
+    def _ldap_rc1000_worker():
+        try:
+            conn, _ = ldap_srv.accept()
+            with conn:
+                conn.settimeout(2.0)
+                _ = conn.recv(256)
+                # BindResponse (0x61) with 2-byte ENUMERATED 0x1000 (4096): 0a 02 10 00, matchedDN="", diagMsg=""
+                conn.sendall(bytes.fromhex("300d02010161080a02100004000400"))
+        except OSError:
+            pass
+
+    threading.Thread(target=_ldap_rc1000_worker, daemon=True).start()
+    try:
+        p_ld = subprocess.run(
+            [str(go_bin), "-audit-ldap-posture", "-"],
+            input=json.dumps({"target": f"ldap://127.0.0.1:{lport}", "bind_dn": "CN=ro,DC=corp", "bind_password": "pw", "timeout_ms": 1200}).encode("utf-8"),
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+        ld_rep = json.loads(p_ld.stdout.decode("utf-8"))
+        assert ld_rep["ok"] is False and ld_rep["bind_succeeded"] is False, ld_rep
+    finally:
+        ldap_srv.close()
+
+    # 4. -audit-k8s-live flags /etc/shadow hostPath (CWE-250) while exempting /etc/localtime hostPath (0 FP)
+    class _K8sHostPathHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            if self.path.startswith("/api/v1/pods"):
+                doc = {
+                    "apiVersion": "v1",
+                    "kind": "PodList",
+                    "items": [
+                        {"metadata": {"name": "tz-pod", "namespace": "app"}, "spec": {"containers": [{"name": "c"}], "volumes": [{"name": "tz", "hostPath": {"path": "/etc/localtime"}}]}},
+                        {"metadata": {"name": "sh-pod", "namespace": "app"}, "spec": {"containers": [{"name": "c"}], "volumes": [{"name": "sh", "hostPath": {"path": "/etc/shadow"}}]}},
+                    ],
+                }
+                raw = json.dumps(doc).encode("utf-8")
+                code = 200
+            else:
+                raw = b'{"status":"Failure","code":404}'
+                code = 404
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, *_a):
+            return
+
+    k_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _K8sHostPathHandler)
+    k_port = k_srv.server_address[1]
+    threading.Thread(target=k_srv.serve_forever, daemon=True).start()
+    try:
+        p_k8s = subprocess.run(
+            [str(go_bin), "-audit-k8s-live", "-"],
+            input=json.dumps({"url": f"http://127.0.0.1:{k_port}", "in_scope_hosts": ["127.0.0.1"], "timeout_ms": 1500}).encode("utf-8"),
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+        k_rep = json.loads(p_k8s.stdout.decode("utf-8"))
+        priv_pods = k_rep["clusters"][0].get("privileged_pods") or []
+        assert len(priv_pods) == 1 and "app/sh-pod" in priv_pods[0] and "/etc/shadow" in priv_pods[0], priv_pods
+    finally:
+        k_srv.shutdown()
+        k_srv.server_close()
+
+
+def test_cycle7_go_http_matrix_decoy_iam_wildcard_git_redact_and_zero_nonroutable() -> None:
+    """Test 107 (Cycle 7): Go HTTP path guard, per-role BOLA decoy filter, IAM wildcard AssumeRole, Git URL redaction & multi-origin refresh."""
+    import base64
+    import http.server
+    import json
+    import subprocess
+    import threading
+    import time
+
+    go_bin = Path(__file__).resolve().parent.parent / "core" / "native" / "spectre-intel-indexer"
+    assert go_bin.is_file()
+
+    # 1. -verify-access-matrix checks actual per-role decoy body + strips HTML comments in structuralHashWebBfsGo
+    probes = [
+        {
+            "endpoint": "/admin/system-settings",
+            "method": "GET",
+            "admin_status": 200,
+            "admin_body": "<html><body><div>Privileged Enterprise System Configuration Active Panel</div></body></html>",
+            "anon_status": 200,
+            "anon_body": "<html><body><div>Welcome to nginx! Default edge placeholder page content</div></body></html>",
+            "base_jitter": 32,
+        },
+        {
+            "endpoint": "/admin/billing-ledger",
+            "method": "GET",
+            "admin_status": 200,
+            "admin_body": "<html><!-- <span data-ts='101'></span> --><body><main>Privileged Enterprise Billing Ledger Export Record</main></body></html>",
+            "user_a_status": 200,
+            "user_a_body": "<html><!-- <div class='ab'><p>202</p></div> --><body><main>Privileged Enterprise Billing Ledger Export Record</main></body></html>",
+            "anon_status": 403,
+            "anon_body": "Forbidden",
+            "base_jitter": 32,
+        },
+    ]
+    p_am = subprocess.run(
+        [str(go_bin), "-verify-access-matrix", "-"],
+        input=json.dumps(probes).encode("utf-8"),
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    am_hits = json.loads(p_am.stdout.decode("utf-8"))
+    assert len(am_hits) == 1 and am_hits[0]["endpoint"] == "/admin/billing-ledger" and am_hits[0]["class"] == "VERTICAL_BFLA", am_hits
+
+    # 3. -audit-cloud-posture flags Principal="*" sts:AssumeRole without Condition, suppresses ExternalId-guarded policy
+    cloud_items = [
+        {
+            "asset": "iam://wildcard-trust.json",
+            "kind": "iam_json",
+            "content": json.dumps({
+                "Version": "2012-10-17",
+                "Statement": [{"Effect": "Allow", "Principal": "*", "Action": "sts:AssumeRole"}],
+            }),
+        },
+        {
+            "asset": "iam://guarded-trust.json",
+            "kind": "iam_json",
+            "content": json.dumps({
+                "Version": "2012-10-17",
+                "Statement": [{
+                    "Effect": "Allow",
+                    "Principal": {"AWS": "arn:aws:iam::111122223333:root"},
+                    "Action": "sts:AssumeRole",
+                    "Condition": {"StringEquals": {"sts:ExternalId": "corp-ext-id-991"}},
+                }],
+            }),
+        },
+    ]
+    p_cp = subprocess.run(
+        [str(go_bin), "-audit-cloud-posture", "-"],
+        input=json.dumps(cloud_items).encode("utf-8"),
+        capture_output=True,
+        timeout=10,
+        check=True,
+    )
+    cp_hits = json.loads(p_cp.stdout.decode("utf-8"))
+    assert len(cp_hits) == 1 and cp_hits[0]["asset"] == "iam://wildcard-trust.json" and cp_hits[0]["severity"] == "Critical", cp_hits
+
+    # 4. -run-web-posture-batch redacts /.git/config remote userinfo & blocks 0.0.0.0; -run-authz-engine refreshes across dedicated SSO port
+    class _Cycle7AppHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/.git/config":
+                body = (
+                    "[core]\n\trepositoryformatversion = 0\n"
+                    "[remote \"origin\"]\n\turl = https://ci-user:DiagGitTokenSecret991@git.example.org/org/service.git\n"
+                    "[branch \"main\"]\n"
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/api/orders/101":
+                auth = self.headers.get("Authorization", "")
+                if auth == "Bearer refreshed-role-a-token":
+                    raw = b'{"id":"101","owner_id":"user-a","total":250}'
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                self.send_response(401)
+                self.end_headers()
+                self.wfile.write(b'{"error":"unauthorized"}')
+                return
+            self.send_response(404)
+            self.end_headers()
+            self.wfile.write(b"Not Found")
+
+        def log_message(self, *_a):
+            return
+
+    class _Cycle7SsoHandler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            if self.path == "/oauth/token":
+                raw = b'{"access_token":"refreshed-role-a-token"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def log_message(self, *_a):
+            return
+
+    app_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Cycle7AppHandler)
+    sso_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Cycle7SsoHandler)
+    app_port = app_srv.server_address[1]
+    sso_port = sso_srv.server_address[1]
+    threading.Thread(target=app_srv.serve_forever, daemon=True).start()
+    threading.Thread(target=sso_srv.serve_forever, daemon=True).start()
+    try:
+        for blocked_path in ("/%256c%256f%2567%256f%2575%2574", "/logout;jsessionid=99182/confirm"):
+            p_ex = subprocess.run(
+                [str(go_bin), "-http-exchange", "-"],
+                input=json.dumps({
+                    "url": f"http://127.0.0.1:{app_port}{blocked_path}",
+                    "method": "GET",
+                    "in_scope_hosts": ["127.0.0.1"],
+                    "out_of_scope_paths": ["/logout"],
+                    "timeout_ms": 1000,
+                }).encode("utf-8"),
+                capture_output=True,
+                timeout=10,
+                check=True,
+            )
+            ex_rep = json.loads(p_ex.stdout.decode("utf-8"))
+            assert ex_rep["ok"] is False and ex_rep.get("error_kind") == "invalid_url" and "blocked by scope" in ex_rep.get("error", ""), (blocked_path, ex_rep)
+
+        p_allow = subprocess.run(
+            [str(go_bin), "-http-exchange", "-"],
+            input=json.dumps({
+                "url": f"http://127.0.0.1:{app_port}/profile/overview",
+                "method": "GET",
+                "in_scope_hosts": ["127.0.0.1"],
+                "out_of_scope_paths": ["/logout"],
+                "timeout_ms": 1000,
+            }).encode("utf-8"),
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+        allow_rep = json.loads(p_allow.stdout.decode("utf-8"))
+        assert allow_rep["ok"] is True and allow_rep["status_code"] == 404, allow_rep
+
+        p_wp = subprocess.run(
+            [str(go_bin), "-run-web-posture-batch", "-"],
+            input=json.dumps({
+                "targets": [
+                    {"url": f"http://127.0.0.1:{app_port}", "skip_archive": True, "skip_apex_dns": True, "skip_multicloud": True},
+                    {"url": f"http://0.0.0.0:{app_port}", "skip_archive": True, "skip_apex_dns": True, "skip_multicloud": True},
+                ],
+                "checks": ["web_suite"],
+                "in_scope_hosts": ["127.0.0.1", "0.0.0.0"],
+                "timeout_ms": 1200,
+            }).encode("utf-8"),
+            capture_output=True,
+            timeout=15,
+            check=True,
+        )
+        wp_rep = json.loads(p_wp.stdout.decode("utf-8"))
+        git_hits = [f for f in wp_rep.get("findings") or [] if "/.git/config" in f.get("asset", "")]
+        assert len(git_hits) == 1, wp_rep
+        assert "***:***@git.example.org" in git_hits[0]["evidence"] and "DiagGitTokenSecret991" not in git_hits[0]["evidence"], git_hits[0]
+        assert not any("0.0.0.0" in f.get("asset", "") for f in wp_rep.get("findings") or []), wp_rep
+
+        exp_hdr = base64.urlsafe_b64encode(b'{"alg":"HS256"}').decode().rstrip("=")
+        exp_pay = base64.urlsafe_b64encode(json.dumps({"sub": "user-a", "exp": int(time.time()) - 120}).encode()).decode().rstrip("=")
+        expired_jwt = f"{exp_hdr}.{exp_pay}.sigpart"
+        p_az = subprocess.run(
+            [str(go_bin), "-authz-verify", "-"],
+            input=json.dumps({
+                "endpoints": [{"url": f"http://127.0.0.1:{app_port}/api/orders/101", "method": "GET"}],
+                "role_a_auth": {"Authorization": f"Bearer {expired_jwt}"},
+                "role_a_refresh": {"refresh_url": f"http://127.0.0.1:{sso_port}/oauth/token", "method": "POST"},
+                "timeout_ms": 1500,
+            }).encode("utf-8"),
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+        az_rep = json.loads(p_az.stdout.decode("utf-8"))
+        assert az_rep.get("tokens_refreshed") == 1, az_rep
+        cands = az_rep.get("ownership_candidates") or []
+        assert len(cands) == 1 and cands[0]["user_a_status"] == 200, az_rep
+    finally:
+        app_srv.shutdown()
+        app_srv.server_close()
+        sso_srv.shutdown()
+        sso_srv.server_close()
+
+
+def test_cycle8_go_oci_git_rbac_zone_and_agent_hardening() -> None:
+    """Test 108 (Cycle 8): Pure-IPv6 zone CIDR guard, RPM symlink dedup, >64KB PyPI METADATA, UTF-8 env/audit truncation & symlink config reject."""
+    import hashlib
+    import io
+    import json
+    import ssl as _ssl
+    import struct
+    import subprocess
+    import tarfile
+    import time
+    import urllib.request as _ureq
+    import spectre_cli
+    from core.database import hash_pbkdf2_password
+    from core.native_bridge import (
+        fast_go_inspect_oci_archive,
+        fast_go_selftest_sockets,
+        get_fleet_agent_bin,
+        get_go_indexer_bin,
+    )
+
+    gobin = get_go_indexer_bin()
+    agbin = get_fleet_agent_bin()
+    assert gobin is not None and agbin is not None
+
+    st = fast_go_selftest_sockets()
+    assert st.get("all_passed") is True and int(st.get("checks_passed") or 0) == 55, st
+
+    with tempfile.TemporaryDirectory(prefix="spectre_c8_") as td:
+        td_p = Path(td)
+        # 1) spectre-agent: opasswd/.p12 confinement + Fedora/RHEL /var/lib/rpm -> /usr/lib/sysimage/rpm dedup
+        rootfs = td_p / "rootfs"
+        (rootfs / "etc" / "security").mkdir(parents=True)
+        (rootfs / "usr" / "lib" / "sysimage" / "rpm").mkdir(parents=True)
+        (rootfs / "var" / "lib" / "dpkg").mkdir(parents=True)
+        (rootfs / "etc" / "security" / "opasswd").write_text("admin:oldhash123\n", encoding="utf-8")
+        (rootfs / "etc" / "os-release").symlink_to(rootfs / "etc" / "security" / "opasswd")
+        (rootfs / "usr" / "lib" / "os-release").write_text('ID=rhel\nVERSION_ID="9.4"\n', encoding="utf-8")
+        (rootfs / "var" / "lib" / "rpm").symlink_to("../../usr/lib/sysimage/rpm")
+
+        data_blob = b"openssl-libs\x003.0.7\x0027.el9\x00" + (b"\x00" * 16)
+        idx_entries = (
+            struct.pack(">IIII", 1000, 6, 0, 1)
+            + struct.pack(">IIII", 1001, 6, 13, 1)
+            + struct.pack(">IIII", 1002, 6, 19, 1)
+        )
+        rpm_hdr = b"\x8e\xad\xe8\x01\x00\x00\x00\x00" + struct.pack(">II", 3, len(data_blob)) + idx_entries + data_blob
+        (rootfs / "usr" / "lib" / "sysimage" / "rpm" / "rpmdb.sqlite").write_bytes(b"SQLite format 3\x00" + (b"\x00" * 64) + rpm_hdr)
+        (rootfs / "var" / "lib" / "dpkg" / "status").write_text(
+            "Package: zlib1g\nStatus: install ok installed\nVersion: 1:1.2.13-1\n\n", encoding="utf-8"
+        )
+        ag_p = subprocess.run(
+            [str(agbin), "-print-inventory", "-root-prefix", str(rootfs), "-agent-id", "c8-node"],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=8.0, check=True,
+        )
+        ag_inv = json.loads(ag_p.stdout.strip())
+        assert "oldhash123" not in str(ag_inv.get("os_release") or ""), ag_inv
+        assert int(ag_inv.get("package_count") or 0) == 2, ag_inv
+        assert "openssl-libs 3.0.7-27.el9" in str(ag_inv.get("packages_text") or ""), ag_inv
+
+        # 2) OCI archive: >64KB PyPI METADATA line + lowercase Name:/Version: + multi-byte UTF-8 Env truncation
+        meta_txt = ("Summary: " + ("A" * 70000) + "\nname: Requests\nversion: 2.31.0\n\n").encode("utf-8")
+        layer_buf = io.BytesIO()
+        with tarfile.open(fileobj=layer_buf, mode="w") as ltf:
+            ti = tarfile.TarInfo("usr/lib/python3.11/site-packages/requests-2.31.0.dist-info/METADATA")
+            ti.size = len(meta_txt)
+            ltf.addfile(ti, io.BytesIO(meta_txt))
+        layer_bytes = layer_buf.getvalue()
+        layer_sha = hashlib.sha256(layer_bytes).hexdigest()
+        utf8_env = "APP_BANNER=" + ("\u041f\u0440\u043e\u0432\u0435\u0440\u043a\u0430" * 45)
+        cfg_bytes = json.dumps({"architecture": "amd64", "os": "linux", "config": {"User": "1000", "Env": [utf8_env]}}).encode("utf-8")
+        cfg_sha = hashlib.sha256(cfg_bytes).hexdigest()
+        manifest_bytes = json.dumps([{"Config": f"blobs/sha256/{cfg_sha}", "Layers": [f"blobs/sha256/{layer_sha}"]}]).encode("utf-8")
+        oci_tar = td_p / "c8_image.tar"
+        with tarfile.open(oci_tar, mode="w") as otf:
+            for nm, bdata in [
+                (f"blobs/sha256/{cfg_sha}", cfg_bytes),
+                (f"blobs/sha256/{layer_sha}", layer_bytes),
+                ("manifest.json", manifest_bytes),
+            ]:
+                ti = tarfile.TarInfo(nm)
+                ti.size = len(bdata)
+                otf.addfile(ti, io.BytesIO(bdata))
+        oci_rep = fast_go_inspect_oci_archive(str(oci_tar))
+        assert oci_rep.get("ok") is True, oci_rep
+        deps = oci_rep.get("dependencies") or []
+        assert any(d.get("package") == "requests" and d.get("version") == "2.31.0" for d in deps), deps
+        envs = oci_rep.get("env_entries") or []
+        assert len(envs) == 1 and len(envs[0].encode("utf-8")) <= 512 and "\ufffd" not in envs[0], envs
+
+        # 3) Control Plane: symlink config rejected + multi-byte UTF-8 audit chain integrity
+        pki = spectre_cli._enroll_mtls_fleet_agent("c8-agent", str(td_p / "pki"))
+        cp_state = td_p / "cp_state.json"
+        cp_ready = td_p / "cp_ready.json"
+        cp_cfg = td_p / "cp_cfg.json"
+        cp_cfg.write_text(json.dumps({
+            "listen_addr": "127.0.0.1:0",
+            "server_cert": pki["server_cert"],
+            "server_key": str(td_p / "pki" / "server.key"),
+            "audit_secret": "c8-hmac-audit-key-0123456789abcdef",
+            "state_file": str(cp_state),
+            "ready_file": str(cp_ready),
+            "principals": [{"username": "aud_uz", "role": "OrgAdmin", "password_hash": hash_pbkdf2_password("Admin#Pass2026")}],
+        }), encoding="utf-8")
+        sym_cfg = td_p / "sym_cfg.json"
+        sym_cfg.symlink_to(cp_cfg)
+        sym_run = subprocess.run([str(gobin), "-serve-control-plane", str(sym_cfg)], capture_output=True, text=True, timeout=5.0)
+        assert sym_run.returncode != 0, sym_run
+
+        cp_proc = subprocess.Popen(
+            [str(gobin), "-serve-control-plane", str(cp_cfg)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        try:
+            dl = time.time() + 5.0
+            while not cp_ready.is_file() and time.time() < dl:
+                time.sleep(0.05)
+            assert cp_ready.is_file()
+            cp_addr = json.loads(cp_ready.read_text(encoding="utf-8"))["listen_addr"]
+            ctx = _ssl.create_default_context(cafile=pki["ca_cert"])
+            bad_user = "\u0424\u043e\u0439\u0434\u0430\u043b\u0430\u043d\u0443\u0432\u0447\u0438_" + ("\u0422\u0435\u043a\u0448\u0438\u0440\u0443\u0432" * 12)
+            rq_bad = _ureq.Request(
+                f"https://{cp_addr}/api/v1/auth/login",
+                data=json.dumps({"username": bad_user, "password": "wrong"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            try:
+                _ureq.urlopen(rq_bad, context=ctx, timeout=4.0)
+            except Exception:
+                pass
+            rq_ok = _ureq.Request(
+                f"https://{cp_addr}/api/v1/auth/login",
+                data=json.dumps({"username": "aud_uz", "password": "Admin#Pass2026"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            with _ureq.urlopen(rq_ok, context=ctx, timeout=4.0) as rs:
+                sid = (rs.headers.get("Set-Cookie") or "").split("spectre_cp_sid=", 1)[1].split(";", 1)[0]
+            rq_aud = _ureq.Request(
+                f"https://{cp_addr}/api/v1/audit/verify",
+                headers={"Cookie": f"spectre_cp_sid={sid}"}, method="GET",
+            )
+            with _ureq.urlopen(rq_aud, context=ctx, timeout=4.0) as rs_a:
+                aud_rep = json.loads(rs_a.read().decode("utf-8"))
+            assert aud_rep.get("valid") is True and int(aud_rep.get("checked") or 0) >= 2, aud_rep
+            assert "\ufffd" not in cp_state.read_text(encoding="utf-8")
+        finally:
+            cp_proc.kill()
+            cp_proc.wait(timeout=3.0)
+
+
+def test_cycle9_python_db_wal_sidecar_fifo_rbac_hmac_and_cron_bounds() -> None:
+    """Test 109 (Cycle 9): SQLite -wal/-shm symlink/FIFO guard, 0600 precreate, PBKDF2/HMAC state sync & cron calendar bounds."""
+    import os
+    import sqlite3
+    import stat
+    from core.database import (
+        AUDIT_CHAIN_GENESIS,
+        DatabaseManager,
+        compute_next_cron_run,
+        hash_pbkdf2_password,
+    )
+    from core.models import walk_safe_repo_files
+
+    with tempfile.TemporaryDirectory(prefix="spectre_c9_") as td:
+        td_p = Path(td)
+        (td_p / "sample.py").write_text("x = 1\n", encoding="utf-8")
+        assert walk_safe_repo_files(td_p, max_files=0) == []
+
+        # 1) Pre-planted -wal symlink and -shm FIFO sidecars must be refused before sqlite3.connect()
+        victim = td_p / "victim.txt"
+        victim.write_text("DO_NOT_TOUCH", encoding="utf-8")
+        db_sym_wal = td_p / "symwal.db"
+        Path(f"{db_sym_wal}-wal").symlink_to(victim)
+        rejected_wal = False
+        try:
+            DatabaseManager(db_sym_wal)
+        except RuntimeError as exc:
+            rejected_wal = "non-regular or symlinked" in str(exc)
+        assert rejected_wal and victim.read_text(encoding="utf-8") == "DO_NOT_TOUCH"
+
+        db_fifo_shm = td_p / "fifoshm.db"
+        os.mkfifo(f"{db_fifo_shm}-shm")
+        rejected_shm = False
+        try:
+            DatabaseManager(db_fifo_shm)
+        except RuntimeError as exc:
+            rejected_shm = "non-regular or symlinked" in str(exc)
+        assert rejected_shm
+
+        # 2) sqlite:////abs/path?mode=rwc DSN query stripping + atomic 0600 creation + post-close write guard
+        real_db_pf = td_p / "clean state.db"
+        db = DatabaseManager.from_dsn(f"sqlite:///{str(real_db_pf).replace(' ', '%20')}?journal_mode=WAL")
+        assert db.db_path == real_db_pf and real_db_pf.is_file()
+        assert stat.S_IMODE(os.lstat(real_db_pf).st_mode) == 0o600
+
+        assert hash_pbkdf2_password("ValidPass#2026!", iterations=50) == ""
+        good_pw = hash_pbkdf2_password("ValidPass#2026!")
+        assert good_pw.startswith("pbkdf2_sha256$210000$")
+
+        # 3) sync_control_plane_state rejects weak/plaintext password_hash & forged HMAC audit entry
+        au_key = "c9-audit-secret-key-0123456789abcdef"
+        ev1 = db.append_audit_event("sec\x1b[31mops", "OrgAdmin", "LOGIN", "portal", au_key, now_ts="2026-12-13 10:00:00")
+        assert "\x1b" not in ev1["actor"] and db.verify_audit_trail_integrity(au_key)["valid"] is True
+
+        forged_state = {
+            "principals": [
+                {"username": "bad_plain", "role": "OrgAdmin", "password_hash": "plaintext_not_pbkdf2"},
+                {"username": "bad_iters", "role": "OrgAdmin", "password_hash": "pbkdf2_sha256$5$" + ("aa" * 16) + "$" + ("bb" * 32)},
+                {"username": "good_admin", "role": "OrgAdmin", "password_hash": good_pw},
+            ],
+            "audit_log": [
+                {
+                    "seq": 2,
+                    "timestamp": "2026-12-13 10:05:00",
+                    "actor": "forger",
+                    "role": "OrgAdmin",
+                    "action": "FORGE",
+                    "target": "all",
+                    "prev_hash": ev1["entry_hash"],
+                    "entry_hash": "f" * 64,
+                }
+            ],
+        }
+        sync_rep = db.sync_control_plane_state(forged_state, hmac_key=au_key)
+        assert sync_rep["synced_principals"] == 1 and sync_rep["synced_audits"] == 0, sync_rep
+        assert db.get_rbac_principal("bad_plain") is None and db.get_rbac_principal("bad_iters") is None
+        assert db.authenticate_rbac_principal("good_admin", "ValidPass#2026!") is not None
+
+        db.close()
+        closed_err = False
+        try:
+            db.create_project("AfterClose", "corp.local", "corp.local")
+        except sqlite3.ProgrammingError:
+            closed_err = True
+        assert closed_err
+
+    # 4) Cron parser: out-of-range & impossible Feb 31 raise ValueError immediately; dow=7 Sunday & leap-year Feb 29 work
+    for bad_cron in ("99 * * * *", "0 25 * * *", "0 0 31 2 *", "0 0 31 4 *", "*/0 * * * *"):
+        raised = False
+        try:
+            compute_next_cron_run(bad_cron, "2026-12-13 12:00:00")
+        except ValueError:
+            raised = True
+        assert raised, bad_cron
+    assert compute_next_cron_run("15 4 * * 7", "2026-12-13 01:00:00") == "2026-12-13 04:15:00"
+    assert compute_next_cron_run("0 0 29 2 *", "2026-12-13 00:00:00") == "2028-02-29 00:00:00"
+
+
+def test_cycle10_python_core_isatap_imds_redirect_kexinit_and_ro_intel() -> None:
+    """Test 110 (Cycle 10): Python Core ISATAP/IMDS redirect blocks, SSH KEXINIT pad bounds, FFI NaN/i32 clamp & RO Intel DB."""
+    import ipaddress
+    import struct
+    import tempfile
+    from pathlib import Path
+    from core.scope_guard import ScopeGuard
+    from core.http_engine import is_unsafe_redirect_target
+    from core.protocol_verifiers import parse_ssh_kexinit_packet
+    from core.native_bridge import fast_threat_bt_score
+    from core.feed_updater import _load_ed25519_public_key, BUILTIN_FEED_ED25519_PUBLIC_KEY_PEM
+    import core.threat_intel_pack as tip
+
+    # 1) RFC 5214 ISATAP unwrapping & cloud metadata / non-routable IP classifier
+    assert str(ScopeGuard._unwrap_ip(ipaddress.ip_address("2001:db8::5efe:169.254.169.254"))) == "169.254.169.254"
+    assert str(ScopeGuard._unwrap_ip(ipaddress.ip_address("fe80::200:5efe:127.0.0.1"))) == "127.0.0.1"
+    for bad_ip in (
+        "168.63.129.16", "169.254.169.254", "169.254.170.2", "100.100.100.200", "192.0.0.192",
+        "0.0.0.0", "255.255.255.255", "fd00:ec2::254", "fd00:ec2::23", "100::1",
+        "2001:db8::5efe:169.254.169.254",
+    ):
+        assert ScopeGuard.is_cloud_metadata_or_nonroutable_ip(ipaddress.ip_address(bad_ip)) is True, bad_ip
+    assert ScopeGuard.is_cloud_metadata_or_nonroutable_ip(ipaddress.ip_address("93.184.216.34")) is False
+    assert ScopeGuard.is_cloud_metadata_or_nonroutable_ip(ipaddress.ip_address("2001:4860:4860::8888")) is False
+
+    # 2) Redirect guard unconditionally blocks Azure WireServer, CGNAT/ULA-scoped IMDS, and metadata hostnames
+    assert is_unsafe_redirect_target("http://168.63.129.16/metadata/instance", scope=None) is True
+    assert is_unsafe_redirect_target("http://100.100.100.200/latest/meta-data", scope=ScopeGuard("100.64.0.0/10")) is True
+    assert is_unsafe_redirect_target("http://[fd00:ec2::254]/latest", scope=ScopeGuard("fd00::/8")) is True
+    assert is_unsafe_redirect_target("http://[fd00:ec2::23]/", scope=ScopeGuard("fd00::/8")) is True
+    assert is_unsafe_redirect_target("http://[2001:db8::5efe:169.254.169.254]/", scope=ScopeGuard("2001:db8::/32")) is True
+    assert is_unsafe_redirect_target("http://metadata.google.internal/computeMetadata/v1/", proxy_active=True) is True
+    assert is_unsafe_redirect_target("https://93.184.216.34/docs", scope=ScopeGuard("93.184.216.34")) is False
+
+    # 3) SSH KEXINIT parser rejects pad_len >= pkt_len negative slice wraparound, accepts valid RFC 4253 frame
+    list_blob = b"".join(struct.pack("!I", 7) + b"aes-gcm" for _ in range(8))
+    good_payload = bytes([20]) + (b"\x11" * 16) + list_blob
+    good_pad = b"\x00" * 6
+    good_pkt = struct.pack("!IB", 1 + len(good_payload) + len(good_pad), len(good_pad)) + good_payload + good_pad
+    parsed_kex = parse_ssh_kexinit_packet(b"SSH-2.0-OpenSSH_9.6\r\n" + good_pkt)
+    assert parsed_kex.get("kex") == ["aes-gcm"], parsed_kex
+    bad_pkt = struct.pack("!IB", 24, 220) + (b"\x14" * 23) + good_payload + (b"\x00" * 40)
+    assert parse_ssh_kexinit_packet(bad_pkt) == {}
+
+    # 4) FFI NaN/i32 clamp, symlinked Ed25519 key rejection & read-only threat-intel bounds lookup
+    assert fast_threat_bt_score(float("nan")) == 0.0
+    assert fast_threat_bt_score(float("-inf")) == 0.0
+    bt_ok = fast_threat_bt_score(8.8, is_kev=True, epss_prob=float("nan"), qod=10**20, acr=10**20)
+    assert 0.1 <= bt_ok <= 10.0
+
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        real_pub = td_p / "real.pub"
+        sym_pub = td_p / "sym.pub"
+        real_pub.write_text(BUILTIN_FEED_ED25519_PUBLIC_KEY_PEM, encoding="utf-8")
+        sym_pub.symlink_to(real_pub)
+        assert _load_ed25519_public_key(real_pub) is not None
+        assert _load_ed25519_public_key(sym_pub) is None
+    b_map = tip._build_cve_version_bounds_map()
+    assert isinstance(b_map, dict) and len(b_map) >= 100
+
+
+def test_cycle11_agents_ro_registry_cache_isolation_ipv6_imds_and_git_redact() -> None:
+    """Test 111 (Cycle 11): Read-only /opt/spectre registry overlay, cache context isolation, Hop-0 IMDS, IPv6 AAAA & Git URL redaction."""
+    import os
+    import tempfile
+    import types
+    from pathlib import Path
+    from agents import cli_orchestrator, protocol_and_client, runtime_and_network
+    from agents.recon_agent import SpectreReconEngine, set_virtual_host_scope, _ACTIVE_VHOST_SCOPE
+    from agents.triage_chain_agent import SpectreTriageEngine
+    from agents.vuln_agent import SpectreVulnAuditor
+    from core.database import DatabaseManager
+    from core.http_engine import SpectreInvalidURL
+    from core.scope_guard import ScopeGuard
+    import core.models as cm
+
+    db = DatabaseManager(":memory:")
+    pid = db.create_project("C11_Proj", "portal.example.com", "portal.example.com\n100.64.0.0/10\nfd00::/8")
+    eng = SpectreReconEngine(db)
+    eng._active_scope = ScopeGuard("portal.example.com\n100.64.0.0/10\nfd00::/8", "")
+
+    # 1) Hop-0 cloud metadata & non-routable IP blocks hold even under broad CGNAT/ULA scopes
+    for bad_u in (
+        "http://168.63.129.16/metadata/instance",
+        "http://100.100.100.200/latest/meta-data",
+        "http://[fd00:ec2::254]/latest",
+        "http://[fd00:ec2::23]/",
+        "http://metadata.google.internal/computeMetadata/v1/",
+    ):
+        threw = False
+        try:
+            eng.session.get(bad_u, timeout=1.0)
+        except SpectreInvalidURL:
+            threw = True
+        assert threw, bad_u
+
+    # 2) HTTP GET cache context signature isolates project scope, proxy & auth headers
+    sig_anon = eng._http_cache_context_sig()
+    eng.session.headers["Authorization"] = "Bearer token_proj_1"
+    sig_auth = eng._http_cache_context_sig()
+    tok_sc = set_virtual_host_scope("proj_99")
+    try:
+        sig_p99 = eng._http_cache_context_sig()
+    finally:
+        _ACTIVE_VHOST_SCOPE.reset(tok_sc)
+    assert len({sig_anon, sig_auth, sig_p99}) == 3
+
+    # 3) Read-only /opt/spectre tools_registry.yaml transparently overlays to writable runtime dir
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        ro_root = td_p / "ro_opt"
+        ro_cfg = ro_root / "config"
+        ro_cfg.mkdir(parents=True)
+        ro_reg = ro_cfg / "tools_registry.yaml"
+        ro_reg.write_text("version: '2.0'\ntools:\n  - id: spectre_http_prober\n    binary: spectre_http_prober\n    enabled: true\n", encoding="utf-8")
+        os.chmod(ro_reg, 0o444)
+        os.chmod(ro_cfg, 0o555)
+        os.chmod(ro_root, 0o555)
+        rt_dir = td_p / "xdg_home"
+        rt_dir.mkdir()
+        orig_xdg = os.environ.get("XDG_DATA_HOME")
+        os.environ["XDG_DATA_HOME"] = str(rt_dir)
+        try:
+            eng_ro = SpectreReconEngine(db)
+            eng_ro.registry_path = ro_reg
+            eng_ro._explicit_registry = False
+            eng_ro.toggle_tool("spectre_http_prober", False)
+            st_tools = eng_ro.get_tools_status()
+            assert st_tools and st_tools[0]["enabled"] is False, st_tools
+            assert (rt_dir / "spectre-recon" / "config" / "tools_registry.yaml").is_file()
+        finally:
+            if orig_xdg is None:
+                os.environ.pop("XDG_DATA_HOME", None)
+            else:
+                os.environ["XDG_DATA_HOME"] = orig_xdg
+            os.chmod(ro_root, 0o755)
+            os.chmod(ro_cfg, 0o755)
+            os.chmod(ro_reg, 0o644)
+
+        # 4) Symlinked report/export dirs rejected & CRLF stripped in auth headers + Git config URL redacted
+        real_rep = td_p / "real_rep"
+        real_rep.mkdir()
+        sym_rep = td_p / "sym_rep"
+        sym_rep.symlink_to(real_rep)
+        sym_blocked = False
+        try:
+            SpectreTriageEngine(db, reports_dir=sym_rep)
+        except RuntimeError:
+            sym_blocked = True
+        assert sym_blocked
+        assert cli_orchestrator._parse_role_auth_header("Bearer tok1\r\nX-Extra: bad") == {"Authorization": "Bearer tok1X-Extra: bad"}
+        assert SpectreVulnAuditor._parse_auth_header("X-Api-Key\r\n: val\x001") == {"X-Api-Key": "val1"}
+
+    git_sess = types.SimpleNamespace(
+        proxies={},
+        get=lambda u, **_k: types.SimpleNamespace(
+            status_code=(200 if u.endswith("/.git/config") else 404),
+            text='[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = https://ci_bot:sec_tok_12345@git.example.com/org/app.git\n',
+        ),
+    )
+    assert protocol_and_client.audit_vcs_metadata_exposure(db, git_sess, pid, "https://portal.example.com", lambda _m: None) == 1
+    ev_git = db.get_project_bundle(pid)["findings"][0]["evidence"]
+    assert "sec_tok_12345" not in ev_git and "***:***@" in ev_git, ev_git
+
+    # 5) IPv6 dual-stack filters out non-public AAAA records (::1, fd00:ec2::254, ISATAP IMDS)
+    db.upsert_domain(pid, "portal.example.com", ip="93.184.216.34", cdn_waf="Cloudflare")
+    orig_q = runtime_and_network.fast_go_query_dns_batch
+    runtime_and_network.fast_go_query_dns_batch = lambda *_a, **_k: {
+        "results": [{"target": "portal.example.com", "records": ["::1", "fd00:ec2::254", "2001:db8::5efe:169.254.169.254"]}]
+    }
+    try:
+        dialed_v6 = []
+        v6_sess = types.SimpleNamespace(proxies={}, get=lambda u, **_k: dialed_v6.append(u))
+        assert runtime_and_network.resolve_and_probe_ipv6_dual_stack(db, v6_sess, pid, "example.com", "portal.example.com", lambda _m: None) == 0
+        assert dialed_v6 == []
+    finally:
+        runtime_and_network.fast_go_query_dns_batch = orig_q
+    db.close()
+
+
+def test_cycle12_gtk_studio_csp_dom_xss_i18n_rtl_and_thread_safety():
+    import base64
+    import hashlib
+    import json
+    import tempfile
+    from agents.recon_agent import SpectreReconEngine
+    from core.database import DatabaseManager
+    import apex_gtk_app
+
+    root_dir = Path(__file__).resolve().parent.parent
+    st_bytes = (root_dir / "ui" / "studio_app.html").read_bytes()
+    st_html = st_bytes.decode("utf-8")
+    sc_open = st_bytes.find(b"<script>")
+    sc_close = st_bytes.find(b"</script>", sc_open + 8)
+    assert sc_open > 0 and sc_close > sc_open
+    exp_sha = "sha256-" + base64.b64encode(hashlib.sha256(st_bytes[sc_open + 8 : sc_close]).digest()).decode("ascii")
+    assert f"script-src '{exp_sha}'" in st_html
+    assert "script-src 'unsafe-inline'" not in st_html
+    assert 'html[dir="rtl"]' in st_html
+    assert "new URL(s).hostname.replace(/^\\[|\\]$/g, '').toLowerCase()" in st_html
+    assert "looksNetHost" in st_html
+
+    # 9-language UI dictionary parity
+    m_i18n = re.search(r"const I18N_9 = (\{.*?\});", st_html)
+    assert m_i18n is not None
+    i18n_obj = json.loads(m_i18n.group(1))
+    assert sorted(i18n_obj.keys()) == ["ar", "de", "en", "fr", "ko", "pt", "ru", "uz", "zh"]
+    en_keys = set(i18n_obj["en"].keys())
+    for lg_code, lg_map in i18n_obj.items():
+        assert set(lg_map.keys()) == en_keys, lg_code
+
+    # ApexNativeWindow auth header sanitizer: CRLF/NUL stripped, hop-by-hop headers rejected
+    win_cls = apex_gtk_app.ApexNativeWindow
+    assert win_cls._sanitize_auth_header("Bearer tok_abc\r\nX-Extra: 1") == ("Authorization", "Bearer tok_abcX-Extra: 1")
+    assert win_cls._sanitize_auth_header("X-Tenant-Id: org_42\x00") == ("X-Tenant-Id", "org_42")
+    assert win_cls._sanitize_auth_header("sid=xyz123") == ("Cookie", "sid=xyz123")
+    assert win_cls._sanitize_auth_header("Host: internal.local") is None
+    assert win_cls._sanitize_auth_header("Transfer-Encoding: chunked") is None
+    assert win_cls._sanitize_auth_header("Bad Header: val") is None
+
+    # Explicit read-only /opt/spectre registry passed by ApexNativeWindow overlays cleanly to XDG_DATA_HOME
+    db = DatabaseManager(":memory:")
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        ro_root = td_p / "opt_spectre"
+        ro_cfg = ro_root / "config"
+        ro_cfg.mkdir(parents=True)
+        ro_reg = ro_cfg / "tools_registry.yaml"
+        ro_reg.write_text(
+            "tools:\n  - id: spectre_http_prober\n    name: Native HTTP Prober\n    stage: recon\n    binary: spectre-intel-indexer\n    enabled: true\n",
+            encoding="utf-8",
+        )
+        os.chmod(ro_reg, 0o444)
+        os.chmod(ro_cfg, 0o555)
+        os.chmod(ro_root, 0o555)
+        xdg_dir = td_p / "xdg_data"
+        xdg_dir.mkdir()
+        orig_xdg = os.environ.get("XDG_DATA_HOME")
+        os.environ["XDG_DATA_HOME"] = str(xdg_dir)
+        try:
+            eng = SpectreReconEngine(db, str(ro_reg))
+            eng.toggle_tool("spectre_http_prober", False)
+            st_list = eng.get_tools_status()
+            assert st_list and st_list[0]["enabled"] is False, st_list
+            assert (xdg_dir / "spectre-recon" / "config" / "tools_registry.yaml").is_file()
+        finally:
+            if orig_xdg is None:
+                os.environ.pop("XDG_DATA_HOME", None)
+            else:
+                os.environ["XDG_DATA_HOME"] = orig_xdg
+            os.chmod(ro_root, 0o755)
+            os.chmod(ro_cfg, 0o755)
+            os.chmod(ro_reg, 0o644)
+    db.close()
+
+
+def test_cycle13_cli_exporters_credential_redaction_cookbook_and_i18n():
+    import json
+    import tempfile
+    from agents import cli_orchestrator
+    from agents.triage_chain_agent import SpectreTriageEngine
+    from core.compliance_exporter import (
+        build_cef_syslog_events,
+        build_jira_v3_tickets,
+        export_sarif_210,
+        ingest_external_sarif_report,
+        redact_export_credentials,
+    )
+    from core.database import DatabaseManager
+    from core.i18n_catalog import tr
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+    import spectre_cli
+
+    # 1) Universal credential masking across SARIF, JUnit, CEF, Syslog, Jira, HTML, MD, CSV, JSON & Reproducer
+    raw_secret_url = "https://ci_user:PrivTok_987654321@portal.example.com/api/v1/profile"
+    raw_ev = "GET https://ci_user:PrivTok_987654321@portal.example.com/api | Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"
+    assert "PrivTok_987654321" not in redact_export_credentials(raw_secret_url)
+    assert "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" not in redact_export_credentials(raw_ev)
+    assert "<ROLE_B_TOKEN>" in redact_export_credentials("Authorization: Bearer <ROLE_B_TOKEN>")
+
+    repro_u = build_safe_reproducer({"asset": raw_secret_url, "cwe": "CWE-639", "title": "BOLA on profile"})
+    assert "PrivTok_987654321" not in repro_u and "portal.example.com/api/v1/profile" in repro_u
+
+    # 2) Root-level source file app.py:42 & Dockerfile:12 generate sed -n, NOT nc -vz
+    assert "sed -n '39,45p' -- app.py" == build_safe_reproducer({"asset": "app.py:42", "cwe": "CWE-89", "title": "Parameterized Query Check"})
+    assert "sed -n '9,15p' -- Dockerfile" == build_safe_reproducer({"asset": "Dockerfile:12", "cwe": "CWE-250", "title": "Container Root"})
+    assert "nc -vz" not in build_safe_reproducer({"asset": "srv.example.com:99999", "cwe": "CWE-200", "title": "Invalid Port"})
+    assert build_fix_patch_snippet({"cwe": "CWE-525", "title": "Cache-Key Discrepancy"})
+
+    # 3) Non-finite CVSS NaN/Inf safety + O_NOFOLLOW symlink rejection + full export redaction
+    nan_bundle = {
+        "project": {"id": 1, "name": "Demo", "primary_target": raw_secret_url},
+        "findings": [{
+            "id": 7, "severity": "High", "cvss_score": float("nan"), "cwe": "CWE-639",
+            "title": "AuthZ Check", "asset": raw_secret_url, "evidence": raw_ev,
+            "remediation": "Check owner_id", "triage_status": "Verified",
+        }],
+    }
+    cef_ev = build_cef_syslog_events(nan_bundle)
+    jira_tk = build_jira_v3_tickets(nan_bundle)
+    assert len(cef_ev) == 1 and "PrivTok_987654321" not in cef_ev[0]["cef"] and "PrivTok_987654321" not in cef_ev[0]["rfc5424_syslog"]
+    assert len(jira_tk) == 1 and "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" not in json.dumps(jira_tk)
+
+    db = DatabaseManager(":memory:")
+    pid = db.create_project("ExpProj", "portal.example.com", "portal.example.com", "", "")
+    db.upsert_http_service(pid, raw_secret_url, status_code=200, title="Portal")
+    db.upsert_finding(
+        pid, "SPECTRE-Schema", "Verified BOLA Check", "Broken Object Level Authorization",
+        "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:L/A:N", "CWE-639",
+        "A01:2021 - Broken Access Control", raw_secret_url, raw_ev, "Missing owner filter", "Filter by owner_id",
+        confidence="QoD: 95%",
+    )
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        rep_dir = td_p / "reports"
+        triage = SpectreTriageEngine(db, rep_dir, lang="uz")
+        reps = triage.generate_reports(pid, lang="uz")
+        arts = cli_orchestrator.export_project_artifacts(db, pid, reports_dir=rep_dir)
+        for out_f in [reps["markdown_path"], reps["html_path"], *arts.values()]:
+            txt_out = Path(out_f).read_text(encoding="utf-8")
+            assert "PrivTok_987654321" not in txt_out, out_f
+            assert "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" not in txt_out, out_f
+
+        sym_sarif = td_p / "sym.sarif.json"
+        real_t = td_p / "real.txt"
+        real_t.write_text("x", encoding="utf-8")
+        sym_sarif.symlink_to(real_t)
+        blocked_s = False
+        try:
+            export_sarif_210(nan_bundle, sym_sarif)
+        except RuntimeError:
+            blocked_s = True
+        assert blocked_s
+        assert ingest_external_sarif_report(sym_sarif, db, pid)["ok"] is False
+    db.close()
+
+    # 4) i18n single-pass placeholder safety & CLI fail-closed guards
+    assert tr("msg_sending_req", "en", m="{url}", url="https://portal.example.com") == "Sending request: {url} https://portal.example.com ..."
+    assert spectre_cli.main(["--min-qod", "105", "--list-languages"]) == 0 or spectre_cli.main(["--min-qod", "105", "-t", "example.com"]) == 1
+    assert spectre_cli.main(["--min-qod", "-5", "-t", "example.com"]) == 1
+    assert spectre_cli.main(["--sync-csaf", "https://169.254.169.254/latest/csaf.json"]) == 1
+    assert spectre_cli._sanitize_cli_auth_header("Host: internal.local") is None
+    assert spectre_cli._sanitize_cli_auth_header("Bearer tok1\r\nX-Extra: 1") == ("Authorization", "Bearer tok1X-Extra: 1")
+
+
+def test_cycle14_multibranch_lts_semver_nvtv3_plugins_and_packaging_ci():
+    import http.server
+    import socketserver
+    import threading
+    from agents.recon_agent import _ScopedHttpCache
+    from core.advisory_kb import match_version_advisories
+    from core.database import DatabaseManager
+    from core.native_bridge import fast_rust_consolidate_cpe
+    from core.nvt_declarative_engine import load_nvt_v3_enterprise_pack, run_hostkb_nvt_v3_dag_audit
+    from core.sca_engine import match_dependencies_advisories
+
+    root_dir = Path(__file__).resolve().parent.parent
+
+    # 1) Multi-branch LTS precision in advisory_catalog.json + intel DB + Rust .rodata (patched LTS = 0 FP)
+    assert any("CVE-2023-7028" in h["cve"] for h in match_version_advisories("GitLab 16.5.0"))
+    assert not any("CVE-2023-7028" in h["cve"] for h in match_version_advisories("GitLab 16.5.6"))
+    assert not any("CVE-2023-7028" in h["cve"] for h in match_version_advisories("GitLab 16.6.4"))
+    assert any("CVE-2024-22278" in h["cve"] for h in match_version_advisories("Harbor 2.9.2"))
+    assert not any("CVE-2024-22278" in h["cve"] for h in match_version_advisories("Harbor 2.8.6"))
+    assert not any("CVE-2024-22278" in h["cve"] for h in match_version_advisories("Harbor 2.9.4"))
+    assert any("CVE-2024-31989" in h["cve"] for h in match_version_advisories("ArgoCD 2.9.3"))
+    assert not any("CVE-2024-31989" in h["cve"] for h in match_version_advisories("ArgoCD 2.9.15"))
+    assert any("CVE-2023-46118" in h["cve"] for h in match_version_advisories("RabbitMQ 3.11.20"))
+    assert not any("CVE-2023-46118" in h["cve"] for h in match_version_advisories("RabbitMQ 3.11.24"))
+    assert any("CVE-2024-21626" in h["cve"] for h in match_version_advisories("containerd 1.6.20"))
+    assert not any("CVE-2024-21626" in h["cve"] for h in match_version_advisories("containerd 1.6.28"))
+    assert any("CVE-2023-7028" in str(r) for r in fast_rust_consolidate_cpe("Server: GitLab/16.5.0"))
+    assert not any("CVE-2023-7028" in str(r) for r in fast_rust_consolidate_cpe("Server: GitLab/16.5.6"))
+    assert not any("CVE-2024-9264" in str(r) for r in fast_rust_consolidate_cpe("Server: Grafana/9.5.20"))
+
+    # 2) Multi-branch LTS precision in sca_catalog.json + Go CompiledScaTable
+    assert any("CVE-2023-32695" in h["cves"] for h in match_dependencies_advisories([("npm", "socket.io-parser", "3.4.2")], allow_online_osv=False))
+    assert not any("CVE-2023-32695" in h["cves"] for h in match_dependencies_advisories([("npm", "socket.io-parser", "3.4.3")], allow_online_osv=False))
+    assert any("CVE-2024-24598" in h["cves"] for h in match_dependencies_advisories([("Packagist", "symfony/http-kernel", "5.4.30")], allow_online_osv=False))
+    assert not any("CVE-2024-24598" in h["cves"] for h in match_dependencies_advisories([("Packagist", "symfony/http-kernel", "5.4.36")], allow_online_osv=False))
+
+    # 3) Go NVT v3 negative_regex LTS branch exclusion (v2.8.1 vulnerable -> 1, v2.9.5 patched LTS -> 0 FP)
+    cur_ver = {"v": "v2.9.5"}
+
+    class _HarborLtsHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            return
+
+        def do_GET(self):
+            if self.path == "/api/v2.0/systeminfo":
+                b = f'{{"harbor_version":"{cur_ver["v"]}","auth_mode":"db_auth"}}'.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    class _ReusableSrv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv = _ReusableSrv(("127.0.0.1", 0), _HarborLtsHandler)
+    pt = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    db = DatabaseManager(":memory:")
+    try:
+        pid_lts = db.create_project("HarborLTS", "127.0.0.1", "127.0.0.1")
+        rep_patched = run_hostkb_nvt_v3_dag_audit(db, pid_lts, f"http://127.0.0.1:{pt}", in_scope_hosts=["127.0.0.1"])
+        assert rep_patched["findings_written"] == 0, rep_patched
+        cur_ver["v"] = "v2.8.1"
+        pid_vuln = db.create_project("HarborVuln", "127.0.0.1", "127.0.0.1")
+        rep_vuln = run_hostkb_nvt_v3_dag_audit(db, pid_vuln, f"http://127.0.0.1:{pt}", in_scope_hosts=["127.0.0.1"])
+        assert rep_vuln["findings_written"] == 1, rep_vuln
+    finally:
+        db.close()
+        srv.shutdown()
+        srv.server_close()
+
+    # 4) Packaging, CI, requirements.txt & _ScopedHttpCache invariants
+    req_txt = (root_dir / "requirements.txt").read_text(encoding="utf-8").lower()
+    assert "urllib3" in req_txt and "requests" not in req_txt and "dnspython" not in req_txt and "beautifulsoup4" not in req_txt
+    ci_txt = (root_dir / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "persist-credentials: false" in ci_txt and "content_filter_shield_skill.py" in ci_txt
+    assert ".*.tmp.*" in (root_dir / "build_deb.sh").read_text(encoding="utf-8")
+    assert len(load_nvt_v3_enterprise_pack()) >= 60
+
+    sc_cache = _ScopedHttpCache()
+    sc_cache[("ctx1", "https://a.example.com", True)] = "ok"
+    assert ("https://a.example.com", True) in sc_cache
+    assert ("https://a.example.com", False) not in sc_cache
+    assert ("ctx2", "https://a.example.com", True) not in sc_cache
+
+
+def test_cycle15_four_language_cross_layer_variant_parity_and_deb_certification():
+    import ipaddress
+    import json
+    import subprocess
+    from agents.active_web_auditor import _write_nofollow_0600_text
+    from core.native_bridge import (
+        _pure_python_structural_hash,
+        fast_cpp_boreas_alive_probe,
+        fast_epoll_tcp_probe,
+        fast_go_daemon_ping,
+        fast_structural_hash,
+        get_fleet_agent_bin,
+        get_go_daemon_client,
+        get_go_indexer_bin,
+    )
+
+    root_dir = Path(__file__).resolve().parent.parent
+
+    # 1) 4-Layer IPv6-embedded-IPv4 & Cloud IMDS SSRF parity (Oracle 192.0.0.192, AWS fd00:ec2::23, Teredo Server IMDS)
+    variant_imds_targets = [
+        "192.0.0.192",
+        "2002:c000:00c0::1",
+        "64:ff9b::192.0.0.192",
+        "::ffff:192.0.0.192",
+        "fd00:ec2::23",
+        "2001:0000:a9fe:a9fe:0000:0000:f7f7:f7f7",
+    ]
+    for tgt_ip in variant_imds_targets:
+        assert ScopeGuard.is_cloud_metadata_or_nonroutable_ip(ipaddress.ip_address(tgt_ip)), tgt_ip
+        assert fast_epoll_tcp_probe(tgt_ip, [80], timeout_ms=40) == {}, tgt_ip
+        assert is_unsafe_redirect_target(f"http://[{tgt_ip}]/v1/" if ":" in tgt_ip else f"http://{tgt_ip}/v1/"), tgt_ip
+    assert fast_cpp_boreas_alive_probe(variant_imds_targets, [80], timeout_ms=45) == []
+
+    # 2) Bit-for-bit C++17 == Python structural skeleton hash parity (JSON, HTML comments, and '<'-containing plaintext)
+    samples = [
+        b'{"status": "ok", "items": [1, 2], "meta": {"version": "24.1.0"}}',
+        b"<!-- render-id=991 --><html><body><main><h2>Portal</h2></main></body></html>",
+        b"ref: refs/heads/main\n",
+        b"Error: limit < 10\ncode: invalid_range\n",
+        b"<!-- header -->\nAPP_ENV=production\nCACHE_DRIVER=redis\n",
+    ]
+    for smp in samples:
+        assert fast_structural_hash(smp) == _pure_python_structural_hash(smp), smp
+    assert fast_structural_hash(samples[3]) != fast_structural_hash(samples[4])
+    assert fast_structural_hash(samples[3]) != 14695981039346656037
+
+    # 3) Zero-drift 191/191 Rust CPE .rodata == advisory_catalog.json & 90/90 Go CompiledScaTable == sca_catalog.json
+    adv_cat = json.loads((root_dir / "config" / "advisory_catalog.json").read_text(encoding="utf-8"))["curated_cve_advisories"]
+    by_cpe_json: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for r in adv_cat:
+        by_cpe_json.setdefault((r["product"], r["cve"]), []).append((r["min"], r["max"]))
+    rs_txt = (root_dir / "core" / "native" / "rust_cpe_advisory_engine.rs").read_text(encoding="utf-8")
+    cpe_keys = re.findall(r'CpeProductSpec\s*\{\s*key:\s*"([^"]+)"', rs_txt)
+    assert cpe_keys == sorted(cpe_keys) and len(cpe_keys) >= 210
+    by_cpe_rs: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for m in re.finditer(r'product:\s*"([^"]+)",\s*min_v:\s*"([^"]+)",\s*max_v:\s*"([^"]+)",\s*cve:\s*"([^"]+)"', rs_txt):
+        by_cpe_rs.setdefault((m.group(1), m.group(4)), []).append((m.group(2), m.group(3)))
+    assert by_cpe_json == by_cpe_rs
+
+    sca_cat = json.loads((root_dir / "config" / "sca_catalog.json").read_text(encoding="utf-8"))["offline_sca_rules"]
+    by_sca_json: dict[tuple[str, str, str], list[tuple[str, str]]] = {}
+    for r in sca_cat:
+        by_sca_json.setdefault((r["eco"], r["pkg"], r["cve"]), []).append((r["min"], r["max"]))
+    go_oui = (root_dir / "core" / "native" / "go_oui_registry.go").read_text(encoding="utf-8")
+    by_sca_go: dict[tuple[str, str, str], list[tuple[str, str]]] = {}
+    for m in re.finditer(r'\{"([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*"([^"]+)"', go_oui[go_oui.index("CompiledScaTable") :]):
+        by_sca_go.setdefault((m.group(1), m.group(2), m.group(5)), []).append((m.group(3), m.group(4)))
+    assert by_sca_json == by_sca_go
+
+    # 4) Go UDS daemon (st_mtime_ns, st_size, st_ino) binary signature & O_NOFOLLOW 0600 cache writer
+    ping_res = fast_go_daemon_ping()
+    assert isinstance(ping_res, dict) and int(ping_res.get("abi") or 0) == 1000
+    d_cli = get_go_daemon_client()
+    assert isinstance(d_cli._bin_sig, tuple) and len(d_cli._bin_sig) == 3 and all(x > 0 for x in d_cli._bin_sig)
+
+    with tempfile.TemporaryDirectory() as td:
+        td_p = Path(td)
+        ok_f = td_p / "bundle_meta.json"
+        assert _write_nofollow_0600_text(ok_f, '{"ok":true}') is True
+        assert (ok_f.stat().st_mode & 0o777) == 0o600
+        real_f = td_p / "real.txt"
+        real_f.write_text("keep", encoding="utf-8")
+        sym_f = td_p / "sym_meta.json"
+        sym_f.symlink_to(real_f)
+        assert _write_nofollow_0600_text(sym_f, "blocked") is False
+        assert real_f.read_text(encoding="utf-8") == "keep"
+
+    # 5) All 5 compiled native artifacts & clean dist/spectre_24.2.0_amd64.deb hygiene
+    gobin = get_go_indexer_bin()
+    lnx_ag = get_fleet_agent_bin()
+    win_ag = root_dir / "core" / "native" / "spectre-agent-windows-amd64.exe"
+    assert gobin is not None and gobin.is_file()
+    assert lnx_ag is not None and lnx_ag.is_file() and lnx_ag.read_bytes()[:4] == b"\x7fELF"
+    assert win_ag.is_file() and win_ag.read_bytes()[:2] == b"MZ"
+    deb_pf = root_dir / "dist" / "spectre_24.2.0_amd64.deb"
+    if deb_pf.is_file():
+        dpkg_c = subprocess.run(["dpkg-deb", "-c", str(deb_pf)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        assert dpkg_c.returncode == 0
+        assert ".tmp." not in dpkg_c.stdout and ".pyc" not in dpkg_c.stdout and ".db-wal" not in dpkg_c.stdout
+
+
+def test_pass1_zero_trust_full_repo_remediations() -> None:
+    import ctypes
+    import ipaddress
+    import json
+    from core.compliance_exporter import ingest_external_sarif_report
+    from core.native_bridge import (
+        fast_rust_audit_k8s_posture,
+        fast_rust_lookup_cve,
+        fast_rust_parse_lockfiles,
+        fast_rust_verify_authz_ownership,
+        fast_rust_verify_reflection_context,
+        get_native_lib,
+    )
+    from core.threat_intel_pack import query_offline_cpe_advisories
+    import spectre_cli
+
+    # 1. RFC 6052 (/64, /56, /48, /40, /32) & RFC 8215 NAT64 + Malformed 64:ff9b::/32 Fail-Closed
+    blocked_nat64 = (
+        "64:ff9b::a9:fea9:fe00:0",
+        "64:ff9b:0:a9:fe:a9fe::",
+        "64:ff9b:0:a9fe:a9:fe00::",
+        "64:ff9b:a9:fea9:fe::",
+        "64:ff9b:a9fe:a9fe::",
+        "64:ff9b:1::a9fe:a9fe",
+        "64:ff9b:dead:beef::1",
+        "64:ff9b::5db8:00d8:2200:0",
+        "fe80::5efe:5db8:d822",
+        "::2",
+    )
+    for bad_ip in blocked_nat64:
+        assert ScopeGuard.is_cloud_metadata_or_nonroutable_ip(ipaddress.ip_address(bad_ip)) is True, bad_ip
+    for ok_ip in ("64:ff9b::5d:b8d8:2200:0", "64:ff9b:5db8:d822::", "64:ff9b:1::5d:b8d8:2200:0"):
+        assert ScopeGuard.is_cloud_metadata_or_nonroutable_ip(ipaddress.ip_address(ok_ip)) is False, ok_ip
+
+    clib = get_native_lib()
+    assert clib is not None
+    out_b = ctypes.create_string_buffer(8)
+    assert int(clib.spectre_cpp_lookup_nvt_json(b"", 0, out_b, 0)) == 0
+    assert int(clib.spectre_cpp_lookup_nvt_json(b"x" * 200, 200, out_b, 2)) == 0
+
+    # 2. Rust Jenkins CVE-2024-23897 Multi-Branch LTS Split & DAST/AuthZ/TOML/K8s Parsers
+    jk_cve = fast_rust_lookup_cve("CVE-2024-23897")
+    assert jk_cve is not None and "2.442" in str(jk_cve)
+    assert any(h.get("cve") == "CVE-2024-23897" for h in query_offline_cpe_advisories("jenkins", "jenkins", "2.426.2"))
+    assert any(h.get("cve") == "CVE-2024-23897" for h in query_offline_cpe_advisories("jenkins", "jenkins", "2.440.0"))
+    assert not any(h.get("cve") == "CVE-2024-23897" for h in query_offline_cpe_advisories("jenkins", "jenkins", "2.426.3"))
+    assert not any(h.get("cve") == "CVE-2024-23897" for h in query_offline_cpe_advisories("jenkins", "jenkins", "2.440.1"))
+    assert not any(h.get("cve") == "CVE-2024-23897" for h in query_offline_cpe_advisories("jenkins", "jenkins", "2.442.0"))
+
+    refl = fast_rust_verify_reflection_context("<script>var k='x\\sp7x';</script>", "text/html", "sp7x")
+    assert refl.get("in_exec_script") is True and refl.get("verdict") != "NONE"
+
+    authz_hits = fast_rust_verify_authz_ownership([{
+        "method": "GET",
+        "url": "https://api.example.test/v1/orders/42",
+        "user_a_status": 200,
+        "user_b_status": 200,
+        "anon_status": 401,
+        "user_a_body": '{"id":"ord\\"alpha","owner_id":"acct_42","balance":950}',
+        "user_b_body": '{"id":"ord\\"alpha","owner_id":"acct_42","balance":950}',
+        "anon_body": '{"error":"unauthorized"}',
+    }])
+    assert isinstance(authz_hits, list) and len(authz_hits) >= 1
+
+    cargo_pkgs = fast_rust_parse_lockfiles(
+        "Cargo.lock",
+        '[[package]]\nname = "demo-crate"\nversion = "1.2.3"\nsource = "registry+https://index.example/\\"mirror\\""\n',
+    )
+    assert any(
+        p.get("name") == "demo-crate" and p.get("version") == "1.2.3"
+        for p in (cargo_pkgs.get("dependencies") or [])
+    )
+    k8s_clean = fast_rust_audit_k8s_posture(
+        '{"apiVersion":"v1","kind":"Pod","metadata":{"name":"app-utf8-\\u00e9"},"spec":{"securityContext":{"runAsNonRoot":true},"containers":[{"name":"web","image":"nginx:1.27.2@sha256:'
+        + ("a" * 64)
+        + '","securityContext":{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}},"resources":{"limits":{"cpu":"200m","memory":"256Mi"}}}]}}'
+    )
+    assert isinstance(k8s_clean, list)
+
+    # 3. DB Port/RBAC Bounds, SARIF Malformed Schema Guard, CLI Auth Header & 3-Digit LTS Regexes
+    with tempfile.TemporaryDirectory() as td:
+        tdb = DatabaseManager(str(Path(td) / "p1.db"))
+        pid = tdb.create_project("p1", "example.test", "example.test", "", "")
+        tdb.upsert_port(pid, "example.test", 443, "tcp")
+        tdb.upsert_port(pid, "example.test", 70000, "tcp")
+        ports = tdb.get_project_bundle(pid)["ports"]
+        assert [int(r["port"]) for r in ports] == [443]
+        assert tdb.create_rbac_principal("bad|user", "SecOpsEngineer", "StrongPass!23456") == ""
+        assert tdb.create_rbac_principal("u" * 130, "SecOpsEngineer", "StrongPass!23456") == ""
+        assert tdb.create_rbac_principal("secops_ok", "SecOpsEngineer", "StrongPass!23456").startswith("pr_")
+
+        bad_sarif = Path(td) / "bad.sarif"
+        bad_sarif.write_text('["not-an-object"]', encoding="utf-8")
+        assert ingest_external_sarif_report(bad_sarif, tdb, pid)["ok"] is False
+        weird_sarif = Path(td) / "weird.sarif"
+        weird_sarif.write_text(
+            json.dumps({"runs": [{"tool": "bad", "results": [{"ruleId": "R1", "properties": "bad", "message": "msg"}]}]}),
+            encoding="utf-8",
+        )
+        assert ingest_external_sarif_report(weird_sarif, tdb, pid)["ingested"] >= 0
+
+    assert spectre_cli._sanitize_cli_auth_header("Proxy-Authorization: Basic dGVzdA==") is None
+    assert spectre_cli._sanitize_cli_auth_header("X-Api-Token: abc123") == ("X-Api-Token", "abc123")
+
+    import yaml
+    root_d = Path(__file__).resolve().parent.parent
+    argocd_y = yaml.safe_load((root_d / "plugins" / "argocd_version_semver_posture.yaml").read_text(encoding="utf-8"))
+    argocd_neg = argocd_y["steps"][1]["negative_regex"][0]
+    assert re.search(argocd_neg, '"Version": "v2.10.100"') is not None
+    assert re.search(argocd_neg, '"Version": "v2.10.11"') is None
+
+
+def test_pass2_zero_trust_4lang_boundary_and_catalog_remediations() -> None:
+    import ipaddress
+    import json
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    from agents.protocol_and_client import audit_oauth_oidc_parameters
+    from agents.schema_and_iam import audit_openapi_spectral_rules
+    from agents.triage_chain_agent import SpectreTriageEngine
+    from core.cms_enterprise_nvts import build_engine_posture_transport_ctx
+    from core.database import DatabaseManager
+    from core.iac_auditor import audit_nginx_conf_text
+    from core.native_bridge import (
+        fast_rust_audit_netos_config,
+        fast_rust_plan_nvt_v3_dag,
+        fast_rust_resolve_asset_identity,
+        fast_rust_scan_secrets_verified,
+        fast_rust_verify_access_diff,
+        get_go_indexer_bin,
+    )
+    from core.scope_guard import ScopeGuard
+    from core.threat_intel_pack import (
+        fingerprint_technologies_offline,
+        query_offline_cpe_advisories,
+    )
+
+    for vend, prod, cve_id, vuln_vers, safe_vers in (
+        ("jenkins", "jenkins", "CVE-2024-23897", ("2.426.2", "2.440.0", "2.441.0"), ("2.426.3", "2.440.1", "2.442.0")),
+        ("paloaltonetworks", "pan-os", "CVE-2024-3400", ("10.2.8", "11.0.3", "11.1.2"), ("10.2.9", "11.0.4", "11.1.3")),
+        ("vmware", "spring_framework", "CVE-2024-38816", ("5.3.39", "6.0.23", "6.1.12"), ("5.3.40", "6.0.24", "6.1.13")),
+    ):
+        for vv in vuln_vers:
+            assert any(h.get("cve") == cve_id for h in query_offline_cpe_advisories(vend, prod, vv)), (cve_id, vv)
+        for sv in safe_vers:
+            assert not any(h.get("cve") == cve_id for h in query_offline_cpe_advisories(vend, prod, sv)), (cve_id, sv)
+
+    th_p = fingerprint_technologies_offline({"X-Presto-Query-Id": "20261214_001"}, {}, '<div class="meilisearch-mini-dashboard"></div>')
+    th_names = {t.get("name") for t in th_p}
+    assert "PrestoDB Coordinator" in th_names and "Meilisearch Engine" in th_names, th_names
+    nvt3_doc = json.loads((ROOT / "config" / "nvt_v3_enterprise_pack.json").read_text(encoding="utf-8"))
+    mb_r = next(r for r in nvt3_doc["rules"] if r["id"] == "NVT3-VERIFY-METABASE")
+    assert mb_r["steps"][0].get("negative_regex"), mb_r
+
+    for b_ip in ("fd00:ec2::1", "fd00:ec2::5efe:5db8:d822", "::2"):
+        assert ScopeGuard.is_cloud_metadata_or_nonroutable_ip(ipaddress.ip_address(b_ip)) is True, b_ip
+    sg_dual = ScopeGuard("10.50.0.0/16", "fc00::/7")
+    assert sg_dual.is_in_scope("10.50.0.5")[0] is True
+    assert sg_dual.is_in_scope("::ffff:10.50.0.5")[0] is True
+    assert sg_dual.is_in_scope("fe80::5efe:10.50.0.5")[0] is False
+    assert sg_dual.is_in_scope("2002:0a32:0005::1")[0] is False
+    assert sg_dual.is_out_of_scope("fc00::5efe:8.8.8.8", proxy_active=True)[0] is True
+    in_l, out_l = ScopeGuard("https://*.corp.test:8443/api", "https://admin.corp.test/logout,/internal").serialize_native_lists()
+    assert "corp.test" in in_l and "admin.corp.test" in out_l and "/internal" in out_l
+
+    assert not audit_openapi_spectral_rules({"servers": [{"url": "http://[::1]:8080/v1"}]})
+    assert any(x[3] == "CWE-319" for x in audit_openapi_spectral_rules({"servers": [{"url": "http://api.corp.test/v1"}]}))
+
+    with tempfile.TemporaryDirectory() as td:
+        db_p2 = DatabaseManager(str(Path(td) / "p2.db"))
+        pid2 = db_p2.create_project("P2", "corp.test", "*.corp.test")
+        ctx2 = build_engine_posture_transport_ctx(db_p2, None, pid2)
+        assert "corp.test" in (ctx2.get("in_scope_hosts") or [])
+        db_p2.upsert_endpoint(
+            pid2,
+            "https://id.corp.test/oauth/authorize?client_id=app1&response_type=code&state=s1&code_challenge=c1&redirect_uri=http%3A%2F%2F%5B%3A%3A1%5D%3A3000%2Fcb",
+            "GET",
+        )
+        assert audit_oauth_oidc_parameters(db_p2, pid2, "https://id.corp.test", lambda _m: None) == 0
+        tok_raw = "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9.SecretSigValue123456789"
+        db_p2.upsert_bug_chain(
+            pid2,
+            f"Chain leak Authorization: {tok_raw}",
+            "Critical",
+            9.4,
+            [f"Node Authorization: {tok_raw}", "Target"],
+            f"Scenario Authorization: {tok_raw}",
+            f"Impact Authorization: {tok_raw}",
+            f"Remediation Authorization: {tok_raw}",
+        )
+        rep2 = SpectreTriageEngine(db_p2, str(Path(td) / "rep")).generate_reports(pid2)
+        md_t = Path(rep2["markdown_path"]).read_text(encoding="utf-8")
+        ht_t = Path(rep2["html_path"]).read_text(encoding="utf-8")
+        assert "SecretSigValue123456789" not in md_t and "SecretSigValue123456789" not in ht_t
+        db_p2.close()
+
+    assert fast_rust_verify_access_diff(
+        '{"id":"","owner_id":"acct_10","amount":500}',
+        '{"id":"","owner_id":"acct_20","amount":100}',
+        '{"error":"unauthorized"}',
+    ) == 0
+    assert not (fast_rust_scan_secrets_verified('DB="postgres://svc_u:Str0ng_Pass98765@[::1]:5432/dev"\n', "a.env").get("findings") or [])
+    assert len(fast_rust_scan_secrets_verified('DB="postgres://svc_u:Str0ng_Pass98765@db.corp.internal:5432/core"\n', "a.env").get("findings") or []) == 1
+
+    ios_m = fast_rust_audit_netos_config({
+        "host": "rtr.corp.test",
+        "asset_uri": "iosxe://rtr.corp.test:22",
+        "version_banner": "Cisco IOS XE Software, Version 17.12.4",
+        "config_text": "crypto ikev2 proposal P1\n encryption aes-cbc-256 3des\n integrity sha256 md5\n group 14 2\n",
+    })
+    assert any("CWE-327" in str(x.get("cwe")) for x in (ios_m.get("cis_findings") or []))
+    pan_anon = fast_rust_audit_netos_config({
+        "host": "fw.corp.test",
+        "asset_uri": "panos://fw.corp.test:443",
+        "version_banner": "PAN-OS 11.1.3",
+        "config_text": '<config><interface-management-profile><entry><http>yes</http><permitted-ip><entry name="10.10.0.0/24"/></permitted-ip></entry></interface-management-profile></config>',
+    })
+    assert all("10.10.0.0/24" not in str(x.get("evidence")) for x in (pan_anon.get("cis_findings") or []))
+
+    assert any(x[3] == "CWE-548" for x in audit_nginx_conf_text('server {\n  add_header X-Tag "v1#hash";\n  autoindex on;\n}\n'))
+    assert not audit_nginx_conf_text("server {\n  # autoindex on;\n  autoindex off;\n}\n")
+
+    cmdb_wc = fast_rust_resolve_asset_identity(
+        [{
+            "ip": "10.20.0.99",
+            "fqdn": "b.corp.test",
+            "cert_cn": "*.corp.test",
+            "tls_spki_sha256": "a" * 64,
+        }],
+        [{
+            "asset_uid": "ast_000000000000000100000001",
+            "primary_ip": "10.20.0.10",
+            "fqdn": "a.corp.test",
+            "cert_cn": "*.corp.test",
+            "tls_spki_sha256": "a" * 64,
+        }],
+    )
+    res_assets = cmdb_wc.get("resolved_assets") or []
+    assert len(res_assets) == 1 and res_assets[0].get("matched_existing") is False
+    assert res_assets[0].get("asset_uid") != "ast_000000000000000100000001"
+
+    dag_p = fast_rust_plan_nvt_v3_dag(
+        {"ports/tcp": ["80/tcp"]},
+        [{"id": "R-80", "phase": "verify", "require_ports": ["80"]}],
+    )
+    assert "R-80" in (dag_p.get("eligible_verify_ids") or [])
+    assert "R-80" in [vid for w in (dag_p.get("waves") or []) for vid in w]
+
+    gobin = get_go_indexer_bin()
+    assert gobin is not None
+    gs = subprocess.run([str(gobin), "-selftest-sockets"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=35)
+    g_obj = json.loads(gs.stdout.strip())
+    assert gs.returncode == 0 and g_obj.get("all_passed") is True and int(g_obj.get("checks_passed") or 0) >= 55
+
+
+def test_pass3_zero_trust_full_repo_remediations() -> None:
+    from core.advisory_kb import match_version_advisories
+    from core.native_bridge import (
+        _pure_python_structural_hash,
+        fast_cpp_boreas_alive_probe,
+        fast_go_discover_subnet_alive,
+        fast_rust_audit_open_ports,
+        fast_rust_consolidate_cpe,
+        fast_rust_correlate_and_build_chains,
+        fast_structural_hash,
+    )
+    from core.nvt_declarative_engine import _is_calibrated_hit
+    from core.scope_guard import ScopeGuard
+    from core.threat_intel_pack import get_public_suffix_rules
+    import spectre_cli
+
+    # 1. Quote-aware tag-close parity across C++17 and Python structural hash
+    s_q1 = b'<html><body><div data-note="x > <span>y</span>"><article>ok</article></div></body></html>'
+    s_q2 = b'<html><body><div data-note="z > <nav>w</nav>"><article>ok</article></div></body></html>'
+    s_q3 = b'<html><body><div data-note="z > <nav>w</nav>"><table><tr><td>ok</td></tr></table></div></body></html>'
+    assert fast_structural_hash(s_q1) == _pure_python_structural_hash(s_q1)
+    assert fast_structural_hash(s_q2) == _pure_python_structural_hash(s_q2)
+    assert fast_structural_hash(s_q1) == fast_structural_hash(s_q2)
+    assert fast_structural_hash(s_q1) != fast_structural_hash(s_q3)
+
+    # 2. Full AWS IMDSv6 fd00:ec2::/32 prefix blocked in C++17 and Go Boreas engines
+    cpp_imds6 = fast_cpp_boreas_alive_probe(["fd00:ec2::1", "fd00:ec2:1234::99"], [80], timeout_ms=250)
+    assert cpp_imds6 == []
+    go_imds6 = fast_go_discover_subnet_alive(["fd00:ec2::1", "fd00:ec2:abcd::9"], tcp_ports=[80], timeout_ms=250)
+    assert int(go_imds6.get("alive_count") or 0) == 0 and int(go_imds6.get("blocked_out_of_scope") or 0) >= 2
+
+    # 3. ArgoCD 2.11.0 (< 2.11.1) branch coverage for CVE-2024-31989 across Python + Rust
+    py_argo_hit = [a["cve"] for a in match_version_advisories("argocd/2.11.0")]
+    py_argo_fix = [a["cve"] for a in match_version_advisories("argocd/2.11.1")]
+    rs_argo_hit = [a["cve"] for row in fast_rust_consolidate_cpe("ArgoCD/2.11.0") for a in (row.get("advisories") or [])]
+    rs_argo_fix = [a["cve"] for row in fast_rust_consolidate_cpe("ArgoCD/2.11.1") for a in (row.get("advisories") or [])]
+    assert "CVE-2024-31989" in py_argo_hit and "CVE-2024-31989" in rs_argo_hit
+    assert "CVE-2024-31989" not in py_argo_fix and "CVE-2024-31989" not in rs_argo_fix
+
+    # 4. Bracketed IPv6 Socket-NVT dedup in fast_rust_audit_open_ports + IPv6 host preservation in chain synthesizer
+    dedup_ports = fast_rust_audit_open_ports(
+        [{"host": "2001:db8::10", "ip": "2001:db8::10", "port": 445, "protocol": "tcp", "service": "microsoft-ds"}],
+        domains=[],
+        existing_findings=[{"agent": "SPECTRE-Socket-NVT", "title": "[CONFIRMED] SMB Signing", "asset": "[2001:db8::10]:445"}],
+    )
+    assert not any(":445" in str(x.get("asset") or "") for x in dedup_ports)
+    ch_v6 = fast_rust_correlate_and_build_chains({
+        "domains": [{"domain": "2001:db8::10", "ip": "2001:db8::10"}],
+        "ports": [],
+        "http_services": [{"url": "https://[2001:db8::10]/", "status_code": 200}],
+        "findings": [
+            {"id": 1, "title": "[CONFIRMED] Arbitrary CORS Origin Reflection (https://[2001:db8::10])", "category": "CORS", "severity": "High", "cvss_score": 7.5, "cwe": "CWE-942", "asset": "https://[2001:db8::10]/api", "evidence": "Access-Control-Allow-Origin: https://peer.example\nAccess-Control-Allow-Credentials: true", "qod_score": 95},
+            {"id": 2, "title": "Session Cookie Missing HttpOnly Flag", "category": "Session", "severity": "Medium", "cvss_score": 5.3, "cwe": "CWE-1004", "asset": "2001:db8::10:443", "evidence": "Set-Cookie: sessionid=abc123; Secure", "qod_score": 90},
+        ],
+    })
+    assert isinstance(ch_v6, dict)
+
+    # 5. Case-preserving negative_regex against HTTP headers + PSL !city.kawasaki.jp + mTLS ::1 SAN
+    class _DummyResp:
+        status_code = 200
+        text = "status: service_ready_1234567890"
+        headers = {"Content-Type": "text/plain", "X-Guard-Mode": "STRICT_ENFORCED"}
+
+    rule_nrx = {"id": "NVT-TEST-HDR", "status": 200, "match_any": ["service_ready"], "negative_regex": [r"X-Guard-Mode:\s+STRICT_ENFORCED"]}
+    assert _is_calibrated_hit(_DummyResp(), rule_nrx, (404, 64, "", 500, "")) is False
+    rule_nrx_lower = {"id": "NVT-TEST-HDR2", "status": 200, "match_any": ["service_ready"], "negative_regex": [r"X-Guard-Mode:\s+strict_enforced"]}
+    assert _is_calibrated_hit(_DummyResp(), rule_nrx_lower, (404, 64, "", 500, "")) is True
+    _, _, psl_exc = get_public_suffix_rules()
+    assert "city.kawasaki.jp" in psl_exc
+    assert ScopeGuard.extract_apex_domain("portal.city.kawasaki.jp") == "city.kawasaki.jp"
+    assert ScopeGuard.extract_apex_domain("portal.ward.kawasaki.jp") == "portal.ward.kawasaki.jp"
+
+    with tempfile.TemporaryDirectory() as td_pki:
+        man = spectre_cli._enroll_mtls_fleet_agent("agent-v6-san", td_pki)
+        assert man.get("ok") is True
+        from cryptography import x509 as _x509
+        cert_obj = _x509.load_pem_x509_certificate(Path(man["server_cert"]).read_bytes())
+        san_ext = cert_obj.extensions.get_extension_for_class(_x509.SubjectAlternativeName).value
+        san_ips = {str(ip) for ip in san_ext.get_values_for_type(_x509.IPAddress)}
+        assert "127.0.0.1" in san_ips and "::1" in san_ips
+
+
+def test_pass4_zero_trust_full_repo_remediations():
+    """Pass 4 Zero-Trust full-repo regression checks across Rust, Go, Python & Studio UI."""
+    import base64 as _b64
+    import hashlib as _hashlib
+    import json as _json
+    from core.native_bridge import (
+        fast_rust_audit_open_ports,
+        fast_rust_extract_js_surface,
+        fast_rust_lookup_cve,
+        fast_rust_score_cis_benchmark,
+    )
+    from core.remediation_cookbook import build_safe_reproducer
+    from core.scope_guard import ScopeGuard
+
+    # 1. Rust CIS OT & open-port posture RFC 3986 IPv6 bracketing vs IPv4
+    cis_v6 = fast_rust_score_cis_benchmark({
+        "level": 2,
+        "ports": [{"host": "2001:db8::10", "port": 502, "source": "spectre_epoll"}],
+        "findings": [],
+    })
+    ot_ctrls = [c for c in cis_v6.get("controls", []) if c.get("id") == "CIS-OT-3.1.1"]
+    assert ot_ctrls and "[2001:db8::10]:502" in _json.dumps(ot_ctrls[0])
+    cis_v4 = fast_rust_score_cis_benchmark({
+        "level": 2,
+        "ports": [{"host": "10.0.0.5", "port": 502, "source": "spectre_epoll"}],
+        "findings": [],
+    })
+    ot_v4 = [c for c in cis_v4.get("controls", []) if c.get("id") == "CIS-OT-3.1.1"]
+    assert ot_v4 and "10.0.0.5:502" in _json.dumps(ot_v4[0])
+
+    p_v6 = fast_rust_audit_open_ports(
+        [{"host": "2001:db8::10", "ip": "2001:db8::10", "port": 445, "protocol": "tcp", "service": "smb", "version": "", "banner": "signing:false"}],
+        [],
+        [],
+    )
+    assert any("[2001:db8::10]:445" in str(f.get("asset", "")) for f in p_v6)
+    p_v4 = fast_rust_audit_open_ports(
+        [{"host": "10.0.0.5", "ip": "10.0.0.5", "port": 445, "protocol": "tcp", "service": "smb", "version": "", "banner": "signing:false"}],
+        [],
+        [],
+    )
+    assert any("10.0.0.5:445" in str(f.get("asset", "")) for f in p_v4)
+
+    # 2. Rust JS [::1] loopback ignore + KEV CVE-2026-31431 clean remediation string
+    js_res = fast_rust_extract_js_surface(
+        'fetch("http://[::1]:3000/api/dev"); fetch("/api/v2/accounts"); const api_key = "dev_[::1]_token_12345";',
+        "https://app.example.com/bundle.js",
+    )
+    assert "/api/v2/accounts" in (js_res.get("routes") or [])
+    assert not any("[::1]" in ep for ep in (js_res.get("routes") or []))
+    assert not (js_res.get("secrets") or [])
+
+    kev_rec = fast_rust_lookup_cve("CVE-2026-31431")
+    assert kev_rec and str(kev_rec.get("remediation") or "").startswith("Apply mitigations")
+
+    # 3. Bare IPv6 targets in ScopeGuard & build_safe_reproducer (zero ValueError)
+    h_oci, _ = ScopeGuard.classify_studio_target_and_lsc("oci-registry://2001:db8::10/team/api:1.0")
+    h_pan, _ = ScopeGuard.classify_studio_target_and_lsc("panos://2001:db8::10")
+    h_win, _ = ScopeGuard.classify_studio_target_and_lsc("winrms://2001:db8::10")
+    assert h_oci == "2001:db8::10" and h_pan == "2001:db8::10" and h_win == "2001:db8::10"
+    rep_pan = build_safe_reproducer({"asset": "panos://2001:db8::10", "title": "PAN-OS Posture", "cwe": "CWE-284"})
+    rep_oci = build_safe_reproducer({"asset": "oci-registry://2001:db8::10/team/api:1.0", "title": "OCI", "cwe": "CWE-1104"})
+    assert "https://[2001:db8::10]:443/api/?type=version" in rep_pan
+    assert "https://[2001:db8::10]/v2/team/api/manifests/1.0" in rep_oci
+
+    # 4. Studio UI SHA-256 CSP sync + IPv6 URL regex in Role Diff & Repeater
+    st_b = (ROOT / "ui" / "studio_app.html").read_bytes()
+    si = st_b.index(b"<script>") + 8
+    sj = st_b.index(b"</script>", si)
+    exp_csp = "sha256-" + _b64.b64encode(_hashlib.sha256(st_b[si:sj]).digest()).decode("ascii")
+    st_txt = st_b.decode("utf-8")
+    assert exp_csp in st_txt[:600]
+    assert r"(?:\[[0-9a-fA-F:]+\]|" in st_txt
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -9921,4 +13912,45 @@ if __name__ == "__main__":
     test_v23_declarative_cis_stig_360_dsl_and_outbound_mtls13_zone_relay()
     test_v24_enterprise_9lang_i18n_parity_rtl_and_surfaces()
     test_v24_deep_audit_failclosed_rbac_csp_multiline_sast_and_kev_cpe()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_78_OF_78")
+    test_v24_1_native_kernels_float_utf8_snmpv3_and_psl_regression()
+    test_v24_1_python_scope_rbac_ast_cef_and_checkpoint_regression()
+    test_round1_cpp17_imds_boreas_barrier_nvt_and_ctypes_clamp()
+    test_round2_rust_jsx_lexer_sast_dast_jwt_and_utf8_secrets()
+    test_round3_rust_chains_lsc_cpe_dag_cmdb_and_cis()
+    test_round4_go_daemon_proxy_ssrf_dns_and_crawler()
+    test_round5_go_sockets_ber4_ldap_nvt_v3_and_rfc9112()
+    test_round6_go_web_posture_bola_rsc_cloud_and_osint()
+    test_round7_go_rbac_oidc_fleet_zone_mcp_and_agent()
+    test_round8_go_git_bomb_zstd_stream_oci_csaf_and_vault()
+    test_round9_python_scope_daemon_cookie_rfc6265bis_and_db_wal()
+    test_round10_cookbook_cis_ed25519_feed_yaml_budget_and_cred_scope()
+    test_round11_recon_proxy_scope_vhost_cache_and_secrets()
+    test_round12_vuln_tech_stack_reverify_confinement_and_report_csp()
+    test_round13_gtk_policy_studio_csp_rtl_and_cli_failclosed()
+    test_round14_deb_sqlite_journal_yaml_nvts_and_catalog_dedup()
+    test_round15_cross_layer_4lang_invariants_and_zero_regression()
+    test_wave2_native_cpp17_favicon_boreas_imds_and_rust_ffi_lsc()
+    test_wave2_rust_dag_cis_sast_semver_and_panos_xml()
+    test_wave2_go_ber_daemon_zone_oci_boreas_and_rbac_sla()
+    test_wave2_python_fifo_db_dsn_http_scope_cookie_and_vhost()
+    test_wave2_ui_cli_ci_packaging_and_multibranch_catalog_parity()
+    test_cycle1_cpp17_ipv6_tunnels_eintr_html_comment_and_finite_zscore()
+    test_cycle2_rust_ffi_cvss_dup_surrogate_sourcemap_oidc_and_escaped_kv()
+    test_cycle3_rust_sast_csharp_verbatim_mts_interproc_and_param_sql_v2()
+    test_cycle4_rust_sca_alias_cis_hex_octal_fortios_nested_cmdb_dot_and_k8s_localtime()
+    test_cycle5_go_isatap_imds_dns_exists_daemon_dot_and_html_comment_nvt()
+    test_cycle6_go_snmp_ipv6_imds_ldap_ber_rc256_smb_path_and_k8s_live_hostpath()
+    test_cycle7_go_http_matrix_decoy_iam_wildcard_git_redact_and_zero_nonroutable()
+    test_cycle8_go_oci_git_rbac_zone_and_agent_hardening()
+    test_cycle9_python_db_wal_sidecar_fifo_rbac_hmac_and_cron_bounds()
+    test_cycle10_python_core_isatap_imds_redirect_kexinit_and_ro_intel()
+    test_cycle11_agents_ro_registry_cache_isolation_ipv6_imds_and_git_redact()
+    test_cycle12_gtk_studio_csp_dom_xss_i18n_rtl_and_thread_safety()
+    test_cycle13_cli_exporters_credential_redaction_cookbook_and_i18n()
+    test_cycle14_multibranch_lts_semver_nvtv3_plugins_and_packaging_ci()
+    test_cycle15_four_language_cross_layer_variant_parity_and_deb_certification()
+    test_pass1_zero_trust_full_repo_remediations()
+    test_pass2_zero_trust_4lang_boundary_and_catalog_remediations()
+    test_pass3_zero_trust_full_repo_remediations()
+    test_pass4_zero_trust_full_repo_remediations()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_119_OF_119")

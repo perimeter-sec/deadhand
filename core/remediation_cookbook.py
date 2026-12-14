@@ -10,14 +10,60 @@ _ASSET_SUFFIX_CLEAN_RE = re.compile(
     r"\s*\((?:\+\d+\s+more|@[^)]+|\d{1,3}(?:\.\d{1,3}){3}|[0-9a-fA-F:]{4,}|\d+\s+(?:hosts?|subdomains?|bundles?|services?|advisories))\)\s*$",
     re.IGNORECASE,
 )
+_ANSI_CTRL_CLEAN_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x1f\x7f-\x9f]+")
+_URI_USERINFO_STRIP_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.\-]*://)([^/\s@'\"<>]+)@")
+_LOCAL_SRC_FILE_RE = re.compile(
+    r"(?:\.(?:py|js|jsx|mjs|cjs|ts|tsx|mts|cts|vue|go|java|php|cs|rb|rs|c|cpp|cc|h|hpp|kt|scala|swift|ya?ml|json|toml|xml|tf|hcl|sh|sql|env|ini|conf|gradle|csproj|lock|md)$"
+    r"|^(?:dockerfile|jenkinsfile|makefile|gemfile|pipfile)(?:\.[a-z0-9_\-]+)?$)",
+    re.IGNORECASE,
+)
+
+
+def _clean_shell_text(val: object) -> str:
+    return _ANSI_CTRL_CLEAN_RE.sub(" ", str(val or "")).strip()
+
+
+def _strip_url_userinfo(raw_url: str) -> str:
+    s = (raw_url or "").strip()
+    if "://" in s and "@" in s:
+        return _URI_USERINFO_STRIP_RE.sub(r"\1", s, count=1)
+    return s
+
+
+def _safe_port_or(parsed: Any, default_port: int) -> int:
+    try:
+        p = parsed.port
+        if p and 1 <= int(p) <= 65535:
+            return int(p)
+    except Exception:
+        pass
+    return int(default_port)
+
+
+def _bracket_host(host: str) -> str:
+    h = (host or "").strip()
+    if ":" in h and not h.startswith("["):
+        return f"[{h}]"
+    return h
+
+
+def _safe_urlparse(raw_u: str) -> urllib.parse.ParseResult:
+    s = (raw_u or "").strip()
+    if "://" in s:
+        sch, rest = s.split("://", 1)
+        hp, sep_p, tail = rest.partition("/")
+        uinfo, sep_at, host_p = hp.rpartition("@")
+        if host_p.count(":") >= 2 and not host_p.startswith("["):
+            s = f"{sch}://{uinfo}{sep_at}[{host_p}]{sep_p}{tail}"
+    return urllib.parse.urlparse(s)
 
 
 def build_safe_reproducer(finding: dict[str, Any]) -> str:
     """Builds a read-only, copy-pasteable verification command for a finding."""
-    raw_asset = str(finding.get("asset") or "").strip()
-    title = str(finding.get("title") or "").lower()
-    cat = str(finding.get("category") or "").lower()
-    cwe_u = str(finding.get("cwe") or "").upper()
+    raw_asset = _clean_shell_text(finding.get("asset"))
+    title = _clean_shell_text(finding.get("title")).lower()
+    cat = _clean_shell_text(finding.get("category")).lower()
+    cwe_u = _clean_shell_text(finding.get("cwe")).upper()
 
     m_axfr_ns = re.search(r"\(@([^)\s]+)\)", raw_asset)
     if "axfr" in title or "zone transfer" in title or m_axfr_ns:
@@ -32,6 +78,7 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
     asset = _ASSET_SUFFIX_CLEAN_RE.sub("", raw_asset).strip()
     while _ASSET_SUFFIX_CLEAN_RE.search(asset):
         asset = _ASSET_SUFFIX_CLEAN_RE.sub("", asset).strip()
+    asset = _strip_url_userinfo(asset)
 
     if asset.startswith("oci-registry://"):
         raw_ref = (asset[len("oci-registry://") :].strip() or "registry.example.org/org/app:latest").lstrip("-")
@@ -40,6 +87,8 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
         else:
             sch_r, rest_r = "https", raw_ref
         hp_r, _, repo_tag = rest_r.partition("/")
+        if hp_r.count(":") >= 2 and not hp_r.startswith("["):
+            hp_r = f"[{hp_r}]"
         if "@" in repo_tag:
             repo_p, ref_p = repo_tag.split("@", 1)
         elif ":" in repo_tag:
@@ -62,18 +111,18 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
         return f"spectre-agent -print-inventory -agent-id {shlex.quote(raw_ag)} | head -c 600"
 
     if asset.startswith(("ldap://", "ldaps://")):
-        p = urllib.parse.urlparse(asset)
+        p = _safe_urlparse(asset)
         sch_l = "ldaps" if asset.lower().startswith("ldaps://") else "ldap"
-        raw_h = (p.hostname or "dc.example.org").lstrip("-") or "dc.example.org"
-        port_l = p.port or (636 if sch_l == "ldaps" else 389)
+        raw_h = _bracket_host((p.hostname or "dc.example.org").lstrip("-") or "dc.example.org")
+        port_l = _safe_port_or(p, 636 if sch_l == "ldaps" else 389)
         uri_q = shlex.quote(f"{sch_l}://{raw_h}:{port_l}")
         return f"ldapsearch -x -H {uri_q} -b '' -s base defaultNamingContext configurationNamingContext"
 
     if asset.lower().startswith(("winrm://", "winrms://")):
-        p = urllib.parse.urlparse(asset)
+        p = _safe_urlparse(asset)
         is_tls_w = asset.lower().startswith("winrms://")
-        raw_h = (p.hostname or "windows.example.org").lstrip("-") or "windows.example.org"
-        port_w = p.port or (5986 if is_tls_w else 5985)
+        raw_h = _bracket_host((p.hostname or "windows.example.org").lstrip("-") or "windows.example.org")
+        port_w = _safe_port_or(p, 5986 if is_tls_w else 5985)
         wsman_u = f"{'https' if is_tls_w else 'http'}://{raw_h}:{port_w}/wsman"
         return (
             f"curl -isk --max-time 8 -X POST -H 'Content-Type: application/soap+xml;charset=UTF-8' "
@@ -88,11 +137,15 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
         if rest_n.startswith("/"):
             return f"grep -nE 'version|allowaccess|telnet|http|community|permitted-ip' -- {shlex.quote(rest_n)} | head -n 40"
         if rest_n.lower().startswith(("http://", "https://")):
-            pu_n = urllib.parse.urlparse(rest_n)
-            base_n = f"{pu_n.scheme}://{(pu_n.hostname or 'device.local').lstrip('-')}:{pu_n.port or (443 if pu_n.scheme == 'https' else 80)}"
+            pu_n = _safe_urlparse(rest_n)
+            nh = _bracket_host((pu_n.hostname or "device.local").lstrip("-") or "device.local")
+            np = _safe_port_or(pu_n, 443 if pu_n.scheme == "https" else 80)
+            base_n = f"{pu_n.scheme}://{nh}:{np}"
         else:
-            pu_n = urllib.parse.urlparse("https://" + rest_n)
-            base_n = f"https://{(pu_n.hostname or 'device.local').lstrip('-')}:{pu_n.port or 443}"
+            pu_n = _safe_urlparse("https://" + rest_n)
+            nh = _bracket_host((pu_n.hostname or "device.local").lstrip("-") or "device.local")
+            np = _safe_port_or(pu_n, 443)
+            base_n = f"https://{nh}:{np}"
         if sch_n == "panos":
             return f"curl -isk --max-time 8 -H 'X-PAN-KEY: <READONLY_API_KEY>' -- {shlex.quote(base_n + '/api/?type=version')}"
         if sch_n == "fortios":
@@ -103,10 +156,10 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
         )
 
     if asset.startswith("ssh://"):
-        p = urllib.parse.urlparse(asset)
+        p = _safe_urlparse(asset)
         raw_h = (p.hostname or "target").lstrip("-") or "target"
         qh = shlex.quote(raw_h)
-        qp = str(p.port or 22)
+        qp = str(_safe_port_or(p, 22))
         return (
             f"ssh -o BatchMode=yes -o ConnectTimeout=5 -p {qp} -- {qh} "
             "'uname -sr && (dpkg-query -W openssh-server sudo libc6 2>/dev/null || rpm -q openssh-server sudo glibc)'"
@@ -223,7 +276,8 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
         if "tls" in cat or "certificate" in cat or "certificate" in title or cwe_u in ("CWE-295", "CWE-298", "CWE-326"):
             p = urllib.parse.urlparse(asset)
             safe_h = (p.hostname or "target").lstrip("-") or "target"
-            hp = f"{safe_h}:{p.port}" if p.port else f"{safe_h}:{'443' if p.scheme == 'https' else '80'}"
+            t_port = _safe_port_or(p, 443 if p.scheme == "https" else 80)
+            hp = f"{_bracket_host(safe_h)}:{t_port}"
             evid_l = str(finding.get("evidence") or "").lower()
             tls_flag = ""
             if "deprecated tls" in title or cwe_u == "CWE-326" or "tlsv1.1" in evid_l or "tlsv1.0" in evid_l:
@@ -231,16 +285,39 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             return f"openssl s_client{tls_flag} -connect {shlex.quote(hp)} -servername {shlex.quote(safe_h)} </dev/null"
         return f"curl -i -s -k -m 8 -- {q_url}"
 
-    if ":" in asset and not asset.startswith("/") and (asset.endswith("/udp") or "/" not in asset):
+    if ":" in asset and not asset.endswith("/udp"):
+        fpath_cand, ln_cand = asset.rsplit(":", 1)
+        if ln_cand.isdigit() and int(ln_cand) >= 1 and (
+            "/" in fpath_cand
+            or "\\" in fpath_cand
+            or bool(_LOCAL_SRC_FILE_RE.search(fpath_cand))
+        ):
+            ln = int(ln_cand)
+            lo = max(1, ln - 3)
+            hi = ln + 3
+            return f"sed -n '{lo},{hi}p' -- {shlex.quote(fpath_cand)}"
+
+    is_bare_v6 = False
+    if ":" in asset and not asset.startswith("[") and not asset.endswith("/udp"):
+        try:
+            import ipaddress
+            ipaddress.IPv6Address(asset.lstrip("-"))
+            is_bare_v6 = True
+        except ValueError:
+            is_bare_v6 = False
+    if not is_bare_v6 and ":" in asset and not asset.startswith("/") and (asset.endswith("/udp") or "/" not in asset):
         clean_a = asset[:-4] if asset.endswith("/udp") else asset
         is_udp_a = asset.endswith("/udp")
         host_p, port_p = clean_a.rsplit(":", 1)
         safe_host_re = re.compile(r"^[A-Za-z0-9._:\-\[\]]+$")
-        if port_p.isdigit() and " " not in host_p:
+        if port_p.isdigit() and 1 <= int(port_p) <= 65535 and " " not in host_p:
             raw_hp = host_p.lstrip("-") or "target"
             if not safe_host_re.match(raw_hp):
                 raw_hp = re.sub(r"[^A-Za-z0-9._:\-\[\]]", "", raw_hp).lstrip("-") or "target"
-            qh = shlex.quote(raw_hp)
+            url_hp = _bracket_host(raw_hp)
+            plain_hp = raw_hp.strip("[]") or "target"
+            qh = shlex.quote(plain_hp)
+            q_conn = shlex.quote(f"{url_hp}:{port_p}")
             if is_udp_a and port_p == "161":
                 return f"snmpget -v2c -c public -t 2 -r 1 {qh} 1.3.6.1.2.1.1.1.0"
             if is_udp_a and port_p == "623":
@@ -252,7 +329,7 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             if port_p == "102":
                 return f"printf '\\x03\\x00\\x00\\x16\\x11\\xe0\\x00\\x00\\x00\\x01\\x00\\xc1\\x02\\x01\\x00\\xc2\\x02\\x01\\x02\\xc0\\x01\\x0a' | nc -w 3 -- {qh} 102 | xxd"
             if port_p == "631":
-                return "curl -isk --max-time 6 -H 'Content-Type: application/ipp' -- " + shlex.quote(f"http://{raw_hp}:631/printers/")
+                return "curl -isk --max-time 6 -H 'Content-Type: application/ipp' -- " + shlex.quote(f"http://{url_hp}:631/printers/")
             if port_p in ("1911", "4911"):
                 return f"printf 'fox a 0 -1 fox hello\\n{{\\nfox.version=s:1.0\\nid=i:1\\n}};;\\n' | nc -w 3 -- {qh} {port_p}"
             if port_p == "2404":
@@ -268,50 +345,50 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             if port_p == "6379":
                 return f"printf 'INFO server\\r\\nQUIT\\r\\n' | nc -w 3 -- {qh} 6379"
             if port_p == "6380":
-                return f"printf 'PING\\r\\nQUIT\\r\\n' | openssl s_client -quiet -connect {qh}:6380 -servername {qh}"
+                return f"printf 'PING\\r\\nQUIT\\r\\n' | openssl s_client -quiet -connect {q_conn} -servername {qh}"
             if "deprecated tls" in title or cwe_u == "CWE-326":
                 evid_l = str(finding.get("evidence") or "").lower()
                 tls_flag = "-tls1" if ("tlsv1.0" in evid_l and "tlsv1.1" not in evid_l) else "-tls1_1"
-                return f"openssl s_client {tls_flag} -connect {qh}:{port_p} -servername {qh} </dev/null"
+                return f"openssl s_client {tls_flag} -connect {q_conn} -servername {qh} </dev/null"
             if port_p in ("465", "5671", "8883", "9443", "15671"):
-                return f"openssl s_client -connect {qh}:{port_p} -servername {qh} </dev/null 2>/dev/null | openssl x509 -noout -subject -dates"
+                return f"openssl s_client -connect {q_conn} -servername {qh} </dev/null 2>/dev/null | openssl x509 -noout -subject -dates"
             if port_p == "10255":
-                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{raw_hp}:10255/pods")
+                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{url_hp}:10255/pods")
             if port_p == "9090":
-                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{raw_hp}:9090/api/v1/status/buildinfo")
+                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{url_hp}:9090/api/v1/status/buildinfo")
             if port_p == "9093":
-                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{raw_hp}:9093/api/v2/status")
+                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{url_hp}:9093/api/v2/status")
             if port_p == "26257":
-                conn_cr = shlex.quote(f"host={raw_hp} port=26257 user=root dbname=defaultdb connect_timeout=4 sslmode=prefer")
+                conn_cr = shlex.quote(f"host={plain_hp} port=26257 user=root dbname=defaultdb connect_timeout=4 sslmode=prefer")
                 return f"psql {conn_cr} -c 'SELECT version();'"
             if port_p in ("445", "139"):
                 return f"smbclient -N -L //{qh} -p {port_p}"
             if port_p in ("389", "3268"):
-                return f"ldapsearch -x -H ldap://{qh}:{port_p} -b '' -s base namingContexts"
+                return f"ldapsearch -x -H {shlex.quote(f'ldap://{url_hp}:{port_p}')} -b '' -s base namingContexts"
             if port_p == "5432":
-                conn_str = shlex.quote(f"host={raw_hp} port=5432 user=postgres connect_timeout=4 sslmode=prefer")
+                conn_str = shlex.quote(f"host={plain_hp} port=5432 user=postgres connect_timeout=4 sslmode=prefer")
                 return f"psql {conn_str} -c 'SELECT version();'"
             if port_p == "3306":
                 return f"nc -w 3 -- {qh} 3306 | head -c 128 | strings"
             if port_p == "8123":
-                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{raw_hp}:8123/?query=SELECT%20version()")
+                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{url_hp}:8123/?query=SELECT%20version()")
             if port_p == "9200":
-                return "curl -i -s -k -m 5 -- " + shlex.quote(f"http://{raw_hp}:9200/_cluster/health?pretty")
+                return "curl -i -s -k -m 5 -- " + shlex.quote(f"http://{url_hp}:9200/_cluster/health?pretty")
             if port_p in ("2375", "2376"):
                 sch = "https" if port_p == "2376" else "http"
-                return "curl -i -s -k -m 5 -- " + shlex.quote(f"{sch}://{raw_hp}:{port_p}/version")
+                return "curl -i -s -k -m 5 -- " + shlex.quote(f"{sch}://{url_hp}:{port_p}/version")
             if port_p in ("6443", "10250"):
-                return "curl -i -s -k -m 5 -- " + shlex.quote(f"https://{raw_hp}:{port_p}/version")
+                return "curl -i -s -k -m 5 -- " + shlex.quote(f"https://{url_hp}:{port_p}/version")
             if port_p == "11434":
-                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{raw_hp}:11434/api/tags")
+                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{url_hp}:11434/api/tags")
             if port_p == "6333":
-                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{raw_hp}:6333/collections")
+                return "curl -i -s -m 5 -- " + shlex.quote(f"http://{url_hp}:6333/collections")
             if port_p == "3389":
-                return f"openssl s_client -connect {qh}:3389 </dev/null 2>/dev/null | openssl x509 -noout -subject -dates"
+                return f"openssl s_client -connect {q_conn} </dev/null 2>/dev/null | openssl x509 -noout -subject -dates"
             if port_p in ("5985", "5986"):
                 sch_w = "https" if port_p == "5986" else "http"
                 ntlm_h = "Authorization: Negotiate TlRMTVNTUAABAAAAB4IIogAAAAAAAAAAAAAAAAAAAAAGAbEdAAAADw=="
-                return f"curl -i -s -k -m 5 -X POST -H {shlex.quote(ntlm_h)} -- {shlex.quote(f'{sch_w}://{raw_hp}:{port_p}/wsman')}"
+                return f"curl -i -s -k -m 5 -X POST -H {shlex.quote(ntlm_h)} -- {shlex.quote(f'{sch_w}://{url_hp}:{port_p}/wsman')}"
             if port_p == "88":
                 return f"nc -vz -w 3 -- {qh} 88"
             if port_p == "2049":
@@ -326,7 +403,7 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             ln = int(ln_s)
             lo = max(1, ln - 3)
             hi = ln + 3
-            return f"sed -n '{lo},{hi}p' {shlex.quote(fpath)}"
+            return f"sed -n '{lo},{hi}p' -- {shlex.quote(fpath)}"
 
     if asset:
         if "spf" in title or "dmarc" in title or "mail authentication" in title:
@@ -346,16 +423,25 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
                 )
             )
         )
-        if not is_local_manifest and re.match(r"^[a-zA-Z0-9._\-]+\.[a-zA-Z0-9]{2,}$", asset):
+        clean_host_cand = asset.lstrip("-").strip("[]")
+        is_valid_ip_cand = False
+        try:
+            import ipaddress
+            ipaddress.ip_address(clean_host_cand)
+            is_valid_ip_cand = True
+        except ValueError:
+            is_valid_ip_cand = False
+        if not is_local_manifest and (is_valid_ip_cand or re.match(r"^[a-zA-Z0-9._\-]+\.[a-zA-Z0-9]{2,}$", asset)):
+            url_host_c = _bracket_host(asset.lstrip("-"))
             if str(finding.get("cwe") or "").strip().upper() == "CWE-525":
                 return (
                     "curl -isk --max-time 8 "
                     "-H 'Cache-Control: no-store, no-cache, max-age=0, private' "
                     "-H 'X-Forwarded-Host: sp-ck-diag.invalid' "
-                    f"-- {shlex.quote('https://' + asset.lstrip('-') + '/?_spck=diag1')}"
+                    f"-- {shlex.quote('https://' + url_host_c + '/?_spck=diag1')}"
                 )
-            return f"curl -i -s -k -m 8 -- {shlex.quote('https://' + asset.lstrip('-'))}"
-        return f"ls -la {shlex.quote(asset)}"
+            return f"curl -i -s -k -m 8 -- {shlex.quote('https://' + url_host_c)}"
+        return f"ls -la -- {shlex.quote(asset)}"
     return "# Passive correlation finding — inspect linked asset telemetry"
 
 
@@ -764,18 +850,20 @@ def build_offline_host_playbook(
     findings: list[dict[str, Any]],
 ) -> str:
     """Generates a deterministic, 100% offline verification playbook for a target host."""
-    clean_h = (host or ip or "target.local").strip().lstrip("-") or "target.local"
+    clean_h = (_clean_shell_text(host or ip) or "target.local").lstrip("-") or "target.local"
+    clean_ip = (_clean_shell_text(ip or clean_h) or clean_h).lstrip("-") or clean_h
     qh = shlex.quote(clean_h)
-    qip = shlex.quote((ip or clean_h).strip().lstrip("-") or clean_h)
+    qip = shlex.quote(clean_ip)
     pset = set(ports or [])
     lines = ["--- 100% OFFLINE DIAGNOSTIC & VERIFICATION PLAYBOOK ---"]
     lines.append(f"# DNS & Origin Tekshiruvi:\ndig +short A AAAA CNAME TXT {qh}")
     if http_urls:
-        u0 = shlex.quote(str(http_urls[0]).strip())
+        u0 = shlex.quote(_clean_shell_text(http_urls[0]))
         lines.append(f"# HTTP Security Headers & TLS Sertifikat Tekshiruvi:\ncurl -i -s -k -m 8 -- {u0} | head -n 25")
     if 443 in pset or 8443 in pset:
         tp = 443 if 443 in pset else 8443
-        lines.append(f"openssl s_client -connect {qh}:{tp} -servername {qh} </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer -dates")
+        q_tls = shlex.quote(f"{_bracket_host(clean_h)}:{tp}")
+        lines.append(f"openssl s_client -connect {q_tls} -servername {qh} </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer -dates")
     if 22 in pset:
         lines.append(f"# SSH KEX & Banner Auditi:\nssh -vvv -o BatchMode=yes -o ConnectTimeout=4 -- {qip} 2>&1 | grep -iE 'remote software|kex'")
     if 445 in pset or 139 in pset:
@@ -785,19 +873,21 @@ def build_offline_host_playbook(
         lsch = "ldaps" if lp == 636 else "ldap"
         lines.append(
             f"# Active Directory RootDSE, MachineAccountQuota & ADCS PKI Tekshiruvi:\n"
-            f"ldapsearch -x -H {lsch}://{qip}:{lp} -b '' -s base namingContexts domainFunctionality\n"
-            f"curl -i -s -k -m 5 -- {shlex.quote(f'http://{clean_h}/certsrv/certfnsh.asp')} | head -n 15"
+            f"ldapsearch -x -H {shlex.quote(f'{lsch}://{_bracket_host(clean_ip)}:{lp}')} -b '' -s base namingContexts domainFunctionality\n"
+            f"curl -i -s -k -m 5 -- {shlex.quote(f'http://{_bracket_host(clean_h)}/certsrv/certfnsh.asp')} | head -n 15"
         )
     if 88 in pset:
         lines.append(f"# Kerberos v5 KDC (88/tcp) Xizmat Tekshiruvi:\nnc -vz -w 3 -- {qip} 88")
     if 5985 in pset or 5986 in pset:
         wp = 5986 if 5986 in pset else 5985
-        lines.append("# WinRM NTLMSSP Type-2 OS/Domain Fingerprinting:\n" + build_safe_reproducer({"asset": f"{ip or clean_h}:{wp}", "title": "WinRM"}))
+        lines.append("# WinRM NTLMSSP Type-2 OS/Domain Fingerprinting:\n" + build_safe_reproducer({"asset": f"{_bracket_host(clean_ip)}:{wp}", "title": "WinRM"}))
     for db_p, lbl in ((6379, "Redis"), (5432, "PostgreSQL"), (8123, "ClickHouse"), (9200, "Elasticsearch"), (11434, "Ollama AI"), (6333, "Qdrant Vector DB"), (2375, "Docker API"), (6443, "Kubernetes API")):
         if db_p in pset:
-            lines.append(f"# {lbl} ({db_p}/tcp) Read-Only Tekshiruvi:\n" + build_safe_reproducer({"asset": f"{ip or clean_h}:{db_p}", "title": lbl}))
+            lines.append(f"# {lbl} ({db_p}/tcp) Read-Only Tekshiruvi:\n" + build_safe_reproducer({"asset": f"{_bracket_host(clean_ip)}:{db_p}", "title": lbl}))
     if findings:
         lines.append("# Tasdiqlangan Topilmalar Reproducerlari:")
         for f_it in findings[:5]:
-            lines.append(f"# [{f_it.get('severity')}] {f_it.get('title')}\n{build_safe_reproducer(f_it)}")
+            safe_sev = _clean_shell_text(f_it.get("severity") or "Medium")
+            safe_t = _clean_shell_text(f_it.get("title") or "Finding")
+            lines.append(f"# [{safe_sev}] {safe_t}\n{build_safe_reproducer(f_it)}")
     return "\n".join(lines)

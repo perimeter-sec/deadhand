@@ -1,4 +1,4 @@
-// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v24.1.0, ABI=1000)
+// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v24.2.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 // Build: go build -ldflags="-s -w" -o core/native/spectre-intel-indexer *.go
 package main
@@ -88,13 +88,27 @@ func writeAndHashLines(outPath string, lines []string) (string, error) {
 }
 
 func readJsonFileOrStdinGo(path string) ([]byte, error) {
-	if path == "-" {
-		return io.ReadAll(io.LimitReader(os.Stdin, 32*1024*1024))
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "-" {
+		const maxStdinBytes = 32 * 1024 * 1024
+		buf, err := io.ReadAll(io.LimitReader(os.Stdin, maxStdinBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(buf) > maxStdinBytes {
+			return nil, fmt.Errorf("stdin JSON payload exceeds 32 MiB limit")
+		}
+		return buf, nil
 	}
-	return os.ReadFile(path)
+	raw, _, err := readBoundedRegularFileGo(trimmed, 32*1024*1024)
+	return raw, err
 }
 
 func streamFileLines(path string, fn func(string)) bool {
+	fi, stErr := os.Lstat(path)
+	if stErr != nil || !fi.Mode().IsRegular() {
+		return false
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return false
@@ -121,14 +135,14 @@ func parseSocketSpecsFlagGo(specStr string, singlePort int) []SocketProbeSpec {
 				parts := strings.SplitN(tok, ":", 2)
 				lp, e1 := strconv.Atoi(parts[0])
 				cp, e2 := strconv.Atoi(parts[1])
-				if e1 == nil && e2 == nil && lp > 0 && cp > 0 {
+				if e1 == nil && e2 == nil && lp > 0 && lp <= 65535 && cp > 0 && cp <= 65535 {
 					specs = append(specs, SocketProbeSpec{LogicalPort: lp, ConnectPort: cp})
 				}
-			} else if lp, err := strconv.Atoi(tok); err == nil && lp > 0 {
+			} else if lp, err := strconv.Atoi(tok); err == nil && lp > 0 && lp <= 65535 {
 				specs = append(specs, SocketProbeSpec{LogicalPort: lp, ConnectPort: lp})
 			}
 		}
-	} else if singlePort > 0 {
+	} else if singlePort > 0 && singlePort <= 65535 {
 		specs = append(specs, SocketProbeSpec{LogicalPort: singlePort, ConnectPort: singlePort})
 	}
 	return specs
@@ -210,6 +224,7 @@ func main() {
 		expectedTok := ""
 		if tokVar != "" {
 			expectedTok = os.Getenv(tokVar)
+			_ = os.Unsetenv(tokVar)
 		}
 		if err := RunEngineDaemonGo(*engineDaemon, expectedTok); err != nil {
 			fmt.Fprintln(os.Stderr, err.Error())
@@ -520,7 +535,7 @@ func main() {
 	}
 
 	if *showVer {
-		fmt.Printf("SPECTRE-Go-Security-Engine v24.1.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
+		fmt.Printf("SPECTRE-Go-Security-Engine v24.2.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
 			len(CompiledPslTable), len(CompiledOuiTable), len(CompiledScaTable),
 			len(CompiledCleanroomAdvisories), len(SupportedSocketPorts))
 		return

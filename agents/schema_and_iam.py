@@ -12,7 +12,7 @@ import re
 import threading
 import urllib.parse
 from typing import Any
-from core.http_engine import fetch_cached_text
+from core.http_engine import fetch_cached_text, is_unsafe_redirect_target
 from core.native_bridge import is_native_eligible_session, is_vendor_js_or_map_py
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
@@ -28,8 +28,15 @@ def _get_go_web_suite_cache(session: Any, project_id: int, base_url: str) -> dic
     cache = getattr(session, "_web_posture_cache", None)
     if not isinstance(cache, dict):
         return None
-    hit = cache.get((int(project_id), str(base_url or "").rstrip("/")))
-    return hit if isinstance(hit, dict) else None
+    lk = getattr(session, "_web_posture_cache_lock", None) or _SCHEMA_SUITE_LOCK
+    with lk:
+        hit = cache.get((int(project_id), str(base_url or "").rstrip("/")))
+    if not isinstance(hit, dict) or hit.get("_failed"):
+        return None
+    done = hit.get("checks_completed")
+    if isinstance(done, list) and "web_suite" not in done:
+        return None
+    return hit
 
 
 # 1. KEYCLOAK / OIDC IAM REALM & DISCOVERY MAPPER
@@ -134,7 +141,7 @@ def audit_openapi_spectral_rules(spec: dict[str, Any]) -> list[tuple[str, str, f
         str(sv.get("url") or "") for sv in (spec.get("servers") or [])
         if isinstance(sv, dict)
         and str(sv.get("url") or "").lower().startswith("http://")
-        and not re.search(r"^http://(?:localhost|127\.0\.0\.1)(?:[:/]|$)", str(sv.get("url") or ""), re.I)
+        and not re.search(r"^http://(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/]|$)", str(sv.get("url") or ""), re.I)
     ]
     schemes = [str(s).lower() for s in (spec.get("schemes") or []) if isinstance(s, str)]
     if http_srvs or ("http" in schemes and "https" not in schemes):
@@ -274,11 +281,16 @@ def resolve_openapi_schema_refs(db, session, project_id: int, base_url: str, log
                     "OpenAPI spetsifikatsiyasi Spectral API xavfsizlik qoidalariga javob bermaydi.",
                     sp_rem, confidence="Header/Config-Verified (QoD: 90%)",
                 )
+            from core.scope_guard import ScopeGuard
+            proj_oa = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
+            sg_oa = ScopeGuard(str(proj_oa.get("in_scope") or ""), str(proj_oa.get("out_of_scope") or ""))
+            px_oa = bool(getattr(session, "proxies", None))
             all_dto_fields: set[str] = set()
             unauth_mutations: list[str] = []
             auth_skip_paths = ("/login", "/signin", "/auth", "/register", "/signup", "/token", "/refresh", "/forgot", "/reset", "/public", "/webhook")
             for p_str, methods in paths.items():
-                if not isinstance(methods, dict):
+                p_raw_s = str(p_str or "").strip()
+                if not isinstance(methods, dict) or not p_raw_s.startswith("/") or p_raw_s.startswith("//"):
                     continue
                 for verb, op in methods.items():
                     v_up = verb.upper()
@@ -298,7 +310,9 @@ def resolve_openapi_schema_refs(db, session, project_id: int, base_url: str, log
                             p_names.extend(body_props)
                             all_dto_fields.update(body_props)
                     clean_params = sorted(set(p_names))[:20]
-                    full_ep = urllib.parse.urljoin(base_url, p_str)
+                    full_ep = urllib.parse.urljoin(base_url, p_raw_s)
+                    if (sg_oa.in_scope and not sg_oa.is_in_scope(full_ep)[0]) or is_unsafe_redirect_target(full_ep, sg_oa, proxy_active=px_oa):
+                        continue
                     r_tags = ["openapi_ref_resolved"]
                     op_sec = op.get("security", global_sec)
                     if v_up in ("POST", "PUT", "DELETE", "PATCH") and not op_sec and not any(ak in p_str.lower() for ak in auth_skip_paths):
@@ -422,6 +436,10 @@ def predict_and_fetch_webpack_chunks(db, session, project_id: int, base_url: str
     vite_dyn_re = re.compile(r"""import\(\s*['"`](\.?/[a-zA-Z0-9_\-./]+\.js)['"`]\s*\)""")
     nextjs_chunk_re = re.compile(r"""['"`]((?:static/chunks/|/_next/static/chunks/)[a-zA-Z0-9_\-./]+\.js)['"`]""")
     route_re = re.compile(r"""['"`]((?:/api/v\d+/|/api/|/v1/|/v2/|/internal/|/admin/|/graphql)[a-zA-Z0-9_\-/\.?=&{}]+)['"`]""")
+    from core.scope_guard import ScopeGuard
+    proj_wp = (db.get_project(project_id) if hasattr(db, "get_project") else None) or {}
+    sg_wp = ScopeGuard(str(proj_wp.get("in_scope") or ""), str(proj_wp.get("out_of_scope") or ""))
+    px_wp = bool(getattr(session, "proxies", None))
     found_chunks: list[str] = []
 
     for ju in list(js_urls[:15]):
@@ -435,14 +453,22 @@ def predict_and_fetch_webpack_chunks(db, session, project_id: int, base_url: str
 
             direct_rel_cands = set(vite_dyn_re.findall(txt_slice)) | set(nextjs_chunk_re.findall(txt_slice))
             for rel_c in list(direct_rel_cands)[:12]:
+                if rel_c.startswith("//"):
+                    continue
                 cand_u = urllib.parse.urljoin(ju if rel_c.startswith(".") else base_url, rel_c)
+                if (sg_wp.in_scope and not sg_wp.is_in_scope(cand_u)[0]) or is_unsafe_redirect_target(cand_u, sg_wp, proxy_active=px_wp):
+                    continue
                 if not _is_vendor_js_or_map(cand_u) and cand_u not in js_urls and cand_u not in found_chunks:
                     rc = session.get(cand_u, timeout=3.5, verify=False)
                     if rc.status_code == 200 and "javascript" in rc.headers.get("Content-Type", "").lower():
                         found_chunks.append(cand_u)
                         js_urls.append(cand_u)
+                        db.upsert_endpoint(project_id, cand_u, method="GET", params=[], category="javascript", status_code=200, source="vite_nextjs_chunk")
                         for rt in route_re.findall(rc.text[:200000]):
-                            db.upsert_endpoint(project_id, urllib.parse.urljoin(base_url, rt), method="GET", params=[], category="api_endpoint", source="vite_nextjs_chunk")
+                            if not rt.startswith("//"):
+                                full_rt_c = urllib.parse.urljoin(base_url, rt)
+                                if (not sg_wp.in_scope or sg_wp.is_in_scope(full_rt_c)[0]) and not is_unsafe_redirect_target(full_rt_c, sg_wp, proxy_active=px_wp):
+                                    db.upsert_endpoint(project_id, full_rt_c, method="GET", params=[], category="api_endpoint", source="vite_nextjs_chunk")
 
             for m_map in map_re.findall(txt_slice):
                 pairs = kv_re.findall(m_map)
@@ -451,12 +477,18 @@ def predict_and_fetch_webpack_chunks(db, session, project_id: int, base_url: str
                         cand_u = urllib.parse.urljoin(base_js_dir, pattern)
                         if cand_u in js_urls or cand_u in found_chunks:
                             continue
+                        if (sg_wp.in_scope and not sg_wp.is_in_scope(cand_u)[0]) or is_unsafe_redirect_target(cand_u, sg_wp, proxy_active=px_wp):
+                            continue
                         rc = session.get(cand_u, timeout=3.5, verify=False)
                         if rc.status_code == 200 and "javascript" in rc.headers.get("Content-Type", "").lower():
                             found_chunks.append(cand_u)
                             js_urls.append(cand_u)
+                            db.upsert_endpoint(project_id, cand_u, method="GET", params=[], category="javascript", status_code=200, source="webpack_lazy_chunk")
                             for rt in route_re.findall(rc.text[:200000]):
-                                db.upsert_endpoint(project_id, urllib.parse.urljoin(base_url, rt), method="GET", params=[], category="api_endpoint", source="webpack_lazy_chunk")
+                                if not rt.startswith("//"):
+                                    full_rt_w = urllib.parse.urljoin(base_url, rt)
+                                    if (not sg_wp.in_scope or sg_wp.is_in_scope(full_rt_w)[0]) and not is_unsafe_redirect_target(full_rt_w, sg_wp, proxy_active=px_wp):
+                                        db.upsert_endpoint(project_id, full_rt_w, method="GET", params=[], category="api_endpoint", source="webpack_lazy_chunk")
                             break
         except Exception:
             pass

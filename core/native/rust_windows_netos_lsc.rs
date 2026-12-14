@@ -178,7 +178,15 @@ const WINDOWS_MSRC_BASELINE: &[WinMsrcBaselineRule] = &[
         cvss: 7.8, cwe: "CWE-269", is_kev: true, title: "Windows Kernel AppLocker Driver Missing Security Update",
     },
     WinMsrcBaselineRule {
+        cve: "CVE-2024-21338", build_major: 19045, min_fixed_ubr: 4046, fixing_kb: "KB5034763",
+        cvss: 7.8, cwe: "CWE-269", is_kev: true, title: "Windows Kernel AppLocker Driver Missing Security Update",
+    },
+    WinMsrcBaselineRule {
         cve: "CVE-2024-21338", build_major: 22621, min_fixed_ubr: 3155, fixing_kb: "KB5034765",
+        cvss: 7.8, cwe: "CWE-269", is_kev: true, title: "Windows Kernel AppLocker Driver Missing Security Update",
+    },
+    WinMsrcBaselineRule {
+        cve: "CVE-2024-21338", build_major: 22631, min_fixed_ubr: 3155, fixing_kb: "KB5034765",
         cvss: 7.8, cwe: "CWE-269", is_kev: true, title: "Windows Kernel AppLocker Driver Missing Security Update",
     },
     // CVE-2023-21768: Windows AFD.sys Elevation of Privilege (CISA KEV)
@@ -220,6 +228,7 @@ fn parse_u32_json(v: Option<&JsonVal>) -> u32 {
 fn parse_f64_json(v: Option<&JsonVal>, default_v: f64) -> f64 {
     v.and_then(|x| x.as_str())
         .and_then(|s| s.trim().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
         .unwrap_or(default_v)
 }
 
@@ -355,7 +364,7 @@ pub fn evaluate_windows_lsc_json(raw_json: &str) -> String {
             }
             let min_ubr = parse_u32_json(ex.get("min_fixed_ubr"));
             let fix_kb = normalize_kb_token(ex.get("fixing_kb").and_then(|v| v.as_str()).unwrap_or(""));
-            if !fix_kb.is_empty() && min_ubr > 0 {
+            if ex_bm == build_major && !fix_kb.is_empty() && min_ubr > 0 {
                 let prev = kb_ubr_map.get(&fix_kb).copied().unwrap_or(0);
                 if min_ubr > prev {
                     kb_ubr_map.insert(fix_kb.clone(), min_ubr);
@@ -401,6 +410,9 @@ pub fn evaluate_windows_lsc_json(raw_json: &str) -> String {
     let mut missing_json: Vec<String> = Vec::new();
     if build_major > 0 {
         for adv in &rules_for_build {
+            if adv.min_fixed_ubr == 0 && adv.fixing_kb.trim().is_empty() {
+                continue;
+            }
             let patched_by_ubr = adv.min_fixed_ubr > 0 && effective_ubr >= adv.min_fixed_ubr;
             let patched_by_dag = is_kb_satisfied_by_dag(&adv.fixing_kb, &installed_kbs, &sup_graph);
             if patched_by_ubr || patched_by_dag {
@@ -445,13 +457,18 @@ pub fn evaluate_windows_lsc_json(raw_json: &str) -> String {
     let mut reg_map: HashMap<String, String> = HashMap::new();
     if let Some(reg_obj) = ast.get("registry").and_then(|v| v.as_obj()) {
         for (rk, rv) in reg_obj {
-            let val_s = if let Some(s) = rv.as_str() {
+            let mut val_s = if let Some(s) = rv.as_str() {
                 s.trim().to_string()
             } else if let Some(b) = rv.as_bool() {
                 if b { "1".to_string() } else { "0".to_string() }
             } else {
                 String::new()
             };
+            if let Some(hex_s) = val_s.strip_prefix("0x").or_else(|| val_s.strip_prefix("0X")) {
+                if let Ok(hv) = u64::from_str_radix(hex_s, 16) {
+                    val_s = hv.to_string();
+                }
+            }
             if !val_s.is_empty() {
                 reg_map.insert(rk.trim().to_ascii_lowercase(), val_s);
             }
@@ -669,6 +686,15 @@ const NETOS_PSIRT_BASELINE: &[NetOsPsirtRule] = &[
     },
 ];
 
+#[inline]
+fn prefix_utf8_safe_lsc(s: &str, max_bytes: usize) -> &str {
+    let mut e = max_bytes.min(s.len());
+    while e > 0 && !s.is_char_boundary(e) {
+        e -= 1;
+    }
+    &s[..e]
+}
+
 fn detect_netos_family(hint: &str, uri: &str, banner: &str, cfg: &str) -> &'static str {
     let h_l = hint.to_ascii_lowercase();
     let u_l = uri.to_ascii_lowercase();
@@ -686,7 +712,7 @@ fn detect_netos_family(hint: &str, uri: &str, banner: &str, cfg: &str) -> &'stat
     }
 
     let b_l = banner.to_ascii_lowercase();
-    let c_l = cfg.get(..cfg.len().min(4000)).unwrap_or(cfg).to_ascii_lowercase();
+    let c_l = prefix_utf8_safe_lsc(cfg, 4000).to_ascii_lowercase();
     if b_l.contains("fortigate") || b_l.contains("fortios") || c_l.contains("#config-version=fg") || c_l.contains("config system interface") {
         return "fortios";
     }
@@ -707,7 +733,8 @@ fn is_ver_char(c: char) -> bool {
 }
 
 fn extract_netos_version(os_family: &str, banner: &str, cfg: &str) -> String {
-    let combined = format!("{}\n{}", banner, cfg.get(..cfg.len().min(2048)).unwrap_or(cfg));
+    let cfg_head = prefix_utf8_safe_lsc(cfg, 2048);
+    let combined = format!("{}\n{}", banner, cfg_head);
     if os_family == "panos" {
         if let Some(p1) = combined.find("<sw-version>") {
             let rest = &combined[p1 + 12..];
@@ -732,18 +759,35 @@ fn extract_netos_version(os_family: &str, banner: &str, cfg: &str) -> String {
         }
     }
 
-    for tok in combined.split(|c: char| !is_ver_char(c)) {
-        let t = tok.trim_matches(|c: char| c == '.' || c == '-');
-        let clean = t.strip_prefix('v').or_else(|| t.strip_prefix('V')).unwrap_or(t);
-        if clean.len() < 3 {
-            continue;
+    // Scan explicit banner first, then only version-context lines in config (never bare IPv4 interface literals)
+    for (is_banner, line_src) in std::iter::once((true, banner))
+        .chain(cfg_head.lines().map(|l| (false, l)))
+    {
+        if !is_banner {
+            let ll = line_src.to_ascii_lowercase();
+            let has_ver_kw = ["version", "ios", "fortios", "junos", "pan-os", "nx-os", "release"]
+                .iter()
+                .any(|kw| ll.contains(kw));
+            if !has_ver_kw {
+                continue;
+            }
         }
-        let has_dot = clean.contains('.');
-        let starts_dig = clean.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false);
-        if has_dot && starts_dig {
-            let segs: Vec<&str> = clean.split('.').collect();
-            if segs.len() >= 2 && segs[0].chars().all(|c| c.is_ascii_digit()) {
-                return clean.to_string();
+        for tok in line_src.split(|c: char| !is_ver_char(c)) {
+            let t = tok.trim_matches(|c: char| c == '.' || c == '-');
+            let clean = t.strip_prefix('v').or_else(|| t.strip_prefix('V')).unwrap_or(t);
+            if clean.len() < 3 {
+                continue;
+            }
+            let has_dot = clean.contains('.');
+            let starts_dig = clean.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false);
+            if has_dot && starts_dig {
+                let segs: Vec<&str> = clean.split('.').collect();
+                let looks_ipv4 = !is_banner
+                    && segs.len() == 4
+                    && segs.iter().all(|s| !s.is_empty() && s.len() <= 3 && s.bytes().all(|b| b.is_ascii_digit()));
+                if !looks_ipv4 && segs.len() >= 2 && segs[0].chars().all(|c| c.is_ascii_digit()) {
+                    return clean.to_string();
+                }
             }
         }
     }
@@ -756,49 +800,115 @@ fn extract_netos_version(os_family: &str, banner: &str, cfg: &str) -> String {
 //   - "11.1.2-h3" -> [11, 1, 2, 3, 0]
 //   - "22.4R3-S2" -> [22, 4, 3, 2, 0]
 //   - "22.4R1.10" -> [22, 4, 1, 0, 10]
-fn parse_netos_ver_tuple(ver: &str) -> [u32; 5] {
-    let mut out = [0u32; 5];
+fn parse_netos_ver_tuple(ver: &str) -> [i32; 8] {
+    let mut out = [0i32; 8];
     let up = ver.trim().trim_start_matches(|c: char| c == 'v' || c == 'V');
     if up.is_empty() {
         return out;
     }
 
-    // JunOS format: Major.MinorR<rel>[-S<svc>][.<spin>]
+    // JunOS format: Major.MinorR<rel>[-EVO][-S<svc>[.<spin>]][.<spin>]
     let up_u = up.to_ascii_uppercase();
     if let Some((lhs, rhs)) = up_u.split_once('R') {
-        let mut lhs_it = lhs.split('.');
-        out[0] = lhs_it.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-        out[1] = lhs_it.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-        if out[0] > 0 {
-            let (rel_part, svc_part) = rhs.split_once("-S").unwrap_or((rhs, ""));
-            let mut rel_it = rel_part.split('.');
-            out[2] = rel_it.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-            if !svc_part.is_empty() {
-                let svc_digits: String = svc_part.chars().take_while(|c| c.is_ascii_digit()).collect();
-                out[3] = svc_digits.parse::<u32>().unwrap_or(0);
+        let lhs_junos_ok = !lhs.is_empty()
+            && lhs.matches('.').count() <= 1
+            && lhs.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && rhs.bytes().next().map(|b| b.is_ascii_digit()).unwrap_or(false);
+        if lhs_junos_ok {
+            let mut lhs_it = lhs.split('.');
+            out[0] = lhs_it.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+            out[2] = lhs_it.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(0);
+            if out[0] > 0 {
+                let (rel_part, svc_part) = rhs.split_once("-S").unwrap_or((rhs, ""));
+                let mut rel_it = rel_part.split('.');
+                let rel_lead: String = rel_it
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                out[4] = rel_lead.parse::<i32>().unwrap_or(0);
+                let mut spin_v = rel_it
+                    .next()
+                    .map(|s| s.chars().take_while(|c| c.is_ascii_digit()).collect::<String>())
+                    .and_then(|s| s.parse::<i32>().ok())
+                    .unwrap_or(0);
+                if !svc_part.is_empty() {
+                    let mut svc_it = svc_part.split('.');
+                    let svc_digits: String = svc_it
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect();
+                    out[6] = svc_digits.parse::<i32>().unwrap_or(0);
+                    if let Some(sp2) = svc_it.next() {
+                        let sp2_d: String = sp2.chars().take_while(|c| c.is_ascii_digit()).collect();
+                        if let Ok(sp_n) = sp2_d.parse::<i32>() {
+                            spin_v = sp_n;
+                        }
+                    }
+                }
+                out[7] = spin_v;
+                return out;
             }
-            out[4] = rel_it.next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
-            return out;
         }
     }
 
+    // Slots: [seg0_num, seg0_let, seg1_num, seg1_let, seg2_num, seg2_let, seg3_num, hotfix_or_prerel]
     let (base_part, hf_part) = up.split_once('-').unwrap_or((up, ""));
-    for (idx, seg) in base_part.split('.').take(3).enumerate() {
+    for (idx, seg) in base_part.split('.').take(4).enumerate() {
         let digits: String = seg.chars().take_while(|c| c.is_ascii_digit()).collect();
-        out[idx] = digits.parse::<u32>().unwrap_or(0);
+        let num_v = digits.parse::<i32>().unwrap_or(0);
         let letters: String = seg.chars().skip_while(|c| c.is_ascii_digit()).collect();
-        if let Some(ch) = letters.chars().next() {
-            if ch.is_ascii_alphabetic() {
-                out[3] = (ch.to_ascii_lowercase() as u32).saturating_sub('a' as u32) + 1;
+        let let_v = letters
+            .chars()
+            .next()
+            .filter(|ch| ch.is_ascii_alphabetic())
+            .map(|ch| (ch.to_ascii_lowercase() as i32) - ('a' as i32) + 1)
+            .unwrap_or(0);
+        match idx {
+            0 => {
+                out[0] = num_v;
+                out[1] = let_v;
+            }
+            1 => {
+                out[2] = num_v;
+                out[3] = let_v;
+            }
+            2 => {
+                out[4] = num_v;
+                out[5] = let_v;
+            }
+            _ => {
+                out[6] = num_v;
+                if let_v > 0 {
+                    out[7] = let_v;
+                }
             }
         }
     }
     if !hf_part.is_empty() {
         let hf_l = hf_part.to_ascii_lowercase();
+        let is_prerel = ["alpha", "beta", "rc", "pre", "dev", "canary", "snapshot"]
+            .iter()
+            .any(|p| hf_l.starts_with(p));
         let stripped = hf_l.trim_start_matches(|c: char| c.is_ascii_alphabetic());
         let hf_digits: String = stripped.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if let Ok(hn) = hf_digits.parse::<u32>() {
-            out[3] = hn;
+        let hn = hf_digits.parse::<i32>().unwrap_or(0);
+        if is_prerel {
+            let rank = if hf_l.starts_with("dev") || hf_l.starts_with("snapshot") {
+                -4000
+            } else if hf_l.starts_with("alpha") {
+                -3000
+            } else if hf_l.starts_with("beta") {
+                -2000
+            } else {
+                -1000
+            };
+            out[7] = rank + hn.clamp(0, 900);
+        } else if hn > 0 {
+            out[7] = hn;
         }
     }
     out
@@ -807,7 +917,7 @@ fn parse_netos_ver_tuple(ver: &str) -> [u32; 5] {
 fn cmp_netos_ver(a: &str, b: &str) -> i32 {
     let ta = parse_netos_ver_tuple(a);
     let tb = parse_netos_ver_tuple(b);
-    for i in 0..5 {
+    for i in 0..8 {
         if ta[i] < tb[i] {
             return -1;
         }
@@ -823,11 +933,19 @@ fn matches_train_prefix(detected_ver: &str, train: &str) -> bool {
         return true;
     }
     let dv = detected_ver.trim().trim_start_matches(|c: char| c == 'v' || c == 'V');
-    if !dv.starts_with(train) {
-        return false;
+    if dv.starts_with(train) {
+        let rem = &dv[train.len()..];
+        if rem.is_empty() || rem.starts_with('.') || rem.starts_with('R') || rem.starts_with('r') || rem.starts_with('-') {
+            return true;
+        }
     }
-    let rem = &dv[train.len()..];
-    rem.is_empty() || rem.starts_with('.') || rem.starts_with('R') || rem.starts_with('r') || rem.starts_with('-')
+    // Also support Cisco IOS-XE zero-padded trains (e.g., "17.09.03" matching train "17.9")
+    let tr_segs: Vec<i32> = train.split('.').filter_map(|s| s.parse::<i32>().ok()).collect();
+    if !tr_segs.is_empty() && tr_segs.len() <= 3 {
+        let dv_tup = parse_netos_ver_tuple(dv);
+        return tr_segs.iter().enumerate().all(|(idx, &tv)| dv_tup[idx * 2] == tv);
+    }
+    false
 }
 
 fn audit_cisco_ios_blocks(cfg: &str, host: &str, asset: &str, out: &mut Vec<String>) -> bool {
@@ -859,12 +977,18 @@ fn audit_cisco_ios_blocks(cfg: &str, host: &str, asset: &str, out: &mut Vec<Stri
         }
         if low == "ip http server" {
             http_enabled = true;
+            http_explicitly_disabled = false;
         } else if low == "no ip http server" {
+            http_enabled = false;
             http_explicitly_disabled = true;
         } else if low == "ip http secure-server" {
             https_enabled = true;
+            https_explicitly_disabled = false;
         } else if low == "no ip http secure-server" {
+            https_enabled = false;
             https_explicitly_disabled = true;
+        } else if low == "service password-encryption" {
+            no_pwd_enc = false;
         } else if low == "no service password-encryption" {
             no_pwd_enc = true;
         } else if low.starts_with("enable secret ") {
@@ -873,6 +997,8 @@ fn audit_cisco_ios_blocks(cfg: &str, host: &str, asset: &str, out: &mut Vec<Stri
             weak_enable_pwd = true;
         } else if low.starts_with("ip ssh version 1") {
             ssh_v1 = true;
+        } else if low.starts_with("ip ssh version 2") {
+            ssh_v1 = false;
         } else if in_vty && low.starts_with("transport input ") {
             let toks: Vec<&str> = low.split_whitespace().skip(2).collect();
             if toks.iter().any(|&t| t == "telnet" || t == "all") {
@@ -889,7 +1015,15 @@ fn audit_cisco_ios_blocks(cfg: &str, host: &str, asset: &str, out: &mut Vec<Stri
                     bad_snmp = Some(format!("community={} mode={} acl={}", comm, mode_u, if has_acl { "present" } else { "missing" }));
                 }
             }
-        } else if low == "encryption des" || low == "encryption 3des" || low == "hash md5" || low == "group 1" || low == "group 2" {
+        } else if (low.starts_with("encryption ")
+            && low[11..]
+                .split_whitespace()
+                .any(|t| matches!(t, "des" | "3des" | "des-cbc" | "3des-cbc")))
+            || ((low.starts_with("hash ") || low.starts_with("integrity "))
+                && low.split_whitespace().skip(1).any(|t| t == "md5"))
+            || (low.starts_with("group ")
+                && low[6..].split_whitespace().any(|t| matches!(t, "1" | "2" | "5")))
+        {
             weak_vpn_crypto = true;
         }
     }
@@ -953,6 +1087,7 @@ fn audit_cisco_ios_blocks(cfg: &str, host: &str, asset: &str, out: &mut Vec<Stri
 
 fn audit_fortios_blocks(cfg: &str, host: &str, asset: &str, out: &mut Vec<String>) {
     let mut section = "";
+    let mut sub_config_depth = 0usize;
     let mut cur_edit = String::new();
     let mut cur_role = String::new();
     let mut cur_allow = String::new();
@@ -981,19 +1116,32 @@ fn audit_fortios_blocks(cfg: &str, host: &str, asset: &str, out: &mut Vec<String
             continue;
         }
         let low = t.to_ascii_lowercase();
-        if low.starts_with("config system interface") {
-            section = "interface";
-            continue;
-        } else if low.starts_with("config system global") {
-            section = "global";
-            continue;
-        } else if low.starts_with("config system snmp community") {
-            section = "snmp";
-            continue;
+        if section.is_empty() {
+            if low.starts_with("config system interface") {
+                section = "interface";
+                sub_config_depth = 0;
+                continue;
+            } else if low.starts_with("config system global") {
+                section = "global";
+                sub_config_depth = 0;
+                continue;
+            } else if low.starts_with("config system snmp community") {
+                section = "snmp";
+                sub_config_depth = 0;
+                continue;
+            } else if low.starts_with("config ") {
+                section = "other";
+                sub_config_depth = 0;
+                continue;
+            }
         } else if low.starts_with("config ") {
-            section = "other";
+            sub_config_depth += 1;
             continue;
         } else if low == "end" {
+            if sub_config_depth > 0 {
+                sub_config_depth -= 1;
+                continue;
+            }
             if section == "interface" {
                 flush_if(&cur_edit, &cur_role, &cur_allow, &mut wan_exposed, &mut cleartext_mgmt);
                 cur_edit.clear();
@@ -1001,6 +1149,10 @@ fn audit_fortios_blocks(cfg: &str, host: &str, asset: &str, out: &mut Vec<String
                 cur_allow.clear();
             }
             section = "";
+            continue;
+        }
+
+        if sub_config_depth > 0 {
             continue;
         }
 
@@ -1030,6 +1182,9 @@ fn audit_fortios_blocks(cfg: &str, host: &str, asset: &str, out: &mut Vec<String
                 }
             }
         }
+    }
+    if section == "interface" && !cur_edit.is_empty() {
+        flush_if(&cur_edit, &cur_role, &cur_allow, &mut wan_exposed, &mut cleartext_mgmt);
     }
 
     let push = |out_v: &mut Vec<String>, title: &str, sev: &str, cvss: f64, cwe: &str, ev: &str, rem: &str| {
@@ -1097,18 +1252,27 @@ fn audit_panos_xml(cfg: &str, host: &str, asset: &str, out: &mut Vec<String>) {
             let rest_low = &block_low[e_pos..];
             let rest_orig = &block[e_pos..];
             // Find matching closing </entry> considering nested <permitted-ip><entry .../></permitted-ip>
-            let mut end_off = rest_low.len();
+            let rb = rest_low.as_bytes();
+            let mut end_off = rb.len();
             let mut depth = 0i32;
             let mut scan = 0usize;
-            while scan < rest_low.len() {
-                if rest_low[scan..].starts_with("<entry") {
-                    let close_gt = rest_low[scan..].find('>').unwrap_or(rest_low.len() - scan);
-                    let self_closing = close_gt > 0 && rest_low.as_bytes().get(scan + close_gt - 1) == Some(&b'/');
+            while scan < rb.len() {
+                if rb[scan..].starts_with(b"<entry")
+                    && matches!(
+                        rb.get(scan + 6).copied().unwrap_or(b' '),
+                        b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/'
+                    )
+                {
+                    let close_gt = rb[scan..].iter().position(|&b| b == b'>').unwrap_or(rb.len() - scan);
+                    let self_closing = close_gt > 0 && rb.get(scan + close_gt - 1) == Some(&b'/');
+                    scan += close_gt.saturating_add(1);
                     if !self_closing {
                         depth += 1;
+                    } else if depth == 0 {
+                        end_off = scan;
+                        break;
                     }
-                    scan += close_gt.saturating_add(1);
-                } else if rest_low[scan..].starts_with("</entry>") {
+                } else if rb[scan..].starts_with(b"</entry>") {
                     depth -= 1;
                     scan += 8;
                     if depth <= 0 {
@@ -1121,7 +1285,8 @@ fn audit_panos_xml(cfg: &str, host: &str, asset: &str, out: &mut Vec<String>) {
             }
             let entry_low = &rest_low[..end_off];
             let entry_orig = &rest_orig[..end_off];
-            let prof_name = entry_orig
+            let open_tag = entry_orig.split('>').next().unwrap_or(entry_orig);
+            let prof_name = open_tag
                 .split_once("name=\"")
                 .and_then(|(_, r)| r.split_once('"'))
                 .map(|(n, _)| n)
@@ -1130,7 +1295,17 @@ fn audit_panos_xml(cfg: &str, host: &str, asset: &str, out: &mut Vec<String>) {
                 cleartext_profs.push(prof_name.to_string());
             }
             let has_mgmt = entry_low.contains("<https>yes</https>") || entry_low.contains("<ssh>yes</ssh>");
-            let has_perm_ip = entry_low.contains("<permitted-ip>") && entry_low[entry_low.find("<permitted-ip>").unwrap_or(0)..].contains("<entry");
+            let has_perm_ip = if let Some(p_start) = entry_low.find("<permitted-ip>") {
+                let after_p = &entry_low[p_start + 14..];
+                if let Some(p_end) = after_p.find("</permitted-ip>") {
+                    let perm_body = &after_p[..p_end];
+                    perm_body.contains("<entry ") || perm_body.contains("<entry>") || perm_body.contains("<entry/")
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
             if has_mgmt && !has_perm_ip {
                 unrestricted_profs.push(prof_name.to_string());
             }

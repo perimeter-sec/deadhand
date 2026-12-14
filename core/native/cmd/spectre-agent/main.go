@@ -1,4 +1,4 @@
-// SPECTRE Ultra-Light Outbound mTLS 1.3 + Ed25519-Pinned Fleet Sensor (`spectre-agent` v24.1.0, ABI 1000)
+// SPECTRE Ultra-Light Outbound mTLS 1.3 + Ed25519-Pinned Fleet Sensor (`spectre-agent` v24.2.0, ABI 1000)
 // SPDX-License-Identifier: MIT
 // Zero inbound listening sockets, < 15 MB RSS memory ceiling, 2-phase SHA-256 delta + RFC 8878 zstd push.
 package main
@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const SpectreAgentVersion = "24.1.0"
+const SpectreAgentVersion = "24.2.0"
 
 type FleetAgentInventory struct {
 	ABI              int               `json:"abi"`
@@ -105,12 +105,53 @@ func encodeRfc8878ZstdRawFrame(payload []byte) []byte {
 	return out.Bytes()
 }
 
+func readBoundedRegularAgentFile(path string, maxBytes int64) ([]byte, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return nil, errors.New("refusing_non_regular_or_symlink_file")
+	}
+	if maxBytes > 0 && fi.Size() > maxBytes {
+		return nil, errors.New("file_exceeds_max_size")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fst, err := f.Stat()
+	if err != nil || !os.SameFile(fi, fst) || !fst.Mode().IsRegular() {
+		return nil, errors.New("file_identity_changed")
+	}
+	if maxBytes <= 0 {
+		maxBytes = 16 * 1024 * 1024
+	}
+	buf, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(buf)) > maxBytes {
+		return nil, errors.New("file_exceeds_max_size")
+	}
+	return buf, nil
+}
+
 func buildPinnedMtls13Client(certFile, keyFile, caFile, expectedSpkiSha256 string, timeout time.Duration) (*http.Client, error) {
-	cliCert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	certPem, err := readBoundedRegularAgentFile(certFile, 1024*1024)
+	if err != nil {
+		return nil, fmt.Errorf("validate_client_cert: %w", err)
+	}
+	keyPem, err := readBoundedRegularAgentFile(keyFile, 1024*1024)
+	if err != nil {
+		return nil, fmt.Errorf("validate_client_key: %w", err)
+	}
+	cliCert, err := tls.X509KeyPair(certPem, keyPem)
 	if err != nil {
 		return nil, fmt.Errorf("load_client_cert: %w", err)
 	}
-	caPem, err := os.ReadFile(caFile)
+	caPem, err := readBoundedRegularAgentFile(caFile, 1024*1024)
 	if err != nil {
 		return nil, fmt.Errorf("read_ca_cert: %w", err)
 	}
@@ -148,11 +189,13 @@ func buildPinnedMtls13Client(certFile, keyFile, caFile, expectedSpkiSha256 strin
 		},
 	}
 	tr := &http.Transport{
-		TLSClientConfig:     tcfg,
-		ForceAttemptHTTP2:   true,
-		MaxIdleConns:        2,
-		MaxIdleConnsPerHost: 1,
-		IdleConnTimeout:     15 * time.Second,
+		TLSClientConfig:       tcfg,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          2,
+		MaxIdleConnsPerHost:   1,
+		IdleConnTimeout:       15 * time.Second,
+		TLSHandshakeTimeout:   8 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
 		DialContext: (&net.Dialer{
 			Timeout:   5 * time.Second,
 			KeepAlive: 15 * time.Second,
@@ -304,7 +347,11 @@ func main() {
 		if pErr != nil {
 			return pErr
 		}
-		fmt.Printf("SPECTRE_AGENT_SYNC_OK status=%s sha256=%s pkgs=%d\n", st, inv.InventorySha256[:16], inv.PackageCount)
+		shaPreview := inv.InventorySha256
+		if len(shaPreview) > 16 {
+			shaPreview = shaPreview[:16]
+		}
+		fmt.Printf("SPECTRE_AGENT_SYNC_OK status=%s sha256=%s pkgs=%d\n", st, shaPreview, inv.PackageCount)
 		return nil
 	}
 

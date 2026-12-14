@@ -12,48 +12,29 @@ import zipfile
 from typing import Any
 from core.http_engine import fetch_cached_text, is_unsafe_redirect_target
 from core.native_bridge import fast_go_query_dns_batch
+from core.scope_guard import ScopeGuard
 
 
 # --- / WAF ORIGIN IP UNMASKER (TRUE TLS SNI + HOST INJECTION) ---
 def _raw_sni_https_get(ip_addr: str, host_name: str, path: str = "/", timeout: float = 4.0) -> tuple[int, bytes, list[str]]:
-    sans = []
+    from core.native_bridge import fast_go_http_exchange
+
     try:
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        with socket.create_connection((ip_addr, 443), timeout=timeout) as sock:
-            with ctx.wrap_socket(sock, server_hostname=host_name) as ssock:
-                req = (
-                    f"GET {path} HTTP/1.1\r\n"
-                    f"Host: {host_name}\r\n"
-                    f"User-Agent: Mozilla/5.0 (X11; Ubuntu; Linux x86_64)\r\n"
-                    f"Accept: */*\r\n"
-                    f"Connection: close\r\n\r\n"
-                ).encode("utf-8")
-                ssock.sendall(req)
-                chunks = []
-                total = 0
-                while total < 65536:
-                    try:
-                        data = ssock.recv(8192)
-                        if not data:
-                            break
-                        chunks.append(data)
-                        total += len(data)
-                        if b"</html>" in data.lower() or b"\r\n0\r\n\r\n" in data:
-                            break
-                    except Exception:
-                        break
-                raw_resp = b"".join(chunks)
-                if b"\r\n\r\n" in raw_resp:
-                    hdr_b, body_b = raw_resp.split(b"\r\n\r\n", 1)
-                    first_line = hdr_b.splitlines()[0].decode("latin-1", errors="ignore")
-                    parts = first_line.split()
-                    code = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
-                    return code, body_b, sans
+        fmt_ip = f"[{ip_addr}]" if (":" in ip_addr and not ip_addr.startswith("[")) else ip_addr
+        rep = fast_go_http_exchange(
+            "GET",
+            f"https://{fmt_ip}{path}",
+            headers={"Host": host_name, "User-Agent": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64)"},
+            verify_tls=False,
+            follow_redirects=False,
+            max_bytes=65536,
+            timeout_ms=max(1000, int(timeout * 1000)),
+        )
+        if isinstance(rep, dict) and rep.get("ok"):
+            return int(rep.get("status_code") or 0), bytes(rep.get("body_bytes") or b""), []
     except Exception:
         pass
-    return 0, b"", sans
+    return 0, b"", []
 
 
 def unmask_cloudflare_origin_ips(db, session: Any, project_id: int, apex_domain: str, primary_host: str, log_fn):
@@ -176,6 +157,8 @@ def unmask_cloudflare_origin_ips(db, session: Any, project_id: int, apex_domain:
         if int(rep_orig.get("abi") or 0) == 1000:
             persist_go_web_posture_report(db, project_id, rep_orig)
             return
+        if proxy_str:
+            return
 
     base_title = ""
     base_body = ""
@@ -184,7 +167,7 @@ def unmask_cloudflare_origin_ips(db, session: Any, project_id: int, apex_domain:
     has_proxy = bool(getattr(session, "proxies", None))
     for scheme in ("https", "http"):
         try:
-            r = session.get(f"{scheme}://{primary_host}", timeout=6, verify=False)
+            r = session.get(f"{scheme}://{ScopeGuard.format_url_host(primary_host)}", timeout=6, verify=False)
             if r.status_code == 200 and len(r.content) > 100:
                 base_len = len(r.content)
                 canon_host = urllib.parse.urlparse(r.url).hostname or primary_host
@@ -205,8 +188,9 @@ def unmask_cloudflare_origin_ips(db, session: Any, project_id: int, apex_domain:
         scheme_used = "https"
         if code not in (200, 301, 302) or len(body_b) < 200:
             try:
+                ip_u_fmt = f"[{ip_addr}]" if (":" in ip_addr and not ip_addr.startswith("[")) else ip_addr
                 r = session.get(
-                    f"http://{ip_addr}/",
+                    f"http://{ip_u_fmt}/",
                     headers={"Host": canon_host, "User-Agent": "Mozilla/5.0"},
                     timeout=4.0,
                     allow_redirects=False,
@@ -248,9 +232,10 @@ def unmask_cloudflare_origin_ips(db, session: Any, project_id: int, apex_domain:
     if found_origins:
         found_origins.sort(key=lambda x: x[0])
         ip0, sch0, rsn0, code0, len0 = found_origins[0]
+        ip0_fmt = f"[{ip0}]" if (":" in ip0 and not ip0.startswith("[")) else ip0
         if len(found_origins) == 1:
             o_title = f"Direct Origin Server IP Confirmed: {ip0} ({primary_host})"
-            o_asset = f"{sch0}://{ip0} (Host: {primary_host})"
+            o_asset = f"{sch0}://{ip0_fmt} (Host: {primary_host})"
             o_ev = (
                 f"Origin Proof: {', '.join(rsn0)} | HTTP {code0} ({len0}B)\n"
                 f"PoC: curl -k -i --resolve {primary_host}:443:{ip0} https://{primary_host}/"
@@ -258,7 +243,7 @@ def unmask_cloudflare_origin_ips(db, session: Any, project_id: int, apex_domain:
         else:
             ip_list_s = ", ".join(x[0] for x in found_origins[:8])
             o_title = f"Direct Origin Server IPs Confirmed ({len(found_origins)} Nodes for {primary_host})"
-            o_asset = f"{sch0}://{ip0} (+{len(found_origins) - 1} nodes, Host: {primary_host})"
+            o_asset = f"{sch0}://{ip0_fmt} (+{len(found_origins) - 1} nodes, Host: {primary_host})"
             o_ev = (
                 f"Confirmed Origin Nodes ({len(found_origins)}): {ip_list_s} | Sample Proof: {', '.join(rsn0)} | HTTP {code0} ({len0}B)\n"
                 f"PoC: curl -k -i --resolve {primary_host}:443:{ip0} https://{primary_host}/"
@@ -326,7 +311,7 @@ def sweep_subnet_neighbors_and_ptr(db, project_id: int, apex_domain: str, scope,
             ptr_map[n_ip] = ptr_host
             is_apex_sub = (not apex_is_domain) or (ptr_host == apex_domain or ptr_host.endswith("." + apex_domain))
             if is_apex_sub and scope.is_in_scope(ptr_host)[0]:
-                register_virtual_host_ip(ptr_host, n_ip)
+                register_virtual_host_ip(ptr_host, n_ip, scope_id=str(project_id))
                 db.upsert_domain(project_id, ptr_host, ip=n_ip, records={"PTR": [ptr_host]}, source="subnet_ptr_sweep")
                 log_fn(f"  [PTR-Hit] {n_ip} -> {ptr_host}")
 
@@ -352,9 +337,47 @@ def _match_target_url_host(url_str: str, target_host: str) -> bool:
     return hn == target_host.strip().lower()
 
 
+_STAGE6_STUB_TITLES = (
+    "welcome to nginx",
+    "apache2 ubuntu default page",
+    "apache2 debian default page",
+    "iis windows server",
+    "test page for the nginx",
+    "403 forbidden",
+    "404 not found",
+    "attention required",
+    "just a moment",
+)
+
+
+def _filter_stage6_services(services: list[dict], *, allow_same_host_redirect: bool = False) -> list[dict]:
+    filtered: list[dict] = []
+    for s in services:
+        if not s.get("url"):
+            continue
+        sc = int(s.get("status_code") or 0)
+        cl = int(s.get("content_length") or 0)
+        tl = str(s.get("title") or "").strip()
+        tl_low = tl.lower()
+        if sc in (400, 404, 410) or sc >= 500:
+            continue
+        if sc in (301, 302, 303, 307, 308):
+            if not allow_same_host_redirect or tl.startswith("External Redirect"):
+                continue
+        if tl.startswith(("Redirect (", "External Redirect", "Meta-Refresh ->")):
+            continue
+        if 0 < cl < 64 and sc not in (301, 302, 303, 307, 308):
+            continue
+        if any(st in tl_low for st in _STAGE6_STUB_TITLES):
+            continue
+        filtered.append(s)
+    filtered.sort(key=lambda r: -int(r.get("priority_score") or 0))
+    return filtered
+
+
 def deconstruct_spa_manifests_and_ssr_state(db, session: Any, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
     bundle = db.get_project_bundle(project_id)
-    services = [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)]
+    services = _filter_stage6_services([s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)])
     if not services:
         return
 
@@ -392,6 +415,8 @@ def deconstruct_spa_manifests_and_ssr_state(db, session: Any, project_id: int, s
                 for rec in rep_spa.get("recorded_urls") or []:
                     if isinstance(rec, dict) and rec.get("raw_url"):
                         record_url_fn(project_id, str(rec["raw_url"]), str(rec.get("base_url") or ""), scope, str(rec.get("source") or "spa_manifest_json"))
+            return
+        if proxy_str:
             return
 
     manifest_paths = [
@@ -466,7 +491,7 @@ def deconstruct_spa_manifests_and_ssr_state(db, session: Any, project_id: int, s
 def hunt_deep_secrets_and_uz_ecosystem(db, session: Any, project_id: int, log_fn, target_host: str = ""):
     bundle = db.get_project_bundle(project_id)
     js_assets = [j for j in bundle.get("js_assets", []) if _match_target_url_host(j.get("js_url", ""), target_host)]
-    services = [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)]
+    services = _filter_stage6_services([s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)])
     if not js_assets and not services:
         return
 
@@ -476,12 +501,20 @@ def hunt_deep_secrets_and_uz_ecosystem(db, session: Any, project_id: int, log_fn
         ("Telegram Bot Token", "Critical", 9.1, r"\b(\d{8,10}:AA[A-Za-z0-9_-]{33})\b"),
         ("AWS Access Key ID", "High", 8.2, r"\b((?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{16})\b"),
         ("Google Cloud / Firebase API Key", "Medium", 6.5, r"\b(AIza[0-9A-Za-z\-_]{35})\b"),
-        ("Stripe Live Secret/Publishable Key", "High", 7.5, r"\b((?:sk|pk|rk)_live_[0-9a-zA-Z]{24,99})\b"),
+        ("Stripe Live Secret/Restricted Key", "High", 7.5, r"\b((?:sk|rk)_live_[0-9a-zA-Z]{24,99})\b"),
         ("GitHub Personal Access Token", "Critical", 9.0, r"\b(gh[pousr]_[A-Za-z0-9_]{36,255})\b"),
         ("Slack Webhook / Bot Token", "High", 7.5, r"\b(xox[baprs]-[0-9a-zA-Z-]{10,48})\b"),
         ("Sentry DSN Endpoint", "Low", 3.7, r"(https://[a-f0-9]{32}@[a-z0-9.]+\.ingest\.sentry\.io/\d+)"),
         ("Uzbekistan Fintech / Payment Merchant Key (Payme/Click/Uzum)", "Medium", 5.8, r"(?i)\b((?:payme_(?:id|key|merchant|secret|token)|paycom_(?:id|key|secret)|click_(?:merchant|service|secret)_?(?:id|key)?|uzum_(?:merchant|secret|api)_?(?:id|key)?)\s*[:=]\s*['\"][a-zA-Z0-9_\-]{6,64}['\"])"),
     ]
+
+    def _mask_secret_hit(raw_val: str) -> str:
+        s = (raw_val or "").strip()
+        if len(s) > 14:
+            return f"{s[:8]}***{s[-4:]}"
+        if len(s) > 5:
+            return f"{s[:4]}***"
+        return "***"
 
     from core.native_bridge import fast_is_authentic_secret, fast_rust_verify_token_checksum
 
@@ -525,11 +558,11 @@ def hunt_deep_secrets_and_uz_ecosystem(db, session: Any, project_id: int, log_fn
 
                     if val.startswith("AIza"):
                         short_asset = t_url.split("/")[-1] or t_url
-                        log_fn(f"  [API-KEY-ADVISORY] Google Browser API Key: {val[:12]}... ({t_url})")
+                        log_fn(f"  [API-KEY-ADVISORY] Google Browser API Key: {val[:10]}... ({t_url})")
                         db.upsert_finding(
                             project_id,
                             "SPECTRE-Origin (Secret-Scanner)",
-                            f"Client-Side Google Browser API Key Restriction Advisory ({val[:12]}...)",
+                            f"Client-Side Google Browser API Key Restriction Advisory ({val[:10]}...)",
                             "API Key Restriction Posture",
                             "Low",
                             3.7,
@@ -537,14 +570,15 @@ def hunt_deep_secrets_and_uz_ecosystem(db, session: Any, project_id: int, log_fn
                             "CWE-284",
                             "A05:2021 - Security Misconfiguration",
                             t_url,
-                            f"Client-Side Google Browser API Key in {short_asset}: {val[:20]}...{val[-4:]}",
+                            f"Client-Side Google Browser API Key in {short_asset}: {val[:10]}...{val[-4:]}",
                             "Ochiq JS/HTML ichida mijoz tomonidagi Google Browser API kaliti (`AIza...`) topildi; HTTP Referrer va API kvota cheklovlari tekshirilishi zarur.",
                             "Google Cloud Console -> Credentials bo'limida ushbu `AIza...` kalit uchun HTTP Referrer allowlist va faqat kerakli API xizmatlari cheklovini o'rnating.",
                             confidence="Header-Config (QoD: 80%)",
                         )
                         continue
 
-                    log_fn(f"  [SECRET-DETECTED] {label}: {val[:45]}... ({t_url}){extra_note}")
+                    masked_val = _mask_secret_hit(val)
+                    log_fn(f"  [SECRET-DETECTED] {label}: {masked_val} ({t_url}){extra_note}")
                     db.upsert_finding(
                         project_id,
                         "SPECTRE-Origin (Secret-Scanner)",
@@ -556,7 +590,7 @@ def hunt_deep_secrets_and_uz_ecosystem(db, session: Any, project_id: int, log_fn
                         "CWE-798",
                         "A07:2021 - Identification and Authentication Failures",
                         t_url,
-                        f"Matched {label}: {val}{extra_note}",
+                        f"Matched {label}: {masked_val}{extra_note}",
                         f"Ochiq JS/HTML ichida {label} topildi.",
                         "Maxfiy kalit va tokenlarni darhol revoke qiling hamda backend .env orqali ishlating.",
                         confidence=conf_tok,
@@ -568,7 +602,7 @@ def hunt_deep_secrets_and_uz_ecosystem(db, session: Any, project_id: int, log_fn
 # --- .WELL-KNOWN DEEP-LINK MINER ---
 def mine_well_known_and_mobile_links(db, session: Any, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
     bundle = db.get_project_bundle(project_id)
-    services = [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)]
+    services = _filter_stage6_services([s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)])
     if not services:
         return
 
@@ -617,6 +651,8 @@ def mine_well_known_and_mobile_links(db, session: Any, project_id: int, scope, l
                 for rec in rep_wk.get("recorded_urls") or []:
                     if isinstance(rec, dict) and rec.get("raw_url"):
                         record_url_fn(project_id, str(rec["raw_url"]), str(rec.get("base_url") or ""), scope, str(rec.get("source") or "well_known"))
+            return
+        if proxy_str:
             return
 
     wk_paths = [
@@ -705,7 +741,10 @@ def mine_well_known_and_mobile_links(db, session: Any, project_id: int, scope, l
 # --- -CHAIN & SSO/OAUTH PARAMETER TRACKER ---
 def trace_redirect_chains_and_oauth_flows(db, session: Any, project_id: int, scope, log_fn, record_url_fn=None, target_host: str = ""):
     bundle = db.get_project_bundle(project_id)
-    services = [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)]
+    services = _filter_stage6_services(
+        [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)],
+        allow_same_host_redirect=True,
+    )
     if not services:
         return
 
@@ -742,6 +781,8 @@ def trace_redirect_chains_and_oauth_flows(db, session: Any, project_id: int, sco
                 for rec in rep_oa.get("recorded_urls") or []:
                     if isinstance(rec, dict) and rec.get("raw_url"):
                         record_url_fn(project_id, str(rec["raw_url"]), str(rec.get("base_url") or ""), scope, str(rec.get("source") or "redirect_chain_tracker"))
+            return
+        if proxy_str:
             return
     probe_routes = ["/", "/admin", "/login", "/dashboard", "/cabinet", "/auth", "/sso", "/profile"]
 
@@ -1041,7 +1082,7 @@ def run_adaptive_brain_strategy(db, session: Any, project_id: int, scope, log_fn
     from core.native_bridge import fast_structural_hash
 
     bundle = db.get_project_bundle(project_id)
-    services = [s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)]
+    services = _filter_stage6_services([s for s in bundle.get("http_services", []) if _match_target_url_host(s.get("url", ""), target_host)])
     if not services:
         return
 

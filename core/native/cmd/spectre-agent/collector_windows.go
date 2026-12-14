@@ -17,6 +17,8 @@ import (
 const (
 	hkeyLocalMachine = uintptr(0x80000002)
 	keyRead          = uintptr(0x20019)
+	keyWow6464Key    = uintptr(0x0100)
+	errorMoreData    = uintptr(234)
 	regSz            = 1
 	regExpandSz      = 2
 	regDword         = 4
@@ -40,7 +42,7 @@ func winRegOpenHklm(subKey string) (uintptr, bool) {
 		hkeyLocalMachine,
 		uintptr(unsafe.Pointer(p)),
 		0,
-		keyRead,
+		keyRead|keyWow6464Key,
 		uintptr(unsafe.Pointer(&hKey)),
 	)
 	if r0 != 0 {
@@ -66,7 +68,7 @@ func winRegReadStringOrDword(subKey string, valueName string) (string, bool) {
 		return "", false
 	}
 	var valType uint32
-	buf := make([]byte, 512)
+	buf := make([]byte, 1024)
 	bufLen := uint32(len(buf))
 	r0, _, _ := procRegQueryValW.Call(
 		hKey,
@@ -76,8 +78,22 @@ func winRegReadStringOrDword(subKey string, valueName string) (string, bool) {
 		uintptr(unsafe.Pointer(&buf[0])),
 		uintptr(unsafe.Pointer(&bufLen)),
 	)
+	if r0 == errorMoreData && bufLen > uint32(len(buf)) && bufLen <= 16384 {
+		buf = make([]byte, bufLen)
+		r0, _, _ = procRegQueryValW.Call(
+			hKey,
+			uintptr(unsafe.Pointer(vp)),
+			0,
+			uintptr(unsafe.Pointer(&valType)),
+			uintptr(unsafe.Pointer(&buf[0])),
+			uintptr(unsafe.Pointer(&bufLen)),
+		)
+	}
 	if r0 != 0 || bufLen == 0 {
 		return "", false
+	}
+	if int(bufLen) > len(buf) {
+		bufLen = uint32(len(buf))
 	}
 	if valType == regDword && bufLen >= 4 {
 		v := binary.LittleEndian.Uint32(buf[:4])
@@ -102,8 +118,8 @@ func enumerateCbsInstalledKbs() []string {
 	defer winRegClose(hKey)
 	seen := make(map[string]bool)
 	var kbs []string
-	nameBuf := make([]uint16, 260)
-	for idx := uintptr(0); idx < 8192; idx++ {
+	nameBuf := make([]uint16, 512)
+	for idx := uintptr(0); idx < 65536; idx++ {
 		cch := uint32(len(nameBuf))
 		r0, _, _ := procRegEnumKeyExW.Call(
 			hKey,
@@ -112,22 +128,35 @@ func enumerateCbsInstalledKbs() []string {
 			uintptr(unsafe.Pointer(&cch)),
 			0, 0, 0, 0,
 		)
+		if r0 == errorMoreData {
+			continue
+		}
 		if r0 != 0 {
 			break
 		}
+		if int(cch) > len(nameBuf) {
+			cch = uint32(len(nameBuf))
+		}
 		pkg := strings.ToUpper(syscall.UTF16ToString(nameBuf[:cch]))
-		if kbPos := strings.Index(pkg, "KB"); kbPos >= 0 {
+		searchFrom := 0
+		for searchFrom < len(pkg) {
+			relPos := strings.Index(pkg[searchFrom:], "KB")
+			if relPos < 0 {
+				break
+			}
+			kbPos := searchFrom + relPos
 			end := kbPos + 2
 			for end < len(pkg) && pkg[end] >= '0' && pkg[end] <= '9' {
 				end++
 			}
-			if end-kbPos >= 8 {
+			if end-kbPos >= 8 && end-kbPos <= 11 {
 				kb := pkg[kbPos:end]
 				if !seen[kb] {
 					seen[kb] = true
 					kbs = append(kbs, kb)
 				}
 			}
+			searchFrom = end
 		}
 	}
 	sort.Strings(kbs)

@@ -36,6 +36,8 @@ steps:
       - '"version"'
     negative_words:
       - Welcome to nginx!
+    negative_regex:
+      - '"version"\s*:\s*"(?:9\.5\.(?:1[89]|[2-9][0-9]|[1-9][0-9]{2,})|10\.4\.(?:[2-9]|[1-9][0-9]+)|10\.[5-9]\.|11\.0\.(?:[6-9]|[1-9][0-9]+)|11\.1\.(?:[7-9]|[1-9][0-9]+))'
     extractors:
       - name: app_version
         type: json
@@ -43,5 +45,5 @@ steps:
     version_constraints:
       - variable: app_version
         min_inc: "8.0.0"
-        max_excl: "10.4.2"
-remediation: "Upgrade Grafana to >= 10.4.2 (or >= 11.0.5) and disable public version telemetry disclosure on /api/health via reverse-proxy ACLs."
+        max_excl: "11.2.2"
+remediation: "Upgrade Grafana to >= 10.4.2 (or >= 11.0.6 / >= 11.1.7 / >= 11.2.2) and disable public version telemetry disclosure on /api/health via reverse-proxy ACLs."

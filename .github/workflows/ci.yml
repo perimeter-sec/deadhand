@@ -16,6 +16,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
 
       - name: Install native and Python dependencies
         run: |
@@ -23,7 +25,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             g++ libssl-dev rustc golang-go \
             python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0 gir1.2-webkit2-4.1 \
-            python3-cryptography python3-requests python3-yaml
+            python3-cryptography python3-urllib3 python3-yaml
 
       - name: Compile C++17, Rust, and Go native engines (ABI 1000)
         run: |
@@ -39,6 +41,8 @@ jobs:
       - name: Run SPECTRE doctor, integrity, and loopback benchmark gates
         run: |
           python3 spectre_cli.py --doctor
+          env PATH="" /usr/bin/python3 spectre_cli.py --doctor
+          if [ -f workspaces/skills/content_filter_shield_skill.py ]; then python3 workspaces/skills/content_filter_shield_skill.py; fi
           python3 spectre_cli.py --benchmark
           python3 tests/test_integrity_gate.py
           python3 tests/test_audit_remediation_suite.py

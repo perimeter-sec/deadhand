@@ -5,7 +5,7 @@
 
 use crate::cmp_deb_rpm_part;
 use crate::rust_cleanroom_nvd_cpe_pack::CLEANROOM_RANGE_RULES;
-use crate::rust_cpe_advisory_engine::{lookup_cpe_vendor_slug, CPE_PRODUCTS, SEMVER_ADVISORIES};
+use crate::rust_cpe_advisory_engine::{CPE_PRODUCTS, SEMVER_ADVISORIES};
 
 struct BannerSig {
     token_lower: &'static str,
@@ -71,38 +71,116 @@ pub fn json_escape_rs(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {}
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000C}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                let b = c as u8;
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.push_str("\\u00");
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
             c => out.push(c),
         }
     }
     out
 }
 
-fn has_distro_backport_marker(obs_lower: &str, ver: &str) -> bool {
+fn has_distro_backport_marker(local_ctx_lower: &str, prod: &str, ver: &str) -> bool {
     let vl = ver.to_ascii_lowercase();
-    if vl.contains("ubuntu") || vl.contains("deb") || vl.contains(".el8") || vl.contains(".el9") {
+    if vl.contains("ubuntu")
+        || vl.contains("+deb")
+        || vl.contains("-deb")
+        || vl.contains("~deb")
+        || vl.contains("deb1")
+        || vl.contains(".el7")
+        || vl.contains(".el8")
+        || vl.contains(".el9")
+        || vl.contains(".el10")
+        || vl.contains(".amzn2")
+        || vl.contains(".amzn2023")
+    {
         return true;
     }
-    if obs_lower.contains("ubuntu") || obs_lower.contains("debian") || obs_lower.contains("red hat") {
+    if local_ctx_lower.contains("ubuntu")
+        || local_ctx_lower.contains("debian")
+        || local_ctx_lower.contains("red hat")
+        || local_ctx_lower.contains("almalinux")
+        || local_ctx_lower.contains("rocky")
+        || local_ctx_lower.contains("centos")
+        || local_ctx_lower.contains("amazon linux")
+        || local_ctx_lower.contains("suse")
+    {
         return true;
     }
-    matches!(ver, "8.9p1" | "9.2p1" | "9.6p1")
+    prod == "openssh" && matches!(ver, "8.9p1" | "9.2p1" | "9.6p1")
+}
+
+fn is_prerelease_tag_rs(rl: &str) -> bool {
+    rl.starts_with("rc")
+        || rl.starts_with("alpha")
+        || rl.starts_with("beta")
+        || rl.starts_with("pre")
+        || rl.starts_with("dev")
+        || rl.starts_with("canary")
+        || rl.starts_with("nightly")
+        || rl.starts_with("snapshot")
+        || rl.starts_with("next")
+        || rl.starts_with("milestone")
+        || (rl.starts_with('m') && rl.as_bytes().get(1).map(|b| b.is_ascii_digit()).unwrap_or(false))
 }
 
 fn normalize_upstream_for_cmp(ver: &str) -> String {
-    if let Some((base, rest)) = ver.split_once('-') {
+    let no_build = ver.split('+').next().unwrap_or(ver);
+    if let Some((base, rest)) = no_build.split_once('-') {
         let rl = rest.to_ascii_lowercase();
-        if rl.starts_with("rc") || rl.starts_with("alpha") || rl.starts_with("beta") || rl.starts_with("pre") || rl.starts_with("dev") {
+        if is_prerelease_tag_rs(&rl) {
             return format!("{}~{}", base, rl);
         }
         return base.to_string();
     }
-    ver.to_string()
+    no_build.to_string()
+}
+
+fn trim_pure_numeric_trailing_zeros(v: &str) -> String {
+    if !v.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return v.to_string();
+    }
+    let mut segs: Vec<&str> = v.split('.').collect();
+    while segs.len() > 2 && segs.last().copied() == Some("0") {
+        segs.pop();
+    }
+    segs.join(".")
+}
+
+fn normalize_numeric_base_before_tilde(v: &str) -> String {
+    if let Some((base, tail)) = v.split_once('~') {
+        if base.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            return format!("{}~{}", trim_pure_numeric_trailing_zeros(base), tail);
+        }
+        return v.to_string();
+    }
+    if v.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return trim_pure_numeric_trailing_zeros(v);
+    }
+    v.to_string()
+}
+
+fn cmp_semver_or_deb(ver_a: &str, ver_b: &str) -> i32 {
+    let ca = normalize_numeric_base_before_tilde(ver_a);
+    let cb = normalize_numeric_base_before_tilde(ver_b);
+    cmp_deb_rpm_part(ca.as_bytes(), cb.as_bytes())
+}
+
+fn local_line_context(obs_low: &str, pos: usize) -> &str {
+    let start = obs_low[..pos].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let end = obs_low[pos..].find('\n').map(|i| pos + i).unwrap_or(obs_low.len());
+    &obs_low[start..end]
 }
 
 pub fn consolidate_cpe_and_audit_json(observations: &str) -> String {
     let obs_low = observations.to_ascii_lowercase();
-    let mut seen_prod: Vec<(char, &str, &str, String)> = Vec::new();
+    let mut seen_prod: Vec<(char, &str, &str, &str, String, usize)> = Vec::new();
 
     for sig in BANNER_SIGS {
         let mut search_from = 0usize;
@@ -117,8 +195,8 @@ pub fn consolidate_cpe_and_audit_json(observations: &str) -> String {
             };
             if left_ok {
                 if let Some(ver) = extract_version_after(observations, hit_end) {
-                    if !seen_prod.iter().any(|(_, _, p, v)| *p == sig.product && *v == ver) {
-                        seen_prod.push((sig.part, sig.vendor, sig.product, ver));
+                    if !seen_prod.iter().any(|(_, _, _, p, v, _)| *p == sig.product && *v == ver) {
+                        seen_prod.push((sig.part, sig.product, sig.vendor, sig.product, ver, abs_pos));
                     }
                 }
             }
@@ -143,9 +221,9 @@ pub fn consolidate_cpe_and_audit_json(observations: &str) -> String {
                 };
                 if left_ok {
                     if let Some(ver) = extract_version_after(observations, hit_end) {
-                        let (vend, slug) = lookup_cpe_vendor_slug(cp.key).unwrap_or((cp.vendor, cp.slug));
-                        if !seen_prod.iter().any(|(_, _, p, v)| *p == slug && *v == ver) {
-                            seen_prod.push(('a', vend, slug, ver));
+                        let (vend, slug) = (cp.vendor, cp.slug);
+                        if !seen_prod.iter().any(|(_, _, _, p, v, _)| *p == slug && *v == ver) {
+                            seen_prod.push(('a', cp.key, vend, slug, ver, abs_pos));
                         }
                     }
                 }
@@ -158,21 +236,21 @@ pub fn consolidate_cpe_and_audit_json(observations: &str) -> String {
     }
 
     let mut items_json: Vec<String> = Vec::new();
-    for (part_ch, vendor, prod, ver) in &seen_prod {
+    for (part_ch, cp_key, vendor, prod, ver, hit_pos) in &seen_prod {
         let cmp_ver = normalize_upstream_for_cmp(ver);
         let cpe_ver = ver.split('+').next().unwrap_or(ver.as_str());
         let cpe23 = format!("cpe:2.3:{}:{}:{}:{}:*:*:*:*:*:*:*", part_ch, vendor, prod, cpe_ver);
-        let backport = has_distro_backport_marker(&obs_low, ver);
+        let backport = has_distro_backport_marker(local_line_context(&obs_low, *hit_pos), prod, ver);
         let qod = if backport { 60 } else { 88 };
 
         let mut matched_cves: Vec<String> = Vec::new();
         let mut seen_cve_ids: Vec<&str> = Vec::new();
         for rule in CLEANROOM_RANGE_RULES {
-            if rule.product != *prod || seen_cve_ids.contains(&rule.cve_id) {
+            if (rule.product != *prod && rule.product != *cp_key) || seen_cve_ids.contains(&rule.cve_id) {
                 continue;
             }
-            let ge_min = cmp_deb_rpm_part(cmp_ver.as_bytes(), rule.min_ver.as_bytes()) >= 0;
-            let lt_max = cmp_deb_rpm_part(cmp_ver.as_bytes(), rule.max_ver_excl.as_bytes()) < 0;
+            let ge_min = cmp_semver_or_deb(&cmp_ver, rule.min_ver) >= 0;
+            let lt_max = cmp_semver_or_deb(&cmp_ver, rule.max_ver_excl) < 0;
             if ge_min && lt_max {
                 seen_cve_ids.push(rule.cve_id);
                 matched_cves.push(format!(
@@ -190,11 +268,11 @@ pub fn consolidate_cpe_and_audit_json(observations: &str) -> String {
             }
         }
         for srule in SEMVER_ADVISORIES {
-            if srule.product != *prod || seen_cve_ids.contains(&srule.cve) {
+            if (srule.product != *prod && srule.product != *cp_key) || seen_cve_ids.contains(&srule.cve) {
                 continue;
             }
-            let ge_min = cmp_deb_rpm_part(cmp_ver.as_bytes(), srule.min_v.as_bytes()) >= 0;
-            let lt_max = cmp_deb_rpm_part(cmp_ver.as_bytes(), srule.max_v.as_bytes()) < 0;
+            let ge_min = cmp_semver_or_deb(&cmp_ver, srule.min_v) >= 0;
+            let lt_max = cmp_semver_or_deb(&cmp_ver, srule.max_v) < 0;
             if ge_min && lt_max {
                 seen_cve_ids.push(srule.cve);
                 matched_cves.push(format!(

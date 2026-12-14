@@ -86,6 +86,8 @@ pub fn audit_k8s_posture_json(yaml_src: &str) -> String {
         let mut ebpf_cap_name = "";
         let mut in_caps_add = false;
         let mut add_indent = 0usize;
+        let mut in_host_path = false;
+        let mut host_path_indent = 0usize;
 
         for (offset, raw_ln) in doc.lines().enumerate() {
             let lno = base_line + offset;
@@ -96,6 +98,13 @@ pub fn audit_k8s_posture_json(yaml_src: &str) -> String {
             let indent = raw_ln.len() - raw_ln.trim_start().len();
             if in_caps_add && indent <= add_indent && !trimmed.starts_with('-') {
                 in_caps_add = false;
+            }
+            if in_host_path && indent <= host_path_indent {
+                in_host_path = false;
+            }
+            if trimmed == "hostPath:" || trimmed.starts_with("hostPath:") {
+                in_host_path = true;
+                host_path_indent = indent;
             }
             if let Some(rest) = trimmed.strip_prefix("kind:") {
                 kind = rest.trim().trim_matches(|c| c == '"' || c == '\'');
@@ -111,6 +120,8 @@ pub fn audit_k8s_posture_json(yaml_src: &str) -> String {
                 let tv = tv_r.trim().trim_matches(|c| c == '"' || c == '\'');
                 if tv == "RuntimeDefault" || tv == "Localhost" {
                     has_seccomp = true;
+                } else if tv == "Unconfined" {
+                    has_seccomp = false;
                 }
             }
             if trimmed == "privileged: true" && priv_line == 0 {
@@ -125,14 +136,17 @@ pub fn audit_k8s_posture_json(yaml_src: &str) -> String {
                     }
                 }
             }
-            if let Some(p_rest) = trimmed.strip_prefix("path:") {
-                let pv = p_rest.trim().trim_matches(|c| c == '"' || c == '\'');
-                if host_path_line == 0 {
-                    for sm in &sensitive_mounts {
-                        if pv == *sm || pv.starts_with(&format!("{}/", sm)) {
-                            host_path_line = lno;
-                            host_path_val = pv;
-                            break;
+            if in_host_path {
+                if let Some(p_rest) = trimmed.strip_prefix("path:") {
+                    let pv = p_rest.trim().trim_matches(|c| c == '"' || c == '\'');
+                    let benign_meta = matches!(pv, "/etc/os-release" | "/etc/localtime" | "/etc/timezone");
+                    if host_path_line == 0 && !benign_meta {
+                        for sm in &sensitive_mounts {
+                            if pv == *sm || pv.starts_with(&format!("{}/", sm)) || pv == "/" || pv == "/etc" || pv.starts_with("/etc/") {
+                                host_path_line = lno;
+                                host_path_val = pv;
+                                break;
+                            }
                         }
                     }
                 }
@@ -744,8 +758,13 @@ fn audit_terraform_rs(content: &str) -> (String, Vec<String>) {
             if k < cb.len() && cb[k] == b'{' {
                 if let Some(end_b) = find_matching_brace(&clean, k) {
                     let blk = &clean[k + 1..end_b];
-                    if blk.contains("0.0.0.0/0")
-                        && (has_hcl_kv(blk, "from_port", &["22", "3389", "3306", "5432", "6379", "27017"])
+                    let open_world = blk.contains("0.0.0.0/0") || blk.contains("::/0");
+                    let all_proto = has_hcl_kv(blk, "protocol", &["-1", "all"]);
+                    let all_ports = all_proto
+                        || (has_hcl_kv(blk, "from_port", &["0"]) && has_hcl_kv(blk, "to_port", &["0", "65535"]));
+                    if open_world
+                        && (all_ports
+                            || has_hcl_kv(blk, "from_port", &["22", "3389", "3306", "5432", "6379", "27017"])
                             || has_hcl_kv(blk, "to_port", &["22", "3389", "3306", "5432", "6379", "27017"]))
                     {
                         push_iac_item(
@@ -768,8 +787,32 @@ fn audit_terraform_rs(content: &str) -> (String, Vec<String>) {
 fn audit_nginx_rs(content: &str, out: &mut Vec<String>) {
     let mut clean = String::with_capacity(content.len());
     for ln in content.lines() {
-        let code = ln.split('#').next().unwrap_or("");
-        clean.push_str(code);
+        let mut in_sq = false;
+        let mut in_dq = false;
+        let mut esc = false;
+        for ch in ln.chars() {
+            if esc {
+                esc = false;
+                clean.push(ch);
+                continue;
+            }
+            if ch == '\\' && (in_sq || in_dq) {
+                esc = true;
+                clean.push(ch);
+                continue;
+            }
+            if ch == '\'' && !in_dq {
+                in_sq = !in_sq;
+                clean.push(ch);
+            } else if ch == '"' && !in_sq {
+                in_dq = !in_dq;
+                clean.push(ch);
+            } else if ch == '#' && !in_sq && !in_dq {
+                break;
+            } else {
+                clean.push(ch);
+            }
+        }
         clean.push('\n');
     }
     let toks: Vec<&str> = clean.split_whitespace().collect();
@@ -944,12 +987,45 @@ fn parse_j_str(b: &[u8], mut i: usize) -> Option<(String, usize)> {
                     }
                     let hex_s = std::str::from_utf8(&b[i + 1..i + 5]).ok()?;
                     let cp = u32::from_str_radix(hex_s, 16).ok()?;
+                    if (0xD800..=0xDBFF).contains(&cp)
+                        && i + 10 < b.len()
+                        && b[i + 5] == b'\\'
+                        && b[i + 6] == b'u'
+                    {
+                        if let Ok(low_hex) = std::str::from_utf8(&b[i + 7..i + 11]) {
+                            if let Ok(low_cp) = u32::from_str_radix(low_hex, 16) {
+                                if (0xDC00..=0xDFFF).contains(&low_cp) {
+                                    let full_cp = 0x10000 + ((cp - 0xD800) << 10) + (low_cp - 0xDC00);
+                                    if let Some(uc) = char::from_u32(full_cp) {
+                                        out.push(uc);
+                                        i += 10;
+                                        i += 1;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if let Some(uc) = char::from_u32(cp) {
                         out.push(uc);
+                    } else {
+                        out.push('\u{FFFD}');
                     }
                     i += 4;
                 }
-                other => out.push(other as char),
+                other => {
+                    if other < 0x80 {
+                        out.push(other as char);
+                    } else {
+                        let mut end_u = i + 1;
+                        while end_u < b.len() && (b[end_u] & 0xC0) == 0x80 {
+                            end_u += 1;
+                        }
+                        out.push_str(&String::from_utf8_lossy(&b[i..end_u]));
+                        i = end_u;
+                        continue;
+                    }
+                }
             }
             i += 1;
         } else {
@@ -1024,7 +1100,7 @@ pub(crate) fn parse_j_val(b: &[u8], idx: usize, depth: usize) -> Option<(JsonVal
         b't' if i + 4 <= b.len() && &b[i..i + 4] == b"true" => Some((JsonVal::Bool(true), i + 4)),
         b'f' if i + 5 <= b.len() && &b[i..i + 5] == b"false" => Some((JsonVal::Bool(false), i + 5)),
         b'n' if i + 4 <= b.len() && &b[i..i + 4] == b"null" => Some((JsonVal::Null, i + 4)),
-        c if c == b'-' || c.is_ascii_digit() => {
+        c if c.is_ascii_digit() || (c == b'-' && i + 1 < b.len() && b[i + 1].is_ascii_digit()) => {
             let start = i;
             i += 1;
             while i < b.len() && matches!(b[i], b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-') {
@@ -1253,6 +1329,7 @@ fn audit_k8s_ast_rs(ast: &JsonVal, out: &mut Vec<String>) {
         }
         if ps.get("hostNetwork").and_then(|v| v.as_bool()) == Some(true)
             || ps.get("hostPID").and_then(|v| v.as_bool()) == Some(true)
+            || ps.get("hostIPC").and_then(|v| v.as_bool()) == Some(true)
         {
             push_iac_item(
                 out,
@@ -1264,7 +1341,13 @@ fn audit_k8s_ast_rs(ast: &JsonVal, out: &mut Vec<String>) {
         if let Some(vols) = ps.get("volumes").and_then(|v| v.as_arr()) {
             for vol in vols {
                 let hp = vol.get("hostPath").and_then(|h| h.get("path")).and_then(|p| p.as_str()).unwrap_or("");
-                if matches!(hp, "/" | "/etc" | "/var/run/docker.sock" | "/proc") {
+                let hp_benign_meta = matches!(hp, "/etc/os-release" | "/etc/localtime" | "/etc/timezone");
+                let hp_sens = !hp_benign_meta
+                    && (matches!(hp, "/" | "/etc" | "/var/run/docker.sock" | "/run/containerd/containerd.sock" | "/proc" | "/sys" | "/etc/kubernetes" | "/var/lib/kubelet")
+                        || hp.starts_with("/etc/")
+                        || hp.starts_with("/proc/")
+                        || hp.starts_with("/sys/"));
+                if hp_sens {
                     push_iac_item(
                         out,
                         &format!("Sensitive Kubernetes hostPath Volume Mounted ({}: {})", res_name, hp),
@@ -1296,13 +1379,12 @@ fn audit_k8s_ast_rs(ast: &JsonVal, out: &mut Vec<String>) {
                             "`securityContext.privileged: false` va `allowPrivilegeEscalation: false` o'rnating.",
                         );
                     }
-                    let ctr_seccomp = pod_seccomp
-                        || sc
-                            .get("seccompProfile")
-                            .and_then(|sp| sp.get("type"))
-                            .and_then(|t| t.as_str())
-                            .map(|s| s == "RuntimeDefault" || s == "Localhost")
-                            .unwrap_or(false);
+                    let ctr_seccomp = sc
+                        .get("seccompProfile")
+                        .and_then(|sp| sp.get("type"))
+                        .and_then(|t| t.as_str())
+                        .map(|s| s == "RuntimeDefault" || s == "Localhost")
+                        .unwrap_or(pod_seccomp);
                     if let Some(caps) = sc.get("capabilities").and_then(|c| c.get("add")).and_then(|a| a.as_arr()) {
                         let mut bad_k: Vec<String> = Vec::new();
                         let mut has_ebpf = false;
@@ -1379,6 +1461,7 @@ fn audit_helm_ansible_ast_rs(filename: &str, ast: &JsonVal, out: &mut Vec<String
                     let vs = v.as_str().unwrap_or("").trim();
                     let vl = vs.to_ascii_lowercase();
                     if vs.len() >= 8
+                        && !vs.bytes().all(|b| b.is_ascii_digit())
                         && !matches!(vl.as_str(), "changeme" | "password" | "secret")
                         && !vs.starts_with("{{")
                         && !vs.starts_with("${")

@@ -6,9 +6,9 @@ Security fixes and advisory updates are maintained on the current stable `v24.x`
 
 | Version | Supported |
 | :--- | :--- |
-| `24.0.x` | Yes |
-| `23.0.x` | Security fixes |
-| `< 23.0` | No |
+| `24.1.x` | Yes |
+| `24.0.x` | Security fixes |
+| `< 24.0` | No |
 
 ## Reporting a Vulnerability
 

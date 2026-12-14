@@ -5,7 +5,6 @@ package main
 import (
 	"archive/tar"
 	"bufio"
-	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"crypto/tls"
@@ -230,6 +229,11 @@ func registrableDomainOciGo(host string) string {
 	if h == "" || net.ParseIP(h) != nil || LookupPslBinaryGo(h) {
 		return ""
 	}
+	for _, internalSuf := range []string{".cluster.local", ".local", ".internal", ".corp", ".lan", ".home.arpa", ".localhost"} {
+		if h == strings.TrimPrefix(internalSuf, ".") || strings.HasSuffix(h, internalSuf) {
+			return ""
+		}
+	}
 	labels := strings.Split(h, ".")
 	if len(labels) < 2 {
 		return ""
@@ -275,6 +279,19 @@ func isTrustedOciBearerRealmHostGo(regHostOnly string, realmHost string) bool {
 	return regApex != "" && regApex == rlmApex
 }
 
+func selectBearerChallengeGo(values []string) string {
+	for _, v := range values {
+		t := strings.TrimSpace(v)
+		if len(t) >= 7 && strings.EqualFold(t[:7], "bearer ") {
+			return t
+		}
+	}
+	if len(values) > 0 {
+		return values[0]
+	}
+	return ""
+}
+
 func exchangeOciBearerTokenGo(
 	cli *http.Client,
 	wwwAuth string,
@@ -282,7 +299,10 @@ func exchangeOciBearerTokenGo(
 	regHostOnly string,
 	username string,
 	password string,
+	inScope []string,
+	outScope []string,
 	allowLoopback bool,
+	hasProxy bool,
 ) (string, error) {
 	realm, service, scope := parseWwwAuthenticateBearerGo(wwwAuth)
 	if realm == "" {
@@ -311,6 +331,10 @@ func exchangeOciBearerTokenGo(
 		if rSch != "https" && !(allowLoopback && isLoopbackHostOrIPGo(rHost)) {
 			return "", errors.New("cleartext_bearer_realm_for_credentials")
 		}
+	}
+	if !isTrustedOciBearerRealmHostGo(regHostOnly, rHost) &&
+		isUnsafeTargetReconGo(ru.String(), inScope, outScope, allowLoopback, hasProxy) {
+		return "", errors.New("blocked_bearer_realm_ssrf")
 	}
 	q := ru.Query()
 	if service != "" && q.Get("service") == "" {
@@ -367,59 +391,77 @@ func exchangeOciBearerTokenGo(
 // the caller still completes cryptographic SHA-256 verification cleanly.
 var errZstdFseUnsupportedGo = errors.New("zstd_fse_block")
 
-func decodeZstdRawRleStreamGo(r *bufio.Reader, maxUnpacked int64) ([]byte, error) {
-	var out bytes.Buffer
-	readByte := func() (byte, error) {
-		return r.ReadByte()
-	}
-	readExact := func(n int) ([]byte, error) {
-		buf := make([]byte, n)
-		_, err := io.ReadFull(r, buf)
-		return buf, err
-	}
+const zstdMaxBlockSizeGo = 131072
+
+type zstdRawRleStreamReaderGo struct {
+	r             *bufio.Reader
+	maxUnpacked   int64
+	unpackedTotal int64
+	inFrame       bool
+	hasChecksum   bool
+	lastBlock     bool
+	remRaw        int
+	remRle        int
+	rleSym        byte
+	done          bool
+	stickyErr     error
+}
+
+func newZstdRawRleStreamReaderGo(r *bufio.Reader, maxUnpacked int64) *zstdRawRleStreamReaderGo {
+	return &zstdRawRleStreamReaderGo{r: r, maxUnpacked: maxUnpacked}
+}
+
+func (z *zstdRawRleStreamReaderGo) readExact(n int) ([]byte, error) {
+	buf := make([]byte, n)
+	_, err := io.ReadFull(z.r, buf)
+	return buf, err
+}
+
+func (z *zstdRawRleStreamReaderGo) startNextFrame() error {
 	for {
-		magic, err := readExact(4)
+		magic, err := z.readExact(4)
 		if errors.Is(err, io.EOF) {
-			break
+			z.done = true
+			return io.EOF
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		mVal := binary.LittleEndian.Uint32(magic)
 		if (mVal & 0xFFFFFFF0) == 0x184D2A50 {
-			szB, sErr := readExact(4)
+			szB, sErr := z.readExact(4)
 			if sErr != nil {
-				return nil, sErr
+				return sErr
 			}
 			skipSz := int64(binary.LittleEndian.Uint32(szB))
 			if skipSz > 16*1024*1024 {
-				return nil, errors.New("zstd_skippable_too_large")
+				return errors.New("zstd_skippable_too_large")
 			}
-			if _, cErr := io.CopyN(io.Discard, r, skipSz); cErr != nil {
-				return nil, cErr
+			if _, cErr := io.CopyN(io.Discard, z.r, skipSz); cErr != nil {
+				return cErr
 			}
 			continue
 		}
 		if mVal != 0xFD2FB528 {
-			return nil, errors.New("invalid_zstd_magic")
+			return errors.New("invalid_zstd_magic")
 		}
-		fhd, fErr := readByte()
+		fhd, fErr := z.r.ReadByte()
 		if fErr != nil {
-			return nil, fErr
+			return fErr
 		}
 		singleSeg := (fhd & 0x20) != 0
-		hasChecksum := (fhd & 0x04) != 0
+		z.hasChecksum = (fhd & 0x04) != 0
 		dictIdFlag := fhd & 0x03
 		fcsFlag := (fhd >> 6) & 0x03
 		if !singleSeg {
-			if _, wErr := readByte(); wErr != nil {
-				return nil, wErr
+			if _, wErr := z.r.ReadByte(); wErr != nil {
+				return wErr
 			}
 		}
 		dictBytes := [4]int{0, 1, 2, 4}[dictIdFlag]
 		if dictBytes > 0 {
-			if _, dErr := readExact(dictBytes); dErr != nil {
-				return nil, dErr
+			if _, dErr := z.readExact(dictBytes); dErr != nil {
+				return dErr
 			}
 		}
 		fcsBytes := 0
@@ -436,55 +478,138 @@ func decodeZstdRawRleStreamGo(r *bufio.Reader, maxUnpacked int64) ([]byte, error
 			fcsBytes = 8
 		}
 		if fcsBytes > 0 {
-			if _, cErr := readExact(fcsBytes); cErr != nil {
-				return nil, cErr
+			if _, cErr := z.readExact(fcsBytes); cErr != nil {
+				return cErr
 			}
 		}
-		for {
-			bh, bErr := readExact(3)
-			if bErr != nil {
-				return nil, bErr
-			}
-			bhVal := uint32(bh[0]) | (uint32(bh[1]) << 8) | (uint32(bh[2]) << 16)
-			lastBlock := (bhVal & 1) != 0
-			blockType := (bhVal >> 1) & 3
-			blockSize := int(bhVal >> 3)
-			if blockType == 3 {
-				return nil, errors.New("zstd_reserved_block")
-			}
-			if blockType == 2 {
-				return nil, errZstdFseUnsupportedGo
-			}
-			if blockType == 0 {
-				if int64(out.Len()+blockSize) > maxUnpacked {
-					return nil, errors.New("zstd_unpacked_limit")
-				}
-				rawBlk, rErr := readExact(blockSize)
-				if rErr != nil {
-					return nil, rErr
-				}
-				_, _ = out.Write(rawBlk)
-			} else if blockType == 1 {
-				if int64(out.Len()+blockSize) > maxUnpacked {
-					return nil, errors.New("zstd_unpacked_limit")
-				}
-				sym, sErr := readByte()
-				if sErr != nil {
-					return nil, sErr
-				}
-				_, _ = out.Write(bytes.Repeat([]byte{sym}, blockSize))
-			}
-			if lastBlock {
-				break
+		z.inFrame = true
+		z.lastBlock = false
+		return nil
+	}
+}
+
+func (z *zstdRawRleStreamReaderGo) startNextBlock() error {
+	for {
+		if !z.inFrame {
+			if err := z.startNextFrame(); err != nil {
+				return err
 			}
 		}
-		if hasChecksum {
-			if _, ckErr := readExact(4); ckErr != nil {
-				return nil, ckErr
+		bh, bErr := z.readExact(3)
+		if bErr != nil {
+			return bErr
+		}
+		bhVal := uint32(bh[0]) | (uint32(bh[1]) << 8) | (uint32(bh[2]) << 16)
+		z.lastBlock = (bhVal & 1) != 0
+		blockType := (bhVal >> 1) & 3
+		blockSize := int(bhVal >> 3)
+		if blockType == 3 {
+			return errors.New("zstd_reserved_block")
+		}
+		if blockType == 2 {
+			return errZstdFseUnsupportedGo
+		}
+		if blockSize < 0 || blockSize > zstdMaxBlockSizeGo {
+			return errors.New("zstd_block_exceeds_rfc8878_128k")
+		}
+		if z.maxUnpacked > 0 && (int64(blockSize) > z.maxUnpacked || z.unpackedTotal > z.maxUnpacked-int64(blockSize)) {
+			return errors.New("zstd_unpacked_limit")
+		}
+		z.unpackedTotal += int64(blockSize)
+		if blockType == 0 {
+			z.remRaw = blockSize
+		} else if blockType == 1 {
+			sym, sErr := z.r.ReadByte()
+			if sErr != nil {
+				return sErr
+			}
+			z.rleSym = sym
+			z.remRle = blockSize
+		}
+		if z.remRaw == 0 && z.remRle == 0 {
+			if z.lastBlock {
+				z.inFrame = false
+				if z.hasChecksum {
+					if _, ckErr := z.readExact(4); ckErr != nil {
+						return ckErr
+					}
+				}
+			}
+			continue
+		}
+		return nil
+	}
+}
+
+func (z *zstdRawRleStreamReaderGo) finishBlockIfNeeded() error {
+	if z.remRaw == 0 && z.remRle == 0 && z.lastBlock && z.inFrame {
+		z.inFrame = false
+		if z.hasChecksum {
+			if _, ckErr := z.readExact(4); ckErr != nil {
+				return ckErr
 			}
 		}
 	}
-	return out.Bytes(), nil
+	return nil
+}
+
+func (z *zstdRawRleStreamReaderGo) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if z.stickyErr != nil {
+		return 0, z.stickyErr
+	}
+	if z.done {
+		return 0, io.EOF
+	}
+	for z.remRaw == 0 && z.remRle == 0 {
+		if err := z.startNextBlock(); err != nil {
+			if !errors.Is(err, io.EOF) {
+				z.stickyErr = err
+			}
+			return 0, err
+		}
+	}
+	if z.remRaw > 0 {
+		toRead := len(p)
+		if toRead > z.remRaw {
+			toRead = z.remRaw
+		}
+		n, err := z.r.Read(p[:toRead])
+		z.remRaw -= n
+		if err != nil {
+			if errors.Is(err, io.EOF) && z.remRaw > 0 {
+				z.stickyErr = io.ErrUnexpectedEOF
+				return n, io.ErrUnexpectedEOF
+			}
+			z.stickyErr = err
+			return n, err
+		}
+		if fErr := z.finishBlockIfNeeded(); fErr != nil {
+			z.stickyErr = fErr
+			return n, fErr
+		}
+		return n, nil
+	}
+	toFill := len(p)
+	if toFill > z.remRle {
+		toFill = z.remRle
+	}
+	for i := 0; i < toFill; i++ {
+		p[i] = z.rleSym
+	}
+	z.remRle -= toFill
+	if fErr := z.finishBlockIfNeeded(); fErr != nil {
+		z.stickyErr = fErr
+		return toFill, fErr
+	}
+	return toFill, nil
+}
+
+func decodeZstdRawRleStreamGo(r *bufio.Reader, maxUnpacked int64) ([]byte, error) {
+	zr := newZstdRawRleStreamReaderGo(r, maxUnpacked)
+	return io.ReadAll(zr)
 }
 
 func applyOciLayerStreamGo(
@@ -504,7 +629,6 @@ func applyOciLayerStreamGo(
 	var tarSrc io.Reader = br
 	var gzCloser io.Closer
 	isZstd := len(magic4) == 4 && magic4[0] == 0x28 && magic4[1] == 0xb5 && magic4[2] == 0x2f && magic4[3] == 0xfd
-	skipTarWalk := false
 	if len(magic4) >= 2 && magic4[0] == 0x1f && magic4[1] == 0x8b {
 		gz, gErr := gzip.NewReader(br)
 		if gErr != nil {
@@ -513,73 +637,95 @@ func applyOciLayerStreamGo(
 		gzCloser = gz
 		tarSrc = io.LimitReader(gz, 256*1024*1024)
 	} else if isZstd {
-		unpacked, zErr := decodeZstdRawRleStreamGo(br, 128*1024*1024)
-		if zErr == nil {
-			tarSrc = bytes.NewReader(unpacked)
-		} else if errors.Is(zErr, errZstdFseUnsupportedGo) {
-			skipTarWalk = true
-		} else {
-			return true, zErr
-		}
+		tarSrc = newZstdRawRleStreamReaderGo(br, 128*1024*1024)
 	}
 	if gzCloser != nil {
 		defer gzCloser.Close()
 	}
 
-	if !skipTarWalk {
-		tr := tar.NewReader(tarSrc)
-		for {
-			hdr, hErr := tr.Next()
-			if errors.Is(hErr, io.EOF) {
+	layerVfs := make(map[string][]byte)
+	var curVfsBytes int64
+	for _, b := range vfs {
+		curVfsBytes += int64(len(b))
+	}
+	tr := tar.NewReader(tarSrc)
+	tarEntries := 0
+	deletedKeys := make(map[string]bool)
+	abortedZstdFse := false
+	markDeleted := func(k string) {
+		if !deletedKeys[k] {
+			if oldB, ex := vfs[k]; ex {
+				curVfsBytes -= int64(len(oldB))
+			}
+			deletedKeys[k] = true
+		}
+	}
+	for {
+		hdr, hErr := tr.Next()
+		if errors.Is(hErr, io.EOF) {
+			break
+		}
+		if hErr != nil {
+			if isZstd && errors.Is(hErr, errZstdFseUnsupportedGo) {
+				abortedZstdFse = true
+				layerVfs = nil
+				deletedKeys = nil
 				break
 			}
-			if hErr != nil {
-				return isZstd, hErr
+			return isZstd, hErr
+		}
+		tarEntries++
+		if tarEntries > 65536 {
+			return isZstd, errors.New("layer_tar_entries_exceeded")
+		}
+		if bytesRead > maxCompressedBytes {
+			return isZstd, errors.New("layer_exceeds_max_bytes")
+		}
+		clean := normalizeTarRelPathGo(hdr.Name)
+		if clean == "" {
+			continue
+		}
+		base := path.Base(clean)
+		dir := path.Dir(clean)
+		if dir == "." {
+			dir = ""
+		}
+		if base == ".wh..wh..opq" {
+			prefix := ""
+			if dir != "" {
+				prefix = dir + "/"
 			}
-			if bytesRead > maxCompressedBytes {
-				return isZstd, errors.New("layer_exceeds_max_bytes")
+			for k := range vfs {
+				if prefix == "" || strings.HasPrefix(k, prefix) {
+					markDeleted(k)
+				}
 			}
-			clean := normalizeTarRelPathGo(hdr.Name)
-			if clean == "" {
-				continue
-			}
-			base := path.Base(clean)
-			dir := path.Dir(clean)
-			if dir == "." {
-				dir = ""
-			}
-			if base == ".wh..wh..opq" {
-				prefix := ""
+			continue
+		}
+		if strings.HasPrefix(base, ".wh.") {
+			targetName := strings.TrimPrefix(base, ".wh.")
+			if targetName != "" {
+				targetPath := targetName
 				if dir != "" {
-					prefix = dir + "/"
+					targetPath = dir + "/" + targetName
 				}
+				markDeleted(targetPath)
+				subPrefix := targetPath + "/"
 				for k := range vfs {
-					if prefix == "" || strings.HasPrefix(k, prefix) {
-						delete(vfs, k)
+					if strings.HasPrefix(k, subPrefix) {
+						markDeleted(k)
 					}
 				}
-				continue
 			}
-			if strings.HasPrefix(base, ".wh.") {
-				targetName := strings.TrimPrefix(base, ".wh.")
-				if targetName != "" {
-					targetPath := targetName
-					if dir != "" {
-						targetPath = dir + "/" + targetName
-					}
-					delete(vfs, targetPath)
-					subPrefix := targetPath + "/"
-					for k := range vfs {
-						if strings.HasPrefix(k, subPrefix) {
-							delete(vfs, k)
-						}
-					}
-				}
-				continue
+			continue
+		}
+		if hdr.Typeflag == tar.TypeReg || hdr.Typeflag == tar.TypeRegA {
+			markDeleted(clean)
+			if stagedB, exS := layerVfs[clean]; exS {
+				curVfsBytes -= int64(len(stagedB))
+				delete(layerVfs, clean)
 			}
-			if hdr.Typeflag == tar.TypeReg || hdr.Typeflag == tar.TypeRegA {
-				storeOciTarRegularEntryGo(tr, clean, hdr.Size, vfs, maxEntryBytes)
-			}
+			storeOciTarRegularEntryWithBudgetGo(tr, clean, hdr.Size, layerVfs, &curVfsBytes, maxEntryBytes)
 		}
 	}
 	_, _ = io.Copy(io.Discard, br)
@@ -590,6 +736,14 @@ func applyOciLayerStreamGo(
 	if strings.HasPrefix(strings.ToLower(expectedDigest), "sha256:") {
 		if !verifyOciSha256HexGo(expectedDigest, hex.EncodeToString(hasher.Sum(nil))) {
 			return isZstd, errors.New("layer_digest_mismatch")
+		}
+	}
+	if !abortedZstdFse {
+		for k := range deletedKeys {
+			delete(vfs, k)
+		}
+		for k, v := range layerVfs {
+			vfs[k] = v
 		}
 	}
 	return isZstd, nil
@@ -657,7 +811,7 @@ func InspectOciRegistryGo(req OciRegistryInspectReqGo) OciArchiveInspectReportGo
 	}
 
 	tr := &http.Transport{
-		TLSClientConfig:       &tls.Config{InsecureSkipVerify: !req.VerifyTLS},
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: !req.VerifyTLS},
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          8,
 		MaxIdleConnsPerHost:   4,
@@ -676,12 +830,18 @@ func InspectOciRegistryGo(req OciRegistryInspectReqGo) OciArchiveInspectReportGo
 			if len(via) >= 4 {
 				return errors.New("too_many_redirects")
 			}
+			if len(via) > 0 && strings.EqualFold(via[0].URL.Scheme, "https") && !strings.EqualFold(r.URL.Scheme, "https") {
+				return errors.New("blocked_https_downgrade_redirect")
+			}
 			nxtHost := normalizeHostTokenGo(strings.Trim(r.URL.Hostname(), "[]"))
 			if nxtHost == "" || isCloudMetadataAddrGo(nxtHost) {
 				return errors.New("blocked_redirect_host")
 			}
 			if isLoopbackHostOrIPGo(nxtHost) && !allowLoopback {
 				return errors.New("blocked_loopback_redirect")
+			}
+			if nxtHost != parsedRef.HostOnly && isUnsafeTargetReconGo(r.URL.String(), req.InScopeHosts, req.OutOfScope, allowLoopback, hasProxy) {
+				return errors.New("blocked_cross_host_ssrf_redirect")
 			}
 			if len(via) > 0 && originKeyForExchangeGo(r.URL) != originKeyForExchangeGo(via[0].URL) {
 				r.Header.Del("Authorization")
@@ -723,11 +883,12 @@ func InspectOciRegistryGo(req OciRegistryInspectReqGo) OciArchiveInspectReportGo
 			return nil, dErr
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
-			wwwAuth := resp.Header.Get("Www-Authenticate")
+			wwwAuth := selectBearerChallengeGo(resp.Header.Values("WWW-Authenticate"))
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
 			newTok, tErr := exchangeOciBearerTokenGo(
-				cli, wwwAuth, parsedRef.Scheme, parsedRef.HostOnly, req.Username, req.Password, allowLoopback,
+				cli, wwwAuth, parsedRef.Scheme, parsedRef.HostOnly, req.Username, req.Password,
+				hop0Scope, req.OutOfScope, allowLoopback, hasProxy,
 			)
 			if tErr != nil {
 				return nil, tErr
@@ -758,9 +919,13 @@ func InspectOciRegistryGo(req OciRegistryInspectReqGo) OciArchiveInspectReportGo
 		if resp.StatusCode != http.StatusOK {
 			return nil, "", fmt.Errorf("manifest_http_%d", resp.StatusCode)
 		}
-		rawM, ioErr := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+		const maxManifestBytes = 2 * 1024 * 1024
+		rawM, ioErr := io.ReadAll(io.LimitReader(resp.Body, maxManifestBytes+1))
 		if ioErr != nil {
 			return nil, "", ioErr
+		}
+		if len(rawM) > maxManifestBytes {
+			return nil, "", errors.New("manifest_exceeds_max_bytes")
 		}
 		sum := sha256.Sum256(rawM)
 		computedHex := hex.EncodeToString(sum[:])
@@ -831,23 +996,31 @@ func InspectOciRegistryGo(req OciRegistryInspectReqGo) OciArchiveInspectReportGo
 					var refDoc ociRegistryIndexDocGo
 					if json.Unmarshal(rawRef, &refDoc) == nil {
 						for _, rm := range refDoc.Manifests {
-							kindLow := strings.ToLower(rm.ArtifactType + " " + rm.MediaType)
-							for k, v := range rm.Annotations {
-								kindLow += " " + strings.ToLower(k+"="+v)
-							}
-							if strings.Contains(kindLow, "cosign") && strings.Contains(kindLow, ".sig") ||
-								strings.Contains(kindLow, "notary.signature") ||
-								strings.Contains(kindLow, "sigstore.bundle") ||
-								strings.Contains(kindLow, "signature") {
+							typeLow := strings.ToLower(strings.TrimSpace(rm.ArtifactType) + " " + strings.TrimSpace(rm.MediaType))
+							annPredLow := strings.ToLower(
+								rm.Annotations["predicateType"] + " " +
+									rm.Annotations["org.opencontainers.referrers.artifactType"] + " " +
+									rm.Annotations["dev.sigstore.bundle.contentType"] + " " +
+									rm.Annotations["dev.cosignproject.cosign/signature"],
+							)
+							if strings.Contains(typeLow, "cosign") && strings.Contains(typeLow, ".sig") ||
+								strings.Contains(typeLow, "notary.signature") ||
+								strings.Contains(typeLow, "sigstore.bundle") ||
+								strings.Contains(typeLow, "simplesigning") ||
+								rm.Annotations["dev.cosignproject.cosign/signature"] != "" {
 								rep.SignaturePresent = true
 							}
-							if strings.Contains(kindLow, "in-toto") ||
-								strings.Contains(kindLow, "slsa") ||
-								strings.Contains(kindLow, "provenance") ||
-								strings.Contains(kindLow, ".att") ||
-								strings.Contains(kindLow, "attestation") ||
-								strings.Contains(kindLow, "spdx") ||
-								strings.Contains(kindLow, "cyclonedx") {
+							if strings.Contains(typeLow, "in-toto") ||
+								strings.Contains(typeLow, "slsa") ||
+								strings.Contains(typeLow, "provenance") ||
+								strings.Contains(typeLow, "cosign.artifact.att") ||
+								strings.Contains(typeLow, "attestation") ||
+								strings.Contains(typeLow, "spdx") ||
+								strings.Contains(typeLow, "cyclonedx") ||
+								strings.Contains(annPredLow, "slsa.dev/provenance") ||
+								strings.Contains(annPredLow, "in-toto") ||
+								strings.Contains(annPredLow, "spdx") ||
+								strings.Contains(annPredLow, "cyclonedx") {
 								rep.ProvenancePresent = true
 							}
 						}
@@ -897,10 +1070,10 @@ func InspectOciRegistryGo(req OciRegistryInspectReqGo) OciArchiveInspectReportGo
 						if len(rep.EnvEntries) >= 128 {
 							break
 						}
-						trimmed := strings.TrimSpace(envLn)
+						trimmed := strings.TrimSpace(strings.ToValidUTF8(envLn, ""))
 						if trimmed != "" {
 							if len(trimmed) > 512 {
-								trimmed = trimmed[:512]
+								trimmed = truncateValidUTF8Go(trimmed, 512)
 							}
 							rep.EnvEntries = append(rep.EnvEntries, trimmed)
 						}

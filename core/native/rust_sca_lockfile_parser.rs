@@ -66,7 +66,15 @@ fn json_esc(raw: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {}
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000C}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                let b = c as u8;
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.push_str("\\u00");
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
             c => out.push(c),
         }
     }
@@ -309,7 +317,8 @@ fn parse_semver_at(bytes: &[u8], start: usize) -> Option<(String, usize)> {
     if i == m_start {
         return None;
     }
-    if i < bytes.len() && bytes[i] == b'.' {
+    let mut extra_segs = 0usize;
+    while extra_segs < 2 && i < bytes.len() && bytes[i] == b'.' {
         let p_start = i + 1;
         let mut p_end = p_start;
         while p_end < bytes.len() && bytes[p_end].is_ascii_digit() {
@@ -317,11 +326,81 @@ fn parse_semver_at(bytes: &[u8], start: usize) -> Option<(String, usize)> {
         }
         if p_end > p_start {
             i = p_end;
+            extra_segs += 1;
+        } else {
+            break;
+        }
+    }
+    if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1].is_ascii_alphanumeric() {
+        let pr_start = i + 1;
+        let mut pr_end = pr_start;
+        while pr_end < bytes.len()
+            && (bytes[pr_end].is_ascii_alphanumeric() || bytes[pr_end] == b'.' || bytes[pr_end] == b'-')
+        {
+            pr_end += 1;
+        }
+        while pr_end > pr_start && (bytes[pr_end - 1] == b'.' || bytes[pr_end - 1] == b'-') {
+            pr_end -= 1;
+        }
+        if let Some(pr_slice) = bytes.get(pr_start..pr_end) {
+            if let Ok(pr_str) = std::str::from_utf8(pr_slice) {
+                let pr_low = pr_str.to_ascii_lowercase();
+                if pr_low.starts_with("rc")
+                    || pr_low.starts_with("alpha")
+                    || pr_low.starts_with("beta")
+                    || pr_low.starts_with("pre")
+                    || pr_low.starts_with("dev")
+                    || pr_low.starts_with("canary")
+                    || pr_low.starts_with("nightly")
+                    || pr_low.starts_with("snapshot")
+                    || pr_low.starts_with("next")
+                {
+                    i = pr_end;
+                }
+            }
+        }
+    } else if i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+        let pr_start = i;
+        let mut pr_end = pr_start;
+        while pr_end < bytes.len() && (bytes[pr_end].is_ascii_alphanumeric() || bytes[pr_end] == b'.') {
+            pr_end += 1;
+        }
+        while pr_end > pr_start && bytes[pr_end - 1] == b'.' {
+            pr_end -= 1;
+        }
+        if let Some(pr_slice) = bytes.get(pr_start..pr_end) {
+            if let Ok(pr_str) = std::str::from_utf8(pr_slice) {
+                let pr_low = pr_str.to_ascii_lowercase();
+                let pb = pr_low.as_bytes();
+                let is_pep440_ab = pb.len() >= 2 && matches!(pb[0], b'a' | b'b') && pb[1].is_ascii_digit();
+                if is_pep440_ab
+                    || pr_low.starts_with("rc")
+                    || pr_low.starts_with("alpha")
+                    || pr_low.starts_with("beta")
+                    || pr_low.starts_with("pre")
+                    || pr_low.starts_with("dev")
+                {
+                    i = pr_end;
+                }
+            }
         }
     }
     let slice = bytes.get(start..i)?;
     let s = std::str::from_utf8(slice).ok()?;
     Some((s.to_string(), i))
+}
+
+fn is_unpinned_range_expr(s: &str) -> bool {
+    let t = s.trim();
+    t.contains('>')
+        || t.contains('<')
+        || t.contains('!')
+        || t.contains("||")
+        || t.contains(" - ")
+        || t.contains('*')
+        || t.contains(',')
+        || t.ends_with(".x")
+        || t.ends_with(".X")
 }
 
 fn extract_clean_ver(raw: &str) -> Option<String> {
@@ -330,14 +409,18 @@ fn extract_clean_ver(raw: &str) -> Option<String> {
         return None;
     }
     let clean_ws = trimmed.strip_prefix("workspace:").unwrap_or(trimmed).trim();
-    if clean_ws == "*" || clean_ws == "^" || clean_ws == "~" {
+    if clean_ws == "*" || clean_ws == "^" || clean_ws == "~" || is_unpinned_range_expr(clean_ws) {
         return None;
     }
     let b = clean_ws.as_bytes();
     let mut idx = 0usize;
     while idx < b.len() {
         if b[idx].is_ascii_digit() {
-            if let Some((ver, _)) = parse_semver_at(b, idx) {
+            if let Some((ver, end_i)) = parse_semver_at(b, idx) {
+                let tail = &b[end_i..];
+                if tail.starts_with(b".*") || tail.starts_with(b".x") || tail.starts_with(b".X") {
+                    return None;
+                }
                 return Some(ver);
             }
             while idx < b.len() && b[idx].is_ascii_digit() {
@@ -359,7 +442,12 @@ fn extract_leading_ver(raw: &str) -> Option<String> {
     }
     let b = t.as_bytes();
     let (ver, end_i) = parse_semver_at(b, 0)?;
-    if end_i < b.len() && b[end_i] == b'*' {
+    if end_i < b.len()
+        && (b[end_i] == b'*'
+            || b[end_i..].starts_with(b".*")
+            || b[end_i..].starts_with(b".x")
+            || b[end_i..].starts_with(b".X"))
+    {
         return None;
     }
     Some(ver)
@@ -578,8 +666,29 @@ fn parse_package_or_composer_json(
                     .as_str()
                     .or_else(|| raw_v.get("version").and_then(|x| x.as_str()))
                     .unwrap_or("");
-                if let Some(ver) = extract_clean_ver(v_str) {
-                    st.add_dep(src_file, eco, pkg, &ver, is_dir);
+                let (eff_pkg, eff_ver_spec) = if is_npm {
+                    if let Some(npm_rest) = v_str.trim().strip_prefix("npm:") {
+                        let search_from = if npm_rest.starts_with('@') { 1 } else { 0 };
+                        if let Some(rel_at) = npm_rest.get(search_from..).and_then(|t| t.find('@')) {
+                            let split_at = search_from + rel_at;
+                            let real_p = npm_rest.get(..split_at).unwrap_or("").trim();
+                            let real_v = npm_rest.get(split_at + 1..).unwrap_or("").trim();
+                            if is_valid_npm_name(real_p) && !real_v.is_empty() {
+                                (real_p, real_v)
+                            } else {
+                                (pkg.as_str(), npm_rest)
+                            }
+                        } else {
+                            (pkg.as_str(), v_str)
+                        }
+                    } else {
+                        (pkg.as_str(), v_str)
+                    }
+                } else {
+                    (pkg.as_str(), v_str)
+                };
+                if let Some(ver) = extract_clean_ver(eff_ver_spec) {
+                    st.add_dep(src_file, eco, eff_pkg, &ver, is_dir);
                 }
             }
         }
@@ -879,14 +988,27 @@ fn extract_yarn_header_pkg(header_line: &str) -> Option<String> {
     if unq.is_empty() || unq == "__metadata" {
         return None;
     }
-    let pkg = if let Some(after_at) = unq.strip_prefix('@') {
+    let (pkg, spec_tail) = if let Some(after_at) = unq.strip_prefix('@') {
         let pos = after_at.find('@')?;
         let sub = after_at.get(..pos)?;
-        format!("@{}", sub)
+        let tail = after_at.get(pos + 1..).unwrap_or("");
+        (format!("@{}", sub), tail)
     } else {
         let pos = unq.find('@')?;
-        unq.get(..pos)?.to_string()
+        let tail = unq.get(pos + 1..).unwrap_or("");
+        (unq.get(..pos)?.to_string(), tail)
     };
+    if let Some(npm_alias) = spec_tail.strip_prefix("npm:") {
+        let s_from = if npm_alias.starts_with('@') { 1 } else { 0 };
+        if let Some(rel_at) = npm_alias.get(s_from..).and_then(|t| t.find('@')) {
+            let split_at = s_from + rel_at;
+            if let Some(real_pkg) = npm_alias.get(..split_at) {
+                if is_valid_npm_name(real_pkg) {
+                    return Some(real_pkg.to_string());
+                }
+            }
+        }
+    }
     if is_valid_npm_name(&pkg) {
         Some(pkg)
     } else {
@@ -1245,12 +1367,31 @@ fn emit_index_risk(src_file: &str, fname_low: &str, st: &mut ParseState) {
     );
 }
 
+fn strip_req_line_comment(raw_ln: &str) -> &str {
+    let b = raw_ln.as_bytes();
+    for (idx, &ch) in b.iter().enumerate() {
+        if ch == b'#' {
+            if idx == 0 || b[idx - 1].is_ascii_whitespace() {
+                return raw_ln.get(..idx).unwrap_or("").trim();
+            }
+            let tok_start = raw_ln[..idx]
+                .rfind(|c: char| c.is_ascii_whitespace())
+                .map(|p| p + 1)
+                .unwrap_or(0);
+            if !raw_ln[tok_start..idx].contains("://") {
+                return raw_ln.get(..idx).unwrap_or("").trim();
+            }
+        }
+    }
+    raw_ln.trim()
+}
+
 fn parse_requirements_txt(src_file: &str, fname_low: &str, content: &str, st: &mut ParseState) {
     let mut has_idx_issue = false;
     let mut joined = String::new();
     for raw_ln in content.lines() {
-        // Trap 60 / Trap 68: strip `#` comments before checking index flags or versions
-        let no_comment = raw_ln.split('#').next().unwrap_or("").trim();
+        // Trap 60 / Trap 68: strip `#` comments while preserving URL `#egg=` / `#sha256=` fragments
+        let no_comment = strip_req_line_comment(raw_ln);
         if no_comment.is_empty() {
             continue;
         }
@@ -1262,6 +1403,12 @@ fn parse_requirements_txt(src_file: &str, fname_low: &str, content: &str, st: &m
         joined.push_str(no_comment);
         let full_ln = std::mem::take(&mut joined);
         if check_index_line_hygiene(src_file, &full_ln, st) {
+            has_idx_issue = true;
+        }
+        let fl_low = full_ln.to_ascii_lowercase();
+        if fl_low.starts_with("http://") || fl_low.starts_with("git+http://") || fl_low.contains("@ http://") || fl_low.contains("@http://") {
+            let u_tok = full_ln.split('@').nth(1).unwrap_or(&full_ln).trim();
+            st.add_registry(src_file, "dependency-url", u_tok, true, false);
             has_idx_issue = true;
         }
         if let Some((pkg, ver)) = parse_pep508_pinned_req(&full_ln) {
@@ -1317,8 +1464,30 @@ fn extract_toml_str_val(rhs: &str) -> Option<String> {
         return None;
     }
     let rest = t.get(1..)?;
-    let end = rest.find(quote)?;
-    Some(rest.get(..end)?.to_string())
+    if quote == '\'' {
+        let end = rest.find('\'')?;
+        return Some(rest.get(..end)?.to_string());
+    }
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '"' {
+            return Some(out);
+        }
+        if ch == '\\' {
+            match chars.next()? {
+                '"' => out.push('"'),
+                '\\' => out.push('\\'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                other => out.push(other),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    None
 }
 
 fn parse_toml_package_lock(
@@ -1514,7 +1683,10 @@ fn parse_poetry_dep_line(line: &str) -> Option<(String, String)> {
     let r_trim = rhs.trim();
     if r_trim.starts_with('"') || r_trim.starts_with('\'') {
         let raw_v = extract_toml_str_val(r_trim)?;
-        let stripped = raw_v.trim_start_matches(|c: char| matches!(c, '^' | '~' | '>' | '<' | '=' | ' '));
+        if is_unpinned_range_expr(&raw_v) {
+            return None;
+        }
+        let stripped = raw_v.trim_start_matches(|c: char| matches!(c, '^' | '~' | '=' | ' '));
         let ver = extract_leading_ver(stripped)?;
         return Some((pkg_low, ver));
     }
@@ -1524,8 +1696,11 @@ fn parse_poetry_dep_line(line: &str) -> Option<(String, String)> {
             if let Some((k, v)) = part.split_once('=') {
                 if k.trim() == "version" {
                     let raw_v = extract_toml_str_val(v.trim())?;
+                    if is_unpinned_range_expr(&raw_v) {
+                        return None;
+                    }
                     let stripped = raw_v
-                        .trim_start_matches(|c: char| matches!(c, '^' | '~' | '>' | '<' | '=' | ' '));
+                        .trim_start_matches(|c: char| matches!(c, '^' | '~' | '=' | ' '));
                     let ver = extract_leading_ver(stripped)?;
                     return Some((pkg_low, ver));
                 }
@@ -1951,8 +2126,13 @@ fn parse_pom_properties(clean_xml: &str) -> HashMap<String, String> {
     props
 }
 
+const MAX_EXPANDED_PROP_BYTES: usize = 4096;
+
 fn resolve_dollar_props(raw: &str, props: &HashMap<String, String>) -> String {
     let mut cur = raw.trim().to_string();
+    if cur.len() > MAX_EXPANDED_PROP_BYTES {
+        return cur;
+    }
     for _ in 0..8 {
         let mut changed = false;
         let mut search_from = 0usize;
@@ -1970,6 +2150,9 @@ fn resolve_dollar_props(raw: &str, props: &HashMap<String, String>) -> String {
                 if !rep_val.contains(&format!("${{{}}}", key)) {
                     let prefix = cur.get(..s_pos).unwrap_or("");
                     let suffix = cur.get(token_end..).unwrap_or("");
+                    if prefix.len() + rep_val.len() + suffix.len() > MAX_EXPANDED_PROP_BYTES {
+                        return cur;
+                    }
                     let next_from = prefix.len() + rep_val.len();
                     cur = format!("{}{}{}", prefix, rep_val, suffix);
                     search_from = next_from;
@@ -2126,6 +2309,9 @@ fn resolve_gradle_vars(raw: &str, vars: &HashMap<String, String>) -> String {
                     if !val.contains(&format!("${}", var_nm)) {
                         let pfx = cur.get(..d_pos).unwrap_or("");
                         let sfx = cur.get(token_end..).unwrap_or("");
+                        if pfx.len() + val.len() + sfx.len() > MAX_EXPANDED_PROP_BYTES {
+                            return cur;
+                        }
                         let next_from = pfx.len() + val.len();
                         cur = format!("{}{}{}", pfx, val, sfx);
                         search_from = next_from;

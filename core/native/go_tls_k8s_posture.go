@@ -194,6 +194,7 @@ func auditSingleTlsTargetGo(
 	t TlsPostureTargetGo,
 	vhostMap map[string]string,
 	proxyURL string,
+	inScope []string,
 	outOfScope []string,
 	timeoutMs int,
 ) *TlsHostPostureResultGo {
@@ -204,7 +205,7 @@ func auditSingleTlsTargetGo(
 	if isCloudMetadataAddrGo(dispHost) || isCloudMetadataAddrGo(connHost) || isCloudMetadataAddrGo(sni) {
 		return nil
 	}
-	if len(outOfScope) > 0 && !isHostInScopeReconGo(normalizeHostTokenGo(dispHost), nil, outOfScope) {
+	if (len(inScope) > 0 || len(outOfScope) > 0) && !isHostInScopeReconGo(normalizeHostTokenGo(dispHost), inScope, outOfScope) {
 		return nil
 	}
 	dur := time.Duration(timeoutMs) * time.Millisecond
@@ -541,7 +542,7 @@ func AuditTlsPostureBatchGo(req *TlsPostureBatchReqGo) (*TlsPostureBatchReportGo
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			if r := auditSingleTlsTargetGo(item, req.VhostIPMap, px, req.OutOfScope, tms); r != nil {
+			if r := auditSingleTlsTargetGo(item, req.VhostIPMap, px, req.InScope, req.OutOfScope, tms); r != nil {
 				results[i] = *r
 				valid[i] = true
 			}
@@ -737,6 +738,7 @@ func auditSingleK8sLiveTargetGo(
 	tgt K8sLiveTargetGo,
 	vhostMap map[string]string,
 	proxyURL string,
+	inScope []string,
 	outOfScope []string,
 	timeoutMs int,
 ) (*K8sClusterPostureResultGo, []TlsPostureFindingGo) {
@@ -745,6 +747,9 @@ func auditSingleK8sLiveTargetGo(
 		return nil, nil
 	}
 	if !strings.Contains(cleanRaw, "://") {
+		if !strings.HasPrefix(cleanRaw, "[") && parseNormalizedIPGo(cleanRaw) != nil && strings.Contains(cleanRaw, ":") {
+			cleanRaw = "[" + stripBracketsAndZoneGo(cleanRaw) + "]"
+		}
 		cleanRaw = "https://" + cleanRaw
 	}
 	pu, err := url.Parse(cleanRaw)
@@ -775,7 +780,7 @@ func auditSingleK8sLiveTargetGo(
 	if isCloudMetadataAddrGo(dispHost) || isCloudMetadataAddrGo(connHost) {
 		return nil, nil
 	}
-	if len(outOfScope) > 0 && !isHostInScopeReconGo(normalizeHostTokenGo(dispHost), nil, outOfScope) {
+	if (len(inScope) > 0 || len(outOfScope) > 0) && !isHostInScopeReconGo(normalizeHostTokenGo(dispHost), inScope, outOfScope) {
 		return nil, nil
 	}
 
@@ -1001,8 +1006,11 @@ func inspectK8sPodsEndpointGo(
 		}
 		for _, v := range pod.Spec.Volumes {
 			if v.HostPath != nil && v.HostPath.Path != "" {
-				hp := v.HostPath.Path
-				if hp == "/" || hp == "/etc" || strings.Contains(hp, "docker.sock") || strings.Contains(hp, "containerd.sock") {
+				hp := strings.TrimSpace(v.HostPath.Path)
+				isBenignEtc := hp == "/etc/localtime" || hp == "/etc/timezone" || hp == "/etc/os-release" || hp == "/etc/hosts" || hp == "/etc/resolv.conf"
+				if hp == "/" || hp == "/etc" || (strings.HasPrefix(hp, "/etc/") && !isBenignEtc) ||
+					hp == "/root" || strings.HasPrefix(hp, "/root/") || strings.HasPrefix(hp, "/var/lib/kubelet") ||
+					strings.Contains(hp, "docker.sock") || strings.Contains(hp, "containerd.sock") {
 					reasons = append(reasons, "hostPath="+hp)
 				}
 			}
@@ -1054,7 +1062,7 @@ func AuditK8sLivePostureGo(req *K8sLiveAuditReqGo) (*K8sLiveAuditReportGo, error
 	var clusters []K8sClusterPostureResultGo
 	var findings []TlsPostureFindingGo
 	for _, t := range targets {
-		cl, fs := auditSingleK8sLiveTargetGo(t, req.VhostIPMap, px, req.OutOfScope, tms)
+		cl, fs := auditSingleK8sLiveTargetGo(t, req.VhostIPMap, px, req.InScope, req.OutOfScope, tms)
 		if cl != nil {
 			clusters = append(clusters, *cl)
 		}

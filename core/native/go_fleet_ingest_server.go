@@ -72,24 +72,71 @@ type FleetIngestOnceConfigGo struct {
 	TimeoutMs      int               `json:"timeout_ms,omitempty"`
 }
 
+func normalizeRevokedSerialGo(raw string) string {
+	t := strings.ToLower(strings.TrimSpace(raw))
+	t = strings.ReplaceAll(t, ":", "")
+	if t == "" {
+		return ""
+	}
+	isHex := true
+	for i := 0; i < len(t); i++ {
+		ch := t[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')) {
+			isHex = false
+			break
+		}
+	}
+	if !isHex {
+		return t
+	}
+	if len(t) == 64 {
+		return t
+	}
+	trimmed := strings.TrimLeft(t, "0")
+	if trimmed == "" {
+		return "0"
+	}
+	return trimmed
+}
+
+func isValidSha256HexGo(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < 64; i++ {
+		ch := s[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
 type FleetIngestServerStateGo struct {
-	mu             sync.RWMutex
-	revokedSerials map[string]bool
-	knownHashes    map[string]string
-	ingested       []FleetIngestAgentRecordGo
-	reqCount       atomic.Int32
-	ingestCount    atomic.Int32
+	mu              sync.RWMutex
+	revokedSerials  map[string]bool
+	knownHashes     map[string]string
+	agentCertPins   map[string]string
+	certAgentCounts map[string]int
+	ingested        []FleetIngestAgentRecordGo
+	reqCount        atomic.Int32
+	ingestCount     atomic.Int32
 }
 
 func NewFleetIngestServerStateGo(revoked []string, initialHashes map[string]string) *FleetIngestServerStateGo {
 	st := &FleetIngestServerStateGo{
-		revokedSerials: make(map[string]bool),
-		knownHashes:    make(map[string]string),
+		revokedSerials:  make(map[string]bool),
+		knownHashes:     make(map[string]string),
+		agentCertPins:   make(map[string]string),
+		certAgentCounts: make(map[string]int),
 	}
 	for _, s := range revoked {
 		t := strings.ToLower(strings.TrimSpace(s))
 		if t != "" {
 			st.revokedSerials[t] = true
+			if norm := normalizeRevokedSerialGo(t); norm != "" {
+				st.revokedSerials[norm] = true
+			}
 		}
 	}
 	for k, v := range initialHashes {
@@ -107,15 +154,18 @@ func (st *FleetIngestServerStateGo) RevokeSerial(serialStr string) {
 	}
 	st.mu.Lock()
 	st.revokedSerials[t] = true
+	if norm := normalizeRevokedSerialGo(t); norm != "" {
+		st.revokedSerials[norm] = true
+	}
 	st.mu.Unlock()
 }
 
 func (st *FleetIngestServerStateGo) IsCertRevoked(cert *x509.Certificate) bool {
-	if cert == nil {
+	if cert == nil || cert.SerialNumber == nil {
 		return true
 	}
 	decSerial := strings.ToLower(cert.SerialNumber.String())
-	hexSerial := strings.ToLower(cert.SerialNumber.Text(16))
+	hexSerial := normalizeRevokedSerialGo(cert.SerialNumber.Text(16))
 	fpSum := sha256.Sum256(cert.Raw)
 	fpHex := strings.ToLower(hex.EncodeToString(fpSum[:]))
 	st.mu.RLock()
@@ -167,12 +217,21 @@ func buildFleetIngestMuxGo(st *FleetIngestServerStateGo, onIngestDone func()) ht
 			http.Error(w, "mtls_client_cert_required", http.StatusUnauthorized)
 			return nil, false
 		}
-		leaf := r.TLS.PeerCertificates[0]
-		if st.IsCertRevoked(leaf) {
-			http.Error(w, "mtls_client_cert_revoked_crl", http.StatusForbidden)
-			return nil, false
+		for _, pc := range r.TLS.PeerCertificates {
+			if st.IsCertRevoked(pc) {
+				http.Error(w, "mtls_client_cert_revoked_crl", http.StatusForbidden)
+				return nil, false
+			}
 		}
-		return leaf, true
+		for _, chain := range r.TLS.VerifiedChains {
+			for _, cc := range chain {
+				if st.IsCertRevoked(cc) {
+					http.Error(w, "mtls_client_cert_revoked_crl", http.StatusForbidden)
+					return nil, false
+				}
+			}
+		}
+		return r.TLS.PeerCertificates[0], true
 	}
 
 	mux.HandleFunc("/api/v1/fleet/heartbeat", func(w http.ResponseWriter, r *http.Request) {
@@ -181,7 +240,8 @@ func buildFleetIngestMuxGo(st *FleetIngestServerStateGo, onIngestDone func()) ht
 			http.Error(w, "method_not_allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if _, ok := verifyPeer(w, r); !ok {
+		leaf, ok := verifyPeer(w, r)
+		if !ok {
 			return
 		}
 		raw, err := io.ReadAll(io.LimitReader(r.Body, 65536))
@@ -195,15 +255,23 @@ func buildFleetIngestMuxGo(st *FleetIngestServerStateGo, onIngestDone func()) ht
 			OSType          string `json:"os_type"`
 			InventorySha256 string `json:"inventory_sha256"`
 		}
-		if json.Unmarshal(raw, &hb) != nil || strings.TrimSpace(hb.AgentID) == "" {
+		if json.Unmarshal(raw, &hb) != nil || strings.TrimSpace(hb.AgentID) == "" || len(strings.TrimSpace(hb.AgentID)) > 128 {
 			http.Error(w, "invalid_heartbeat_json", http.StatusBadRequest)
 			return
 		}
+		agID := strings.TrimSpace(hb.AgentID)
+		fpSum := sha256.Sum256(leaf.Raw)
+		fpHex := hex.EncodeToString(fpSum[:])
 		inHash := strings.ToLower(strings.TrimSpace(hb.InventorySha256))
 		st.mu.RLock()
-		prevHash := st.knownHashes[strings.TrimSpace(hb.AgentID)]
+		pinnedFp := st.agentCertPins[agID]
+		prevHash := st.knownHashes[agID]
 		st.mu.RUnlock()
-		deltaNeeded := inHash == "" || prevHash == "" || prevHash != inHash
+		if pinnedFp != "" && pinnedFp != fpHex {
+			http.Error(w, "mtls_agent_id_pinned_to_other_cert", http.StatusForbidden)
+			return
+		}
+		deltaNeeded := !isValidSha256HexGo(inHash) || prevHash == "" || prevHash != inHash
 		status := "DELTA_REQUIRED"
 		if !deltaNeeded {
 			status = "UP_TO_DATE"
@@ -228,15 +296,15 @@ func buildFleetIngestMuxGo(st *FleetIngestServerStateGo, onIngestDone func()) ht
 		if !ok {
 			return
 		}
-		bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 16*1024*1024))
-		if err != nil || len(bodyBytes) == 0 {
-			http.Error(w, "empty_body", http.StatusBadRequest)
+		bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 8*1024*1024+1))
+		if err != nil || len(bodyBytes) == 0 || len(bodyBytes) > 8*1024*1024 {
+			http.Error(w, "empty_or_oversized_body", http.StatusBadRequest)
 			return
 		}
 		ce := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Encoding")))
 		var jsonBytes []byte
 		if ce == "zstd" || (len(bodyBytes) >= 4 && bodyBytes[0] == 0x28 && bodyBytes[1] == 0xB5 && bodyBytes[2] == 0x2F && bodyBytes[3] == 0xFD) {
-			unpacked, zErr := decodeZstdRawRleStreamGo(bufio.NewReader(bytes.NewReader(bodyBytes)), 32*1024*1024)
+			unpacked, zErr := decodeZstdRawRleStreamGo(bufio.NewReader(bytes.NewReader(bodyBytes)), 8*1024*1024)
 			if zErr != nil {
 				http.Error(w, "invalid_zstd_frame", http.StatusBadRequest)
 				return
@@ -247,20 +315,42 @@ func buildFleetIngestMuxGo(st *FleetIngestServerStateGo, onIngestDone func()) ht
 		}
 
 		var rec FleetIngestAgentRecordGo
-		if err := json.Unmarshal(jsonBytes, &rec); err != nil || strings.TrimSpace(rec.AgentID) == "" {
+		if err := json.Unmarshal(jsonBytes, &rec); err != nil || strings.TrimSpace(rec.AgentID) == "" || len(strings.TrimSpace(rec.AgentID)) > 128 {
 			http.Error(w, "invalid_inventory_json", http.StatusBadRequest)
 			return
 		}
+		rec.AgentID = strings.TrimSpace(rec.AgentID)
 		fpSum := sha256.Sum256(leaf.Raw)
 		rec.CertSerial = leaf.SerialNumber.String()
 		rec.CertFingerprint = hex.EncodeToString(fpSum[:])
 		if strings.TrimSpace(rec.InventorySha256) == "" {
 			pSum := sha256.Sum256(jsonBytes)
 			rec.InventorySha256 = hex.EncodeToString(pSum[:])
+		} else {
+			rec.InventorySha256 = strings.ToLower(strings.TrimSpace(rec.InventorySha256))
+			if !isValidSha256HexGo(rec.InventorySha256) {
+				http.Error(w, "invalid_inventory_sha256", http.StatusBadRequest)
+				return
+			}
 		}
 
 		st.mu.Lock()
-		st.knownHashes[rec.AgentID] = strings.ToLower(strings.TrimSpace(rec.InventorySha256))
+		if pinnedFp, hasPin := st.agentCertPins[rec.AgentID]; hasPin {
+			if pinnedFp != rec.CertFingerprint {
+				st.mu.Unlock()
+				http.Error(w, "mtls_agent_id_pinned_to_other_cert", http.StatusForbidden)
+				return
+			}
+		} else {
+			if len(st.agentCertPins) >= 16384 || st.certAgentCounts[rec.CertFingerprint] >= 32 {
+				st.mu.Unlock()
+				http.Error(w, "fleet_agent_enrollment_quota_exceeded", http.StatusTooManyRequests)
+				return
+			}
+			st.agentCertPins[rec.AgentID] = rec.CertFingerprint
+			st.certAgentCounts[rec.CertFingerprint]++
+		}
+		st.knownHashes[rec.AgentID] = rec.InventorySha256
 		replaced := false
 		for idx := range st.ingested {
 			if st.ingested[idx].AgentID == rec.AgentID {
@@ -301,8 +391,12 @@ func buildFleetMtls13TlsConfigGo(srvCert tls.Certificate, clientCaPool *x509.Cer
 			if len(verifiedChains) == 0 || len(verifiedChains[0]) == 0 {
 				return errors.New("missing_verified_client_cert")
 			}
-			if st.IsCertRevoked(verifiedChains[0][0]) {
-				return errors.New("client_certificate_revoked_in_crl")
+			for _, chain := range verifiedChains {
+				for _, cc := range chain {
+					if st.IsCertRevoked(cc) {
+						return errors.New("client_certificate_revoked_in_crl")
+					}
+				}
 			}
 			return nil
 		},
@@ -322,7 +416,7 @@ func RunFleetIngestOnceFromJsonGo(rawArg string) (map[string]any, error) {
 		payload = []byte(trimmed)
 	} else {
 		var err error
-		payload, err = os.ReadFile(trimmed)
+		payload, _, err = readBoundedRegularFileGo(trimmed, 4*1024*1024)
 		if err != nil {
 			return nil, err
 		}
@@ -332,11 +426,11 @@ func RunFleetIngestOnceFromJsonGo(rawArg string) (map[string]any, error) {
 	if err := json.Unmarshal(payload, &cfg); err != nil {
 		return nil, err
 	}
-	srvCert, err := tls.LoadX509KeyPair(cfg.ServerCert, cfg.ServerKey)
+	srvCert, err := loadBoundedX509KeyPairGo(cfg.ServerCert, cfg.ServerKey)
 	if err != nil {
 		return nil, err
 	}
-	caBytes, err := os.ReadFile(cfg.ClientCA)
+	caBytes, _, err := readBoundedRegularFileGo(cfg.ClientCA, 2*1024*1024)
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +460,7 @@ func RunFleetIngestOnceFromJsonGo(rawArg string) (map[string]any, error) {
 	srv := &http.Server{
 		ErrorLog: log.New(io.Discard, "", 0),
 		Handler: buildFleetIngestMuxGo(st, func() {
-			if int(st.ingestCount.Load()) >= maxIngests || maxIngests == 2 && st.ingestCount.Load() >= 1 {
+			if int(st.ingestCount.Load()) >= maxIngests || int(st.reqCount.Load()) >= maxIngests*4 {
 				select {
 				case doneCh <- struct{}{}:
 				default:
@@ -374,11 +468,14 @@ func RunFleetIngestOnceFromJsonGo(rawArg string) (map[string]any, error) {
 			}
 		}),
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       20 * time.Second,
+		WriteTimeout:      20 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	if cfg.ReadyFile != "" {
 		meta, _ := json.Marshal(map[string]any{"abi": 1000, "listen_addr": actualAddr})
-		_ = os.WriteFile(cfg.ReadyFile, meta, 0o600)
+		_ = writeAtomic0600FileGo(cfg.ReadyFile, meta)
 	}
 
 	go func() {
@@ -406,7 +503,7 @@ func RunFleetIngestOnceFromJsonGo(rawArg string) (map[string]any, error) {
 	}
 	if cfg.OutputFile != "" {
 		b, _ := json.Marshal(res)
-		_ = os.WriteFile(cfg.OutputFile, b, 0o600)
+		_ = writeAtomic0600FileGo(cfg.OutputFile, b)
 	}
 	return res, nil
 }
@@ -424,7 +521,7 @@ func RunFleetIngestPersistentFromJsonGo(rawArg string) error {
 		payload = []byte(trimmed)
 	} else {
 		var err error
-		payload, err = os.ReadFile(trimmed)
+		payload, _, err = readBoundedRegularFileGo(trimmed, 4*1024*1024)
 		if err != nil {
 			return err
 		}
@@ -434,11 +531,11 @@ func RunFleetIngestPersistentFromJsonGo(rawArg string) error {
 	if err := json.Unmarshal(payload, &cfg); err != nil {
 		return err
 	}
-	srvCert, err := tls.LoadX509KeyPair(cfg.ServerCert, cfg.ServerKey)
+	srvCert, err := loadBoundedX509KeyPairGo(cfg.ServerCert, cfg.ServerKey)
 	if err != nil {
 		return err
 	}
-	caBytes, err := os.ReadFile(cfg.ClientCA)
+	caBytes, _, err := readBoundedRegularFileGo(cfg.ClientCA, 2*1024*1024)
 	if err != nil {
 		return err
 	}
@@ -459,7 +556,7 @@ func RunFleetIngestPersistentFromJsonGo(rawArg string) error {
 
 	st := NewFleetIngestServerStateGo(cfg.RevokedSerials, cfg.KnownHashes)
 	if cfg.OutputFile != "" {
-		if prevRaw, rErr := os.ReadFile(cfg.OutputFile); rErr == nil && len(prevRaw) > 2 {
+		if prevRaw, _, rErr := readBoundedRegularFileGo(cfg.OutputFile, 32*1024*1024); rErr == nil && len(prevRaw) > 2 {
 			var prevObj struct {
 				Inventories []FleetIngestAgentRecordGo `json:"inventories"`
 			}
@@ -470,6 +567,10 @@ func RunFleetIngestPersistentFromJsonGo(rawArg string) error {
 						st.ingested = append(st.ingested, rec)
 						if rec.InventorySha256 != "" {
 							st.knownHashes[rec.AgentID] = strings.ToLower(rec.InventorySha256)
+						}
+						if rec.CertFingerprint != "" {
+							st.agentCertPins[rec.AgentID] = strings.ToLower(rec.CertFingerprint)
+							st.certAgentCounts[strings.ToLower(rec.CertFingerprint)]++
 						}
 					}
 				}
@@ -495,10 +596,7 @@ func RunFleetIngestPersistentFromJsonGo(rawArg string) error {
 		if mErr != nil {
 			return
 		}
-		tmpPf := cfg.OutputFile + ".tmp"
-		if os.WriteFile(tmpPf, rawSnap, 0o600) == nil {
-			_ = os.Rename(tmpPf, cfg.OutputFile)
-		}
+		_ = writeAtomic0600FileGo(cfg.OutputFile, rawSnap)
 	}
 
 	tcfg := buildFleetMtls13TlsConfigGo(srvCert, pool, st)
@@ -514,7 +612,7 @@ func RunFleetIngestPersistentFromJsonGo(rawArg string) error {
 
 	if cfg.ReadyFile != "" {
 		meta, _ := json.Marshal(map[string]any{"abi": 1000, "listen_addr": actualAddr})
-		_ = os.WriteFile(cfg.ReadyFile, meta, 0o600)
+		_ = writeAtomic0600FileGo(cfg.ReadyFile, meta)
 	}
 	persistFleetSnap()
 

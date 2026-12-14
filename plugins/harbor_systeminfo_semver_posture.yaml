@@ -38,6 +38,8 @@ steps:
       - '"harbor_version"'
     negative_words:
       - Welcome to nginx!
+    negative_regex:
+      - '"harbor_version"\s*:\s*"v?2\.(?:8\.(?:[6-9]|[1-9][0-9])|9\.(?:[4-9]|[1-9][0-9]))'
     extractors:
       - name: app_version
         type: json
@@ -46,4 +48,4 @@ steps:
       - variable: app_version
         min_inc: "2.0.0"
         max_excl: "2.10.2"
-remediation: "Upgrade Harbor Container Registry to >= 2.10.2 and restrict unauthenticated external access to /api/v2.0/systeminfo."
+remediation: "Upgrade Harbor Container Registry to >= 2.10.2 (or >= 2.9.4 / >= 2.8.6) and restrict unauthenticated external access to /api/v2.0/systeminfo."

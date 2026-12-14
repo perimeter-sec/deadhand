@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -138,15 +139,43 @@ func mapOsvSeverityGo(dbSpec map[string]any) (string, float64, string) {
 	return sev, cvss, cwe
 }
 
+func isAllowedOsvFeedHostGo(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if h == "osv-vulnerabilities.storage.googleapis.com" || h == "storage.googleapis.com" {
+		return true
+	}
+	return strings.HasSuffix(h, ".googleusercontent.com") && len(h) > len(".googleusercontent.com")
+}
+
 func downloadTempZipFileGo(urlStr string) (*os.File, int64, error) {
-	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(urlStr)), "https://") {
+	uClean := strings.TrimSpace(urlStr)
+	if !strings.HasPrefix(strings.ToLower(uClean), "https://") {
 		return nil, 0, fmt.Errorf("HTTPS scheme required for feed sync")
 	}
-	tr := &http.Transport{
-		Proxy:             http.ProxyFromEnvironment,
-		ForceAttemptHTTP2: true,
+	allowedFeedScopes := []string{
+		"osv-vulnerabilities.storage.googleapis.com",
+		"storage.googleapis.com",
+		"*.googleusercontent.com",
 	}
-	configureTransportProxyFailClosedGo(tr, getSocketProxyUrlGo())
+	rawPx := getSocketProxyUrlGo()
+	if rawPx != "" {
+		if _, _, _, ok := parseValidatedProxyUrlGo(rawPx); !ok {
+			return nil, 0, fmt.Errorf("invalid proxy URL for feed sync")
+		}
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
+	dialFn, px, hasProxy, allowLoopback, _ := buildScopedSafeDialContextGo(
+		dialer, rawPx, allowedFeedScopes, nil, []string{uClean}, nil,
+	)
+	if isUnsafeTargetReconGo(uClean, allowedFeedScopes, nil, allowLoopback, hasProxy) {
+		return nil, 0, fmt.Errorf("feed URL blocked by SSRF guard")
+	}
+	tr := &http.Transport{
+		ForceAttemptHTTP2: true,
+		DialContext:       dialFn,
+	}
+	configureTransportProxyFailClosedGo(tr, px)
+	defer tr.CloseIdleConnections()
 	cli := &http.Client{
 		Transport: tr,
 		Timeout:   120 * time.Second,
@@ -157,10 +186,16 @@ func downloadTempZipFileGo(urlStr string) (*os.File, int64, error) {
 			if req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
 				return fmt.Errorf("HTTPS downgrade blocked during feed redirect")
 			}
+			if !isAllowedOsvFeedHostGo(req.URL.Hostname()) {
+				return fmt.Errorf("redirect host outside trusted OSV storage")
+			}
+			if isUnsafeTargetReconGo(req.URL.String(), allowedFeedScopes, nil, false, hasProxy) {
+				return fmt.Errorf("redirect blocked by SSRF guard")
+			}
 			return nil
 		},
 	}
-	resp, err := cli.Get(urlStr)
+	resp, err := cli.Get(uClean)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -172,6 +207,7 @@ func downloadTempZipFileGo(urlStr string) (*os.File, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	_ = tmpF.Chmod(0o600)
 	written, cerr := io.Copy(tmpF, io.LimitReader(resp.Body, maxZipDownloadBytes+1))
 	if cerr != nil {
 		name := tmpF.Name()
@@ -465,14 +501,21 @@ func extractOsvRowsWithIDGo(ent *osvEntry, chosenID string) []string {
 func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFeedsReport, error) {
 	const maxTotalAdvisories = 260000
 	const maxPerEco = 38000
+	if lfi, lErr := os.Lstat(outTsvPath); lErr == nil && (lfi.Mode()&os.ModeSymlink != 0 || !lfi.Mode().IsRegular()) {
+		return nil, fmt.Errorf("refusing non-regular output path: %s", outTsvPath)
+	}
+	manifestPath := outTsvPath + ".sha256"
+	if mfi, mErr := os.Lstat(manifestPath); mErr == nil && (mfi.Mode()&os.ModeSymlink != 0 || !mfi.Mode().IsRegular()) {
+		return nil, fmt.Errorf("refusing non-regular manifest path: %s", manifestPath)
+	}
 	if err := os.MkdirAll(filepath.Dir(outTsvPath), 0o755); err != nil {
 		return nil, err
 	}
-	tmpTsvPath := outTsvPath + ".tmp"
-	outF, err := os.Create(tmpTsvPath)
+	outF, err := os.CreateTemp(filepath.Dir(outTsvPath), ".spectre_cleanroom_*.tsv.tmp")
 	if err != nil {
 		return nil, err
 	}
+	tmpTsvPath := outF.Name()
 	hasher := sha256.New()
 	bw := bufio.NewWriterSize(io.MultiWriter(outF, hasher), 262144)
 	seenKeys := make(map[string]struct{}, 250000)
@@ -508,8 +551,11 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 		tmpName := tmpF.Name()
 		zr, zerr := zip.NewReader(tmpF, zipSz)
 		if zerr == nil {
-			for _, zf := range zr.File {
-				if total >= maxTotalAdvisories || ecoCounts[eco] >= maxPerEco {
+			const maxZipEntries = 120000
+			const maxCumulativeUnpacked = int64(512 << 20)
+			var cumUnpacked int64
+			for zIdx, zf := range zr.File {
+				if zIdx >= maxZipEntries || cumUnpacked >= maxCumulativeUnpacked || total >= maxTotalAdvisories || ecoCounts[eco] >= maxPerEco {
 					break
 				}
 				if !strings.HasSuffix(zf.Name, ".json") || zf.UncompressedSize64 > maxEntryJsonBytes {
@@ -521,7 +567,8 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 				}
 				rawJSON, rerr := io.ReadAll(io.LimitReader(rc, maxEntryJsonBytes+1))
 				_ = rc.Close()
-				if rerr != nil || int64(len(rawJSON)) > maxEntryJsonBytes {
+				cumUnpacked += int64(len(rawJSON))
+				if rerr != nil || int64(len(rawJSON)) > maxEntryJsonBytes || cumUnpacked > maxCumulativeUnpacked {
 					continue
 				}
 				var ent osvEntry
@@ -553,21 +600,38 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 	}
 	if err := bw.Flush(); err != nil {
 		_ = outF.Close()
+		_ = os.Remove(tmpTsvPath)
 		return nil, err
 	}
 	if err := outF.Sync(); err != nil {
 		_ = outF.Close()
+		_ = os.Remove(tmpTsvPath)
 		return nil, err
 	}
 	if err := outF.Close(); err != nil {
+		_ = os.Remove(tmpTsvPath)
 		return nil, err
 	}
+	_ = os.Chmod(tmpTsvPath, 0o644)
 	if err := os.Rename(tmpTsvPath, outTsvPath); err != nil {
+		_ = os.Remove(tmpTsvPath)
 		return nil, err
 	}
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
-	manifestPath := outTsvPath + ".sha256"
-	_ = os.WriteFile(manifestPath, []byte(fmt.Sprintf("%s  %s\n", shaHex, filepath.Base(outTsvPath))), 0o644)
+	if mf, mErr := os.CreateTemp(filepath.Dir(manifestPath), ".spectre_manifest_*.sha256.tmp"); mErr == nil {
+		mTmp := mf.Name()
+		_, wErr := mf.WriteString(fmt.Sprintf("%s  %s\n", shaHex, filepath.Base(outTsvPath)))
+		sErr := mf.Sync()
+		cErr := mf.Close()
+		if wErr == nil && sErr == nil && cErr == nil {
+			_ = os.Chmod(mTmp, 0o644)
+			if os.Rename(mTmp, manifestPath) != nil {
+				_ = os.Remove(mTmp)
+			}
+		} else {
+			_ = os.Remove(mTmp)
+		}
+	}
 	return &SyncFeedsReport{
 		ABI:          1000,
 		TotalSynced:  total,

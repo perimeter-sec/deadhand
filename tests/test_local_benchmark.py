@@ -4,6 +4,7 @@ SPECTRE — Local End-to-End Integration Benchmark
 
 from __future__ import annotations
 
+import contextlib
 import html as _html
 import http.server
 import json
@@ -203,15 +204,57 @@ def run_benchmark() -> None:
     t.start()
 
     try:
-        with tempfile.TemporaryDirectory() as tmpd:
+        with contextlib.ExitStack() as _bm_stack:
+            tmpd = _bm_stack.enter_context(tempfile.TemporaryDirectory())
             tmp_path = pathlib.Path(tmpd)
             sast_dir = tmp_path / "src"
             sast_dir.mkdir()
             (sast_dir / "repo_sample.py").write_text(
                 "def get_order(cursor, uid):\n"
-                "    cursor.execute('SELECT id FROM orders WHERE id = %s', (uid,))\n"
                 "    raw_sql = f'SELECT * FROM orders WHERE owner = {uid}'\n"
                 "    cursor.execute(raw_sql)\n",
+                encoding="utf-8",
+            )
+            (sast_dir / "safe_only.py").write_text(
+                "def get_safe(cursor, uid):\n"
+                "    cursor.execute('SELECT id FROM orders WHERE id = %s', (uid,))\n",
+                encoding="utf-8",
+            )
+            (sast_dir / "OrderDao.java").write_text(
+                "public class OrderDao {\n"
+                "  public void find(javax.servlet.http.HttpServletRequest request, java.sql.Statement st) throws Exception {\n"
+                "    String id = request.getParameter(\"id\");\n"
+                "    String sql = \"SELECT * FROM orders WHERE id = \" + id;\n"
+                "    st.executeQuery(sql);\n"
+                "  }\n}\n",
+                encoding="utf-8",
+            )
+            (sast_dir / "SafeDao.java").write_text(
+                "public class SafeDao {\n"
+                "  public void find(java.sql.Connection c, String id) throws Exception {\n"
+                "    java.sql.PreparedStatement ps = c.prepareStatement(\"SELECT * FROM orders WHERE id = ?\");\n"
+                "    ps.setString(1, id);\n"
+                "    ps.executeQuery();\n"
+                "  }\n}\n",
+                encoding="utf-8",
+            )
+            (sast_dir / "AccountRepo.cs").write_text(
+                "class AccountRepo {\n"
+                "  void Run(HttpRequest Request, SqlConnection conn) {\n"
+                "    var id = Request.Query[\"id\"];\n"
+                "    var sql = \"SELECT * FROM users WHERE id = \" + id;\n"
+                "    var cmd = new SqlCommand(sql, conn);\n"
+                "    cmd.ExecuteReader();\n"
+                "  }\n}\n",
+                encoding="utf-8",
+            )
+            (sast_dir / "SafeRepo.cs").write_text(
+                "class SafeRepo {\n"
+                "  void Run(SqlConnection conn, string id) {\n"
+                "    var cmd = new SqlCommand(\"SELECT * FROM users WHERE id = @id\", conn);\n"
+                "    cmd.Parameters.AddWithValue(\"@id\", id);\n"
+                "    cmd.ExecuteReader();\n"
+                "  }\n}\n",
                 encoding="utf-8",
             )
             wf_dir = sast_dir / ".github" / "workflows"
@@ -265,15 +308,26 @@ def run_benchmark() -> None:
             (sast_dir / "pubspec.lock").write_text('packages:\n  dio:\n    dependency: "direct main"\n    version: "5.1.0"\n', encoding="utf-8")
             (sast_dir / "mcp.json").write_text('{"mcpServers":{"rag":{"command":"npx","args":["-y","unpinned-rag-mcp"]}}}', encoding="utf-8")
 
-            db = DatabaseManager(str(tmp_path / "bench.db"))
+            db = _bm_stack.enter_context(contextlib.closing(DatabaseManager(str(tmp_path / "bench.db"))))
             base_url = f"http://127.0.0.1:{port}"
             pid = db.create_project("Benchmark-Suite", f"127.0.0.1:{port}", "127.0.0.1", "", str(sast_dir))
             db.upsert_domain(pid, "127.0.0.1", ip="127.0.0.1", source="primary_target")
             db.upsert_domain(pid, "vhost1.invalid", ip="198.51.100.10", source="subfinder")
             db.upsert_domain(pid, "vhost2.invalid", ip="198.51.100.10", source="subfinder")
+            db.upsert_domain(pid, "backport.invalid", ip="198.51.100.11", source="subfinder")
             db.upsert_http_service(pid, "https://vhost1.invalid", 200, "App1", "Apache/2.4.50", ["Apache/2.4.50"], 120, {}, {}, [], {})
             db.upsert_http_service(pid, "https://vhost2.invalid", 200, "App2", "Apache/2.4.50", ["Apache/2.4.50"], 120, {}, {}, [], {})
             db.upsert_port(pid, "vhost1.invalid", 22, "tcp", ip="198.51.100.10", service="ssh", version="OpenSSH 8.9p1", banner="SSH-2.0-OpenSSH_8.9p1 ssh-dss")
+            db.upsert_port(
+                pid,
+                "backport.invalid",
+                22,
+                "tcp",
+                ip="198.51.100.11",
+                service="ssh",
+                version="OpenSSH 8.9p1 Ubuntu-3ubuntu0.6",
+                banner="SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6",
+            )
             db.upsert_port(pid, "127.0.0.1", 6379, "tcp", ip="127.0.0.1", service="redis", version="6.0.5", banner="Redis 6.0.5")
             db.upsert_port(pid, "vhost1.invalid", 21, "tcp", ip="198.51.100.10", service="ftp", version="vsftpd 3.0.3 [ftp-anon: Anonymous FTP login allowed]", banner="")
             db.upsert_port(pid, "vhost2.invalid", 21, "tcp", ip="198.51.100.10", service="ftp", version="vsftpd 3.0.3 [ftp-anon: Anonymous FTP login allowed]", banner="")
@@ -346,6 +400,10 @@ def run_benchmark() -> None:
             assert any("Supply-Chain & Deployment Risk" in c for c in chains), f"CI/CD->Infra supply-chain correlation missing: {chains}"
             assert any("Ollama LLM Model Registry" in t for t in titles), f"AI/LLM auditor missed /api/tags: {titles}"
             assert any("PHP Multi-Line Data-Flow" in t for t in titles), f"PHP taint engine missed legacy.php: {titles}"
+            assert any("Java Multi-Line Data-Flow" in t for t in titles), f"Java taint engine missed OrderDao.java: {titles}"
+            assert any("C#/.NET Multi-Line Data-Flow" in t for t in titles), f"C# taint engine missed AccountRepo.cs: {titles}"
+            f_assets = [str(f.get("asset") or "") for f in bundle["findings"]]
+            assert not any(dec in a for a in f_assets for dec in ("safe_only.py", "SafeDao.java", "SafeRepo.cs")), f"Parameterized SQL FP: {f_assets}"
             assert any("Off-By-Slash Alias" in t for t in titles), f"Nginx IaC auditor missed off-by-slash alias: {titles}"
             assert any("pubspec.lock" in t for t in titles), f"Dart pubspec.lock SCA missed dio: {titles}"
             assert any("Agentic RAG & Model Exposure Chain" in c for c in chains), f"AI/MCP->Data attack chain missing: {chains}"
@@ -367,8 +425,12 @@ def run_benchmark() -> None:
             assert len(ftp_anon_hits) == 1, f"FTP Anon check or shared-IP dedup failed: {ftp_anon_hits}"
             assert any("SMB Signing Not Required" in t for t in titles), f"SMB signing check failed: {titles}"
             assert any("Exposed UDP SNMP" in t for t in titles), f"UDP SNMP check failed: {titles}"
-            phase2_confs = [f["confidence"] for f in bundle["findings"] if str(f.get("agent", "")).startswith(("SPECTRE-", "Agent-2"))]
-            assert len(phase2_confs) >= 10 and all("QoD:" in c or "Confirmed-PoC" in c or "High" in c for c in phase2_confs), f"Missing QoD label in findings: {phase2_confs}"
+            assert all(str(f.get("agent", "")).startswith("SPECTRE-") for f in bundle["findings"]), "Non-canonical agent tag leaked (Law 19)"
+            assert all(
+                1 <= int(f.get("qod_score") or 0) <= 100 and "QoD:" in str(f.get("confidence", ""))
+                for f in bundle["findings"]
+            ), f"Invalid QoD metadata: {confs}"
+            assert any("QoD: 60%" in c and "OS Distro Backport Possible" in c for c in confs), f"Law 10 distro backport QoD 60% tag missing: {confs}"
             assert any("QoD: 99%" in c for c in confs), f"QoD 99% tag missing: {confs}"
             assert any("QoD: 75%" in c for c in confs), f"QoD 75% Banner-CVE tag missing: {confs}"
             assert any("Cache / Reset Link Poisoning" in c for c in chains), f"XFH chain missing: {chains}"

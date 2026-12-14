@@ -102,7 +102,7 @@ func verifyRdpSocketGo(host string, disp string, port int, cp int, tms int) *Soc
 func verifyJdwpSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("JDWP-Handshake")}, tms, false, false)
-	if err == nil && bytes.HasPrefix(raw, []byte("JDWP-Handshake")) {
+	if err == nil && len(raw) == 14 && bytes.Equal(raw, []byte("JDWP-Handshake")) {
 		return makeFindingGo(disp, port, "jdwp", "Java Debug Wire Protocol", "JDWP-Handshake",
 			fmt.Sprintf("[CONFIRMED] Exposed Java Debug Wire Protocol Debugger (%s)", ap),
 			"Remote Code / Debug Exposure", "Critical", 9.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
@@ -116,7 +116,9 @@ func verifyJdwpSocketGo(host string, disp string, port int, cp int, tms int) *So
 func verifyActivemqSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, nil, tms, true, false)
-	if err == nil && bytes.Contains(raw, []byte("ActiveMQ")) {
+	if err == nil && len(raw) >= 13 && raw[4] == 0x01 &&
+		binary.BigEndian.Uint32(raw[0:4]) >= 9 && binary.BigEndian.Uint32(raw[0:4]) <= 65536 &&
+		bytes.Contains(raw, []byte("ActiveMQ")) {
 		av := "OpenWire"
 		if m := reAmqVer.FindSubmatch(raw); len(m) > 1 {
 			av = string(m[1])
@@ -174,7 +176,7 @@ func probeEnterpriseRpcMiddlewareGo(host string, disp string, port int, cp int, 
 	switch port {
 	case 1099:
 		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{[]byte("JRMI\x00\x02\x4b")}, tms, false, false)
-		if err == nil && len(raw) >= 1 && raw[0] == 0x4E {
+		if err == nil && isValidJrmpProtocolAckGo(raw) {
 			return makeFindingGo(disp, port, "java-rmi", "Java JRMP Registry", "JRMI ProtocolAck 0x4E",
 				fmt.Sprintf("[CONFIRMED] Exposed Java RMI Registry Service (%s)", ap),
 				"RPC / Deserialization Surface", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
@@ -188,7 +190,7 @@ func probeEnterpriseRpcMiddlewareGo(host string, disp string, port int, cp int, 
 		return verifyJdwpSocketGo(host, disp, port, cp, tms)
 	case 9000:
 		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{[]byte("\x01\x09\x00\x00\x00\x00\x00\x00")}, tms, false, false)
-		if err == nil && len(raw) >= 8 && raw[0] == 0x01 && (raw[1] == 10 || raw[1] == 11) {
+		if err == nil && len(raw) >= 8 && raw[0] == 0x01 && (raw[1] == 10 || raw[1] == 11) && raw[2] == 0x00 && raw[3] == 0x00 && raw[7] == 0x00 {
 			return makeFindingGo(disp, port, "fastcgi", "FastCGI / PHP-FPM", fmt.Sprintf("FCGI v1 type=%d", raw[1]),
 				fmt.Sprintf("[CONFIRMED] Exposed FastCGI / PHP-FPM Daemon Socket (%s)", ap),
 				"Application Runtime Exposure", "Critical", 9.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
@@ -198,7 +200,7 @@ func probeEnterpriseRpcMiddlewareGo(host string, disp string, port int, cp int, 
 		}
 	case 1080:
 		raw, err := tcpExchangeMultiGo(host, cp, [][]byte{[]byte("\x05\x01\x00")}, tms, false, false)
-		if err == nil && len(raw) >= 2 && raw[0] == 0x05 && raw[1] == 0x00 {
+		if err == nil && len(raw) == 2 && raw[0] == 0x05 && raw[1] == 0x00 {
 			return makeFindingGo(disp, port, "socks5", "SOCKS5 (No-Auth)", "SOCKS5 0x05 0x00",
 				fmt.Sprintf("[CONFIRMED] Unauthenticated SOCKS5 Open Proxy (%s)", ap),
 				"Network Relay / Proxy Exposure", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N",

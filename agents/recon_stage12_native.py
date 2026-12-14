@@ -154,8 +154,8 @@ def run_native_go_stage1_dns(
     bundle = agent.db.get_project_bundle(project_id)
     existing_doms = bundle.get("domains", [])
 
-    sess_px = getattr(getattr(agent, "session", None), "proxies", None) or {}
-    proxy_u = str(sess_px.get("https") or sess_px.get("http") or "").strip() if isinstance(sess_px, dict) else ""
+    from agents.cli_orchestrator import _get_session_proxy_url
+    proxy_u = _get_session_proxy_url(agent)
 
     if kind == "cidr":
         cidr_ips = scope.expand_in_scope_targets(primary_target, max_cidr_hosts=256)
@@ -190,7 +190,7 @@ def run_native_go_stage1_dns(
                 with agent._cache_lock:
                     agent._host_to_ip[ptr_h] = ip_host
                 from agents.recon_agent import register_virtual_host_ip
-                register_virtual_host_ip(ptr_h, ip_host)
+                register_virtual_host_ip(ptr_h, ip_host, scope_id=str(project_id))
                 agent.db.upsert_domain(project_id, ptr_h, ip=ip_host, records={"PTR": [ptr_h]}, source="go_ptr")
             tls_c = nd.get("tls_cert") or {}
             for san in tls_c.get("sans") or []:
@@ -199,7 +199,7 @@ def run_native_go_stage1_dns(
                     with agent._cache_lock:
                         agent._host_to_ip[c_san] = ip_host
                     from agents.recon_agent import register_virtual_host_ip
-                    register_virtual_host_ip(c_san, ip_host)
+                    register_virtual_host_ip(c_san, ip_host, scope_id=str(project_id))
                     agent.db.upsert_domain(
                         project_id, c_san, ip=ip_host, records={"tls_san_origin": ip_host}, source="go_tls_san",
                     )
@@ -252,8 +252,8 @@ def run_native_go_stage1_dns(
         "qps_limit": 260,
         "timeout_ms": 950,
         "enable_tls_inspect": not only_unresolved,
-        "enable_vhost_fuzz": not only_unresolved,
-        "enable_axfr": not only_unresolved,
+        "enable_vhost_fuzz": (not only_unresolved) and (not bool(proxy_u)),
+        "enable_axfr": (not only_unresolved) and (not bool(proxy_u)),
         "enable_ptr_sweep": (not only_unresolved) and (not bool(proxy_u)),
     }
     go_rep = fast_go_recon_dns(req_payload, timeout_s=35.0)
@@ -350,7 +350,7 @@ def run_native_go_stage1_dns(
                         with agent._cache_lock:
                             agent._host_to_ip.setdefault(c_san, direct_ip)
                         from agents.recon_agent import register_virtual_host_ip
-                        register_virtual_host_ip(c_san, direct_ip)
+                        register_virtual_host_ip(c_san, direct_ip, scope_id=str(project_id))
                     agent.db.upsert_domain(
                         project_id, c_san, ip=direct_ip,
                         records={"tls_san_origin": direct_ip or dom}, source="go_tls_san",
@@ -367,7 +367,7 @@ def run_native_go_stage1_dns(
             with agent._cache_lock:
                 agent._host_to_ip[vhost_name] = orig_ip
             from agents.recon_agent import register_virtual_host_ip
-            register_virtual_host_ip(vhost_name, orig_ip)
+            register_virtual_host_ip(vhost_name, orig_ip, scope_id=str(project_id))
             agent.db.upsert_domain(
                 project_id, vhost_name, ip=orig_ip,
                 records={"vhost_discovery": vh}, source="go_vhost_sni",
@@ -426,8 +426,8 @@ def run_native_cpp_and_go_stage2_ports(
     if not target_ips:
         return 0
 
-    sess_px = getattr(getattr(agent, "session", None), "proxies", None) or {}
-    proxy_u = str(sess_px.get("https") or sess_px.get("http") or "").strip() if isinstance(sess_px, dict) else ""
+    from agents.cli_orchestrator import _get_session_proxy_url
+    proxy_u = _get_session_proxy_url(agent)
     proj_raw = str((bundle.get("project") or {}).get("primary_target") or "")
     explicit_p = ScopeGuard.extract_port(primary_target) or ScopeGuard.extract_port(proj_raw)
     all_loopback_ips = bool(target_ips) and all(
@@ -496,12 +496,12 @@ def run_native_cpp_and_go_stage2_ports(
             nd_ip = (nd_c.get("ipv4") or [nd_c.get("domain", "")])[0]
             ptr_c = (nd_c.get("ptr_host") or "").strip().lower()
             if ptr_c and nd_ip and scope.is_in_scope(ptr_c)[0]:
-                register_virtual_host_ip(ptr_c, nd_ip)
+                register_virtual_host_ip(ptr_c, nd_ip, scope_id=str(project_id))
                 agent.db.upsert_domain(project_id, ptr_c, ip=nd_ip, records={"PTR": [ptr_c]}, source="go_cidr_ptr")
             for san_c in (nd_c.get("tls_cert") or {}).get("sans") or []:
                 cs = str(san_c).lower().lstrip("*.")
                 if cs and nd_ip and scope.is_in_scope(cs)[0]:
-                    register_virtual_host_ip(cs, nd_ip)
+                    register_virtual_host_ip(cs, nd_ip, scope_id=str(project_id))
                     agent.db.upsert_domain(project_id, cs, ip=nd_ip, records={"tls_san_origin": nd_ip}, source="go_cidr_tls_san")
 
     for ip_s in (live_ips or target_ips)[:16]:

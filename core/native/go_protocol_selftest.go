@@ -444,10 +444,14 @@ func runAxfrWireDecoderCheckGo() (bool, string) {
 			defer conn.Close()
 			_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
 			qbuf := make([]byte, 128)
-			_, _ = conn.Read(qbuf)
+			qnRead, _ := conn.Read(qbuf)
+			txHi, txLo := byte(0x53), byte(0x50)
+			if qnRead >= 4 {
+				txHi, txLo = qbuf[2], qbuf[3]
+			}
 			var msg []byte
-			// Header: ID=0x5350, Flags=0x8400, QDCOUNT=1, ANCOUNT=3
-			msg = append(msg, 0x53, 0x50, 0x84, 0x00, 0x00, 0x01, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00)
+			// Header: echo incoming TxID, Flags=0x8400, QDCOUNT=1, ANCOUNT=3
+			msg = append(msg, txHi, txLo, 0x84, 0x00, 0x00, 0x01, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00)
 			// Question at offset 12: \x04okay\x02uz\x00 + QTYPE=252 + QCLASS=1
 			msg = append(msg, 0x04, 'o', 'k', 'a', 'y', 0x02, 'u', 'z', 0x00, 0x00, 0xfc, 0x00, 0x01)
 			// Answer RR 0: pointer 0xC0 0x0C -> okay.uz, TYPE=firstType, CLASS=1, TTL=60, RDLEN=4

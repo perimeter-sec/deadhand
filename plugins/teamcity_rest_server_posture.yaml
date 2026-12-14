@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 id: YAML-NVT-021
-title: Unpatched JetBrains TeamCity CI Server Verified via Stateful REST SemVer Probe
-  (CVE-2024-27198)
+title: "Unpatched JetBrains TeamCity CI Server Verified via Stateful REST SemVer Probe (CVE-2024-27198)"
 category: CI/CD Control-Plane Posture
 severity: Critical
 cvss: 9.8
@@ -46,11 +45,12 @@ steps:
   - Bearer token required
   extractors:
   - name: app_version
-    type: json
-    pattern: version
+    type: regex
+    part: body
+    pattern: '"version"\s*:\s*"([0-9]+\.[0-9]+(?:\.[0-9]+)?)'
+    group: 1
   version_constraints:
   - variable: app_version
     min_inc: 2017.1.0
     max_excl: 2023.11.4
-remediation: Upgrade JetBrains TeamCity On-Premises to >= 2023.11.4 immediately and
-  restrict external CI admin ports.
+remediation: "Upgrade JetBrains TeamCity On-Premises to >= 2023.11.4 immediately and restrict external CI admin ports."

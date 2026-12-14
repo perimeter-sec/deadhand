@@ -89,12 +89,8 @@ func resolveSafeGitSubpathGo(baseDir string, relSlash string) (string, bool) {
 func resolveGitCommonDirGo(gitDir string) string {
 	cleanGit := filepath.Clean(gitDir)
 	cdPath := filepath.Join(cleanGit, "commondir")
-	fi, err := os.Lstat(cdPath)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > 4096 {
-		return cleanGit
-	}
-	raw, rErr := os.ReadFile(cdPath)
-	if rErr != nil {
+	raw, _, rErr := readBoundedRegularFileGo(cdPath, 4096)
+	if rErr != nil || len(raw) == 0 {
 		return cleanGit
 	}
 	rel := strings.TrimSpace(string(raw))
@@ -106,7 +102,11 @@ func resolveGitCommonDirGo(gitDir string) string {
 		cand = filepath.Join(cleanGit, cand)
 	}
 	cand = filepath.Clean(cand)
-	if ofi, oErr := os.Stat(filepath.Join(cand, "objects")); oErr == nil && ofi.IsDir() {
+	cfi, cErr := os.Lstat(cand)
+	if cErr != nil || cfi.Mode()&os.ModeSymlink != 0 || !cfi.Mode().IsDir() {
+		return cleanGit
+	}
+	if ofi, oErr := os.Lstat(filepath.Join(cand, "objects")); oErr == nil && ofi.Mode()&os.ModeSymlink == 0 && ofi.IsDir() {
 		return cand
 	}
 	return cleanGit
@@ -129,9 +129,12 @@ func openGitRepoStoreGo(startPath string) (*gitRepoStoreGo, error) {
 		dotGit := filepath.Join(cur, ".git")
 		gfi, gErr := os.Lstat(dotGit)
 		if gErr == nil {
+			if gfi.Mode()&os.ModeSymlink != 0 {
+				return nil, errors.New("git_symlink_rejected")
+			}
 			gitDir := dotGit
 			if gfi.Mode().IsRegular() {
-				raw, rErr := os.ReadFile(dotGit)
+				raw, _, rErr := readBoundedRegularFileGo(dotGit, 4096)
 				if rErr != nil {
 					return nil, rErr
 				}
@@ -143,6 +146,11 @@ func openGitRepoStoreGo(startPath string) (*gitRepoStoreGo, error) {
 					}
 					gitDir = filepath.Clean(rel)
 				}
+			} else if !gfi.IsDir() {
+				return nil, errors.New("git_invalid_entry_type")
+			}
+			if gdFi, gdErr := os.Lstat(gitDir); gdErr != nil || gdFi.Mode()&os.ModeSymlink != 0 || !gdFi.IsDir() {
+				return nil, errors.New("gitdir_must_be_non_symlink_directory")
 			}
 			commonDir := resolveGitCommonDirGo(gitDir)
 			store := &gitRepoStoreGo{workRoot: cur, gitDir: gitDir, commonDir: commonDir}
@@ -184,7 +192,7 @@ func (s *gitRepoStoreGo) loadPackIndexesGo() {
 			}
 			seenIdx[idxP] = true
 			packP := strings.TrimSuffix(idxP, ".idx") + ".pack"
-			raw, rErr := os.ReadFile(idxP)
+			raw, _, rErr := readBoundedRegularFileGo(idxP, 64*1024*1024)
 			if rErr != nil || len(raw) < 8+256*4+20 {
 				continue
 			}
@@ -231,7 +239,7 @@ func (s *gitRepoStoreGo) readPackedRefsMapGo() map[string]string {
 		if !ok {
 			continue
 		}
-		raw, err := os.ReadFile(prFile)
+		raw, _, err := readBoundedRegularFileGo(prFile, 16*1024*1024)
 		if err != nil {
 			continue
 		}
@@ -289,7 +297,7 @@ func (s *gitRepoStoreGo) resolveSymOrDirectRefGo(refName string, packed map[stri
 			if !safeOk {
 				continue
 			}
-			if raw, err := os.ReadFile(refFile); err == nil {
+			if raw, _, err := readBoundedRegularFileGo(refFile, 4096); err == nil {
 				txt := strings.TrimSpace(string(raw))
 				if strings.HasPrefix(txt, "ref:") {
 					return s.resolveSymOrDirectRefGo(strings.TrimSpace(txt[4:]), packed, depth+1)
@@ -400,6 +408,7 @@ func (s *gitRepoStoreGo) resolveCommitExprGo(expr string) (string, error) {
 	}
 	basePart := clean
 	var ops []int
+	totalHops := 0
 	for {
 		if tildeIdx := strings.LastIndexByte(basePart, '~'); tildeIdx > 0 {
 			numStr := basePart[tildeIdx+1:]
@@ -411,6 +420,10 @@ func (s *gitRepoStoreGo) resolveCommitExprGo(expr string) (string, error) {
 				}
 				n = parsed
 			}
+			totalHops += n
+			if totalHops > 512 {
+				return "", errors.New("commit_ancestor_hops_exceeded")
+			}
 			ops = append([]int{n}, ops...)
 			basePart = basePart[:tildeIdx]
 			continue
@@ -418,6 +431,10 @@ func (s *gitRepoStoreGo) resolveCommitExprGo(expr string) (string, error) {
 		if caretIdx := strings.LastIndexByte(basePart, '^'); caretIdx > 0 {
 			numStr := basePart[caretIdx+1:]
 			if numStr == "" || numStr == "1" {
+				totalHops++
+				if totalHops > 512 {
+					return "", errors.New("commit_ancestor_hops_exceeded")
+				}
 				ops = append([]int{1}, ops...)
 				basePart = basePart[:caretIdx]
 				continue
@@ -524,6 +541,8 @@ func (s *gitRepoStoreGo) findMergeBaseCommitGo(shaA string, shaB string) string 
 	return shaA
 }
 
+const maxGitInflatedObjectBytes = 8 * 1024 * 1024
+
 func (s *gitRepoStoreGo) readGitObjectGo(shaHex string, depth int) (string, []byte, error) {
 	if depth > 24 {
 		return "", nil, errors.New("git_delta_depth_exceeded")
@@ -534,15 +553,18 @@ func (s *gitRepoStoreGo) readGitObjectGo(shaHex string, depth int) (string, []by
 	}
 	for _, baseD := range s.objectBaseDirsGo() {
 		loosePath := filepath.Join(baseD, "objects", low[:2], low[2:])
-		if rawLoose, err := os.ReadFile(loosePath); err == nil {
+		if rawLoose, _, err := readBoundedRegularFileGo(loosePath, maxGitInflatedObjectBytes); err == nil {
 			zr, zErr := zlib.NewReader(bytes.NewReader(rawLoose))
 			if zErr != nil {
 				return "", nil, zErr
 			}
-			plain, rErr := io.ReadAll(io.LimitReader(zr, 32*1024*1024))
+			plain, rErr := io.ReadAll(io.LimitReader(zr, maxGitInflatedObjectBytes+1))
 			_ = zr.Close()
 			if rErr != nil {
 				return "", nil, rErr
+			}
+			if len(plain) > maxGitInflatedObjectBytes {
+				return "", nil, errors.New("git_loose_object_too_large")
 			}
 			nul := bytes.IndexByte(plain, 0)
 			if nul <= 0 {
@@ -618,11 +640,21 @@ func (s *gitRepoStoreGo) readPackObjectAtOffsetGo(pi *gitPackIndexGo, offset int
 	if depth > 24 {
 		return "", nil, errors.New("pack_delta_depth_exceeded")
 	}
+	if offset < 12 {
+		return "", nil, errors.New("invalid_pack_object_offset")
+	}
+	pFi, pStErr := os.Lstat(pi.packPath)
+	if pStErr != nil || pFi.Mode()&os.ModeSymlink != 0 || !pFi.Mode().IsRegular() {
+		return "", nil, errors.New("pack_file_not_regular")
+	}
 	f, err := os.Open(pi.packPath)
 	if err != nil {
 		return "", nil, err
 	}
 	defer f.Close()
+	if fSt, fErr := f.Stat(); fErr != nil || !os.SameFile(pFi, fSt) || offset >= fSt.Size() {
+		return "", nil, errors.New("invalid_pack_file_or_offset")
+	}
 	if _, sErr := f.Seek(offset, io.SeekStart); sErr != nil {
 		return "", nil, sErr
 	}
@@ -632,11 +664,16 @@ func (s *gitRepoStoreGo) readPackObjectAtOffsetGo(pi *gitPackIndexGo, offset int
 		return "", nil, rErr
 	}
 	objTypeNum := int((b0 >> 4) & 0x07)
+	hdrBytes := 1
 	for (b0 & 0x80) != 0 {
+		if hdrBytes >= 10 {
+			return "", nil, errors.New("pack_header_varint_overflow")
+		}
 		b0, rErr = br.ReadByte()
 		if rErr != nil {
 			return "", nil, rErr
 		}
+		hdrBytes++
 	}
 	switch objTypeNum {
 	case 1, 2, 3, 4:
@@ -644,10 +681,13 @@ func (s *gitRepoStoreGo) readPackObjectAtOffsetGo(pi *gitPackIndexGo, offset int
 		if zErr != nil {
 			return "", nil, zErr
 		}
-		data, ioErr := io.ReadAll(io.LimitReader(zr, 32*1024*1024))
+		data, ioErr := io.ReadAll(io.LimitReader(zr, maxGitInflatedObjectBytes+1))
 		_ = zr.Close()
 		if ioErr != nil {
 			return "", nil, ioErr
+		}
+		if len(data) > maxGitInflatedObjectBytes {
+			return "", nil, errors.New("pack_object_too_large")
 		}
 		tName := map[int]string{1: "commit", 2: "tree", 3: "blob", 4: "tag"}[objTypeNum]
 		return tName, data, nil
@@ -657,25 +697,36 @@ func (s *gitRepoStoreGo) readPackObjectAtOffsetGo(pi *gitPackIndexGo, offset int
 			return "", nil, e1
 		}
 		negOff := int64(c & 0x7f)
+		offBytes := 1
 		for (c & 0x80) != 0 {
+			if offBytes >= 9 || negOff > (1<<55) {
+				return "", nil, errors.New("pack_ofs_delta_varint_overflow")
+			}
 			c, e1 = br.ReadByte()
 			if e1 != nil {
 				return "", nil, e1
 			}
 			negOff = ((negOff + 1) << 7) | int64(c&0x7f)
+			offBytes++
+		}
+		if negOff <= 0 || offset-negOff < 12 {
+			return "", nil, errors.New("invalid_ofs_delta_base_offset")
+		}
+		baseType, baseData, bErr := s.readPackObjectAtOffsetGo(pi, offset-negOff, depth+1)
+		if bErr != nil {
+			return "", nil, bErr
 		}
 		zr, zErr := zlib.NewReader(br)
 		if zErr != nil {
 			return "", nil, zErr
 		}
-		deltaBytes, dErr := io.ReadAll(io.LimitReader(zr, 32*1024*1024))
+		deltaBytes, dErr := io.ReadAll(io.LimitReader(zr, maxGitInflatedObjectBytes+1))
 		_ = zr.Close()
 		if dErr != nil {
 			return "", nil, dErr
 		}
-		baseType, baseData, bErr := s.readPackObjectAtOffsetGo(pi, offset-negOff, depth+1)
-		if bErr != nil {
-			return "", nil, bErr
+		if len(deltaBytes) > maxGitInflatedObjectBytes {
+			return "", nil, errors.New("pack_delta_too_large")
 		}
 		patched, pErr := applyGitDeltaGo(baseData, deltaBytes)
 		return baseType, patched, pErr
@@ -684,18 +735,21 @@ func (s *gitRepoStoreGo) readPackObjectAtOffsetGo(pi *gitPackIndexGo, offset int
 		if _, ioErr := io.ReadFull(br, refSha[:]); ioErr != nil {
 			return "", nil, ioErr
 		}
+		baseType, baseData, bErr := s.readGitObjectGo(hex.EncodeToString(refSha[:]), depth+1)
+		if bErr != nil {
+			return "", nil, bErr
+		}
 		zr, zErr := zlib.NewReader(br)
 		if zErr != nil {
 			return "", nil, zErr
 		}
-		deltaBytes, dErr := io.ReadAll(io.LimitReader(zr, 32*1024*1024))
+		deltaBytes, dErr := io.ReadAll(io.LimitReader(zr, maxGitInflatedObjectBytes+1))
 		_ = zr.Close()
 		if dErr != nil {
 			return "", nil, dErr
 		}
-		baseType, baseData, bErr := s.readGitObjectGo(hex.EncodeToString(refSha[:]), depth+1)
-		if bErr != nil {
-			return "", nil, bErr
+		if len(deltaBytes) > maxGitInflatedObjectBytes {
+			return "", nil, errors.New("pack_delta_too_large")
 		}
 		patched, pErr := applyGitDeltaGo(baseData, deltaBytes)
 		return baseType, patched, pErr
@@ -704,26 +758,35 @@ func (s *gitRepoStoreGo) readPackObjectAtOffsetGo(pi *gitPackIndexGo, offset int
 	}
 }
 
-func readGitVarintGo(buf []byte, pos int) (uint64, int) {
+func readGitVarintGo(buf []byte, pos int) (uint64, int, bool) {
 	var val uint64
 	var shift uint
 	for pos < len(buf) {
 		b := buf[pos]
 		pos++
+		if shift >= 64 || (shift == 63 && (b&0x7f) > 1) {
+			return 0, pos, false
+		}
 		val |= uint64(b&0x7f) << shift
 		if (b & 0x80) == 0 {
-			break
+			return val, pos, true
 		}
 		shift += 7
 	}
-	return val, pos
+	return 0, pos, false
 }
 
 func applyGitDeltaGo(base []byte, delta []byte) ([]byte, error) {
-	_, pos := readGitVarintGo(delta, 0)
-	targetLen, pos2 := readGitVarintGo(delta, pos)
+	srcLen, pos, ok1 := readGitVarintGo(delta, 0)
+	if !ok1 || srcLen != uint64(len(base)) {
+		return nil, errors.New("delta_base_length_mismatch")
+	}
+	targetLen, pos2, ok2 := readGitVarintGo(delta, pos)
+	if !ok2 {
+		return nil, errors.New("delta_target_varint_invalid")
+	}
 	pos = pos2
-	if targetLen > 32*1024*1024 {
+	if targetLen > maxGitInflatedObjectBytes {
 		return nil, errors.New("delta_target_too_large")
 	}
 	out := make([]byte, 0, int(targetLen))
@@ -764,13 +827,13 @@ func applyGitDeltaGo(base []byte, delta []byte) ([]byte, error) {
 				cpSize = 0x10000
 			}
 			end := uint64(cpOff) + uint64(cpSize)
-			if end > uint64(len(base)) {
+			if end > uint64(len(base)) || uint64(len(out))+uint64(cpSize) > targetLen {
 				return nil, errors.New("delta_copy_out_of_bounds")
 			}
 			out = append(out, base[cpOff:end]...)
 		} else if cmd > 0 {
 			litLen := int(cmd)
-			if pos+litLen > len(delta) {
+			if pos+litLen > len(delta) || uint64(len(out))+uint64(litLen) > targetLen {
 				return nil, errors.New("delta_literal_out_of_bounds")
 			}
 			out = append(out, delta[pos:pos+litLen]...)
@@ -779,12 +842,23 @@ func applyGitDeltaGo(base []byte, delta []byte) ([]byte, error) {
 			return nil, errors.New("invalid_delta_opcode_zero")
 		}
 	}
+	if uint64(len(out)) != targetLen {
+		return nil, errors.New("delta_target_length_mismatch")
+	}
 	return out, nil
 }
 
-func (s *gitRepoStoreGo) flattenGitTreeGo(treeSha string, prefix string, out map[string]string, depth int) error {
+const maxGitTreeVisitsGo = 4096
+
+func (s *gitRepoStoreGo) flattenGitTreeGo(treeSha string, prefix string, out map[string]string, depth int, visits *int) error {
 	if depth > 24 || len(out) > 25000 {
 		return nil
+	}
+	if visits != nil {
+		*visits++
+		if *visits > maxGitTreeVisitsGo {
+			return errors.New("git_tree_visit_budget_exceeded")
+		}
 	}
 	objType, raw, err := s.readGitObjectGo(treeSha, 0)
 	if err != nil {
@@ -809,12 +883,15 @@ func (s *gitRepoStoreGo) flattenGitTreeGo(treeSha string, prefix string, out map
 		pos += nulIdx + 1
 		entrySha := hex.EncodeToString(raw[pos : pos+20])
 		pos += 20
+		if name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
+			continue
+		}
 		rel := name
 		if prefix != "" {
 			rel = prefix + "/" + name
 		}
 		if mode == "40000" || mode == "040000" {
-			if err := s.flattenGitTreeGo(entrySha, rel, out, depth+1); err != nil {
+			if err := s.flattenGitTreeGo(entrySha, rel, out, depth+1, visits); err != nil {
 				return err
 			}
 		} else if mode != "160000" && mode != "120000" {
@@ -892,7 +969,8 @@ func DiffGitWorkspaceGo(req GitDiffWorkspaceReqGo) GitDiffWorkspaceReportGo {
 		return rep
 	}
 	baseMap := make(map[string]string)
-	if fErr := store.flattenGitTreeGo(baseTreeSha, "", baseMap, 0); fErr != nil {
+	baseVisits := 0
+	if fErr := store.flattenGitTreeGo(baseTreeSha, "", baseMap, 0, &baseVisits); fErr != nil {
 		rep.Error = fErr.Error()
 		return rep
 	}
@@ -913,7 +991,8 @@ func DiffGitWorkspaceGo(req GitDiffWorkspaceReqGo) GitDiffWorkspaceReportGo {
 			return rep
 		}
 		tgtMap := make(map[string]string)
-		if fErr := store.flattenGitTreeGo(tgtTreeSha, "", tgtMap, 0); fErr != nil {
+		tgtVisits := 0
+		if fErr := store.flattenGitTreeGo(tgtTreeSha, "", tgtMap, 0, &tgtVisits); fErr != nil {
 			rep.Error = fErr.Error()
 			return rep
 		}
@@ -952,10 +1031,10 @@ func DiffGitWorkspaceGo(req GitDiffWorkspaceReqGo) GitDiffWorkspaceReportGo {
 			rel := filepath.ToSlash(relOs)
 			seenDisk[rel] = true
 			fi, iErr := d.Info()
-			if iErr != nil || fi.Size() > 8*1024*1024 {
+			if iErr != nil || !fi.Mode().IsRegular() || fi.Size() > 8*1024*1024 {
 				return nil
 			}
-			raw, rdErr := os.ReadFile(fullP)
+			raw, _, rdErr := readBoundedRegularFileGo(fullP, 8*1024*1024)
 			if rdErr != nil {
 				return nil
 			}

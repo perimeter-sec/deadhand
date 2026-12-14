@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -36,9 +37,14 @@ func (e *webPostureBatchEngine) auditProxyNormalizationGo(
 	homeLen := -1
 	homeHash := ""
 	if rootStatus > 0 {
-		homeLen = len(rootBody)
-		homeHash = fullSha256HexGo(rootBody)
+		rootCap := rootBody
+		if len(rootCap) > 32768 {
+			rootCap = rootCap[:32768]
+		}
+		homeLen = len(rootCap)
+		homeHash = fullSha256HexGo(rootCap)
 	}
+	aclCal, hasAclCal := e.calibrateDualPathGo(baseURL, "/spectre-acl-nonexistent-91827", "/spectre-acl-nonexistent-44821")
 	_, _, bNf := e.fetchGo(true, "GET", baseURL+"/spectre-acl-nonexistent-91827", nil, nil, 32768)
 	nfHash := fullSha256HexGo(bNf)
 
@@ -47,6 +53,11 @@ func (e *webPostureBatchEngine) auditProxyNormalizationGo(
 		map[string]string{"X-Original-URL": "/spectre-acl-nonexistent-91827"}, nil, 8192,
 	)
 	supportsXOrig := stCalX == 400 || stCalX == 403 || stCalX == 404
+	stCalRw, _, _ := e.fetchGo(
+		true, "GET", baseURL,
+		map[string]string{"X-Rewrite-URL": "/spectre-acl-nonexistent-91827"}, nil, 8192,
+	)
+	supportsXRewrite := stCalRw == 400 || stCalRw == 403 || stCalRw == 404
 
 	candPaths := []string{"/admin", "/api/admin", "/actuator", "/metrics", "/swagger-ui.html", "/internal", "/console", "/debug"}
 	seenP := make(map[string]bool, len(candPaths))
@@ -88,6 +99,10 @@ func (e *webPostureBatchEngine) auditProxyNormalizationGo(
 		if supportsXOrig {
 			variants = append(variants,
 				aclVariantGo{"Header: X-Original-URL", baseURL, map[string]string{"X-Original-URL": path}},
+			)
+		}
+		if supportsXRewrite {
+			variants = append(variants,
 				aclVariantGo{"Header: X-Rewrite-URL", baseURL, map[string]string{"X-Rewrite-URL": path}},
 			)
 		}
@@ -104,7 +119,9 @@ func (e *webPostureBatchEngine) auditProxyNormalizationGo(
 		}
 		for _, v := range variants {
 			stP, _, bP := e.fetchGo(true, "GET", v.url, v.hdrs, nil, 32768)
-			if stP == 200 && len(bP) > 40 {
+			sP := string(bP)
+			if stP == 200 && len(bP) > 40 && !isAuthzErrorEnvelopeGo(sP) &&
+				(!hasAclCal || !isPostureSoft200Go(stP, sP, aclCal)) {
 				pHash := fullSha256HexGo(bP)
 				if pHash != homeHash && pHash != nfHash && pHash != baseBlockHash &&
 					absIntGo(len(bP)-baseBlockLen) > 25 &&
@@ -164,19 +181,22 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 		gurl := baseURL + gp
 		stChk, _, bChk := e.fetchGo(true, "POST", gurl, jsonHdr, typeReq, 16384)
 		sChk := string(bChk)
-		if (stChk != 200 && stChk != 400) || (!strings.Contains(sChk, "data") && !strings.Contains(sChk, "errors")) {
+		if (stChk != 200 && stChk != 400) || !json.Valid(bChk) || (!strings.Contains(sChk, `"data"`) && !strings.Contains(sChk, `"errors"`)) {
 			continue
 		}
 		hd.GraphQLPaths = append(hd.GraphQLPaths, gp)
 
 		stIn, _, bIn := e.fetchGo(true, "POST", gurl, jsonHdr, introReq, 65536)
-		sIn := string(bIn)
-		if stIn == 200 && strings.Contains(sIn, `"__schema"`) && strings.Contains(sIn, `"queryType"`) {
+		if stIn == 200 && json.Valid(bIn) {
 			var inObj map[string]any
 			var allMuts, privMuts []string
+			validIntroSchema := false
 			if json.Unmarshal(bIn, &inObj) == nil {
-				if dMap, ok := inObj["data"].(map[string]any); ok {
-					if sMap, ok := dMap["__schema"].(map[string]any); ok {
+				if dMap, ok := inObj["data"].(map[string]any); ok && dMap != nil {
+					if sMap, ok := dMap["__schema"].(map[string]any); ok && sMap != nil {
+						if qtMap, okQt := sMap["queryType"].(map[string]any); okQt && qtMap != nil {
+							validIntroSchema = true
+						}
 						if mMap, ok := sMap["mutationType"].(map[string]any); ok {
 							if fArr, ok := mMap["fields"].([]any); ok {
 								for _, fi := range fArr {
@@ -198,35 +218,37 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 					}
 				}
 			}
-			sevI := "Medium"
-			cvssI := 5.3
-			titleSuffix := ""
-			mutEv := fmt.Sprintf(" | Mutations: %d", len(allMuts))
-			if len(privMuts) > 0 {
-				sevI = "High"
-				cvssI = 7.5
-				titleSuffix = " with Privileged Mutations"
-				shownM := privMuts
-				if len(shownM) > 8 {
-					shownM = shownM[:8]
+			if validIntroSchema {
+				sevI := "Medium"
+				cvssI := 5.3
+				titleSuffix := ""
+				mutEv := fmt.Sprintf(" | Mutations: %d", len(allMuts))
+				if len(privMuts) > 0 {
+					sevI = "High"
+					cvssI = 7.5
+					titleSuffix = " with Privileged Mutations"
+					shownM := privMuts
+					if len(shownM) > 8 {
+						shownM = shownM[:8]
+					}
+					mutEv = fmt.Sprintf(" | Privileged Mutations (%d): %s", len(privMuts), strings.Join(shownM, ", "))
 				}
-				mutEv = fmt.Sprintf(" | Privileged Mutations (%d): %s", len(privMuts), strings.Join(shownM, ", "))
+				e.addFindingGo(WebPostureFindingGo{
+					Agent:       "SPECTRE-Web (GraphQL-Introspect)",
+					Title:       fmt.Sprintf("[CONFIRMED] GraphQL Introspection Enabled%s (%s)", titleSuffix, gp),
+					Category:    "API Schema Disclosure",
+					Severity:    sevI,
+					CVSS:        cvssI,
+					Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
+					CWE:         "CWE-200",
+					OWASP:       "A05:2021 - Security Misconfiguration",
+					Asset:       gurl,
+					Evidence:    fmt.Sprintf("GraphQL __schema introspection succeeded on %s%s", gurl, mutEv),
+					Description: "Production muhitida GraphQL `__schema` introspeksiyasi ochiq qoldirilgan.",
+					Remediation: "Production serverda GraphQL Introspection opsiyasini o'chirib qo'ying.",
+					QoD:         95,
+				})
 			}
-			e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Web (GraphQL-Introspect)",
-				Title:       fmt.Sprintf("[CONFIRMED] GraphQL Introspection Enabled%s (%s)", titleSuffix, gp),
-				Category:    "API Schema Disclosure",
-				Severity:    sevI,
-				CVSS:        cvssI,
-				Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
-				CWE:         "CWE-200",
-				OWASP:       "A05:2021 - Security Misconfiguration",
-				Asset:       gurl,
-				Evidence:    fmt.Sprintf("GraphQL __schema introspection succeeded on %s%s", gurl, mutEv),
-				Description: "Production muhitida GraphQL `__schema` introspeksiyasi ochiq qoldirilgan.",
-				Remediation: "Production serverda GraphQL Introspection opsiyasini o'chirib qo'ying.",
-				QoD:         95,
-			})
 		}
 
 		stIde, _, bIde := e.fetchGo(true, "GET", gurl, map[string]string{"Accept": "text/html"}, nil, 16384)
@@ -272,7 +294,8 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 				if json.Unmarshal(bBt, &bArr) == nil && len(bArr) == 3 {
 					allData := true
 					for _, x := range bArr {
-						if _, hasD := x["data"]; !hasD {
+						dMapB, hasD := x["data"].(map[string]any)
+						if !hasD || len(dMapB) == 0 || x["errors"] != nil {
 							allData = false
 							break
 						}
@@ -440,7 +463,8 @@ func (e *webPostureBatchEngine) runApexDnsSuiteGo(apexDomain string, hd *WebPost
 		if err != nil {
 			if depth > 0 {
 				var dnsErr *net.DNSError
-				if strings.Contains(strings.ToLower(err.Error()), "no such host") || (dnsErr != nil && dnsErr.IsNotFound) {
+				if (errors.As(err, &dnsErr) && dnsErr.IsNotFound && !dnsErr.IsTemporary) ||
+					strings.Contains(strings.ToLower(err.Error()), "no such host") {
 					danglingIncludes = append(danglingIncludes, dom)
 				}
 			}
@@ -577,13 +601,27 @@ func (e *webPostureBatchEngine) runApexDnsSuiteGo(apexDomain string, hd *WebPost
 		}
 		dom := strings.ToLower(strings.TrimSpace(d.Domain))
 		cn := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d.CNAME), "."))
-		if dom == "" || cn == "" || cn == dom || strings.HasPrefix(cn, "loopback:") {
+		if dom == "" || cn == "" || cn == dom || strings.HasPrefix(cn, "loopback:") ||
+			strings.HasPrefix(dom, "_") || strings.Contains(dom, "._domainkey.") ||
+			strings.HasPrefix(cn, "_") || strings.Contains(cn, "._domainkey.") ||
+			strings.Contains(cn, ".acm-validations.") {
 			continue
 		}
 		ctxC, cancelC := context.WithTimeout(context.Background(), 2*time.Second)
 		_, errA := net.DefaultResolver.LookupIPAddr(ctxC, cn)
 		cancelC()
-		isNx := errA != nil && strings.Contains(strings.ToLower(errA.Error()), "no such host")
+		var dnsErrC *net.DNSError
+		isNx := errA != nil && ((errors.As(errA, &dnsErrC) && dnsErrC.IsNotFound && !dnsErrC.IsTemporary) ||
+			strings.Contains(strings.ToLower(errA.Error()), "no such host"))
+		if isNx {
+			// Distinguish true NXDOMAIN from NODATA (e.g. TXT-only verification/service records).
+			ctxTxtC, cancelTxtC := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+			txtsC, errTxtC := net.DefaultResolver.LookupTXT(ctxTxtC, cn)
+			cancelTxtC()
+			if errTxtC == nil && len(txtsC) > 0 {
+				isNx = false
+			}
+		}
 		if isNx {
 			e.addFindingGo(WebPostureFindingGo{
 				Agent:       "SPECTRE-Protocol (DNS-CNAME)",
@@ -653,8 +691,13 @@ func queryDnsWireTypeCountGo(domain string, qtype uint16, timeout time.Duration)
 		servers = []string{"1.1.1.1:53", "8.8.8.8:53"}
 	}
 	qname := encodeDnsQnameGo(domain)
+	if len(qname) <= 1 {
+		return 0, nil
+	}
+	txID := randomDnsTxIDGo()
+	txHi, txLo := byte(txID>>8), byte(txID&0xff)
 	pkt := make([]byte, 0, 16+len(qname))
-	pkt = append(pkt, 0x53, 0x51, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
+	pkt = append(pkt, txHi, txLo, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
 	pkt = append(pkt, qname...)
 	pkt = append(pkt, byte(qtype>>8), byte(qtype&0xff), 0x00, 0x01)
 	for idx, srv := range servers {
@@ -674,7 +717,7 @@ func queryDnsWireTypeCountGo(domain string, qtype uint16, timeout time.Duration)
 		buf := make([]byte, 1500)
 		n, rErr := conn.Read(buf)
 		_ = conn.Close()
-		if rErr != nil || n < 12 || (buf[3]&0x0F) != 0 {
+		if rErr != nil || n < 12 || buf[0] != txHi || buf[1] != txLo || (buf[2]&0x80) == 0 || (buf[3]&0x0F) != 0 {
 			continue
 		}
 		qd := int(uint16(buf[4])<<8 | uint16(buf[5]))

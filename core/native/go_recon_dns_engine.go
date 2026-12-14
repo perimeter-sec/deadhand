@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"context"
+	crand "crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
@@ -208,23 +209,18 @@ func isPrivateDomainSuffixGo(domain string) bool {
 }
 
 func isIspSinkholeIpGo(ipStr string, apexDomain string) bool {
-	if isPrivateDomainSuffixGo(apexDomain) {
-		return false
-	}
-	ip := net.ParseIP(strings.TrimSpace(ipStr))
+	ip := parseNormalizedIPGo(strings.TrimSpace(ipStr))
 	if ip == nil {
 		return true
 	}
-	if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() {
+	if isSpecialNonRoutableIPGo(ip) || isCloudMetadataAddrGo(ipStr) {
 		return true
 	}
-	if ip4 := ip.To4(); ip4 != nil {
-		if ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19) {
-			return true
-		}
-		if ip4[0] == 0 {
-			return true
-		}
+	if isPrivateDomainSuffixGo(apexDomain) || isInternalOrLabDomainGo(apexDomain) {
+		return false
+	}
+	if isLoopbackHostOrIPGo(ipStr) || isPrivateRFC1918OrULAGo(ipStr) {
+		return true
 	}
 	return false
 }
@@ -419,16 +415,34 @@ func CalibrateWildcardProfileGo(pool []*net.Resolver, apex string, timeoutMs int
 	return prof, wcIPs, wcCnames
 }
 
+func randomDnsTxIDGo() uint16 {
+	var b [2]byte
+	if _, err := crand.Read(b[:]); err == nil {
+		v := binary.BigEndian.Uint16(b[:])
+		if v != 0 {
+			return v
+		}
+	}
+	return uint16(time.Now().UnixNano()&0xFFFE) | 1
+}
+
 func encodeDnsQnameGo(domain string) []byte {
+	trimmed := strings.TrimSuffix(strings.TrimSpace(domain), ".")
+	if trimmed == "" {
+		return nil
+	}
 	var out []byte
-	for _, label := range strings.Split(strings.TrimSuffix(domain, "."), ".") {
+	for _, label := range strings.Split(trimmed, ".") {
 		if len(label) == 0 || len(label) > 63 {
-			continue
+			return nil
 		}
 		out = append(out, byte(len(label)))
 		out = append(out, []byte(label)...)
 	}
 	out = append(out, 0x00)
+	if len(out) > 255 {
+		return nil
+	}
 	return out
 }
 
@@ -439,11 +453,13 @@ func decodeDnsWireNameGo(msg []byte, startOff int) (string, int, bool) {
 	cur := startOff
 	nextOff := -1
 	jumped := false
+	terminated := false
 	hops := 0
 	var labels []string
 	for cur < len(msg) {
 		b := msg[cur]
 		if b == 0x00 {
+			terminated = true
 			if !jumped {
 				nextOff = cur + 1
 			}
@@ -482,7 +498,7 @@ func decodeDnsWireNameGo(msg []byte, startOff int) (string, int, bool) {
 			return "", startOff, false
 		}
 	}
-	if nextOff < 0 {
+	if !terminated || nextOff < 0 {
 		return "", startOff, false
 	}
 	return strings.Join(labels, "."), nextOff, true
@@ -580,16 +596,22 @@ func DecodeAxfrWireMessageGo(msg []byte, apex string) (bool, []string) {
 }
 
 func TryTcpAxfrGo(apex string, nsHosts []string, timeoutMs int) (bool, string, []string) {
-	if apex == "" || len(nsHosts) == 0 {
+	apexTrim := strings.TrimSuffix(strings.TrimSpace(apex), ".")
+	if apexTrim == "" || len(apexTrim) > 253 || len(nsHosts) == 0 {
 		return false, "", nil
 	}
+	isInternalApex := isInternalOrLabDomainGo(apexTrim) || isPrivateDomainSuffixGo(apexTrim)
 	to := time.Duration(timeoutMs) * time.Millisecond
 	if to < 800*time.Millisecond {
 		to = 800 * time.Millisecond
 	}
-	qname := encodeDnsQnameGo(apex)
+	qname := encodeDnsQnameGo(apexTrim)
+	if len(qname) <= 1 {
+		return false, "", nil
+	}
+	axfrTx := randomDnsTxIDGo()
 	var pkt []byte
-	hdr := []byte{0x53, 0x50, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
+	hdr := []byte{byte(axfrTx >> 8), byte(axfrTx & 0xff), 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}
 	pkt = append(pkt, hdr...)
 	pkt = append(pkt, qname...)
 	pkt = append(pkt, 0x00, 0xfc, 0x00, 0x01)
@@ -605,9 +627,32 @@ func TryTcpAxfrGo(apex string, nsHosts []string, timeoutMs int) (bool, string, [
 		if nsClean == "" {
 			continue
 		}
-		addr := nsClean
-		if !strings.Contains(addr, ":") {
-			addr += ":53"
+		addr := normalizeDnsServerAddrGo(nsClean)
+		if addr == "" {
+			continue
+		}
+		nsHost, _, splitErr := net.SplitHostPort(addr)
+		if splitErr != nil || isCloudMetadataAddrGo(nsHost) {
+			continue
+		}
+		if !isInternalApex && parseNormalizedIPGo(nsHost) == nil && !isLoopbackHostOrIPGo(nsHost) && getSocketProxyUrlGo() == "" {
+			rCtx, rCancel := context.WithTimeout(context.Background(), to)
+			nsIPs, lErr := net.DefaultResolver.LookupIPAddr(rCtx, nsHost)
+			rCancel()
+			if lErr != nil || len(nsIPs) == 0 {
+				continue
+			}
+			unsafeNS := false
+			for _, ipa := range nsIPs {
+				ipS := ipa.IP.String()
+				if isCloudMetadataAddrGo(ipS) || isLoopbackHostOrIPGo(ipS) || isPrivateRFC1918OrULAGo(ipS) {
+					unsafeNS = true
+					break
+				}
+			}
+			if unsafeNS {
+				continue
+			}
 		}
 		conn, err := dialRawOrProxyTcpGo(addr, to)
 		if err != nil {
@@ -820,10 +865,18 @@ func VerifyDanglingCnameTakeoverWithProxyGo(
 	if to < 800*time.Millisecond {
 		to = 800 * time.Millisecond
 	}
-	trTk := &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	effTkPx := strings.TrimSpace(proxyURL)
+	if effTkPx == "" {
+		effTkPx = getSocketProxyUrlGo()
 	}
-	configureTransportProxyFailClosedGo(trTk, getSocketProxyUrlGo())
+	tkDialer := &net.Dialer{Timeout: to}
+	tkDialFn, _, _, _, _ := buildScopedSafeDialContextGo(tkDialer, effTkPx, nil, nil, nil, nil)
+	trTk := &http.Transport{
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true},
+		DisableKeepAlives: true,
+		DialContext:       tkDialFn,
+	}
+	configureTransportProxyFailClosedGo(trTk, effTkPx)
 	client := &http.Client{
 		Timeout:   to,
 		Transport: trTk,
@@ -831,6 +884,7 @@ func VerifyDanglingCnameTakeoverWithProxyGo(
 			return http.ErrUseLastResponse
 		},
 	}
+	defer client.CloseIdleConnections()
 	for _, scheme := range []string{"http", "https"} {
 		req, err := http.NewRequest("GET", scheme+"://"+sub+"/", nil)
 		if err != nil {
@@ -857,7 +911,7 @@ func extractReconHtmlTitleGo(body string) string {
 	if len(m) > 1 {
 		t := strings.Join(strings.Fields(strings.TrimSpace(m[1])), " ")
 		if len(t) > 120 {
-			return t[:120]
+			return truncateValidUTF8Go(t, 120)
 		}
 		return t
 	}
@@ -870,16 +924,25 @@ func fetchOriginWithHostAndSniGo(originIP string, port int, scheme string, hostH
 		to = 700 * time.Millisecond
 	}
 	addr := net.JoinHostPort(originIP, fmt.Sprintf("%d", port))
+	cleanSni := strings.TrimSpace(hostHeader)
+	if hSni, _, errSni := net.SplitHostPort(cleanSni); errSni == nil && hSni != "" {
+		cleanSni = hSni
+	}
+	cleanSni = strings.TrimRight(strings.Trim(cleanSni, "[]"), ".")
+	tlsCfg := &tls.Config{
+		InsecureSkipVerify: true,
+	}
+	if cleanSni != "" && net.ParseIP(cleanSni) == nil {
+		tlsCfg.ServerName = cleanSni
+	}
 	tr := &http.Transport{
 		DisableKeepAlives: true,
 		DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
 			return dialRawOrProxyTcpGo(addr, to)
 		},
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: true,
-			ServerName:         hostHeader,
-		},
+		TLSClientConfig: tlsCfg,
 	}
+	defer tr.CloseIdleConnections()
 	client := &http.Client{
 		Timeout:   to,
 		Transport: tr,
@@ -1012,7 +1075,7 @@ func collectCandidateSubdomainsGo(req ReconDnsRequestGo) []string {
 				return
 			}
 		}
-		if _, ok := seen[cl]; !ok {
+		if _, ok := seen[cl]; !ok && len(list) < 50000 {
 			seen[cl] = struct{}{}
 			list = append(list, cl)
 		}
@@ -1029,19 +1092,25 @@ func collectCandidateSubdomainsGo(req ReconDnsRequestGo) []string {
 	maxWl := req.MaxWordlistItems
 	if maxWl <= 0 {
 		maxWl = 300
+	} else if maxWl > 25000 {
+		maxWl = 25000
 	}
 	if req.WordlistPath != "" && apex != "" && net.ParseIP(apex) == nil {
-		if f, err := os.Open(req.WordlistPath); err == nil {
-			sc := bufio.NewScanner(f)
-			cnt := 0
-			for sc.Scan() && cnt < maxWl {
-				lbl := strings.ToLower(strings.TrimSpace(sc.Text()))
-				if lbl != "" && !strings.HasPrefix(lbl, "#") && isValidDNSLabel(lbl) {
-					addHost(lbl + "." + apex)
-					cnt++
+		if lfi, lErr := os.Lstat(req.WordlistPath); lErr == nil && lfi.Mode().IsRegular() && lfi.Size() <= (64<<20) {
+			if f, err := os.Open(req.WordlistPath); err == nil {
+				if fSt, sErr := f.Stat(); sErr == nil && os.SameFile(lfi, fSt) && fSt.Mode().IsRegular() {
+					sc := bufio.NewScanner(f)
+					cnt := 0
+					for sc.Scan() && cnt < maxWl {
+						lbl := strings.ToLower(strings.TrimSpace(sc.Text()))
+						if lbl != "" && !strings.HasPrefix(lbl, "#") && isValidDNSLabel(lbl) {
+							addHost(lbl + "." + apex)
+							cnt++
+						}
+					}
 				}
+				_ = f.Close()
 			}
-			_ = f.Close()
 		}
 	}
 	return list
@@ -1064,11 +1133,10 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 		ABI:        1000,
 		ApexDomain: apex,
 	}
-	prevPx := getSocketProxyUrlGo()
 	reqPx := strings.TrimSpace(req.ProxyURL)
-	if reqPx != "" && reqPx != prevPx {
-		setSocketProxyUrlGo(reqPx)
-		defer setSocketProxyUrlGo(prevPx)
+	if reqPx != "" && reqPx != getSocketProxyUrlGo() {
+		leavePx := enterStandaloneSocketProxyScopeGo(reqPx)
+		defer leavePx()
 	}
 	hasProxy := getSocketProxyUrlGo() != ""
 	var pool []*net.Resolver
@@ -1081,11 +1149,16 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 		rep.Wildcard, wcIPs, wcCnames = CalibrateWildcardProfileGo(pool, apex, timeoutMs)
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
 		if nsList, err := net.DefaultResolver.LookupNS(ctx, apex); err == nil {
+			isIntApex := isInternalOrLabDomainGo(apex) || isPrivateDomainSuffixGo(apex)
 			for _, ns := range nsList {
 				h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(ns.Host)), ".")
-				if h != "" {
-					rep.AuthoritativeNS = append(rep.AuthoritativeNS, h)
+				if h == "" || isCloudMetadataAddrGo(h) {
+					continue
 				}
+				if !isIntApex && (isLoopbackHostOrIPGo(h) || isPrivateRFC1918OrULAGo(h)) {
+					continue
+				}
+				rep.AuthoritativeNS = append(rep.AuthoritativeNS, h)
 			}
 			sort.Strings(rep.AuthoritativeNS)
 		}
@@ -1134,8 +1207,8 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 		takeover   *CnameTakeoverHitGo
 		unresolved string
 	}
-	jobs := make(chan string, len(candidates)+1)
-	results := make(chan jobRes, len(candidates)+1)
+	jobs := make(chan string, 256)
+	results := make(chan jobRes, 256)
 	workers := 48
 	if len(candidates) < workers {
 		workers = len(candidates)
@@ -1184,7 +1257,9 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 				}
 				for _, ip := range v6 {
 					if _, isWc := wcIPs[ip]; !isWc || sub == apex {
-						cleanV6 = append(cleanV6, ip)
+						if !isIspSinkholeIpGo(ip, apex) {
+							cleanV6 = append(cleanV6, ip)
+						}
 					}
 				}
 				if len(cleanV4) == 0 && len(cleanV6) == 0 {
@@ -1213,12 +1288,16 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 			}
 		}()
 	}
-	for _, c := range candidates {
-		jobs <- c
-	}
-	close(jobs)
-	wg.Wait()
-	close(results)
+	go func() {
+		for _, c := range candidates {
+			jobs <- c
+		}
+		close(jobs)
+	}()
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
 
 	var unresolvedList []string
 	originSet := make(map[string]struct{})
@@ -1301,6 +1380,13 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 			v4H, v6H, cnH = lookupHostWithRetryGo(pool, hostLow, timeoutMs)
 		}
 		cdnH := ClassifyIpAndCnameCdnWafGo(firstOrEmptyGo(v4H, v6H), cnH)
+		if cdnH == "" {
+			for _, ip := range v4H {
+				if !isIspSinkholeIpGo(ip, apex) {
+					originSet[ip] = struct{}{}
+				}
+			}
+		}
 		baseDial := firstOrEmptyGo(v4H, v6H)
 		if baseDial == "" {
 			baseDial = hostLow
@@ -1610,7 +1696,7 @@ func queryWireCaaOrDnskeyGo(addrs []string, fqdn string, qtype uint16, timeoutMs
 		if idx >= 3 {
 			break
 		}
-		txID := uint16(0x6100 + (idx*41)&0x0FFF)
+		txID := randomDnsTxIDGo()
 		pkt := make([]byte, 12+len(qn)+4)
 		binary.BigEndian.PutUint16(pkt[0:2], txID)
 		binary.BigEndian.PutUint16(pkt[2:4], 0x0100)
@@ -1717,7 +1803,7 @@ func probeExactWireDnsRcodeGo(addrs []string, fqdn string, qtype uint16, timeout
 		if idx >= 3 {
 			break
 		}
-		txID := uint16(0x5300 + (idx*37)&0x0FFF)
+		txID := randomDnsTxIDGo()
 		pkt := make([]byte, 12+len(qn)+4)
 		binary.BigEndian.PutUint16(pkt[0:2], txID)
 		binary.BigEndian.PutUint16(pkt[2:4], 0x0100)
@@ -1896,7 +1982,9 @@ func runSingleDnsBatchItemGo(
 				return out
 			}
 		}
-		out.Exists = true
+		if !out.Exists {
+			out.Error = "dns_unreachable_or_servfail"
+		}
 
 	case "CAA", "DNSKEY":
 		cleanFqdn := strings.TrimSuffix(target, ".")
@@ -1962,7 +2050,7 @@ func QueryDnsBatchGo(req *DnsBatchQueryReqGo) *DnsBatchQueryReportGo {
 	if req == nil || len(req.Queries) == 0 {
 		return rep
 	}
-	if strings.TrimSpace(req.ProxyURL) != "" {
+	if strings.TrimSpace(req.ProxyURL) != "" || getSocketProxyUrlGo() != "" {
 		rep.ProxyBlocked = true
 		return rep
 	}

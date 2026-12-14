@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import atexit
 import json
 import os
 import re
@@ -58,7 +59,7 @@ STUDIO_HTML_PATH = BASE_DIR / "ui" / "studio_app.html"
 
 class ApexNativeWindow(Gtk.Window):
     def __init__(self):
-        super().__init__(title="SPECTRE Recon & Attack Surface Studio v24.1.0")
+        super().__init__(title="SPECTRE Recon & Attack Surface Studio v24.2.0")
         self.set_default_size(1400, 840)
         self.maximize()
         icon_path = BASE_DIR / "ui" / "apex-icon.svg"
@@ -73,9 +74,11 @@ class ApexNativeWindow(Gtk.Window):
             settings.set_property("gtk-application-prefer-dark-theme", True)
         provider = Gtk.CssProvider()
         provider.load_from_data(DARK_CSS)
-        Gtk.StyleContext.add_provider_for_screen(
-            Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
-        )
+        scr = Gdk.Screen.get_default()
+        if scr is not None:
+            Gtk.StyleContext.add_provider_for_screen(
+                scr, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
 
         self.db = DatabaseManager(str(RUNTIME_DIR / "workspaces" / "apex_state.db"))
         self.db.reset_stale_running_projects()
@@ -108,24 +111,131 @@ class ApexNativeWindow(Gtk.Window):
         self._since_git_ref = ""
         self._lsc_target = ""
         self._live_proxy_proc: subprocess.Popen | None = None
+        self._shutting_down = False
         self.webview = None
-        self.connect("delete-event", lambda *_a: (self.stop_live_proxy(), False)[1])
-        self.connect("destroy", lambda *_a: self.stop_live_proxy())
+        self.connect("delete-event", lambda *_a: (self._shutdown_workstation(from_destroy=False), False)[1])
+        self.connect("destroy", lambda *_a: self._shutdown_workstation(from_destroy=True))
+        atexit.register(self.stop_live_proxy)
+        atexit.register(self._shutdown_workstation, True)
 
         self._build_ui()
         self.refresh_projects()
         self.refresh_tools()
         self.refresh_daemon_telemetry()
-        self.log_msg("[SPECTRE v24.1.0 Workstation] Sovereign Polyglot Rust + Go UDS Daemon + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
+        self.log_msg("[SPECTRE v24.2.0 Workstation] Sovereign Polyglot Rust + Go UDS Daemon + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
         GLib.timeout_add(220, self._flush_log_queue)
         GLib.timeout_add(2500, self._periodic_refresh)
 
+    @staticmethod
+    def _safe_int(val: object, default: int = 0) -> int:
+        try:
+            return int(val)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return default
+
+    @staticmethod
+    def _is_valid_proxy_url(raw_px: str) -> bool:
+        s = (raw_px or "").strip()
+        if not s:
+            return True
+        if any(c.isspace() or ord(c) < 32 for c in s):
+            return False
+        try:
+            p = urllib.parse.urlparse(s)
+            pt = p.port
+        except ValueError:
+            return False
+        if (p.scheme or "").lower() not in ("http", "https", "socks5", "socks5h"):
+            return False
+        if not (p.hostname or "").strip():
+            return False
+        return pt is None or (1 <= int(pt) <= 65535)
+
+    @staticmethod
+    def _sanitize_auth_header(raw_auth: str) -> tuple[str, str] | None:
+        clean = re.sub(r"[\x00-\x1f\x7f]+", "", str(raw_auth or "")).strip()
+        if not clean:
+            return None
+        if clean.lower().startswith(("bearer ", "basic ")):
+            return ("Authorization", clean)
+        if ":" in clean:
+            k_raw, v_raw = clean.split(":", 1)
+            k_cl = k_raw.strip()
+            v_cl = v_raw.strip()
+            if (
+                k_cl
+                and v_cl
+                and re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", k_cl)
+                and k_cl.lower() not in (
+                    "host",
+                    "content-length",
+                    "transfer-encoding",
+                    "connection",
+                    "upgrade",
+                    "te",
+                    "trailer",
+                    "proxy-authorization",
+                )
+            ):
+                return (k_cl, v_cl)
+            return None
+        return ("Cookie", clean)
+
+    @staticmethod
+    def _set_clipboard_text_safe(text: str) -> bool:
+        try:
+            disp = Gdk.Display.get_default()
+            if disp is None:
+                return False
+            cb = Gtk.Clipboard.get_for_display(disp, Gdk.SELECTION_CLIPBOARD)
+            if cb is None:
+                return False
+            cb.set_text(str(text or ""), -1)
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def _redact_proxy_for_log(raw_px: str) -> str:
+        try:
+            p = urllib.parse.urlsplit((raw_px or "").strip())
+            if p.username or p.password:
+                h_fmt = f"[{p.hostname}]" if (p.hostname and ":" in p.hostname) else (p.hostname or "")
+                netloc = f"***@{h_fmt}:{p.port}" if p.port else f"***@{h_fmt}"
+                return urllib.parse.urlunsplit((p.scheme, netloc, p.path, "", ""))
+        except Exception:
+            pass
+        return (raw_px or "").strip()
+
+    def _get_owned_finding(self, finding_id: int) -> dict | None:
+        if not self.current_project_id or finding_id <= 0:
+            return None
+        f_obj = self.db.get_finding_by_id(int(finding_id))
+        if not isinstance(f_obj, dict):
+            return None
+        if int(f_obj.get("project_id") or 0) != int(self.current_project_id):
+            return None
+        return f_obj
+
     def _js_emit(self, event_name: str, payload: object):
+        if getattr(self, "_shutting_down", False):
+            return
+
         def _send():
+            if getattr(self, "_shutting_down", False):
+                return False
             if not self._ui_ready or self.webview is None:
                 self._pending_js.append((event_name, payload))
                 return False
-            js_code = f"window.__spectreDispatch && window.__spectreDispatch({json.dumps(event_name)}, {json.dumps(payload, ensure_ascii=False)});"
+            ev_json = json.dumps(event_name).encode("utf-8", "replace").decode("utf-8")
+            pl_json = (
+                json.dumps(payload, ensure_ascii=False)
+                .encode("utf-8", "replace")
+                .decode("utf-8")
+                .replace("\u2028", "\\u2028")
+                .replace("\u2029", "\\u2029")
+            )
+            js_code = f"window.__spectreDispatch && window.__spectreDispatch({ev_json}, {pl_json});"
             if hasattr(self.webview, "evaluate_javascript"):
                 self.webview.evaluate_javascript(js_code, -1, None, None, None, None, None)
             else:
@@ -137,7 +247,7 @@ class ApexNativeWindow(Gtk.Window):
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
         hb.props.title = tr("win_title", self._lang)
-        hb.props.subtitle = "v24.1.0  •  Rust + Go UDS Daemon + C++17 Native Studio  •  Live Proxy :8088  •  315k+ Threat Intel & 148k+ Notus LSC"
+        hb.props.subtitle = "v24.2.0  •  Rust + Go UDS Daemon + C++17 Native Studio  •  Live Proxy :8088  •  315k+ Threat Intel & 148k+ Notus LSC"
         self._headerbar = hb
         self.lang_combo = Gtk.ComboBoxText()
         for l_meta in get_ordered_languages():
@@ -157,11 +267,17 @@ class ApexNativeWindow(Gtk.Window):
             ws.set_property("enable-javascript", True)
             ws.set_property("enable-webgl", False)
             ws.set_property("enable-media-stream", False)
+            for wk_prop in ("allow-file-access-from-file-urls", "allow-universal-access-from-file-urls", "enable-java", "enable-plugins"):
+                try:
+                    ws.set_property(wk_prop, False)
+                except Exception:
+                    pass
             if hasattr(WebKit2, "HardwareAccelerationPolicy") and hasattr(ws, "set_hardware_acceleration_policy"):
                 try:
                     ws.set_hardware_acceleration_policy(WebKit2.HardwareAccelerationPolicy.NEVER)
                 except Exception:
                     pass
+            self.webview.connect("decide-policy", self._on_decide_policy)
             self.webview.connect("web-process-terminated", self._on_web_process_terminated)
             self.webview.set_background_color(Gdk.RGBA(0.035, 0.035, 0.043, 1.0))
             self.webview.set_hexpand(True)
@@ -171,6 +287,24 @@ class ApexNativeWindow(Gtk.Window):
             return
         self.add(Gtk.Label(label="gir1.2-webkit2-4.1 required for SPECTRE Studio UI"))
 
+    def _on_decide_policy(self, _webview, decision, decision_type):
+        try:
+            if WebKit2 is not None:
+                if decision_type == WebKit2.PolicyDecisionType.NEW_WINDOW_ACTION:
+                    decision.ignore()
+                    return True
+                if decision_type == WebKit2.PolicyDecisionType.NAVIGATION_ACTION:
+                    nav_act = decision.get_navigation_action() if hasattr(decision, "get_navigation_action") else None
+                    req = nav_act.get_request() if (nav_act is not None and hasattr(nav_act, "get_request")) else None
+                    uri = str(req.get_uri() or "") if (req is not None and hasattr(req, "get_uri")) else ""
+                    allowed_base = STUDIO_HTML_PATH.parent.as_uri() + "/"
+                    if uri and uri != "about:blank" and not uri.startswith(allowed_base):
+                        decision.ignore()
+                        return True
+        except Exception:
+            pass
+        return False
+
     def _on_web_process_terminated(self, _webview, _reason):
         self._ui_ready = False
         self._last_data_sig = None
@@ -178,10 +312,17 @@ class ApexNativeWindow(Gtk.Window):
             GLib.timeout_add(150, lambda: (self.webview.load_html(STUDIO_HTML_PATH.read_text(encoding="utf-8"), STUDIO_HTML_PATH.parent.as_uri() + "/"), False)[1])
 
     def _on_webkit_ipc(self, _ucm, js_res):
+        if self.webview is not None and hasattr(self.webview, "get_uri"):
+            cur_uri = str(self.webview.get_uri() or "")
+            allowed_base = STUDIO_HTML_PATH.parent.as_uri() + "/"
+            if cur_uri and cur_uri != "about:blank" and not cur_uri.startswith(allowed_base):
+                return
         try:
             raw = js_res.get_js_value().to_string() if hasattr(js_res, "get_js_value") else ""
             msg = json.loads(raw or "{}")
         except Exception:
+            return
+        if not isinstance(msg, dict):
             return
         act = str(msg.get("action") or "")
         if act == "ready":
@@ -207,8 +348,8 @@ class ApexNativeWindow(Gtk.Window):
                 self.log_msg("[BUSY] Faol skan vaqtida loyihani almashtirib bo'lmaydi.")
                 self.refresh_projects()
                 return
-            pid = int(msg.get("project_id") or 0)
-            if pid > 0:
+            pid = self._safe_int(msg.get("project_id"), 0)
+            if pid > 0 and self.db.get_project(pid):
                 self.current_project_id = pid
                 self._auth_a = ""
                 self._auth_b = ""
@@ -238,18 +379,42 @@ class ApexNativeWindow(Gtk.Window):
         elif act == "create_project":
             self._ipc_create_project(msg)
         elif act == "set_profile":
+            if self.is_running_job:
+                self.log_msg("[BUSY] Faol skan vaqtida profilni almashtirib bo'lmaydi.")
+                self._js_emit("profile_sync", {"profile": self._profile_id, "recon_mode": self._recon_mode})
+                return
             p_id = str(msg.get("profile") or "external_easm")
             self._profile_id = p_id if p_id in SCAN_PROFILES else "external_easm"
             self._recon_mode = str(get_scan_profile(self._profile_id).get("recon_mode") or "full")
             self._js_emit("profile_sync", {"profile": self._profile_id, "recon_mode": self._recon_mode})
         elif act == "save_config":
-            self._recon_mode = str(msg.get("recon_mode") or "full")
+            if self.is_running_job:
+                self.log_msg("[BUSY] Faol skan vaqtida Auth/Proxy sozlamalarini o'zgartirib bo'lmaydi.")
+                return
+            cand_px = str(msg.get("proxy") or "").strip()
+            if cand_px and not self._is_valid_proxy_url(cand_px):
+                self.log_msg(f"[PROXY-FAIL-CLOSED] Noto'g'ri proksi manzili rad etildi: {self._redact_proxy_for_log(cand_px)}")
+                return
+            rm_in = str(msg.get("recon_mode") or "full").strip().lower()
+            self._recon_mode = rm_in if rm_in in ("full", "subdomains", "ports", "web_js") else "full"
             self._auth_a = str(msg.get("auth_a") or "").strip()
             self._auth_b = str(msg.get("auth_b") or "").strip()
-            self._proxy_url = str(msg.get("proxy") or "").strip()
+            self._proxy_url = cand_px
             self._since_git_ref = str(msg.get("since_git_ref") or "").strip()
             self._lsc_target = str(msg.get("lsc_target") or "").strip()
         elif act == "run_phase":
+            if self.is_running_job:
+                self.log_msg("[BUSY] Joriy skan yakunlanishini kuting yoki Stop tugmasini bosing.")
+                return
+            if "proxy" in msg and msg["proxy"] is not None:
+                cand_px_rp = str(msg["proxy"]).strip()
+                if cand_px_rp and not self._is_valid_proxy_url(cand_px_rp):
+                    self.log_msg(f"[PROXY-FAIL-CLOSED] Ruxsat etilmagan proksi manzili: {self._redact_proxy_for_log(cand_px_rp)}")
+                    return
+            req_phase = str(msg.get("phase") or "all").strip().lower()
+            if req_phase not in ("all", "recon", "vuln", "triage"):
+                self.log_msg(f"[ERR] Noma'lum skan bosqichi rad etildi: {req_phase}")
+                return
             for k_in, attr_nm in (
                 ("profile", "_profile_id"),
                 ("recon_mode", "_recon_mode"),
@@ -260,8 +425,13 @@ class ApexNativeWindow(Gtk.Window):
                 ("lsc_target", "_lsc_target"),
             ):
                 if k_in in msg and msg[k_in] is not None:
-                    setattr(self, attr_nm, str(msg[k_in]).strip())
-            self.on_run_agent(str(msg.get("phase") or "all"))
+                    val_s = str(msg[k_in]).strip()
+                    if k_in == "profile" and val_s not in SCAN_PROFILES:
+                        val_s = "external_easm"
+                    elif k_in == "recon_mode":
+                        val_s = val_s.lower() if val_s.lower() in ("full", "subdomains", "ports", "web_js") else "full"
+                    setattr(self, attr_nm, val_s)
+            self.on_run_agent(req_phase)
         elif act == "pause_resume":
             self.on_pause_resume()
         elif act == "abort":
@@ -283,37 +453,41 @@ class ApexNativeWindow(Gtk.Window):
                 auth_a=str(msg.get("auth_a") or ""),
                 auth_b=str(msg.get("auth_b") or ""),
                 proxy_val=str(msg.get("proxy") or ""),
-                finding_id=int(msg.get("finding_id") or 0),
+                finding_id=self._safe_int(msg.get("finding_id"), 0),
             )
         elif act == "reverify_finding":
             self.on_reverify_finding(
                 None,
-                finding_id=int(msg.get("finding_id") or 0),
+                finding_id=self._safe_int(msg.get("finding_id"), 0),
                 auth_a=str(msg.get("auth_a") or ""),
                 auth_b=str(msg.get("auth_b") or ""),
                 proxy_val=str(msg.get("proxy") or ""),
             )
         elif act == "toggle_live_proxy":
-            self.on_toggle_live_proxy(port=int(msg.get("port") or 8088), mitm=bool(msg.get("mitm", False)))
+            self.on_toggle_live_proxy(port=self._safe_int(msg.get("port"), 8088), mitm=bool(msg.get("mitm", False)))
         elif act == "copy_reproducer":
-            self.on_copy_reproducer(None, finding_id=int(msg.get("finding_id") or 0))
+            self.on_copy_reproducer(None, finding_id=self._safe_int(msg.get("finding_id"), 0))
         elif act == "set_triage":
-            self.on_set_triage(str(msg.get("status") or "Verified"), finding_id=int(msg.get("finding_id") or 0))
+            self.on_set_triage(str(msg.get("status") or "Verified"), finding_id=self._safe_int(msg.get("finding_id"), 0))
         elif act == "retriage_project":
             if self.is_running_job:
                 self.log_msg("[BUSY] Faol skan vaqtida Re-Triage bajarilmaydi.")
                 return
             if self.current_project_id:
                 rt_pid = int(self.current_project_id)
+                self.is_running_job = True
 
                 def _rt_worker():
-                    stats = self.db.retriage_and_clean_project(rt_pid)
-                    if stats.get("has_http_services"):
-                        surface_prober.classify_auth_portals_and_schema(self.db, rt_pid, lambda _m: None)
-                    self.triage_agent.run_triage_and_chaining(rt_pid, self.log_msg)
-                    self._last_data_sig = None
-                    GLib.idle_add(lambda: self.load_bundle() or False)
-                    self.log_msg(f"[RE-TRIAGE] Loyiha #{rt_pid} tozalandi: {stats}")
+                    try:
+                        stats = self.db.retriage_and_clean_project(rt_pid)
+                        if stats.get("has_http_services"):
+                            surface_prober.classify_auth_portals_and_schema(self.db, rt_pid, lambda _m: None)
+                        self.triage_agent.run_triage_and_chaining(rt_pid, self.log_msg)
+                        self._last_data_sig = None
+                        GLib.idle_add(lambda: self.load_bundle() or False)
+                        self.log_msg(f"[RE-TRIAGE] Loyiha #{rt_pid} tozalandi: {stats}")
+                    finally:
+                        self.is_running_job = False
 
                 threading.Thread(target=_rt_worker, daemon=True).start()
         elif act == "generate_report":
@@ -323,12 +497,15 @@ class ApexNativeWindow(Gtk.Window):
         elif act == "add_manual":
             self.on_add_manual(None, data=msg)
         elif act == "compare_drift":
-            self.on_compare_surface_drift(None, base_id=int(msg.get("base_id") or 0))
+            self.on_compare_surface_drift(None, base_id=self._safe_int(msg.get("base_id"), 0))
         elif act == "toggle_tool":
             tid = str(msg.get("id") or "")
             if tid:
                 cur = next((bool(t.get("enabled")) for t in self.recon_agent.get_tools_status() if t.get("id") == tid), False)
-                self.recon_agent.toggle_tool(tid, not cur)
+                try:
+                    self.recon_agent.toggle_tool(tid, not cur)
+                except OSError as exc:
+                    self.log_msg(f"[ERR] Native modul holatini saqlab bo'lmadi ({tid}): {exc}")
                 self.refresh_tools()
         elif act == "audit_jwt":
             self.on_audit_jwt(None, token=str(msg.get("token") or ""))
@@ -337,7 +514,9 @@ class ApexNativeWindow(Gtk.Window):
 
     def log_msg(self, msg: str):
         import time as _time
-        clean_m = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]", "", str(msg or "")).replace("  ", " ").strip()
+        no_ansi = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", str(msg or ""))
+        no_ctrl = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", no_ansi)
+        clean_m = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE0F]", "", no_ctrl).replace("  ", " ").strip()
         if not clean_m:
             return
         ts_prefix = "" if clean_m.startswith("[") and ":" in clean_m[:10] else f"[{_time.strftime('%H:%M:%S')}] "
@@ -378,6 +557,9 @@ class ApexNativeWindow(Gtk.Window):
         if hasattr(self.recon_agent, "_apex_suite_lock"):
             with self.recon_agent._apex_suite_lock:
                 self.recon_agent._ran_apex_suites.pop(old_id, None)
+        if hasattr(self.recon_agent, "_cache_lock") and hasattr(self.recon_agent, "_http_get_cache"):
+            with self.recon_agent._cache_lock:
+                self.recon_agent._http_get_cache.clear()
         self._reset_agent_sessions()
         self.current_project_id = None
         self._last_data_sig = None
@@ -565,6 +747,9 @@ class ApexNativeWindow(Gtk.Window):
         return ScopeGuard.classify_studio_target_and_lsc(raw_target, code_path)
 
     def _ipc_create_project(self, msg: dict):
+        if self.is_running_job:
+            self.log_msg("[BUSY] Faol skan vaqtida yangi loyiha yaratib bo'lmaydi. Avval Stop tugmasini bosing.")
+            return
         raw_target = str(msg.get("target") or "").strip()
         code_p = str(msg.get("code_path") or "").strip()
         git_ref = str(msg.get("since_git_ref") or "").strip()
@@ -581,7 +766,7 @@ class ApexNativeWindow(Gtk.Window):
         self._since_git_ref = git_ref
         self._lsc_target = eff_lsc
         eff_prof = self._profile_id or "external_easm"
-        if target in ("repo-audit.local", "oci-audit.local") and eff_prof == "external_easm":
+        if target in ("repo-audit.local", "oci-audit.local", "netos-audit.local") and eff_prof == "external_easm":
             eff_prof = "credentialed_compliance"
             self._profile_id = eff_prof
         name = str(msg.get("name") or "").strip() or (Path(code_p).name if (target == "repo-audit.local" and code_p) else target)
@@ -603,8 +788,8 @@ class ApexNativeWindow(Gtk.Window):
             },
         )
         self.log_msg(f"[INIT] Yangi loyiha #{pid} yaratildi va faollashtirildi: {name} ({target}) | Profil={self._profile_id}")
-        auto_p = str(msg.get("auto_phase") or "").strip()
-        if auto_p:
+        auto_p = str(msg.get("auto_phase") or "").strip().lower()
+        if auto_p in ("all", "recon", "vuln", "triage"):
             self.on_run_agent(auto_p)
 
     def _reset_agent_sessions(self) -> None:
@@ -622,8 +807,8 @@ class ApexNativeWindow(Gtk.Window):
     def _prepare_agent_runtime_session(self, pid: int) -> tuple[threading.Event, bool]:
         self._reset_agent_sessions()
         proxy_val = (self._proxy_url or "").strip()
-        if proxy_val and not proxy_val.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
-            self.log_msg(f"[PROXY-FAIL-CLOSED] Ruxsat etilmagan proksi sxemasi: {proxy_val}")
+        if proxy_val and not self._is_valid_proxy_url(proxy_val):
+            self.log_msg(f"[PROXY-FAIL-CLOSED] Ruxsat etilmagan proksi manzili: {self._redact_proxy_for_log(proxy_val)}")
             return threading.Event(), False
         cancel_event = threading.Event()
         self._active_cancel_event = cancel_event
@@ -631,17 +816,14 @@ class ApexNativeWindow(Gtk.Window):
         self.vuln_agent.cancel_events[pid] = cancel_event
         auth = self._auth_a
         auth_b = self._auth_b
-        if auth:
-            if ":" in auth:
-                k, v = auth.split(":", 1)
-                self.recon_agent.session.headers[k.strip()] = v.strip()
-            else:
-                self.recon_agent.session.headers["Cookie"] = auth
+        parsed_auth = self._sanitize_auth_header(auth)
+        if parsed_auth is not None:
+            self.recon_agent.session.headers[parsed_auth[0]] = parsed_auth[1]
         if proxy_val:
             self.recon_agent.session.proxies.update({"http": proxy_val, "https": proxy_val})
             if hasattr(self.recon_agent, "osint_session"):
                 self.recon_agent.osint_session.proxies.update({"http": proxy_val, "https": proxy_val})
-            self.log_msg(f"[PROXY] Outbound Proxy ulandi: {proxy_val}")
+            self.log_msg(f"[PROXY] Outbound Proxy ulandi: {self._redact_proxy_for_log(proxy_val)}")
         self.vuln_agent.configure_context(
             primary_auth=auth,
             secondary_auth=auth_b,
@@ -651,6 +833,10 @@ class ApexNativeWindow(Gtk.Window):
         return cancel_event, True
 
     def on_run_agent(self, agent_type: str, resume: bool = False):
+        agent_type = str(agent_type or "all").strip().lower()
+        if agent_type not in ("all", "recon", "vuln", "triage"):
+            self.log_msg(f"[ERR] Noma'lum skan bosqichi rad etildi: {agent_type}")
+            return
         if not self.current_project_id:
             self.log_msg("[ERR] Avval loyiha yarating yoki tanlang!")
             return
@@ -683,6 +869,11 @@ class ApexNativeWindow(Gtk.Window):
             rec_mode = self._recon_mode or str(prof_spec.get("recon_mode") or "full")
 
 
+        run_proxy = str(self._proxy_url or "").strip()
+        run_lsc = str(self._lsc_target or "").strip()
+        run_git_ref = str(self._since_git_ref or "").strip()
+        run_lang = str(self._lang or "en").strip()
+
         def update_prog(frac: float, text: str):
             self._js_emit("progress", {"frac": max(0.0, min(1.0, frac)), "text": text, "running": frac < 1.0 and frac > 0.0})
 
@@ -691,15 +882,23 @@ class ApexNativeWindow(Gtk.Window):
             eff_enable_cli = bool(prof_spec.get("enable_cli", True))
             active_tool_ids = self.recon_agent.resolve_active_tool_ids(enable_cli=eff_enable_cli)
             meta_n = self._extract_project_meta_notes(proj_row)
-            eff_lsc = str(self._lsc_target or meta_n.get("lsc_target") or "").strip()
-            eff_git_ref = str(self._since_git_ref or meta_n.get("since_git_ref") or "").strip()
+            eff_lsc = str(run_lsc or meta_n.get("lsc_target") or "").strip()
+            eff_git_ref = str(run_git_ref or meta_n.get("since_git_ref") or "").strip()
             proj_tgt = str(proj_row.get("primary_target") or "").strip().lower()
-            skip_net_recon = proj_tgt in ("repo-audit.local", "oci-audit.local") or eff_lsc.lower().startswith(("oci://", "oci-registry://"))
+            skip_net_recon = proj_tgt in ("repo-audit.local", "oci-audit.local", "netos-audit.local") or eff_lsc.lower().startswith(("oci://", "oci-registry://"))
             try:
                 if (not skip_net_recon) and agent_type in ("recon", "all") and not cancel_event.is_set() and "recon" not in done_phases:
                     cur_phase = "recon"
                     self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="RUNNING_RECON")
-                    self.recon_agent.run_full_recon(pid, active_tool_ids, self.log_msg, recon_mode=rec_mode or "full", progress_fn=update_prog)
+                    self.recon_agent.run_full_recon(
+                        pid,
+                        active_tool_ids,
+                        self.log_msg,
+                        recon_mode=rec_mode or "full",
+                        progress_fn=update_prog,
+                        cancel_event=cancel_event,
+                        resume_skip_completed=bool(resume),
+                    )
                     if not cancel_event.is_set():
                         done_phases.append("recon")
                         self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="RECON_COMPLETED")
@@ -708,7 +907,7 @@ class ApexNativeWindow(Gtk.Window):
                     from core.credentialed_auditor import run_credentialed_ssh_audit
 
                     update_prog(0.86, "Phase 2A: OCI / Registry / SSH Notus LSC & Container SBOM Audit...")
-                    run_credentialed_ssh_audit(self.db, pid, eff_lsc, self.log_msg, proxy_url=self._proxy_url)
+                    run_credentialed_ssh_audit(self.db, pid, eff_lsc, self.log_msg, proxy_url=run_proxy)
                     if not cancel_event.is_set():
                         done_phases.append("ssh_lsc")
                 if agent_type in ("vuln", "all") and not cancel_event.is_set() and "vuln" not in done_phases:
@@ -720,6 +919,7 @@ class ApexNativeWindow(Gtk.Window):
                         active_dast=(not skip_net_recon) and bool(prof_spec.get("active_dast", True)),
                         socket_audit=(not skip_net_recon) and bool(prof_spec.get("socket_audit", True)),
                         active_tool_ids=active_tool_ids,
+                        resume_skip_completed=bool(resume),
                         since_git_ref=eff_git_ref,
                     )
                     if not cancel_event.is_set():
@@ -732,7 +932,7 @@ class ApexNativeWindow(Gtk.Window):
                     if "triage" not in done_phases:
                         done_phases.append("triage")
                     self.db.save_scan_checkpoint(pid, "completed", done_phases, scan_profile=str(prof_spec["id"]), status="AUDIT_READY_FOR_REPORT")
-                    rep_res = self.triage_agent.generate_reports(pid)
+                    rep_res = self.triage_agent.generate_reports(pid, lang=run_lang)
                     rep_txt = f"Hisobot fayllari saqlandi:\n- {rep_res['markdown_path']}\n- {rep_res['html_path']}\n\n{rep_res['markdown_preview']}"
                     self._js_emit("report_text", {"text": rep_txt})
                     self.log_msg(f"[REPORT] Avtomatik hisobot yaratildi: {rep_res['html_path']}")
@@ -748,46 +948,61 @@ class ApexNativeWindow(Gtk.Window):
             finally:
                 self.is_running_job = False
                 self._last_data_sig = None
-                GLib.idle_add(self.refresh_projects)
-                GLib.idle_add(self.load_bundle)
+                GLib.idle_add(lambda: self.refresh_projects() or False)
+                GLib.idle_add(lambda: self.load_bundle() or False)
 
         threading.Thread(target=worker, daemon=True).start()
 
 
     def on_abort(self):
+        self._pause_requested = False
         ev = getattr(self, "_active_cancel_event", None)
         if ev is not None:
             ev.set()
         if self.current_project_id:
-            self.recon_agent.abort_project(self.current_project_id, self.log_msg)
-            self.vuln_agent.abort_project(self.current_project_id)
-            self.db.update_project_status(self.current_project_id, "ABORTED")
-            self.refresh_projects()
+            proj_cur = self.db.get_project(self.current_project_id) or {}
+            st_cur = str(proj_cur.get("status") or "").upper()
+            if self.is_running_job or st_cur == "PAUSED" or st_cur.startswith("RUNNING_"):
+                self.recon_agent.abort_project(self.current_project_id, self.log_msg)
+                self.vuln_agent.abort_project(self.current_project_id)
+                self.db.update_project_status(self.current_project_id, "ABORTED")
+                self.refresh_projects()
 
     def on_copy_curl(self, _btn, method: str = "GET", url: str = "", auth: str = ""):
         raw_m = (method or "GET").upper()
         m_clean = raw_m if raw_m in ("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD") else "GET"
-        if not url:
+        u_clean = re.sub(r"[\x00-\x1f\x7f]+", "", (url or "").strip())
+        if not u_clean or not u_clean.lower().startswith(("http://", "https://")):
             return
-        auth_v = (auth or self._auth_a).strip()
-        h_val = (auth_v if ":" in auth_v else f"Cookie: {auth_v}").replace("\r", "").replace("\n", "")
-        h_flag = f" -H {shlex.quote(h_val)}" if auth_v else ""
-        cmd = f"curl -i -s -k -X {shlex.quote(m_clean)}{h_flag} -- {shlex.quote(url)}"
-        Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(cmd, -1)
-        self.log_msg(f"[CLIPBOARD] cURL nusxalandi: {cmd}")
+        parsed_auth = self._sanitize_auth_header(auth or self._auth_a)
+        h_val = f"{parsed_auth[0]}: {parsed_auth[1]}" if parsed_auth is not None else ""
+        h_flag = f" -H {shlex.quote(h_val)}" if h_val else ""
+        cmd = f"curl -i -s -k -X {shlex.quote(m_clean)}{h_flag} -- {shlex.quote(u_clean)}"
+        self._set_clipboard_text_safe(cmd)
+        log_h = " -H '<REDACTED>'" if h_val else ""
+        self.log_msg(f"[CLIPBOARD] cURL nusxalandi: curl -i -s -k -X {m_clean}{log_h} -- {u_clean}")
 
     def on_send_repeater(self, _btn, method: str = "GET", url: str = "", req_body: str = "", auth: str = "", proxy_val: str = "", headers_raw: str = ""):
         if not url:
             return
-        rep_scope = None
-        if self.current_project_id:
-            proj_r = self.db.get_project(self.current_project_id) or {}
-            if proj_r:
-                rep_scope = ScopeGuard(proj_r.get("in_scope") or "", proj_r.get("out_of_scope") or "")
+        if not self.current_project_id:
+            self._js_emit("repeater", {"output": "[HTTP REPEATER BLOCKED] Avval loyiha yarating yoki tanlang."})
+            return
+        proj_r = self.db.get_project(self.current_project_id) or {}
+        if not proj_r:
+            self._js_emit("repeater", {"output": "[HTTP REPEATER BLOCKED] Loyiha topilmadi."})
+            return
+        eff_px_rep = (proxy_val or self._proxy_url or "").strip()
+        if eff_px_rep and not self._is_valid_proxy_url(eff_px_rep):
+            err_px = f"[PROXY-FAIL-CLOSED] Ruxsat etilmagan proksi manzili: {self._redact_proxy_for_log(eff_px_rep)}"
+            self._js_emit("repeater", {"output": err_px})
+            self.log_msg(err_px)
+            return
+        rep_scope = ScopeGuard(proj_r.get("in_scope") or "", proj_r.get("out_of_scope") or "")
 
         def _req_worker():
             out = cli_orchestrator.send_repeater_request(
-                method or "GET", url, auth or self._auth_a, proxy_val or self._proxy_url,
+                method or "GET", url, auth or self._auth_a, eff_px_rep,
                 custom_headers_raw=headers_raw, req_body=req_body, scope=rep_scope,
             )
             self._js_emit("repeater", {"output": out})
@@ -829,34 +1044,39 @@ class ApexNativeWindow(Gtk.Window):
             })
             self.log_msg(err_msg)
 
+        if not pid:
+            _emit_bola_block("[SCOPE-BLOCKED] Avval loyiha yarating yoki tanlang.")
+            return
         if m_up not in ("GET", "HEAD", "OPTIONS", "POST") or (m_up == "POST" and req_body and not _is_safe_readonly_step_py("POST", "/", req_body)):
             _emit_bola_block(f"[READ-ONLY-GUARD] Mutating HTTP verb '{m_up}' blocked by SPECTRE defensive read-only policy.")
             return
         px_u = (proxy_val or self._proxy_url or "").strip()
-        if px_u and not px_u.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
-            _emit_bola_block(f"[PROXY-FAIL-CLOSED] Ruxsat etilmagan proksi sxemasi: {px_u}")
+        if px_u and not self._is_valid_proxy_url(px_u):
+            _emit_bola_block(f"[PROXY-FAIL-CLOSED] Ruxsat etilmagan proksi manzili: {self._redact_proxy_for_log(px_u)}")
             return
-        sc_g = ScopeGuard("", "")
-        if pid:
-            proj_r = self.db.get_project(pid) or {}
-            if proj_r:
-                sc_g = ScopeGuard(proj_r.get("in_scope") or "", proj_r.get("out_of_scope") or "")
-                ok_s, rsn = sc_g.is_in_scope(url)
-                if not ok_s:
-                    _emit_bola_block(f"[SCOPE-BLOCKED] {url} ko'lam tashqarisida ({rsn}).")
-                    return
-        if is_unsafe_redirect_target(url, sc_g, proxy_active=bool(px_u)):
-            _emit_bola_block(f"[SSRF-BLOCKED] {url} ichki/loopback/metadata yoki ruxsatsiz manzil sifatida bloklandi.")
+        proj_r = self.db.get_project(pid) or {}
+        if not proj_r:
+            _emit_bola_block("[SCOPE-BLOCKED] Loyiha topilmadi.")
             return
+        sc_g = ScopeGuard(proj_r.get("in_scope") or "", proj_r.get("out_of_scope") or "")
+        ok_s, rsn = sc_g.is_in_scope(url)
+        if not ok_s:
+            _emit_bola_block(f"[SCOPE-BLOCKED] {url} ko'lam tashqarisida ({rsn}).")
+            return
+        snap_auth_a = auth_a or self._auth_a
+        snap_auth_b = auth_b or self._auth_b
 
         def _bola_worker():
             from core.native_bridge import fast_go_verify_bola_live
+            if is_unsafe_redirect_target(url, sc_g, proxy_active=bool(px_u)):
+                _emit_bola_block(f"[SSRF-BLOCKED] {url} ichki/loopback/metadata yoki ruxsatsiz manzil sifatida bloklandi.")
+                return
             if px_u and not cli_orchestrator._verify_proxy_fail_closed(px_u):
-                _emit_bola_block(f"[PROXY-FAIL-CLOSED] Proksi ulanib bo'lmadi: {px_u}")
+                _emit_bola_block(f"[PROXY-FAIL-CLOSED] Proksi ulanib bo'lmadi: {self._redact_proxy_for_log(px_u)}")
                 return
             rep = fast_go_verify_bola_live(
                 m_up, url, headers_raw=headers_raw, body=req_body,
-                auth_a=auth_a or self._auth_a, auth_b=auth_b or self._auth_b,
+                auth_a=snap_auth_a, auth_b=snap_auth_b,
                 proxy_url=px_u,
             ) or {}
             out_txt = str(rep.get("report_text") or "Go Access Matrix Verifier javob qaytarmadi.")
@@ -890,11 +1110,36 @@ class ApexNativeWindow(Gtk.Window):
                     confidence=f"QoD: {int(h0.get('confidence_qod') or 95)}%",
                 )
                 self._last_data_sig = None
-                GLib.idle_add(self.load_bundle)
+                GLib.idle_add(lambda: self.load_bundle() or False)
 
         threading.Thread(target=_bola_worker, daemon=True).start()
 
-    def stop_live_proxy(self):
+    def _shutdown_workstation(self, from_destroy: bool = False) -> None:
+        was_shutting = getattr(self, "_shutting_down", False)
+        self._shutting_down = True
+        self._ui_ready = False
+        if from_destroy:
+            self.webview = None
+        self.stop_live_proxy(emit_ui=False)
+        if was_shutting:
+            return
+        ev = getattr(self, "_active_cancel_event", None)
+        if ev is not None:
+            ev.set()
+        pid = getattr(self, "current_project_id", None)
+        if pid and getattr(self, "is_running_job", False):
+            try:
+                self.recon_agent.abort_project(int(pid), lambda _m: None)
+                self.vuln_agent.abort_project(int(pid))
+                self.db.pause_project_scan(int(pid), current_phase="shutdown")
+            except Exception:
+                pass
+        try:
+            self.db.close()
+        except Exception:
+            pass
+
+    def stop_live_proxy(self, emit_ui: bool = True):
         proc = self._live_proxy_proc
         self._live_proxy_proc = None
         if proc is not None and proc.poll() is None:
@@ -903,7 +1148,14 @@ class ApexNativeWindow(Gtk.Window):
                 proc.wait(timeout=1.5)
             except Exception:
                 pass
-        self._js_emit("proxy_state", {"running": False, "addr": "", "mitm": False, "ca_cert": ""})
+            if proc.poll() is None:
+                try:
+                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    pass
+        if emit_ui and self._ui_ready and not getattr(self, "_shutting_down", False):
+            self._js_emit("proxy_state", {"running": False, "addr": "", "mitm": False, "ca_cert": ""})
 
     def on_toggle_live_proxy(self, port: int = 8088, mitm: bool = False):
         if self._live_proxy_proc is not None and self._live_proxy_proc.poll() is None:
@@ -918,8 +1170,8 @@ class ApexNativeWindow(Gtk.Window):
         safe_port = max(1024, min(65535, int(port or 8088)))
         ca_dir = str(RUNTIME_DIR / "workspaces")
         px_u = (self._proxy_url or "").strip()
-        if px_u and not px_u.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
-            self.log_msg(f"[PROXY-FAIL-CLOSED] Live Proxy uchun ruxsat etilmagan upstream proksi sxemasi: {px_u}")
+        if px_u and not self._is_valid_proxy_url(px_u):
+            self.log_msg(f"[PROXY-FAIL-CLOSED] Live Proxy uchun ruxsat etilmagan upstream proksi manzili: {self._redact_proxy_for_log(px_u)}")
             return
         cmd = [str(gobin), "-live-proxy", f"127.0.0.1:{safe_port}", "-proxy-ca-dir", ca_dir]
         if mitm:
@@ -941,29 +1193,40 @@ class ApexNativeWindow(Gtk.Window):
                         ln = raw_ln.strip()
                         if not ln.startswith("{"):
                             continue
-                        ev = json.loads(ln)
-                        if ev.get("type") == "proxy_ready":
-                            self._js_emit("proxy_state", {"running": True, "addr": ev.get("addr"), "mitm": bool(ev.get("mitm")), "ca_cert": ev.get("ca_cert") or ""})
-                            self.log_msg(f"[LIVE-PROXY] Faol tinglanmoqda: http://{ev.get('addr')} (TLS-MITM={bool(ev.get('mitm'))})")
-                        elif ev.get("type") == "proxy_entry":
-                            self._js_emit("proxy_entry", ev)
-                            pid = self.current_project_id
-                            u_str = str(ev.get("url") or "")
-                            m_str = str(ev.get("method") or "GET").upper()
-                            if pid and m_str != "CONNECT" and u_str.startswith(("http://", "https://")):
-                                if pid != cached_pid or cached_sg is None:
-                                    proj_p = self.db.get_project(pid) or {}
-                                    cached_sg = ScopeGuard(proj_p.get("in_scope") or "", proj_p.get("out_of_scope") or "")
-                                    cached_pid = pid
-                                if not cached_sg.in_scope or cached_sg.is_in_scope(u_str)[0]:
-                                    cat = "api_endpoint" if ("/api/" in u_str.lower() or "json" in str(ev.get("content_type") or "").lower()) else "live_proxy"
-                                    self.db.upsert_endpoint(pid, u_str, method=m_str, params=list(ev.get("params") or []), category=cat, status_code=int(ev.get("status") or 0), source="live_proxy")
+                        try:
+                            ev = json.loads(ln)
+                            if not isinstance(ev, dict):
+                                continue
+                            if ev.get("type") == "proxy_ready":
+                                self._js_emit("proxy_state", {"running": True, "addr": ev.get("addr"), "mitm": bool(ev.get("mitm")), "ca_cert": ev.get("ca_cert") or ""})
+                                self.log_msg(f"[LIVE-PROXY] Faol tinglanmoqda: http://{ev.get('addr')} (TLS-MITM={bool(ev.get('mitm'))})")
+                            elif ev.get("type") == "proxy_entry":
+                                self._js_emit("proxy_entry", ev)
+                                pid = self.current_project_id
+                                u_str = str(ev.get("url") or "")
+                                m_str = str(ev.get("method") or "GET").upper()
+                                if pid and m_str != "CONNECT" and u_str.startswith(("http://", "https://")):
+                                    if pid != cached_pid or cached_sg is None:
+                                        proj_p = self.db.get_project(pid) or {}
+                                        cached_sg = ScopeGuard(proj_p.get("in_scope") or "", proj_p.get("out_of_scope") or "")
+                                        cached_pid = pid
+                                    if cached_sg.is_in_scope(u_str)[0]:
+                                        cat = "api_endpoint" if ("/api/" in u_str.lower() or "json" in str(ev.get("content_type") or "").lower()) else "live_proxy"
+                                        self.db.upsert_endpoint(pid, u_str, method=m_str, params=list(ev.get("params") or []), category=cat, status_code=self._safe_int(ev.get("status"), 0), source="live_proxy")
+                        except Exception:
+                            continue
             except Exception:
                 pass
             finally:
                 if proc.stdout is not None:
                     try:
                         proc.stdout.close()
+                    except Exception:
+                        pass
+                if proc.poll() is None:
+                    try:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
+                        proc.wait(timeout=1.0)
                     except Exception:
                         pass
                 if self._live_proxy_proc is proc:
@@ -978,8 +1241,8 @@ class ApexNativeWindow(Gtk.Window):
         def _kev_worker():
             from core.feed_updater import sync_cisa_kev_feed, enrich_project_findings_with_kev
             px_val = (self._proxy_url or "").strip()
-            if px_val and not px_val.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
-                self.log_msg(f"[PROXY-FAIL-CLOSED] KEV sinxronizatsiyasi bloklandi (noto'g'ri proksi): {px_val}")
+            if px_val and not self._is_valid_proxy_url(px_val):
+                self.log_msg(f"[PROXY-FAIL-CLOSED] KEV sinxronizatsiyasi bloklandi (noto'g'ri proksi): {self._redact_proxy_for_log(px_val)}")
                 return
             sess_px = {"http": px_val, "https": px_val} if px_val else None
             res = sync_cisa_kev_feed(proxies=sess_px)
@@ -1001,7 +1264,7 @@ class ApexNativeWindow(Gtk.Window):
         def _exp_worker():
             res = cli_orchestrator.export_project_artifacts(self.db, pid)
             msg = (
-                "--- SPECTRE v24.1.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
+                "--- SPECTRE v24.2.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
                 f"- OASIS SARIF 2.1.0 (GitHub/DefectDojo): {res['sarif_json']}\n"
                 f"- CycloneDX 1.5 VEX SBOM (CPE + purl): {res['cyclonedx_sbom_json']}\n"
                 f"- ISO/IEC 5962 SPDX 2.3 SBOM (purl + CPE): {res['spdx_sbom_json']}\n"
@@ -1024,6 +1287,9 @@ class ApexNativeWindow(Gtk.Window):
             return
         cur_id = int(self.current_project_id)
         b_id = int(base_id)
+        if not self.db.get_project(b_id):
+            self.log_msg(f"[ERR] Solishtirish uchun loyiha #{b_id} topilmadi.")
+            return
 
         def _drift_worker():
             from core.surface_diff_engine import compute_project_diff, format_diff_report_text
@@ -1034,25 +1300,23 @@ class ApexNativeWindow(Gtk.Window):
         threading.Thread(target=_drift_worker, daemon=True).start()
 
     def on_copy_reproducer(self, _btn, finding_id: int = 0):
-        if not self.current_project_id or not finding_id:
-            return
-        f_obj = self.db.get_finding_by_id(int(finding_id))
+        f_obj = self._get_owned_finding(int(finding_id or 0))
         if f_obj:
             from core.remediation_cookbook import build_safe_reproducer
             cmd = build_safe_reproducer(f_obj)
-            Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(cmd, -1)
+            self._set_clipboard_text_safe(cmd)
             self._js_emit("studio_toast", {"kind": "ok", "text": f"Topilma #{finding_id} tekshiruv buyrug'i nusxalandi"})
-            self.log_msg(f"[REPRODUCER] Nusxalandi: {cmd}")
+            self.log_msg(f"[REPRODUCER] Nusxalandi: Topilma #{finding_id}")
 
     def on_reverify_finding(self, _btn, finding_id: int = 0, auth_a: str = "", auth_b: str = "", proxy_val: str = ""):
         fid = int(finding_id or 0)
-        if not self.current_project_id or fid <= 0:
+        if not self._get_owned_finding(fid):
             return
         eff_a = (auth_a or self._auth_a or "").strip()
         eff_b = (auth_b or self._auth_b or "").strip()
         eff_px = (proxy_val or self._proxy_url or "").strip()
-        if eff_px and not eff_px.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
-            msg_px = f"[PROXY-FAIL-CLOSED] Ruxsat etilmagan proksi sxemasi: {eff_px}"
+        if eff_px and not self._is_valid_proxy_url(eff_px):
+            msg_px = f"[PROXY-FAIL-CLOSED] Ruxsat etilmagan proksi manzili: {self._redact_proxy_for_log(eff_px)}"
             self._js_emit("reverify_result", {"ok": False, "finding_id": fid, "summary": msg_px, "unreachable": True})
             self.log_msg(msg_px)
             return
@@ -1065,17 +1329,19 @@ class ApexNativeWindow(Gtk.Window):
                 self._js_emit("role_diff", res["diff"])
             self._js_emit("reverify_result", res)
             self._last_data_sig = None
-            GLib.idle_add(self.load_bundle)
+            GLib.idle_add(lambda: self.load_bundle() or False)
             self.log_msg(f"[RE-VERIFY #{fid}] {res.get('triage_status') or 'UNCHANGED'} — {res.get('summary')}")
 
         threading.Thread(target=_rv_worker, daemon=True).start()
 
     def on_set_triage(self, status: str, finding_id: int = 0):
-        if finding_id > 0:
-            self.db.update_finding_triage(int(finding_id), status)
+        allowed_st = ("Verified", "Remediated", "Manual-Review", "False-Positive", "Risk-Accepted")
+        fid = int(finding_id or 0)
+        if status in allowed_st and self._get_owned_finding(fid):
+            self.db.update_finding_triage(fid, status)
             self._last_data_sig = None
             self.load_bundle()
-            self.log_msg(f"[TRIAGE] Topilma #{finding_id} statusi '{status}' ga o'zgartirildi.")
+            self.log_msg(f"[TRIAGE] Topilma #{fid} statusi '{status}' ga o'zgartirildi.")
 
     def on_add_manual(self, _btn, data: dict | None = None):
         if not self.current_project_id:
@@ -1204,8 +1470,8 @@ class ApexNativeWindow(Gtk.Window):
             finally:
                 self.is_running_job = False
                 self._last_data_sig = None
-                GLib.idle_add(self.refresh_projects)
-                GLib.idle_add(self.load_bundle)
+                GLib.idle_add(lambda: self.refresh_projects() or False)
+                GLib.idle_add(lambda: self.load_bundle() or False)
 
         threading.Thread(target=_worker, daemon=True).start()
 

@@ -33,6 +33,7 @@ type BoreasAliveRequestGo struct {
 	VHostIPMap      map[string]string `json:"vhost_ip_map,omitempty"`
 	VerifyTLS       bool              `json:"verify_tls,omitempty"`
 	CollectIdentity bool              `json:"collect_identity,omitempty"`
+	SkipIdentity    bool              `json:"skip_identity,omitempty"`
 	MaxHosts        int               `json:"max_hosts,omitempty"`
 	Concurrency     int               `json:"concurrency,omitempty"`
 	TimeoutMs       int               `json:"timeout_ms,omitempty"`
@@ -75,21 +76,56 @@ func isImdsOrForbiddenIpBoreasGo(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+	if isSpecialNonRoutableIPGo(ip) || isCloudMetadataAddrGo(ip.String()) {
 		return true
 	}
-	if ip4 := ip.To4(); ip4 != nil {
+	if ip.To4() == nil {
+		if raw16 := ip.To16(); len(raw16) == net.IPv6len &&
+			raw16[0] == 0xfd && raw16[1] == 0x00 && raw16[2] == 0x0e && raw16[3] == 0xc2 {
+			return true
+		}
+	}
+	eff := unwrapEmbeddedIPv4OrSelfGo(ip)
+	if eff.IsLinkLocalUnicast() || eff.IsLinkLocalMulticast() || eff.IsMulticast() || eff.IsUnspecified() {
+		return true
+	}
+	if ip4 := eff.To4(); ip4 != nil {
+		if ip4[0] == 0 {
+			return true
+		}
 		if ip4[0] == 169 && ip4[1] == 254 {
+			return true
+		}
+		if ip4[0] == 100 && ip4[1] == 100 && ip4[2] == 100 && ip4[3] == 200 {
+			return true
+		}
+		if ip4[0] == 168 && ip4[1] == 63 && ip4[2] == 129 && ip4[3] == 16 {
+			return true
+		}
+		if ip4[0] == 192 && ip4[1] == 0 && ip4[2] == 0 && ip4[3] == 192 {
 			return true
 		}
 		if ip4[0] == 255 && ip4[1] == 255 && ip4[2] == 255 && ip4[3] == 255 {
 			return true
 		}
+		return false
+	}
+	if ip16 := eff.To16(); len(ip16) == net.IPv6len &&
+		ip16[0] == 0xfd && ip16[1] == 0x00 && ip16[2] == 0x0e && ip16[3] == 0xc2 &&
+		ip16[4] == 0 && ip16[5] == 0 && ip16[6] == 0 && ip16[7] == 0 &&
+		ip16[8] == 0 && ip16[9] == 0 && ip16[10] == 0 && ip16[11] == 0 &&
+		ip16[12] == 0 && ip16[13] == 0 &&
+		((ip16[14] == 0x02 && ip16[15] == 0x54) || (ip16[14] == 0x00 && ip16[15] == 0x23)) {
+		return true
 	}
 	return false
 }
 
 func hostMatchesBoreasRuleGo(hostClean string, rule string) bool {
+	return hostMatchesBoreasScopeRuleGo(hostClean, rule, true)
+}
+
+func hostMatchesBoreasScopeRuleGo(hostClean string, rule string, isOutScope bool) bool {
 	r := strings.ToLower(strings.TrimSpace(rule))
 	h := strings.ToLower(strings.TrimSpace(hostClean))
 	if r == "" || h == "" {
@@ -101,10 +137,27 @@ func hostMatchesBoreasRuleGo(hostClean string, rule string) bool {
 	if strings.Contains(r, "/") {
 		_, cidrNet, err := net.ParseCIDR(r)
 		if err == nil && cidrNet != nil {
-			if ip := net.ParseIP(h); ip != nil && cidrNet.Contains(ip) {
-				return true
+			if ip := parseNormalizedIPGo(h); ip != nil {
+				if isOutScope {
+					eff := unwrapEmbeddedIPv4OrSelfGo(ip)
+					if cidrNet.Contains(ip) || cidrNet.Contains(eff) {
+						return true
+					}
+				} else if cidrNet.Contains(ip) {
+					return true
+				}
 			}
 		}
+		return false
+	}
+	if ruleIP := parseNormalizedIPGo(r); ruleIP != nil {
+		if hostIP := parseNormalizedIPGo(h); hostIP != nil {
+			if isOutScope {
+				return hostIP.Equal(ruleIP) || unwrapEmbeddedIPv4OrSelfGo(hostIP).Equal(unwrapEmbeddedIPv4OrSelfGo(ruleIP))
+			}
+			return hostIP.Equal(ruleIP)
+		}
+		return false
 	}
 	if strings.HasPrefix(r, "*.") {
 		suf := r[1:]
@@ -114,13 +167,16 @@ func hostMatchesBoreasRuleGo(hostClean string, rule string) bool {
 }
 
 func isAllowedByBoreasScopeGo(hostClean string, inScope []string, outScope []string) bool {
-	if ip := net.ParseIP(hostClean); ip != nil {
+	if isCloudMetadataAddrGo(hostClean) {
+		return false
+	}
+	if ip := parseNormalizedIPGo(hostClean); ip != nil {
 		if isImdsOrForbiddenIpBoreasGo(ip) {
 			return false
 		}
 	}
 	for _, o := range outScope {
-		if hostMatchesBoreasRuleGo(hostClean, o) {
+		if hostMatchesBoreasScopeRuleGo(hostClean, o, true) {
 			return false
 		}
 	}
@@ -128,7 +184,7 @@ func isAllowedByBoreasScopeGo(hostClean string, inScope []string, outScope []str
 		return true
 	}
 	for _, in := range inScope {
-		if hostMatchesBoreasRuleGo(hostClean, in) {
+		if hostMatchesBoreasScopeRuleGo(hostClean, in, false) {
 			return true
 		}
 	}
@@ -181,9 +237,9 @@ func expandBoreasTargetSpecGo(spec string, capRem int) []boreasCandidateTargetGo
 			}
 			if endU >= startU {
 				var out []boreasCandidateTargetGo
-				for cur := startU; cur <= endU && len(out) < capRem; cur++ {
+				for cur := uint64(startU); cur <= uint64(endU) && len(out) < capRem; cur++ {
 					var b [4]byte
-					binary.BigEndian.PutUint32(b[:], cur)
+					binary.BigEndian.PutUint32(b[:], uint32(cur))
 					ipS := net.IPv4(b[0], b[1], b[2], b[3]).String()
 					out = append(out, boreasCandidateTargetGo{rawLabel: ipS, hostClean: ipS})
 				}
@@ -204,10 +260,16 @@ func expandBoreasTargetSpecGo(spec string, capRem int) []boreasCandidateTargetGo
 	hostOnly := rawClean
 	pinned := 0
 	if h, pStr, err := net.SplitHostPort(rawClean); err == nil {
-		if pn, pErr := strconv.Atoi(pStr); pErr == nil && pn >= 1 && pn <= 65535 {
-			hostOnly = strings.Trim(h, "[]")
-			pinned = pn
+		pn, pErr := strconv.Atoi(pStr)
+		if pErr != nil || pn < 1 || pn > 65535 {
+			return nil
 		}
+		hostOnly = strings.Trim(h, "[]")
+		pinned = pn
+	} else if strings.HasPrefix(rawClean, "[") && !strings.HasSuffix(rawClean, "]") {
+		return nil
+	} else if !strings.HasPrefix(rawClean, "[") && strings.Count(rawClean, ":") == 1 {
+		return nil
 	} else {
 		hostOnly = strings.Trim(rawClean, "[]")
 	}
@@ -223,8 +285,12 @@ func expandBoreasTargetSpecGo(spec string, capRem int) []boreasCandidateTargetGo
 }
 
 func peekTlsIdentityBoreasGo(conn net.Conn, serverName string, verifyTLS bool, dur time.Duration) (string, string, string) {
+	sni := strings.Trim(strings.TrimSpace(serverName), "[]")
+	if net.ParseIP(sni) != nil && !verifyTLS {
+		sni = ""
+	}
 	tConn := tls.Client(conn, &tls.Config{
-		ServerName:         serverName,
+		ServerName:         sni,
 		InsecureSkipVerify: !verifyTLS,
 	})
 	_ = tConn.SetDeadline(time.Now().Add(dur))
@@ -255,12 +321,12 @@ func peekTlsIdentityBoreasGo(conn net.Conn, serverName string, verifyTLS bool, d
 
 func peekSshBannerOrHostKeyBoreasGo(conn net.Conn, dur time.Duration) (string, string, string) {
 	_ = conn.SetDeadline(time.Now().Add(dur))
-	br := bufio.NewReader(conn)
-	line, err := br.ReadString('\n')
-	if err != nil && line == "" {
+	br := bufio.NewReaderSize(conn, 8192)
+	rawLine, err := br.ReadSlice('\n')
+	if err != nil && len(rawLine) == 0 {
 		return "", "", ""
 	}
-	banner := strings.TrimSpace(line)
+	banner := strings.TrimSpace(string(rawLine))
 	if !strings.HasPrefix(banner, "SSH-2.0-") && !strings.HasPrefix(banner, "SSH-1.99-") {
 		return banner, "", ""
 	}
@@ -443,10 +509,7 @@ func RunBoreasAliveDiscoveryGo(req BoreasAliveRequestGo) BoreasAliveReportGo {
 		workers = len(candidates)
 	}
 
-	collectID := req.CollectIdentity
-	if !req.CollectIdentity {
-		collectID = true
-	}
+	collectID := req.CollectIdentity && !req.SkipIdentity
 
 	jobs := make(chan boreasCandidateTargetGo, len(candidates))
 	for _, c := range candidates {
@@ -596,7 +659,7 @@ func RunBoreasAliveDiscoveryGo(req BoreasAliveRequestGo) BoreasAliveReportGo {
 }
 
 func RunBoreasAliveDiscoveryFromBytesGo(raw []byte) (BoreasAliveReportGo, error) {
-	var req BoreasAliveRequestGo
+	req := BoreasAliveRequestGo{CollectIdentity: true}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return BoreasAliveReportGo{ABI: 1000, Error: err.Error()}, err
 	}

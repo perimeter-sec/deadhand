@@ -370,10 +370,7 @@ func (e *webPostureBatchEngine) runCorsChecksForTargetGo(baseURL string, hd *Web
 		acao := hdrC.Get("Access-Control-Allow-Origin")
 		acac := strings.ToLower(hdrC.Get("Access-Control-Allow-Credentials"))
 		if !isDefault403 && acao == "https://cors-check.example.org" {
-			isPlainErrorStub := (stC == 404 || stC == 400 || stC == 405) &&
-				len(trimB) <= 128 &&
-				!strings.HasPrefix(trimB, "{") &&
-				!strings.HasPrefix(trimB, "[")
+			isPlainErrorStub := stC >= 400 || len(trimB) == 0 || (stC == 200 && isAuthzErrorEnvelopeGo(trimB))
 			sev := "Medium"
 			cvss := 5.3
 			if acac == "true" {

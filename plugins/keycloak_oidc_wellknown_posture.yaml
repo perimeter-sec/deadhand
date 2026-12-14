@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 id: YAML-NVT-016
-title: Exposed Keycloak Master Realm OIDC & JWKS Public Key Metadata Verified via
-  Stateful Probe
+title: "Exposed Keycloak Master Realm OIDC & JWKS Public Key Metadata Verified via Stateful Probe"
 category: Identity & IAM Posture
 severity: Medium
 cvss: 5.8
@@ -53,5 +52,4 @@ steps:
   - Sign In - SSO
   - Telegram Web
   - Bearer token required
-remediation: Block external internet access to the Keycloak /realms/master administrative
-  realm at the reverse-proxy ingress.
+remediation: "Block external internet access to the Keycloak /realms/master administrative realm at the reverse-proxy ingress."

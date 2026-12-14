@@ -229,8 +229,15 @@ func walkCsafBranchesGo(
 	curFamily string,
 	curVer string,
 	out map[string]resolvedCsafProductGo,
+	depth int,
 ) {
+	if depth > 32 || len(out) >= 16384 {
+		return
+	}
 	for _, br := range branches {
+		if len(out) >= 16384 {
+			return
+		}
 		v := curVendor
 		f := curFamily
 		ver := curVer
@@ -250,7 +257,7 @@ func walkCsafBranchesGo(
 			registerResolvedCsafProdGo(br.Product, v, f, ver, out)
 		}
 		if len(br.Branches) > 0 {
-			walkCsafBranchesGo(br.Branches, v, f, ver, out)
+			walkCsafBranchesGo(br.Branches, v, f, ver, out, depth+1)
 		}
 	}
 }
@@ -306,16 +313,20 @@ func registerResolvedCsafProdGo(
 	out[pid] = rp
 }
 
-func verifyCsafPayloadIntegrityGo(raw []byte, spec CsafFeedSourceSpecGo) error {
-	if expSha := strings.ToLower(strings.TrimSpace(spec.ExpectedSHA256)); expSha != "" {
+func verifyCsafPayloadIntegrityGo(raw []byte, spec CsafFeedSourceSpecGo, requireRemoteIntegrity bool) error {
+	expSha := strings.ToLower(strings.TrimSpace(spec.ExpectedSHA256))
+	pubHex := strings.TrimSpace(spec.Ed25519PubKeyHex)
+	sigHex := strings.TrimSpace(spec.Ed25519SigHex)
+	if requireRemoteIntegrity && expSha == "" && (pubHex == "" || sigHex == "") {
+		return errors.New("csaf_remote_feed_requires_sha256_or_ed25519")
+	}
+	if expSha != "" {
 		sum := sha256.Sum256(raw)
 		gotSha := hex.EncodeToString(sum[:])
 		if subtle.ConstantTimeCompare([]byte(gotSha), []byte(expSha)) != 1 {
 			return errors.New("csaf_sha256_mismatch")
 		}
 	}
-	pubHex := strings.TrimSpace(spec.Ed25519PubKeyHex)
-	sigHex := strings.TrimSpace(spec.Ed25519SigHex)
 	if pubHex != "" || sigHex != "" {
 		pubB, e1 := hex.DecodeString(pubHex)
 		sigB, e2 := hex.DecodeString(sigHex)
@@ -381,6 +392,9 @@ func fetchRemoteCsafDocumentGo(
 			if req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
 				return errors.New("csaf_https_downgrade_blocked")
 			}
+			if isUnsafeTargetReconGo(req.URL.String(), inScope, outScope, allowLoopback, hasProxy) {
+				return errors.New("csaf_redirect_blocked_by_scope_or_ssrf")
+			}
 			return nil
 		},
 	}
@@ -398,7 +412,15 @@ func fetchRemoteCsafDocumentGo(
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("csaf_http_%d", resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 32*1024*1024))
+	const maxCsafBytes = 32 * 1024 * 1024
+	rawBody, ioErr := io.ReadAll(io.LimitReader(resp.Body, maxCsafBytes+1))
+	if ioErr != nil {
+		return nil, ioErr
+	}
+	if len(rawBody) > maxCsafBytes {
+		return nil, errors.New("csaf_document_exceeds_32mb_limit")
+	}
+	return rawBody, nil
 }
 
 func parseSingleCsafDocumentGo(
@@ -415,7 +437,7 @@ func parseSingleCsafDocumentGo(
 	pubVendor := strings.TrimSpace(doc.Document.Publisher.Name)
 	advID := strings.TrimSpace(doc.Document.Tracking.ID)
 	prodMap := make(map[string]resolvedCsafProductGo, 32)
-	walkCsafBranchesGo(doc.ProductTree.Branches, pubVendor, "", "", prodMap)
+	walkCsafBranchesGo(doc.ProductTree.Branches, pubVendor, "", "", prodMap, 0)
 	for _, fp := range doc.ProductTree.FullProductNames {
 		if _, exists := prodMap[fp.ProductID]; !exists {
 			registerResolvedCsafProdGo(fp, pubVendor, "", "", prodMap)
@@ -610,9 +632,11 @@ func SyncCsafFeedsGo(req CsafSyncRequestGo) CsafSyncReportGo {
 
 	for _, src := range req.Sources {
 		var rawBytes []byte
+		isRemote := false
 		if len(src.InlineDocument) > 0 {
 			rawBytes = src.InlineDocument
 		} else if strings.TrimSpace(src.FeedURL) != "" {
+			isRemote = true
 			fetched, fErr := fetchRemoteCsafDocumentGo(
 				src.FeedURL, req.ProxyURL, req.InScopeHosts, req.OutOfScope, req.VerifyTLS, req.TimeoutMs,
 			)
@@ -624,7 +648,7 @@ func SyncCsafFeedsGo(req CsafSyncRequestGo) CsafSyncReportGo {
 		} else {
 			continue
 		}
-		if vErr := verifyCsafPayloadIntegrityGo(rawBytes, src); vErr != nil {
+		if vErr := verifyCsafPayloadIntegrityGo(rawBytes, src, isRemote); vErr != nil {
 			rep.Error = vErr.Error()
 			return rep
 		}

@@ -37,7 +37,7 @@ func verifyFtpSocketGo(host string, disp string, port int, cp int, tms int, useT
 	}
 	out := string(raw)
 	fl := truncStrGo(strings.Split(out, "\n")[0], 110)
-	if !strings.HasPrefix(fl, "220") && !reFtp230.MatchString(out) {
+	if !strings.HasPrefix(fl, "220 ") && !strings.HasPrefix(fl, "220-") {
 		return nil
 	}
 	if reFtp230.MatchString(out) {
@@ -202,7 +202,7 @@ func verifyPostgresSocketGo(host string, disp string, port int, cp int, tms int,
 	binary.BigEndian.PutUint32(pkt[4:8], 196608)
 	copy(pkt[8:], body)
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{pkt}, tms, false, useTLS)
-	if err == nil && len(raw) >= 9 && raw[0] == 'R' {
+	if err == nil && len(raw) >= 9 && raw[0] == 'R' && binary.BigEndian.Uint32(raw[1:5]) >= 8 && binary.BigEndian.Uint32(raw[1:5]) <= 1024 {
 		ac := binary.BigEndian.Uint32(raw[5:9])
 		if ac == 0 {
 			res := makeFindingGo(disp, port, "postgresql", "PostgreSQL", "PG AuthCode=0",
@@ -278,9 +278,10 @@ func verifyVncSocketGo(host string, disp string, port int, cp int, tms int) *Soc
 			sb := make([]byte, 32)
 			sn, _ := conn.Read(sb)
 			noAuth := false
+			secCnt := int(sb[0])
 			if bytes.Contains(rb[:n], []byte("003.003")) && sn >= 4 && binary.BigEndian.Uint32(sb[:4]) == 1 {
 				noAuth = true
-			} else if sn >= 2 && sb[0] > 0 && int(1+sb[0]) <= sn && bytes.IndexByte(sb[1:1+sb[0]], 1) >= 0 {
+			} else if sn >= 2 && secCnt > 0 && 1+secCnt <= sn && bytes.IndexByte(sb[1:1+secCnt], 1) >= 0 {
 				noAuth = true
 			}
 			if noAuth {
@@ -309,7 +310,7 @@ func verifyMssqlSocketGo(host string, disp string, port int, cp int, tms int) *S
 		pl := raw[8:]
 		if len(pl) >= 18 && pl[0] == 0x00 {
 			vo := int(binary.BigEndian.Uint16(pl[1:3]))
-			if vo+4 <= len(pl) {
+			if vo >= 6 && vo+4 <= len(pl) {
 				mv := fmt.Sprintf("Microsoft SQL Server %d.%d.%d", pl[vo], pl[vo+1], binary.BigEndian.Uint16(pl[vo+2:vo+4]))
 				return &SocketProbeResult{Host: disp, Port: port, Service: "ms-sql-s", Version: mv, Banner: mv}
 			}

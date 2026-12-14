@@ -5,9 +5,12 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -70,25 +73,31 @@ func searchCleanroomAdvisoryGo(query string, tsvHintPath string) []map[string]an
 		}
 	}
 	if tsvHintPath != "" {
-		if f, err := os.Open(tsvHintPath); err == nil {
-			defer f.Close()
-			hdr := make([]byte, 16)
-			nHdr, _ := f.Read(hdr)
-			if nHdr >= 15 && strings.HasPrefix(string(hdr[:nHdr]), "SQLite format 3") {
-				return out
-			}
-			_, _ = f.Seek(0, 0)
-			sc := bufio.NewScanner(f)
-			for sc.Scan() && len(out) < 10 {
-				ln := sc.Text()
-				if strings.Contains(strings.ToLower(ln), q) {
-					cols := strings.Split(ln, "\t")
-					if len(cols) >= 14 {
-						out = append(out, map[string]any{
-							"id": cols[0], "vendor": cols[1], "product": cols[2],
-							"cpe23": cols[3], "min_ver": cols[4], "max_ver": cols[5],
-							"severity": cols[7], "cwe": cols[8], "summary": cols[12],
-						})
+		cleanHint := filepath.Clean(strings.TrimSpace(tsvHintPath))
+		if fi, stErr := os.Lstat(cleanHint); stErr == nil && fi.Mode()&os.ModeSymlink == 0 && fi.Mode().IsRegular() {
+			if f, err := os.Open(cleanHint); err == nil {
+				defer f.Close()
+				if fSt, fErr := f.Stat(); fErr == nil && os.SameFile(fi, fSt) && fSt.Mode().IsRegular() {
+					hdr := make([]byte, 16)
+					nHdr, _ := f.Read(hdr)
+					if nHdr >= 15 && strings.HasPrefix(string(hdr[:nHdr]), "SQLite format 3") {
+						return out
+					}
+					_, _ = f.Seek(0, 0)
+					sc := bufio.NewScanner(io.LimitReader(f, 128<<20))
+					sc.Buffer(make([]byte, 0, 65536), 1024*1024)
+					for sc.Scan() && len(out) < 10 {
+						ln := sc.Text()
+						if strings.Contains(strings.ToLower(ln), q) {
+							cols := strings.Split(ln, "\t")
+							if len(cols) >= 14 {
+								out = append(out, map[string]any{
+									"id": cols[0], "vendor": cols[1], "product": cols[2],
+									"cpe23": cols[3], "min_ver": cols[4], "max_ver": cols[5],
+									"severity": cols[7], "cwe": cols[8], "summary": cols[12],
+								})
+							}
+						}
 					}
 				}
 			}
@@ -103,7 +112,7 @@ func handleMcpToolCallGo(params mcpCallParams, intelHint string) (any, *mcpError
 	case "spectre_engine_posture":
 		info := map[string]any{
 			"engine":          "SPECTRE Polyglot Native Security Engine",
-			"version":         "24.1.0",
+			"version":         "24.2.0",
 			"abi":             1000,
 			"socket_ports":    len(SupportedSocketPorts),
 			"oui_vendors":     len(CompiledOuiTable),
@@ -141,16 +150,18 @@ func handleMcpToolCallGo(params mcpCallParams, intelHint string) (any, *mcpError
 	case "spectre_verify_feed_manifest":
 		targetP := strings.TrimSpace(intelHint)
 		if argP, ok := params.Arguments["path"].(string); ok && strings.TrimSpace(argP) != "" {
-			cleanA := filepath.Clean(strings.TrimSpace(argP))
+			rawA := strings.TrimSpace(argP)
+			cleanA := filepath.Clean(rawA)
 			baseDir := filepath.Dir(targetP)
 			if baseDir == "" || baseDir == "." {
 				baseDir = "intel"
 			}
-			candP := filepath.Join(baseDir, filepath.Base(cleanA))
-			ext := strings.ToLower(filepath.Ext(candP))
-			if !strings.Contains(cleanA, "..") && !filepath.IsAbs(cleanA) && (ext == ".db" || ext == ".tsv" || ext == ".json") {
-				targetP = candP
+			ext := strings.ToLower(filepath.Ext(cleanA))
+			if strings.Contains(rawA, "..") || filepath.IsAbs(rawA) || filepath.Base(cleanA) != cleanA || (ext != ".db" && ext != ".tsv" && ext != ".json") {
+				b, _ := json.Marshal(map[string]any{"verified": false, "reason": "invalid_or_disallowed_feed_path"})
+				return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}}}, nil
 			}
+			targetP = filepath.Join(baseDir, filepath.Base(cleanA))
 		}
 		ver := verifyFeedManifestSha256Go(targetP)
 		b, _ := json.Marshal(ver)
@@ -161,31 +172,54 @@ func handleMcpToolCallGo(params mcpCallParams, intelHint string) (any, *mcpError
 }
 
 func verifyFeedManifestSha256Go(targetPath string) map[string]any {
-	if targetPath == "" {
+	cleanPath := filepath.Clean(strings.TrimSpace(targetPath))
+	if cleanPath == "" || cleanPath == "." {
 		return map[string]any{"verified": false, "reason": "empty_path"}
 	}
-	f, err := os.Open(targetPath)
+	fi, stErr := os.Lstat(cleanPath)
+	if stErr != nil {
+		return map[string]any{"verified": false, "reason": "open_failed"}
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+		return map[string]any{"verified": false, "reason": "non_regular_or_symlink"}
+	}
+	f, err := os.Open(cleanPath)
 	if err != nil {
 		return map[string]any{"verified": false, "reason": "open_failed"}
 	}
 	defer f.Close()
+	fSt, fErr := f.Stat()
+	if fErr != nil || !os.SameFile(fi, fSt) || !fSt.Mode().IsRegular() {
+		return map[string]any{"verified": false, "reason": "file_identity_changed"}
+	}
+	const maxFeedVerifyBytes int64 = 512 << 20
+	if fSt.Size() > maxFeedVerifyBytes {
+		return map[string]any{"verified": false, "reason": "file_exceeds_max_bytes"}
+	}
 	h := sha256.New()
-	nBytes, cerr := io.Copy(h, io.LimitReader(f, 512<<20))
+	nBytes, cerr := io.Copy(h, io.LimitReader(f, maxFeedVerifyBytes+1))
 	if cerr != nil {
 		return map[string]any{"verified": false, "reason": "read_failed"}
 	}
+	if nBytes > maxFeedVerifyBytes {
+		return map[string]any{"verified": false, "reason": "file_exceeds_max_bytes"}
+	}
 	actual := hex.EncodeToString(h.Sum(nil))
-	manBytes, merr := os.ReadFile(targetPath + ".sha256")
+	manBytes, _, merr := readBoundedRegularFileGo(cleanPath+".sha256", 65536)
 	if merr != nil {
-		return map[string]any{"verified": true, "manifest_present": false, "sha256": actual, "bytes": nBytes}
+		if errors.Is(merr, os.ErrNotExist) {
+			return map[string]any{"verified": false, "manifest_present": false, "sha256": actual, "bytes": nBytes, "reason": "manifest_missing"}
+		}
+		return map[string]any{"verified": false, "manifest_present": true, "sha256": actual, "reason": "manifest_read_failed"}
 	}
 	fields := strings.Fields(string(manBytes))
 	expected := ""
 	if len(fields) > 0 {
 		expected = strings.ToLower(strings.TrimSpace(fields[0]))
 	}
+	match := len(expected) == 64 && subtle.ConstantTimeCompare([]byte(expected), []byte(actual)) == 1
 	return map[string]any{
-		"verified":         expected != "" && expected == actual,
+		"verified":         match,
 		"manifest_present": true,
 		"sha256":           actual,
 		"expected_sha256":  expected,
@@ -193,14 +227,63 @@ func verifyFeedManifestSha256Go(targetPath string) map[string]any {
 	}
 }
 
+func readMcpLineBoundedGo(br *bufio.Reader, maxLineBytes int) (line []byte, tooLong bool, eof bool) {
+	var acc bytes.Buffer
+	for {
+		frag, isPrefix, err := br.ReadLine()
+		if len(frag) > 0 {
+			if !tooLong {
+				if acc.Len()+len(frag) > maxLineBytes {
+					tooLong = true
+					acc.Reset()
+				} else {
+					acc.Write(frag)
+				}
+			}
+		}
+		if !isPrefix {
+			if err != nil {
+				if acc.Len() == 0 && !tooLong {
+					return nil, false, true
+				}
+				return acc.Bytes(), tooLong, false
+			}
+			return acc.Bytes(), tooLong, false
+		}
+		if err != nil {
+			return acc.Bytes(), tooLong, true
+		}
+	}
+}
+
 func RunLocalMcpStdioServerGo(intelHintPath string) error {
-	sc := bufio.NewScanner(os.Stdin)
-	buf := make([]byte, 0, 65536)
-	sc.Buffer(buf, 1048576)
+	br := bufio.NewReaderSize(os.Stdin, 65536)
 	bw := bufio.NewWriter(os.Stdout)
-	for sc.Scan() {
-		raw := strings.TrimSpace(sc.Text())
+	for {
+		lineBytes, tooLong, eof := readMcpLineBoundedGo(br, 1048576)
+		if tooLong {
+			errResp := mcpResponse{
+				JSONRPC: "2.0",
+				ID:      nil,
+				Error:   &mcpError{Code: -32600, Message: "Request exceeds 1 MiB limit"},
+			}
+			encE, _ := json.Marshal(errResp)
+			_, _ = bw.Write(encE)
+			_ = bw.WriteByte('\n')
+			_ = bw.Flush()
+			if eof {
+				break
+			}
+			continue
+		}
+		if eof && len(lineBytes) == 0 {
+			break
+		}
+		raw := strings.TrimSpace(string(lineBytes))
 		if raw == "" {
+			if eof {
+				break
+			}
 			continue
 		}
 		var req mcpRequest
@@ -239,7 +322,7 @@ func RunLocalMcpStdioServerGo(intelHintPath string) error {
 			resp.Result = map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "spectre-local-mcp", "version": "24.1.0"},
+				"serverInfo":      map[string]any{"name": "spectre-local-mcp", "version": "24.2.0"},
 			}
 		case "ping":
 			resp.Result = map[string]any{}
@@ -255,7 +338,7 @@ func RunLocalMcpStdioServerGo(intelHintPath string) error {
 				"tools": []map[string]any{
 					{
 						"name":        "spectre_engine_posture",
-						"description": "Read-only SPECTRE v24.1.0 native engine status",
+						"description": "Read-only SPECTRE v24.2.0 native engine status",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
 					{

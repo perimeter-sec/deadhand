@@ -88,7 +88,7 @@ func validateDefensiveReadOnlyHttpStepGo(method, path, body string) error {
 	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") {
 		return fmt.Errorf("invalid step path %q", p)
 	}
-	if strings.ContainsAny(p, "\r\n\x00") {
+	if strings.ContainsAny(p, " \t\r\n\x00") {
 		return fmt.Errorf("control char in step path")
 	}
 	if m != "POST" {
@@ -608,7 +608,7 @@ func runExtractorsOnResponseGo(
 		}
 		val = strings.TrimSpace(val)
 		if len(val) > 256 {
-			val = val[:256]
+			val = truncateValidUTF8Go(val, 256)
 		}
 		if strings.ContainsAny(val, "\r\n\x00") {
 			val = strings.Map(func(r rune) rune {
@@ -634,6 +634,10 @@ func escapeJsonScalarVarGo(s string) string {
 			b.WriteString(`\\`)
 		case '"':
 			b.WriteString(`\"`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\f':
+			b.WriteString(`\f`)
 		case '\n':
 			b.WriteString(`\n`)
 		case '\r':
@@ -1102,20 +1106,22 @@ func doStatefulStepFetchGo(
 		}
 		httpReq.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
 		for ek, ev := range extraHdrs {
-			if ek != "" && ev != "" {
-				if strings.EqualFold(strings.TrimSpace(ek), "Host") {
+			ekTrim := strings.TrimSpace(ek)
+			if ekTrim != "" && ev != "" && !strings.EqualFold(ekTrim, "Proxy-Authorization") {
+				if strings.EqualFold(ekTrim, "Host") {
 					httpReq.Host = strings.TrimSpace(ev)
 				} else {
-					httpReq.Header.Set(ek, ev)
+					httpReq.Header.Set(ekTrim, ev)
 				}
 			}
 		}
 		for hk, hv := range hdrs {
-			if hk != "" {
-				if strings.EqualFold(strings.TrimSpace(hk), "Host") {
+			hkTrim := strings.TrimSpace(hk)
+			if hkTrim != "" && !strings.EqualFold(hkTrim, "Proxy-Authorization") {
+				if strings.EqualFold(hkTrim, "Host") {
 					httpReq.Host = strings.TrimSpace(hv)
 				} else {
-					httpReq.Header.Set(hk, hv)
+					httpReq.Header.Set(hkTrim, hv)
 				}
 			}
 		}
@@ -1214,7 +1220,7 @@ func runMultiStepYamlRuleGo(
 		st := steps[idx]
 		isFinal := idx == len(steps)-1
 		interpPath, okP := interpolateTemplateGo(st.Path, stepVars, "url")
-		if !okP || strings.Contains(interpPath, "..") {
+		if !okP || strings.Contains(interpPath, "..") || strings.Contains(strings.ToLower(interpPath), "%2e%2e") {
 			return nil
 		}
 		bodyMode := "header"
@@ -1261,6 +1267,9 @@ func runMultiStepYamlRuleGo(
 
 		evalSt := st
 		evalSt.Path = interpPath
+		if isFinal && len(rl.Extractors) > 0 && len(evalSt.Extractors) == 0 {
+			evalSt.Extractors = rl.Extractors
+		}
 		if isFinal && len(rl.VersionConstraints) > 0 && len(evalSt.VersionConstraints) == 0 {
 			evalSt.VersionConstraints = rl.VersionConstraints
 		}

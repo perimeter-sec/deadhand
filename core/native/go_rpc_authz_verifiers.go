@@ -357,12 +357,14 @@ func (r *statefulAuthzRunner) verifyNextServerActionsGo(ep ActiveDastEndpointInp
 		if !anonOk && ownerOk && r.roleBSess.isActive() {
 			roleBResp, _ := r.doRoleRequest("POST", targetU, rscCType, emptyArgs, r.roleBSess, actHdrs, false)
 			roleBData, roleBOk := extractNextRscActionDataGo(roleBResp, bogusResp1, bogusHash, bogusTol)
-			if roleBOk && !hasExplicitTenantOrOwnerConflictGo(ownerData, roleBData) {
-				tolAct := dualBaselineToleranceGo(len(ownerResp.Body), bogusJitter)
-				sameFlight := ownerData == roleBData ||
-					(structuralHashWebBfsGo(ownerResp.Body) == structuralHashWebBfsGo(roleBResp.Body) &&
-						absIntGo(len(ownerResp.Body)-len(roleBResp.Body)) <= tolAct)
-				if hasSharedOwnerFieldGo(ownerData, roleBData) || sameFlight {
+			lowOwnerD := strings.ToLower(ownerData)
+			isZodValidationErr := strings.Contains(lowOwnerD, `"fielderrors"`) ||
+				strings.Contains(lowOwnerD, `"formerrors"`) ||
+				strings.Contains(lowOwnerD, `"zoderror"`)
+			if roleBOk && !isZodValidationErr && !hasExplicitTenantOrOwnerConflictGo(ownerData, roleBData) {
+				sameSensitiveFlight := ownerData == roleBData &&
+					(isSensitiveRpcPayloadGo(ownerData) || isPrivilegedAdminRouteGo(pu.Path, "POST") || ownerSess == r.adminSess)
+				if hasSharedOwnerFieldGo(ownerData, roleBData) || sameSensitiveFlight {
 					r.emitFinding(ActiveDastFinding{
 						Agent:    "SPECTRE-Schema",
 						Title:    fmt.Sprintf("[CONFIRMED] Cross-Role Next.js Server Action BOLA (%s #%s)", targetU, shortHexGo(actionID)),
@@ -616,7 +618,9 @@ func (r *statefulAuthzRunner) verifyTrpcProcedureAuthzGo(ep ActiveDastEndpointIn
 		roleBResp, _ := r.doRoleRequest(method, probeURL, reqCType, reqBody, r.roleBSess, nil, false)
 		roleBData, roleBOk := extractValidTrpcResultDataGo(roleBResp)
 		if roleBOk && !isNegClone(roleBData) && !hasExplicitTenantOrOwnerConflictGo(ownerData, roleBData) {
-			if hasSharedOwnerFieldGo(ownerData, roleBData) || ownerData == roleBData {
+			samePrivTrpc := !isPublicCatalogRouteGo(pu.Path) && ownerData == roleBData &&
+				(isSensitiveTrpcTargetGo(pu.Path, ownerData) || isPrivilegedAdminRouteGo(pu.Path, method) || ownerSess == r.adminSess)
+			if hasSharedOwnerFieldGo(ownerData, roleBData) || samePrivTrpc {
 				r.emitFinding(ActiveDastFinding{
 					Agent:    "SPECTRE-Schema",
 					Title:    fmt.Sprintf("[CONFIRMED] Cross-Role tRPC Procedure BOLA (%s)", procLabel),
@@ -931,7 +935,8 @@ func (r *statefulAuthzRunner) verifyGrpcWebSurfaceGo(ep ActiveDastEndpointInput)
 		ownerData, _, ownerValid = isValidData(ownerResp)
 	}
 
-	if !anonValid && ownerValid && r.roleBSess.isActive() {
+	if !anonValid && ownerValid && r.roleBSess.isActive() &&
+		!isPublicCatalogRouteGo(pu.Path) && (isPrivilegedGrpcWebPathGo(pu.Path) || ownerSess == r.adminSess) {
 		roleBResp, _ := r.doRoleRequest("POST", targetU, cType, emptyFrame, r.roleBSess, hdrs, false)
 		roleBData, _, roleBValid := isValidData(roleBResp)
 		if roleBValid && bytes.Equal(ownerData, roleBData) {

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 id: YAML-NVT-028
-title: Unauthenticated Kong API Gateway Admin Control Plane & Routes Verified via
-  Stateful Probe
+title: "Unauthenticated Kong API Gateway Admin Control Plane & Routes Verified via Stateful Probe"
 category: API Gateway Control Exposure
 severity: Critical
 cvss: 9.4
@@ -43,5 +42,4 @@ steps:
   - Sign In - SSO
   - Telegram Web
   - Bearer token required
-remediation: Bind Kong Admin API (:8001/:8444) exclusively to 127.0.0.1 or enforce
-  Kong RBAC admin_listen mTLS.
+remediation: "Bind Kong Admin API (:8001/:8444) exclusively to 127.0.0.1 or enforce Kong RBAC admin_listen mTLS."

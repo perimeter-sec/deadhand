@@ -24,7 +24,6 @@ import (
 	"io"
 	"math/big"
 	"net"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -103,9 +102,21 @@ func wipeBytesGo(b []byte) {
 	}
 }
 
+func hasVaultDelimiterGo(s string) bool {
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch == '|' || ch == '\r' || ch == '\n' || ch < 0x20 || ch == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func SealCredentialVaultGo(req VaultSealRequestGo) VaultSealReportGo {
 	rep := VaultSealReportGo{ABI: 1000, VaultID: strings.TrimSpace(req.VaultID)}
-	if rep.VaultID == "" || strings.TrimSpace(req.Protocol) == "" || len(req.MasterSecret) < 12 || len(req.SecretPayload) == 0 {
+	proto := strings.TrimSpace(req.Protocol)
+	if rep.VaultID == "" || proto == "" || hasVaultDelimiterGo(rep.VaultID) || hasVaultDelimiterGo(proto) ||
+		hasVaultDelimiterGo(req.AllowedScope) || len(req.MasterSecret) < 12 || len(req.SecretPayload) == 0 {
 		rep.Error = "invalid_vault_seal_parameters"
 		return rep
 	}
@@ -148,7 +159,9 @@ func SealCredentialVaultGo(req VaultSealRequestGo) VaultSealReportGo {
 
 func UnsealCredentialVaultGo(req VaultUnsealRequestGo) VaultUnsealReportGo {
 	rep := VaultUnsealReportGo{ABI: 1000, VaultID: strings.TrimSpace(req.VaultID)}
-	if rep.VaultID == "" || strings.TrimSpace(req.Protocol) == "" || len(req.MasterSecret) < 12 {
+	proto := strings.TrimSpace(req.Protocol)
+	if rep.VaultID == "" || proto == "" || hasVaultDelimiterGo(rep.VaultID) || hasVaultDelimiterGo(proto) ||
+		hasVaultDelimiterGo(req.AllowedScope) || len(req.MasterSecret) < 12 {
 		rep.Error = "invalid_vault_unseal_parameters"
 		return rep
 	}
@@ -298,11 +311,11 @@ func sshPutMpintGo(dst *bytes.Buffer, raw []byte) {
 }
 
 func sshReadBytesGo(buf []byte, off int) ([]byte, int, bool) {
-	if off < 0 || off+4 > len(buf) {
+	if off < 0 || off > len(buf)-4 {
 		return nil, len(buf), false
 	}
 	ln := int(binary.BigEndian.Uint32(buf[off : off+4]))
-	if ln < 0 || off+4+ln > len(buf) {
+	if ln < 0 || ln > len(buf)-off-4 {
 		return nil, len(buf), false
 	}
 	return buf[off+4 : off+4+ln], off + 4 + ln, true
@@ -364,6 +377,7 @@ func (t *sshTransportConnGo) writePacket(payload []byte) error {
 }
 
 func (t *sshTransportConnGo) readPacket(br *bufio.Reader) ([]byte, error) {
+	ignoredCnt := 0
 	for {
 		_ = t.conn.SetReadDeadline(time.Now().Add(t.deadline))
 		bSz := t.blockSz
@@ -420,9 +434,17 @@ func (t *sshTransportConnGo) readPacket(br *bufio.Reader) ([]byte, error) {
 		}
 		payload := fullPlain[5 : 4+pktLen-padLen]
 		if len(payload) == 0 {
+			ignoredCnt++
+			if ignoredCnt > 32 {
+				return nil, errors.New("ssh_excessive_ignored_packets")
+			}
 			continue
 		}
 		if payload[0] == sshMsgIgnore || payload[0] == sshMsgDebug || payload[0] == sshMsgUserauthBanner || payload[0] == sshMsgGlobalRequest {
+			ignoredCnt++
+			if ignoredCnt > 32 {
+				return nil, errors.New("ssh_excessive_ignored_packets")
+			}
 			continue
 		}
 		if payload[0] == sshMsgDisconnect {
@@ -456,13 +478,19 @@ func parseOpenSshEd25519PrivateKeyGo(rawKey string) (ed25519.PrivateKey, ed25519
 	}
 	if !strings.Contains(s, "BEGIN") {
 		if b, err := hex.DecodeString(s); err == nil {
+			defer wipeBytesGo(b)
 			if len(b) == ed25519.SeedSize {
 				priv := ed25519.NewKeyFromSeed(b)
 				return priv, priv.Public().(ed25519.PublicKey), nil
 			}
 			if len(b) == ed25519.PrivateKeySize {
-				priv := ed25519.PrivateKey(b)
-				return priv, priv.Public().(ed25519.PublicKey), nil
+				derived := ed25519.NewKeyFromSeed(b[:ed25519.SeedSize])
+				if subtle.ConstantTimeCompare(derived[ed25519.SeedSize:], b[ed25519.SeedSize:]) != 1 {
+					wipeBytesGo(derived)
+					return nil, nil, errors.New("ed25519_seed_pubkey_mismatch")
+				}
+				pubCopy := append(ed25519.PublicKey(nil), derived[ed25519.SeedSize:]...)
+				return derived, pubCopy, nil
 			}
 		}
 		return nil, nil, errors.New("unsupported_raw_ed25519_key")
@@ -486,6 +514,7 @@ func parseOpenSshEd25519PrivateKeyGo(rawKey string) (ed25519.PrivateKey, ed25519
 	if err != nil {
 		return nil, nil, err
 	}
+	defer wipeBytesGo(blob)
 	const magic = "openssh-key-v1\x00"
 	if !bytes.HasPrefix(blob, []byte(magic)) {
 		return nil, nil, errors.New("unsupported_ssh_key_format_requires_openssh_ed25519")
@@ -522,7 +551,14 @@ func parseOpenSshEd25519PrivateKeyGo(rawKey string) (ed25519.PrivateKey, ed25519
 	if !okT || !okP || !okS || string(kType) != "ssh-ed25519" || len(pubBytes) != ed25519.PublicKeySize || len(privBytes) != ed25519.PrivateKeySize {
 		return nil, nil, errors.New("openssh_key_not_ed25519")
 	}
-	return ed25519.PrivateKey(privBytes), ed25519.PublicKey(pubBytes), nil
+	derived := ed25519.NewKeyFromSeed(privBytes[:ed25519.SeedSize])
+	if subtle.ConstantTimeCompare(derived[ed25519.SeedSize:], pubBytes) != 1 ||
+		subtle.ConstantTimeCompare(derived[ed25519.SeedSize:], privBytes[ed25519.SeedSize:]) != 1 {
+		wipeBytesGo(derived)
+		return nil, nil, errors.New("openssh_ed25519_pubkey_mismatch")
+	}
+	pubCopy := append(ed25519.PublicKey(nil), pubBytes...)
+	return derived, pubCopy, nil
 }
 
 func verifySshHostKeySigGo(ksBlob []byte, sigBlob []byte, exchHash []byte) (string, string, error) {
@@ -555,13 +591,13 @@ func verifySshHostKeySigGo(ksBlob []byte, sigBlob []byte, exchHash []byte) (stri
 	case "ssh-rsa":
 		eB, off2, okE := sshReadBytesGo(ksBlob, off)
 		nB, _, okN := sshReadBytesGo(ksBlob, off2)
-		if !okE || !okN || len(eB) == 0 || len(nB) == 0 {
+		if !okE || !okN || len(eB) == 0 || len(eB) > 8 || len(nB) == 0 || len(nB) > 1025 {
 			return "", "", errors.New("invalid_rsa_hostkey_params")
 		}
 		eBig := new(big.Int).SetBytes(eB)
 		nBig := new(big.Int).SetBytes(nB)
-		if !eBig.IsInt64() || eBig.Int64() <= 1 || eBig.Int64() > 0x7fffffff {
-			return "", "", errors.New("invalid_rsa_exponent")
+		if !eBig.IsInt64() || eBig.Int64() <= 1 || eBig.Int64() > 0x7fffffff || nBig.BitLen() < 1024 || nBig.BitLen() > 8192 || nBig.Bit(0) == 0 {
+			return "", "", errors.New("invalid_rsa_exponent_or_modulus")
 		}
 		pub := &rsa.PublicKey{N: nBig, E: int(eBig.Int64())}
 		if string(sTypeB) != "rsa-sha2-256" {
@@ -599,13 +635,17 @@ func parseSshEndpointTargetGo(raw string, defUser string) (string, string, int, 
 	hostOnly := hostPort
 	portNum := 22
 	if strings.HasPrefix(hostPort, "[") {
-		if h, p, err := net.SplitHostPort(hostPort); err == nil {
-			hostOnly = h
-			if pn, e2 := strconv.Atoi(p); e2 == nil && pn > 0 && pn <= 65535 {
-				portNum = pn
-			}
-		} else {
+		if strings.HasSuffix(hostPort, "]") {
 			hostOnly = strings.Trim(hostPort, "[]")
+		} else if h, p, err := net.SplitHostPort(hostPort); err == nil {
+			hostOnly = h
+			pn, e2 := strconv.Atoi(p)
+			if e2 != nil || pn < 1 || pn > 65535 {
+				return "", "", 0, "", errors.New("invalid_ssh_port")
+			}
+			portNum = pn
+		} else {
+			return "", "", 0, "", errors.New("invalid_ssh_port")
 		}
 	} else if strings.Count(hostPort, ":") == 1 {
 		h, p, err := net.SplitHostPort(hostPort)
@@ -718,8 +758,9 @@ func CollectSshPostureGo(req SshPostureCollectReqGo) SshPostureCollectReportGo {
 
 	keyPem := strings.TrimSpace(req.PrivateKeyPEM)
 	if keyPem == "" && strings.TrimSpace(req.PrivateKeyPath) != "" {
-		if kb, kErr := os.ReadFile(strings.TrimSpace(req.PrivateKeyPath)); kErr == nil {
+		if kb, _, kErr := readBoundedRegularFileGo(strings.TrimSpace(req.PrivateKeyPath), 262144); kErr == nil {
 			keyPem = string(kb)
+			wipeBytesGo(kb)
 		} else {
 			rep.Error = "ssh_key_read_failed"
 			return rep
@@ -742,12 +783,16 @@ func CollectSshPostureGo(req SshPostureCollectReqGo) SshPostureCollectReportGo {
 	br := bufio.NewReaderSize(conn, 65536)
 	var serverBanner string
 	for lines := 0; lines < 8; lines++ {
-		ln, err := br.ReadString('\n')
+		lnBytes, err := br.ReadSlice('\n')
 		if err != nil {
 			rep.Error = "ssh_banner_read_failed"
 			return rep
 		}
-		lnTrim := strings.TrimRight(ln, "\r\n")
+		if len(lnBytes) > 1024 {
+			rep.Error = "ssh_banner_line_too_long"
+			return rep
+		}
+		lnTrim := strings.TrimRight(string(lnBytes), "\r\n")
 		if strings.HasPrefix(lnTrim, "SSH-2.0-") || strings.HasPrefix(lnTrim, "SSH-1.99-") {
 			serverBanner = lnTrim
 			break
@@ -913,6 +958,7 @@ func CollectSshPostureGo(req SshPostureCollectReqGo) SshPostureCollectReportGo {
 			rep.Error = kErr.Error()
 			return rep
 		}
+		defer wipeBytesGo(privEd)
 		var pkBlobBuf bytes.Buffer
 		sshPutStringGo(&pkBlobBuf, "ssh-ed25519")
 		sshPutBytesGo(&pkBlobBuf, pubEd)
@@ -1010,24 +1056,50 @@ func CollectSshPostureGo(req SshPostureCollectReqGo) SshPostureCollectReportGo {
 	}
 
 	var outBuf bytes.Buffer
+	sawEofOrClose := false
+	var winConsumed uint32
 	for pktIdx := 0; pktIdx < 4096 && outBuf.Len() < 4*1024*1024; pktIdx++ {
 		pkt, pErr := tr.readPacket(br)
 		if pErr != nil {
+			if !sawEofOrClose && outBuf.Len() < 4*1024*1024 {
+				rep.Error = "ssh_stream_truncated"
+				return rep
+			}
 			break
 		}
 		switch pkt[0] {
 		case sshMsgChannelData:
 			if dataB, _, ok := sshReadBytesGo(pkt, 5); ok {
 				outBuf.Write(dataB)
+				winConsumed += uint32(len(dataB))
+				if winConsumed >= 524288 && outBuf.Len() < 4*1024*1024 {
+					var winAdj [9]byte
+					winAdj[0] = sshMsgChannelWinAdj
+					binary.BigEndian.PutUint32(winAdj[1:5], peerChanID)
+					binary.BigEndian.PutUint32(winAdj[5:9], winConsumed)
+					_ = tr.writePacket(winAdj[:])
+					winConsumed = 0
+				}
 			}
 		case sshMsgChannelExtData:
-			continue
+			if extB, _, ok := sshReadBytesGo(pkt, 9); ok {
+				winConsumed += uint32(len(extB))
+				if winConsumed >= 524288 && outBuf.Len() < 4*1024*1024 {
+					var winAdj [9]byte
+					winAdj[0] = sshMsgChannelWinAdj
+					binary.BigEndian.PutUint32(winAdj[1:5], peerChanID)
+					binary.BigEndian.PutUint32(winAdj[5:9], winConsumed)
+					_ = tr.writePacket(winAdj[:])
+					winConsumed = 0
+				}
+			}
 		case sshMsgChannelWinAdj, sshMsgChannelSuccess, sshMsgChannelRequest:
 			continue
 		case sshMsgChannelFailure:
 			rep.Error = "ssh_exec_rejected"
 			return rep
 		case sshMsgChannelEof, sshMsgChannelClose:
+			sawEofOrClose = true
 			pktIdx = 999999
 		}
 	}
@@ -1056,7 +1128,7 @@ func populateLinuxLscFromSshOutputGo(out string, rep *SshPostureCollectReportGo)
 	partsOs := strings.SplitN(out, "===OS===", 2)
 	rep.KernelVersion = strings.TrimSpace(partsOs[0])
 	if len(rep.KernelVersion) > 96 {
-		rep.KernelVersion = rep.KernelVersion[:96]
+		rep.KernelVersion = truncateValidUTF8Go(rep.KernelVersion, 96)
 	}
 	rest := ""
 	if len(partsOs) == 2 {
@@ -1121,6 +1193,7 @@ func populateLinuxLscFromSshOutputGo(out string, rep *SshPostureCollectReportGo)
 		if err != nil {
 			continue
 		}
+		modeVal &= 0o7777
 		switch fPath {
 		case "/etc/shadow":
 			if (modeVal & 0o006) != 0 {

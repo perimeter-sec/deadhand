@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
@@ -31,12 +32,10 @@ func buildBerLdapRootDseReqGo() []byte {
 	}
 	var attrSeq []byte
 	for _, a := range attrs {
-		attrSeq = append(attrSeq, 0x04, byte(len(a)))
-		attrSeq = append(attrSeq, a...)
+		attrSeq = append(attrSeq, berWrapGo(0x04, a)...)
 	}
-	attrWrap := append([]byte{0x30, byte(len(attrSeq))}, attrSeq...)
-	objCls := []byte("objectClass")
-	filterPresent := append([]byte{0x87, byte(len(objCls))}, objCls...)
+	attrWrap := berWrapGo(0x30, attrSeq)
+	filterPresent := berWrapGo(0x87, []byte("objectClass"))
 	body := []byte{
 		0x04, 0x00, // baseObject ""
 		0x0a, 0x01, 0x00, // scope: baseObject (0)
@@ -47,19 +46,16 @@ func buildBerLdapRootDseReqGo() []byte {
 	}
 	body = append(body, filterPresent...)
 	body = append(body, attrWrap...)
-	searchOp := append([]byte{0x63, byte(len(body))}, body...)
+	searchOp := berWrapGo(0x63, body)
 	msg := append([]byte{0x02, 0x01, 0x01}, searchOp...)
-	return append([]byte{0x30, byte(len(msg))}, msg...)
+	return berWrapGo(0x30, msg)
 }
 
 func buildBerLdapAnonProbeSearchGo(baseDN string) []byte {
-	dnBytes := []byte(baseDN)
-	attrDn := []byte("dn")
-	attrSeq := append([]byte{0x04, byte(len(attrDn))}, attrDn...)
-	attrWrap := append([]byte{0x30, byte(len(attrSeq))}, attrSeq...)
-	objCls := []byte("objectClass")
-	filterPresent := append([]byte{0x87, byte(len(objCls))}, objCls...)
-	body := append([]byte{0x04, byte(len(dnBytes))}, dnBytes...)
+	attrSeq := berWrapGo(0x04, []byte("dn"))
+	attrWrap := berWrapGo(0x30, attrSeq)
+	filterPresent := berWrapGo(0x87, []byte("objectClass"))
+	body := berWrapGo(0x04, []byte(baseDN))
 	body = append(body,
 		0x0a, 0x01, 0x01, // scope: singleLevel (1)
 		0x0a, 0x01, 0x00, // derefAliases: never (0)
@@ -69,19 +65,16 @@ func buildBerLdapAnonProbeSearchGo(baseDN string) []byte {
 	)
 	body = append(body, filterPresent...)
 	body = append(body, attrWrap...)
-	searchOp := append([]byte{0x63, byte(len(body))}, body...)
+	searchOp := berWrapGo(0x63, body)
 	msg := append([]byte{0x02, 0x01, 0x03}, searchOp...)
-	return append([]byte{0x30, byte(len(msg))}, msg...)
+	return berWrapGo(0x30, msg)
 }
 
 func buildBerLdapMaqSearchGo(baseDN string) []byte {
-	dnBytes := []byte(baseDN)
-	attrMaq := []byte("ms-DS-MachineAccountQuota")
-	attrSeq := append([]byte{0x04, byte(len(attrMaq))}, attrMaq...)
-	attrWrap := append([]byte{0x30, byte(len(attrSeq))}, attrSeq...)
-	objCls := []byte("objectClass")
-	filterPresent := append([]byte{0x87, byte(len(objCls))}, objCls...)
-	body := append([]byte{0x04, byte(len(dnBytes))}, dnBytes...)
+	attrSeq := berWrapGo(0x04, []byte("ms-DS-MachineAccountQuota"))
+	attrWrap := berWrapGo(0x30, attrSeq)
+	filterPresent := berWrapGo(0x87, []byte("objectClass"))
+	body := berWrapGo(0x04, []byte(baseDN))
 	body = append(body,
 		0x0a, 0x01, 0x00, // scope: baseObject (0)
 		0x0a, 0x01, 0x00, // derefAliases: never (0)
@@ -91,9 +84,9 @@ func buildBerLdapMaqSearchGo(baseDN string) []byte {
 	)
 	body = append(body, filterPresent...)
 	body = append(body, attrWrap...)
-	searchOp := append([]byte{0x63, byte(len(body))}, body...)
+	searchOp := berWrapGo(0x63, body)
 	msg := append([]byte{0x02, 0x01, 0x04}, searchOp...)
-	return append([]byte{0x30, byte(len(msg))}, msg...)
+	return berWrapGo(0x30, msg)
 }
 
 func extractBerMaqValueGo(raw []byte) string {
@@ -117,6 +110,83 @@ func probeLdapAndRootDseGo(host string, disp string, port int, cp int, tms int) 
 	return probeLdapAndRootDseWithTlsGo(host, disp, port, cp, tms, port == 636 || port == 3269)
 }
 
+func probeRootDseNamingCtxGo(conn net.Conn, stepDur time.Duration) string {
+	_ = conn.SetWriteDeadline(time.Now().Add(stepDur))
+	if _, err := conn.Write(buildBerLdapRootDseReqGo()); err != nil {
+		return ""
+	}
+	var rootRaw []byte
+	tmp := make([]byte, 4096)
+	drainDur := 90 * time.Millisecond
+	for len(rootRaw) < 65536 {
+		rdDur := stepDur
+		if len(rootRaw) > 0 {
+			rdDur = drainDur
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(rdDur))
+		n, err := conn.Read(tmp)
+		if n > 0 {
+			rootRaw = append(rootRaw, tmp[:n]...)
+			// Check whether all BER frames received so far include SearchResultDone (0x65)
+			off := 0
+			sawDone := false
+			for off < len(rootRaw) {
+				tSeq, seqBody, nextOff, okS := berDecodeTlvGo(rootRaw, off)
+				if !okS || tSeq != 0x30 {
+					break
+				}
+				off = nextOff
+				if _, _, opOff, okId := berDecodeTlvGo(seqBody, 0); okId {
+					if opTag, _, _, okOp := berDecodeTlvGo(seqBody, opOff); okOp && opTag == 0x65 {
+						sawDone = true
+					}
+				}
+			}
+			if sawDone && off == len(rootRaw) {
+				break
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	if len(rootRaw) == 0 {
+		return ""
+	}
+	off := 0
+	for off < len(rootRaw) {
+		tSeq, seqBody, nextOff, okS := berDecodeTlvGo(rootRaw, off)
+		if !okS || tSeq != 0x30 {
+			break
+		}
+		off = nextOff
+		_, _, opOff, okId := berDecodeTlvGo(seqBody, 0)
+		if !okId {
+			continue
+		}
+		opTag, opBody, _, okOp := berDecodeTlvGo(seqBody, opOff)
+		if !okOp || opTag != 0x64 {
+			continue
+		}
+		if ent, okE := parseBerSearchEntryBodyGo(opBody); okE {
+			if v := firstLdapAttrGo(ent, "defaultnamingcontext"); v != "" && len(v) <= 128 {
+				return v
+			}
+			for _, nc := range ent.Attrs["namingcontexts"] {
+				if strings.Contains(strings.ToLower(nc), "dc=") && len(nc) <= 128 {
+					return nc
+				}
+			}
+		}
+	}
+	if bytes.IndexByte(rootRaw, 0x64) >= 0 {
+		if m := reLdapDnCtxGo.Find(rootRaw); len(m) > 0 && len(m) <= 128 {
+			return string(m)
+		}
+	}
+	return ""
+}
+
 func probeLdapAndRootDseWithTlsGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
 	svc := "ldap"
@@ -134,39 +204,45 @@ func probeLdapAndRootDseWithTlsGo(host string, disp string, port int, cp int, tm
 	}
 	defer conn.Close()
 
-	var namingCtx string
-	_, _ = conn.Write(buildBerLdapRootDseReqGo())
-	rbuf := make([]byte, 4096)
-	if rn, rErr := conn.Read(rbuf); rErr == nil && rn >= 10 {
-		if m := reLdapDnCtxGo.Find(rbuf[:rn]); len(m) > 0 && len(m) <= 96 {
-			namingCtx = string(m)
-		}
+	dur := time.Duration(tms) * time.Millisecond
+	stepDur := dur / 2
+	if stepDur < 300*time.Millisecond {
+		stepDur = 300 * time.Millisecond
 	}
+	if stepDur > dur {
+		stepDur = dur
+	}
+	namingCtx := probeRootDseNamingCtxGo(conn, stepDur)
 
 	// RFC 4511 Simple BindRequest (msgID=2, version=3, name="", simple="")
 	anonBind := []byte{0x30, 0x0c, 0x02, 0x01, 0x02, 0x60, 0x07, 0x02, 0x01, 0x03, 0x04, 0x00, 0x80, 0x00}
-	_, _ = conn.Write(anonBind)
-	bbuf := make([]byte, 1024)
-	bn, bErr := conn.Read(bbuf)
-	bindOk := bErr == nil && bn >= 7 && bytes.IndexByte(bbuf[:minIntGo(bn, 6)], 0x61) >= 0 && bytes.Contains(bbuf[:minIntGo(bn, 14)], []byte{0x0a, 0x01, 0x00})
+	_ = conn.SetWriteDeadline(time.Now().Add(stepDur))
+	_, wErr := conn.Write(anonBind)
+	bindOk := false
+	if wErr == nil {
+		if bFrame, bErr := readBerLdapMessageGo(conn, stepDur); bErr == nil {
+			if _, seqBody, _, okS := berDecodeTlvGo(bFrame, 0); okS {
+				if _, _, opOff, okId := berDecodeTlvGo(seqBody, 0); okId {
+					if opTag, opBody, _, okOp := berDecodeTlvGo(seqBody, opOff); okOp && opTag == 0x61 {
+						bindOk = parseBerResultCodeGo(opBody) == 0
+					}
+				}
+			}
+		}
+	}
 	if bindOk {
 		searchBase := namingCtx
 		if searchBase == "" {
 			searchBase = "dc=local"
 		}
-		_, _ = conn.Write(buildBerLdapAnonProbeSearchGo(searchBase))
-		sbuf := make([]byte, 4096)
-		sn, sErr := conn.Read(sbuf)
-		hasEntry := sErr == nil && sn >= 7 && bytes.IndexByte(sbuf[:minIntGo(sn, 10)], 0x64) >= 0 &&
-			!bytes.Contains(sbuf[:sn], []byte("000004DC")) && !bytes.Contains(bytes.ToLower(sbuf[:sn]), []byte("successful bind must be completed"))
+		sEntries, _, sErr := runBerSearchSessionGo(conn, buildBerLdapAnonProbeSearchGo(searchBase), stepDur)
+		hasEntry := (sErr == nil || len(sEntries) > 0) && len(sEntries) > 0
 		if hasEntry {
 			ev := "LDAPv3 Anonymous Bind + singleLevel Search returned SearchResultEntry (0x64)"
 			if namingCtx != "" {
 				ev += " | BaseDN=" + namingCtx
-				_, _ = conn.Write(buildBerLdapMaqSearchGo(namingCtx))
-				mbuf := make([]byte, 1024)
-				if mn, mErr := conn.Read(mbuf); mErr == nil && mn > 25 {
-					if maqV := extractBerMaqValueGo(mbuf[:mn]); maqV != "" {
+				if mEntries, _, mErr := runBerSearchSessionGo(conn, buildBerLdapMaqSearchGo(namingCtx), 250*time.Millisecond); mErr == nil && len(mEntries) > 0 {
+					if maqV := firstLdapAttrGo(mEntries[0], "ms-ds-machineaccountquota"); maqV != "" {
 						ev += " | ms-DS-MachineAccountQuota=" + maqV
 					}
 				}
@@ -412,18 +488,34 @@ func probeAdAndCloudNativeSocketsGo(host string, disp string, port int, cp int, 
 func verifyCouchdbSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
-	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/_all_dbs", tms)
-	if err == nil && code == 200 && strings.HasPrefix(strings.TrimSpace(body), "[") && !strings.Contains(strings.ToLower(body), `"error"`) {
-		res := makeFindingGo(disp, port, "couchdb", "Apache CouchDB", truncStrGo(body, 140),
-			fmt.Sprintf("[CONFIRMED] Unauthenticated Apache CouchDB Database Listing (%s)", ap),
-			"Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-			"CWE-306", "A05:2021 - Security Misconfiguration", fmt.Sprintf("%s://%s/_all_dbs", sch, ap), "GET /_all_dbs HTTP 200: "+truncStrGo(body, 100),
-			"Apache CouchDB serverida autentifikatsiyasiz `GET /_all_dbs` orqali bazalar ro'yxati ochiq qoldirilgan.",
-			"`local.ini` faylida `[chttpd] require_valid_user = true` va kuchli admin parolini o'rnating.", 99)
-		res.UseTLS = useTLS
-		return res
+	rCode, rHdr, rBody, rErr := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/", tms)
+	isCouchRoot := rErr == nil && rCode == 200 && isJsonContentTypeGo(rHdr, rBody) && strings.Contains(strings.ToLower(rBody), `"couchdb"`)
+	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/_all_dbs", tms)
+	if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) {
+		var dbs []string
+		if json.Unmarshal([]byte(body), &dbs) == nil && len(dbs) > 0 {
+			hasCouchDbSig := isCouchRoot || strings.Contains(strings.ToLower(hdr.Get("Server")), "couchdb")
+			if !hasCouchDbSig {
+				for _, dbName := range dbs {
+					if dbName == "_users" || dbName == "_replicator" || dbName == "_global_changes" {
+						hasCouchDbSig = true
+						break
+					}
+				}
+			}
+			if hasCouchDbSig {
+				res := makeFindingGo(disp, port, "couchdb", "Apache CouchDB", truncStrGo(body, 140),
+					fmt.Sprintf("[CONFIRMED] Unauthenticated Apache CouchDB Database Listing (%s)", ap),
+					"Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
+					"CWE-306", "A05:2021 - Security Misconfiguration", fmt.Sprintf("%s://%s/_all_dbs", sch, ap), "GET /_all_dbs HTTP 200: "+truncStrGo(body, 100),
+					"Apache CouchDB serverida autentifikatsiyasiz `GET /_all_dbs` orqali bazalar ro'yxati ochiq qoldirilgan.",
+					"`local.ini` faylida `[chttpd] require_valid_user = true` va kuchli admin parolini o'rnating.", 99)
+				res.UseTLS = useTLS
+				return res
+			}
+		}
 	}
-	if rCode, _, rBody, rErr := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/", tms); rErr == nil && rCode == 200 && strings.Contains(rBody, `"couchdb"`) {
+	if isCouchRoot {
 		return &SocketProbeResult{Host: disp, Port: port, Service: "couchdb", Version: "Apache CouchDB", Banner: truncStrGo(rBody, 120), UseTLS: useTLS}
 	}
 	return nil
@@ -436,12 +528,20 @@ func verifyVaultSocketGo(host string, disp string, port int, cp int, tms int, tl
 		schemes = []string{httpSchemeGo(useTLS)}
 	}
 	for _, sch := range schemes {
-		code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/v1/sys/health", tms)
-		if err == nil && strings.Contains(body, `"initialized"`) && strings.Contains(body, `"sealed"`) {
+		code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/v1/sys/health", tms)
+		if err == nil && (code == 200 || code == 429 || code == 472 || code == 473 || code == 501 || code == 503) &&
+			isJsonContentTypeGo(hdr, body) {
 			var vObj map[string]any
-			_ = json.Unmarshal([]byte(body), &vObj)
+			if json.Unmarshal([]byte(body), &vObj) != nil {
+				continue
+			}
+			_, hasSealed := vObj["sealed"].(bool)
+			initVal, hasInit := vObj["initialized"].(bool)
+			if !hasSealed || !hasInit {
+				continue
+			}
 			ver, _ := vObj["version"].(string)
-			if initVal, ok := vObj["initialized"].(bool); ok && !initVal {
+			if !initVal {
 				res := makeFindingGo(disp, port, "vault", "HashiCorp Vault "+ver, truncStrGo(body, 140),
 					fmt.Sprintf("[CONFIRMED] Uninitialized HashiCorp Vault Cluster Exposed (%s)", ap),
 					"Secrets Management Exposure", "Critical", 9.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
@@ -504,14 +604,19 @@ func probeVaultTraefikMilvusGrpcGo(host string, disp string, port int, cp int, t
 	ap := joinDispHostPortGo(disp, port)
 	switch port {
 	case 8081:
-		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/api/overview", tms)
-		if err == nil && code == 200 && strings.Contains(body, `"http"`) && strings.Contains(body, `"routers"`) && strings.Contains(body, `"services"`) {
-			return makeFindingGo(disp, 8081, "traefik-api", "Traefik Proxy API", truncStrGo(body, 140),
-				fmt.Sprintf("[CONFIRMED] Unauthenticated Traefik Reverse-Proxy Dashboard API (%s)", ap),
-				"Gateway / Infrastructure Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-				"CWE-306", "A05:2021 - Security Misconfiguration", "http://"+ap+"/api/overview", "HTTP 200 /api/overview",
-				"Traefik `--api.insecure=true` rejimida barcha ichki marshrut va servislarni autentifikatsiyasiz oshkor qilmoqda.",
-				"`--api.insecure=false` o'rnating va Traefik dashboard ustiga BasicAuth/ForwardAuth middleware qo'ying.", 99)
+		code, hdr, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/api/overview", tms)
+		if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) {
+			var tObj map[string]any
+			if json.Unmarshal([]byte(body), &tObj) == nil {
+				if httpMap, ok := tObj["http"].(map[string]any); ok && (httpMap["routers"] != nil || httpMap["services"] != nil) {
+					return makeFindingGo(disp, 8081, "traefik-api", "Traefik Proxy API", truncStrGo(body, 140),
+						fmt.Sprintf("[CONFIRMED] Unauthenticated Traefik Reverse-Proxy Dashboard API (%s)", ap),
+						"Gateway / Infrastructure Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+						"CWE-306", "A05:2021 - Security Misconfiguration", "http://"+ap+"/api/overview", "HTTP 200 /api/overview",
+						"Traefik `--api.insecure=true` rejimida barcha ichki marshrut va servislarni autentifikatsiyasiz oshkor qilmoqda.",
+						"`--api.insecure=false` o'rnating va Traefik dashboard ustiga BasicAuth/ForwardAuth middleware qo'ying.", 99)
+				}
+			}
 		}
 	case 8200:
 		return verifyVaultSocketGo(host, disp, port, cp, tms, false, false)
@@ -531,8 +636,30 @@ func udpExchangeSingleGo(host string, port int, payload []byte, timeoutMs int) (
 	if isCloudMetadataAddrGo(cleanHost) {
 		return nil, errors.New("cloud metadata target blocked")
 	}
+	if litIP := net.ParseIP(cleanHost); litIP != nil && isSpecialNonRoutableIPGo(litIP) {
+		return nil, errors.New("non-routable target blocked")
+	}
 	dur := time.Duration(timeoutMs) * time.Millisecond
-	addr := net.JoinHostPort(cleanHost, strconv.Itoa(port))
+	dialHost := cleanHost
+	if net.ParseIP(cleanHost) == nil {
+		rCtx, cancel := context.WithTimeout(context.Background(), dur)
+		ips, lErr := net.DefaultResolver.LookupIPAddr(rCtx, cleanHost)
+		cancel()
+		if lErr != nil || len(ips) == 0 {
+			return nil, errors.New("udp_dns_failed")
+		}
+		dialHost = ""
+		for _, ipa := range ips {
+			ip := ipa.IP
+			if ip == nil || isSpecialNonRoutableIPGo(ip) || isCloudMetadataAddrGo(ip.String()) {
+				return nil, errors.New("cloud metadata target blocked")
+			}
+			if dialHost == "" {
+				dialHost = ip.String()
+			}
+		}
+	}
+	addr := net.JoinHostPort(dialHost, strconv.Itoa(port))
 	conn, err := net.DialTimeout("udp", addr, dur)
 	if err != nil {
 		return nil, err
@@ -868,13 +995,24 @@ func berWrapGo(tag byte, body []byte) []byte {
 }
 
 func berEncodeIntGo(val int) []byte {
-	if val >= 0 && val <= 0x7F {
-		return []byte{0x02, 0x01, byte(val)}
+	v := int64(val)
+	var b [8]byte
+	binary.BigEndian.PutUint64(b[:], uint64(v))
+	start := 0
+	if v >= 0 {
+		for start < 7 && b[start] == 0x00 && (b[start+1]&0x80) == 0 {
+			start++
+		}
+	} else {
+		for start < 7 && b[start] == 0xFF && (b[start+1]&0x80) != 0 {
+			start++
+		}
 	}
-	if val >= 0x80 && val <= 0x7FFF {
-		return []byte{0x02, 0x02, byte(val >> 8), byte(val)}
-	}
-	return []byte{0x02, 0x04, byte(val >> 24), byte(val >> 16), byte(val >> 8), byte(val)}
+	payload := b[start:]
+	out := make([]byte, 0, 2+len(payload))
+	out = append(out, 0x02, byte(len(payload)))
+	out = append(out, payload...)
+	return out
 }
 
 func berDecodeTlvGo(buf []byte, off int) (byte, []byte, int, bool) {
@@ -889,12 +1027,18 @@ func berDecodeTlvGo(buf []byte, off int) (byte, []byte, int, bool) {
 		length = int(b1)
 	} else {
 		numBytes := int(b1 & 0x7F)
-		if numBytes == 0 || numBytes > 3 || pos+numBytes > len(buf) {
+		// Windows Active Directory DCs routinely encode BER definite lengths in 4 octets (0x84).
+		if numBytes == 0 || numBytes > 4 || pos+numBytes > len(buf) {
 			return 0, nil, len(buf), false
 		}
+		var len64 uint64
 		for i := 0; i < numBytes; i++ {
-			length = (length << 8) | int(buf[pos+i])
+			len64 = (len64 << 8) | uint64(buf[pos+i])
 		}
+		if len64 > 262144 {
+			return 0, nil, len(buf), false
+		}
+		length = int(len64)
 		pos += numBytes
 	}
 	if length < 0 || pos+length > len(buf) {
@@ -918,7 +1062,7 @@ func readBerLdapMessageGo(conn net.Conn, dur time.Duration) ([]byte, error) {
 		bodyLen = int(hdr[1])
 	} else {
 		nb := int(hdr[1] & 0x7F)
-		if nb == 0 || nb > 3 {
+		if nb == 0 || nb > 4 {
 			return nil, errors.New("unsupported_ldap_ber_length")
 		}
 		lenBytes := make([]byte, nb)
@@ -926,9 +1070,14 @@ func readBerLdapMessageGo(conn net.Conn, dur time.Duration) ([]byte, error) {
 			return nil, err
 		}
 		raw = append(raw, lenBytes...)
+		var len64 uint64
 		for _, b := range lenBytes {
-			bodyLen = (bodyLen << 8) | int(b)
+			len64 = (len64 << 8) | uint64(b)
 		}
+		if len64 > 262144 {
+			return nil, errors.New("ldap_frame_size_exceeded")
+		}
+		bodyLen = int(len64)
 	}
 	if bodyLen < 0 || bodyLen > 262144 {
 		return nil, errors.New("ldap_frame_size_exceeded")
@@ -996,10 +1145,14 @@ func buildBerSearchReqFullGo(msgID int, baseDN string, scope int, sizeLim int, f
 
 func parseBerResultCodeGo(opBody []byte) int {
 	tag, val, _, ok := berDecodeTlvGo(opBody, 0)
-	if !ok || tag != 0x0A || len(val) == 0 {
+	if !ok || tag != 0x0A || len(val) == 0 || len(val) > 4 || (val[0]&0x80) != 0 {
 		return -1
 	}
-	return int(val[len(val)-1])
+	rc := 0
+	for _, b := range val {
+		rc = (rc << 8) | int(b)
+	}
+	return rc
 }
 
 func parseBerSearchEntryBodyGo(opBody []byte) (ldapBerEntryGo, bool) {
@@ -1138,6 +1291,7 @@ func resolveLdapTargetSpecGo(req *LdapPostureAuditReqGo) (string, int, bool, str
 			}
 		}
 	}
+	host = stripBracketsAndZoneGo(host)
 	if port <= 0 {
 		if useTLS {
 			port = 636
@@ -1169,7 +1323,7 @@ func AuditLdapDirectoryPostureGo(req *LdapPostureAuditReqGo) *LdapPostureAuditRe
 		UseTLS:   useTLS,
 		BaseDN:   baseDN,
 	}
-	if host == "" || port < 1 || port > 65535 {
+	if host == "" || port < 1 || port > 65535 || isCloudMetadataAddrGo(host) {
 		rep.Error = "invalid_ldap_host_or_port"
 		return rep
 	}
@@ -1187,8 +1341,8 @@ func AuditLdapDirectoryPostureGo(req *LdapPostureAuditReqGo) *LdapPostureAuditRe
 	}
 	var conn net.Conn = rawConn
 	if useTLS {
-		sni := strings.TrimSpace(req.SNI)
-		if sni == "" && net.ParseIP(host) == nil {
+		sni := stripBracketsAndZoneGo(req.SNI)
+		if sni == "" && parseNormalizedIPGo(host) == nil {
 			sni = host
 		}
 		_ = rawConn.SetDeadline(time.Now().Add(dur))

@@ -76,10 +76,43 @@ fn parse_octal_u32(raw: &str) -> Option<u32> {
     if let Some(rest) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
         s = rest;
     }
-    if s.is_empty() || s.len() > 6 || !s.chars().all(|c| ('0'..='7').contains(&c)) {
+    if s.is_empty() || s.len() > 7 || !s.chars().all(|c| ('0'..='7').contains(&c)) {
         return None;
     }
-    u32::from_str_radix(s, 8).ok()
+    u32::from_str_radix(s, 8).ok().map(|m| m & 0o7777)
+}
+
+fn parse_int_or_hex_i64(raw: &str) -> Option<i64> {
+    let t = raw.trim();
+    if let Some(hex_s) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        return i64::from_str_radix(hex_s, 16).ok();
+    }
+    t.parse::<i64>().ok()
+}
+
+fn strip_inline_unquoted_comment(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    let mut in_sq = false;
+    let mut in_dq = false;
+    let mut esc = false;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if esc {
+            esc = false;
+            continue;
+        }
+        if b == b'\\' && (in_sq || in_dq) {
+            esc = true;
+            continue;
+        }
+        if b == b'\'' && !in_dq {
+            in_sq = !in_sq;
+        } else if b == b'"' && !in_sq {
+            in_dq = !in_dq;
+        } else if b == b'#' && !in_sq && !in_dq && idx > 0 && bytes[idx - 1].is_ascii_whitespace() {
+            return raw[..idx].trim_end();
+        }
+    }
+    raw
 }
 
 fn parse_config_lines_and_kv(raw_text: &str) -> (Vec<String>, HashMap<String, String>) {
@@ -87,7 +120,7 @@ fn parse_config_lines_and_kv(raw_text: &str) -> (Vec<String>, HashMap<String, St
     let mut extracted_kv: HashMap<String, String> = HashMap::new();
 
     for raw_ln in raw_text.lines() {
-        let trimmed = raw_ln.trim();
+        let trimmed = strip_inline_unquoted_comment(raw_ln.trim());
         if trimmed.is_empty()
             || trimmed.starts_with('#')
             || trimmed.starts_with(';')
@@ -112,18 +145,31 @@ fn parse_config_lines_and_kv(raw_text: &str) -> (Vec<String>, HashMap<String, St
             if !k.is_empty() && !v.is_empty() {
                 extracted_kv.insert(k, v);
             }
-        } else if let Some((k_raw, v_raw)) = cleaned.split_once(':') {
+        } else if let Some((k_raw, v_raw)) = cleaned
+            .split_once(':')
+            .filter(|(kr, _)| !kr.trim().contains(char::is_whitespace))
+        {
             let k = k_raw.trim().to_ascii_lowercase();
             let v = v_raw.trim().trim_matches('"').trim_matches('\'').to_string();
-            if !k.is_empty() && !v.is_empty() && !k.contains(' ') {
+            if !k.is_empty() && !v.is_empty() {
                 extracted_kv.insert(k, v);
             }
         } else {
-            let mut parts = cleaned.splitn(2, char::is_whitespace);
+            let kv_src = if cleaned
+                .as_bytes()
+                .get(..4)
+                .map(|p| p.eq_ignore_ascii_case(b"set "))
+                .unwrap_or(false)
+            {
+                cleaned.get(4..).unwrap_or("").trim_start()
+            } else {
+                cleaned
+            };
+            let mut parts = kv_src.splitn(2, char::is_whitespace);
             if let (Some(k_tok), Some(v_tok)) = (parts.next(), parts.next()) {
                 let k = k_tok.trim().to_ascii_lowercase();
                 let v = v_tok.trim().trim_matches('"').trim_matches('\'').to_string();
-                if !k.is_empty() && !v.is_empty() && k != "no" && k != "set" {
+                if !k.is_empty() && !v.is_empty() && k != "no" && k != "undo" && k != "unset" && k != "set" {
                     extracted_kv.entry(k).or_insert(v);
                 }
             }
@@ -132,18 +178,58 @@ fn parse_config_lines_and_kv(raw_text: &str) -> (Vec<String>, HashMap<String, St
     (active_lines, extracted_kv)
 }
 
-fn line_matches_non_negated(active_lines: &[String], needle_low: &str) -> bool {
+fn is_cis_word_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn line_matches_non_negated(
+    active_lines: &[String],
+    needle_low: &str,
+    enforce_strict_tail: bool,
+) -> bool {
     if needle_low.is_empty() {
         return false;
     }
-    let negated_no = format!("no {}", needle_low);
-    let negated_undo = format!("undo {}", needle_low);
+    let nb = needle_low.as_bytes();
+    let needle_ends_word = is_cis_word_byte(*nb.last().unwrap_or(&b' '));
+    let needle_is_neg = needle_low.starts_with("no ")
+        || needle_low.starts_with("undo ")
+        || needle_low.starts_with("unset ");
+    let is_multiword_cli = needle_low.contains(' ');
     for ln in active_lines {
-        if !needle_low.starts_with("no ") && (ln.starts_with(&negated_no) || ln.starts_with(&negated_undo)) {
+        if !needle_is_neg && (ln.starts_with("no ") || ln.starts_with("undo ") || ln.starts_with("unset ")) {
             continue;
         }
-        if ln == needle_low || ln.contains(needle_low) {
+        if ln == needle_low {
             return true;
+        }
+        let lb = ln.as_bytes();
+        let mut search_from = 0usize;
+        while let Some(rel) = ln.get(search_from..).and_then(|s| s.find(needle_low)) {
+            let pos = search_from + rel;
+            let end_pos = pos + nb.len();
+            let left_ok = pos == 0 || !is_cis_word_byte(lb[pos - 1]);
+            let right_ok = !needle_ends_word || end_pos >= lb.len() || !is_cis_word_byte(lb[end_pos]);
+            if left_ok && right_ok {
+                let tail = ln[end_pos..].trim().trim_end_matches(';').trim();
+                let has_insecure_override = enforce_strict_tail
+                    && is_multiword_cli
+                    && pos == 0
+                    && !tail.is_empty()
+                    && tail.split_whitespace().any(|tok| {
+                        matches!(
+                            tok,
+                            "telnet" | "rlogin" | "all" | "none" | "off" | "false" | "disable" | "disabled"
+                        )
+                    });
+                if !has_insecure_override {
+                    return true;
+                }
+            }
+            search_from = pos + 1;
+            while search_from < ln.len() && !ln.is_char_boundary(search_from) {
+                search_from += 1;
+            }
         }
     }
     false
@@ -216,7 +302,7 @@ fn evaluate_single_control(
             }
         }
         "kv_int_ge" => {
-            let Ok(min_v) = expected.parse::<i64>() else {
+            let Some(min_v) = parse_int_or_hex_i64(&expected) else {
                 return EvalOutcome::NotApplicable;
             };
             let Some(actual) = kv_map.get(&key_low) else {
@@ -226,7 +312,7 @@ fn evaluate_single_control(
                     EvalOutcome::NotApplicable
                 };
             };
-            let Ok(act_v) = actual.trim().parse::<i64>() else {
+            let Some(act_v) = parse_int_or_hex_i64(actual) else {
                 return EvalOutcome::Fail(actual.clone(), format!("{} >= {}", key, min_v));
             };
             if act_v >= min_v {
@@ -236,7 +322,7 @@ fn evaluate_single_control(
             }
         }
         "kv_int_le" => {
-            let Ok(max_v) = expected.parse::<i64>() else {
+            let Some(max_v) = parse_int_or_hex_i64(&expected) else {
                 return EvalOutcome::NotApplicable;
             };
             let Some(actual) = kv_map.get(&key_low) else {
@@ -246,7 +332,7 @@ fn evaluate_single_control(
                     EvalOutcome::NotApplicable
                 };
             };
-            let Ok(act_v) = actual.trim().parse::<i64>() else {
+            let Some(act_v) = parse_int_or_hex_i64(actual) else {
                 return EvalOutcome::Fail(actual.clone(), format!("{} <= {}", key, max_v));
             };
             if act_v <= max_v {
@@ -293,7 +379,7 @@ fn evaluate_single_control(
                 };
             }
             let needle = expected.to_ascii_lowercase();
-            if line_matches_non_negated(active_lines, &needle) {
+            if line_matches_non_negated(active_lines, &needle, true) {
                 EvalOutcome::Pass
             } else {
                 EvalOutcome::Fail(String::from("directive_missing"), format!("present: {}", expected))
@@ -304,7 +390,7 @@ fn evaluate_single_control(
                 return EvalOutcome::NotApplicable;
             }
             let needle = expected.to_ascii_lowercase();
-            if !line_matches_non_negated(active_lines, &needle) {
+            if !line_matches_non_negated(active_lines, &needle, false) {
                 EvalOutcome::Pass
             } else {
                 EvalOutcome::Fail(

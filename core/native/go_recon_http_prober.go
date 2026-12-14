@@ -389,6 +389,8 @@ func isPrivateExplicitlyAllowedReconGo(inScope []string) bool {
 		net.ParseIP("10.0.0.1"),
 		net.ParseIP("172.16.0.1"),
 		net.ParseIP("192.168.0.1"),
+		net.ParseIP("100.64.0.1"),
+		net.ParseIP("198.18.0.1"),
 		net.ParseIP("fd00::1"),
 	}
 	for _, raw := range inScope {
@@ -500,10 +502,10 @@ func isUnsafeTargetReconGo(
 		}
 	}
 	if parsedIP != nil {
-		if parsedIP.IsMulticast() || parsedIP.IsLinkLocalUnicast() || parsedIP.IsUnspecified() {
+		if isSpecialNonRoutableIPGo(parsedIP) {
 			return true
 		}
-		if parsedIP.IsPrivate() && len(inScope) > 0 && !isIPExplicitlyInScopeGo(host, inScope, outScope) {
+		if isPrivateRFC1918OrULAGo(host) && len(inScope) > 0 && !isIPExplicitlyInScopeGo(host, inScope, outScope) {
 			return true
 		}
 	} else if !hasProxy {
@@ -556,11 +558,16 @@ func newReconBatchHttpClientGo(
 }
 
 func isSensitiveAuthHeaderReconGo(hKey string) bool {
-	switch strings.ToLower(strings.TrimSpace(hKey)) {
-	case "authorization", "proxy-authorization", "cookie", "x-api-key", "x-auth-token", "x-access-token", "api-key":
+	k := strings.ToLower(strings.TrimSpace(hKey))
+	switch k {
+	case "authorization", "proxy-authorization", "cookie", "cookie2",
+		"x-api-key", "x-auth-token", "x-access-token", "api-key",
+		"private-token", "x-gitlab-token", "x-vault-token",
+		"x-amz-security-token", "x-goog-iap-jwt-assertion",
+		"x-csrf-token", "x-xsrf-token", "csrf-token", "xsrf-token":
 		return true
 	}
-	return false
+	return strings.HasSuffix(k, "-api-key") || strings.HasSuffix(k, "-auth-token") || strings.HasSuffix(k, "-access-token")
 }
 
 func doSingleHttpGetReconGo(
@@ -579,7 +586,16 @@ func doSingleHttpGetReconGo(
 		if k == "" || v == "" {
 			continue
 		}
+		if strings.EqualFold(k, "proxy-authorization") {
+			continue
+		}
 		if stripAuth && isSensitiveAuthHeaderReconGo(k) {
+			continue
+		}
+		if strings.EqualFold(k, "host") {
+			if !stripAuth {
+				req.Host = v
+			}
 			continue
 		}
 		req.Header.Set(k, v)
@@ -1197,6 +1213,7 @@ func RunReconHttpProbeBatchGo(req *ReconHttpBatchReqGo) (*ReconHttpBatchReportGo
 	cli, allowLoopback, hasProxy := newReconBatchHttpClientGo(
 		req.VHostIPMap, req.ProxyURL, req.InScopeHosts, req.OutOfScope, explicitCandURLs, req.TimeoutMs, 4500,
 	)
+	defer cli.CloseIdleConnections()
 	pHost := normalizeHostTokenGo(req.PrimaryHost)
 	cloneCounts := make(map[string]int, len(req.CloneCounts)+32)
 	for k, v := range req.CloneCounts {
@@ -1209,10 +1226,10 @@ func RunReconHttpProbeBatchGo(req *ReconHttpBatchReqGo) (*ReconHttpBatchReportGo
 	var wg sync.WaitGroup
 
 	for idx := range req.Hosts {
+		sem <- struct{}{}
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			sem <- struct{}{}
 			defer func() { <-sem }()
 
 			hItem := &req.Hosts[i]
@@ -1372,7 +1389,7 @@ func fetchSingleJsBundleReconGo(
 			(strings.EqualFold(curU.Scheme, "http") &&
 				!isLoopbackHostOrIPGo(curHost) &&
 				!isLoopbackHostOrIPGo(mappedIP) &&
-				len(req.InScopeHosts) > 1)
+				(len(req.InScopeHosts) != 1 || hop > 0))
 		sc, hdr, body, hErr := doSingleHttpGetReconGo(
 			cli, curURL, req.CustomHeaders, stripAuth, maxFetchBytes,
 		)
@@ -1449,6 +1466,7 @@ func RunReconJsFetchBatchGo(req *ReconJsFetchBatchReqGo) (*ReconJsFetchBatchRepo
 	cli, allowLoopback, hasProxy := newReconBatchHttpClientGo(
 		req.VHostIPMap, req.ProxyURL, req.InScopeHosts, req.OutOfScope, req.URLs, req.TimeoutMs, 7500,
 	)
+	defer cli.CloseIdleConnections()
 	urls := req.URLs
 	if len(urls) > 64 {
 		urls = urls[:64]
@@ -1622,10 +1640,10 @@ func extractEnterpriseHeaderCookieTechGo(
 	ntLow := strings.ToLower(string(noTitleBody))
 	if gIdx := strings.Index(ntLow, "grafanabootdata"); gIdx >= 0 {
 		gEnd := gIdx + 1600
-		if gEnd > len(noTitleBody) {
-			gEnd = len(noTitleBody)
+		if gEnd > len(ntLow) {
+			gEnd = len(ntLow)
 		}
-		if gb := reReconJsonVerGo.FindSubmatch(noTitleBody[gIdx:gEnd]); len(gb) >= 2 {
+		if gb := reReconJsonVerGo.FindSubmatch([]byte(ntLow[gIdx:gEnd])); len(gb) >= 2 {
 			addTech("Grafana/" + string(gb[1]))
 		}
 	}
@@ -1633,10 +1651,10 @@ func extractEnterpriseHeaderCookieTechGo(
 		addTech("GitLab/" + string(gl[1]))
 	} else if wIdx := strings.Index(ntLow, "window.gon"); wIdx >= 0 {
 		wEnd := wIdx + 600
-		if wEnd > len(noTitleBody) {
-			wEnd = len(noTitleBody)
+		if wEnd > len(ntLow) {
+			wEnd = len(ntLow)
 		}
-		if gv := reReconJsonVerGo.FindSubmatch(noTitleBody[wIdx:wEnd]); len(gv) >= 2 {
+		if gv := reReconJsonVerGo.FindSubmatch([]byte(ntLow[wIdx:wEnd])); len(gv) >= 2 {
 			addTech("GitLab/" + string(gv[1]))
 		}
 	}

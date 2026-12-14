@@ -10,6 +10,7 @@ import concurrent.futures
 import hashlib
 import hmac
 import json
+import os
 import pathlib
 import re
 import threading
@@ -22,8 +23,40 @@ from core.native_bridge import (
     fast_rust_extract_html_surface,
     is_native_eligible_session,
 )
+from core.scope_guard import ScopeGuard
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
+_WEB_SUITE_CACHE_LOCK = threading.Lock()
+
+
+def _write_nofollow_0600_text(pf: pathlib.Path, text_data: str) -> bool:
+    if pf.is_symlink() or (pf.parent.exists() and pf.parent.is_symlink()):
+        return False
+    pf.parent.mkdir(parents=True, exist_ok=True)
+    if pf.parent.is_symlink():
+        return False
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(pf), flags, 0o600)
+    fd_owned = True
+    try:
+        os.fchmod(fd, 0o600)
+        fh = os.fdopen(fd, "wb")
+        fd_owned = False
+        with fh:
+            fh.write((text_data or "").encode("utf-8", errors="ignore"))
+        return True
+    except Exception:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        return False
+
+
+def _get_session_cache_lock(session: Any) -> threading.Lock:
+    lk = getattr(session, "_web_posture_cache_lock", None)
+    return lk if lk is not None else _WEB_SUITE_CACHE_LOCK
 
 
 def _get_go_web_suite_cache(session: Any, project_id: int, base_url: str) -> dict[str, Any] | None:
@@ -32,8 +65,12 @@ def _get_go_web_suite_cache(session: Any, project_id: int, base_url: str) -> dic
     cache = getattr(session, "_web_posture_cache", None)
     if not isinstance(cache, dict):
         return None
-    hit = cache.get((int(project_id), str(base_url or "").rstrip("/")))
+    with _get_session_cache_lock(session):
+        hit = cache.get((int(project_id), str(base_url or "").rstrip("/")))
     if not isinstance(hit, dict) or hit.get("_failed"):
+        return None
+    done = hit.get("checks_completed")
+    if isinstance(done, list) and "web_suite" not in done:
         return None
     return hit
 
@@ -63,10 +100,16 @@ def _ensure_go_web_suite_host_data(
     if not norm_u:
         return None
     raw_cache = getattr(session, "_web_posture_cache", None)
+    sess_lk = _get_session_cache_lock(session)
     if isinstance(raw_cache, dict):
-        existing_entry = raw_cache.get((int(project_id), norm_u))
+        with sess_lk:
+            existing_entry = raw_cache.get((int(project_id), norm_u))
         if isinstance(existing_entry, dict):
-            return None if existing_entry.get("_failed") else existing_entry
+            if existing_entry.get("_failed"):
+                return None
+            done_ex = existing_entry.get("checks_completed")
+            if not isinstance(done_ex, list) or "web_suite" in done_ex:
+                return existing_entry
     cached = _get_go_web_suite_cache(session, project_id, base_url)
     if cached is not None:
         return cached
@@ -134,12 +177,14 @@ def _ensure_go_web_suite_host_data(
     cache = getattr(session, "_web_posture_cache", None)
     if int(rep.get("abi") or 0) != 1000:
         if isinstance(cache, dict):
-            cache[(int(project_id), norm_u)] = {"_failed": True, "checks_completed": []}
+            with sess_lk:
+                cache[(int(project_id), norm_u)] = {"_failed": True, "checks_completed": []}
         return None
     persist_go_web_posture_report(db, project_id, rep)
     hd = (rep.get("host_results") or {}).get(norm_u) or {"checks_completed": ["web_suite"]}
     if isinstance(cache, dict):
-        cache[(int(project_id), norm_u)] = hd
+        with sess_lk:
+            cache[(int(project_id), norm_u)] = hd
     return hd
 
 def _get_unauth_session(session: Any) -> Any:
@@ -147,8 +192,8 @@ def _get_unauth_session(session: Any) -> Any:
     unauth.headers.update({"User-Agent": "SPECTRE-Public-Registry-Check/11.0"})
     px_map = dict(getattr(session, "proxies", None) or {})
     if px_map:
-        px_u = str(px_map.get("https") or px_map.get("http") or "").strip()
-        if px_u and not px_u.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+        px_u = str(px_map.get("https") or px_map.get("http") or px_map.get("all") or next(iter(px_map.values()), "")).strip()
+        if not px_u or not px_u.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
             unauth.proxies = {"http": "http://127.0.0.1:1", "https": "http://127.0.0.1:1"}
             return unauth
         unauth.proxies = px_map
@@ -374,14 +419,14 @@ def fingerprint_favicon_hash_and_tech(db, session, project_id: int, base_url: st
                 if base_is_cdn
                 and (d.get("ip") or "").strip()
                 and (d.get("ip") or "").strip() != base_dom_ip
-                and "." in (d.get("ip") or "")
+                and ("." in (d.get("ip") or "") or ":" in (d.get("ip") or ""))
                 and not any(k in (d.get("cdn_waf") or "").lower() for k in cdn_keywords)
             })[:8]
             fav_path = urllib.parse.urlparse(used_fav_url).path or "/favicon.ico"
 
             def _probe_fav_ip(ip_addr: str) -> str:
                 for scheme in ("https", "http"):
-                    probe_u = f"{scheme}://{ip_addr}{fav_path}"
+                    probe_u = f"{scheme}://{ScopeGuard.format_url_host(ip_addr)}{fav_path}"
                     if is_unsafe_redirect_target(probe_u, fav_scope, proxy_active=px_fav):
                         continue
                     try:
@@ -462,6 +507,8 @@ def unpack_js_sourcemaps(
     route_re = re.compile(r"""['"`]((?:/api/v\d+/|/api/|/v1/|/v2/|/internal/|/admin/|/graphql|/auth/)[a-zA-Z0-9_\-/\.?=&{}]+)['"`]""")
     from core.models import resolve_writable_runtime_dir
     out_dir = resolve_writable_runtime_dir(BASE_DIR) / "workspaces" / "sourcemaps" / f"project_{project_id}"
+    if out_dir.is_symlink() or (out_dir.parent.exists() and out_dir.parent.is_symlink()):
+        return 0
     out_root = out_dir.resolve()
 
     pnpm_pkg_re = re.compile(r"(?:\.pnpm|node_modules)/(@?[a-zA-Z0-9._\-]+(?:/[a-zA-Z0-9._\-]+)?)@(\d+\.\d+\.\d+(?:-[a-zA-Z0-9._\-]+)?)")
@@ -614,7 +661,7 @@ def unpack_js_sourcemaps(
                         discovered_pnpm_pkgs.add((str(pkg_pair[0]).lower(), str(pkg_pair[1])))
                 for rs_rt in rust_sm.get("routes") or []:
                     rt_s = str(rs_rt)
-                    if rt_s.startswith("/"):
+                    if rt_s.startswith("/") and not rt_s.startswith("//"):
                         all_extracted_routes.add(rt_s)
                         rt_method = rs_methods.get(rt_s, "GET")
                         rt_p = list(rs_params[:10])
@@ -653,18 +700,27 @@ def unpack_js_sourcemaps(
                     parts = [p for p in parts if p and p not in (".", "..")]
                 if not parts:
                     parts = [f"unpacked_{idx_s}.ts"]
+                cur_anc = out_root
+                has_sym_anc = out_root.is_symlink()
+                for seg_chk in parts:
+                    cur_anc = cur_anc / seg_chk
+                    if cur_anc.is_symlink():
+                        has_sym_anc = True
+                        break
+                if has_sym_anc:
+                    continue
                 dest_f = out_root.joinpath(*parts).resolve()
                 if not dest_f.is_relative_to(out_root) or dest_f.is_symlink():
                     continue
                 try:
-                    dest_f.parent.mkdir(parents=True, exist_ok=True)
-                    if not dest_f.parent.is_symlink() and not dest_f.is_symlink():
-                        dest_f.write_text(src_code[:400000], encoding="utf-8", errors="ignore")
+                    if _write_nofollow_0600_text(dest_f, src_code[:400000]):
                         saved_files += 1
                 except Exception:
                     pass
                 if rust_sm is None and (fast_js_token_mask(src_code) & JS_TOK_ROUTE):
                     for rt in route_re.findall(src_code):
+                        if rt.startswith("//"):
+                            continue
                         all_extracted_routes.add(rt)
                         db.upsert_endpoint(project_id, urllib.parse.urljoin(base_url, rt), method="GET", params=[], category="api_endpoint", source="sourcemap_unpacked")
 
@@ -683,10 +739,11 @@ def unpack_js_sourcemaps(
                 existing_pkgs = json.loads(meta_f.read_text(encoding="utf-8", errors="ignore") or "[]")
             merged_map = {(d.get("pkg", ""), d.get("ver", "")) for d in existing_pkgs if isinstance(d, dict)}
             merged_map |= discovered_pnpm_pkgs
-            meta_f.write_text(
-                json.dumps([{"eco": "npm", "pkg": p, "ver": v} for p, v in sorted(merged_map) if p and v], indent=2),
-                encoding="utf-8",
-            )
+            if not meta_f.is_symlink():
+                _write_nofollow_0600_text(
+                    meta_f,
+                    json.dumps([{"eco": "npm", "pkg": p, "ver": v} for p, v in sorted(merged_map) if p and v], indent=2),
+                )
         except Exception:
             pass
 
@@ -725,22 +782,34 @@ def audit_reverse_proxy_acl_misconfigs(db, session, project_id: int, base_url: s
         if p and any(k in p.lower() for k in ("admin", "internal", "manage", "config", "debug", "actuator", "private")) and p not in candidate_paths:
             candidate_paths.append(p)
 
+    from core.native_bridge import fast_structural_hash
+
+    home_status, notfound_status = -1, -1
     home_len, notfound_len = -1, -1
     home_hash, notfound_hash = "", ""
+    home_shash, notfound_shash = 0, 0
+    nf_tol, home_tol = 500, 500
     supports_x_orig = False
     try:
         rh = session.get(base_url, timeout=5, verify=False, allow_redirects=False)
+        home_status = int(rh.status_code)
         home_len = len(rh.text)
         home_hash = hashlib.sha256(rh.text.encode("utf-8", errors="ignore")).hexdigest()
+        home_shash = fast_structural_hash(rh.text[:16384])
+        home_tol = max(500, int(home_len * 0.12))
         rn = session.get(urllib.parse.urljoin(base_url, "/spectre-acl-nonexistent-91827"), timeout=5, verify=False, allow_redirects=False)
-        notfound_len = len(rn.text)
+        rn2 = session.get(urllib.parse.urljoin(base_url, "/spectre-acl-nonexistent-48219"), timeout=5, verify=False, allow_redirects=False)
+        notfound_status = int(rn.status_code)
+        notfound_len = (len(rn.text) + len(rn2.text)) // 2
+        base_jitter = abs(len(rn.text) - len(rn2.text))
+        nf_tol = max(500, base_jitter * 4, int(notfound_len * 0.12))
         notfound_hash = hashlib.sha256(rn.text.encode("utf-8", errors="ignore")).hexdigest()
-        # Calibration: agar X-Original-URL: /nonexistent yuborilganda ham 200 OK (homepage) qaytsa, server X-Original-URL ni umuman ishlatmaydi!
+        notfound_shash = fast_structural_hash(rn.text[:16384])
         rx_cal = session.get(base_url, headers={"X-Original-URL": "/spectre-acl-nonexistent-91827"}, timeout=5, verify=False, allow_redirects=False)
         if rx_cal.status_code in (400, 403, 404):
             supports_x_orig = True
     except Exception:
-        pass
+        return 0
 
     confirmed = 0
     acl_lock = threading.Lock()
@@ -766,9 +835,21 @@ def audit_reverse_proxy_acl_misconfigs(db, session, project_id: int, base_url: s
                 probes.insert(1, ("Header: X-Rewrite-URL", base_url, {"X-Rewrite-URL": path}))
             for label, p_url, hdrs in probes:
                 rp = session.get(p_url, headers=hdrs, timeout=3.5, verify=False, allow_redirects=False)
-                if rp.status_code == 200 and len(rp.text) > 40:
-                    rp_hash = hashlib.sha256(rp.text.encode("utf-8", errors="ignore")).hexdigest()
-                    if rp_hash not in (home_hash, notfound_hash, base_block_hash) and abs(len(rp.text) - base_block_len) > 25 and abs(len(rp.text) - home_len) > max(40, int(home_len * 0.05)):
+                rp_txt = rp.text or ""
+                rp_len = len(rp_txt)
+                if rp.status_code == 200 and rp_len > 64:
+                    ct_rp = str(rp.headers.get("Content-Type") or "").lower()
+                    if p_url.endswith(".json") and "text/html" in ct_rp:
+                        continue
+                    rp_hash = hashlib.sha256(rp_txt.encode("utf-8", errors="ignore")).hexdigest()
+                    rp_shash = fast_structural_hash(rp_txt[:16384])
+                    if rp_hash in (home_hash, notfound_hash, base_block_hash):
+                        continue
+                    if notfound_status == 200 and (abs(rp_len - notfound_len) <= nf_tol or (notfound_shash and rp_shash == notfound_shash)):
+                        continue
+                    if home_status == 200 and (abs(rp_len - home_len) <= home_tol or (home_shash and rp_shash == home_shash)):
+                        continue
+                    if abs(rp_len - base_block_len) > max(64, int(base_block_len * 0.12)):
                         with acl_lock:
                             confirmed += 1
                         db.upsert_finding(
@@ -954,6 +1035,8 @@ def audit_websocket_endpoints_and_cswsh(db, session, project_id: int, base_url: 
             if http_equiv not in ws_targets:
                 ws_targets.insert(0, http_equiv)
 
+    from core.native_bridge import fast_rust_is_exempt_cookie
+
     ws_headers = {
         "Connection": "Upgrade",
         "Upgrade": "websocket",
@@ -961,17 +1044,43 @@ def audit_websocket_endpoints_and_cswsh(db, session, project_id: int, base_url: 
         "Sec-WebSocket-Key": base64.b64encode(b"spectre-ws-key16").decode(),
         "Origin": "https://evil.spectre-audit.org",
     }
-    has_session_cookies = bool(session.cookies or "cookie" in {k.lower() for k in session.headers.keys()})
+    non_exempt_cookies: list[str] = []
+    try:
+        for ck in (getattr(session, "cookies", None) or []):
+            cn = str(getattr(ck, "name", "") or "").strip()
+            if cn and not fast_rust_is_exempt_cookie(cn):
+                non_exempt_cookies.append(cn)
+    except Exception:
+        pass
+    for hk, hv in (getattr(session, "headers", None) or {}).items():
+        if str(hk).lower() == "cookie" and hv:
+            for pair in str(hv).split(";"):
+                cn = pair.split("=", 1)[0].strip()
+                if cn and not fast_rust_is_exempt_cookie(cn):
+                    non_exempt_cookies.append(cn)
+    has_session_cookies = bool(non_exempt_cookies)
+    unauth_ws_sess = _get_unauth_session(session) if has_session_cookies else None
 
     def _probe_ws_target(wt: str) -> int:
         try:
             r = session.get(wt, headers=ws_headers, timeout=(2.5, 3.0), verify=False, allow_redirects=False)
             acao = r.headers.get("Access-Control-Allow-Origin", "")
             acac = r.headers.get("Access-Control-Allow-Credentials", "").lower() == "true"
-            has_set_cookie = "set-Cookie" in r.headers or "set-cookie" in {k.lower() for k in r.headers.keys()}
+            sc_raw = str(r.headers.get("Set-Cookie") or r.headers.get("set-cookie") or "")
+            sc_name = sc_raw.split("=", 1)[0].strip() if "=" in sc_raw else ""
+            has_set_cookie = bool(sc_name and not fast_rust_is_exempt_cookie(sc_name))
             is_sio = r.status_code == 200 and ('"sid"' in r.text[:200] or "0{" in r.text[:50])
-            is_ws101 = r.status_code == 101 and (has_session_cookies or has_set_cookie)
-            if is_ws101 or (is_sio and ((acao == "https://evil.spectre-audit.org" and (acac or has_session_cookies)) or (acao == "*" and has_session_cookies))):
+            is_ws101 = False
+            if r.status_code == 101 and (has_session_cookies or has_set_cookie):
+                if has_set_cookie:
+                    is_ws101 = True
+                elif unauth_ws_sess is not None:
+                    try:
+                        r_un = unauth_ws_sess.get(wt, headers=ws_headers, timeout=(2.0, 2.5), verify=False, allow_redirects=False)
+                        is_ws101 = int(r_un.status_code) != 101
+                    except Exception:
+                        is_ws101 = False
+            if is_ws101 or (is_sio and acao == "https://evil.spectre-audit.org" and acac and (has_session_cookies or has_set_cookie)):
                 db.upsert_finding(
                     project_id, "SPECTRE-Web (WebSocket-CSWSH)",
                     f"[CONFIRMED] Cross-Origin WebSocket / Socket.IO Handshake Allowed ({urllib.parse.urlparse(wt).path})",
@@ -1129,7 +1238,7 @@ def introspect_graphql_field_suggestions(db, session, project_id: int, base_url:
     When GraphQL Introspection is disabled, probes short field prefixes ({usr}, {adm}, {cfg}, {pay}, {tok})
     to extract hidden schema field names from Apollo/GraphQL-js "Did you mean ...?" error messages.
     """
-    go_hd = _get_go_web_suite_cache(session, project_id, base_url)
+    go_hd = _ensure_go_web_suite_host_data(db, session, project_id, base_url)
     if isinstance(go_hd, dict):
         return sorted({str(x) for x in (go_hd.get("graphql_suggestions") or []) if x})
     gql_paths = ("/graphql", "/api/graphql", "/v1/graphql", "/query")
@@ -1553,8 +1662,8 @@ def hunt_broken_external_links_and_script_hijack(db, session, project_id: int, b
 
     issues = 0
     px_dict = getattr(session, "proxies", None)
-    px_url_s = str(px_dict.get("https") or px_dict.get("http") or "").strip() if isinstance(px_dict, dict) else ""
-    if not px_url_s and ext_script_hosts:
+    has_px_ext = bool(px_dict)
+    if not has_px_ext and ext_script_hosts:
         cand_sh = list(ext_script_hosts.items())[:15]
         dns_rep = fast_go_query_dns_batch(
             [{"target": sh, "qtype": "A"} for sh, _ in cand_sh],

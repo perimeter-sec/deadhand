@@ -24,12 +24,26 @@ spec:
           type: RuntimeDefault
       containers:
         - name: spectre-agent
-          image: ghcr.io/amaqi701/spectre-agent:24.1.0
+          image: ghcr.io/amaqi701/spectre-agent:24.2.0
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: SPECTRE_SERVER_SPKI_SHA256
+              valueFrom:
+                secretKeyRef:
+                  name: spectre-agent-mtls
+                  key: server_spki_sha256
+                  optional: true
           args:
             - "-server=https://spectre-control-plane.spectre-security.svc:8444"
             - "-cert=/etc/spectre-mtls/tls.crt"
             - "-key=/etc/spectre-mtls/tls.key"
             - "-ca=/etc/spectre-mtls/ca.crt"
+            - "-pin-spki-sha256=$(SPECTRE_SERVER_SPKI_SHA256)"
+            - "-agent-id=$(NODE_NAME)"
+            - "-hostname=$(NODE_NAME)"
             - "-root-prefix=/hostfs"
             - "-interval=300"
           resources:
@@ -64,8 +78,8 @@ spec:
         - name: host-os-release
           hostPath:
             path: /etc/os-release
-            type: FileOrCreate
+            type: File
         - name: host-dpkg
           hostPath:
             path: /var/lib/dpkg
-            type: DirectoryOrCreate
+            type: Directory

@@ -200,9 +200,10 @@ pub fn clean_source_by_ext(src: &str, ext_or_name: &str) -> String {
         .to_ascii_lowercase();
     let lang = match ext.as_str() {
         "py" | "python" | "rb" | "env" => SourceLang::Python,
-        "js" | "jsx" | "ts" | "tsx" | "vue" => SourceLang::JsTs,
+        "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "vue" => SourceLang::JsTs,
         "go" => SourceLang::Go,
-        "java" | "cs" => SourceLang::Java,
+        "java" => SourceLang::Java,
+        "cs" => SourceLang::CSharp,
         "php" => SourceLang::Php,
         _ => SourceLang::from_tag_or_sniff(ext.as_bytes(), src.as_bytes()),
     };
@@ -843,7 +844,7 @@ pub fn analyze_fail_open_defaults_all(src: &str, ext_or_name: &str) -> Vec<SastF
             continue;
         }
         match ext.as_str() {
-            "js" | "jsx" | "ts" | "tsx" => scan_js_fail_open_line(lineno, s, &mut findings, &mut seen),
+            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => scan_js_fail_open_line(lineno, s, &mut findings, &mut seen),
             "go" => {
                 if s.starts_with("func ") {
                     go_env_vars.clear();
@@ -915,7 +916,7 @@ fn has_js_param_query_array(s: &str) -> bool {
                                 .as_bytes()
                                 .windows(2)
                                 .any(|w| w[0] == b'$' && w[1].is_ascii_digit());
-                        if has_ph && !sql_lit.contains('+') && !sql_lit.contains('$') || (has_ph && !sql_lit.contains("${") && !sql_lit.contains('+')) {
+                        if has_ph && !sql_lit.contains('+') && !sql_lit.contains("${") {
                             let mut m = k + 1;
                             while m < hb.len() && hb[m].is_ascii_whitespace() {
                                 m += 1;
@@ -1173,27 +1174,8 @@ pub fn analyze_js_ts_taint(src: &str) -> (Vec<SastFinding>, HashSet<usize>) {
 
     let mut pending_ln = String::new();
     let mut pending_start = 0usize;
-    for (idx, raw_ln) in cleaned.lines().enumerate() {
-        let cur_ln = idx + 1;
-        let t_ln = raw_ln.trim();
-        if t_ln.is_empty() {
-            continue;
-        }
-        if pending_ln.is_empty() {
-            pending_start = cur_ln;
-            pending_ln.push_str(t_ln);
-        } else {
-            pending_ln.push(' ');
-            pending_ln.push_str(t_ln);
-        }
-        if (pending_ln.ends_with('=') && !pending_ln.ends_with("==") && !pending_ln.ends_with("!="))
-            || pending_ln.ends_with('+')
-        {
-            continue;
-        }
-        let lineno = pending_start;
-        let s_owned = std::mem::take(&mut pending_ln);
-        let s = s_owned.as_str();
+    let mut pending_end = 0usize;
+    let mut process_stmt = |lineno: usize, end_ln: usize, s: &str| {
         if is_js_func_decl(s) {
             const_vars.clear();
             srv_tainted.clear();
@@ -1202,7 +1184,9 @@ pub fn analyze_js_ts_taint(src: &str) -> (Vec<SastFinding>, HashSet<usize>) {
         }
         scan_js_fail_open_line(lineno, s, &mut findings, &mut seen);
         if has_js_param_query_array(s) {
-            safe_lines.insert(lineno);
+            for ln_i in lineno..=end_ln {
+                safe_lines.insert(ln_i);
+            }
         }
         for (vname, rhs) in parse_js_var_decls(s) {
             if is_js_const_lit(rhs) || has_dom_sanitizer(rhs) {
@@ -1237,6 +1221,36 @@ pub fn analyze_js_ts_taint(src: &str) -> (Vec<SastFinding>, HashSet<usize>) {
             lineno, s, &const_vars, &srv_tainted, &dom_tainted, &sql_tainted,
             &mut safe_lines, &mut findings, &mut seen,
         );
+    };
+
+    for (idx, raw_ln) in cleaned.lines().enumerate() {
+        let cur_ln = idx + 1;
+        let t_ln = raw_ln.trim();
+        if t_ln.is_empty() {
+            continue;
+        }
+        if pending_ln.is_empty() {
+            pending_start = cur_ln;
+            pending_ln.push_str(t_ln);
+        } else {
+            pending_ln.push(' ');
+            pending_ln.push_str(t_ln);
+        }
+        pending_end = cur_ln;
+        let is_assign_cont = pending_ln.ends_with('=')
+            && !pending_ln.ends_with("==")
+            && !pending_ln.ends_with("!=")
+            && !pending_ln.ends_with(">=")
+            && !pending_ln.ends_with("<=");
+        if is_assign_cont || pending_ln.ends_with('+') {
+            continue;
+        }
+        let s_owned = std::mem::take(&mut pending_ln);
+        process_stmt(pending_start, pending_end, s_owned.as_str());
+    }
+    if !pending_ln.is_empty() {
+        let s_owned = std::mem::take(&mut pending_ln);
+        process_stmt(pending_start, pending_end, s_owned.as_str());
     }
     (findings, safe_lines)
 }
@@ -1416,8 +1430,11 @@ pub fn analyze_go_java_taint(src: &str, is_go: bool) -> (Vec<SastFinding>, HashS
         }
         if let Some((vname, rhs)) = parse_go_or_java_assign(s, is_go) {
             let has_ext = [
-                "r.URL.Query().Get(", "r.FormValue(", "c.Query(", "c.Param(",
-                "c.PostForm(", "request.getParameter(", "request.getHeader(",
+                "r.URL.Query().Get(", "r.FormValue(", "r.PathValue(",
+                "req.URL.Query().Get(", "req.FormValue(", "req.PathValue(",
+                "c.Query(", "c.Param(", "c.PostForm(",
+                "ctx.Query(", "ctx.Param(", "ctx.PostForm(",
+                "request.getParameter(", "request.getHeader(",
             ]
             .iter()
             .any(|p| rhs.contains(p))
@@ -1768,7 +1785,11 @@ fn process_cs_taint_line(
                     if has_ext {
                         tainted.insert(vname.to_string());
                         if has_sql_keyword(rhs)
-                            && (rhs.contains('+') || rhs.starts_with("$\"") || rhs.contains("string.Format"))
+                            && (rhs.contains('+')
+                                || rhs.contains("$\"")
+                                || rhs.contains("$@\"")
+                                || rhs.contains("@$\"")
+                                || rhs.contains("string.Format"))
                         {
                             sql_tainted.insert(vname.to_string());
                         }
@@ -1998,7 +2019,7 @@ pub fn analyze_sharp_edges(filename: &str, src: &str) -> Vec<SastFinding> {
     let cleaned = clean_source_by_ext(src, filename);
     let has_path_guard = ["commonpath", "abspath", "resolve()", "getCanonicalPath", "Clean("]
         .iter()
-        .any(|g| src.contains(g));
+        .any(|g| cleaned.contains(g));
     let mut findings = Vec::new();
     let mut seen: HashSet<(usize, &'static str)> = HashSet::new();
 
@@ -2161,9 +2182,10 @@ pub fn analyze_entry_points(filename: &str, src: &str) -> Vec<SastFinding> {
         return Vec::new();
     }
     let low_all = cleaned.to_ascii_lowercase();
-    let file_level_guard = low_all.contains("[authorize]")
-        || low_all.contains("[authorize(")
-        || low_all.contains("@preauthorize")
+    let class_header = low_all.split("class ").next().unwrap_or(&low_all);
+    let file_level_guard = class_header.contains("[authorize]")
+        || class_header.contains("[authorize(")
+        || class_header.contains("@preauthorize")
         || (low_all.contains("router.use(") && low_all.contains("auth"))
         || low_all.contains("middleware('auth")
         || low_all.contains("middleware(\"auth")
@@ -2191,8 +2213,8 @@ pub fn analyze_entry_points(filename: &str, src: &str) -> Vec<SastFinding> {
         if route_has_segment(&route_s, PUB_SEGS) || !route_has_segment(&route_s, PRIV_SEGS) {
             continue;
         }
-        let ws = idx.saturating_sub(4);
-        let we = (idx + 5).min(lines.len());
+        let ws = i.saturating_sub(4);
+        let we = (i + 6).min(lines.len());
         let win = lines[ws..we].join("\n");
         let explicit_anon = win.contains("[AllowAnonymous]") || win.contains("@Public(") || win.contains("@Public (");
         if explicit_anon || (!file_level_guard && !has_route_auth_guard(&win)) {
@@ -2398,8 +2420,8 @@ pub fn analyze_toctou(filename: &str, src: &str) -> Vec<SastFinding> {
         if !has_toctou_check(raw_ln) {
             continue;
         }
-        let ws = idx.saturating_sub(8);
-        let we = (idx + 12).min(lines.len());
+        let ws = i.saturating_sub(8);
+        let we = (i + 13).min(lines.len());
         let win = lines[ws..we].join("\n");
         if has_toctou_mutate(&win) && !has_toctou_lock(&win) {
             findings.push(SastFinding {
@@ -2430,6 +2452,9 @@ pub fn analyze_sast_polyglot_payload_json(payload: &str) -> String {
     let target = target_raw.trim();
     match mode {
         "TAINT" => {
+            if is_test_or_fixture_target(target) {
+                return serialize_taint_bundle_json(&[], &HashSet::new());
+            }
             let ext = target
                 .rsplit('.')
                 .next()
@@ -2437,7 +2462,7 @@ pub fn analyze_sast_polyglot_payload_json(payload: &str) -> String {
                 .trim_start_matches('.')
                 .to_ascii_lowercase();
             let (f, s) = match ext.as_str() {
-                "js" | "jsx" | "ts" | "tsx" => analyze_js_ts_taint(src),
+                "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "vue" => analyze_js_ts_taint(src),
                 "go" => analyze_go_java_taint(src, true),
                 "java" => analyze_go_java_taint(src, false),
                 "php" => analyze_php_cs_taint(src, true),
@@ -3048,7 +3073,11 @@ fn is_test_or_fixture_target(target: &str) -> bool {
             return true;
         }
     }
-    for sfx in ["_test.go", ".spec.ts", ".test.ts", ".spec.js", ".test.js"] {
+    for sfx in [
+        "_test.go", "_test.py", ".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx",
+        ".spec.js", ".test.js", ".spec.jsx", ".test.jsx", ".spec.mjs", ".test.mjs",
+        ".d.ts", ".d.mts", ".d.cts",
+    ] {
         if norm.ends_with(sfx) {
             return true;
         }
@@ -3187,7 +3216,8 @@ fn find_word_call_open_paren(
     while i + wb.len() <= ub.len() {
         if ub[i..i + wb.len()].eq_ignore_ascii_case(wb) {
             let left_ok = i == 0
-                || (!is_word_byte(ub[i - 1]) && (!forbid_dot_prefix || ub[i - 1] != b'.'));
+                || (!is_word_byte(ub[i - 1])
+                    && (!forbid_dot_prefix || !matches!(ub[i - 1], b'.' | b'>' | b':')));
             let right_idx = i + wb.len();
             let right_ok = right_idx == ub.len() || !is_word_byte(ub[right_idx]);
             if left_ok && right_ok {
@@ -3303,9 +3333,25 @@ fn is_parameterized_sql_call_at(line: &str, open_p: usize) -> bool {
     }
     let lit = line.get(lit_start..end_q).unwrap_or("");
     let lb = lit.as_bytes();
+    let has_named_colon = (0..lb.len()).any(|idx| {
+        lb[idx] == b':'
+            && (idx == 0 || (lb[idx - 1] != b':' && !is_word_byte(lb[idx - 1])))
+            && idx + 1 < lb.len()
+            && (lb[idx + 1].is_ascii_alphabetic() || lb[idx + 1] == b'_')
+    });
+    let has_named_at = (0..lb.len()).any(|idx| {
+        lb[idx] == b'@'
+            && (idx == 0 || (lb[idx - 1] != b'@' && !is_word_byte(lb[idx - 1])))
+            && idx + 1 < lb.len()
+            && (lb[idx + 1].is_ascii_alphabetic() || lb[idx + 1] == b'_')
+    });
+    let has_py_named = contains_ci(lit, "%(") && contains_ci(lit, ")s");
     let has_placeholder = contains_ci(lit, "%s")
+        || has_py_named
         || lb.contains(&b'?')
-        || lb.windows(2).any(|w| w[0] == b'$' && w[1].is_ascii_digit());
+        || lb.windows(2).any(|w| w[0] == b'$' && w[1].is_ascii_digit())
+        || has_named_colon
+        || has_named_at;
     if !has_placeholder {
         return false;
     }
@@ -3389,7 +3435,40 @@ fn match_baseline_cwe89(unq: &str, line: &str) -> bool {
                 Some(eq) => line.get(eq + 1..).unwrap_or(""),
                 None => "",
             };
-            let after_q = after_q_raw.split(';').next().unwrap_or("");
+            let after_semi = after_q_raw.split(';').next().unwrap_or("");
+            let after_semi_b = after_semi.as_bytes();
+            let mut arg_end = after_semi_b.len();
+            let mut p_depth = 0i32;
+            let mut in_sq = false;
+            let mut in_dq = false;
+            let mut z = 0usize;
+            while z < after_semi_b.len() {
+                let cb = after_semi_b[z];
+                if (in_sq || in_dq) && cb == b'\\' {
+                    z += 2;
+                    continue;
+                }
+                if !in_dq && cb == b'\'' {
+                    in_sq = !in_sq;
+                } else if !in_sq && cb == b'"' {
+                    in_dq = !in_dq;
+                } else if !in_sq && !in_dq {
+                    if matches!(cb, b'(' | b'[' | b'{') {
+                        p_depth += 1;
+                    } else if matches!(cb, b')' | b']' | b'}') {
+                        if p_depth == 0 {
+                            arg_end = z;
+                            break;
+                        }
+                        p_depth -= 1;
+                    } else if cb == b',' && p_depth == 0 {
+                        arg_end = z;
+                        break;
+                    }
+                }
+                z += 1;
+            }
+            let after_q = after_semi.get(..arg_end).unwrap_or(after_semi);
             let after_b = after_q.as_bytes();
             let has_format_call = contains_ci(after_q, ".format(");
             let brace_is_interp = if is_prefixed_interp || has_format_call {
@@ -3404,15 +3483,18 @@ fn match_baseline_cwe89(unq: &str, line: &str) -> bool {
             } else {
                 false
             };
+            let has_php_dot_var = after_b.contains(&b'.')
+                && after_b
+                    .windows(2)
+                    .any(|w| w[0] == b'$' && (w[1].is_ascii_alphabetic() || w[1] == b'_'));
             let has_php_var = (q == b'"'
                 && lit_b
                     .windows(2)
                     .any(|w| w[0] == b'$' && (w[1].is_ascii_alphabetic() || w[1] == b'_')))
-                || after_b
-                    .windows(2)
-                    .any(|w| w[0] == b'$' && (w[1].is_ascii_alphabetic() || w[1] == b'_'));
+                || has_php_dot_var;
             let has_concat_or_pct = after_b.contains(&b'+')
-                || (contains_ci(lit_slice, "%s") && after_b.contains(&b'%'));
+                || ((contains_ci(lit_slice, "%s") || (contains_ci(lit_slice, "%(") && contains_ci(lit_slice, ")s")))
+                    && after_b.contains(&b'%'));
             if brace_is_interp || has_php_var || has_concat_or_pct {
                 return true;
             }
@@ -3812,7 +3894,22 @@ fn match_baseline_cwe79(unq: &str, line: &str) -> bool {
         }
     }
     if contains_word_ci(unq, "dangerouslysetinnerhtml") {
-        return true;
+        let mut is_static_react_html = false;
+        if let Some(hpos) = line.find("__html") {
+            let after_h = line.get(hpos + 6..).unwrap_or("");
+            if let Some(cpos) = after_h.find(':') {
+                let mut val_s = after_h.get(cpos + 1..).unwrap_or("").trim();
+                while val_s.ends_with('}') || val_s.ends_with('/') || val_s.ends_with('>') || val_s.ends_with(';') {
+                    val_s = val_s[..val_s.len() - 1].trim();
+                }
+                if is_static_dom_literal_rhs(val_s) {
+                    is_static_react_html = true;
+                }
+            }
+        }
+        if !is_static_react_html {
+            return true;
+        }
     }
     let mut dw_from = 0usize;
     while let Some(op) = find_word_call_open_paren(unq, dw_from, "document.write", false) {
@@ -4119,7 +4216,7 @@ pub fn analyze_baseline_sinks(target: &str, src: &str) -> Vec<SastFinding> {
         .trim_start_matches('.')
         .to_ascii_lowercase();
     let safe_lines: HashSet<usize> = match ext.as_str() {
-        "js" | "jsx" | "ts" | "tsx" | "vue" => analyze_js_ts_taint(src).1,
+        "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "vue" => analyze_js_ts_taint(src).1,
         "go" => analyze_go_java_taint(src, true).1,
         "java" => analyze_go_java_taint(src, false).1,
         "php" => analyze_php_cs_taint(src, true).1,
@@ -4182,8 +4279,10 @@ pub fn analyze_baseline_sinks(target: &str, src: &str) -> Vec<SastFinding> {
             };
             if matched {
                 rule_counts[r_idx] += 1;
-                let is_frontend_ext = matches!(ext.as_str(), "js" | "jsx" | "ts" | "tsx" | "vue" | "html" | "htm")
-                    || contains_ci(target, "sourcemaps");
+                let is_frontend_ext = matches!(
+                    ext.as_str(),
+                    "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" | "vue" | "html" | "htm"
+                ) || contains_ci(target, "sourcemaps");
                 let aiza_hit = cwe798_val.filter(|sv| {
                     is_frontend_ext
                         && sv.len() == 39

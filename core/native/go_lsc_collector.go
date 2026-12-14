@@ -31,9 +31,26 @@ type LocalLscSnapshot struct {
 	RiskySuidBins    []string `json:"risky_suid_bins,omitempty"`
 }
 
-func readSmallTextGo(path string, maxBytes int64) string {
+func openRegularLscFileGo(path string) (*os.File, bool) {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, false
+	}
 	f, err := os.Open(path)
 	if err != nil {
+		return nil, false
+	}
+	fst, sErr := f.Stat()
+	if sErr != nil || !os.SameFile(fi, fst) || !fst.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, false
+	}
+	return f, true
+}
+
+func readSmallTextGo(path string, maxBytes int64) string {
+	f, ok := openRegularLscFileGo(path)
+	if !ok {
 		return ""
 	}
 	defer f.Close()
@@ -45,14 +62,14 @@ func readSmallTextGo(path string, maxBytes int64) string {
 }
 
 func parseDpkgStatusFileGo(statusPath string, maxPkgs int) []string {
-	f, err := os.Open(statusPath)
-	if err != nil {
+	f, ok := openRegularLscFileGo(statusPath)
+	if !ok {
 		return nil
 	}
 	defer f.Close()
 	var out []string
 	var pkgName, pkgVer, pkgSt string
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(io.LimitReader(f, 64*1024*1024))
 	sc.Buffer(make([]byte, 64*1024), 512*1024)
 	flush := func() {
 		if pkgName != "" && pkgVer != "" && strings.Contains(pkgSt, "install ok installed") && len(out) < maxPkgs {
@@ -93,14 +110,14 @@ func isAcceptedDpkgDirStatusGo(st string) bool {
 }
 
 func parseDpkgStatusDirFileGo(statusPath string, maxPkgs int) []string {
-	f, err := os.Open(statusPath)
-	if err != nil {
+	f, ok := openRegularLscFileGo(statusPath)
+	if !ok {
 		return nil
 	}
 	defer f.Close()
 	var out []string
 	var pkgName, pkgVer, pkgSt string
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(io.LimitReader(f, 64*1024*1024))
 	sc.Buffer(make([]byte, 64*1024), 512*1024)
 	flush := func() {
 		if pkgName != "" && pkgVer != "" && isAcceptedDpkgDirStatusGo(pkgSt) && len(out) < maxPkgs {
@@ -163,14 +180,14 @@ func parseDpkgStatusDirGo(absRoot string, statusDir string, maxPkgs int) []strin
 }
 
 func parseApkInstalledFileGo(apkPath string, maxPkgs int) []string {
-	f, err := os.Open(apkPath)
-	if err != nil {
+	f, ok := openRegularLscFileGo(apkPath)
+	if !ok {
 		return nil
 	}
 	defer f.Close()
 	var out []string
 	var pName, pVer string
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(io.LimitReader(f, 64*1024*1024))
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
 		ln := sc.Text()
@@ -962,9 +979,6 @@ func CollectLocalLscSnapshotGo(rootPrefix string) LocalLscSnapshot {
 			addUniqPkgs(parseApkInstalledFileGo(akPath, 5000))
 		}
 	}
-	if len(pkgs) == 0 && absRoot == "/" {
-		addUniqPkgs(collectRpmHostFallbackGo(5000))
-	}
 	if len(pkgs) == 0 {
 		rpmCandidates := []string{
 			"/usr/lib/sysimage/rpm/rpmdb.sqlite",
@@ -980,6 +994,9 @@ func CollectLocalLscSnapshotGo(rootPrefix string) LocalLscSnapshot {
 				}
 			}
 		}
+	}
+	if len(pkgs) == 0 && absRoot == "/" {
+		addUniqPkgs(collectRpmHostFallbackGo(5000))
 	}
 	snap.PackageCount = len(pkgs)
 	snap.PackagesText = strings.Join(pkgs, "\n")

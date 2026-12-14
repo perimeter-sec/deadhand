@@ -3,6 +3,7 @@
 // Compiled with: g++ -O3 -std=c++17 -shared -fPIC spectre_accel.cpp -o libspectre_accel.so -lssl -lcrypto
 
 #include <arpa/inet.h>
+#include <array>
 #include <cerrno>
 #include <climits>
 #include <cmath>
@@ -78,14 +79,37 @@ double spectre_shannon_entropy(const uint8_t* data, size_t len) {
 
 uint64_t spectre_simhash64(const uint8_t* data, size_t len) {
     if (!data || len == 0) return 0ULL;
-    int32_t v[64] = {0};
+    uint64_t ones_cnt[64] = {0};
+    uint64_t total_tokens = 0ULL;
+    uint64_t batch[7];
+    size_t batch_n = 0;
     uint64_t rolling = 14695981039346656037ULL;
     size_t tok_len = 0;
-    auto flush_token = [&](uint64_t h) {
+
+    auto csa64 = [](uint64_t u, uint64_t v, uint64_t w, uint64_t& carry, uint64_t& sum) {
+        uint64_t t = u ^ v;
+        sum = t ^ w;
+        carry = (u & v) | (t & w);
+    };
+    auto flush_batch7 = [&]() {
+        uint64_t c1, s1, c2, s2, c3, ones, fours, twos;
+        csa64(batch[0], batch[1], batch[2], c1, s1);
+        csa64(batch[3], batch[4], batch[5], c2, s2);
+        csa64(s1, s2, batch[6], c3, ones);
+        csa64(c1, c2, c3, fours, twos);
         for (int b = 0; b < 64; ++b) {
-            v[b] += ((h >> b) & 1ULL) ? 1 : -1;
+            ones_cnt[b] += (((fours >> b) & 1ULL) << 2) + (((twos >> b) & 1ULL) << 1) + ((ones >> b) & 1ULL);
+        }
+        batch_n = 0;
+    };
+    auto push_token = [&](uint64_t h) {
+        total_tokens++;
+        batch[batch_n++] = h;
+        if (batch_n == 7) {
+            flush_batch7();
         }
     };
+
     for (size_t i = 0; i < len; ++i) {
         uint8_t c = data[i];
         bool is_alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '<' || c == '/';
@@ -94,19 +118,26 @@ uint64_t spectre_simhash64(const uint8_t* data, size_t len) {
             rolling ^= static_cast<uint64_t>(c);
             rolling *= 1099511628211ULL;
             tok_len++;
-        } else if (tok_len >= 2) {
-            flush_token(rolling);
-            rolling = 14695981039346656037ULL;
-            tok_len = 0;
         } else {
+            if (tok_len >= 2) {
+                push_token(rolling);
+            }
             rolling = 14695981039346656037ULL;
             tok_len = 0;
         }
     }
-    if (tok_len >= 2) flush_token(rolling);
+    if (tok_len >= 2) {
+        push_token(rolling);
+    }
+    for (size_t r = 0; r < batch_n; ++r) {
+        uint64_t hr = batch[r];
+        for (int b = 0; b < 64; ++b) {
+            ones_cnt[b] += (hr >> b) & 1ULL;
+        }
+    }
     uint64_t out = 0ULL;
     for (int b = 0; b < 64; ++b) {
-        if (v[b] > 0) out |= (1ULL << b);
+        if (ones_cnt[b] * 2ULL > total_tokens) out |= (1ULL << b);
     }
     return out;
 }
@@ -122,6 +153,9 @@ int spectre_jwt_verify_wordlist_bin(
     char* matched_out,
     size_t matched_cap
 ) {
+    if (matched_out && matched_cap > 0) {
+        matched_out[0] = '\0';
+    }
     if (!signing_input || signing_len == 0 || !target_sig || sig_len == 0 || !wordlist_buf || wordlist_len == 0 || !matched_out || matched_cap < 2) {
         return 0;
     }
@@ -155,6 +189,7 @@ int spectre_jwt_verify_wordlist_bin(
                 return 1;
             }
         }
+        if (end >= wordlist_len) break;
         pos = end + 1;
     }
     OPENSSL_cleanse(digest, sizeof(digest));
@@ -171,6 +206,9 @@ int spectre_jwt_verify_wordlist(
     char* matched_out,
     size_t matched_cap
 ) {
+    if (matched_out && matched_cap > 0) {
+        matched_out[0] = '\0';
+    }
     if (!signing_input || signing_len == 0 || !target_sig || sig_len == 0 || !wordlist_nl || !matched_out || matched_cap < 2) return 0;
     const EVP_MD* md = nullptr;
     if (alg_bits == 256) md = EVP_sha256();
@@ -206,6 +244,115 @@ int spectre_jwt_verify_wordlist(
     return 0;
 }
 
+static bool is_prohibited_v4_host_order(uint32_t h_ip) {
+    return ((h_ip & 0xFF000000U) == 0U) ||
+           ((h_ip & 0xFFFF0000U) == 0xA9FE0000U) ||
+           (h_ip == 0x646464C8U) ||
+           (h_ip == 0xA83F8110U) ||
+           (h_ip == 0xC00000C0U) ||
+           ((h_ip & 0xF0000000U) == 0xE0000000U) ||
+           (h_ip == 0xFFFFFFFFU);
+}
+
+static bool is_prohibited_embedded_v6(const struct in6_addr& addr6) {
+    static const uint8_t kAwsImdsPrefix[4] = {0xfd, 0x00, 0x0e, 0xc2};
+    static const uint8_t kDiscardPrefix[8] = {0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    static const uint8_t kSiitPrefix[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0x00, 0x00};
+    const uint8_t* b = addr6.s6_addr;
+    if (std::memcmp(b, kAwsImdsPrefix, 4) == 0 || std::memcmp(b, kDiscardPrefix, 8) == 0) {
+        return true;
+    }
+    auto check_be4 = [](const uint8_t* p4) -> bool {
+        uint32_t net4 = 0;
+        std::memcpy(&net4, p4, sizeof(net4));
+        return is_prohibited_v4_host_order(ntohl(net4));
+    };
+    if (IN6_IS_ADDR_V4MAPPED(&addr6) || IN6_IS_ADDR_V4COMPAT(&addr6) || std::memcmp(b, kSiitPrefix, 12) == 0) {
+        return check_be4(b + 12);
+    }
+    // RFC 6052 Well-Known NAT64 (64:ff9b::/96, /64, /56, /48, /40, /32) & RFC 8215 Local NAT64 (64:ff9b:1::/48)
+    if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b) {
+        const bool is_wk_or_l48 = (b[4] == 0x00 && (b[5] == 0x00 || b[5] == 0x01));
+        if (is_wk_or_l48 && b[6] == 0 && b[7] == 0 && b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0) {
+            return check_be4(b + 12);
+        }
+        if (is_wk_or_l48 && b[6] == 0 && b[7] == 0 && b[8] == 0 && b[13] == 0 && b[14] == 0 && b[15] == 0) {
+            const uint8_t v4_64[4] = {b[9], b[10], b[11], b[12]};
+            return check_be4(v4_64);
+        }
+        if (is_wk_or_l48 && b[6] == 0 && b[8] == 0 && b[12] == 0 && b[13] == 0 && b[14] == 0 && b[15] == 0) {
+            const uint8_t v4_56[4] = {b[7], b[9], b[10], b[11]};
+            return check_be4(v4_56);
+        }
+        if (is_wk_or_l48 && b[8] == 0 && b[11] == 0 && b[12] == 0 && b[13] == 0 && b[14] == 0 && b[15] == 0) {
+            const uint8_t v4_48[4] = {b[6], b[7], b[9], b[10]};
+            return check_be4(v4_48);
+        }
+        if (b[4] == 0x00 && b[8] == 0 && b[10] == 0 && b[11] == 0 && b[12] == 0 && b[13] == 0 && b[14] == 0 && b[15] == 0) {
+            const uint8_t v4_40[4] = {b[5], b[6], b[7], b[9]};
+            return check_be4(v4_40);
+        }
+        if (b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0 && b[12] == 0 && b[13] == 0 && b[14] == 0 && b[15] == 0) {
+            return check_be4(b + 4);
+        }
+        // Reserved or non-RFC-6052/8215 64:ff9b::/32 suffix layout (within IETF 0000::/8) fails closed.
+        return true;
+    }
+    // RFC 3056 6to4 (2002::/16) -> IPv4 in bytes 2..5
+    if (b[0] == 0x20 && b[1] == 0x02) {
+        if (check_be4(b + 2)) return true;
+    }
+    // RFC 4380 Teredo (2001:0000::/32) -> Server IPv4 in bytes 4..7, inverted Client IPv4 in bytes 12..15
+    if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) {
+        if (check_be4(b + 4)) return true;
+        uint32_t inv_net4 = 0;
+        std::memcpy(&inv_net4, b + 12, sizeof(inv_net4));
+        if (is_prohibited_v4_host_order((~ntohl(inv_net4)) & 0xFFFFFFFFU)) return true;
+    }
+    // RFC 5214 ISATAP (interface identifier ::0000:5efe:w.x.y.z or ::0200:5efe:w.x.y.z)
+    if ((b[8] & 0xFDU) == 0x00U && b[9] == 0x00U && b[10] == 0x5EU && b[11] == 0xFEU) {
+        if (check_be4(b + 12)) return true;
+    }
+    return false;
+}
+
+static bool parse_probe_ip_checked(
+    const char* raw,
+    size_t len,
+    bool& is_v6,
+    struct in_addr& addr4,
+    struct in6_addr& addr6,
+    std::string* clean_out = nullptr
+) {
+    if (!raw || len == 0 || len >= 96) return false;
+    const char* s = raw;
+    size_t n = len;
+    if (n >= 2 && s[0] == '[' && s[n - 1] == ']') {
+        s++;
+        n -= 2;
+    }
+    if (n == 0 || n >= 64) return false;
+    std::string ip_s(s, n);
+    if (inet_pton(AF_INET, ip_s.c_str(), &addr4) == 1) {
+        if (is_prohibited_v4_host_order(ntohl(addr4.s_addr))) return false;
+        is_v6 = false;
+        if (clean_out) *clean_out = ip_s;
+        return true;
+    }
+    if (inet_pton(AF_INET6, ip_s.c_str(), &addr6) == 1) {
+        if (IN6_IS_ADDR_LINKLOCAL(&addr6) || IN6_IS_ADDR_MULTICAST(&addr6) || IN6_IS_ADDR_UNSPECIFIED(&addr6)) {
+            return false;
+        }
+        if (is_prohibited_embedded_v6(addr6)) {
+            return false;
+        }
+        is_v6 = true;
+        if (clean_out) *clean_out = ip_s;
+        return true;
+    }
+    return false;
+}
+
 int spectre_epoll_tcp_probe(
     const char* ip_str,
     const int* ports,
@@ -216,15 +363,13 @@ int spectre_epoll_tcp_probe(
 ) {
     if (!ip_str || !ports || num_ports == 0 || !out_buf || out_cap < 32) return 0;
     out_buf[0] = '\0';
+    if (timeout_ms < 40) timeout_ms = 40;
+    if (timeout_ms > 15000) timeout_ms = 15000;
     struct in_addr addr4{};
     struct in6_addr addr6{};
     bool is_v6 = false;
-    if (inet_pton(AF_INET, ip_str, &addr4) != 1) {
-        if (inet_pton(AF_INET6, ip_str, &addr6) == 1) {
-            is_v6 = true;
-        } else {
-            return 0;
-        }
+    if (!parse_probe_ip_checked(ip_str, std::strlen(ip_str), is_v6, addr4, addr6)) {
+        return 0;
     }
 
     int epfd = epoll_create1(EPOLL_CLOEXEC);
@@ -267,11 +412,14 @@ int spectre_epoll_tcp_probe(
             continue;
         }
         int idx = static_cast<int>(slots.size());
-        slots.push_back({fd, ports[i], rc == 0, false, t_start, ""});
         struct epoll_event ev{};
         ev.events = EPOLLOUT | EPOLLIN | EPOLLET;
         ev.data.u32 = static_cast<uint32_t>(idx);
-        epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev);
+        if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
+            close(fd);
+            continue;
+        }
+        slots.push_back({fd, ports[i], rc == 0, false, t_start, ""});
     }
 
     std::vector<struct epoll_event> events(64);
@@ -281,20 +429,27 @@ int spectre_epoll_tcp_probe(
     while (remaining > 0) {
         auto now_tp = SteadyClock::now();
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now_tp - t_start).count();
+        if (elapsed >= static_cast<int64_t>(timeout_ms)) break;
         int left_ms = timeout_ms - static_cast<int>(elapsed);
-        if (left_ms <= 0) break;
         int wait_slice = left_ms > 35 ? 35 : left_ms;
         int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), wait_slice);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
         auto post_tp = SteadyClock::now();
         for (int i = 0; i < n; ++i) {
             size_t ui = static_cast<size_t>(i);
+            if (events[ui].data.u32 >= slots.size()) continue;
             Slot& s = slots[events[ui].data.u32];
             if (s.done) continue;
             uint32_t ev = events[ui].events;
             if (ev & (EPOLLERR | EPOLLHUP)) {
                 int err = 0; socklen_t elen = sizeof(err);
                 getsockopt(s.fd, SOL_SOCKET, SO_ERROR, &err, &elen);
-                if (err != 0) { s.done = true; remaining--; continue; }
+                if (err != 0 || (!s.connected && !(ev & EPOLLOUT))) {
+                    s.done = true; remaining--; continue;
+                }
             }
             if (!s.connected && (ev & EPOLLOUT)) {
                 int err = 0; socklen_t elen = sizeof(err);
@@ -319,6 +474,8 @@ int spectre_epoll_tcp_probe(
                         s.done = true;
                         remaining--;
                         break;
+                    } else if (errno == EINTR) {
+                        continue;
                     } else {
                         break;
                     }
@@ -357,7 +514,10 @@ int spectre_epoll_tcp_probe(
         close(s.fd);
         if (s.connected) {
             open_cnt++;
-            res += std::to_string(s.port) + ":" + s.hex_banner + "\n";
+            std::string line = std::to_string(s.port) + ":" + s.hex_banner + "\n";
+            if (res.size() + line.size() < out_cap) {
+                res += line;
+            }
         }
     }
     close(epfd);
@@ -404,15 +564,12 @@ int spectre_epoll_multi_host_probe(
     while (*p && hosts.size() < 1024) {
         const char* nl = std::strchr(p, '\n');
         size_t len = nl ? static_cast<size_t>(nl - p) : std::strlen(p);
-        while (len > 0 && (p[len - 1] == '\r' || p[len - 1] == ' ' || p[len - 1] == '\t')) len--;
-        if (len > 0 && len < 64) {
+        const char* s = p;
+        while (len > 0 && (*s == ' ' || *s == '\t')) { s++; len--; }
+        while (len > 0 && (s[len - 1] == '\r' || s[len - 1] == ' ' || s[len - 1] == '\t')) len--;
+        if (len > 0 && len < 96) {
             MultiHostSpec hs{};
-            hs.ip_str.assign(p, len);
-            if (inet_pton(AF_INET, hs.ip_str.c_str(), &hs.addr4) == 1) {
-                hs.is_v6 = false;
-                hosts.push_back(hs);
-            } else if (inet_pton(AF_INET6, hs.ip_str.c_str(), &hs.addr6) == 1) {
-                hs.is_v6 = true;
+            if (parse_probe_ip_checked(s, len, hs.is_v6, hs.addr4, hs.addr6, &hs.ip_str)) {
                 hosts.push_back(hs);
             }
         }
@@ -497,6 +654,13 @@ int spectre_epoll_multi_host_probe(
                 close(fd);
                 continue;
             }
+            struct epoll_event ev{};
+            ev.events = EPOLLOUT | EPOLLIN | EPOLLET;
+            ev.data.u32 = static_cast<uint32_t>(s_idx);
+            if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
+                close(fd);
+                continue;
+            }
             ActiveSlot& sl = slots[s_idx];
             sl.fd = fd;
             sl.host_idx = tk.host_idx;
@@ -507,10 +671,6 @@ int spectre_epoll_multi_host_probe(
             sl.start_tp = now_tp;
             sl.conn_tp = now_tp;
             sl.hex_banner.clear();
-            struct epoll_event ev{};
-            ev.events = EPOLLOUT | EPOLLIN | EPOLLET;
-            ev.data.u32 = static_cast<uint32_t>(s_idx);
-            epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev);
             active_cnt++;
             return true;
         }
@@ -556,6 +716,10 @@ int spectre_epoll_multi_host_probe(
     std::vector<struct epoll_event> events(128);
     while (active_cnt > 0) {
         int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), 25);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
         auto post_tp = SteadyClock::now();
         for (int i = 0; i < n; ++i) {
             size_t ui = static_cast<size_t>(i);
@@ -568,7 +732,7 @@ int spectre_epoll_multi_host_probe(
                 int err = 0;
                 socklen_t elen = sizeof(err);
                 getsockopt(sl.fd, SOL_SOCKET, SO_ERROR, &err, &elen);
-                if (err != 0) {
+                if (err != 0 || (!sl.connected && !(ev & EPOLLOUT))) {
                     finish_slot(s_idx);
                     launch_into_slot(s_idx, post_tp);
                     continue;
@@ -589,6 +753,7 @@ int spectre_epoll_multi_host_probe(
             if (sl.connected && (ev & (EPOLLIN | EPOLLHUP))) {
                 uint8_t buf[256];
                 static const char* hx = "0123456789abcdef";
+                bool got_eof = false;
                 while (sl.hex_banner.size() < 256) {
                     ssize_t r = recv(sl.fd, buf, sizeof(buf), MSG_DONTWAIT);
                     if (r > 0) {
@@ -596,11 +761,16 @@ int spectre_epoll_multi_host_probe(
                             sl.hex_banner.push_back(hx[(buf[k] >> 4) & 0xF]);
                             sl.hex_banner.push_back(hx[buf[k] & 0xF]);
                         }
+                    } else if (r == 0) {
+                        got_eof = true;
+                        break;
+                    } else if (errno == EINTR) {
+                        continue;
                     } else {
                         break;
                     }
                 }
-                if (!sl.hex_banner.empty()) {
+                if (got_eof || !sl.hex_banner.empty()) {
                     finish_slot(s_idx);
                     launch_into_slot(s_idx, post_tp);
                 }
@@ -622,6 +792,11 @@ int spectre_epoll_multi_host_probe(
                     launch_into_slot(s_idx, post_tp);
                 }
             }
+        }
+    }
+    for (size_t s_idx = 0; s_idx < slots.size(); ++s_idx) {
+        if (slots[s_idx].active) {
+            finish_slot(s_idx);
         }
     }
     close(epfd);
@@ -734,12 +909,8 @@ int spectre_udp_service_probe(
     struct in_addr addr4{};
     struct in6_addr addr6{};
     bool is_v6 = false;
-    if (inet_pton(AF_INET, ip_str, &addr4) != 1) {
-        if (inet_pton(AF_INET6, ip_str, &addr6) == 1) {
-            is_v6 = true;
-        } else {
-            return 0;
-        }
+    if (!parse_probe_ip_checked(ip_str, std::strlen(ip_str), is_v6, addr4, addr6)) {
+        return 0;
     }
 
     int epfd = epoll_create1(EPOLL_CLOEXEC);
@@ -786,11 +957,14 @@ int spectre_udp_service_probe(
             continue;
         }
         uint32_t idx = static_cast<uint32_t>(slots.size());
-        slots.push_back({fd, pt, false, ""});
         struct epoll_event ev{};
         ev.events = EPOLLIN | EPOLLERR | EPOLLET;
         ev.data.u32 = idx;
-        epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev);
+        if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
+            close(fd);
+            continue;
+        }
+        slots.push_back({fd, pt, false, ""});
     }
 
     using SteadyClock = std::chrono::steady_clock;
@@ -800,10 +974,14 @@ int spectre_udp_service_probe(
 
     while (remaining > 0) {
         auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now() - t_start).count();
+        if (elapsed >= static_cast<int64_t>(timeout_ms)) break;
         int left_ms = timeout_ms - static_cast<int>(elapsed);
-        if (left_ms <= 0) break;
         int wait_slice = left_ms > 30 ? 30 : left_ms;
         int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), wait_slice);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
         for (int i = 0; i < n; ++i) {
             size_t ui = static_cast<size_t>(i);
             size_t idx = static_cast<size_t>(events[ui].data.u32);
@@ -817,7 +995,10 @@ int spectre_udp_service_probe(
             }
             if (events[ui].events & EPOLLIN) {
                 uint8_t buf[256];
-                ssize_t r = recv(s.fd, buf, sizeof(buf), MSG_DONTWAIT);
+                ssize_t r = -1;
+                do {
+                    r = recv(s.fd, buf, sizeof(buf), MSG_DONTWAIT);
+                } while (r < 0 && errno == EINTR);
                 if (r > 0) {
                     static const char* hx = "0123456789abcdef";
                     for (ssize_t k = 0; k < r && s.hex_resp.size() < 256; ++k) {
@@ -837,7 +1018,10 @@ int spectre_udp_service_probe(
         close(s.fd);
         if (!s.hex_resp.empty()) {
             open_cnt++;
-            res += std::to_string(s.port) + ":" + s.hex_resp + "\n";
+            std::string line = std::to_string(s.port) + ":" + s.hex_resp + "\n";
+            if (res.size() + line.size() < out_cap) {
+                res += line;
+            }
         }
     }
     close(epfd);
@@ -847,12 +1031,17 @@ int spectre_udp_service_probe(
     return open_cnt;
 }
 
+static inline uint8_t ascii_lower_u8(uint8_t c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<uint8_t>(c + 32) : c;
+}
+
 static inline bool match_ci(const uint8_t* p, size_t rem, const char* lit, size_t n) {
     if (rem < n) return false;
-    for (size_t k = 0; k < n; ++k) {
-        uint8_t c = p[k];
-        if (c >= 'A' && c <= 'Z') c += 32;
-        if (c != static_cast<uint8_t>(lit[k])) return false;
+    if (n >= 2 && ascii_lower_u8(p[1]) != static_cast<uint8_t>(lit[1])) return false;
+    if (n >= 3 && ascii_lower_u8(p[n - 1]) != static_cast<uint8_t>(lit[n - 1])) return false;
+    if (ascii_lower_u8(p[0]) != static_cast<uint8_t>(lit[0])) return false;
+    for (size_t k = 2; k + 1 < n; ++k) {
+        if (ascii_lower_u8(p[k]) != static_cast<uint8_t>(lit[k])) return false;
     }
     return true;
 }
@@ -1016,8 +1205,23 @@ uint64_t spectre_structural_hash(const uint8_t* data, size_t len) {
         if (data[i] == '<') { has_lt = true; break; }
     }
     if (has_lt) {
+        size_t mixed_count = 0;
         for (size_t i = pos; i < len; ++i) {
             if (data[i] == '<' && i + 1 < len) {
+                if (i + 3 < len && data[i + 1] == '!' && data[i + 2] == '-' && data[i + 3] == '-') {
+                    size_t c_end = i + 4;
+                    bool closed = false;
+                    while (c_end + 2 < len) {
+                        if (data[c_end] == '-' && data[c_end + 1] == '-' && data[c_end + 2] == '>') {
+                            i = c_end + 2;
+                            closed = true;
+                            break;
+                        }
+                        c_end++;
+                    }
+                    if (!closed) break;
+                    continue;
+                }
                 size_t k = i + 1;
                 bool closing = false;
                 if (data[k] == '/') { closing = true; k++; }
@@ -1034,12 +1238,27 @@ uint64_t spectre_structural_hash(const uint8_t* data, size_t len) {
                         k++;
                         tlen++;
                     }
-                    while (k < len && data[k] != '>') k++;
-                    i = k;
+                    mixed_count++;
+                    bool in_sq = false;
+                    bool in_dq = false;
+                    while (k < len) {
+                        uint8_t ch = data[k];
+                        if (!in_dq && ch == '\'') {
+                            in_sq = !in_sq;
+                        } else if (!in_sq && ch == '"') {
+                            in_dq = !in_dq;
+                        } else if (!in_sq && !in_dq && ch == '>') {
+                            break;
+                        }
+                        k++;
+                    }
+                    i = (k < len) ? k : (len - 1);
                 }
             }
         }
-        return h;
+        if (mixed_count > 0) {
+            return h;
+        }
     }
 
     bool line_start = true;
@@ -1160,12 +1379,96 @@ int spectre_dual_baseline_threshold(int base_len, int base_jitter) {
 
 uint32_t spectre_nvt_body_sig_mask(const uint8_t* data, size_t len) {
     if (!data || len < 4) return 0U;
+    static const auto kNvtPair = []() {
+        std::array<uint8_t, 65536> t{};
+        auto add_pair = [&](char c0, char c1, uint8_t bits) {
+            uint8_t l0 = static_cast<uint8_t>(c0), l1 = static_cast<uint8_t>(c1);
+            uint8_t u0 = (l0 >= 'a' && l0 <= 'z') ? static_cast<uint8_t>(l0 - 32) : l0;
+            uint8_t u1 = (l1 >= 'a' && l1 <= 'z') ? static_cast<uint8_t>(l1 - 32) : l1;
+            t[static_cast<uint16_t>(l0) | (static_cast<uint16_t>(l1) << 8)] |= bits;
+            t[static_cast<uint16_t>(u0) | (static_cast<uint16_t>(l1) << 8)] |= bits;
+            t[static_cast<uint16_t>(l0) | (static_cast<uint16_t>(u1) << 8)] |= bits;
+            t[static_cast<uint16_t>(u0) | (static_cast<uint16_t>(u1) << 8)] |= bits;
+        };
+        add_pair('"', 'b', 1U); add_pair('"', 'p', 1U);
+        add_pair('p', 'r', 1U); add_pair('#', ' ', 1U);
+        add_pair('r', 'e', 2U); add_pair('[', 'c', 2U);
+        add_pair('d', 'b', 2U); add_pair('a', 'p', 2U); add_pair('a', 'w', 2U);
+        add_pair('"', '_', 4U); add_pair('"', 'o', 4U); add_pair('"', 's', 4U);
+        add_pair('"', 'm', 8U); add_pair('"', 'j', 8U); add_pair('"', 'c', 8U);
+        add_pair('o', 'l', 8U);
+        add_pair('a', 'c', 16U); add_pair('p', 'h', 16U);
+        add_pair('w', 'e', 16U); add_pair('t', 'r', 16U); add_pair('s', 'e', 16U);
+        return t;
+    }();
     uint32_t mask = 0U;
-    for (size_t i = 0; i + 3 < len; ++i) {
+    const size_t lim = len - 3;
+    size_t i = 0;
+    while (i + 4 <= lim) {
+        uint32_t inv = ~mask;
+        uint16_t w0 = static_cast<uint16_t>(data[i]) | (static_cast<uint16_t>(data[i + 1]) << 8);
+        uint16_t w1 = static_cast<uint16_t>(data[i + 1]) | (static_cast<uint16_t>(data[i + 2]) << 8);
+        uint16_t w2 = static_cast<uint16_t>(data[i + 2]) | (static_cast<uint16_t>(data[i + 3]) << 8);
+        uint16_t w3 = static_cast<uint16_t>(data[i + 3]) | (static_cast<uint16_t>(data[i + 4]) << 8);
+        if (((kNvtPair[w0] | kNvtPair[w1] | kNvtPair[w2] | kNvtPair[w3]) & inv) == 0U) {
+            i += 4;
+            continue;
+        }
+        for (size_t s = 0; s < 4; ++s, ++i) {
+            uint16_t ws = static_cast<uint16_t>(data[i]) | (static_cast<uint16_t>(data[i + 1]) << 8);
+            if ((static_cast<uint32_t>(kNvtPair[ws]) & ~mask) == 0U) continue;
+            const uint8_t* p = data + i;
+            const size_t rem = len - i;
+            switch (ascii_lower_u8(p[0])) {
+                case '"':
+                    if (!(mask & 1U) && (match_ci(p, rem, "\"beans\"", 7) || match_ci(p, rem, "\"propertysources\"", 17))) mask |= 1U;
+                    if (!(mask & 4U) && (match_ci(p, rem, "\"__schema\"", 10) || match_ci(p, rem, "\"openapi\"", 9) || match_ci(p, rem, "\"swagger\"", 9))) mask |= 4U;
+                    if (!(mask & 8U) && (match_ci(p, rem, "\"models\"", 8) || match_ci(p, rem, "\"jsonrpc\"", 9) || match_ci(p, rem, "\"collections\"", 13))) mask |= 8U;
+                    break;
+                case 'r':
+                    if (!(mask & 2U) && match_ci(p, rem, "ref: refs/heads/", 16)) mask |= 2U;
+                    break;
+                case '[':
+                    if (!(mask & 2U) && match_ci(p, rem, "[core]", 6)) mask |= 2U;
+                    break;
+                case 'd':
+                    if (!(mask & 2U) && match_ci(p, rem, "db_password", 11)) mask |= 2U;
+                    break;
+                case 'a':
+                    if (!(mask & 2U) && (match_ci(p, rem, "app_key=", 8) || match_ci(p, rem, "aws_secret", 10))) mask |= 2U;
+                    if (!(mask & 16U) && match_ci(p, rem, "active connections:", 19)) mask |= 16U;
+                    break;
+                case 'p':
+                    if (!(mask & 1U) && match_ci(p, rem, "process_cpu_seconds_total", 25)) mask |= 1U;
+                    if (!(mask & 16U) && match_ci(p, rem, "phpinfo()", 9)) mask |= 16U;
+                    break;
+                case '#':
+                    if (!(mask & 1U) && match_ci(p, rem, "# help ", 7)) mask |= 1U;
+                    break;
+                case 'o':
+                    if (!(mask & 8U) && match_ci(p, rem, "ollama", 6)) mask |= 8U;
+                    break;
+                case 'w':
+                    if (!(mask & 16U) && match_ci(p, rem, "werkzeug", 8)) mask |= 16U;
+                    break;
+                case 't':
+                    if (!(mask & 16U) && match_ci(p, rem, "traceback", 9)) mask |= 16U;
+                    break;
+                case 's':
+                    if (!(mask & 16U) && match_ci(p, rem, "server-status", 13)) mask |= 16U;
+                    break;
+                default:
+                    break;
+            }
+        }
+        if (mask == 0x1FU) return mask;
+    }
+    for (; i < lim; ++i) {
+        uint16_t ws = static_cast<uint16_t>(data[i]) | (static_cast<uint16_t>(data[i + 1]) << 8);
+        if ((static_cast<uint32_t>(kNvtPair[ws]) & ~mask) == 0U) continue;
         const uint8_t* p = data + i;
         const size_t rem = len - i;
-        uint8_t c = p[0];
-        if (c >= 'A' && c <= 'Z') c += 32;
+        uint8_t c = ascii_lower_u8(p[0]);
         switch (c) {
             case '"':
                 if (!(mask & 1U) && (match_ci(p, rem, "\"beans\"", 7) || match_ci(p, rem, "\"propertysources\"", 17))) mask |= 1U;

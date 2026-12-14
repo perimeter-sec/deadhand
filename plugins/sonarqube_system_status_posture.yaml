@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 id: YAML-NVT-020
-title: Outdated SonarQube Code Quality Server Verified via Stateful System Status
-  SemVer Probe
+title: "Outdated SonarQube Code Quality Server Verified via Stateful System Status SemVer Probe"
 category: Enterprise DevSecOps Posture
 severity: High
 cvss: 7.8
@@ -51,4 +50,4 @@ steps:
   - variable: app_version
     min_inc: 7.0.0
     max_excl: 9.9.5
-remediation: Upgrade SonarQube to >= 9.9.5 LTS (or >= 10.6) and enable sonar.forceAuthentication=true.
+remediation: "Upgrade SonarQube to >= 9.9.5 LTS (or >= 10.6) and enable sonar.forceAuthentication=true."

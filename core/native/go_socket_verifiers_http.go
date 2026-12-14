@@ -25,8 +25,8 @@ func verifyElasticsearchSocketGo(host string, disp string, port int, cp int, tms
 		schemes = []string{httpSchemeGo(useTLS)}
 	}
 	for _, sch := range schemes {
-		code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/", tms)
-		if err == nil && code == 200 && strings.Contains(body, `"cluster_name"`) && strings.Contains(body, `"version"`) {
+		code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/", tms)
+		if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) && strings.Contains(body, `"cluster_name"`) && strings.Contains(body, `"version"`) {
 			var obj map[string]any
 			_ = json.Unmarshal([]byte(body), &obj)
 			ver := "Elasticsearch"
@@ -69,8 +69,8 @@ func verifyPrometheusSocketGo(host string, disp string, port int, cp int, tms in
 func verifyDockerSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
-	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/version", tms)
-	if err == nil && code == 200 && strings.Contains(body, `"ApiVersion"`) && strings.Contains(body, `"Version"`) {
+	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/version", tms)
+	if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) && strings.Contains(body, `"ApiVersion"`) && strings.Contains(body, `"Version"`) {
 		res := makeFindingGo(disp, port, "docker", "Docker Engine", truncStrGo(body, 160),
 			fmt.Sprintf("[CONFIRMED] Unauthenticated Docker Daemon API Exposure (%s)", ap),
 			"Container / Infrastructure Exposure", "Critical", 9.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H",
@@ -87,8 +87,10 @@ func verifyDockerSocketGo(host string, disp string, port int, cp int, tms int, u
 func verifyKubeletSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
-	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/pods", tms)
-	if err == nil && code == 200 && strings.Contains(body, `"items"`) && strings.Contains(body, `"metadata"`) {
+	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/pods", tms)
+	if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) &&
+		(strings.Contains(body, `"PodList"`) || strings.Contains(body, `"apiVersion"`)) &&
+		strings.Contains(body, `"items"`) && strings.Contains(body, `"metadata"`) {
 		res := makeFindingGo(disp, port, "kubelet", "Kubernetes Kubelet", "Kubelet /pods 200",
 			fmt.Sprintf("[CONFIRMED] Unauthenticated Kubernetes Kubelet API (%s)", ap),
 			"Container / Cluster Exposure", "Critical", 9.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N",
@@ -104,8 +106,8 @@ func verifyKubeletSocketGo(host string, disp string, port int, cp int, tms int, 
 func verifyK8sApiSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
-	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/version", tms)
-	if err == nil && code == 200 && strings.Contains(body, `"gitVersion"`) {
+	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/version", tms)
+	if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) && strings.Contains(body, `"gitVersion"`) {
 		nCode, nHdr, nBody, nErr := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/api/v1/namespaces", minIntGo(tms, 1200))
 		if nErr == nil && nCode == 200 && isJsonContentTypeGo(nHdr, nBody) && strings.Contains(nBody, `"NamespaceList"`) && strings.Contains(nBody, `"apiVersion"`) {
 			res := makeFindingGo(disp, port, "kubernetes-api", "Kubernetes API", truncStrGo(nBody, 140),
@@ -126,8 +128,8 @@ func verifyK8sApiSocketGo(host string, disp string, port int, cp int, tms int, u
 func verifyEtcdSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
-	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/version", tms)
-	if err == nil && code == 200 && strings.Contains(body, `"etcdserver"`) {
+	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/version", tms)
+	if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) && strings.Contains(body, `"etcdserver"`) {
 		res := makeFindingGo(disp, port, "etcd", "etcd", truncStrGo(body, 140),
 			fmt.Sprintf("[CONFIRMED] Unauthenticated etcd Cluster Endpoint (%s)", ap),
 			"Container / Cluster Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
@@ -143,8 +145,8 @@ func verifyEtcdSocketGo(host string, disp string, port int, cp int, tms int, use
 func verifyConsulSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
-	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/v1/agent/self", tms)
-	if err == nil && code == 200 && strings.Contains(body, `"Config"`) && strings.Contains(body, `"Datacenter"`) {
+	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/v1/agent/self", tms)
+	if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) && strings.Contains(body, `"Config"`) && strings.Contains(body, `"Datacenter"`) {
 		res := makeFindingGo(disp, port, "consul", "HashiCorp Consul", "Consul /v1/agent/self 200",
 			fmt.Sprintf("[CONFIRMED] Unauthenticated HashiCorp Consul Agent API (%s)", ap),
 			"Infrastructure / Service Mesh Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
@@ -183,8 +185,8 @@ func probeHttpClusterEndpointsGo(host string, disp string, port int, cp int, tms
 func verifyRabbitmqMgmtSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
 	sch := httpSchemeGo(useTLS)
-	code, _, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/api/overview", tms)
-	if err == nil && code == 200 && strings.Contains(body, `"rabbitmq_version"`) {
+	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/api/overview", tms)
+	if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) && strings.Contains(body, `"rabbitmq_version"`) {
 		res := makeFindingGo(disp, port, "rabbitmq-mgmt", "RabbitMQ", truncStrGo(body, 140),
 			fmt.Sprintf("[CONFIRMED] Unauthenticated RabbitMQ Management API (%s)", ap),
 			"Message Broker Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
@@ -203,7 +205,7 @@ func verifyInfluxdbSocketGo(host string, disp string, port int, cp int, tms int,
 	code, hdr, body, err := httpSocketProbeSniGo(sch, host, disp, cp, "GET", "/query?q=SHOW+DATABASES", tms)
 	if err == nil {
 		iv := hdr.Get("X-Influxdb-Version")
-		if code == 200 && strings.Contains(body, `"results"`) && strings.Contains(body, `"databases"`) {
+		if code == 200 && isJsonContentTypeGo(hdr, body) && strings.Contains(body, `"results"`) && strings.Contains(body, `"databases"`) {
 			res := makeFindingGo(disp, port, "influxdb", "InfluxDB "+iv, "InfluxDB "+iv,
 				fmt.Sprintf("[CONFIRMED] Unauthenticated InfluxDB Database Access (%s)", ap),
 				"Database / Cache Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
@@ -248,8 +250,8 @@ func probeHttpTsdbAndMgmtGo(host string, disp string, port int, cp int, tms int)
 	case 8123:
 		return verifyClickhouseSocketGo(host, disp, port, cp, tms, false)
 	case 5000:
-		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/v2/_catalog", tms)
-		if err == nil && code == 200 && strings.Contains(body, `"repositories"`) {
+		code, hdr, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/v2/_catalog", tms)
+		if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) && strings.Contains(body, `"repositories"`) {
 			return makeFindingGo(disp, port, "docker-registry", "Docker Distribution v2", "Registry /v2/_catalog 200",
 				fmt.Sprintf("[CONFIRMED] Unauthenticated Private Docker Registry v2 Catalog (%s)", ap),
 				"Container Infrastructure Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
@@ -316,8 +318,8 @@ func probeHttpTsdbAndMgmtGo(host string, disp string, port int, cp int, tms int)
 			}
 		}
 	case 50070:
-		code, _, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/jmx?qry=Hadoop:service=NameNode,name=NameNodeInfo", tms)
-		if err == nil && code == 200 && (strings.Contains(body, "NameNodeInfo") || strings.Contains(body, "ClusterId")) {
+		code, hdr, body, err := httpSocketProbeSniGo("http", host, disp, cp, "GET", "/jmx?qry=Hadoop:service=NameNode,name=NameNodeInfo", tms)
+		if err == nil && code == 200 && isJsonContentTypeGo(hdr, body) && (strings.Contains(body, "NameNodeInfo") || strings.Contains(body, "ClusterId")) {
 			return makeFindingGo(disp, 50070, "hadoop-namenode", "Apache Hadoop NameNode", "NameNode /jmx 200",
 				fmt.Sprintf("[CONFIRMED] Unauthenticated Apache Hadoop NameNode JMX Console (%s)", ap),
 				"Big Data Cluster Exposure", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",

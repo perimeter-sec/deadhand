@@ -258,17 +258,17 @@ func (e *webPostureBatchEngine) runWellKnownBatchGo(workers int) {
 				if strings.Contains(strings.ToLower(secStr), "contact:") && !strings.Contains(strings.ToLower(head512), "<html") {
 					top1k := secStr
 					if len(top1k) > 1024 {
-						top1k = top1k[:1024]
+						top1k = truncateValidUTF8Go(top1k, 1024)
 					}
 					var secParts []string
 					for _, ln := range strings.Split(top1k, "\n") {
-						tl := strings.TrimSpace(ln)
+						tl := strings.TrimSpace(strings.ToValidUTF8(ln, ""))
 						tlLow := strings.ToLower(tl)
 						if strings.HasPrefix(tlLow, "contact:") || strings.HasPrefix(tlLow, "expires:") || strings.HasPrefix(tlLow, "policy:") {
 							secParts = append(secParts, tl)
 						}
 					}
-					secJoined := truncateValidUTF8Go(strings.Join(secParts, " | "), 180)
+					secJoined := truncateValidUTF8Go(strings.ToValidUTF8(strings.Join(secParts, " | "), ""), 180)
 					if secJoined != "" {
 						wkMu.Lock()
 						dup := seenWk["security.txt|"+secJoined]
@@ -700,26 +700,9 @@ func (e *webPostureBatchEngine) runCloudBucketsBatchGo(workers int) {
 					Content: chunk,
 				})
 				xmlMu.Unlock()
-				if !item.isExternal && (strings.Contains(chunk, "<Contents>") || strings.Contains(chunk, "<Blob>")) {
-					e.addFindingGo(WebPostureFindingGo{
-						Agent:       "SPECTRE-Recon",
-						Title:       fmt.Sprintf("[CONFIRMED] Open Cloud Bucket Object Listing (%s)", item.url),
-						Category:    "Storage / Bucket Exposure",
-						Severity:    "High",
-						CVSS:        7.5,
-						Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-						CWE:         "CWE-284",
-						OWASP:       "A05:2021 - Security Misconfiguration",
-						Asset:       item.url,
-						Evidence:    "Response contains verified S3/MinIO/Azure XML object listing (<Contents>/<Blob>).",
-						Description: "Bulutli fayl omborida (S3/MinIO/Azure Blob) obyektlar ro'yxati anonim o'qish uchun ochiq qolgan.",
-						Remediation: "S3 Block Public Access yoqing yoki bucket/container Public List ruxsatini o'chiring.",
-						QoD:         95,
-					})
-				}
 				return
 			}
-			if !item.isExternal && (strings.Contains(chunk, "Index of /") || strings.Contains(chunk, "Directory listing for")) {
+			if !item.isExternal && (strings.Contains(chunk, "<title>Index of /") || strings.Contains(chunk, "<h1>Index of /") || strings.Contains(chunk, "<title>Directory listing for")) {
 				e.addFindingGo(WebPostureFindingGo{
 					Agent:       "SPECTRE-Recon",
 					Title:       fmt.Sprintf("Open Directory / Bucket Listing (%s)", item.url),
@@ -821,39 +804,56 @@ func shingleSimilarityRatioGo(a, b string) float64 {
 	return float64(2*inter) / float64(na+nb)
 }
 
-func rawTlsSniGetOriginGo(ipAddr, sniHost string, timeout time.Duration) (int, []byte) {
+func isCdnEdgeResponseHeadersGo(rawHdr string) bool {
+	low := strings.ToLower(rawHdr)
+	for _, m := range []string{
+		"\ncf-ray:", "server: cloudflare", "\nx-amz-cf-id:", "server: amazons3",
+		"server: akamaighost", "\nx-akamai-", "\nx-fastly-request-id:",
+		"\nx-iinfo:", "server: ddos-guard", "server: qrator", "server: sucuri",
+	} {
+		if strings.Contains(low, m) {
+			return true
+		}
+	}
+	return false
+}
+
+func rawTlsSniGetOriginGo(ipAddr, sniHost string, timeout time.Duration) (int, string, []byte) {
+	if strings.ContainsAny(sniHost, "\r\n") {
+		return 0, "", nil
+	}
 	d := &net.Dialer{Timeout: timeout}
 	conn, err := tls.DialWithDialer(d, "tcp", net.JoinHostPort(ipAddr, "443"), &tls.Config{
 		InsecureSkipVerify: true,
-		ServerName:         sniHost,
+		ServerName:         tlsSniServerNameGo(sniHost),
 	})
 	if err != nil {
-		return 0, nil
+		return 0, "", nil
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 	reqRaw := "GET / HTTP/1.1\r\nHost: " + sniHost +
 		"\r\nUser-Agent: Mozilla/5.0 (X11; Linux x86_64)\r\nAccept: */*\r\nConnection: close\r\n\r\n"
 	if _, wErr := conn.Write([]byte(reqRaw)); wErr != nil {
-		return 0, nil
+		return 0, "", nil
 	}
 	rawResp, _ := io.ReadAll(io.LimitReader(conn, 65536))
 	sepIdx := bytes.Index(rawResp, []byte("\r\n\r\n"))
 	if sepIdx < 0 {
-		return 0, nil
+		return 0, "", nil
 	}
 	hdrB := rawResp[:sepIdx]
 	bodyB := rawResp[sepIdx+4:]
 	firstLn := string(bytes.SplitN(hdrB, []byte("\r\n"), 2)[0])
 	parts := strings.Fields(firstLn)
 	if len(parts) < 2 {
-		return 0, nil
+		return 0, "", nil
 	}
 	code, cErr := strconv.Atoi(parts[1])
 	if cErr != nil {
-		return 0, nil
+		return 0, "", nil
 	}
-	return code, bodyB
+	return code, "\n" + strings.ReplaceAll(string(hdrB), "\r\n", "\n"), bodyB
 }
 
 func (e *webPostureBatchEngine) runOriginUnmaskBatchGo(workers int) {
@@ -870,8 +870,12 @@ func (e *webPostureBatchEngine) runOriginUnmaskBatchGo(workers int) {
 	baseLen := e.req.BaselineLen
 
 	if baseBody == "" {
+		phURL := primaryHost
+		if strings.Contains(phURL, ":") && !strings.HasPrefix(phURL, "[") {
+			phURL = "[" + phURL + "]"
+		}
 		for _, sch := range []string{"https", "http"} {
-			curU := sch + "://" + primaryHost
+			curU := sch + "://" + phURL
 			for hop := 0; hop < 3; hop++ {
 				st, hdr, b := e.fetchGo(true, "GET", curU, nil, nil, 65536)
 				if (st == 301 || st == 302 || st == 303 || st == 307 || st == 308) && hdr != nil {
@@ -907,11 +911,12 @@ func (e *webPostureBatchEngine) runOriginUnmaskBatchGo(workers int) {
 			return http.ErrUseLastResponse
 		},
 	}
+	sniCanon := tlsSniServerNameGo(canonHost)
 	if e.hasProxy || e.proxyURL != "" {
 		proxyHostPort := resolveProxyHostPortGo(e.proxyURL)
 		dialer := &net.Dialer{Timeout: e.timeout, KeepAlive: 4 * time.Second}
 		trPx := &http.Transport{
-			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, ServerName: canonHost},
+			TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, ServerName: sniCanon},
 			ForceAttemptHTTP2: false,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 				if proxyHostPort == "" || !sameCanonicalHostPortGo(addr, proxyHostPort) {
@@ -924,10 +929,11 @@ func (e *webPostureBatchEngine) runOriginUnmaskBatchGo(workers int) {
 		directHttpCli.Transport = trPx
 	} else {
 		directHttpCli.Transport = &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: canonHost},
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true, ServerName: sniCanon},
 			DialContext:     (&net.Dialer{Timeout: e.timeout}).DialContext,
 		}
 	}
+	defer directHttpCli.CloseIdleConnections()
 
 	type originHitGo struct {
 		ip      string
@@ -963,8 +969,7 @@ func (e *webPostureBatchEngine) runOriginUnmaskBatchGo(workers int) {
 			defer func() { <-sem }()
 
 			parsedIP := parseNormalizedIPGo(ipAddr)
-			if parsedIP == nil || isCloudMetadataAddrGo(ipAddr) ||
-				parsedIP.IsLinkLocalUnicast() || parsedIP.IsMulticast() || parsedIP.IsUnspecified() {
+			if parsedIP == nil || isSpecialNonRoutableIPGo(parsedIP) || isCloudMetadataAddrGo(ipAddr) {
 				return
 			}
 			for _, oos := range e.req.OutOfScope {
@@ -975,20 +980,18 @@ func (e *webPostureBatchEngine) runOriginUnmaskBatchGo(workers int) {
 			if isLoopbackHostOrIPGo(ipAddr) && (!e.allowLoopback || !isIPExplicitlyInScopeGo(ipAddr, e.req.InScopeHosts, e.req.OutOfScope)) {
 				return
 			}
-			if parsedIP.IsPrivate() &&
+			if isPrivateRFC1918OrULAGo(ipAddr) &&
 				!isPrivateAllowedForDialHostGo(primaryHost, ipAddr, e.req.InScopeHosts, e.req.OutOfScope, e.explicitHosts) {
-				return
-			}
-			if v4 := parsedIP.To4(); v4 != nil && v4[0] == 100 && (v4[1]&0xC0) == 64 {
 				return
 			}
 
 			var code int
+			var hdrFlat string
 			var bodyB []byte
 			schemeUsed := "https"
 			if !e.hasProxy && e.proxyURL == "" {
 				e.requestsSent.Add(1)
-				code, bodyB = rawTlsSniGetOriginGo(ipAddr, canonHost, e.timeout)
+				code, hdrFlat, bodyB = rawTlsSniGetOriginGo(ipAddr, canonHost, e.timeout)
 			} else {
 				reqHttps, err := http.NewRequest("GET", "https://"+net.JoinHostPort(ipAddr, "443")+"/", nil)
 				if err == nil {
@@ -997,6 +1000,7 @@ func (e *webPostureBatchEngine) runOriginUnmaskBatchGo(workers int) {
 					e.requestsSent.Add(1)
 					if resp, dErr := directHttpCli.Do(reqHttps); dErr == nil {
 						code = resp.StatusCode
+						hdrFlat = "\n" + flattenHeadersLowGo(resp.Header)
 						bodyB, _ = io.ReadAll(io.LimitReader(resp.Body, 65536))
 						resp.Body.Close()
 					}
@@ -1016,11 +1020,12 @@ func (e *webPostureBatchEngine) runOriginUnmaskBatchGo(workers int) {
 					return
 				}
 				code = resp.StatusCode
+				hdrFlat = "\n" + flattenHeadersLowGo(resp.Header)
 				bodyB, _ = io.ReadAll(io.LimitReader(resp.Body, 65536))
 				resp.Body.Close()
 				schemeUsed = "http"
 			}
-			if len(bodyB) == 0 {
+			if code != 200 || len(bodyB) == 0 || isCdnEdgeResponseHeadersGo(hdrFlat) || isDecoyOrStubSnippetGo(string(bodyB), len(bodyB)) {
 				return
 			}
 
@@ -1060,10 +1065,14 @@ func (e *webPostureBatchEngine) runOriginUnmaskBatchGo(workers int) {
 	}
 	sort.Slice(hits, func(i, j int) bool { return hits[i].ip < hits[j].ip })
 	h0 := hits[0]
+	ip0Fmt := h0.ip
+	if strings.Contains(ip0Fmt, ":") && !strings.HasPrefix(ip0Fmt, "[") {
+		ip0Fmt = "[" + ip0Fmt + "]"
+	}
 	var oTitle, oAsset, oEv string
 	if len(hits) == 1 {
 		oTitle = fmt.Sprintf("Direct Origin Server IP Confirmed: %s (%s)", h0.ip, primaryHost)
-		oAsset = fmt.Sprintf("%s://%s (Host: %s)", h0.scheme, h0.ip, primaryHost)
+		oAsset = fmt.Sprintf("%s://%s (Host: %s)", h0.scheme, ip0Fmt, primaryHost)
 		oEv = fmt.Sprintf(
 			"Origin Proof: %s | HTTP %d (%dB)\nPoC: curl -k -i --resolve %s:443:%s https://%s/",
 			strings.Join(h0.reasons, ", "), h0.code, h0.length, primaryHost, h0.ip, primaryHost,
@@ -1077,7 +1086,7 @@ func (e *webPostureBatchEngine) runOriginUnmaskBatchGo(workers int) {
 			ipNames = append(ipNames, item.ip)
 		}
 		oTitle = fmt.Sprintf("Direct Origin Server IPs Confirmed (%d Nodes for %s)", len(hits), primaryHost)
-		oAsset = fmt.Sprintf("%s://%s (+%d nodes, Host: %s)", h0.scheme, h0.ip, len(hits)-1, primaryHost)
+		oAsset = fmt.Sprintf("%s://%s (+%d nodes, Host: %s)", h0.scheme, ip0Fmt, len(hits)-1, primaryHost)
 		oEv = fmt.Sprintf(
 			"Confirmed Origin Nodes (%d): %s | Sample Proof: %s | HTTP %d (%dB)\nPoC: curl -k -i --resolve %s:443:%s https://%s/",
 			len(hits), strings.Join(ipNames, ", "), strings.Join(h0.reasons, ", "),

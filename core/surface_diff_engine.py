@@ -14,8 +14,14 @@ import urllib.parse
 from typing import Any
 
 
+_CLUSTER_SUFFIX_RE = re.compile(
+    r"\s*\(\+\d+\s+(?:hosts?|nodes?|services?|endpoints?|bundles?|files?)\)\s*$",
+    flags=re.I,
+)
+
+
 def _norm_asset_key(raw_asset: str) -> tuple[str, str]:
-    s = (raw_asset or "").strip()
+    s = _CLUSTER_SUFFIX_RE.sub("", (raw_asset or "").strip()).strip()
     if not s:
         return ("", "")
     if "://" in s:
@@ -109,7 +115,7 @@ def compute_project_diff(base_bundle: dict[str, Any], curr_bundle: dict[str, Any
 
     new_findings = [
         {
-            "severity": f.get("severity"),
+            "severity": str(f.get("severity") or "Medium").strip().capitalize(),
             "cvss": f.get("cvss_score"),
             "title": f.get("title"),
             "asset": f.get("asset"),
@@ -120,7 +126,7 @@ def compute_project_diff(base_bundle: dict[str, Any], curr_bundle: dict[str, Any
     ]
     remediated_findings = [
         {
-            "severity": f.get("severity"),
+            "severity": str(f.get("severity") or "Medium").strip().capitalize(),
             "cvss": f.get("cvss_score"),
             "title": f.get("title"),
             "asset": f.get("asset"),

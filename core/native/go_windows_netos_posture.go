@@ -29,8 +29,9 @@ type WindowsPostureCollectReqGo struct {
 	VHostIPMap   map[string]string `json:"vhost_ip_map,omitempty"`
 	InScopeHosts []string          `json:"in_scope_hosts,omitempty"`
 	OutOfScope   []string          `json:"out_of_scope,omitempty"`
-	VerifyTLS    bool              `json:"verify_tls"`
-	TimeoutMs    int               `json:"timeout_ms,omitempty"`
+	VerifyTLS             bool              `json:"verify_tls"`
+	ExpectedHostKeySHA256 string            `json:"expected_hostkey_sha256,omitempty"`
+	TimeoutMs             int               `json:"timeout_ms,omitempty"`
 }
 
 type WindowsPostureCollectReportGo struct {
@@ -59,8 +60,9 @@ type NetOsPostureCollectReqGo struct {
 	VHostIPMap   map[string]string `json:"vhost_ip_map,omitempty"`
 	InScopeHosts []string          `json:"in_scope_hosts,omitempty"`
 	OutOfScope   []string          `json:"out_of_scope,omitempty"`
-	VerifyTLS    bool              `json:"verify_tls"`
-	TimeoutMs    int               `json:"timeout_ms,omitempty"`
+	VerifyTLS             bool              `json:"verify_tls"`
+	ExpectedHostKeySHA256 string            `json:"expected_hostkey_sha256,omitempty"`
+	TimeoutMs             int               `json:"timeout_ms,omitempty"`
 }
 
 type NetOsPostureCollectReportGo struct {
@@ -108,6 +110,25 @@ var canonicalWinCisRegKeysGo = map[string]string{
 	"ldapserverintegrity":      "LDAPServerIntegrity",
 }
 
+func bracketBareIPv6AuthorityGo(rest string) string {
+	hp := rest
+	tail := ""
+	if sl := strings.IndexByte(rest, '/'); sl >= 0 {
+		hp = rest[:sl]
+		tail = rest[sl:]
+	}
+	uinfo := ""
+	hostCand := hp
+	if at := strings.LastIndexByte(hp, '@'); at >= 0 {
+		uinfo = hp[:at+1]
+		hostCand = hp[at+1:]
+	}
+	if !strings.HasPrefix(hostCand, "[") && strings.Count(hostCand, ":") >= 2 && net.ParseIP(hostCand) != nil {
+		return uinfo + "[" + hostCand + "]" + tail
+	}
+	return rest
+}
+
 func parseWinrmEndpointTargetGo(raw string) (string, string, string, int, string, bool, error) {
 	t := strings.TrimSpace(raw)
 	if t == "" {
@@ -119,17 +140,19 @@ func parseWinrmEndpointTargetGo(raw string) (string, string, string, int, string
 	switch {
 	case strings.HasPrefix(low, "winrms://"):
 		useTLS = true
-		norm = "https://" + t[len("winrms://"):]
+		norm = "https://" + bracketBareIPv6AuthorityGo(t[len("winrms://"):])
 	case strings.HasPrefix(low, "winrm://"):
 		useTLS = false
-		norm = "http://" + t[len("winrm://"):]
+		norm = "http://" + bracketBareIPv6AuthorityGo(t[len("winrm://"):])
 	case strings.HasPrefix(low, "https://"):
 		useTLS = true
+		norm = "https://" + bracketBareIPv6AuthorityGo(t[len("https://"):])
 	case strings.HasPrefix(low, "http://"):
 		useTLS = false
+		norm = "http://" + bracketBareIPv6AuthorityGo(t[len("http://"):])
 	default:
 		useTLS = true
-		norm = "https://" + t
+		norm = "https://" + bracketBareIPv6AuthorityGo(t)
 	}
 	u, err := url.Parse(norm)
 	if err != nil || u == nil || u.Hostname() == "" {
@@ -202,7 +225,7 @@ func buildScopedCollectorHttpClientGo(
 		return nil, nil, errors.New("target_blocked_by_scope_or_ssrf")
 	}
 	tr := &http.Transport{
-		TLSClientConfig:       &tls.Config{InsecureSkipVerify: !verifyTLS},
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: !verifyTLS},
 		ForceAttemptHTTP2:     false,
 		MaxIdleConns:          4,
 		MaxIdleConnsPerHost:   2,
@@ -356,56 +379,74 @@ func CollectWindowsPostureGo(req WindowsPostureCollectReqGo) WindowsPostureColle
 	}
 	defer tr.CloseIdleConnections()
 
-	hReq, rErr := http.NewRequest(http.MethodPost, httpURL, strings.NewReader(readonlyWsmanEnumerateEnvelopeGo))
-	if rErr != nil {
-		rep.Error = rErr.Error()
-		return rep
-	}
-	hReq.Header.Set("Content-Type", "application/soap+xml;charset=UTF-8")
-	hReq.Header.Set("User-Agent", "Microsoft WinRM Client")
-	if strings.TrimSpace(req.BearerToken) != "" {
-		hReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(req.BearerToken))
-	} else if req.Username != "" || req.Password != "" {
-		b64 := base64.StdEncoding.EncodeToString([]byte(req.Username + ":" + req.Password))
-		hReq.Header.Set("Authorization", "Basic "+b64)
-	}
-
-	resp, dErr := cli.Do(hReq)
-	if dErr != nil {
-		rep.Error = dErr.Error()
+	isCleartextRemote := !useTLS && !isLoopbackHostOrIPGo(hostOnly)
+	if isCleartextRemote && strings.TrimSpace(req.BearerToken) != "" {
+		rep.Error = "cleartext_winrm_refused_for_bearer_token"
 		return rep
 	}
 	var bodyBytes []byte
-	if resp.StatusCode == http.StatusUnauthorized && (req.Username != "" || req.Password != "") {
-		wwwAuth := strings.ToLower(strings.Join(resp.Header.Values("WWW-Authenticate"), " "))
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 65536))
-		_ = resp.Body.Close()
-		if strings.Contains(wwwAuth, "negotiate") || strings.Contains(wwwAuth, "ntlm") {
-			scSp, bSp, spErr := doWinrmSpnegoNegotiateGo(cli, httpURL, readonlyWsmanEnumerateEnvelopeGo, req.Username, req.Password)
-			if spErr != nil {
-				rep.Error = spErr.Error()
-				return rep
-			}
-			if scSp != http.StatusOK {
-				rep.Error = fmt.Sprintf("winrm_spnego_http_%d", scSp)
-				return rep
-			}
-			bodyBytes = bSp
-		} else {
-			rep.Error = "winrm_http_401"
+	if isCleartextRemote && (req.Username != "" || req.Password != "") {
+		scSp, bSp, spErr := doWinrmSpnegoNegotiateGo(cli, httpURL, readonlyWsmanEnumerateEnvelopeGo, req.Username, req.Password)
+		if spErr != nil {
+			rep.Error = spErr.Error()
 			return rep
 		}
+		if scSp != http.StatusOK {
+			rep.Error = fmt.Sprintf("winrm_spnego_http_%d", scSp)
+			return rep
+		}
+		bodyBytes = bSp
 	} else {
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			rep.Error = fmt.Sprintf("winrm_http_%d", resp.StatusCode)
+		hReq, rErr := http.NewRequest(http.MethodPost, httpURL, strings.NewReader(readonlyWsmanEnumerateEnvelopeGo))
+		if rErr != nil {
+			rep.Error = rErr.Error()
 			return rep
 		}
-		var ioErr error
-		bodyBytes, ioErr = io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
-		if ioErr != nil {
-			rep.Error = ioErr.Error()
+		hReq.Header.Set("Content-Type", "application/soap+xml;charset=UTF-8")
+		hReq.Header.Set("User-Agent", "Microsoft WinRM Client")
+		if strings.TrimSpace(req.BearerToken) != "" {
+			hReq.Header.Set("Authorization", "Bearer "+strings.TrimSpace(req.BearerToken))
+		} else if req.Username != "" || req.Password != "" {
+			b64 := base64.StdEncoding.EncodeToString([]byte(req.Username + ":" + req.Password))
+			hReq.Header.Set("Authorization", "Basic "+b64)
+		}
+
+		resp, dErr := cli.Do(hReq)
+		if dErr != nil {
+			rep.Error = dErr.Error()
 			return rep
+		}
+		if resp.StatusCode == http.StatusUnauthorized && (req.Username != "" || req.Password != "") {
+			wwwAuth := strings.ToLower(strings.Join(resp.Header.Values("WWW-Authenticate"), " "))
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 65536))
+			_ = resp.Body.Close()
+			if strings.Contains(wwwAuth, "negotiate") || strings.Contains(wwwAuth, "ntlm") {
+				scSp, bSp, spErr := doWinrmSpnegoNegotiateGo(cli, httpURL, readonlyWsmanEnumerateEnvelopeGo, req.Username, req.Password)
+				if spErr != nil {
+					rep.Error = spErr.Error()
+					return rep
+				}
+				if scSp != http.StatusOK {
+					rep.Error = fmt.Sprintf("winrm_spnego_http_%d", scSp)
+					return rep
+				}
+				bodyBytes = bSp
+			} else {
+				rep.Error = "winrm_http_401"
+				return rep
+			}
+		} else {
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				rep.Error = fmt.Sprintf("winrm_http_%d", resp.StatusCode)
+				return rep
+			}
+			var ioErr error
+			bodyBytes, ioErr = io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+			if ioErr != nil {
+				rep.Error = ioErr.Error()
+				return rep
+			}
 		}
 	}
 	parseWsmanSoapPostureXmlGo(bodyBytes, &rep)
@@ -431,7 +472,7 @@ func CollectWindowsPostureFromFileGo(path string) (WindowsPostureCollectReportGo
 	if strings.TrimSpace(path) == "-" {
 		raw, err = io.ReadAll(io.LimitReader(os.Stdin, 4*1024*1024))
 	} else {
-		raw, err = os.ReadFile(path)
+		raw, _, err = readBoundedRegularFileGo(path, 4*1024*1024)
 	}
 	if err != nil {
 		return WindowsPostureCollectReportGo{ABI: 1000, Error: err.Error()}, err
@@ -474,7 +515,7 @@ func parseNetOsEndpointTargetGo(raw string, hint string) (string, string, string
 	if parseSch == "ssh" {
 		parseSch = "https"
 	}
-	u, err := url.Parse(parseSch + "://" + rest)
+	u, err := url.Parse(parseSch + "://" + bracketBareIPv6AuthorityGo(rest))
 	if err != nil || u == nil || u.Hostname() == "" {
 		return "", "", "", "", 0, errors.New("invalid_netos_target")
 	}
@@ -525,13 +566,10 @@ func extractXmlTagTextGo(xmlStr string, tag string) string {
 func CollectNetOsPostureGo(req NetOsPostureCollectReqGo) NetOsPostureCollectReportGo {
 	rep := NetOsPostureCollectReportGo{ABI: 1000}
 	if strings.TrimSpace(req.ConfigPath) != "" {
-		rawCfg, err := os.ReadFile(strings.TrimSpace(req.ConfigPath))
+		rawCfg, _, err := readBoundedRegularFileGo(strings.TrimSpace(req.ConfigPath), 4*1024*1024)
 		if err != nil {
 			rep.Error = err.Error()
 			return rep
-		}
-		if len(rawCfg) > 4*1024*1024 {
-			rawCfg = rawCfg[:4*1024*1024]
 		}
 		rep.OK = true
 		rep.AssetURI = "netos://" + strings.TrimSpace(req.ConfigPath)
@@ -556,16 +594,17 @@ func CollectNetOsPostureGo(req NetOsPostureCollectReqGo) NetOsPostureCollectRepo
 
 	if strings.HasPrefix(originURL, "ssh://") || portNum == 22 {
 		sshRep := CollectSshPostureGo(SshPostureCollectReqGo{
-			Target:       "ssh://" + net.JoinHostPort(hostOnly, strconv.Itoa(portNum)),
-			Username:     req.Username,
-			Password:     req.Password,
-			Mode:         "netos",
-			VendorHint:   fam,
-			ProxyURL:     req.ProxyURL,
-			VHostIPMap:   req.VHostIPMap,
-			InScopeHosts: req.InScopeHosts,
-			OutOfScope:   req.OutOfScope,
-			TimeoutMs:    req.TimeoutMs,
+			Target:                "ssh://" + net.JoinHostPort(hostOnly, strconv.Itoa(portNum)),
+			Username:              req.Username,
+			Password:              req.Password,
+			ExpectedHostKeySHA256: req.ExpectedHostKeySHA256,
+			Mode:                  "netos",
+			VendorHint:            fam,
+			ProxyURL:              req.ProxyURL,
+			VHostIPMap:            req.VHostIPMap,
+			InScopeHosts:          req.InScopeHosts,
+			OutOfScope:            req.OutOfScope,
+			TimeoutMs:             req.TimeoutMs,
 		})
 		if !sshRep.OK {
 			rep.Error = sshRep.Error
@@ -577,6 +616,12 @@ func CollectNetOsPostureGo(req NetOsPostureCollectReqGo) NetOsPostureCollectRepo
 		}
 		rep.VersionBanner = sshRep.VersionBanner
 		rep.ConfigText = sshRep.ConfigText
+		return rep
+	}
+
+	if strings.HasPrefix(originURL, "http://") && !isLoopbackHostOrIPGo(hostOnly) &&
+		(strings.TrimSpace(req.ApiToken) != "" || req.Username != "" || req.Password != "") {
+		rep.Error = "cleartext_http_refused_for_netos_credentials"
 		return rep
 	}
 
@@ -601,7 +646,9 @@ func CollectNetOsPostureGo(req NetOsPostureCollectReqGo) NetOsPostureCollectRepo
 		tok := strings.TrimSpace(req.ApiToken)
 		if tok != "" {
 			r.Header.Set("Authorization", "Bearer "+tok)
-			r.Header.Set("X-PAN-KEY", tok)
+			if fam == "" || fam == "panos" {
+				r.Header.Set("X-PAN-KEY", tok)
+			}
 		} else if req.Username != "" || req.Password != "" {
 			b64 := base64.StdEncoding.EncodeToString([]byte(req.Username + ":" + req.Password))
 			r.Header.Set("Authorization", "Basic "+b64)
@@ -707,7 +754,7 @@ func CollectNetOsPostureFromFileGo(path string) (NetOsPostureCollectReportGo, er
 	if strings.TrimSpace(path) == "-" {
 		raw, err = io.ReadAll(io.LimitReader(os.Stdin, 4*1024*1024))
 	} else {
-		raw, err = os.ReadFile(path)
+		raw, _, err = readBoundedRegularFileGo(path, 4*1024*1024)
 	}
 	if err != nil {
 		return NetOsPostureCollectReportGo{ABI: 1000, Error: err.Error()}, err

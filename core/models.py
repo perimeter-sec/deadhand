@@ -117,6 +117,30 @@ class FindingRow(TypedDict, total=False):
     created_at: str
 
 
+class BugChainRow(TypedDict, total=False):
+    id: int
+    project_id: int
+    chain_title: str
+    severity: str
+    cvss_score: float
+    nodes_json: str
+    attack_scenario: str
+    impact: str
+    remediation: str
+    created_at: str
+
+
+class TaskLogRow(TypedDict, total=False):
+    id: int
+    project_id: int
+    agent: str
+    tool: str
+    status: str
+    command: str
+    summary: str
+    created_at: str
+
+
 BUNDLE_KEYS = frozenset({
     "project", "domains", "ports", "http_services",
     "endpoints", "js_assets", "findings", "bug_chains", "task_logs",
@@ -244,20 +268,46 @@ def get_scan_profile(profile_id: str | None) -> dict[str, object]:
     return dict(SCAN_PROFILES.get(key) or SCAN_PROFILES["external_easm"])
 
 
+def _atomic_write_nofollow_runtime(dst_pf: "Path", raw_bytes: bytes) -> None:
+    import os
+    import threading
+    if dst_pf.is_symlink():
+        raise OSError("Refusing symlink target in runtime directory")
+    tmp_pf = dst_pf.with_name(f".{dst_pf.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(str(tmp_pf), flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw_bytes)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_pf, dst_pf)
+    except Exception:
+        try:
+            if tmp_pf.exists():
+                tmp_pf.write_bytes(b"")
+        except OSError:
+            pass
+        raise
+
+
 def resolve_writable_runtime_dir(base_dir: "os.PathLike[str] | str") -> "Path":
     import os
     from pathlib import Path
-    import shutil
 
     root = Path(base_dir).resolve()
     ws_dir = root / "workspaces"
-    if os.access(root, os.W_OK) and (not ws_dir.exists() or os.access(ws_dir, os.W_OK)):
+    if os.access(root, os.W_OK) and not ws_dir.is_symlink() and (not ws_dir.exists() or os.access(ws_dir, os.W_OK)):
         return root
 
     xdg_base = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
     runtime_root = xdg_base / "spectre-recon"
+    if runtime_root.is_symlink():
+        raise RuntimeError(f"Refusing symlinked runtime directory: {runtime_root}")
     for sub in ("workspaces", "reports", "config"):
         sub_pf = runtime_root / sub
+        if sub_pf.is_symlink():
+            raise RuntimeError(f"Refusing symlinked runtime subdirectory: {sub_pf}")
         sub_pf.mkdir(parents=True, exist_ok=True)
         try:
             os.chmod(sub_pf, 0o700)
@@ -265,7 +315,7 @@ def resolve_writable_runtime_dir(base_dir: "os.PathLike[str] | str") -> "Path":
             pass
     src_reg = root / "config" / "tools_registry.yaml"
     dst_reg = runtime_root / "config" / "tools_registry.yaml"
-    if src_reg.is_file():
+    if src_reg.is_file() and not src_reg.is_symlink() and not dst_reg.is_symlink():
         need_sync = not dst_reg.exists()
         if not need_sync:
             try:
@@ -282,7 +332,8 @@ def resolve_writable_runtime_dir(base_dir: "os.PathLike[str] | str") -> "Path":
         if need_sync:
             try:
                 import yaml
-                src_obj = yaml.safe_load(src_reg.read_text(encoding="utf-8")) or {}
+                src_bytes = src_reg.read_bytes()
+                src_obj = yaml.safe_load(src_bytes.decode("utf-8", errors="ignore")) or {}
                 dst_obj = yaml.safe_load(dst_reg.read_text(encoding="utf-8")) if dst_reg.is_file() else {}
                 user_toggles = {
                     str(t["id"]): bool(t["enabled"])
@@ -293,12 +344,13 @@ def resolve_writable_runtime_dir(base_dir: "os.PathLike[str] | str") -> "Path":
                     for st_item in src_obj["tools"]:
                         if isinstance(st_item, dict) and str(st_item.get("id") or "") in user_toggles:
                             st_item["enabled"] = user_toggles[str(st_item["id"])]
-                    dst_reg.write_text(yaml.safe_dump(src_obj, sort_keys=False, allow_unicode=True), encoding="utf-8")
+                    out_b = yaml.safe_dump(src_obj, sort_keys=False, allow_unicode=True).encode("utf-8")
+                    _atomic_write_nofollow_runtime(dst_reg, out_b)
                 else:
-                    shutil.copy2(src_reg, dst_reg)
+                    _atomic_write_nofollow_runtime(dst_reg, src_bytes)
             except Exception:
                 try:
-                    shutil.copy2(src_reg, dst_reg)
+                    _atomic_write_nofollow_runtime(dst_reg, src_reg.read_bytes())
                 except OSError:
                     pass
     return runtime_root
@@ -382,17 +434,25 @@ def walk_safe_repo_files(
     import os
     from pathlib import Path
 
+    import stat as _stat_mod
+    if max_files <= 0 or max_bytes < 0:
+        return []
     root = Path(root_dir)
     if not root.exists() or root.is_symlink():
         return []
+    try:
+        root_lst = root.lstat()
+    except OSError:
+        return []
+    if _stat_mod.S_ISLNK(root_lst.st_mode):
+        return []
     root_res = root.resolve()
-    if root.is_file():
+    if not _stat_mod.S_ISDIR(root_lst.st_mode):
+        if not _stat_mod.S_ISREG(root_lst.st_mode):
+            return []
         if match_fn is not None and not match_fn(root):
             return []
-        try:
-            return [root] if root.stat().st_size <= max_bytes else []
-        except OSError:
-            return []
+        return [root] if root_lst.st_size <= max_bytes else []
     skip_low = {d.lower() for d in skip_dirs}
     out: list[Path] = []
     for cur_dir, dirs, fnames in os.walk(root, topdown=True, followlinks=False):
@@ -402,15 +462,17 @@ def walk_safe_repo_files(
         )
         for fn in sorted(fnames):
             fp = Path(cur_dir) / fn
-            if fp.is_symlink():
+            try:
+                lst = fp.lstat()
+            except OSError:
+                continue
+            if not _stat_mod.S_ISREG(lst.st_mode) or lst.st_size > max_bytes:
                 continue
             if match_fn is not None and not match_fn(fp):
                 continue
             try:
                 resolved = fp.resolve()
                 if not resolved.is_relative_to(root_res):
-                    continue
-                if resolved.stat().st_size > max_bytes:
                     continue
             except OSError:
                 continue

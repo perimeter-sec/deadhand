@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -95,7 +97,7 @@ def parse_manifest_dependencies(filename: str, content: str) -> list[tuple[str, 
 
 
 def _load_osv_cache() -> dict[str, list[str]]:
-    if OSV_CACHE_PATH.is_file():
+    if OSV_CACHE_PATH.is_file() and not OSV_CACHE_PATH.is_symlink():
         try:
             return json.loads(OSV_CACHE_PATH.read_text(encoding="utf-8"))
         except Exception:
@@ -112,9 +114,15 @@ _PUBLIC_NPM_SCOPES = (
 )
 
 
+_PRIVATE_PKG_TOKEN_RE = re.compile(r"(?:^|[@/_.-])(?:internal|corp|private|intranet)(?:$|[/._-])")
+_KNOWN_PUBLIC_PKG_EXEMPTIONS = frozenset({"internal-slot", "internal-ip"})
+
+
 def _is_private_or_scoped_pkg(pkg: str) -> bool:
     low = (pkg or "").strip().lower()
-    if any(pk in low for pk in ("internal", "corp", "private", "local", "intranet")):
+    if low in _KNOWN_PUBLIC_PKG_EXEMPTIONS:
+        return False
+    if _PRIVATE_PKG_TOKEN_RE.search(low):
         return True
     if low.startswith("@") and not low.startswith(_PUBLIC_NPM_SCOPES):
         return True
@@ -179,44 +187,65 @@ def match_dependencies_advisories(
     cache = _load_osv_cache()
     if allow_online_osv:
         px_ok, clean_px = _valid_requests_proxies(proxies)
-        uncached = [
-            (e, p, v) for e, p, v in deps[:250]
+        uncached_all = [
+            (e, p, v) for e, p, v in deps
             if px_ok
             and (e, p, v) not in hits_map
             and f"{e}:{p}:{v}" not in cache
             and not _is_private_or_scoped_pkg(p)
         ]
-        if uncached and px_ok:
-            try:
-                px_u = ""
-                if clean_px:
-                    px_u = str(clean_px.get("https") or clean_px.get("http") or next(iter(clean_px.values()), "")).strip()
-                q_list = [{"package": {"name": p, "ecosystem": e}, "version": v} for e, p, v in uncached]
-                rep_osv = fast_go_http_exchange(
-                    "POST",
-                    OSV_BATCH_URL,
-                    headers={"Content-Type": "application/json"},
-                    body_bytes=json.dumps({"queries": q_list}),
-                    proxy_url=px_u,
-                    verify_tls=True,
-                    require_https=True,
-                    follow_redirects=True,
-                    strict_block_unscoped_loopback=True,
-                    max_bytes=2097152,
-                    timeout_ms=4000,
-                )
-                if rep_osv.get("ok") and int(rep_osv.get("status_code") or 0) == 200:
-                    osv_obj = json.loads(bytes(rep_osv.get("body_bytes") or b"").decode("utf-8", errors="ignore"))
-                    res_arr = osv_obj.get("results", [])
-                    for (e, p, v), r_item in zip(uncached, res_arr):
-                        v_ids = [str(vo.get("id") or "") for vo in (r_item.get("vulns") or [])[:4] if vo.get("id")]
-                        cache[f"{e}:{p}:{v}"] = v_ids
-                    OSV_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-                    OSV_CACHE_PATH.write_text(json.dumps(cache), encoding="utf-8")
-            except Exception:
-                pass
+        if uncached_all and px_ok:
+            px_u = ""
+            if clean_px:
+                px_u = str(clean_px.get("https") or clean_px.get("http") or clean_px.get("all") or next(iter(clean_px.values()), "")).strip()
+            cache_dirty = False
+            for off in range(0, min(len(uncached_all), 1000), 200):
+                uncached = uncached_all[off : off + 200]
+                try:
+                    from core.scope_guard import ScopeGuard
+
+                    osv_host = ScopeGuard.extract_host(OSV_BATCH_URL)
+                    osv_apex = ScopeGuard.extract_apex_domain(osv_host) if osv_host else ""
+                    osv_scope = [h for h in dict.fromkeys([osv_host, osv_apex]) if h]
+                    q_list = [{"package": {"name": p, "ecosystem": e}, "version": v} for e, p, v in uncached]
+                    rep_osv = fast_go_http_exchange(
+                        "POST",
+                        OSV_BATCH_URL,
+                        headers={"Content-Type": "application/json"},
+                        body_bytes=json.dumps({"queries": q_list}),
+                        proxy_url=px_u,
+                        in_scope_hosts=osv_scope or None,
+                        verify_tls=True,
+                        require_https=True,
+                        follow_redirects=True,
+                        strict_block_unscoped_loopback=True,
+                        max_bytes=2097152,
+                        timeout_ms=4000,
+                    )
+                    if rep_osv.get("ok") and int(rep_osv.get("status_code") or 0) == 200:
+                        osv_obj = json.loads(bytes(rep_osv.get("body_bytes") or b"").decode("utf-8", errors="ignore"))
+                        res_arr = osv_obj.get("results", [])
+                        for (e, p, v), r_item in zip(uncached, res_arr):
+                            v_ids = [str(vo.get("id") or "") for vo in (r_item.get("vulns") or [])[:4] if vo.get("id")]
+                            cache[f"{e}:{p}:{v}"] = v_ids
+                        cache_dirty = True
+                except Exception:
+                    break
+            if cache_dirty:
+                try:
+                    if not OSV_CACHE_PATH.is_symlink():
+                        OSV_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+                        tmp_osv = OSV_CACHE_PATH.with_name(f".{OSV_CACHE_PATH.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+                        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+                        fd = os.open(str(tmp_osv), flags, 0o600)
+                        with os.fdopen(fd, "wb") as fh:
+                            fh.write(json.dumps(cache).encode("utf-8"))
+                            fh.flush()
+                        os.replace(tmp_osv, OSV_CACHE_PATH)
+                except Exception:
+                    pass
     if cache:
-        for eco, pkg, ver in deps[:250]:
+        for eco, pkg, ver in deps:
             cached_ids = cache.get(f"{eco}:{pkg}:{ver}") or []
             if cached_ids:
                 cur = hits_map.get((eco, pkg, ver))
@@ -449,11 +478,30 @@ def run_sca_dependency_audit(
         if not root.is_dir():
             continue
 
+        def _is_safe_rel_target(rp: str) -> Path | None:
+            clean_rp = str(rp or "").replace("\\", "/").removeprefix("./").lstrip("/")
+            if not clean_rp or clean_rp.startswith("..") or "/../" in f"/{clean_rp}/":
+                return None
+            cur_p = root
+            for part in clean_rp.split("/"):
+                if not part or part in (".", ".."):
+                    return None
+                cur_p = cur_p / part
+                if cur_p.is_symlink():
+                    return None
+            try:
+                res_p = cur_p.resolve()
+                if res_p.is_file() and res_p.is_relative_to(root):
+                    return res_p
+            except OSError:
+                return None
+            return None
+
         def _in_diff(pf: Path) -> bool:
             if only_rel_files is None:
                 return True
             try:
-                rel = str(pf.resolve().relative_to(root)).replace("\\", "/").lstrip("./").lstrip("/")
+                rel = str(pf.resolve().relative_to(root)).replace("\\", "/").removeprefix("./").lstrip("/")
             except ValueError:
                 return False
             return rel in only_rel_files
@@ -525,11 +573,11 @@ def run_sca_dependency_audit(
             if log_fn:
                 log_fn(f"  [SCA-ENGINE] {mf.name} -> {len(vuln_deps)} ta zaif kutubxona aniqlandi: {', '.join(ev_items[:4])}")
         if only_rel_files is not None:
-            art_targets = [
-                str(root / rp)
-                for rp in sorted(only_rel_files)
-                if rp and (root / rp).is_file()
-            ]
+            art_targets: list[str] = []
+            for rp in sorted(only_rel_files):
+                safe_art = _is_safe_rel_target(rp)
+                if safe_art is not None:
+                    art_targets.append(str(safe_art))
             art_rep = (
                 fast_go_catalog_artifacts_sca(
                     art_targets,
@@ -677,20 +725,29 @@ def extract_sourcemap_tree_dependencies(sm_root: Path) -> list[tuple[str, str, s
         except Exception:
             pass
     inspected = 0
-    for p_item in sm_root.rglob("*"):
+    for cur_dir, dirs, files in os.walk(sm_root, followlinks=False):
         if inspected >= 400:
             break
-        if p_item.is_symlink():
-            continue
-        inspected += 1
-        rel_s = str(p_item.relative_to(sm_root)).replace("\\", "/")
-        if "pnpm/" not in rel_s and "node_modules/" not in rel_s:
-            continue
-        for m in _PNPM_SEG_PKG_RE.finditer(rel_s):
-            pkg_n, ver_n = m.group(1).lower(), m.group(2)
-            if pkg_n not in ("node_modules", "pnpm") and (pkg_n, ver_n) not in seen:
-                seen.add((pkg_n, ver_n))
-                found.append(("npm", pkg_n, ver_n))
+        cur_pf = Path(cur_dir)
+        dirs[:] = [d for d in sorted(dirs) if not (cur_pf / d).is_symlink()][:64]
+        for fname in sorted(files):
+            if inspected >= 400:
+                break
+            p_item = cur_pf / fname
+            if p_item.is_symlink():
+                continue
+            inspected += 1
+            try:
+                rel_s = str(p_item.relative_to(sm_root)).replace("\\", "/")
+            except ValueError:
+                continue
+            if "pnpm/" not in rel_s and "node_modules/" not in rel_s:
+                continue
+            for m in _PNPM_SEG_PKG_RE.finditer(rel_s):
+                pkg_n, ver_n = m.group(1).lower(), m.group(2)
+                if pkg_n not in ("node_modules", "pnpm") and (pkg_n, ver_n) not in seen:
+                    seen.add((pkg_n, ver_n))
+                    found.append(("npm", pkg_n, ver_n))
     return found
 
 
@@ -715,7 +772,7 @@ def run_web_and_js_sca_audit(
                 js_deps.extend(extract_js_bundle_libraries(jf.read_text(encoding="utf-8", errors="ignore")[:4194304]))
             except Exception:
                 pass
-    sm_dir = js_cache.parent.parent / "sourcemaps" / f"project_{project_id}"
+    sm_dir = RUNTIME_DIR / "workspaces" / "sourcemaps" / f"project_{project_id}"
     if sm_dir.is_dir() and not sm_dir.is_symlink():
         js_deps.extend(extract_sourcemap_tree_dependencies(sm_dir))
     sess_obj = getattr(http_engine, "session", None)

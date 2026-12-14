@@ -215,7 +215,13 @@ const CIS_BENCHMARK_CATALOG: &[CisControlSpec] = &[
         level: 1,
         title: "Ensure containers do not run as privileged or share host PID/Network namespaces",
         cwe_matches: &[],
-        title_keywords: &["privileged", "host network/pid namespace"],
+        title_keywords: &[
+            "privileged container",
+            "privileged: true",
+            "privileged pod",
+            "privileged mode",
+            "host network/pid namespace",
+        ],
         ot_ports: &[],
     },
     CisControlSpec {
@@ -224,7 +230,7 @@ const CIS_BENCHMARK_CATALOG: &[CisControlSpec] = &[
         level: 2,
         title: "Ensure container Seccomp/AppArmor profiles and dangerous Linux capabilities are restricted",
         cwe_matches: &[],
-        title_keywords: &["seccomp", "dangerous linux capabilities", "ebpf"],
+        title_keywords: &["seccomp", "dangerous linux capabilities", "high-risk linux capabilities", "ebpf"],
         ot_ports: &[],
     },
     CisControlSpec {
@@ -242,7 +248,7 @@ const CIS_BENCHMARK_CATALOG: &[CisControlSpec] = &[
         level: 2,
         title: "Ensure OCI container images specify non-root USER and verified Cosign/SBOM provenance",
         cwe_matches: &[],
-        title_keywords: &["dockerfile runs as root", "unsigned oci", "cosign", "vulnerable oci dependency"],
+        title_keywords: &["dockerfile runs as root", "runs as root user", "cis docker 4.1", "unsigned oci", "cosign", "vulnerable oci dependency"],
         ot_ports: &[],
     },
     // Domain 5: CIS / ISA-62443 OT, ICS, SCADA & Enterprise Printer Benchmark (3 controls)
@@ -378,7 +384,11 @@ pub fn score_cis_benchmark_json(raw_json: &str) -> String {
                 continue;
             }
             let sev = f.get("severity").and_then(|v| v.as_str()).unwrap_or("Medium").trim();
-            if sev.eq_ignore_ascii_case("Info") {
+            if sev.eq_ignore_ascii_case("Info") || sev.eq_ignore_ascii_case("Informational") {
+                continue;
+            }
+            let conf = f.get("confidence").and_then(|v| v.as_str()).unwrap_or("");
+            if conf.contains("OS Distro Backport Possible") || conf.contains("Passive Shodan Cache") {
                 continue;
             }
             let title = f.get("title").and_then(|v| v.as_str()).unwrap_or("");
@@ -396,10 +406,20 @@ pub fn score_cis_benchmark_json(raw_json: &str) -> String {
     let mut open_ports: Vec<(u32, String)> = Vec::new();
     if let Some(p_arr) = ast.get("ports").and_then(|v| v.as_arr()) {
         for p in p_arr {
+            let p_src = p.get("source").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if p_src.eq_ignore_ascii_case("shodan_internetdb") {
+                continue;
+            }
             let pnum = parse_u32_field(p.get("port"), 0);
             if pnum > 0 {
                 let h = p.get("host").and_then(|v| v.as_str()).unwrap_or("host").trim();
-                open_ports.push((pnum, format!("{}:{}", h, pnum)));
+                let h_clean = h.trim_matches(|c| c == '[' || c == ']');
+                let hp = if h_clean.contains(':') {
+                    format!("[{}]:{}", h_clean, pnum)
+                } else {
+                    format!("{}:{}", h_clean, pnum)
+                };
+                open_ports.push((pnum, hp));
             }
         }
     }

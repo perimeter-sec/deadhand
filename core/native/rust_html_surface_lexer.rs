@@ -863,7 +863,10 @@ pub fn extract_html_surface_json(html_s: &str) -> String {
                             ajs_ver = v;
                         }
                     }
-                    if meta_refreshes.len() < 16 {
+                    let is_http_refresh = get_attr(&attrs, "http-equiv")
+                        .map(|v| eq_ascii_ci(v.trim().as_bytes(), b"refresh"))
+                        .unwrap_or(false);
+                    if is_http_refresh && meta_refreshes.len() < 16 {
                         if let Some(ref_u) = extract_meta_refresh_url(content_val) {
                             meta_refreshes.push(ref_u);
                         }

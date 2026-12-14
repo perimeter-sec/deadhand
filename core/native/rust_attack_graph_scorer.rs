@@ -19,7 +19,15 @@ fn json_escape_rs(raw: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {}
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000C}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                let b = c as u8;
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.push_str("\\u00");
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
             c => out.push(c),
         }
     }
@@ -70,14 +78,19 @@ pub fn compute_threat_bt_score(
     qod: i32,
     acr: i32,
 ) -> f64 {
-    if base_cvss <= 0.0 {
+    if !base_cvss.is_finite() || base_cvss <= 0.0 {
         return 0.0;
     }
     let base_c = base_cvss.clamp(0.1, 10.0);
-    let epss_c = if epss_prob > 1.0 {
-        (epss_prob / 100.0).clamp(0.0, 1.0)
+    let epss_safe = if epss_prob.is_finite() && epss_prob > 0.0 {
+        epss_prob
     } else {
-        epss_prob.clamp(0.0, 1.0)
+        0.0
+    };
+    let epss_c = if epss_safe > 1.0 {
+        (epss_safe / 100.0).clamp(0.0, 1.0)
+    } else {
+        epss_safe.clamp(0.0, 1.0)
     };
     let kev_delta = if is_kev { 1.15 } else { 0.0 };
     let epss_delta = epss_c * 0.95;
@@ -123,7 +136,7 @@ pub fn is_distro_pkg_comparable_notus(installed: &[u8], fixed: &[u8]) -> bool {
         }
     }
     // Optional explicit architecture suffix guard (`.x86_64`, `.aarch64`, `.noarch`, `.s390x`)
-    let arches = [".x86_64", ".aarch64", ".s390x", ".ppc64le", ".i686"];
+    let arches = [".x86_64", ".aarch64", ".noarch", ".s390x", ".ppc64le", ".i686"];
     let mut inst_arch = "";
     let mut fix_arch = "";
     for &ar in &arches {
@@ -321,9 +334,9 @@ pub fn score_attack_graph_json(tsv_nodes: &str) -> String {
         if host.is_empty() {
             continue;
         }
-        let max_cvss: f64 = cols[1].trim().parse().unwrap_or(0.0);
+        let max_cvss: f64 = cols[1].trim().parse::<f64>().ok().filter(|v| v.is_finite()).unwrap_or(0.0);
         let is_kev = cols[2].trim() == "1";
-        let epss_pct: f64 = cols[3].trim().parse().unwrap_or(0.0);
+        let epss_pct: f64 = cols[3].trim().parse::<f64>().ok().filter(|v| v.is_finite()).unwrap_or(0.0);
         let has_bola = cols[4].trim() == "1";
         let has_cors_ck = cols[5].trim() == "1";
         let has_xss = cols[6].trim() == "1";
@@ -433,14 +446,17 @@ pub fn score_attack_graph_json(tsv_nodes: &str) -> String {
 
 pub fn refute_triage_seven_gates_json(tsv_finding: &str) -> String {
     // Format: severity \t cwe \t asset \t evidence \t remediation \t qod \t distro_hint
-    let mut parts = tsv_finding.splitn(7, '\t');
-    let sev = parts.next().unwrap_or("").trim();
-    let cwe = parts.next().unwrap_or("").trim();
-    let asset = parts.next().unwrap_or("").trim();
-    let evidence = parts.next().unwrap_or("").trim();
-    let remediation = parts.next().unwrap_or("").trim();
-    let qod_raw: i32 = parts.next().unwrap_or("80").trim().parse().unwrap_or(80);
-    let distro_hint = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+    let all_cols: Vec<&str> = tsv_finding.split('\t').collect();
+    if all_cols.len() > 7 {
+        return "{\"verdict\":\"REFUTED_FALSE_POSITIVE\",\"adjusted_qod\":0,\"gates_passed\":0,\"reason\":\"MALFORMED_TSV_COLUMNS\"}".to_string();
+    }
+    let sev = all_cols.first().copied().unwrap_or("").trim();
+    let cwe = all_cols.get(1).copied().unwrap_or("").trim();
+    let asset = all_cols.get(2).copied().unwrap_or("").trim();
+    let evidence = all_cols.get(3).copied().unwrap_or("").trim();
+    let remediation = all_cols.get(4).copied().unwrap_or("").trim();
+    let qod_raw: i32 = all_cols.get(5).copied().unwrap_or("80").trim().parse().unwrap_or(80);
+    let distro_hint = all_cols.get(6).copied().unwrap_or("").trim().to_ascii_lowercase();
 
     let sev_l = sev.to_ascii_lowercase();
     let asset_l = asset.to_ascii_lowercase();
@@ -463,7 +479,11 @@ pub fn refute_triage_seven_gates_json(tsv_finding: &str) -> String {
         }
     }
     // Gate 3: Non-Test / Non-Fixture Context
-    for tdir in &["/tests/", "/__tests__/", "/fixtures/", "/testdata/", "_test.go", ".spec.ts", ".test.js"] {
+    for tdir in &[
+        "/tests/", "/__tests__/", "/fixtures/", "/testdata/",
+        "_test.go", "_test.py", ".spec.ts", ".test.ts", ".spec.tsx", ".test.tsx",
+        ".spec.js", ".test.js", ".spec.jsx", ".test.jsx",
+    ] {
         if asset_l.contains(tdir) {
             return "{\"verdict\":\"REFUTED_FALSE_POSITIVE\",\"adjusted_qod\":0,\"gates_passed\":2,\"reason\":\"G3_TEST_FIXTURE_PATH\"}".to_string();
         }
@@ -501,10 +521,20 @@ pub fn refute_triage_seven_gates_json(tsv_finding: &str) -> String {
         }
     }
     // Gate 6: Distro Backport Guard
-    let is_banner_cve = ev_l.contains("banner") && !ev_l.contains("confirmed") && !ev_l.contains("lockfile");
+    let is_banner_cve = (ev_l.contains("banner")
+        || (cwe_up.starts_with("CVE-") && (ev_l.contains("server header:") || ev_l.contains("server:"))))
+        && !ev_l.contains("confirmed")
+        && !ev_l.contains("lockfile")
+        && !ev_l.contains("lsc");
     let has_backport_os = distro_hint.contains("debian")
         || distro_hint.contains("ubuntu")
         || distro_hint.contains("rhel")
+        || ev_l.contains("ubuntu-")
+        || ev_l.contains("(ubuntu)")
+        || ev_l.contains("(debian)")
+        || ev_l.contains("+deb")
+        || ev_l.contains(".el8")
+        || ev_l.contains(".el9")
         || ev_l.contains("openssh_8.9p1")
         || ev_l.contains("openssh_9.2p1")
         || ev_l.contains("openssh_9.6p1");
@@ -546,7 +576,7 @@ fn contains_ident_word(expr: &str, var_name: &str) -> bool {
             if left_ok && right_ok {
                 return true;
             }
-            pos = idx + 1;
+            pos = idx + vb.len();
         } else {
             break;
         }
@@ -556,11 +586,47 @@ fn contains_ident_word(expr: &str, var_name: &str) -> bool {
 
 fn extract_lhs_rhs(line: &str) -> Option<(&str, &str)> {
     let bytes = line.as_bytes();
-    for i in 0..bytes.len() {
-        if bytes[i] == b'=' {
+    let mut in_quote = 0u8;
+    let mut depth = 0i32;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = bytes[i];
+        if in_quote != 0 {
+            if ch == b'\\' {
+                i += 2;
+                continue;
+            }
+            if ch == in_quote {
+                in_quote = 0;
+            }
+            i += 1;
+            continue;
+        }
+        match ch {
+            b'\'' | b'"' | b'`' => {
+                in_quote = ch;
+                i += 1;
+                continue;
+            }
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                i += 1;
+                continue;
+            }
+            b')' | b']' | b'}' => {
+                if depth > 0 {
+                    depth -= 1;
+                }
+                i += 1;
+                continue;
+            }
+            _ => {}
+        }
+        if ch == b'=' && depth == 0 {
             let prev = if i > 0 { bytes[i - 1] } else { 0 };
             let next = if i + 1 < bytes.len() { bytes[i + 1] } else { 0 };
             if next == b'=' || next == b'>' || prev == b'!' || prev == b'<' || prev == b'>' || prev == b'=' {
+                i += 1;
                 continue;
             }
             let lhs_raw = if prev == b':' && i >= 2 { &line[..i - 1] } else { &line[..i] };
@@ -577,6 +643,7 @@ fn extract_lhs_rhs(line: &str) -> Option<(&str, &str)> {
             }
             return None;
         }
+        i += 1;
     }
     None
 }
@@ -640,7 +707,13 @@ pub fn analyze_taint_flow_v2_json(raw_src: &[u8], lang_tag: &[u8]) -> String {
                 }
                 if let Some(origin) = inherited {
                     tainted.insert(lhs.to_string(), origin);
-                } else if rhs.starts_with('"') && !rhs.contains('+') && !rhs.contains('{') && !rhs.contains('$') {
+                } else if ((rhs.starts_with('"') || rhs.starts_with('\''))
+                    && !rhs.contains('+')
+                    && !rhs.contains('{')
+                    && !rhs.contains('$')
+                    && !rhs.contains('%'))
+                    || (!rhs.is_empty() && rhs.trim_end_matches(';').bytes().all(|b| b.is_ascii_digit()))
+                {
                     tainted.remove(lhs);
                 }
             }
@@ -648,10 +721,30 @@ pub fn analyze_taint_flow_v2_json(raw_src: &[u8], lang_tag: &[u8]) -> String {
         if has_sanitizer {
             continue;
         }
-        let is_param_sql = (ln.contains("?,") || ln.contains("$1") || ln.contains("%s\", (") || ln.contains("%s', ("))
-            && !ln.contains('+')
-            && !ln.contains("f\"")
-            && !ln.contains("fmt.Sprintf");
+        let has_sql_bind_ph = ln.contains("?,")
+            || ln.contains("?\"")
+            || ln.contains("?'")
+            || ln.contains("?)")
+            || ln.contains("? ")
+            || ln.contains("$1")
+            || ln.contains("%s\", (")
+            || ln.contains("%s', (")
+            || ln.contains("%s\", [")
+            || ln.contains("%s', [");
+        let has_sql_interp = ln.contains('+')
+            || ln.contains("f\"")
+            || ln.contains("F\"")
+            || ln.contains("f'")
+            || ln.contains("F'")
+            || ln.contains("${")
+            || ln.contains("$\"")
+            || ln.contains("$@\"")
+            || ln.contains("@$\"")
+            || ln.contains(".format(")
+            || ln.contains("fmt.Sprintf")
+            || ln.contains("\" % ")
+            || ln.contains("' % ");
+        let is_param_sql = has_sql_bind_ph && !has_sql_interp;
         if is_param_sql {
             continue;
         }
@@ -749,10 +842,18 @@ pub fn normalize_confidence_and_qod_rs(confidence: &str) -> (String, i32) {
         "" | "High" => "High (QoD: 90%)".to_string(),
         "Confirmed-PoC" => "Confirmed-PoC (QoD: 95%)".to_string(),
         "Static-SAST" => "Static-SAST (QoD: 80%)".to_string(),
+        "Medium" => "Medium (QoD: 75%)".to_string(),
+        "Low" | "Tentative" => "Low (QoD: 60%)".to_string(),
         "Manual-Review" => "Manual-Review (QoD: 60%)".to_string(),
         other => other.to_string(),
     };
-    let mut qod = 90i32;
+    let mut qod = if label.contains("Passive Shodan") || label.contains("OS Distro Backport") || label.starts_with("Manual-Review") || label.starts_with("Low") {
+        60i32
+    } else if label.starts_with("Medium") {
+        75i32
+    } else {
+        90i32
+    };
     if let Some(pos) = label.find("QoD:") {
         let rest = label[pos + 4..].trim_start();
         let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
@@ -870,7 +971,16 @@ fn extract_first_ipv4_rs(raw: &str) -> Option<String> {
 }
 
 pub fn derive_rule_id_and_host_rs(title_l: &str, cwe: &str, asset: &str) -> (String, String) {
-    let a_key = asset.trim().split('?').next().unwrap_or("").trim_end_matches('/').to_ascii_lowercase();
+    let a_key = asset
+        .trim()
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
     let stripped = a_key.strip_prefix("https://").or_else(|| a_key.strip_prefix("http://")).unwrap_or(&a_key);
     let host_only = stripped.split('/').next().unwrap_or(stripped).to_string();
     if title_l.contains("graphql introspection enabled") {
@@ -974,15 +1084,21 @@ pub fn derive_rule_id_and_host_rs(title_l: &str, cwe: &str, asset: &str) -> (Str
 
 pub fn canonicalize_finding_tsv_json(tsv_in: &str) -> String {
     // Format: agent \t title \t category \t severity \t cvss \t cwe \t asset \t evidence \t root_cause \t confidence
-    let cols: Vec<&str> = tsv_in.splitn(10, '\t').collect();
-    if cols.len() < 10 {
+    let cols: Vec<&str> = tsv_in.split('\t').collect();
+    if cols.len() != 10 {
         return "{\"verdict\":\"DROP\",\"reason\":\"MALFORMED_TSV\"}".to_string();
     }
     let raw_agent = cols[0].trim();
     let mut title = cols[1].trim().to_string();
     let category = cols[2].trim();
     let mut severity = cols[3].trim().to_string();
-    let mut cvss: f64 = cols[4].trim().parse().unwrap_or(0.0);
+    let mut cvss: f64 = cols[4]
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| v.clamp(0.0, 10.0))
+        .unwrap_or(0.0);
     let cwe = cols[5].trim();
     let asset = cols[6].trim();
     let mut evid = cols[7].trim().to_string();
@@ -1033,12 +1149,19 @@ pub fn canonicalize_finding_tsv_json(tsv_in: &str) -> String {
     if tl.starts_with("exposed web interface on non-standard port (") && ev_l.contains("http 403") && ev_l.contains("title: '403 forbidden'") {
         return "{\"verdict\":\"DROP\",\"reason\":\"PORT_403_STUB_FP\"}".to_string();
     }
-    if title.starts_with("Insecure Cookie Flags (") {
-        let ck_sub = title.trim_start_matches("Insecure Cookie Flags (").split(')').next().unwrap_or("");
+    if tl.starts_with("insecure cookie flags (") {
+        let ck_sub = title
+            .split_once('(')
+            .and_then(|(_, r)| r.split_once(')'))
+            .map(|(c, _)| c)
+            .unwrap_or("");
         if is_exempt_cookie_name_rs(ck_sub) {
             return "{\"verdict\":\"DROP\",\"reason\":\"EXEMPT_COOKIE_LAW8\"}".to_string();
         }
-        if ev_l.contains("; httponly") || ev_l.contains(";httponly") {
+        if ev_l.split(';').skip(1).any(|seg| {
+            let st = seg.trim_start();
+            st == "httponly" || st.starts_with("httponly ") || st.starts_with("httponly\t") || st.starts_with("httponly|")
+        }) {
             root_cause = "Session cookie'da Secure bayrog'i o'rnatilmagan (HttpOnly mavjud).".to_string();
         }
     }

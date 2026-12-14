@@ -5,6 +5,8 @@ category: AI Agentic / Inference Exposure
 severity: High
 cvss: 8.6
 cwe: CWE-306
+excluded_keys:
+  - cdn/waf=cloudflare
 method: GET
 path: /api/tags
 status: 200

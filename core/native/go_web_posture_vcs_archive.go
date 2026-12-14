@@ -34,6 +34,28 @@ func isHtmlLikeVcsBodyGo(contentType string, body string) bool {
 		strings.Contains(low, "<body")
 }
 
+func redactVcsRemoteCredentialsGo(rawRemote string) string {
+	r := strings.TrimSpace(rawRemote)
+	if r == "" || !strings.Contains(r, "@") {
+		return r
+	}
+	if strings.Contains(r, "://") {
+		if pu, err := url.Parse(r); err == nil && pu != nil && pu.User != nil {
+			pu.User = nil
+			return pu.Scheme + "://***:***@" + pu.Host + pu.RequestURI()
+		}
+		if schemeIdx := strings.Index(r, "://"); schemeIdx > 0 {
+			rest := r[schemeIdx+3:]
+			atIdx := strings.IndexByte(rest, '@')
+			slashIdx := strings.IndexByte(rest, '/')
+			if atIdx > 0 && (slashIdx < 0 || atIdx < slashIdx) {
+				return r[:schemeIdx+3] + "***:***@" + rest[atIdx+1:]
+			}
+		}
+	}
+	return r
+}
+
 func (e *webPostureBatchEngine) auditVcsMetadataGo(baseURL string) {
 	var vcsCal *postureCalProfileGo
 	getCal := func() postureCalProfileGo {
@@ -55,7 +77,7 @@ func (e *webPostureBatchEngine) auditVcsMetadataGo(baseURL string) {
 		var remotes, branches []string
 		for _, m := range reVcsRemoteUrlGo.FindAllStringSubmatch(sCfg, 4) {
 			if len(m) > 1 {
-				remotes = append(remotes, strings.TrimSpace(m[1]))
+				remotes = append(remotes, redactVcsRemoteCredentialsGo(m[1]))
 			}
 		}
 		for _, m := range reVcsBranchGo.FindAllStringSubmatch(sCfg, 5) {
@@ -351,11 +373,19 @@ func (e *webPostureBatchEngine) auditDiscoveredSensitiveEndpointsGo(tgt WebPostu
 		if isBakCand {
 			stB, hdrB, bB := e.fetchGo(false, "GET", u, nil, nil, 16384)
 			sB := string(bB)
-			if stB == 200 && len(bB) >= 16 && !isHtmlLikeVcsBodyGo(hdrB.Get("Content-Type"), sB) && !isPostureSoft200Go(stB, sB, getCal()) {
+			if stB == 200 && len(bB) >= 16 && !isHtmlLikeVcsBodyGo(hdrB.Get("Content-Type"), sB) &&
+				!isPostureSoft200Go(stB, sB, getCal()) && !isAuthzErrorEnvelopeGo(sB) {
 				lowHead := strings.ToLower(strings.TrimSpace(sB))
 				if len(lowHead) < 256 && (strings.Contains(lowHead, "only .md and .pdf") ||
 					strings.Contains(lowHead, "not found") || strings.Contains(lowHead, "forbidden") ||
 					strings.Contains(lowHead, "access denied")) {
+					continue
+				}
+				if (strings.HasSuffix(pLow, ".key") || strings.HasSuffix(pLow, ".pem")) &&
+					!strings.Contains(sB, "PRIVATE KEY-----") &&
+					(strings.Contains(sB, "BEGIN PGP PUBLIC KEY BLOCK") ||
+						strings.Contains(sB, "BEGIN PUBLIC KEY-----") ||
+						strings.Contains(sB, "BEGIN CERTIFICATE-----")) {
 					continue
 				}
 				sevB, cvssB := "High", 7.5
@@ -363,9 +393,9 @@ func (e *webPostureBatchEngine) auditDiscoveredSensitiveEndpointsGo(tgt WebPostu
 					strings.Contains(sB, "-- MySQL dump") || strings.Contains(sB, "-- PostgreSQL database dump") {
 					sevB, cvssB = "Critical", 9.1
 				}
-				snip := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(sB, "\r", " "), "\n", " "))
+				snip := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(strings.ToValidUTF8(sB, ""), "\r", " "), "\n", " "))
 				if len(snip) > 96 {
-					snip = snip[:96]
+					snip = truncateValidUTF8Go(snip, 96)
 				}
 				e.addFindingGo(WebPostureFindingGo{
 					Agent:       "SPECTRE-Protocol (Backup-Verifier)",
@@ -438,7 +468,8 @@ func (e *webPostureBatchEngine) auditDiscoveredSensitiveEndpointsGo(tgt WebPostu
 			continue
 		}
 
-		if strings.HasSuffix(pLow, "/.git/head") || strings.HasSuffix(pLow, "/.git/config") {
+		if (strings.HasSuffix(pLow, "/.git/head") || strings.HasSuffix(pLow, "/.git/config")) &&
+			pLow != "/.git/config" {
 			stG, hdrG, bG := e.fetchGo(false, "GET", u, nil, nil, 8192)
 			sG := strings.TrimSpace(string(bG))
 			if stG == 200 && !isHtmlLikeVcsBodyGo(hdrG.Get("Content-Type"), sG) &&

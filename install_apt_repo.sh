@@ -17,6 +17,10 @@ if ! command -v gpg >/dev/null 2>&1; then
     exit 1
 fi
 HOST_ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
+if [ "${HOST_ARCH}" != "amd64" ]; then
+    echo "[!] Unsupported APT architecture '${HOST_ARCH}': SPECTRE APT repository publishes binary-amd64 packages only." >&2
+    exit 1
+fi
 echo "[*] Installing SPECTRE RSA-4096 APT Archive Keyring..."
 ${SUDO} mkdir -p /usr/share/keyrings /etc/apt/sources.list.d
 TMP_KEY="$(mktemp /tmp/spectre_keyring.XXXXXX)"
@@ -28,9 +32,11 @@ else
     echo "[!] curl or wget is required." >&2
     exit 1
 fi
-ACTUAL_FPR="$(gpg --batch --with-colons --import-options show-only --import "${TMP_KEY}" 2>/dev/null | awk -F: '/^fpr:/ {print $10; exit}')"
-if [ "${ACTUAL_FPR}" != "${EXPECTED_FPR}" ]; then
-    echo "[!] GPG fingerprint mismatch! Expected ${EXPECTED_FPR}, got ${ACTUAL_FPR}" >&2
+KEY_COLONS="$(gpg --batch --with-colons --import-options show-only --import "${TMP_KEY}" 2>/dev/null || true)"
+PUB_COUNT="$(printf '%s\n' "${KEY_COLONS}" | awk -F: '/^pub:/ {c++} END {print c+0}')"
+ACTUAL_FPR="$(printf '%s\n' "${KEY_COLONS}" | awk -F: '/^fpr:/ {print $10}')"
+if [ "${PUB_COUNT}" -ne 1 ] || [ "${ACTUAL_FPR}" != "${EXPECTED_FPR}" ]; then
+    echo "[!] GPG keyring verification failed! Expected single key ${EXPECTED_FPR} (pub_count=${PUB_COUNT}, got=${ACTUAL_FPR})" >&2
     exit 1
 fi
 ${SUDO} cp "${TMP_KEY}" "${KEYRING_PATH}"

@@ -30,7 +30,8 @@ public:
             cv_.notify_all();
             return true;
         }
-        const auto dur = std::chrono::milliseconds(timeout_ms > 0 ? timeout_ms : 1000);
+        const int clamped_ms = timeout_ms <= 0 ? 1000 : (timeout_ms < 10 ? 10 : (timeout_ms > 10000 ? 10000 : timeout_ms));
+        const auto dur = std::chrono::milliseconds(clamped_ms);
         const bool ok = cv_.wait_for(lk, dur, [&] { return gen_ != my_gen; });
         if (!ok && gen_ == my_gen && waiting_ > 0) {
             --waiting_;
@@ -51,6 +52,9 @@ private:
 extern "C" {
 
 int spectre_cpp_barrier_selftest(int worker_count, int timeout_ms, int64_t* out_spread_us) {
+    if (out_spread_us) {
+        *out_spread_us = 0;
+    }
     if (worker_count < 1) {
         return 0;
     }
@@ -62,14 +66,17 @@ int spectre_cpp_barrier_selftest(int worker_count, int timeout_ms, int64_t* out_
     pool.reserve(n);
 
     const auto t0 = std::chrono::steady_clock::now();
-    for (size_t i = 0; i < n; ++i) {
-        pool.emplace_back([&, i]() {
-            if (barrier.arrive_and_wait(timeout_ms)) {
-                const auto dt = std::chrono::steady_clock::now() - t0;
-                wake_ns[i] = std::chrono::duration_cast<std::chrono::nanoseconds>(dt).count();
-                passed[i] = 1;
-            }
-        });
+    try {
+        for (size_t i = 0; i < n; ++i) {
+            pool.emplace_back([&, i]() {
+                if (barrier.arrive_and_wait(timeout_ms)) {
+                    const auto dt = std::chrono::steady_clock::now() - t0;
+                    wake_ns[i] = std::chrono::duration_cast<std::chrono::nanoseconds>(dt).count();
+                    passed[i] = 1;
+                }
+            });
+        }
+    } catch (...) {
     }
     for (auto& th : pool) {
         if (th.joinable()) {
@@ -115,7 +122,8 @@ double spectre_cpp_mad_latency_us(const int64_t* samples_us, size_t count) {
     const double mad = (cap % 2 == 1)
         ? devs[cap / 2]
         : 0.5 * (devs[(cap / 2) - 1] + devs[cap / 2]);
-    return mad * 1.4826;
+    const double scaled = mad * 1.4826;
+    return (std::isfinite(scaled) && scaled >= 0.0) ? scaled : 0.0;
 }
 
 int spectre_cpp_idempotency_drift_score(
@@ -193,12 +201,16 @@ double spectre_cpp_chronos_jitter_zscore(
     if (iqr_scale > scale) scale = iqr_scale;
     const double min_floor = std::max(500.0, median * 0.08);
     if (scale < min_floor) scale = min_floor;
-
-    const double delta = static_cast<double>(candidate_us) - median;
-    if (delta <= 0.0) {
+    if (!std::isfinite(scale) || scale <= 0.0) {
         return 0.0;
     }
-    return delta / scale;
+
+    const double delta = static_cast<double>(candidate_us) - median;
+    if (!std::isfinite(delta) || delta <= 0.0) {
+        return 0.0;
+    }
+    const double z = delta / scale;
+    return (std::isfinite(z) && z > 0.0) ? z : 0.0;
 }
 
 int spectre_cpp_concurrency_variance_gate(
@@ -215,9 +227,11 @@ int spectre_cpp_concurrency_variance_gate(
     if (drift == 0) {
         return 0;
     }
+    bool all_positive_us = (burst_us[0] > 0);
     int64_t min_us = burst_us[0] < 0 ? 0 : burst_us[0];
     int64_t max_us = min_us;
     for (size_t i = 1; i < cap; ++i) {
+        if (burst_us[i] <= 0) all_positive_us = false;
         const int64_t v = burst_us[i] < 0 ? 0 : burst_us[i];
         if (v < min_us) min_us = v;
         if (v > max_us) max_us = v;
@@ -225,10 +239,12 @@ int spectre_cpp_concurrency_variance_gate(
     const int64_t spread_us = max_us - min_us;
     const double mad_sigma = spectre_cpp_mad_latency_us(burst_us, cap);
     int score = drift;
-    if (spread_us <= 25000 && mad_sigma <= 15000.0) {
-        score += 10;
-    } else if (spread_us > 500000) {
-        score -= 15;
+    if (all_positive_us) {
+        if (spread_us <= 25000 && mad_sigma <= 15000.0) {
+            score += 10;
+        } else if (spread_us > 500000) {
+            score -= 15;
+        }
     }
     if (score < 0) score = 0;
     if (score > 96) score = 96;

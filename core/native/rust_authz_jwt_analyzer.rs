@@ -8,10 +8,18 @@ fn json_escape_authz(raw: &str) -> String {
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {}
+            c if (c as u32) < 0x20 => {
+                let v = c as u32;
+                let hx = b"0123456789abcdef";
+                out.push_str("\\u00");
+                out.push(hx[((v >> 4) & 0xF) as usize] as char);
+                out.push(hx[(v & 0xF) as usize] as char);
+            }
             c => out.push(c),
         }
     }
@@ -64,6 +72,78 @@ fn decode_base64url_bytes(input: &[u8]) -> Option<Vec<u8>> {
 }
 
 
+fn unescape_json_str_slice(raw: &str) -> String {
+    if !raw.contains('\\') {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('"') => out.push('"'),
+            Some('\\') => out.push('\\'),
+            Some('/') => out.push('/'),
+            Some('b') => out.push('\x08'),
+            Some('f') => out.push('\x0c'),
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('u') => {
+                let mut hex = String::with_capacity(4);
+                for _ in 0..4 {
+                    if let Some(hc) = chars.next() {
+                        hex.push(hc);
+                    }
+                }
+                if hex.len() == 4 {
+                    if let Ok(code) = u32::from_str_radix(&hex, 16) {
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            let saved = chars.clone();
+                            if chars.next() == Some('\\') && chars.next() == Some('u') {
+                                let mut low_hex = String::with_capacity(4);
+                                for _ in 0..4 {
+                                    if let Some(lc) = chars.next() {
+                                        low_hex.push(lc);
+                                    }
+                                }
+                                if low_hex.len() == 4 {
+                                    if let Ok(low_code) = u32::from_str_radix(&low_hex, 16) {
+                                        if (0xDC00..=0xDFFF).contains(&low_code) {
+                                            let full_cp =
+                                                0x10000 + ((code - 0xD800) << 10) + (low_code - 0xDC00);
+                                            if let Some(uc) = char::from_u32(full_cp) {
+                                                out.push(uc);
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            chars = saved;
+                        }
+                        if let Some(uc) = char::from_u32(code) {
+                            out.push(uc);
+                            continue;
+                        }
+                    }
+                }
+                out.push_str("\\u");
+                out.push_str(&hex);
+            }
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
 fn extract_json_scalar_pairs(body: &str) -> Vec<(String, String)> {
     let bytes = body.as_bytes();
     let mut out: Vec<(String, String)> = Vec::new();
@@ -85,7 +165,7 @@ fn extract_json_scalar_pairs(body: &str) -> Vec<(String, String)> {
             break;
         }
         let key_s = match std::str::from_utf8(&bytes[ks..ke]) {
-            Ok(s) => s,
+            Ok(s) => unescape_json_str_slice(s),
             Err(_) => {
                 i = ke + 1;
                 continue;
@@ -116,12 +196,14 @@ fn extract_json_scalar_pairs(body: &str) -> Vec<(String, String)> {
             }
             if ve < bytes.len() {
                 if let Ok(val_s) = std::str::from_utf8(&bytes[vs..ve]) {
-                    out.push((key_s.to_string(), val_s.to_string()));
+                    out.push((key_s, unescape_json_str_slice(val_s)));
                 }
                 i = ve + 1;
                 continue;
+            } else {
+                break;
             }
-        } else if bytes[i].is_ascii_digit() || bytes[i] == b'-' {
+        } else if bytes[i].is_ascii_digit() || (bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit()) {
             let vs = i;
             let mut ve = vs + 1;
             while ve < bytes.len() && (bytes[ve].is_ascii_digit() || bytes[ve] == b'.') {
@@ -132,15 +214,15 @@ fn extract_json_scalar_pairs(body: &str) -> Vec<(String, String)> {
             }
             i = ve;
             continue;
-        } else if bytes[i..].starts_with(b"true") {
+        } else if bytes[i..].starts_with(b"true") && is_json_delim_after(bytes, i + 4) {
             out.push((key_s.to_string(), "true".to_string()));
             i += 4;
             continue;
-        } else if bytes[i..].starts_with(b"false") {
+        } else if bytes[i..].starts_with(b"false") && is_json_delim_after(bytes, i + 5) {
             out.push((key_s.to_string(), "false".to_string()));
             i += 5;
             continue;
-        } else if bytes[i..].starts_with(b"null") {
+        } else if bytes[i..].starts_with(b"null") && is_json_delim_after(bytes, i + 4) {
             out.push((key_s.to_string(), "null".to_string()));
             i += 4;
             continue;
@@ -149,8 +231,205 @@ fn extract_json_scalar_pairs(body: &str) -> Vec<(String, String)> {
     out
 }
 
+fn is_json_delim_after(bytes: &[u8], pos: usize) -> bool {
+    pos >= bytes.len() || bytes[pos].is_ascii_whitespace() || matches!(bytes[pos], b',' | b'}' | b']')
+}
+
+
+fn extract_json_top_level_pairs(body: &str) -> Vec<(String, String)> {
+    let bytes = body.as_bytes();
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut i = 0usize;
+    let mut brace_depth = 0i32;
+    let mut bracket_depth = 0i32;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'{' {
+            brace_depth += 1;
+            i += 1;
+            continue;
+        }
+        if b == b'}' {
+            brace_depth -= 1;
+            i += 1;
+            continue;
+        }
+        if b == b'[' {
+            bracket_depth += 1;
+            i += 1;
+            continue;
+        }
+        if b == b']' {
+            bracket_depth -= 1;
+            i += 1;
+            continue;
+        }
+        if b != b'"' {
+            i += 1;
+            continue;
+        }
+        let ks = i + 1;
+        let mut ke = ks;
+        while ke < bytes.len() && bytes[ke] != b'"' {
+            if bytes[ke] == b'\\' {
+                ke += 1;
+            }
+            ke += 1;
+        }
+        if ke >= bytes.len() {
+            break;
+        }
+        if brace_depth != 1 || bracket_depth != 0 {
+            i = ke + 1;
+            continue;
+        }
+        let key_s = match std::str::from_utf8(&bytes[ks..ke]) {
+            Ok(s) => unescape_json_str_slice(s),
+            Err(_) => {
+                i = ke + 1;
+                continue;
+            }
+        };
+        i = ke + 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b':' {
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'"' {
+            let vs = i + 1;
+            let mut ve = vs;
+            while ve < bytes.len() && bytes[ve] != b'"' {
+                if bytes[ve] == b'\\' {
+                    ve += 1;
+                }
+                ve += 1;
+            }
+            if ve < bytes.len() {
+                if let Ok(val_s) = std::str::from_utf8(&bytes[vs..ve]) {
+                    out.push((key_s, unescape_json_str_slice(val_s)));
+                }
+                i = ve + 1;
+                continue;
+            } else {
+                break;
+            }
+        } else if bytes[i].is_ascii_digit() || (bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit()) {
+            let vs = i;
+            let mut ve = vs + 1;
+            while ve < bytes.len() && (bytes[ve].is_ascii_digit() || bytes[ve] == b'.') {
+                ve += 1;
+            }
+            if let Ok(val_s) = std::str::from_utf8(&bytes[vs..ve]) {
+                out.push((key_s, val_s.to_string()));
+            }
+            i = ve;
+            continue;
+        } else if bytes[i..].starts_with(b"true") && is_json_delim_after(bytes, i + 4) {
+            out.push((key_s, "true".to_string()));
+            i += 4;
+            continue;
+        } else if bytes[i..].starts_with(b"false") && is_json_delim_after(bytes, i + 5) {
+            out.push((key_s, "false".to_string()));
+            i += 5;
+            continue;
+        } else if bytes[i..].starts_with(b"null") && is_json_delim_after(bytes, i + 4) {
+            out.push((key_s, "null".to_string()));
+            i += 4;
+            continue;
+        }
+    }
+    out
+}
+
+fn is_known_federated_idp_host_rs(h: &str) -> bool {
+    let hl = h.trim().trim_end_matches('.').to_ascii_lowercase();
+    if hl.is_empty() {
+        return false;
+    }
+    matches!(hl.as_str(), "accounts.google.com" | "appleid.apple.com" | "login.live.com")
+        || [
+            ".auth0.com",
+            ".okta.com",
+            ".oktapreview.com",
+            ".okta-emea.com",
+            ".microsoftonline.com",
+            ".windows.net",
+            ".b2clogin.com",
+            ".googleapis.com",
+            ".amazonaws.com",
+            ".amazoncognito.com",
+            ".cloudflareaccess.com",
+            ".clerk.accounts.dev",
+        ]
+        .iter()
+        .any(|sfx| hl.ends_with(sfx))
+}
+
+fn is_sensitive_jwt_claim_pair_rs(key: &str, val: &str) -> bool {
+    let vt = val.trim();
+    if vt.is_empty() || matches!(vt.to_ascii_lowercase().as_str(), "true" | "false" | "null" | "0" | "1") {
+        return false;
+    }
+    let mut words: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in key.chars() {
+        if matches!(ch, '_' | '-' | '.' | ':' | '/') {
+            if !cur.is_empty() {
+                words.push(cur.to_ascii_lowercase());
+                cur.clear();
+            }
+        } else if ch.is_ascii_uppercase() {
+            if !cur.is_empty() && cur.bytes().last().map(|b| b.is_ascii_lowercase() || b.is_ascii_digit()).unwrap_or(false) {
+                words.push(cur.to_ascii_lowercase());
+                cur.clear();
+            }
+            cur.push(ch);
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur.to_ascii_lowercase());
+    }
+    if words.is_empty() {
+        return false;
+    }
+    let first = words[0].as_str();
+    let last = words[words.len() - 1].as_str();
+    if matches!(first, "has" | "is" | "can" | "require" | "requires" | "allow" | "needs")
+        || matches!(last, "at" | "time" | "date" | "ts" | "timestamp" | "expired" | "expires" | "enabled" | "disabled" | "required" | "set" | "changed" | "updated" | "age" | "count" | "policy")
+    {
+        return false;
+    }
+    let has_single = words.iter().any(|w| matches!(w.as_str(), "password" | "passwd" | "secret" | "ssn" | "cvv"));
+    let has_pair = words.windows(2).any(|w| {
+        (w[0] == "private" && w[1] == "key")
+            || (w[0] == "api" && w[1] == "key")
+            || (w[0] == "pin" && w[1] == "code")
+            || (w[0] == "client" && w[1] == "secret")
+    });
+    has_single || has_pair
+}
 
 fn extract_json_array_strings(body: &str, target_key: &str) -> Vec<String> {
+    if let Some((root, _)) = crate::rust_k8s_posture_auditor::parse_j_val(body.as_bytes(), 0, 0) {
+        if let Some(arr) = root.get(target_key).and_then(|v| v.as_arr()) {
+            return arr
+                .iter()
+                .filter_map(|item| item.as_str().map(|s| s.to_string()))
+                .collect();
+        }
+        return Vec::new();
+    }
     let bytes = body.as_bytes();
     let mut out: Vec<String> = Vec::new();
     let needle = format!("\"{}\"", target_key);
@@ -160,6 +439,10 @@ fn extract_json_array_strings(body: &str, target_key: &str) -> Vec<String> {
             break;
         };
         let pos = search_from + rel_pos;
+        if pos > 0 && bytes[pos - 1] == b'\\' {
+            search_from = pos + needle.len();
+            continue;
+        }
         let mut i = pos + needle.len();
         search_from = i;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -188,7 +471,7 @@ fn extract_json_array_strings(body: &str, target_key: &str) -> Vec<String> {
                 }
                 if ve < bytes.len() {
                     if let Ok(s) = std::str::from_utf8(&bytes[vs..ve]) {
-                        out.push(s.to_string());
+                        out.push(unescape_json_str_slice(s));
                     }
                     i = ve + 1;
                     continue;
@@ -519,7 +802,7 @@ fn extract_top_generic_ids(body: &str) -> Vec<(String, String)> {
                             let ve = skip_json_string_end(bytes, cur);
                             if ve < bytes.len() {
                                 if let Ok(vs_s) = std::str::from_utf8(&bytes[(cur + 1)..ve]) {
-                                    out.push((tok_s.to_string(), vs_s.to_string()));
+                                    out.push((tok_s.to_string(), unescape_json_str_slice(vs_s)));
                                 }
                                 i = ve + 1;
                                 continue;
@@ -957,10 +1240,26 @@ fn is_trusted_same_org_host_rs(cand_host: &str, ref_host: &str) -> bool {
     if cl.len() < 2 || rl.len() < 2 {
         return false;
     }
-    let min_labels = if matches!(
-        cl[cl.len() - 2],
-        "co" | "com" | "org" | "net" | "gov" | "edu" | "ac"
-    ) && cl[cl.len() - 1].len() == 2
+    let suffix2 = format!("{}.{}", cl[cl.len() - 2], cl[cl.len() - 1]);
+    let is_shared_paas = matches!(
+        suffix2.as_str(),
+        "vercel.app"
+            | "herokuapp.com"
+            | "github.io"
+            | "azurewebsites.net"
+            | "pages.dev"
+            | "workers.dev"
+            | "run.app"
+            | "appspot.com"
+            | "cloudfront.net"
+            | "supabase.co"
+            | "netlify.app"
+    );
+    let min_labels = if is_shared_paas
+        || (matches!(
+            cl[cl.len() - 2],
+            "co" | "com" | "org" | "net" | "gov" | "edu" | "ac"
+        ) && cl[cl.len() - 1].len() == 2)
     {
         3usize
     } else {
@@ -990,8 +1289,9 @@ fn audit_jwt_token_posture(asset: &str, token: &str) -> Vec<String> {
     if !hdr_s.trim_start().starts_with('{') || !pay_s.trim_start().starts_with('{') {
         return out;
     }
-    let hdr_pairs = extract_json_scalar_pairs(hdr_s);
-    let pay_pairs = extract_json_scalar_pairs(pay_s);
+    let hdr_pairs = extract_json_top_level_pairs(hdr_s);
+    let pay_pairs = extract_json_top_level_pairs(pay_s);
+    let all_pay_pairs = extract_json_scalar_pairs(pay_s);
     let asset_esc = json_escape_authz(asset);
 
     let role_val = pay_pairs
@@ -1028,7 +1328,17 @@ fn audit_jwt_token_posture(asset: &str, token: &str) -> Vec<String> {
         .find(|(k, _)| k == "iss")
         .map(|(_, v)| extract_host_from_url_rs(v))
         .unwrap_or("");
-    if hdr_s.contains("\"jwk\"") && hdr_s.contains("\"kty\"") {
+    let has_embedded_jwk = if let Some((hdr_ast, _)) = crate::rust_k8s_posture_auditor::parse_j_val(hdr_s.as_bytes(), 0, 0) {
+        hdr_ast
+            .get("jwk")
+            .and_then(|j| j.get("kty"))
+            .and_then(|k| k.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    } else {
+        hdr_s.contains("\"jwk\"") && hdr_s.contains("\"kty\"")
+    };
+    if has_embedded_jwk {
         out.push(format!(
             "{{\"asset\":\"{}\",\"rule\":\"JWT_EMBEDDED_JWK_HEADER\",\"cwe\":\"CWE-347\",\"severity\":\"Critical\",\"qod\":95,\"detail\":\"JWT header embeds inline JWK key material\"}}",
             asset_esc
@@ -1039,8 +1349,12 @@ fn audit_jwt_token_posture(asset: &str, token: &str) -> Vec<String> {
             let h_low = hv.to_ascii_lowercase();
             let has_spoof_sep = hv.contains('@') || hv.contains('\\');
             let u_host = extract_host_from_url_rs(hv);
-            let trusted_iss = !iss_host.is_empty() && is_trusted_same_org_host_rs(u_host, iss_host);
             let trusted_asset = !asset_host.is_empty() && is_trusted_same_org_host_rs(u_host, asset_host);
+            let trusted_iss = !iss_host.is_empty()
+                && is_trusted_same_org_host_rs(u_host, iss_host)
+                && (asset_host.is_empty()
+                    || is_trusted_same_org_host_rs(iss_host, asset_host)
+                    || is_known_federated_idp_host_rs(iss_host));
             if has_spoof_sep || !h_low.starts_with("https://") || (!trusted_iss && !trusted_asset) {
                 let det = format!("{}='{}' (issuer_host='{}', asset_host='{}')", hk, hv, iss_host, asset_host);
                 out.push(format!(
@@ -1068,12 +1382,8 @@ fn audit_jwt_token_posture(asset: &str, token: &str) -> Vec<String> {
     }
 
     let mut sens_keys: Vec<&str> = Vec::new();
-    for (pk, _) in &pay_pairs {
-        let pl = pk.to_ascii_lowercase();
-        if ["password", "passwd", "secret", "private_key", "api_key", "ssn", "pin_code", "cvv"]
-            .iter()
-            .any(|s| pl.contains(s))
-        {
+    for (pk, pv) in &all_pay_pairs {
+        if is_sensitive_jwt_claim_pair_rs(pk, pv) && !sens_keys.contains(&pk.as_str()) {
             sens_keys.push(pk.as_str());
         }
     }
@@ -1086,7 +1396,9 @@ fn audit_jwt_token_posture(asset: &str, token: &str) -> Vec<String> {
         ));
     }
 
-    let has_exp = pay_pairs.iter().any(|(k, _)| k == "exp");
+    let has_exp = pay_pairs
+        .iter()
+        .any(|(k, v)| k == "exp" && !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("null"));
     if !is_public_anon && !has_exp {
         out.push(format!(
             "{{\"asset\":\"{}\",\"rule\":\"JWT_MISSING_EXPIRATION\",\"cwe\":\"CWE-613\",\"severity\":\"Medium\",\"qod\":88,\"detail\":\"Session JWT omits 'exp' lifetime claim\"}}",

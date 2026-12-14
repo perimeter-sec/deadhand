@@ -220,6 +220,14 @@ type postureRoundTripperGo struct {
 	allowPrivate   bool
 }
 
+func (rt *postureRoundTripperGo) CloseIdleConnections() {
+	if rt != nil && rt.base != nil {
+		if closer, ok := rt.base.(interface{ CloseIdleConnections() }); ok {
+			closer.CloseIdleConnections()
+		}
+	}
+}
+
 func isLoopbackHostOrIPGo(h string) bool {
 	cl := normalizeHostTokenGo(h)
 	if cl == "" {
@@ -229,7 +237,12 @@ func isLoopbackHostOrIPGo(h string) bool {
 		return true
 	}
 	if ip := parseNormalizedIPGo(cl); ip != nil {
-		return ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast()
+		if ip.IsLoopback() {
+			return true
+		}
+		if v4 := unwrapEmbeddedIPv4Go(ip); v4 != nil && v4.IsLoopback() {
+			return true
+		}
 	}
 	return false
 }
@@ -329,6 +342,9 @@ func buildScopedSafeDialContextGo(
 				return nil, errors.New("cloud metadata vhost ip blocked")
 			}
 			parsedVhIP := parseNormalizedIPGo(ip)
+			if parsedVhIP != nil && isSpecialNonRoutableIPGo(parsedVhIP) {
+				return nil, errors.New("non-routable vhost ip blocked")
+			}
 			for _, oos := range outScope {
 				if matchScopeRuleReconGo(ip, parsedVhIP, oos) {
 					return nil, errors.New("out-of-scope vhost ip blocked")
@@ -348,7 +364,11 @@ func buildScopedSafeDialContextGo(
 		if isPrivateRFC1918OrULAGo(hl) && !isPrivateAllowedForDialHostGo(hl, hl, inScope, outScope, explicitHosts) {
 			return nil, errors.New("private rfc1918 address blocked")
 		}
-		if parseNormalizedIPGo(hl) == nil {
+		if parsedLit := parseNormalizedIPGo(hl); parsedLit != nil {
+			if isSpecialNonRoutableIPGo(parsedLit) {
+				return nil, errors.New("non-routable address blocked")
+			}
+		} else {
 			ips, rErr := net.DefaultResolver.LookupIPAddr(ctx, hl)
 			if rErr != nil || len(ips) == 0 {
 				return nil, errors.New("dns resolution failed")
@@ -357,8 +377,8 @@ func buildScopedSafeDialContextGo(
 			safeIPv4 := ""
 			for _, ipa := range ips {
 				ipS := ipa.IP.String()
-				if isCloudMetadataAddrGo(ipS) {
-					return nil, errors.New("dns rebinding to cloud metadata blocked")
+				if isSpecialNonRoutableIPGo(ipa.IP) || isCloudMetadataAddrGo(ipS) {
+					return nil, errors.New("dns rebinding to non-routable or cloud metadata blocked")
 				}
 				if !allowLoopback && isLoopbackHostOrIPGo(ipS) {
 					return nil, errors.New("dns rebinding to loopback blocked")
@@ -466,6 +486,9 @@ func isURLAllowedByRunnerScopeGo(
 		return false
 	}
 	parsedIP := parseNormalizedIPGo(hostClean)
+	if parsedIP != nil && isSpecialNonRoutableIPGo(parsedIP) {
+		return false
+	}
 	for _, outR := range outScope {
 		if matchScopeRuleReconGo(hostClean, parsedIP, outR) || matchScopeRuleWebBfsGo(hostClean, parsedIP, outR) {
 			return false
@@ -519,6 +542,9 @@ func (rt *postureRoundTripperGo) RoundTrip(r *http.Request) (*http.Response, err
 	if isCloudMetadataAddrGo(host) {
 		return nil, errors.New("cloud metadata blocked")
 	}
+	if litIP := parseNormalizedIPGo(host); litIP != nil && isSpecialNonRoutableIPGo(litIP) {
+		return nil, errors.New("non-routable target ip blocked")
+	}
 	if strings.HasSuffix(rawHost, ".") &&
 		(isLoopbackHostOrIPGo(host) || isPrivateRFC1918OrULAGo(host) || strings.HasSuffix(host, ".internal")) {
 		return nil, errors.New("trailing-dot internal or loopback target blocked")
@@ -528,7 +554,8 @@ func (rt *postureRoundTripperGo) RoundTrip(r *http.Request) (*http.Response, err
 		if !isURLInScopeReconGo(r.URL.String(), rt.inScopeHosts, rt.outOfScope) {
 			return nil, errors.New("target url out of scope")
 		}
-	} else if !rt.inScopeOrigins[origKey] {
+	}
+	if len(rt.inScopeHosts) == 0 && !rt.inScopeOrigins[origKey] {
 		return nil, errors.New("target origin not in batch scope")
 	}
 	if strings.HasSuffix(host, ".internal") && !rt.inScopeOrigins[origKey] {
@@ -567,22 +594,63 @@ func isPublicRoutableVerifyIPGo(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
-		if v4[0] == 0 || (v4[0] == 100 && (v4[1]&0xC0) == 64) {
-			return false
-		}
-	}
 	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() || isSpecialNonRoutableIPGo(ip) {
 		return false
 	}
-	return !isCloudMetadataAddrGo(ip.String())
+	if ip.To4() == nil {
+		if outer16 := ip.To16(); len(outer16) == net.IPv6len {
+			if (outer16[0] == 0x20 && outer16[1] == 0x01 && outer16[2] == 0x0d && outer16[3] == 0xb8) ||
+				(outer16[0] == 0xfe && (outer16[1]&0xc0) == 0xc0) ||
+				(outer16[0] == 0x20 && outer16[1] == 0x01 && outer16[2] == 0x00 && outer16[3] == 0x02 && outer16[4] == 0x00 && outer16[5] == 0x00) ||
+				(outer16[0] == 0x20 && outer16[1] == 0x01 && outer16[2] == 0x00 && (outer16[3]&0xf0) == 0x10) ||
+				(outer16[0] == 0xfd && outer16[1] == 0x00 && outer16[2] == 0x0e && outer16[3] == 0xc2) {
+				return false
+			}
+		}
+	}
+	eff := unwrapEmbeddedIPv4OrSelfGo(ip)
+	if eff == nil {
+		return false
+	}
+	if v4 := eff.To4(); v4 != nil {
+		if v4[0] == 0 || v4[0] >= 224 || (v4[0] == 100 && (v4[1]&0xC0) == 64) ||
+			(v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)) ||
+			(v4[0] == 192 && v4[1] == 0 && v4[2] == 2) ||
+			(v4[0] == 198 && v4[1] == 51 && v4[2] == 100) ||
+			(v4[0] == 203 && v4[1] == 0 && v4[2] == 113) {
+			return false
+		}
+		if v4.IsLoopback() || v4.IsPrivate() || v4.IsLinkLocalUnicast() ||
+			v4.IsLinkLocalMulticast() || v4.IsMulticast() || v4.IsUnspecified() {
+			return false
+		}
+		return !isCloudMetadataAddrGo(v4.String())
+	}
+	ip16 := eff.To16()
+	if ip16 != nil && ((ip16[0] == 0x20 && ip16[1] == 0x01 && ip16[2] == 0x0d && ip16[3] == 0xb8) ||
+		(ip16[0] == 0x00 && ip16[1] == 0x64 && ip16[2] == 0xff && ip16[3] == 0x9b)) {
+		return false
+	}
+	if eff.IsLoopback() || eff.IsPrivate() || eff.IsLinkLocalUnicast() ||
+		eff.IsLinkLocalMulticast() || eff.IsMulticast() || eff.IsUnspecified() {
+		return false
+	}
+	ipStr := eff.String()
+	return !isPrivateRFC1918OrULAGo(ipStr) && !isLoopbackHostOrIPGo(ipStr) && !isCloudMetadataAddrGo(ipStr)
 }
 
 type externalPublicVerifyRoundTripperGo struct {
 	base       http.RoundTripper
 	outOfScope []string
+}
+
+func (rt *externalPublicVerifyRoundTripperGo) CloseIdleConnections() {
+	if rt != nil && rt.base != nil {
+		if closer, ok := rt.base.(interface{ CloseIdleConnections() }); ok {
+			closer.CloseIdleConnections()
+		}
+	}
 }
 
 func (rt *externalPublicVerifyRoundTripperGo) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -730,7 +798,11 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 	seedURLs = append(seedURLs, req.WaybackURLs...)
 	seedURLs = append(seedURLs, req.StorageURLs...)
 	if ph := normalizeHostTokenGo(req.PrimaryHost); ph != "" {
-		seedURLs = append(seedURLs, "https://"+ph, "http://"+ph)
+		phURL := ph
+		if strings.Contains(phURL, ":") && !strings.HasPrefix(phURL, "[") {
+			phURL = "[" + phURL + "]"
+		}
+		seedURLs = append(seedURLs, "https://"+phURL, "http://"+phURL)
 	}
 	for _, rawSeed := range seedURLs {
 		uTrim := strings.TrimSpace(rawSeed)
@@ -931,11 +1003,11 @@ func (e *webPostureBatchEngine) fetchGo(
 }
 
 func (e *webPostureBatchEngine) calibrateDualPathGo(baseURL, p1, p2 string) (postureCalProfileGo, bool) {
-	st1, _, b1 := e.fetchGo(false, "GET", baseURL+p1, nil, nil, 16384)
+	st1, _, b1 := e.fetchGo(false, "GET", baseURL+p1, nil, nil, 65536)
 	if st1 == 0 {
 		return postureCalProfileGo{status: -1}, false
 	}
-	_, _, b2 := e.fetchGo(false, "GET", baseURL+p2, nil, nil, 16384)
+	_, _, b2 := e.fetchGo(false, "GET", baseURL+p2, nil, nil, 65536)
 	s1 := string(b1)
 	sample := b1
 	if len(sample) > 16384 {
@@ -1104,7 +1176,15 @@ func (e *webPostureBatchEngine) cacheBodyToDiskGo(rawURL string, body []byte) {
 	if lfi, lerr := os.Lstat(outFile); lerr == nil && (lfi.Mode()&os.ModeSymlink) != 0 {
 		return
 	}
-	_ = os.WriteFile(outFile, body, 0o600)
+	if tf, tErr := os.CreateTemp(dir, ".tmp_u_*"); tErr == nil {
+		tmpName := tf.Name()
+		_ = tf.Chmod(0o600)
+		_, wErr := tf.Write(body)
+		cErr := tf.Close()
+		if wErr == nil && cErr == nil {
+			_ = os.Rename(tmpName, outFile)
+		}
+	}
 }
 
 func (e *webPostureBatchEngine) dispatchChecksForTargetGo(
@@ -1158,6 +1238,17 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 		checkSet[strings.ToLower(strings.TrimSpace(ch))] = true
 	}
 	eng := newWebPostureBatchEngineGo(req)
+	defer func() {
+		if eng.authClient != nil {
+			eng.authClient.CloseIdleConnections()
+		}
+		if eng.unauthClient != nil {
+			eng.unauthClient.CloseIdleConnections()
+		}
+		if eng.extClient != nil {
+			eng.extClient.CloseIdleConnections()
+		}
+	}()
 	workers := req.Concurrency
 	if workers <= 0 || workers > 16 {
 		workers = 10

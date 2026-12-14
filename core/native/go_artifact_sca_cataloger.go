@@ -337,6 +337,7 @@ func catalogBinaryFileGo(filePath string) []CatalogedDependencyGo {
 func parseMavenPomPropertiesBytesGo(data []byte, artifactPath string) *CatalogedDependencyGo {
 	var groupID, artifactID, version string
 	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(make([]byte, 32*1024), 512*1024)
 	for sc.Scan() {
 		ln := strings.TrimSpace(sc.Text())
 		if ln == "" || strings.HasPrefix(ln, "#") || strings.HasPrefix(ln, "!") {
@@ -460,6 +461,7 @@ func parsePythonDistMetadataGo(filePath string) *CatalogedDependencyGo {
 	}
 	var name, ver string
 	sc := bufio.NewScanner(strings.NewReader(raw))
+	sc.Buffer(make([]byte, 32*1024), 512*1024)
 	for sc.Scan() {
 		ln := sc.Text()
 		if strings.TrimSpace(ln) == "" {
@@ -619,11 +621,14 @@ func catalogNodeModulesDirGo(
 	}
 }
 
-func parseComposerInstalledGo(filePath string) []CatalogedDependencyGo {
+func parseComposerInstalledGo(absRoot string, filePath string) []CatalogedDependencyGo {
 	vendorDir := filepath.Dir(filepath.Dir(filePath))
 	appParent := filepath.Dir(vendorDir)
-	if fi, err := os.Lstat(filepath.Join(appParent, "composer.lock")); err == nil && fi.Mode().IsRegular() {
-		return nil
+	lockCand := filepath.Join(appParent, "composer.lock")
+	if isContainedInRootGo(absRoot, lockCand) {
+		if fi, err := os.Lstat(lockCand); err == nil && fi.Mode().IsRegular() {
+			return nil
+		}
 	}
 	raw := readSmallTextGo(filePath, 4*1024*1024)
 	trimmed := strings.TrimSpace(raw)
@@ -723,7 +728,7 @@ func CatalogArtifactsScaGo(req ArtifactScaCatalogReqGo) ArtifactScaCatalogReport
 		rep.Dependencies = append(rep.Dependencies, d)
 	}
 
-	inspectSingleFile := func(fullPath string, fi os.FileInfo, inSitePkgs bool) {
+	inspectSingleFile := func(absRoot string, fullPath string, fi os.FileInfo, inSitePkgs bool) {
 		if rep.InspectedFiles >= maxFiles || fi.Size() <= 0 || fi.Size() > 256*1024*1024 {
 			return
 		}
@@ -748,7 +753,7 @@ func CatalogArtifactsScaGo(req ArtifactScaCatalogReqGo) ArtifactScaCatalogReport
 		if fnameLow == "installed.json" && parentBase == "composer" && grandBase == "vendor" {
 			if fi.Size() <= 4*1024*1024 {
 				rep.InspectedFiles++
-				for _, d := range parseComposerInstalledGo(fullPath) {
+				for _, d := range parseComposerInstalledGo(absRoot, fullPath) {
 					addDep(d)
 				}
 			}
@@ -832,7 +837,7 @@ func CatalogArtifactsScaGo(req ArtifactScaCatalogReqGo) ArtifactScaCatalogReport
 				continue
 			}
 			if fi.Mode().IsRegular() {
-				inspectSingleFile(fullP, fi, inSitePkgs)
+				inspectSingleFile(absRoot, fullP, fi, inSitePkgs)
 			}
 		}
 	}
@@ -858,7 +863,7 @@ func CatalogArtifactsScaGo(req ArtifactScaCatalogReqGo) ArtifactScaCatalogReport
 			continue
 		}
 		if fi.Mode().IsRegular() {
-			inspectSingleFile(realRoot, fi, req.IncludeSitePackages)
+			inspectSingleFile(realRoot, realRoot, fi, req.IncludeSitePackages)
 			continue
 		}
 		if fi.IsDir() {

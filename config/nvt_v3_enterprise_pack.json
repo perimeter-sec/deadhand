@@ -48,6 +48,9 @@
           "match_all": [
             "\"version\""
           ],
+          "negative_regex": [
+            "\"version\"\\s*:\\s*\"9\\.5\\.(?:1[89]|[2-9][0-9]|[1-9][0-9]{2,})"
+          ],
           "extractors": [
             {
               "name": "grafana_ver",
@@ -111,6 +114,9 @@
             "\"version\"",
             "\"revision\""
           ],
+          "negative_regex": [
+            "\"version\"\\s*:\\s*\"(?:16\\.11\\.(?:1[0-9]|[2-9][0-9]|[1-9][0-9]{2,})|17\\.0\\.(?:[89]|[1-9][0-9]+)|17\\.1\\.(?:[89]|[1-9][0-9]+))"
+          ],
           "extractors": [
             {
               "name": "gitlab_ver",
@@ -172,6 +178,9 @@
           "status": 200,
           "match_all": [
             "\"harbor_version\""
+          ],
+          "negative_regex": [
+            "\"harbor_version\"\\s*:\\s*\"v?2\\.(?:8\\.(?:[6-9]|[1-9][0-9])|9\\.(?:[5-9]|[1-9][0-9]))"
           ],
           "extractors": [
             {
@@ -317,8 +326,13 @@
           "path": "/api/version",
           "status": 200,
           "match_all": [
-            "\"Version\"",
-            "\"ArgoCD\""
+            "\"Version\""
+          ],
+          "match_any": [
+            "\"KustomizeVersion\"",
+            "\"HelmVersion\"",
+            "\"ArgoCD\"",
+            "\"argocd\""
           ]
         }
       ]
@@ -347,6 +361,9 @@
           "status": 200,
           "match_all": [
             "\"Version\""
+          ],
+          "match_regex": [
+            "\"Version\"\\s*:\\s*\"v?(?:2\\.(?:[0-8]\\.|9\\.(?:[0-9]|1[0-6])[^0-9]|10\\.(?:[0-9]|1[01])[^0-9]|11\\.[0-6][^0-9]))"
           ],
           "extractors": [
             {
@@ -407,9 +424,12 @@
           "transport": "http",
           "method": "GET",
           "path": "/v1/sys/health",
-          "status": 200,
-          "match_all": [
-            "\"initialized\":false"
+          "status_any": [
+            200,
+            501
+          ],
+          "match_regex": [
+            "\"initialized\"\\s*:\\s*false"
           ]
         }
       ]
@@ -648,7 +668,14 @@
           "method": "GET",
           "path": "/api/users/admin/check",
           "status": 404,
-          "match_all": []
+          "match_any": [
+            "no administrator account",
+            "object not found inside the database"
+          ],
+          "negative_words": [
+            "<html",
+            "welcome to nginx"
+          ]
         }
       ]
     },
@@ -770,7 +797,7 @@
       "id": "NVT3-VERIFY-CLICKHOUSE",
       "title": "[CONFIRMED] Unauthenticated ClickHouse HTTP SQL Query Interface",
       "phase": "verify",
-      "detection_mode": "semver_extract",
+      "detection_mode": "active_config",
       "category": "KB-Gated Enterprise NVT v3",
       "severity": "High",
       "cvss": 8.6,
@@ -780,7 +807,7 @@
       "require_kb": [
         "app/clickhouse=detected"
       ],
-      "description": "HostKB-gated 2-phase verification confirmed ClickHouse exposure or unpatched revision.",
+      "description": "HostKB-gated 2-phase verification confirmed ClickHouse unauthenticated SQL query execution.",
       "remediation": "Configure password/TLS authentication for the default ClickHouse user in users.xml.",
       "steps": [
         {
@@ -788,23 +815,13 @@
           "method": "GET",
           "path": "/?query=SELECT%20version()",
           "status": 200,
-          "match_all": [
-            "."
+          "header_match_any": [
+            "X-ClickHouse-Summary",
+            "X-ClickHouse-Query-Id",
+            "X-ClickHouse-Format"
           ],
-          "extractors": [
-            {
-              "name": "clickhouse_ver",
-              "type": "regex",
-              "pattern": "([0-9]+\\.[0-9]+\\.[0-9]+)",
-              "group": 1
-            }
-          ],
-          "version_constraints": [
-            {
-              "variable": "clickhouse_ver",
-              "min_inc": "21.0.0",
-              "max_excl": "24.3.6"
-            }
+          "match_regex": [
+            "^\\s*[0-9]+\\.[0-9]+\\.[0-9]+(?:\\.[0-9]+)?\\s*$"
           ]
         }
       ]
@@ -852,6 +869,9 @@
           "status": 200,
           "match_all": [
             "\"setup-token\""
+          ],
+          "negative_regex": [
+            "\"setup-token\"\\s*:\\s*(?:null|\"\")"
           ]
         }
       ]
@@ -900,6 +920,9 @@
           "status": 200,
           "match_all": [
             "\"versionstring\""
+          ],
+          "negative_regex": [
+            "\"versionstring\"\\s*:\\s*\"27\\.1\\.(?:1[0-9]|[2-9][0-9]|[1-9][0-9]{2,})"
           ],
           "extractors": [
             {
@@ -1246,7 +1269,14 @@
           "method": "GET",
           "path": "/minio/health/live",
           "status": 200,
-          "match_all": []
+          "header_match_any": [
+            "minio",
+            "x-amz-request-id"
+          ],
+          "negative_words": [
+            "<html",
+            "welcome to nginx"
+          ]
         }
       ]
     },

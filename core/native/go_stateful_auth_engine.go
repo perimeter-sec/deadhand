@@ -173,7 +173,9 @@ type statefulAuthzRunner struct {
 	hasProxy        bool
 	allowLoopback   bool
 	allowPrivate    bool
+	hasHttpsPrimary bool
 	explicitOrigins map[string]bool
+	authOrigins     map[string]bool
 	vhostMap        map[string]string
 	timeout         time.Duration
 	adminSess     *authzRoleSession
@@ -275,26 +277,38 @@ func newStatefulAuthzRunner(req AuthzEngineRequest) *statefulAuthzRunner {
 			explicitTargets = append(explicitTargets, rc.URL)
 		}
 	}
+	var authBootstrapTargets []string
 	for _, ls := range []*AuthzSessionLoginSpec{req.AdminLogin, req.RoleALogin, req.RoleBLogin} {
 		if ls != nil {
 			if ls.LoginURL != "" {
-				explicitTargets = append(explicitTargets, ls.LoginURL)
+				authBootstrapTargets = append(authBootstrapTargets, ls.LoginURL)
 			}
 			if ls.CsrfBootstrapURL != "" {
-				explicitTargets = append(explicitTargets, ls.CsrfBootstrapURL)
+				authBootstrapTargets = append(authBootstrapTargets, ls.CsrfBootstrapURL)
 			}
 		}
 	}
 	for _, rs := range []*AuthRefreshSpecGo{req.AdminRefresh, req.RoleARefresh, req.RoleBRefresh} {
 		if rs != nil && strings.TrimSpace(rs.RefreshURL) != "" {
-			explicitTargets = append(explicitTargets, strings.TrimSpace(rs.RefreshURL))
+			authBootstrapTargets = append(authBootstrapTargets, strings.TrimSpace(rs.RefreshURL))
 		}
 	}
+	hasHttpsPrimary := false
+	for _, tu := range append(append([]string(nil), explicitTargets...), authBootstrapTargets...) {
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(tu)), "https://") {
+			hasHttpsPrimary = true
+			break
+		}
+	}
+	dialTargets := make([]string, 0, len(explicitTargets)+len(authBootstrapTargets))
+	dialTargets = append(dialTargets, explicitTargets...)
+	dialTargets = append(dialTargets, authBootstrapTargets...)
 	dialer := &net.Dialer{Timeout: tDur, KeepAlive: 6 * time.Second}
 	dialFn, rawPx, hasProxy, allowLoopback, allowPrivate := buildScopedSafeDialContextGo(
-		dialer, req.ProxyURL, req.InScopeHosts, req.OutOfScope, explicitTargets, req.VHostIPMap,
+		dialer, req.ProxyURL, req.InScopeHosts, req.OutOfScope, dialTargets, req.VHostIPMap,
 	)
 	explicitOrigins := buildExplicitOriginSetGo(explicitTargets)
+	authBootstrapOrigins := buildExplicitOriginSetGo(authBootstrapTargets)
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
 		MaxIdleConns:        48,
@@ -317,7 +331,9 @@ func newStatefulAuthzRunner(req AuthzEngineRequest) *statefulAuthzRunner {
 		hasProxy:        hasProxy,
 		allowLoopback:   allowLoopback,
 		allowPrivate:    allowPrivate,
+		hasHttpsPrimary: hasHttpsPrimary,
 		explicitOrigins: explicitOrigins,
+		authOrigins:     authBootstrapOrigins,
 		vhostMap:        vh,
 		timeout:         tDur,
 		adminSess:     newRoleSessionFromHeadersGo("Admin", req.AdminAuth),
@@ -475,7 +491,15 @@ func (r *statefulAuthzRunner) doRoleRequest(
 		return nil, fmt.Errorf("session_destructive_route_blocked")
 	}
 	pu, err := url.Parse(targetURL)
-	if err != nil || !r.isAllowedScope(pu) {
+	if err != nil {
+		return nil, fmt.Errorf("out_of_scope_or_invalid")
+	}
+	allowedForCall := r.isAllowedScope(pu)
+	if !allowedForCall && allowLoginBootstrap && r.authOrigins[canonicalOriginKeyGo(pu)] &&
+		!isCloudMetadataAddrGo(pu.Hostname()) && isHostInScopeReconGo(pu.Hostname(), r.req.InScopeHosts, r.req.OutOfScope) {
+		allowedForCall = true
+	}
+	if !allowedForCall {
 		return nil, fmt.Errorf("out_of_scope_or_invalid")
 	}
 	orig := dastOriginKey(pu)
@@ -535,10 +559,12 @@ func (r *statefulAuthzRunner) execSingleRoleHttp(
 	if contentType != "" {
 		hReq.Header.Set("Content-Type", contentType)
 	}
-	if sess != nil {
+	cleartextDowngrade := r.hasHttpsPrimary && strings.EqualFold(hReq.URL.Scheme, "http") &&
+		!isLoopbackHostOrIPGo(hReq.URL.Hostname())
+	if sess != nil && !cleartextDowngrade {
 		sess.mu.Lock()
 		for k, v := range sess.headers {
-			if k != "" && v != "" {
+			if k != "" && v != "" && !strings.EqualFold(k, "proxy-authorization") {
 				hReq.Header.Set(k, v)
 			}
 		}
@@ -558,8 +584,12 @@ func (r *statefulAuthzRunner) execSingleRoleHttp(
 		sess.mu.Unlock()
 	}
 	for k, v := range extraHeaders {
-		if k != "" {
-			hReq.Header.Set(k, v)
+		if k != "" && !strings.EqualFold(k, "proxy-authorization") {
+			if strings.EqualFold(k, "host") {
+				hReq.Host = strings.TrimSpace(v)
+			} else {
+				hReq.Header.Set(k, v)
+			}
 		}
 	}
 	t0 := time.Now()
@@ -826,7 +856,15 @@ func (r *statefulAuthzRunner) tryRefreshRoleSession(sess *authzRoleSession, obse
 		return false
 	}
 	pu, err := url.Parse(refURL)
-	if err != nil || pu == nil || pu.Scheme == "" || pu.Host == "" || !r.isAllowedScope(pu) {
+	if err != nil || pu == nil || pu.Scheme == "" || pu.Host == "" {
+		return false
+	}
+	allowedRefresh := r.isAllowedScope(pu)
+	if !allowedRefresh && r.authOrigins[canonicalOriginKeyGo(pu)] &&
+		!isCloudMetadataAddrGo(pu.Hostname()) && isHostInScopeReconGo(pu.Hostname(), r.req.InScopeHosts, r.req.OutOfScope) {
+		allowedRefresh = true
+	}
+	if !allowedRefresh {
 		return false
 	}
 	orig := dastOriginKey(pu)
@@ -852,7 +890,9 @@ func (r *statefulAuthzRunner) tryRefreshRoleSession(sess *authzRoleSession, obse
 			hReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		}
 	}
-	if len(ckSnap) > 0 {
+	cleartextDowngrade := r.hasHttpsPrimary && strings.EqualFold(hReq.URL.Scheme, "http") &&
+		!isLoopbackHostOrIPGo(hReq.URL.Hostname())
+	if len(ckSnap) > 0 && !cleartextDowngrade {
 		parts := make([]string, 0, len(ckSnap))
 		for ckK, ckV := range ckSnap {
 			parts = append(parts, ckK+"="+ckV)
@@ -861,8 +901,13 @@ func (r *statefulAuthzRunner) tryRefreshRoleSession(sess *authzRoleSession, obse
 		hReq.Header.Set("Cookie", strings.Join(parts, "; "))
 	}
 	for hk, hv := range specHdrs {
-		if strings.TrimSpace(hk) != "" && strings.TrimSpace(hv) != "" {
-			hReq.Header.Set(strings.TrimSpace(hk), strings.TrimSpace(hv))
+		hkTrim := strings.TrimSpace(hk)
+		hvTrim := strings.TrimSpace(hv)
+		if hkTrim != "" && hvTrim != "" && !strings.EqualFold(hkTrim, "proxy-authorization") {
+			if cleartextDowngrade && isSensitiveAuthHeaderReconGo(hkTrim) {
+				continue
+			}
+			hReq.Header.Set(hkTrim, hvTrim)
 		}
 	}
 
@@ -926,6 +971,7 @@ func (r *statefulAuthzRunner) tryRefreshRoleSession(sess *authzRoleSession, obse
 		sess.headers[hdrName] = hdrVal
 	}
 	sess.active = true
+	sess.refreshAttempts = 0
 	sess.refreshGen++
 	sess.mu.Unlock()
 
@@ -1047,7 +1093,10 @@ func (r *statefulAuthzRunner) getOriginSoft200(u *url.URL) dastSoft200Cal {
 	p1 := orig + "/api/spectre-nonexistent-authz-99182"
 	p2 := orig + "/api/spectre-nonexistent-authz-74521"
 	resp1, e1 := r.doRoleRequest("GET", p1, "", nil, nil, nil, false)
-	if e1 == nil && resp1.Status == 200 {
+	if e1 != nil {
+		return dastSoft200Cal{}
+	}
+	if resp1.Status == 200 {
 		jit := 0
 		if resp2, e2 := r.doRoleRequest("GET", p2, "", nil, nil, nil, false); e2 == nil {
 			jit = absIntGo(len(resp1.Body) - len(resp2.Body))
@@ -1395,8 +1444,15 @@ func (r *statefulAuthzRunner) verifyTenantHeaderIsolationGo(
 		return
 	}
 	tenantValA := sessionHeaderValueCI(r.roleASess, tenantHdr)
+	tenantValB := sessionHeaderValueCI(r.roleBSess, tenantHdr)
+	if tenantValA != "" && tenantValB != "" && strings.EqualFold(tenantValA, tenantValB) {
+		return
+	}
 	if tenantValA == "" {
 		tenantValA = "1"
+		if strings.EqualFold(tenantValB, "1") {
+			return
+		}
 	}
 	hdrsA := make(map[string]string, len(baseHdrs)+1)
 	for k, v := range baseHdrs {
@@ -1645,7 +1701,11 @@ func (r *statefulAuthzRunner) verifyOidcAndAuthorizeSurface(baseURL string) {
 		diagQ.Set("redirect_uri", "https://oauth-diag.spectre.invalid/cb")
 		diagQ.Set("state", "spdiag1")
 		diagU := aeBase + "?" + diagQ.Encode()
-		resp, err := r.doRoleRequest("GET", diagU, "", nil, activeSess, nil, false)
+		var sessForOidc *authzRoleSession
+		if dastOriginKey(aeParsed) == orig {
+			sessForOidc = activeSess
+		}
+		resp, err := r.doRoleRequest("GET", diagU, "", nil, sessForOidc, nil, false)
 		if err != nil || resp.Status < 301 || resp.Status > 308 || resp.Location == "" {
 			continue
 		}
@@ -1808,6 +1868,9 @@ func (r *statefulAuthzRunner) verifyIdempotencyBarrierCandidate(rc AuthzRaceCand
 
 func RunStandaloneAuthzEngineGo(req AuthzEngineRequest) AuthzEngineReport {
 	runner := newStatefulAuthzRunner(req)
+	if runner.client != nil {
+		defer runner.client.CloseIdleConnections()
+	}
 	runner.bootstrapRoleSessionLogin(runner.adminSess, req.AdminLogin)
 	runner.bootstrapRoleSessionLogin(runner.roleASess, req.RoleALogin)
 	runner.bootstrapRoleSessionLogin(runner.roleBSess, req.RoleBLogin)

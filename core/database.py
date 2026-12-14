@@ -9,7 +9,9 @@ import queue
 import re
 import secrets
 import sqlite3
+import stat
 import threading
+import urllib.parse
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -169,10 +171,46 @@ class DatabaseManager:
         rt_dir = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent)
         default_db = rt_dir / "workspaces" / "apex_state.db"
         raw_p = str(db_path).strip() if db_path is not None else ""
+        if raw_p and re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*://", raw_p):
+            if raw_p.lower().startswith("sqlite:///"):
+                raw_p = urllib.parse.unquote(raw_p[len("sqlite:///") :].split("?", 1)[0]) or ":memory:"
+                db_path = raw_p
+            elif raw_p.lower().startswith("sqlite://"):
+                raw_p = urllib.parse.unquote(raw_p[len("sqlite://") :].split("?", 1)[0]) or ":memory:"
+                db_path = raw_p
+            else:
+                raise RuntimeError(
+                    "Non-SQLite database DSN is not supported in sovereign SQLite WAL runtime; "
+                    "refusing local file creation to prevent scan data loss or DSN exposure."
+                )
         self._is_memory = raw_p == ":memory:"
         self.db_path = Path(":memory:") if self._is_memory else (Path(db_path) if db_path else default_db)
         if not self._is_memory:
+            for sfx in ("", "-wal", "-shm"):
+                cand_pf = Path(f"{self.db_path}{sfx}")
+                try:
+                    lst = os.lstat(cand_pf)
+                except FileNotFoundError:
+                    lst = None
+                if lst is not None and (stat.S_ISLNK(lst.st_mode) or not stat.S_ISREG(lst.st_mode)):
+                    raise RuntimeError(f"Refusing non-regular or symlinked SQLite database path: {cand_pf}")
+            if self.db_path.parent.is_symlink():
+                raise RuntimeError(f"Refusing symlinked SQLite parent directory: {self.db_path.parent}")
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            if not self.db_path.exists():
+                cr_flags = (
+                    os.O_WRONLY
+                    | os.O_CREAT
+                    | os.O_EXCL
+                    | getattr(os, "O_NOFOLLOW", 0)
+                    | getattr(os, "O_CLOEXEC", 0)
+                )
+                with contextlib.suppress(FileExistsError):
+                    pre_fd = os.open(str(self.db_path), cr_flags, 0o600)
+                    os.close(pre_fd)
+                lst_after = os.lstat(self.db_path)
+                if stat.S_ISLNK(lst_after.st_mode) or not stat.S_ISREG(lst_after.st_mode):
+                    raise RuntimeError(f"Refusing non-regular SQLite database path: {self.db_path}")
         ensure_high_nofile_rlimit(65536)
         self._lock = threading.RLock()
         self._data_rev = 0
@@ -182,6 +220,7 @@ class DatabaseManager:
         self._read_pool: queue.LifoQueue[sqlite3.Connection] = queue.LifoQueue(maxsize=self._read_pool_cap)
         self._read_conns: list[sqlite3.Connection] = []
         self._bundle_cache: dict[int, tuple[tuple[int, int, int], dict]] = {}
+        self._scope_cache: dict[int, tuple[str, str, object]] = {}
         self._pre_ingest_dropped: dict[int, int] = {}
         if self._is_memory:
             self._conn = sqlite3.connect(":memory:", timeout=60, check_same_thread=False)
@@ -190,6 +229,11 @@ class DatabaseManager:
         self._conn.row_factory = sqlite3.Row
         if not self._is_memory:
             self._conn.execute("PRAGMA journal_mode=WAL;")
+            for sfx in ("", "-wal", "-shm"):
+                pf_perm = Path(f"{self.db_path}{sfx}")
+                if pf_perm.exists() and not pf_perm.is_symlink():
+                    with contextlib.suppress(OSError):
+                        os.chmod(pf_perm, 0o600)
         self._conn.execute("PRAGMA synchronous=NORMAL;")
         self._conn.execute("PRAGMA busy_timeout=30000;")
         self._conn.execute("PRAGMA temp_store=MEMORY;")
@@ -223,6 +267,9 @@ class DatabaseManager:
         return rc
 
     def _get_read_conn(self) -> sqlite3.Connection:
+        with self._lock:
+            if self._closed:
+                raise sqlite3.ProgrammingError("DatabaseManager is closed")
         if self._is_memory:
             return self._conn
         active = getattr(self._read_local, "active_conn", None)
@@ -231,14 +278,26 @@ class DatabaseManager:
         try:
             return self._read_pool.get_nowait()
         except queue.Empty:
-            return self._open_new_read_conn()
+            rc = self._open_new_read_conn()
+            with self._lock:
+                if self._closed:
+                    with contextlib.suppress(Exception):
+                        rc.close()
+                    raise sqlite3.ProgrammingError("DatabaseManager is closed")
+                self._read_conns.append(rc)
+            return rc
 
     @contextlib.contextmanager
     def _read_scope(self):
         if self._is_memory:
             with self._lock:
+                if self._closed:
+                    raise sqlite3.ProgrammingError("DatabaseManager is closed")
                 yield self._conn
             return
+        with self._lock:
+            if self._closed:
+                raise sqlite3.ProgrammingError("DatabaseManager is closed")
         depth = int(getattr(self._read_local, "depth", 0) or 0)
         active = getattr(self._read_local, "active_conn", None)
         if depth > 0 and active is not None:
@@ -248,12 +307,22 @@ class DatabaseManager:
             finally:
                 self._read_local.depth = depth
             return
-        pooled = False
-        try:
-            rc = self._read_pool.get_nowait()
-            pooled = True
-        except queue.Empty:
+        rc: sqlite3.Connection | None = None
+        with self._lock:
+            if self._closed:
+                raise sqlite3.ProgrammingError("DatabaseManager is closed")
+            try:
+                rc = self._read_pool.get_nowait()
+            except queue.Empty:
+                rc = None
+        if rc is None:
             rc = self._open_new_read_conn()
+            with self._lock:
+                if self._closed:
+                    with contextlib.suppress(Exception):
+                        rc.close()
+                    raise sqlite3.ProgrammingError("DatabaseManager is closed")
+                self._read_conns.append(rc)
         self._read_local.active_conn = rc
         self._read_local.depth = 1
         try:
@@ -261,19 +330,22 @@ class DatabaseManager:
         finally:
             self._read_local.active_conn = None
             self._read_local.depth = 0
-            if self._closed:
-                with contextlib.suppress(Exception):
-                    rc.close()
-            else:
-                try:
-                    self._read_pool.put_nowait(rc)
-                    if not pooled:
-                        with self._lock:
-                            if rc not in self._read_conns:
-                                self._read_conns.append(rc)
-                except queue.Full:
+            with contextlib.suppress(Exception):
+                rc.rollback()
+            with self._lock:
+                if self._closed:
+                    if rc in self._read_conns:
+                        self._read_conns.remove(rc)
                     with contextlib.suppress(Exception):
                         rc.close()
+                else:
+                    try:
+                        self._read_pool.put_nowait(rc)
+                    except queue.Full:
+                        if rc in self._read_conns:
+                            self._read_conns.remove(rc)
+                        with contextlib.suppress(Exception):
+                            rc.close()
 
     def close(self) -> None:
         with self._lock:
@@ -300,6 +372,8 @@ class DatabaseManager:
     @contextlib.contextmanager
     def _get_conn(self, bump_rev: bool = True):
         with self._lock:
+            if self._closed:
+                raise sqlite3.ProgrammingError("DatabaseManager is closed")
             try:
                 yield self._conn
                 self._conn.commit()
@@ -510,9 +584,17 @@ class DatabaseManager:
 
     def delete_project(self, project_id: int):
         with self._lock, self._get_conn() as conn:
-            for tbl in ("domains", "ports", "http_services", "endpoints", "js_assets", "findings", "bug_chains", "task_logs", "scan_snapshots"):
+            for tbl in (
+                "domains", "ports", "http_services", "endpoints", "js_assets",
+                "findings", "bug_chains", "task_logs", "scan_snapshots",
+                "finding_lifecycle", "asset_finding_lifecycle", "enterprise_assets",
+                "fleet_agents", "scan_schedules",
+            ):
                 conn.execute(f"DELETE FROM {tbl} WHERE project_id = ?", (project_id,))
             conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+            self._bundle_cache.pop(int(project_id), None)
+            self._scope_cache.pop(int(project_id), None)
+            self._pre_ingest_dropped.pop(int(project_id), None)
 
     def save_scan_snapshot(self, project_id: int, domains: list[str], ports: list[str], endpoints: list[str]):
         with self._lock, self._get_conn() as conn:
@@ -535,9 +617,9 @@ class DatabaseManager:
         ip = (ip or "").strip()
         if ip:
             try:
+                from core.scope_guard import ScopeGuard
                 ip_obj = ipaddress.ip_address(ip)
-                mapped_v4 = getattr(ip_obj, "ipv4_mapped", None)
-                check_obj = mapped_v4 or ip_obj
+                check_obj = ScopeGuard._unwrap_ip(ip_obj)
                 if check_obj.is_loopback or check_obj.is_unspecified or check_obj.is_link_local:
                     is_explicit_local = (
                         domain in ("127.0.0.1", "::1", "localhost")
@@ -579,7 +661,7 @@ class DatabaseManager:
     def upsert_port(self, project_id: int, host: str, port: int, protocol: str = "tcp", ip: str = "", service: str = "", version: str = "", banner: str = "", source: str = "spectre_socket"):
         host = (host or ip).strip().lower().rstrip(".")
         ip = (ip or "").strip()
-        if not host or int(port) <= 0:
+        if not host or not (1 <= int(port) <= 65535):
             return
         with self._lock, self._get_conn() as conn:
             conn.execute(
@@ -667,13 +749,27 @@ class DatabaseManager:
                 url = _up.urlunsplit((pu.scheme, pu.netloc, pu.path or "/", "", ""))
             except Exception:
                 url = raw_u
-        with self._lock, self._get_conn() as conn:
-            proj_sc = conn.execute("SELECT in_scope, out_of_scope FROM projects WHERE id = ?", (project_id,)).fetchone()
-            if proj_sc and str(proj_sc["in_scope"] or "").strip():
+        proj_sc = None
+        with self._read_scope() as rconn:
+            proj_sc = rconn.execute("SELECT in_scope, out_of_scope FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if proj_sc and str(proj_sc["in_scope"] or "").strip():
+            in_sc_s = str(proj_sc["in_scope"] or "")
+            out_sc_s = str(proj_sc["out_of_scope"] or "")
+            sg_obj = None
+            with self._lock:
+                c_ent = self._scope_cache.get(int(project_id))
+                if c_ent is not None and c_ent[0] == in_sc_s and c_ent[1] == out_sc_s:
+                    sg_obj = c_ent[2]
+            if sg_obj is None:
                 from core.scope_guard import ScopeGuard
-                sg = ScopeGuard(str(proj_sc["in_scope"] or ""), str(proj_sc["out_of_scope"] or ""))
-                if not sg.is_in_scope(str(url))[0]:
-                    return
+                sg_obj = ScopeGuard(in_sc_s, out_sc_s)
+                with self._lock:
+                    if len(self._scope_cache) > 64:
+                        self._scope_cache.clear()
+                    self._scope_cache[int(project_id)] = (in_sc_s, out_sc_s, sg_obj)
+            if not sg_obj.is_in_scope(str(url), proxy_active=True)[0]:
+                return
+        with self._lock, self._get_conn() as conn:
             m_up = method.upper()
             merged_params = list(dict.fromkeys([str(x) for x in (list(params or []) + q_params) if x]))
             merged_tags = [str(x) for x in (risk_tags or []) if x]
@@ -771,11 +867,11 @@ class DatabaseManager:
             if cwe.upper() == "CWE-298" or "expired x.509 tls certificate (" in tl_in or tl_in.startswith("expired ssl/tls certificate ("):
                 if "expired x.509 tls certificate (" in tl_in:
                     has_cls_tls = conn.execute(
-                        "SELECT 1 FROM findings WHERE project_id = ? AND title LIKE 'Expired SSL/TLS Certificate (%' LIMIT 1",
+                        "SELECT id FROM findings WHERE project_id = ? AND title LIKE 'Expired SSL/TLS Certificate (%' LIMIT 1",
                         (project_id,),
                     ).fetchone()
                     if has_cls_tls is not None:
-                        return
+                        return int(has_cls_tls["id"])
                 elif tl_in.startswith("expired ssl/tls certificate ("):
                     conn.execute(
                         "DELETE FROM findings WHERE project_id = ? AND title LIKE '%Expired X.509 TLS Certificate (%'",
@@ -998,6 +1094,19 @@ class DatabaseManager:
                 )
             else:
                 conn.execute("UPDATE findings SET triage_status = ? WHERE id = ?", (triage_status, int(finding_id)))
+            if triage_status in {"Remediated", "False-Positive", "Verified", "Manual-Review"}:
+                lc_st = "Remediated" if triage_status == "Remediated" else ("False-Positive" if triage_status == "False-Positive" else "Open")
+                rem_ts = self.now() if lc_st == "Remediated" else ""
+                conn.execute(
+                    """
+                    UPDATE finding_lifecycle SET
+                        lifecycle_state = ?,
+                        remediated_at = CASE WHEN ? != '' THEN ? ELSE '' END,
+                        accepted_by = '', acceptance_reason = '', acceptance_expires_at = ''
+                    WHERE finding_id = ?
+                    """,
+                    (lc_st, rem_ts, rem_ts, int(finding_id)),
+                )
 
     _LEGACY_TASK_LOG_MIGRATIONS: dict[str, tuple[str, str]] = {
         "crtsh_builtin": ("spectre_osint_mesh", "native:osint_mesh"),
@@ -1087,7 +1196,7 @@ class DatabaseManager:
             single_portal_cnt = sum(1 for r in f_rows if "authentication / login portal identified (" in str(r["title"] or "").lower())
             has_multi_portal = any("authentication / login portals identified (" in str(r["title"] or "").lower() for r in f_rows) or single_portal_cnt > 1
             has_tls_audit_expired = any(str(r["title"] or "").lower().startswith("expired ssl/tls certificate (") for r in f_rows)
-            sem_groups: dict[tuple[str, str], list[tuple[float, int, int]]] = {}
+            sem_groups: dict[tuple[str, str], list[tuple[int, int, float, int]]] = {}
             for r in f_rows:
                 fid = int(r["id"])
                 title = str(r["title"] or "")
@@ -1192,10 +1301,16 @@ class DatabaseManager:
                                     prim_own_ips.add(str(a_v).strip())
                         except Exception:
                             pass
-                        hs_p = conn.execute(
-                            "SELECT server, waf, headers_json FROM http_services WHERE project_id = ? AND status_code = 200 AND (url LIKE ? OR url LIKE ?) LIMIT 1",
-                            (project_id, f"https://{dn_p}%", f"http://{dn_p}%"),
-                        ).fetchone()
+                        import urllib.parse as _up_cf
+                        dn_esc = dn_p.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                        hs_p = None
+                        for cand_hs in conn.execute(
+                            "SELECT url, server, waf, headers_json FROM http_services WHERE project_id = ? AND status_code = 200 AND (url LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\')",
+                            (project_id, f"https://{dn_esc}%", f"http://{dn_esc}%"),
+                        ).fetchall():
+                            if (_up_cf.urlsplit(str(cand_hs["url"] or "")).hostname or "").lower() == dn_p:
+                                hs_p = cand_hs
+                                break
                         if hs_p and str(hs_p["server"] or "").strip() and "cloudflare" not in f"{hs_p['server'] or ''} {hs_p['waf'] or ''} {hs_p['headers_json'] or ''}".lower():
                             if "cloudflare" in str(dr_p["cdn_waf"] or "").lower():
                                 conn.execute("UPDATE domains SET cdn_waf = '' WHERE id = ?", (int(dr_p["id"]),))
@@ -1230,8 +1345,9 @@ class DatabaseManager:
                         if m_ip and m_ip.group(1) not in ips_oh:
                             ips_oh.append(m_ip.group(1))
                     keep_id = int(oh_items[0]["id"])
+                    ip0_fmt = f"[{ips_oh[0]}]" if (ips_oh and ":" in ips_oh[0] and not ips_oh[0].startswith("[")) else (ips_oh[0] if ips_oh else oh_host)
                     new_ot = f"Direct Origin Server IPs Confirmed ({len(ips_oh)} Nodes for {oh_host})"
-                    new_oa = f"https://{ips_oh[0]} (+{len(ips_oh) - 1} nodes, Host: {oh_host})"
+                    new_oa = f"https://{ip0_fmt} (+{len(ips_oh) - 1} nodes, Host: {oh_host})"
                     new_oev = f"Confirmed Origin Nodes ({len(ips_oh)}): {', '.join(ips_oh[:8])} || {str(oh_items[0]['evidence'] or '')}"
                     oh_dup_ids = {int(dup_o["id"]) for dup_o in oh_items[1:]}
                     dup_orig_rows = conn.execute(
@@ -1391,15 +1507,22 @@ class DatabaseManager:
             if cached is not None and cached[0] == cache_sig:
                 return copy.deepcopy(cached[1])
         with self._read_scope() as rconn:
-            proj = rconn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
-            domains = [dict(r) for r in rconn.execute("SELECT * FROM domains WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
-            ports = [dict(r) for r in rconn.execute("SELECT * FROM ports WHERE project_id = ? ORDER BY port ASC", (project_id,)).fetchall()]
-            http_svcs = [dict(r) for r in rconn.execute("SELECT * FROM http_services WHERE project_id = ? ORDER BY priority_score DESC, id DESC", (project_id,)).fetchall()]
-            endpoints = [dict(r) for r in rconn.execute("SELECT * FROM endpoints WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
-            js_assets = [dict(r) for r in rconn.execute("SELECT * FROM js_assets WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
-            findings = [dict(r) for r in rconn.execute("SELECT * FROM findings WHERE project_id = ? ORDER BY cvss_score DESC, id DESC", (project_id,)).fetchall()]
-            chains = [dict(r) for r in rconn.execute("SELECT * FROM bug_chains WHERE project_id = ? ORDER BY cvss_score DESC", (project_id,)).fetchall()]
-            logs = [dict(r) for r in rconn.execute("SELECT * FROM task_logs WHERE project_id = ? ORDER BY id DESC LIMIT 250", (project_id,)).fetchall()]
+            if not self._is_memory:
+                rconn.execute("BEGIN DEFERRED")
+            try:
+                proj = rconn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+                domains = [dict(r) for r in rconn.execute("SELECT * FROM domains WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
+                ports = [dict(r) for r in rconn.execute("SELECT * FROM ports WHERE project_id = ? ORDER BY port ASC", (project_id,)).fetchall()]
+                http_svcs = [dict(r) for r in rconn.execute("SELECT * FROM http_services WHERE project_id = ? ORDER BY priority_score DESC, id DESC", (project_id,)).fetchall()]
+                endpoints = [dict(r) for r in rconn.execute("SELECT * FROM endpoints WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
+                js_assets = [dict(r) for r in rconn.execute("SELECT * FROM js_assets WHERE project_id = ? ORDER BY id DESC", (project_id,)).fetchall()]
+                findings = [dict(r) for r in rconn.execute("SELECT * FROM findings WHERE project_id = ? ORDER BY cvss_score DESC, id DESC", (project_id,)).fetchall()]
+                chains = [dict(r) for r in rconn.execute("SELECT * FROM bug_chains WHERE project_id = ? ORDER BY cvss_score DESC", (project_id,)).fetchall()]
+                logs = [dict(r) for r in rconn.execute("SELECT * FROM task_logs WHERE project_id = ? ORDER BY id DESC LIMIT 250", (project_id,)).fetchall()]
+            finally:
+                if not self._is_memory:
+                    with contextlib.suppress(Exception):
+                        rconn.rollback()
         res = {
             "project": dict(proj) if proj else {},
             "domains": domains,
@@ -1436,13 +1559,13 @@ class DatabaseManager:
         now_s = self.now()
         aid = str(agent_id or "").strip()
         in_sha = str(inventory_sha256 or "").strip().lower()
-        with self._lock:
-            prev = self._conn.execute(
+        with self._lock, self._get_conn() as conn:
+            prev = conn.execute(
                 "SELECT inventory_sha256 FROM fleet_agents WHERE agent_id = ?",
                 (aid,),
             ).fetchone()
             changed = prev is None or str(prev[0] or "").strip().lower() != in_sha
-            self._conn.execute(
+            conn.execute(
                 """
                 INSERT INTO fleet_agents (
                     agent_id, project_id, hostname, os_type, os_release, kernel_version,
@@ -1476,8 +1599,6 @@ class DatabaseManager:
                     now_s,
                 ),
             )
-            self._conn.commit()
-            self._data_rev += 1
             return changed
 
     def get_fleet_agents(self, project_id: int | None = None) -> list[dict]:
@@ -1503,13 +1624,14 @@ class DatabaseManager:
         raw = str(dsn_or_path or "").strip()
         if not raw or raw == ":memory:":
             return cls(":memory:" if raw == ":memory:" else None)
-        if raw.startswith("sqlite:///"):
-            tail = raw[len("sqlite:///") :]
-            return cls(":memory:" if tail == ":memory:" else tail)
-        if raw.startswith("sqlite://"):
-            tail = raw[len("sqlite://") :]
+        raw_low = raw.lower()
+        if raw_low.startswith("sqlite:///"):
+            tail = urllib.parse.unquote(raw[len("sqlite:///") :].split("?", 1)[0])
             return cls(":memory:" if tail in ("", ":memory:") else tail)
-        if raw.startswith(("postgresql://", "postgres://")):
+        if raw_low.startswith("sqlite://"):
+            tail = urllib.parse.unquote(raw[len("sqlite://") :].split("?", 1)[0])
+            return cls(":memory:" if tail in ("", ":memory:") else tail)
+        if raw_low.startswith(("postgresql://", "postgres://")):
             if allow_ephemeral_fallback:
                 inst = cls(":memory:")
                 inst.postgres_dsn = raw
@@ -1517,7 +1639,12 @@ class DatabaseManager:
             raise RuntimeError(
                 "PostgreSQL DSN is not active in sovereign SQLite WAL runtime; "
                 "refusing silent in-memory fallback to prevent scan data loss. "
-                "Use a persistent sqlite:///path/to/apex_state.db DSN or --db path."
+                "Use a persistent sqlite:////abs/path/to/apex_state.db DSN or --db path."
+            )
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*://", raw):
+            raise RuntimeError(
+                "Unsupported database DSN scheme in sovereign SQLite WAL runtime; "
+                "use sqlite:////abs/path/to/apex_state.db or --db /path/to/apex_state.db."
             )
         return cls(raw)
 
@@ -1598,13 +1725,14 @@ class DatabaseManager:
             },
         }
 
-    def sync_control_plane_state(self, state_obj: dict) -> dict:
+    def sync_control_plane_state(self, state_obj: dict, *, hmac_key: str = "") -> dict:
         if not isinstance(state_obj, dict):
             return {"synced_principals": 0, "synced_findings": 0, "synced_audits": 0}
         now_s = self.now()
         n_pr = 0
         n_fn = 0
         n_au = 0
+        hmac_key_b = str(hmac_key or "").encode("utf-8")
         distinct_pids = {
             int((f or {}).get("project_id") or 0)
             for f in (state_obj.get("findings") or [])
@@ -1626,7 +1754,14 @@ class DatabaseManager:
                 u = str((pr or {}).get("username") or "").strip()
                 r = str((pr or {}).get("role") or "").strip()
                 pw = str((pr or {}).get("password_hash") or "").strip()
-                if not u or r not in {"OrgAdmin", "SecOpsEngineer", "ComplianceAuditor", "ExecutiveReadOnly"}:
+                if (
+                    not u
+                    or len(u) > 128
+                    or any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch == "|" for ch in u)
+                    or r not in {"OrgAdmin", "SecOpsEngineer", "ComplianceAuditor", "ExecutiveReadOnly"}
+                ):
+                    continue
+                if pw and not _is_valid_pbkdf2_hash(pw):
                     continue
                 self._conn.execute(
                     """
@@ -1643,7 +1778,12 @@ class DatabaseManager:
             for f in state_obj.get("findings") or []:
                 fid = int((f or {}).get("id") or 0)
                 pid = int((f or {}).get("project_id") or 0)
-                raw_st = str((f or {}).get("triage_status") or (f or {}).get("lifecycle_state") or "").strip()
+                lc_in = str((f or {}).get("lifecycle_state") or "").strip()
+                tr_in = str((f or {}).get("triage_status") or "").strip()
+                if lc_in in ("In-Progress", "Remediated", "Risk-Accepted", "False-Positive"):
+                    raw_st = lc_in
+                else:
+                    raw_st = tr_in or lc_in
                 if fid <= 0 or pid <= 0 or raw_st not in state_map:
                     continue
                 tst, lc_st = state_map[raw_st]
@@ -1657,7 +1797,7 @@ class DatabaseManager:
                     acc_by = str((f or {}).get("accepted_by") or "SecOps").strip()
                     acc_rsn = str((f or {}).get("acceptance_reason") or "").strip()
                     acc_exp = str((f or {}).get("acceptance_expires_at") or "").strip()
-                    if len(acc_rsn) < 12 or not acc_exp:
+                    if len(acc_rsn) < 12 or not acc_exp or _parse_strict_ts(acc_exp) is None:
                         continue
                 self._conn.execute("UPDATE findings SET triage_status = ? WHERE id = ? AND project_id = ?", (tst, fid, pid))
                 self._conn.execute(
@@ -1674,29 +1814,48 @@ class DatabaseManager:
                     (lc_st, rem_at, rem_at, lc_st, acc_by, acc_rsn, acc_exp, now_s, f"{pid}:{fid}"),
                 )
                 n_fn += 1
-            existing_max_seq = int(
-                (self._conn.execute("SELECT COALESCE(MAX(seq), 0) AS m FROM audit_trail").fetchone() or {"m": 0})["m"]
+            last_au = self._conn.execute(
+                "SELECT seq, entry_hash FROM audit_trail ORDER BY seq DESC LIMIT 1"
+            ).fetchone()
+            cur_seq = int(last_au["seq"]) if last_au else 0
+            cur_prev_h = str(last_au["entry_hash"]) if last_au else AUDIT_CHAIN_GENESIS
+            incoming_au = sorted(
+                [ae for ae in (state_obj.get("audit_log") or []) if isinstance(ae, dict) and int(ae.get("seq") or 0) > cur_seq],
+                key=lambda x: int(x.get("seq") or 0),
             )
-            for ae in state_obj.get("audit_log") or []:
-                sq = int((ae or {}).get("seq") or 0)
-                if sq > existing_max_seq:
-                    self._conn.execute(
-                        """
-                        INSERT INTO audit_trail (seq, timestamp, actor, role, action, target, prev_hash, entry_hash)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            sq,
-                            str(ae.get("timestamp") or now_s),
-                            str(ae.get("actor") or "system"),
-                            str(ae.get("role") or "OrgAdmin"),
-                            str(ae.get("action") or "EVENT"),
-                            str(ae.get("target") or ""),
-                            str(ae.get("prev_hash") or ""),
-                            str(ae.get("entry_hash") or ""),
-                        ),
-                    )
-                    n_au += 1
+            for ae in incoming_au:
+                sq = int(ae.get("seq") or 0)
+                prev_in = str(ae.get("prev_hash") or "")
+                ent_in = str(ae.get("entry_hash") or "").strip().lower()
+                if sq != cur_seq + 1 or prev_in != cur_prev_h or len(ent_in) != 64:
+                    break
+                if any(c not in "0123456789abcdef" for c in ent_in):
+                    break
+                ts_a = str(ae.get("timestamp") or now_s)
+                act_a = str(ae.get("actor") or "system")
+                rol_a = str(ae.get("role") or "OrgAdmin")
+                acn_a = str(ae.get("action") or "EVENT")
+                tgt_a = str(ae.get("target") or "")
+                if any(
+                    any((ch in "|\r\n" or ord(ch) < 0x20 or ord(ch) == 0x7F) for ch in fld)
+                    for fld in (ts_a, act_a, rol_a, acn_a, tgt_a)
+                ):
+                    break
+                if hmac_key_b:
+                    exp_msg = f"{sq}|{ts_a}|{act_a}|{rol_a}|{acn_a}|{tgt_a}|{prev_in}".encode("utf-8")
+                    exp_hmac = hmac.new(hmac_key_b, exp_msg, hashlib.sha256).hexdigest()
+                    if not hmac.compare_digest(ent_in, exp_hmac):
+                        break
+                self._conn.execute(
+                    """
+                    INSERT INTO audit_trail (seq, timestamp, actor, role, action, target, prev_hash, entry_hash)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (sq, ts_a, act_a, rol_a, acn_a, tgt_a, prev_in, ent_in),
+                )
+                cur_seq = sq
+                cur_prev_h = ent_in
+                n_au += 1
         return {"synced_principals": n_pr, "synced_findings": n_fn, "synced_audits": n_au}
 
     def create_rbac_principal(
@@ -1710,7 +1869,12 @@ class DatabaseManager:
         valid_roles = {"OrgAdmin", "SecOpsEngineer", "ComplianceAuditor", "ExecutiveReadOnly"}
         u_clean = str(username or "").strip()
         r_clean = str(role or "").strip()
-        if not u_clean or r_clean not in valid_roles:
+        if (
+            not u_clean
+            or len(u_clean) > 128
+            or any(ord(ch) < 0x20 or ord(ch) == 0x7F or ch == "|" for ch in u_clean)
+            or r_clean not in valid_roles
+        ):
             return ""
         pw_hash = hash_pbkdf2_password(password) if password else ""
         if password and not pw_hash:
@@ -1772,11 +1936,16 @@ class DatabaseManager:
         key_b = str(hmac_key or "").encode("utf-8")
         if not key_b:
             raise ValueError("audit hmac_key required")
-        ts = str(now_ts or self.now())
-        act_s = str(actor or "system").strip()
-        rol_s = str(role or "system").strip()
-        acn_s = str(action or "EVENT").strip()
-        tgt_s = str(target or "-").strip()
+        def _clean_au_field(v: object, dflt: str) -> str:
+            raw_s = str(v or dflt).replace("|", "/")
+            cleaned = "".join(" " if (ord(ch) < 0x20 or ord(ch) == 0x7F) else ch for ch in raw_s).strip()
+            return cleaned or dflt
+
+        ts = _clean_au_field(now_ts or self.now(), self.now())
+        act_s = _clean_au_field(actor, "system")
+        rol_s = _clean_au_field(role, "system")
+        acn_s = _clean_au_field(action, "EVENT")
+        tgt_s = _clean_au_field(target, "-")
         with self._get_conn(bump_rev=False):
             last = self._conn.execute(
                 "SELECT seq, entry_hash FROM audit_trail ORDER BY seq DESC LIMIT 1"
@@ -1829,6 +1998,10 @@ class DatabaseManager:
         base_dt = _parse_ts(ts_str)
         synced = 0
         with self._get_conn(bump_rev=False):
+            self._conn.execute(
+                "DELETE FROM finding_lifecycle WHERE project_id = ? AND finding_id NOT IN (SELECT id FROM findings WHERE project_id = ?)",
+                (int(project_id), int(project_id)),
+            )
             f_rows = self._conn.execute(
                 "SELECT id, title, severity, asset, evidence, triage_status FROM findings WHERE project_id = ?",
                 (int(project_id),),
@@ -1842,7 +2015,14 @@ class DatabaseManager:
                 sla_h = _sla_hours_for_finding(sev, bool(is_kev))
                 due_s = _fmt_ts(base_dt + timedelta(hours=sla_h))
                 triage_st = str(fr["triage_status"] or "Verified")
-                init_state = "Remediated" if triage_st == "Remediated" else "Open"
+                if triage_st == "Remediated":
+                    init_state = "Remediated"
+                elif triage_st == "False-Positive":
+                    init_state = "False-Positive"
+                elif triage_st == "Risk-Accepted":
+                    init_state = "Risk-Accepted"
+                else:
+                    init_state = "Open"
                 rem_at = ts_str if init_state == "Remediated" else ""
                 self._conn.execute(
                     """
@@ -1853,7 +2033,11 @@ class DatabaseManager:
                     ON CONFLICT(finding_key) DO UPDATE SET
                         severity = excluded.severity,
                         is_kev = excluded.is_kev,
-                        last_seen_at = excluded.last_seen_at
+                        last_seen_at = excluded.last_seen_at,
+                        lifecycle_state = CASE
+                            WHEN excluded.lifecycle_state IN ('False-Positive', 'Remediated') THEN excluded.lifecycle_state
+                            ELSE finding_lifecycle.lifecycle_state
+                        END
                     """,
                     (fkey, int(project_id), fid, sev, is_kev, init_state, ts_str, ts_str, due_s, rem_at),
                 )
@@ -1878,8 +2062,12 @@ class DatabaseManager:
             return False
         ts_str = str(now_ts or self.now())
         if st_clean == "Risk-Accepted":
-            if len(str(reason or "").strip()) < 12 or not str(expires_at or "").strip():
-                raise ValueError("Risk-Accepted requires reason (>=12 chars) and expires_at timestamp")
+            if (
+                len(str(reason or "").strip()) < 12
+                or not str(expires_at or "").strip()
+                or _parse_strict_ts(str(expires_at or "").strip()) is None
+            ):
+                raise ValueError("Risk-Accepted requires reason (>=12 chars) and valid ISO expires_at timestamp")
         self.sync_project_finding_lifecycles(project_id, now_ts=ts_str)
         fkey = f"{int(project_id)}:{int(finding_id)}"
         with self._get_conn():
@@ -1891,7 +2079,7 @@ class DatabaseManager:
                 """
                 UPDATE finding_lifecycle SET
                     lifecycle_state = ?,
-                    remediated_at = CASE WHEN ? != '' THEN ? ELSE remediated_at END,
+                    remediated_at = CASE WHEN ? != '' THEN ? ELSE '' END,
                     accepted_by = ?,
                     acceptance_reason = ?,
                     acceptance_expires_at = ?,
@@ -2325,16 +2513,33 @@ AUDIT_CHAIN_GENESIS = "GENESIS_0000000000000000000000000000000000000000000000000
 PBKDF2_ITERS = 210000
 
 
+def _is_valid_pbkdf2_hash(encoded: str) -> bool:
+    parts = str(encoded or "").strip().split("$")
+    if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
+        return False
+    try:
+        iters = int(parts[1])
+        salt = bytes.fromhex(parts[2])
+        dk = bytes.fromhex(parts[3])
+    except Exception:
+        return False
+    return 10000 <= iters <= 2000000 and 8 <= len(salt) <= 64 and len(dk) == 32
+
+
 def hash_pbkdf2_password(password: str, *, iterations: int = PBKDF2_ITERS) -> str:
     pw = str(password or "")
-    if len(pw) < 8:
+    iters = int(iterations)
+    if len(pw) < 8 or len(pw) > 256 or iters < 10000 or iters > 2000000:
         return ""
     salt = secrets.token_bytes(16)
-    dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt, int(iterations), dklen=32)
-    return f"pbkdf2_sha256${int(iterations)}${salt.hex()}${dk.hex()}"
+    dk = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt, iters, dklen=32)
+    return f"pbkdf2_sha256${iters}${salt.hex()}${dk.hex()}"
 
 
 def verify_pbkdf2_password(password: str, encoded: str) -> bool:
+    pw_s = str(password or "")
+    if len(pw_s) > 256:
+        return False
     parts = str(encoded or "").strip().split("$")
     if len(parts) != 4 or parts[0] != "pbkdf2_sha256":
         return False
@@ -2361,14 +2566,22 @@ def translate_sqlite_to_postgres_sql(sql: str) -> str:
     return out
 
 
-def _parse_ts(ts_str: str) -> datetime:
+def _parse_strict_ts(ts_str: str) -> datetime | None:
     s = str(ts_str or "").strip().replace("T", " ").rstrip("Z")
-    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(s[:19], fmt)
-        except ValueError:
-            continue
-    return datetime.now()
+    if not s:
+        return None
+    for fmt, slen in (("%Y-%m-%d %H:%M:%S", 19), ("%Y-%m-%d %H:%M", 16), ("%Y-%m-%d", 10)):
+        if len(s) >= slen:
+            try:
+                return datetime.strptime(s[:slen], fmt)
+            except ValueError:
+                continue
+    return None
+
+
+def _parse_ts(ts_str: str) -> datetime:
+    parsed = _parse_strict_ts(ts_str)
+    return parsed if parsed is not None else datetime.now()
 
 
 def _fmt_ts(dt: datetime) -> str:
@@ -2382,30 +2595,58 @@ def _sla_hours_for_finding(severity: str, is_kev: bool) -> int:
     return {"critical": 168, "high": 720, "medium": 2160, "low": 4320}.get(sev_l, 2160)
 
 
-def _cron_field_matches(expr: str, val: int, min_v: int, max_v: int) -> bool:
-    for tok in str(expr or "*").split(","):
+def _parse_cron_field_set(expr: str, min_v: int, max_v: int, *, allow_sunday_7: bool = False) -> frozenset[int]:
+    eff_max = 7 if (allow_sunday_7 and max_v == 6) else max_v
+    raw = str(expr or "").strip()
+    if not raw:
+        raise ValueError("Empty cron field")
+    allowed: set[int] = set()
+    for tok in raw.split(","):
         tok = tok.strip()
-        if tok == "*":
-            return True
+        if not tok:
+            raise ValueError(f"Empty cron token in {expr!r}")
         step = 1
         if "/" in tok:
             base, step_s = tok.split("/", 1)
-            step = max(1, int(step_s))
+            if not step_s.isdigit() or int(step_s) <= 0:
+                raise ValueError(f"Invalid cron step in {expr!r}")
+            step = int(step_s)
         else:
             base = tok
         if base == "*":
             lo, hi = min_v, max_v
         elif "-" in base:
             a_s, b_s = base.split("-", 1)
+            if not a_s.isdigit() or not b_s.isdigit():
+                raise ValueError(f"Invalid cron range in {expr!r}")
             lo, hi = int(a_s), int(b_s)
+            if lo < min_v or hi > eff_max or lo > hi:
+                raise ValueError(f"Out-of-bounds cron range in {expr!r}")
         else:
+            if not base.isdigit():
+                raise ValueError(f"Invalid cron value in {expr!r}")
             v_exact = int(base)
-            if val == v_exact:
-                return True
-            continue
-        if lo <= val <= hi and ((val - lo) % step) == 0:
-            return True
-    return False
+            if v_exact < min_v or v_exact > eff_max:
+                raise ValueError(f"Out-of-bounds cron value in {expr!r}")
+            if "/" in tok:
+                lo, hi = v_exact, max_v
+            else:
+                allowed.add(0 if (allow_sunday_7 and v_exact == 7) else v_exact)
+                continue
+        for v in range(lo, hi + 1, step):
+            allowed.add(0 if (allow_sunday_7 and v == 7) else v)
+    if not allowed:
+        raise ValueError(f"No matching values in cron field {expr!r}")
+    return frozenset(allowed)
+
+
+def _cron_field_matches(expr: str, val: int, min_v: int, max_v: int) -> bool:
+    try:
+        fset = _parse_cron_field_set(expr, min_v, max_v, allow_sunday_7=(min_v == 0 and max_v == 6))
+    except ValueError:
+        return False
+    norm_v = 0 if (min_v == 0 and max_v == 6 and val == 7) else val
+    return norm_v in fset
 
 
 def compute_next_cron_run(cron_expr: str, from_ts: str | None = None) -> str:
@@ -2413,18 +2654,33 @@ def compute_next_cron_run(cron_expr: str, from_ts: str | None = None) -> str:
     if len(fields) != 5:
         raise ValueError(f"Expected 5-field cron expression, got: {cron_expr!r}")
     m_f, h_f, dom_f, mon_f, dow_f = fields
+    m_set = _parse_cron_field_set(m_f, 0, 59)
+    h_set = _parse_cron_field_set(h_f, 0, 23)
+    dom_set = _parse_cron_field_set(dom_f, 1, 31)
+    mon_set = _parse_cron_field_set(mon_f, 1, 12)
+    dow_set = _parse_cron_field_set(dow_f, 0, 6, allow_sunday_7=True)
+    max_days_per_mon = {1: 31, 2: 29, 3: 31, 4: 30, 5: 31, 6: 30, 7: 31, 8: 31, 9: 30, 10: 31, 11: 30, 12: 31}
+    if not any(any(d <= max_days_per_mon[mn] for d in dom_set) for mn in mon_set):
+        raise ValueError(f"Impossible calendar date in cron expression: {cron_expr!r}")
     base = _parse_ts(from_ts or datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
     cand = base.replace(second=0, microsecond=0) + timedelta(minutes=1)
-    for _ in range(525600):
+    for _ in range(525600 * 4):
+        if cand.month not in mon_set:
+            if cand.month == 12:
+                cand = cand.replace(year=cand.year + 1, month=1, day=1, hour=0, minute=0)
+            else:
+                cand = cand.replace(month=cand.month + 1, day=1, hour=0, minute=0)
+            continue
         cron_dow = (cand.weekday() + 1) % 7
-        if (
-            _cron_field_matches(mon_f, cand.month, 1, 12)
-            and _cron_field_matches(dom_f, cand.day, 1, 31)
-            and _cron_field_matches(dow_f, cron_dow, 0, 6)
-            and _cron_field_matches(h_f, cand.hour, 0, 23)
-            and _cron_field_matches(m_f, cand.minute, 0, 59)
-        ):
-            return _fmt_ts(cand)
-        cand += timedelta(minutes=1)
-    return _fmt_ts(base + timedelta(hours=24))
+        if cand.day not in dom_set or cron_dow not in dow_set:
+            cand = (cand + timedelta(days=1)).replace(hour=0, minute=0)
+            continue
+        if cand.hour not in h_set:
+            cand = (cand + timedelta(hours=1)).replace(minute=0)
+            continue
+        if cand.minute not in m_set:
+            cand += timedelta(minutes=1)
+            continue
+        return _fmt_ts(cand)
+    raise ValueError(f"Cron expression produced no run within 4 years: {cron_expr!r}")
 

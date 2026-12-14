@@ -8,6 +8,7 @@ function signatures, zero hardcoded developer paths, and 49/49 tool readiness.
 from __future__ import annotations
 
 import ast
+import contextlib
 import inspect
 import pathlib
 import py_compile
@@ -79,7 +80,21 @@ def run_integrity_gate() -> list[str]:
                         if k_val not in BUNDLE_KEYS:
                             errors.append(f"[INVALID BUNDLE KEY '{k_val}'] {pf.name}:{node.lineno}")
 
-            # 2. Check cross-module function calls (e.g. spectre_v12_modules.foo(...)) for exact signature arity!
+            if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) and isinstance(node.slice.value, str):
+                sk_val = node.slice.value
+                if sk_val in FORBIDDEN_HALLUCINATED_KEYS:
+                    errors.append(f"[HALLUCINATED SUBSCRIPT KEY '{sk_val}'] {pf.name}:{node.lineno}")
+                if isinstance(node.value, ast.Name) and node.value.id in ("bundle", "b", "b_final") and sk_val not in BUNDLE_KEYS:
+                    errors.append(f"[INVALID BUNDLE SUBSCRIPT '{sk_val}'] {pf.name}:{node.lineno}")
+
+            # 1b. Law 37 — forbid Python target-network/scraper imports inside core/agents/CLI/UI
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                mods = [node.module or ""] if isinstance(node, ast.ImportFrom) else [a.name for a in node.names]
+                for m_raw in mods:
+                    if m_raw.split(".", 1)[0] in {"requests", "httpx", "aiohttp", "bs4", "dns", "paramiko", "scapy"}:
+                        errors.append(f"[LAW37 FORBIDDEN PYTHON NET/SCRAPER IMPORT '{m_raw}'] {pf.name}:{node.lineno}")
+
+            # 2. Check cross-module function calls for exact signature arity & keyword validity
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
                 mod_name = node.func.value.id
                 fn_name = node.func.attr
@@ -91,13 +106,37 @@ def run_integrity_gate() -> list[str]:
                         fn_obj = getattr(mod_obj, fn_name)
                         sig = inspect.signature(fn_obj)
                         params = list(sig.parameters.values())
-                        min_args = sum(1 for p in params if p.default is inspect.Parameter.empty and p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD))
+                        has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+                        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+                        has_unpack = any(isinstance(a, ast.Starred) for a in node.args) or any(kw.arg is None for kw in node.keywords)
+                        min_args = sum(
+                            1
+                            for p in params
+                            if p.default is inspect.Parameter.empty
+                            and p.kind in (
+                                inspect.Parameter.POSITIONAL_ONLY,
+                                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                inspect.Parameter.KEYWORD_ONLY,
+                            )
+                        )
                         max_args = len(params)
                         passed_args = len(node.args) + len(node.keywords)
-                        if not (min_args <= passed_args <= max_args):
-                            errors.append(
-                                f"[SIGNATURE MISMATCH] {pf.name}:{node.lineno} calls {mod_name}.{fn_name} with {passed_args} args, expected {min_args}..{max_args}"
-                            )
+                        if not has_unpack:
+                            if passed_args < min_args or (not has_varargs and not has_varkw and passed_args > max_args):
+                                errors.append(
+                                    f"[SIGNATURE MISMATCH] {pf.name}:{node.lineno} calls {mod_name}.{fn_name} with {passed_args} args, expected {min_args}..{max_args}"
+                                )
+                        if not has_varkw:
+                            valid_kw = {
+                                p.name
+                                for p in params
+                                if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+                            }
+                            for kw in node.keywords:
+                                if kw.arg is not None and kw.arg not in valid_kw:
+                                    errors.append(
+                                        f"[UNKNOWN KEYWORD ARG] {pf.name}:{node.lineno} passes '{kw.arg}=' to {mod_name}.{fn_name}"
+                                    )
 
             # 3. Check for deprecated datetime.utcnow()
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "utcnow":
@@ -182,8 +221,9 @@ def run_integrity_gate() -> list[str]:
     if not sg_wc.is_in_scope("a.dev.example.com")[0] or sg_wc.is_in_scope("prod.example.com")[0]:
         errors.append("[SCOPE GUARD BROKEN] Scheme-prefixed wildcard https://*.sub rule failed")
 
-    with tempfile.TemporaryDirectory() as tmpd:
-        db = DatabaseManager(str(pathlib.Path(tmpd) / "gate.db"))
+    with contextlib.ExitStack() as _gate_stack:
+        tmpd = _gate_stack.enter_context(tempfile.TemporaryDirectory())
+        db = _gate_stack.enter_context(contextlib.closing(DatabaseManager(str(pathlib.Path(tmpd) / "gate.db"))))
         pid = db.create_project("GateTest", "example.org", "example.org")
         db.upsert_finding(pid, "A2", "SampleTitle", "Cat", "Medium", 5.0, "", "CWE-200", "A05", "https://example.org", "ev1", "rc", "rem", confidence="High", triage_status="Verified")
         f_id = db.get_project_bundle(pid)["findings"][0]["id"]
@@ -302,7 +342,7 @@ def run_integrity_gate() -> list[str]:
             "Hidden Attack Surface", "Low", 3.7, "", "CWE-200", "A04", "https://example.org/seriall/tortinchi-bolalarim-koridor.html",
             "Reactive Hidden Parameters: category", "rc", "rem",
         )
-        tc_g = TriageAndChainSuperAgent(db, "/tmp/spectre_gate_rep")
+        tc_g = TriageAndChainSuperAgent(db, str(pathlib.Path(tmpd) / "gate_rep"))
         tc_g.run_triage_and_chaining(pid_scale, lambda _m: None)
         false_bola_ch = [c for c in db.get_project_bundle(pid_scale)["bug_chains"] if "BOLA" in c["chain_title"]]
         if false_bola_ch:
@@ -313,6 +353,7 @@ def run_integrity_gate() -> list[str]:
         import threading as _thr
         from core.protocol_verifiers import _tcp_exchange
         srv_s = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+        srv_s.settimeout(3.0)
         srv_s.bind(("127.0.0.1", 0))
         srv_s.listen(1)
         s_port = srv_s.getsockname()[1]
@@ -320,6 +361,7 @@ def run_integrity_gate() -> list[str]:
         def _fake_redis():
             try:
                 conn_s, _ = srv_s.accept()
+                conn_s.settimeout(2.0)
                 conn_s.recv(1024)
                 conn_s.sendall(b"+PONG\r\nredis_version:6.0.9\r\n")
                 conn_s.close()
@@ -330,7 +372,8 @@ def run_integrity_gate() -> list[str]:
 
         t_red = _thr.Thread(target=_fake_redis, daemon=True)
         t_red.start()
-        ex_out = _tcp_exchange("127.0.0.1", s_port, [b"PING\r\n"], timeout=1.5)
+        ex_out = _tcp_exchange("127.0.0.1", s_port, [b"PING\r\n"], timeout=2.0)
+        t_red.join(timeout=1.5)
         if "redis_version:6.0.9" not in ex_out:
             errors.append(f"[SOCKET NVT EXCHANGE BROKEN] {ex_out!r}")
 
@@ -358,6 +401,7 @@ def run_integrity_gate() -> list[str]:
         if get_native_lib() is None:
             errors.append("[NATIVE C++ ENGINE FAILED TO COMPILE OR LOAD]")
         srv_ep = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+        srv_ep.settimeout(3.0)
         srv_ep.bind(("127.0.0.1", 0))
         srv_ep.listen(1)
         ep_port = srv_ep.getsockname()[1]
@@ -365,6 +409,7 @@ def run_integrity_gate() -> list[str]:
         def _fake_mysql():
             try:
                 cs, _ = srv_ep.accept()
+                cs.settimeout(2.0)
                 cs.sendall(b"\x20\x00\x00\x00\x0a8.0.36\x00")
                 cs.close()
             except Exception:
@@ -372,8 +417,10 @@ def run_integrity_gate() -> list[str]:
             finally:
                 srv_ep.close()
 
-        _thr.Thread(target=_fake_mysql, daemon=True).start()
-        ep_hits = fast_epoll_tcp_probe("127.0.0.1", [ep_port], timeout_ms=400)
+        t_ep = _thr.Thread(target=_fake_mysql, daemon=True)
+        t_ep.start()
+        ep_hits = fast_epoll_tcp_probe("127.0.0.1", [ep_port], timeout_ms=1200)
+        t_ep.join(timeout=1.5)
         if ep_port not in ep_hits or b"8.0.36" not in ep_hits[ep_port]:
             errors.append(f"[NATIVE C++ EPOLL PROBE BROKEN] {ep_hits}")
         if fast_simhash64("<html><body>Admin Panel</body></html>") == 0 or fast_shannon_entropy("A9f8K2m9P0q7Z1x4") < 3.5:
@@ -508,6 +555,6 @@ def run_integrity_gate() -> list[str]:
 if __name__ == "__main__":
     errs = run_integrity_gate()
     out_txt = "\n".join(errs) if errs else "INTEGRITY_GATE_PASSED_100_PCT (0 ERRORS)"
-    open("/tmp/integrity_gate_report.txt", "w").write(out_txt + "\n")
+    pathlib.Path("/tmp/integrity_gate_report.txt").write_text(out_txt + "\n", encoding="utf-8")
     print(f"ERRORS_FOUND={len(errs)}")
     sys.exit(1 if errs else 0)

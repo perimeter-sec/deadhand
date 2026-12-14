@@ -47,6 +47,88 @@ uint16_t compute_rfc1071_checksum(const uint8_t* buf, size_t len) {
     return static_cast<uint16_t>(~sum & 0xFFFFU);
 }
 
+bool classify_v4_host_order(uint32_t h_ip, bool& is_loopback) {
+    if ((h_ip & 0xFF000000U) == 0U || (h_ip & 0xFFFF0000U) == 0xA9FE0000U ||
+        h_ip == 0x646464C8U || h_ip == 0xA83F8110U || h_ip == 0xC00000C0U ||
+        (h_ip & 0xF0000000U) == 0xE0000000U || h_ip == 0xFFFFFFFFU) {
+        return false; // Block 0.0.0.0/8, IMDS 169.254/16, Alibaba 100.100.100.200, Azure 168.63.129.16, Oracle 192.0.0.192, multicast & broadcast
+    }
+    is_loopback = ((h_ip & 0xFF000000U) == 0x7F000000U);
+    return true;
+}
+
+bool classify_v6_address(const struct in6_addr& a6, bool& is_loopback) {
+    static const uint8_t kAwsImdsV6Prefix[4] = {0xfd, 0x00, 0x0e, 0xc2};
+    static const uint8_t kDiscardPrefix[8] = {0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    static const uint8_t kSiitPrefix[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0x00, 0x00};
+    const uint8_t* b = a6.s6_addr;
+    is_loopback = false;
+    if (IN6_IS_ADDR_LINKLOCAL(&a6) || IN6_IS_ADDR_MULTICAST(&a6) || IN6_IS_ADDR_UNSPECIFIED(&a6)) {
+        return false;
+    }
+    if (std::memcmp(b, kAwsImdsV6Prefix, 4) == 0 || std::memcmp(b, kDiscardPrefix, 8) == 0) {
+        return false;
+    }
+    auto check_be4 = [&](const uint8_t* p4) -> bool {
+        uint32_t net4 = 0;
+        std::memcpy(&net4, p4, sizeof(net4));
+        bool lb = false;
+        if (!classify_v4_host_order(ntohl(net4), lb)) return false;
+        if (lb) is_loopback = true;
+        return true;
+    };
+    if (IN6_IS_ADDR_V4MAPPED(&a6) || IN6_IS_ADDR_V4COMPAT(&a6) || std::memcmp(b, kSiitPrefix, 12) == 0) {
+        return check_be4(b + 12);
+    }
+    // RFC 6052 Well-Known NAT64 (64:ff9b::/96, /64, /56, /48, /40, /32) & RFC 8215 Local NAT64 (64:ff9b:1::/48)
+    if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b) {
+        const bool is_wk_or_l48 = (b[4] == 0x00 && (b[5] == 0x00 || b[5] == 0x01));
+        if (is_wk_or_l48 && b[6] == 0 && b[7] == 0 && b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0) {
+            return check_be4(b + 12);
+        }
+        if (is_wk_or_l48 && b[6] == 0 && b[7] == 0 && b[8] == 0 && b[13] == 0 && b[14] == 0 && b[15] == 0) {
+            const uint8_t v4_64[4] = {b[9], b[10], b[11], b[12]};
+            return check_be4(v4_64);
+        }
+        if (is_wk_or_l48 && b[6] == 0 && b[8] == 0 && b[12] == 0 && b[13] == 0 && b[14] == 0 && b[15] == 0) {
+            const uint8_t v4_56[4] = {b[7], b[9], b[10], b[11]};
+            return check_be4(v4_56);
+        }
+        if (is_wk_or_l48 && b[8] == 0 && b[11] == 0 && b[12] == 0 && b[13] == 0 && b[14] == 0 && b[15] == 0) {
+            const uint8_t v4_48[4] = {b[6], b[7], b[9], b[10]};
+            return check_be4(v4_48);
+        }
+        if (b[4] == 0x00 && b[8] == 0 && b[10] == 0 && b[11] == 0 && b[12] == 0 && b[13] == 0 && b[14] == 0 && b[15] == 0) {
+            const uint8_t v4_40[4] = {b[5], b[6], b[7], b[9]};
+            return check_be4(v4_40);
+        }
+        if (b[8] == 0 && b[9] == 0 && b[10] == 0 && b[11] == 0 && b[12] == 0 && b[13] == 0 && b[14] == 0 && b[15] == 0) {
+            return check_be4(b + 4);
+        }
+        return false;
+    }
+    // RFC 3056 6to4 (2002::/16) -> IPv4 in bytes 2..5
+    if (b[0] == 0x20 && b[1] == 0x02) {
+        return check_be4(b + 2);
+    }
+    // RFC 4380 Teredo (2001:0000::/32) -> Server IPv4 in bytes 4..7, inverted Client IPv4 in bytes 12..15
+    if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) {
+        if (!check_be4(b + 4)) return false;
+        uint32_t inv_net4 = 0;
+        std::memcpy(&inv_net4, b + 12, sizeof(inv_net4));
+        bool lb_cli = false;
+        if (!classify_v4_host_order((~ntohl(inv_net4)) & 0xFFFFFFFFU, lb_cli)) return false;
+        if (lb_cli) is_loopback = true;
+        return true;
+    }
+    // RFC 5214 ISATAP
+    if ((b[8] & 0xFDU) == 0x00U && b[9] == 0x00U && b[10] == 0x5EU && b[11] == 0xFEU) {
+        return check_be4(b + 12);
+    }
+    is_loopback = IN6_IS_ADDR_LOOPBACK(&a6);
+    return true;
+}
+
 bool parse_boreas_target_token(const std::string& tok, BoreasTargetEntry& out) {
     if (tok.empty() || tok.size() > 128) return false;
     out = BoreasTargetEntry{};
@@ -56,25 +138,29 @@ bool parse_boreas_target_token(const std::string& tok, BoreasTargetEntry& out) {
 
     if (tok.front() == '[') {
         size_t rb = tok.find(']');
-        if (rb == std::string::npos) return false;
+        if (rb == std::string::npos || rb <= 1) return false;
         host_part = tok.substr(1, rb - 1);
-        if (rb + 2 <= tok.size() && tok[rb + 1] == ':') {
+        if (rb + 1 < tok.size()) {
+            if (tok[rb + 1] != ':' || rb + 2 >= tok.size()) return false;
             for (size_t k = rb + 2; k < tok.size(); ++k) {
                 if (tok[k] < '0' || tok[k] > '9') return false;
                 port_val = port_val * 10 + (tok[k] - '0');
                 if (port_val > 65535) return false;
             }
+            if (port_val < 1) return false;
         }
     } else {
         size_t first_colon = tok.find(':');
         size_t last_colon = tok.rfind(':');
         if (first_colon != std::string::npos && first_colon == last_colon) {
+            if (first_colon == 0 || first_colon + 1 >= tok.size()) return false;
             host_part = tok.substr(0, first_colon);
             for (size_t k = first_colon + 1; k < tok.size(); ++k) {
                 if (tok[k] < '0' || tok[k] > '9') return false;
                 port_val = port_val * 10 + (tok[k] - '0');
                 if (port_val > 65535) return false;
             }
+            if (port_val < 1) return false;
         }
     }
 
@@ -82,21 +168,11 @@ bool parse_boreas_target_token(const std::string& tok, BoreasTargetEntry& out) {
     out.pinned_port = port_val;
     if (inet_pton(AF_INET, host_part.c_str(), &out.addr4) == 1) {
         out.is_v6 = false;
-        uint32_t h_ip = ntohl(out.addr4.s_addr);
-        if ((h_ip & 0xFFFF0000U) == 0xA9FE0000U || h_ip == 0U || h_ip == 0xFFFFFFFFU) {
-            return false; // Block link-local IMDS 169.254.0.0/16 & broadcast
-        }
-        out.is_loopback = ((h_ip & 0xFF000000U) == 0x7F000000U);
-        return true;
+        return classify_v4_host_order(ntohl(out.addr4.s_addr), out.is_loopback);
     }
     if (inet_pton(AF_INET6, host_part.c_str(), &out.addr6) == 1) {
         out.is_v6 = true;
-        if (IN6_IS_ADDR_LINKLOCAL(&out.addr6) || IN6_IS_ADDR_MULTICAST(&out.addr6) ||
-            IN6_IS_ADDR_UNSPECIFIED(&out.addr6)) {
-            return false;
-        }
-        out.is_loopback = IN6_IS_ADDR_LOOPBACK(&out.addr6);
-        return true;
+        return classify_v6_address(out.addr6, out.is_loopback);
     }
     return false;
 }
@@ -160,7 +236,11 @@ void run_opportunistic_icmp_stage(std::vector<BoreasTargetEntry>& targets, int w
     struct epoll_event ev{};
     ev.events = EPOLLIN;
     ev.data.fd = fd;
-    epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev);
+    if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
+        close(epfd);
+        close(fd);
+        return;
+    }
 
     int cap_ms = wait_ms < 40 ? 40 : (wait_ms > 200 ? 200 : wait_ms);
     while (true) {
@@ -169,19 +249,32 @@ void run_opportunistic_icmp_stage(std::vector<BoreasTargetEntry>& targets, int w
         if (elapsed >= cap_ms) break;
         struct epoll_event rev{};
         int n = epoll_wait(epfd, &rev, 1, 15);
-        if (n <= 0) continue;
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) continue;
         while (true) {
             uint8_t rbuf[256];
             struct sockaddr_in src{};
             socklen_t slen = sizeof(src);
             ssize_t r = recvfrom(fd, rbuf, sizeof(rbuf), MSG_DONTWAIT, reinterpret_cast<struct sockaddr*>(&src), &slen);
+            if (r < 0 && errno == EINTR) continue;
             if (r <= 0) break;
             size_t icmp_off = 0;
-            if (is_raw && r >= 28 && (rbuf[0] >> 4) == 4) {
-                icmp_off = static_cast<size_t>(rbuf[0] & 0x0FU) * 4U;
+            if (is_raw) {
+                if (r < 20 || (rbuf[0] >> 4) != 4) continue;
+                size_t ihl = static_cast<size_t>(rbuf[0] & 0x0FU) * 4U;
+                if (ihl < 20) continue;
+                icmp_off = ihl;
             }
-            if (static_cast<size_t>(r) < icmp_off + 8) continue;
-            if (rbuf[icmp_off] != 0) continue; // ICMP Echo Reply == 0
+            if (static_cast<size_t>(r) < icmp_off + 16) continue;
+            if (rbuf[icmp_off] != 0 || rbuf[icmp_off + 1] != 0) continue; // ICMP Echo Reply type=0, code=0
+            if (is_raw) {
+                uint16_t rx_id = (static_cast<uint16_t>(rbuf[icmp_off + 4]) << 8) | static_cast<uint16_t>(rbuf[icmp_off + 5]);
+                if (rx_id != ident) continue;
+            }
+            if (std::memcmp(rbuf + icmp_off + 8, "SPECTRE1", 8) != 0) continue;
             auto rtt = std::chrono::duration_cast<std::chrono::microseconds>(SteadyClock::now() - t0).count();
             for (auto& t : targets) {
                 if (!t.is_v6 && !t.alive && t.addr4.s_addr == src.sin_addr.s_addr) {
@@ -263,8 +356,8 @@ int spectre_cpp_boreas_alive_probe(
         }
     }
 
-    int epfd = epoll_create1(EPOLL_CLOEXEC);
-    if (epfd >= 0 && !tasks.empty()) {
+    int epfd = !tasks.empty() ? epoll_create1(EPOLL_CLOEXEC) : -1;
+    if (epfd >= 0) {
         using SteadyClock = std::chrono::steady_clock;
         struct EpollSlot {
             int fd{-1};
@@ -291,7 +384,7 @@ int spectre_cpp_boreas_alive_probe(
             while (next_idx < tasks.size()) {
                 ProbeTask tk = tasks[next_idx++];
                 BoreasTargetEntry& tgt = targets[tk.target_idx];
-                if (tgt.alive && tgt.responsive_port > 0) continue;
+                if (tgt.alive && tgt.method == "tcp_open") continue;
 
                 int dom = tgt.is_v6 ? AF_INET6 : AF_INET;
                 int fd = socket(dom, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -323,12 +416,19 @@ int spectre_cpp_boreas_alive_probe(
                     if (!tgt.alive) {
                         tgt.alive = true;
                         tgt.method = "tcp_rst";
-                        tgt.responsive_port = tk.port;
+                        tgt.responsive_port = 0;
                         tgt.rtt_us = 15;
                     }
                     continue;
                 }
                 if (errno != EINPROGRESS) {
+                    close(fd);
+                    continue;
+                }
+                struct epoll_event ev{};
+                ev.events = EPOLLOUT | EPOLLERR | EPOLLHUP;
+                ev.data.u32 = static_cast<uint32_t>(s_idx);
+                if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
                     close(fd);
                     continue;
                 }
@@ -338,10 +438,6 @@ int spectre_cpp_boreas_alive_probe(
                 sl.port = tk.port;
                 sl.active = true;
                 sl.start_tp = now_tp;
-                struct epoll_event ev{};
-                ev.events = EPOLLOUT | EPOLLERR | EPOLLHUP;
-                ev.data.u32 = static_cast<uint32_t>(s_idx);
-                epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev);
                 active_cnt++;
                 return true;
             }
@@ -356,6 +452,10 @@ int spectre_cpp_boreas_alive_probe(
         std::vector<struct epoll_event> events(128);
         while (active_cnt > 0) {
             int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), 15);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
             auto now_tp = SteadyClock::now();
             for (int i = 0; i < n; ++i) {
                 size_t s_idx = static_cast<size_t>(events[static_cast<size_t>(i)].data.u32);
@@ -375,7 +475,7 @@ int spectre_cpp_boreas_alive_probe(
                     if (!tgt.alive) {
                         tgt.alive = true;
                         tgt.method = "tcp_rst";
-                        tgt.responsive_port = sl.port;
+                        tgt.responsive_port = 0;
                         tgt.rtt_us = rtt > 0 ? rtt : 1;
                     }
                 }
@@ -386,10 +486,15 @@ int spectre_cpp_boreas_alive_probe(
                 if (!slots[s].active) continue;
                 BoreasTargetEntry& tgt = targets[slots[s].target_idx];
                 auto el_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now_tp - slots[s].start_tp).count();
-                if ((tgt.alive && tgt.responsive_port > 0) || el_ms >= eff_timeout) {
+                if ((tgt.alive && tgt.method == "tcp_open") || el_ms >= eff_timeout) {
                     close_slot(s);
                     launch_slot(s, now_tp);
                 }
+            }
+        }
+        for (size_t s = 0; s < slots.size(); ++s) {
+            if (slots[s].active) {
+                close_slot(s);
             }
         }
         close(epfd);

@@ -183,6 +183,7 @@ pub static CPE_PRODUCTS: &[CpeProductSpec] = &[
     CpeProductSpec { key: "papercut_ng", vendor: "papercut", slug: "papercut_ng" },
     CpeProductSpec { key: "pfsense", vendor: "netgate", slug: "pfsense" },
     CpeProductSpec { key: "php", vendor: "php", slug: "php" },
+    CpeProductSpec { key: "phpmyadmin", vendor: "phpmyadmin", slug: "phpmyadmin" },
     CpeProductSpec { key: "pinot", vendor: "apache", slug: "pinot" },
     CpeProductSpec { key: "plesk", vendor: "plesk", slug: "obsidian" },
     CpeProductSpec { key: "pocketbase", vendor: "pocketbase", slug: "pocketbase" },
@@ -534,19 +535,71 @@ pub static SEMVER_ADVISORIES: &[SemverRuleSpec] = &[
         title: "Grafana (8.0.0–8.3.0) Plugin Asset Path Traversal Advisory", severity: "High", cvss_x10: 75, cwe: "CWE-22",
     },
     SemverRuleSpec {
-        product: "grafana", min_v: "8.3.1", max_v: "10.4.2", cve: "CVE-2024-9264",
-        title: "Outdated Grafana (< 10.4.2) Expression & Auth Advisory", severity: "High", cvss_x10: 81, cwe: "CWE-94",
+        product: "grafana", min_v: "8.3.1", max_v: "9.5.18", cve: "CVE-2024-9264",
+        title: "Outdated Grafana (< 10.4.2 / < 11.2.2) Expression & Auth Advisory", severity: "High", cvss_x10: 81, cwe: "CWE-94",
     },
     SemverRuleSpec {
-        product: "zabbix", min_v: "4.0.0", max_v: "6.0.31", cve: "CVE-2024-22120",
-        title: "Outdated Zabbix (< 6.0.31 LTS) Server/Frontend Advisory", severity: "Critical", cvss_x10: 91, cwe: "CWE-89",
+        product: "grafana", min_v: "10.0.0", max_v: "10.4.2", cve: "CVE-2024-9264",
+        title: "Outdated Grafana (< 10.4.2 / < 11.2.2) Expression & Auth Advisory", severity: "High", cvss_x10: 81, cwe: "CWE-94",
     },
     SemverRuleSpec {
-        product: "gitlab", min_v: "11.0.0", max_v: "16.7.2", cve: "CVE-2023-7028",
+        product: "grafana", min_v: "11.0.0", max_v: "11.0.6", cve: "CVE-2024-9264",
+        title: "Outdated Grafana (< 11.0.6) DuckDB Expression Advisory", severity: "High", cvss_x10: 81, cwe: "CWE-94",
+    },
+    SemverRuleSpec {
+        product: "grafana", min_v: "11.1.0", max_v: "11.1.7", cve: "CVE-2024-9264",
+        title: "Outdated Grafana (< 11.1.7) DuckDB Expression Advisory", severity: "High", cvss_x10: 81, cwe: "CWE-94",
+    },
+    SemverRuleSpec {
+        product: "grafana", min_v: "11.2.0", max_v: "11.2.2", cve: "CVE-2024-9264",
+        title: "Outdated Grafana (< 11.2.2) DuckDB Expression Advisory", severity: "High", cvss_x10: 81, cwe: "CWE-94",
+    },
+    SemverRuleSpec {
+        product: "zabbix", min_v: "4.0.0", max_v: "6.0.28", cve: "CVE-2024-22120",
+        title: "Outdated Zabbix (< 6.0.28 LTS) Server/Frontend Advisory", severity: "Critical", cvss_x10: 91, cwe: "CWE-89",
+    },
+    SemverRuleSpec {
+        product: "zabbix", min_v: "6.4.0", max_v: "6.4.13", cve: "CVE-2024-22120",
+        title: "Outdated Zabbix (< 6.4.13) Server/Frontend Advisory", severity: "Critical", cvss_x10: 91, cwe: "CWE-89",
+    },
+    SemverRuleSpec {
+        product: "gitlab", min_v: "16.1.0", max_v: "16.1.6", cve: "CVE-2023-7028",
+        title: "GitLab (16.1.x < 16.1.6) Password Reset Account Takeover Advisory", severity: "Critical", cvss_x10: 100, cwe: "CWE-640",
+    },
+    SemverRuleSpec {
+        product: "gitlab", min_v: "16.2.0", max_v: "16.2.9", cve: "CVE-2023-7028",
+        title: "GitLab (16.2.x < 16.2.9) Password Reset Account Takeover Advisory", severity: "Critical", cvss_x10: 100, cwe: "CWE-640",
+    },
+    SemverRuleSpec {
+        product: "gitlab", min_v: "16.3.0", max_v: "16.3.7", cve: "CVE-2023-7028",
+        title: "GitLab (16.3.x < 16.3.7) Password Reset Account Takeover Advisory", severity: "Critical", cvss_x10: 100, cwe: "CWE-640",
+    },
+    SemverRuleSpec {
+        product: "gitlab", min_v: "16.4.0", max_v: "16.4.5", cve: "CVE-2023-7028",
+        title: "GitLab (16.4.x < 16.4.5) Password Reset Account Takeover Advisory", severity: "Critical", cvss_x10: 100, cwe: "CWE-640",
+    },
+    SemverRuleSpec {
+        product: "gitlab", min_v: "16.5.0", max_v: "16.5.6", cve: "CVE-2023-7028",
+        title: "GitLab (16.5.x < 16.5.6) Password Reset Account Takeover Advisory", severity: "Critical", cvss_x10: 100, cwe: "CWE-640",
+    },
+    SemverRuleSpec {
+        product: "gitlab", min_v: "16.6.0", max_v: "16.6.4", cve: "CVE-2023-7028",
+        title: "GitLab (16.6.x < 16.6.4) Password Reset Account Takeover Advisory", severity: "Critical", cvss_x10: 100, cwe: "CWE-640",
+    },
+    SemverRuleSpec {
+        product: "gitlab", min_v: "16.7.0", max_v: "16.7.2", cve: "CVE-2023-7028",
         title: "GitLab (< 16.7.2) Password Reset Account Takeover Advisory", severity: "Critical", cvss_x10: 100, cwe: "CWE-640",
     },
     SemverRuleSpec {
-        product: "jenkins", min_v: "2.0.0", max_v: "2.442.0", cve: "CVE-2024-23897",
+        product: "jenkins", min_v: "2.0.0", max_v: "2.426.3", cve: "CVE-2024-23897",
+        title: "Jenkins (< 2.426.3 LTS) CLI Argument File Read Advisory", severity: "Critical", cvss_x10: 98, cwe: "CWE-22",
+    },
+    SemverRuleSpec {
+        product: "jenkins", min_v: "2.427.0", max_v: "2.440.1", cve: "CVE-2024-23897",
+        title: "Jenkins (2.427.x - 2.440.0 LTS) CLI Argument File Read Advisory", severity: "Critical", cvss_x10: 98, cwe: "CWE-22",
+    },
+    SemverRuleSpec {
+        product: "jenkins", min_v: "2.441.0", max_v: "2.442.0", cve: "CVE-2024-23897",
         title: "Jenkins (< 2.442) CLI Argument File Read Advisory", severity: "Critical", cvss_x10: 98, cwe: "CWE-22",
     },
     SemverRuleSpec {
@@ -554,7 +607,15 @@ pub static SEMVER_ADVISORIES: &[SemverRuleSpec] = &[
         title: "Outdated Keycloak (< 24.0.3) OIDC/Redirect Validation Advisory", severity: "High", cvss_x10: 75, cwe: "CWE-601",
     },
     SemverRuleSpec {
-        product: "harbor", min_v: "2.0.0", max_v: "2.10.2", cve: "CVE-2024-22278",
+        product: "harbor", min_v: "2.0.0", max_v: "2.8.6", cve: "CVE-2024-22278",
+        title: "Outdated Harbor Registry (< 2.8.6) Access Control Advisory", severity: "High", cvss_x10: 81, cwe: "CWE-284",
+    },
+    SemverRuleSpec {
+        product: "harbor", min_v: "2.9.0", max_v: "2.9.4", cve: "CVE-2024-22278",
+        title: "Outdated Harbor Registry (2.9.x < 2.9.4) Access Control Advisory", severity: "High", cvss_x10: 81, cwe: "CWE-284",
+    },
+    SemverRuleSpec {
+        product: "harbor", min_v: "2.10.0", max_v: "2.10.2", cve: "CVE-2024-22278",
         title: "Outdated Harbor Registry (< 2.10.2) Access Control Advisory", severity: "High", cvss_x10: 81, cwe: "CWE-284",
     },
     SemverRuleSpec {
@@ -562,7 +623,11 @@ pub static SEMVER_ADVISORIES: &[SemverRuleSpec] = &[
         title: "Sonatype Nexus Repository 3 (< 3.68.1) Path Traversal Advisory", severity: "High", cvss_x10: 75, cwe: "CWE-22",
     },
     SemverRuleSpec {
-        product: "rabbitmq", min_v: "3.8.0", max_v: "3.12.6", cve: "CVE-2023-46118",
+        product: "rabbitmq", min_v: "3.8.0", max_v: "3.11.24", cve: "CVE-2023-46118",
+        title: "Outdated RabbitMQ (< 3.11.24 LTS) Management API Advisory", severity: "Medium", cvss_x10: 65, cwe: "CWE-400",
+    },
+    SemverRuleSpec {
+        product: "rabbitmq", min_v: "3.12.0", max_v: "3.12.6", cve: "CVE-2023-46118",
         title: "Outdated RabbitMQ (< 3.12.6) Management API Advisory", severity: "Medium", cvss_x10: 65, cwe: "CWE-400",
     },
     SemverRuleSpec {
@@ -590,11 +655,15 @@ pub static SEMVER_ADVISORIES: &[SemverRuleSpec] = &[
         title: "Outdated Symfony (< 6.4.4 LTS) Security Advisory", severity: "High", cvss_x10: 75, cwe: "CWE-200",
     },
     SemverRuleSpec {
-        product: "struts", min_v: "2.0.0", max_v: "6.3.1", cve: "CVE-2023-50164",
+        product: "struts", min_v: "2.0.0", max_v: "2.5.33", cve: "CVE-2023-50164",
+        title: "Apache Struts (< 2.5.33) File Upload Path Traversal Advisory", severity: "Critical", cvss_x10: 98, cwe: "CWE-22",
+    },
+    SemverRuleSpec {
+        product: "struts", min_v: "6.0.0", max_v: "6.3.0.2", cve: "CVE-2023-50164",
         title: "Apache Struts (< 6.3.0.2) File Upload Path Traversal Advisory", severity: "Critical", cvss_x10: 98, cwe: "CWE-22",
     },
     SemverRuleSpec {
-        product: "confluence", min_v: "6.0.0", max_v: "8.5.4", cve: "CVE-2023-22527",
+        product: "confluence", min_v: "8.0.0", max_v: "8.5.4", cve: "CVE-2023-22527",
         title: "Atlassian Confluence (< 8.5.4) Template Advisory", severity: "Critical", cvss_x10: 100, cwe: "CWE-94",
     },
     SemverRuleSpec {
@@ -606,11 +675,31 @@ pub static SEMVER_ADVISORIES: &[SemverRuleSpec] = &[
         title: "Outdated SonarQube (< 9.9.5 LTA) Security Advisory", severity: "High", cvss_x10: 75, cwe: "CWE-200",
     },
     SemverRuleSpec {
-        product: "argocd", min_v: "2.0.0", max_v: "2.10.10", cve: "CVE-2024-31989",
+        product: "argocd", min_v: "2.0.0", max_v: "2.9.15", cve: "CVE-2024-31989",
+        title: "Argo CD (< 2.9.15 LTS) Redis Cache Advisory", severity: "Critical", cvss_x10: 91, cwe: "CWE-287",
+    },
+    SemverRuleSpec {
+        product: "argocd", min_v: "2.10.0", max_v: "2.10.10", cve: "CVE-2024-31989",
         title: "Argo CD (< 2.10.10) Redis Cache Advisory", severity: "Critical", cvss_x10: 91, cwe: "CWE-287",
     },
     SemverRuleSpec {
-        product: "fortios", min_v: "6.0.0", max_v: "7.4.3", cve: "CVE-2024-21762",
+        product: "argocd", min_v: "2.11.0", max_v: "2.11.1", cve: "CVE-2024-31989",
+        title: "Argo CD (2.11.0 < 2.11.1) Redis Cache Advisory", severity: "Critical", cvss_x10: 91, cwe: "CWE-287",
+    },
+    SemverRuleSpec {
+        product: "fortios", min_v: "6.0.0", max_v: "6.4.15", cve: "CVE-2024-21762",
+        title: "Fortinet FortiOS (< 6.4.15) SSL-VPN Out-of-Bounds Write Advisory", severity: "Critical", cvss_x10: 98, cwe: "CWE-787",
+    },
+    SemverRuleSpec {
+        product: "fortios", min_v: "7.0.0", max_v: "7.0.14", cve: "CVE-2024-21762",
+        title: "Fortinet FortiOS (< 7.0.14) SSL-VPN Out-of-Bounds Write Advisory", severity: "Critical", cvss_x10: 98, cwe: "CWE-787",
+    },
+    SemverRuleSpec {
+        product: "fortios", min_v: "7.2.0", max_v: "7.2.7", cve: "CVE-2024-21762",
+        title: "Fortinet FortiOS (< 7.2.7) SSL-VPN Out-of-Bounds Write Advisory", severity: "Critical", cvss_x10: 98, cwe: "CWE-787",
+    },
+    SemverRuleSpec {
+        product: "fortios", min_v: "7.4.0", max_v: "7.4.3", cve: "CVE-2024-21762",
         title: "Fortinet FortiOS (< 7.4.3) SSL-VPN Out-of-Bounds Write Advisory", severity: "Critical", cvss_x10: 98, cwe: "CWE-787",
     },
     SemverRuleSpec {
@@ -754,8 +843,16 @@ pub static SEMVER_ADVISORIES: &[SemverRuleSpec] = &[
         title: "Outdated Webmin (< 2.105) Administrative Session Advisory", severity: "High", cvss_x10: 75, cwe: "CWE-284",
     },
     SemverRuleSpec {
-        product: "paloalto_panos", min_v: "10.2.0", max_v: "11.1.3", cve: "CVE-2024-3400",
-        title: "Palo Alto PAN-OS GlobalProtect Gateway Telemetry Advisory", severity: "Critical", cvss_x10: 100, cwe: "CWE-77",
+        product: "paloalto_panos", min_v: "10.2.0", max_v: "10.2.9", cve: "CVE-2024-3400",
+        title: "Palo Alto PAN-OS (< 10.2.9) GlobalProtect Gateway Telemetry Advisory", severity: "Critical", cvss_x10: 100, cwe: "CWE-77",
+    },
+    SemverRuleSpec {
+        product: "paloalto_panos", min_v: "11.0.0", max_v: "11.0.4", cve: "CVE-2024-3400",
+        title: "Palo Alto PAN-OS (< 11.0.4) GlobalProtect Gateway Telemetry Advisory", severity: "Critical", cvss_x10: 100, cwe: "CWE-77",
+    },
+    SemverRuleSpec {
+        product: "paloalto_panos", min_v: "11.1.0", max_v: "11.1.3", cve: "CVE-2024-3400",
+        title: "Palo Alto PAN-OS (< 11.1.3) GlobalProtect Gateway Telemetry Advisory", severity: "Critical", cvss_x10: 100, cwe: "CWE-77",
     },
     SemverRuleSpec {
         product: "ivanti_connect_secure", min_v: "9.0.0", max_v: "22.6.2", cve: "CVE-2024-21887",
@@ -914,8 +1011,12 @@ pub static SEMVER_ADVISORIES: &[SemverRuleSpec] = &[
         title: "Oracle WebLogic (< 14.1.2) IIOP/T3 JNDI Advisory", severity: "Critical", cvss_x10: 98, cwe: "CWE-502",
     },
     SemverRuleSpec {
-        product: "coldfusion", min_v: "2021.0.0", max_v: "2023.0.7", cve: "CVE-2024-20767",
-        title: "Adobe ColdFusion (< 2023.0.7) Access Control Advisory", severity: "High", cvss_x10: 75, cwe: "CWE-284",
+        product: "coldfusion", min_v: "2021.0.0", max_v: "2021.0.13", cve: "CVE-2024-20767",
+        title: "Adobe ColdFusion 2021 (< 2021.0.13) Access Control Advisory", severity: "High", cvss_x10: 75, cwe: "CWE-284",
+    },
+    SemverRuleSpec {
+        product: "coldfusion", min_v: "2023.0.0", max_v: "2023.0.7", cve: "CVE-2024-20767",
+        title: "Adobe ColdFusion 2023 (< 2023.0.7) Access Control Advisory", severity: "High", cvss_x10: 75, cwe: "CWE-284",
     },
     SemverRuleSpec {
         product: "ghost", min_v: "5.0.0", max_v: "5.59.1", cve: "CVE-2023-40028",
@@ -1062,7 +1163,11 @@ pub static SEMVER_ADVISORIES: &[SemverRuleSpec] = &[
         title: "Outdated K3s Kubernetes (< 1.27.3) Cluster Traffic Advisory", severity: "Medium", cvss_x10: 65, cwe: "CWE-284",
     },
     SemverRuleSpec {
-        product: "containerd", min_v: "1.5.0", max_v: "1.7.13", cve: "CVE-2024-21626",
+        product: "containerd", min_v: "1.5.0", max_v: "1.6.28", cve: "CVE-2024-21626",
+        title: "Outdated containerd (< 1.6.28 LTS) File Descriptor Escape Advisory", severity: "High", cvss_x10: 86, cwe: "CWE-250",
+    },
+    SemverRuleSpec {
+        product: "containerd", min_v: "1.7.0", max_v: "1.7.13", cve: "CVE-2024-21626",
         title: "Outdated containerd (< 1.7.13) File Descriptor Escape Advisory", severity: "High", cvss_x10: 86, cwe: "CWE-250",
     },
     SemverRuleSpec {
@@ -1098,12 +1203,17 @@ pub static SEMVER_ADVISORIES: &[SemverRuleSpec] = &[
         title: "OpenPrinting CUPS (< 2.4.11) IPP Print Subsystem Posture Advisory", severity: "High", cvss_x10: 86, cwe: "CWE-20",
     },
     SemverRuleSpec {
-        product: "lexmark_printer", min_v: "0.1.0", max_v: "081.236", cve: "CVE-2023-23560",
+        product: "phpmyadmin", min_v: "4.0.0", max_v: "4.9.6", cve: "CVE-2020-26935",
+        title: "phpMyAdmin (< 4.9.6) SearchController SQL Query Advisory", severity: "Critical", cvss_x10: 98, cwe: "CWE-89",
+    },
+    SemverRuleSpec {
+        product: "lexmark_printer", min_v: "0.1.0", max_v: "81.236", cve: "CVE-2023-23560",
         title: "Lexmark Enterprise Printer Firmware (< 081.236) PostScript/PJL Advisory (CISA KEV)", severity: "Critical", cvss_x10: 90, cwe: "CWE-74",
     },
 ];
 
 pub fn lookup_cpe_vendor_slug(key: &str) -> Option<(&'static str, &'static str)> {
-    let idx = CPE_PRODUCTS.binary_search_by(|e| e.key.cmp(key)).ok()?;
+    let k = key.trim().to_ascii_lowercase();
+    let idx = CPE_PRODUCTS.binary_search_by(|e| e.key.cmp(k.as_str())).ok()?;
     Some((CPE_PRODUCTS[idx].vendor, CPE_PRODUCTS[idx].slug))
 }

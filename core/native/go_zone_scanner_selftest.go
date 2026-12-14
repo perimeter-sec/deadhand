@@ -261,5 +261,13 @@ func runZoneTamperedSigAndDualCustodyCidrCheckGo() (bool, string) {
 	if escRes.ScannedTargets != 0 || escRes.BlockedOutOfZone != 2 || forbiddenHits.Load() != 0 {
 		return false, fmt.Sprintf("dual-custody CIDR escape! res=%+v hits=%d", escRes, forbiddenHits.Load())
 	}
+	if !ipContainedInCidrListZoneGo(net.ParseIP("2001:db8:42::10"), []string{"2001:db8:42::10"}) {
+		return false, "authorized pure-IPv6 host rejected"
+	}
+	for _, badV6 := range []string{"fd00:ec2::254", "fd00:ec2::23", "2001:db8:99::1", "::1"} {
+		if ipContainedInCidrListZoneGo(net.ParseIP(badV6), []string{"2001:db8:42::10", "fd00:ec2::/32"}) {
+			return false, "pure-IPv6 CIDR/IMDS containment bypass: " + badV6
+		}
+	}
 	return true, "Ed25519_Tamper_Reject+DualCustody_LocalCIDR_Containment+0_IMDS_Leak OK"
 }

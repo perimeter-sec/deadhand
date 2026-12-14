@@ -32,11 +32,15 @@ def _rows_from_rust(raw_res: Any) -> list[tuple[str, str, float, str, str]]:
     return out
 
 
-def _norm_yaml_node(node: Any) -> Any:
+def _norm_yaml_node(node: Any, _budget: list[int] | None = None, _depth: int = 0) -> Any:
+    b = [25000] if _budget is None else _budget
+    b[0] -= 1
+    if b[0] < 0 or _depth > 48:
+        raise ValueError("yaml_node_budget_exceeded")
     if isinstance(node, dict):
-        return {("on" if k is True else str(k)): _norm_yaml_node(v) for k, v in node.items()}
+        return {("on" if k is True else str(k)): _norm_yaml_node(v, b, _depth + 1) for k, v in node.items()}
     if isinstance(node, list):
-        return [_norm_yaml_node(x) for x in node]
+        return [_norm_yaml_node(x, b, _depth + 1) for x in node]
     if node is None or isinstance(node, (bool, int, float, str)):
         return node
     return str(node)
@@ -58,22 +62,22 @@ def _safe_yaml_load(content: str, multi: bool = False) -> Any:
 def audit_compose_yaml(content: str) -> list[tuple[str, str, float, str, str]]:
     try:
         doc = _safe_yaml_load(content, multi=False)
+        if not isinstance(doc, dict) or not isinstance(doc.get("services"), dict):
+            return []
+        ast_json = json.dumps(_norm_yaml_node(doc), ensure_ascii=False, separators=(",", ":"))
     except Exception:
         return []
-    if not isinstance(doc, dict) or not isinstance(doc.get("services"), dict):
-        return []
-    ast_json = json.dumps(_norm_yaml_node(doc), ensure_ascii=False, separators=(",", ":"))
     return _rows_from_rust(fast_rust_audit_iac_and_cicd("COMPOSE_AST", "docker-compose.yml", ast_json))
 
 
 def audit_k8s_yaml(content: str) -> list[tuple[str, str, float, str, str]]:
     try:
         docs = [d for d in _safe_yaml_load(content, multi=True) if isinstance(d, dict)]
+        if not docs:
+            return []
+        ast_json = json.dumps(_norm_yaml_node(docs), ensure_ascii=False, separators=(",", ":"))
     except Exception:
         return []
-    if not docs:
-        return []
-    ast_json = json.dumps(_norm_yaml_node(docs), ensure_ascii=False, separators=(",", ":"))
     issues = _rows_from_rust(fast_rust_audit_iac_and_cicd("K8S_AST", "k8s.yaml", ast_json))
     existing_rules = {it[0] for it in issues}
     for r_hit in fast_rust_audit_k8s_posture(content):
@@ -106,11 +110,11 @@ def audit_terraform_hcl(content: str) -> list[tuple[str, str, float, str, str]]:
 def audit_helm_or_ansible_yaml(filename: str, content: str) -> list[tuple[str, str, float, str, str]]:
     try:
         doc = _safe_yaml_load(content, multi=False)
+        if not isinstance(doc, (dict, list)) or not doc:
+            return []
+        ast_json = json.dumps(_norm_yaml_node(doc), ensure_ascii=False, separators=(",", ":"))
     except Exception:
         return []
-    if not isinstance(doc, (dict, list)) or not doc:
-        return []
-    ast_json = json.dumps(_norm_yaml_node(doc), ensure_ascii=False, separators=(",", ":"))
     return _rows_from_rust(fast_rust_audit_iac_and_cicd("HELM_ANSIBLE_AST", filename, ast_json))
 
 
@@ -155,7 +159,7 @@ def run_iac_security_audit(
             if only_rel_files is None:
                 return True
             try:
-                rel = str(fp.resolve().relative_to(root)).replace("\\", "/").lstrip("./").lstrip("/")
+                rel = str(fp.resolve().relative_to(root)).replace("\\", "/").removeprefix("./").lstrip("/")
             except ValueError:
                 return False
             return rel in only_rel_files
@@ -170,7 +174,7 @@ def run_iac_security_audit(
             if not (is_docker or is_compose or is_tf or is_nginx or is_yaml):
                 continue
             try:
-                txt = fp.read_text(encoding="utf-8", errors="ignore")[:200000]
+                txt = fp.read_text(encoding="utf-8", errors="ignore")[:524288]
             except Exception:
                 continue
             found: list[tuple[str, str, float, str, str]] = []

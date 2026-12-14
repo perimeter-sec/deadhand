@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -169,14 +170,14 @@ func parseNtlmType2ChallengeCredGo(rawToken []byte) ([8]byte, []byte, uint64, bo
 	if len(msg) >= 48 {
 		tiLen := int(binary.LittleEndian.Uint16(msg[40:42]))
 		tiOff := int(binary.LittleEndian.Uint32(msg[44:48]))
-		if tiLen > 0 && tiOff >= 32 && tiOff+tiLen <= len(msg) {
+		if tiLen > 0 && tiLen <= 8192 && tiOff >= 32 && tiOff <= len(msg) && tiLen <= len(msg)-tiOff {
 			targetInfo = append([]byte(nil), msg[tiOff:tiOff+tiLen]...)
 			pos := 0
-			for pos+4 <= len(targetInfo) {
+			for pos <= len(targetInfo)-4 {
 				avID := binary.LittleEndian.Uint16(targetInfo[pos : pos+2])
 				avLen := int(binary.LittleEndian.Uint16(targetInfo[pos+2 : pos+4]))
 				pos += 4
-				if avID == 0 || pos+avLen > len(targetInfo) {
+				if avID == 0 || avLen < 0 || avLen > len(targetInfo)-pos {
 					break
 				}
 				if avID == 7 && avLen == 8 {
@@ -594,7 +595,7 @@ func CollectSmb2PostureGo(req Smb2PostureCollectReqGo) Smb2PostureCollectReportG
 	sessID := binary.LittleEndian.Uint64(ss1Resp[40:48])
 	secOff1 := int(binary.LittleEndian.Uint16(ss1Resp[68:70]))
 	secLen1 := int(binary.LittleEndian.Uint16(ss1Resp[70:72]))
-	if secOff1 < 64 || secLen1 <= 0 || secOff1+secLen1 > len(ss1Resp) {
+	if secOff1 < 64 || secLen1 <= 0 || secOff1 > len(ss1Resp) || secLen1 > len(ss1Resp)-secOff1 {
 		rep.Error = "smb2_invalid_type2_security_buffer"
 		return rep
 	}
@@ -637,6 +638,10 @@ func CollectSmb2PostureGo(req Smb2PostureCollectReqGo) Smb2PostureCollectReportG
 	if share == "" {
 		share = "ADMIN$"
 	}
+	if strings.Contains(share, "..") || strings.ContainsAny(share, `\/:`) || hasVaultDelimiterGo(share) {
+		rep.Error = "smb2_unsafe_share_name"
+		return rep
+	}
 	uncUtf16 := utf16LeCredGo(`\\` + hostClean + `\` + share)
 	tcBody := make([]byte, 8+len(uncUtf16))
 	binary.LittleEndian.PutUint16(tcBody[0:2], 9)
@@ -658,6 +663,17 @@ func CollectSmb2PostureGo(req Smb2PostureCollectReqGo) Smb2PostureCollectReportG
 	relPath := strings.TrimSpace(req.InspectPath)
 	if relPath == "" {
 		relPath = `System32\ntoskrnl.exe`
+	}
+	relPath = strings.TrimLeft(strings.ReplaceAll(relPath, "/", `\`), `\`)
+	if relPath == "" || strings.Contains(relPath, "..") || strings.ContainsRune(relPath, ':') {
+		rep.Error = "smb2_unsafe_inspect_path"
+		return rep
+	}
+	for i := 0; i < len(relPath); i++ {
+		if relPath[i] < 0x20 || relPath[i] == 0x7f {
+			rep.Error = "smb2_unsafe_inspect_path"
+			return rep
+		}
 	}
 	rep.FileInspected = relPath
 	pathUtf16 := utf16LeCredGo(relPath)
@@ -714,7 +730,7 @@ func CollectSmb2PostureGo(req Smb2PostureCollectReqGo) Smb2PostureCollectReportG
 	}
 	dataOff := int(rdResp[66])
 	dataLen := int(binary.LittleEndian.Uint32(rdResp[68:72]))
-	if dataOff < 64 || dataLen <= 0 || dataOff+dataLen > len(rdResp) {
+	if dataOff < 64 || dataLen <= 0 || dataOff > len(rdResp) || dataLen > len(rdResp)-dataOff {
 		rep.Error = "smb2_read_invalid_slice"
 		return rep
 	}
@@ -881,11 +897,17 @@ func berDecodeOidGo(raw []byte) string {
 }
 
 func berDecodeIntGo(raw []byte) int {
-	v := 0
-	for _, b := range raw {
-		v = (v << 8) | int(b)
+	if len(raw) == 0 || len(raw) > 8 || (raw[0]&0x80) != 0 {
+		return -1
 	}
-	return v
+	var v uint64
+	for _, b := range raw {
+		v = (v << 8) | uint64(b)
+	}
+	if v > 0x7fffffff {
+		return -1
+	}
+	return int(v)
 }
 
 func buildSnmpGetPduGo(reqID int, oids []string) []byte {
@@ -908,9 +930,14 @@ func parseSnmpVarBindsGo(pduBytes []byte) map[string]string {
 	if !ok1 {
 		return out
 	}
-	_, _, errStEnd, ok2 := berDecodeTlvGo(pduBytes, reqIDEnd)
-	if !ok2 {
+	errTag, errVal, errStEnd, ok2 := berDecodeTlvGo(pduBytes, reqIDEnd)
+	if !ok2 || errTag != 0x02 || len(errVal) == 0 {
 		return out
+	}
+	for _, eb := range errVal {
+		if eb != 0 {
+			return out
+		}
 	}
 	_, _, errIdxEnd, ok3 := berDecodeTlvGo(pduBytes, errStEnd)
 	if !ok3 {
@@ -1007,14 +1034,17 @@ func buildSnmpV3MessageGo(
 	authPlaceholder := make([]byte, 24)
 	if (msgFlags & 0x01) == 0 {
 		authPlaceholder = nil
+	} else if len(engineID) < 5 || len(engineID) > 32 {
+		return nil, errors.New("snmpv3_invalid_engine_id_length")
 	}
+	privWrapped := berWrapGo(0x04, privSalt)
 	var usmInner []byte
 	usmInner = append(usmInner, berWrapGo(0x04, engineID)...)
 	usmInner = append(usmInner, berEncodeIntGo(boots)...)
 	usmInner = append(usmInner, berEncodeIntGo(engTime)...)
 	usmInner = append(usmInner, berWrapGo(0x04, []byte(user))...)
 	usmInner = append(usmInner, berWrapGo(0x04, authPlaceholder)...)
-	usmInner = append(usmInner, berWrapGo(0x04, privSalt)...)
+	usmInner = append(usmInner, privWrapped...)
 	usmOctet := berWrapGo(0x04, berWrapGo(0x30, usmInner))
 
 	var msgInner []byte
@@ -1028,25 +1058,24 @@ func buildSnmpV3MessageGo(
 		if len(authKey) < 32 {
 			return nil, errors.New("snmpv3_missing_auth_key")
 		}
-		// Locate exact 24-byte zeroed OCTET STRING inside USM parameters
-		marker := append([]byte{0x04, 0x18}, make([]byte, 24)...)
-		idx := bytes.Index(whole, marker)
-		if idx < 0 {
+		authValOff := len(whole) - len(scopedPduOrEnc) - len(privWrapped) - 24
+		if authValOff < 2 || whole[authValOff-2] != 0x04 || whole[authValOff-1] != 0x18 {
 			return nil, errors.New("snmpv3_auth_slot_not_found")
 		}
 		mac := hmac.New(sha256.New, authKey[:32])
 		mac.Write(whole)
 		tag24 := mac.Sum(nil)[:24]
-		copy(whole[idx+2:idx+26], tag24)
+		copy(whole[authValOff:authValOff+24], tag24)
 	}
 	return whole, nil
 }
 
 func parseSnmpV3MessageGo(raw []byte, authKey []byte, privKey []byte) ([]byte, int, int, []byte, error) {
-	t0, top, _, ok0 := berDecodeTlvGo(raw, 0)
-	if !ok0 || t0 != 0x30 {
+	t0, top, topEnd, ok0 := berDecodeTlvGo(raw, 0)
+	if !ok0 || t0 != 0x30 || topEnd < len(top) {
 		return nil, 0, 0, nil, errors.New("snmpv3_invalid_top_sequence")
 	}
+	topStartInRaw := topEnd - len(top)
 	_, vVal, off1, ok1 := berDecodeTlvGo(top, 0)
 	if !ok1 || berDecodeIntGo(vVal) != 3 {
 		return nil, 0, 0, nil, errors.New("snmpv3_version_mismatch")
@@ -1083,15 +1112,27 @@ func parseSnmpV3MessageGo(raw []byte, authKey []byte, privKey []byte) ([]byte, i
 	boots := berDecodeIntGo(bootsB)
 	engTime := berDecodeIntGo(timeB)
 
-	if len(authKey) >= 32 && (msgFlags&0x01) != 0 {
+	if len(engID) > 0 && (len(engID) < 5 || len(engID) > 32) {
+		return nil, 0, 0, nil, errors.New("snmpv3_invalid_engine_id_length")
+	}
+	if len(engID) > 0 && len(authKey) >= 32 {
+		if (msgFlags & 0x01) == 0 {
+			return nil, 0, 0, nil, errors.New("snmpv3_unauthenticated_response_rejected")
+		}
 		if len(authParam) != 24 {
 			return nil, 0, 0, nil, errors.New("snmpv3_invalid_hmac256_len")
 		}
-		needle := append([]byte{0x04, 0x18}, authParam...)
-		idx := bytes.Index(raw, needle)
-		if idx < 0 {
+		uOctStartInRaw := topStartInRaw + (off3 - len(uOctVal))
+		uOctEndInRaw := topStartInRaw + off3
+		if uOctStartInRaw < 0 || uOctEndInRaw > len(raw) || uOctStartInRaw >= uOctEndInRaw {
 			return nil, 0, 0, nil, errors.New("snmpv3_auth_offset_mismatch")
 		}
+		needle := append([]byte{0x04, 0x18}, authParam...)
+		relIdx := bytes.Index(raw[uOctStartInRaw:uOctEndInRaw], needle)
+		if relIdx < 0 {
+			return nil, 0, 0, nil, errors.New("snmpv3_auth_offset_mismatch")
+		}
+		idx := uOctStartInRaw + relIdx
 		clone := append([]byte(nil), raw...)
 		for k := 0; k < 24; k++ {
 			clone[idx+2+k] = 0
@@ -1102,6 +1143,9 @@ func parseSnmpV3MessageGo(raw []byte, authKey []byte, privKey []byte) ([]byte, i
 		if subtle.ConstantTimeCompare(authParam, exp24) != 1 {
 			return nil, 0, 0, nil, errors.New("snmpv3_usm_hmac_authentication_failed")
 		}
+	}
+	if len(engID) > 0 && len(privKey) >= 16 && (msgFlags&0x02) == 0 {
+		return nil, 0, 0, nil, errors.New("snmpv3_unencrypted_response_rejected")
 	}
 
 	sTag, sBody, _, okS := berDecodeTlvGo(top, off3)
@@ -1192,15 +1236,51 @@ func CollectSnmpPostureGo(req SnmpPostureCollectReqGo) SnmpPostureCollectReportG
 		return rep
 	}
 
-	udpAddr, rErr := net.ResolveUDPAddr("udp", net.JoinHostPort(hostClean, strconv.Itoa(portNum)))
-	if rErr != nil {
-		rep.Error = rErr.Error()
-		return rep
+	var resolvedIPs []net.IP
+	if litIP := parseNormalizedIPGo(hostClean); litIP != nil {
+		resolvedIPs = []net.IP{litIP}
+	} else {
+		rCtx, rCancel := context.WithTimeout(context.Background(), tDur)
+		ipAddrs, lErr := net.DefaultResolver.LookupIPAddr(rCtx, hostClean)
+		rCancel()
+		if lErr != nil || len(ipAddrs) == 0 {
+			rep.Error = "snmp_dns_resolution_failed"
+			return rep
+		}
+		for _, ipa := range ipAddrs {
+			if ipa.IP != nil {
+				resolvedIPs = append(resolvedIPs, ipa.IP)
+			}
+		}
+		if len(resolvedIPs) == 0 {
+			rep.Error = "snmp_dns_resolution_failed"
+			return rep
+		}
 	}
-	if !allowLoopback && udpAddr.IP.IsLoopback() {
-		rep.Error = "loopback_blocked_outside_scope"
-		return rep
+	for _, candIP := range resolvedIPs {
+		effIP := unwrapEmbeddedIPv4OrSelfGo(candIP)
+		if effIP == nil || isCloudMetadataAddrGo(candIP.String()) || isCloudMetadataAddrGo(effIP.String()) ||
+			isSpecialNonRoutableIPGo(candIP) || isSpecialNonRoutableIPGo(effIP) {
+			rep.Error = "target_blocked_by_scope_or_ssrf"
+			return rep
+		}
+		if !allowLoopback && (candIP.IsLoopback() || effIP.IsLoopback()) {
+			rep.Error = "loopback_blocked_outside_scope"
+			return rep
+		}
+		for _, oRule := range req.OutOfScope {
+			if hostMatchesBoreasRuleGo(candIP.String(), oRule) || hostMatchesBoreasRuleGo(effIP.String(), oRule) {
+				rep.Error = "target_blocked_by_scope_or_ssrf"
+				return rep
+			}
+		}
+		if parseNormalizedIPGo(hostClean) == nil && (isPrivateRFC1918OrULAGo(candIP.String()) || isPrivateRFC1918OrULAGo(effIP.String())) &&
+			!isPrivateAllowedForDialHostGo(hostClean, effIP.String(), hop0, req.OutOfScope, map[string]bool{hostClean: true}) {
+			rep.Error = "dns_rebinding_to_private_ip_blocked"
+			return rep
+		}
 	}
+	udpAddr := &net.UDPAddr{IP: resolvedIPs[0], Port: portNum}
 	uConn, cErr := net.DialUDP("udp", nil, udpAddr)
 	if cErr != nil {
 		rep.Error = cErr.Error()
@@ -1291,6 +1371,7 @@ func CollectSnmpPostureGo(req SnmpPostureCollectReqGo) SnmpPostureCollectReportG
 			rep.Error = "snmpv3_engine_discovery_failed"
 			return rep
 		}
+		engID = append([]byte(nil), engID...)
 		rep.EngineIDHex = fmt.Sprintf("%x", engID)
 
 		// Step 2: Localized USM SHA-256 + AES-128-CFB MIB Query
@@ -1349,9 +1430,13 @@ func CollectSnmpPostureGo(req SnmpPostureCollectReqGo) SnmpPostureCollectReportG
 		if usePriv {
 			privKeyArg = privKul[:16]
 		}
-		_, _, _, pduBody, vErr := parseSnmpV3MessageGo(buf[:n2], authKul[:], privKeyArg)
+		respEngID, _, _, pduBody, vErr := parseSnmpV3MessageGo(buf[:n2], authKul[:], privKeyArg)
 		if vErr != nil {
 			rep.Error = vErr.Error()
+			return rep
+		}
+		if !bytes.Equal(respEngID, engID) {
+			rep.Error = "snmpv3_engine_id_mismatch"
 			return rep
 		}
 		vbs = parseSnmpVarBindsGo(pduBody)

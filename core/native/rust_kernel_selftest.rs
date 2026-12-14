@@ -489,7 +489,7 @@ pub fn run_all_rust_kernel_selftests() -> i32 {
     if verify_sca_20_format_lockfile_parser() {
         passed += 1;
     }
-    if passed == 15 { 15 } else { -passed }
+    if passed == 15 { 15 } else if passed == 0 { -15 } else { -passed }
 }
 
 fn verify_sca_20_format_lockfile_parser() -> bool {

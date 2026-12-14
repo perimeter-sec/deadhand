@@ -9993,12 +9993,24 @@ var CompiledPslTable = []PslRecord{
 }
 
 func LookupPslBinaryGo(sfx string) bool {
-	t := strings.ToLower(strings.TrimSpace(sfx))
+	t := strings.TrimRight(strings.ToLower(strings.TrimSpace(sfx)), ".")
 	if t == "" || strings.HasPrefix(t, ".") {
 		return false
 	}
 	idx := sort.Search(len(CompiledPslTable), func(i int) bool {
 		return CompiledPslTable[i].Suffix >= t
 	})
-	return idx < len(CompiledPslTable) && CompiledPslTable[idx].Suffix == t
+	if idx < len(CompiledPslTable) && CompiledPslTable[idx].Suffix == t {
+		return CompiledPslTable[idx].RuleType != "exception"
+	}
+	if dot := strings.IndexByte(t, '.'); dot > 0 && dot+1 < len(t) {
+		parent := t[dot+1:]
+		pIdx := sort.Search(len(CompiledPslTable), func(i int) bool {
+			return CompiledPslTable[i].Suffix >= parent
+		})
+		if pIdx < len(CompiledPslTable) && CompiledPslTable[pIdx].Suffix == parent {
+			return CompiledPslTable[pIdx].RuleType == "wildcard"
+		}
+	}
+	return false
 }

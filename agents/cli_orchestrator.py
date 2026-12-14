@@ -22,9 +22,33 @@ def enrich_asn_and_isp_intel(db, project_id: int, log_fn, session: Any = None):
 def _get_session_proxy_url(obj) -> str:
     sess = getattr(obj, "session", obj)
     px = getattr(sess, "proxies", None) if sess is not None else None
-    if isinstance(px, dict):
-        return str(px.get("https") or px.get("http") or "").strip()
+    if isinstance(px, dict) and px:
+        cand = str(px.get("https") or px.get("http") or px.get("all") or next(iter(px.values()), "")).strip()
+        if not cand or not cand.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+            return "http://127.0.0.1:1"
+        return cand
     return ""
+
+
+def _redact_proxy_for_msg(raw_px: str) -> str:
+    s = str(raw_px or "").strip()
+    if not s:
+        return ""
+    try:
+        p = urllib.parse.urlparse(s)
+        if p.username or p.password or "@" in (p.netloc or ""):
+            host_h = p.hostname or "proxy"
+            if ":" in host_h and not host_h.startswith("["):
+                host_h = f"[{host_h}]"
+            try:
+                pt_h = p.port
+            except ValueError:
+                pt_h = None
+            hp = f"{host_h}:{pt_h}" if pt_h else host_h
+            return f"{p.scheme}://<redacted>@{hp}"
+    except Exception:
+        return "<invalid-proxy-url>"
+    return s
 
 
 def _verify_proxy_fail_closed(proxy_url: str) -> bool:
@@ -33,9 +57,13 @@ def _verify_proxy_fail_closed(proxy_url: str) -> bool:
         return True
     if not raw.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
         return False
-    p = urllib.parse.urlparse(raw)
-    host = (p.hostname or "").strip()
-    port = int(p.port or (443 if (p.scheme or "").lower() == "https" else (1080 if (p.scheme or "").lower().startswith("socks") else 80)))
+    try:
+        p = urllib.parse.urlparse(raw)
+        host = (p.hostname or "").strip()
+        raw_port = p.port
+    except ValueError:
+        return False
+    port = int(raw_port or (443 if (p.scheme or "").lower() == "https" else (1080 if (p.scheme or "").lower().startswith("socks") else 80)))
     if not host or not (1 <= port <= 65535):
         return False
     try:
@@ -123,60 +151,82 @@ def audit_ssl_certificates_deep(db, project_id: int, log_fn, session: Any = None
         )
 
 
+def _atomic_write_export_nofollow(target_pf: Path, text_data: str) -> None:
+    import os
+    import threading
+
+    if target_pf.is_symlink() or (target_pf.parent.exists() and target_pf.parent.is_symlink()):
+        raise RuntimeError(f"Refusing to write export artifact through symlink: {target_pf}")
+    target_pf.parent.mkdir(parents=True, exist_ok=True)
+    tmp_pf = target_pf.with_name(f".{target_pf.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(tmp_pf), flags, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(text_data.encode("utf-8"))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_pf, target_pf)
+
+
 # Multi-format artifact exporter (Burp Scope, Live URLs, CSV, Full JSON)
 def export_project_artifacts(db, project_id: int, reports_dir: str | Path | None = None) -> dict:
+    import io
     from core.models import resolve_writable_runtime_dir
     default_out = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent) / "reports"
     out_dir = Path(reports_dir) if reports_dir else default_out
+    if out_dir.is_symlink():
+        raise RuntimeError(f"Refusing symlinked export directory: {out_dir}")
     out_dir.mkdir(parents=True, exist_ok=True)
     b = db.get_project_bundle(project_id)
     domains = b.get("domains", [])
     http_svcs = b.get("http_services", [])
     findings = b.get("findings", [])
 
+    from core.compliance_exporter import export_compliance_suite, redact_export_credentials
+
     subs_path = out_dir / f"project_{project_id}_subdomains.txt"
-    subs_path.write_text("\n".join(sorted({d["domain"] for d in domains})), encoding="utf-8")
+    _atomic_write_export_nofollow(subs_path, "\n".join(sorted({d["domain"] for d in domains})))
 
     urls_path = out_dir / f"project_{project_id}_live_urls.txt"
-    urls_path.write_text("\n".join(sorted({s["url"] for s in http_svcs})), encoding="utf-8")
+    _atomic_write_export_nofollow(urls_path, "\n".join(sorted({redact_export_credentials(s["url"]) for s in http_svcs})))
 
     burp_inc = [{"enabled": True, "file": "^/.*", "host": "^" + re.escape(str(d["domain"])) + "$", "protocol": "any"} for d in domains]
     burp_scope = {"target": {"scope": {"advanced_mode": True, "exclude": [], "include": burp_inc}}}
     burp_path = out_dir / f"project_{project_id}_burp_scope.json"
-    burp_path.write_text(json.dumps(burp_scope, indent=2), encoding="utf-8")
+    _atomic_write_export_nofollow(burp_path, json.dumps(burp_scope, indent=2))
 
     def _csv_cell(val: object) -> object:
         if isinstance(val, (int, float)):
             return val
-        s = str(val if val is not None else "")
+        s = redact_export_credentials(val)
         if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
             return "'" + s
         return s
 
     csv_path = out_dir / f"project_{project_id}_findings.csv"
-    with csv_path.open("w", newline="", encoding="utf-8") as f_csv:
-        writer = csv.writer(f_csv)
-        writer.writerow(["ID", "Severity", "CVSS", "Confidence_QoD", "Title", "Category", "CWE", "OWASP", "Asset", "Evidence", "Remediation", "Triage"])
-        for f in findings:
-            writer.writerow([
-                f["id"],
-                _csv_cell(f["severity"]),
-                f["cvss_score"],
-                _csv_cell(f.get("confidence", "")),
-                _csv_cell(f["title"]),
-                _csv_cell(f["category"]),
-                _csv_cell(f["cwe"]),
-                _csv_cell(f["owasp"]),
-                _csv_cell(f["asset"]),
-                _csv_cell(f["evidence"]),
-                _csv_cell(f["remediation"]),
-                _csv_cell(f["triage_status"]),
-            ])
+    csv_buf = io.StringIO()
+    writer = csv.writer(csv_buf)
+    writer.writerow(["ID", "Severity", "CVSS", "Confidence_QoD", "Title", "Category", "CWE", "OWASP", "Asset", "Evidence", "Remediation", "Triage"])
+    for f in findings:
+        writer.writerow([
+            f["id"],
+            _csv_cell(f["severity"]),
+            f["cvss_score"],
+            _csv_cell(f.get("confidence", "")),
+            _csv_cell(f["title"]),
+            _csv_cell(f["category"]),
+            _csv_cell(f["cwe"]),
+            _csv_cell(f["owasp"]),
+            _csv_cell(f["asset"]),
+            _csv_cell(f["evidence"]),
+            _csv_cell(f["remediation"]),
+            _csv_cell(f["triage_status"]),
+        ])
+    _atomic_write_export_nofollow(csv_path, csv_buf.getvalue())
 
     json_path = out_dir / f"project_{project_id}_full_export.json"
-    json_path.write_text(json.dumps(b, indent=2, ensure_ascii=False), encoding="utf-8")
+    _atomic_write_export_nofollow(json_path, redact_export_credentials(json.dumps(b, indent=2, ensure_ascii=False)))
 
-    from core.compliance_exporter import export_compliance_suite
     comp_paths = export_compliance_suite(b, out_dir, project_id)
 
     return {
@@ -233,11 +283,16 @@ def send_repeater_request(
 
     px_u = (proxy_url or "").strip()
     if px_u:
-        px_p = urllib.parse.urlparse(px_u)
+        px_safe = _redact_proxy_for_msg(px_u)
+        try:
+            px_p = urllib.parse.urlparse(px_u)
+            _ = px_p.port
+        except ValueError:
+            return f"[PROXY-FAIL-CLOSED] Noto'g'ri proksi manzili: {px_safe}"
         if (px_p.scheme or "").lower() not in ("http", "https", "socks5", "socks5h") or not (px_p.hostname or "").strip():
-            return f"[PROXY-FAIL-CLOSED] Noto'g'ri proksi manzili: {px_u}"
+            return f"[PROXY-FAIL-CLOSED] Noto'g'ri proksi manzili: {px_safe}"
         if not _verify_proxy_fail_closed(px_u):
-            return f"[PROXY-FAIL-CLOSED] Proksi ulanib bo'lmadi: {px_u}"
+            return f"[PROXY-FAIL-CLOSED] Proksi ulanib bo'lmadi: {px_safe}"
 
     eff_scope = scope if scope is not None else ScopeGuard("", "")
     host_l = host.lower().strip("[]")
@@ -271,18 +326,24 @@ def send_repeater_request(
 
     headers = {"User-Agent": "SPECTRE-Studio-Repeater/10.1", "Accept": "*/*"}
     if auth_header.strip():
-        if ":" in auth_header:
-            k, v = auth_header.split(":", 1)
-            headers[k.strip()] = v.strip()
-        elif auth_header.strip().lower().startswith(("bearer ", "basic ")):
-            headers["Authorization"] = auth_header.strip()
-        else:
-            headers["Cookie"] = auth_header.strip()
+        ah_trim = re.sub(r"[\r\n\x00]+", "", auth_header).strip()
+        if ah_trim.lower().startswith(("bearer ", "basic ")):
+            headers["Authorization"] = ah_trim
+        elif ":" in ah_trim:
+            k, v = ah_trim.split(":", 1)
+            k_cl = re.sub(r"[^!#$%&'*+\-.^_`|~0-9A-Za-z]", "", k.strip())
+            if k_cl:
+                headers[k_cl] = v.strip()
+        elif ah_trim:
+            headers["Cookie"] = ah_trim
 
     for line in (custom_headers_raw or "").splitlines():
         if ":" in line:
             hk, hv = line.split(":", 1)
-            headers[hk.strip()] = hv.strip()
+            hk_cl = re.sub(r"[^!#$%&'*+\-.^_`|~0-9A-Za-z]", "", hk.strip())
+            hv_cl = re.sub(r"[\r\n\x00]+", "", hv).strip()
+            if hk_cl and hk_cl.lower() not in ("host", "transfer-encoding", "content-length"):
+                headers[hk_cl] = hv_cl
 
     body_data = req_body.encode("utf-8") if req_body and m_up == "POST" else None
     if body_data and "Content-Type" not in headers and req_body.lstrip().startswith(("{", "[")):
@@ -341,21 +402,22 @@ def send_repeater_request(
 
 
 def _parse_role_auth_header(raw_auth: str) -> dict[str, str]:
-    s = (raw_auth or "").strip()
+    s = re.sub(r"[\r\n\x00]+", "", (raw_auth or "")).strip()
     if not s:
         return {}
-    if ":" in s:
-        k, v = s.split(":", 1)
-        return {k.strip(): v.strip()} if k.strip() else {}
     if s.lower().startswith(("bearer ", "basic ")):
         return {"Authorization": s}
+    if ":" in s:
+        k, v = s.split(":", 1)
+        k_cl = re.sub(r"[^!#$%&'*+\-.^_`|~0-9A-Za-z]", "", k.strip())
+        return {k_cl: v.strip()} if k_cl else {}
     return {"Cookie": s}
 
 
 def _reverify_local_file_finding(f_obj: dict, proj: dict) -> tuple[bool, str, str]:
     from core import cicd_workflow_auditor as _cicd, iac_auditor as _iac, sast_ast_engine as _sast, sca_engine as _sca
     from core.http_engine import get_project_js_cache_dir
-    from core.models import walk_safe_repo_files
+    from core.models import resolve_writable_runtime_dir, walk_safe_repo_files
     from core.native_bridge import (
         fast_go_catalog_artifacts_sca,
         fast_rust_analyze_cross_file_sast,
@@ -374,9 +436,10 @@ def _reverify_local_file_finding(f_obj: dict, proj: dict) -> tuple[bool, str, st
     }
 
     full_asset = str(f_obj.get("asset") or "").strip()
+    rt_sm_base = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent) / "workspaces" / "sourcemaps"
     if "js bundles" in full_asset.lower() and pid > 0:
         js_cache = get_project_js_cache_dir(pid)
-        sm_dir = js_cache.parent.parent / "sourcemaps" / f"project_{pid}"
+        sm_dir = rt_sm_base / f"project_{pid}"
         if not js_cache.is_dir() and not sm_dir.is_dir():
             return False, cur_st, "Project JS bundle cache not accessible — status unchanged"
         js_deps: list[tuple[str, str, str]] = []
@@ -394,16 +457,74 @@ def _reverify_local_file_finding(f_obj: dict, proj: dict) -> tuple[bool, str, st
 
     clean_asset = re.sub(r"\s*\(\+\d+[^)]*\)\s*$", "", full_asset).strip()
     fp_str = clean_asset.rsplit(":", 1)[0] if (":" in clean_asset and clean_asset.rsplit(":", 1)[1].isdigit()) else clean_asset
+    allowed_roots: list[Path] = []
+    for raw_rt in str(proj.get("source_code_path") or "").splitlines():
+        rt_s = raw_rt.strip()
+        if rt_s:
+            rt_p = Path(rt_s)
+            if rt_p.exists() and not rt_p.is_symlink():
+                with_res = rt_p.resolve() if rt_p.exists() else rt_p
+                if with_res not in allowed_roots:
+                    allowed_roots.append(with_res)
+    if pid > 0:
+        js_c_root = get_project_js_cache_dir(pid)
+        for extra_rt in (js_c_root, rt_sm_base / f"project_{pid}"):
+            if extra_rt.exists() and not extra_rt.is_symlink():
+                er_res = extra_rt.resolve()
+                if er_res not in allowed_roots:
+                    allowed_roots.append(er_res)
+
+    def _is_confined_non_symlink(cand_path: Path, roots: list[Path]) -> bool:
+        if not roots or not cand_path.exists() or cand_path.is_symlink():
+            return False
+        try:
+            c_res = cand_path.resolve()
+        except OSError:
+            return False
+        for r_base in roots:
+            if c_res == r_base or c_res.is_relative_to(r_base):
+                cur_chk = r_base
+                for seg_p in c_res.relative_to(r_base).parts:
+                    cur_chk = cur_chk / seg_p
+                    if cur_chk.is_symlink():
+                        return False
+                if cand_path.is_absolute():
+                    cur_raw = Path(cand_path.anchor)
+                    for seg_r in cand_path.parts[1:]:
+                        cur_raw = cur_raw / seg_r
+                        if cur_raw.is_relative_to(r_base) and cur_raw.is_symlink():
+                            return False
+                return True
+        return False
+
+    def _is_non_symlink_regular_file_outside_sys(cand_path: Path) -> bool:
+        if not cand_path.exists() or cand_path.is_symlink() or not cand_path.is_file():
+            return False
+        if cand_path.is_absolute():
+            cur_chk = Path(cand_path.anchor)
+            for seg_r in cand_path.parts[1:]:
+                cur_chk = cur_chk / seg_r
+                if cur_chk.is_symlink():
+                    return False
+        try:
+            c_res = cand_path.resolve()
+        except OSError:
+            return False
+        return not any(
+            str(c_res).startswith(sys_pfx)
+            for sys_pfx in ("/etc/", "/proc/", "/sys/", "/dev/", "/boot/", "/root/", "/run/", "/var/run/")
+        )
+
     p_loc = Path(fp_str)
-    if not p_loc.exists() and proj.get("source_code_path"):
-        root_s = str(proj.get("source_code_path") or "").splitlines()[0].strip()
-        if root_s:
-            try:
-                p_loc = Path(root_s).resolve() / fp_str
-            except OSError:
-                p_loc = Path(root_s) / fp_str
-    if not p_loc.exists() or p_loc.is_symlink():
-        return False, cur_st, f"Local file not accessible ({fp_str}) — status unchanged"
+    if not p_loc.is_absolute() and allowed_roots:
+        for rt_cand in allowed_roots:
+            joined_c = rt_cand / fp_str
+            if joined_c.exists():
+                p_loc = joined_c
+                break
+    is_sca_bin_art = agent_s == "SPECTRE-SCA" and p_loc.suffix.lower() in (".jar", ".war", ".ear", ".whl", ".apk", ".exe", ".dll")
+    if not _is_confined_non_symlink(p_loc, allowed_roots) and not (is_sca_bin_art and _is_non_symlink_regular_file_outside_sys(p_loc)):
+        return False, cur_st, f"Local file not accessible or outside project roots ({fp_str}) — status unchanged"
 
     if p_loc.is_dir():
         art_rep_d = fast_go_catalog_artifacts_sca([str(p_loc)], include_node_modules=True, include_site_packages=True)
@@ -464,14 +585,14 @@ def _reverify_local_file_finding(f_obj: dict, proj: dict) -> tuple[bool, str, st
                 xf_batch: list[dict[str, str]] = []
                 for xfp in xf_cands[:600]:
                     try:
-                        rel_x = str(xfp.relative_to(xf_root)).replace("\\", "/").lstrip("./").lstrip("/")
+                        rel_x = str(xfp.relative_to(xf_root)).replace("\\", "/").removeprefix("./").lstrip("/")
                         xf_batch.append({"path": rel_x, "content": xfp.read_text(encoding="utf-8", errors="ignore")})
                     except Exception:
                         pass
                 p_loc_res = p_loc.resolve()
                 for xh in fast_rust_analyze_cross_file_sast(xf_batch):
-                    s_rel = str(xh.get("sink_file") or "").replace("\\", "/").lstrip("./").lstrip("/")
-                    if s_rel and (xf_root / s_rel).resolve() == p_loc_res:
+                    s_rel = str(xh.get("sink_file") or "").replace("\\", "/").removeprefix("./").lstrip("/")
+                    if s_rel and _is_confined_non_symlink(xf_root / s_rel, [xf_root]) and (xf_root / s_rel).resolve() == p_loc_res:
                         found_cwes.add(str(xh.get("cwe") or "").upper())
     fl_low = fname.lower()
     if fl_low.startswith("dockerfile") or ext == ".dockerfile":
@@ -515,12 +636,37 @@ def _reverify_local_file_finding(f_obj: dict, proj: dict) -> tuple[bool, str, st
         for h in fn_s():
             if isinstance(h, dict):
                 found_cwes.add(str(h.get("cwe") or "").upper())
+    if agent_s == "SPECTRE-AI-Security":
+        from core import ai_llm_auditor as _ai_aud
+        for ai_hit in _ai_aud.audit_agent_workspace_config_text(fname, src_txt) + _ai_aud.audit_baas_and_rag_configs(fname, src_txt):
+            found_cwes.add(str(ai_hit[3]).upper())
+        for _, rx_ai in _ai_aud._AI_KEY_PATTERNS:
+            for m_ai in rx_ai.finditer(src_txt):
+                tok_ai = m_ai.group(0)
+                if not any(dm in tok_ai.lower() for dm in _ai_aud._DUMMY_MARKERS):
+                    found_cwes.add("CWE-284" if tok_ai.startswith("AIza") else "CWE-798")
+        if fname in ("mcp.json", "claude_desktop_config.json") or fname.endswith("mcp_config.json"):
+            try:
+                mcp_j = json.loads(src_txt)
+            except Exception:
+                mcp_j = None
+            for _, s_def in ((mcp_j.get("mcpServers") if isinstance(mcp_j, dict) else None) or {}).items():
+                if isinstance(s_def, dict):
+                    cmd_s = str(s_def.get("command") or "")
+                    args_l = [str(x) for x in (s_def.get("args") or []) if isinstance(x, (str, int))]
+                    pos_a = [a for a in args_l if a and not a.startswith("-")]
+                    if ("npx" in cmd_s and "-y" in args_l and pos_a and "@" not in pos_a[0].lstrip("@")) or "0.0.0.0" in f"{cmd_s} {' '.join(args_l)}":
+                        found_cwes.add("CWE-829")
+                    for ek, ev in ((s_def.get("env") if isinstance(s_def.get("env"), dict) else None) or {}).items():
+                        ev_s = str(ev or "").strip()
+                        if re.search(r"(?i)(?:token|secret|password|api[_-]?key|private[_-]?key)", str(ek or "")) and len(ev_s) >= 12 and not ev_s.startswith(("${", "$", "<")):
+                            found_cwes.add("CWE-798")
     if cwe and cwe in found_cwes:
         return True, "Verified", f"Local static verifier: {cwe} still present in {fname}"
     return True, "Remediated", f"Local static verifier: {cwe or 'issue'} resolved in {fname}"
 
 
-def _build_reverify_vhost_map(bundle: dict | None) -> dict[str, str]:
+def _build_reverify_vhost_map(bundle: dict | None, project_id: int = 0) -> dict[str, str]:
     vh_map: dict[str, str] = {}
     try:
         from agents.recon_agent import _ACTIVE_VHOST_SCOPE, _SCOPED_VHOST_MAPS, _VIRTUAL_HOST_IP_MAP, _VHOST_MAP_LOCK
@@ -528,10 +674,13 @@ def _build_reverify_vhost_map(bundle: dict | None) -> dict[str, str]:
             for hk, hv in _VIRTUAL_HOST_IP_MAP.items():
                 if hk and hv:
                     vh_map[str(hk).lower()] = str(hv)
-            s_map = _SCOPED_VHOST_MAPS.get(_ACTIVE_VHOST_SCOPE.get()) or {}
-            for hk, hv in s_map.items():
-                if hk and hv:
-                    vh_map[str(hk).lower()] = str(hv)
+            for sc_key in (str(project_id) if project_id > 0 else "", _ACTIVE_VHOST_SCOPE.get()):
+                if not sc_key:
+                    continue
+                s_map = _SCOPED_VHOST_MAPS.get(sc_key) or {}
+                for hk, hv in s_map.items():
+                    if hk and hv:
+                        vh_map[str(hk).lower()] = str(hv)
     except Exception:
         pass
     for d in (bundle or {}).get("domains", []):
@@ -685,7 +834,7 @@ def _reverify_http_authz_or_bola(
     if repro_hits:
         return True, "Verified", f"AuthZ/BOLA verifier: {cwe or 'issue'} still reproducible (Role-A={st_a}, Role-B={st_b}, Guest={st_an})", False, diff_obj
     needs_b = cwe == "CWE-639" or any(k in f"{title_l} {evid_l}" for k in ("role-b", "userb", "cross-role", "horizontal_bola"))
-    if (cwe in ("CWE-639", "CWE-285", "CWE-863") or "bola" in title_l or "bfla" in title_l) and (not auth_a.strip() or (needs_b and not auth_b.strip())):
+    if (cwe in ("CWE-639", "CWE-285", "CWE-863") or bool(re.search(r"\b(?:bola|idor|bfla)\b", title_l))) and (not auth_a.strip() or (needs_b and not auth_b.strip())):
         return False, cur_st, "Configure Role-A and Role-B credentials in Auth/Proxy to confirm BOLA remediation — status unchanged", False, diff_obj
     if cwe in ("CWE-862", "CWE-306") and not auth_a.strip() and not is_rpc and st_an == 200 and len(diff_obj["anon_body"].strip()) > 2:
         return True, "Verified", f"Unauthenticated access still returned HTTP 200 ({len(diff_obj['anon_body'])} B)", False, diff_obj
@@ -828,6 +977,28 @@ def reverify_single_finding(
     auth_b: str = "",
     proxy_url: str = "",
 ) -> dict:
+    from agents.recon_agent import _ACTIVE_VHOST_SCOPE, set_virtual_host_scope
+
+    fid = int(finding_id or 0)
+    f_peek = db.get_finding_by_id(fid) if hasattr(db, "get_finding_by_id") else None
+    pid_peek = int((f_peek or {}).get("project_id") or 0)
+    tok_rv = set_virtual_host_scope(str(pid_peek)) if pid_peek > 0 else None
+    try:
+        return _reverify_single_finding_scoped(
+            db, finding_id, auth_a=auth_a, auth_b=auth_b, proxy_url=proxy_url
+        )
+    finally:
+        if tok_rv is not None:
+            _ACTIVE_VHOST_SCOPE.reset(tok_rv)
+
+
+def _reverify_single_finding_scoped(
+    db,
+    finding_id: int,
+    auth_a: str = "",
+    auth_b: str = "",
+    proxy_url: str = "",
+) -> dict:
     from agents.recon_stage36_native import serialize_scope_lists
     from core.http_engine import RateLimitedHttpEngine, is_unsafe_redirect_target
     from core.native_bridge import fast_go_probe_sockets, fast_go_probe_udp_sockets, fast_go_run_nvt_batch
@@ -842,11 +1013,19 @@ def reverify_single_finding(
     cur_st = str(f_obj.get("triage_status") or "Verified")
     px_u = str(proxy_url or "").strip()
     if px_u:
-        px_p_rv = urllib.parse.urlparse(px_u)
+        px_safe_rv = _redact_proxy_for_msg(px_u)
+        try:
+            px_p_rv = urllib.parse.urlparse(px_u)
+            _ = px_p_rv.port
+        except ValueError:
+            return {
+                "ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False,
+                "summary": f"[PROXY-FAIL-CLOSED] Unsupported proxy scheme: {px_safe_rv}", "unreachable": True, "diff": None,
+            }
         if (px_p_rv.scheme or "").lower() not in ("http", "https", "socks5", "socks5h") or not (px_p_rv.hostname or "").strip():
             return {
                 "ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False,
-                "summary": f"[PROXY-FAIL-CLOSED] Unsupported proxy scheme: {px_u}", "unreachable": True, "diff": None,
+                "summary": f"[PROXY-FAIL-CLOSED] Unsupported proxy scheme: {px_safe_rv}", "unreachable": True, "diff": None,
             }
     proj = db.get_project(pid) or {}
     sc_g = ScopeGuard(str(proj.get("in_scope") or ""), str(proj.get("out_of_scope") or ""))
@@ -869,8 +1048,8 @@ def reverify_single_finding(
 
     is_net_url = asset.lower().startswith(("http://", "https://", "ws://", "wss://"))
     is_local_cls = not is_net_url and (
-        agent_s in ("SPECTRE-SAST", "SPECTRE-IaC", "SPECTRE-CICD", "SPECTRE-SCA")
-        or any(k in cat_l for k in ("sast", "iac", "ci/cd", "workflow", "dockerfile", "terraform", "kubernetes"))
+        agent_s in ("SPECTRE-SAST", "SPECTRE-IaC", "SPECTRE-CICD", "SPECTRE-SCA", "SPECTRE-AI-Security")
+        or any(k in cat_l for k in ("sast", "iac", "ci/cd", "workflow", "dockerfile", "terraform", "kubernetes", "mcp"))
     )
     if is_local_cls:
         ok_loc, new_st, note = _reverify_local_file_finding(f_obj, proj)
@@ -882,7 +1061,7 @@ def reverify_single_finding(
     if px_u and not _verify_proxy_fail_closed(px_u):
         return {
             "ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False,
-            "summary": f"[PROXY-FAIL-CLOSED] Target/Proxy Unreachable ({px_u}) — status unchanged", "unreachable": True, "diff": None,
+            "summary": f"[PROXY-FAIL-CLOSED] Target/Proxy Unreachable ({_redact_proxy_for_msg(px_u)}) — status unchanged", "unreachable": True, "diff": None,
         }
 
     if agent_s == "SPECTRE-Socket-NVT" or (
@@ -926,7 +1105,7 @@ def reverify_single_finding(
             if is_unsafe_redirect_target(check_url, sc_g, proxy_active=bool(px_u)):
                 return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": f"[SSRF-BLOCKED] {h_part}:{port_n} blocked", "unreachable": False, "diff": None}
             bnd_s = db.get_project_bundle(pid) if hasattr(db, "get_project_bundle") else {}
-            vh_s = _build_reverify_vhost_map(bnd_s)
+            vh_s = _build_reverify_vhost_map(bnd_s, project_id=pid)
             conn_h = (vh_s.get(h_part.lower()) if not px_u else None) or h_part
             s_res = (
                 fast_go_probe_udp_sockets(conn_h, h_part, [(port_n, port_n)], timeout_ms=2000, proxy_url=px_u)
@@ -956,9 +1135,13 @@ def reverify_single_finding(
         return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": f"[SSRF-BLOCKED] {target_url} blocked", "unreachable": False, "diff": None}
 
     bundle = db.get_project_bundle(pid) if hasattr(db, "get_project_bundle") else {}
-    vhost_map = _build_reverify_vhost_map(bundle)
+    vhost_map = _build_reverify_vhost_map(bundle, project_id=pid)
     auth_a_map = _parse_role_auth_header(auth_a)
-    m_verb = re.search(r"\b(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)\b", f"{title} {evid}")
+    verb_src = title if "unprotected schema mutations:" in evid.lower() else f"{title} {evid}"
+    m_verb = re.search(
+        r"\b(GET|POST|PUT|PATCH|DELETE|OPTIONS|HEAD)\s+(?:https?://|/)",
+        verb_src,
+    )
     method = m_verb.group(1).upper() if m_verb else "GET"
     pu = urllib.parse.urlparse(target_url)
     origin_url = f"{pu.scheme}://{pu.netloc}"
@@ -976,7 +1159,7 @@ def reverify_single_finding(
         from agents.recon_agent import register_virtual_host_ip
         from core import sca_engine as _sca_w
         for hk, hv in vhost_map.items():
-            register_virtual_host_ip(hk, hv)
+            register_virtual_host_ip(hk, hv, scope_id=str(pid))
         eng_w = RateLimitedHttpEngine(session=None, scope=sc_g)
         if px_u:
             eng_w.session.proxies.update({"http": px_u, "https": px_u})
@@ -1169,6 +1352,17 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
                     clean_san = str(san_h or "").strip().lower().lstrip("*.").rstrip(".")
                     if clean_san and clean_san.endswith(apex_domain) and scope.is_in_scope(clean_san)[0]:
                         agent.db.upsert_domain(project_id, clean_san, source="go_tls_san")
+        if rep_dns.get("axfr_succeeded"):
+            ns_h = str(rep_dns.get("axfr_server") or apex_domain)
+            ax_list = [str(x) for x in (rep_dns.get("axfr_discovered") or []) if x]
+            agent.db.upsert_finding(
+                project_id, "SPECTRE-Recon", f"DNS Zone Transfer (AXFR) Enabled on {ns_h}",
+                "DNS Misconfiguration", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                "CWE-200", "A05:2021 - Security Misconfiguration", f"{apex_domain} (@{ns_h})",
+                f"AXFR exposed {len(ax_list)} records on {ns_h}: {', '.join(ax_list[:15])}"[:800],
+                f"DNS server ({ns_h}) AXFR so'roviga domen zonasini ochiq qaytardi.",
+                "DNS serverda allow-transfer (AXFR) ruxsatini faqat ishonchli ikkilamchi NS IP manzillar bilan cheklang.",
+            )
         for ax in rep_dns.get("axfr_findings") or []:
             if isinstance(ax, dict) and ax.get("nameserver"):
                 ns_h = str(ax["nameserver"])
@@ -1691,7 +1885,16 @@ def run_deep_web_and_fuzz_tools(
                     timeout_s=12.0,
                 )
                 svc_fp = (rep_fp.get("services") or [{}])[0] if rep_fp.get("services") else {}
-                body_fp = str(((rep_fp.get("live_hosts") or {}).get(hn_c) or {}).get("body") or "")
+                live_fp_obj = ((rep_fp.get("live_hosts") or {}).get(hn_c) or {})
+                body_fp = str(live_fp_obj.get("body") or "")
+                cf_fp = str(live_fp_obj.get("cache_file") or "")
+                if not body_fp and cf_fp:
+                    cf_path_fp = Path(cf_fp)
+                    if cf_path_fp.is_file() and not cf_path_fp.is_symlink():
+                        try:
+                            body_fp = cf_path_fp.read_text(encoding="utf-8", errors="ignore")[:80000]
+                        except Exception:
+                            body_fp = ""
                 surf_fp = fast_rust_extract_html_surface(body_fp[:80000]) if body_fp else {}
                 fp_techs = list(dict.fromkeys(
                     [str(x) for x in (svc_fp.get("tech_stack") or []) if x]
@@ -1743,7 +1946,7 @@ def run_deep_web_and_fuzz_tools(
                         )
                         if u_rec:
                             kt_cnt += 1
-                for j_raw in (rep_cr.get("js_urls") or [])[:js_cap]:
+                for j_raw in (rep_cr.get("js_bundles") or rep_cr.get("js_urls") or [])[:js_cap]:
                     u_js = agent._record_discovered_url(project_id, str(j_raw), url, scope, "spectre_http2_bfs")
                     if u_js and u_js.split("?", 1)[0].lower().endswith((".js", ".mjs")):
                         kt_cnt += 1
@@ -1765,7 +1968,15 @@ def run_deep_web_and_fuzz_tools(
         if phase == "crawl_only":
             return
 
-    if dom.lower() in getattr(agent, "_dead_hosts", set()):
+    pu_dead = urllib.parse.urlparse(url)
+    orig_dead_k = f"{(pu_dead.scheme or 'https').lower()}://{pu_dead.netloc.lower()}"
+    c_lock_w = getattr(agent, "_cache_lock", None)
+    if c_lock_w is not None:
+        with c_lock_w:
+            is_dead_orig = orig_dead_k in getattr(agent, "_dead_hosts", set())
+    else:
+        is_dead_orig = orig_dead_k in getattr(agent, "_dead_hosts", set())
+    if is_dead_orig:
         return
     if representative_urls and url.rstrip("/") not in representative_urls and dom != primary_host:
         return
@@ -1968,7 +2179,7 @@ def _collect_dynamic_s3_bucket_candidates(bundle: dict, apex_domain: str) -> lis
         for m_b in s3_rx.findall(str(ep_r.get("url") or "")):
             cands.append(m_b.lower())
     for js_r in bundle.get("js_assets", []):
-        for m_b in s3_rx.findall(f"{js_r.get('js_url', '')} {js_r.get('url', '')} {js_r.get('endpoints_json', '')}"):
+        for m_b in s3_rx.findall(f"{js_r.get('js_url', '')} {js_r.get('endpoints_json', '')}"):
             cands.append(m_b.lower())
     out: list[str] = []
     seen_b: set[str] = set()
@@ -2073,6 +2284,7 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                 seen_secret_vals.add(tok[:48])
 
     import hashlib as _hl_sec
+    from core.scope_guard import ScopeGuard
     cache_url_map: dict[str, str] = {}
     for jr in bundle.get("js_assets", []):
         ju = str(jr.get("js_url") or "").strip()
@@ -2081,12 +2293,13 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
             cache_url_map[f"u_{h20}.js"] = ju
             cache_url_map[f"u_{h20}.cache"] = ju
             cache_url_map[h20[:10]] = ju
-    for ep_r in bundle.get("endpoints", []):
+    for ep_r in list(bundle.get("endpoints", [])) + list(bundle.get("http_services", [])):
         eu = str(ep_r.get("url") or "").strip()
         if eu:
             eh20 = _hl_sec.sha256(eu.encode("utf-8", errors="ignore")).hexdigest()[:20]
             cache_url_map.setdefault(f"u_{eh20}.js", eu)
             cache_url_map.setdefault(f"u_{eh20}.cache", eu)
+            cache_url_map.setdefault(eh20[:10], eu)
 
     def _resolve_secret_asset_path(raw_f: str, fallback_dir: str) -> str:
         bfn = os.path.basename(raw_f) if raw_f else ""
@@ -2097,7 +2310,7 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
         if "spectre_js_cache" in (raw_f or "") or "spectre_js_cache" in (fallback_dir or "") or (
             bfn and (bfn.endswith(".cache") or re.match(r"^u_[0-9a-f]{16,}\.", bfn) or re.match(r"^[0-9a-f]{10}_", bfn))
         ):
-            return f"https://{primary_host}"
+            return f"https://{ScopeGuard.format_url_host(primary_host)}"
         return raw_f or fallback_dir
 
     from core.models import walk_safe_repo_files
@@ -2129,6 +2342,11 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
                 if is_vendor_js_or_map_py(raw_file):
                     continue
                 base_fn = fp.name
+                if "spectre_js_cache" in scan_dir and not (
+                    base_fn in cache_url_map
+                    or (re.match(r"^[0-9a-f]{10}_", base_fn) and base_fn[:10] in cache_url_map)
+                ):
+                    continue
                 try:
                     raw_b = fp.read_bytes()
                 except OSError:
@@ -2145,16 +2363,17 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
 
                 for m_az in aiza_key_re.finditer(raw_doc):
                     ak = m_az.group(1)
-                    if ak[:48] in seen_secret_vals or not fast_is_authentic_secret(ak):
+                    if ak[:48] in seen_secret_vals or ak[:10] in seen_secret_vals or not fast_is_authentic_secret(ak):
                         continue
                     seen_secret_vals.add(ak[:48])
+                    seen_secret_vals.add(ak[:10])
                     agent.db.upsert_finding(
                         project_id, "SPECTRE-Web",
-                        f"Client-Side Google Browser API Key Restriction Advisory ({ak[:12]}...)",
+                        f"Client-Side Google Browser API Key Restriction Advisory ({ak[:16]}...)",
                         "Cloud / API Key Restriction Posture", "Low", 3.7,
                         "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
                         "CWE-284", "A05:2021 - Security Misconfiguration", f_asset,
-                        f"Client-Side Google Browser API Key: {ak[:20]}...{ak[-4:]} (Rule: gcp-api-key)",
+                        f"Client-Side Google Browser API Key: {ak[:16]}...{ak[-4:]} (Rule: gcp-api-key)",
                         "Frontend/JS kodida Google Browser API kaliti ochiq joylashtirilgan; HTTP Referrer va xizmat cheklovlarini tekshirish talab etiladi.",
                         "Google Cloud Console -> Credentials bo'limida HTTP Referrer va API xizmat cheklovlarini o'rnating.",
                         confidence="Header-Config (QoD: 80%)",

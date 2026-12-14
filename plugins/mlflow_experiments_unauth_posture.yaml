@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MIT
 id: YAML-NVT-025
-title: Unauthenticated MLflow Tracking Server Experiments & Registered Models Verified
-  via Stateful Probe
+title: "Unauthenticated MLflow Tracking Server Experiments & Registered Models Verified via Stateful Probe"
 category: AI / MLOps Registry Exposure
 severity: Critical
 cvss: 9.3
@@ -44,5 +43,4 @@ steps:
   - Sign In - SSO
   - Telegram Web
   - Bearer token required
-remediation: Upgrade MLflow to >= 2.14.1 and launch mlflow server with --app-name
-  basic-auth behind authenticated ingress.
+remediation: "Upgrade MLflow to >= 2.14.1 and launch mlflow server with --app-name basic-auth behind authenticated ingress."

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
@@ -37,6 +38,7 @@ type NvtV3StepGo struct {
 	HeaderMatchAny     []string                `json:"header_match_any,omitempty"`
 	NegativeStatus     []int                   `json:"negative_status,omitempty"`
 	NegativeWords      []string                `json:"negative_words,omitempty"`
+	NegativeRegex      []string                `json:"negative_regex,omitempty"`
 	Extractors         []YamlExtractorSpec     `json:"extractors,omitempty"`
 	VersionConstraints []YamlVersionConstraint `json:"version_constraints,omitempty"`
 }
@@ -117,6 +119,8 @@ type v3OriginBaselineGo struct {
 	baseLen    int
 	threshold  int
 	titleLow   string
+	sig16      string
+	skelHash   uint64
 }
 
 func extractHtmlTitleLowV3Go(body string) string {
@@ -182,21 +186,26 @@ func calibrateOriginBaselineV3Go(cli *http.Client, baseOrigin string, sentCounte
 	b.status = resp1.StatusCode
 	b.baseLen = l1
 	b.threshold = thresh
-	b.titleLow = extractHtmlTitleLowV3Go(string(body1))
+	b1Str := string(body1)
+	b.titleLow = extractHtmlTitleLowV3Go(b1Str)
+	b.sig16 = sig16BodyGo(b1Str)
+	b.skelHash = structuralHashGo(b1Str)
 	return b
 }
 
-func isSoft200CloneV3Go(base v3OriginBaselineGo, status int, body string, ct string) bool {
+func isSoft200CloneV3Go(base v3OriginBaselineGo, status int, body string, _ string) bool {
 	if !base.calibrated || base.status != 200 || status != 200 {
 		return false
 	}
-	ctLow := strings.ToLower(ct)
-	if strings.Contains(ctLow, "application/json") && strings.HasPrefix(strings.TrimSpace(body), "{") {
-		return false
+	if base.sig16 != "" && sig16BodyGo(body) == base.sig16 {
+		return true
 	}
 	diff := len(body) - base.baseLen
 	if diff < 0 {
 		diff = -diff
+	}
+	if base.skelHash != 0 && structuralHashGo(body) == base.skelHash && diff <= base.threshold {
+		return true
 	}
 	tCand := extractHtmlTitleLowV3Go(body)
 	if base.titleLow != "" && tCand == base.titleLow && diff <= base.threshold {
@@ -257,10 +266,23 @@ func ruleSatisfiesLiveKbV3Go(r *NvtV3RuleGo, kb map[string][]string) bool {
 	openPorts := append([]string{}, kb["ports/tcp"]...)
 	openPorts = append(openPorts, kb["ports/udp"]...)
 	if len(openPorts) > 0 && len(r.RequirePorts) > 0 {
+		normPortDigits := func(raw string) string {
+			s := strings.TrimSpace(raw)
+			end := 0
+			for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+				end++
+			}
+			if end > 0 {
+				return s[:end]
+			}
+			return s
+		}
 		pMatch := false
 		for _, rp := range r.RequirePorts {
+			rpN := normPortDigits(rp)
 			for _, op := range openPorts {
-				if strings.TrimSpace(rp) == strings.TrimSpace(op) {
+				opN := normPortDigits(op)
+				if strings.TrimSpace(rp) == strings.TrimSpace(op) || (rpN != "" && rpN == opN) {
 					pMatch = true
 					break
 				}
@@ -319,9 +341,12 @@ func evalStepPayloadAndExtractV3Go(
 		if !sOK {
 			return false, ""
 		}
+	} else if st.Status == 0 && status != 200 {
+		return false, ""
 	}
 	bodyLow := strings.ToLower(body)
-	hdrFlatLow := strings.ToLower(flattenHeadersPreserveCaseGo(hdrs))
+	hdrFlatRaw := flattenHeadersPreserveCaseGo(hdrs)
+	hdrFlatLow := strings.ToLower(hdrFlatRaw)
 	for _, nw := range st.NegativeWords {
 		if nw != "" && strings.Contains(bodyLow, strings.ToLower(nw)) {
 			return false, ""
@@ -356,6 +381,13 @@ func evalStepPayloadAndExtractV3Go(
 			return false, ""
 		}
 	}
+	for _, nrxStr := range st.NegativeRegex {
+		if nrx, err := regexp.Compile(nrxStr); err == nil {
+			if nrx.MatchString(body) || (hdrFlatRaw != "" && nrx.MatchString(hdrFlatRaw)) {
+				return false, ""
+			}
+		}
+	}
 	for _, rxStr := range st.MatchRegex {
 		rx, err := regexp.Compile(rxStr)
 		if err != nil || !rx.MatchString(body) {
@@ -363,20 +395,48 @@ func evalStepPayloadAndExtractV3Go(
 		}
 	}
 
+	cleanVarVal := func(v string) string {
+		v = strings.Map(func(r rune) rune {
+			if r == '\r' || r == '\n' || r == 0 {
+				return -1
+			}
+			return r
+		}, strings.TrimSpace(v))
+		if len(v) > 256 {
+			v = truncateValidUTF8Go(v, 256)
+		}
+		return v
+	}
 	for _, ex := range st.Extractors {
 		if ex.Name == "" {
 			continue
 		}
 		switch strings.ToLower(strings.TrimSpace(ex.Type)) {
 		case "json":
-			val := extractJsonDotPathGo(body, ex.Pattern)
+			val := cleanVarVal(extractJsonDotPathGo(body, ex.Pattern))
 			if val != "" {
 				vars[ex.Name] = val
 			}
 		case "header":
-			val := strings.TrimSpace(hdrs.Get(ex.Pattern))
+			val := cleanVarVal(hdrs.Get(ex.Pattern))
 			if val != "" {
 				vars[ex.Name] = val
+			}
+		case "cookie":
+			wantCk := strings.TrimSpace(ex.Pattern)
+			if wantCk != "" {
+				for _, scRaw := range hdrs.Values("Set-Cookie") {
+					firstPart := strings.SplitN(scRaw, ";", 2)[0]
+					if eq := strings.IndexByte(firstPart, '='); eq > 0 {
+						ckName := strings.TrimSpace(firstPart[:eq])
+						if strings.EqualFold(ckName, wantCk) {
+							if val := cleanVarVal(firstPart[eq+1:]); val != "" {
+								vars[ex.Name] = val
+								break
+							}
+						}
+					}
+				}
 			}
 		case "regex":
 			src := body
@@ -387,10 +447,16 @@ func evalStepPayloadAndExtractV3Go(
 				m := rx.FindStringSubmatch(src)
 				grp := ex.Group
 				if grp <= 0 {
-					grp = 1
+					if len(m) > 1 {
+						grp = 1
+					} else {
+						grp = 0
+					}
 				}
-				if grp < len(m) && strings.TrimSpace(m[grp]) != "" {
-					vars[ex.Name] = strings.TrimSpace(m[grp])
+				if grp < len(m) {
+					if val := cleanVarVal(m[grp]); val != "" {
+						vars[ex.Name] = val
+					}
 				}
 			}
 		}
@@ -407,6 +473,34 @@ func evalStepPayloadAndExtractV3Go(
 	return true, verEv
 }
 
+func readSocketStepBoundedV3Go(conn net.Conn, initialDur time.Duration, maxBytes int) []byte {
+	_ = conn.SetReadDeadline(time.Now().Add(initialDur))
+	buf := make([]byte, 0, 4096)
+	var chunk [4096]byte
+	first := true
+	for len(buf) < maxBytes {
+		want := len(chunk)
+		if rem := maxBytes - len(buf); rem < want {
+			want = rem
+		}
+		n, err := conn.Read(chunk[:want])
+		if n > 0 {
+			buf = append(buf, chunk[:n]...)
+			if n < want {
+				break
+			}
+			if first {
+				first = false
+				_ = conn.SetReadDeadline(time.Now().Add(35 * time.Millisecond))
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	return buf
+}
+
 func executeSingleTcpOrTlsStepV3Go(
 	st *NvtV3StepGo,
 	hostClean string,
@@ -420,7 +514,7 @@ func executeSingleTcpOrTlsStepV3Go(
 	if portNum <= 0 {
 		portNum = defPort
 	}
-	if portNum <= 0 {
+	if portNum <= 0 || portNum > 65535 {
 		return false, "", ""
 	}
 	var probeBytes []byte
@@ -433,12 +527,21 @@ func executeSingleTcpOrTlsStepV3Go(
 	} else if st.SendASCII != "" {
 		interp, okI := interpolateTemplateGo(st.SendASCII, vars, "raw")
 		if !okI {
-			interp = st.SendASCII
+			return false, "", ""
 		}
 		probeBytes = []byte(interp)
 	}
 	if len(probeBytes) > 4096 || reForbiddenSocketWriteCmdV3Go.Match(probeBytes) {
 		return false, "", ""
+	}
+	if GlobalEngineDaemonStateGo != nil && GlobalEngineDaemonStateGo.Congestion != nil {
+		pCtx, pCancel := context.WithTimeout(context.Background(), tDur)
+		relPermit, _, pErr := GlobalEngineDaemonStateGo.Congestion.AcquirePortPermit(pCtx, hostClean, portNum)
+		pCancel()
+		if pErr != nil {
+			return false, "", ""
+		}
+		defer relPermit()
 	}
 	rawConn, err := dialScopedCredentialedTcpGo(
 		hostClean, portNum, req.ProxyURL, req.InScopeHosts, req.OutOfScope, req.VHostIPMap, tDur,
@@ -448,8 +551,12 @@ func executeSingleTcpOrTlsStepV3Go(
 	}
 	conn := rawConn
 	if strings.EqualFold(st.Transport, "tls") {
+		sniHost := strings.Trim(hostClean, "[]")
+		if net.ParseIP(sniHost) != nil && !req.VerifyTLS {
+			sniHost = ""
+		}
 		tlsConn := tls.Client(rawConn, &tls.Config{
-			ServerName:         hostClean,
+			ServerName:         sniHost,
 			InsecureSkipVerify: !req.VerifyTLS,
 		})
 		_ = tlsConn.SetDeadline(time.Now().Add(tDur))
@@ -461,13 +568,13 @@ func executeSingleTcpOrTlsStepV3Go(
 	}
 	defer conn.Close()
 	*sentCounter++
-	_ = conn.SetDeadline(time.Now().Add(tDur))
+	_ = conn.SetWriteDeadline(time.Now().Add(tDur))
 	if len(probeBytes) > 0 {
 		if _, wErr := conn.Write(probeBytes); wErr != nil {
 			return false, "", ""
 		}
 	}
-	respBuf, _ := io.ReadAll(io.LimitReader(conn, 65536))
+	respBuf := readSocketStepBoundedV3Go(conn, tDur, 65536)
 	if len(respBuf) == 0 {
 		return false, "", ""
 	}
@@ -475,10 +582,11 @@ func executeSingleTcpOrTlsStepV3Go(
 	if !ok {
 		return false, "", ""
 	}
-	asset := fmt.Sprintf("%s://%s", strings.ToLower(strings.TrimSpace(st.Transport)), net.JoinHostPort(hostClean, strconv.Itoa(portNum)))
+	hostPortFmt := net.JoinHostPort(hostClean, strconv.Itoa(portNum))
+	asset := fmt.Sprintf("%s://%s", strings.ToLower(strings.TrimSpace(st.Transport)), hostPortFmt)
 	ev := verEv
 	if ev == "" {
-		ev = fmt.Sprintf("Wire response (%dB) matched %s:%d", len(respBuf), hostClean, portNum)
+		ev = fmt.Sprintf("Wire response (%dB) matched %s", len(respBuf), hostPortFmt)
 	}
 	return true, asset, ev
 }
@@ -492,6 +600,9 @@ func parseNvtV3TargetOriginGo(rawTarget, rawHost string) (string, string, int, e
 		return "", "", 0, errors.New("empty_nvt_v3_target")
 	}
 	if !strings.Contains(t, "://") {
+		if !strings.HasPrefix(t, "[") && parseNormalizedIPGo(t) != nil && strings.Contains(t, ":") {
+			t = "[" + stripBracketsAndZoneGo(t) + "]"
+		}
 		t = "http://" + t
 	}
 	u, err := url.Parse(t)
@@ -631,11 +742,20 @@ func RunNvtV3DagGo(req NvtV3DagRequestGo) NvtV3DagReportGo {
 				}
 				pathInterp, okP := interpolateTemplateGo(st.Path, vars, "url")
 				if !okP || pathInterp == "" {
-					pathInterp = st.Path
+					allMatched = false
+					break
+				}
+				if !strings.HasPrefix(pathInterp, "/") {
+					pathInterp = "/" + pathInterp
+				}
+				if strings.Contains(pathInterp, "..") || strings.Contains(strings.ToLower(pathInterp), "%2e%2e") {
+					allMatched = false
+					break
 				}
 				bodyInterp, okB := interpolateTemplateGo(st.Body, vars, "json")
 				if !okB {
-					bodyInterp = st.Body
+					allMatched = false
+					break
 				}
 				if vErr := validateDefensiveReadOnlyHttpStepGo(method, pathInterp, bodyInterp); vErr != nil {
 					allMatched = false
@@ -652,12 +772,26 @@ func RunNvtV3DagGo(req NvtV3DagRequestGo) NvtV3DagReportGo {
 					break
 				}
 				hReq.Header.Set("User-Agent", defaultReconChromeUA)
+				hdrInterpOk := true
 				for hk, hv := range st.Headers {
+					hkTrim := strings.TrimSpace(hk)
+					if hkTrim == "" || strings.EqualFold(hkTrim, "Proxy-Authorization") {
+						continue
+					}
 					hvI, okH := interpolateTemplateGo(hv, vars, "raw")
 					if !okH {
-						hvI = hv
+						hdrInterpOk = false
+						break
 					}
-					hReq.Header.Set(hk, hvI)
+					if strings.EqualFold(hkTrim, "Host") {
+						hReq.Host = strings.TrimSpace(hvI)
+					} else {
+						hReq.Header.Set(hkTrim, hvI)
+					}
+				}
+				if !hdrInterpOk {
+					allMatched = false
+					break
 				}
 				resp, doErr := cli.Do(hReq)
 				if doErr != nil {
@@ -700,7 +834,7 @@ func RunNvtV3DagGo(req NvtV3DagRequestGo) NvtV3DagReportGo {
 			for _, sk := range rule.SetsKB {
 				skI, okS := interpolateTemplateGo(sk, vars, "raw")
 				if !okS {
-					skI = sk
+					continue
 				}
 				hostKbSetFactV3Go(kb, skI)
 				hostKbSetFactV3Go(rep.DetectedFacts, skI)

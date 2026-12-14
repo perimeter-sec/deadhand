@@ -183,7 +183,7 @@ fn is_ignored_external_url(u: &str) -> bool {
         "npmjs.com", "googletagmanager.com", "google-analytics.com",
         "mc.yandex.ru", "connect.facebook.net", "doubleclick.net",
         "cloudflareinsights.com", "hotjar.com", "example.com", "localhost",
-        "127.0.0.1", "0.0.0.0",
+        "127.0.0.1", "0.0.0.0", "[::1]",
     ];
     IGNORED.iter().any(|ig| low.contains(ig))
 }
@@ -314,7 +314,7 @@ fn check_secret_candidate(key_hint: &str, raw_val: &str, secrets: &mut BTreeSet<
     }
     let low = v.to_ascii_lowercase();
     const PLACEHOLDERS: &[&str] = &[
-        "no_base_url", "undefined", "null", "localhost", "127.0.0.1", "example.com",
+        "no_base_url", "undefined", "null", "localhost", "127.0.0.1", "[::1]", "example.com",
         "custom-authorized", "changeme", "placeholder", "dummy", "your_", "xxxx",
         "sample", "test_key", "test-key", "replace_me",
     ];
@@ -449,7 +449,7 @@ fn can_start_regex_js(prev_non_ws: u8, last_ident: &str) -> bool {
     if matches!(
         prev_non_ws,
         0 | b'(' | b',' | b'=' | b':' | b'[' | b'!' | b'&' | b'|' | b'?'
-            | b'{' | b'}' | b';' | b'\n' | b'+' | b'-' | b'*' | b'%' | b'~' | b'^' | b'<' | b'>'
+            | b'{' | b'}' | b';' | b'\n' | b'+' | b'-' | b'*' | b'%' | b'~' | b'^' | b'>'
     ) {
         return true;
     }
@@ -695,7 +695,12 @@ fn extract_action_id_dollar_lit(s: &str, out: &mut BTreeSet<String>) {
                 out.insert(hid.to_ascii_lowercase());
             }
         }
-        rem = after.get(hex_len.max(1)..).unwrap_or("");
+        let step = if hex_len > 0 {
+            hex_len
+        } else {
+            after.chars().next().map_or(1, char::len_utf8)
+        };
+        rem = after.get(step..).unwrap_or("");
     }
 }
 
@@ -1296,9 +1301,7 @@ fn decode_js_escape_at(src: &[u8], bs_pos: usize, out: &mut Vec<u8>, cap: usize)
         b'/' | b'"' | b'\'' | b'\\' | b'`' => { if out.len() < cap { out.push(esc_c); } bs_pos + 2 }
         b'x' if bs_pos + 3 < n => {
             if let (Some(h1), Some(h2)) = (hex_nibble_js(src[bs_pos + 2]), hex_nibble_js(src[bs_pos + 3])) {
-                if out.len() < cap {
-                    out.push(((h1 << 4) | h2) as u8);
-                }
+                let _ = push_char_utf8_capped(out, (h1 << 4) | h2, cap);
                 return bs_pos + 4;
             }
             bs_pos + 2
@@ -1326,7 +1329,22 @@ fn decode_js_escape_at(src: &[u8], bs_pos: usize, out: &mut Vec<u8>, cap: usize)
                 hex_nibble_js(src[bs_pos + 2]), hex_nibble_js(src[bs_pos + 3]),
                 hex_nibble_js(src[bs_pos + 4]), hex_nibble_js(src[bs_pos + 5]),
             ) {
-                if push_char_utf8_capped(out, (d0 << 12) | (d1 << 8) | (d2 << 4) | d3, cap) {
+                let hi = (d0 << 12) | (d1 << 8) | (d2 << 4) | d3;
+                if (0xD800..=0xDBFF).contains(&hi) && bs_pos + 11 < n && src[bs_pos + 6] == b'\\' && src[bs_pos + 7] == b'u' {
+                    if let (Some(l0), Some(l1), Some(l2), Some(l3)) = (
+                        hex_nibble_js(src[bs_pos + 8]), hex_nibble_js(src[bs_pos + 9]),
+                        hex_nibble_js(src[bs_pos + 10]), hex_nibble_js(src[bs_pos + 11]),
+                    ) {
+                        let lo = (l0 << 12) | (l1 << 8) | (l2 << 4) | l3;
+                        if (0xDC00..=0xDFFF).contains(&lo) {
+                            let full_cp = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
+                            if push_char_utf8_capped(out, full_cp, cap) {
+                                return bs_pos + 12;
+                            }
+                        }
+                    }
+                }
+                if push_char_utf8_capped(out, hi, cap) {
                     return bs_pos + 6;
                 }
             }
@@ -1786,8 +1804,7 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
                     }
                 } else if ident == "dangerouslySetInnerHTML" {
                     let win_end = (i + 100).min(n);
-                    let win_s = utf8_valid_prefix(&src[i..win_end]);
-                    if let Some(h_pos) = win_s.find("__html") {
+                    if let Some(h_pos) = src[i..win_end].windows(6).position(|w| w == b"__html") {
                         let mut hc = i + h_pos + 6;
                         while hc < win_end && src[hc].is_ascii_whitespace() {
                             hc += 1;
@@ -2000,6 +2017,18 @@ fn read_json_str_at(src: &[u8], start_q: usize, max_chars: usize) -> Option<(usi
                     }
                     i += 2;
                 }
+                b'b' => {
+                    if out.len() < max_chars {
+                        out.push('\x08');
+                    }
+                    i += 2;
+                }
+                b'f' => {
+                    if out.len() < max_chars {
+                        out.push('\x0c');
+                    }
+                    i += 2;
+                }
                 b'n' => {
                     if out.len() < max_chars {
                         out.push('\n');
@@ -2019,16 +2048,38 @@ fn read_json_str_at(src: &[u8], start_q: usize, max_chars: usize) -> Option<(usi
                     i += 2;
                 }
                 b'u' if i + 5 < n => {
+                    let mut step = 6usize;
                     if let Ok(hex_s) = std::str::from_utf8(&src[i + 2..i + 6]) {
                         if let Ok(code) = u16::from_str_radix(hex_s, 16) {
-                            if let Some(ch) = char::from_u32(code as u32) {
-                                if out.len() < max_chars {
-                                    out.push(ch);
+                            let hi = code as u32;
+                            let mut pushed = false;
+                            if (0xD800..=0xDBFF).contains(&hi) && i + 11 < n && src[i + 6] == b'\\' && src[i + 7] == b'u' {
+                                if let Ok(lo_hex) = std::str::from_utf8(&src[i + 8..i + 12]) {
+                                    if let Ok(lo_u16) = u16::from_str_radix(lo_hex, 16) {
+                                        let lo = lo_u16 as u32;
+                                        if (0xDC00..=0xDFFF).contains(&lo) {
+                                            let full_cp = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
+                                            if let Some(ch) = char::from_u32(full_cp) {
+                                                if out.len() < max_chars {
+                                                    out.push(ch);
+                                                }
+                                                step = 12;
+                                                pushed = true;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if !pushed {
+                                if let Some(ch) = char::from_u32(hi) {
+                                    if out.len() < max_chars {
+                                        out.push(ch);
+                                    }
                                 }
                             }
                         }
                     }
-                    i += 6;
+                    i += step;
                 }
                 _ => {
                     i += 2;
@@ -2178,6 +2229,7 @@ pub fn parse_sourcemap_bundle_json(map_bytes: &[u8]) -> String {
     }
     i += 1;
     let mut has_version = false;
+    let mut source_root = String::new();
     let mut raw_sources: Vec<Option<String>> = Vec::new();
     let mut raw_contents: Vec<Option<String>> = Vec::new();
 
@@ -2209,8 +2261,31 @@ pub fn parse_sourcemap_bundle_json(map_bytes: &[u8]) -> String {
         i += 1;
         match key_name.as_str() {
             "version" => {
-                has_version = true;
+                while i < n && map_bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < n && map_bytes[i] == b'3' {
+                    let nxt_b = map_bytes.get(i + 1).copied().unwrap_or(b',');
+                    if !nxt_b.is_ascii_digit() && nxt_b != b'.' {
+                        has_version = true;
+                    }
+                }
                 i = skip_json_val_at(map_bytes, i);
+            }
+            "sourceRoot" => {
+                while i < n && map_bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < n && map_bytes[i] == b'"' {
+                    if let Some((nxt, sr)) = read_json_str_at(map_bytes, i, 256) {
+                        source_root = sr;
+                        i = nxt;
+                    } else {
+                        i = skip_json_val_at(map_bytes, i);
+                    }
+                } else {
+                    i = skip_json_val_at(map_bytes, i);
+                }
             }
             "sources" => {
                 let (nxt, arr) = read_json_opt_str_array(map_bytes, i, 400, 320);
@@ -2228,7 +2303,7 @@ pub fn parse_sourcemap_bundle_json(map_bytes: &[u8]) -> String {
         }
     }
 
-    if !has_version && raw_sources.is_empty() {
+    if !has_version || raw_sources.is_empty() {
         return "{\"valid\":false}".to_string();
     }
 
@@ -2240,10 +2315,15 @@ pub fn parse_sourcemap_bundle_json(map_bytes: &[u8]) -> String {
 
     for (idx, opt_s) in raw_sources.iter().enumerate() {
         let raw_s = opt_s.as_deref().unwrap_or("");
+        let full_s = if source_root.is_empty() || raw_s.is_empty() {
+            raw_s.to_string()
+        } else {
+            format!("{}/{}", source_root.trim_end_matches('/'), raw_s.trim_start_matches('/'))
+        };
         let src_is_vendor = if !raw_s.is_empty() {
             non_empty_sources += 1;
-            extract_pnpm_packages_from_path(raw_s, &mut pnpm_pkgs);
-            let v = is_vendor_js_asset(raw_s);
+            extract_pnpm_packages_from_path(&full_s, &mut pnpm_pkgs);
+            let v = is_vendor_js_asset(&full_s);
             if !v {
                 all_sources_vendor = false;
             }

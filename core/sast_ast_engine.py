@@ -14,7 +14,9 @@ from core.native_bridge import (
     fast_sast_prefilter_mask,
 )
 
-_SQL_KW_RE = re.compile(r"\b(?:SELECT|INSERT|UPDATE|DELETE)\b", re.I)
+_SQL_KW_RE = re.compile(
+    r"(?is)\b(?:SELECT\s+.+?\s+FROM|INSERT\s+INTO|UPDATE\s+[A-Za-z0-9_.`\"']+\s+SET|DELETE\s+FROM)\b"
+)
 _DOM_SANITIZER_RE = re.compile(r"(?i)(?:DOMPurify\.sanitize|sanitizeHtml|escapeHtml|xss)\s*\(")
 _SAFE_INFRA_PARAMS = {"self", "cls", "db", "conn", "cursor", "cur", "session", "log", "logger"}
 
@@ -28,11 +30,28 @@ def _unpack_rust_taint(ext: str, src_text: str) -> tuple[list[dict[str, Any]], s
     return findings, safe_lines
 
 
+_AST_TYPE_SANITIZERS = frozenset({
+    "int", "float", "bool", "len", "ord", "hex", "oct", "bin",
+    "UUID", "uuid.UUID", "Decimal", "decimal.Decimal",
+    "shlex.quote", "pipes.quote", "html.escape", "markupsafe.escape",
+})
+
+
 def _expr_uses_names(node: ast.AST, names: set[str]) -> bool:
-    return any(isinstance(sub, ast.Name) and sub.id in names for sub in ast.walk(node))
+    if isinstance(node, ast.Call):
+        fn_name = ast.unparse(node.func) if hasattr(ast, "unparse") else ""
+        if fn_name in _AST_TYPE_SANITIZERS:
+            return False
+    if isinstance(node, ast.Name):
+        return node.id in names
+    return any(_expr_uses_names(ch, names) for ch in ast.iter_child_nodes(node))
 
 
 def _expr_is_external_source(node: ast.AST) -> bool:
+    if isinstance(node, ast.Call):
+        fn_name = ast.unparse(node.func) if hasattr(ast, "unparse") else ""
+        if fn_name in _AST_TYPE_SANITIZERS:
+            return False
     src = ast.unparse(node) if hasattr(ast, "unparse") else ""
     return any(tok in src for tok in ("request.", "req.", "sys.argv", "input("))
 
@@ -111,13 +130,19 @@ def analyze_python_ast_taint(src_text: str) -> tuple[list[dict[str, Any]], set[i
     safe_sql_lines: set[int] = set()
     seen_lines: set[tuple[int, str]] = {(int(f.get("lineno") or 0), str(f.get("cwe") or "")) for f in findings}
 
+    def _walk_non_scope_children(parent: ast.AST):
+        for child in ast.iter_child_nodes(parent):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            yield child
+            yield from _walk_non_scope_children(child)
+
     def _iter_ordered_nodes(stmts_in: list[ast.stmt]):
         for st in stmts_in:
+            if isinstance(st, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
             yield st
-            for field_val in ast.iter_child_nodes(st):
-                if not isinstance(field_val, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    for sub_n in ast.walk(field_val):
-                        yield sub_n
+            yield from _walk_non_scope_children(st)
 
     scopes: list[tuple[list[ast.stmt], set[str]]] = [(tree.body, set())]
     for node in ast.walk(tree):
@@ -133,6 +158,7 @@ def analyze_python_ast_taint(src_text: str) -> tuple[list[dict[str, Any]], set[i
 
         for stmt in stmts:
             for sub in _iter_ordered_nodes([stmt]):
+                is_unconditional_stmt = sub is stmt
                 if isinstance(sub, ast.Assign):
                     val = sub.value
                     is_sql_t = _expr_is_formatted_sql(val, tainted)
@@ -141,16 +167,24 @@ def analyze_python_ast_taint(src_text: str) -> tuple[list[dict[str, Any]], set[i
                         if isinstance(tgt, ast.Name):
                             if is_sql_t:
                                 sql_tainted.add(tgt.id)
+                            elif is_unconditional_stmt:
+                                sql_tainted.discard(tgt.id)
                             if is_gen_t:
                                 tainted.add(tgt.id)
+                            elif is_unconditional_stmt:
+                                tainted.discard(tgt.id)
                 elif isinstance(sub, ast.AnnAssign) and sub.value is not None and isinstance(sub.target, ast.Name):
                     val = sub.value
                     is_sql_t = _expr_is_formatted_sql(val, tainted)
                     is_gen_t = is_sql_t or _expr_uses_names(val, tainted) or _expr_is_external_source(val)
                     if is_sql_t:
                         sql_tainted.add(sub.target.id)
+                    elif is_unconditional_stmt:
+                        sql_tainted.discard(sub.target.id)
                     if is_gen_t:
                         tainted.add(sub.target.id)
+                    elif is_unconditional_stmt:
+                        tainted.discard(sub.target.id)
                 elif isinstance(sub, ast.AugAssign) and isinstance(sub.target, ast.Name):
                     val = sub.value
                     is_sql_t = _expr_is_formatted_sql(val, tainted) or (sub.target.id in sql_tainted and (_expr_uses_names(val, tainted) or _expr_is_external_source(val)))
@@ -202,11 +236,21 @@ def analyze_python_ast_taint(src_text: str) -> tuple[list[dict[str, Any]], set[i
                                         "remediation": "`shell=True` o'rniga argumentlar massivini ishlating.",
                                     })
 
-                    if fn_s in ("requests.get", "requests.post", "requests.request", "urllib.request.urlopen"):
-                        if sub.args:
-                            arg0 = sub.args[0]
-                            is_t_url = (isinstance(arg0, ast.Name) and arg0.id in tainted) or (
-                                not isinstance(arg0, ast.Constant) and (_expr_uses_names(arg0, tainted) or _expr_is_external_source(arg0))
+                    if fn_s in ("requests.get", "requests.post", "requests.put", "requests.delete", "requests.request", "urllib.request.urlopen"):
+                        url_node: ast.AST | None = None
+                        if fn_s == "requests.request":
+                            if len(sub.args) >= 2:
+                                url_node = sub.args[1]
+                        elif sub.args:
+                            url_node = sub.args[0]
+                        if url_node is None:
+                            for kw in sub.keywords:
+                                if kw.arg == "url":
+                                    url_node = kw.value
+                                    break
+                        if url_node is not None:
+                            is_t_url = (isinstance(url_node, ast.Name) and url_node.id in tainted) or (
+                                not isinstance(url_node, ast.Constant) and (_expr_uses_names(url_node, tainted) or _expr_is_external_source(url_node))
                             )
                             if is_t_url:
                                 key = (sub.lineno, "CWE-918")

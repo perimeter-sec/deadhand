@@ -12,6 +12,7 @@ enum JsSubState {
     TemplateLit,
     LineComment,
     BlockComment,
+    RegexLit { in_class: bool },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -423,6 +424,10 @@ fn inspect_exec_script_slice(
     let mut found_canary = false;
     let mut best: Option<ReflectionVerdict> = None;
     let mut st = JsSubState::Code;
+    let mut prev_non_ws: u8 = 0;
+    let mut last_ident: Vec<u8> = Vec::new();
+    let mut cur_ident: Vec<u8> = Vec::new();
+    let mut tpl_brace_stack: Vec<usize> = Vec::new();
     let mut i = 0usize;
     while i < script_bytes.len() {
         if i + marker.len() <= script_bytes.len() && eq_ascii_ci(&script_bytes[i..i + marker.len()], marker) {
@@ -437,6 +442,21 @@ fn inspect_exec_script_slice(
         let c = script_bytes[i];
         match st {
             JsSubState::Code => {
+                if c.is_ascii_alphanumeric() || c == b'_' || c == b'$' {
+                    if cur_ident.len() < 24 {
+                        cur_ident.push(c);
+                    }
+                    prev_non_ws = c;
+                    i += 1;
+                    continue;
+                }
+                if !cur_ident.is_empty() {
+                    last_ident.clear();
+                    last_ident.extend_from_slice(&cur_ident);
+                    cur_ident.clear();
+                } else if !c.is_ascii_whitespace() {
+                    last_ident.clear();
+                }
                 if c == b'/' && i + 1 < script_bytes.len() && script_bytes[i + 1] == b'/' {
                     st = JsSubState::LineComment;
                     i += 2;
@@ -447,39 +467,102 @@ fn inspect_exec_script_slice(
                     i += 2;
                     continue;
                 }
+                if c == b'/' && crate::rust_sast_lexer_engine::can_start_js_regex(prev_non_ws, &last_ident) {
+                    st = JsSubState::RegexLit { in_class: false };
+                    prev_non_ws = b'/';
+                    i += 1;
+                    continue;
+                }
                 if c == b'\'' {
                     st = JsSubState::SingleQuote;
+                    prev_non_ws = c;
                 } else if c == b'"' {
                     st = JsSubState::DoubleQuote;
+                    prev_non_ws = c;
                 } else if c == b'`' {
                     st = JsSubState::TemplateLit;
+                    prev_non_ws = c;
+                } else if c == b'{' {
+                    if let Some(depth) = tpl_brace_stack.last_mut() {
+                        *depth += 1;
+                    }
+                    prev_non_ws = c;
+                } else if c == b'}' {
+                    if let Some(depth) = tpl_brace_stack.last_mut() {
+                        if *depth == 0 {
+                            tpl_brace_stack.pop();
+                            st = JsSubState::TemplateLit;
+                        } else {
+                            *depth -= 1;
+                        }
+                    }
+                    prev_non_ws = c;
+                } else if !c.is_ascii_whitespace() {
+                    prev_non_ws = c;
                 }
             }
             JsSubState::SingleQuote => {
                 if c == b'\\' {
+                    if i + 1 + marker.len() <= script_bytes.len()
+                        && eq_ascii_ci(&script_bytes[i + 1..i + 1 + marker.len()], marker)
+                    {
+                        found_canary = true;
+                        let after = &script_bytes[i + 1 + marker.len()..];
+                        if let Some(hit) = eval_js_state_at_marker(st, after, closed_immediately_after_marker) {
+                            best = pick_higher(best, hit);
+                        }
+                    }
                     i += 2;
                     continue;
                 }
                 if c == b'\'' {
                     st = JsSubState::Code;
+                    prev_non_ws = b'\'';
                 }
             }
             JsSubState::DoubleQuote => {
                 if c == b'\\' {
+                    if i + 1 + marker.len() <= script_bytes.len()
+                        && eq_ascii_ci(&script_bytes[i + 1..i + 1 + marker.len()], marker)
+                    {
+                        found_canary = true;
+                        let after = &script_bytes[i + 1 + marker.len()..];
+                        if let Some(hit) = eval_js_state_at_marker(st, after, closed_immediately_after_marker) {
+                            best = pick_higher(best, hit);
+                        }
+                    }
                     i += 2;
                     continue;
                 }
                 if c == b'"' {
                     st = JsSubState::Code;
+                    prev_non_ws = b'"';
                 }
             }
             JsSubState::TemplateLit => {
                 if c == b'\\' {
+                    if i + 1 + marker.len() <= script_bytes.len()
+                        && eq_ascii_ci(&script_bytes[i + 1..i + 1 + marker.len()], marker)
+                    {
+                        found_canary = true;
+                        let after = &script_bytes[i + 1 + marker.len()..];
+                        if let Some(hit) = eval_js_state_at_marker(st, after, closed_immediately_after_marker) {
+                            best = pick_higher(best, hit);
+                        }
+                    }
+                    i += 2;
+                    continue;
+                }
+                if c == b'$' && i + 1 < script_bytes.len() && script_bytes[i + 1] == b'{' {
+                    tpl_brace_stack.push(0);
+                    st = JsSubState::Code;
+                    prev_non_ws = b'{';
                     i += 2;
                     continue;
                 }
                 if c == b'`' {
                     st = JsSubState::Code;
+                    prev_non_ws = b'`';
                 }
             }
             JsSubState::LineComment => {
@@ -492,6 +575,27 @@ fn inspect_exec_script_slice(
                     st = JsSubState::Code;
                     i += 2;
                     continue;
+                }
+            }
+            JsSubState::RegexLit { in_class } => {
+                if c == b'\n' || c == b'\r' {
+                    st = JsSubState::Code;
+                } else if c == b'\\' {
+                    if i + 1 < script_bytes.len()
+                        && (script_bytes[i + 1] == b'\n' || script_bytes[i + 1] == b'\r')
+                    {
+                        st = JsSubState::Code;
+                    } else {
+                        i += 2;
+                        continue;
+                    }
+                } else if c == b'[' && !in_class {
+                    st = JsSubState::RegexLit { in_class: true };
+                } else if c == b']' && in_class {
+                    st = JsSubState::RegexLit { in_class: false };
+                } else if c == b'/' && !in_class {
+                    st = JsSubState::Code;
+                    prev_non_ws = b'/';
                 }
             }
         }
@@ -518,6 +622,24 @@ fn find_closing_tag_ci(hay: &[u8], tag_name: &[u8]) -> Option<(usize, usize)> {
         i += 1;
     }
     None
+}
+
+fn has_duplicate_closing_tag_before_reopen(hay: &[u8], tag_name: &[u8]) -> bool {
+    let Some((close_idx, _)) = find_closing_tag_ci(hay, tag_name) else {
+        return false;
+    };
+    let mut i = 0usize;
+    while i + 1 + tag_name.len() < close_idx {
+        if hay[i] == b'<' && eq_ascii_ci(&hay[i + 1..i + 1 + tag_name.len()], tag_name) {
+            let after_t = i + 1 + tag_name.len();
+            let nxt = hay[after_t];
+            if nxt == b'>' || nxt == b'/' || nxt.is_ascii_whitespace() {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    true
 }
 
 fn find_tag_end_quoted(bytes: &[u8], start_after_lt: usize) -> usize {
@@ -569,7 +691,8 @@ fn handle_script_element(
     let s_body = &rem_s[..s_end];
     let closed_right_after = s_body.len() >= marker.len()
         && eq_ascii_ci(&s_body[s_body.len() - marker.len()..], marker)
-        && next_i < data.len();
+        && next_i < data.len()
+        && has_duplicate_closing_tag_before_reopen(&data[next_i..], b"script");
     if is_exec {
         let (has_c, js_hit) = inspect_exec_script_slice(s_body, marker, closed_right_after);
         if has_c {
@@ -620,7 +743,9 @@ fn handle_rawtext_element(
     if let Some(m_pos) = r_body.windows(marker.len()).position(|w| eq_ascii_ci(w, marker)) {
         sum.seen_any = true;
         let after_m = &s_slice_after(r_body, m_pos + marker.len());
-        let broke_close = r_body.len() == m_pos + marker.len() && next_i < data.len();
+        let broke_close = r_body.len() == m_pos + marker.len()
+            && next_i < data.len()
+            && has_duplicate_closing_tag_before_reopen(&data[next_i..], tag_name);
         if broke_close || has_raw_close_delims(after_m) {
             sum.best_hit = pick_higher(
                 sum.best_hit,
@@ -788,7 +913,7 @@ pub fn analyze_reflection_context_json(
         return format_verdict_json(safe_mime, false, "Non-executable MIME or Content-Disposition attachment");
     }
     let clean_m = super::trim_ascii(marker);
-    if clean_m.is_empty() {
+    if clean_m.is_empty() || clean_m.len() > 256 {
         let empty_v = ReflectionVerdict {
             executable: false,
             severity: "None",

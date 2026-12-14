@@ -1,5 +1,5 @@
 """
-SPECTRE v24.1.0 Offline Threat Intelligence, SecLists & Clean-Room NVT Pack Engine
+SPECTRE v24.2.0 Offline Threat Intelligence, SecLists & Clean-Room NVT Pack Engine
 =================================================================================
 Compiles and queries a 100% copyright-clean offline intelligence pack (`intel/`):
   1. `intel/spectre_intel.db` (SQLite WAL B-Tree: KEV/CVE, IEEE OUI, Mozilla PSL, IANA Ports, Favicon MMH3, Tech Fingerprints)
@@ -75,18 +75,39 @@ _INTEL_DB_GEN: int = 0
 _RO_INTEL_TLS = threading.local()
 
 
+def _atomic_write_nofollow_intel(target_pf: Path, text_data: str) -> None:
+    if target_pf.is_symlink():
+        raise OSError(f"Refusing to overwrite symlink: {target_pf}")
+    target_pf.parent.mkdir(parents=True, exist_ok=True)
+    tmp_pf = target_pf.with_name(f".{target_pf.name}.tmp.{os.getpid()}.{threading.get_ident()}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(str(tmp_pf), flags, 0o644)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(text_data.encode("utf-8"))
+        fh.flush()
+    os.replace(tmp_pf, target_pf)
+
+
+def _sqlite_ro_uri(db_pf: Path) -> str:
+    import urllib.parse
+    return f"file:{urllib.parse.quote(str(db_pf), safe='/:')}?mode=ro"
+
+
 @contextlib.contextmanager
 def _ro_intel_db_conn(target_db: Path):
     """Yields a read-only SQLite connection, pooling per-thread connections strictly for canonical INTEL_DB_PATH."""
     db_pf = Path(target_db)
+    if db_pf.is_symlink():
+        raise OSError(f"Refusing symlinked threat-intel SQLite database: {db_pf}")
     is_canonical = False
     try:
-        is_canonical = db_pf.resolve() == INTEL_DB_PATH.resolve()
+        is_canonical = not INTEL_DB_PATH.is_symlink() and db_pf.resolve() == INTEL_DB_PATH.resolve()
     except OSError:
         is_canonical = False
     if not is_canonical:
-        conn = sqlite3.connect(f"file:{db_pf}?mode=ro", uri=True)
+        conn = sqlite3.connect(_sqlite_ro_uri(db_pf), uri=True)
         try:
+            conn.execute("PRAGMA mmap_size = 0")
             conn.execute("PRAGMA cache_size = -4096")
             conn.execute("PRAGMA temp_store = MEMORY")
             yield conn
@@ -97,17 +118,38 @@ def _ro_intel_db_conn(target_db: Path):
     sig = (str(db_pf), st.st_mtime_ns, st.st_size, _INTEL_DB_GEN)
     cached = getattr(_RO_INTEL_TLS, "entry", None)
     if cached is not None and cached[0] == sig:
-        yield cached[1]
+        try:
+            yield cached[1]
+        except Exception:
+            with contextlib.suppress(Exception):
+                cached[1].close()
+            _RO_INTEL_TLS.entry = None
+            raise
+        finally:
+            if getattr(_RO_INTEL_TLS, "entry", None) is not None:
+                with contextlib.suppress(Exception):
+                    cached[1].rollback()
         return
     if cached is not None:
         with contextlib.suppress(Exception):
             cached[1].close()
         _RO_INTEL_TLS.entry = None
-    conn = sqlite3.connect(f"file:{db_pf}?mode=ro", uri=True)
+    conn = sqlite3.connect(_sqlite_ro_uri(db_pf), uri=True)
+    conn.execute("PRAGMA mmap_size = 0")
     conn.execute("PRAGMA cache_size = -4096")
     conn.execute("PRAGMA temp_store = MEMORY")
     _RO_INTEL_TLS.entry = (sig, conn)
-    yield conn
+    try:
+        yield conn
+    except Exception:
+        with contextlib.suppress(Exception):
+            conn.close()
+        _RO_INTEL_TLS.entry = None
+        raise
+    finally:
+        if getattr(_RO_INTEL_TLS, "entry", None) is not None:
+            with contextlib.suppress(Exception):
+                conn.rollback()
 
 _INTEL_SIG_RAW = json.loads((ROOT_DIR / "config" / "intel_signatures.json").read_text(encoding="utf-8"))
 EXTENDED_FAVICON_MMH3: dict[int, str] = {int(k): str(v) for k, v in _INTEL_SIG_RAW["favicon_mmh3"].items()}
@@ -329,41 +371,62 @@ _CLIENT_ONLY_KEV_TOKENS = (
 
 def _build_cve_version_bounds_map() -> dict[str, tuple[str, str]]:
     bounds: dict[str, tuple[str, str]] = {}
+    bound_prod: dict[str, str] = {}
     try:
-        from core.advisory_kb import CURATED_CVE_ADVISORIES
+        from core.advisory_kb import CURATED_CVE_ADVISORIES, parse_semver
         for adv in CURATED_CVE_ADVISORIES:
+            prod_s = str(adv.get("product") or "").strip().lower()
             min_s = str(adv.get("min") or "").strip()
             max_s = str(adv.get("max") or "").strip()
             if not _SEMVER_MAX_BOUND_RE.match(max_s):
                 continue
             for raw_c in str(adv.get("cve") or "").split("/"):
                 cid = raw_c.strip().upper()
-                if cid.startswith("CVE-") and cid not in bounds:
+                if not cid.startswith("CVE-"):
+                    continue
+                if cid not in bounds:
                     bounds[cid] = (min_s, max_s)
+                    bound_prod[cid] = prod_s
+                elif bound_prod.get(cid) == prod_s:
+                    old_min, old_max = bounds[cid]
+                    p_new_min, p_old_min = parse_semver(min_s), parse_semver(old_min)
+                    p_new_max, p_old_max = parse_semver(max_s), parse_semver(old_max)
+                    eff_min = min_s if (p_new_min is not None and p_old_min is not None and p_new_min < p_old_min) else old_min
+                    eff_max = max_s if (p_new_max is not None and p_old_max is not None and p_new_max > p_old_max) else old_max
+                    bounds[cid] = (eff_min, eff_max)
     except Exception:
         pass
     try:
+        from core.advisory_kb import parse_semver as _psv
         from core.sca_engine import OFFLINE_SCA_RULES
         for srl in OFFLINE_SCA_RULES:
+            pkg_s = str(srl.get("pkg") or "").strip().lower()
             cid = str(srl.get("cve") or "").strip().upper()
             min_s = str(srl.get("min") or "").strip()
             max_s = str(srl.get("max") or "").strip()
-            if cid.startswith("CVE-") and cid not in bounds and _SEMVER_MAX_BOUND_RE.match(max_s):
+            if not (cid.startswith("CVE-") and _SEMVER_MAX_BOUND_RE.match(max_s)):
+                continue
+            if cid not in bounds:
                 bounds[cid] = (min_s, max_s)
+                bound_prod[cid] = pkg_s
+            elif bound_prod.get(cid) == pkg_s:
+                old_min, old_max = bounds[cid]
+                p_new_min, p_old_min = _psv(min_s), _psv(old_min)
+                p_new_max, p_old_max = _psv(max_s), _psv(old_max)
+                eff_min = min_s if (p_new_min is not None and p_old_min is not None and p_new_min < p_old_min) else old_min
+                eff_max = max_s if (p_new_max is not None and p_old_max is not None and p_new_max > p_old_max) else old_max
+                bounds[cid] = (eff_min, eff_max)
     except Exception:
         pass
-    if INTEL_DB_PATH.is_file():
+    if INTEL_DB_PATH.is_file() and not INTEL_DB_PATH.is_symlink():
         try:
-            conn = sqlite3.connect(str(INTEL_DB_PATH))
-            try:
+            with _ro_intel_db_conn(INTEL_DB_PATH) as conn:
                 cur = conn.execute("SELECT cve_id, min_ver, max_ver FROM cve_advisories WHERE is_kev = 1 AND max_ver != '*'")
                 for r_cid, r_min, r_max in cur.fetchall():
                     cu = str(r_cid or "").strip().upper()
                     mx = str(r_max or "").strip()
                     if cu.startswith("CVE-") and cu not in bounds and _SEMVER_MAX_BOUND_RE.match(mx):
                         bounds[cu] = (str(r_min or "").strip(), mx)
-            finally:
-                conn.close()
         except Exception:
             pass
     return bounds
@@ -431,15 +494,17 @@ def _load_cleanroom_rust_kev_shards() -> tuple[list[dict[str, Any]], list[dict[s
 
 
 def _load_cleanroom_kev_seed_vulns() -> list[dict[str, Any]]:
-    from core.feed_updater import BUILTIN_KEV_SET, KEV_CACHE_PATH
+    from core.feed_updater import BUILTIN_KEV_SET, KEV_CACHE_PATH, verify_feed_manifest_sha256
 
     kev_vulns: list[dict[str, Any]] = []
-    if KEV_CACHE_PATH.is_file():
-        try:
-            kev_data = json.loads(KEV_CACHE_PATH.read_text(encoding="utf-8", errors="ignore"))
-            kev_vulns = list(kev_data.get("vulnerabilities") or [])
-        except Exception:
-            kev_vulns = []
+    if KEV_CACHE_PATH.is_file() and not KEV_CACHE_PATH.is_symlink():
+        ver_st = verify_feed_manifest_sha256(KEV_CACHE_PATH)
+        if not (ver_st.get("manifest_present") and not ver_st.get("verified")):
+            try:
+                kev_data = json.loads(KEV_CACHE_PATH.read_text(encoding="utf-8", errors="ignore"))
+                kev_vulns = list(kev_data.get("vulnerabilities") or [])
+            except Exception:
+                kev_vulns = []
     if len(kev_vulns) < 100:
         rs_kev, _ = _load_cleanroom_rust_kev_shards()
         seen_cids = {str(it.get("cveID") or "").strip().upper() for it in kev_vulns}
@@ -567,7 +632,7 @@ def generate_cleanroom_kev_nvts(
         _append_rule(cid, vendor, product, ransom, item.get("cwes") or [])
 
     tsv_pf = extra_stream_path or INTEL_OSV_STREAM_PATH
-    if len(rules) < limit and tsv_pf.is_file():
+    if len(rules) < limit and tsv_pf.is_file() and not tsv_pf.is_symlink():
         with tsv_pf.open("r", encoding="utf-8", errors="ignore") as fh:
             for ln in fh:
                 if len(rules) >= limit:
@@ -613,8 +678,8 @@ def _get_compiled_tech_signatures() -> list[tuple[str, str, str, re.Pattern[str]
                 str(s["name"]): (str(s["category"]), str(s["source"]), str(s["pattern"]), str(s["cpe23"]))
                 for s in CLEANROOM_TECH_SIGNATURES
             }
-            if INTEL_DB_PATH.is_file():
-                conn = sqlite3.connect(f"file:{INTEL_DB_PATH}?mode=ro", uri=True)
+            if INTEL_DB_PATH.is_file() and not INTEL_DB_PATH.is_symlink():
+                conn = sqlite3.connect(_sqlite_ro_uri(INTEL_DB_PATH), uri=True)
                 try:
                     conn.execute("PRAGMA cache_size = -4096")
                     conn.execute("PRAGMA temp_store = MEMORY")
@@ -821,8 +886,9 @@ def _init_intel_schema(conn: sqlite3.Connection) -> None:
         """
         PRAGMA journal_mode=WAL;
         PRAGMA synchronous=NORMAL;
+        PRAGMA mmap_size=0;
         PRAGMA cache_size=-4096;
-        PRAGMA temp_store=MEMORY;
+        PRAGMA temp_store=FILE;
         CREATE TABLE IF NOT EXISTS dataset_manifest (
             dataset_id TEXT PRIMARY KEY,
             spdx_license TEXT NOT NULL,
@@ -850,6 +916,7 @@ def _init_intel_schema(conn: sqlite3.Connection) -> None:
             PRIMARY KEY (cve_id, vendor, product, min_ver, max_ver)
         );
         CREATE INDEX IF NOT EXISTS idx_cve_prod_kev ON cve_advisories(product, is_kev);
+        CREATE INDEX IF NOT EXISTS idx_cve_is_kev ON cve_advisories(is_kev);
         CREATE INDEX IF NOT EXISTS idx_cve_cpe23 ON cve_advisories(cpe23);
         CREATE INDEX IF NOT EXISTS idx_cve_eco_pkg_ci ON cve_advisories(vendor COLLATE NOCASE, product COLLATE NOCASE);
         CREATE VIEW IF NOT EXISTS distro_lsc_advisories AS
@@ -1005,7 +1072,7 @@ def _populate_registries_into_db(
             if tok.startswith("!"):
                 clean_s = tok[1:].lstrip(".")
                 if clean_s:
-                    psl_rows[f"!{clean_s}"] = (clean_s, "exception")
+                    psl_rows[f"!{clean_s}"] = (f"!{clean_s}", "exception")
             elif tok.startswith("*."):
                 base_s = tok[2:].lstrip(".")
                 if base_s:
@@ -1091,10 +1158,9 @@ def build_offline_intel_pack(
         _, rs_non_kev = _load_cleanroom_rust_kev_shards()
 
         kev_nvts = generate_cleanroom_kev_nvts(kev_vulns, limit=1750)
-        target_nvt.parent.mkdir(parents=True, exist_ok=True)
-        target_nvt.write_text(
+        _atomic_write_nofollow_intel(
+            target_nvt,
             json.dumps({"pack_schema": 3, "nvt_engine_v": 3, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
-            encoding="utf-8",
         )
 
         conn = sqlite3.connect(str(target_db))
@@ -1230,8 +1296,14 @@ def build_offline_intel_pack(
                     ))
                 if seed_batch:
                     conn.executemany("INSERT OR IGNORE INTO cve_advisories VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", seed_batch)
-            if INTEL_OSV_STREAM_PATH.is_file():
+                del seed_batch
+            del seed_recs
+            del kev_vulns
+            del rs_non_kev
+            conn.commit()
+            if INTEL_OSV_STREAM_PATH.is_file() and not INTEL_OSV_STREAM_PATH.is_symlink():
                 batch: list[tuple[Any, ...]] = []
+                batch_commits = 0
                 with INTEL_OSV_STREAM_PATH.open("r", encoding="utf-8", errors="ignore") as fh:
                     for raw_ln in fh:
                         cols = raw_ln.rstrip("\n").split("\t")
@@ -1252,6 +1324,9 @@ def build_offline_intel_pack(
                             if len(batch) >= 4000:
                                 conn.executemany("INSERT OR IGNORE INTO cve_advisories VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", batch)
                                 batch.clear()
+                                batch_commits += 1
+                                if batch_commits % 4 == 0:
+                                    conn.commit()
                 if batch:
                     conn.executemany("INSERT OR IGNORE INTO cve_advisories VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", batch)
                     batch.clear()
@@ -1261,7 +1336,8 @@ def build_offline_intel_pack(
         finally:
             conn.close()
 
-        global _MEM_PSL_SET, _MEM_FAVICON_MAP, _MEM_TECH_SIGS, _INTEL_DB_GEN, _VERIFIED_NVT_PACK_SIG
+        global _MEM_PSL_RULES, _MEM_PSL_SET, _MEM_FAVICON_MAP, _MEM_TECH_SIGS, _INTEL_DB_GEN, _VERIFIED_NVT_PACK_SIG
+        _MEM_PSL_RULES = None
         _MEM_PSL_SET = None
         _MEM_FAVICON_MAP = None
         _MEM_TECH_SIGS = None
@@ -1271,7 +1347,7 @@ def build_offline_intel_pack(
 
 def _refresh_kev_nvt_pack_v2_if_stale() -> None:
     global _VERIFIED_NVT_PACK_SIG
-    if not INTEL_NVT_PACK_PATH.is_file():
+    if not INTEL_NVT_PACK_PATH.is_file() or INTEL_NVT_PACK_PATH.is_symlink():
         return
     try:
         st_nvt = INTEL_NVT_PACK_PATH.stat()
@@ -1285,17 +1361,26 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
                 return
     except Exception:
         return
+    if not os.access(INTEL_NVT_PACK_PATH.parent, os.W_OK):
+        return
     with _INTEL_LOCK:
+        try:
+            st_chk = INTEL_NVT_PACK_PATH.stat()
+            sig_chk = (str(INTEL_NVT_PACK_PATH), st_chk.st_mtime_ns, st_chk.st_size)
+            if _VERIFIED_NVT_PACK_SIG == sig_chk:
+                return
+        except OSError:
+            pass
         kev_vulns = _load_cleanroom_kev_seed_vulns()
         kev_nvts = generate_cleanroom_kev_nvts(kev_vulns, limit=1750)
-        INTEL_NVT_PACK_PATH.write_text(
+        _atomic_write_nofollow_intel(
+            INTEL_NVT_PACK_PATH,
             json.dumps({"pack_schema": 3, "nvt_engine_v": 3, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
-            encoding="utf-8",
         )
         with contextlib.suppress(OSError):
             st2 = INTEL_NVT_PACK_PATH.stat()
             _VERIFIED_NVT_PACK_SIG = (str(INTEL_NVT_PACK_PATH), st2.st_mtime_ns, st2.st_size)
-        if INTEL_DB_PATH.is_file():
+        if INTEL_DB_PATH.is_file() and not INTEL_DB_PATH.is_symlink() and os.access(INTEL_DB_PATH, os.W_OK):
             conn = sqlite3.connect(str(INTEL_DB_PATH))
             try:
                 conn.execute(
@@ -1367,7 +1452,7 @@ def _seed_msrc_and_netos_psirt_tables(conn: sqlite3.Connection) -> tuple[int, in
 
 def _refresh_csaf_msrc_psirt_if_empty() -> None:
     global _INTEL_DB_GEN
-    if not INTEL_DB_PATH.is_file() or not CSAF_SEED_PATH.is_file():
+    if not INTEL_DB_PATH.is_file() or INTEL_DB_PATH.is_symlink() or not CSAF_SEED_PATH.is_file() or CSAF_SEED_PATH.is_symlink():
         return
     try:
         with _ro_intel_db_conn(INTEL_DB_PATH) as rconn:
@@ -1377,6 +1462,8 @@ def _refresh_csaf_msrc_psirt_if_empty() -> None:
                 return
     except Exception:
         pass
+    if not os.access(INTEL_DB_PATH, os.W_OK) or not os.access(INTEL_DB_PATH.parent, os.W_OK):
+        return
     with _INTEL_LOCK:
         conn = sqlite3.connect(str(INTEL_DB_PATH))
         try:
@@ -1455,10 +1542,10 @@ def get_offline_intel_status(
     target_db = db_path or INTEL_DB_PATH
     target_wl = wordlists_dir or INTEL_WORDLISTS_DIR
     target_nvt = nvt_pack_path or INTEL_NVT_PACK_PATH
-    if not target_db.is_file():
+    if not target_db.is_file() or target_db.is_symlink():
         return {"ready": False, "total_db_records": 0, "total_wordlist_lines": 0, "kev_nvts": 0, "size_mb": 0.0}
 
-    conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
+    conn = sqlite3.connect(_sqlite_ro_uri(target_db), uri=True)
     try:
         conn.execute("PRAGMA cache_size = -4096")
         conn.execute("PRAGMA temp_store = MEMORY")
@@ -1693,7 +1780,7 @@ def query_offline_sca_advisories(
             "SELECT cve_id, min_ver, max_ver, cvss, severity, is_kev FROM cve_advisories "
             "WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE AND max_ver != '*' LIMIT 80"
         )
-        for eco, pkg, ver in deps[:200]:
+        for eco, pkg, ver in deps[:1000]:
             if not _STRICT_SCA_SEMVER_RE.match(ver) or parse_semver(ver) is None:
                 continue
             cand_pkgs = [pkg]
@@ -1896,8 +1983,13 @@ def query_offline_distro_advisories(
     vendors = _resolve_distro_vendors(distro_id)
     if not vendors:
         return []
-    from core.advisory_kb import build_cpe23, parse_distro_version
-    from core.native_bridge import fast_rust_match_distro_lsc_batch
+    from core.advisory_kb import (
+        build_cpe23,
+        compare_distro_versions,
+        fast_distro_pkg_comparable,
+        parse_distro_version,
+    )
+    from core.native_bridge import fast_rust_match_distro_lsc_batch, get_rust_lib
 
     pkg_items: list[tuple[str, str]] = (
         [(str(k), str(v)) for k, v in pkgs.items()]
@@ -1909,10 +2001,7 @@ def query_offline_distro_advisories(
 
     batch_pkgs: list[dict[str, Any]] = []
     pkg_meta: dict[str, tuple[str, str, str]] = {}
-    conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
-    try:
-        conn.execute("PRAGMA cache_size = -4096")
-        conn.execute("PRAGMA temp_store = MEMORY")
+    with _ro_intel_db_conn(Path(target_db)) as conn:
         sql = (
             "SELECT cve_id, min_ver, max_ver, cvss, cwe FROM cve_advisories "
             "WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE AND max_ver != '*' "
@@ -1945,15 +2034,49 @@ def query_offline_distro_advisories(
                                 "cwe": _normalize_triad_cwe(str(cwe_v or "CWE-1104")),
                             })
             if cands_rows:
-                canon_p = (matched_src or pkg_name).replace("-server", "")
+                canon_p = (matched_src or pkg_name).removesuffix("-server")
                 pkg_meta[pkg_name] = (inst_clean, up_i, canon_p)
                 batch_pkgs.append({"pkg": pkg_name, "installed": inst_clean, "candidates": cands_rows})
-    finally:
-        conn.close()
 
     if not batch_pkgs:
         return []
-    rs_matches = fast_rust_match_distro_lsc_batch({"packages": batch_pkgs})
+    if get_rust_lib() is not None:
+        rs_matches = fast_rust_match_distro_lsc_batch({"packages": batch_pkgs})
+    else:
+        rs_matches = []
+        for bp in batch_pkgs:
+            inst_v = str(bp.get("installed") or "")
+            hit_cves: list[str] = []
+            best_fix = ""
+            best_cv = 0.0
+            best_cw = "CWE-1104"
+            for cd in bp.get("candidates") or []:
+                fx_v = str(cd.get("fixed_ver") or "")
+                mn_v = str(cd.get("min_ver") or "*")
+                if not fx_v or not fast_distro_pkg_comparable(inst_v, fx_v):
+                    continue
+                if mn_v not in ("", "*", "0") and (
+                    not fast_distro_pkg_comparable(inst_v, mn_v) or compare_distro_versions(inst_v, mn_v) < 0
+                ):
+                    continue
+                if compare_distro_versions(inst_v, fx_v) < 0:
+                    cv_id = str(cd.get("cve") or "")
+                    if cv_id and cv_id not in hit_cves:
+                        hit_cves.append(cv_id)
+                    cv_f = float(cd.get("cvss") or 7.5)
+                    if not best_fix or compare_distro_versions(best_fix, fx_v) < 0:
+                        best_fix = fx_v
+                    if cv_f >= best_cv:
+                        best_cv = cv_f
+                        best_cw = str(cd.get("cwe") or "CWE-1104")
+            if hit_cves and best_fix:
+                rs_matches.append({
+                    "pkg": bp.get("pkg"),
+                    "cves": hit_cves,
+                    "fixed_ver": best_fix,
+                    "cvss": best_cv or 7.5,
+                    "cwe": best_cw,
+                })
     results: list[dict[str, Any]] = []
     for hit in rs_matches:
         pkg_k = str(hit.get("pkg") or "").strip().lower()
@@ -2024,12 +2147,9 @@ def lookup_favicon_mmh3_offline(mmh3_hash: int) -> str:
         if _MEM_FAVICON_MAP is None:
             _MEM_FAVICON_MAP = dict(EXTENDED_FAVICON_MMH3)
             if INTEL_DB_PATH.is_file():
-                conn = sqlite3.connect(f"file:{INTEL_DB_PATH}?mode=ro", uri=True)
-                try:
+                with _ro_intel_db_conn(INTEL_DB_PATH) as conn:
                     for h_val, pname in conn.execute("SELECT mmh3_hash, product_name FROM favicon_mmh3"):
                         _MEM_FAVICON_MAP[int(h_val)] = str(pname)
-                finally:
-                    conn.close()
         return _MEM_FAVICON_MAP.get(int(mmh3_hash), "")
 
 
@@ -2040,11 +2160,8 @@ def get_public_suffix_rules() -> tuple[set[str], set[str], set[str]]:
             normal_psl: set[str] = {s for s, _ in _BUILTIN_PSL_FALLBACKS}
             wildcard_bases: set[str] = {"kawasaki.jp", "kitakyushu.jp", "kobe.jp", "nagoya.jp", "sapporo.jp", "sendai.jp", "yokohama.jp", "ck", "np"}
             exceptions: set[str] = {"city.kawasaki.jp", "city.kitakyushu.jp", "city.kobe.jp", "city.nagoya.jp", "city.sapporo.jp", "city.sendai.jp", "city.yokohama.jp", "www.ck"}
-            # Note: Mozilla PSL marks *.kawasaki.jp as wildcard and !city.kawasaki.jp as exception (wait: let's load exact DB rules below)
-            exceptions.clear()
             if INTEL_DB_PATH.is_file():
-                conn = sqlite3.connect(f"file:{INTEL_DB_PATH}?mode=ro", uri=True)
-                try:
+                with _ro_intel_db_conn(INTEL_DB_PATH) as conn:
                     for raw_sfx, rtype in conn.execute("SELECT suffix, rule_type FROM public_suffixes"):
                         sfx = str(raw_sfx or "").strip().lower()
                         rt = str(rtype or "").strip().lower()
@@ -2059,8 +2176,6 @@ def get_public_suffix_rules() -> tuple[set[str], set[str], set[str]]:
                                 normal_psl.add(wb)
                         else:
                             normal_psl.add(sfx.lstrip("."))
-                finally:
-                    conn.close()
             else:
                 psl_pf = Path("/usr/share/publicsuffix/public_suffix_list.dat")
                 if psl_pf.is_file():
@@ -2119,10 +2234,7 @@ def verify_spdx_compliance(db_path: Path | None = None) -> list[str]:
                 errors.append(f"[LICENSE_INCOMPLETE] THIRD_PARTY_LICENSES.md missing '{req_tok}'")
 
     target_db = db_path or ensure_offline_intel_pack()
-    conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
-    try:
-        conn.execute("PRAGMA cache_size = -4096")
-        conn.execute("PRAGMA temp_store = MEMORY")
+    with _ro_intel_db_conn(Path(target_db)) as conn:
         rows = conn.execute("SELECT dataset_id, spdx_license, record_count FROM dataset_manifest").fetchall()
         if len(rows) < 10:
             errors.append(f"[MANIFEST_COUNT_LOW] Expected >= 10 compiled datasets, got {len(rows)}")
@@ -2131,8 +2243,6 @@ def verify_spdx_compliance(db_path: Path | None = None) -> list[str]:
                 errors.append(f"[FORBIDDEN_SPDX] Dataset '{ds_id}' uses unapproved license '{spdx}'")
             if int(cnt) <= 0:
                 errors.append(f"[EMPTY_DATASET] Dataset '{ds_id}' has 0 records")
-    finally:
-        conn.close()
     return errors
 
 
@@ -2164,14 +2274,18 @@ def apply_verified_intel_delta(
             return {"ok": False, "applied": 0, "reason": "missing_cve_fields"}
         if spdx in FORBIDDEN_SPDX_LICENSES or spdx not in APPROVED_SPDX_LICENSES:
             return {"ok": False, "applied": 0, "reason": f"forbidden_spdx:{spdx}"}
-        cvss_f = float(raw_c.get("cvss") or 7.5)
+        try:
+            cvss_f = float(raw_c.get("cvss") or 7.5)
+            epss_f = float(raw_c.get("epss") or 0.1)
+        except (TypeError, ValueError):
+            return {"ok": False, "applied": 0, "reason": "invalid_cve_numeric"}
         sev_s = str(raw_c.get("severity") or ("Critical" if cvss_f >= 9.0 else ("High" if cvss_f >= 7.0 else "Medium")))
         cpe_s = str(raw_c.get("cpe23") or build_cpe23(prod.lower(), "*")).strip()
         cve_tuples.append((
             cid, vend, prod, cpe_s, str(raw_c.get("min_ver") or "*"), str(raw_c.get("max_ver") or "*"),
             cvss_f, sev_s, _normalize_triad_cwe(str(raw_c.get("cwe") or "CWE-1104")),
             1 if raw_c.get("is_kev") else 0, str(raw_c.get("ransomware_use") or "Unknown"),
-            float(raw_c.get("epss") or 0.1), str(raw_c.get("summary") or cid)[:320],
+            epss_f, str(raw_c.get("summary") or cid)[:320],
             str(raw_c.get("remediation") or f"Upgrade {prod} to patched release.")[:260], spdx,
         ))
 
@@ -2189,14 +2303,18 @@ def apply_verified_intel_delta(
             return {"ok": False, "applied": 0, "reason": f"forbidden_spdx:{spdx}"}
         resolved_v = _resolve_distro_vendors(raw_eco)
         vend_target = resolved_v[0] if resolved_v else raw_eco
-        cvss_f = float(raw_d.get("cvss") or 7.5)
+        try:
+            cvss_f = float(raw_d.get("cvss") or 7.5)
+            epss_d = float(raw_d.get("epss") or 0.15)
+        except (TypeError, ValueError):
+            return {"ok": False, "applied": 0, "reason": "invalid_distro_numeric"}
         sev_s = str(raw_d.get("severity") or ("Critical" if cvss_f >= 9.0 else ("High" if cvss_f >= 7.0 else "Medium")))
         canon_p = _DISTRO_BIN_TO_SRC.get(pkg.lower(), pkg.lower())
         cpe_s = str(raw_d.get("cpe23") or build_cpe23(canon_p, "*")).strip()
         cve_tuples.append((
             cid, vend_target, pkg, cpe_s, str(raw_d.get("min_ver") or "*"), fix_v,
             cvss_f, sev_s, _normalize_triad_cwe(str(raw_d.get("cwe") or "CWE-1104")),
-            1 if raw_d.get("is_kev") else 0, "Unknown", float(raw_d.get("epss") or 0.15),
+            1 if raw_d.get("is_kev") else 0, "Unknown", epss_d,
             str(raw_d.get("summary") or raw_d.get("title") or f"{vend_target} {pkg} {cid}")[:320],
             str(raw_d.get("remediation") or f"Upgrade {pkg} to >= {fix_v}")[:260], spdx,
         ))
@@ -2224,7 +2342,10 @@ def apply_verified_intel_delta(
     raw_favs = payload_obj.get("favicon_mmh3")
     if isinstance(raw_favs, dict):
         for hk, pv in raw_favs.items():
-            hv = int(hk)
+            try:
+                hv = int(hk)
+            except (TypeError, ValueError):
+                return {"ok": False, "applied": 0, "reason": "invalid_favicon_mmh3"}
             ps = str(pv or "").strip()
             if not (-2147483648 <= hv <= 2147483647) or not ps:
                 return {"ok": False, "applied": 0, "reason": "invalid_favicon_mmh3"}
@@ -2233,7 +2354,10 @@ def apply_verified_intel_delta(
         for f_it in raw_favs:
             if not isinstance(f_it, dict):
                 return {"ok": False, "applied": 0, "reason": "invalid_favicon_mmh3"}
-            hv = int(f_it.get("mmh3") or 0)
+            try:
+                hv = int(f_it.get("mmh3") or 0)
+            except (TypeError, ValueError):
+                return {"ok": False, "applied": 0, "reason": "invalid_favicon_mmh3"}
             ps = str(f_it.get("product") or "").strip()
             if hv == 0 or not (-2147483648 <= hv <= 2147483647) or not ps:
                 return {"ok": False, "applied": 0, "reason": "invalid_favicon_mmh3"}
@@ -2245,8 +2369,12 @@ def apply_verified_intel_delta(
             return {"ok": False, "applied": 0, "reason": "malformed_windows_msrc_entry"}
         cid = str(raw_w.get("cve_id") or raw_w.get("cve") or "").strip().upper()
         pfam = str(raw_w.get("product_family") or "Microsoft Windows Server").strip()
-        bmaj = int(raw_w.get("build_major") or 0)
-        min_ubr = int(raw_w.get("min_fixed_ubr") or 0)
+        try:
+            bmaj = int(raw_w.get("build_major") or 0)
+            min_ubr = int(raw_w.get("min_fixed_ubr") or 0)
+            w_cvss = float(raw_w.get("cvss") or 7.8)
+        except (TypeError, ValueError):
+            return {"ok": False, "applied": 0, "reason": "invalid_windows_msrc_numeric"}
         fix_kb = str(raw_w.get("fixing_kb") or "").strip().upper()
         sup_kb = str(raw_w.get("superseded_by_kb") or "").strip().upper()
         spdx = str(raw_w.get("spdx_license") or default_spdx).strip()
@@ -2255,7 +2383,7 @@ def apply_verified_intel_delta(
         if spdx in FORBIDDEN_SPDX_LICENSES or spdx not in APPROVED_SPDX_LICENSES:
             return {"ok": False, "applied": 0, "reason": f"forbidden_spdx:{spdx}"}
         win_tuples.append((
-            cid, pfam, bmaj, min_ubr, fix_kb, sup_kb, float(raw_w.get("cvss") or 7.8),
+            cid, pfam, bmaj, min_ubr, fix_kb, sup_kb, w_cvss,
             _normalize_triad_cwe(str(raw_w.get("cwe") or "CWE-1104")),
             1 if raw_w.get("is_kev") else 0,
             str(raw_w.get("summary") or cid)[:320], spdx,
@@ -2273,18 +2401,24 @@ def apply_verified_intel_delta(
         fix_v = str(raw_n.get("fixed_ver") or "").strip()
         adv_id = str(raw_n.get("advisory_id") or cid).strip()
         spdx = str(raw_n.get("spdx_license") or default_spdx).strip()
+        try:
+            n_cvss = float(raw_n.get("cvss") or 8.1)
+        except (TypeError, ValueError):
+            return {"ok": False, "applied": 0, "reason": "invalid_netos_psirt_numeric"}
         if not cid or not os_fam or not fix_v:
             return {"ok": False, "applied": 0, "reason": "missing_netos_psirt_fields"}
         if spdx in FORBIDDEN_SPDX_LICENSES or spdx not in APPROVED_SPDX_LICENSES:
             return {"ok": False, "applied": 0, "reason": f"forbidden_spdx:{spdx}"}
         netos_tuples.append((
-            cid, vend, os_fam, train, min_v, fix_v, float(raw_n.get("cvss") or 8.1),
+            cid, vend, os_fam, train, min_v, fix_v, n_cvss,
             _normalize_triad_cwe(str(raw_n.get("cwe") or "CWE-1104")),
             1 if raw_n.get("is_kev") else 0, adv_id,
             str(raw_n.get("summary") or cid)[:320], spdx,
         ))
 
     target_db = Path(db_path) if db_path is not None else ensure_offline_intel_pack()
+    if target_db.is_symlink():
+        return {"ok": False, "applied": 0, "reason": "symlink_target_db"}
     target_db.parent.mkdir(parents=True, exist_ok=True)
     total_applied = len(cve_tuples) + len(tech_tuples) + len(fav_tuples) + len(win_tuples) + len(netos_tuples)
     with _INTEL_LOCK:
@@ -2334,13 +2468,12 @@ def query_offline_windows_msrc_advisories(
     bmaj = int(build_major or 0)
     if bmaj <= 0:
         return []
-    target_db = Path(db_path) if db_path is not None else INTEL_DB_PATH
-    if not target_db.is_file():
+    target_db = Path(db_path) if db_path is not None else Path(ensure_offline_intel_pack())
+    if not target_db.is_file() or target_db.is_symlink():
         return []
     out: list[dict[str, Any]] = []
     try:
-        conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
-        try:
+        with _ro_intel_db_conn(target_db) as conn:
             tbl = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='windows_msrc_lsc' LIMIT 1"
             ).fetchone()
@@ -2364,8 +2497,6 @@ def query_offline_windows_msrc_advisories(
                     "is_kev": bool(int(r[8])),
                     "summary": str(r[9]),
                 })
-        finally:
-            conn.close()
     except Exception:
         return []
     return out
@@ -2376,13 +2507,12 @@ def query_offline_netos_psirt_advisories(
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
     fam = str(os_family or "").strip().lower()
-    target_db = Path(db_path) if db_path is not None else INTEL_DB_PATH
-    if not target_db.is_file():
+    target_db = Path(db_path) if db_path is not None else Path(ensure_offline_intel_pack())
+    if not target_db.is_file() or target_db.is_symlink():
         return []
     out: list[dict[str, Any]] = []
     try:
-        conn = sqlite3.connect(f"file:{target_db}?mode=ro", uri=True)
-        try:
+        with _ro_intel_db_conn(target_db) as conn:
             tbl = conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='netos_psirt_lsc' LIMIT 1"
             ).fetchone()
@@ -2413,8 +2543,6 @@ def query_offline_netos_psirt_advisories(
                     "advisory_id": str(r[9]),
                     "summary": str(r[10]),
                 })
-        finally:
-            conn.close()
     except Exception:
         return []
     return out

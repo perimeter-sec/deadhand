@@ -9107,7 +9107,7 @@ pub static KEV_CVE_PART3: &[KevCveRecord] = &[
             "es vulnerability that could allow for privilege escalation."
         ),
         remediation: concat!(
-            "\"Apply mitigations per vendor instructions, follow applicable BOD",
+            "Apply mitigations per vendor instructions, follow applicable BOD",
             " 22-01 guidance for cloud services, or discontinue use of the prod",
             "uct if mitigations are unavailable."
         ),
@@ -11675,6 +11675,7 @@ fn json_esc(s: &str) -> String {
             '"' => o.push_str("\\\""),
             '\\' => o.push_str("\\\\"),
             '\n' | '\r' | '\t' => o.push(' '),
+            c if (c as u32) < 0x20 => {}
             c => o.push(c),
         }
     }

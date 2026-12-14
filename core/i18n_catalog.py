@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import hmac
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -46,12 +48,16 @@ def text_direction(lang: str | None) -> str:
 
 @functools.lru_cache(maxsize=1)
 def load_i18n_catalog() -> dict[str, Any]:
+    if CATALOG_PATH.is_symlink() or not CATALOG_PATH.is_file():
+        raise ValueError("i18n_9lang_catalog.json missing or symlinked")
     doc = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict):
+        raise ValueError("i18n_9lang_catalog.json root must be an object")
     translations = doc.get("translations") or {}
     canon = json.dumps(translations, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     got_sha = hashlib.sha256(canon).hexdigest()
     exp_sha = str(doc.get("catalog_sha256") or "").strip().lower()
-    if exp_sha and got_sha != exp_sha:
+    if not re.fullmatch(r"[0-9a-f]{64}", exp_sha) or not hmac.compare_digest(got_sha, exp_sha):
         raise ValueError("i18n_9lang_catalog.json SHA-256 integrity mismatch")
     return doc
 
@@ -67,8 +73,12 @@ def tr(key: str, lang: str | None = None, **kwargs: Any) -> str:
     fallback_map = translations.get(DEFAULT_LANGUAGE) or {}
     template = str(lang_map.get(key) or fallback_map.get(key) or key)
     if kwargs:
-        for k, v in kwargs.items():
-            template = template.replace("{" + str(k) + "}", str(v))
+        str_kw = {str(k): str(v) for k, v in kwargs.items()}
+        template = re.sub(
+            r"\{([A-Za-z0-9_]+)\}",
+            lambda m: str_kw[m.group(1)] if m.group(1) in str_kw else m.group(0),
+            template,
+        )
     return template
 
 

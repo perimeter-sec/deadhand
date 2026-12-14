@@ -462,11 +462,13 @@ func ParseYamlPluginFileGo(path string) (*YamlPluginRule, error) {
 	if err := compileRuleV2ExtensionsGo(r); err != nil {
 		return nil, err
 	}
-	if r.Path == "" {
-		return nil, fmt.Errorf("missing path")
-	}
-	if !strings.HasPrefix(r.Path, "/") || strings.HasPrefix(r.Path, "//") {
-		return nil, fmt.Errorf("invalid plugin path: %s", r.Path)
+	if !r.PassiveOnly {
+		if r.Path == "" {
+			return nil, fmt.Errorf("missing path")
+		}
+		if !strings.HasPrefix(r.Path, "/") || strings.HasPrefix(r.Path, "//") {
+			return nil, fmt.Errorf("invalid plugin path: %s", r.Path)
+		}
 	}
 	if err := compileRuleRegexesGo(r); err != nil {
 		return nil, err
@@ -534,6 +536,30 @@ func normalizePlainTokenShapeGo(rawTok string) string {
 	return out.String()
 }
 
+func stripHtmlCommentsLinearGo(s string) string {
+	if !strings.Contains(s, "<!--") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	pos := 0
+	for pos < len(s) {
+		idx := strings.Index(s[pos:], "<!--")
+		if idx < 0 {
+			b.WriteString(s[pos:])
+			break
+		}
+		b.WriteString(s[pos : pos+idx])
+		restStart := pos + idx + 4
+		endIdx := strings.Index(s[restStart:], "-->")
+		if endIdx < 0 {
+			break
+		}
+		pos = restStart + endIdx + 3
+	}
+	return b.String()
+}
+
 func structuralHashGo(body string) uint64 {
 	s := strings.TrimSpace(body)
 	if s == "" {
@@ -551,8 +577,9 @@ func structuralHashGo(body string) uint64 {
 		return h.Sum64()
 	}
 	if strings.Contains(s, "<") {
+		cleanHtml := stripHtmlCommentsLinearGo(s)
 		_, _ = h.Write([]byte("html:"))
-		for _, m := range reHtmlTagGo.FindAllStringSubmatch(s, 96) {
+		for _, m := range reHtmlTagGo.FindAllStringSubmatch(cleanHtml, 96) {
 			_, _ = h.Write([]byte(strings.ToLower(m[1]) + ","))
 		}
 		return h.Sum64()
@@ -1001,7 +1028,7 @@ func RunClusteredYamlPluginsGo(
 	if base == "" {
 		return &YamlPluginRunReport{ABI: 1000}, nil
 	}
-	if pu, uErr := url.Parse(base); uErr != nil || pu == nil || (pu.Scheme != "http" && pu.Scheme != "https") || isCloudMetadataAddrGo(pu.Hostname()) {
+	if pu, uErr := url.Parse(base); uErr != nil || pu == nil || (pu.Scheme != "http" && pu.Scheme != "https") || strings.TrimSpace(pu.Hostname()) == "" || isCloudMetadataAddrGo(pu.Hostname()) {
 		return &YamlPluginRunReport{ABI: 1000}, nil
 	}
 	if timeoutMs <= 0 {
@@ -1028,18 +1055,50 @@ func RunClusteredYamlPluginsGo(
 	}
 	clusters := make(map[string][]*YamlPluginRule)
 	var statefulRules []*YamlPluginRule
+	var findings []YamlPluginFinding
+	rawKbBlob := strings.ToLower(kb["http/server"] + " " + kb["http/title"] + " " + kb["tech/stack"])
 	eligible := 0
 	for _, r := range allRules {
 		if !kbRuleMatchesGo(r, kb) {
 			continue
 		}
 		eligible++
+		if r.PassiveOnly {
+			if len(r.MatchAll) > 0 {
+				allOk := true
+				for _, tok := range r.MatchAll {
+					cleanTok := strings.ToLower(strings.Trim(tok, `"`))
+					if cleanTok != "" && !strings.Contains(rawKbBlob, cleanTok) {
+						allOk = false
+						break
+					}
+				}
+				if allOk {
+					findings = append(findings, YamlPluginFinding{
+						PluginID: r.ID, Title: r.Title, Category: r.Category,
+						Severity: r.Severity, CVSS: r.CVSS, CWE: r.CWE,
+						OWASP: r.OWASP, QoD: r.QoD, Asset: base,
+						BodyLength: len(rawKbBlob), Remediation: r.Remediation, Confidence: 85,
+					})
+				}
+			}
+			continue
+		}
 		if isStatefulRuleV2Go(r) {
 			statefulRules = append(statefulRules, r)
 			continue
 		}
 		ck := r.Method + "\t" + r.Path + "\t" + canonicalHeadersSigGo(r.Headers)
 		clusters[ck] = append(clusters[ck], r)
+	}
+	if len(clusters) == 0 && len(statefulRules) == 0 {
+		return &YamlPluginRunReport{
+			ABI:              1000,
+			LoadedRules:      len(allRules),
+			EligibleRules:    eligible,
+			ClusteredFetches: 0,
+			Findings:         findings,
+		}, nil
 	}
 	tDur := time.Duration(timeoutMs) * time.Millisecond
 	dialer := &net.Dialer{Timeout: tDur, KeepAlive: 6 * time.Second}
@@ -1057,6 +1116,7 @@ func RunClusteredYamlPluginsGo(
 			return http.ErrUseLastResponse
 		},
 	}
+	defer cli.CloseIdleConnections()
 	fetchOnce := func(m string, p string, extraHdrs map[string]string) (int, http.Header, string) {
 		req, rerr := http.NewRequest(m, base+p, nil)
 		if rerr != nil {
@@ -1064,11 +1124,12 @@ func RunClusteredYamlPluginsGo(
 		}
 		req.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
 		for hk, hv := range extraHdrs {
-			if hk != "" {
-				if strings.EqualFold(strings.TrimSpace(hk), "Host") {
+			hkTrim := strings.TrimSpace(hk)
+			if hkTrim != "" && !strings.EqualFold(hkTrim, "Proxy-Authorization") {
+				if strings.EqualFold(hkTrim, "Host") {
 					req.Host = strings.TrimSpace(hv)
 				} else {
-					req.Header.Set(hk, hv)
+					req.Header.Set(hkTrim, hv)
 				}
 			}
 		}
@@ -1081,18 +1142,26 @@ func RunClusteredYamlPluginsGo(
 		return resp.StatusCode, resp.Header, string(b)
 	}
 	bCode1, _, bBody1 := fetchOnce("GET", "/.spectre-baseline-a91f82", nil)
+	if bCode1 == 0 {
+		return &YamlPluginRunReport{
+			ABI:              1000,
+			LoadedRules:      len(allRules),
+			EligibleRules:    eligible,
+			ClusteredFetches: 0,
+			Findings:         findings,
+		}, nil
+	}
 	_, _, bBody2 := fetchOnce("GET", "/.spectre-baseline-b73c41", nil)
 	bp := buildBaselineProfileGo(bCode1, bBody1, bBody2)
 
-	var findings []YamlPluginFinding
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8)
 	for ck, grp := range clusters {
+		sem <- struct{}{}
 		wg.Add(1)
 		go func(key string, rules []*YamlPluginRule) {
 			defer wg.Done()
-			sem <- struct{}{}
 			defer func() { <-sem }()
 			sp := strings.SplitN(key, "\t", 3)
 			mergedHdrs := make(map[string]string)
@@ -1210,12 +1279,140 @@ func parseNormalizedIPGo(raw string) net.IP {
 	return ip
 }
 
+func unwrapEmbeddedIPv4Go(ip net.IP) net.IP {
+	if ip == nil {
+		return nil
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4
+	}
+	ip16 := ip.To16()
+	if len(ip16) != net.IPv6len {
+		return nil
+	}
+	// NAT64 Well-Known Prefix 64:ff9b::/96, /64, /56, /48, /40, /32 & Local-Use 64:ff9b:1::/48 (RFC 6052 / RFC 8215)
+	if ip16[0] == 0x00 && ip16[1] == 0x64 && ip16[2] == 0xff && ip16[3] == 0x9b {
+		isWkOrL48 := ip16[4] == 0x00 && (ip16[5] == 0x00 || ip16[5] == 0x01)
+		if isWkOrL48 && ip16[6] == 0 && ip16[7] == 0 && ip16[8] == 0 && ip16[9] == 0 && ip16[10] == 0 && ip16[11] == 0 {
+			return net.IPv4(ip16[12], ip16[13], ip16[14], ip16[15]).To4()
+		}
+		if isWkOrL48 && ip16[6] == 0 && ip16[7] == 0 && ip16[8] == 0 && ip16[13] == 0 && ip16[14] == 0 && ip16[15] == 0 {
+			return net.IPv4(ip16[9], ip16[10], ip16[11], ip16[12]).To4()
+		}
+		if isWkOrL48 && ip16[6] == 0 && ip16[8] == 0 && ip16[12] == 0 && ip16[13] == 0 && ip16[14] == 0 && ip16[15] == 0 {
+			return net.IPv4(ip16[7], ip16[9], ip16[10], ip16[11]).To4()
+		}
+		if isWkOrL48 && ip16[8] == 0 && ip16[11] == 0 && ip16[12] == 0 && ip16[13] == 0 && ip16[14] == 0 && ip16[15] == 0 {
+			return net.IPv4(ip16[6], ip16[7], ip16[9], ip16[10]).To4()
+		}
+		if ip16[4] == 0x00 && ip16[8] == 0 && ip16[10] == 0 && ip16[11] == 0 && ip16[12] == 0 && ip16[13] == 0 && ip16[14] == 0 && ip16[15] == 0 {
+			return net.IPv4(ip16[5], ip16[6], ip16[7], ip16[9]).To4()
+		}
+		if ip16[8] == 0 && ip16[9] == 0 && ip16[10] == 0 && ip16[11] == 0 && ip16[12] == 0 && ip16[13] == 0 && ip16[14] == 0 && ip16[15] == 0 {
+			return net.IPv4(ip16[4], ip16[5], ip16[6], ip16[7]).To4()
+		}
+	}
+	// SIIT ::ffff:0:0:0/96 (RFC 6145)
+	if ip16[0] == 0 && ip16[1] == 0 && ip16[2] == 0 && ip16[3] == 0 &&
+		ip16[4] == 0 && ip16[5] == 0 && ip16[6] == 0 && ip16[7] == 0 &&
+		ip16[8] == 0xff && ip16[9] == 0xff && ip16[10] == 0 && ip16[11] == 0 {
+		return net.IPv4(ip16[12], ip16[13], ip16[14], ip16[15]).To4()
+	}
+	// Deprecated IPv4-compatible ::a.b.c.d (::/96 excluding :: and ::1)
+	if ip16[0] == 0 && ip16[1] == 0 && ip16[2] == 0 && ip16[3] == 0 &&
+		ip16[4] == 0 && ip16[5] == 0 && ip16[6] == 0 && ip16[7] == 0 &&
+		ip16[8] == 0 && ip16[9] == 0 && ip16[10] == 0 && ip16[11] == 0 &&
+		(uint32(ip16[12])<<24|uint32(ip16[13])<<16|uint32(ip16[14])<<8|uint32(ip16[15])) > 1 {
+		return net.IPv4(ip16[12], ip16[13], ip16[14], ip16[15]).To4()
+	}
+	// 6to4 2002::/16 (RFC 3056)
+	if ip16[0] == 0x20 && ip16[1] == 0x02 {
+		return net.IPv4(ip16[2], ip16[3], ip16[4], ip16[5]).To4()
+	}
+	// Teredo 2001:0000::/32 (RFC 4380 — client IPv4 XORed with 0xffffffff in bytes 12..15)
+	if ip16[0] == 0x20 && ip16[1] == 0x01 && ip16[2] == 0x00 && ip16[3] == 0x00 {
+		return net.IPv4(ip16[12]^0xff, ip16[13]^0xff, ip16[14]^0xff, ip16[15]^0xff).To4()
+	}
+	// ISATAP ::0000:5efe:w.x.y.z / ::0200:5efe:w.x.y.z (RFC 5214 Section 6.1)
+	if (ip16[8]&0xFD) == 0x00 && ip16[9] == 0x00 && ip16[10] == 0x5e && ip16[11] == 0xfe {
+		return net.IPv4(ip16[12], ip16[13], ip16[14], ip16[15]).To4()
+	}
+	return nil
+}
+
+func unwrapEmbeddedIPv4OrSelfGo(ip net.IP) net.IP {
+	if ip == nil {
+		return nil
+	}
+	if v4 := unwrapEmbeddedIPv4Go(ip); v4 != nil {
+		return v4
+	}
+	return ip
+}
+
+func extractTeredoServerIPv4Go(ip net.IP) net.IP {
+	if ip == nil || ip.To4() != nil {
+		return nil
+	}
+	ip16 := ip.To16()
+	if len(ip16) == net.IPv6len && ip16[0] == 0x20 && ip16[1] == 0x01 && ip16[2] == 0x00 && ip16[3] == 0x00 {
+		return net.IPv4(ip16[4], ip16[5], ip16[6], ip16[7]).To4()
+	}
+	return nil
+}
+
+func isSpecialNonRoutableIPGo(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return true
+	}
+	// RFC 6666 Discard-Only Address Block 100::/64 (0100:0000:0000:0000::/64) & malformed 64:ff9b::/32
+	if ip.To4() == nil {
+		if ip16 := ip.To16(); len(ip16) == net.IPv6len {
+			if ip16[0] == 0x01 && ip16[1] == 0x00 && ip16[2] == 0 && ip16[3] == 0 &&
+				ip16[4] == 0 && ip16[5] == 0 && ip16[6] == 0 && ip16[7] == 0 {
+				return true
+			}
+			if ip16[0] == 0x00 && ip16[1] == 0x64 && ip16[2] == 0xff && ip16[3] == 0x9b && unwrapEmbeddedIPv4Go(ip) == nil {
+				return true
+			}
+		}
+	}
+	if v4 := unwrapEmbeddedIPv4Go(ip); v4 != nil {
+		if v4[0] == 0 || (v4[0] == 169 && v4[1] == 254) || v4[0] >= 224 {
+			return true
+		}
+	}
+	if sv4 := extractTeredoServerIPv4Go(ip); sv4 != nil {
+		if sv4[0] == 0 || (sv4[0] == 169 && sv4[1] == 254) || sv4[0] >= 224 {
+			return true
+		}
+	}
+	return false
+}
+
 func isPrivateRFC1918OrULAGo(raw string) bool {
 	ip := parseNormalizedIPGo(raw)
 	if ip == nil {
 		return false
 	}
-	return ip.IsPrivate()
+	if ip.IsPrivate() {
+		return true
+	}
+	if v4 := unwrapEmbeddedIPv4Go(ip); v4 != nil {
+		if v4.IsPrivate() {
+			return true
+		}
+		if v4[0] == 100 && (v4[1]&0xC0) == 64 {
+			return true
+		}
+		if v4[0] == 198 && (v4[1] == 18 || v4[1] == 19) {
+			return true
+		}
+	}
+	return false
 }
 
 func sameCanonicalHostPortGo(a, b string) bool {
@@ -1267,16 +1464,41 @@ func isCloudMetadataAddrGo(hostStr string) bool {
 	if h == "" {
 		return false
 	}
-	if h == "169.254.169.254" || h == "100.100.100.200" || h == "fd00:ec2::254" ||
+	if h == "169.254.169.254" || h == "169.254.170.2" || h == "169.254.170.23" ||
+		h == "169.254.169.250" || h == "169.254.169.251" ||
+		h == "100.100.100.200" || h == "168.63.129.16" || h == "192.0.0.192" ||
+		h == "fd00:ec2::254" || h == "fd00:ec2::23" ||
 		h == "metadata" || h == "instance-data" ||
 		h == "metadata.google.internal" || strings.HasSuffix(h, ".metadata.google.internal") ||
 		h == "metadata.azure.internal" {
 		return true
 	}
 	if ip := parseNormalizedIPGo(h); ip != nil {
-		s := ip.String()
-		if s == "169.254.169.254" || s == "100.100.100.200" || s == "fd00:ec2::254" {
+		if isSpecialNonRoutableIPGo(ip) {
 			return true
+		}
+		if ip16 := ip.To16(); ip16 != nil && ip.To4() == nil && ip16[0] == 0xfd && ip16[1] == 0x00 && ip16[2] == 0x0e && ip16[3] == 0xc2 {
+			return true
+		}
+		s := strings.ToLower(ip.String())
+		if s == "169.254.169.254" || s == "169.254.170.2" || s == "169.254.170.23" ||
+			s == "100.100.100.200" || s == "168.63.129.16" || s == "192.0.0.192" ||
+			s == "fd00:ec2::254" || s == "fd00:ec2::23" {
+			return true
+		}
+		if v4 := unwrapEmbeddedIPv4Go(ip); v4 != nil {
+			v4s := v4.String()
+			if v4s == "169.254.169.254" || v4s == "169.254.170.2" || v4s == "169.254.170.23" ||
+				v4s == "100.100.100.200" || v4s == "168.63.129.16" || v4s == "192.0.0.192" {
+				return true
+			}
+		}
+		if sv4 := extractTeredoServerIPv4Go(ip); sv4 != nil {
+			sv4s := sv4.String()
+			if sv4s == "169.254.169.254" || sv4s == "169.254.170.2" || sv4s == "169.254.170.23" ||
+				sv4s == "100.100.100.200" || sv4s == "168.63.129.16" || sv4s == "192.0.0.192" {
+				return true
+			}
 		}
 	}
 	return false
@@ -1461,6 +1683,7 @@ func RunClusteredNvtBatchGo(req *NvtBatchRequestGo) (*NvtBatchReportGo, error) {
 	}
 
 	cli := buildNvtBatchHttpClientGo(req, time.Duration(tMs)*time.Millisecond)
+	defer cli.CloseIdleConnections()
 	var totalEligible atomic.Int64
 	var totalFetches atomic.Int64
 	var outMu sync.Mutex
@@ -1527,20 +1750,22 @@ func RunClusteredNvtBatchGo(req *NvtBatchRequestGo) (*NvtBatchReportGo, error) {
 			}
 			httpReq.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
 			for ek, ev := range req.ExtraHeaders {
-				if ek != "" && ev != "" {
-					if strings.EqualFold(strings.TrimSpace(ek), "Host") {
+				ekTrim := strings.TrimSpace(ek)
+				if ekTrim != "" && ev != "" && !strings.EqualFold(ekTrim, "Proxy-Authorization") {
+					if strings.EqualFold(ekTrim, "Host") {
 						httpReq.Host = strings.TrimSpace(ev)
 					} else {
-						httpReq.Header.Set(ek, ev)
+						httpReq.Header.Set(ekTrim, ev)
 					}
 				}
 			}
 			for hk, hv := range ruleHdrs {
-				if hk != "" {
-					if strings.EqualFold(strings.TrimSpace(hk), "Host") {
+				hkTrim := strings.TrimSpace(hk)
+				if hkTrim != "" && !strings.EqualFold(hkTrim, "Proxy-Authorization") {
+					if strings.EqualFold(hkTrim, "Host") {
 						httpReq.Host = strings.TrimSpace(hv)
 					} else {
-						httpReq.Header.Set(hk, hv)
+						httpReq.Header.Set(hkTrim, hv)
 					}
 				}
 			}

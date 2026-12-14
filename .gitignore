@@ -11,6 +11,10 @@ venv/
 core/native/spectre-intel-indexer
 core/native/spectre-agent
 core/native/spectre-agent-windows-amd64.exe
+core/native/.spectre_native_build_*.lock
+core/native/.libspectre*
+core/native/.spectre-*.tmp.*
+.*.tmp.*
 dist/
 build/
 *.deb

@@ -33,13 +33,19 @@ func AuditHttpRfc9112FramingGo(inputs []HttpFramingInput) []HttpFramingFinding {
 		var upgVals []string
 		for k, vals := range in.RawHeaders {
 			kl := strings.ToLower(strings.TrimSpace(k))
-			switch kl {
-			case "content-length":
-				clVals = append(clVals, vals...)
-			case "transfer-encoding":
-				teVals = append(teVals, vals...)
-			case "upgrade":
-				upgVals = append(upgVals, vals...)
+			for _, rawV := range vals {
+				tv := strings.TrimSpace(rawV)
+				if tv == "" {
+					continue
+				}
+				switch kl {
+				case "content-length":
+					clVals = append(clVals, tv)
+				case "transfer-encoding":
+					teVals = append(teVals, tv)
+				case "upgrade":
+					upgVals = append(upgVals, tv)
+				}
 			}
 		}
 
@@ -55,12 +61,20 @@ func AuditHttpRfc9112FramingGo(inputs []HttpFramingInput) []HttpFramingFinding {
 			})
 		}
 
-		// RFC 9112 Section 6.3: Conflicting duplicate Content-Length values
-		if len(clVals) >= 2 {
-			first := strings.TrimSpace(clVals[0])
+		// RFC 9112 Section 6.3: Conflicting duplicate or comma-joined Content-Length values
+		var flatCl []string
+		for _, rawV := range clVals {
+			for _, part := range strings.Split(rawV, ",") {
+				if t := strings.TrimSpace(part); t != "" {
+					flatCl = append(flatCl, t)
+				}
+			}
+		}
+		if len(flatCl) >= 2 {
+			first := flatCl[0]
 			conflict := false
-			for _, v := range clVals[1:] {
-				if strings.TrimSpace(v) != first {
+			for _, v := range flatCl[1:] {
+				if v != first {
 					conflict = true
 					break
 				}
@@ -77,9 +91,9 @@ func AuditHttpRfc9112FramingGo(inputs []HttpFramingInput) []HttpFramingFinding {
 			}
 		}
 
-		// Cleartext HTTP/2 h2c Upgrade exposure on public listener
+		// Cleartext HTTP/2 h2c Upgrade acceptance (101 Switching Protocols) on public listener
 		for _, uv := range upgVals {
-			if strings.EqualFold(strings.TrimSpace(uv), "h2c") && (in.StatusCode == 101 || in.StatusCode == 200) {
+			if strings.EqualFold(strings.TrimSpace(uv), "h2c") && in.StatusCode == 101 {
 				out = append(out, HttpFramingFinding{
 					Asset:         in.Asset,
 					RuleID:        "HTTP_H2C_CLEARTEXT_UPGRADE",
@@ -92,10 +106,20 @@ func AuditHttpRfc9112FramingGo(inputs []HttpFramingInput) []HttpFramingFinding {
 			}
 		}
 
-		// Reverse-proxy static configuration framing posture
-		cfgLow := strings.ToLower(in.ProxyConfigTxt)
+		// Reverse-proxy static configuration framing posture (strip '#' comments first)
+		var activeLines []string
+		for _, rawLn := range strings.Split(strings.ToLower(in.ProxyConfigTxt), "\n") {
+			if hashIdx := strings.IndexByte(rawLn, '#'); hashIdx >= 0 {
+				rawLn = rawLn[:hashIdx]
+			}
+			if tr := strings.TrimSpace(rawLn); tr != "" {
+				activeLines = append(activeLines, tr)
+			}
+		}
+		cfgLow := strings.Join(activeLines, "\n")
 		if cfgLow != "" {
-			if strings.Contains(cfgLow, "ignore_invalid_headers off") || strings.Contains(cfgLow, "underscores_in_headers on") && strings.Contains(cfgLow, "proxy_http_version 1.0") {
+			if strings.Contains(cfgLow, "ignore_invalid_headers off") ||
+				(strings.Contains(cfgLow, "underscores_in_headers on") && strings.Contains(cfgLow, "proxy_http_version 1.0")) {
 				out = append(out, HttpFramingFinding{
 					Asset:         in.Asset,
 					RuleID:        "PROXY_PERMISSIVE_HEADER_FRAMING",

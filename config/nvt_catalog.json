@@ -1124,7 +1124,10 @@
         "\"version\""
       ],
       "exclude_any": [
-        "\"setup-token\":null"
+        "\"setup-token\":null",
+        "\"setup-token\": null",
+        "\"setup-token\":\"\"",
+        "\"setup-token\": \"\""
       ],
       "remediation": "Metabase BI tizimini eng so'nggi versiyaga yangilang va tashqi kirishni SSO ortiga oling."
     },
@@ -1135,7 +1138,7 @@
       "severity": "Critical",
       "cvss": 9.1,
       "cwe": "CWE-306",
-      "path": "/connectors",
+      "path": "/connector-plugins",
       "status": 200,
       "tech_any": [
         "kafka",
@@ -1146,7 +1149,9 @@
         "json"
       ],
       "match_all": [
-        "["
+        "\"class\"",
+        "\"type\"",
+        "\"version\""
       ],
       "exclude_any": [
         "<html",
@@ -1633,15 +1638,16 @@
       "path": "/api/v1/collections",
       "status": 200,
       "tech_any": [
-        "uvicorn",
-        ":8000",
-        "chroma"
+        "chroma",
+        "chromadb"
       ],
       "content_type_any": [
         "json"
       ],
-      "match_all": [
-        "["
+      "match_any": [
+        "\"tenant\"",
+        "\"database\"",
+        "\"dimension\""
       ],
       "exclude_any": [
         "<html",
@@ -2176,18 +2182,17 @@
       "severity": "High",
       "cvss": 8.2,
       "cwe": "CWE-306",
-      "path": "/api/admin/version",
+      "path": "/api/admin/settings",
       "status": 200,
       "tech_any": [
         "prefect",
-        "uvicorn",
         ":4200"
       ],
       "content_type_any": [
         "json"
       ],
       "match_all": [
-        "2."
+        "\"PREFECT_API_"
       ],
       "exclude_any": [
         "<html",
@@ -2364,7 +2369,7 @@
       "severity": "Medium",
       "cvss": 5.8,
       "cwe": "CWE-200",
-      "path": "/zipkin/api/v2/services",
+      "path": "/api/v2/services",
       "status": 200,
       "tech_any": [
         "zipkin",
@@ -2376,6 +2381,10 @@
       ],
       "match_all": [
         "["
+      ],
+      "header_any": [
+        "zipkin",
+        "b3"
       ],
       "exclude_any": [
         "<html",
@@ -2499,12 +2508,12 @@
     },
     {
       "id": "NVT-INFRA-103",
-      "title": "Unauthenticated Caddy Server Admin REST API (/config/)",
+      "title": "Unauthenticated Caddy Reverse-Proxy Upstreams Telemetry (/reverse_proxy/upstreams)",
       "category": "Reverse-Proxy Control Exposure",
       "severity": "Critical",
       "cvss": 9.1,
       "cwe": "CWE-306",
-      "path": "/config/",
+      "path": "/reverse_proxy/upstreams",
       "status": 200,
       "tech_any": [
         "caddy",
@@ -2514,8 +2523,8 @@
         "json"
       ],
       "match_all": [
-        "\"apps\"",
-        "\"http\""
+        "\"address\"",
+        "\"num_requests\""
       ],
       "exclude_any": [
         "unauthorized"
@@ -2668,12 +2677,12 @@
     },
     {
       "id": "NVT-DATA-110",
-      "title": "Exposed Neo4j Graph Database Discovery & Bolt Routing Endpoint",
+      "title": "Exposed Neo4j Graph Database Cluster Status Endpoint (/db/neo4j/cluster/status)",
       "category": "Database Control-Plane Exposure",
       "severity": "Low",
       "cvss": 3.7,
       "cwe": "CWE-200",
-      "path": "/",
+      "path": "/db/neo4j/cluster/status",
       "status": 200,
       "tech_any": [
         "neo4j",
@@ -2684,8 +2693,8 @@
         "json"
       ],
       "match_all": [
-        "\"bolt_direct\"",
-        "\"neo4j_version\""
+        "\"databases\"",
+        "\"member_state\""
       ],
       "exclude_any": [],
       "remediation": "Neo4j `:7474` va `:7687` portlarini faqat korporativ VPC tarmoqqa cheklang."
@@ -3811,12 +3820,12 @@
     },
     {
       "id": "NVT-GW-157",
-      "title": "Unauthenticated Caddy Admin Config API (/config/)",
+      "title": "Unauthenticated Caddy Internal PKI CA Metadata (/pki/ca/local)",
       "category": "API Gateway Control Exposure",
       "severity": "Critical",
       "cvss": 9.8,
       "cwe": "CWE-306",
-      "path": "/config/",
+      "path": "/pki/ca/local",
       "status": 200,
       "tech_any": [
         "caddy",
@@ -3826,8 +3835,8 @@
         "json"
       ],
       "match_all": [
-        "\"apps\"",
-        "\"http\""
+        "\"id\"",
+        "\"root_common_name\""
       ],
       "exclude_any": [],
       "remediation": "Caddy `:2019` admin API ni `localhost:2019` ga cheklang."
@@ -4027,12 +4036,12 @@
     },
     {
       "id": "NVT-DATA-166",
-      "title": "Unauthenticated Apache Druid Status (/status)",
+      "title": "Unauthenticated Apache Druid Coordinator Leader (/druid/coordinator/v1/leader)",
       "category": "Data Analytics Control Exposure",
       "severity": "High",
       "cvss": 7.5,
       "cwe": "CWE-306",
-      "path": "/status",
+      "path": "/druid/coordinator/v1/leader",
       "status": 200,
       "tech_any": [
         "druid",
@@ -4041,24 +4050,24 @@
         ":8081"
       ],
       "content_type_any": [
-        "json"
+        "json",
+        "plain"
       ],
       "match_all": [
-        "\"version\"",
-        "\"modules\"",
-        "\"memory\""
+        "http",
+        ":8081"
       ],
       "exclude_any": [],
       "remediation": "Apache Druid autentifikatsiya zanjirini yoqing."
     },
     {
       "id": "NVT-DATA-167",
-      "title": "Unauthenticated Apache Pinot Tables List (/tables)",
+      "title": "Unauthenticated Apache Pinot Controller Cluster Info (/cluster/info)",
       "category": "Data Analytics Control Exposure",
       "severity": "High",
       "cvss": 7.5,
       "cwe": "CWE-306",
-      "path": "/tables",
+      "path": "/cluster/info",
       "status": 200,
       "tech_any": [
         "pinot",
@@ -4068,7 +4077,7 @@
         "json"
       ],
       "match_all": [
-        "\"tables\""
+        "\"clusterName\""
       ],
       "exclude_any": [
         "<html",
@@ -4127,12 +4136,12 @@
     },
     {
       "id": "NVT-DATA-170",
-      "title": "Unauthenticated QuestDB SQL Execution (/exec?query=select+1)",
+      "title": "Unauthenticated QuestDB Table Inventory SQL Execution (/exec?query=SHOW+TABLES)",
       "category": "Database / SQL Exposure",
       "severity": "Critical",
       "cvss": 9.4,
       "cwe": "CWE-306",
-      "path": "/exec?query=select+1",
+      "path": "/exec?query=SHOW+TABLES",
       "status": 200,
       "tech_any": [
         "questdb",
@@ -4142,7 +4151,7 @@
         "json"
       ],
       "match_all": [
-        "\"query\"",
+        "\"table_name\"",
         "\"columns\"",
         "\"dataset\""
       ],
@@ -4203,12 +4212,12 @@
     },
     {
       "id": "NVT-APP-173",
-      "title": "Exposed Strapi Admin Init Metadata (/admin/init)",
+      "title": "Exposed Strapi Edition & Project-Type Metadata (/admin/project-type)",
       "category": "CMS Control-Plane Telemetry",
       "severity": "Low",
       "cvss": 3.7,
       "cwe": "CWE-200",
-      "path": "/admin/init",
+      "path": "/admin/project-type",
       "status": 200,
       "tech_any": [
         "strapi",
@@ -4220,7 +4229,7 @@
       ],
       "match_all": [
         "\"data\"",
-        "\"hasadmin\""
+        "\"isEE\""
       ],
       "exclude_any": [],
       "remediation": "Strapi `/admin` ni ichki tarmoqqa ajrating."
@@ -4253,12 +4262,12 @@
     },
     {
       "id": "NVT-APP-175",
-      "title": "Unauthenticated PostgREST / Supabase Schema Root (/rest/v1/)",
+      "title": "Unauthenticated Supabase Storage Buckets Enumeration (/storage/v1/bucket)",
       "category": "Database / API Schema Exposure",
       "severity": "Medium",
       "cvss": 5.8,
       "cwe": "CWE-200",
-      "path": "/rest/v1/",
+      "path": "/storage/v1/bucket",
       "status": 200,
       "tech_any": [
         "postgrest",
@@ -4266,13 +4275,12 @@
         "kong"
       ],
       "content_type_any": [
-        "openapi",
         "json"
       ],
       "match_all": [
-        "\"swagger\"",
-        "\"definitions\"",
-        "\"postgrest\""
+        "\"id\"",
+        "\"public\"",
+        "\"created_at\""
       ],
       "exclude_any": [
         "no api key"
@@ -4350,12 +4358,12 @@
     },
     {
       "id": "NVT-TEL-179",
-      "title": "Unauthenticated Zipkin Services Inventory (/zipkin/api/v2/services)",
+      "title": "Unauthenticated Zipkin UI Runtime Configuration (/zipkin/config.json)",
       "category": "Observability Telemetry Exposure",
       "severity": "Medium",
       "cvss": 5.8,
       "cwe": "CWE-200",
-      "path": "/zipkin/api/v2/services",
+      "path": "/zipkin/config.json",
       "status": 200,
       "tech_any": [
         "zipkin",
@@ -4365,7 +4373,8 @@
         "json"
       ],
       "match_all": [
-        "["
+        "\"environment\"",
+        "\"queryLimit\""
       ],
       "header_any": [
         "b3",
@@ -4793,12 +4802,12 @@
     },
     {
       "id": "NVT-APP-197",
-      "title": "Exposed Ghost CMS Admin Site Metadata (/ghost/api/admin/site/)",
+      "title": "Exposed Ghost CMS Admin Runtime Config (/ghost/api/admin/config/)",
       "category": "CMS Control-Plane Telemetry",
       "severity": "Low",
       "cvss": 3.7,
       "cwe": "CWE-200",
-      "path": "/ghost/api/admin/site/",
+      "path": "/ghost/api/admin/config/",
       "status": 200,
       "tech_any": [
         "ghost",
@@ -4809,8 +4818,9 @@
         "json"
       ],
       "match_all": [
-        "\"site\"",
-        "\"version\""
+        "\"config\"",
+        "\"version\"",
+        "\"environment\""
       ],
       "exclude_any": [],
       "remediation": "Ghost CMS ni 5.80+ ga yangilang."
@@ -5430,12 +5440,12 @@
     },
     {
       "id": "NVT-SEC-223",
-      "title": "Unauthenticated Graylog Cluster Node Telemetry (/api/system/cluster/node)",
+      "title": "Unauthenticated Graylog Cluster Nodes Inventory (/api/system/cluster/nodes)",
       "category": "SIEM Telemetry Exposure",
       "severity": "Medium",
       "cvss": 5.8,
       "cwe": "CWE-200",
-      "path": "/api/system/cluster/node",
+      "path": "/api/system/cluster/nodes",
       "status": 200,
       "tech_any": [
         "graylog",
@@ -5445,8 +5455,9 @@
         "json"
       ],
       "match_all": [
-        "\"cluster_id\"",
-        "\"node_id\""
+        "\"nodes\"",
+        "\"total\"",
+        "\"is_master\""
       ],
       "exclude_any": [
         "unauthorized"
@@ -5730,12 +5741,12 @@
     },
     {
       "id": "NVT-DEVOPS-235",
-      "title": "Unauthenticated SonarQube System Status Telemetry (/api/system/status)",
+      "title": "Unauthenticated SonarQube System Upgrades Matrix (/api/system/upgrades)",
       "category": "DevSecOps Platform Telemetry",
       "severity": "Low",
       "cvss": 3.7,
       "cwe": "CWE-200",
-      "path": "/api/system/status",
+      "path": "/api/system/upgrades",
       "status": 200,
       "tech_any": [
         "sonarqube",
@@ -5745,9 +5756,8 @@
         "json"
       ],
       "match_all": [
-        "\"status\"",
-        "\"version\"",
-        "\"id\""
+        "\"upgrades\"",
+        "\"installedVersionActive\""
       ],
       "header_any": [
         "sonarqube"
@@ -6005,12 +6015,12 @@
     },
     {
       "id": "NVT-DATA-246",
-      "title": "Unauthenticated Dagster GraphQL Workspace Info (/server_info)",
+      "title": "Unauthenticated Dagster GraphQL Version Introspection (/dagster_graphql?query=%7Bversion%7D)",
       "category": "Data Orchestrator Telemetry",
       "severity": "Medium",
       "cvss": 5.8,
       "cwe": "CWE-200",
-      "path": "/server_info",
+      "path": "/dagster_graphql?query=%7Bversion%7D",
       "status": 200,
       "tech_any": [
         "dagster",
@@ -6021,7 +6031,8 @@
         "json"
       ],
       "match_all": [
-        "\"dagster_version\""
+        "\"data\"",
+        "\"version\""
       ],
       "exclude_any": [
         "<html"
@@ -9899,9 +9910,7 @@
       "path": "/version",
       "status": 200,
       "tech_any": [
-        "vllm",
-        "uvicorn",
-        ":8000"
+        "vllm"
       ],
       "mandatory_keys": [
         "!cdn/waf=cloudflare"
@@ -9909,6 +9918,9 @@
       "match_all": [
         "\"version\"",
         "{"
+      ],
+      "match_regex": [
+        "\"version\"\\s*:\\s*\"0\\.[0-9]+\\.[0-9]+"
       ],
       "exclude_any": [
         "Welcome to nginx!",
@@ -10697,14 +10709,16 @@
       "status": 200,
       "tech_any": [
         "chroma",
-        ":8000"
+        "chromadb"
       ],
       "mandatory_keys": [
         "!cdn/waf=cloudflare"
       ],
       "match_all": [
-        "\"0.",
         "."
+      ],
+      "match_regex": [
+        "^\\s*\"[0-9]+\\.[0-9]+\\.[0-9]+"
       ],
       "exclude_any": [
         "Welcome to nginx!",

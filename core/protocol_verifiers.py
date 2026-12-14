@@ -21,7 +21,7 @@ def parse_ssh_kexinit_packet(raw_stream: bytes) -> dict[str, list[str]]:
         return {}
     while idx + 22 <= len(raw_stream):
         pkt_len, pad_len = struct.unpack("!I", raw_stream[idx : idx + 4])[0], raw_stream[idx + 4]
-        if 16 <= pkt_len <= 32768 and idx + 4 + pkt_len <= len(raw_stream):
+        if 16 <= pkt_len <= 32768 and 4 <= pad_len and pad_len + 1 < pkt_len and idx + 4 + pkt_len <= len(raw_stream):
             payload = raw_stream[idx + 5 : idx + 4 + pkt_len - pad_len]
             if len(payload) > 17 and payload[0] == 20:
                 pos, lists = 17, []
@@ -78,19 +78,19 @@ def _load_proj_scope(db: Any, project_id: int) -> tuple[Any, bool, list[str]]:
             return (ScopeGuard(in_s, out_s) if (in_s or out_s) else None), bool(in_s), [t.strip() for t in re.split(r"[\r\n,;]+", out_s) if t.strip()]
     return None, False, []
 
-def _is_host_out(sg: Any, has_in: bool, host: str, ip_s: str = "") -> bool:
-    return bool(sg is not None and ((has_in and not sg.is_in_scope(host)[0]) or any(sg._matches_rule(h, r, is_out_of_scope=True) for h in (host, ip_s) if h for r in sg.out_of_scope)))
+def _is_host_out(sg: Any, has_in: bool, host: str, ip_s: str = "", px_on: bool = False) -> bool:
+    return bool(sg is not None and ((has_in and not sg.is_in_scope(host, proxy_active=px_on)[0]) or any(sg._matches_rule(h, r, is_out_of_scope=True, allow_dns_lookup=(not px_on)) for h in (host, ip_s) if h for r in sg.out_of_scope)))
 
 def _extract_engine_proxy_url(http_engine: Any) -> str:
-    sp = getattr(getattr(http_engine, "session", None), "proxies", None) or {}
-    return str(sp.get("https") or sp.get("http") or "").strip() if isinstance(sp, dict) else ""
+    if not isinstance(sp := getattr(getattr(http_engine, "session", None), "proxies", None), dict) or not sp: return ""
+    px = str(sp.get("https") or sp.get("http") or sp.get("all") or next(iter(sp.values()), "")).strip()
+    return px if px.lower().startswith(("http://", "https://", "socks5://", "socks5h://")) else "http://127.0.0.1:1"
 
 def _probe_enterprise_rpc_and_mgmt(db: Any, http_engine: Any, project_id: int, connect_target: str, target_ip: str, disp_host: str, port: int, connect_port: int | None = None) -> int:
     from core.native_bridge import fast_go_probe_sockets
-    sg, has_in, oos_list = _load_proj_scope(db, project_id)
-    if _is_host_out(sg, has_in, disp_host, target_ip):
-        return 0
-    go_res = fast_go_probe_sockets(connect_target, disp_host, [(port, connect_port or port)], timeout_ms=2200, proxy_url=_extract_engine_proxy_url(http_engine), out_of_scope=oos_list)
+    sg, has_in, oos_list, px_u = *_load_proj_scope(db, project_id), _extract_engine_proxy_url(http_engine)
+    if _is_host_out(sg, has_in, disp_host, target_ip, bool(px_u)): return 0
+    go_res = fast_go_probe_sockets(connect_target, disp_host, [(port, connect_port or port)], timeout_ms=2200, proxy_url=px_u, out_of_scope=oos_list)
     return _store_go_socket_items(db, project_id, disp_host, target_ip, "tcp", go_res or [], {})
 
 def _probe_middleware_and_infra_v7(db: Any, http_engine: Any, project_id: int, connect_target: str, target_ip: str, disp_host: str, port: int, connect_port: int | None = None) -> int:
@@ -99,7 +99,6 @@ def _probe_middleware_and_infra_v7(db: Any, http_engine: Any, project_id: int, c
 def _format_socket_evidence(base_ev: str, target_ip: str, aliases: list[str] | None = None) -> str:
     parts = ([f"IP: {target_ip}"] if target_ip else []) + ([f"VHosts: {', '.join(aliases[:6])}"] if aliases else [])
     return " | ".join(parts + ([base_ev] if base_ev else []))
-
 
 def _store_go_socket_items(
     db: Any, project_id: int, disp_host: str, target_ip: str, proto: str, items: list[dict[str, Any]],
@@ -118,10 +117,10 @@ def _store_go_socket_items(
             ev_txt = _format_socket_evidence(str(item.get("evidence") or bnr), target_ip, (aliases_map or {}).get(p_num) or [])
             conf_qod = QoD.ACTIVE_VERIFIED if int(item.get("confidence") or 99) >= 99 else QoD.PROTOCOL_VERIFIED
             db.upsert_finding(
-                project_id, "SPECTRE-Socket-NVT", str(item.get("title") or f"[CONFIRMED] Socket Service Exposure ({disp_host}:{p_num}{sfx})"),
+                project_id, "SPECTRE-Socket-NVT", str(item.get("title") or f"[CONFIRMED] Socket Service Exposure ({_fmt_url_host(disp_host)}:{p_num}{sfx})"),
                 str(item.get("category") or "Protocol Exposure"), str(item.get("severity") or "High"), float(item.get("cvss") or 7.5),
                 str(item.get("vector") or ""), str(item.get("cwe") or "CWE-306"), str(item.get("owasp") or "A05:2021 - Security Misconfiguration"),
-                str(item.get("asset") or f"{disp_host}:{p_num}{sfx}"), ev_txt, str(item.get("description") or ""), str(item.get("remediation") or ""), confidence=conf_qod,
+                str(item.get("asset") or f"{_fmt_url_host(disp_host)}:{p_num}{sfx}"), ev_txt, str(item.get("description") or ""), str(item.get("remediation") or ""), confidence=conf_qod,
             )
             hits += 1
     return hits
@@ -132,7 +131,7 @@ def run_active_protocol_verifiers(db: Any, http_engine: Any, project_id: int, po
     any_dom_ip, non_cdn_dom_ip, ip_to_primary_dom, ip_to_doms, cdn_ips = {}, {}, {}, {}, set()
     dom_rank = lambda d_str: (1 if d_str.startswith("www.") else 0, len(d_str), d_str)
     for d in sorted(domains or [], key=lambda x: dom_rank(str(x.get("domain") or "").lower())):
-        dom, dip = str(d.get("domain") or "").strip().lower(), str(d.get("ip") or "").strip()
+        dom, dip = str(d.get("domain") or "").strip().lower(), str(d.get("ip") or "").split(",")[0].strip()
         if dom and dip:
             any_dom_ip[dom] = dip
             if dom not in ip_to_doms.setdefault(dip, []):
@@ -162,7 +161,7 @@ def run_active_protocol_verifiers(db: Any, http_engine: Any, project_id: int, po
         and str(p.get("source") or "").strip().lower() != "shodan_internetdb" and (rh_p := str(p.get("host") or p.get("ip") or "").strip().lower())
     }
 
-    tcp_tasks, udp_tasks, seen_targets, target_aliases, smb_aliases_by_key = [], [], set(), {}, {}
+    proxy_u, tcp_tasks, udp_tasks, seen_targets, target_aliases, smb_aliases_by_key = _extract_engine_proxy_url(http_engine), [], [], set(), {}, {}
     for pt in (ports or []):
         proto, pnum = str(pt.get("protocol") or "tcp").lower(), int(pt.get("port") or 0)
         if pnum <= 0 or proto not in ("tcp", "udp") or (proto == "udp" and pnum not in SUPPORTED_UDP_PORTS):
@@ -175,7 +174,7 @@ def run_active_protocol_verifiers(db: Any, http_engine: Any, project_id: int, po
         if proto == "tcp" and str(pt.get("source") or "").strip().lower() == "shodan_internetdb" and (dedup_k, pnum) not in confirmed_open_tcp:
             continue
         canon_h = ip_to_primary_dom.get(dedup_k) or raw_h or dedup_k
-        if _is_host_out(sg_proj, has_in_sc, canon_h, pt_ip):
+        if _is_host_out(sg_proj, has_in_sc, canon_h, pt_ip, bool(proxy_u)):
             continue
         if proto == "tcp" and pnum in (80, 443) and str(pt.get("service") or "").lower() in ("http", "https"):
             if f"{'https' if pnum == 443 else 'http'}://{_fmt_url_host(canon_h)}".lower() in existing_http_urls:
@@ -199,7 +198,7 @@ def run_active_protocol_verifiers(db: Any, http_engine: Any, project_id: int, po
         return 0
     tcp_tasks.sort(key=lambda x: (0 if x[3] in SUPPORTED_ACTIVE_PORTS else (2 if x[3] in (80, 443) else 1), x[2], x[3]))
     from core.native_bridge import fast_go_probe_sockets, fast_go_probe_udp_sockets
-    proxy_u, total_hits, smb_consolidated, ssh_weak_list, other_batches, by_tcp_host = _extract_engine_proxy_url(http_engine), 0, {}, [], [], {}
+    total_hits, smb_consolidated, ssh_weak_list, other_batches, by_tcp_host = 0, {}, [], [], {}
     for dk, tip, ch, pn, ev, bnr_h in tcp_tasks[:96]:
         by_tcp_host.setdefault((dk, tip or ch, ch), []).append((pn, ev, bnr_h))
 
@@ -221,8 +220,8 @@ def run_active_protocol_verifiers(db: Any, http_engine: Any, project_id: int, po
                 if p_num > 0 and svc_i:
                     db.upsert_port(project_id, ch, p_num, "tcp", ip=tip_s, service=svc_i, version=str(it.get("version") or ev_map.get(p_num) or ""), banner=str(it.get("banner") or ""), source="socket_nvt")
                 if is_smb and (dk not in smb_consolidated or float(it.get("cvss") or 6.5) > float(smb_consolidated[dk].get("cvss") or 0)):
-                    smb_title = f"[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 ({ch}:445)"
-                    smb_consolidated[dk] = {**it, "port": 445, "title": smb_title, "asset": f"{ch}:445", "cwe": "CWE-300", "confidence": 99, "canon_h": ch, "target_ip": tip_s, "aliases": smb_aliases_by_key.get(dk, [])}
+                    smb_title = f"[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 ({_fmt_url_host(ch)}:445)"
+                    smb_consolidated[dk] = {**it, "port": 445, "title": smb_title, "asset": f"{_fmt_url_host(ch)}:445", "cwe": "CWE-300", "confidence": 99, "canon_h": ch, "target_ip": tip_s, "aliases": smb_aliases_by_key.get(dk, [])}
                 elif is_ssh:
                     ssh_weak_list.append({**it, "port": p_num, "confidence": 95, "canon_h": ch, "target_ip": tip_s, "aliases": als_map.get(p_num, [])})
                 continue
@@ -234,13 +233,13 @@ def run_active_protocol_verifiers(db: Any, http_engine: Any, project_id: int, po
         total_hits += _store_go_socket_items(db, project_id, smb_it["canon_h"], smb_it["target_ip"], "tcp", [smb_it], {445: "1"}, {445: smb_it["aliases"]}, existing_http_urls, kb=kb)
     if len(ssh_weak_list) == 1:
         sw = ssh_weak_list[0]
-        sw.update({"title": f"[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm ({sw['canon_h']}:{sw['port']})", "asset": f"{sw['canon_h']}:{sw['port']}"})
+        sw.update({"title": f"[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm ({_fmt_url_host(sw['canon_h'])}:{sw['port']})", "asset": f"{_fmt_url_host(sw['canon_h'])}:{sw['port']}"})
         total_hits += _store_go_socket_items(db, project_id, sw["canon_h"], sw["target_ip"], "tcp", [sw], {sw["port"]: "1"}, {sw["port"]: sw["aliases"]}, existing_http_urls, kb=kb)
     elif len(ssh_weak_list) > 1:
         ssh_weak_list.sort(key=lambda x: (x["canon_h"], int(x["port"])))
-        sw0, h_sums = ssh_weak_list[0], [f"{s['canon_h']}:{s['port']}" + (f" ({s['target_ip']})" if s["target_ip"] else "") for s in ssh_weak_list[:10]]
+        sw0, h_sums = ssh_weak_list[0], [f"{_fmt_url_host(s['canon_h'])}:{s['port']}" + (f" ({s['target_ip']})" if s["target_ip"] else "") for s in ssh_weak_list[:10]]
         cl_ev = f"Affected SSH Hosts ({len(ssh_weak_list)}): {', '.join(h_sums)} | Sample {sw0.get('evidence') or ''}"
-        cl_item = {**sw0, "title": f"[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm (Across {len(ssh_weak_list)} Hosts)", "asset": f"{sw0['canon_h']}:{sw0['port']} (+{len(ssh_weak_list) - 1} hosts)", "evidence": cl_ev}
+        cl_item = {**sw0, "title": f"[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm (Across {len(ssh_weak_list)} Hosts)", "asset": f"{_fmt_url_host(sw0['canon_h'])}:{sw0['port']} (+{len(ssh_weak_list) - 1} hosts)", "evidence": cl_ev}
         total_hits += _store_go_socket_items(db, project_id, sw0["canon_h"], "", "tcp", [cl_item], {sw0["port"]: "1"}, {}, existing_http_urls, kb=kb)
     for ch, tip_s, pr_s, r_items, ev_m, als_m in other_batches:
         total_hits += _store_go_socket_items(db, project_id, ch, tip_s, pr_s, r_items, ev_m, als_m, existing_http_urls, kb=kb)

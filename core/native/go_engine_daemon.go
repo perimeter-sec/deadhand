@@ -7,6 +7,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
 	"encoding/json"
@@ -29,6 +30,10 @@ import (
 
 const (
 	DaemonMaxFrameBytes            = 33554432 // 32 MiB frame ceiling
+	DaemonHeavyFrameThresholdBytes = 262144   // 256 KiB pre-auth & concurrency threshold
+	DaemonMaxTrackedHosts          = 8192
+	DaemonMaxFactsPerHost          = 512
+	DaemonMaxValuesPerFact         = 512
 	DaemonMinAdaptiveTimeoutMs     = 600
 	DaemonMaxAdaptiveTimeoutMs     = 8000
 	DaemonDefaultAdaptiveTimeoutMs = 2400
@@ -52,13 +57,16 @@ func normalizeDaemonHostKeyGo(raw string) string {
 	}
 	if strings.Contains(s, "://") {
 		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
-			return strings.Trim(strings.ToLower(u.Hostname()), "[]")
+			return strings.TrimRight(strings.Trim(strings.ToLower(u.Hostname()), "[]"), ".")
 		}
 	}
-	if h, _, err := net.SplitHostPort(s); err == nil && h != "" {
-		return strings.Trim(h, "[]")
+	if slash := strings.IndexAny(s, "/?#"); slash >= 0 {
+		s = s[:slash]
 	}
-	return strings.Trim(s, "[]")
+	if h, _, err := net.SplitHostPort(s); err == nil && h != "" {
+		return strings.TrimRight(strings.Trim(h, "[]"), ".")
+	}
+	return strings.TrimRight(strings.Trim(s, "[]"), ".")
 }
 
 type HostCongestionSnapshot struct {
@@ -115,6 +123,14 @@ func (s *HostCongestionScheduler) getOrCreateNode(host string) (string, *hostCon
 	defer s.mu.Unlock()
 	if existing, exists := s.hosts[h]; exists {
 		return h, existing
+	}
+	if len(s.hosts) >= DaemonMaxTrackedHosts {
+		for k, n := range s.hosts {
+			if n.activeHeavy.Load() <= 0 {
+				delete(s.hosts, k)
+				break
+			}
+		}
 	}
 	node = &hostCongestionNode{
 		adaptiveMs:  DaemonDefaultAdaptiveTimeoutMs,
@@ -240,10 +256,60 @@ func (s *HostCongestionScheduler) AcquirePortPermit(
 }
 
 func (s *HostCongestionScheduler) SnapshotHost(host string) HostCongestionSnapshot {
-	h, node := s.getOrCreateNode(host)
+	h := normalizeDaemonHostKeyGo(host)
+	if h == "" {
+		h = "project_global"
+	}
+	s.mu.RLock()
+	node, ok := s.hosts[h]
+	s.mu.RUnlock()
+	if !ok {
+		return HostCongestionSnapshot{
+			Host:                    h,
+			Initialized:             false,
+			AdaptiveTimeoutMs:       DaemonDefaultAdaptiveTimeoutMs,
+			BackoffMult:             1.0,
+			MaxConcurrentHeavyLimit: DaemonMaxConcurrentHeavyPorts,
+		}
+	}
 	node.mu.Lock()
 	defer node.mu.Unlock()
 	return snapshotNodeLockedGo(h, node)
+}
+
+func resetCongestionNodeLockedGo(n *hostCongestionNode) {
+	n.mu.Lock()
+	n.initialized = false
+	n.srttMs = 0
+	n.rttvarMs = 0
+	n.adaptiveMs = DaemonDefaultAdaptiveTimeoutMs
+	n.backoffMult = 1.0
+	n.samples = 0
+	n.throttleEvents = 0
+	n.mu.Unlock()
+}
+
+func (s *HostCongestionScheduler) ClearHost(host string) {
+	h := normalizeDaemonHostKeyGo(host)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h != "" {
+		if n, ok := s.hosts[h]; ok {
+			if n.activeHeavy.Load() > 0 {
+				resetCongestionNodeLockedGo(n)
+			} else {
+				delete(s.hosts, h)
+			}
+		}
+	} else {
+		for k, n := range s.hosts {
+			if n.activeHeavy.Load() > 0 {
+				resetCongestionNodeLockedGo(n)
+			} else {
+				delete(s.hosts, k)
+			}
+		}
+	}
 }
 
 func (s *HostCongestionScheduler) SnapshotAll() map[string]HostCongestionSnapshot {
@@ -301,6 +367,9 @@ func mergeUniqueStringsGo(existing []string, incoming []string) []string {
 		}
 	}
 	for _, v := range incoming {
+		if len(out) >= DaemonMaxValuesPerFact {
+			break
+		}
 		t := strings.TrimSpace(v)
 		if t == "" {
 			continue
@@ -322,6 +391,14 @@ func (st *EngineDaemonState) UpsertHostFacts(host string, facts map[string][]str
 	defer st.kbMu.Unlock()
 	hMap, ok := st.hostKB[h]
 	if !ok {
+		if len(st.hostKB) >= DaemonMaxTrackedHosts {
+			for k := range st.hostKB {
+				if k != "project_global" {
+					delete(st.hostKB, k)
+					break
+				}
+			}
+		}
 		hMap = make(map[string][]string)
 		st.hostKB[h] = hMap
 	}
@@ -329,6 +406,9 @@ func (st *EngineDaemonState) UpsertHostFacts(host string, facts map[string][]str
 	for rawK, vals := range facts {
 		k := strings.TrimSpace(strings.ToLower(rawK))
 		if k == "" || len(vals) == 0 {
+			continue
+		}
+		if _, exists := hMap[k]; !exists && len(hMap) >= DaemonMaxFactsPerHost {
 			continue
 		}
 		hMap[k] = mergeUniqueStringsGo(hMap[k], vals)
@@ -385,13 +465,17 @@ func (st *EngineDaemonState) SnapshotKB() map[string]map[string][]string {
 func (st *EngineDaemonState) ClearKB(host string) int {
 	h := normalizeDaemonHostKeyGo(host)
 	st.kbMu.Lock()
-	defer st.kbMu.Unlock()
 	if h != "" {
 		delete(st.hostKB, h)
 	} else {
 		st.hostKB = make(map[string]map[string][]string)
 	}
-	return len(st.hostKB)
+	rem := len(st.hostKB)
+	st.kbMu.Unlock()
+	if st.Congestion != nil {
+		st.Congestion.ClearHost(h)
+	}
+	return rem
 }
 
 func (st *EngineDaemonState) ActiveHostCount() int {
@@ -471,6 +555,8 @@ type EngineDaemonServer struct {
 	listener      net.Listener
 	State         *EngineDaemonState
 	proxyGate     *daemonProxyGroupGate
+	connSem       chan struct{}
+	heavyFrameSem chan struct{}
 	closed        atomic.Bool
 	doneCh        chan struct{}
 }
@@ -510,9 +596,19 @@ func readDaemonFrameGo(r io.Reader) ([]byte, error) {
 	if frameLen == 0 || frameLen > DaemonMaxFrameBytes {
 		return nil, fmt.Errorf("invalid daemon frame length: %d", frameLen)
 	}
-	payload := make([]byte, int(frameLen))
-	if _, err := io.ReadFull(r, payload); err != nil {
+	if frameLen <= 65536 {
+		payload := make([]byte, int(frameLen))
+		if _, err := io.ReadFull(r, payload); err != nil {
+			return nil, err
+		}
+		return payload, nil
+	}
+	payload, err := io.ReadAll(io.LimitReader(r, int64(frameLen)))
+	if err != nil {
 		return nil, err
+	}
+	if uint32(len(payload)) != frameLen {
+		return nil, io.ErrUnexpectedEOF
 	}
 	return payload, nil
 }
@@ -555,6 +651,9 @@ func CallEngineDaemonRpcGo(
 	if err != nil {
 		return nil, err
 	}
+	if len(reqBytes) == 0 || len(reqBytes) > DaemonMaxFrameBytes {
+		return nil, errors.New("daemon_client_frame_size_invalid")
+	}
 	frame := make([]byte, 4+len(reqBytes))
 	binary.BigEndian.PutUint32(frame[0:4], uint32(len(reqBytes)))
 	copy(frame[4:], reqBytes)
@@ -581,11 +680,30 @@ func StartEngineDaemonServerGo(
 	if addr == "" {
 		return nil, errors.New("empty -engine-daemon socket address")
 	}
+	tokClean := strings.TrimSpace(expectedToken)
+	if tokClean == "" {
+		return nil, errors.New("empty daemon auth token forbidden (fail-closed)")
+	}
 	isAbstract := strings.HasPrefix(addr, "@") || strings.HasPrefix(addr, "\x00")
 	if !isAbstract {
+		addr = filepath.Clean(addr)
 		parent := filepath.Dir(addr)
 		if parent != "" && parent != "." {
-			_ = os.MkdirAll(parent, 0o700)
+			if err := os.MkdirAll(parent, 0o700); err != nil {
+				return nil, err
+			}
+			pFi, pErr := os.Lstat(parent)
+			if pErr != nil || pFi.Mode()&os.ModeSymlink != 0 || !pFi.IsDir() || !isOwnedByCurrentUidGo(pFi) {
+				return nil, errors.New("daemon UDS parent must be a non-symlink directory owned by current UID")
+			}
+			if parent != "/tmp" && parent != filepath.Clean(os.TempDir()) {
+				_ = os.Chmod(parent, 0o700)
+			}
+		}
+		if fi, lErr := os.Lstat(addr); lErr == nil {
+			if fi.Mode()&os.ModeSymlink != 0 || fi.Mode().IsRegular() || fi.IsDir() {
+				return nil, errors.New("refusing to bind daemon UDS over existing file, directory, or symlink")
+			}
 		}
 	}
 	ln, err := net.Listen("unix", addr)
@@ -593,18 +711,22 @@ func StartEngineDaemonServerGo(
 		return nil, err
 	}
 	if !isAbstract {
-		// Enforce 0600 filesystem socket permissions.
-		_ = os.Chmod(addr, 0o600)
+		if err := os.Chmod(addr, 0o600); err != nil {
+			_ = ln.Close()
+			return nil, err
+		}
 	}
 	if state == nil {
 		state = GlobalEngineDaemonStateGo
 	}
 	srv := &EngineDaemonServer{
 		socketAddr:    addr,
-		expectedToken: expectedToken,
+		expectedToken: tokClean,
 		listener:      ln,
 		State:         state,
 		proxyGate:     newDaemonProxyGroupGate(getSocketProxyUrlGo()),
+		connSem:       make(chan struct{}, 128),
+		heavyFrameSem: make(chan struct{}, 2),
 		doneCh:        make(chan struct{}),
 	}
 	go srv.acceptLoopGo()
@@ -634,21 +756,75 @@ func (srv *EngineDaemonServer) acceptLoopGo() {
 			}
 			continue
 		}
+		if srv.connSem != nil {
+			select {
+			case srv.connSem <- struct{}{}:
+			case <-time.After(10 * time.Second):
+				_ = conn.Close()
+				continue
+			}
+		}
 		go srv.handleConnGo(conn)
 	}
 }
 
 func (srv *EngineDaemonServer) verifyTokenGo(candidate string) bool {
-	if srv.expectedToken == "" {
-		return true
-	}
-	if len(candidate) != len(srv.expectedToken) {
+	if srv.expectedToken == "" || candidate == "" {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(candidate), []byte(srv.expectedToken)) == 1
+	hCand := sha256.Sum256([]byte(candidate))
+	hExp := sha256.Sum256([]byte(srv.expectedToken))
+	return subtle.ConstantTimeCompare(hCand[:], hExp[:]) == 1
+}
+
+func (srv *EngineDaemonServer) readDaemonFrameBoundedGo(r io.Reader) ([]byte, func(), error) {
+	var lenBuf [4]byte
+	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
+		return nil, func() {}, err
+	}
+	frameLen := binary.BigEndian.Uint32(lenBuf[:])
+	if frameLen == 0 || frameLen > DaemonMaxFrameBytes {
+		return nil, func() {}, fmt.Errorf("invalid daemon frame length: %d", frameLen)
+	}
+	releaseHeavy := func() {}
+	if frameLen > DaemonHeavyFrameThresholdBytes && srv.heavyFrameSem != nil {
+		select {
+		case srv.heavyFrameSem <- struct{}{}:
+		case <-srv.doneCh:
+			return nil, func() {}, net.ErrClosed
+		case <-time.After(30 * time.Second):
+			return nil, func() {}, errors.New("daemon heavy-frame semaphore timeout")
+		}
+		var once sync.Once
+		releaseHeavy = func() {
+			once.Do(func() { <-srv.heavyFrameSem })
+		}
+	}
+	if frameLen <= 65536 {
+		payload := make([]byte, int(frameLen))
+		if _, err := io.ReadFull(r, payload); err != nil {
+			releaseHeavy()
+			return nil, func() {}, err
+		}
+		return payload, releaseHeavy, nil
+	}
+	payload, err := io.ReadAll(io.LimitReader(r, int64(frameLen)))
+	if err != nil {
+		releaseHeavy()
+		return nil, func() {}, err
+	}
+	if uint32(len(payload)) != frameLen {
+		releaseHeavy()
+		return nil, func() {}, io.ErrUnexpectedEOF
+	}
+	return payload, releaseHeavy, nil
 }
 
 func (srv *EngineDaemonServer) handleConnGo(conn net.Conn) {
+	if srv.connSem != nil {
+		defer func() { <-srv.connSem }()
+	}
+	defer func() { _ = recover() }()
 	defer conn.Close()
 	uconn, ok := conn.(*net.UnixConn)
 	if !ok {
@@ -658,11 +834,42 @@ func (srv *EngineDaemonServer) handleConnGo(conn net.Conn) {
 		return
 	}
 
-	for {
-		_ = uconn.SetReadDeadline(time.Now().Add(5 * time.Minute))
-		rawReq, err := readDaemonFrameGo(uconn)
+	authenticated := false
+	processFrame := func() bool {
+		readWait := 15 * time.Second
+		if authenticated {
+			readWait = 5 * time.Minute
+		}
+		_ = uconn.SetReadDeadline(time.Now().Add(readWait))
+		rawReq, releaseHeavy, err := srv.readDaemonFrameBoundedGo(uconn)
 		if err != nil {
-			return
+			return false
+		}
+		defer releaseHeavy()
+		if len(rawReq) > DaemonHeavyFrameThresholdBytes {
+			var preAuth struct {
+				ID    string `json:"id"`
+				Token string `json:"token"`
+			}
+			if err := json.Unmarshal(rawReq, &preAuth); err != nil {
+				_ = uconn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				_ = writeDaemonFrameGo(uconn, DaemonRpcResponse{
+					ABI:   1000,
+					OK:    false,
+					Error: "ERR_INVALID_RPC_JSON: " + err.Error(),
+				})
+				return false
+			}
+			if !srv.verifyTokenGo(preAuth.Token) {
+				_ = uconn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				_ = writeDaemonFrameGo(uconn, DaemonRpcResponse{
+					ABI:   1000,
+					ID:    preAuth.ID,
+					OK:    false,
+					Error: "ERR_UNAUTHORIZED_DAEMON_TOKEN",
+				})
+				return false
+			}
 		}
 		var req DaemonRpcRequest
 		if err := json.Unmarshal(rawReq, &req); err != nil {
@@ -672,7 +879,7 @@ func (srv *EngineDaemonServer) handleConnGo(conn net.Conn) {
 				OK:    false,
 				Error: "ERR_INVALID_RPC_JSON: " + err.Error(),
 			})
-			return
+			return false
 		}
 		if !srv.verifyTokenGo(req.Token) {
 			_ = uconn.SetWriteDeadline(time.Now().Add(10 * time.Second))
@@ -682,19 +889,22 @@ func (srv *EngineDaemonServer) handleConnGo(conn net.Conn) {
 				OK:    false,
 				Error: "ERR_UNAUTHORIZED_DAEMON_TOKEN",
 			})
-			return
+			return false
 		}
+		authenticated = true
+		rawReq = nil
 
 		resp, shouldShutdown := srv.dispatchRpcGo(&req)
+		releaseHeavy()
 		_ = uconn.SetWriteDeadline(time.Now().Add(30 * time.Second))
 		wErr := writeDaemonFrameGo(uconn, resp)
 		if shouldShutdown {
 			go func() { _ = srv.Close() }()
-			return
+			return false
 		}
-		if wErr != nil {
-			return
-		}
+		return wErr == nil
+	}
+	for processFrame() {
 	}
 }
 
@@ -714,9 +924,6 @@ func extractPayloadProxyUrlGo(raw json.RawMessage) string {
 func injectProxyIntoRawObjectGo(raw json.RawMessage, proxyURL string) json.RawMessage {
 	px := strings.TrimSpace(proxyURL)
 	if px == "" || len(raw) < 2 || raw[0] != '{' {
-		return raw
-	}
-	if extractPayloadProxyUrlGo(raw) != "" {
 		return raw
 	}
 	var obj map[string]json.RawMessage
@@ -761,6 +968,9 @@ func (srv *EngineDaemonServer) enrichStateFromReconDnsGo(rep *ReconDnsReportGo) 
 		facts := make(map[string][]string)
 		if len(node.IPv4) > 0 {
 			facts["host/ipv4"] = node.IPv4
+		}
+		if len(node.IPv6) > 0 {
+			facts["host/ipv6"] = node.IPv6
 		}
 		if node.CdnWaf != "" {
 			facts["host/waf"] = []string{node.CdnWaf}
@@ -949,8 +1159,10 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 
 	case "congestion_acquire_port":
 		tSec := req.TimeoutS
-		if tSec <= 0 {
+		if math.IsNaN(tSec) || math.IsInf(tSec, 0) || tSec <= 0 {
 			tSec = 5.0
+		} else if tSec > 60.0 {
+			tSec = 60.0
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(tSec*float64(time.Second)))
 		defer cancel()

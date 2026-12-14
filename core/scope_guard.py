@@ -1,9 +1,10 @@
 from collections.abc import Iterable
 import ipaddress
 import os
+import posixpath
 import re
 import socket
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 from urllib3.util import parse_url as urllib3_parse_url
 
 
@@ -35,6 +36,141 @@ class ScopeGuard:
         self.out_of_scope = self._parse_rules(out_of_scope_raw)
         self._resolved_ip_cache: dict[str, list[ipaddress.IPv4Address | ipaddress.IPv6Address]] = {}
 
+    @staticmethod
+    def _unwrap_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+        if getattr(ip_obj, "version", 4) == 4:
+            return ip_obj
+        mapped = getattr(ip_obj, "ipv4_mapped", None)
+        if mapped is not None:
+            return mapped
+        sixtofour = getattr(ip_obj, "sixtofour", None)
+        if sixtofour is not None:
+            return sixtofour
+        teredo = getattr(ip_obj, "teredo", None)
+        if teredo is not None and len(teredo) == 2 and teredo[1] is not None:
+            return teredo[1]
+        ip16 = ip_obj.packed
+        if len(ip16) == 16:
+            # RFC 6052 (/96, /64, /56, /48, /40, /32) & RFC 8215 Local-Use (64:ff9b:1::/48) NAT64
+            if ip16[:4] == b"\x00\x64\xff\x9b":
+                is_std_or_8215 = ip16[4:6] in (b"\x00\x00", b"\x00\x01")
+                if is_std_or_8215 and ip16[6:12] == b"\x00" * 6:
+                    return ipaddress.IPv4Address(ip16[12:16])
+                if ip16[8] == 0:
+                    if is_std_or_8215 and ip16[6:8] == b"\x00\x00" and ip16[13:16] == b"\x00" * 3:
+                        return ipaddress.IPv4Address(ip16[9:13])
+                    if is_std_or_8215 and ip16[6] == 0 and ip16[12:16] == b"\x00" * 4:
+                        return ipaddress.IPv4Address(ip16[7:8] + ip16[9:12])
+                    if is_std_or_8215 and ip16[11:16] == b"\x00" * 5:
+                        return ipaddress.IPv4Address(ip16[6:8] + ip16[9:11])
+                    if ip16[4] == 0 and ip16[10:16] == b"\x00" * 6:
+                        return ipaddress.IPv4Address(ip16[5:8] + ip16[9:10])
+                    if ip16[9:16] == b"\x00" * 7:
+                        return ipaddress.IPv4Address(ip16[4:8])
+            # RFC 6145 SIIT (::ffff:0:0:0/96)
+            if ip16[:8] == b"\x00" * 8 and ip16[8:12] == b"\xff\xff\x00\x00":
+                return ipaddress.IPv4Address(ip16[12:16])
+            # RFC 5214 ISATAP (::0000:5efe:w.x.y.z or ::0200:5efe:w.x.y.z)
+            if ip16[8:12] in (b"\x00\x00\x5e\xfe", b"\x02\x00\x5e\xfe"):
+                return ipaddress.IPv4Address(ip16[12:16])
+            # Deprecated IPv4-compatible ::a.b.c.d (::/96 excluding :: and ::1)
+            if ip16[:12] == b"\x00" * 12 and int.from_bytes(ip16[12:16], "big") > 1:
+                return ipaddress.IPv4Address(ip16[12:16])
+        return ip_obj
+
+    @classmethod
+    def _is_blocked_v4_bytes(cls, b4: bytes) -> bool:
+        if len(b4) != 4:
+            return True
+        if b4[0] == 0 or b4[:2] == b"\xa9\xfe" or b4[0] >= 224:
+            return True
+        return b4 in (
+            b"\x64\x64\x64\xc8",  # 100.100.100.200 Alibaba Cloud IMDS
+            b"\xa8\x3f\x81\x10",  # 168.63.129.16 Azure WireServer / IMDS
+            b"\xc0\x00\x00\xc0",  # 192.0.0.192 Oracle Cloud legacy IMDS
+        )
+
+    @classmethod
+    def is_cloud_metadata_or_nonroutable_ip(
+        cls, ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address
+    ) -> bool:
+        if getattr(ip_obj, "version", 4) == 6:
+            raw16 = ip_obj.packed
+            if ip_obj.is_unspecified or ip_obj.is_multicast or ip_obj.is_link_local:
+                return True
+            if raw16[:8] == b"\x01\x00\x00\x00\x00\x00\x00\x00":
+                return True
+            if raw16[:4] == b"\xfd\x00\x0e\xc2":
+                return True
+            teredo = getattr(ip_obj, "teredo", None)
+            if teredo is not None and len(teredo) == 2 and teredo[0] is not None:
+                if cls._is_blocked_v4_bytes(teredo[0].packed):
+                    return True
+        eff = cls._unwrap_ip(ip_obj)
+        if getattr(eff, "version", 4) == 4:
+            return cls._is_blocked_v4_bytes(eff.packed)
+        b16 = eff.packed
+        if eff.is_unspecified or eff.is_multicast or eff.is_link_local:
+            return True
+        if b16[:4] == b"\x00\x64\xff\x9b":  # Malformed 64:ff9b::/32 NAT64 fail-closed
+            return True
+        if b16[:8] == b"\x01\x00\x00\x00\x00\x00\x00\x00":  # 100::/64 RFC 6666 discard-only
+            return True
+        return b16[:4] == b"\xfd\x00\x0e\xc2"
+
+    @staticmethod
+    def _strip_ipv6_zone_only(h: str) -> str:
+        if "%" not in h:
+            return h
+        prefix, zone = h.split("%", 1)
+        if not prefix or not zone:
+            return ""
+        try:
+            ipaddress.IPv6Address(prefix)
+            return prefix
+        except ValueError:
+            return ""
+
+    @staticmethod
+    def _normalize_url_path(raw_path: str) -> str:
+        p = str(raw_path or "").strip()
+        if not p:
+            return "/"
+        p = p.split("?", 1)[0].split("#", 1)[0]
+        for _ in range(2):
+            dec = unquote(p)
+            if dec == p:
+                break
+            p = dec
+        p = p.replace("\\", "/")
+        segs = [seg.split(";", 1)[0] for seg in p.split("/")]
+        norm = posixpath.normpath("/" + "/".join(segs))
+        if not norm.startswith("/"):
+            norm = "/" + norm
+        return norm.lower()
+
+    @classmethod
+    def _extract_normalized_path(cls, raw_target: str) -> str:
+        raw_t = str(raw_target or "").strip()
+        if not raw_t:
+            return ""
+        if raw_t.startswith("//"):
+            try:
+                return cls._normalize_url_path(urlparse("http:" + raw_t).path or "/")
+            except Exception:
+                return "/"
+        if "://" in raw_t:
+            try:
+                return cls._normalize_url_path(urlparse(raw_t).path or "/")
+            except Exception:
+                return "/"
+        if raw_t.startswith("/"):
+            return cls._normalize_url_path(raw_t)
+        if "/" in raw_t and cls._extract_cidr_network(raw_t) is None:
+            _, rest_p = raw_t.split("/", 1)
+            return cls._normalize_url_path("/" + rest_p)
+        return ""
+
     def _resolve_host_ips(self, host: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
         h = (host or "").strip().lower()
         if not h:
@@ -48,7 +184,10 @@ class ScopeGuard:
             try:
                 for res in socket.getaddrinfo(h, None):
                     addr_s = str(res[4][0]).split("%")[0]
-                    ip_o = ipaddress.ip_address(addr_s)
+                    raw_o = ipaddress.ip_address(addr_s)
+                    if raw_o not in ips:
+                        ips.append(raw_o)
+                    ip_o = self._unwrap_ip(raw_o)
                     if ip_o not in ips:
                         ips.append(ip_o)
             except Exception:
@@ -143,12 +282,8 @@ class ScopeGuard:
                 return ""
             if u3.auth:
                 return ""
-            h_std = (parsed.hostname or "").strip().lower()
-            h_u3 = (u3.host or "").strip("[]").strip().lower()
-            if "%" in h_std:
-                h_std = h_std.split("%", 1)[0]
-            if "%" in h_u3:
-                h_u3 = h_u3.split("%", 1)[0]
+            h_std = cls._strip_ipv6_zone_only((parsed.hostname or "").strip().lower())
+            h_u3 = cls._strip_ipv6_zone_only((u3.host or "").strip("[]").strip().lower())
             h_std = h_std.strip(".")
             h_u3 = h_u3.strip(".")
             if not h_std or h_std != h_u3:
@@ -168,8 +303,7 @@ class ScopeGuard:
                 host = path_stripped
             else:
                 host = path_stripped.split(":", 1)[0]
-            if "%" in host:
-                host = host.split("%", 1)[0]
+            host = cls._strip_ipv6_zone_only(host)
             host = host.strip(".")
         if "*" in host:
             return ""
@@ -230,9 +364,16 @@ class ScopeGuard:
             return ".".join(parts[-2:])
         return host
 
-    def _matches_rule(self, host: str, rule: str, is_out_of_scope: bool = False) -> bool:
+    def _matches_rule(
+        self,
+        host: str,
+        rule: str,
+        is_out_of_scope: bool = False,
+        *,
+        allow_dns_lookup: bool = True,
+    ) -> bool:
         raw_rule = (rule or "").strip().lower()
-        if not raw_rule:
+        if not raw_rule or raw_rule.startswith("/"):
             return False
 
         rule_net = self._extract_cidr_network(raw_rule)
@@ -243,11 +384,20 @@ class ScopeGuard:
                     return False
                 return host_net.subnet_of(rule_net)
             try:
-                ip_obj = ipaddress.ip_address(host)
-                return ip_obj in rule_net
-            except ValueError:
+                raw_ip = ipaddress.ip_address(host)
                 if is_out_of_scope:
-                    return any(ip_o.version == rule_net.version and ip_o in rule_net for ip_o in self._resolve_host_ips(host))
+                    eff_ip = self._unwrap_ip(raw_ip)
+                    return (raw_ip.version == rule_net.version and raw_ip in rule_net) or (
+                        eff_ip.version == rule_net.version and eff_ip in rule_net
+                    )
+                cand_ip = getattr(raw_ip, "ipv4_mapped", None) or raw_ip
+                return cand_ip.version == rule_net.version and cand_ip in rule_net
+            except ValueError:
+                if is_out_of_scope and allow_dns_lookup:
+                    return any(
+                        ip_o.version == rule_net.version and ip_o in rule_net
+                        for ip_o in self._resolve_host_ips(host)
+                    )
                 return False
 
         is_wildcard = raw_rule.startswith("*.") or "://*." in raw_rule or raw_rule.startswith("//*.")
@@ -257,15 +407,26 @@ class ScopeGuard:
 
         if host_net is not None:
             try:
-                ip_rule = ipaddress.ip_address(rule_host)
-                return host_net.num_addresses == 1 and ip_rule in host_net
+                ip_rule = self._unwrap_ip(ipaddress.ip_address(rule_host))
+                return host_net.num_addresses == 1 and ip_rule.version == host_net.version and ip_rule in host_net
             except ValueError:
                 return False
 
         try:
-            ip_rule = ipaddress.ip_address(rule_host)
-            ip_host = ipaddress.ip_address(host)
-            return ip_rule == ip_host
+            raw_rule_ip = ipaddress.ip_address(rule_host)
+            eff_rule_ip = self._unwrap_ip(raw_rule_ip)
+            try:
+                raw_host_ip = ipaddress.ip_address(host)
+                if is_out_of_scope:
+                    eff_host_ip = self._unwrap_ip(raw_host_ip)
+                    return raw_host_ip == raw_rule_ip or eff_host_ip == eff_rule_ip
+                cand_rule_ip = getattr(raw_rule_ip, "ipv4_mapped", None) or raw_rule_ip
+                cand_host_ip = getattr(raw_host_ip, "ipv4_mapped", None) or raw_host_ip
+                return cand_rule_ip == cand_host_ip
+            except ValueError:
+                if is_out_of_scope and allow_dns_lookup:
+                    return any(ip_o in (raw_rule_ip, eff_rule_ip) for ip_o in self._resolve_host_ips(host))
+                return False
         except ValueError:
             pass
 
@@ -277,7 +438,37 @@ class ScopeGuard:
             return host == rule_host or host.endswith("." + rule_host)
         return host == rule_host
 
-    def is_in_scope(self, target: str) -> tuple[bool, str]:
+    def _matches_oos_path_rule(self, raw_t: str) -> str:
+        u_path = self._extract_normalized_path(raw_t)
+        if not u_path:
+            return ""
+        for out_rule in self.out_of_scope:
+            if out_rule.startswith("/"):
+                r_p = self._normalize_url_path(out_rule).rstrip("/") or "/"
+                if u_path == r_p or (r_p != "/" and u_path.startswith(r_p + "/")):
+                    return out_rule
+        return ""
+
+    def is_out_of_scope(self, target: str, *, proxy_active: bool = False) -> tuple[bool, str]:
+        raw_t = str(target or "").strip()
+        hit_path_rule = self._matches_oos_path_rule(raw_t)
+        if hit_path_rule:
+            return True, f"Out-of-Scope path qoidasiga tushdi: {hit_path_rule}"
+        target_net = self._extract_cidr_network(raw_t)
+        host = str(target_net) if target_net is not None else self.extract_host(raw_t)
+        if not host:
+            return False, ""
+        for out_rule in self.out_of_scope:
+            if self._matches_rule(host, out_rule, is_out_of_scope=True, allow_dns_lookup=(not proxy_active)):
+                return True, f"Out-of-Scope qoidasiga tushdi: {out_rule}"
+        return False, ""
+
+    def is_in_scope(self, target: str, *, proxy_active: bool = False) -> tuple[bool, str]:
+        raw_t = str(target or "").strip()
+        hit_path_rule = self._matches_oos_path_rule(raw_t)
+        if hit_path_rule:
+            return False, f"Out-of-Scope path qoidasiga tushdi: {hit_path_rule}"
+
         target_net = self._extract_cidr_network(target)
         if target_net is not None:
             host = str(target_net)
@@ -294,11 +485,13 @@ class ScopeGuard:
 
         for cdn in self.CDN_SIGNATURES:
             cdn_l = cdn.lower()
-            if (host == cdn_l or host.endswith("." + cdn_l)) and not any(cdn_l in r for r in self.in_scope):
+            if (host == cdn_l or host.endswith("." + cdn_l)) and not any(
+                self._matches_rule(host, r, is_out_of_scope=False, allow_dns_lookup=False) for r in self.in_scope
+            ):
                 return False, f"Uchinchi tomon CDN/Analitika domeni ({cdn_l})"
 
         for out_rule in self.out_of_scope:
-            if self._matches_rule(host, out_rule, is_out_of_scope=True):
+            if self._matches_rule(host, out_rule, is_out_of_scope=True, allow_dns_lookup=(not proxy_active)):
                 return False, f"Out-of-Scope qoidasiga tushdi: {out_rule}"
 
         if not self.in_scope:
@@ -316,6 +509,24 @@ class ScopeGuard:
                 return True, f"In-Scope ({in_rule})"
 
         return False, f"'{host}' In-Scope ro'yxatiga mos kelmadi"
+
+    def serialize_native_lists(self) -> tuple[list[str], list[str]]:
+        def _norm_item(raw_item: str, *, is_out: bool) -> str:
+            s_it = str(raw_item or "").strip()
+            if not s_it:
+                return ""
+            if is_out and s_it.startswith("/") and not s_it.startswith("//"):
+                return s_it
+            if s_it.startswith("*."):
+                s_it = s_it[2:]
+            info = self.classify_target(s_it)
+            if info.get("kind") == "cidr":
+                return str(info.get("cidr") or s_it)
+            return str(info.get("host") or s_it).lower().strip("[]")
+
+        in_l = [x for x in (_norm_item(s, is_out=False) for s in (self.in_scope or [])) if x]
+        out_l = [x for x in (_norm_item(s, is_out=True) for s in (self.out_of_scope or [])) if x]
+        return in_l[:2000], out_l[:2000]
 
     @staticmethod
     def format_url_host(host: str) -> str:
@@ -358,6 +569,7 @@ class ScopeGuard:
             }
         try:
             ip_obj = ipaddress.ip_address(host)
+            eff_ip = cls._unwrap_ip(ip_obj)
             ip_s = str(ip_obj)
             return {
                 "kind": "ip",
@@ -365,7 +577,7 @@ class ScopeGuard:
                 "apex": ip_s,
                 "explicit_port": port,
                 "scheme": scheme,
-                "is_private": bool(ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local),
+                "is_private": bool(eff_ip.is_private or eff_ip.is_loopback or eff_ip.is_link_local),
                 "cidr": "",
                 "num_addresses": 1,
             }
@@ -466,21 +678,49 @@ class ScopeGuard:
                 return "oci-audit.local", rt
             if low.startswith("oci-registry://"):
                 rest = rt[len("oci-registry://") :].lstrip("/")
-                if rest.startswith(("http://", "https://")):
+                if rest.lower().startswith(("http://", "https://")):
                     pu = urlparse(rest)
                     return (pu.hostname or "oci-registry.local"), rt
-                host_part = rest.split("/", 1)[0]
-                return (host_part or "oci-registry.local"), rt
+                clean_rest = rest.split("?", 1)[0].split("#", 1)[0]
+                auth_part = clean_rest.split("/", 1)[0]
+                if "@" in auth_part:
+                    auth_part = auth_part.rsplit("@", 1)[-1]
+                has_slash = "/" in clean_rest
+                is_bracket_v6 = auth_part.startswith("[") and "]" in auth_part
+                if (not has_slash) or (
+                    not is_bracket_v6
+                    and "." not in auth_part
+                    and ":" not in auth_part
+                    and auth_part.lower() != "localhost"
+                ):
+                    return "registry-1.docker.io", rt
+                pu_reg = urlparse(
+                    "https://" + (f"[{auth_part}]" if (auth_part.count(":") >= 2 and not auth_part.startswith("[")) else auth_part)
+                )
+                return (pu_reg.hostname or "oci-registry.local"), rt
             if low.startswith(("panos://", "fortios://", "iosxe://", "junos://", "netos://")):
                 rest_n = rt.split("://", 1)[1].strip()
                 if rest_n.startswith("/") or os.path.isfile(rest_n):
                     return "netos-audit.local", rt
                 if rest_n.lower().startswith(("http://", "https://")):
+                    sch_n, tail_n = rest_n.split("://", 1)
+                    hp_n, sep_n, pth_n = tail_n.partition("/")
+                    ui_n, at_n, ho_n = hp_n.rpartition("@")
+                    if ho_n.count(":") >= 2 and not ho_n.startswith("["):
+                        rest_n = f"{sch_n}://{ui_n}{at_n}[{ho_n}]{sep_n}{pth_n}"
                     pu_n = urlparse(rest_n)
                     return (pu_n.hostname or "netos-audit.local"), rt
+                hp_n, sep_n, pth_n = rest_n.partition("/")
+                ui_n, at_n, ho_n = hp_n.rpartition("@")
+                if ho_n.count(":") >= 2 and not ho_n.startswith("["):
+                    rest_n = f"{ui_n}{at_n}[{ho_n}]{sep_n}{pth_n}"
                 pu_n = urlparse("https://" + rest_n)
                 return (pu_n.hostname or "netos-audit.local"), rt
-            pu_s = urlparse(rt)
+            sch_s, tail_s = rt.split("://", 1)
+            hp_s, sep_s, pth_s = tail_s.partition("/")
+            ui_s, at_s, ho_s = hp_s.rpartition("@")
+            norm_s = f"{sch_s}://{ui_s}{at_s}[{ho_s}]{sep_s}{pth_s}" if (ho_s.count(":") >= 2 and not ho_s.startswith("[")) else rt
+            pu_s = urlparse(norm_s)
             if low.startswith(("winrm://", "winrms://")):
                 fallback_h = "winrm-audit.local"
             elif low.startswith(("ldap://", "ldaps://")):
@@ -489,7 +729,14 @@ class ScopeGuard:
                 fallback_h = "ssh-audit.local"
             return (pu_s.hostname or fallback_h), rt
         if "@" in rt and not low.startswith(("http://", "https://")):
-            host_s = rt.rsplit("@", 1)[-1].split("/", 1)[0]
+            host_s = rt.rsplit("@", 1)[-1].split("/", 1)[0].strip()
+            if host_s.startswith("[") and "]" in host_s:
+                v6_h = host_s[1 : host_s.find("]")].strip()
+                return (v6_h or "ssh-audit.local"), rt
+            if host_s.count(":") == 1:
+                h_only, p_cand = host_s.rsplit(":", 1)
+                if p_cand.isdigit():
+                    host_s = h_only.strip()
             return (host_s or "ssh-audit.local"), rt
         if not rt and cp:
             return "repo-audit.local", ""

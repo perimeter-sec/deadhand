@@ -15,6 +15,7 @@ import io
 import ipaddress
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -97,12 +98,54 @@ def _is_public_suffix_cookie_domain(dom: str) -> bool:
     clean = str(dom or "").strip().lstrip(".").lower()
     if not clean or "." not in clean:
         return True
+    if ScopeGuard._is_multi_label_psl(clean):
+        return True
     try:
         from core.native_bridge import fast_go_lookup_psl
 
         return bool(fast_go_lookup_psl(clean))
     except Exception:
         return False
+
+
+def _is_valid_cookie_name_and_val(name: str, val: str) -> bool:
+    if not name:
+        return False
+    for ch in name:
+        oc = ord(ch)
+        if oc <= 0x20 or oc == 0x7F or ch in (";", "="):
+            return False
+    for ch in val:
+        oc = ord(ch)
+        if oc < 0x20 or oc == 0x7F or ch == ";":
+            return False
+    return True
+
+
+def _canonical_http_origin(url: str) -> tuple[str, str]:
+    s = str(url or "").strip()
+    if "://" not in s:
+        raw = s.lower().split("/", 1)[0]
+        if raw.startswith("[") and "]" in raw:
+            h = raw[1 : raw.index("]")]
+            return h, raw
+        if raw.count(":") >= 2:
+            return raw, f"[{raw}]"
+        h = raw.split(":", 1)[0]
+        return h, h
+    p = urllib.parse.urlparse(s)
+    scheme = (p.scheme or "http").lower()
+    h = (p.hostname or "").lower()
+    if not h:
+        return "", ""
+    try:
+        port = p.port
+    except ValueError:
+        return h, ""
+    disp_h = f"[{h}]" if (":" in h and not h.startswith("[")) else h
+    if port is None or (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
+        return h, f"{scheme}://{disp_h}"
+    return h, f"{scheme}://{disp_h}:{port}"
 
 
 def _default_rfc6265_cookie_path(uri_path: str) -> str:
@@ -151,6 +194,7 @@ class SpectreCookieJar:
     """RFC 6265 host/domain/path/Secure-isolated cookie jar with dict-compatible session ergonomics."""
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         self._entries: dict[tuple[str, str, str], SpectreCookie] = {}
 
     def set(
@@ -169,21 +213,24 @@ class SpectreCookieJar:
         raw_dom = str(domain or "").strip().lower()
         clean_dom = raw_dom.lstrip(".")
         clean_path = str(path or "/") if str(path or "").startswith("/") else "/"
-        if value is None:
-            for k in [ek for ek in self._entries if ek[2] == nm and (not clean_dom or ek[0] == clean_dom)]:
-                self._entries.pop(k, None)
+        if value is not None and not _is_valid_cookie_name_and_val(nm, str(value)):
             return
-        ho = (not raw_dom.startswith(".")) if (host_only is None and clean_dom) else bool(host_only)
-        if not clean_dom:
-            ho = False
-        self._entries[(clean_dom, clean_path, nm)] = SpectreCookie(
-            nm,
-            str(value),
-            domain=clean_dom,
-            path=clean_path,
-            secure=bool(secure),
-            host_only=ho,
-        )
+        with self._lock:
+            if value is None:
+                for k in [ek for ek in self._entries if ek[2] == nm and (not clean_dom or ek[0] == clean_dom)]:
+                    self._entries.pop(k, None)
+                return
+            ho = (not raw_dom.startswith(".")) if (host_only is None and clean_dom) else bool(host_only)
+            if not clean_dom:
+                ho = False
+            self._entries[(clean_dom, clean_path, nm)] = SpectreCookie(
+                nm,
+                str(value),
+                domain=clean_dom,
+                path=clean_path,
+                secure=bool(secure),
+                host_only=ho,
+            )
 
     def ingest_set_cookie(
         self,
@@ -201,11 +248,11 @@ class SpectreCookieJar:
             return None
         raw_name, raw_val = nv.split("=", 1)
         c_name = raw_name.strip()
-        if not c_name or any(ch in c_name for ch in " \t\r\n\x00"):
-            return None
         c_val = raw_val.strip()
         if len(c_val) >= 2 and c_val[0] == '"' and c_val[-1] == '"':
             c_val = c_val[1:-1]
+        if not _is_valid_cookie_name_and_val(c_name, c_val):
+            return None
 
         pu = urllib.parse.urlparse(str(origin_url or ""))
         orig_scheme = (pu.scheme or "http").lower()
@@ -262,23 +309,50 @@ class SpectreCookieJar:
                 host_only = False
 
         path_key = path_attr if (path_attr and path_attr.startswith("/")) else _default_rfc6265_cookie_path(orig_path)
-        if expired:
-            for k in [
-                ek for ek in self._entries
-                if ek[2] == c_name and (not dom_key or ek[0] == dom_key)
-            ]:
-                self._entries.pop(k, None)
-            return None
+        if enforce_secure_origin:
+            c_low = c_name.lower()
+            if c_low.startswith("__host-"):
+                if not (secure_flag and (not orig_host or is_secure_ctx) and not domain_attr and path_key == "/"):
+                    return None
+            elif c_low.startswith("__secure-"):
+                if not (secure_flag and (not orig_host or is_secure_ctx)):
+                    return None
 
-        ck_obj = SpectreCookie(
-            c_name,
-            c_val,
-            domain=dom_key,
-            path=path_key,
-            secure=secure_flag,
-            host_only=bool(dom_key and host_only),
-        )
-        self._entries[(dom_key, path_key, c_name)] = ck_obj
+        def _cookie_dom_overlap(ck_dom: str) -> bool:
+            if not ck_dom or not orig_host:
+                return ck_dom == dom_key
+            return (
+                orig_host == ck_dom
+                or orig_host.endswith("." + ck_dom)
+                or (bool(dom_key) and (ck_dom == dom_key or ck_dom.endswith("." + dom_key)))
+            )
+
+        with self._lock:
+            if expired:
+                for k in [
+                    ek for ek in self._entries
+                    if ek[2] == c_name and (not dom_key or ek[0] == dom_key)
+                ]:
+                    if enforce_secure_origin and orig_host and not is_secure_ctx and self._entries[k].secure:
+                        continue
+                    self._entries.pop(k, None)
+                return None
+
+            if enforce_secure_origin and orig_host and not is_secure_ctx:
+                for ex_ck in self._entries.values():
+                    if ex_ck.name == c_name and ex_ck.secure and _cookie_dom_overlap(ex_ck.domain):
+                        if _rfc6265_path_matches(path_key, ex_ck.path) or _rfc6265_path_matches(ex_ck.path, path_key):
+                            return None
+
+            ck_obj = SpectreCookie(
+                c_name,
+                c_val,
+                domain=dom_key,
+                path=path_key,
+                secure=secure_flag,
+                host_only=bool(dom_key and host_only),
+            )
+            self._entries[(dom_key, path_key, c_name)] = ck_obj
         return ck_obj
 
     def cookies_for_url(self, req_url: str) -> list[SpectreCookie]:
@@ -287,7 +361,9 @@ class SpectreCookieJar:
         req_host = (pu.hostname or "").lower().strip("[]")
         req_path = pu.path or "/"
         matched: list[SpectreCookie] = []
-        for ck in self._entries.values():
+        with self._lock:
+            snap_entries = list(self._entries.values())
+        for ck in snap_entries:
             if ck.secure and req_scheme != "https":
                 continue
             if ck.domain:
@@ -315,13 +391,16 @@ class SpectreCookieJar:
 
     def _flat_map(self) -> dict[str, str]:
         out: dict[str, str] = {}
-        for ck in self._entries.values():
-            out[ck.name] = ck.value
+        with self._lock:
+            for ck in self._entries.values():
+                out[ck.name] = ck.value
         return out
 
     def get(self, name: str, default: Any = None, domain: str | None = None, path: str | None = None) -> Any:
         nm = str(name)
-        for ck in reversed(list(self._entries.values())):
+        with self._lock:
+            snap = list(self._entries.values())
+        for ck in reversed(snap):
             if ck.name != nm:
                 continue
             if domain is not None and ck.domain != str(domain).lstrip(".").lower():
@@ -334,7 +413,9 @@ class SpectreCookieJar:
     def get_dict(self, domain: str | None = None, path: str | None = None) -> dict[str, str]:
         out: dict[str, str] = {}
         dom_f = str(domain).lstrip(".").lower() if domain is not None else None
-        for ck in self._entries.values():
+        with self._lock:
+            snap = list(self._entries.values())
+        for ck in snap:
             if dom_f is not None and ck.domain != dom_f:
                 continue
             if path is not None and ck.path != str(path):
@@ -343,29 +424,33 @@ class SpectreCookieJar:
         return out
 
     def clear(self) -> None:
-        self._entries.clear()
+        with self._lock:
+            self._entries.clear()
 
     def update(self, other: Any = None, **kwargs: Any) -> None:
-        if isinstance(other, SpectreCookieJar):
-            for ek, ck in other._entries.items():
-                self._entries[ek] = SpectreCookie(
-                    ck.name, ck.value, domain=ck.domain, path=ck.path, secure=ck.secure, host_only=ck.host_only
-                )
-        elif isinstance(other, collections.abc.Mapping):
-            for k, v in other.items():
-                self.set(str(k), v)
-        elif other is not None:
-            for c_obj in other:
-                if getattr(c_obj, "name", None):
-                    self.set(
-                        c_obj.name,
-                        getattr(c_obj, "value", ""),
-                        domain=str(getattr(c_obj, "domain", "") or ""),
-                        path=str(getattr(c_obj, "path", "/") or "/"),
-                        secure=bool(getattr(c_obj, "secure", False)),
+        with self._lock:
+            if isinstance(other, SpectreCookieJar):
+                with other._lock:
+                    other_items = list(other._entries.items())
+                for ek, ck in other_items:
+                    self._entries[ek] = SpectreCookie(
+                        ck.name, ck.value, domain=ck.domain, path=ck.path, secure=ck.secure, host_only=ck.host_only
                     )
-        for k, v in kwargs.items():
-            self.set(k, v)
+            elif isinstance(other, collections.abc.Mapping):
+                for k, v in other.items():
+                    self.set(str(k), v)
+            elif other is not None:
+                for c_obj in other:
+                    if getattr(c_obj, "name", None):
+                        self.set(
+                            c_obj.name,
+                            getattr(c_obj, "value", ""),
+                            domain=str(getattr(c_obj, "domain", "") or ""),
+                            path=str(getattr(c_obj, "path", "/") or "/"),
+                            secure=bool(getattr(c_obj, "secure", False)),
+                        )
+            for k, v in kwargs.items():
+                self.set(k, v)
 
     def keys(self):
         return self._flat_map().keys()
@@ -387,16 +472,20 @@ class SpectreCookieJar:
 
     def __contains__(self, name: object) -> bool:
         nm = str(name)
-        return any(ck.name == nm for ck in self._entries.values())
+        with self._lock:
+            return any(ck.name == nm for ck in self._entries.values())
 
     def __len__(self) -> int:
-        return len(self._entries)
+        with self._lock:
+            return len(self._entries)
 
     def __bool__(self) -> bool:
-        return bool(self._entries)
+        with self._lock:
+            return bool(self._entries)
 
     def __iter__(self):
-        return iter(list(self._entries.values()))
+        with self._lock:
+            return iter(list(self._entries.values()))
 
 
 class _SpectreRawHeaders:
@@ -502,7 +591,7 @@ class SpectrePreparedRequest:
 class SpectreHttpSession:
     """Native Go-UDS-backed HTTP session with zero Python `requests` or `urllib3` sockets."""
 
-    def __init__(self) -> None:
+    def __init__(self, scope: ScopeGuard | None = None) -> None:
         self.headers: SpectreCaseInsensitiveDict = SpectreCaseInsensitiveDict()
         self.cookies: SpectreCookieJar = SpectreCookieJar()
         self.proxies: dict[str, str] = {}
@@ -511,6 +600,7 @@ class SpectreHttpSession:
         self.verify: bool = True
         self.hooks: dict[str, list[Any]] = {"response": []}
         self.adapters: dict[str, Any] = {}
+        self.scope: ScopeGuard | None = scope
 
     def mount(self, prefix: str, adapter: Any) -> None:
         self.adapters[str(prefix)] = adapter
@@ -528,29 +618,35 @@ class SpectreHttpSession:
 
     def request(self, method: str, url: str, **kwargs: Any) -> SpectreHttpResponse:
         want_redirects = bool(kwargs.pop("allow_redirects", True))
+        eff_scope: ScopeGuard | None = kwargs.pop("scope", None) or getattr(self, "scope", None)
         cur_url = str(url or "")
         cur_method = str(method or "GET").upper()
-        init_p = urllib.parse.urlparse(cur_url)
-        init_orig = f"{init_p.scheme}://{init_p.netloc}".lower() if init_p.netloc else ""
+        px_init = bool(kwargs.get("proxies") or self.proxies)
+        if eff_scope is not None and not eff_scope.is_in_scope(cur_url, proxy_active=px_init)[0]:
+            raise SpectreInvalidURL(f"ScopeGuard blocked request: {cur_url}")
+        _, init_orig = _canonical_http_origin(cur_url)
         max_hops = 4 if want_redirects else 0
         history: list[SpectreHttpResponse] = []
+        crossed_origin = False
         for hop in range(max_hops + 1):
             p_u = urllib.parse.urlparse(cur_url)
-            cur_orig = f"{p_u.scheme}://{p_u.netloc}".lower() if p_u.netloc else ""
+            _, cur_orig = _canonical_http_origin(cur_url)
             path_l = (p_u.path or "").lower()
             default_cap = 1800000 if path_l.endswith((".js", ".map", ".json", ".wasm", ".xml")) else 524288
             hop_kw = dict(kwargs)
             max_b = int(hop_kw.pop("max_bytes", default_cap))
             hop_kw.pop("stream", None)
-            strip_auth = bool(hop > 0 and cur_orig != init_orig)
+            if hop > 0 and cur_orig != init_orig:
+                crossed_origin = True
+            strip_auth = crossed_origin
             resp = execute_via_go_http_exchange(
-                self, cur_method, cur_url, hop_kw, max_bytes=max_b, strip_auth=strip_auth
+                self, cur_method, cur_url, hop_kw, max_bytes=max_b, scope=eff_scope, strip_auth=strip_auth
             )
             loc_hdr = str(resp.headers.get("Location") or "")
             if want_redirects and resp.status_code in (301, 302, 303, 307, 308) and loc_hdr and hop < max_hops:
                 nxt_url = urllib.parse.urljoin(cur_url, loc_hdr)
                 px_on = bool(hop_kw.get("proxies") or self.proxies)
-                if is_unsafe_redirect_target(nxt_url, proxy_active=px_on):
+                if is_unsafe_redirect_target(nxt_url, scope=eff_scope, proxy_active=px_on):
                     resp.history = history
                     return resp
                 history.append(resp)
@@ -558,6 +654,12 @@ class SpectreHttpSession:
                     cur_method = "GET"
                     kwargs.pop("data", None)
                     kwargs.pop("json", None)
+                    if isinstance(kwargs.get("headers"), dict):
+                        kwargs["headers"] = {
+                            hk: hv
+                            for hk, hv in kwargs["headers"].items()
+                            if str(hk).lower() not in ("content-type", "content-length", "transfer-encoding")
+                        }
                 cur_url = nxt_url
                 continue
             resp.history = history
@@ -612,40 +714,103 @@ _SENSITIVE_AUTH_HEADERS = frozenset({
 })
 
 
-_UNSAFE_PROXY_HOSTNAMES = frozenset({
-    "localhost",
+_UNSAFE_METADATA_HOSTNAMES = frozenset({
     "metadata.google.internal",
+    "metadata.azure.internal",
     "metadata",
     "instance-data",
+    "instance-data.ec2.internal",
 })
 
 
+_UNSAFE_PROXY_HOSTNAMES = frozenset({
+    "localhost",
+    *_UNSAFE_METADATA_HOSTNAMES,
+})
+
+
+_NON_CANON_IPV4_RE = re.compile(r"^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}$")
+
+
+def serialize_cookie_jar_for_urls(
+    jar: Any,
+    target_urls: list[str] | tuple[str, ...] | None = None,
+    limit: int = 25,
+) -> str:
+    if not jar:
+        return ""
+    clean_urls = [
+        str(u).strip()
+        for u in (target_urls or ())
+        if str(u or "").strip().lower().startswith(("http://", "https://"))
+    ]
+    if clean_urls and hasattr(jar, "pairs_for_url"):
+        base_pairs = list(jar.pairs_for_url(clean_urls[0]))
+        if len(clean_urls) > 1 and base_pairs:
+            common = set(base_pairs)
+            for nxt_u in clean_urls[1:]:
+                common &= set(jar.pairs_for_url(nxt_u))
+                if not common:
+                    break
+            base_pairs = [p for p in base_pairs if p in common]
+        return "; ".join(base_pairs[: max(1, int(limit))]) if base_pairs else ""
+    pairs: list[str] = []
+    for c_obj in jar:
+        c_name = getattr(c_obj, "name", None)
+        if not c_name:
+            continue
+        if getattr(c_obj, "domain", "") or getattr(c_obj, "secure", False):
+            continue
+        pairs.append(f"{c_name}={getattr(c_obj, 'value', '')}")
+    return "; ".join(pairs[: max(1, int(limit))]) if pairs else ""
+
+
 def is_unsafe_redirect_target(url: str, scope: ScopeGuard | None = None, proxy_active: bool = False) -> bool:
-    if "://" in (url or "") and str(url).split("://", 1)[0].strip().lower() not in ("http", "https"):
+    u_trim = str(url or "").strip()
+    if not u_trim.lower().startswith(("http://", "https://")):
         return True
     host = ScopeGuard.extract_host(url)
     if not host:
         return True
     if scope is not None:
-        if scope.in_scope and not scope.is_in_scope(url)[0]:
+        if scope.in_scope and not scope.is_in_scope(url, proxy_active=proxy_active)[0]:
             return True
-        if any(scope._matches_rule(host, r, is_out_of_scope=True) for r in scope.out_of_scope):
+        if scope.is_out_of_scope(url, proxy_active=proxy_active)[0]:
             return True
     host_l = host.lower().rstrip(".")
+    if host_l in _UNSAFE_METADATA_HOSTNAMES:
+        return True
     try:
         ip_list = [ipaddress.ip_address(host)]
     except ValueError:
+        if _NON_CANON_IPV4_RE.fullmatch(host_l):
+            return True
         if host_l in _UNSAFE_PROXY_HOSTNAMES or host_l.endswith((".localhost", ".internal")):
-            if scope is None or not scope.in_scope or not scope.is_in_scope(url)[0]:
+            if scope is None or not scope.in_scope or not scope.is_in_scope(url, proxy_active=proxy_active)[0]:
                 return True
         if proxy_active:
             return False
         ip_list = (scope or ScopeGuard("", ""))._resolve_host_ips(host)
+        if not ip_list:
+            return True
     for ip_obj in ip_list:
-        if ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_multicast or ip_obj.is_unspecified:
-            if scope is None or not scope.in_scope or not scope.is_in_scope(str(ip_obj))[0]:
+        if ScopeGuard.is_cloud_metadata_or_nonroutable_ip(ip_obj):
+            return True
+        eff_ip = ScopeGuard._unwrap_ip(ip_obj)
+        if (
+            eff_ip.is_loopback
+            or eff_ip.is_link_local
+            or eff_ip.is_private
+            or eff_ip.is_reserved
+            or eff_ip.is_multicast
+            or eff_ip.is_unspecified
+        ):
+            if scope is None or not scope.in_scope or not scope.is_in_scope(str(eff_ip), proxy_active=proxy_active)[0]:
                 return True
-        if scope is not None and any(scope._matches_rule(str(ip_obj), r, is_out_of_scope=True) for r in scope.out_of_scope):
+        if scope is not None and any(
+            scope._matches_rule(str(eff_ip), r, is_out_of_scope=True, allow_dns_lookup=False)
+            for r in scope.out_of_scope
+        ):
             return True
     return False
 
@@ -675,9 +840,11 @@ def execute_via_go_http_exchange(
         for hk, hv in (getattr(session, "headers", None) or {}).items():
             if hk and hv is not None:
                 merged_hdrs[str(hk)] = str(hv)
+    if scope is None and session is not None:
+        scope = getattr(session, "scope", None)
     call_hdrs = hop_kw.get("headers")
     removed_ci: set[str] = set()
-    if isinstance(call_hdrs, dict):
+    if isinstance(call_hdrs, collections.abc.Mapping):
         for hk, hv in call_hdrs.items():
             if not hk:
                 continue
@@ -703,7 +870,9 @@ def execute_via_go_http_exchange(
                     if getattr(c_obj, "name", None):
                         ck_pairs.append(f"{c_obj.name}={c_obj.value}")
         call_ck = hop_kw.get("cookies")
-        if isinstance(call_ck, dict):
+        if hasattr(call_ck, "pairs_for_url"):
+            ck_pairs.extend(call_ck.pairs_for_url(target_u))
+        elif isinstance(call_ck, collections.abc.Mapping):
             for ck_k, ck_v in call_ck.items():
                 if ck_k and ck_v is not None:
                     ck_pairs.append(f"{ck_k}={ck_v}")
@@ -730,9 +899,17 @@ def execute_via_go_http_exchange(
     if px_map is None and session is not None:
         px_map = getattr(session, "proxies", None)
     px_u = ""
-    if isinstance(px_map, dict) and px_map:
+    if isinstance(px_map, collections.abc.Mapping) and px_map:
         sch_l = (urllib.parse.urlparse(target_u).scheme or "http").lower()
-        px_u = str(px_map.get(sch_l) or px_map.get("https") or px_map.get("http") or px_map.get("all") or "").strip()
+        px_u = str(
+            px_map.get(sch_l)
+            or px_map.get("https")
+            or px_map.get("http")
+            or px_map.get("all")
+            or next(iter(px_map.values()), "")
+        ).strip()
+        if not px_u or not px_u.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+            px_u = "http://127.0.0.1:1"
 
     vhost_map: dict[str, str] = {}
     ra_mod = sys.modules.get("agents.recon_agent")
@@ -839,8 +1016,10 @@ def execute_via_go_http_exchange(
 def get_project_js_cache_dir(project_id: int) -> Path:
     uid = os.geteuid() if hasattr(os, "geteuid") else 0
     cdir = Path(tempfile.gettempdir()) / f"spectre_js_cache_{uid}_{int(project_id)}"
+    if cdir.is_symlink():
+        raise RuntimeError(f"Refusing symlinked JS cache directory: {cdir}")
     if project_id > 0 and not cdir.exists():
-        cdir.mkdir(parents=True, exist_ok=True)
+        cdir.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
             os.chmod(cdir, 0o700)
         except OSError:
@@ -884,10 +1063,16 @@ def fetch_cached_text(
         if getattr(resp, "status_code", 0) != 200:
             return ""
         txt = (resp.text or "")[:max_chars]
-        if project_id > 0 and txt and not cache_file.is_symlink():
+        if project_id > 0 and txt and not cache_dir.is_symlink() and not cache_file.is_symlink():
             try:
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                cache_file.write_text(txt, encoding="utf-8", errors="ignore")
+                cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                tmp_cf = cache_file.with_name(f".{cache_file.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+                flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(str(tmp_cf), flags, 0o600)
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(txt.encode("utf-8", errors="ignore"))
+                    fh.flush()
+                os.replace(tmp_cf, cache_file)
             except Exception:
                 pass
         return txt
@@ -906,8 +1091,10 @@ class RateLimitedHttpEngine:
         max_response_bytes: int = 524288,
         scope: ScopeGuard | None = None,
     ) -> None:
-        self.session = session if session is not None else SpectreHttpSession()
+        self.session = session if session is not None else SpectreHttpSession(scope=scope)
         self.scope: ScopeGuard | None = scope
+        if isinstance(self.session, SpectreHttpSession) and getattr(self.session, "scope", None) is None and scope is not None:
+            self.session.scope = scope
         self.max_rps_per_host = max(1.0, float(max_rps_per_host))
         self.min_interval = 1.0 / self.max_rps_per_host
         self.fail_threshold = max(2, int(fail_threshold))
@@ -921,6 +1108,7 @@ class RateLimitedHttpEngine:
         self._fail_counts: dict[str, int] = {}
         self._dead_origins: set[str] = set()
         self._dead_hosts: set[str] = set()
+        self.extra_auth_headers: dict[str, str] = {}
 
     def reset(self) -> None:
         with self._lock:
@@ -950,20 +1138,7 @@ class RateLimitedHttpEngine:
 
     @staticmethod
     def _parse_keys(url_or_host: str) -> tuple[str, str]:
-        s = str(url_or_host or "").strip()
-        if "://" not in s:
-            raw = s.lower().split("/", 1)[0]
-            if raw.startswith("[") and "]" in raw:
-                h = raw[1 : raw.index("]")]
-                return h, raw
-            if raw.count(":") >= 2:
-                return raw, f"[{raw}]"
-            h = raw.split(":", 1)[0]
-            return h, h
-        p = urllib.parse.urlparse(s)
-        h = (p.hostname or "").lower()
-        orig = f"{p.scheme}://{p.netloc}".lower() if p.netloc else h
-        return h, orig
+        return _canonical_http_origin(url_or_host)
 
     def is_host_dead(self, url_or_host: str) -> bool:
         h, orig = self._parse_keys(url_or_host)
@@ -994,12 +1169,16 @@ class RateLimitedHttpEngine:
         cur_url = str(url)
         cur_method = method.upper()
         init_host, init_orig = self._parse_keys(cur_url)
-        if self.scope is not None and not self.scope.is_in_scope(cur_url)[0]:
+        px_active_rl = bool(kwargs.get("proxies") or getattr(self.session, "proxies", None))
+        if self.scope is not None and not self.scope.is_in_scope(cur_url, proxy_active=px_active_rl)[0]:
             raise SpectreInvalidURL(f"ScopeGuard blocked request: {cur_url}")
 
         max_hops = 4 if want_redirects else 0
+        crossed_origin = False
         for hop in range(max_hops + 1):
             host, orig = self._parse_keys(cur_url)
+            if hop > 0 and orig != init_orig:
+                crossed_origin = True
             self._pace_origin(host, orig)
             hop_kw = dict(kwargs)
             max_bytes = int(hop_kw.pop("max_bytes", self.max_response_bytes))
@@ -1007,14 +1186,20 @@ class RateLimitedHttpEngine:
             hop_kw.setdefault("timeout", (3.0, 4.5))
             hop_kw.setdefault("verify", False)
             hop_kw["allow_redirects"] = False
-            if hop > 0 and orig != init_orig:
+            if crossed_origin:
+                hop_kw.pop("cookies", None)
                 merged_h = dict(self.session.headers)
-                if isinstance(hop_kw.get("headers"), dict):
+                if isinstance(hop_kw.get("headers"), collections.abc.Mapping):
                     merged_h.update(hop_kw["headers"])
                 for hk in list(merged_h.keys()):
-                    if hk.lower() in _SENSITIVE_AUTH_HEADERS:
+                    if hk.lower() in _SENSITIVE_AUTH_HEADERS or hk.lower() == "cookie":
                         merged_h[hk] = None
                 hop_kw["headers"] = merged_h
+            elif isinstance(getattr(self, "extra_auth_headers", None), collections.abc.Mapping) and self.extra_auth_headers:
+                merged_same = dict(self.extra_auth_headers)
+                if isinstance(hop_kw.get("headers"), collections.abc.Mapping):
+                    merged_same.update(hop_kw["headers"])
+                hop_kw["headers"] = merged_same
             if not caller_stream:
                 hop_kw["stream"] = True
             t_req0 = time.monotonic()
@@ -1030,7 +1215,7 @@ class RateLimitedHttpEngine:
                         hop_kw,
                         max_bytes=max_bytes,
                         scope=self.scope,
-                        strip_auth=(hop > 0 and orig != init_orig),
+                        strip_auth=crossed_origin,
                     )
                     req_rtt = max(0.001, time.monotonic() - t_req0)
                     is_redir = resp.status_code in (301, 302, 303, 307, 308) and bool(resp.headers.get("Location"))
@@ -1083,12 +1268,18 @@ class RateLimitedHttpEngine:
                                 self._ok_streak[orig] = 0
                 if want_redirects and is_redir and hop < max_hops:
                     nxt_url = urllib.parse.urljoin(cur_url, resp.headers["Location"])
-                    if is_unsafe_redirect_target(nxt_url, self.scope, proxy_active=bool(getattr(self.session, "proxies", None))):
+                    if is_unsafe_redirect_target(nxt_url, self.scope, proxy_active=px_active_rl):
                         return resp
                     if resp.status_code in (301, 302, 303) and cur_method not in ("GET", "HEAD"):
                         cur_method = "GET"
                         kwargs.pop("data", None)
                         kwargs.pop("json", None)
+                        if isinstance(kwargs.get("headers"), dict):
+                            kwargs["headers"] = {
+                                hk: hv
+                                for hk, hv in kwargs["headers"].items()
+                                if str(hk).lower() not in ("content-type", "content-length", "transfer-encoding")
+                            }
                     cur_url = nxt_url
                     continue
                 return resp
@@ -1132,8 +1323,9 @@ class RateLimitedHttpEngine:
 
         if not urls:
             return results
+        import contextvars
         ex = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(urls))))
-        futs = [ex.submit(_one, u) for u in urls]
+        futs = [ex.submit(contextvars.copy_context().run, _one, u) for u in urls]
         concurrent.futures.wait(futs, timeout=overall_timeout)
         ex.shutdown(wait=False, cancel_futures=True)
         return results

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -102,17 +103,39 @@ func (e *webPostureBatchEngine) auditRootCacheHeadersGo(baseURL string, hdrRoot 
 	if cacheStatus == "" {
 		cacheStatus = hdrRoot.Get("X-Drupal-Cache")
 	}
-	if cacheStatus == "" {
-		cacheStatus = hdrRoot.Get("X-Varnish")
+	hasTrueCache := hasTrueCacheStateGo(cacheStatus)
+	if !hasTrueCache {
+		if xv := strings.TrimSpace(hdrRoot.Get("X-Varnish")); len(strings.Fields(xv)) >= 2 {
+			cacheStatus = "X-Varnish:" + xv
+			hasTrueCache = true
+		}
 	}
-	vary := hdrRoot.Get("Vary")
-	cacheCtrl := hdrRoot.Get("Cache-Control")
+	vary := strings.Join(hdrRoot.Values("Vary"), ", ")
+	cacheCtrl := strings.Join(hdrRoot.Values("Cache-Control"), ", ")
 	acao := strings.TrimSpace(hdrRoot.Get("Access-Control-Allow-Origin"))
 	forbidShared, zeroMaxAge, posSMaxAge, _ := inspectCacheControlPostureGo(cacheCtrl)
 	privateOrNoStore := forbidShared || (zeroMaxAge && !posSMaxAge)
 
-	if hasTrueCacheStateGo(cacheStatus) && !privateOrNoStore &&
-		!strings.Contains(strings.ToLower(vary), "origin") && acao != "" && acao != "*" {
+	if hasTrueCache && !privateOrNoStore &&
+		!varyCoversHeaderGo(vary, "Origin") && acao != "" && acao != "*" {
+		sep := "?"
+		if strings.Contains(baseURL, "?") {
+			sep = "&"
+		}
+		_, hdrProbe, _ := e.fetchGo(
+			false, "GET", baseURL+sep+"_spectre_cb="+randomHexNonceGo(6),
+			map[string]string{"Origin": "https://vary-check.spectre.invalid", "Cache-Control": "no-store"},
+			nil, 4096,
+		)
+		if hdrProbe != nil {
+			acaoProbe := strings.TrimSpace(hdrProbe.Get("Access-Control-Allow-Origin"))
+			probeCs := strings.ToUpper(strings.TrimSpace(hdrProbe.Get("CF-Cache-Status") + " " + hdrProbe.Get("X-Cache") + " " + hdrProbe.Get("X-Drupal-Cache")))
+			probeStillHit := strings.Contains(probeCs, "HIT") || len(strings.Fields(hdrProbe.Get("X-Varnish"))) >= 2
+			// Suppress when cache-busted probe bypassed shared cache (not HIT) and origin emitted an identical static ACAO.
+			if !probeStillHit && acaoProbe == acao {
+				return
+			}
+		}
 		e.addFindingGo(WebPostureFindingGo{
 			Agent:       "SPECTRE-Protocol (Cache-Auditor)",
 			Title:       "Cached CORS Response Missing 'Vary: Origin' Header",
@@ -132,35 +155,24 @@ func (e *webPostureBatchEngine) auditRootCacheHeadersGo(baseURL string, hdrRoot 
 }
 
 func (e *webPostureBatchEngine) auditStaticSuffixCacheGo(baseURL string) {
+	apiCal, hasApiCal := e.calibrateDualPathGo(baseURL, "/api/spectre_cal_wcd_9182", "/api/spectre_cal_wcd_4471")
+	wcdSuffix := "/spectre_wcd_" + randomHexNonceGo(8) + ".css"
 	for _, apiP := range []string{"/api/me", "/api/user", "/api/profile", "/account"} {
 		stA, hdrA, bA := e.fetchGo(true, "GET", baseURL+apiP, nil, nil, 32768)
-		if stA != 200 || len(bA) <= 60 || !strings.Contains(strings.ToLower(hdrA.Get("Content-Type")), "application/json") {
+		if stA != 200 || len(bA) <= 60 || hdrA == nil || !strings.Contains(strings.ToLower(hdrA.Get("Content-Type")), "application/json") {
 			continue
 		}
-		lowBody := strings.ToLower(string(bA))
-		isErrEnv := false
-		for _, ek := range []string{`"unauthorized"`, `"unauthenticated"`, `"not found"`, `"status":401`, `"status":403`, `"status":404`} {
-			if strings.Contains(lowBody, ek) {
-				isErrEnv = true
-				break
-			}
-		}
-		if isErrEnv {
+		sA := string(bA)
+		if isAuthzErrorEnvelopeGo(sA) || (hasApiCal && isPostureSoft200Go(stA, sA, apiCal)) {
 			continue
 		}
-		extURL := baseURL + apiP + "/spectre_check.css"
-		stE, hdrE, bE := e.fetchGo(true, "GET", extURL, nil, nil, 32768)
-		extCache := hdrE.Get("CF-Cache-Status")
-		if extCache == "" {
-			extCache = hdrE.Get("X-Cache")
-		}
-		extUp := strings.ToUpper(extCache)
-		cachedHit := (strings.Contains(extUp, "HIT") || strings.Contains(extUp, "MISS") || strings.Contains(extUp, "EXPIRED")) &&
-			!strings.Contains(extUp, "DYNAMIC") && !strings.Contains(extUp, "BYPASS")
-		if stE == 200 && bytes.Equal(bE, bA) && cachedHit {
+		extURL := baseURL + apiP + wcdSuffix
+		stE, hdrE, bE := e.fetchGo(false, "GET", extURL, nil, nil, 32768)
+		cacheable, cacheEv := isSharedCacheablePostureGo(hdrE, "")
+		if stE == 200 && bytes.Equal(bE, bA) && cacheable {
 			e.addFindingGo(WebPostureFindingGo{
 				Agent:       "SPECTRE-Protocol (Cache-Auditor)",
-				Title:       fmt.Sprintf("[CONFIRMED] Dynamic API Path Ignores Static Suffix (%s/spectre_check.css)", apiP),
+				Title:       fmt.Sprintf("[CONFIRMED] Dynamic API Path Ignores Static Suffix (%s/*.css)", apiP),
 				Category:    "Web Cache Configuration Weakness",
 				Severity:    "High",
 				CVSS:        7.5,
@@ -168,7 +180,7 @@ func (e *webPostureBatchEngine) auditStaticSuffixCacheGo(baseURL string) {
 				CWE:         "CWE-525",
 				OWASP:       "A05:2021 - Security Misconfiguration",
 				Asset:       extURL,
-				Evidence:    fmt.Sprintf("Endpoint returned identical JSON (%dB) on .css suffix | Cache-Header: %s", len(bE), extUp),
+				Evidence:    fmt.Sprintf("Endpoint returned identical JSON (%dB) on .css suffix | Cache-Header: %s", len(bE), cacheEv),
 				Description: "Dinamik API yo'li oxiriga .css qo'shilganda ham backend bir xil JSON qaytarmoqda.",
 				Remediation: "Dinamik API endpointlarda 'Cache-Control: no-store, private' sarlavhasini o'rnating va qat'iy URL routing ishlating.",
 				QoD:         95,
@@ -276,7 +288,7 @@ func extractCanaryAttrOrLocationGo(status int, hdr http.Header, body []byte, can
 		loc := strings.TrimSpace(hdr.Get("Location"))
 		if strings.Contains(strings.ToLower(loc), cLow) {
 			if len(loc) > 96 {
-				loc = loc[:96]
+				loc = truncateValidUTF8Go(strings.ToValidUTF8(loc, ""), 96)
 			}
 			return true, "Location: " + loc
 		}
@@ -295,7 +307,7 @@ func extractCanaryAttrOrLocationGo(status int, hdr http.Header, body []byte, can
 			if m := reAttr.Find(sample); len(m) > 0 {
 				s := string(m)
 				if len(s) > 96 {
-					s = s[:96]
+					s = truncateValidUTF8Go(strings.ToValidUTF8(s, ""), 96)
 				}
 				return true, "HTML attribute: " + s
 			}
@@ -436,7 +448,7 @@ func (e *webPostureBatchEngine) inspectRawWireRfc9112PostureGo(pu *url.URL, base
 	}
 	conn := rawConn
 	if strings.EqualFold(pu.Scheme, "https") {
-		tlsConn := tls.Client(rawConn, &tls.Config{InsecureSkipVerify: true, ServerName: hostK})
+		tlsConn := tls.Client(rawConn, &tls.Config{InsecureSkipVerify: true, ServerName: tlsSniServerNameGo(hostK)})
 		_ = rawConn.SetDeadline(time.Now().Add(e.timeout))
 		if hErr := tlsConn.Handshake(); hErr != nil {
 			_ = rawConn.Close()
@@ -454,6 +466,9 @@ func (e *webPostureBatchEngine) inspectRawWireRfc9112PostureGo(pu *url.URL, base
 	if hostHdr == "" {
 		hostHdr = hostK
 	}
+	if strings.ContainsAny(reqPath+hostHdr, "\r\n") {
+		return
+	}
 	wireReq := fmt.Sprintf(
 		"HEAD %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SPECTRE-Framing-Audit/10.1\r\nConnection: close\r\n\r\n",
 		reqPath, hostHdr,
@@ -462,7 +477,7 @@ func (e *webPostureBatchEngine) inspectRawWireRfc9112PostureGo(pu *url.URL, base
 		return
 	}
 	e.requestsSent.Add(1)
-	br := bufio.NewReaderSize(conn, 16384)
+	br := bufio.NewReaderSize(io.LimitReader(conn, 65536), 16384)
 	statusLine, rErr := br.ReadString('\n')
 	if rErr != nil || !strings.HasPrefix(statusLine, "HTTP/") {
 		return

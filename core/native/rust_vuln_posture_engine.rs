@@ -18,7 +18,15 @@ fn json_esc(raw: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {}
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000C}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                let b = c as u8;
+                const HEX: &[u8; 16] = b"0123456789abcdef";
+                out.push_str("\\u00");
+                out.push(HEX[(b >> 4) as usize] as char);
+                out.push(HEX[(b & 0x0f) as usize] as char);
+            }
             c => out.push(c),
         }
     }
@@ -93,6 +101,42 @@ fn read_json_str(bytes: &[u8], start: usize) -> Option<(String, usize)> {
                 b'n' => raw.push(b'\n'),
                 b'r' => raw.push(b'\r'),
                 b't' => raw.push(b'\t'),
+                b'b' => raw.push(0x08),
+                b'f' => raw.push(0x0C),
+                b'u' if i + 4 < bytes.len() => {
+                    if let Ok(hs) = std::str::from_utf8(&bytes[i + 1..i + 5]) {
+                        if let Ok(cp) = u32::from_str_radix(hs, 16) {
+                            if (0xD800..=0xDBFF).contains(&cp)
+                                && i + 10 < bytes.len()
+                                && bytes[i + 5] == b'\\'
+                                && bytes[i + 6] == b'u'
+                            {
+                                if let Ok(ls) = std::str::from_utf8(&bytes[i + 7..i + 11]) {
+                                    if let Ok(lcp) = u32::from_str_radix(ls, 16) {
+                                        if (0xDC00..=0xDFFF).contains(&lcp) {
+                                            let full = 0x10000 + ((cp - 0xD800) << 10) + (lcp - 0xDC00);
+                                            if let Some(ch) = char::from_u32(full) {
+                                                let mut ubuf = [0u8; 4];
+                                                raw.extend_from_slice(ch.encode_utf8(&mut ubuf).as_bytes());
+                                                i += 11;
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(ch) = char::from_u32(cp) {
+                                let mut ubuf = [0u8; 4];
+                                raw.extend_from_slice(ch.encode_utf8(&mut ubuf).as_bytes());
+                            } else {
+                                raw.extend_from_slice("\u{FFFD}".as_bytes());
+                            }
+                            i += 5;
+                            continue;
+                        }
+                    }
+                    raw.push(b'u');
+                }
                 other => raw.push(other),
             }
             i += 1;
@@ -136,6 +180,9 @@ fn parse_flat_json_map(src: &str) -> HashMap<String, String> {
                                     if let Some((_, sk)) = read_json_str(bytes, i) {
                                         i = sk;
                                         continue;
+                                    } else {
+                                        i = bytes.len();
+                                        break;
                                     }
                                 } else if bytes[i] == open_b {
                                     depth += 1;
@@ -180,6 +227,9 @@ fn parse_json_obj_list(src: &str) -> Vec<HashMap<String, String>> {
                     if let Some((_, sk)) = read_json_str(bytes, i) {
                         i = sk;
                         continue;
+                    } else {
+                        i = bytes.len();
+                        break;
                     }
                 } else if bytes[i] == b'{' {
                     depth += 1;
@@ -190,7 +240,12 @@ fn parse_json_obj_list(src: &str) -> Vec<HashMap<String, String>> {
             }
             if depth == 0 {
                 let slice_s = String::from_utf8_lossy(&bytes[start..i]);
-                out.push(parse_flat_json_map(&slice_s));
+                let raw_m = parse_flat_json_map(&slice_s);
+                let mut low_m = HashMap::with_capacity(raw_m.len());
+                for (k, v) in raw_m {
+                    low_m.insert(k.to_ascii_lowercase(), v);
+                }
+                out.push(low_m);
                 continue;
             }
         }
@@ -253,7 +308,7 @@ fn parse_asn1_gmt_epoch(s: &str) -> Option<i64> {
         let year = trimmed.get(0..4)?.parse::<i64>().ok()?;
         let mon = trimmed.get(5..7)?.parse::<i64>().ok()?;
         let day = trimmed.get(8..10)?.parse::<i64>().ok()?;
-        if !(1..=12).contains(&mon) || !(1..=31).contains(&day) {
+        if !(1970..=9999).contains(&year) || !(1..=12).contains(&mon) || !(1..=31).contains(&day) {
             return None;
         }
         let (mut hh, mut mm, mut ss) = (0i64, 0i64, 0i64);
@@ -283,7 +338,12 @@ fn parse_asn1_gmt_epoch(s: &str) -> Option<i64> {
     let mm = hms.next()?.parse::<i64>().ok()?;
     let ss = hms.next()?.parse::<i64>().ok()?;
     let year = parts[3].parse::<i64>().ok()?;
-    if !(1..=31).contains(&day) || !(0..=23).contains(&hh) || !(0..=59).contains(&mm) || !(0..=60).contains(&ss) {
+    if !(1970..=9999).contains(&year)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hh)
+        || !(0..=59).contains(&mm)
+        || !(0..=60).contains(&ss)
+    {
         return None;
     }
     Some(days_from_civil(year, mon, day) * 86400 + hh * 3600 + mm * 60 + ss)
@@ -403,13 +463,14 @@ struct HttpSvcRow {
 const ANALYTICS_CK_PREFIXES: &[&str] = &[
     "_ym_", "_ga", "_gid", "_gat", "_fbp", "_fbc", "_gcl_", "__utm", "_pk_",
     "mp_", "amplitude_", "cf_", "__cf_", "_cf", "intercom-", "_hj", "_clck", "_clsk",
-    "__ddg", "_ddg", "qrator_", "incap_ses_", "visid_incap_", "ak_bmsc", "bm_sz",
+    "__ddg", "_ddg", "qrator_", "incap_ses_", "visid_incap_", "nlbi_", "ak_bmsc", "bm_sz",
+    "_abck", "bm_sv", "bm_mi", "datadome",
     "cachestatus", "x-cache", "lang", "locale", "theme", "currency", "timezone",
     "cookie_consent", "cookieconsent",
 ];
 
 const CSRF_CK_TOKENS: &[&str] = &[
-    "xsrf-token", "csrftoken", "_csrf", "csrf_token", "csrf-token", "antiforgery",
+    "xsrf-token", "xsrf_token", "xsrftoken", "_xsrf", "-xsrf", "csrftoken", "_csrf", "csrf_token", "csrf-token", "-csrf", "antiforgery",
 ];
 
 pub fn is_exempt_cookie_name_rs(ck_name: &str) -> bool {
@@ -417,8 +478,16 @@ pub fn is_exempt_cookie_name_rs(ck_name: &str) -> bool {
     if ck_low.is_empty() {
         return false;
     }
-    ANALYTICS_CK_PREFIXES.iter().any(|pref| ck_low.starts_with(pref))
+    matches!(ck_low.as_str(), "csrf" | "xsrf")
+        || ANALYTICS_CK_PREFIXES.iter().any(|pref| ck_low.starts_with(pref))
         || CSRF_CK_TOKENS.iter().any(|ct| ck_low.contains(ct))
+}
+
+fn raw_cookie_has_attr_rs(ck_raw_low: &str, attr_low: &str) -> bool {
+    ck_raw_low
+        .split(';')
+        .skip(1)
+        .any(|seg| seg.trim() == attr_low)
 }
 
 pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
@@ -463,9 +532,13 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
 
         for svc in &rows {
             let srv_prof = normalize_server_profile_key(&svc.server);
-            let sec = parse_flat_json_map(&svc.sec_json);
-            let acao = sec.get("Access-Control-Allow-Origin").cloned().unwrap_or_default();
-            let acac = sec.get("Access-Control-Allow-Credentials").cloned().unwrap_or_default().to_ascii_lowercase();
+            let sec_raw = parse_flat_json_map(&svc.sec_json);
+            let mut sec: HashMap<String, String> = HashMap::with_capacity(sec_raw.len());
+            for (k, v) in sec_raw {
+                sec.insert(k.to_ascii_lowercase(), v);
+            }
+            let acao = sec.get("access-control-allow-origin").cloned().unwrap_or_default();
+            let acac = sec.get("access-control-allow-credentials").cloned().unwrap_or_default().to_ascii_lowercase();
             if acao == "*" && acac == "true" && seen_hdr_sigs.insert(("cors_wc_cred".to_string(), srv_prof.clone())) {
                 findings.push(make_finding_json(
                     "SPECTRE-Origin",
@@ -520,7 +593,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                     "X-Frame-Options",
                     "X-Content-Type-Options",
                 ] {
-                    if sec.get(h_req).map(|v| v.is_empty()).unwrap_or(true) {
+                    if sec.get(&h_req.to_ascii_lowercase()).map(|v| v.is_empty()).unwrap_or(true) {
                         mh_vec.push(h_req.to_string());
                     }
                 }
@@ -544,8 +617,11 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                 if is_exempt_cookie_name_rs(&ck_name) {
                     continue;
                 }
-                let httponly = ck.get("httponly").map(|v| v.eq_ignore_ascii_case("true") || v == "1").unwrap_or(false);
-                let secure = ck.get("secure").map(|v| v.eq_ignore_ascii_case("true") || v == "1").unwrap_or(false);
+                let ck_raw_low = ck_raw.to_ascii_lowercase();
+                let httponly = ck.get("httponly").map(|v| v.eq_ignore_ascii_case("true") || v == "1").unwrap_or(false)
+                    || raw_cookie_has_attr_rs(&ck_raw_low, "httponly");
+                let secure = ck.get("secure").map(|v| v.eq_ignore_ascii_case("true") || v == "1").unwrap_or(false)
+                    || raw_cookie_has_attr_rs(&ck_raw_low, "secure");
                 let needs_flag = !httponly || (is_https && !secure);
                 if needs_flag && seen_ck.insert(ck_name.clone()) {
                     let rc_msg = match (!httponly, is_https && !secure) {
@@ -756,7 +832,7 @@ fn audit_tls_mode_rows(rows: &[HttpSvcRow], findings: &mut Vec<String>) {
             .unwrap_or_default();
         if !not_after.is_empty() && !seen_tls.contains(&format!("exp:{}", host_lbl)) {
             if let Some(exp_epoch) = parse_asn1_gmt_epoch(&not_after) {
-                let days_rem = (exp_epoch - svc.now_epoch).div_euclid(86400);
+                let days_rem = exp_epoch.saturating_sub(svc.now_epoch).div_euclid(86400);
                 if days_rem < 0 {
                     seen_tls.insert(format!("exp:{}", host_lbl));
                     findings.push(make_finding_json(
@@ -765,7 +841,7 @@ fn audit_tls_mode_rows(rows: &[HttpSvcRow], findings: &mut Vec<String>) {
                         "Cryptographic / Certificate Misconfiguration", "Medium", 5.3,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N", "CWE-298",
                         "A02:2021 - Cryptographic Failures", &svc.url,
-                        &format!("Certificate notAfter: {} (expired {} days ago)", not_after, -days_rem),
+                        &format!("Certificate notAfter: {} (expired {} days ago)", not_after, days_rem.saturating_neg()),
                         "Xizmatning X.509 TLS sertifikati amal qilish muddati tugagan.",
                         "ACME/Certbot avtomatik yangilash xizmatini sozlang va sertifikatni yangilang.",
                         QOD_PROTO,
@@ -778,6 +854,15 @@ fn audit_tls_mode_rows(rows: &[HttpSvcRow], findings: &mut Vec<String>) {
 
 fn trunc_chars(s: &str, max_c: usize) -> String {
     s.chars().take(max_c).collect()
+}
+
+fn fmt_host_port_rs(h: &str, port: i32) -> String {
+    let clean = h.trim().trim_matches(|c| c == '[' || c == ']');
+    if clean.contains(':') {
+        format!("[{}]:{}", clean, port)
+    } else {
+        format!("{}:{}", clean, port)
+    }
 }
 
 struct PortInputRow {
@@ -810,7 +895,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                 }
             }
             "SNVT" if cols.len() >= 3 => {
-                let h = cols[1].trim().to_ascii_lowercase();
+                let h = cols[1].trim().trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
                 let p = cols[2].trim().parse::<i32>().unwrap_or(0);
                 if !h.is_empty() && p > 0 {
                     socket_nvt_hp.insert((h, p));
@@ -818,7 +903,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             }
             "PORT" if cols.len() >= 8 => {
                 let pnum = cols[3].trim().parse::<i32>().unwrap_or(0);
-                let raw_h = cols[1].trim().to_ascii_lowercase();
+                let raw_h = cols[1].trim().trim_matches(|c| c == '[' || c == ']').to_ascii_lowercase();
                 if raw_h.is_empty() || pnum <= 0 {
                     continue;
                 }
@@ -931,11 +1016,12 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                 continue;
             }
             if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "udp_snmp".to_string())) {
+                let hp_udp = format!("{}/udp", fmt_host_port_rs(&disp_host, pnum));
                 findings.push(make_finding_json(
                     "SPECTRE-Socket-NVT",
-                    &format!("Exposed UDP SNMP Management Service ({}:{}/udp)", disp_host, pnum),
+                    &format!("Exposed UDP SNMP Management Service ({})", hp_udp),
                     "Network Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-                    "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:{}/udp", disp_host, pnum),
+                    "CWE-284", "A05:2021 - Security Misconfiguration", &hp_udp,
                     &format!("Port {}/udp open | Info: {}", pnum, trunc_chars(&pt.b_full, 160)),
                     "UDP 161 (SNMP) monitoring xizmati tashqi tarmoq uchun ochiq qoldirilgan.",
                     "SNMP portini tashqi interfeysdan Firewall orqali yoping va SNMPv3 autentifikatsiyasiga o'ting.",
@@ -1000,11 +1086,12 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             ];
             if unauth_markers.iter().any(|um| b_low.contains(um)) {
                 if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ds_unauth".to_string())) {
+                    let hp_ds = fmt_host_port_rs(&disp_host, pnum);
                     findings.push(make_finding_json(
                         "SPECTRE-Socket-NVT",
-                        &format!("[CONFIRMED] Unauthenticated Backend Data Store Access ({} on {}:{})", ds_name, disp_host, pnum),
+                        &format!("[CONFIRMED] Unauthenticated Backend Data Store Access ({} on {})", ds_name, hp_ds),
                         "Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-                        "CWE-306", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, pnum),
+                        "CWE-306", "A05:2021 - Security Misconfiguration", &hp_ds,
                         &format!("Port {}/{} ({}) unauthenticated metadata: {}", pnum, proto, ds_name, trunc_chars(&pt.b_full, 160)),
                         &format!("{} ma'lumotlar ombori autentifikatsiyasiz tizim ma'lumotlarini qaytarmoqda.", ds_name),
                         &format!("{} xizmatida kuchli parol/ACL yoqing va portni faqat `127.0.0.1` / ichki VPC ga bog'lang.", ds_name),
@@ -1012,11 +1099,12 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                     ));
                 }
             } else if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ds_exposed".to_string())) {
+                let hp_ds = fmt_host_port_rs(&disp_host, pnum);
                 findings.push(make_finding_json(
                     "SPECTRE-Socket-NVT",
-                    &format!("Exposed Backend Data Store Port ({} on {}:{})", ds_name, disp_host, pnum),
+                    &format!("Exposed Backend Data Store Port ({} on {})", ds_name, hp_ds),
                     "Database / Cache Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-                    "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, pnum),
+                    "CWE-284", "A05:2021 - Security Misconfiguration", &hp_ds,
                     &format!("Port {}/{} ({}) open | Banner: {}", pnum, proto, ds_name, trunc_chars(&pt.b_full, 160)),
                     &format!("{} ma'lumotlar ombori porti tashqi tarmoq interfeysida ochiq qoldirilgan.", ds_name),
                     &format!("{} xizmatini `127.0.0.1` / ichki VPC ga bog'lang, kuchli autentifikatsiya va TLS yoqing.", ds_name),
@@ -1055,11 +1143,12 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                     || b_low.contains("230 anonymous"))
                 && seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ftp_anon".to_string()))
             {
+                let hp_ftp = fmt_host_port_rs(&disp_host, pnum);
                 findings.push(make_finding_json(
                     "SPECTRE-Socket-NVT",
-                    &format!("[CONFIRMED] Anonymous FTP Access Enabled ({}:{})", disp_host, pnum),
+                    &format!("[CONFIRMED] Anonymous FTP Access Enabled ({})", hp_ftp),
                     "Authentication Bypass", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-                    "CWE-287", "A07:2021 - Identification and Authentication Failures", &format!("{}:{}", disp_host, pnum),
+                    "CWE-287", "A07:2021 - Identification and Authentication Failures", &hp_ftp,
                     &format!("FTP Banner / NSE: {}", trunc_chars(&pt.b_full, 160)),
                     "FTP serverda parolsiz anonim kirish (Anonymous Login) yoqib qo'yilgan.",
                     "FTP konfiguratsiyasida `anonymous_enable=NO` o'rnating va SFTP ga o'ting.",
@@ -1083,11 +1172,12 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                 && (b_low.contains("open relay") || (b_low.contains("vrfy") && b_low.contains("250 ")))
                 && seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "smtp_relay_vrfy".to_string()))
             {
+                let hp_sm = fmt_host_port_rs(&disp_host, pnum);
                 findings.push(make_finding_json(
                     "SPECTRE-Socket-NVT",
-                    &format!("[CONFIRMED] Permissive SMTP VRFY / Relay Configuration ({}:{})", disp_host, pnum),
+                    &format!("[CONFIRMED] Permissive SMTP VRFY / Relay Configuration ({})", hp_sm),
                     "SMTP Misconfiguration", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:N",
-                    "CWE-200", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, pnum),
+                    "CWE-200", "A05:2021 - Security Misconfiguration", &hp_sm,
                     &format!("SMTP Info: {}", trunc_chars(&pt.b_full, 160)),
                     "Pochta serverida VRFY foydalanuvchi tekshiruvi yoki ochiq relay konfiguratsiyasi aniqlandi.",
                     "Postfix/Exim da `disable_vrfy_command = yes` va qat'iy `mynetworks` cheklovini o'rnating.",
@@ -1099,11 +1189,12 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                 && !b_low.contains("starttls")
                 && seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "smtp_no_starttls".to_string()))
             {
+                let hp_sm = fmt_host_port_rs(&disp_host, pnum);
                 findings.push(make_finding_json(
                     "SPECTRE-Socket-NVT",
-                    &format!("[CONFIRMED] SMTP Cleartext Auth Advertised Without STARTTLS ({}:{})", disp_host, pnum),
+                    &format!("[CONFIRMED] SMTP Cleartext Auth Advertised Without STARTTLS ({})", hp_sm),
                     "Cleartext Transmission", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-                    "CWE-319", "A02:2021 - Cryptographic Failures", &format!("{}:{}", disp_host, pnum),
+                    "CWE-319", "A02:2021 - Cryptographic Failures", &hp_sm,
                     &format!("SMTP Capabilities: {}", trunc_chars(&pt.b_full, 160)),
                     "SMTP serveri STARTTLS shifrlashsiz ochiq matnda AUTH PLAIN/LOGIN e'lon qilmoqda.",
                     "`smtpd_tls_auth_only = yes` sozlamasini yoqing.",
@@ -1114,11 +1205,12 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             && (b_low.contains("axfr") || b_low.contains("recursion enabled") || b_low.contains("open resolver"))
             && seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "dns_posture".to_string()))
         {
+            let hp_dns = format!("{}/{}", fmt_host_port_rs(&disp_host, 53), proto);
             findings.push(make_finding_json(
                 "SPECTRE-Socket-NVT",
-                &format!("[CONFIRMED] Permissive DNS Zone Transfer / Open Recursion ({}:53/{})", disp_host, proto),
+                &format!("[CONFIRMED] Permissive DNS Zone Transfer / Open Recursion ({})", hp_dns),
                 "DNS Misconfiguration", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-                "CWE-200", "A05:2021 - Security Misconfiguration", &format!("{}:53/{}", disp_host, proto),
+                "CWE-200", "A05:2021 - Security Misconfiguration", &hp_dns,
                 &format!("DNS Service Info: {}", trunc_chars(&pt.b_full, 160)),
                 "DNS xizmatida ochiq rekursiya yoki ruxsatsiz zona uzatish (AXFR) belgisi aniqlandi.",
                 "`allow-recursion` va `allow-transfer` ro'yxatlarini faqat ichki/ikkilamchi serverlar bilan cheklang.",
@@ -1135,11 +1227,12 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             if !(is_smb_port && smb_weak_keys.contains(&dedup_k))
                 && seen_checks.insert((dedup_k.clone(), proto.to_string(), exp_port, "mgmt_smb_exposed".to_string()))
             {
+                let hp_mg = fmt_host_port_rs(&disp_host, disp_port);
                 findings.push(make_finding_json(
                     "SPECTRE-Socket-NVT",
-                    &format!("Exposed Critical Management / SMB Port ({}:{})", disp_host, disp_port),
+                    &format!("Exposed Critical Management / SMB Port ({})", hp_mg),
                     "Network Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
-                    "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, disp_port),
+                    "CWE-284", "A05:2021 - Security Misconfiguration", &hp_mg,
                     &format!("Port {}/{} open | Service: {}", pnum, proto, trunc_chars(&pt.b_full, 160)),
                     "SMB/RDP/VNC boshqaruv porti tashqi internet uchun ochiq qoldirilgan.",
                     "Ushbu portni tashqi interfeysdan Firewall orqali yoping (faqat VPN orqali ruxsat bering).",
@@ -1154,11 +1247,12 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                 && seen_checks.insert((dedup_k.clone(), "tcp".to_string(), exp_port, "smb_signing_weak".to_string()))
             {
                 let ip_p = if !resolved_ip.is_empty() { format!("IP: {} | ", resolved_ip) } else { String::new() };
+                let hp_smb = fmt_host_port_rs(&disp_host, disp_port);
                 findings.push(make_finding_json(
                     "SPECTRE-Socket-NVT",
-                    &format!("[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 ({}:{})", disp_host, disp_port),
+                    &format!("[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 ({})", hp_smb),
                     "Network Protocol Misconfiguration", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
-                    "CWE-300", "A05:2021 - Security Misconfiguration", &format!("{}:{}", disp_host, disp_port),
+                    "CWE-300", "A05:2021 - Security Misconfiguration", &hp_smb,
                     &format!("{}SMB Protocol Info (Port {}): {}", ip_p, pnum, trunc_chars(&pt.b_full, 160)),
                     "SMB xizmatida raqamli imzo (Signing) majburiy emas yoki eskirgan SMBv1 yoqilgan.",
                     "`server signing = mandatory` o'rnating va SMBv1 protokolini o'chiring.",
@@ -1170,11 +1264,12 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
 
     if weak_ssh_items.len() == 1 {
         let (dh, pn, bf) = &weak_ssh_items[0];
+        let hp_w = fmt_host_port_rs(dh, *pn);
         findings.push(make_finding_json(
             "SPECTRE-Socket-NVT",
-            &format!("[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm ({}:{})", dh, pn),
+            &format!("[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm ({})", hp_w),
             "Cryptographic Failure", "Medium", 5.9, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
-            "CWE-327", "A02:2021 - Cryptographic Failures", &format!("{}:{}", dh, pn),
+            "CWE-327", "A02:2021 - Cryptographic Failures", &hp_w,
             &format!("SSH Banner / Negotiated Info: {}", bf),
             "SSH xizmatida eskirgan protokol yoki zaif shifrlash algoritmi yoqilgan.",
             "sshd_config ichida zamonaviy Curve25519 KEX va ChaCha20-Poly1305 / AES-GCM shifrlarini qoldiring.",
@@ -1183,12 +1278,13 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
     } else if weak_ssh_items.len() > 1 {
         weak_ssh_items.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
         let (dh0, pn0, bf0) = &weak_ssh_items[0];
-        let hosts_w: Vec<String> = weak_ssh_items.iter().take(10).map(|(dh, pn, _)| format!("{}:{}", dh, pn)).collect();
+        let hosts_w: Vec<String> = weak_ssh_items.iter().take(10).map(|(dh, pn, _)| fmt_host_port_rs(dh, *pn)).collect();
+        let asset_w = format!("{} (+{} hosts)", fmt_host_port_rs(dh0, *pn0), weak_ssh_items.len() - 1);
         findings.push(make_finding_json(
             "SPECTRE-Socket-NVT",
             &format!("[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm (Across {} Hosts)", weak_ssh_items.len()),
             "Cryptographic Failure", "Medium", 5.9, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
-            "CWE-327", "A02:2021 - Cryptographic Failures", &format!("{}:{} (+{} hosts)", dh0, pn0, weak_ssh_items.len() - 1),
+            "CWE-327", "A02:2021 - Cryptographic Failures", &asset_w,
             &format!("Affected SSH Hosts ({}): {} | Sample Info: {}", weak_ssh_items.len(), hosts_w.join(", "), bf0),
             "Bir nechta serverlarda SSH eskirgan protokol yoki zaif shifrlash algoritmi yoqilgan.",
             "sshd_config ichida zamonaviy Curve25519 KEX va ChaCha20-Poly1305 / AES-GCM shifrlarini qoldiring.",
@@ -1199,11 +1295,12 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
     ssh_items.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
     if ssh_items.len() == 1 {
         let (dh, pn, pr, bf) = &ssh_items[0];
+        let hp_s = fmt_host_port_rs(dh, *pn);
         findings.push(make_finding_json(
             "SPECTRE-Socket-NVT",
-            &format!("Publicly Exposed SSH Service ({}:{})", dh, pn),
+            &format!("Publicly Exposed SSH Service ({})", hp_s),
             "Network Exposure", "Low", 3.7, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
-            "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:{}", dh, pn),
+            "CWE-284", "A05:2021 - Security Misconfiguration", &hp_s,
             &format!("Port {}/{} open | Service: {}", pn, pr, bf),
             "SSH boshqaruv porti tashqi internet uchun ochiq qoldirilgan.",
             "SSH portini faqat VPN yoki Firewall allowlist uchun oching va PasswordAuthentication ni o'chiring.",
@@ -1211,12 +1308,13 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
         ));
     } else if ssh_items.len() > 1 {
         let (dh0, pn0, _, bf0) = &ssh_items[0];
-        let hosts_s: Vec<String> = ssh_items.iter().take(10).map(|(dh, pn, _, _)| format!("{}:{}", dh, pn)).collect();
+        let hosts_s: Vec<String> = ssh_items.iter().take(10).map(|(dh, pn, _, _)| fmt_host_port_rs(dh, *pn)).collect();
+        let hp_s0 = fmt_host_port_rs(dh0, *pn0);
         findings.push(make_finding_json(
             "SPECTRE-Socket-NVT",
             &format!("Publicly Exposed SSH Service ({} Cluster Hosts)", ssh_items.len()),
             "Network Exposure", "Low", 3.7, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
-            "CWE-284", "A05:2021 - Security Misconfiguration", &format!("{}:{}", dh0, pn0),
+            "CWE-284", "A05:2021 - Security Misconfiguration", &hp_s0,
             &format!("Exposed SSH Hosts ({}): {} | Sample: {}", ssh_items.len(), hosts_s.join(", "), bf0),
             "Bir nechta serverlarda SSH boshqaruv porti tashqi internet uchun ochiq qoldirilgan.",
             "SSH portini faqat VPN yoki Bastion Firewall allowlist uchun oching va PasswordAuthentication ni o'chiring.",
@@ -1231,13 +1329,14 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             }
             c_items.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
             let (dh0, pn0, pr0, bf0) = &c_items[0];
+            let hp_c0 = fmt_host_port_rs(dh0, *pn0);
             let (c_title, c_ev) = if c_items.len() == 1 {
                 (
-                    format!("Cleartext Legacy Service Exposed ({} on {}:{})", pr_name, dh0, pn0),
+                    format!("Cleartext Legacy Service Exposed ({} on {})", pr_name, hp_c0),
                     format!("Port {}/{} ({}) open | Banner: {}", pn0, pr0, pr_name, bf0),
                 )
             } else {
-                let hosts_s: Vec<String> = c_items.iter().take(10).map(|(dh, pn, _, _)| format!("{}:{}", dh, pn)).collect();
+                let hosts_s: Vec<String> = c_items.iter().take(10).map(|(dh, pn, _, _)| fmt_host_port_rs(dh, *pn)).collect();
                 (
                     format!("Cleartext Legacy Service Exposed ({} Across {} Hosts)", pr_name, c_items.len()),
                     format!("Affected Hosts ({}): {} | Sample Banner: {}", c_items.len(), hosts_s.join(", "), bf0),
@@ -1252,7 +1351,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                 "SPECTRE-Socket-NVT", &c_title,
                 "Cleartext Transmission / Network Exposure", c_sev, c_cvss,
                 c_vec, "CWE-319",
-                "A02:2021 - Cryptographic Failures", &format!("{}:{}", dh0, pn0),
+                "A02:2021 - Cryptographic Failures", &hp_c0,
                 &c_ev,
                 &format!("Shifrlanmagan {} protokoli tashqi tarmoq uchun ochiq qoldirilgan.", pr_name),
                 &format!("{} o'rniga SFTP/SSH ishlating va portni tashqi interfeysdan Firewall orqali yoping.", pr_name),
