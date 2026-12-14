@@ -1,0 +1,94 @@
+name: SPECTRE Multi-OS Prebuilt Release & Container Pipeline
+
+on:
+  push:
+    tags:
+      - 'v24.*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-archives:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target_id: linux-amd64
+            archive_ext: tar.gz
+          - os: ubuntu-24.04-arm
+            target_id: linux-arm64
+            archive_ext: tar.gz
+          - os: macos-14
+            target_id: darwin-arm64
+            archive_ext: tar.gz
+          - os: windows-latest
+            target_id: windows-amd64
+            archive_ext: zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Build precompiled Linux bundle
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            g++ libssl-dev rustc golang-go python3-cryptography python3-urllib3 python3-yaml
+          g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
+            -std=c++17 -shared -fPIC -pthread core/native/*.cpp \
+            -lssl -lcrypto -o core/native/libspectre_accel.so
+          rustc --edition=2021 -C opt-level=3 -C strip=debuginfo --crate-type cdylib \
+            core/native/spectre_rust_core.rs -o core/native/libspectre_rust_core.so
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-agent ./cmd/spectre-agent)
+          python3 spectre_cli.py --doctor
+          mkdir -p release-out/spectre
+          cp -R agents config core intel plugins ui CHANGELOG.md LICENSE README.md \
+            THIRD_PARTY_LICENSES.md apex_gtk_app.py launch_apex.sh launch_spectre.sh \
+            spectre_cli.py spectre_studio.py requirements.txt release-out/spectre/
+          tar -C release-out -czf "spectre-${{ matrix.target_id }}.tar.gz" spectre
+          sha256sum "spectre-${{ matrix.target_id }}.tar.gz" > "spectre-${{ matrix.target_id }}.tar.gz.sha256"
+
+      - name: Build precompiled macOS ARM64 bundle
+        if: runner.os == 'macOS'
+        run: |
+          brew install openssl@3 rust go
+          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          clang++ -O3 -Werror -Wall -Wextra -std=c++17 -dynamiclib -fPIC \
+            -I"${OPENSSL_PREFIX}/include" -L"${OPENSSL_PREFIX}/lib" \
+            core/native/*.cpp -lssl -lcrypto -o core/native/libspectre_accel.dylib
+          rustc --edition=2021 -C opt-level=3 -C strip=debuginfo --crate-type cdylib \
+            core/native/spectre_rust_core.rs -o core/native/libspectre_rust_core.dylib
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-agent ./cmd/spectre-agent)
+          python3 -m pip install pyyaml cryptography urllib3
+          python3 spectre_cli.py --doctor
+          mkdir -p release-out/spectre
+          cp -R agents config core intel plugins ui CHANGELOG.md LICENSE README.md \
+            THIRD_PARTY_LICENSES.md apex_gtk_app.py launch_apex.sh launch_spectre.sh \
+            spectre_cli.py spectre_studio.py requirements.txt release-out/spectre/
+          tar -C release-out -czf "spectre-${{ matrix.target_id }}.tar.gz" spectre
+          shasum -a 256 "spectre-${{ matrix.target_id }}.tar.gz" > "spectre-${{ matrix.target_id }}.tar.gz.sha256"
+
+      - name: Build precompiled Windows AMD64 bundle
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          rustc --edition=2021 -C opt-level=3 -C strip=debuginfo --crate-type cdylib \
+            core/native/spectre_rust_core.rs -o core/native/spectre_rust_core.dll
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer.exe .)
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-agent-windows-amd64.exe ./cmd/spectre-agent)
+          python -m pip install pyyaml cryptography urllib3
+          python spectre_cli.py --doctor
+          mkdir -p release-out/spectre
+          cp -R agents config core intel plugins ui CHANGELOG.md LICENSE README.md \
+            THIRD_PARTY_LICENSES.md apex_gtk_app.py launch_apex.sh launch_spectre.sh \
+            spectre_cli.py spectre_studio.py requirements.txt release-out/spectre/
+          python -c "import shutil; shutil.make_archive('spectre-windows-amd64', 'zip', 'release-out', 'spectre')"
+          sha256sum "spectre-windows-amd64.zip" > "spectre-windows-amd64.zip.sha256"

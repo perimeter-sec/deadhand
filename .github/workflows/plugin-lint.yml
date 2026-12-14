@@ -1,0 +1,32 @@
+name: SPECTRE Community YAML Plugin Schema & Decoy-FP Linter
+
+on:
+  pull_request:
+    paths:
+      - 'plugins/**'
+      - 'schemas/**'
+      - 'core/plugin_sdk.py'
+
+permissions:
+  contents: read
+
+jobs:
+  plugin-decoy-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install Go and Python dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            g++ libssl-dev rustc golang-go python3-cryptography python3-urllib3 python3-yaml
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
+
+      - name: Validate all YAML plugins against schema and 5-persona Soft-200 decoy fuzzer
+        run: |
+          python3 spectre_cli.py --validate-plugin plugins

@@ -1163,13 +1163,20 @@ fn check_js_ts_sinks(
 }
 
 pub fn analyze_js_ts_taint(src: &str) -> (Vec<SastFinding>, HashSet<usize>) {
-    let cleaned = clean_source_by_ext(src, "js");
+    let raw_cleaned = clean_source_by_ext(src, "js");
+    let cfg_sum = crate::rust_sast_ast_cfg_ssa::analyze_file_ast_cfg_ssa(
+        &raw_cleaned,
+        crate::rust_sast_lexer_engine::SourceLang::JsTs,
+    );
+    let cleaned = cfg_sum.normalized_source;
+    let dom_kills = cfg_sum.dominator_kills;
     let mut findings = Vec::new();
     let mut safe_lines: HashSet<usize> = HashSet::new();
     let mut const_vars: HashSet<String> = HashSet::new();
     let mut srv_tainted: HashSet<String> = HashSet::new();
     let mut dom_tainted: HashSet<String> = HashSet::new();
     let mut sql_tainted: HashSet<String> = HashSet::new();
+    let mut last_taint_ln: HashMap<String, usize> = HashMap::new();
     let mut seen: HashSet<(usize, &'static str)> = HashSet::new();
 
     let mut pending_ln = String::new();
@@ -1181,6 +1188,12 @@ pub fn analyze_js_ts_taint(src: &str) -> (Vec<SastFinding>, HashSet<usize>) {
             srv_tainted.clear();
             dom_tainted.clear();
             sql_tainted.clear();
+            last_taint_ln.clear();
+        }
+        if !dom_kills.is_empty() {
+            srv_tainted.retain(|v| !crate::rust_sast_ast_cfg_ssa::is_var_killed_by_dominator_guard(&dom_kills, v, lineno, last_taint_ln.get(v).copied().unwrap_or(0)));
+            dom_tainted.retain(|v| !crate::rust_sast_ast_cfg_ssa::is_var_killed_by_dominator_guard(&dom_kills, v, lineno, last_taint_ln.get(v).copied().unwrap_or(0)));
+            sql_tainted.retain(|v| !crate::rust_sast_ast_cfg_ssa::is_var_killed_by_dominator_guard(&dom_kills, v, lineno, last_taint_ln.get(v).copied().unwrap_or(0)));
         }
         scan_js_fail_open_line(lineno, s, &mut findings, &mut seen);
         if has_js_param_query_array(s) {
@@ -1191,8 +1204,12 @@ pub fn analyze_js_ts_taint(src: &str) -> (Vec<SastFinding>, HashSet<usize>) {
         for (vname, rhs) in parse_js_var_decls(s) {
             if is_js_const_lit(rhs) || has_dom_sanitizer(rhs) {
                 const_vars.insert(vname.to_string());
+                srv_tainted.remove(vname);
+                dom_tainted.remove(vname);
+                sql_tainted.remove(vname);
                 continue;
             }
+            const_vars.remove(vname);
             let uses_srv = [
                 "req.query", "req.body", "req.params", "req.headers",
                 "request.query", "request.body", "request.params", "ctx.query",
@@ -1209,12 +1226,14 @@ pub fn analyze_js_ts_taint(src: &str) -> (Vec<SastFinding>, HashSet<usize>) {
                 || dom_tainted.iter().any(|tv| contains_exact_ident(rhs, tv, false));
             if uses_srv {
                 srv_tainted.insert(vname.to_string());
+                last_taint_ln.insert(vname.to_string(), lineno);
                 if has_sql_keyword(rhs) && (rhs.contains('+') || rhs.contains("${")) {
                     sql_tainted.insert(vname.to_string());
                 }
             }
             if uses_dom || uses_srv {
                 dom_tainted.insert(vname.to_string());
+                last_taint_ln.insert(vname.to_string(), lineno);
             }
         }
         check_js_ts_sinks(
@@ -1398,11 +1417,18 @@ fn extract_go_java_cmd_var(s: &str) -> Option<String> {
 }
 
 pub fn analyze_go_java_taint(src: &str, is_go: bool) -> (Vec<SastFinding>, HashSet<usize>) {
-    let cleaned = clean_source_by_ext(src, if is_go { "go" } else { "java" });
+    let raw_cleaned = clean_source_by_ext(src, if is_go { "go" } else { "java" });
+    let cfg_sum = crate::rust_sast_ast_cfg_ssa::analyze_file_ast_cfg_ssa(
+        &raw_cleaned,
+        if is_go { SourceLang::Go } else { SourceLang::Java },
+    );
+    let cleaned = cfg_sum.normalized_source;
+    let dom_kills = cfg_sum.dominator_kills;
     let mut findings = Vec::new();
     let mut safe_lines: HashSet<usize> = HashSet::new();
     let mut tainted: HashSet<String> = HashSet::new();
     let mut sql_tainted: HashSet<String> = HashSet::new();
+    let mut last_taint_ln: HashMap<String, usize> = HashMap::new();
     let mut seen: HashSet<(usize, &'static str)> = HashSet::new();
     let mut go_env_vars: HashMap<String, String> = HashMap::new();
     let lang_lbl = if is_go { "Go" } else { "Java" };
@@ -1419,6 +1445,11 @@ pub fn analyze_go_java_taint(src: &str, is_go: bool) -> (Vec<SastFinding>, HashS
         if (is_go && s.starts_with("func ")) || is_java_meth {
             tainted.clear();
             sql_tainted.clear();
+            last_taint_ln.clear();
+        }
+        if !dom_kills.is_empty() {
+            tainted.retain(|v| !crate::rust_sast_ast_cfg_ssa::is_var_killed_by_dominator_guard(&dom_kills, v, lineno, last_taint_ln.get(v).copied().unwrap_or(0)));
+            sql_tainted.retain(|v| !crate::rust_sast_ast_cfg_ssa::is_var_killed_by_dominator_guard(&dom_kills, v, lineno, last_taint_ln.get(v).copied().unwrap_or(0)));
         }
         if is_go {
             scan_go_fail_open_line(lineno, s, &mut go_env_vars, &mut findings, &mut seen);
@@ -1435,17 +1466,22 @@ pub fn analyze_go_java_taint(src: &str, is_go: bool) -> (Vec<SastFinding>, HashS
                 "c.Query(", "c.Param(", "c.PostForm(",
                 "ctx.Query(", "ctx.Param(", "ctx.PostForm(",
                 "request.getParameter(", "request.getHeader(",
+                "req.getParameter(", "req.getHeader(",
             ]
             .iter()
             .any(|p| rhs.contains(p))
                 || tainted.iter().any(|tv| contains_exact_ident(rhs, tv, false));
             if has_ext {
                 tainted.insert(vname.to_string());
+                last_taint_ln.insert(vname.to_string(), lineno);
                 if has_sql_keyword(rhs)
                     && (rhs.contains('+') || rhs.contains("fmt.Sprintf") || rhs.contains("String.format"))
                 {
                     sql_tainted.insert(vname.to_string());
                 }
+            } else {
+                tainted.remove(vname);
+                sql_tainted.remove(vname);
             }
         }
         for sq_fn in ["Query", "QueryRow", "Exec", "executeQuery", "executeUpdate", "execute"] {
@@ -1827,7 +1863,13 @@ fn process_cs_taint_line(
 }
 
 pub fn analyze_php_cs_taint(src: &str, is_php: bool) -> (Vec<SastFinding>, HashSet<usize>) {
-    let cleaned = clean_source_by_ext(src, if is_php { "php" } else { "cs" });
+    let raw_cleaned = clean_source_by_ext(src, if is_php { "php" } else { "cs" });
+    let cfg_sum = crate::rust_sast_ast_cfg_ssa::analyze_file_ast_cfg_ssa(
+        &raw_cleaned,
+        if is_php { SourceLang::Php } else { SourceLang::CSharp },
+    );
+    let cleaned = cfg_sum.normalized_source;
+    let dom_kills = cfg_sum.dominator_kills;
     let mut findings = Vec::new();
     let mut safe_lines: HashSet<usize> = HashSet::new();
     let mut tainted: HashSet<String> = HashSet::new();
@@ -1843,6 +1885,10 @@ pub fn analyze_php_cs_taint(src: &str, is_php: bool) -> (Vec<SastFinding>, HashS
         if is_php_or_cs_func_decl(s, is_php) {
             tainted.clear();
             sql_tainted.clear();
+        }
+        if !dom_kills.is_empty() {
+            tainted.retain(|v| !crate::rust_sast_ast_cfg_ssa::is_var_killed_by_dominator_guard(&dom_kills, v, lineno, 0));
+            sql_tainted.retain(|v| !crate::rust_sast_ast_cfg_ssa::is_var_killed_by_dominator_guard(&dom_kills, v, lineno, 0));
         }
         if is_php {
             process_php_taint_line(lineno, s, &mut tainted, &mut sql_tainted, &mut safe_lines, &mut findings, &mut seen);

@@ -71,7 +71,7 @@
     }
   ],
   "key_count": 238,
-  "catalog_sha256": "94cd8cf42fa8d4a0aca02741be33e1db5adda64ef9ef820b495adf9d10c989fd",
+  "catalog_sha256": "96b02c1dac8a9af2bba447218044f3789015688c6507efd3ea4c57791a93e31d",
   "translations": {
     "en": {
       "brand_sub": "Attack Surface Studio",
@@ -96,7 +96,7 @@
       "btn_pause": "Pause",
       "btn_stop": "Stop",
       "tip_lang_select": "Interface & Report Language",
-      "st_ready": "SPECTRE v24.2.0 ready — Select a project or start an audit",
+      "st_ready": "SPECTRE v24.3.0 ready — Select a project or start an audit",
       "st_daemon_checking": "UDS Daemon: Checking",
       "st_daemon_standby": "UDS Daemon: STANDBY",
       "kpi_domains": "Subdomains & DNS",
@@ -336,7 +336,7 @@
       "btn_pause": "Пауза",
       "btn_stop": "Стоп",
       "tip_lang_select": "Язык интерфейса и отчётов",
-      "st_ready": "SPECTRE v24.2.0 готов — Выберите проект или запустите аудит",
+      "st_ready": "SPECTRE v24.3.0 готов — Выберите проект или запустите аудит",
       "st_daemon_checking": "UDS Демон: Проверка",
       "st_daemon_standby": "UDS Демон: ОЖИДАНИЕ",
       "kpi_domains": "Субдомены и DNS",
@@ -576,7 +576,7 @@
       "btn_pause": "Pause",
       "btn_stop": "Arrêter",
       "tip_lang_select": "Langue de l'interface et des rapports",
-      "st_ready": "SPECTRE v24.2.0 prêt — Sélectionnez un projet ou lancez un audit",
+      "st_ready": "SPECTRE v24.3.0 prêt — Sélectionnez un projet ou lancez un audit",
       "st_daemon_checking": "Démon UDS : Vérification",
       "st_daemon_standby": "Démon UDS : VEILLE",
       "kpi_domains": "Sous-domaines & DNS",
@@ -816,7 +816,7 @@
       "btn_pause": "Pause",
       "btn_stop": "Stopp",
       "tip_lang_select": "Oberflächen- und Berichtssprache",
-      "st_ready": "SPECTRE v24.2.0 bereit — Projekt auswählen oder Audit starten",
+      "st_ready": "SPECTRE v24.3.0 bereit — Projekt auswählen oder Audit starten",
       "st_daemon_checking": "UDS-Daemon: Prüfung",
       "st_daemon_standby": "UDS-Daemon: BEREIT",
       "kpi_domains": "Subdomains & DNS",
@@ -1056,7 +1056,7 @@
       "btn_pause": "Pausar",
       "btn_stop": "Parar",
       "tip_lang_select": "Idioma da Interface e Relatórios",
-      "st_ready": "SPECTRE v24.2.0 pronto — Selecione um projeto ou inicie uma auditoria",
+      "st_ready": "SPECTRE v24.3.0 pronto — Selecione um projeto ou inicie uma auditoria",
       "st_daemon_checking": "Daemon UDS: Verificando",
       "st_daemon_standby": "Daemon UDS: ESPERA",
       "kpi_domains": "Subdomínios e DNS",
@@ -1296,7 +1296,7 @@
       "btn_pause": "إيقاف مؤقت",
       "btn_stop": "إيقاف",
       "tip_lang_select": "لغة الواجهة والتقارير",
-      "st_ready": "SPECTRE v24.2.0 جاهز — اختر مشروعاً أو ابدأ الفحص الأمني",
+      "st_ready": "SPECTRE v24.3.0 جاهز — اختر مشروعاً أو ابدأ الفحص الأمني",
       "st_daemon_checking": "خدمة UDS: جاري التحقق",
       "st_daemon_standby": "خدمة UDS: وضع الاستعداد",
       "kpi_domains": "النطاقات الفرعية وDNS",
@@ -1536,7 +1536,7 @@
       "btn_pause": "暂停",
       "btn_stop": "停止",
       "tip_lang_select": "界面与报告语言",
-      "st_ready": "SPECTRE v24.2.0 就绪 — 请选择项目或启动安全审计",
+      "st_ready": "SPECTRE v24.3.0 就绪 — 请选择项目或启动安全审计",
       "st_daemon_checking": "UDS 守护进程：检测中",
       "st_daemon_standby": "UDS 守护进程：待命",
       "kpi_domains": "子域名与 DNS",
@@ -1776,7 +1776,7 @@
       "btn_pause": "일시중지",
       "btn_stop": "중지",
       "tip_lang_select": "인터페이스 및 보고서 언어",
-      "st_ready": "SPECTRE v24.2.0 준비 완료 — 프로젝트를 선택하거나 감사를 시작하세요",
+      "st_ready": "SPECTRE v24.3.0 준비 완료 — 프로젝트를 선택하거나 감사를 시작하세요",
       "st_daemon_checking": "UDS 데몬: 확인 중",
       "st_daemon_standby": "UDS 데몬: 대기 중",
       "kpi_domains": "서브도메인 및 DNS",
@@ -2016,7 +2016,7 @@
       "btn_pause": "Pauza",
       "btn_stop": "To'xtatish",
       "tip_lang_select": "Interfeys va hisobot tili",
-      "st_ready": "SPECTRE v24.2.0 tayyor — Loyiha tanlang yoki skan boshlang",
+      "st_ready": "SPECTRE v24.3.0 tayyor — Loyiha tanlang yoki skan boshlang",
       "st_daemon_checking": "UDS Daemon: Tekshirilmoqda",
       "st_daemon_standby": "UDS Daemon: KUTISHDA",
       "kpi_domains": "Subdomenlar va DNS",
@@ -2234,5 +2234,5 @@
       "cat_authz": "Autentifikatsiya va avtorizatsiya"
     }
   },
-  "version": "24.2.0"
+  "version": "24.3.0"
 }

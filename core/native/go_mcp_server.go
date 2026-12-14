@@ -112,7 +112,7 @@ func handleMcpToolCallGo(params mcpCallParams, intelHint string) (any, *mcpError
 	case "spectre_engine_posture":
 		info := map[string]any{
 			"engine":          "SPECTRE Polyglot Native Security Engine",
-			"version":         "24.2.0",
+			"version":         "24.3.0",
 			"abi":             1000,
 			"socket_ports":    len(SupportedSocketPorts),
 			"oui_vendors":     len(CompiledOuiTable),
@@ -322,7 +322,7 @@ func RunLocalMcpStdioServerGo(intelHintPath string) error {
 			resp.Result = map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "spectre-local-mcp", "version": "24.2.0"},
+				"serverInfo":      map[string]any{"name": "spectre-local-mcp", "version": "24.3.0"},
 			}
 		case "ping":
 			resp.Result = map[string]any{}
@@ -338,7 +338,7 @@ func RunLocalMcpStdioServerGo(intelHintPath string) error {
 				"tools": []map[string]any{
 					{
 						"name":        "spectre_engine_posture",
-						"description": "Read-only SPECTRE v24.2.0 native engine status",
+						"description": "Read-only SPECTRE v24.3.0 native engine status",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
 					{

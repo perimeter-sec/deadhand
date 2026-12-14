@@ -143,24 +143,11 @@ func readBoundedRegularFileGo(targetPath string, maxBytes int64) ([]byte, os.Fil
 func resolveDefaultProxyCaDirGo() string {
 	xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR"))
 	if xdg != "" {
-		if fi, err := os.Lstat(xdg); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
-			if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Uid == uint32(os.Getuid()) {
-				return filepath.Join(xdg, "spectre", "proxy_ca")
-			}
+		if fi, err := os.Lstat(xdg); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 && isOwnedByCurrentUidGo(fi) {
+			return filepath.Join(xdg, "spectre", "proxy_ca")
 		}
 	}
 	return filepath.Join(os.TempDir(), fmt.Sprintf("spectre-proxy-ca-%d", os.Getuid()))
-}
-
-func isOwnedByCurrentUidGo(fi os.FileInfo) bool {
-	if fi == nil {
-		return false
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok || st == nil {
-		return true
-	}
-	return st.Uid == uint32(os.Getuid())
 }
 
 func loadOrCreateLocalProxyCA(caDir string) (*localProxyCA, error) {

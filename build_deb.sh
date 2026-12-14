@@ -14,13 +14,13 @@ mkdir -p "${DIST_DIR}"
 
 cat << 'EOF' > "${PKG_DIR}/DEBIAN/control"
 Package: spectre
-Version: 24.2.0
+Version: 24.3.0
 Section: security
 Priority: optional
 Architecture: amd64
 Provides: spectre-recon
-Replaces: spectre-recon (<= 24.2.0)
-Conflicts: spectre-recon (<= 24.2.0)
+Replaces: spectre-recon (<= 24.3.0)
+Conflicts: spectre-recon (<= 24.3.0)
 Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, python3-yaml, python3-cryptography, python3-urllib3, libssl3t64 | libssl3 | libssl1.1
 Recommends: ca-certificates, openssh-client
 Suggests: g++, rustc, golang-go, libssl-dev
@@ -45,7 +45,7 @@ fi
 
 GO_BIN="$(command -v go || true)"
 [ -n "${GO_BIN}" ]
-(cd "${ROOT_DIR}/core/native" && "${GO_BIN}" build -ldflags="-s -w" -o "${ROOT_DIR}/core/native/spectre-intel-indexer" *.go)
+(cd "${ROOT_DIR}/core/native" && "${GO_BIN}" build -ldflags="-s -w" -o "${ROOT_DIR}/core/native/spectre-intel-indexer" .)
 (cd "${ROOT_DIR}/core/native" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "${GO_BIN}" build -ldflags="-s -w" -o "${ROOT_DIR}/core/native/spectre-agent" ./cmd/spectre-agent)
 (cd "${ROOT_DIR}/core/native" && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 "${GO_BIN}" build -ldflags="-s -w" -o "${ROOT_DIR}/core/native/spectre-agent-windows-amd64.exe" ./cmd/spectre-agent)
 
@@ -60,9 +60,9 @@ def _no_symlink_ignore(cur_dir: str, names: list[str]) -> set[str]:
         if (cur_p / nm).is_symlink():
             raise RuntimeError(f"Refusing to dereference symlink into .deb: {cur_p / nm}")
     return set(shutil.ignore_patterns(
-        "__pycache__", "*.pyc", "*.pyo", ".libspectre*", ".spectre_native_build*.lock", ".spectre-*.tmp.*", ".*.tmp.*", "*.db-shm", "*.db-wal", "spectre_intel.db", "cmd"
+        "__pycache__", "*.pyc", "*.pyo", ".libspectre*", ".spectre_native_build*.lock", ".spectre-*.tmp.*", ".*.tmp.*", "*.db-shm", "*.db-wal", "spectre_intel.db", "cmd", "target"
     )(cur_dir, names))
-for sub in ("agents", "config", "core", "intel", "plugins", "ui"):
+for sub in ("agents", "config", "core", "intel", "plugins", "schemas", "ui"):
     shutil.copytree(src / sub, dst / sub, ignore=_no_symlink_ignore, dirs_exist_ok=True)
 src_db, dst_db = src / "intel" / "spectre_intel.db", dst / "intel" / "spectre_intel.db"
 if src_db.is_file():
@@ -75,7 +75,7 @@ if src_db.is_file():
     finally:
         d_conn.close()
         s_conn.close()
-for fn in ("LICENSE", "THIRD_PARTY_LICENSES.md", "apex_gtk_app.py", "spectre_cli.py", "launch_apex.sh"):
+for fn in ("LICENSE", "THIRD_PARTY_LICENSES.md", "CHANGELOG.md", "apex_gtk_app.py", "spectre_studio.py", "spectre_cli.py", "launch_apex.sh", "launch_spectre.sh"):
     fp = src / fn
     if fp.is_symlink():
         raise RuntimeError(f"Refusing to package root symlink: {fp}")
@@ -83,12 +83,12 @@ for fn in ("LICENSE", "THIRD_PARTY_LICENSES.md", "apex_gtk_app.py", "spectre_cli
 PYEOF
 
 mkdir -p "${PKG_DIR}/opt/spectre/workspaces" "${PKG_DIR}/opt/spectre/reports" "${PKG_DIR}/usr/bin"
-ln -sf /opt/spectre/launch_apex.sh "${PKG_DIR}/usr/bin/spectre"
-ln -sf /opt/spectre/launch_apex.sh "${PKG_DIR}/usr/bin/spectre-recon"
+ln -sf /opt/spectre/launch_spectre.sh "${PKG_DIR}/usr/bin/spectre"
+ln -sf /opt/spectre/launch_spectre.sh "${PKG_DIR}/usr/bin/spectre-recon"
 ln -sf /opt/spectre/spectre_cli.py "${PKG_DIR}/usr/bin/spectre-cli"
 ln -sf /opt/spectre/core/native/spectre-agent "${PKG_DIR}/usr/bin/spectre-agent"
-ln -sf /opt/spectre/launch_apex.sh "${PKG_DIR}/usr/local/bin/spectre"
-ln -sf /opt/spectre/launch_apex.sh "${PKG_DIR}/usr/local/bin/spectre-recon"
+ln -sf /opt/spectre/launch_spectre.sh "${PKG_DIR}/usr/local/bin/spectre"
+ln -sf /opt/spectre/launch_spectre.sh "${PKG_DIR}/usr/local/bin/spectre-recon"
 ln -sf /opt/spectre/spectre_cli.py "${PKG_DIR}/usr/local/bin/spectre-cli"
 ln -sf /opt/spectre/core/native/spectre-agent "${PKG_DIR}/usr/local/bin/spectre-agent"
 
@@ -98,10 +98,10 @@ Version=1.0
 Type=Application
 Name=SPECTRE Recon Studio
 GenericName=Enterprise AppSec, EASM & SAST/SCA Studio
-Comment=SPECTRE v24.2.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 315k+ Threat Intel & 148k+ Notus LSC, 2,355-NVT & 7-Framework Studio
-Exec=/bin/bash /opt/spectre/launch_apex.sh
+Comment=SPECTRE v24.3.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 315k+ Threat Intel & 148k+ Notus LSC, 2,355-NVT & 7-Framework Studio
+Exec=/bin/bash /opt/spectre/launch_spectre.sh
 Path=/opt/spectre
-Icon=/opt/spectre/ui/apex-icon.svg
+Icon=/opt/spectre/ui/spectre-icon.svg
 Terminal=false
 Categories=Utility;Security;Development;System;
 Keywords=spectre;appsec;easm;security;audit;sast;sca;compliance;
@@ -113,14 +113,16 @@ find "${PKG_DIR}" -type d -exec chmod 0755 {} +
 find "${PKG_DIR}" -type f -exec chmod 0644 {} +
 chmod 0755 \
     "${PKG_DIR}/opt/spectre/launch_apex.sh" \
+    "${PKG_DIR}/opt/spectre/launch_spectre.sh" \
     "${PKG_DIR}/opt/spectre/apex_gtk_app.py" \
+    "${PKG_DIR}/opt/spectre/spectre_studio.py" \
     "${PKG_DIR}/opt/spectre/spectre_cli.py" \
     "${PKG_DIR}/opt/spectre/core/native/spectre-intel-indexer" \
     "${PKG_DIR}/opt/spectre/core/native/spectre-agent" \
     "${PKG_DIR}/opt/spectre/core/native/libspectre_accel.so" \
     "${PKG_DIR}/opt/spectre/core/native/libspectre_rust_core.so"
 
-dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_24.2.0_amd64.deb"
-cp -f "${DIST_DIR}/spectre_24.2.0_amd64.deb" "${DIST_DIR}/spectre-recon_24.2.0_amd64.deb"
-(cd "${DIST_DIR}" && sha256sum "spectre_24.2.0_amd64.deb" "spectre-recon_24.2.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
-echo "[+] Built package: ${DIST_DIR}/spectre_24.2.0_amd64.deb"
+dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_24.3.0_amd64.deb"
+cp -f "${DIST_DIR}/spectre_24.3.0_amd64.deb" "${DIST_DIR}/spectre-recon_24.3.0_amd64.deb"
+(cd "${DIST_DIR}" && sha256sum "spectre_24.3.0_amd64.deb" "spectre-recon_24.3.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
+echo "[+] Built package: ${DIST_DIR}/spectre_24.3.0_amd64.deb"

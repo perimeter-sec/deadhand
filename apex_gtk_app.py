@@ -49,7 +49,7 @@ from agents.vuln_agent import SpectreVulnAuditor
 from agents import active_web_auditor, cli_orchestrator, protocol_and_client, runtime_and_network, surface_prober
 from core.database import DatabaseManager
 from core.i18n_catalog import get_ordered_languages, normalize_lang_code, tr
-from core.models import SCAN_PROFILES, get_scan_profile, resolve_writable_runtime_dir
+from core.models import SCAN_PROFILES, get_scan_profile, resolve_default_state_db_path, resolve_writable_runtime_dir
 from core.scope_guard import ScopeGuard
 
 RUNTIME_DIR = resolve_writable_runtime_dir(BASE_DIR)
@@ -59,10 +59,12 @@ STUDIO_HTML_PATH = BASE_DIR / "ui" / "studio_app.html"
 
 class ApexNativeWindow(Gtk.Window):
     def __init__(self):
-        super().__init__(title="SPECTRE Recon & Attack Surface Studio v24.2.0")
+        super().__init__(title="SPECTRE Recon & Attack Surface Studio v24.3.0")
         self.set_default_size(1400, 840)
         self.maximize()
-        icon_path = BASE_DIR / "ui" / "apex-icon.svg"
+        icon_path = BASE_DIR / "ui" / "spectre-icon.svg"
+        if not icon_path.exists():
+            icon_path = BASE_DIR / "ui" / "apex-icon.svg"
         if icon_path.exists():
             try:
                 self.set_icon_from_file(str(icon_path))
@@ -80,7 +82,7 @@ class ApexNativeWindow(Gtk.Window):
                 scr, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
             )
 
-        self.db = DatabaseManager(str(RUNTIME_DIR / "workspaces" / "apex_state.db"))
+        self.db = DatabaseManager(str(resolve_default_state_db_path(RUNTIME_DIR)))
         self.db.reset_stale_running_projects()
         reg_pf = RUNTIME_DIR / "config" / "tools_registry.yaml"
         if not reg_pf.is_file():
@@ -122,7 +124,7 @@ class ApexNativeWindow(Gtk.Window):
         self.refresh_projects()
         self.refresh_tools()
         self.refresh_daemon_telemetry()
-        self.log_msg("[SPECTRE v24.2.0 Workstation] Sovereign Polyglot Rust + Go UDS Daemon + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
+        self.log_msg("[SPECTRE v24.3.0 Workstation] Sovereign Polyglot Rust + Go UDS Daemon + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
         GLib.timeout_add(220, self._flush_log_queue)
         GLib.timeout_add(2500, self._periodic_refresh)
 
@@ -247,7 +249,7 @@ class ApexNativeWindow(Gtk.Window):
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
         hb.props.title = tr("win_title", self._lang)
-        hb.props.subtitle = "v24.2.0  •  Rust + Go UDS Daemon + C++17 Native Studio  •  Live Proxy :8088  •  315k+ Threat Intel & 148k+ Notus LSC"
+        hb.props.subtitle = "v24.3.0  •  Rust + Go UDS Daemon + C++17 Native Studio  •  Live Proxy :8088  •  315k+ Threat Intel & 148k+ Notus LSC"
         self._headerbar = hb
         self.lang_combo = Gtk.ComboBoxText()
         for l_meta in get_ordered_languages():
@@ -1264,7 +1266,7 @@ class ApexNativeWindow(Gtk.Window):
         def _exp_worker():
             res = cli_orchestrator.export_project_artifacts(self.db, pid)
             msg = (
-                "--- SPECTRE v24.2.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
+                "--- SPECTRE v24.3.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
                 f"- OASIS SARIF 2.1.0 (GitHub/DefectDojo): {res['sarif_json']}\n"
                 f"- CycloneDX 1.5 VEX SBOM (CPE + purl): {res['cyclonedx_sbom_json']}\n"
                 f"- ISO/IEC 5962 SPDX 2.3 SBOM (purl + CPE): {res['spdx_sbom_json']}\n"

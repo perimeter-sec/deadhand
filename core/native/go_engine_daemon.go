@@ -24,7 +24,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -551,6 +550,7 @@ type DaemonRpcResponse struct {
 
 type EngineDaemonServer struct {
 	socketAddr    string
+	ipcMode       string
 	expectedToken string
 	listener      net.Listener
 	State         *EngineDaemonState
@@ -561,30 +561,24 @@ type EngineDaemonServer struct {
 	doneCh        chan struct{}
 }
 
-func verifyUnixPeerCredGo(uconn *net.UnixConn) error {
-	rawConn, err := uconn.SyscallConn()
-	if err != nil {
-		return err
+func parseDaemonTransportAddrGo(raw string) (string, string, error) {
+	addr := strings.TrimSpace(raw)
+	if addr == "" {
+		return "", "", errors.New("empty -engine-daemon socket address")
 	}
-	var cred *syscall.Ucred
-	var credErr error
-	ctrlErr := rawConn.Control(func(fd uintptr) {
-		cred, credErr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
-	})
-	if ctrlErr != nil {
-		return ctrlErr
-	}
-	if credErr != nil {
-		return credErr
-	}
-	if cred == nil || cred.Uid != uint32(os.Getuid()) {
-		gotUID := uint32(0)
-		if cred != nil {
-			gotUID = cred.Uid
+	if strings.HasPrefix(strings.ToLower(addr), "tcp://") {
+		hp := strings.TrimSpace(addr[len("tcp://"):])
+		h, _, err := net.SplitHostPort(hp)
+		if err != nil {
+			return "", "", err
 		}
-		return fmt.Errorf("SO_PEERCRED uid mismatch: peer=%d owner=%d", gotUID, os.Getuid())
+		ip := net.ParseIP(strings.Trim(h, "[]"))
+		if ip == nil || !ip.IsLoopback() {
+			return "", "", errors.New("daemon TCP transport restricted strictly to loopback")
+		}
+		return "tcp", hp, nil
 	}
-	return nil
+	return "unix", addr, nil
 }
 
 func readDaemonFrameGo(r io.Reader) ([]byte, error) {
@@ -639,8 +633,12 @@ func CallEngineDaemonRpcGo(
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
+	netProto, dialTarget, addrErr := parseDaemonTransportAddrGo(socketAddr)
+	if addrErr != nil {
+		return nil, addrErr
+	}
 	d := net.Dialer{Timeout: timeout}
-	conn, err := d.Dial("unix", socketAddr)
+	conn, err := d.Dial(netProto, dialTarget)
 	if err != nil {
 		return nil, err
 	}
@@ -676,18 +674,18 @@ func StartEngineDaemonServerGo(
 	expectedToken string,
 	state *EngineDaemonState,
 ) (*EngineDaemonServer, error) {
-	addr := strings.TrimSpace(socketAddr)
-	if addr == "" {
-		return nil, errors.New("empty -engine-daemon socket address")
+	netProto, bindAddr, addrErr := parseDaemonTransportAddrGo(socketAddr)
+	if addrErr != nil {
+		return nil, addrErr
 	}
 	tokClean := strings.TrimSpace(expectedToken)
 	if tokClean == "" {
 		return nil, errors.New("empty daemon auth token forbidden (fail-closed)")
 	}
-	isAbstract := strings.HasPrefix(addr, "@") || strings.HasPrefix(addr, "\x00")
-	if !isAbstract {
-		addr = filepath.Clean(addr)
-		parent := filepath.Dir(addr)
+	isAbstract := netProto == "unix" && (strings.HasPrefix(bindAddr, "@") || strings.HasPrefix(bindAddr, "\x00"))
+	if netProto == "unix" && !isAbstract {
+		bindAddr = filepath.Clean(bindAddr)
+		parent := filepath.Dir(bindAddr)
 		if parent != "" && parent != "." {
 			if err := os.MkdirAll(parent, 0o700); err != nil {
 				return nil, err
@@ -700,27 +698,34 @@ func StartEngineDaemonServerGo(
 				_ = os.Chmod(parent, 0o700)
 			}
 		}
-		if fi, lErr := os.Lstat(addr); lErr == nil {
+		if fi, lErr := os.Lstat(bindAddr); lErr == nil {
 			if fi.Mode()&os.ModeSymlink != 0 || fi.Mode().IsRegular() || fi.IsDir() {
 				return nil, errors.New("refusing to bind daemon UDS over existing file, directory, or symlink")
 			}
 		}
 	}
-	ln, err := net.Listen("unix", addr)
+	ln, err := net.Listen(netProto, bindAddr)
 	if err != nil {
 		return nil, err
 	}
-	if !isAbstract {
-		if err := os.Chmod(addr, 0o600); err != nil {
+	if netProto == "unix" && !isAbstract {
+		if err := os.Chmod(bindAddr, 0o600); err != nil {
 			_ = ln.Close()
 			return nil, err
 		}
+	}
+	effAddr := bindAddr
+	effIpc := daemonDefaultIpcModeGo()
+	if netProto == "tcp" {
+		effAddr = "tcp://" + ln.Addr().String()
+		effIpc = "LOOPBACK_TCP_TOKEN"
 	}
 	if state == nil {
 		state = GlobalEngineDaemonStateGo
 	}
 	srv := &EngineDaemonServer{
-		socketAddr:    addr,
+		socketAddr:    effAddr,
+		ipcMode:       effIpc,
 		expectedToken: tokClean,
 		listener:      ln,
 		State:         state,
@@ -826,11 +831,7 @@ func (srv *EngineDaemonServer) handleConnGo(conn net.Conn) {
 	}
 	defer func() { _ = recover() }()
 	defer conn.Close()
-	uconn, ok := conn.(*net.UnixConn)
-	if !ok {
-		return
-	}
-	if err := verifyUnixPeerCredGo(uconn); err != nil {
+	if _, err := verifyDaemonPeerCredGo(conn); err != nil {
 		return
 	}
 
@@ -840,8 +841,8 @@ func (srv *EngineDaemonServer) handleConnGo(conn net.Conn) {
 		if authenticated {
 			readWait = 5 * time.Minute
 		}
-		_ = uconn.SetReadDeadline(time.Now().Add(readWait))
-		rawReq, releaseHeavy, err := srv.readDaemonFrameBoundedGo(uconn)
+		_ = conn.SetReadDeadline(time.Now().Add(readWait))
+		rawReq, releaseHeavy, err := srv.readDaemonFrameBoundedGo(conn)
 		if err != nil {
 			return false
 		}
@@ -852,8 +853,8 @@ func (srv *EngineDaemonServer) handleConnGo(conn net.Conn) {
 				Token string `json:"token"`
 			}
 			if err := json.Unmarshal(rawReq, &preAuth); err != nil {
-				_ = uconn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				_ = writeDaemonFrameGo(uconn, DaemonRpcResponse{
+				_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				_ = writeDaemonFrameGo(conn, DaemonRpcResponse{
 					ABI:   1000,
 					OK:    false,
 					Error: "ERR_INVALID_RPC_JSON: " + err.Error(),
@@ -861,8 +862,8 @@ func (srv *EngineDaemonServer) handleConnGo(conn net.Conn) {
 				return false
 			}
 			if !srv.verifyTokenGo(preAuth.Token) {
-				_ = uconn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-				_ = writeDaemonFrameGo(uconn, DaemonRpcResponse{
+				_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				_ = writeDaemonFrameGo(conn, DaemonRpcResponse{
 					ABI:   1000,
 					ID:    preAuth.ID,
 					OK:    false,
@@ -873,8 +874,8 @@ func (srv *EngineDaemonServer) handleConnGo(conn net.Conn) {
 		}
 		var req DaemonRpcRequest
 		if err := json.Unmarshal(rawReq, &req); err != nil {
-			_ = uconn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			_ = writeDaemonFrameGo(uconn, DaemonRpcResponse{
+			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			_ = writeDaemonFrameGo(conn, DaemonRpcResponse{
 				ABI:   1000,
 				OK:    false,
 				Error: "ERR_INVALID_RPC_JSON: " + err.Error(),
@@ -882,8 +883,8 @@ func (srv *EngineDaemonServer) handleConnGo(conn net.Conn) {
 			return false
 		}
 		if !srv.verifyTokenGo(req.Token) {
-			_ = uconn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			_ = writeDaemonFrameGo(uconn, DaemonRpcResponse{
+			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			_ = writeDaemonFrameGo(conn, DaemonRpcResponse{
 				ABI:   1000,
 				ID:    req.ID,
 				OK:    false,
@@ -896,8 +897,8 @@ func (srv *EngineDaemonServer) handleConnGo(conn net.Conn) {
 
 		resp, shouldShutdown := srv.dispatchRpcGo(&req)
 		releaseHeavy()
-		_ = uconn.SetWriteDeadline(time.Now().Add(30 * time.Second))
-		wErr := writeDaemonFrameGo(uconn, resp)
+		_ = conn.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		wErr := writeDaemonFrameGo(conn, resp)
 		if shouldShutdown {
 			go func() { _ = srv.Close() }()
 			return false
@@ -1046,10 +1047,14 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 	switch method {
 	case "ping":
 		congAll := srv.State.Congestion.SnapshotAll()
+		ipcVal := srv.ipcMode
+		if ipcVal == "" {
+			ipcVal = daemonDefaultIpcModeGo()
+		}
 		return marshalRpcSuccessGo(req.ID, map[string]any{
 			"abi":                1000,
 			"engine":             "spectre-go-engine-daemon",
-			"ipc":                "AF_UNIX_SO_PEERCRED",
+			"ipc":                ipcVal,
 			"socket_addr":        srv.socketAddr,
 			"pid":                os.Getpid(),
 			"uid":                os.Getuid(),

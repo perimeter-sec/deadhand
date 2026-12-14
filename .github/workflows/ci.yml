@@ -34,7 +34,7 @@ jobs:
             -lssl -lcrypto -o core/native/libspectre_accel.so
           rustc --edition=2021 -C opt-level=3 -C strip=debuginfo --crate-type cdylib \
             core/native/spectre_rust_core.rs -o core/native/libspectre_rust_core.so
-          (cd core/native && go build -ldflags="-s -w" -o spectre-intel-indexer *.go)
+          (cd core/native && go build -ldflags="-s -w" -o spectre-intel-indexer .)
           (cd core/native && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o spectre-agent ./cmd/spectre-agent)
           (cd core/native && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o spectre-agent-windows-amd64.exe ./cmd/spectre-agent)
 
@@ -47,3 +47,40 @@ jobs:
           python3 tests/test_integrity_gate.py
           python3 tests/test_audit_remediation_suite.py
           python3 tests/test_local_benchmark.py
+
+  cross-platform-matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Compile Rust and Go native engines on macOS ARM64
+        if: runner.os == 'macOS'
+        run: |
+          brew install openssl@3 rust go
+          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          clang++ -O3 -Werror -Wall -Wextra -std=c++17 -dynamiclib -fPIC \
+            -I"${OPENSSL_PREFIX}/include" -L"${OPENSSL_PREFIX}/lib" \
+            core/native/*.cpp -lssl -lcrypto -o core/native/libspectre_accel.dylib
+          rustc --edition=2021 -C opt-level=3 -C strip=debuginfo --crate-type cdylib \
+            core/native/spectre_rust_core.rs -o core/native/libspectre_rust_core.dylib
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
+          python3 -m pip install pyyaml cryptography urllib3
+          python3 spectre_cli.py --doctor
+
+      - name: Compile Rust and Go native engines on Windows AMD64
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          rustc --edition=2021 -C opt-level=3 -C strip=debuginfo --crate-type cdylib \
+            core/native/spectre_rust_core.rs -o core/native/spectre_rust_core.dll
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer.exe .)
+          python -m pip install pyyaml cryptography urllib3
+          python spectre_cli.py --doctor

@@ -1,25 +1,20 @@
-// SPECTRE Native C++17 Accelerator Engine (Linux epoll + OpenSSL HMAC + Fast Hashing)
+//go:build ignore
+// SPECTRE Native C++17 Accelerator Engine (Portable Poller + OpenSSL HMAC + Fast Hashing)
 // SPDX-License-Identifier: MIT
 // Compiled with: g++ -O3 -std=c++17 -shared -fPIC spectre_accel.cpp -o libspectre_accel.so -lssl -lcrypto
 
-#include <arpa/inet.h>
+#include "spectre_poller_compat.hpp"
 #include <array>
-#include <cerrno>
+#include <chrono>
 #include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <fcntl.h>
-#include <netinet/in.h>
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <string>
-#include <sys/epoll.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #include <vector>
-#include <chrono>
 
 extern "C" {
 
@@ -391,7 +386,7 @@ int spectre_epoll_tcp_probe(
     for (size_t i = 0; i < num_ports && slots.size() < 512; ++i) {
         if (ports[i] < 1 || ports[i] > 65535) continue;
         int domain = is_v6 ? AF_INET6 : AF_INET;
-        int fd = socket(domain, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        int fd = spectre_socket_nonblock(domain, SOCK_STREAM, 0);
         if (fd < 0) continue;
         int rc = -1;
         if (is_v6) {
@@ -407,8 +402,8 @@ int spectre_epoll_tcp_probe(
             sa.sin_addr = addr4;
             rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa), sizeof(sa));
         }
-        if (rc < 0 && errno != EINPROGRESS) {
-            close(fd);
+        if (rc < 0 && !spectre_sock_in_progress()) {
+            spectre_close_socket(fd);
             continue;
         }
         int idx = static_cast<int>(slots.size());
@@ -416,7 +411,7 @@ int spectre_epoll_tcp_probe(
         ev.events = EPOLLOUT | EPOLLIN | EPOLLET;
         ev.data.u32 = static_cast<uint32_t>(idx);
         if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
-            close(fd);
+            spectre_close_socket(fd);
             continue;
         }
         slots.push_back({fd, ports[i], rc == 0, false, t_start, ""});
@@ -445,15 +440,15 @@ int spectre_epoll_tcp_probe(
             if (s.done) continue;
             uint32_t ev = events[ui].events;
             if (ev & (EPOLLERR | EPOLLHUP)) {
-                int err = 0; socklen_t elen = sizeof(err);
-                getsockopt(s.fd, SOL_SOCKET, SO_ERROR, &err, &elen);
+                int err = 0;
+                spectre_getsockopt_error(s.fd, err);
                 if (err != 0 || (!s.connected && !(ev & EPOLLOUT))) {
                     s.done = true; remaining--; continue;
                 }
             }
             if (!s.connected && (ev & EPOLLOUT)) {
-                int err = 0; socklen_t elen = sizeof(err);
-                if (getsockopt(s.fd, SOL_SOCKET, SO_ERROR, &err, &elen) == 0 && err == 0) {
+                int err = 0;
+                if (spectre_getsockopt_error(s.fd, err) == 0 && err == 0) {
                     s.connected = true;
                     s.conn_tp = post_tp;
                 } else {
@@ -464,7 +459,7 @@ int spectre_epoll_tcp_probe(
                 uint8_t buf[256];
                 static const char* hx = "0123456789abcdef";
                 while (s.hex_banner.size() < 256) {
-                    ssize_t r = recv(s.fd, buf, sizeof(buf), MSG_DONTWAIT);
+                    ssize_t r = recv(s.fd, reinterpret_cast<char*>(buf), sizeof(buf), MSG_DONTWAIT);
                     if (r > 0) {
                         for (ssize_t k = 0; k < r && s.hex_banner.size() < 256; ++k) {
                             s.hex_banner.push_back(hx[(buf[k] >> 4) & 0xF]);
@@ -502,7 +497,7 @@ int spectre_epoll_tcp_probe(
     for (auto& s : slots) {
         if (s.connected && s.hex_banner.empty()) {
             uint8_t buf[128];
-            ssize_t r = recv(s.fd, buf, sizeof(buf), MSG_DONTWAIT);
+            ssize_t r = recv(s.fd, reinterpret_cast<char*>(buf), sizeof(buf), MSG_DONTWAIT);
             if (r > 0) {
                 static const char* hx = "0123456789abcdef";
                 for (ssize_t k = 0; k < r; ++k) {
@@ -511,7 +506,7 @@ int spectre_epoll_tcp_probe(
                 }
             }
         }
-        close(s.fd);
+        spectre_close_socket(s.fd);
         if (s.connected) {
             open_cnt++;
             std::string line = std::to_string(s.port) + ":" + s.hex_banner + "\n";
@@ -520,7 +515,7 @@ int spectre_epoll_tcp_probe(
             }
         }
     }
-    close(epfd);
+    spectre_close_poller(epfd);
     size_t cn = res.size() < (out_cap - 1) ? res.size() : (out_cap - 1);
     std::memcpy(out_buf, res.data(), cn);
     out_buf[cn] = '\0';
@@ -634,7 +629,7 @@ int spectre_epoll_multi_host_probe(
             TaskItem tk = tasks[next_task++];
             MultiHostSpec& hs = hosts[tk.host_idx];
             int domain = hs.is_v6 ? AF_INET6 : AF_INET;
-            int fd = socket(domain, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+            int fd = spectre_socket_nonblock(domain, SOCK_STREAM, 0);
             if (fd < 0) continue;
             int rc = -1;
             if (hs.is_v6) {
@@ -650,15 +645,15 @@ int spectre_epoll_multi_host_probe(
                 sa.sin_addr = hs.addr4;
                 rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa), sizeof(sa));
             }
-            if (rc < 0 && errno != EINPROGRESS) {
-                close(fd);
+            if (rc < 0 && !spectre_sock_in_progress()) {
+                spectre_close_socket(fd);
                 continue;
             }
             struct epoll_event ev{};
             ev.events = EPOLLOUT | EPOLLIN | EPOLLET;
             ev.data.u32 = static_cast<uint32_t>(s_idx);
             if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
-                close(fd);
+                spectre_close_socket(fd);
                 continue;
             }
             ActiveSlot& sl = slots[s_idx];
@@ -682,7 +677,7 @@ int spectre_epoll_multi_host_probe(
         if (!sl.active) return;
         if (sl.connected && sl.hex_banner.empty()) {
             uint8_t buf[128];
-            ssize_t r = recv(sl.fd, buf, sizeof(buf), MSG_DONTWAIT);
+            ssize_t r = recv(sl.fd, reinterpret_cast<char*>(buf), sizeof(buf), MSG_DONTWAIT);
             if (r > 0) {
                 static const char* hx = "0123456789abcdef";
                 for (ssize_t k = 0; k < r && sl.hex_banner.size() < 256; ++k) {
@@ -692,7 +687,7 @@ int spectre_epoll_multi_host_probe(
             }
         }
         epoll_ctl(epfd, EPOLL_CTL_DEL, sl.fd, nullptr);
-        close(sl.fd);
+        spectre_close_socket(sl.fd);
         sl.fd = -1;
         sl.active = false;
         active_cnt--;
@@ -730,8 +725,7 @@ int spectre_epoll_multi_host_probe(
             uint32_t ev = events[ui].events;
             if (ev & (EPOLLERR | EPOLLHUP)) {
                 int err = 0;
-                socklen_t elen = sizeof(err);
-                getsockopt(sl.fd, SOL_SOCKET, SO_ERROR, &err, &elen);
+                spectre_getsockopt_error(sl.fd, err);
                 if (err != 0 || (!sl.connected && !(ev & EPOLLOUT))) {
                     finish_slot(s_idx);
                     launch_into_slot(s_idx, post_tp);
@@ -740,8 +734,7 @@ int spectre_epoll_multi_host_probe(
             }
             if (!sl.connected && (ev & EPOLLOUT)) {
                 int err = 0;
-                socklen_t elen = sizeof(err);
-                if (getsockopt(sl.fd, SOL_SOCKET, SO_ERROR, &err, &elen) == 0 && err == 0) {
+                if (spectre_getsockopt_error(sl.fd, err) == 0 && err == 0) {
                     sl.connected = true;
                     sl.conn_tp = post_tp;
                 } else {
@@ -755,7 +748,7 @@ int spectre_epoll_multi_host_probe(
                 static const char* hx = "0123456789abcdef";
                 bool got_eof = false;
                 while (sl.hex_banner.size() < 256) {
-                    ssize_t r = recv(sl.fd, buf, sizeof(buf), MSG_DONTWAIT);
+                    ssize_t r = recv(sl.fd, reinterpret_cast<char*>(buf), sizeof(buf), MSG_DONTWAIT);
                     if (r > 0) {
                         for (ssize_t k = 0; k < r && sl.hex_banner.size() < 256; ++k) {
                             sl.hex_banner.push_back(hx[(buf[k] >> 4) & 0xF]);
@@ -799,7 +792,7 @@ int spectre_epoll_multi_host_probe(
             finish_slot(s_idx);
         }
     }
-    close(epfd);
+    spectre_close_poller(epfd);
 
     std::string res;
     int open_cnt = 0;
@@ -929,7 +922,7 @@ int spectre_udp_service_probe(
         int pt = ports[i];
         if (pt < 1 || pt > 65535) continue;
         int domain = is_v6 ? AF_INET6 : AF_INET;
-        int fd = socket(domain, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        int fd = spectre_socket_nonblock(domain, SOCK_DGRAM, 0);
         if (fd < 0) continue;
         int rc = -1;
         if (is_v6) {
@@ -946,14 +939,14 @@ int spectre_udp_service_probe(
             rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa), sizeof(sa));
         }
         if (rc < 0) {
-            close(fd);
+            spectre_close_socket(fd);
             continue;
         }
         uint8_t pkt[128];
         size_t pkt_len = build_udp_probe_payload(pt, pkt);
-        ssize_t s_rc = send(fd, pkt, pkt_len, MSG_DONTWAIT);
-        if (s_rc < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-            close(fd);
+        ssize_t s_rc = send(fd, reinterpret_cast<const char*>(pkt), pkt_len, MSG_DONTWAIT);
+        if (s_rc < 0 && !spectre_sock_would_block()) {
+            spectre_close_socket(fd);
             continue;
         }
         uint32_t idx = static_cast<uint32_t>(slots.size());
@@ -961,7 +954,7 @@ int spectre_udp_service_probe(
         ev.events = EPOLLIN | EPOLLERR | EPOLLET;
         ev.data.u32 = idx;
         if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
-            close(fd);
+            spectre_close_socket(fd);
             continue;
         }
         slots.push_back({fd, pt, false, ""});
@@ -997,7 +990,7 @@ int spectre_udp_service_probe(
                 uint8_t buf[256];
                 ssize_t r = -1;
                 do {
-                    r = recv(s.fd, buf, sizeof(buf), MSG_DONTWAIT);
+                    r = recv(s.fd, reinterpret_cast<char*>(buf), sizeof(buf), MSG_DONTWAIT);
                 } while (r < 0 && errno == EINTR);
                 if (r > 0) {
                     static const char* hx = "0123456789abcdef";
@@ -1015,7 +1008,7 @@ int spectre_udp_service_probe(
     std::string res;
     int open_cnt = 0;
     for (auto& s : slots) {
-        close(s.fd);
+        spectre_close_socket(s.fd);
         if (!s.hex_resp.empty()) {
             open_cnt++;
             std::string line = std::to_string(s.port) + ":" + s.hex_resp + "\n";
@@ -1024,7 +1017,7 @@ int spectre_udp_service_probe(
             }
         }
     }
-    close(epfd);
+    spectre_close_poller(epfd);
     size_t cn = res.size() < (out_cap - 1) ? res.size() : (out_cap - 1);
     std::memcpy(out_buf, res.data(), cn);
     out_buf[cn] = '\0';

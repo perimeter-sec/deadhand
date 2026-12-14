@@ -356,6 +356,24 @@ def resolve_writable_runtime_dir(base_dir: "os.PathLike[str] | str") -> "Path":
     return runtime_root
 
 
+def resolve_default_state_db_path(runtime_dir: "os.PathLike[str] | str") -> "Path":
+    import os
+    from pathlib import Path
+
+    ws_dir = Path(runtime_dir).resolve() / "workspaces"
+    canonical_db = ws_dir / "spectre_state.db"
+    legacy_db = ws_dir / "apex_state.db"
+    if canonical_db.exists() and not canonical_db.is_symlink():
+        return canonical_db
+    if (
+        legacy_db.is_file()
+        and not legacy_db.is_symlink()
+        and os.path.getsize(legacy_db) > 0
+    ):
+        return legacy_db
+    return canonical_db
+
+
 _ASSET_EXTS = frozenset({
     "js", "mjs", "cjs", "jsx", "ts", "tsx", "css", "scss", "less", "map",
     "pdf", "json", "jsonl", "xml", "yaml", "yml", "toml", "ini", "conf",

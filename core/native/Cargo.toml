@@ -1,0 +1,19 @@
+[package]
+name = "spectre_rust_core"
+version = "24.3.0"
+edition = "2021"
+license = "MIT"
+description = "SPECTRE ABI v1000 memory-safe polyglot SAST, AST/CFG/SSA taint, SCA VEX, LSC, CIS/STIG, and triage kernel"
+publish = false
+
+[lib]
+name = "spectre_rust_core"
+path = "spectre_rust_core.rs"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+strip = "debuginfo"
+lto = "thin"
+codegen-units = 1
+panic = "unwind"

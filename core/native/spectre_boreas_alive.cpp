@@ -1,17 +1,13 @@
-// SPECTRE Boreas-Class Multi-Probe Alive Discovery Kernel (C++17 epoll + Opportunistic ICMP)
+//go:build ignore
+// SPECTRE Boreas-Class Multi-Probe Alive Discovery Kernel (C++17 Poller + Opportunistic ICMP)
 // SPDX-License-Identifier: MIT
 // Compiled into libspectre_accel.so with -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong
 
-#include <arpa/inet.h>
-#include <cerrno>
+#include "spectre_poller_compat.hpp"
 #include <chrono>
 #include <cstdint>
 #include <cstring>
-#include <netinet/in.h>
 #include <string>
-#include <sys/epoll.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -188,15 +184,19 @@ void run_opportunistic_icmp_stage(std::vector<BoreasTargetEntry>& targets, int w
     if (!any_eligible) return;
 
     bool is_raw = true;
-    int fd = socket(AF_INET, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_ICMP);
+    int fd = spectre_socket_nonblock(AF_INET, SOCK_RAW, IPPROTO_ICMP);
     if (fd < 0) {
         is_raw = false;
-        fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_ICMP);
+        fd = spectre_socket_nonblock(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
     }
     if (fd < 0) return;
 
     using SteadyClock = std::chrono::steady_clock;
+#if defined(_WIN32)
+    const uint16_t ident = static_cast<uint16_t>(_getpid() & 0xFFFF);
+#else
     const uint16_t ident = static_cast<uint16_t>(getpid() & 0xFFFF);
+#endif
     auto t0 = SteadyClock::now();
     size_t sent_cnt = 0;
 
@@ -219,26 +219,26 @@ void run_opportunistic_icmp_stage(std::vector<BoreasTargetEntry>& targets, int w
         struct sockaddr_in dst{};
         dst.sin_family = AF_INET;
         dst.sin_addr = t.addr4;
-        ssize_t sr = sendto(fd, pkt, sizeof(pkt), 0, reinterpret_cast<struct sockaddr*>(&dst), sizeof(dst));
+        ssize_t sr = sendto(fd, reinterpret_cast<const char*>(pkt), sizeof(pkt), 0, reinterpret_cast<struct sockaddr*>(&dst), sizeof(dst));
         if (sr > 0) sent_cnt++;
     }
 
     if (sent_cnt == 0) {
-        close(fd);
+        spectre_close_socket(fd);
         return;
     }
 
     int epfd = epoll_create1(EPOLL_CLOEXEC);
     if (epfd < 0) {
-        close(fd);
+        spectre_close_socket(fd);
         return;
     }
     struct epoll_event ev{};
     ev.events = EPOLLIN;
-    ev.data.fd = fd;
+    ev.data.u32 = 0U;
     if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
-        close(epfd);
-        close(fd);
+        spectre_close_poller(epfd);
+        spectre_close_socket(fd);
         return;
     }
 
@@ -258,8 +258,8 @@ void run_opportunistic_icmp_stage(std::vector<BoreasTargetEntry>& targets, int w
             uint8_t rbuf[256];
             struct sockaddr_in src{};
             socklen_t slen = sizeof(src);
-            ssize_t r = recvfrom(fd, rbuf, sizeof(rbuf), MSG_DONTWAIT, reinterpret_cast<struct sockaddr*>(&src), &slen);
-            if (r < 0 && errno == EINTR) continue;
+            ssize_t r = recvfrom(fd, reinterpret_cast<char*>(rbuf), sizeof(rbuf), MSG_DONTWAIT, reinterpret_cast<struct sockaddr*>(&src), &slen);
+            if (r < 0 && spectre_sock_errno() == EINTR) continue;
             if (r <= 0) break;
             size_t icmp_off = 0;
             if (is_raw) {
@@ -286,8 +286,8 @@ void run_opportunistic_icmp_stage(std::vector<BoreasTargetEntry>& targets, int w
             }
         }
     }
-    close(epfd);
-    close(fd);
+    spectre_close_poller(epfd);
+    spectre_close_socket(fd);
 }
 
 } // namespace
@@ -374,7 +374,7 @@ int spectre_cpp_boreas_alive_probe(
             EpollSlot& sl = slots[s_idx];
             if (!sl.active) return;
             epoll_ctl(epfd, EPOLL_CTL_DEL, sl.fd, nullptr);
-            close(sl.fd);
+            spectre_close_socket(sl.fd);
             sl.fd = -1;
             sl.active = false;
             active_cnt--;
@@ -387,7 +387,7 @@ int spectre_cpp_boreas_alive_probe(
                 if (tgt.alive && tgt.method == "tcp_open") continue;
 
                 int dom = tgt.is_v6 ? AF_INET6 : AF_INET;
-                int fd = socket(dom, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+                int fd = spectre_socket_nonblock(dom, SOCK_STREAM, 0);
                 if (fd < 0) continue;
                 int rc = -1;
                 if (tgt.is_v6) {
@@ -404,15 +404,16 @@ int spectre_cpp_boreas_alive_probe(
                     rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa4), sizeof(sa4));
                 }
                 if (rc == 0) {
-                    close(fd);
+                    spectre_close_socket(fd);
                     tgt.alive = true;
                     tgt.method = "tcp_open";
                     tgt.responsive_port = tk.port;
                     if (tgt.rtt_us <= 0) tgt.rtt_us = 10;
                     continue;
                 }
-                if (errno == ECONNREFUSED && !tgt.is_loopback && tgt.pinned_port == 0) {
-                    close(fd);
+                int c_err = spectre_sock_errno();
+                if (c_err == ECONNREFUSED && !tgt.is_loopback && tgt.pinned_port == 0) {
+                    spectre_close_socket(fd);
                     if (!tgt.alive) {
                         tgt.alive = true;
                         tgt.method = "tcp_rst";
@@ -421,15 +422,15 @@ int spectre_cpp_boreas_alive_probe(
                     }
                     continue;
                 }
-                if (errno != EINPROGRESS) {
-                    close(fd);
+                if (!spectre_sock_in_progress()) {
+                    spectre_close_socket(fd);
                     continue;
                 }
                 struct epoll_event ev{};
                 ev.events = EPOLLOUT | EPOLLERR | EPOLLHUP;
                 ev.data.u32 = static_cast<uint32_t>(s_idx);
                 if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
-                    close(fd);
+                    spectre_close_socket(fd);
                     continue;
                 }
                 EpollSlot& sl = slots[s_idx];
@@ -462,8 +463,7 @@ int spectre_cpp_boreas_alive_probe(
                 if (s_idx >= slots.size() || !slots[s_idx].active) continue;
                 EpollSlot& sl = slots[s_idx];
                 int so_err = 0;
-                socklen_t elen = sizeof(so_err);
-                int g_rc = getsockopt(sl.fd, SOL_SOCKET, SO_ERROR, &so_err, &elen);
+                int g_rc = spectre_getsockopt_error(sl.fd, so_err);
                 auto rtt = std::chrono::duration_cast<std::chrono::microseconds>(now_tp - sl.start_tp).count();
                 BoreasTargetEntry& tgt = targets[sl.target_idx];
                 if (g_rc == 0 && so_err == 0) {
@@ -497,7 +497,7 @@ int spectre_cpp_boreas_alive_probe(
                 close_slot(s);
             }
         }
-        close(epfd);
+        spectre_close_poller(epfd);
     }
 
     std::string out_lines;

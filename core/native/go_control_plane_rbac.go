@@ -1,5 +1,5 @@
 // SPECTRE Enterprise Multi-User HTTPS Web-RBAC Control Plane, OIDC PKCE S256,
-// Tamper-Evident HMAC-SHA256 Audit Chain & Signed SIEM/Webhook Emitter (v24.2.0, ABI=1000)
+// Tamper-Evident HMAC-SHA256 Audit Chain & Signed SIEM/Webhook Emitter (v24.3.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -1415,7 +1415,7 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 			ass, _ := f["asset"].(string)
 			cwe, _ := f["cwe"].(string)
 			cvss, _ := f["cvss_score"].(float64)
-			cefEvents = append(cefEvents, FormatArcSightCefGo("24.2.0", rID, tit, cvss, ass, cwe))
+			cefEvents = append(cefEvents, FormatArcSightCefGo("24.3.0", rID, tit, cvss, ass, cwe))
 		}
 		slaSnap := st.slaMetrics
 		st.mu.RUnlock()

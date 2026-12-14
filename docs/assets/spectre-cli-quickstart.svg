@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 430" width="920" height="430" role="img" aria-label="SPECTRE CLI Quickstart">
+  <style>
+    .win { fill: #09090b; stroke: #272730; stroke-width: 1.5; }
+    .bar { fill: #121216; }
+    .txt { font-family: "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; font-size: 12.6px; fill: #e4e4e7; }
+    .dim { fill: #71717a; }
+    .cyn { fill: #38bdf8; font-weight: 600; }
+    .grn { fill: #34d399; font-weight: 600; }
+    .amb { fill: #fbbf24; font-weight: 600; }
+    .ros { fill: #fb7185; font-weight: 700; }
+    .ind { fill: #818cf8; font-weight: 600; }
+    .l1  { opacity: 0; animation: appear 0.25s ease forwards 0.2s; }
+    .l2  { opacity: 0; animation: appear 0.25s ease forwards 0.7s; }
+    .l3  { opacity: 0; animation: appear 0.25s ease forwards 1.1s; }
+    .l4  { opacity: 0; animation: appear 0.25s ease forwards 1.5s; }
+    .l5  { opacity: 0; animation: appear 0.25s ease forwards 2.1s; }
+    .l6  { opacity: 0; animation: appear 0.25s ease forwards 2.6s; }
+    .l7  { opacity: 0; animation: appear 0.25s ease forwards 3.1s; }
+    .l8  { opacity: 0; animation: appear 0.25s ease forwards 3.6s; }
+    .l9  { opacity: 0; animation: appear 0.25s ease forwards 4.1s; }
+    .l10 { opacity: 0; animation: appear 0.25s ease forwards 4.6s; }
+    .l11 { opacity: 0; animation: appear 0.25s ease forwards 5.1s; }
+    @keyframes appear { to { opacity: 1; } }
+  </style>
+  <rect class="win" x="1" y="1" width="918" height="428" rx="12"/>
+  <path class="bar" d="M2 13 C2 7 7 2 13 2 H907 C913 2 918 7 918 13 V38 H2 Z"/>
+  <line x1="2" y1="38" x2="918" y2="38" stroke="#272730" stroke-width="1"/>
+  <circle cx="20" cy="20" r="5.5" fill="#fb7185"/>
+  <circle cx="38" cy="20" r="5.5" fill="#fbbf24"/>
+  <circle cx="56" cy="20" r="5.5" fill="#34d399"/>
+  <text x="460" y="24" text-anchor="middle" class="txt dim">spectre-cli — Rust + Go + C++17 Zero-Wrapper Verifier (ABI 1000)</text>
+
+  <g class="txt">
+    <text x="22" y="68" class="l1"><tspan class="grn">$</tspan> docker run --rm ghcr.io/amaqi701/spectre-recon --doctor</text>
+    <text x="22" y="92" class="l2"><tspan class="cyn">[KERNELS]</tspan> C++17=libspectre_accel (Barrier=4/4) | Rust=libspectre_rust_core (FFI=53/53) | Go=55/55 WireTests</text>
+    <text x="22" y="114" class="l3"><tspan class="cyn">[DAEMON]</tspan>  IPC=UDS_DAEMON_ACTIVE | SO_PEERCRED=OK | Sockets=91 TCP + 10 UDP (OT/ICS/AD/TLS) | ExternalDeps=0</text>
+    <text x="22" y="136" class="l4"><tspan class="grn">SPECTRE_DOCTOR_OK</tspan> | AuthenticNVTs=2,355 | NotusLSC=148,226 | CIS_STIG=360 | SecretFormats=157 | RSS=28.4MB</text>
+
+    <text x="22" y="174" class="l5"><tspan class="grn">$</tspan> spectre-cli --target https://api.example.org --profile enterprise_deep --auth-a "$ROLE_A" --auth-b "$ROLE_B"</text>
+    <text x="22" y="198" class="l6"><tspan class="ind">[DUAL-BASELINE]</tspan> Soft-200 calibrated (threshold=640B, skeleton_hash=0x9f3a1c04) -&gt; 0 SPA fallback FPs</text>
+    <text x="22" y="220" class="l7"><tspan class="ros">[CRITICAL 9.1]</tspan> CWE-639 4-Role BOLA Confirmed on GET /api/v1/tenants/42/invoices (Role-B read Role-A PII, QoD: 98%)</text>
+    <text x="22" y="242" class="l8"><tspan class="ros">[CRITICAL 9.8]</tspan> CWE-89  4-Hop TypeScript AST/CFG/SSA SQLi: src/api/orders.ts:24 -&gt; src/db/repo.ts:88 (QoD: 96%)</text>
+    <text x="22" y="264" class="l9"><tspan class="amb">[HIGH     8.8]</tspan> CVE-2024-9264 Unpatched Grafana 11.0.2 verified via HostKB NVT v3 SemVer DAG (QoD: 96%)</text>
+
+    <text x="22" y="302" class="l10"><tspan class="grn">$</tspan> spectre-cli --target oci-registry://ghcr.io/example-org/payments:1.4.0 --fail-on high --min-qod 90</text>
+    <text x="22" y="326" class="l11"><tspan class="cyn">[OCI-STREAM]</tspan> Merged 7 zstd layers in memory (0 MB disk extraction, .wh.* whiteouts applied, Debian backports suppressed)</text>
+    <text x="22" y="350" class="l11"><tspan class="grn">[EXPORTS]</tspan>   SARIF 2.1.0 (codeFlows) + CycloneDX 1.5 VEX + SPDX 2.3 SBOM + CIS Level-2 Report written to ./reports/</text>
+    <text x="22" y="384" class="l11 dim">Tip: Run `spectre --ui` to open the offline 9-language Studio, BOLA Side-by-Side Diff &amp; Attack-Graph in any browser.</text>
+  </g>
+</svg>

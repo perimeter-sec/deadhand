@@ -15,7 +15,7 @@ import urllib.parse
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from core.models import resolve_writable_runtime_dir
+from core.models import resolve_default_state_db_path, resolve_writable_runtime_dir
 
 
 def ensure_high_nofile_rlimit(target_soft: int = 65536) -> int:
@@ -169,7 +169,7 @@ CREATE INDEX IF NOT EXISTS idx_asset_fl_uid ON asset_finding_lifecycle(asset_uid
 class DatabaseManager:
     def __init__(self, db_path: str | Path | None = None):
         rt_dir = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent)
-        default_db = rt_dir / "workspaces" / "apex_state.db"
+        default_db = resolve_default_state_db_path(rt_dir)
         raw_p = str(db_path).strip() if db_path is not None else ""
         if raw_p and re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*://", raw_p):
             if raw_p.lower().startswith("sqlite:///"):

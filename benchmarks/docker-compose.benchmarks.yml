@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: MIT
+# Reproducible local multi-target AppSec & API posture benchmark stack.
+# All services bind strictly to 127.0.0.1 and run unprivileged with dropped Linux capabilities.
+
+services:
+  juice-shop-bench:
+    image: bkimminich/juice-shop:v17.1.1
+    user: "65532:65532"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    ports:
+      - "127.0.0.1:13000:3000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      NODE_ENV: unsafe
+
+  openapi-tenant-bench:
+    image: kennethreitz/httpbin:0.9.2
+    user: "65532:65532"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    ports:
+      - "127.0.0.1:18888:80"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true

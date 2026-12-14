@@ -12,7 +12,6 @@ import atexit
 import collections
 import contextlib
 import ctypes
-import fcntl
 import hashlib
 import hmac
 import itertools
@@ -24,18 +23,34 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
+
 NATIVE_DIR = Path(__file__).resolve().parent / "native"
 CPP_SRC = NATIVE_DIR / "spectre_accel.cpp"
-SO_PATH = NATIVE_DIR / "libspectre_accel.so"
+if sys.platform.startswith("win"):
+    SO_PATH = NATIVE_DIR / "spectre_accel.dll"
+    RUST_SO_PATH = NATIVE_DIR / "spectre_rust_core.dll"
+    GO_BIN_PATH = NATIVE_DIR / "spectre-intel-indexer.exe"
+elif sys.platform == "darwin":
+    SO_PATH = NATIVE_DIR / ("libspectre_accel.dylib" if not (NATIVE_DIR / "libspectre_accel.so").exists() else "libspectre_accel.so")
+    RUST_SO_PATH = NATIVE_DIR / ("libspectre_rust_core.dylib" if not (NATIVE_DIR / "libspectre_rust_core.so").exists() else "libspectre_rust_core.so")
+    GO_BIN_PATH = NATIVE_DIR / "spectre-intel-indexer"
+else:
+    SO_PATH = NATIVE_DIR / "libspectre_accel.so"
+    RUST_SO_PATH = NATIVE_DIR / "libspectre_rust_core.so"
+    GO_BIN_PATH = NATIVE_DIR / "spectre-intel-indexer"
 RUST_SRC = NATIVE_DIR / "spectre_rust_core.rs"
-RUST_SO_PATH = NATIVE_DIR / "libspectre_rust_core.so"
 GO_SRC = NATIVE_DIR / "spectre_intel_indexer.go"
-GO_BIN_PATH = NATIVE_DIR / "spectre-intel-indexer"
 _BUILD_LOCK = threading.Lock()
 _LIB: ctypes.CDLL | None = None
 _TRIED_LOAD = False
@@ -98,16 +113,18 @@ def _cross_process_build_lock():
     fd = -1
     try:
         fd = os.open(str(lock_path), flags, 0o600)
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     except Exception:
         yield
     finally:
         if fd >= 0:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-            except Exception:
-                pass
+            if fcntl is not None:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except Exception:
+                    pass
             try:
                 os.close(fd)
             except Exception:
@@ -615,6 +632,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_plan_nvt_v3_dag_json",
                     "spectre_rust_resolve_asset_identity_json",
                     "spectre_rust_evaluate_declarative_benchmarks_json",
+                    "spectre_rust_analyze_ast_cfg_ssa_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -1173,7 +1191,7 @@ def get_go_indexer_bin() -> Path | None:
                     tmp_go = NATIVE_DIR / f".spectre-intel-indexer.tmp.{os.getpid()}.{threading.get_ident()}"
                     try:
                         _run_isolated_subproc(
-                            [go_bin, "build", "-ldflags=-s -w", "-o", str(tmp_go), *[str(p) for p in go_files]],
+                            [go_bin, "build", "-ldflags=-s -w", "-o", str(tmp_go), "."],
                             cwd=str(NATIVE_DIR),
                             timeout=60.0,
                             check=True,
@@ -1862,7 +1880,7 @@ _DAEMON_SUPPORTED_JSON_FLAGS = frozenset({
 
 def _is_go_daemon_disabled() -> bool:
     raw = os.environ.get("SPECTRE_DISABLE_DAEMON", "").strip().lower()
-    return raw in ("1", "true", "yes", "on") or not hasattr(socket, "AF_UNIX")
+    return raw in ("1", "true", "yes", "on")
 
 
 def _recv_uds_exact(sock: socket.socket, n_bytes: int) -> bytes:
@@ -1927,7 +1945,19 @@ class SpectreNativeDaemonClient:
     def _connect_new_socket(self, timeout_s: float = 2.0, uds_addr: str = "") -> socket.socket:
         target_addr = uds_addr or self._uds_addr
         if not target_addr:
-            raise OSError("daemon UDS address uninitialized")
+            raise OSError("daemon IPC address uninitialized")
+        if isinstance(target_addr, str) and target_addr.startswith("tcp://"):
+            hp = target_addr[len("tcp://") :]
+            host_s, port_s = hp.rsplit(":", 1)
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(max(0.4, float(timeout_s)))
+            try:
+                s.connect((host_s, int(port_s)))
+                return s
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    s.close()
+                raise
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(max(0.4, float(timeout_s)))
         try:
@@ -1969,8 +1999,23 @@ class SpectreNativeDaemonClient:
 
             uid = os.getuid() if hasattr(os, "getuid") else 0
             raw_name = f"spectre_engine_{uid}_{cur_pid}_{os.urandom(6).hex()}"
-            cli_addr = f"@{raw_name}"
-            uds_addr = f"\x00{raw_name}"
+            if sys.platform.startswith("linux") and hasattr(socket, "AF_UNIX"):
+                cli_addr = f"@{raw_name}"
+                uds_addr = f"\x00{raw_name}"
+            elif hasattr(socket, "AF_UNIX") and not sys.platform.startswith("win"):
+                rt_sock_dir = Path(tempfile.gettempdir()) / f"spectre_rt_{uid}"
+                rt_sock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                os.chmod(rt_sock_dir, 0o700)
+                sock_pf = rt_sock_dir / f"eng_{cur_pid}_{os.urandom(4).hex()}.sock"
+                cli_addr = str(sock_pf)
+                uds_addr = str(sock_pf)
+            else:
+                ephem = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                ephem.bind(("127.0.0.1", 0))
+                free_port = int(ephem.getsockname()[1])
+                ephem.close()
+                cli_addr = f"tcp://127.0.0.1:{free_port}"
+                uds_addr = cli_addr
             tok = os.urandom(32).hex()
             child_env = {k: os.environ[k] for k in self._ALLOW_DAEMON_ENV if k in os.environ}
             child_env["SPECTRE_DAEMON_TOKEN"] = tok
@@ -2042,9 +2087,7 @@ class SpectreNativeDaemonClient:
             return
         if proc.poll() is None and addr and tok:
             with contextlib.suppress(Exception):
-                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                s.settimeout(0.6)
-                s.connect(addr)
+                s = self._connect_new_socket(timeout_s=0.6, uds_addr=addr)
                 _exchange_uds_rpc_frame(s, {"id": "bye", "method": "shutdown", "token": tok}, timeout_s=0.6)
                 s.close()
         if proc.poll() is None:
@@ -3607,6 +3650,24 @@ def fast_rust_analyze_cross_file_sast(files_payload: list[dict[str, str]]) -> li
     return res if isinstance(res, list) else []
 
 
+def fast_rust_analyze_ast_cfg_ssa(files_payload: list[dict[str, str]]) -> dict[str, Any]:
+    import json as _json
+
+    empty: dict[str, Any] = {"abi": 1000, "files": []}
+    if not isinstance(files_payload, list) or not files_payload:
+        return empty
+    cleaned = [
+        {"path": str(it.get("path") or "").strip(), "content": str(it.get("content") or "")}
+        for it in files_payload
+        if isinstance(it, dict) and str(it.get("path") or "").strip()
+    ]
+    if not cleaned:
+        return empty
+    raw = _json.dumps(cleaned, ensure_ascii=False).encode("utf-8", errors="ignore")
+    res = _call_rust_json_fn("spectre_rust_analyze_ast_cfg_ssa_json", raw)
+    return res if isinstance(res, dict) else empty
+
+
 def fast_rust_expand_changed_dependents(
     changed_files: list[str],
     files_payload: list[dict[str, str]],
@@ -3894,6 +3955,7 @@ CANONICAL_RUST_FFI_EXPORTS: tuple[str, ...] = (
     "spectre_rust_plan_nvt_v3_dag_json",
     "spectre_rust_resolve_asset_identity_json",
     "spectre_rust_evaluate_declarative_benchmarks_json",
+    "spectre_rust_analyze_ast_cfg_ssa_json",
 )
 
 

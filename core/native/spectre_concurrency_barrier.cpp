@@ -1,3 +1,4 @@
+//go:build ignore
 // SPECTRE C++17 Deterministic Thread Barrier & Statistical Latency Variance Kernel (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Provides generation-safe POSIX/C++17 thread barrier synchronization,

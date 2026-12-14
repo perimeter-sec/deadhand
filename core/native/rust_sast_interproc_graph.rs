@@ -7,6 +7,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::rust_k8s_posture_auditor::{parse_j_val, JsonVal};
+use crate::rust_sast_ast_cfg_ssa::{
+    analyze_file_ast_cfg_ssa, is_var_killed_by_dominator_guard, CfgDominatorGuardKill,
+};
 use crate::rust_sast_lexer_engine::{strip_comments_for_lang, SourceLang};
 use crate::rust_sast_sharp_engine::json_escape_into;
 
@@ -248,6 +251,7 @@ struct FileUnit {
     wildcard_imports: Vec<String>,
     field_types: HashMap<String, String>,
     imports_child_process: bool,
+    dominator_kills: Vec<CfgDominatorGuardKill>,
 }
 
 struct SinkMeta {
@@ -5008,8 +5012,8 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
         let Some(lang) = InterprocLang::from_path(&norm_p) else {
             continue;
         };
-        let stripped = strip_comments_for_lang(raw_c.as_bytes(), lang.lexer_lang());
-        let clean_src = String::from_utf8_lossy(&stripped).into_owned();
+        let cfg_sum = analyze_file_ast_cfg_ssa(raw_c, lang.lexer_lang());
+        let clean_src = cfg_sum.normalized_source;
         let (pkg_or_ns, classes, sym_imports, wildcards, mut field_types, imports_cp) =
             parse_imports_and_headers(&clean_src, &norm_p, lang);
         let file_idx = files.len();
@@ -5036,6 +5040,7 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
             wildcard_imports: wildcards,
             field_types,
             imports_child_process: imports_cp,
+            dominator_kills: cfg_sum.dominator_kills,
         });
         fns.extend(extracted_fns);
     }
@@ -5104,6 +5109,9 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
                 IrStmt::Return { line, expr } => (*line, expr.as_str(), None, false),
                 IrStmt::Expr { line, expr } => (*line, expr.as_str(), None, false),
             };
+            if !file.dominator_kills.is_empty() {
+                vars.retain(|v_nm, tv| !is_var_killed_by_dominator_guard(&file.dominator_kills, v_nm, line, tv.origin_line));
+            }
             let ctx = EvalCtx {
                 caller_file: file,
                 caller_fn: &summary,
@@ -5203,6 +5211,9 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
                     IrStmt::Return { line, expr } => (*line, expr.as_str(), None, false),
                     IrStmt::Expr { line, expr } => (*line, expr.as_str(), None, false),
                 };
+                if !caller_file.dominator_kills.is_empty() {
+                    vars.retain(|v_nm, tv| !is_var_killed_by_dominator_guard(&caller_file.dominator_kills, v_nm, line, tv.origin_line));
+                }
                 let ctx = EvalCtx {
                     caller_file,
                     caller_fn: caller,
@@ -5983,6 +5994,7 @@ pub fn expand_changed_dependents_json(raw_json: &str) -> String {
             wildcard_imports: wildcards,
             field_types,
             imports_child_process: imports_cp,
+            dominator_kills: Vec::new(),
         });
     }
 

@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/AmaQi701/spectre-recon/schemas/spectre-plugin-v2.schema.json",
+  "title": "SPECTRE Stateful Multi-Step YAML Plugin v2 Schema",
+  "description": "Declarative zero-false-positive HTTP/API posture and SemVer verification plugin executed by the Go native runner.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "title", "category", "severity", "cvss", "cwe", "remediation"],
+  "anyOf": [
+    { "required": ["steps"] },
+    { "required": ["method", "path"] }
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Z0-9][A-Z0-9_-]{3,63}$",
+      "description": "Unique canonical rule identifier (e.g. YAML-NVT-031 or CUSTOM-CVE-2026-1001)."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 200
+    },
+    "category": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 120
+    },
+    "severity": {
+      "type": "string",
+      "enum": ["Low", "Medium", "High", "Critical"],
+      "description": "Informational ('Info') items are forbidden in findings per Law 7."
+    },
+    "cvss": {
+      "type": "number",
+      "minimum": 0.1,
+      "maximum": 10.0
+    },
+    "cwe": {
+      "type": "string",
+      "pattern": "^CWE-[0-9]{1,5}$"
+    },
+    "qod": {
+      "type": "string",
+      "default": "Confirmed-PoC (QoD: 95%)"
+    },
+    "cookie_reuse": {
+      "type": "boolean",
+      "default": false
+    },
+    "follow_redirects": {
+      "type": "boolean",
+      "default": false
+    },
+    "mandatory_keys": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 3 },
+      "description": "HostKB pre-flight regex predicates (e.g. tech/stack=(?:grafana|prometheus))."
+    },
+    "excluded_keys": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 3 }
+    },
+    "required_ports": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 1, "maximum": 65535 }
+    },
+    "remediation": {
+      "type": "string",
+      "minLength": 12
+    },
+    "method": {
+      "type": "string",
+      "enum": ["GET", "HEAD", "POST", "OPTIONS"]
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^/.*"
+    },
+    "status": {
+      "type": "integer",
+      "minimum": 100,
+      "maximum": 599
+    },
+    "min_bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "content_type_any": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "match_all": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "match_any": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "exclude_any": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["method", "path"],
+        "properties": {
+          "method": {
+            "type": "string",
+            "enum": ["GET", "HEAD", "POST", "OPTIONS"]
+          },
+          "path": {
+            "type": "string",
+            "pattern": "^/.*"
+          },
+          "headers": {
+            "type": "object",
+            "additionalProperties": { "type": "string" }
+          },
+          "body": { "type": "string" },
+          "status_any": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "integer", "minimum": 100, "maximum": 599 }
+          },
+          "min_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "content_type_any": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "match_all": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "match_any": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "header_match_any": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "negative_words": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "negative_regex": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "extractors": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "type", "pattern"],
+              "properties": {
+                "name": { "type": "string", "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$" },
+                "type": { "type": "string", "enum": ["json", "regex", "header", "cookie"] },
+                "pattern": { "type": "string", "minLength": 1 },
+                "group": { "type": "integer", "minimum": 0, "maximum": 16 }
+              }
+            }
+          },
+          "version_constraints": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["variable", "max_excl"],
+              "properties": {
+                "variable": { "type": "string" },
+                "min_inc": { "type": "string" },
+                "max_excl": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

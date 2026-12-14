@@ -27,7 +27,7 @@ from agents.vuln_agent import SpectreVulnAuditor
 from core.credentialed_auditor import run_credentialed_ssh_audit
 from core.database import DatabaseManager
 from core.i18n_catalog import SUPPORTED_LANGUAGE_CODES, get_ordered_languages, normalize_lang_code
-from core.models import SCAN_PROFILES, get_scan_profile, resolve_writable_runtime_dir
+from core.models import SCAN_PROFILES, get_scan_profile, resolve_default_state_db_path, resolve_writable_runtime_dir
 from core.scope_guard import ScopeGuard
 
 RUNTIME_DIR = resolve_writable_runtime_dir(BASE_DIR)
@@ -36,7 +36,7 @@ FIND_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v24.2.0")
+    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v24.3.0")
     p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--retriage/--benchmark/--doctor/--intel-status/--rebuild-intel)")
     p.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
     p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize SPECTRE-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
@@ -65,17 +65,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--resume-project", type=int, default=0, help="Resume a PAUSED/interrupted project ID from SQLite WAL checkpoint")
     p.add_argument("--mode", choices=("full", "subdomains", "ports", "web_js"), default="full")
     p.add_argument("--no-cli", action="store_true", help="Disable external CLI binaries (100%% standalone Rust/Go/C++17/Python mode)")
-    p.add_argument("--db", default=str(RUNTIME_DIR / "workspaces" / "apex_state.db"), help="SQLite state DB path")
-    p.add_argument("--db-url", default="", help="Optional SQLite WAL database DSN (e.g. sqlite:////abs/path/to/apex_state.db)")
+    p.add_argument("--db", default=str(resolve_default_state_db_path(RUNTIME_DIR)), help="SQLite state DB path")
+    p.add_argument("--db-url", default="", help="Optional SQLite WAL database DSN (e.g. sqlite:////abs/path/to/spectre_state.db)")
     p.add_argument("--cis-level", choices=(0, 1, 2), type=int, default=0, help="CIS Benchmark evaluation level (1 or 2)")
     p.add_argument("--enroll-agent", default="", help="Enroll an outbound mTLS 1.3 + Ed25519-pinned fleet sensor ID")
     p.add_argument("--enroll-dir", default=str(RUNTIME_DIR / "workspaces" / "fleet_pki"), help="Directory for mTLS 1.3 fleet PKI bundle")
+    p.add_argument("--ui", nargs="?", const="127.0.0.1:8480", default="", help="Launch cross-platform Browser Studio UI on loopback HOST:PORT (default 127.0.0.1:8480, zero GTK3/WebKit2 required)")
+    p.add_argument("--ui-no-open", action="store_true", help="Do not auto-open the default web browser when starting --ui")
+    p.add_argument("--ui-allow-remote", action="store_true", help="Explicitly allow non-loopback bind host for --ui")
     p.add_argument("--serve-https", default="", help="Launch Multi-User HTTPS Web-RBAC Control Plane on HOST:PORT (e.g. 127.0.0.1:8443)")
     p.add_argument("--bootstrap-user", default="", help="Bootstrap Web-RBAC principal ('username:password:Role', e.g. secadmin:Pass#2026!:Admin)")
     p.add_argument("--sla-report", type=int, default=0, help="Evaluate SLA compliance, MTTR, and Risk-Acceptance expiry for project ID")
     p.add_argument("--discover-alive", default="", help="Run Boreas multi-probe CIDR/subnet alive & identity discovery (comma-separated CIDRs/hosts)")
     p.add_argument("--asset-cmdb", nargs="?", const="all", default="", help="Inspect Asset-Centric CMDB inventory & cross-scan finding lifecycle ('all' or project ID)")
     p.add_argument("--audit-benchmark", default="", help="Evaluate 360-control CIS/DISA STIG posture ('<platform>:<config_or_json_path>', e.g. linux_os:/etc/ssh/sshd_config)")
+    p.add_argument("--new-plugin", default="", help="Scaffold a schema-linked YAML v2 plugin template for a CVE or rule ID (e.g. CVE-2026-1001)")
+    p.add_argument("--plugin-out-dir", default="", help="Optional output directory for --new-plugin (defaults to plugins/)")
+    p.add_argument("--validate-plugin", default="", help="Validate a YAML plugin file or directory against schema, Law 21/34, and 5-persona Soft-200 decoy fuzzer")
+    p.add_argument("--test-plugin", default="", help="Execute a single YAML plugin file against --target")
+    p.add_argument("--debug-wire", action="store_true", help="Include step-by-step HTTP status/header/body wire trace during --test-plugin")
     p.add_argument("--lang", choices=SUPPORTED_LANGUAGE_CODES, default=normalize_lang_code(None), help="Enterprise localization language (en, ru, fr, de, pt, ar, zh, ko, uz)")
     p.add_argument("--list-languages", action="store_true", help="Print the 9 supported enterprise UI & report languages and exit")
     p.add_argument("--export-cef", type=int, default=0, help="Export ArcSight CEF, RFC 5424 Syslog, and Jira v3 payloads for project ID")
@@ -516,7 +524,7 @@ def _run_live_cpp_benchmark() -> int:
     r_sast = _rate(fast_sast_prefilter_mask)
     r_tech = _rate(fast_tech_fingerprint_mask)
     r_str = _rate(fast_structural_hash, iters=4)
-    print(f"SPECTRE v24.2.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
+    print(f"SPECTRE v24.3.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
     print("=" * 80)
     print(f"  1. C++17 MurmurHash3 (Favicon/Asset Fingerprint) : {r_mmh:8.1f} MB/s")
     print(f"  2. C++17 FNV-1a64 Case-Insensitive Indexer       : {r_fnv:8.1f} MB/s")
@@ -612,7 +620,7 @@ def _run_doctor_diagnostics(db_path: str, db_url: str = "") -> int:
         return 1
     projs = len(db_chk.get_projects())
     db_chk.close()
-    print("SPECTRE v24.2.0 Sovereign Native Diagnostics (ABI=1000)")
+    print("SPECTRE v24.3.0 Sovereign Native Diagnostics (ABI=1000)")
     print(
         f"  [KERNELS] C++17=libspectre_accel.so (Barrier={bar_ok_n}/4) "
         f"| Rust=libspectre_rust_core.so (FFI={rust_ffi_ok}/{rust_ffi_exp}) "
@@ -629,7 +637,7 @@ def _run_doctor_diagnostics(db_path: str, db_url: str = "") -> int:
         f"| SecretFormats={sec_fmts} | BuiltinCaps={builtin_caps}/{total_caps} | ExternalScannerDeps={ext_deps}"
     )
     print(
-        f"SPECTRE_DOCTOR_OK | Version=24.2.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
+        f"SPECTRE_DOCTOR_OK | Version=24.3.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
         f"| GoIndexer={go_ok} | GoWireSelfTests={go_wire_ok}/{go_wire_tot} | IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
         f"| SocketProtocols={tcp_n}TCP+{udp_n}UDP | NVTs={nvts} | CircularStubs={circ_stubs} | CPEs={cpe_sigs} "
         f"| FaviconMMH3={fav_mmh3} | NotusLSC={distro_rows} | WinMsrcLSC={win_msrc_rows} | NetOsPsirtLSC={netos_psirt_rows} "
@@ -790,6 +798,72 @@ def main(argv: list[str] | None = None) -> int:
         except RuntimeError as exc:
             print(f"[DB-FAIL-CLOSED] {exc}", file=sys.stderr)
             return 1
+    if str(args.new_plugin or "").strip():
+        from core.plugin_sdk import scaffold_new_yaml_plugin
+
+        try:
+            out_info = scaffold_new_yaml_plugin(
+                str(args.new_plugin).strip(),
+                output_dir=str(args.plugin_out_dir).strip() or None,
+            )
+            print(json.dumps(out_info, indent=2, ensure_ascii=False))
+            return 0
+        except Exception as exc:
+            print(f"[PLUGIN-SDK-ERR] {exc}", file=sys.stderr)
+            return 1
+    if str(args.validate_plugin or "").strip():
+        from core.plugin_sdk import validate_plugin_target
+
+        rep_v = validate_plugin_target(str(args.validate_plugin).strip(), run_decoy_fuzz=True)
+        print(json.dumps(rep_v, indent=2, ensure_ascii=False))
+        return 0 if rep_v.get("ok") else 1
+    if str(args.test_plugin or "").strip():
+        from core.plugin_sdk import test_plugin_against_target
+
+        tgt_u = str(args.target or "").strip()
+        if not tgt_u:
+            print("[ERR] --test-plugin requires --target <http(s)://host[:port]>", file=sys.stderr)
+            return 1
+        rep_t = test_plugin_against_target(
+            str(args.test_plugin).strip(),
+            tgt_u,
+            proxy_url=str(args.proxy or "").strip(),
+            debug_wire=bool(args.debug_wire),
+        )
+        print(json.dumps(rep_t, indent=2, ensure_ascii=False))
+        return 0 if rep_t.get("ok") else 1
+    if str(args.ui or "").strip():
+        from core.browser_studio_server import BrowserStudioServer
+
+        bind_raw = str(args.ui).strip()
+        if bind_raw.startswith("[") and "]:" in bind_raw:
+            b_host, b_port_s = bind_raw.rsplit(":", 1)
+            b_host = b_host.strip("[]")
+        elif ":" in bind_raw:
+            b_host, b_port_s = bind_raw.rsplit(":", 1)
+        else:
+            b_host, b_port_s = bind_raw, "8480"
+        try:
+            b_port = int(b_port_s)
+        except ValueError:
+            print(f"[ERR] Invalid --ui port: {b_port_s}", file=sys.stderr)
+            return 1
+        eff_db = args.db_url.strip() if args.db_url.strip() else args.db
+        try:
+            srv = BrowserStudioServer(
+                host=b_host,
+                port=b_port,
+                allow_remote=bool(args.ui_allow_remote),
+                db_path=eff_db,
+                reports_dir=args.reports_dir,
+                lang=args.lang,
+            )
+        except Exception as exc:
+            print(f"[UI-FAIL-CLOSED] {exc}", file=sys.stderr)
+            return 1
+        print(f"[SPECTRE-STUDIO-UI] Listening on {srv.launch_url}", flush=True)
+        srv.serve_forever(open_browser=not bool(args.ui_no_open))
+        return 0
     if args.enroll_agent.strip():
         rep_enr = _enroll_mtls_fleet_agent(args.enroll_agent.strip(), args.enroll_dir)
         print(json.dumps(rep_enr, indent=2, ensure_ascii=False))

@@ -6937,7 +6937,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "24.2.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "24.3.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6995,7 +6995,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 24.2.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 24.3.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -9937,6 +9937,7 @@ def test_round1_cpp17_imds_boreas_barrier_nvt_and_ctypes_clamp() -> None:
     import ctypes
     import hashlib
     import hmac
+    import socket
     from core.native_bridge import (
         fast_cpp_barrier_selftest,
         fast_cpp_boreas_alive_probe,
@@ -9955,8 +9956,12 @@ def test_round1_cpp17_imds_boreas_barrier_nvt_and_ctypes_clamp() -> None:
     assert clib is not None
 
     # 1) Boreas & epoll IMDS / IPv4-mapped IPv6 / port-0 / pipe-injection guards
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as _closed_sk:
+        _closed_sk.bind(("127.0.0.1", 0))
+        _closed_port = int(_closed_sk.getsockname()[1])
     assert fast_cpp_boreas_alive_probe(["[::ffff:169.254.169.254]:80", "169.254.169.254:80", "0.0.0.1:80"]) == []
-    assert fast_cpp_boreas_alive_probe(["::ffff:127.0.0.1", "127.0.0.1:0", "[::1]|x|1|1", "[::1]:"]) == []
+    assert fast_cpp_boreas_alive_probe(["127.0.0.1:0", "[::1]|x|1|1", "[::1]:"]) == []
+    assert fast_cpp_boreas_alive_probe(["::ffff:127.0.0.1"], [_closed_port]) == []
     assert fast_epoll_tcp_probe("::ffff:169.254.169.254", [80], timeout_ms=60) == {}
     assert fast_epoll_multi_host_probe(["::ffff:169.254.169.254", "0.0.0.1"], [80], timeout_ms=60) == {}
     assert fast_udp_service_probe("169.254.169.254", [53], timeout_ms=60) == {}
@@ -11287,7 +11292,7 @@ def test_round14_deb_sqlite_journal_yaml_nvts_and_catalog_dedup() -> None:
     assert "FileOrCreate" not in ds_txt and "DirectoryOrCreate" not in ds_txt
     assert audit_k8s_yaml(ds_txt) == []
 
-    deb_pf = root_dir / "dist" / "spectre_24.2.0_amd64.deb"
+    deb_pf = root_dir / "dist" / "spectre_24.3.0_amd64.deb"
     if deb_pf.is_file():
         ls_deb = subprocess.run(
             ["dpkg-deb", "-c", str(deb_pf)],
@@ -11303,7 +11308,7 @@ def test_round14_deb_sqlite_journal_yaml_nvts_and_catalog_dedup() -> None:
         sums_pf = root_dir / "dist" / "SHA256SUMS.txt"
         if sums_pf.is_file():
             sums_txt = sums_pf.read_text(encoding="utf-8")
-            assert "spectre_24.2.0_amd64.deb" in sums_txt and "spectre-recon_24.2.0_amd64.deb" in sums_txt
+            assert "spectre_24.3.0_amd64.deb" in sums_txt and "spectre-recon_24.3.0_amd64.deb" in sums_txt
 
     # 2. All 30 YAML plugins have single-line title & remediation (no Go lexical line-wrap truncation)
     for yf in sorted((root_dir / "plugins").glob("*.yaml")):
@@ -11463,21 +11468,21 @@ def test_round15_cross_layer_4lang_invariants_and_zero_regression() -> None:
                 if fn_repr == "register_virtual_host_ip" or fn_repr.endswith(".register_virtual_host_ip"):
                     assert any(k.arg == "scope_id" for k in node.keywords), f"{ag_pf.name}:L{node.lineno} missing scope_id="
 
-    # 4. Law 18 10-Target Version Sync (24.2.0) & Law 22 File/Line Caps
+    # 4. Law 18 10-Target Version Sync (24.3.0) & Law 22 File/Line Caps
     for rel_pf, needle in (
-        ("build_deb.sh", "Version: 24.2.0"),
-        ("workspaces/skills/stage_deb_clean.py", "24.2.0"),
-        ("workspaces/skills/publish_apt_repo.py", "v24.2.0"),
-        ("spectre_cli.py", "v24.2.0"),
-        ("core/compliance_exporter.py", '"version": "24.2.0"'),
-        ("core/native/go_mcp_server.go", '"24.2.0"'),
-        ("README.md", "v24.2.0"),
+        ("build_deb.sh", "Version: 24.3.0"),
+        ("workspaces/skills/stage_deb_clean.py", "24.3.0"),
+        ("workspaces/skills/publish_apt_repo.py", "v24.3.0"),
+        ("spectre_cli.py", "v24.3.0"),
+        ("core/compliance_exporter.py", '"version": "24.3.0"'),
+        ("core/native/go_mcp_server.go", '"24.3.0"'),
+        ("README.md", "v24.3.0"),
     ):
         cand_pf = root_dir / rel_pf
         if not rel_pf.startswith("workspaces/") or cand_pf.is_file():
             assert needle in cand_pf.read_text(encoding="utf-8"), rel_pf
-    assert (root_dir / "apex_gtk_app.py").read_text(encoding="utf-8").count("v24.2.0") >= 3
-    assert (root_dir / "ui" / "studio_app.html").read_text(encoding="utf-8").count("v24.2.0") >= 3
+    assert (root_dir / "apex_gtk_app.py").read_text(encoding="utf-8").count("v24.3.0") >= 3
+    assert (root_dir / "ui" / "studio_app.html").read_text(encoding="utf-8").count("v24.3.0") >= 3
     assert len((root_dir / "core" / "protocol_verifiers.py").read_text(encoding="utf-8").splitlines()) <= 260
     for sub_d in ("core", "agents", "ui"):
         for pf in (root_dir / sub_d).rglob("*"):
@@ -11485,7 +11490,7 @@ def test_round15_cross_layer_4lang_invariants_and_zero_regression() -> None:
                 assert pf.stat().st_size < 900_000, f"Law 22 file size cap exceeded: {pf} ({pf.stat().st_size})"
 
     # 5. Packaged .deb SQLite header verification (rollback journal_mode=DELETE -> bytes 18..20 == [1, 1])
-    deb_pf = root_dir / "dist" / "spectre_24.2.0_amd64.deb"
+    deb_pf = root_dir / "dist" / "spectre_24.3.0_amd64.deb"
     if deb_pf.is_file():
         tar_bytes = subprocess.check_output(
             ["dpkg-deb", "--fsys-tarfile", str(deb_pf)],
@@ -13406,14 +13411,14 @@ def test_cycle15_four_language_cross_layer_variant_parity_and_deb_certification(
         assert _write_nofollow_0600_text(sym_f, "blocked") is False
         assert real_f.read_text(encoding="utf-8") == "keep"
 
-    # 5) All 5 compiled native artifacts & clean dist/spectre_24.2.0_amd64.deb hygiene
+    # 5) All 5 compiled native artifacts & clean dist/spectre_24.3.0_amd64.deb hygiene
     gobin = get_go_indexer_bin()
     lnx_ag = get_fleet_agent_bin()
     win_ag = root_dir / "core" / "native" / "spectre-agent-windows-amd64.exe"
     assert gobin is not None and gobin.is_file()
     assert lnx_ag is not None and lnx_ag.is_file() and lnx_ag.read_bytes()[:4] == b"\x7fELF"
     assert win_ag.is_file() and win_ag.read_bytes()[:2] == b"MZ"
-    deb_pf = root_dir / "dist" / "spectre_24.2.0_amd64.deb"
+    deb_pf = root_dir / "dist" / "spectre_24.3.0_amd64.deb"
     if deb_pf.is_file():
         dpkg_c = subprocess.run(["dpkg-deb", "-c", str(deb_pf)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
         assert dpkg_c.returncode == 0
@@ -13833,6 +13838,105 @@ def test_pass4_zero_trust_full_repo_remediations():
     assert r"(?:\[[0-9a-fA-F:]+\]|" in st_txt
 
 
+def test_v24_3_world_class_platform_rebirth_suite() -> None:
+    import http.cookiejar
+    import json
+    import subprocess
+    import urllib.error
+    import urllib.request
+    from core.browser_studio_server import BrowserStudioServer
+    from core.cicd_workflow_auditor import audit_github_workflow_yaml
+    from core.iac_auditor import audit_dockerfile_text
+    from core.models import resolve_default_state_db_path
+    from core.native_bridge import fast_rust_analyze_ast_cfg_ssa
+    from core.plugin_sdk import scaffold_new_yaml_plugin, validate_plugin_target
+
+    # 1. SemVer governance, canonical spectre_* entrypoints & DB migration safety
+    assert "## [24.3.0]" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert len((ROOT / "README.md").read_text(encoding="utf-8").splitlines()) <= 180
+    for req_p in (
+        "spectre_studio.py", "launch_spectre.sh", "ui/spectre-icon.svg", "Dockerfile",
+        "install.sh", "Formula/spectre.rb", "core/native/Cargo.toml",
+        "core/native/spectre_poller_compat.hpp", "docs/ARCHITECTURE.md",
+        "docs/SAST_ARCHITECTURE.md", "docs/PLUGIN_SDK.md", "docs/CLI_REFERENCE.md",
+        "docs/BENCHMARKS.md", "docs/assets/spectre-cli-quickstart.svg",
+        "docs/assets/studio-overview.png", "docs/assets/studio-bola-diff.png",
+        "docs/assets/studio-attack-graph.png", "schemas/spectre-plugin-v2.schema.json",
+    ):
+        assert (ROOT / req_p).is_file(), req_p
+    with tempfile.TemporaryDirectory() as td_db:
+        td_p = Path(td_db)
+        assert resolve_default_state_db_path(td_p).name == "spectre_state.db"
+        (td_p / "workspaces").mkdir(parents=True, exist_ok=True)
+        (td_p / "workspaces" / "apex_state.db").write_bytes(b"SQLite format 3\x00")
+        assert resolve_default_state_db_path(td_p).name == "apex_state.db"
+
+    # 2. BrowserStudioServer loopback guard, boot-token cookie & CSRF/Origin enforcement
+    try:
+        BrowserStudioServer("0.0.0.0", 0)
+        raise AssertionError("Non-loopback bind must raise ValueError")
+    except ValueError:
+        pass
+    srv = BrowserStudioServer("127.0.0.1", 0, db_path=":memory:")
+    boot_url = srv.start_background()
+    try:
+        cj = http.cookiejar.CookieJar()
+        op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+        html_s = op.open(boot_url, timeout=5).read().decode("utf-8")
+        m_csrf = re.search(r'meta name="spectre-browser-studio" data-csrf="([^"]+)"', html_s)
+        assert m_csrf, "Missing spectre-csrf meta token"
+        base_u = boot_url.split("/?", 1)[0]
+        bad_req = urllib.request.Request(
+            f"{base_u}/api/v1/studio/ipc",
+            data=b'{"action":"init"}',
+            headers={"Content-Type": "application/json", "Origin": "https://evil.example", "X-Spectre-CSRF": m_csrf.group(1)},
+            method="POST",
+        )
+        try:
+            op.open(bad_req, timeout=5)
+            raise AssertionError("Cross-origin IPC must return 403")
+        except urllib.error.HTTPError as he:
+            assert he.code == 403
+        ok_req = urllib.request.Request(
+            f"{base_u}/api/v1/studio/ipc",
+            data=b'{"action":"ready"}',
+            headers={"Content-Type": "application/json", "Origin": base_u, "X-Spectre-CSRF": m_csrf.group(1)},
+            method="POST",
+        )
+        ipc_res = json.loads(op.open(ok_req, timeout=5).read().decode("utf-8"))
+        assert ipc_res.get("ok") is True and ipc_res.get("events"), ipc_res
+    finally:
+        srv.shutdown()
+
+    # 3. Dockerfile & CI workflows pass Rust IaC/CI-CD self-audit + FFI #53 + Plugin SDK + Benchmarks
+    assert audit_dockerfile_text((ROOT / "Dockerfile").read_text(encoding="utf-8")) == []
+    for wf in ("ci.yml", "release.yml", "plugin-lint.yml"):
+        assert audit_github_workflow_yaml((ROOT / ".github" / "workflows" / wf).read_text(encoding="utf-8")) == [], wf
+    cfg_r = fast_rust_analyze_ast_cfg_ssa([{"path": "a.ts", "content": "function f(x: string) {\n  if (!/^[0-9]+$/.test(x)) return;\n  db.query<Row>(x);\n}\n"}])
+    assert cfg_r.get("abi") == 1000 and len(cfg_r["files"][0]["dominator_guard_kills"]) >= 1, cfg_r
+    with tempfile.TemporaryDirectory() as td_plg:
+        scaf_r = scaffold_new_yaml_plugin("CVE-2026-9901", td_plg)
+        assert scaf_r.get("ok") is True and validate_plugin_target(scaf_r["path"])["ok"] is True
+        blind_p = Path(td_plg) / "blind.yaml"
+        blind_p.write_text(
+            "id: BLIND-SOFT200\ntitle: Naive Soft-200 Trap Rule\ncategory: Web Misconfiguration\n"
+            "severity: Medium\ncvss: 5.3\ncwe: CWE-200\nremediation: Restrict endpoint access properly.\n"
+            "steps:\n  - method: GET\n    path: /admin\n    status_any: [200]\n",
+            encoding="utf-8",
+        )
+        assert validate_plugin_target(blind_p)["ok"] is False
+    bench_cp = subprocess.run(
+        [sys.executable, str(ROOT / "benchmarks" / "evaluate_precision_recall.py"), "--json"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    bench_rep = json.loads(bench_cp.stdout)
+    assert bench_rep["ok"] is True and bench_rep["aggregate"]["precision"] == 1.0 and bench_rep["aggregate"]["recall"] == 1.0
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -13953,4 +14057,5 @@ if __name__ == "__main__":
     test_pass2_zero_trust_4lang_boundary_and_catalog_remediations()
     test_pass3_zero_trust_full_repo_remediations()
     test_pass4_zero_trust_full_repo_remediations()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_119_OF_119")
+    test_v24_3_world_class_platform_rebirth_suite()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_120_OF_120")

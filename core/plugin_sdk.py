@@ -1,0 +1,409 @@
+"""
+SPECTRE Open YAML/NVT Plugin Authoring SDK & 5-Decoy Soft-200 Validator
+=======================================================================
+Provides 3-minute community rule authoring (`--new-plugin`), strict schema +
+Law 21 / Law 34 static verification paired with live 5-persona Soft-200 decoy
+false-positive fuzzing (`--validate-plugin`), and step-by-step live target wire
+debugging (`--test-plugin`).
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from core.compliance_exporter import map_finding_compliance_controls
+from core.http_engine import SpectreHttpSession
+from core.native_bridge import fast_go_run_yaml_plugins
+from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+PLUGINS_DIR = ROOT_DIR / "plugins"
+
+_VALID_SEVERITIES = frozenset({"Low", "Medium", "High", "Critical"})
+_VALID_METHODS = frozenset({"GET", "HEAD", "POST", "OPTIONS"})
+_CWE_RE = re.compile(r"^CWE-[0-9]{1,5}$")
+_ID_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{3,63}$")
+_EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+
+_DECOY_PERSONAS: tuple[tuple[str, int, str, bytes], ...] = (
+    (
+        "react_spa_soft200",
+        200,
+        "text/html; charset=utf-8",
+        (
+            b"<!DOCTYPE html><html><head><title>Enterprise Portal</title></head>"
+            b'<body><div id="root">Loading...</div><script src="/assets/index-8a9b.js"></script></body></html>'
+        ),
+    ),
+    (
+        "nginx_default_welcome",
+        200,
+        "text/html; charset=utf-8",
+        (
+            b"<html><head><title>Welcome to nginx!</title></head>"
+            b"<body><center><h1>Welcome to nginx!</h1></center></body></html>"
+        ),
+    ),
+    (
+        "cloudflare_waf_403",
+        403,
+        "text/html; charset=utf-8",
+        (
+            b"<html><head><title>Attention Required! | Cloudflare</title></head>"
+            b"<body>Sorry, you have been blocked.</body></html>"
+        ),
+    ),
+    (
+        "generic_json_health_null_version",
+        200,
+        "application/json; charset=utf-8",
+        b'{"status":"ok","healthy":true,"version":null,"setup_token":""}',
+    ),
+    (
+        "hosting_panel_parking_stub",
+        200,
+        "text/html; charset=utf-8",
+        (
+            b"<html><head><title>Web Server's Default Page</title></head>"
+            b"<body>ISPmanager / Plesk default domain placeholder</body></html>"
+        ),
+    ),
+)
+
+
+def scaffold_new_yaml_plugin(
+    rule_id_or_cve: str,
+    output_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    raw = re.sub(r"[^A-Za-z0-9_-]+", "-", str(rule_id_or_cve or "").strip()).strip("-").upper()
+    if not raw or len(raw) < 4:
+        raise ValueError("Plugin identifier must be at least 4 alphanumeric characters (e.g. CVE-2026-1001)")
+    canon_id = raw if raw.startswith(("YAML-NVT-", "CUSTOM-")) else f"CUSTOM-{raw}"
+    slug = canon_id.lower().replace("-", "_")
+    dst_dir = Path(output_dir) if output_dir else PLUGINS_DIR
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    out_pf = dst_dir / f"{slug}_posture.yaml"
+    if out_pf.exists():
+        raise FileExistsError(f"Refusing to overwrite existing plugin file: {out_pf}")
+
+    cve_hint = raw if raw.startswith("CVE-") else "CVE-2026-XXXX"
+    template = f"""# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+# SPDX-License-Identifier: MIT
+id: {canon_id}
+title: Unpatched Service Telemetry Build Verified via Read-Only SemVer Probe ({cve_hint})
+category: Enterprise Application Posture
+severity: High
+cvss: 8.1
+cwe: CWE-1104
+qod: "Confirmed-PoC (QoD: 95%)"
+cookie_reuse: false
+follow_redirects: false
+mandatory_keys:
+  - tech/stack=(?:target_product_name)
+excluded_keys:
+  - cdn/waf=cloudflare
+steps:
+  - method: GET
+    path: /api/version
+    headers:
+      Accept: application/json
+    status_any: [200]
+    min_bytes: 20
+    content_type_any:
+      - application/json
+    match_all:
+      - '"product_signature"'
+      - '"version"'
+    negative_words:
+      - Welcome to nginx!
+      - Attention Required!
+    extractors:
+      - name: app_version
+        type: json
+        pattern: version
+    version_constraints:
+      - variable: app_version
+        min_inc: "1.0.0"
+        max_excl: "1.4.2"
+remediation: "Upgrade the affected service to >= 1.4.2 and restrict public version telemetry endpoints at the reverse-proxy boundary."
+"""
+    out_pf.write_text(template, encoding="utf-8")
+    return {"ok": True, "id": canon_id, "path": str(out_pf)}
+
+
+def _validate_single_plugin_static(pf: Path) -> tuple[dict[str, Any] | None, list[str]]:
+    errors: list[str] = []
+    if not pf.is_file() or pf.is_symlink():
+        return None, [f"[FILE_INVALID] {pf} is missing or a symlink"]
+    raw_txt = pf.read_text(encoding="utf-8", errors="replace")
+    if _EMOJI_RE.search(raw_txt):
+        errors.append(f"[LAW19_EMOJI] {pf.name} contains forbidden emoji characters")
+    try:
+        doc = yaml.safe_load(raw_txt)
+    except Exception as exc:
+        return None, [f"[YAML_SYNTAX_ERR] {pf.name}: {exc}"]
+    if not isinstance(doc, dict):
+        return None, [f"[SCHEMA_ROOT] {pf.name}: root YAML value must be a mapping"]
+
+    rid = str(doc.get("id") or "").strip()
+    if not _ID_RE.match(rid):
+        errors.append(f"[ID_INVALID] {pf.name}: id '{rid}' must match ^[A-Z0-9][A-Z0-9_-]{{3,63}}$")
+    title = str(doc.get("title") or "").strip()
+    if len(title) < 10:
+        errors.append(f"[TITLE_SHORT] {pf.name}: title must be >= 10 characters")
+    sev = str(doc.get("severity") or "").strip()
+    if sev not in _VALID_SEVERITIES:
+        errors.append(f"[LAW7_SEVERITY] {pf.name}: severity '{sev}' must be one of {sorted(_VALID_SEVERITIES)}")
+    try:
+        cvss = float(doc.get("cvss") or 0.0)
+        if not (0.1 <= cvss <= 10.0):
+            errors.append(f"[CVSS_RANGE] {pf.name}: cvss {cvss} outside 0.1..10.0")
+    except Exception:
+        errors.append(f"[CVSS_TYPE] {pf.name}: cvss must be numeric")
+    cwe = str(doc.get("cwe") or "").strip()
+    if not _CWE_RE.match(cwe):
+        errors.append(f"[CWE_INVALID] {pf.name}: cwe '{cwe}' must match CWE-<digits>")
+    rem = str(doc.get("remediation") or "").strip()
+    if len(rem) < 12:
+        errors.append(f"[REMEDIATION_MISSING] {pf.name}: remediation must be >= 12 characters")
+
+    for mk in doc.get("mandatory_keys") or []:
+        mk_s = str(mk or "").strip()
+        if mk_s.lower().startswith("cve/detected="):
+            errors.append(f"[LAW34_CIRCULAR_STUB] {pf.name}: circular mandatory_key '{mk_s}' is forbidden")
+
+    steps = doc.get("steps")
+    top_path = str(doc.get("path") or "").strip()
+    effective_steps: list[dict[str, Any]] = []
+    if isinstance(steps, list) and steps:
+        for s in steps:
+            if isinstance(s, dict):
+                effective_steps.append(s)
+            else:
+                errors.append(f"[STEP_TYPE] {pf.name}: step entry must be mapping")
+    elif top_path:
+        effective_steps.append(doc)
+    else:
+        errors.append(f"[STEPS_MISSING] {pf.name}: non-empty 'steps' list or top-level 'path' required")
+
+    if effective_steps:
+        has_strong_matcher = False
+        for idx, st in enumerate(effective_steps, start=1):
+            meth = str(st.get("method") or "GET").upper()
+            if meth not in _VALID_METHODS:
+                errors.append(f"[LAW28_READONLY_METHOD] {pf.name} step #{idx}: method '{meth}' not read-only")
+            pth = str(st.get("path") or "")
+            if not pth.startswith("/"):
+                errors.append(f"[STEP_PATH] {pf.name} step #{idx}: path '{pth}' must start with '/'")
+            if (
+                st.get("match_all")
+                or st.get("match_any")
+                or st.get("header_match_any")
+                or st.get("header_regex")
+                or st.get("body_regex")
+                or st.get("extractors")
+            ):
+                has_strong_matcher = True
+            for rgx in st.get("negative_regex") or []:
+                try:
+                    re.compile(str(rgx))
+                except re.error as r_err:
+                    errors.append(f"[REGEX_INVALID] {pf.name} step #{idx} negative_regex: {r_err}")
+            for ext in st.get("extractors") or []:
+                if isinstance(ext, dict) and str(ext.get("type") or "") == "regex":
+                    try:
+                        re.compile(str(ext.get("pattern") or ""))
+                    except re.error as r_err:
+                        errors.append(f"[EXTRACTOR_REGEX_INVALID] {pf.name} step #{idx}: {r_err}")
+        if not has_strong_matcher:
+            errors.append(
+                f"[SOFT200_BLIND_RULE] {pf.name}: at least one step must define match_all, match_any, header_match_any, or extractors"
+            )
+
+    if _CWE_RE.match(cwe):
+        sample_f = {
+            "id": 1,
+            "rule_id": rid or "CUSTOM-CHECK",
+            "title": title or "Plugin Check",
+            "category": str(doc.get("category") or "Posture"),
+            "severity": sev if sev in _VALID_SEVERITIES else "Medium",
+            "cvss_score": 5.3,
+            "cwe": cwe,
+            "owasp": "A05:2021",
+            "asset": "https://example.org/",
+            "evidence": "status=200",
+            "remediation": rem,
+        }
+        repro = build_safe_reproducer(sample_f)
+        patch_s = build_fix_patch_snippet(sample_f)
+        comp = map_finding_compliance_controls(sample_f)
+        if not repro or not patch_s or comp.get("mitre_attack_v15") in ("", "-"):
+            errors.append(f"[LAW21_TRIAD_INCOMPLETE] {pf.name}: missing reproducer/patch/MITRE mapping for {cwe}")
+
+    return doc, errors
+
+
+def _build_synthetic_kb_hints(doc: dict[str, Any]) -> str:
+    """Synthesizes permissive KB facts so mandatory_keys pass during decoy FP testing."""
+    hints: list[str] = []
+    for mk in doc.get("mandatory_keys") or []:
+        mk_s = str(mk or "").strip()
+        if "=" in mk_s:
+            k, pat = mk_s.split("=", 1)
+            toks = re.findall(r"[A-Za-z0-9_.-]{3,}", pat)
+            val = toks[0] if toks else "detected"
+            hints.append(f"{k.strip()}={val}")
+    return ",".join(hints)
+
+
+def _fuzz_plugin_against_decoys(pf: Path, doc: dict[str, Any]) -> list[str]:
+    fp_errors: list[str] = []
+    kb_hints = _build_synthetic_kb_hints(doc)
+    with tempfile.TemporaryDirectory(prefix="spectre_sdk_lint_") as tmpd:
+        shutil.copy2(pf, Path(tmpd) / pf.name)
+        state = {"idx": 0}
+
+        class _DecoyHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def _serve(self) -> None:
+                _, code, ctype, body = _DECOY_PERSONAS[state["idx"]]
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(body)
+
+            do_GET = _serve  # noqa: N815
+            do_POST = _serve  # noqa: N815
+            do_HEAD = _serve  # noqa: N815
+            do_OPTIONS = _serve  # noqa: N815
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _DecoyHandler)
+        port = int(srv.server_address[1])
+        thr = threading.Thread(target=srv.serve_forever, daemon=True)
+        thr.start()
+        try:
+            base_url = f"http://127.0.0.1:{port}"
+            for idx, (persona_name, _, _, _) in enumerate(_DECOY_PERSONAS):
+                state["idx"] = idx
+                res = fast_go_run_yaml_plugins(base_url, tmpd, kb_hints=kb_hints, timeout_ms=1500)
+                hits = (res or {}).get("findings") or []
+                if hits:
+                    fp_errors.append(
+                        f"[DECOY_FALSE_POSITIVE] {pf.name} falsely triggered on decoy '{persona_name}': {hits[0].get('title')}"
+                    )
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    return fp_errors
+
+
+def validate_plugin_target(
+    target_path: str | Path,
+    *,
+    run_decoy_fuzz: bool = True,
+) -> dict[str, Any]:
+    p = Path(target_path)
+    files = sorted(p.glob("*.yaml")) if p.is_dir() else [p]
+    if not files:
+        return {"ok": False, "checked": 0, "errors": [f"No .yaml plugin files found at {p}"]}
+
+    all_errors: list[str] = []
+    passed_ids: list[str] = []
+    for pf in files:
+        doc, errs = _validate_single_plugin_static(pf)
+        if errs:
+            all_errors.extend(errs)
+            continue
+        if run_decoy_fuzz and doc is not None:
+            fp_errs = _fuzz_plugin_against_decoys(pf, doc)
+            if fp_errs:
+                all_errors.extend(fp_errs)
+                continue
+        if doc is not None:
+            passed_ids.append(str(doc.get("id")))
+
+    return {
+        "ok": len(all_errors) == 0,
+        "checked": len(files),
+        "passed": len(passed_ids),
+        "decoy_personas_tested_per_plugin": len(_DECOY_PERSONAS) if run_decoy_fuzz else 0,
+        "plugin_ids": passed_ids,
+        "errors": all_errors,
+    }
+
+
+def test_plugin_against_target(
+    plugin_path: str | Path,
+    target_url: str,
+    *,
+    proxy_url: str = "",
+    kb_hints: str = "",
+    debug_wire: bool = False,
+) -> dict[str, Any]:
+    pf = Path(plugin_path)
+    doc, errs = _validate_single_plugin_static(pf)
+    if errs or doc is None:
+        return {"ok": False, "validation_errors": errs}
+
+    eff_kb = kb_hints.strip() or _build_synthetic_kb_hints(doc)
+    wire_steps: list[dict[str, Any]] = []
+    if debug_wire:
+        sess = SpectreHttpSession()
+        if proxy_url.strip():
+            sess.proxies.update({"http": proxy_url.strip(), "https": proxy_url.strip()})
+        base = target_url.rstrip("/")
+        step_list = doc.get("steps") if isinstance(doc.get("steps"), list) and doc.get("steps") else [doc]
+        for idx, st in enumerate(step_list, start=1):
+            if not isinstance(st, dict):
+                continue
+            meth = str(st.get("method") or "GET").upper()
+            url = base + str(st.get("path") or "/")
+            hdrs = {str(k): str(v) for k, v in (st.get("headers") or {}).items()}
+            try:
+                resp = sess.request(meth, url, headers=hdrs, timeout=6.0, allow_redirects=bool(doc.get("follow_redirects")))
+                wire_steps.append(
+                    {
+                        "step": idx,
+                        "method": meth,
+                        "url": url,
+                        "status_code": resp.status_code,
+                        "content_length": len(resp.content),
+                        "content_type": resp.headers.get("Content-Type", ""),
+                        "body_preview": resp.text[:400],
+                    }
+                )
+            except Exception as exc:
+                wire_steps.append({"step": idx, "method": meth, "url": url, "error": str(exc)})
+
+    with tempfile.TemporaryDirectory(prefix="spectre_sdk_test_") as tmpd:
+        shutil.copy2(pf, Path(tmpd) / pf.name)
+        runner_out = fast_go_run_yaml_plugins(
+            target_url,
+            tmpd,
+            kb_hints=eff_kb,
+            timeout_ms=5000,
+            proxy_url=proxy_url,
+        )
+
+    findings = (runner_out or {}).get("findings") or []
+    return {
+        "ok": True,
+        "plugin_id": doc.get("id"),
+        "target_url": target_url,
+        "kb_hints_used": eff_kb,
+        "matched": len(findings) > 0,
+        "findings": findings,
+        "wire_trace": wire_steps,
+    }
