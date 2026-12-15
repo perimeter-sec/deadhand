@@ -1,0 +1,1557 @@
+// SPECTRE Zero-Python Standalone Static Go CLI & Direct SQLite3 B-Tree Reader (v24.3.0, ABI=1000, CGO=0)
+// SPDX-License-Identifier: MIT
+// Provides human-friendly subcommands (`doctor`, `oci`, `scan`, `bola`, `version`, `help`) and reads
+// canonical `intel/spectre_intel.db` ("SQLite format 3\x00" B-Tree index & table pages) directly via
+// pure-Go `io.ReaderAt` page seeks with O(log N) lookup, < 35 MB RSS, zero CGO, and zero Python dependency.
+package main
+
+import (
+	"bytes"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"math"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type sqliteValGo struct {
+	isNull bool
+	iVal   int64
+	fVal   float64
+	isText bool
+	sVal   string
+}
+
+func (v sqliteValGo) asString() string {
+	if v.isNull {
+		return ""
+	}
+	if v.isText {
+		return v.sVal
+	}
+	if v.fVal != 0 && v.iVal == 0 {
+		return strconv.FormatFloat(v.fVal, 'f', -1, 64)
+	}
+	return strconv.FormatInt(v.iVal, 10)
+}
+
+func (v sqliteValGo) asFloat() float64 {
+	if v.isNull {
+		return 0
+	}
+	if v.fVal != 0 {
+		return v.fVal
+	}
+	if v.isText {
+		f, _ := strconv.ParseFloat(v.sVal, 64)
+		return f
+	}
+	return float64(v.iVal)
+}
+
+func (v sqliteValGo) asInt64() int64 {
+	if v.isNull {
+		return 0
+	}
+	if v.isText {
+		n, _ := strconv.ParseInt(v.sVal, 10, 64)
+		return n
+	}
+	if v.iVal != 0 {
+		return v.iVal
+	}
+	return int64(v.fVal)
+}
+
+type sqliteBTreeReaderGo struct {
+	f          *os.File
+	fileSize   int64
+	pageSize   int
+	usableSize int
+	totalPages uint32
+	roots      map[string]uint32
+}
+
+type sqliteCveRowGo struct {
+	CveID       string  `json:"cve_id"`
+	Vendor      string  `json:"vendor"`
+	Product     string  `json:"product"`
+	CPE23       string  `json:"cpe23"`
+	MinVer      string  `json:"min_ver"`
+	MaxVer      string  `json:"max_ver"`
+	CVSS        float64 `json:"cvss"`
+	Severity    string  `json:"severity"`
+	CWE         string  `json:"cwe"`
+	IsKEV       bool    `json:"is_kev"`
+	Summary     string  `json:"summary"`
+	Remediation string  `json:"remediation"`
+	SPDX        string  `json:"spdx_license"`
+}
+
+type StandaloneOciVulnFindingGo struct {
+	Distro           string   `json:"distro"`
+	Package          string   `json:"package"`
+	SourcePackage    string   `json:"source_package"`
+	InstalledVersion string   `json:"installed_version"`
+	BinaryVersion    string   `json:"binary_version,omitempty"`
+	FixedVersion     string   `json:"fixed_version"`
+	CVEs             []string `json:"cves"`
+	Severity         string   `json:"severity"`
+	CVSS             float64  `json:"cvss"`
+	CWE              string   `json:"cwe"`
+	QoD              int      `json:"qod"`
+	Remediation      string   `json:"remediation"`
+}
+
+type StandaloneOciAuditReportGo struct {
+	ABI               int                          `json:"abi"`
+	Engine            string                       `json:"engine"`
+	IntelFormat       string                       `json:"intel_format"`
+	IntelDBPath       string                       `json:"intel_db_path"`
+	Target            string                       `json:"target"`
+	DistroID          string                       `json:"distro_id"`
+	LayerCount        int                          `json:"layer_count"`
+	PackagesScanned   int                          `json:"packages_scanned"`
+	DepsScanned       int                          `json:"dependencies_scanned"`
+	RunsAsRoot        bool                         `json:"runs_as_root"`
+	FindingsCount     int                          `json:"findings_count"`
+	CriticalCount     int                          `json:"critical_count"`
+	HighCount         int                          `json:"high_count"`
+	MediumCount       int                          `json:"medium_count"`
+	ElapsedMs         float64                      `json:"elapsed_ms"`
+	PeakHeapMB        float64                      `json:"peak_heap_mb"`
+	Vulnerabilities   []StandaloneOciVulnFindingGo `json:"vulnerabilities"`
+}
+
+func openSqliteBTreeReaderGo(dbPath string) (*sqliteBTreeReaderGo, error) {
+	fi, err := os.Lstat(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	if (fi.Mode()&os.ModeSymlink) != 0 || !fi.Mode().IsRegular() {
+		return nil, errors.New("refusing symlink or non-regular SQLite database")
+	}
+	if fi.Size() < 100 {
+		return nil, errors.New("file too small for SQLite3 header")
+	}
+	f, err := os.Open(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	var hdr [100]byte
+	if _, err := f.ReadAt(hdr[:], 0); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !bytes.Equal(hdr[:16], []byte("SQLite format 3\x00")) {
+		_ = f.Close()
+		return nil, errors.New("invalid SQLite3 magic header")
+	}
+	pgSz := int(binary.BigEndian.Uint16(hdr[16:18]))
+	if pgSz == 1 {
+		pgSz = 65536
+	}
+	if pgSz < 512 || pgSz > 65536 || (pgSz&(pgSz-1)) != 0 {
+		_ = f.Close()
+		return nil, errors.New("unsupported SQLite3 page size")
+	}
+	usable := pgSz - int(hdr[20])
+	if usable < 480 {
+		_ = f.Close()
+		return nil, errors.New("invalid SQLite3 usable page size")
+	}
+	totPages := uint32(fi.Size() / int64(pgSz))
+	if totPages == 0 {
+		_ = f.Close()
+		return nil, errors.New("empty SQLite3 page count")
+	}
+	rd := &sqliteBTreeReaderGo{
+		f:          f,
+		fileSize:   fi.Size(),
+		pageSize:   pgSz,
+		usableSize: usable,
+		totalPages: totPages,
+		roots:      make(map[string]uint32, 24),
+	}
+	rd.loadSchemaRootsGo(1, 0)
+	return rd, nil
+}
+
+func (r *sqliteBTreeReaderGo) Close() error {
+	if r == nil || r.f == nil {
+		return nil
+	}
+	return r.f.Close()
+}
+
+func (r *sqliteBTreeReaderGo) readPageGo(pgNo uint32) ([]byte, bool) {
+	if pgNo < 1 || pgNo > r.totalPages {
+		return nil, false
+	}
+	buf := make([]byte, r.pageSize)
+	off := int64(pgNo-1) * int64(r.pageSize)
+	if _, err := r.f.ReadAt(buf, off); err != nil {
+		return nil, false
+	}
+	return buf, true
+}
+
+func (r *sqliteBTreeReaderGo) readCellPayloadGo(page []byte, payloadStart int, totalLen int, isIndex bool) ([]byte, bool) {
+	if totalLen < 0 || totalLen > 4*1024*1024 || payloadStart < 0 || payloadStart > r.usableSize {
+		return nil, false
+	}
+	if totalLen == 0 {
+		return []byte{}, true
+	}
+	var maxLocal int
+	if isIndex {
+		maxLocal = ((r.usableSize - 12) * 64 / 255) - 23
+	} else {
+		maxLocal = r.usableSize - 35
+	}
+	minLocal := ((r.usableSize - 12) * 32 / 255) - 23
+	localLen := totalLen
+	if totalLen > maxLocal {
+		k := minLocal + ((totalLen - minLocal) % (r.usableSize - 4))
+		if k <= maxLocal {
+			localLen = k
+		} else {
+			localLen = minLocal
+		}
+	}
+	if payloadStart+localLen > r.usableSize {
+		return nil, false
+	}
+	if localLen == totalLen {
+		out := make([]byte, totalLen)
+		copy(out, page[payloadStart:payloadStart+localLen])
+		return out, true
+	}
+	if payloadStart+localLen+4 > r.usableSize {
+		return nil, false
+	}
+	ovPg := binary.BigEndian.Uint32(page[payloadStart+localLen : payloadStart+localLen+4])
+	out := make([]byte, totalLen)
+	copy(out, page[payloadStart:payloadStart+localLen])
+	copied := localLen
+	steps := 0
+	for copied < totalLen && ovPg >= 1 && ovPg <= r.totalPages && steps < 1024 {
+		steps++
+		ovBuf, ok := r.readPageGo(ovPg)
+		if !ok {
+			return nil, false
+		}
+		nextOv := binary.BigEndian.Uint32(ovBuf[0:4])
+		chunk := r.usableSize - 4
+		rem := totalLen - copied
+		if chunk > rem {
+			chunk = rem
+		}
+		copy(out[copied:copied+chunk], ovBuf[4:4+chunk])
+		copied += chunk
+		ovPg = nextOv
+	}
+	return out, copied == totalLen
+}
+
+func decodeSqliteRecordColsGo(rec []byte, maxCols int) ([]sqliteValGo, bool) {
+	if len(rec) == 0 {
+		return nil, false
+	}
+	hdrLen, n0 := readSqliteVarintGo(rec, 0)
+	if n0 <= 0 || hdrLen > uint64(len(rec)) || int(hdrLen) < n0 {
+		return nil, false
+	}
+	pos := n0
+	var sts []uint64
+	for pos < int(hdrLen) {
+		st, nb := readSqliteVarintGo(rec, pos)
+		if nb <= 0 {
+			return nil, false
+		}
+		sts = append(sts, st)
+		pos += nb
+	}
+	limit := len(sts)
+	if maxCols > 0 && maxCols < limit {
+		limit = maxCols
+	}
+	out := make([]sqliteValGo, limit)
+	dPos := int(hdrLen)
+	for i := 0; i < len(sts); i++ {
+		st := sts[i]
+		cLen := sqliteSerialTypeLenGo(st)
+		if cLen < 0 || dPos+cLen > len(rec) {
+			return nil, false
+		}
+		if i < limit {
+			b := rec[dPos : dPos+cLen]
+			switch st {
+			case 0:
+				out[i] = sqliteValGo{isNull: true}
+			case 1:
+				out[i] = sqliteValGo{iVal: int64(int8(b[0]))}
+			case 2:
+				out[i] = sqliteValGo{iVal: int64(int16(binary.BigEndian.Uint16(b)))}
+			case 3:
+				u := (uint32(b[0]) << 24) | (uint32(b[1]) << 16) | (uint32(b[2]) << 8)
+				out[i] = sqliteValGo{iVal: int64(int32(u) >> 8)}
+			case 4:
+				out[i] = sqliteValGo{iVal: int64(int32(binary.BigEndian.Uint32(b)))}
+			case 5:
+				hi := int64(int16(binary.BigEndian.Uint16(b[0:2])))
+				lo := uint64(binary.BigEndian.Uint32(b[2:6]))
+				out[i] = sqliteValGo{iVal: (hi << 32) | int64(lo)}
+			case 6:
+				out[i] = sqliteValGo{iVal: int64(binary.BigEndian.Uint64(b))}
+			case 7:
+				out[i] = sqliteValGo{fVal: math.Float64frombits(binary.BigEndian.Uint64(b))}
+			case 8:
+				out[i] = sqliteValGo{iVal: 0}
+			case 9:
+				out[i] = sqliteValGo{iVal: 1}
+			default:
+				out[i] = sqliteValGo{isText: true, sVal: string(b)}
+			}
+		}
+		dPos += cLen
+	}
+	return out, true
+}
+
+func (r *sqliteBTreeReaderGo) walkTablePagesGo(pgNo uint32, depth int, fn func(rowid int64, cols []sqliteValGo) bool) bool {
+	if depth > 24 || pgNo < 1 || pgNo > r.totalPages {
+		return true
+	}
+	page, ok := r.readPageGo(pgNo)
+	if !ok {
+		return true
+	}
+	base := 0
+	if pgNo == 1 {
+		base = 100
+	}
+	pType := page[base]
+	cellCnt := int(binary.BigEndian.Uint16(page[base+3 : base+5]))
+	if pType == 0x05 {
+		ptrBase := base + 12
+		if ptrBase+cellCnt*2 > r.usableSize {
+			return true
+		}
+		rightChild := binary.BigEndian.Uint32(page[base+8 : base+12])
+		for i := 0; i < cellCnt; i++ {
+			cOff := int(binary.BigEndian.Uint16(page[ptrBase+i*2 : ptrBase+i*2+2]))
+			if cOff+4 > r.usableSize {
+				continue
+			}
+			leftChild := binary.BigEndian.Uint32(page[cOff : cOff+4])
+			if !r.walkTablePagesGo(leftChild, depth+1, fn) {
+				return false
+			}
+		}
+		return r.walkTablePagesGo(rightChild, depth+1, fn)
+	}
+	if pType == 0x0d {
+		ptrBase := base + 8
+		if ptrBase+cellCnt*2 > r.usableSize {
+			return true
+		}
+		for i := 0; i < cellCnt; i++ {
+			cOff := int(binary.BigEndian.Uint16(page[ptrBase+i*2 : ptrBase+i*2+2]))
+			if cOff >= r.usableSize {
+				continue
+			}
+			pLen, n1 := readSqliteVarintGo(page, cOff)
+			if n1 <= 0 {
+				continue
+			}
+			rowidU, n2 := readSqliteVarintGo(page, cOff+n1)
+			if n2 <= 0 {
+				continue
+			}
+			rec, okP := r.readCellPayloadGo(page, cOff+n1+n2, int(pLen), false)
+			if !okP {
+				continue
+			}
+			cols, okD := decodeSqliteRecordColsGo(rec, 0)
+			if !okD {
+				continue
+			}
+			if !fn(int64(rowidU), cols) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (r *sqliteBTreeReaderGo) loadSchemaRootsGo(pgNo uint32, depth int) {
+	r.walkTablePagesGo(pgNo, depth, func(_ int64, cols []sqliteValGo) bool {
+		if len(cols) >= 4 {
+			kind := strings.ToLower(strings.TrimSpace(cols[0].asString()))
+			name := strings.TrimSpace(cols[1].asString())
+			rp := cols[3].asInt64()
+			if (kind == "table" || kind == "index") && name != "" && rp >= 1 && rp <= int64(r.totalPages) {
+				r.roots[name] = uint32(rp)
+			}
+		}
+		return true
+	})
+}
+
+func (r *sqliteBTreeReaderGo) seekTableRowByRowidGo(pgNo uint32, targetRowid int64, depth int) ([]sqliteValGo, bool) {
+	if depth > 24 || pgNo < 1 || pgNo > r.totalPages {
+		return nil, false
+	}
+	page, ok := r.readPageGo(pgNo)
+	if !ok {
+		return nil, false
+	}
+	base := 0
+	if pgNo == 1 {
+		base = 100
+	}
+	pType := page[base]
+	cellCnt := int(binary.BigEndian.Uint16(page[base+3 : base+5]))
+	if pType == 0x05 {
+		ptrBase := base + 12
+		if ptrBase+cellCnt*2 > r.usableSize {
+			return nil, false
+		}
+		rightChild := binary.BigEndian.Uint32(page[base+8 : base+12])
+		lo, hi := 0, cellCnt
+		for lo < hi {
+			mid := (lo + hi) / 2
+			cOff := int(binary.BigEndian.Uint16(page[ptrBase+mid*2 : ptrBase+mid*2+2]))
+			if cOff+5 > r.usableSize {
+				return nil, false
+			}
+			keyU, nb := readSqliteVarintGo(page, cOff+4)
+			if nb <= 0 {
+				return nil, false
+			}
+			if int64(keyU) < targetRowid {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo < cellCnt {
+			cOff := int(binary.BigEndian.Uint16(page[ptrBase+lo*2 : ptrBase+lo*2+2]))
+			leftChild := binary.BigEndian.Uint32(page[cOff : cOff+4])
+			return r.seekTableRowByRowidGo(leftChild, targetRowid, depth+1)
+		}
+		return r.seekTableRowByRowidGo(rightChild, targetRowid, depth+1)
+	}
+	if pType == 0x0d {
+		ptrBase := base + 8
+		if ptrBase+cellCnt*2 > r.usableSize {
+			return nil, false
+		}
+		lo, hi := 0, cellCnt-1
+		for lo <= hi {
+			mid := (lo + hi) / 2
+			cOff := int(binary.BigEndian.Uint16(page[ptrBase+mid*2 : ptrBase+mid*2+2]))
+			pLen, n1 := readSqliteVarintGo(page, cOff)
+			if n1 <= 0 {
+				return nil, false
+			}
+			rowidU, n2 := readSqliteVarintGo(page, cOff+n1)
+			if n2 <= 0 {
+				return nil, false
+			}
+			rid := int64(rowidU)
+			if rid == targetRowid {
+				rec, okP := r.readCellPayloadGo(page, cOff+n1+n2, int(pLen), false)
+				if !okP {
+					return nil, false
+				}
+				return decodeSqliteRecordColsGo(rec, 0)
+			}
+			if rid < targetRowid {
+				lo = mid + 1
+			} else {
+				hi = mid - 1
+			}
+		}
+	}
+	return nil, false
+}
+
+func cmpSqliteAsciiNocaseGo(a, b string) int {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
+	}
+	for i := 0; i < n; i++ {
+		ca := a[i]
+		cb := b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca < cb {
+			return -1
+		}
+		if ca > cb {
+			return 1
+		}
+	}
+	if len(a) < len(b) {
+		return -1
+	}
+	if len(a) > len(b) {
+		return 1
+	}
+	return 0
+}
+
+func cmpVendorProdPairNocaseGo(v1, p1, v2, p2 string) int {
+	c := cmpSqliteAsciiNocaseGo(v1, v2)
+	if c != 0 {
+		return c
+	}
+	return cmpSqliteAsciiNocaseGo(p1, p2)
+}
+
+func (r *sqliteBTreeReaderGo) decodeIndexCellGo(page []byte, cOff int, isInterior bool) (uint32, string, string, int64, bool) {
+	pos := cOff
+	var leftChild uint32
+	if isInterior {
+		if pos+4 > r.usableSize {
+			return 0, "", "", 0, false
+		}
+		leftChild = binary.BigEndian.Uint32(page[pos : pos+4])
+		pos += 4
+	}
+	pLen, n1 := readSqliteVarintGo(page, pos)
+	if n1 <= 0 {
+		return 0, "", "", 0, false
+	}
+	rec, okP := r.readCellPayloadGo(page, pos+n1, int(pLen), true)
+	if !okP {
+		return 0, "", "", 0, false
+	}
+	cols, okD := decodeSqliteRecordColsGo(rec, 3)
+	if !okD || len(cols) < 3 {
+		return 0, "", "", 0, false
+	}
+	return leftChild, cols[0].asString(), cols[1].asString(), cols[2].asInt64(), true
+}
+
+func (r *sqliteBTreeReaderGo) seekIndexVendorProdRowidsGo(
+	pgNo uint32,
+	vendor string,
+	product string,
+	limit int,
+	depth int,
+	out *[]int64,
+) {
+	if depth > 24 || pgNo < 1 || pgNo > r.totalPages || len(*out) >= limit {
+		return
+	}
+	page, ok := r.readPageGo(pgNo)
+	if !ok {
+		return
+	}
+	base := 0
+	if pgNo == 1 {
+		base = 100
+	}
+	pType := page[base]
+	cellCnt := int(binary.BigEndian.Uint16(page[base+3 : base+5]))
+	if pType == 0x02 {
+		ptrBase := base + 12
+		if ptrBase+cellCnt*2 > r.usableSize {
+			return
+		}
+		rightChild := binary.BigEndian.Uint32(page[base+8 : base+12])
+		lo, hi := 0, cellCnt
+		for lo < hi {
+			mid := (lo + hi) / 2
+			cOff := int(binary.BigEndian.Uint16(page[ptrBase+mid*2 : ptrBase+mid*2+2]))
+			_, kv, kp, _, okC := r.decodeIndexCellGo(page, cOff, true)
+			if !okC {
+				return
+			}
+			if cmpVendorProdPairNocaseGo(kv, kp, vendor, product) < 0 {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		idx := lo
+		for idx < cellCnt && len(*out) < limit {
+			cOff := int(binary.BigEndian.Uint16(page[ptrBase+idx*2 : ptrBase+idx*2+2]))
+			lc, kv, kp, rid, okC := r.decodeIndexCellGo(page, cOff, true)
+			if !okC {
+				return
+			}
+			cmp := cmpVendorProdPairNocaseGo(kv, kp, vendor, product)
+			r.seekIndexVendorProdRowidsGo(lc, vendor, product, limit, depth+1, out)
+			if cmp > 0 || len(*out) >= limit {
+				return
+			}
+			if cmp == 0 {
+				*out = append(*out, rid)
+			}
+			idx++
+		}
+		if len(*out) < limit {
+			r.seekIndexVendorProdRowidsGo(rightChild, vendor, product, limit, depth+1, out)
+		}
+		return
+	}
+	if pType == 0x0a {
+		ptrBase := base + 8
+		if ptrBase+cellCnt*2 > r.usableSize {
+			return
+		}
+		lo, hi := 0, cellCnt
+		for lo < hi {
+			mid := (lo + hi) / 2
+			cOff := int(binary.BigEndian.Uint16(page[ptrBase+mid*2 : ptrBase+mid*2+2]))
+			_, kv, kp, _, okC := r.decodeIndexCellGo(page, cOff, false)
+			if !okC {
+				return
+			}
+			if cmpVendorProdPairNocaseGo(kv, kp, vendor, product) < 0 {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		for idx := lo; idx < cellCnt && len(*out) < limit; idx++ {
+			cOff := int(binary.BigEndian.Uint16(page[ptrBase+idx*2 : ptrBase+idx*2+2]))
+			_, kv, kp, rid, okC := r.decodeIndexCellGo(page, cOff, false)
+			if !okC {
+				return
+			}
+			cmp := cmpVendorProdPairNocaseGo(kv, kp, vendor, product)
+			if cmp > 0 {
+				break
+			}
+			if cmp == 0 {
+				*out = append(*out, rid)
+			}
+		}
+	}
+}
+
+func (r *sqliteBTreeReaderGo) queryCvesByVendorProdGo(vendor, product string, limit int) []sqliteCveRowGo {
+	idxRoot, okI := r.roots["idx_cve_eco_pkg_ci"]
+	tblRoot, okT := r.roots["cve_advisories"]
+	if !okI || !okT {
+		return nil
+	}
+	var rowids []int64
+	r.seekIndexVendorProdRowidsGo(idxRoot, vendor, product, limit, 0, &rowids)
+	if len(rowids) == 0 {
+		return nil
+	}
+	out := make([]sqliteCveRowGo, 0, len(rowids))
+	for _, rid := range rowids {
+		cols, okR := r.seekTableRowByRowidGo(tblRoot, rid, 0)
+		if !okR || len(cols) < 15 {
+			continue
+		}
+		maxV := strings.TrimSpace(cols[5].asString())
+		if maxV == "" || maxV == "*" {
+			continue
+		}
+		out = append(out, sqliteCveRowGo{
+			CveID:       cols[0].asString(),
+			Vendor:      cols[1].asString(),
+			Product:     cols[2].asString(),
+			CPE23:       cols[3].asString(),
+			MinVer:      cols[4].asString(),
+			MaxVer:      maxV,
+			CVSS:        cols[6].asFloat(),
+			Severity:    cols[7].asString(),
+			CWE:         cols[8].asString(),
+			IsKEV:       cols[9].asInt64() == 1,
+			Summary:     cols[12].asString(),
+			Remediation: cols[13].asString(),
+			SPDX:        cols[14].asString(),
+		})
+	}
+	return out
+}
+
+func (r *sqliteBTreeReaderGo) readDatasetManifestGo() map[string]int64 {
+	res := make(map[string]int64, 16)
+	mRoot, ok := r.roots["dataset_manifest"]
+	if !ok {
+		return res
+	}
+	r.walkTablePagesGo(mRoot, 0, func(_ int64, cols []sqliteValGo) bool {
+		if len(cols) >= 4 {
+			res[cols[0].asString()] = cols[3].asInt64()
+		}
+		return true
+	})
+	return res
+}
+
+func (r *sqliteBTreeReaderGo) loadDefensiveMitRulesGo(techSet map[string]bool, genericLimit int, techLimit int) []*YamlPluginRule {
+	mitRoot, ok := r.roots["defensive_mit_nvts"]
+	if !ok {
+		return nil
+	}
+	var out []*YamlPluginRule
+	genCnt := 0
+	techCnt := 0
+	r.walkTablePagesGo(mitRoot, 0, func(_ int64, cols []sqliteValGo) bool {
+		if len(cols) < 8 {
+			return true
+		}
+		tGate := strings.ToLower(strings.TrimSpace(cols[1].asString()))
+		cvss := cols[3].asFloat()
+		rJson := cols[7].asString()
+		take := false
+		if tGate != "*" && tGate != "" && techSet[tGate] && techCnt < techLimit {
+			take = true
+			techCnt++
+		} else if tGate == "*" && cvss >= 8.5 && genCnt < genericLimit {
+			take = true
+			genCnt++
+		}
+		if take && rJson != "" {
+			var rl YamlPluginRule
+			if json.Unmarshal([]byte(rJson), &rl) == nil && rl.ID != "" {
+				out = append(out, &rl)
+			}
+		}
+		return techCnt < techLimit || genCnt < genericLimit
+	})
+	return out
+}
+
+func resolveDefaultIntelDbPathGo(explicit string) string {
+	if strings.TrimSpace(explicit) != "" {
+		return strings.TrimSpace(explicit)
+	}
+	if envP := strings.TrimSpace(os.Getenv("SPECTRE_INTEL_DB")); envP != "" {
+		return envP
+	}
+	var cands []string
+	if exeP, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exeP)
+		cands = append(cands,
+			filepath.Join(exeDir, "..", "..", "intel", "spectre_intel.db"),
+			filepath.Join(exeDir, "intel", "spectre_intel.db"),
+			filepath.Join(exeDir, "..", "share", "spectre", "intel", "spectre_intel.db"),
+		)
+	}
+	if wd, err := os.Getwd(); err == nil {
+		cands = append(cands, filepath.Join(wd, "intel", "spectre_intel.db"))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cands = append(cands,
+			filepath.Join(home, ".local", "share", "spectre", "intel", "spectre_intel.db"),
+			filepath.Join(home, ".local", "share", "spectre-recon", "intel", "spectre_intel.db"),
+		)
+	}
+	cands = append(cands, "/opt/spectre/intel/spectre_intel.db")
+	for _, c := range cands {
+		if fi, err := os.Stat(c); err == nil && fi.Mode().IsRegular() {
+			return filepath.Clean(c)
+		}
+	}
+	return "intel/spectre_intel.db"
+}
+
+func debCharOrderGo(ch int) int {
+	if ch == '~' {
+		return -2
+	}
+	if ch < 0 {
+		return -1
+	}
+	if ch == '^' {
+		return 0
+	}
+	if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') {
+		return ch
+	}
+	return ch + 256
+}
+
+func cmpDebPartGo(a, b string) int {
+	i, j := 0, 0
+	la, lb := len(a), len(b)
+	isDig := func(c byte) bool { return c >= '0' && c <= '9' }
+	for i < la || j < lb {
+		for (i < la && !isDig(a[i])) || (j < lb && !isDig(b[j])) {
+			ca, cb := -1, -1
+			if i < la && !isDig(a[i]) {
+				ca = int(a[i])
+			}
+			if j < lb && !isDig(b[j]) {
+				cb = int(b[j])
+			}
+			oa, ob := debCharOrderGo(ca), debCharOrderGo(cb)
+			if oa != ob {
+				if oa < ob {
+					return -1
+				}
+				return 1
+			}
+			if ca >= 0 {
+				i++
+			}
+			if cb >= 0 {
+				j++
+			}
+		}
+		sa := i
+		for i < la && isDig(a[i]) {
+			i++
+		}
+		sb := j
+		for j < lb && isDig(b[j]) {
+			j++
+		}
+		for sa < i && a[sa] == '0' {
+			sa++
+		}
+		for sb < j && b[sb] == '0' {
+			sb++
+		}
+		da, db := a[sa:i], b[sb:j]
+		if len(da) != len(db) {
+			if len(da) < len(db) {
+				return -1
+			}
+			return 1
+		}
+		if da != db {
+			if da < db {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
+}
+
+func splitDebEvrGo(v string) (int, string, string) {
+	s := strings.TrimSpace(v)
+	epoch := 0
+	if col := strings.IndexByte(s, ':'); col > 0 {
+		if ep, err := strconv.Atoi(s[:col]); err == nil && ep >= 0 {
+			epoch = ep
+			s = s[col+1:]
+		}
+	}
+	if hy := strings.LastIndexByte(s, '-'); hy >= 0 {
+		return epoch, s[:hy], s[hy+1:]
+	}
+	return epoch, s, "0"
+}
+
+func compareDistroVerGo(v1, v2 string) int {
+	e1, u1, r1 := splitDebEvrGo(v1)
+	e2, u2, r2 := splitDebEvrGo(v2)
+	if e1 != e2 {
+		if e1 < e2 {
+			return -1
+		}
+		return 1
+	}
+	if cu := cmpDebPartGo(u1, u2); cu != 0 {
+		return cu
+	}
+	return cmpDebPartGo(r1, r2)
+}
+
+func isDistroComparableGo(inst, fixed string) bool {
+	iLow := strings.ToLower(strings.TrimSpace(inst))
+	fLow := strings.ToLower(strings.TrimSpace(fixed))
+	if iLow == "" || fLow == "" || fLow == "*" || fLow == "0" || strings.HasPrefix(fLow, "0~") || strings.ContainsRune(fLow, ' ') {
+		return false
+	}
+	if (strings.Contains(iLow, ".ksplice") && !strings.Contains(fLow, ".ksplice")) ||
+		(strings.Contains(iLow, ".fips") && !strings.Contains(fLow, ".fips")) {
+		return false
+	}
+	if ai := strings.IndexByte(iLow, '@'); ai > 0 {
+		af := strings.IndexByte(fLow, '@')
+		if af <= 0 || iLow[ai:] != fLow[af:] {
+			return false
+		}
+	}
+	return true
+}
+
+func detectOciDistroAndVendorsGo(osRel string) (string, []string) {
+	var idVal, verVal, codeVal string
+	for _, rawLn := range strings.Split(osRel, "\n") {
+		ln := strings.TrimSpace(rawLn)
+		if strings.HasPrefix(ln, "ID=") {
+			idVal = strings.ToLower(strings.Trim(ln[3:], `"'`))
+		} else if strings.HasPrefix(ln, "VERSION_ID=") {
+			verVal = strings.ToLower(strings.Trim(ln[11:], `"'`))
+		} else if strings.HasPrefix(ln, "VERSION_CODENAME=") {
+			codeVal = strings.ToLower(strings.Trim(ln[17:], `"'`))
+		}
+	}
+	switch idVal {
+	case "debian":
+		maj := strings.SplitN(verVal, ".", 2)[0]
+		if maj == "" {
+			switch codeVal {
+			case "buster":
+				maj = "10"
+			case "bullseye":
+				maj = "11"
+			case "bookworm":
+				maj = "12"
+			case "trixie":
+				maj = "13"
+			}
+		}
+		if maj != "" {
+			return "debian:" + maj, []string{"Debian:" + maj}
+		}
+	case "ubuntu":
+		if verVal != "" {
+			return "ubuntu:" + verVal, []string{"Ubuntu:" + verVal + ":LTS", "Ubuntu:" + verVal}
+		}
+	case "alpine":
+		parts := strings.Split(verVal, ".")
+		if len(parts) >= 2 {
+			xy := parts[0] + "." + parts[1]
+			return "alpine:" + xy, []string{"Alpine:v" + xy, "Alpine:" + xy}
+		}
+	case "almalinux":
+		maj := strings.SplitN(verVal, ".", 2)[0]
+		if maj != "" {
+			return "almalinux:" + maj, []string{"AlmaLinux:" + maj, "Rocky Linux:" + maj}
+		}
+	case "rocky":
+		maj := strings.SplitN(verVal, ".", 2)[0]
+		if maj != "" {
+			return "rocky:" + maj, []string{"Rocky Linux:" + maj, "AlmaLinux:" + maj}
+		}
+	case "rhel":
+		maj := strings.SplitN(verVal, ".", 2)[0]
+		if maj != "" {
+			return "rhel:" + maj, []string{
+				"Red Hat:enterprise_linux:" + maj + "::baseos",
+				"Red Hat:enterprise_linux:" + maj + "::appstream",
+				"Rocky Linux:" + maj,
+				"AlmaLinux:" + maj,
+			}
+		}
+	case "wolfi":
+		return "wolfi", []string{"Wolfi"}
+	case "chainguard":
+		return "chainguard", []string{"Chainguard"}
+	}
+	return "", nil
+}
+
+var standaloneBinToSrcGo = map[string]string{
+	"openssh-server": "openssh", "openssh-client": "openssh",
+	"libssl3": "openssl", "libssl1.1": "openssl", "libssl3t64": "openssl", "libcrypto3": "openssl", "openssl-libs": "openssl",
+	"libc6": "glibc", "libc-bin": "glibc", "musl-utils": "musl",
+	"libexpat1": "expat", "libcurl4": "curl", "libcurl3-gnutls": "curl", "zlib1g": "zlib",
+	"libsqlite3-0": "sqlite3", "libsystemd0": "systemd", "libudev1": "systemd",
+	"libgnutls30": "gnutls28", "libxml2": "libxml2", "libpcre2-8-0": "pcre2", "libpcre3": "pcre3",
+	"liblzma5": "xz-utils", "libzstd1": "libzstd", "libbz2-1.0": "bzip2",
+	"libgcrypt20": "libgcrypt20", "libtasn1-6": "libtasn1-6", "libnettle8": "nettle", "libhogweed6": "nettle",
+	"libidn2-0": "libidn2", "libunistring2": "libunistring", "libkrb5-3": "krb5", "libgssapi-krb5-2": "krb5",
+	"libk5crypto3": "krb5", "libpam0g": "pam", "libtinfo6": "ncurses", "ncurses-bin": "ncurses",
+	"ncurses-base": "ncurses", "perl-base": "perl", "gpgv": "gnupg2", "login": "shadow", "passwd": "shadow",
+	"bsdutils": "util-linux", "mount": "util-linux", "util-linux": "util-linux",
+	"libblkid1": "util-linux", "libmount1": "util-linux", "libsmartcols1": "util-linux", "libuuid1": "util-linux",
+}
+
+func mapPurlEcoToVendorGo(purl string) (string, string) {
+	p := strings.TrimPrefix(strings.TrimSpace(purl), "pkg:")
+	sl := strings.IndexByte(p, '/')
+	if sl <= 0 {
+		return "", ""
+	}
+	kind := strings.ToLower(p[:sl])
+	rest := p[sl+1:]
+	if at := strings.LastIndexByte(rest, '@'); at > 0 {
+		rest = rest[:at]
+	}
+	switch kind {
+	case "pypi":
+		return "PyPI", strings.ToLower(rest)
+	case "npm":
+		return "npm", rest
+	case "golang":
+		return "Go", rest
+	case "cargo":
+		return "crates.io", rest
+	case "gem":
+		return "RubyGems", rest
+	case "composer":
+		return "Packagist", rest
+	case "maven":
+		return "Maven", strings.ReplaceAll(rest, "/", ":")
+	}
+	return "", ""
+}
+
+func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, insecureHTTP bool) (*StandaloneOciAuditReportGo, error) {
+	t0 := time.Now()
+	dbPath := resolveDefaultIntelDbPathGo(intelDbPath)
+	rd, err := openSqliteBTreeReaderGo(dbPath)
+	if err != nil {
+		return nil, fmt.Errorf("intel_db_open_failed (%s): %w", dbPath, err)
+	}
+	defer rd.Close()
+
+	var cat OciArchiveInspectReportGo
+	trimmed := strings.TrimSpace(target)
+	if strings.HasPrefix(strings.ToLower(trimmed), "oci://") || strings.HasPrefix(strings.ToLower(trimmed), "docker://") {
+		ref := trimmed
+		if strings.HasPrefix(strings.ToLower(ref), "docker://") {
+			ref = "oci://" + ref[9:]
+		}
+		cat = InspectOciRegistryGo(OciRegistryInspectReqGo{
+			ImageRef:     ref,
+			ProxyURL:     proxyURL,
+			VerifyTLS:    !insecureHTTP,
+			InsecureHTTP: insecureHTTP,
+			TimeoutMs:    15000,
+		})
+	} else {
+		cat = InspectOciArchiveGo(OciArchiveInspectReqGo{ArchivePath: trimmed})
+	}
+	if !cat.OK {
+		return nil, fmt.Errorf("oci_catalog_failed: %s", cat.Error)
+	}
+
+	distroID, vendors := detectOciDistroAndVendorsGo(cat.OsRelease)
+	var vulns []StandaloneOciVulnFindingGo
+	seenSrcFix := make(map[string]bool)
+
+	if len(vendors) > 0 && cat.PackagesText != "" {
+		for _, rawLn := range strings.Split(cat.PackagesText, "\n") {
+			fields := strings.Fields(rawLn)
+			if len(fields) < 2 {
+				continue
+			}
+			binPkg := strings.ToLower(strings.SplitN(fields[0], ":", 2)[0])
+			binVer := fields[1]
+			srcPkg := ""
+			srcVer := binVer
+			hasExplicitSrc := false
+			if len(fields) >= 4 {
+				srcPkg = strings.ToLower(strings.SplitN(fields[2], ":", 2)[0])
+				srcVer = fields[3]
+				hasExplicitSrc = srcPkg != ""
+			} else if len(fields) == 3 {
+				srcPkg = strings.ToLower(strings.SplitN(fields[2], ":", 2)[0])
+				hasExplicitSrc = srcPkg != ""
+			}
+			var cands []struct {
+				prod   string
+				cmpVer string
+			}
+			if hasExplicitSrc {
+				cands = append(cands, struct{ prod, cmpVer string }{srcPkg, srcVer})
+			}
+			cands = append(cands, struct{ prod, cmpVer string }{binPkg, binVer})
+			if alias, ok := standaloneBinToSrcGo[binPkg]; ok && alias != srcPkg && alias != binPkg {
+				cands = append(cands, struct{ prod, cmpVer string }{alias, binVer})
+			}
+
+			var hitCves []string
+			seenCve := make(map[string]bool)
+			bestFix := ""
+			bestCvss := 0.0
+			bestCwe := "CWE-1104"
+			matchedSrc := srcPkg
+			if matchedSrc == "" {
+				matchedSrc = standaloneBinToSrcGo[binPkg]
+			}
+			usedVer := binVer
+
+			for _, cand := range cands {
+				if len(hitCves) > 0 {
+					break
+				}
+				for _, vend := range vendors {
+					rows := rd.queryCvesByVendorProdGo(vend, cand.prod, 200)
+					for _, rw := range rows {
+						if !isDistroComparableGo(cand.cmpVer, rw.MaxVer) {
+							continue
+						}
+						if rw.MinVer != "" && rw.MinVer != "*" && rw.MinVer != "0" {
+							if !isDistroComparableGo(cand.cmpVer, rw.MinVer) || compareDistroVerGo(cand.cmpVer, rw.MinVer) < 0 {
+								continue
+							}
+						}
+						if compareDistroVerGo(cand.cmpVer, rw.MaxVer) < 0 {
+							if !seenCve[rw.CveID] {
+								seenCve[rw.CveID] = true
+								hitCves = append(hitCves, rw.CveID)
+							}
+							if bestFix == "" || compareDistroVerGo(bestFix, rw.MaxVer) < 0 {
+								bestFix = rw.MaxVer
+							}
+							if rw.CVSS > bestCvss {
+								bestCvss = rw.CVSS
+								if strings.HasPrefix(rw.CWE, "CWE-") {
+									bestCwe = rw.CWE
+								}
+							}
+							matchedSrc = cand.prod
+							usedVer = cand.cmpVer
+						}
+					}
+				}
+			}
+
+			if len(hitCves) > 0 && bestFix != "" {
+				canonSrc := matchedSrc
+				if canonSrc == "" {
+					canonSrc = binPkg
+				}
+				dedupKey := canonSrc + "|" + bestFix
+				if seenSrcFix[dedupKey] {
+					continue
+				}
+				seenSrcFix[dedupKey] = true
+				if bestCvss <= 0 {
+					bestCvss = 7.5
+				}
+				sev := "Medium"
+				if bestCvss >= 9.0 {
+					sev = "Critical"
+				} else if bestCvss >= 7.0 {
+					sev = "High"
+				}
+				if len(hitCves) > 128 {
+					hitCves = hitCves[:128]
+				}
+				vulns = append(vulns, StandaloneOciVulnFindingGo{
+					Distro:           distroID,
+					Package:          binPkg,
+					SourcePackage:    canonSrc,
+					InstalledVersion: usedVer,
+					BinaryVersion:    binVer,
+					FixedVersion:     bestFix,
+					CVEs:             hitCves,
+					Severity:         sev,
+					CVSS:             bestCvss,
+					CWE:              bestCwe,
+					QoD:              97,
+					Remediation:      fmt.Sprintf("Upgrade %s (%s) to >= %s", binPkg, canonSrc, bestFix),
+				})
+			}
+		}
+	}
+
+	for _, dep := range cat.Dependencies {
+		eco, pkg := mapPurlEcoToVendorGo(dep.Purl)
+		ver := strings.TrimSpace(dep.Version)
+		if eco == "" || pkg == "" || ver == "" {
+			continue
+		}
+		rows := rd.queryCvesByVendorProdGo(eco, pkg, 80)
+		var dCves []string
+		seenD := make(map[string]bool)
+		bestFix := ""
+		bestCvss := 0.0
+		bestCwe := "CWE-1104"
+		for _, rw := range rows {
+			if compareSemverSimpleGo(ver, rw.MinVer, rw.MaxVer) {
+				if !seenD[rw.CveID] {
+					seenD[rw.CveID] = true
+					dCves = append(dCves, rw.CveID)
+				}
+				bestFix = rw.MaxVer
+				if rw.CVSS > bestCvss {
+					bestCvss = rw.CVSS
+					if strings.HasPrefix(rw.CWE, "CWE-") {
+						bestCwe = rw.CWE
+					}
+				}
+			}
+		}
+		if len(dCves) > 0 {
+			if bestCvss <= 0 {
+				bestCvss = 7.5
+			}
+			sev := "Medium"
+			if bestCvss >= 9.0 {
+				sev = "Critical"
+			} else if bestCvss >= 7.0 {
+				sev = "High"
+			}
+			if len(dCves) > 128 {
+				dCves = dCves[:128]
+			}
+			vulns = append(vulns, StandaloneOciVulnFindingGo{
+				Distro:           eco,
+				Package:          pkg,
+				SourcePackage:    pkg,
+				InstalledVersion: ver,
+				FixedVersion:     bestFix,
+				CVEs:             dCves,
+				Severity:         sev,
+				CVSS:             bestCvss,
+				CWE:              bestCwe,
+				QoD:              95,
+				Remediation:      fmt.Sprintf("Upgrade %s package %s to >= %s", eco, pkg, bestFix),
+			})
+		}
+	}
+
+	sort.Slice(vulns, func(i, j int) bool {
+		if vulns[i].CVSS != vulns[j].CVSS {
+			return vulns[i].CVSS > vulns[j].CVSS
+		}
+		return vulns[i].Package < vulns[j].Package
+	})
+
+	crit, high, med := 0, 0, 0
+	for _, v := range vulns {
+		switch v.Severity {
+		case "Critical":
+			crit++
+		case "High":
+			high++
+		default:
+			med++
+		}
+	}
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	return &StandaloneOciAuditReportGo{
+		ABI:             1000,
+		Engine:          "spectre-go-standalone-cgo0",
+		IntelFormat:     "SQLite format 3 B-Tree (pure-Go io.ReaderAt O(log N) index seek)",
+		IntelDBPath:     dbPath,
+		Target:          trimmed,
+		DistroID:        distroID,
+		LayerCount:      cat.LayerCount,
+		PackagesScanned: cat.PackageCount,
+		DepsScanned:     len(cat.Dependencies),
+		RunsAsRoot:      cat.RunsAsRoot,
+		FindingsCount:   len(vulns),
+		CriticalCount:   crit,
+		HighCount:       high,
+		MediumCount:     med,
+		ElapsedMs:       float64(time.Since(t0).Microseconds()) / 1000.0,
+		PeakHeapMB:      math.Round((float64(ms.Sys)/(1024.0*1024.0))*100.0) / 100.0,
+		Vulnerabilities: vulns,
+	}, nil
+}
+
+func parseSimpleSemverTupleGo(v string) ([3]int, bool) {
+	s := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(v)), "v")
+	if idx := strings.IndexAny(s, "-+"); idx >= 0 {
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < 2 || len(parts) > 4 {
+		return [3]int{}, false
+	}
+	var out [3]int
+	for i := 0; i < len(parts) && i < 3; i++ {
+		n, err := strconv.Atoi(parts[i])
+		if err != nil || n < 0 {
+			return [3]int{}, false
+		}
+		out[i] = n
+	}
+	return out, true
+}
+
+func cmpTuple3Go(a, b [3]int) int {
+	for i := 0; i < 3; i++ {
+		if a[i] < b[i] {
+			return -1
+		}
+		if a[i] > b[i] {
+			return 1
+		}
+	}
+	return 0
+}
+
+func compareSemverSimpleGo(ver, minV, maxV string) bool {
+	cur, okC := parseSimpleSemverTupleGo(ver)
+	mxClean := strings.TrimLeft(strings.TrimSpace(maxV), "<=")
+	maxInc := strings.HasPrefix(strings.TrimSpace(maxV), "<=")
+	mx, okM := parseSimpleSemverTupleGo(mxClean)
+	if !okC || !okM {
+		return false
+	}
+	mnClean := strings.TrimLeft(strings.TrimSpace(minV), ">=")
+	if mnClean != "" && mnClean != "*" && mnClean != "0" {
+		mn, okN := parseSimpleSemverTupleGo(mnClean)
+		if !okN || cmpTuple3Go(cur, mn) < 0 {
+			return false
+		}
+	}
+	if maxInc {
+		return cmpTuple3Go(cur, mx) <= 0
+	}
+	return cmpTuple3Go(cur, mx) < 0
+}
+
+func printStandaloneHelpGo() {
+	fmt.Println("SPECTRE v24.3.0 Standalone Zero-Python Static Security Engine (ABI=1000, CGO_ENABLED=0)")
+	fmt.Println("Usage:")
+	fmt.Println("  spectre-core doctor [--intel-db path] [--json]")
+	fmt.Println("  spectre-core oci <image.tar | oci://registry/repo:tag> [--intel-db path] [--json]")
+	fmt.Println("  spectre-core scan <host_or_url> [--ports 22,80,443,6379] [--proxy url] [--json]")
+	fmt.Println("  spectre-core bola --url <endpoint> --role-a <hdr> --role-b <hdr> [--proxy url] [--json]")
+}
+
+func maybeRunStandaloneCliSubcommandGo(args []string) bool {
+	if len(args) < 2 {
+		return false
+	}
+	sub := strings.TrimSpace(args[1])
+	switch sub {
+	case "help":
+		printStandaloneHelpGo()
+		return true
+	case "version":
+		fmt.Println("SPECTRE Standalone Go Core v24.3.0 (ABI=1000, CGO_ENABLED=0, Zero-Python)")
+		return true
+	case "doctor":
+		fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+		dbFlag := fs.String("intel-db", "", "Path to spectre_intel.db SQLite3 B-Tree")
+		asJson := fs.Bool("json", false, "Output JSON diagnostics")
+		_ = fs.Parse(args[2:])
+		dbPath := resolveDefaultIntelDbPathGo(*dbFlag)
+		rd, err := openSqliteBTreeReaderGo(dbPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[DOCTOR-ERR] %v\n", err)
+			os.Exit(1)
+		}
+		defer rd.Close()
+		manifests := rd.readDatasetManifestGo()
+		var totalRecs int64
+		for k, v := range manifests {
+			if k != "distro_lsc_advisories" && k != "cleanroom_kev_nvts" && !strings.HasPrefix(k, "wordlist_") {
+				totalRecs += v
+			}
+		}
+		probeRows := rd.queryCvesByVendorProdGo("Debian:11", "util-linux", 5)
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		heapMB := math.Round((float64(ms.Sys)/(1024.0*1024.0))*100.0) / 100.0
+		if *asJson {
+			rep := map[string]any{
+				"ok":              totalRecs > 0 && len(rd.roots) >= 6,
+				"version":         "24.3.0",
+				"abi":             1000,
+				"cgo_enabled":     0,
+				"python_required": false,
+				"intel_format":    "SQLite format 3 B-Tree (direct io.ReaderAt)",
+				"intel_db_path":   dbPath,
+				"page_size":       rd.pageSize,
+				"total_pages":     rd.totalPages,
+				"btree_roots":     len(rd.roots),
+				"total_records":   totalRecs,
+				"distro_lsc_rows": manifests["distro_lsc_advisories"],
+				"win_msrc_rows":   manifests["windows_msrc_lsc"],
+				"mit_nvt_rows":    manifests["defensive_mit_nvts"],
+				"index_probe_hits": len(probeRows),
+				"socket_protocols": "91TCP+10UDP",
+				"sys_mem_mb":      heapMB,
+			}
+			b, _ := json.MarshalIndent(rep, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			fmt.Printf(
+				"SPECTRE_GO_STANDALONE_DOCTOR_OK | Version=24.3.0 | ABI=1000 | CGO=0 | PythonRequired=false " +
+					"| Format=SQLite3-BTree-Direct | Pages=%d | IntelDB=%d | NotusLSC=%d | WinMsrcLSC=%d " +
+					"| DefensiveMitNVTs=%d | IndexProbe=%d | Sockets=91TCP+10UDP | MemMB=%.2f\n",
+				rd.totalPages, totalRecs, manifests["distro_lsc_advisories"],
+				manifests["windows_msrc_lsc"], manifests["defensive_mit_nvts"], len(probeRows), heapMB,
+			)
+		}
+		return true
+
+	case "oci":
+		fs := flag.NewFlagSet("oci", flag.ExitOnError)
+		dbFlag := fs.String("intel-db", "", "Path to spectre_intel.db SQLite3 B-Tree")
+		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
+		insec := fs.Bool("insecure", false, "Skip TLS verification for local registry")
+		asJson := fs.Bool("json", false, "Emit JSON report")
+		_ = fs.Parse(args[2:])
+		target := ""
+		if fs.NArg() >= 1 {
+			target = fs.Arg(0)
+		}
+		if target == "" {
+			fmt.Fprintln(os.Stderr, "Usage: spectre-core oci <archive.tar | oci://image:tag> [--json]")
+			os.Exit(2)
+		}
+		rep, err := auditOciStandaloneGo(target, *dbFlag, *pxFlag, *insec)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[OCI-ERR] %v\n", err)
+			os.Exit(1)
+		}
+		if *asJson {
+			b, _ := json.MarshalIndent(rep, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			fmt.Printf("SPECTRE Zero-Python OCI Container Audit (v24.3.0, CGO=0)\n")
+			fmt.Printf("  Target      : %s\n", rep.Target)
+			fmt.Printf("  Intel DB    : %s (%s)\n", rep.IntelDBPath, rep.IntelFormat)
+			fmt.Printf("  Distro / OS : %s (Layers=%d, Packages=%d, Deps=%d, RunsAsRoot=%v)\n",
+				rep.DistroID, rep.LayerCount, rep.PackagesScanned, rep.DepsScanned, rep.RunsAsRoot)
+			fmt.Printf("  Findings    : %d total (Critical=%d, High=%d, Medium=%d) in %.1f ms (Mem=%.2f MB)\n",
+				rep.FindingsCount, rep.CriticalCount, rep.HighCount, rep.MediumCount, rep.ElapsedMs, rep.PeakHeapMB)
+			maxShow := len(rep.Vulnerabilities)
+			if maxShow > 15 {
+				maxShow = 15
+			}
+			for i := 0; i < maxShow; i++ {
+				v := rep.Vulnerabilities[i]
+				showCves := v.CVEs
+				if len(showCves) > 6 {
+					showCves = showCves[:6]
+				}
+				fmt.Printf("  [%s %.1f] %s (src:%s) %s < %s -> %s\n",
+					v.Severity, v.CVSS, v.Package, v.SourcePackage,
+					v.InstalledVersion, v.FixedVersion, strings.Join(showCves, ", "))
+			}
+		}
+		return true
+
+	case "scan":
+		fs := flag.NewFlagSet("scan", flag.ExitOnError)
+		portsStr := fs.String("ports", "22,80,443,6379,5432,3306,9200", "Comma-separated TCP ports")
+		dbFlag := fs.String("intel-db", "", "Path to spectre_intel.db")
+		plugDir := fs.String("plugins-dir", "", "Optional YAML plugins directory")
+		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
+		tMs := fs.Int("timeout-ms", 2500, "Probe timeout in milliseconds")
+		asJson := fs.Bool("json", false, "Emit JSON report")
+		_ = fs.Parse(args[2:])
+		if fs.NArg() < 1 {
+			fmt.Fprintln(os.Stderr, "Usage: spectre-core scan <host_or_url> [--ports 22,80,443] [--json]")
+			os.Exit(2)
+		}
+		rawTarget := strings.TrimSpace(fs.Arg(0))
+		setSocketProxyUrlGo(*pxFlag)
+		hostOnly := rawTarget
+		webURL := ""
+		if strings.HasPrefix(rawTarget, "http://") || strings.HasPrefix(rawTarget, "https://") {
+			webURL = strings.TrimRight(rawTarget, "/")
+			if u, err := url.Parse(webURL); err == nil && u.Hostname() != "" {
+				hostOnly = u.Hostname()
+				if u.Port() != "" && *portsStr == "22,80,443,6379,5432,3306,9200" {
+					*portsStr = u.Port()
+				}
+			}
+		} else if h, p, err := net.SplitHostPort(rawTarget); err == nil && h != "" {
+			hostOnly = h
+			*portsStr = p
+		}
+		specs := parseSocketSpecsFlagGo(*portsStr, 0)
+		sockHits := ProbePortsConcurrentGo(hostOnly, hostOnly, specs, *tMs)
+		var nvtFindings []YamlPluginFinding
+		if webURL != "" {
+			var rules []*YamlPluginRule
+			if rd, err := openSqliteBTreeReaderGo(resolveDefaultIntelDbPathGo(*dbFlag)); err == nil {
+				rules = rd.loadDefensiveMitRulesGo(map[string]bool{}, 80, 0)
+				_ = rd.Close()
+			}
+			pDir := strings.TrimSpace(*plugDir)
+			if pDir == "" {
+				if fi, err := os.Stat("plugins"); err == nil && fi.IsDir() {
+					pDir = "plugins"
+				}
+			}
+			batchRep, bErr := RunClusteredNvtBatchGo(&NvtBatchRequestGo{
+				Targets:    []NvtBatchTargetGo{{URL: webURL, KB: map[string]string{}}},
+				Rules:      rules,
+				PluginsDir: pDir,
+				ProxyURL:   *pxFlag,
+				TimeoutMs:  *tMs,
+			})
+			if bErr == nil && batchRep != nil {
+				nvtFindings = batchRep.Findings
+			}
+		}
+		outObj := map[string]any{
+			"abi":             1000,
+			"engine":          "spectre-go-standalone-cgo0",
+			"target":          rawTarget,
+			"socket_findings": sockHits,
+			"web_findings":    nvtFindings,
+		}
+		if *asJson {
+			b, _ := json.MarshalIndent(outObj, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			fmt.Printf("SPECTRE Standalone Scan: target=%s | socket_findings=%d | web_nvt_findings=%d\n",
+				rawTarget, len(sockHits), len(nvtFindings))
+			for _, sf := range sockHits {
+				fmt.Printf("  [SOCKET %s:%d] %s (%s)\n", hostOnly, sf.Port, sf.Title, sf.Severity)
+			}
+			for _, wf := range nvtFindings {
+				fmt.Printf("  [WEB %s] %s (%s)\n", wf.PluginID, wf.Title, wf.Severity)
+			}
+		}
+		return true
+
+	case "bola":
+		fs := flag.NewFlagSet("bola", flag.ExitOnError)
+		uFlag := fs.String("url", "", "Target API object URL")
+		meth := fs.String("method", "GET", "Read-only HTTP method (GET/HEAD/OPTIONS)")
+		roleA := fs.String("role-a", "", "Owner (Role-A) Authorization/Cookie header")
+		roleB := fs.String("role-b", "", "Cross-tenant (Role-B) Authorization/Cookie header")
+		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
+		tMs := fs.Int("timeout-ms", 5000, "Request timeout in ms")
+		asJson := fs.Bool("json", false, "Emit JSON report")
+		_ = fs.Parse(args[2:])
+		if strings.TrimSpace(*uFlag) == "" {
+			fmt.Fprintln(os.Stderr, "Usage: spectre-core bola --url <endpoint> --role-a <hdr> --role-b <hdr> [--json]")
+			os.Exit(2)
+		}
+		rep, err := RunLiveBolaReplayGo(&LiveBolaReplayRequestGo{
+			Method:    *meth,
+			URL:       *uFlag,
+			AuthA:     *roleA,
+			AuthB:     *roleB,
+			ProxyURL:  *pxFlag,
+			TimeoutMs: *tMs,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[BOLA-ERR] %v\n", err)
+			os.Exit(1)
+		}
+		if *asJson {
+			b, _ := json.MarshalIndent(rep, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			fmt.Printf("SPECTRE Standalone BOLA Differential Check: %s %s\n", rep.Method, rep.URL)
+			fmt.Printf("  Role-A HTTP %d | Role-B HTTP %d | Findings=%d\n",
+				rep.RoleAStatus, rep.RoleBStatus, len(rep.Findings))
+			for _, f := range rep.Findings {
+				fmt.Printf("  [%s %s] %s — %s\n", f.Severity, f.CWE, f.Class, f.Evidence)
+			}
+		}
+		return true
+	}
+	return false
+}

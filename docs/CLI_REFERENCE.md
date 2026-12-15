@@ -1,9 +1,31 @@
-# SPECTRE CLI & CI/CD Reference (`spectre_cli.py`)
+# SPECTRE CLI & CI/CD Reference (`spectre-core` & `spectre_cli.py`)
 
-## 1. Quick Diagnostics & Studio UI
+## 1. Zero-Python Static Go CLI (`spectre-core` / `spectre`, `CGO_ENABLED=0`)
+
+Operate extraction-free OCI container LSC, 101-protocol socket posture checks, Defensive MIT YAML NVTs, and 4-Role BOLA diffing with **zero Python, GTK, or C++ runtime dependencies** via direct `SQLite format 3` B-Tree `io.ReaderAt` page seeks (`< 35 MB` RSS):
 
 ```bash
-# Verify compiled Rust/Go/C++17 kernels, UDS/loopback daemon, 101 socket verifiers & Threat-Intel DB
+# Verify standalone CGO_ENABLED=0 binary & direct SQLite3 B-Tree index health (runs with env PATH="")
+spectre-core doctor
+spectre-core doctor --json
+
+# Extraction-free container image LSC audit (dpkg Source: & apk o: origin normalized, 0 MB temp disk)
+spectre-core oci ./app-image.tar
+spectre-core oci oci://ghcr.io/org/service:1.2.0 --json
+
+# Read-only 101-protocol TCP/UDP posture & HostKB-gated web NVT check
+spectre-core scan https://staging.example.org --ports 22,80,443,6379 --json
+
+# Standalone Role-A vs Role-B cross-tenant BOLA differential check
+spectre-core bola --url https://api.example.org/v2/orgs/101/invoices \
+  --role-a "Authorization: Bearer <TOKEN_ROLE_A>" \
+  --role-b "Authorization: Bearer <TOKEN_ROLE_B>" --json
+```
+
+## 2. Full Polyglot Diagnostics & Studio UI (`spectre_cli.py`)
+
+```bash
+# Verify compiled Rust tree-sitter + Go + C++17 kernels, UDS daemon, 5,833 NVTs & 580k+ Threat-Intel DB
 python3 spectre_cli.py --doctor
 
 # Run 1 MB native C++17 + Rust + Go throughput micro-benchmark

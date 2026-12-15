@@ -682,7 +682,8 @@ def build_target_dossier(db, project_id: int, selected_domain: str = "") -> str:
     asn_info = rec_dict.get("asn_intel") if isinstance(rec_dict, dict) else None
     asn_str = "Aniqlanmagan"
     if isinstance(asn_info, dict) and asn_info.get("asn"):
-        asn_str = f"{asn_info.get('asn')}  •  {str(asn_info.get('isp', '')).replace('\"', '')}  •  {asn_info.get('location', '')} ({asn_info.get('subnet', '')})"
+        isp_clean = str(asn_info.get("isp", "")).replace('"', "")
+        asn_str = f"{asn_info.get('asn')}  •  {isp_clean}  •  {asn_info.get('location', '')} ({asn_info.get('subnet', '')})"
     dns_types = [k for k in rec_dict.keys() if k != "asn_intel"] if isinstance(rec_dict, dict) else []
 
     lines = [

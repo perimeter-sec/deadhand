@@ -61,6 +61,34 @@ func readSmallTextGo(path string, maxBytes int64) string {
 	return string(data)
 }
 
+func formatDpkgLineWithSourceGo(pkgName, pkgVer, rawSource string) string {
+	pClean := strings.TrimSpace(pkgName)
+	vClean := strings.TrimSpace(pkgVer)
+	sRaw := strings.TrimSpace(rawSource)
+	if sRaw == "" {
+		return pClean + " " + vClean
+	}
+	srcName := sRaw
+	srcVer := vClean
+	if lp := strings.IndexByte(sRaw, '('); lp > 0 {
+		srcName = strings.TrimSpace(sRaw[:lp])
+		if rp := strings.IndexByte(sRaw[lp+1:], ')'); rp > 0 {
+			candV := strings.TrimSpace(sRaw[lp+1 : lp+1+rp])
+			if candV != "" && !strings.ContainsAny(candV, " \t\r\n") {
+				srcVer = candV
+			}
+		}
+	} else if sp := strings.Fields(sRaw); len(sp) > 0 {
+		srcName = sp[0]
+	}
+	srcBase := strings.ToLower(strings.SplitN(srcName, ":", 2)[0])
+	pkgBase := strings.ToLower(strings.SplitN(pClean, ":", 2)[0])
+	if srcBase != "" && !strings.ContainsAny(srcBase, " \t\r\n") && (srcBase != pkgBase || srcVer != vClean) {
+		return pClean + " " + vClean + " " + srcBase + " " + srcVer
+	}
+	return pClean + " " + vClean
+}
+
 func parseDpkgStatusFileGo(statusPath string, maxPkgs int) []string {
 	f, ok := openRegularLscFileGo(statusPath)
 	if !ok {
@@ -68,14 +96,14 @@ func parseDpkgStatusFileGo(statusPath string, maxPkgs int) []string {
 	}
 	defer f.Close()
 	var out []string
-	var pkgName, pkgVer, pkgSt string
+	var pkgName, pkgVer, pkgSt, pkgSrc string
 	sc := bufio.NewScanner(io.LimitReader(f, 64*1024*1024))
 	sc.Buffer(make([]byte, 64*1024), 512*1024)
 	flush := func() {
 		if pkgName != "" && pkgVer != "" && strings.Contains(pkgSt, "install ok installed") && len(out) < maxPkgs {
-			out = append(out, pkgName+" "+pkgVer)
+			out = append(out, formatDpkgLineWithSourceGo(pkgName, pkgVer, pkgSrc))
 		}
-		pkgName, pkgVer, pkgSt = "", "", ""
+		pkgName, pkgVer, pkgSt, pkgSrc = "", "", "", ""
 	}
 	for sc.Scan() {
 		ln := sc.Text()
@@ -92,6 +120,8 @@ func parseDpkgStatusFileGo(statusPath string, maxPkgs int) []string {
 			pkgSt = strings.TrimSpace(ln[7:])
 		} else if strings.HasPrefix(ln, "Version:") {
 			pkgVer = strings.TrimSpace(ln[8:])
+		} else if strings.HasPrefix(ln, "Source:") {
+			pkgSrc = strings.TrimSpace(ln[7:])
 		}
 	}
 	flush()
@@ -116,14 +146,14 @@ func parseDpkgStatusDirFileGo(statusPath string, maxPkgs int) []string {
 	}
 	defer f.Close()
 	var out []string
-	var pkgName, pkgVer, pkgSt string
+	var pkgName, pkgVer, pkgSt, pkgSrc string
 	sc := bufio.NewScanner(io.LimitReader(f, 64*1024*1024))
 	sc.Buffer(make([]byte, 64*1024), 512*1024)
 	flush := func() {
 		if pkgName != "" && pkgVer != "" && isAcceptedDpkgDirStatusGo(pkgSt) && len(out) < maxPkgs {
-			out = append(out, pkgName+" "+pkgVer)
+			out = append(out, formatDpkgLineWithSourceGo(pkgName, pkgVer, pkgSrc))
 		}
-		pkgName, pkgVer, pkgSt = "", "", ""
+		pkgName, pkgVer, pkgSt, pkgSrc = "", "", "", ""
 	}
 	for sc.Scan() {
 		ln := sc.Text()
@@ -140,6 +170,8 @@ func parseDpkgStatusDirFileGo(statusPath string, maxPkgs int) []string {
 			pkgSt = strings.TrimSpace(ln[7:])
 		} else if strings.HasPrefix(ln, "Version:") {
 			pkgVer = strings.TrimSpace(ln[8:])
+		} else if strings.HasPrefix(ln, "Source:") {
+			pkgSrc = strings.TrimSpace(ln[7:])
 		}
 	}
 	flush()
@@ -186,26 +218,28 @@ func parseApkInstalledFileGo(apkPath string, maxPkgs int) []string {
 	}
 	defer f.Close()
 	var out []string
-	var pName, pVer string
+	var pName, pVer, pOrig string
 	sc := bufio.NewScanner(io.LimitReader(f, 64*1024*1024))
 	sc.Buffer(make([]byte, 64*1024), 1024*1024)
 	for sc.Scan() {
 		ln := sc.Text()
 		if strings.TrimSpace(ln) == "" {
 			if pName != "" && pVer != "" && len(out) < maxPkgs {
-				out = append(out, pName+" "+pVer)
+				out = append(out, formatDpkgLineWithSourceGo(pName, pVer, pOrig))
 			}
-			pName, pVer = "", ""
+			pName, pVer, pOrig = "", "", ""
 			continue
 		}
 		if strings.HasPrefix(ln, "P:") {
 			pName = strings.TrimSpace(ln[2:])
 		} else if strings.HasPrefix(ln, "V:") {
 			pVer = strings.TrimSpace(ln[2:])
+		} else if strings.HasPrefix(ln, "o:") {
+			pOrig = strings.TrimSpace(ln[2:])
 		}
 	}
 	if pName != "" && pVer != "" && len(out) < maxPkgs {
-		out = append(out, pName+" "+pVer)
+		out = append(out, formatDpkgLineWithSourceGo(pName, pVer, pOrig))
 	}
 	return out
 }

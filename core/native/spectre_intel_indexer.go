@@ -149,6 +149,9 @@ func parseSocketSpecsFlagGo(specStr string, singlePort int) []SocketProbeSpec {
 }
 
 func main() {
+	if maybeRunStandaloneCliSubcommandGo(os.Args) {
+		return
+	}
 	showVer := flag.Bool("version", false, "Print Go engine ABI version and .rodata stats")
 	outDir := flag.String("out-dir", "", "Output directory for deduplicated wordlists")
 	secRoot := flag.String("seclists", "/usr/share/seclists/Discovery", "SecLists Discovery root")
@@ -191,6 +194,9 @@ func main() {
 	vaultSeal := flag.String("vault-seal", "", "JSON input path (or '-') for AES-256-GCM Credential Vault Envelope Sealer")
 	vaultUnseal := flag.String("vault-unseal", "", "JSON input path (or '-') for AES-256-GCM Credential Vault Envelope Unsealer")
 	syncCsafFeeds := flag.String("sync-csaf-feeds", "", "JSON input path (or '-') for OASIS CSAF 2.0 / MSRC CVRF v3.0 & PSIRT Feed Indexer")
+	syncMsrcMonths := flag.String("sync-msrc-months", "", "JSON input path (or '-') for live Microsoft MSRC CVRF v3.0 monthly Build.UBR & KB compiler")
+	syncNvdCpeMatch := flag.String("sync-nvd-cpematch", "", "JSON input path (or '-') for NIST NVD 2.0 CPEMatch SemVer range stream compiler")
+	compileDefMit := flag.String("compile-defensive-mit", "", "JSON input path (or '-') for Defensive Read-Only MIT YAML Template Transpiler & 5-Decoy Verifier")
 	runNvtV3Dag := flag.String("run-nvt-v3-dag", "", "JSON input path (or '-') for HostKB Detect->Gate->Verify Multi-Step NVT v3 Engine")
 	discoverSubnetAlive := flag.String("discover-subnet-alive", "", "JSON input path (or '-') for Boreas-Class Subnet Alive & Identity Discovery")
 	zoneHubOnce := flag.String("zone-hub-once", "", "JSON config (or path / '-') for mTLS 1.3 + Ed25519 Signed Remote Zone Scanner Hub")
@@ -216,6 +222,11 @@ func main() {
 	proxyCaDir := flag.String("proxy-ca-dir", "", "Directory to store spectre_proxy_ca.crt / .key")
 	engineDaemon := flag.String("engine-daemon", "", "Start persistent AF_UNIX SO_PEERCRED engine daemon (@abstract or 0600 path)")
 	daemonTokenEnv := flag.String("daemon-token-env", "SPECTRE_DAEMON_TOKEN", "Environment variable holding per-session daemon auth token")
+	flag.Usage = func() {
+		printStandaloneHelpGo()
+		fmt.Fprintln(os.Stderr, "\nNative Daemon & Wire IPC Flags:")
+		flag.PrintDefaults()
+	}
 	flag.Parse()
 	setSocketProxyUrlGo(*socketProxyFlag)
 
@@ -373,6 +384,36 @@ func main() {
 
 	if *syncCsafFeeds != "" {
 		res, err := SyncCsafFeedsFromFileGo(*syncCsafFeeds)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *syncMsrcMonths != "" {
+		res, err := SyncOfficialMsrcCvrfFromFileGo(*syncMsrcMonths)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *syncNvdCpeMatch != "" {
+		res, err := StreamSyncNvdCpeMatchFromFileGo(*syncNvdCpeMatch)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *compileDefMit != "" {
+		res, err := CompileDefensiveMitTemplatesFromFileGo(*compileDefMit)
 		if err != nil {
 			os.Exit(1)
 		}

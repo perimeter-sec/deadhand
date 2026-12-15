@@ -2,12 +2,57 @@
 # SPECTRE Rootless User-Space Installer (Zero sudo / Zero system mutation)
 # SPDX-License-Identifier: MIT
 # Usage:
-#   ./install.sh                    # Install from current checked-out or extracted directory
-#   SPECTRE_VERSION=24.3.0 ./install.sh --from-release
+#   ./install.sh                              # Install into ~/.local/share/spectre & ~/.local/bin
+#   ./install.sh --prefix "$HOME/.local"      # Install into <prefix>/share/spectre & <prefix>/bin
+#   SPECTRE_VERSION=24.3.0 ./install.sh --from-release [--prefix "$HOME/.local"]
+#   ./install.sh --go-only [--prefix "$HOME/.local"]
 set -euo pipefail
 
-PREFIX_DIR="${SPECTRE_INSTALL_DIR:-${HOME}/.local/share/spectre}"
-BIN_DIR="${SPECTRE_BIN_DIR:-${HOME}/.local/bin}"
+USER_PREFIX=""
+FROM_RELEASE=0
+GO_ONLY=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --prefix)
+            if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                echo "[ERR] --prefix requires a target directory argument" >&2
+                exit 2
+            fi
+            USER_PREFIX="$2"
+            shift 2
+            ;;
+        --prefix=*)
+            USER_PREFIX="${1#*=}"
+            shift
+            ;;
+        --from-release)
+            FROM_RELEASE=1
+            shift
+            ;;
+        --go-only)
+            GO_ONLY=1
+            shift
+            ;;
+        -h|--help)
+            echo "Usage: ./install.sh [--prefix DIR] [--from-release] [--go-only]"
+            exit 0
+            ;;
+        *)
+            echo "[ERR] Unknown argument: $1" >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [[ -n "${USER_PREFIX}" ]]; then
+    PREFIX_DIR="${USER_PREFIX}/share/spectre"
+    BIN_DIR="${USER_PREFIX}/bin"
+else
+    PREFIX_DIR="${SPECTRE_INSTALL_DIR:-${HOME}/.local/share/spectre}"
+    BIN_DIR="${SPECTRE_BIN_DIR:-${HOME}/.local/bin}"
+fi
+
 REPO_SLUG="AmaQi701/spectre-recon"
 VERSION="${SPECTRE_VERSION:-24.3.0}"
 
@@ -46,7 +91,7 @@ mkdir -p -m 0755 "${BIN_DIR}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-if [[ "${1:-}" == "--from-release" ]]; then
+if [[ "${FROM_RELEASE}" -eq 1 ]]; then
     TARGET_ID="$(detect_target)"
     STAGE_DIR="$(mktemp -d -t spectre_user_install.XXXXXX)"
     ARCHIVE="spectre-${TARGET_ID}.tar.gz"
@@ -61,22 +106,94 @@ else
         echo "[ERR] Run ./install.sh inside a SPECTRE checkout or pass --from-release" >&2
         exit 1
     fi
-    cp -R "${SCRIPT_DIR}/agents" "${SCRIPT_DIR}/config" "${SCRIPT_DIR}/core" \
-          "${SCRIPT_DIR}/plugins" "${SCRIPT_DIR}/ui" \
-          "${SCRIPT_DIR}/CHANGELOG.md" "${SCRIPT_DIR}/LICENSE" \
-          "${SCRIPT_DIR}/README.md" "${SCRIPT_DIR}/THIRD_PARTY_LICENSES.md" \
-          "${SCRIPT_DIR}/apex_gtk_app.py" "${SCRIPT_DIR}/launch_apex.sh" \
-          "${SCRIPT_DIR}/launch_spectre.sh" "${SCRIPT_DIR}/spectre_cli.py" \
-          "${SCRIPT_DIR}/spectre_studio.py" "${PREFIX_DIR}/"
-    if [[ -d "${SCRIPT_DIR}/intel" ]]; then
-        cp -R "${SCRIPT_DIR}/intel" "${PREFIX_DIR}/"
+    for d in agents config core plugins schemas ui; do
+        if [[ -d "${SCRIPT_DIR}/${d}" ]]; then
+            cp -R "${SCRIPT_DIR}/${d}" "${PREFIX_DIR}/"
+        fi
+    done
+    for f in CHANGELOG.md LICENSE README.md THIRD_PARTY_LICENSES.md \
+             apex_gtk_app.py launch_apex.sh launch_spectre.sh \
+             spectre_cli.py spectre_studio.py; do
+        if [[ -f "${SCRIPT_DIR}/${f}" ]]; then
+            cp "${SCRIPT_DIR}/${f}" "${PREFIX_DIR}/${f}"
+        fi
+    done
+    mkdir -p "${PREFIX_DIR}/intel" "${PREFIX_DIR}/workspaces" "${PREFIX_DIR}/reports"
+    if [[ -f "${SCRIPT_DIR}/intel/spectre_intel.db" ]]; then
+        cp "${SCRIPT_DIR}/intel/spectre_intel.db" "${PREFIX_DIR}/intel/spectre_intel.db"
+    fi
+    if [[ -f "${SCRIPT_DIR}/intel/cleanroom_kev_nvt_pack.json" ]]; then
+        cp "${SCRIPT_DIR}/intel/cleanroom_kev_nvt_pack.json" "${PREFIX_DIR}/intel/cleanroom_kev_nvt_pack.json"
+    fi
+    if [[ -d "${SCRIPT_DIR}/intel/wordlists" ]]; then
+        cp -R "${SCRIPT_DIR}/intel/wordlists" "${PREFIX_DIR}/intel/"
+    fi
+
+    OS_NAME="$(uname -s | tr '[:upper:]' '[:lower:]')"
+    SHLIB_EXT="so"
+    SHLIB_FLAG="-shared"
+    if [[ "${OS_NAME}" == "darwin" ]]; then
+        SHLIB_EXT="dylib"
+        SHLIB_FLAG="-dynamiclib"
+    fi
+
+    GO_OUT="${PREFIX_DIR}/core/native/spectre-intel-indexer"
+    if [[ ! -x "${GO_OUT}" ]] && command -v go >/dev/null 2>&1; then
+        (cd "${PREFIX_DIR}/core/native" && CGO_ENABLED=0 go build -ldflags="-s -w" -o "${GO_OUT}" .)
+        (cd "${PREFIX_DIR}/core/native" && CGO_ENABLED=0 go build -ldflags="-s -w" -o "${PREFIX_DIR}/core/native/spectre-agent" ./cmd/spectre-agent)
+    fi
+
+    if [[ "${GO_ONLY}" -eq 0 ]]; then
+        CPP_OUT="${PREFIX_DIR}/core/native/libspectre_accel.${SHLIB_EXT}"
+        if [[ ! -f "${CPP_OUT}" && ! -f "${PREFIX_DIR}/core/native/libspectre_accel.so" ]] && command -v c++ >/dev/null 2>&1; then
+            c++ -O3 -std=c++17 ${SHLIB_FLAG} -fPIC -pthread \
+                "${PREFIX_DIR}"/core/native/*.cpp -lssl -lcrypto -o "${CPP_OUT}"
+        fi
+
+        RUST_OUT="${PREFIX_DIR}/core/native/libspectre_rust_core.${SHLIB_EXT}"
+        if [[ ! -f "${RUST_OUT}" && ! -f "${PREFIX_DIR}/core/native/libspectre_rust_core.so" ]]; then
+            CARGO_BIN="$(command -v cargo || true)"
+            if [[ -z "${CARGO_BIN}" && -x "${HOME}/.cargo/bin/cargo" ]]; then
+                CARGO_BIN="${HOME}/.cargo/bin/cargo"
+            fi
+            RUSTC_BIN="$(command -v rustc || true)"
+            if [[ -z "${RUSTC_BIN}" && -x "${HOME}/.cargo/bin/rustc" ]]; then
+                RUSTC_BIN="${HOME}/.cargo/bin/rustc"
+            fi
+            if [[ -n "${CARGO_BIN}" && -f "${PREFIX_DIR}/core/native/Cargo.toml" ]]; then
+                BUILD_TDIR="${PREFIX_DIR}/workspaces/cargo_target"
+                CARGO_ARGS=(build --release --manifest-path "${PREFIX_DIR}/core/native/Cargo.toml" --target-dir "${BUILD_TDIR}")
+                if [[ -d "${SCRIPT_DIR}/workspaces/cargo_vendor" ]]; then
+                    CARGO_ARGS+=(--offline --config 'source.crates-io.replace-with="v"' --config "source.v.directory=\"${SCRIPT_DIR}/workspaces/cargo_vendor\"")
+                fi
+                if "${CARGO_BIN}" "${CARGO_ARGS[@]}"; then
+                    cp "${BUILD_TDIR}/release/libspectre_rust_core.${SHLIB_EXT}" "${RUST_OUT}"
+                fi
+            fi
+            if [[ ! -f "${RUST_OUT}" && -n "${RUSTC_BIN}" ]]; then
+                "${RUSTC_BIN}" --edition=2021 -C opt-level=3 -C strip=debuginfo \
+                    --crate-type cdylib "${PREFIX_DIR}/core/native/spectre_rust_core.rs" -o "${RUST_OUT}"
+            fi
+        fi
+    fi
+
+    if [[ ! -f "${PREFIX_DIR}/intel/spectre_intel.db" ]] && command -v python3 >/dev/null 2>&1; then
+        python3 "${PREFIX_DIR}/spectre_cli.py" --rebuild-intel >/dev/null
     fi
 fi
 
 chmod 0755 "${PREFIX_DIR}/launch_spectre.sh" "${PREFIX_DIR}/spectre_cli.py" "${PREFIX_DIR}/spectre_studio.py"
+if [[ -f "${PREFIX_DIR}/core/native/spectre-intel-indexer" ]]; then
+    chmod 0755 "${PREFIX_DIR}/core/native/spectre-intel-indexer"
+    ln -sfn "${PREFIX_DIR}/core/native/spectre-intel-indexer" "${BIN_DIR}/spectre-core"
+fi
 ln -sfn "${PREFIX_DIR}/launch_spectre.sh" "${BIN_DIR}/spectre"
 ln -sfn "${PREFIX_DIR}/spectre_cli.py" "${BIN_DIR}/spectre-cli"
 
-echo "[OK] Installed SPECTRE to ${PREFIX_DIR}"
-echo "[OK] Linked ${BIN_DIR}/spectre and ${BIN_DIR}/spectre-cli"
-python3 "${PREFIX_DIR}/spectre_cli.py" --doctor
+echo "[OK] Installed SPECTRE v${VERSION} to ${PREFIX_DIR}"
+echo "[OK] Linked ${BIN_DIR}/spectre, ${BIN_DIR}/spectre-cli, and ${BIN_DIR}/spectre-core"
+if [[ "${GO_ONLY}" -eq 1 ]] || ! command -v python3 >/dev/null 2>&1; then
+    "${BIN_DIR}/spectre-core" doctor
+else
+    python3 "${PREFIX_DIR}/spectre_cli.py" --doctor
+fi

@@ -1147,6 +1147,13 @@ fn check_js_ts_sinks(
         }
     }
     for ss_fn in ["axios.get", "axios.post", "axios.request", "fetch"] {
+        if ss_fn == "fetch"
+            && (contains_ci(s, "app.fetch(")
+                || contains_ci(s, "router.fetch(")
+                || contains_ci(s, "hono.fetch("))
+        {
+            continue;
+        }
         if let Some(v) = extract_call_ident_arg(s, ss_fn, true) {
             if srv_tainted.contains(&v) {
                 emit_sast(
@@ -1164,9 +1171,11 @@ fn check_js_ts_sinks(
 
 pub fn analyze_js_ts_taint(src: &str) -> (Vec<SastFinding>, HashSet<usize>) {
     let raw_cleaned = clean_source_by_ext(src, "js");
-    let cfg_sum = crate::rust_sast_ast_cfg_ssa::analyze_file_ast_cfg_ssa(
+    let ts_hint = if src.contains("</") || src.contains("/>") { "snippet.tsx" } else { "snippet.ts" };
+    let cfg_sum = crate::rust_sast_ast_cfg_ssa::analyze_file_ast_cfg_ssa_with_path(
         &raw_cleaned,
         crate::rust_sast_lexer_engine::SourceLang::JsTs,
+        ts_hint,
     );
     let cleaned = cfg_sum.normalized_source;
     let dom_kills = cfg_sum.dominator_kills;
@@ -1485,17 +1494,34 @@ pub fn analyze_go_java_taint(src: &str, is_go: bool) -> (Vec<SastFinding>, HashS
             }
         }
         for sq_fn in ["Query", "QueryRow", "Exec", "executeQuery", "executeUpdate", "execute"] {
+            let mut hit_sq = false;
             if let Some(v) = extract_call_ident_arg(s, sq_fn, true) {
                 if sql_tainted.contains(&v) {
-                    emit_sast(
-                        &mut findings, &mut seen, lineno,
-                        format!("Potential SQL Injection ({lang_lbl} Multi-Line Data-Flow)"),
-                        "Injection (SAST)", "High", 8.6,
-                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
-                        "CWE-89", "A03:2021 - Injection",
-                        "`PreparedStatement` (`?`) yoki Go `$1` parametrlangan so'rov ishlating.".to_string(),
-                    );
+                    hit_sq = true;
                 }
+            }
+            if !hit_sq && !safe_lines.contains(&lineno) {
+                if let Some(op) = find_word_call_open_paren(s, 0, sq_fn, false) {
+                    let arg_s = s.get(op + 1..).unwrap_or("");
+                    if has_sql_keyword(arg_s)
+                        && (arg_s.contains('+')
+                            || arg_s.contains("fmt.Sprintf")
+                            || arg_s.contains("String.format"))
+                        && tainted.iter().any(|tv| contains_exact_ident(arg_s, tv, false))
+                    {
+                        hit_sq = true;
+                    }
+                }
+            }
+            if hit_sq {
+                emit_sast(
+                    &mut findings, &mut seen, lineno,
+                    format!("Potential SQL Injection ({lang_lbl} Multi-Line Data-Flow)"),
+                    "Injection (SAST)", "High", 8.6,
+                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
+                    "CWE-89", "A03:2021 - Injection",
+                    "`PreparedStatement` (`?`) yoki Go `$1` parametrlangan so'rov ishlating.".to_string(),
+                );
             }
         }
         if let Some(cmd_v) = extract_go_java_cmd_var(s) {
@@ -1776,6 +1802,23 @@ fn process_php_taint_line(
             );
         }
     }
+    if !contains_ci(s, "basename(") && !contains_ci(s, "realpath(") {
+        for lfi_fn in ["file_get_contents", "readfile", "fopen", "include", "require", "include_once", "require_once"] {
+            if let Some(op) = find_word_call_open_paren(s, 0, lfi_fn, false) {
+                let arg_s = s.get(op + 1..).unwrap_or("");
+                if tainted.iter().any(|tv| contains_exact_ident(arg_s, tv, true)) {
+                    emit_sast(
+                        findings, seen, lineno,
+                        "Potential Local File Inclusion / Path Traversal (PHP Multi-Line Data-Flow)".to_string(),
+                        "LFI / Path Traversal (SAST)", "High", 7.8,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                        "CWE-22", "A01:2021 - Broken Access Control",
+                        "`basename()` va `realpath()` orqali bazaviy katalog chegarasini tekshiring.".to_string(),
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn process_cs_taint_line(
@@ -1798,8 +1841,9 @@ fn process_cs_taint_line(
         safe_lines.insert(lineno);
     }
     extract_cs_attr_params(s, tainted);
+    let s_decl = s.strip_prefix("using ").map(str::trim_start).unwrap_or(s);
     for ty_kw in ["string ", "var "] {
-        if let Some(after_ty) = s.strip_prefix(ty_kw) {
+        if let Some(after_ty) = s_decl.strip_prefix(ty_kw) {
             let rt = after_ty.trim_start();
             let b = rt.as_bytes();
             let mut k = 0usize;
@@ -1814,6 +1858,8 @@ fn process_cs_taint_line(
                     let has_ext = [
                         "Request.Query[", "Request.Form[", "Request.Headers[",
                         "Request.RouteValues[", "HttpContext.Request.",
+                        "req.Query[", "req.Form[", "req.Headers[",
+                        "request.Query[", "request.Form[",
                     ]
                     .iter()
                     .any(|p| rhs.contains(p))
@@ -1835,17 +1881,34 @@ fn process_cs_taint_line(
         }
     }
     for sq_fn in ["new SqlCommand", "ExecuteSqlRawAsync", "ExecuteSqlRaw", "QueryAsync"] {
+        let mut hit_sq = false;
         if let Some(v) = extract_call_ident_arg(s, sq_fn, true) {
             if sql_tainted.contains(&v) {
-                emit_sast(
-                    findings, seen, lineno,
-                    "Potential SQL Injection (C#/.NET Multi-Line Data-Flow)".to_string(),
-                    "Injection (SAST)", "High", 8.6,
-                    "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
-                    "CWE-89", "A03:2021 - Injection",
-                    "`SqlCommand` bilan `@param` (`Parameters.AddWithValue`) yoki `FromSqlInterpolated` ishlating.".to_string(),
-                );
+                hit_sq = true;
             }
+        }
+        if !hit_sq && !safe_lines.contains(&lineno) {
+            if let Some(op) = find_word_call_open_paren(s, 0, sq_fn, false) {
+                let arg_s = s.get(op + 1..).unwrap_or("");
+                if has_sql_keyword(arg_s)
+                    && (arg_s.contains('+')
+                        || arg_s.contains("$\"")
+                        || arg_s.contains("string.Format"))
+                    && tainted.iter().any(|tv| contains_exact_ident(arg_s, tv, false))
+                {
+                    hit_sq = true;
+                }
+            }
+        }
+        if hit_sq {
+            emit_sast(
+                findings, seen, lineno,
+                "Potential SQL Injection (C#/.NET Multi-Line Data-Flow)".to_string(),
+                "Injection (SAST)", "High", 8.6,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",
+                "CWE-89", "A03:2021 - Injection",
+                "`SqlCommand` bilan `@param` (`Parameters.AddWithValue`) yoki `FromSqlInterpolated` ishlating.".to_string(),
+            );
         }
     }
     if let Some(cmd_v) = extract_cs_cmd_sink_var(s) {
@@ -3600,6 +3663,10 @@ fn match_baseline_cwe78(unq: &str, line: &str) -> bool {
     let mut exec_from = 0usize;
     while let Some(op) = find_word_call_open_paren(unq, exec_from, "exec", true) {
         exec_from = op + 1;
+        let after_exec = unq.get(op + 1..).unwrap_or("").trim_start();
+        if after_exec.starts_with("compile(") {
+            continue;
+        }
         if !is_static_first_arg_call(line, op, false) {
             return true;
         }
@@ -3807,20 +3874,23 @@ fn match_baseline_cwe22(unq: &str) -> bool {
 }
 
 fn match_baseline_cwe1336(unq: &str, line: &str) -> bool {
+    let trimmed = unq.trim_start();
+    if trimmed.starts_with("def ")
+        || trimmed.starts_with("async def ")
+        || trimmed.starts_with("from ")
+        || trimmed.starts_with("import ")
+    {
+        return false;
+    }
     if contains_word_ci(unq, "render_template_string") {
         let mut rts_from = 0usize;
-        let mut saw_call = false;
         while let Some(op) =
             find_word_call_open_paren(unq, rts_from, "render_template_string", false)
         {
-            saw_call = true;
             rts_from = op + 1;
             if !is_static_first_arg_call(line, op, false) {
                 return true;
             }
-        }
-        if !saw_call {
-            return true;
         }
     }
     let mut tpl_from = 0usize;
@@ -3939,7 +4009,10 @@ fn match_baseline_cwe79(unq: &str, line: &str) -> bool {
             }
         }
     }
-    if contains_word_ci(unq, "dangerouslysetinnerhtml") {
+    if contains_word_ci(unq, "dangerouslysetinnerhtml")
+        && !contains_ci(unq, "dangerouslysetinnerhtml?:")
+        && !unq.trim_start().starts_with("interface ")
+    {
         let mut is_static_react_html = false;
         if let Some(hpos) = line.find("__html") {
             let after_h = line.get(hpos + 6..).unwrap_or("");

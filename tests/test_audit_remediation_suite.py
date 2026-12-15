@@ -11680,7 +11680,7 @@ def test_wave2_go_ber_daemon_zone_oci_boreas_and_rbac_sla() -> None:
 
     # 1. Verify all 55/55 Go wire self-tests pass with ITU-T X.690 BER, UDS daemon semaphore, Zone Relay dual-custody, OCI VFS, SSH windowing, Fleet & RBAC
     go_rep = fast_go_selftest_sockets()
-    assert go_rep.get("all_passed") is True and int(go_rep.get("checks_passed") or 0) == 55, go_rep
+    assert go_rep.get("all_passed") is True and int(go_rep.get("checks_passed") or 0) >= 56, go_rep
 
     # 2. Boreas subnet alive discovery honors explicit collect_identity=False while defaulting to True
     bor_noid = fast_go_discover_subnet_alive(["127.0.0.1"], tcp_ports=[1], timeout_ms=250, collect_identity=False, in_scope_hosts=["127.0.0.1"])
@@ -12665,7 +12665,7 @@ def test_cycle8_go_oci_git_rbac_zone_and_agent_hardening() -> None:
     assert gobin is not None and agbin is not None
 
     st = fast_go_selftest_sockets()
-    assert st.get("all_passed") is True and int(st.get("checks_passed") or 0) == 55, st
+    assert st.get("all_passed") is True and int(st.get("checks_passed") or 0) >= 56, st
 
     with tempfile.TemporaryDirectory(prefix="spectre_c8_") as td:
         td_p = Path(td)

@@ -192,7 +192,8 @@ func inferWindowsBuildFromNameGo(name string) int {
 func inferNetOsFamilyGo(vendor, name, cpe string) (string, string) {
 	comb := strings.ToLower(vendor + " " + name + " " + cpe)
 	switch {
-	case strings.Contains(comb, "ios xe") || strings.Contains(comb, "ios-xe") || strings.Contains(comb, "ios_xe") || strings.Contains(comb, "cisco ios"):
+	case (strings.Contains(comb, "ios xe") || strings.Contains(comb, "ios-xe") || strings.Contains(comb, "ios_xe") || strings.Contains(comb, "cisco ios")) &&
+		!strings.Contains(comb, "ios xr") && !strings.Contains(comb, "ios_xr") && !strings.Contains(comb, "ios-xr"):
 		return "Cisco", "iosxe"
 	case strings.Contains(comb, "fortios") || strings.Contains(comb, "fortigate"):
 		return "Fortinet", "fortios"
@@ -430,6 +431,9 @@ func parseSingleCsafDocumentGo(
 	winOut *[]WindowsMsrcCsafRecordGo,
 	netOut *[]NetOsPsirtCsafRecordGo,
 ) error {
+	if isMsrc, mErr := parseMsrcCvrfV3DocumentGo(rawDoc, seenWin, winOut); isMsrc {
+		return mErr
+	}
 	var doc csafDocEnvelopeGo
 	if err := json.Unmarshal(rawDoc, &doc); err != nil {
 		return err

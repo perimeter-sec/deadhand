@@ -209,3 +209,54 @@ func runSignedCsafHttpsFeedEd25519AndSsrfCheckGo() (bool, string) {
 	}
 	return true, "Signed_HTTPS_CSAF_Ed25519_SHA256+TamperReject+SSRF_Guard OK"
 }
+
+func runDefensiveMitCompilerAndMsrcCvrfV3CheckGo() (bool, string) {
+	personas := build5Soft200DecoyPersonasGo()
+	validYaml := "id: grafana-metrics-posture\n" +
+		"info:\n  name: Grafana Prometheus Metrics Exposure\n  severity: medium\n" +
+		"  classification:\n    cvss-score: 5.3\n    cwe-id: CWE-200\n  tags: grafana,exposure\n" +
+		"http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/metrics\"\n" +
+		"    matchers-condition: and\n    matchers:\n      - type: word\n        condition: and\n" +
+		"        words:\n          - \"grafana_build_info\"\n          - \"process_cpu_seconds_total\"\n" +
+		"      - type: status\n        status:\n          - 200\n"
+	recs, reason := parseAndCompileMitYamlRecordsGo(validYaml, personas)
+	if len(recs) != 1 || reason != "" || recs[0].TechGate != "grafana" {
+		return false, "failed to compile valid defensive MIT YAML template"
+	}
+
+	decoyFpYaml := "id: bad-spa-fp-rule\ninfo:\n  name: Overbroad SPA Match\n  severity: high\n" +
+		"http:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/status\"\n" +
+		"    matchers:\n      - type: word\n        words:\n          - \"Loading application\"\n"
+	badRecs, badReason := parseAndCompileMitYamlRecordsGo(decoyFpYaml, personas)
+	if len(badRecs) != 0 || badReason != "decoy_fp" {
+		return false, "5-persona Soft-200 decoy verifier failed to block SPA clone template"
+	}
+
+	postMutYaml := "id: mutating-post-rule\ninfo:\n  name: Mutating Action\n  severity: high\n" +
+		"http:\n  - method: DELETE\n    path:\n      - \"{{BaseURL}}/api/users/1\"\n" +
+		"    matchers:\n      - type: word\n        words:\n          - \"deleted_account_record\"\n"
+	mutRecs, mutReason := parseAndCompileMitYamlRecordsGo(postMutYaml, personas)
+	if len(mutRecs) != 0 || mutReason != "non_readonly" {
+		return false, "defensive compiler failed to block non-readonly HTTP verb"
+	}
+
+	cvrfJson := `{"DocumentTitle":{"Value":"Nov 2024 Updates"},` +
+		`"ProductTree":{"FullProductName":[{"ProductID":"11923","Value":"Windows Server 2022"}]},` +
+		`"Vulnerability":[{"Title":{"Value":"Windows Kernel Posture"},"CVE":"CVE-2024-43530",` +
+		`"CWE":[{"Value":"CWE-269"}],"CVSSScoreSets":[{"BaseScore":7.8}],` +
+		`"Remediations":[{"Description":{"Value":"5044281"},"ProductID":["11923"],"Type":2,` +
+		`"SubType":"Security Update","FixedBuild":"10.0.20348.2762"},` +
+		`{"Description":{"Value":"5046616"},"ProductID":["11923"],"Type":2,` +
+		`"SubType":"Security Update","FixedBuild":"10.0.20348.2849"}]}]}`
+	var rows []WindowsMsrcCsafRecordGo
+	seen := make(map[string]struct{})
+	matched, err := parseMsrcCvrfV3DocumentGo([]byte(cvrfJson), seen, &rows)
+	if !matched || err != nil || len(rows) != 2 {
+		return false, "MSRC CVRF v3.0 parser failed"
+	}
+	resolveCumulativeMsrcSupersedenceGo(rows)
+	if rows[0].SupersededByKB != "KB5046616" {
+		return false, "MSRC cumulative KB supersedence resolution failed"
+	}
+	return true, "DefensiveMitCompiler+5DecoyZeroFP+ReadOnlyGuard+MsrcCvrfV3Supersedence OK"
+}

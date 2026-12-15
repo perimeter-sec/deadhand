@@ -3361,6 +3361,7 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"boreas_scope_imds_block_and_proxy_failclosed", runBoreasScopeImdsAndProxyFailClosedCheckGo},
 		{"zone_mtls13_ed25519_signed_job_and_zstd_relay", runZoneMtls13Ed25519SignedJobAndZstdRelayCheckGo},
 		{"zone_tampered_sig_and_out_of_zone_cidr_containment", runZoneTamperedSigAndDualCustodyCidrCheckGo},
+		{"defensive_mit_compiler_5decoy_and_msrc_cvrf_v3", runDefensiveMitCompilerAndMsrcCvrfV3CheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

@@ -2,24 +2,23 @@
 
 ## 1. Design Philosophy
 
-SPECTRE's static analysis kernel (`libspectre_rust_core.so`, `ABI v1000`) is engineered as a **high-precision (`QoD >= 85%`), low-noise DevSecOps CI gate** operating across **Python, TypeScript/JavaScript, Go, Java, PHP, and C#** with zero external network dependencies (`cargo build --release --offline` or standalone `rustc --edition=2021`).
+SPECTRE's static analysis kernel (`libspectre_rust_core.so`, `ABI v1000`) is engineered as a **high-precision (`QoD >= 85%`), low-noise DevSecOps CI gate** operating across **Python, TypeScript/TSX, JavaScript, Go, Java, PHP, and C#** via compiled **`tree-sitter` C/Rust Concrete Syntax Trees (`CST`)** (`tree-sitter 0.24` + 8 compiled language grammars, `cargo build --release --offline`, `0` `.unwrap()` / `.expect()`, `nm -D` verified `tree_sitter_*_grammar_abi` exports).
 
-Rather than emitting hundreds of unverified pattern matches, SPECTRE only reports findings backed by **concrete source-to-sink data flow** or **provably unsafe cryptographic/configuration invariants**.
+Rather than emitting hundreds of unverified regex matches, SPECTRE lowers real compiler CSTs into a unified Taint IR and only reports findings backed by **concrete source-to-sink data flow** or **provably unsafe cryptographic/configuration invariants**.
 
 ## 2. Four-Stage Compilation & Taint Pipeline
 
-1. **Language-Specific Lexical Comment & Literal Normalization (`rust_sast_lexer_engine.rs`):**
-   - Strips line/block comments, preserves exact 1:1 line numbers, and distinguishes JavaScript regex literals from division operators.
-2. **AST Generic Type-Parameter & Expression Normalization (`rust_sast_ast_cfg_ssa.rs`):**
-   - Strips balanced generic call type arguments (`repo.query<UserRow>(sql)`, `conn.QueryAsync<OrderDto>(q)`) outside string literals without disturbing `<` / `>` comparison expressions.
-   - Resolves multi-line assignments, destructuring bindings (`const { id, role } = req.body`), arrow callbacks, and `async/await` unwrap chains.
-3. **Intra-Procedural Basic-Block CFG & SSA Dominator Guards (`rust_sast_ast_cfg_ssa.rs`):**
-   - Splits functions into explicit `CfgBasicBlock` nodes (`Return`, `Throw`, `ProcessExit`, `BranchExit`, `Fallthrough`) and tracks Static Single Assignment (`SSA`) variable versions (`v_1 -> v_2`).
-   - **SSA Reassignment Kill:** Reassigning a previously tainted variable to a constant literal or recognized sanitizer (`DOMPurify.sanitize`, `shlex.quote`, `filepath.Base`) clears taint on subsequent statements.
-   - **Dominating Early-Return Guard Suppression:** Negated type, integer, UUID, or anchored-regex allowlist guards whose failure branch unconditionally exits (`if not uid.isdigit(): return`, `if (!/^[a-z0-9_-]+$/i.test(id)) return res.status(400).end()`, `if _, err := strconv.Atoi(id); err != nil { return }`, `if (!int.TryParse(id, out _)) return BadRequest();`) dominate downstream basic blocks and suppress false positives automatically.
-4. **4-Hop Field-Sensitive Inter-Procedural Call-Graph Convergence (`rust_sast_interproc_graph.rs`):**
+1. **8-Grammar `tree-sitter` CST Parsing & Unified Taint IR (`rust_sast_ast_cfg_ssa.rs`):**
+   - Parses Python, JavaScript, TypeScript, TSX, Go, Java, PHP, and C# into concrete syntax trees (`tree_sitter::Parser`) and lowers AST nodes into `IrFunction`, destructuring `Param`/`Assign` (`const { id, role } = req.body`), `FieldAccess` (`this.db`, `self.ctx`, `$this->x`), `CallExpr` (preserving nested TypeScript/Java/C# generics such as `db.query<Record<string, unknown>>(...)`), closures, and `ReturnExpr` with exact byte/line coordinates.
+2. **Intra-Procedural Basic-Block CFG & Join-Point `CfgPhiNode` SSA (`rust_sast_ast_cfg_ssa.rs`):**
+   - Splits each function into explicit `CfgBasicBlock` nodes (`Return`, `Throw`, `ProcessExit`, `BranchExit`, `Fallthrough`) and computes join-point `CfgPhiNode` merges across `if`/`else` branches alongside straight-line Static Single Assignment (`SSA`) variable versions (`v_1 -> v_2`).
+   - **Phi-SSA & Straight-Line Reassignment Kill:** When a tainted variable is overwritten on all incoming CFG branches (`ssa_phi_both_branches_clean`) or reassigned to a constant/sanitizer (`ssa_reassignment_kill`: `DOMPurify.sanitize`, `shlex.quote`, `filepath.Base`), taint is deterministically killed on downstream uses.
+   - **Dominating Early-Return & `try/catch` Guard Suppression:** Negated type, integer, UUID, or anchored-regex allowlist guards whose failure branch unconditionally exits (`if not uid.isdigit(): return`, `if (!/^[a-z0-9_-]+$/i.test(id)) return res.status(400).end()`, `if _, err := strconv.Atoi(id); err != nil { return }`, `try { Integer.parseInt(id); } catch (NumberFormatException e) { return; }`) dominate downstream basic blocks and suppress false positives automatically.
+3. **Tarjan SCC Reverse-Topological Inter-Procedural Convergence (`rust_sast_ast_cfg_ssa.rs` & `rust_sast_interproc_graph.rs`):**
    - Resolves cross-file imports across monorepo workspaces (`package.json` `exports`, `tsconfig.json` `paths`, `go.mod`, `composer.json` PSR-4, barrel `export * from` re-exports).
-   - Computes fixed-point `FnSummary` return taint (`param_to_return_bits`, `return_field_bits`), receiver/field taint (`this.state.x`, `self.ctx.x`, `$this->x`), and propagates tainted arguments up to `4` inter-procedural hops into SQL (`CWE-89`), OS command (`CWE-78`), SSRF (`CWE-918`), path traversal (`CWE-22`), template injection (`CWE-1336`), open redirect (`CWE-601`), and DOM XSS (`CWE-79`) sinks, emitting OASIS SARIF 2.1.0 `codeFlows`.
+   - Partitions the project call graph into Strongly Connected Components via iterative Tarjan SCC (`compute_tarjan_sccs`) and converges `IrFunctionSummary` / `FnSummary` (`tainted_param_to_return_mask`, `param_to_sink_mask`, receiver/field taint) in reverse-topological order (`MAX_TAINT_SCC_HOPS = 8`), emitting OASIS SARIF 2.1.0 `codeFlows`.
+4. **Lexical Invariant & Call-Site Symbol VEX Verification (`rust_sast_sharp_engine.rs` & `rust_sca_reachability.rs`):**
+   - Verifies sharp-edge cryptographic/auth invariants and cross-checks lockfile CVEs against actual imported call-site symbols to emit CycloneDX 1.5 VEX (`affected` vs `not_affected: code_not_present`).
 
 ## 3. Honest Soundness Boundaries & Known Limitations
 

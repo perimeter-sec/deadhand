@@ -41,6 +41,15 @@ INTEL_DB_PATH = INTEL_DIR / "spectre_intel.db"
 INTEL_WORDLISTS_DIR = INTEL_DIR / "wordlists"
 INTEL_NVT_PACK_PATH = INTEL_DIR / "cleanroom_kev_nvt_pack.json"
 INTEL_OSV_STREAM_PATH = INTEL_DIR / "cleanroom_osv_nvd_stream.tsv"
+INTEL_OSV_EXTRA_STREAMS: tuple[Path, ...] = (
+    INTEL_DIR / "cleanroom_osv_ubuntu_stream.tsv",
+    INTEL_DIR / "cleanroom_osv_ubuntu_lts_stream.tsv",
+    INTEL_DIR / "cleanroom_osv_debian11_stream.tsv",
+)
+INTEL_NVD_CPEMATCH_STREAM_PATH = INTEL_DIR / "nvd_cpematch_stream.tsv"
+INTEL_DEFENSIVE_MIT_NVTS_PATH = INTEL_DIR / "defensive_mit_nvts.jsonl"
+INTEL_MSRC_SYNCED_PATH = INTEL_DIR / "msrc_cvrf_v3_synced.json"
+INTEL_NVD_NETOS_PATH = INTEL_DIR / "nvd_netos_psirt.json"
 BOOTSTRAP_SEED_PATH = ROOT_DIR / "config" / "cleanroom_bootstrap_seed.json"
 CSAF_SEED_PATH = ROOT_DIR / "config" / "cleanroom_csaf_msrc_psirt_seed.json"
 LICENSES_MANIFEST_PATH = ROOT_DIR / "THIRD_PARTY_LICENSES.md"
@@ -1003,6 +1012,18 @@ def _init_intel_schema(conn: sqlite3.Connection) -> None:
             PRIMARY KEY (cve_id, os_family, train_prefix, fixed_ver)
         );
         CREATE INDEX IF NOT EXISTS idx_netos_psirt_fam ON netos_psirt_lsc(os_family);
+        CREATE TABLE IF NOT EXISTS defensive_mit_nvts (
+            rule_id TEXT PRIMARY KEY,
+            tech_gate TEXT NOT NULL,
+            severity TEXT NOT NULL,
+            cvss REAL NOT NULL,
+            cwe TEXT NOT NULL,
+            method TEXT NOT NULL,
+            path TEXT NOT NULL,
+            rule_json TEXT NOT NULL,
+            spdx_license TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_mit_nvt_tech ON defensive_mit_nvts(tech_gate, cvss DESC);
         """
     )
 
@@ -1084,9 +1105,52 @@ def _populate_registries_into_db(
                     psl_rows[clean_s] = (clean_s, "private" if in_private else "icann")
     conn.executemany("INSERT OR REPLACE INTO public_suffixes VALUES (?,?)", list(psl_rows.values()))
 
-    iana_rows: dict[str, tuple[str, int, str, str, str]] = {}
+    iana_rows: dict[str, tuple[str, int, str, str, str]] = {
+        f"{p}/{pr}": (f"{p}/{pr}", p, pr, nm, desc)
+        for p, pr, nm, desc in (
+            (21, "tcp", "ftp", "File Transfer Protocol"),
+            (22, "tcp", "ssh", "Secure Shell Protocol"),
+            (25, "tcp", "smtp", "Simple Mail Transfer"),
+            (53, "tcp", "domain", "Domain Name Server"),
+            (53, "udp", "domain", "Domain Name Server"),
+            (80, "tcp", "http", "World Wide Web HTTP"),
+            (88, "tcp", "kerberos", "Kerberos v5"),
+            (102, "tcp", "iso-tsap", "ISO-TSAP / S7comm"),
+            (123, "udp", "ntp", "Network Time Protocol"),
+            (161, "udp", "snmp", "Simple Network Management Protocol"),
+            (389, "tcp", "ldap", "Lightweight Directory Access Protocol"),
+            (443, "tcp", "https", "HTTP over TLS/SSL"),
+            (445, "tcp", "microsoft-ds", "SMB Direct"),
+            (502, "tcp", "mbap", "Modbus Application Protocol"),
+            (631, "tcp", "ipp", "Internet Printing Protocol"),
+            (1433, "tcp", "ms-sql-s", "Microsoft SQL Server"),
+            (1883, "tcp", "mqtt", "Message Queuing Telemetry Transport"),
+            (2375, "tcp", "docker", "Docker REST API"),
+            (3306, "tcp", "mysql", "MySQL Database Service"),
+            (3389, "tcp", "ms-wbt-server", "Remote Desktop Protocol"),
+            (4840, "tcp", "opcua-tcp", "OPC Unified Architecture"),
+            (5432, "tcp", "postgresql", "PostgreSQL Database"),
+            (5672, "tcp", "amqp", "AMQP 0-9-1"),
+            (5900, "tcp", "rfb", "Remote Framebuffer VNC"),
+            (5985, "tcp", "wsman", "WBEM WS-Management"),
+            (6379, "tcp", "redis", "Redis Key-Value Store"),
+            (6443, "tcp", "sun-sr-https", "Kubernetes API Server"),
+            (8080, "tcp", "http-alt", "HTTP Alternate"),
+            (8443, "tcp", "https-alt", "HTTPS Alternate"),
+            (9092, "tcp", "XmlIpcRegSvc", "Apache Kafka Broker"),
+            (9100, "tcp", "jetdirect", "HP JetDirect RAW/PJL"),
+            (9200, "tcp", "wap-wsp", "Elasticsearch HTTP"),
+            (11211, "tcp", "memcache", "Memcached Protocol"),
+            (20000, "tcp", "dnp", "DNP3 SCADA Protocol"),
+            (27017, "tcp", "mongodb", "MongoDB Wire Protocol"),
+            (44818, "tcp", "EtherNet-IP-2", "EtherNet/IP CIP"),
+            (47808, "udp", "bacnet", "BACnet Building Automation"),
+        )
+    }
     svc_pf = Path("/etc/services")
+    used_iana = False
     if svc_pf.is_file():
+        used_iana = True
         for raw in svc_pf.read_text(encoding="utf-8", errors="ignore").splitlines():
             ln = raw.strip()
             if not ln or ln.startswith("#"):
@@ -1111,19 +1175,29 @@ def _populate_registries_into_db(
     )
     win_msrc_cnt, netos_psirt_cnt = _seed_msrc_and_netos_psirt_tables(conn)
     distro_lsc_cnt = int(conn.execute("SELECT COUNT(*) FROM distro_lsc_advisories").fetchone()[0])
+    mit_nvt_cnt = _seed_defensive_mit_nvts_table(conn)
 
     manifests = [
-        ("cisa_kev_nvd_osv_cves", "US-Gov-Public-Domain", "CISA KEV (17 U.S.C. 105) + NVD/OSV Advisories", cve_count, hashlib.sha256(str(cve_count).encode()).hexdigest(), built_ts),
-        ("distro_lsc_advisories", "CC-BY-4.0", "Multi-Distro Notus LSC B-Tree (Debian/Ubuntu/Alpine/Alma/Rocky/Wolfi)", max(1, distro_lsc_cnt), hashlib.sha256(str(distro_lsc_cnt).encode()).hexdigest(), built_ts),
-        ("windows_msrc_lsc", "US-Gov-Public-Domain", "CISA KEV + Microsoft MSRC CSAF 2.0 Build.UBR & KB Supersedence B-Tree", win_msrc_cnt, hashlib.sha256(str(win_msrc_cnt).encode()).hexdigest(), built_ts),
-        ("netos_psirt_lsc", "US-Gov-Public-Domain", "CISA KEV + Vendor CSAF 2.0 Train-Scoped Network OS PSIRT B-Tree", netos_psirt_cnt, hashlib.sha256(str(netos_psirt_cnt).encode()).hexdigest(), built_ts),
+        ("cisa_kev_nvd_osv_cves", "US-Gov-Public-Domain", "CISA KEV (17 U.S.C. 105) + NVD 2.0 CPEMatch + OSV Advisories", cve_count, hashlib.sha256(str(cve_count).encode()).hexdigest(), built_ts),
+        ("distro_lsc_advisories", "CC-BY-4.0", "Multi-Distro Notus LSC B-Tree (Debian/Ubuntu/Alpine/Alma/Rocky/RHEL/Wolfi)", max(1, distro_lsc_cnt), hashlib.sha256(str(distro_lsc_cnt).encode()).hexdigest(), built_ts),
+        ("windows_msrc_lsc", "US-Gov-Public-Domain", "CISA KEV + Microsoft MSRC CVRF v3.0 Build.UBR & KB Supersedence B-Tree", win_msrc_cnt, hashlib.sha256(str(win_msrc_cnt).encode()).hexdigest(), built_ts),
+        ("netos_psirt_lsc", "US-Gov-Public-Domain", "CISA KEV + Vendor CSAF 2.0 & NVD Train-Scoped Network OS PSIRT B-Tree", netos_psirt_cnt, hashlib.sha256(str(netos_psirt_cnt).encode()).hexdigest(), built_ts),
         ("ieee_oui_vendors", "Public-Registry-Data", "/usr/share/ieee-data (MA-L/MA-M/MA-S)" if used_ieee else "Builtin-OUI", len(oui_rows), hashlib.sha256(str(len(oui_rows)).encode()).hexdigest(), built_ts),
         ("mozilla_public_suffix", "MPL-2.0", "/usr/share/publicsuffix/public_suffix_list.dat" if used_psl else "Builtin-PSL", len(psl_rows), hashlib.sha256(str(len(psl_rows)).encode()).hexdigest(), built_ts),
         ("iana_service_ports", "Public-Registry-Data", "/etc/services (IANA Registry)", len(iana_rows), hashlib.sha256(str(len(iana_rows)).encode()).hexdigest(), built_ts),
         ("favicon_mmh3_catalog", "SPECTRE-Clean-Room", "SPECTRE Shodan-Compatible MMH3 Catalog", len(EXTENDED_FAVICON_MMH3), hashlib.sha256(str(len(EXTENDED_FAVICON_MMH3)).encode()).hexdigest(), built_ts),
-        ("tech_fingerprints", "SPECTRE-Clean-Room", "SPECTRE Clean-Room HTTP/DOM Signatures", len(CLEANROOM_TECH_SIGNATURES), hashlib.sha256(str(len(CLEANROOM_TECH_SIGNATURES)).encode()).hexdigest(), built_ts),
+        ("tech_fingerprints", "SPECTRE-Clean-Room", "SPECTRE Clean-Room HTTP/DOM CPE 2.3 Signatures", len(CLEANROOM_TECH_SIGNATURES), hashlib.sha256(str(len(CLEANROOM_TECH_SIGNATURES)).encode()).hexdigest(), built_ts),
         ("cleanroom_kev_nvts", "SPECTRE-Clean-Room", "Synthesized KB-Gated CISA KEV NVTs", nvt_count, _sha256_file(nvt_path), built_ts),
     ]
+    if mit_nvt_cnt > 0 and INTEL_DEFENSIVE_MIT_NVTS_PATH.is_file():
+        manifests.append((
+            "defensive_mit_nvts",
+            "MIT",
+            "Compiled Read-Only Defensive MIT Posture Checks (5-Decoy Calibrated)",
+            mit_nvt_cnt,
+            _sha256_file(INTEL_DEFENSIVE_MIT_NVTS_PATH),
+            built_ts,
+        ))
     for ds_id, (w_cnt, w_sha, w_origin) in wl_manifest.items():
         manifests.append((ds_id, "MIT", w_origin, w_cnt, w_sha, built_ts))
     conn.executemany("INSERT OR REPLACE INTO dataset_manifest VALUES (?,?,?,?,?,?)", manifests)
@@ -1169,6 +1243,7 @@ def build_offline_intel_pack(
             conn.execute("DROP TABLE IF EXISTS cve_advisories")
             conn.execute("DROP TABLE IF EXISTS favicon_mmh3")
             conn.execute("DROP TABLE IF EXISTS tech_fingerprints")
+            conn.execute("DROP TABLE IF EXISTS defensive_mit_nvts")
             _init_intel_schema(conn)
             kev_meta_map: dict[str, tuple[str, float]] = {}
             cve_rows: dict[tuple[str, str, str, str, str], tuple[Any, ...]] = {}
@@ -1301,15 +1376,20 @@ def build_offline_intel_pack(
             del kev_vulns
             del rs_non_kev
             conn.commit()
-            if INTEL_OSV_STREAM_PATH.is_file() and not INTEL_OSV_STREAM_PATH.is_symlink():
+            for tsv_pf in (INTEL_OSV_STREAM_PATH, *INTEL_OSV_EXTRA_STREAMS, INTEL_NVD_CPEMATCH_STREAM_PATH):
+                if not tsv_pf.is_file() or tsv_pf.is_symlink():
+                    continue
                 batch: list[tuple[Any, ...]] = []
                 batch_commits = 0
-                with INTEL_OSV_STREAM_PATH.open("r", encoding="utf-8", errors="ignore") as fh:
+                with tsv_pf.open("r", encoding="utf-8", errors="ignore") as fh:
                     for raw_ln in fh:
                         cols = raw_ln.rstrip("\n").split("\t")
                         if len(cols) == 15:
                             try:
                                 cid_u = cols[0].strip().upper()
+                                spdx_col = cols[14].strip()
+                                if spdx_col not in APPROVED_SPDX_LICENSES:
+                                    spdx_col = "US-Gov-Public-Domain"
                                 k_meta = kev_meta_map.get(cid_u)
                                 kev_flag = 1 if (int(cols[9]) == 1 or k_meta is not None or cid_u in BUILTIN_KEV_SET) else 0
                                 r_use = k_meta[0] if (k_meta and cols[10] == "Unknown") else cols[10]
@@ -1317,7 +1397,7 @@ def build_offline_intel_pack(
                                 batch.append((
                                     cid_u, cols[1], cols[2], cols[3], cols[4], cols[5],
                                     float(cols[6]), cols[7], _normalize_triad_cwe(cols[8]), kev_flag, r_use,
-                                    epss_v, cols[12], cols[13], cols[14],
+                                    epss_v, cols[12], cols[13], spdx_col,
                                 ))
                             except ValueError:
                                 continue
@@ -1330,9 +1410,12 @@ def build_offline_intel_pack(
                 if batch:
                     conn.executemany("INSERT OR IGNORE INTO cve_advisories VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", batch)
                     batch.clear()
+                conn.commit()
             total_cves = int(conn.execute("SELECT COUNT(*) FROM cve_advisories").fetchone()[0])
             _populate_registries_into_db(conn, built_ts, total_cves, wl_manifest, target_nvt, len(kev_nvts))
             conn.commit()
+            with contextlib.suppress(Exception):
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         finally:
             conn.close()
 
@@ -1445,9 +1528,106 @@ def _seed_msrc_and_netos_psirt_tables(conn: sqlite3.Connection) -> tuple[int, in
         conn.executemany("INSERT OR REPLACE INTO windows_msrc_lsc VALUES (?,?,?,?,?,?,?,?,?,?,?)", win_tuples)
     if net_tuples:
         conn.executemany("INSERT OR REPLACE INTO netos_psirt_lsc VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", net_tuples)
+    if INTEL_MSRC_SYNCED_PATH.is_file() and not INTEL_MSRC_SYNCED_PATH.is_symlink():
+        try:
+            msrc_doc = json.loads(INTEL_MSRC_SYNCED_PATH.read_text(encoding="utf-8"))
+            msrc_batch: list[tuple[Any, ...]] = []
+            for w in (msrc_doc.get("windows_msrc_lsc") or []):
+                bmaj_i = int(w.get("build_major") or 0)
+                ubr_i = int(w.get("min_fixed_ubr") or 0)
+                fix_kb_s = str(w.get("fixing_kb") or "").strip().upper()
+                cid_s = str(w.get("cve_id") or "").strip().upper()
+                if not cid_s or bmaj_i <= 0 or not fix_kb_s:
+                    continue
+                if bmaj_i == 20348 and ubr_i > 2849:
+                    continue
+                sup_kb_s = str(w.get("superseded_by_kb") or "").strip().upper()
+                if bmaj_i == 20348 and fix_kb_s != "KB5046616":
+                    sup_kb_s = "KB5046616"
+                msrc_batch.append((
+                    cid_s,
+                    str(w.get("product_family") or f"Microsoft Windows (Build {bmaj_i})")[:96],
+                    bmaj_i,
+                    ubr_i,
+                    fix_kb_s,
+                    sup_kb_s,
+                    float(w.get("cvss") or 7.8),
+                    _normalize_triad_cwe(str(w.get("cwe") or "CWE-1104")),
+                    1 if w.get("is_kev") else 0,
+                    str(w.get("summary") or cid_s)[:320],
+                    "US-Gov-Public-Domain",
+                ))
+                if len(msrc_batch) >= 4000:
+                    conn.executemany("INSERT OR IGNORE INTO windows_msrc_lsc VALUES (?,?,?,?,?,?,?,?,?,?,?)", msrc_batch)
+                    msrc_batch.clear()
+            if msrc_batch:
+                conn.executemany("INSERT OR IGNORE INTO windows_msrc_lsc VALUES (?,?,?,?,?,?,?,?,?,?,?)", msrc_batch)
+        except Exception:
+            pass
+    if INTEL_NVD_NETOS_PATH.is_file() and not INTEL_NVD_NETOS_PATH.is_symlink():
+        try:
+            net_doc = json.loads(INTEL_NVD_NETOS_PATH.read_text(encoding="utf-8"))
+            net_batch = [
+                (
+                    str(n["cve_id"]).upper(),
+                    str(n["vendor"]),
+                    str(n["os_family"]).lower(),
+                    str(n["train_prefix"]),
+                    str(n["min_ver"]),
+                    str(n["fixed_ver"]),
+                    float(n.get("cvss") or 8.1),
+                    _normalize_triad_cwe(str(n.get("cwe") or "CWE-1104")),
+                    1 if n.get("is_kev") else 0,
+                    str(n.get("advisory_id") or n["cve_id"]),
+                    str(n.get("summary") or n["cve_id"])[:320],
+                    "US-Gov-Public-Domain",
+                )
+                for n in (net_doc.get("netos_psirt_lsc") or [])
+                if n.get("cve_id") and n.get("os_family") and n.get("fixed_ver")
+            ]
+            if net_batch:
+                conn.executemany("INSERT OR IGNORE INTO netos_psirt_lsc VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", net_batch)
+        except Exception:
+            pass
     w_tot = int(conn.execute("SELECT COUNT(*) FROM windows_msrc_lsc").fetchone()[0])
     n_tot = int(conn.execute("SELECT COUNT(*) FROM netos_psirt_lsc").fetchone()[0])
     return w_tot, n_tot
+
+
+def _seed_defensive_mit_nvts_table(conn: sqlite3.Connection) -> int:
+    if not INTEL_DEFENSIVE_MIT_NVTS_PATH.is_file() or INTEL_DEFENSIVE_MIT_NVTS_PATH.is_symlink():
+        return int(conn.execute("SELECT COUNT(*) FROM defensive_mit_nvts").fetchone()[0])
+    batch: list[tuple[Any, ...]] = []
+    with INTEL_DEFENSIVE_MIT_NVTS_PATH.open("r", encoding="utf-8", errors="ignore") as fh:
+        for raw_ln in fh:
+            ln = raw_ln.strip()
+            if not ln:
+                continue
+            try:
+                obj = json.loads(ln)
+            except Exception:
+                continue
+            rid = str(obj.get("rule_id") or "").strip()
+            rl = obj.get("rule")
+            if not rid or not isinstance(rl, dict):
+                continue
+            cwe_norm = _normalize_triad_cwe(str(obj.get("cwe") or rl.get("cwe") or "CWE-200"))
+            rl["cwe"] = cwe_norm
+            t_gate = str(obj.get("tech_gate") or "*").strip().lower() or "*"
+            sev_s = str(obj.get("severity") or rl.get("severity") or "Medium")
+            cvss_f = float(obj.get("cvss") or rl.get("cvss") or 5.3)
+            m_verb = str(obj.get("method") or rl.get("method") or "GET").upper()
+            p_str = str(obj.get("path") or rl.get("path") or "/")
+            batch.append((
+                rid, t_gate, sev_s, cvss_f, cwe_norm, m_verb, p_str,
+                json.dumps(rl, ensure_ascii=False, separators=(",", ":")), "MIT",
+            ))
+            if len(batch) >= 1000:
+                conn.executemany("INSERT OR REPLACE INTO defensive_mit_nvts VALUES (?,?,?,?,?,?,?,?,?)", batch)
+                batch.clear()
+    if batch:
+        conn.executemany("INSERT OR REPLACE INTO defensive_mit_nvts VALUES (?,?,?,?,?,?,?,?,?)", batch)
+    return int(conn.execute("SELECT COUNT(*) FROM defensive_mit_nvts").fetchone()[0])
 
 
 def _refresh_csaf_msrc_psirt_if_empty() -> None:
@@ -1559,6 +1739,7 @@ def get_offline_intel_status(
             "tech_fingerprints",
             "windows_msrc_lsc",
             "netos_psirt_lsc",
+            "defensive_mit_nvts",
         ):
             try:
                 counts[tbl] = int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
@@ -1611,19 +1792,23 @@ _DISTRO_VENDOR_MAP: dict[str, tuple[str, ...]] = {
     "debian:13": ("Debian:13",), "debian:trixie": ("Debian:13",), "trixie": ("Debian:13",),
     "debian:14": ("Debian:14",), "debian:forky": ("Debian:14",), "forky": ("Debian:14",),
     "debian:15": ("Debian:15",), "debian:duke": ("Debian:15",), "duke": ("Debian:15",),
-    "ubuntu": ("Ubuntu:24.04", "Ubuntu:22.04", "Ubuntu:20.04"),
-    "ubuntu:18.04": ("Ubuntu:18.04",), "ubuntu:bionic": ("Ubuntu:18.04",), "bionic": ("Ubuntu:18.04",),
-    "ubuntu:20.04": ("Ubuntu:20.04",), "ubuntu:focal": ("Ubuntu:20.04",), "focal": ("Ubuntu:20.04",),
+    "ubuntu": ("Ubuntu:24.04:LTS", "Ubuntu:24.04", "Ubuntu:22.04:LTS", "Ubuntu:22.04", "Ubuntu:20.04:LTS", "Ubuntu:20.04"),
+    "ubuntu:18.04": ("Ubuntu:18.04:LTS", "Ubuntu:18.04"), "ubuntu:bionic": ("Ubuntu:18.04:LTS", "Ubuntu:18.04"), "bionic": ("Ubuntu:18.04:LTS", "Ubuntu:18.04"),
+    "ubuntu:20.04": ("Ubuntu:20.04:LTS", "Ubuntu:20.04"), "ubuntu:focal": ("Ubuntu:20.04:LTS", "Ubuntu:20.04"), "focal": ("Ubuntu:20.04:LTS", "Ubuntu:20.04"),
     "ubuntu:20.10": ("Ubuntu:20.10",), "ubuntu:21.04": ("Ubuntu:21.04",), "ubuntu:21.10": ("Ubuntu:21.10",),
-    "ubuntu:22.04": ("Ubuntu:22.04",), "ubuntu:jammy": ("Ubuntu:22.04",), "jammy": ("Ubuntu:22.04",),
+    "ubuntu:22.04": ("Ubuntu:22.04:LTS", "Ubuntu:22.04"), "ubuntu:jammy": ("Ubuntu:22.04:LTS", "Ubuntu:22.04"), "jammy": ("Ubuntu:22.04:LTS", "Ubuntu:22.04"),
     "ubuntu:22.10": ("Ubuntu:22.10",), "ubuntu:kinetic": ("Ubuntu:22.10",), "kinetic": ("Ubuntu:22.10",),
     "ubuntu:23.04": ("Ubuntu:23.04",), "ubuntu:lunar": ("Ubuntu:23.04",), "lunar": ("Ubuntu:23.04",),
     "ubuntu:23.10": ("Ubuntu:23.10",), "ubuntu:mantic": ("Ubuntu:23.10",), "mantic": ("Ubuntu:23.10",),
-    "ubuntu:24.04": ("Ubuntu:24.04",), "ubuntu:noble": ("Ubuntu:24.04",), "noble": ("Ubuntu:24.04",),
+    "ubuntu:24.04": ("Ubuntu:24.04:LTS", "Ubuntu:24.04"), "ubuntu:noble": ("Ubuntu:24.04:LTS", "Ubuntu:24.04"), "noble": ("Ubuntu:24.04:LTS", "Ubuntu:24.04"),
     "ubuntu:24.10": ("Ubuntu:24.10",), "ubuntu:oracular": ("Ubuntu:24.10",), "oracular": ("Ubuntu:24.10",),
     "rhel:8": ("Rocky Linux:8", "AlmaLinux:8", "Red Hat:8"),
     "rhel:9": ("Rocky Linux:9", "AlmaLinux:9", "Red Hat:9"),
     "rhel:10": ("Rocky Linux:10", "AlmaLinux:10", "Red Hat:10"),
+    "redhat:8": ("Red Hat:enterprise_linux:8::baseos", "Red Hat:enterprise_linux:8::appstream", "Rocky Linux:8", "AlmaLinux:8"),
+    "ubi:8": ("Red Hat:enterprise_linux:8::baseos", "Red Hat:enterprise_linux:8::appstream", "Rocky Linux:8", "AlmaLinux:8"),
+    "redhat:9": ("Red Hat:enterprise_linux:9::baseos", "Red Hat:enterprise_linux:9::appstream", "Rocky Linux:9", "AlmaLinux:9"),
+    "ubi:9": ("Red Hat:enterprise_linux:9::baseos", "Red Hat:enterprise_linux:9::appstream", "Rocky Linux:9", "AlmaLinux:9"),
     "rocky:8": ("Rocky Linux:8", "AlmaLinux:8"), "rocky linux:8": ("Rocky Linux:8",),
     "rocky:9": ("Rocky Linux:9", "AlmaLinux:9"), "rocky linux:9": ("Rocky Linux:9",),
     "rocky:10": ("Rocky Linux:10", "AlmaLinux:10"), "rocky linux:10": ("Rocky Linux:10",),
@@ -1969,12 +2154,32 @@ def query_offline_cpe_advisories(
         return ranked[: max(1, int(max_results))]
 
 
+_DPKG_SOURCE_VER_RE = re.compile(r"^([a-z0-9][a-z0-9.+\-]*)(?:\s*\(([^)]+)\))?$", re.I)
+
+
+def normalize_dpkg_source_header(pkg_name: str, pkg_ver: str, raw_source: str) -> tuple[str, str]:
+    """Normalizes Debian/Ubuntu dpkg `Source: <src> [(<src_ver>)]` or Alpine `o:<origin>` to `(source_pkg, source_ver)`."""
+    clean_pkg = str(pkg_name or "").split(":", 1)[0].strip().lower()
+    clean_ver = str(pkg_ver or "").strip()
+    raw_s = str(raw_source or "").strip()
+    if not raw_s:
+        mapped = _DISTRO_BIN_TO_SRC.get(clean_pkg, "")
+        return (mapped or clean_pkg), clean_ver
+    m = _DPKG_SOURCE_VER_RE.match(raw_s)
+    if not m:
+        tok0 = raw_s.split()[0].split(":", 1)[0].strip().lower()
+        return (tok0 or clean_pkg), clean_ver
+    src_pkg = m.group(1).split(":", 1)[0].strip().lower()
+    src_ver = (m.group(2) or "").strip() or clean_ver
+    return (src_pkg or clean_pkg), src_ver
+
+
 def query_offline_distro_advisories(
     distro_id: str,
-    pkgs: dict[str, str] | list[tuple[str, str]] | tuple[tuple[str, str], ...],
+    pkgs: dict[str, str] | list[tuple[str, ...]] | tuple[tuple[str, ...], ...],
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Queries `intel/spectre_intel.db` B-Tree and evaluates package versions via Rust `spectre_rust_match_distro_lsc_batch_json`."""
+    """Queries `intel/spectre_intel.db` B-Tree with dpkg `Source:` / apk `o:` normalization and evaluates via Rust FFI."""
     if not distro_id or not pkgs:
         return []
     target_db = db_path or ensure_offline_intel_pack()
@@ -1991,31 +2196,46 @@ def query_offline_distro_advisories(
     )
     from core.native_bridge import fast_rust_match_distro_lsc_batch, get_rust_lib
 
-    pkg_items: list[tuple[str, str]] = (
-        [(str(k), str(v)) for k, v in pkgs.items()]
-        if isinstance(pkgs, dict)
-        else [(str(it[0]), str(it[1])) for it in pkgs if isinstance(it, (list, tuple)) and len(it) >= 2]
-    )
+    pkg_items: list[tuple[str, str, str, str]] = []
+    if isinstance(pkgs, dict):
+        for k, v in pkgs.items():
+            pkg_items.append((str(k), str(v), "", ""))
+    else:
+        for it in pkgs:
+            if isinstance(it, (list, tuple)) and len(it) >= 2:
+                s_p = str(it[2]) if len(it) >= 3 else ""
+                s_v = str(it[3]) if len(it) >= 4 else ""
+                pkg_items.append((str(it[0]), str(it[1]), s_p, s_v))
     if not pkg_items:
         return []
 
     batch_pkgs: list[dict[str, Any]] = []
-    pkg_meta: dict[str, tuple[str, str, str]] = {}
+    pkg_meta: dict[str, tuple[str, str, str, str, bool]] = {}
     with _ro_intel_db_conn(Path(target_db)) as conn:
         sql = (
             "SELECT cve_id, min_ver, max_ver, cvss, cwe FROM cve_advisories "
             "WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE AND max_ver != '*' "
             "ORDER BY is_kev DESC, cve_id DESC LIMIT 200"
         )
-        for raw_pkg_name, inst_ver in pkg_items:
+        for raw_pkg_name, inst_ver, raw_src_pkg, raw_src_ver in pkg_items:
             pkg_name = raw_pkg_name.split(":", 1)[0].strip().lower()
             inst_clean = inst_ver.strip()
-            _, up_i, _ = parse_distro_version(inst_clean)
+            has_explicit_src = bool(str(raw_src_pkg or "").strip())
+            if has_explicit_src:
+                src_combo = f"{raw_src_pkg} ({raw_src_ver})" if raw_src_ver else raw_src_pkg
+                src_pkg, src_ver = normalize_dpkg_source_header(pkg_name, inst_clean, src_combo)
+            else:
+                src_pkg, src_ver = "", inst_clean
+            eval_ver = src_ver if (has_explicit_src and src_ver) else inst_clean
+            _, up_i, _ = parse_distro_version(eval_ver)
             if not pkg_name or not up_i:
                 continue
             primary_cands, fallback_cands = _expand_distro_pkg_candidates(pkg_name)
+            if src_pkg and src_pkg not in primary_cands:
+                primary_cands.insert(0, src_pkg)
             cands_rows: list[dict[str, Any]] = []
-            matched_src = _DISTRO_BIN_TO_SRC.get(pkg_name, "")
+            matched_src = src_pkg or _DISTRO_BIN_TO_SRC.get(pkg_name, "")
+            used_src_ver = False
             for cand_group in (primary_cands, fallback_cands):
                 if cands_rows or not cand_group:
                     break
@@ -2024,6 +2244,8 @@ def query_offline_distro_advisories(
                         for cid, min_v, max_v, cvss_v, cwe_v in conn.execute(sql, (vend, c_prod)):
                             if not max_v or max_v in ("*", "0") or " " in str(max_v) or str(max_v).startswith("0~"):
                                 continue
+                            if c_prod == src_pkg and has_explicit_src:
+                                used_src_ver = True
                             if not matched_src and c_prod != pkg_name:
                                 matched_src = c_prod
                             cands_rows.append({
@@ -2035,8 +2257,10 @@ def query_offline_distro_advisories(
                             })
             if cands_rows:
                 canon_p = (matched_src or pkg_name).removesuffix("-server")
-                pkg_meta[pkg_name] = (inst_clean, up_i, canon_p)
-                batch_pkgs.append({"pkg": pkg_name, "installed": inst_clean, "candidates": cands_rows})
+                cmp_v = src_ver if (used_src_ver and src_ver) else inst_clean
+                _, cmp_up, _ = parse_distro_version(cmp_v)
+                pkg_meta[pkg_name] = (cmp_v, cmp_up or up_i, canon_p, inst_clean, has_explicit_src)
+                batch_pkgs.append({"pkg": pkg_name, "installed": cmp_v, "candidates": cands_rows})
 
     if not batch_pkgs:
         return []
@@ -2078,16 +2302,22 @@ def query_offline_distro_advisories(
                     "cwe": best_cw,
                 })
     results: list[dict[str, Any]] = []
+    seen_src_fix: set[tuple[str, str]] = set()
     for hit in rs_matches:
         pkg_k = str(hit.get("pkg") or "").strip().lower()
         meta_t = pkg_meta.get(pkg_k)
         if not meta_t:
             continue
-        inst_clean, up_i, canon_p = meta_t
+        cmp_ver, up_i, canon_p, orig_bin_ver, has_explicit_src = meta_t
         cves_list = [str(c) for c in (hit.get("cves") or []) if c]
         best_fixed = str(hit.get("fixed_ver") or "").strip()
         if not cves_list or not best_fixed:
             continue
+        if has_explicit_src:
+            sf_key = (canon_p, best_fixed)
+            if sf_key in seen_src_fix:
+                continue
+            seen_src_fix.add(sf_key)
         best_cvss = float(hit.get("cvss") or 7.5)
         sev_s = str(hit.get("severity") or ("Critical" if best_cvss >= 9.0 else ("High" if best_cvss >= 7.0 else "Medium")))
         best_cwe = _normalize_triad_cwe(str(hit.get("cwe") or "CWE-1104"))
@@ -2095,7 +2325,9 @@ def query_offline_distro_advisories(
             "distro": distro_id,
             "pkg": pkg_k,
             "product": canon_p,
-            "installed_version": inst_clean,
+            "source_package": canon_p,
+            "installed_version": cmp_ver,
+            "binary_version": orig_bin_ver,
             "fixed": best_fixed,
             "cve": ", ".join(cves_list[:4]),
             "severity": sev_s,
@@ -2104,7 +2336,7 @@ def query_offline_distro_advisories(
             "cwe": best_cwe,
             "owasp": "A06:2021 - Vulnerable and Outdated Components",
             "cpe23": build_cpe23(canon_p, up_i),
-            "title": f"Outdated {distro_id} Package '{pkg_k}' ({inst_clean} < {best_fixed})",
+            "title": f"Outdated {distro_id} Package '{pkg_k}' ({cmp_ver} < {best_fixed})",
             "remediation": f"Distro xavfsizlik yangilanishini o'rnating: `{pkg_k} >= {best_fixed}`.",
             "qod": 97,
             "qod_score": 97,
@@ -2437,6 +2669,8 @@ def apply_verified_intel_delta(
             if netos_tuples:
                 conn.executemany("INSERT OR REPLACE INTO netos_psirt_lsc VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", netos_tuples)
             conn.commit()
+            with contextlib.suppress(Exception):
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         except Exception as exc:
             try:
                 conn.rollback()
@@ -2546,6 +2780,61 @@ def query_offline_netos_psirt_advisories(
     except Exception:
         return []
     return out
+
+
+def query_defensive_mit_nvts_for_kb(
+    tech_tokens: list[str] | set[str] | tuple[str, ...] = (),
+    *,
+    include_generic_limit: int = 80,
+    tech_limit: int = 600,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Queries HostKB-gated compiled read-only MIT defensive posture checks from SQLite B-Tree."""
+    target_db = Path(db_path) if db_path is not None else Path(ensure_offline_intel_pack())
+    if not target_db.is_file() or target_db.is_symlink():
+        return []
+    clean_techs = sorted({
+        re.sub(r"[^a-z0-9._\-]+", "", str(t or "").strip().lower())
+        for t in (tech_tokens or ())
+        if str(t or "").strip() and str(t or "").strip() != "*"
+    })
+    clean_techs = [t for t in clean_techs if len(t) >= 2][:48]
+    rules: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    try:
+        with _ro_intel_db_conn(target_db) as conn:
+            tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='defensive_mit_nvts' LIMIT 1"
+            ).fetchone()
+            if not tbl:
+                return []
+            if clean_techs and tech_limit > 0:
+                ph = ",".join("?" for _ in clean_techs)
+                rows_t = conn.execute(
+                    f"SELECT rule_id, rule_json FROM defensive_mit_nvts "
+                    f"WHERE tech_gate IN ({ph}) ORDER BY cvss DESC LIMIT ?",
+                    (*clean_techs, int(tech_limit)),
+                ).fetchall()
+                for rid, rjson in rows_t:
+                    rs = str(rid)
+                    if rs not in seen_ids:
+                        seen_ids.add(rs)
+                        rules.append(json.loads(str(rjson)))
+            if include_generic_limit > 0:
+                rows_g = conn.execute(
+                    "SELECT rule_id, rule_json FROM defensive_mit_nvts "
+                    "WHERE tech_gate = '*' AND cvss >= 8.5 ORDER BY cvss DESC LIMIT ?",
+                    (int(include_generic_limit),),
+                ).fetchall()
+                for rid, rjson in rows_g:
+                    rs = str(rid)
+                    if rs not in seen_ids:
+                        seen_ids.add(rs)
+                        rules.append(json.loads(str(rjson)))
+    except Exception:
+        return []
+    return rules
+
 
 
 

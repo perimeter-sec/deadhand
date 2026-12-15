@@ -329,8 +329,20 @@ def _resolve_rustc_bin() -> str | None:
     found = shutil.which("rustc")
     if found:
         return found
-    cargo_rustc = Path.home() / ".cargo" / "bin" / "rustc"
-    return str(cargo_rustc) if cargo_rustc.is_file() else None
+    for cand in (Path.home() / ".cargo" / "bin" / "rustc", Path("/usr/bin/rustc"), Path("/usr/local/bin/rustc")):
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def _resolve_cargo_bin() -> str | None:
+    found = shutil.which("cargo")
+    if found:
+        return found
+    for cand in (Path.home() / ".cargo" / "bin" / "cargo", Path("/usr/bin/cargo"), Path("/usr/local/bin/cargo")):
+        if cand.is_file():
+            return str(cand)
+    return None
 
 
 def get_native_lib() -> ctypes.CDLL | None:
@@ -495,26 +507,65 @@ def get_rust_lib() -> ctypes.CDLL | None:
         try:
             with _cross_process_build_lock():
                 rs_files = sorted(NATIVE_DIR.glob("*.rs"))
-                need_build = (not RUST_SO_PATH.exists()) or any(p.stat().st_mtime > RUST_SO_PATH.stat().st_mtime for p in rs_files)
+                cargo_toml = NATIVE_DIR / "Cargo.toml"
+                watch_files = [*rs_files, *([cargo_toml] if cargo_toml.is_file() else [])]
+                need_build = (not RUST_SO_PATH.exists()) or any(
+                    p.stat().st_mtime > RUST_SO_PATH.stat().st_mtime for p in watch_files
+                )
+                cargo_bin = _resolve_cargo_bin()
                 rustc_bin = _resolve_rustc_bin()
-                if need_build and RUST_SRC.exists() and rustc_bin and os.access(NATIVE_DIR, os.W_OK):
+                if need_build and RUST_SRC.exists() and (cargo_bin or rustc_bin) and os.access(NATIVE_DIR, os.W_OK):
                     tmp_rs = NATIVE_DIR / f".libspectre_rust_core.so.tmp.{os.getpid()}.{threading.get_ident()}"
-                    try:
-                        _run_isolated_subproc(
-                            [
-                                rustc_bin, "--edition=2021", "-C", "opt-level=3",
-                                "-C", "strip=debuginfo", "--crate-type", "cdylib",
-                                str(RUST_SRC), "-o", str(tmp_rs),
-                            ],
-                            timeout=60.0,
-                            check=True,
-                        )
-                        os.replace(tmp_rs, RUST_SO_PATH)
-                    except Exception:
-                        if not RUST_SO_PATH.exists():
-                            raise
-                    finally:
-                        tmp_rs.unlink(missing_ok=True)
+                    built_via_cargo = False
+                    if cargo_bin and cargo_toml.is_file():
+                        try:
+                            root_dir = NATIVE_DIR.parent.parent
+                            ws_dir = root_dir / "workspaces"
+                            target_dir = (ws_dir / "cargo_target") if os.access(ws_dir, os.W_OK) else (Path(tempfile.gettempdir()) / "spectre_cargo_target")
+                            vendor_dir = ws_dir / "cargo_vendor"
+                            c_cmd = [
+                                cargo_bin, "build", "--release",
+                                "--manifest-path", str(cargo_toml),
+                                "--target-dir", str(target_dir),
+                            ]
+                            if vendor_dir.is_dir():
+                                v_toml = str(vendor_dir).replace("\\", "/")
+                                c_cmd.extend([
+                                    "--offline",
+                                    "--config", 'source.crates-io.replace-with="vendored-sources"',
+                                    "--config", f'source.vendored-sources.directory="{v_toml}"',
+                                ])
+                            c_env = dict(os.environ)
+                            base_path = c_env.get("PATH", "").strip()
+                            cargo_dir = str(Path(cargo_bin).parent)
+                            c_env["PATH"] = f"{cargo_dir}:/usr/local/bin:/usr/bin:/bin" + (f":{base_path}" if base_path else "")
+                            if rustc_bin:
+                                c_env.setdefault("RUSTC", rustc_bin)
+                            _run_isolated_subproc(c_cmd, timeout=180.0, env=c_env, check=True)
+                            cand_so = target_dir / "release" / RUST_SO_PATH.name
+                            if cand_so.is_file():
+                                shutil.copyfile(cand_so, tmp_rs)
+                                os.replace(tmp_rs, RUST_SO_PATH)
+                                built_via_cargo = True
+                        except Exception:
+                            built_via_cargo = False
+                    if not built_via_cargo and rustc_bin:
+                        try:
+                            _run_isolated_subproc(
+                                [
+                                    rustc_bin, "--edition=2021", "-C", "opt-level=3",
+                                    "-C", "strip=debuginfo", "--crate-type", "cdylib",
+                                    str(RUST_SRC), "-o", str(tmp_rs),
+                                ],
+                                timeout=60.0,
+                                check=True,
+                            )
+                            os.replace(tmp_rs, RUST_SO_PATH)
+                        except Exception:
+                            if not RUST_SO_PATH.exists():
+                                raise
+                        finally:
+                            tmp_rs.unlink(missing_ok=True)
             if RUST_SO_PATH.exists():
                 rlib = ctypes.CDLL(str(RUST_SO_PATH))
                 rlib.spectre_rust_abi_version.argtypes = []
@@ -1193,6 +1244,7 @@ def get_go_indexer_bin() -> Path | None:
                         _run_isolated_subproc(
                             [go_bin, "build", "-ldflags=-s -w", "-o", str(tmp_go), "."],
                             cwd=str(NATIVE_DIR),
+                            env={**os.environ, "CGO_ENABLED": "0"},
                             timeout=60.0,
                             check=True,
                         )
@@ -4311,6 +4363,59 @@ def fast_go_sync_csaf_feeds(
     }
     res = _call_go_json_mode("-sync-csaf-feeds", payload, timeout_s=float(timeout_s))
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_csaf_indexer_unavailable"}
+
+
+def fast_go_sync_msrc_months(
+    months: list[str],
+    *,
+    proxy_url: str = "",
+    timeout_ms: int = 35000,
+    timeout_s: float = 180.0,
+) -> dict[str, Any]:
+    """Streams official Microsoft MSRC CVRF v3.0 monthly bulletins and resolves cumulative KB supersedence in Go."""
+    payload = {
+        "months": [str(m).strip() for m in (months or []) if str(m).strip()],
+        "proxy_url": str(proxy_url or "").strip(),
+        "timeout_ms": int(timeout_ms),
+    }
+    res = _call_go_json_mode("-sync-msrc-months", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_msrc_sync_unavailable"}
+
+
+def fast_go_sync_nvd_cpematch(
+    output_tsv_path: str,
+    *,
+    start_index: int = 185000,
+    max_pages: int = 34,
+    proxy_url: str = "",
+    timeout_s: float = 300.0,
+) -> dict[str, Any]:
+    """Streams official NIST NVD 2.0 CPEMatch SemVer ranges into TSV via Go engine."""
+    payload = {
+        "output_tsv_path": str(output_tsv_path or "").strip(),
+        "start_index": int(start_index),
+        "max_pages": int(max_pages),
+        "proxy_url": str(proxy_url or "").strip(),
+    }
+    res = _call_go_json_mode("-sync-nvd-cpematch", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_nvd_cpematch_unavailable"}
+
+
+def fast_go_compile_defensive_mit(
+    output_jsonl: str,
+    *,
+    templates_root: str = "",
+    max_rules: int = 15000,
+    timeout_s: float = 45.0,
+) -> dict[str, Any]:
+    """Compiles read-only MIT YAML templates with 5-Persona Soft-200 Decoy Verification in Go."""
+    payload = {
+        "templates_root": str(templates_root or "").strip(),
+        "output_jsonl": str(output_jsonl or "").strip(),
+        "max_rules": int(max_rules),
+    }
+    res = _call_go_json_mode("-compile-defensive-mit", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_mit_compiler_unavailable"}
 
 
 def fast_rust_plan_nvt_v3_dag(host_kb: dict[str, Any], rules: list[dict[str, Any]]) -> dict[str, Any]:

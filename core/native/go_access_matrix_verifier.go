@@ -287,12 +287,15 @@ func hasSharedOwnerFieldGo(bodyA string, bodyB string) bool {
 	}
 	ownerKeys := []string{
 		"owner_id", "ownerId", "user_id", "userId", "account_id", "accountId",
-		"customer_id", "customerId", "order_id", "orderId",
+		"org_id", "orgId", "tenant_id", "tenantId", "organization_id", "organizationId",
+		"workspace_id", "workspaceId", "customer_id", "customerId", "order_id", "orderId",
 		"invoice_id", "invoiceId", "wallet_id", "walletId", "email", "id", "uuid", "_id",
 	}
 	explicitKeys := map[string]bool{
 		"owner_id": true, "ownerId": true, "user_id": true, "userId": true,
-		"account_id": true, "accountId": true, "customer_id": true, "customerId": true,
+		"account_id": true, "accountId": true, "org_id": true, "orgId": true,
+		"tenant_id": true, "tenantId": true, "organization_id": true, "organizationId": true,
+		"workspace_id": true, "workspaceId": true, "customer_id": true, "customerId": true,
 		"email": true,
 	}
 	_, isJsonRpcA := mapA["jsonrpc"]

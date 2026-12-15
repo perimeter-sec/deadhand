@@ -585,12 +585,13 @@ def _run_doctor_diagnostics(db_path: str, db_url: str = "") -> int:
     spdx_errs = verify_spdx_compliance()
     nvt_list = load_nvt_catalog()
     nvt_v3_list = load_nvt_v3_enterprise_pack()
-    nvts = len(nvt_list) + len(nvt_v3_list)
+    tbl_st = intel_st.get("tables") or {}
+    mit_nvts = int(tbl_st.get("defensive_mit_nvts") or 0)
+    nvts = len(nvt_list) + len(nvt_v3_list) + mit_nvts
     circ_stubs = sum(
         1 for r in (nvt_list + nvt_v3_list)
         if any(str(k).strip().lower().startswith("cve/detected=") for k in ((r.get("mandatory_keys") or []) + (r.get("require_kb") or [])))
     )
-    tbl_st = intel_st.get("tables") or {}
     cpe_sigs = max(int(tbl_st.get("tech_fingerprints") or 0), len(_CPE_VENDOR_PRODUCT))
     fav_mmh3 = int(tbl_st.get("favicon_mmh3") or 0)
     win_msrc_rows = int(tbl_st.get("windows_msrc_lsc") or 0)

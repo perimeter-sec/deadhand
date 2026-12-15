@@ -717,6 +717,28 @@ def run_declarative_nvt_catalog(
     if not targets:
         return 0
 
+    if len(rules) >= 500:
+        try:
+            from core.threat_intel_pack import query_defensive_mit_nvts_for_kb
+
+            kb_toks: set[str] = set()
+            for _, t_kb in targets[:16]:
+                for kb_f in ("tech/stack", "http/server", "http/title"):
+                    for tk in re.split(r"[^a-z0-9._\-]+", str(t_kb.get(kb_f) or "").lower()):
+                        if len(tk) >= 2:
+                            kb_toks.add(tk)
+            mit_extra = query_defensive_mit_nvts_for_kb(kb_toks, include_generic_limit=80, tech_limit=600)
+            if mit_extra:
+                seen_rids = {str(r.get("id") or "") for r in rules}
+                rules = list(rules)
+                for mr in mit_extra:
+                    m_id = str(mr.get("id") or "")
+                    if m_id and m_id not in seen_rids:
+                        seen_rids.add(m_id)
+                        rules.append(mr)
+        except Exception:
+            pass
+
     active_rules = [rl for rl in rules if not rl.get("passive_only")]
     passive_rules = [rl for rl in rules if rl.get("passive_only")]
     rule_by_id = {str(rl.get("id") or ""): rl for rl in rules}

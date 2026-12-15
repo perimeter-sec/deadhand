@@ -1,56 +1,57 @@
 class Spectre < Formula
-  desc "Zero-wrapper infrastructure, container, protocol, BOLA & SAST security verifier"
+  desc "Zero-wrapper infrastructure, container, protocol, BOLA & tree-sitter SAST security verifier"
   homepage "https://github.com/AmaQi701/spectre-recon"
-  url "https://github.com/AmaQi701/spectre-recon/archive/refs/tags/v24.3.0.tar.gz"
   version "24.3.0"
   license "MIT"
 
-  depends_on "go" => :build
-  depends_on "rust" => :build
+  on_macos do
+    on_arm do
+      url "https://github.com/AmaQi701/spectre-recon/releases/download/v24.3.0/spectre-darwin-arm64.tar.gz"
+      sha256 "94e08a58e1390425f891a2e46f0730e27e43898359029758d125a34978b27988"
+    end
+    on_intel do
+      url "https://github.com/AmaQi701/spectre-recon/releases/download/v24.3.0/spectre-darwin-amd64.tar.gz"
+      sha256 "328c61c6313a159f28141c24372d9767a22871e30784e154c982610c0f281891"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/AmaQi701/spectre-recon/releases/download/v24.3.0/spectre-linux-arm64.tar.gz"
+      sha256 "4c92a2251d785966a59e772429a338184514111457593e36966619c487c24317"
+    end
+    on_intel do
+      url "https://github.com/AmaQi701/spectre-recon/releases/download/v24.3.0/spectre-linux-amd64.tar.gz"
+      sha256 "6e30f40f2c1b06c4498a9a56871669315218a98732d917469103c75a69436270"
+    end
+  end
+
+  head "https://github.com/AmaQi701/spectre-recon.git", branch: "main"
+
   depends_on "openssl@3"
   depends_on "python@3.12"
 
   def install
-    openssl = Formula["openssl@3"]
-    on_macos do
-      system ENV.cxx, "-O3", "-std=c++17", "-dynamiclib", "-fPIC",
-             "-I#{openssl.opt_include}", "-L#{openssl.opt_lib}",
-             *Dir["core/native/*.cpp"], "-lssl", "-lcrypto",
-             "-o", "core/native/libspectre_accel.dylib"
-      system "rustc", "--edition=2021", "-C", "opt-level=3", "-C", "strip=debuginfo",
-             "--crate-type", "cdylib", "core/native/spectre_rust_core.rs",
-             "-o", "core/native/libspectre_rust_core.dylib"
-    end
-    on_linux do
-      system ENV.cxx, "-O3", "-std=c++17", "-shared", "-fPIC", "-pthread",
-             "-I#{openssl.opt_include}", "-L#{openssl.opt_lib}",
-             *Dir["core/native/*.cpp"], "-lssl", "-lcrypto",
-             "-o", "core/native/libspectre_accel.so"
-      system "rustc", "--edition=2021", "-C", "opt-level=3", "-C", "strip=debuginfo",
-             "--crate-type", "cdylib", "core/native/spectre_rust_core.rs",
-             "-o", "core/native/libspectre_rust_core.so"
-    end
-
-    cd "core/native" do
-      ENV["CGO_ENABLED"] = "0"
-      system "go", "build", "-ldflags=-s -w", "-o", "spectre-intel-indexer", "."
-      system "go", "build", "-ldflags=-s -w", "-o", "spectre-agent", "./cmd/spectre-agent"
-    end
-
     libexec.install Dir["*"]
+    py = Formula["python@3.12"].opt_bin/"python3"
+
     (bin/"spectre").write <<~EOS
       #!/usr/bin/env bash
-      exec "#{Formula["python@3.12"].opt_bin}/python3" "#{libexec}/spectre_studio.py" "$@"
+      exec "#{libexec}/launch_spectre.sh" "$@"
     EOS
     (bin/"spectre-cli").write <<~EOS
       #!/usr/bin/env bash
-      exec "#{Formula["python@3.12"].opt_bin}/python3" "#{libexec}/spectre_cli.py" "$@"
+      exec "#{py}" "#{libexec}/spectre_cli.py" "$@"
     EOS
-    chmod 0755, bin/"spectre"
-    chmod 0755, bin/"spectre-cli"
+    (bin/"spectre-core").write <<~EOS
+      #!/usr/bin/env bash
+      exec "#{libexec}/core/native/spectre-intel-indexer" "$@"
+    EOS
+    chmod 0755, [bin/"spectre", bin/"spectre-cli", bin/"spectre-core"]
   end
 
   test do
     assert_match "SPECTRE_DOCTOR_OK", shell_output("#{bin}/spectre-cli --doctor")
+    assert_match "SPECTRE_GO_STANDALONE_DOCTOR_OK", shell_output("#{bin}/spectre-core doctor")
   end
 end

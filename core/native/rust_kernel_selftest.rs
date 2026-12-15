@@ -489,7 +489,10 @@ pub fn run_all_rust_kernel_selftests() -> i32 {
     if verify_sca_20_format_lockfile_parser() {
         passed += 1;
     }
-    if passed == 15 { 15 } else if passed == 0 { -15 } else { -passed }
+    if verify_treesitter_ast_cfg_phi_scc() {
+        passed += 1;
+    }
+    if passed == 16 { 16 } else if passed == 0 { -16 } else { -passed }
 }
 
 fn verify_sca_20_format_lockfile_parser() -> bool {
@@ -655,6 +658,43 @@ fn verify_supply_chain_vex_and_tokens() -> bool {
         && tok_out.contains("\"valid_checksum\":false,\"qod\":0")
         && cp_out.contains("\"rank\":1,\"chokepoint\":\"N_HUB\",\"chains_broken\":2")
 }
+
+fn verify_treesitter_ast_cfg_phi_scc() -> bool {
+    let payload = concat!(
+        "[{\"path\":\"ctrl.ts\",\"content\":",
+        "\"export function handleUser(req: any) {\\n",
+        "  const { id } = req.params;\\n",
+        "  if (!/^[0-9]+$/.test(id)) {\\n",
+        "    console.warn('bad');\\n",
+        "    return null;\\n",
+        "  }\\n",
+        "  let q = req.query.raw;\\n",
+        "  if (req.query.mode === 'a') { q = 'SELECT 1'; } else { q = 'SELECT 2'; }\\n",
+        "  return runRepoQuery(q);\\n",
+        "}\\n\"},",
+        "{\"path\":\"repo.ts\",\"content\":",
+        "\"export function runRepoQuery(sqlText: string) {\\n",
+        "  return db.query<Map<string, Array<RowDto>>>(sqlText);\\n",
+        "}\\n\"},",
+        "{\"path\":\"svc.py\",\"content\":\"def f(x):\\n    if not x.isdigit():\\n        raise ValueError('bad')\\n    return x\\n\"},",
+        "{\"path\":\"h.go\",\"content\":\"package p\\nfunc h(s string) int {\\n  n, err := strconv.Atoi(s)\\n  if err != nil { return 0 }\\n  return n\\n}\\n\"},",
+        "{\"path\":\"A.java\",\"content\":\"class A { int g(String s) { try { return Integer.parseInt(s); } catch (Exception e) { return 0; } } }\\n\"},",
+        "{\"path\":\"p.php\",\"content\":\"function p($id) { if (!ctype_digit($id)) { return; } return $id; }\\n\"},",
+        "{\"path\":\"C.cs\",\"content\":\"class C { void M(string id) { if (!int.TryParse(id, out _)) { return; } db.Query<User>(id); } }\\n\"}]",
+    );
+    let rep = crate::rust_sast_ast_cfg_ssa::analyze_ast_cfg_ssa_json(payload);
+    if cfg!(feature = "treesitter") {
+        rep.contains("\"ast_engine\":\"tree-sitter-cst-v1\"")
+            && rep.contains("\"phi_nodes\":1")
+            && rep.contains("\"ssa_phi_both_branches_clean\"")
+            && rep.contains("\"tarjan_scc_count\":")
+            && rep.contains("\"generic_calls_stripped\":1")
+            && rep.contains("\"anchored_regex_allowlist\"")
+    } else {
+        rep.contains("\"abi\":1000") && rep.contains("\"files\":[")
+    }
+}
+
 
 
 

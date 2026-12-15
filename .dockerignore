@@ -15,6 +15,7 @@ intel/*
 core/native/*.so
 core/native/*.dylib
 core/native/*.dll
+core/native/target/
 core/native/spectre-intel-indexer
 core/native/spectre-intel-indexer.exe
 core/native/spectre-agent

@@ -453,18 +453,68 @@ def evaluate_distro_lsc_inventory(
     if not distro_id:
         return [], set()
 
+    from core.threat_intel_pack import (
+        _DISTRO_BIN_TO_SRC,
+        normalize_dpkg_source_header,
+        query_offline_distro_advisories,
+    )
+
     pkgs: dict[str, str] = {}
-    for raw_ln in (pkg_inventory_text or "").splitlines():
-        parts = raw_ln.strip().split()
-        if len(parts) >= 2:
-            p_name = parts[0].split(":", 1)[0].strip().lower()
-            pkgs[p_name] = parts[1].strip()
+    pkg_src_meta: dict[str, tuple[str, str]] = {}
+    raw_txt = pkg_inventory_text or ""
+    if "Package:" in raw_txt and "Version:" in raw_txt:
+        cur_p, cur_v, cur_s, cur_st = "", "", "", ""
+
+        def _flush_stanza() -> None:
+            if not cur_p or not cur_v:
+                return
+            st_l = cur_st.lower()
+            if st_l and ("not-installed" in st_l or st_l.startswith(("deinstall", "purge"))):
+                return
+            if st_l and "installed" not in st_l:
+                return
+            pn = cur_p.split(":", 1)[0].strip().lower()
+            pkgs[pn] = cur_v.strip()
+            if cur_s:
+                pkg_src_meta[pn] = normalize_dpkg_source_header(pn, cur_v.strip(), cur_s)
+
+        for raw_ln in raw_txt.splitlines():
+            if not raw_ln.strip():
+                _flush_stanza()
+                cur_p = cur_v = cur_s = cur_st = ""
+                continue
+            if raw_ln.startswith("Package:"):
+                cur_p = raw_ln[8:].strip()
+            elif raw_ln.startswith("Version:"):
+                cur_v = raw_ln[8:].strip()
+            elif raw_ln.startswith("Source:"):
+                cur_s = raw_ln[7:].strip()
+            elif raw_ln.startswith("Status:"):
+                cur_st = raw_ln[7:].strip()
+        _flush_stanza()
+    else:
+        for raw_ln in raw_txt.splitlines():
+            parts = raw_ln.strip().split()
+            if len(parts) >= 2:
+                p_name = parts[0].split(":", 1)[0].strip().lower()
+                p_ver = parts[1].strip()
+                pkgs[p_name] = p_ver
+                if len(parts) >= 3:
+                    src_tail = " ".join(parts[2:])
+                    if len(parts) == 4 and not parts[3].startswith("("):
+                        s_p = parts[2].split(":", 1)[0].strip().lower()
+                        s_v = parts[3].strip()
+                        if s_p:
+                            pkg_src_meta[p_name] = (s_p, s_v or p_ver)
+                    else:
+                        pkg_src_meta[p_name] = normalize_dpkg_source_header(p_name, p_ver, src_tail)
     if not pkgs:
         return [], set()
 
-    from core.threat_intel_pack import _DISTRO_BIN_TO_SRC, query_offline_distro_advisories
-
     src_to_bin: dict[str, tuple[str, str]] = {}
+    for b_pkg, (s_pkg, s_ver) in pkg_src_meta.items():
+        if s_pkg and s_pkg not in pkgs and s_pkg not in src_to_bin:
+            src_to_bin[s_pkg] = (b_pkg, s_ver or pkgs[b_pkg])
     for b_pkg, b_ver in pkgs.items():
         s_alias = _DISTRO_BIN_TO_SRC.get(b_pkg)
         if s_alias and s_alias not in pkgs and s_alias not in src_to_bin:
@@ -507,13 +557,21 @@ def evaluate_distro_lsc_inventory(
 
     if include_intel_db:
         for b_pkg in pkgs:
-            canon_src = _DISTRO_BIN_TO_SRC.get(b_pkg, b_pkg).replace("-server", "")
+            exp_src = pkg_src_meta.get(b_pkg, ("", ""))[0]
+            canon_src = (exp_src or _DISTRO_BIN_TO_SRC.get(b_pkg, b_pkg)).replace("-server", "")
             covered_products.add(canon_src)
             if canon_src in ("apache2", "httpd"):
                 covered_products.add("apache")
-        rem_pkgs = {k: v for k, v in pkgs.items() if k not in flagged_pkgs}
-        if rem_pkgs:
-            for db_hit in query_offline_distro_advisories(distro_id, rem_pkgs, db_path=db_path):
+        rem_items: list[tuple[str, str, str, str]] = []
+        for k, v in pkgs.items():
+            if k in flagged_pkgs:
+                continue
+            sp, sv = pkg_src_meta.get(k, ("", ""))
+            if sp and sp in flagged_pkgs:
+                continue
+            rem_items.append((k, v, sp, sv))
+        if rem_items:
+            for db_hit in query_offline_distro_advisories(distro_id, rem_items, db_path=db_path):
                 covered_products.add(str(db_hit["product"]))
                 findings.append(db_hit)
 

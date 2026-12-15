@@ -8,7 +8,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::rust_k8s_posture_auditor::{parse_j_val, JsonVal};
 use crate::rust_sast_ast_cfg_ssa::{
-    analyze_file_ast_cfg_ssa, is_var_killed_by_dominator_guard, CfgDominatorGuardKill,
+    analyze_file_ast_cfg_ssa_with_path, compute_tarjan_sccs, is_var_killed_by_dominator_guard,
+    CfgDominatorGuardKill,
 };
 use crate::rust_sast_lexer_engine::{strip_comments_for_lang, SourceLang};
 use crate::rust_sast_sharp_engine::json_escape_into;
@@ -212,6 +213,7 @@ struct ParamSink {
 }
 
 const MAX_INTERPROC_HOPS: usize = 4;
+const MAX_TAINT_SCC_HOPS: usize = 8;
 
 #[derive(Clone, Debug)]
 struct FnSummary {
@@ -5012,18 +5014,32 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
         let Some(lang) = InterprocLang::from_path(&norm_p) else {
             continue;
         };
-        let cfg_sum = analyze_file_ast_cfg_ssa(raw_c, lang.lexer_lang());
+        let cfg_sum = analyze_file_ast_cfg_ssa_with_path(raw_c, lang.lexer_lang(), &norm_p);
         let clean_src = cfg_sum.normalized_source;
+        let ts_fn_summaries = cfg_sum.functions;
         let (pkg_or_ns, classes, sym_imports, wildcards, mut field_types, imports_cp) =
             parse_imports_and_headers(&clean_src, &norm_p, lang);
         let file_idx = files.len();
-        let extracted_fns = extract_functions_for_file(
+        let mut extracted_fns = extract_functions_for_file(
             file_idx,
             &clean_src,
             lang,
             &mut field_types,
             &mut next_fn_id,
         );
+        for ef in &mut extracted_fns {
+            if let Some(ts_f) = ts_fn_summaries.iter().find(|tf| tf.fn_name == ef.fn_name) {
+                if ts_f.returns_taint_source {
+                    ef.returns_http_source = true;
+                }
+                if !ef.param_names.is_empty() && ef.param_names.len() <= 30 {
+                    let all_mask = (1u32 << ef.param_names.len()) - 1;
+                    if (ts_f.sanitized_param_mask & all_mask) == all_mask && all_mask != 0 {
+                        ef.is_sanitizer = true;
+                    }
+                }
+            }
+        }
         let mod_keys = build_file_module_keys(&norm_p, lang, &pkg_or_ns, &classes);
         let dir_path = norm_p
             .rsplit_once('/')
@@ -5058,38 +5074,68 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
         fns_by_name.entry(f.fn_name.clone()).or_default().push(f.fn_id);
     }
 
-    // Pass 2A: 4-iteration Return-Summary, Field-State & Sanitizer Helper Fixpoint
-    for _ in 0..MAX_INTERPROC_HOPS {
-        let mut updates = Vec::with_capacity(fns.len());
-        for fid in 0..fns.len() {
-            updates.push(recompute_return_summary(fid, &files, &fns, &fns_by_name));
-        }
-        let mut changed = false;
-        for (fid, upd) in updates.into_iter().enumerate() {
-            let target = &mut fns[fid];
-            if target.is_sanitizer != upd.is_sanitizer
-                || target.return_sanitized_cwes != upd.ret_sanitized_cwes
-                || target.param_to_return_bits != upd.ret_bits
-                || target.returns_http_source != upd.ret_http
-                || target.return_field_bits != upd.ret_field_bits
-                || target.return_field_http != upd.ret_field_http
-                || target.self_field_param_writes != upd.self_param_writes
-                || target.self_field_http_writes != upd.self_http_writes
-            {
-                target.is_sanitizer = upd.is_sanitizer;
-                target.return_sanitized_cwes = upd.ret_sanitized_cwes;
-                target.param_to_return_bits = upd.ret_bits;
-                target.returns_http_source = upd.ret_http;
-                target.return_origin = upd.ret_origin;
-                target.return_field_bits = upd.ret_field_bits;
-                target.return_field_http = upd.ret_field_http;
-                target.self_field_param_writes = upd.self_param_writes;
-                target.self_field_http_writes = upd.self_http_writes;
-                changed = true;
+    // Build inter-procedural call graph and compute Tarjan SCCs in reverse topological order
+    let mut call_adj: Vec<Vec<usize>> = vec![Vec::new(); fns.len()];
+    for caller_fid in 0..fns.len() {
+        let caller_fn = &fns[caller_fid];
+        let caller_file = &files[caller_fn.file_idx];
+        for stmt in &caller_fn.stmts {
+            let expr_ref = match stmt {
+                IrStmt::Assign { rhs, .. } => rhs.as_str(),
+                IrStmt::Return { expr, .. } => expr.as_str(),
+                IrStmt::Expr { expr, .. } => expr.as_str(),
+            };
+            for call in extract_calls_outer_and_inner(expr_ref) {
+                for cid in resolve_callees(
+                    caller_file,
+                    caller_fn,
+                    call.recv.as_deref(),
+                    &call.name,
+                    &files,
+                    &fns,
+                    &fns_by_name,
+                ) {
+                    if !call_adj[caller_fid].contains(&cid) {
+                        call_adj[caller_fid].push(cid);
+                    }
+                }
             }
         }
-        if !changed {
-            break;
+    }
+    let tarjan_sccs = compute_tarjan_sccs(fns.len(), &call_adj);
+
+    // Pass 2A: Tarjan SCC Reverse-Topological Return-Summary, Field-State & Sanitizer Fixpoint
+    for comp in &tarjan_sccs {
+        let max_scc_rounds = comp.len().clamp(1, MAX_TAINT_SCC_HOPS);
+        for _ in 0..max_scc_rounds {
+            let mut changed = false;
+            for &fid in comp {
+                let upd = recompute_return_summary(fid, &files, &fns, &fns_by_name);
+                let target = &mut fns[fid];
+                if target.is_sanitizer != upd.is_sanitizer
+                    || target.return_sanitized_cwes != upd.ret_sanitized_cwes
+                    || target.param_to_return_bits != upd.ret_bits
+                    || target.returns_http_source != upd.ret_http
+                    || target.return_field_bits != upd.ret_field_bits
+                    || target.return_field_http != upd.ret_field_http
+                    || target.self_field_param_writes != upd.self_param_writes
+                    || target.self_field_http_writes != upd.self_http_writes
+                {
+                    target.is_sanitizer = upd.is_sanitizer;
+                    target.return_sanitized_cwes = upd.ret_sanitized_cwes;
+                    target.param_to_return_bits = upd.ret_bits;
+                    target.returns_http_source = upd.ret_http;
+                    target.return_origin = upd.ret_origin;
+                    target.return_field_bits = upd.ret_field_bits;
+                    target.return_field_http = upd.ret_field_http;
+                    target.self_field_param_writes = upd.self_param_writes;
+                    target.self_field_http_writes = upd.self_http_writes;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
         }
     }
 
@@ -5195,12 +5241,14 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
         fns[fid].param_sinks = zero_hop_sinks;
     }
 
-    // Pass 2C: 4-Hop Call-Graph & Field-State Sink Propagation
-    for _hop_round in 0..MAX_INTERPROC_HOPS {
+    let scc_eval_order: Vec<usize> = tarjan_sccs.iter().flat_map(|c| c.iter().copied()).collect();
+
+    // Pass 2C: Tarjan SCC Reverse-Topological Multi-Hop Call-Graph & Field-State Sink Propagation
+    for _hop_round in 0..MAX_TAINT_SCC_HOPS {
         let snapshot_fns = fns.clone();
         let mut any_new_ps = false;
 
-        for fid in 0..snapshot_fns.len() {
+        for &fid in &scc_eval_order {
             let caller = &snapshot_fns[fid];
             let caller_file = &files[caller.file_idx];
             let mut vars = init_fn_vars(caller);
@@ -5264,7 +5312,7 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
                                     continue;
                                 }
                                 let total_hops = ps.hops + 1;
-                                if total_hops > MAX_INTERPROC_HOPS {
+                                if total_hops > MAX_TAINT_SCC_HOPS {
                                     continue;
                                 }
                                 let mut full_steps = Vec::with_capacity(ps.chain_steps.len() + 1);
@@ -5303,7 +5351,7 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
                                     }
                                 }
 
-                                if arg_tv.param_bits != 0 && total_hops < MAX_INTERPROC_HOPS {
+                                if arg_tv.param_bits != 0 && total_hops < MAX_TAINT_SCC_HOPS {
                                     for caller_p in 0..30usize {
                                         if (arg_tv.param_bits & (1u32 << caller_p)) == 0 {
                                             continue;

@@ -3,13 +3,13 @@ set -euo pipefail
 
 resolve_script_dir() {
     local src="${BASH_SOURCE[0]}"
-    if command -v python3 >/dev/null 2>&1; then
-        python3 -c 'import os, sys; print(os.path.dirname(os.path.realpath(sys.argv[1])))' "${src}"
-    else
-        local dir
-        dir="$(cd "$(dirname "${src}")" && pwd)"
-        printf '%s\n' "${dir}"
-    fi
+    local dir
+    while [[ -L "${src}" ]]; do
+        dir="$(cd -P "$(dirname "${src}")" && pwd)"
+        src="$(readlink "${src}")"
+        [[ "${src}" != /* ]] && src="${dir}/${src}"
+    done
+    cd -P "$(dirname "${src}")" && pwd
 }
 
 SCRIPT_DIR="$(resolve_script_dir)"
@@ -23,6 +23,24 @@ export WEBKIT_DISABLE_DMABUF_RENDERER=1
 export WEBKIT_DISABLE_COMPOSITING_MODE=1
 
 ulimit -n 65536 2>/dev/null || true
+
+GO_CORE_BIN="${SCRIPT_DIR}/core/native/spectre-intel-indexer"
+if [[ $# -gt 0 ]]; then
+    case "$1" in
+        oci|scan|bola|doctor|version)
+            if [[ -x "${GO_CORE_BIN}" ]]; then
+                exec "${GO_CORE_BIN}" "$@"
+            fi
+            ;;
+    esac
+fi
+if ! command -v python3 >/dev/null 2>&1 && [[ -x "${GO_CORE_BIN}" ]]; then
+    if [[ "${1:-}" == "--doctor" ]]; then
+        shift
+        exec "${GO_CORE_BIN}" doctor "$@"
+    fi
+    exec "${GO_CORE_BIN}" "$@"
+fi
 
 if [[ $# -gt 0 && "$1" == -* && "$1" != "--ui" && "$1" != "--browser" && "$1" != "--browser-ui" ]]; then
     exec python3 "${SCRIPT_DIR}/spectre_cli.py" "$@"

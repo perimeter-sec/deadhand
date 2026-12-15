@@ -222,7 +222,7 @@ func openMaybeGzipReaderGo(raw []byte, maxBytes int64) (io.ReadCloser, bool, err
 
 func parseDpkgStatusBytesGo(raw []byte, dirMode bool, maxPkgs int) []string {
 	var out []string
-	var pkgName, pkgVer, pkgSt string
+	var pkgName, pkgVer, pkgSt, pkgSrc string
 	sc := bufio.NewScanner(bytes.NewReader(raw))
 	sc.Buffer(make([]byte, 32*1024), 512*1024)
 	flush := func() {
@@ -233,9 +233,9 @@ func parseDpkgStatusBytesGo(raw []byte, dirMode bool, maxPkgs int) []string {
 			okSt = strings.Contains(pkgSt, "install ok installed")
 		}
 		if pkgName != "" && pkgVer != "" && okSt && len(out) < maxPkgs {
-			out = append(out, pkgName+" "+pkgVer)
+			out = append(out, formatDpkgLineWithSourceGo(pkgName, pkgVer, pkgSrc))
 		}
-		pkgName, pkgVer, pkgSt = "", "", ""
+		pkgName, pkgVer, pkgSt, pkgSrc = "", "", "", ""
 	}
 	for sc.Scan() {
 		ln := sc.Text()
@@ -252,6 +252,8 @@ func parseDpkgStatusBytesGo(raw []byte, dirMode bool, maxPkgs int) []string {
 			pkgSt = strings.TrimSpace(ln[7:])
 		} else if strings.HasPrefix(ln, "Version:") {
 			pkgVer = strings.TrimSpace(ln[8:])
+		} else if strings.HasPrefix(ln, "Source:") {
+			pkgSrc = strings.TrimSpace(ln[7:])
 		}
 	}
 	flush()
@@ -260,26 +262,28 @@ func parseDpkgStatusBytesGo(raw []byte, dirMode bool, maxPkgs int) []string {
 
 func parseApkInstalledBytesGo(raw []byte, maxPkgs int) []string {
 	var out []string
-	var pName, pVer string
+	var pName, pVer, pOrig string
 	sc := bufio.NewScanner(bytes.NewReader(raw))
 	sc.Buffer(make([]byte, 32*1024), 1024*1024)
 	for sc.Scan() {
 		ln := sc.Text()
 		if strings.TrimSpace(ln) == "" {
 			if pName != "" && pVer != "" && len(out) < maxPkgs {
-				out = append(out, pName+" "+pVer)
+				out = append(out, formatDpkgLineWithSourceGo(pName, pVer, pOrig))
 			}
-			pName, pVer = "", ""
+			pName, pVer, pOrig = "", "", ""
 			continue
 		}
 		if strings.HasPrefix(ln, "P:") {
 			pName = strings.TrimSpace(ln[2:])
 		} else if strings.HasPrefix(ln, "V:") {
 			pVer = strings.TrimSpace(ln[2:])
+		} else if strings.HasPrefix(ln, "o:") {
+			pOrig = strings.TrimSpace(ln[2:])
 		}
 	}
 	if pName != "" && pVer != "" && len(out) < maxPkgs {
-		out = append(out, pName+" "+pVer)
+		out = append(out, formatDpkgLineWithSourceGo(pName, pVer, pOrig))
 	}
 	return out
 }
@@ -767,6 +771,159 @@ func finalizeOciVfsInventoryGo(vfs map[string][]byte, rep *OciArchiveInspectRepo
 	rep.PackageCount = len(pkgLines)
 }
 
+func expectedDigestForOuterLayerPathGo(lp string) string {
+	const pfx = "blobs/sha256/"
+	if strings.HasPrefix(lp, pfx) && len(lp) == len(pfx)+64 {
+		return "sha256:" + lp[len(pfx):]
+	}
+	return ""
+}
+
+func inspectSeekableTarOciArchiveGo(f *os.File, fileSize int64, labelPath string) (OciArchiveInspectReportGo, bool) {
+	var magic [4]byte
+	if n, err := f.ReadAt(magic[:], 0); err != nil || n < 4 {
+		return OciArchiveInspectReportGo{}, false
+	}
+	if (magic[0] == 0x1f && magic[1] == 0x8b) ||
+		(magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd) {
+		return OciArchiveInspectReportGo{}, false
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return OciArchiveInspectReportGo{}, false
+	}
+	smallMeta := make(map[string][]byte, 16)
+	tr := tar.NewReader(f)
+	const maxSmallMeta = 2 * 1024 * 1024
+	var metaTotal int64
+	hdrCnt := 0
+	for {
+		hdr, hErr := tr.Next()
+		if errors.Is(hErr, io.EOF) {
+			break
+		}
+		if hErr != nil {
+			return OciArchiveInspectReportGo{}, false
+		}
+		hdrCnt++
+		if hdrCnt > 8192 {
+			return OciArchiveInspectReportGo{ABI: 1000, OK: false, ArchivePath: labelPath, Error: "outer_tar_entries_exceeded"}, true
+		}
+		clean := normalizeTarRelPathGo(hdr.Name)
+		if clean == "" || (hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA) {
+			continue
+		}
+		if hdr.Size >= 0 && hdr.Size <= maxSmallMeta && metaTotal+hdr.Size <= 16*1024*1024 {
+			if clean == "manifest.json" || clean == "index.json" || strings.HasSuffix(clean, ".json") || strings.HasPrefix(clean, "blobs/sha256/") {
+				if data, rErr := io.ReadAll(io.LimitReader(tr, maxSmallMeta)); rErr == nil {
+					metaTotal += int64(len(data))
+					smallMeta[clean] = data
+				}
+			}
+		}
+	}
+	var layerPaths []string
+	var configPath string
+	if rawManifest, ok := smallMeta["manifest.json"]; ok {
+		var entries []dockerSaveManifestEntryGo
+		if json.Unmarshal(rawManifest, &entries) == nil && len(entries) > 0 {
+			configPath = normalizeTarRelPathGo(entries[0].Config)
+			for _, lp := range entries[0].Layers {
+				if cp := normalizeTarRelPathGo(lp); cp != "" {
+					layerPaths = append(layerPaths, cp)
+				}
+			}
+		}
+	}
+	if len(layerPaths) == 0 {
+		if rawIndex, ok := smallMeta["index.json"]; ok {
+			var idx ociIndexDocGo
+			if json.Unmarshal(rawIndex, &idx) == nil && len(idx.Manifests) > 0 {
+				mPath := ociDigestToBlobPathGo(idx.Manifests[0].Digest)
+				if rawM, mOk := smallMeta[mPath]; mOk {
+					var mDoc ociManifestDocGo
+					if json.Unmarshal(rawM, &mDoc) == nil {
+						configPath = ociDigestToBlobPathGo(mDoc.Config.Digest)
+						for _, ld := range mDoc.Layers {
+							if lp := ociDigestToBlobPathGo(ld.Digest); lp != "" {
+								layerPaths = append(layerPaths, lp)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(layerPaths) == 0 {
+		return OciArchiveInspectReportGo{}, false
+	}
+	if len(layerPaths) > 32 {
+		layerPaths = layerPaths[:32]
+	}
+	rep := OciArchiveInspectReportGo{ABI: 1000, ArchivePath: labelPath}
+	vfs := make(map[string][]byte)
+	const maxLayerEntry = 8 * 1024 * 1024
+	for _, lp := range layerPaths {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return OciArchiveInspectReportGo{}, false
+		}
+		trL := tar.NewReader(f)
+		for {
+			hdr, hErr := trL.Next()
+			if hErr != nil {
+				break
+			}
+			if normalizeTarRelPathGo(hdr.Name) == lp && hdr.Size >= 0 && hdr.Size <= fileSize {
+				expDig := expectedDigestForOuterLayerPathGo(lp)
+				isZ, lErr := applyOciLayerStreamGo(io.LimitReader(trL, hdr.Size), expDig, hdr.Size+64, vfs, maxLayerEntry)
+				if lErr != nil {
+					if strings.Contains(lErr.Error(), "digest") {
+						rep.Error = "layer_digest_mismatch"
+						return rep, true
+					}
+					break
+				}
+				if isZ {
+					rep.ZstdLayerCount++
+				}
+				rep.LayerCount++
+				break
+			}
+		}
+	}
+	if configPath != "" {
+		if rawCfg, ok := smallMeta[configPath]; ok {
+			if !verifyOciOuterBlobSha256Go(configPath, rawCfg) {
+				rep.Error = "config_digest_mismatch"
+				return rep, true
+			}
+			var cfgDoc ociImageConfigDocGo
+			if json.Unmarshal(rawCfg, &cfgDoc) == nil {
+				rep.HasImageConfig = true
+				rep.ImageUser = strings.TrimSpace(cfgDoc.Config.User)
+				rep.RunsAsRoot = isRootContainerUserGo(rep.ImageUser)
+				for _, envLn := range cfgDoc.Config.Env {
+					if len(rep.EnvEntries) >= 128 {
+						break
+					}
+					trimmed := strings.TrimSpace(strings.ToValidUTF8(envLn, ""))
+					if trimmed != "" {
+						if len(trimmed) > 512 {
+							trimmed = truncateValidUTF8Go(trimmed, 512)
+						}
+						rep.EnvEntries = append(rep.EnvEntries, trimmed)
+					}
+				}
+			}
+		}
+	}
+	finalizeOciVfsInventoryGo(vfs, &rep)
+	rep.OK = rep.LayerCount > 0 || configPath != ""
+	if !rep.OK && rep.Error == "" {
+		rep.Error = "no_oci_layers_found"
+	}
+	return rep, true
+}
+
 func InspectOciArchiveGo(req OciArchiveInspectReqGo) OciArchiveInspectReportGo {
 	cleanPath := strings.TrimSpace(req.ArchivePath)
 	if strings.HasPrefix(strings.ToLower(cleanPath), "oci://") {
@@ -780,8 +937,8 @@ func InspectOciArchiveGo(req OciArchiveInspectReqGo) OciArchiveInspectReportGo {
 		return OciArchiveInspectReportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_not_regular_file", RunsAsRoot: false}
 	}
 	maxB := req.MaxBytes
-	if maxB <= 0 || maxB > 512*1024*1024 {
-		maxB = 256 * 1024 * 1024
+	if maxB <= 0 || maxB > 2048*1024*1024 {
+		maxB = 1024 * 1024 * 1024
 	}
 	if fi.Size() > maxB {
 		return OciArchiveInspectReportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_exceeds_max_bytes", RunsAsRoot: false}
@@ -793,6 +950,12 @@ func InspectOciArchiveGo(req OciArchiveInspectReqGo) OciArchiveInspectReportGo {
 	defer f.Close()
 	if fSt, sErr := f.Stat(); sErr != nil || !os.SameFile(fi, fSt) || !fSt.Mode().IsRegular() {
 		return OciArchiveInspectReportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_identity_changed", RunsAsRoot: false}
+	}
+	if fi.Size() > 2*1024*1024 {
+		if streamedRep, handled := inspectSeekableTarOciArchiveGo(f, fi.Size(), cleanPath); handled {
+			return streamedRep
+		}
+		_, _ = f.Seek(0, io.SeekStart)
 	}
 	raw, rErr := io.ReadAll(io.LimitReader(f, maxB+1))
 	if rErr != nil {

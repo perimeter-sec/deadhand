@@ -672,7 +672,7 @@ func buildReadonlyLinuxLscProbeCmdGo() string {
 		"echo '===PERM==='; stat -c '%n:%a' /etc/shadow /etc/passwd /var/run/docker.sock 2>/dev/null; " +
 		"echo '===SSHD==='; grep -hEv '^[[:space:]]*(#|$)' /etc/ssh/sshd_config.d/*.conf /etc/ssh/sshd_config 2>/dev/null; " +
 		"echo '===SYSCTL==='; sysctl -a 2>/dev/null | grep -E '^(kernel\\.randomize_va_space|net\\.ipv4\\.ip_forward|net\\.ipv4\\.conf\\.all\\.accept_redirects|fs\\.suid_dumpable)' | head -n 16; " +
-		"echo '===PKGS==='; (dpkg-query -W -f='${Package} ${Version}\\n' 2>/dev/null || " +
+		"echo '===PKGS==='; (dpkg-query -W -f='${Package} ${Version} ${source:Package} ${source:Version}\\n' 2>/dev/null || " +
 		"rpm -qa --qf '%{NAME} %{VERSION}-%{RELEASE}\\n' 2>/dev/null || " +
 		"apk info -v 2>/dev/null | sed -E 's/-([0-9]+\\.[0-9]+.*)/ \\1/') | head -n 4500"
 }

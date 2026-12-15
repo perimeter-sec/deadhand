@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"math"
 	"net"
@@ -395,8 +396,8 @@ func extractOsvRowsWithIDGo(ent *osvEntry, chosenID string) []string {
 	}
 	var outRows []string
 	maxPkg := len(ent.Affected)
-	if maxPkg > 3 {
-		maxPkg = 3
+	if maxPkg > 6 {
+		maxPkg = 6
 	}
 	for aIdx := 0; aIdx < maxPkg; aIdx++ {
 		aff := ent.Affected[aIdx]
@@ -408,10 +409,13 @@ func extractOsvRowsWithIDGo(ent *osvEntry, chosenID string) []string {
 		if strings.HasPrefix(eco, "Packagist:") {
 			eco = "Packagist"
 		}
-		if strings.HasPrefix(eco, "Debian:") && eco != "Debian:11" && eco != "Debian:12" && eco != "Debian:13" {
+		if strings.HasPrefix(eco, "Debian:") &&
+			eco != "Debian:10" && eco != "Debian:11" && eco != "Debian:12" && eco != "Debian:13" {
 			continue
 		}
-		if strings.HasPrefix(eco, "Ubuntu:") && !strings.Contains(eco, "20.04") && !strings.Contains(eco, "22.04") && !strings.Contains(eco, "24.04") {
+		if strings.HasPrefix(eco, "Ubuntu:") &&
+			!strings.Contains(eco, "18.04") && !strings.Contains(eco, "20.04") &&
+			!strings.Contains(eco, "22.04") && !strings.Contains(eco, "24.04") {
 			continue
 		}
 		aSev, aCvss, aCwe := sev, cvss, cwe
@@ -498,9 +502,20 @@ func extractOsvRowsWithIDGo(ent *osvEntry, chosenID string) []string {
 	return outRows
 }
 
+func hashAdvDedupKey64Go(parts ...string) uint64 {
+	h := fnv.New64a()
+	for idx, p := range parts {
+		if idx > 0 {
+			_, _ = h.Write([]byte{'|'})
+		}
+		_, _ = h.Write([]byte(strings.ToLower(p)))
+	}
+	return h.Sum64()
+}
+
 func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFeedsReport, error) {
-	const maxTotalAdvisories = 260000
-	const maxPerEco = 38000
+	const maxTotalAdvisories = 420000
+	const maxPerEco = 72000
 	if lfi, lErr := os.Lstat(outTsvPath); lErr == nil && (lfi.Mode()&os.ModeSymlink != 0 || !lfi.Mode().IsRegular()) {
 		return nil, fmt.Errorf("refusing non-regular output path: %s", outTsvPath)
 	}
@@ -518,12 +533,12 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 	tmpTsvPath := outF.Name()
 	hasher := sha256.New()
 	bw := bufio.NewWriterSize(io.MultiWriter(outF, hasher), 262144)
-	seenKeys := make(map[string]struct{}, 250000)
+	seenKeys := make(map[uint64]struct{}, 320000)
 	ecoCounts := make(map[string]int)
 	total := 0
 
 	for _, r := range CompiledCleanroomAdvisories {
-		compK := strings.ToLower(fmt.Sprintf("%s|%s|%s|%s|%s", r.ID, r.Vendor, r.Product, r.MinVer, r.MaxVer))
+		compK := hashAdvDedupKey64Go(r.ID, r.Vendor, r.Product, r.MinVer, r.MaxVer)
 		if _, dup := seenKeys[compK]; dup {
 			continue
 		}
@@ -551,13 +566,17 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 		tmpName := tmpF.Name()
 		zr, zerr := zip.NewReader(tmpF, zipSz)
 		if zerr == nil {
-			const maxZipEntries = 120000
-			const maxCumulativeUnpacked = int64(512 << 20)
+			const maxZipEntries = 220000
+			const maxCumulativeUnpacked = int64(1024 << 20)
 			var cumUnpacked int64
-			for zIdx, zf := range zr.File {
-				if zIdx >= maxZipEntries || cumUnpacked >= maxCumulativeUnpacked || total >= maxTotalAdvisories || ecoCounts[eco] >= maxPerEco {
+			processed := 0
+			for zIdx := len(zr.File) - 1; zIdx >= 0; zIdx-- {
+				zf := zr.File[zIdx]
+				if processed >= maxZipEntries || cumUnpacked >= maxCumulativeUnpacked ||
+					total >= maxTotalAdvisories || ecoCounts[eco] >= maxPerEco {
 					break
 				}
+				processed++
 				if !strings.HasSuffix(zf.Name, ".json") || zf.UncompressedSize64 > maxEntryJsonBytes {
 					continue
 				}
@@ -583,7 +602,7 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 						if len(cols) < 6 {
 							continue
 						}
-						compK := strings.ToLower(cols[0] + "|" + cols[1] + "|" + cols[2] + "|" + cols[4] + "|" + cols[5])
+						compK := hashAdvDedupKey64Go(cols[0], cols[1], cols[2], cols[4], cols[5])
 						if _, dup := seenKeys[compK]; !dup {
 							seenKeys[compK] = struct{}{}
 							_, _ = bw.WriteString(row)

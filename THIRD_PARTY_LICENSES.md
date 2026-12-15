@@ -69,3 +69,35 @@ SOFTWARE.
 - **Source:** Authored in clean-room declarative JSON/YAML/Python format by SPECTRE R&D (`core/threat_intel_pack.py`, `config/nvt_catalog.json`, `plugins/*.yaml`)
 - **SPDX Identifier:** `SPECTRE-Clean-Room` (`MIT`)
 - **Notice:** Synthesized strictly from public CVE identifiers, vendor product names, and HTTP RFC specifications with `key=regex` Host Posture KB pre-flight gating and dual-baseline jitter calibration.
+
+---
+
+## 7. ProjectDiscovery Nuclei Templates (Defensive Read-Only MIT Subset) & Microsoft MSRC CVRF v3.0 / Vendor OASIS CSAF 2.0
+- **Source:** `https://github.com/projectdiscovery/nuclei-templates` (`SPDX: MIT`) and Microsoft Security Response Center CVRF v3.0 / OASIS CSAF 2.0 Public Security Advisories (`api.msrc.microsoft.com`, `US-Gov-Public-Domain` / factual security patch identifiers).
+- **SPDX Identifier:** `MIT` and `US-Gov-Public-Domain`
+- **Notice:** SPECTRE compiles only non-destructive, read-only (`GET`/`HEAD`) posture and CVE verification templates that pass 5-Persona Soft-200 Decoy Verification into `intel/spectre_intel.db` (`defensive_mit_nvts`) with `HostKB` technology pre-gating.
+- **License Text:**
+
+```text
+MIT License
+
+Copyright (c) 2025 ProjectDiscovery, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

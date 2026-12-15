@@ -27,25 +27,38 @@ Suggests: g++, rustc, golang-go, libssl-dev
 Maintainer: AmaQi701 <67887617+AmaQi701@users.noreply.github.com>
 Homepage: https://github.com/AmaQi701/spectre-recon
 Description: SPECTRE Sovereign Polyglot C++17/Rust/Go/Python AppSec, EASM & Compliance Studio
- Native Linux 9-Language WebKit2/GTK3 (EN/RU/FR/DE/PT/AR/ZH/KO/UZ), Multi-User HTTPS Web-RBAC Control Plane & CLI with C++17, Rust FFI (52 exports) & Go UDS Daemon (ABI 1000),
- 2,355 authentic declarative, HostKB NVT v3 DAG & YAML NVTs, 315k+ Offline Threat Intel, CSAF 2.0 + Notus + Windows MSRC + NetOS LSC & 360-control CIS/STIG DSL,
- Boreas discovery & Asset CMDB, 101 TCP/UDP/OT/ICS socket verifiers, SSHv2/SMB2/SNMPv3 vault, mTLS 1.3 spectre-agent & Zone Relay, VEX SCA, and 6-lang SAST.
+ Native Linux 9-Language WebKit2/GTK3 (EN/RU/FR/DE/PT/AR/ZH/KO/UZ), Multi-User HTTPS Web-RBAC Control Plane & CLI with C++17, Rust FFI (53 exports) & Go UDS Daemon (ABI 1000),
+ 5,833 authentic declarative, HostKB NVT v3 DAG, Defensive MIT & YAML NVTs, 580k+ Offline Threat Intel, CSAF 2.0 + Notus + Windows MSRC + NetOS LSC & 360-control CIS/STIG DSL,
+ Boreas discovery & Asset CMDB, 101 TCP/UDP/OT/ICS socket verifiers, SSHv2/SMB2/SNMPv3 vault, mTLS 1.3 spectre-agent & Zone Relay, VEX SCA, and 8-grammar tree-sitter SAST.
 EOF
 
 g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong -std=c++17 \
     -shared -fPIC -pthread "${ROOT_DIR}"/core/native/*.cpp \
     -o "${ROOT_DIR}/core/native/libspectre_accel.so" -lssl -lcrypto
 
+CARGO_BIN="$(command -v cargo || true)"
+if [ -z "${CARGO_BIN}" ] && [ -x "${HOME}/.cargo/bin/cargo" ]; then
+    CARGO_BIN="${HOME}/.cargo/bin/cargo"
+fi
 RUSTC_BIN="$(command -v rustc || true)"
 if [ -z "${RUSTC_BIN}" ] && [ -x "${HOME}/.cargo/bin/rustc" ]; then
     RUSTC_BIN="${HOME}/.cargo/bin/rustc"
 fi
-[ -n "${RUSTC_BIN}" ]
-"${RUSTC_BIN}" --edition=2021 -C opt-level=3 -C strip=debuginfo --crate-type cdylib "${ROOT_DIR}/core/native/spectre_rust_core.rs" -o "${ROOT_DIR}/core/native/libspectre_rust_core.so"
+if [ -n "${CARGO_BIN}" ] && [ -f "${ROOT_DIR}/core/native/Cargo.toml" ]; then
+    CARGO_ARGS=(build --release --manifest-path "${ROOT_DIR}/core/native/Cargo.toml" --target-dir "${ROOT_DIR}/workspaces/cargo_target")
+    if [ -d "${ROOT_DIR}/workspaces/cargo_vendor" ]; then
+        CARGO_ARGS+=(--offline --config 'source.crates-io.replace-with="v"' --config "source.v.directory=\"${ROOT_DIR}/workspaces/cargo_vendor\"")
+    fi
+    "${CARGO_BIN}" "${CARGO_ARGS[@]}"
+    cp "${ROOT_DIR}/workspaces/cargo_target/release/libspectre_rust_core.so" "${ROOT_DIR}/core/native/libspectre_rust_core.so"
+else
+    [ -n "${RUSTC_BIN}" ]
+    "${RUSTC_BIN}" --edition=2021 -C opt-level=3 -C strip=debuginfo --crate-type cdylib "${ROOT_DIR}/core/native/spectre_rust_core.rs" -o "${ROOT_DIR}/core/native/libspectre_rust_core.so"
+fi
 
 GO_BIN="$(command -v go || true)"
 [ -n "${GO_BIN}" ]
-(cd "${ROOT_DIR}/core/native" && "${GO_BIN}" build -ldflags="-s -w" -o "${ROOT_DIR}/core/native/spectre-intel-indexer" .)
+(cd "${ROOT_DIR}/core/native" && CGO_ENABLED=0 "${GO_BIN}" build -ldflags="-s -w" -o "${ROOT_DIR}/core/native/spectre-intel-indexer" .)
 (cd "${ROOT_DIR}/core/native" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "${GO_BIN}" build -ldflags="-s -w" -o "${ROOT_DIR}/core/native/spectre-agent" ./cmd/spectre-agent)
 (cd "${ROOT_DIR}/core/native" && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 "${GO_BIN}" build -ldflags="-s -w" -o "${ROOT_DIR}/core/native/spectre-agent-windows-amd64.exe" ./cmd/spectre-agent)
 
@@ -60,7 +73,7 @@ def _no_symlink_ignore(cur_dir: str, names: list[str]) -> set[str]:
         if (cur_p / nm).is_symlink():
             raise RuntimeError(f"Refusing to dereference symlink into .deb: {cur_p / nm}")
     return set(shutil.ignore_patterns(
-        "__pycache__", "*.pyc", "*.pyo", ".libspectre*", ".spectre_native_build*.lock", ".spectre-*.tmp.*", ".*.tmp.*", "*.db-shm", "*.db-wal", "spectre_intel.db", "cmd", "target"
+        "__pycache__", "*.pyc", "*.pyo", ".libspectre*", ".spectre_native_build*.lock", ".spectre-*.tmp.*", ".*.tmp.*", "*.db-shm", "*.db-wal", "spectre_intel.db", "cmd", "target", "*.tsv", "*.tsv.sha256", "*.jsonl", "*.jsonl.sha256", "msrc_cvrf_v3_synced.json", "nvd_netos_psirt.json"
     )(cur_dir, names))
 for sub in ("agents", "config", "core", "intel", "plugins", "schemas", "ui"):
     shutil.copytree(src / sub, dst / sub, ignore=_no_symlink_ignore, dirs_exist_ok=True)
