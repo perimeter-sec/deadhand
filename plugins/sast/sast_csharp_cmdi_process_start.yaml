@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-CMDI-PROCESS
+kind: sast-taint-v1
+title: C# System.Diagnostics.Process.Start Invoked with Tainted Command Argument (CWE-78)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.4
+cwe: CWE-78
+owasp: A03:2021
+qod: 93
+languages:
+- csharp
+mode: taint
+callees:
+- Process.Start
+sources:
+- Request.Query
+- Request.Form
+param_sources: true
+sanitizers:
+- ValidateToolPath
+tainted_arg_indices:
+- 0
+- 1
+remediation: Pin `ProcessStartInfo.FileName` to a fixed binary path, set `UseShellExecute = false`, and populate `ArgumentList`.
+test_cases:
+  true_positive:
+    language: csharp
+    code: "using System.Diagnostics;\npublic class ExportRunner {\n  public Process RunExport(string formatArg) {\n    return Process.Start(\"\
+      exporter\", formatArg);\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "using System.Diagnostics;\npublic class ExportRunnerSafe {\n  public Process RunExportSafe() {\n    return Process.Start(\"exporter\"\
+      , \"--version\");\n  }\n}\n"

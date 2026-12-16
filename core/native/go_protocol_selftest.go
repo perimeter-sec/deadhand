@@ -30,6 +30,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1157,35 +1158,42 @@ func runAbstractUdsEngineDaemonCheckGo() (bool, string) {
 	_, _ = rand.Read(rawNonce[:])
 	authTok := hex.EncodeToString(rawTok[:])
 	sockAddr := fmt.Sprintf("@spectre_selftest_%d_%s", os.Getpid(), hex.EncodeToString(rawNonce[:]))
+	if runtime.GOOS == "windows" {
+		sockAddr = "tcp://127.0.0.1:0"
+	} else if runtime.GOOS != "linux" {
+		sockAddr = filepath.Join(os.TempDir(), fmt.Sprintf("sp_st_%d_%s.sock", os.Getpid(), hex.EncodeToString(rawNonce[:4])))
+	}
 
 	srv, err := StartEngineDaemonServerGo(sockAddr, authTok, NewEngineDaemonState())
 	if err != nil {
 		return false, "StartEngineDaemonServerGo failed: " + err.Error()
 	}
 	defer srv.Close()
+	dialAddr := srv.socketAddr
 
-	badResp, err := CallEngineDaemonRpcGo(sockAddr, DaemonRpcRequest{
+	badResp, err := CallEngineDaemonRpcGo(dialAddr, DaemonRpcRequest{
 		ID: "bad-1", Method: "ping", Token: "wrong_token_0000",
 	}, 2*time.Second)
 	if err != nil || badResp == nil || badResp.OK || badResp.Error != "ERR_UNAUTHORIZED_DAEMON_TOKEN" {
 		return false, fmt.Sprintf("wrong-token rejection failed err=%v resp=%+v", err, badResp)
 	}
 
-	pingResp, err := CallEngineDaemonRpcGo(sockAddr, DaemonRpcRequest{
+	pingResp, err := CallEngineDaemonRpcGo(dialAddr, DaemonRpcRequest{
 		ID: "p-1", Method: "ping", Token: authTok,
 	}, 2*time.Second)
-	if err != nil || pingResp == nil || !pingResp.OK || !strings.Contains(string(pingResp.Result), "AF_UNIX_SO_PEERCRED") {
-		return false, fmt.Sprintf("daemon ping failed err=%v resp=%+v", err, pingResp)
+	expIpc := daemonDefaultIpcModeGo()
+	if err != nil || pingResp == nil || !pingResp.OK || !strings.Contains(string(pingResp.Result), expIpc) {
+		return false, fmt.Sprintf("daemon ping failed exp=%s err=%v resp=%+v", expIpc, err, pingResp)
 	}
 
-	upResp, err := CallEngineDaemonRpcGo(sockAddr, DaemonRpcRequest{
+	upResp, err := CallEngineDaemonRpcGo(dialAddr, DaemonRpcRequest{
 		ID: "kb-1", Method: "kb_upsert", Token: authTok, Host: "https://API.Corp.Internal:8443/v1",
 		Facts: map[string][]string{"ports/tcp": {"80", "443", "80"}, "tech/stack": {"nginx/1.26.1"}},
 	}, 2*time.Second)
 	if err != nil || upResp == nil || !upResp.OK {
 		return false, "daemon kb_upsert failed"
 	}
-	qResp, err := CallEngineDaemonRpcGo(sockAddr, DaemonRpcRequest{
+	qResp, err := CallEngineDaemonRpcGo(dialAddr, DaemonRpcRequest{
 		ID: "kb-2", Method: "kb_query", Token: authTok, Host: "api.corp.internal", Key: "ports/tcp",
 	}, 2*time.Second)
 	if err != nil || qResp == nil || !qResp.OK || !strings.Contains(string(qResp.Result), `["80","443"]`) {
@@ -1195,14 +1203,14 @@ func runAbstractUdsEngineDaemonCheckGo() (bool, string) {
 	cloudPl, _ := json.Marshal([]CloudPostureInput{
 		{Asset: "iam/root.json", Kind: "iam_json", Content: `{"Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}`},
 	})
-	batchResp, err := CallEngineDaemonRpcGo(sockAddr, DaemonRpcRequest{
+	batchResp, err := CallEngineDaemonRpcGo(dialAddr, DaemonRpcRequest{
 		ID: "b-1", Method: "-audit-cloud-posture", Token: authTok, Payload: cloudPl,
 	}, 2*time.Second)
 	if err != nil || batchResp == nil || !batchResp.OK || !strings.Contains(string(batchResp.Result), "CWE-269") {
 		return false, fmt.Sprintf("daemon in-memory batch RPC failed err=%v resp=%+v", err, batchResp)
 	}
 
-	sdResp, err := CallEngineDaemonRpcGo(sockAddr, DaemonRpcRequest{
+	sdResp, err := CallEngineDaemonRpcGo(dialAddr, DaemonRpcRequest{
 		ID: "sd-1", Method: "shutdown", Token: authTok,
 	}, 2*time.Second)
 	if err != nil || sdResp == nil || !sdResp.OK {

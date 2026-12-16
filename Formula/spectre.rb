@@ -4,6 +4,8 @@ class Spectre < Formula
   version "24.3.0"
   license "MIT"
 
+  # Note: `.github/workflows/release.yml` automatically stamps exact per-OS archive SHA-256
+  # digests into the published `spectre.rb` GitHub Release asset upon `v24.*` tag build.
   on_macos do
     on_arm do
       url "https://github.com/AmaQi701/spectre-recon/releases/download/v24.3.0/spectre-darwin-arm64.tar.gz"

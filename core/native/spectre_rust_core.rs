@@ -36,6 +36,7 @@ pub mod rust_nvt_v3_dag_planner;
 pub mod rust_asset_cmdb_correlator;
 pub mod rust_declarative_cis_stig;
 pub mod rust_sast_ast_cfg_ssa;
+pub mod rust_declarative_sast_rules;
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -2473,6 +2474,45 @@ pub extern "C" fn spectre_rust_evaluate_declarative_benchmarks_json(
             return -1;
         };
         let out_s = rust_declarative_cis_stig::evaluate_declarative_benchmarks_json(in_str);
+        if write_c_buf(out_s.as_bytes(), out_ptr, out_cap) {
+            1
+        } else {
+            -2
+        }
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_eval_declarative_sast_rules_json(
+    in_ptr: *const u8,
+    in_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
+        return -2;
+    }
+    unsafe {
+        *out_ptr = 0;
+    }
+    if in_ptr.is_null() || in_len == 0 {
+        return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(raw) = ffi_slice(in_ptr, in_len) else {
+            return -1;
+        };
+        let Ok(in_str) = std::str::from_utf8(raw) else {
+            return -1;
+        };
+        let out_s = rust_declarative_sast_rules::evaluate_declarative_sast_rules_json(in_str);
         if write_c_buf(out_s.as_bytes(), out_ptr, out_cap) {
             1
         } else {

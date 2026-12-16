@@ -1,4 +1,4 @@
-name: SPECTRE Multi-OS Prebuilt Release & Container Pipeline
+name: SPECTRE Multi-OS Prebuilt Release & Threat-Intel DB Pipeline
 
 on:
   push:
@@ -10,6 +10,8 @@ permissions:
 
 jobs:
   build-archives:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -23,23 +25,28 @@ jobs:
           - os: macos-14
             target_id: darwin-arm64
             archive_ext: tar.gz
+          - os: macos-15-intel
+            target_id: darwin-amd64
+            archive_ext: tar.gz
           - os: windows-latest
             target_id: windows-amd64
             archive_ext: zip
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
 
-      - name: Build precompiled Linux bundle
+      - name: Build precompiled Linux bundle, Debian package, and Threat-Intel DB
         if: runner.os == 'Linux'
+        env:
+          TARGET_ID: ${{ matrix.target_id }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            g++ libssl-dev python3-cryptography python3-urllib3 python3-yaml
+            dpkg-dev fakeroot g++ libssl-dev python3-cryptography python3-urllib3 python3-yaml
           command -v cargo >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends cargo rustc
           command -v go >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends golang-go
           g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
@@ -50,15 +57,24 @@ jobs:
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-agent ./cmd/spectre-agent)
           python3 spectre_cli.py --doctor
-          mkdir -p release-out/spectre
-          cp -R agents config core intel plugins schemas ui CHANGELOG.md LICENSE README.md \
+          ./core/native/spectre-intel-indexer doctor
+          mkdir -p dist-assets release-out/spectre/intel
+          cp intel/spectre_intel.db release-out/spectre/intel/spectre_intel.db
+          if [ "$TARGET_ID" = "linux-amd64" ]; then
+            ./core/native/spectre-intel-indexer bundle-db --out dist-assets/spectre-intel-db.sqlite.gz
+            chmod +x build_deb.sh && ./build_deb.sh
+            cp dist/spectre_*_amd64.deb dist-assets/
+          fi
+          cp -R agents config core plugins schemas ui CHANGELOG.md LICENSE README.md \
             THIRD_PARTY_LICENSES.md apex_gtk_app.py install.sh launch_apex.sh launch_spectre.sh \
             spectre_cli.py spectre_studio.py requirements.txt release-out/spectre/
-          tar -C release-out -czf "spectre-${{ matrix.target_id }}.tar.gz" spectre
-          sha256sum "spectre-${{ matrix.target_id }}.tar.gz" > "spectre-${{ matrix.target_id }}.tar.gz.sha256"
+          tar -C release-out -czf "dist-assets/spectre-${TARGET_ID}.tar.gz" spectre
+          (cd dist-assets && sha256sum "spectre-${TARGET_ID}.tar.gz" > "spectre-${TARGET_ID}.tar.gz.sha256")
 
-      - name: Build precompiled macOS ARM64 bundle
+      - name: Build precompiled macOS (ARM64 & Intel AMD64) bundle
         if: runner.os == 'macOS'
+        env:
+          TARGET_ID: ${{ matrix.target_id }}
         run: |
           brew install openssl@3 go
           OPENSSL_PREFIX="$(brew --prefix openssl@3)"
@@ -71,26 +87,94 @@ jobs:
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-agent ./cmd/spectre-agent)
           python3 -m pip install --break-system-packages --quiet pyyaml cryptography urllib3 || python3 -m pip install --quiet pyyaml cryptography urllib3
           python3 spectre_cli.py --doctor
-          mkdir -p release-out/spectre
-          cp -R agents config core intel plugins schemas ui CHANGELOG.md LICENSE README.md \
+          ./core/native/spectre-intel-indexer doctor
+          mkdir -p dist-assets release-out/spectre/intel
+          cp intel/spectre_intel.db release-out/spectre/intel/spectre_intel.db
+          cp -R agents config core plugins schemas ui CHANGELOG.md LICENSE README.md \
             THIRD_PARTY_LICENSES.md apex_gtk_app.py install.sh launch_apex.sh launch_spectre.sh \
             spectre_cli.py spectre_studio.py requirements.txt release-out/spectre/
-          tar -C release-out -czf "spectre-${{ matrix.target_id }}.tar.gz" spectre
-          shasum -a 256 "spectre-${{ matrix.target_id }}.tar.gz" > "spectre-${{ matrix.target_id }}.tar.gz.sha256"
+          tar -C release-out -czf "dist-assets/spectre-${TARGET_ID}.tar.gz" spectre
+          (cd dist-assets && shasum -a 256 "spectre-${TARGET_ID}.tar.gz" > "spectre-${TARGET_ID}.tar.gz.sha256")
 
       - name: Build precompiled Windows AMD64 bundle
         if: runner.os == 'Windows'
         shell: bash
         run: |
+          if [ -x /c/msys64/usr/bin/pacman.exe ] && [ ! -f /c/msys64/mingw64/include/openssl/evp.h ]; then
+            /c/msys64/usr/bin/pacman.exe -Sy --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl
+          fi
+          export PATH="/c/msys64/mingw64/bin:/c/mingw64/bin:$PATH"
+          g++ -O3 -std=c++17 -shared -static-libgcc -static-libstdc++ core/native/*.cpp \
+            -Wl,-Bstatic -lssl -lcrypto -lwinpthread -Wl,-Bdynamic -lws2_32 -lcrypt32 -lgdi32 \
+            -o core/native/spectre_accel.dll || \
+          g++ -O3 -std=c++17 -shared -static-libgcc -static-libstdc++ core/native/*.cpp \
+            -lssl -lcrypto -lws2_32 -lcrypt32 -lgdi32 -o core/native/spectre_accel.dll
+          test -f core/native/spectre_accel.dll
           cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir "$RUNNER_TEMP/spectre_cargo"
           cp "$RUNNER_TEMP/spectre_cargo/release/spectre_rust_core.dll" core/native/spectre_rust_core.dll
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer.exe .)
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-agent-windows-amd64.exe ./cmd/spectre-agent)
           python -m pip install pyyaml cryptography urllib3
           python spectre_cli.py --doctor
-          mkdir -p release-out/spectre
-          cp -R agents config core intel plugins schemas ui CHANGELOG.md LICENSE README.md \
+          ./core/native/spectre-intel-indexer.exe doctor
+          mkdir -p dist-assets release-out/spectre/intel
+          cp intel/spectre_intel.db release-out/spectre/intel/spectre_intel.db
+          cp -R agents config core plugins schemas ui CHANGELOG.md LICENSE README.md \
             THIRD_PARTY_LICENSES.md apex_gtk_app.py install.sh launch_apex.sh launch_spectre.sh \
             spectre_cli.py spectre_studio.py requirements.txt release-out/spectre/
-          python -c "import shutil; shutil.make_archive('spectre-windows-amd64', 'zip', 'release-out', 'spectre')"
-          sha256sum "spectre-windows-amd64.zip" > "spectre-windows-amd64.zip.sha256"
+          python -c "import shutil; shutil.make_archive('dist-assets/spectre-windows-amd64', 'zip', 'release-out', 'spectre')"
+          (cd dist-assets && sha256sum "spectre-windows-amd64.zip" > "spectre-windows-amd64.zip.sha256")
+
+      - name: Upload built release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: spectre-assets-${{ matrix.target_id }}
+          path: dist-assets/*
+          if-no-files-found: error
+
+  publish-github-release:
+    needs: build-archives
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Download all multi-OS release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: collected-assets
+          merge-multiple: true
+
+      - name: Stamp exact SHA256 hashes into Homebrew Formula and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, re
+          from pathlib import Path
+          assets = Path("collected-assets")
+          formula = Path("Formula/spectre.rb").read_text(encoding="utf-8")
+          for tid in ("darwin-arm64", "darwin-amd64", "linux-arm64", "linux-amd64"):
+              pf = assets / f"spectre-{tid}.tar.gz"
+              if pf.is_file():
+                  digest = hashlib.sha256(pf.read_bytes()).hexdigest()
+                  formula = re.sub(
+                      rf'(spectre-{re.escape(tid)}\.tar\.gz"\s+sha256\s+")[0-9a-fA-F]{{64}}(")',
+                      rf"\g<1>{digest}\g<2>",
+                      formula,
+                  )
+          (assets / "spectre.rb").write_text(formula, encoding="utf-8")
+          PY
+          cd collected-assets
+          sha256sum spectre-* > SHA256SUMS.txt
+          if gh release view "$REL_TAG" >/dev/null 2>&1; then
+            gh release upload "$REL_TAG" --clobber *
+          else
+            gh release create "$REL_TAG" --title "SPECTRE $REL_TAG" --generate-notes *
+          fi

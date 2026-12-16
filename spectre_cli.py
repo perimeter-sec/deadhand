@@ -47,6 +47,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rebuild-intel", action="store_true", help="Compile/refresh intel/spectre_intel.db, Go-indexed SecLists wordlists, and Clean-Room KEV NVTs")
     p.add_argument("--mcp-server", action="store_true", help="Launch local read-only JSON-RPC 2.0 MCP server on stdio via Go native engine")
     p.add_argument("--sync-feeds", nargs="?", const="auto", default="", help="Stream clean-room OSV/NVD advisories via Go native engine and rebuild intel DB")
+    p.add_argument("--sync-db", nargs="?", const="auto", default="", help="Download & SHA-256 verify precompiled Threat-Intel SQLite B-Tree bundle (.sqlite.gz) without compilers")
+    p.add_argument("--sync-db-sha256", default="", help="Optional expected 64-hex SHA-256 digest for --sync-db")
+    p.add_argument("--allow-loopback-db-mirror", action="store_true", help="Allow loopback http://127.0.0.1 or file:// mirror URL for --sync-db")
+    p.add_argument("--bundle-intel-db", default="", help="Package current intel/spectre_intel.db into a SHA-256 manifested .sqlite.gz release bundle")
     p.add_argument("--sync-csaf", default="", help="Sync official OASIS CSAF 2.0 / MSRC CVRF v3.0 & PSIRT JSON file or HTTPS URL into intel/spectre_intel.db")
     p.add_argument("--import-sarif", default="", help="Ingest external Semgrep/CodeQL/Trivy OASIS SARIF 2.1.0 report via 7-Gate Refuting Triage")
     p.add_argument("-n", "--name", default="", help="Project name (defaults to target host)")
@@ -572,9 +576,15 @@ def _run_doctor_diagnostics(db_path: str, db_url: str = "") -> int:
     go_wire_tot = max(25, int(go_st.get("checks_total") or 25))
     go_wire_all = bool(go_st.get("all_passed"))
     ping_obj = fast_go_daemon_ping(timeout_s=5.0)
+    ipc_mode = str(ping_obj.get("ipc") or "")
+    uid_ok = (
+        (int(ping_obj.get("uid") or -1) == _os.getuid())
+        if hasattr(_os, "getuid")
+        else bool(ping_obj.get("ok", True))
+    )
     peercred_ok = (
-        str(ping_obj.get("ipc") or "") == "AF_UNIX_SO_PEERCRED"
-        and int(ping_obj.get("uid") or -1) == _os.getuid()
+        ipc_mode in ("AF_UNIX_SO_PEERCRED", "AF_UNIX_LOCAL_PEERCRED", "LOOPBACK_TCP_TOKEN", "AF_UNIX_WIN32_TOKEN")
+        and uid_ok
         and int(ping_obj.get("abi") or 0) >= 1000
     )
     ipc_lbl = "UDS_DAEMON_ACTIVE" if peercred_ok else "INACTIVE"
@@ -678,6 +688,22 @@ def main(argv: list[str] | None = None) -> int:
     if int(args.min_qod) < 0 or int(args.min_qod) > 100:
         print(f"[ERR] --min-qod must be between 0 and 100 (got {args.min_qod}).", file=sys.stderr)
         return 1
+    if str(args.bundle_intel_db or "").strip():
+        from core.native_bridge import fast_go_bundle_intel_db
+        rep_bd = fast_go_bundle_intel_db(str(args.bundle_intel_db).strip())
+        print(json.dumps(rep_bd, indent=2, ensure_ascii=False))
+        return 0 if rep_bd.get("ok") else 1
+    if str(args.sync_db or "").strip():
+        from core.native_bridge import fast_go_sync_intel_db
+        db_src_u = "" if args.sync_db == "auto" else str(args.sync_db).strip()
+        rep_sd = fast_go_sync_intel_db(
+            db_src_u,
+            sha256_hex=str(args.sync_db_sha256 or "").strip(),
+            proxy_url=px_cli,
+            allow_loopback=bool(args.allow_loopback_db_mirror),
+        )
+        print(json.dumps(rep_sd, indent=2, ensure_ascii=False))
+        return 0 if rep_sd.get("ok") else 1
     if args.sync_feeds:
         if args.sync_feeds == "auto":
             from core.threat_intel_pack import sync_cleanroom_feeds_via_go

@@ -79,10 +79,20 @@ jobs:
           python3 spectre_cli.py --doctor
           ./core/native/spectre-intel-indexer doctor
 
-      - name: Compile Rust tree-sitter and Go native engines on Windows AMD64
+      - name: Compile C++17, Rust tree-sitter, and Go native engines on Windows AMD64
         if: runner.os == 'Windows'
         shell: bash
         run: |
+          if [ -x /c/msys64/usr/bin/pacman.exe ] && [ ! -f /c/msys64/mingw64/include/openssl/evp.h ]; then
+            /c/msys64/usr/bin/pacman.exe -Sy --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl
+          fi
+          export PATH="/c/msys64/mingw64/bin:/c/mingw64/bin:$PATH"
+          g++ -O3 -std=c++17 -shared -static-libgcc -static-libstdc++ core/native/*.cpp \
+            -Wl,-Bstatic -lssl -lcrypto -lwinpthread -Wl,-Bdynamic -lws2_32 -lcrypt32 -lgdi32 \
+            -o core/native/spectre_accel.dll || \
+          g++ -O3 -std=c++17 -shared -static-libgcc -static-libstdc++ core/native/*.cpp \
+            -lssl -lcrypto -lws2_32 -lcrypt32 -lgdi32 -o core/native/spectre_accel.dll
+          test -f core/native/spectre_accel.dll
           cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir "$RUNNER_TEMP/spectre_cargo"
           cp "$RUNNER_TEMP/spectre_cargo/release/spectre_rust_core.dll" core/native/spectre_rust_core.dll
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer.exe .)

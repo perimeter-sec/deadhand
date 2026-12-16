@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-DYNAMIC-REGEXP
+kind: sast-taint-v1
+title: JavaScript/TypeScript Dynamic RegExp Construction from User Input (CWE-1333)
+category: Regular Expression DoS (SAST)
+severity: Medium
+cvss: 6.5
+cwe: CWE-1333
+owasp: A06:2021
+qod: 90
+languages:
+- javascript
+- typescript
+mode: taint
+callees:
+- RegExp
+sources:
+- req.query
+- req.body
+param_sources: true
+sanitizers:
+- escapeRegExp
+- escapeStringRegexp
+tainted_arg_indices:
+- 0
+remediation: Escape metacharacters (`escapeRegExp`) or use linear-time substring matching (`String.prototype.includes`).
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function filterRows(patternInput: string, text: string) {\n  const rx = new RegExp(patternInput, 'i');\n  return rx.test(text);\n\
+      }\n"
+  true_negative:
+    language: typescript
+    code: "export function filterRowsSafe(patternInput: string, text: string) {\n  const safePat = escapeRegExp(patternInput);\n  const rx = new\
+      \ RegExp(safePat, 'i');\n  return rx.test(text);\n}\n"

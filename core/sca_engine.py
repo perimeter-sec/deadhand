@@ -459,6 +459,8 @@ def run_sca_dependency_audit(
 ) -> int:
     manifest_names = SUPPORTED_MANIFEST_NAMES
     total_written = 0
+    if isinstance(code_paths, (str, Path)):
+        code_paths = [str(code_paths)]
 
     def _is_sca_manifest(pf: Path) -> bool:
         fl = pf.name.lower()

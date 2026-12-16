@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-TLS-NOVERIFY
+kind: sast-taint-v1
+title: Python TLS Certificate Verification Explicitly Disabled (CWE-295)
+category: Cryptographic / TLS Posture (SAST)
+severity: Medium
+cvss: 6.5
+cwe: CWE-295
+owasp: A02:2021
+qod: 95
+languages:
+- python
+mode: call-ast
+callees:
+- requests.get
+- requests.post
+- httpx.Client
+- httpx.AsyncClient
+arg_must_contain_any:
+- verify=False
+remediation: Enable TLS certificate verification (`verify=True` or a pinned CA bundle path) on all outbound HTTPS clients.
+test_cases:
+  true_positive:
+    language: python
+    code: "import requests\ndef poll_partner():\n    return requests.get(\"https://partner.example.org/health\", verify=False)\n"
+  true_negative:
+    language: python
+    code: "import requests\ndef poll_partner_safe():\n    return requests.get(\"https://partner.example.org/health\", verify=True)\n"

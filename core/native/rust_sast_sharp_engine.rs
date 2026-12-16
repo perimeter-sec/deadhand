@@ -1741,6 +1741,19 @@ fn process_php_taint_line(
     {
         safe_lines.insert(lineno);
     }
+    if (s.starts_with("if ") || s.starts_with("if("))
+        && (contains_ci(s, "strpos(") || contains_ci(s, "str_starts_with("))
+        && (s.contains("!== 0") || s.contains("!= 0") || s.contains("!str_starts_with"))
+    {
+        let guarded_now: Vec<String> = tainted
+            .iter()
+            .filter(|tv| contains_exact_ident(s, tv, true))
+            .cloned()
+            .collect();
+        for gv in guarded_now {
+            tainted.remove(&gv);
+        }
+    }
     if s.starts_with('$') && s.ends_with(';') {
         let b = s.as_bytes();
         let mut k = 1usize;
@@ -1753,7 +1766,7 @@ fn process_php_taint_line(
             if let Some(rhs_raw) = tail.strip_prefix('=').filter(|r| !r.starts_with('=')) {
                 let rhs = rhs_raw.trim().trim_end_matches(';').trim();
                 if rhs.starts_with("(int)")
-                    || ["intval", "floatval", "escapeshellarg", "htmlspecialchars"]
+                    || ["intval", "floatval", "basename", "escapeshellarg", "htmlspecialchars"]
                         .iter()
                         .any(|fn_s| contains_word_ci(rhs, fn_s))
                 {

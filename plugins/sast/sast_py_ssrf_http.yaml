@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-SSRF-HTTP
+kind: sast-taint-v1
+title: Python Outbound HTTP Client Request to Tainted Destination URL (CWE-918)
+category: Server-Side Request Forgery (SAST)
+severity: High
+cvss: 8.6
+cwe: CWE-918
+owasp: A10:2021
+qod: 93
+languages:
+- python
+mode: taint
+callees:
+- requests.get
+- requests.post
+- httpx.get
+- httpx.post
+- urlopen
+sources:
+- request.args
+- request.json
+param_sources: true
+sanitizers:
+- validate_outbound_url
+- enforce_allowlist_host
+tainted_arg_indices:
+- 0
+remediation: Enforce strict hostname allowlists and resolve DNS against RFC1918/link-local IP blocks in a custom transport dialer.
+test_cases:
+  true_positive:
+    language: python
+    code: "import httpx\ndef fetch_feed(feed_url):\n    return httpx.get(feed_url, timeout=3.0)\n"
+  true_negative:
+    language: python
+    code: "import httpx\ndef fetch_feed_safe(feed_url):\n    safe_u = validate_outbound_url(feed_url)\n    return httpx.get(safe_u, timeout=3.0)\n"

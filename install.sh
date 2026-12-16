@@ -95,12 +95,23 @@ if [[ "${FROM_RELEASE}" -eq 1 ]]; then
     TARGET_ID="$(detect_target)"
     STAGE_DIR="$(mktemp -d -t spectre_user_install.XXXXXX)"
     ARCHIVE="spectre-${TARGET_ID}.tar.gz"
-    BASE_URL="https://github.com/${REPO_SLUG}/releases/download/v${VERSION}"
+    BASE_URL="${SPECTRE_RELEASE_BASE_URL:-https://github.com/${REPO_SLUG}/releases/download/v${VERSION}}"
     curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${STAGE_DIR}/${ARCHIVE}"
     curl -fsSL "${BASE_URL}/${ARCHIVE}.sha256" -o "${STAGE_DIR}/${ARCHIVE}.sha256"
     verify_sha256 "${STAGE_DIR}/${ARCHIVE}" "${STAGE_DIR}/${ARCHIVE}.sha256"
     tar -C "${STAGE_DIR}" -xzf "${STAGE_DIR}/${ARCHIVE}"
     cp -R "${STAGE_DIR}/spectre/." "${PREFIX_DIR}/"
+    mkdir -p "${PREFIX_DIR}/intel" "${PREFIX_DIR}/workspaces" "${PREFIX_DIR}/reports"
+    if [[ ! -f "${PREFIX_DIR}/intel/spectre_intel.db" ]]; then
+        DB_GZ="spectre-intel-db.sqlite.gz"
+        if curl -fsSL "${BASE_URL}/${DB_GZ}" -o "${STAGE_DIR}/${DB_GZ}" 2>/dev/null && \
+           curl -fsSL "${BASE_URL}/${DB_GZ}.sha256" -o "${STAGE_DIR}/${DB_GZ}.sha256" 2>/dev/null; then
+            verify_sha256 "${STAGE_DIR}/${DB_GZ}" "${STAGE_DIR}/${DB_GZ}.sha256"
+            gzip -dc "${STAGE_DIR}/${DB_GZ}" > "${PREFIX_DIR}/intel/spectre_intel.db"
+        elif command -v python3 >/dev/null 2>&1 && python3 -c "import yaml, cryptography" >/dev/null 2>&1; then
+            python3 "${PREFIX_DIR}/spectre_cli.py" --rebuild-intel >/dev/null
+        fi
+    fi
 else
     if [[ ! -f "${SCRIPT_DIR}/spectre_cli.py" ]]; then
         echo "[ERR] Run ./install.sh inside a SPECTRE checkout or pass --from-release" >&2
@@ -192,7 +203,7 @@ ln -sfn "${PREFIX_DIR}/spectre_cli.py" "${BIN_DIR}/spectre-cli"
 
 echo "[OK] Installed SPECTRE v${VERSION} to ${PREFIX_DIR}"
 echo "[OK] Linked ${BIN_DIR}/spectre, ${BIN_DIR}/spectre-cli, and ${BIN_DIR}/spectre-core"
-if [[ "${GO_ONLY}" -eq 1 ]] || ! command -v python3 >/dev/null 2>&1; then
+if [[ "${GO_ONLY}" -eq 1 ]] || ! command -v python3 >/dev/null 2>&1 || ! python3 -c "import yaml, cryptography" >/dev/null 2>&1; then
     "${BIN_DIR}/spectre-core" doctor
 else
     python3 "${PREFIX_DIR}/spectre_cli.py" --doctor

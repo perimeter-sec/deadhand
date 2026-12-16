@@ -27,7 +27,7 @@ ulimit -n 65536 2>/dev/null || true
 GO_CORE_BIN="${SCRIPT_DIR}/core/native/spectre-intel-indexer"
 if [[ $# -gt 0 ]]; then
     case "$1" in
-        oci|scan|bola|doctor|version)
+        oci|scan|bola|doctor|version|sync-db|bundle-db)
             if [[ -x "${GO_CORE_BIN}" ]]; then
                 exec "${GO_CORE_BIN}" "$@"
             fi

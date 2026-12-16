@@ -7,6 +7,7 @@ SPECTRE makes authoring deterministic, zero-false-positive (`0%` Soft-200 FP) vu
 Point your editor's YAML/JSON language server at the schemas in [`schemas/`](../schemas/):
 
 - `schemas/spectre-plugin-v2.schema.json` — Stateful multi-step YAML v2 plugins (`plugins/*.yaml`)
+- `schemas/spectre-sast-rule-v1.schema.json` — Declarative 8-grammar `tree-sitter` CST/CFG/Phi-SSA SAST rules (`plugins/sast/*.yaml`)
 - `schemas/spectre-nvt-v3.schema.json` — Topological `HostKB` `Detect -> Gate -> Verify` NVT v3 rules (`config/nvt_v3_enterprise_pack.json`)
 - `schemas/spectre-cis-stig.schema.json` — Declarative CIS Level-1/2 & DISA STIG controls (`config/cis_stig_declarative_pack.json`)
 
@@ -51,4 +52,49 @@ To bootstrap YAML v2 rules from vendor OASIS CSAF 2.0 JSON advisories:
 
 ```bash
 python3 tools/nvt_sdk_generator.py --from-csaf advisory.csaf.json --out-dir /tmp/generated_plugins
+```
+
+## 4. Authoring Open YAML `tree-sitter` SAST Rules (`plugins/sast/*.yaml`)
+
+Drop any `kind: sast-taint-v1` YAML rule into `plugins/sast/` to evaluate custom sinks, sources, and sanitizers over SPECTRE's compiled 8-grammar Rust `tree-sitter` CST, Basic-Block CFG dominator kills, and `CfgPhiNode` SSA engine — **zero Rust recompilation required**:
+
+```yaml
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+id: SAST-CUSTOM-GRAPHQL-SQL
+kind: sast-taint-v1
+title: TypeScript GraphQL Resolver Unparameterized SQL Query (CWE-89)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.1
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages: [typescript, javascript]
+mode: taint
+callees: [pool.query, db.query]
+sources: [args., ctx.req.query]
+param_sources: true
+sanitizers: [parseInt, Number]
+tainted_arg_indices: [0]
+require_single_arg: true
+remediation: "Use parameterized placeholders (`pool.query('SELECT ... WHERE id = $1', [id])`)."
+test_cases:
+  true_positive:
+    language: typescript
+    code: |
+      export function resolveTenant(pool: any, slug: string) {
+        return pool.query(`SELECT id FROM tenants WHERE slug = '${slug}'`);
+      }
+  true_negative:
+    language: typescript
+    code: |
+      export function resolveTenantSafe(pool: any, slug: string) {
+        return pool.query('SELECT id FROM tenants WHERE slug = $1', [slug]);
+      }
+```
+
+Validate all `30` HTTP/NVT plugins and `20+` `tree-sitter` SAST rules in one command:
+
+```bash
+python3 spectre_cli.py --validate-plugin plugins
 ```

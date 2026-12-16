@@ -131,6 +131,8 @@ type StandaloneOciAuditReportGo struct {
 	ElapsedMs         float64                      `json:"elapsed_ms"`
 	PeakHeapMB        float64                      `json:"peak_heap_mb"`
 	Vulnerabilities   []StandaloneOciVulnFindingGo `json:"vulnerabilities"`
+	RawPackagesText   string                       `json:"-"`
+	RawDependencies   []CatalogedDependencyGo      `json:"-"`
 }
 
 func openSqliteBTreeReaderGo(dbPath string) (*sqliteBTreeReaderGo, error) {
@@ -974,10 +976,38 @@ var standaloneBinToSrcGo = map[string]string{
 	"liblzma5": "xz-utils", "libzstd1": "libzstd", "libbz2-1.0": "bzip2",
 	"libgcrypt20": "libgcrypt20", "libtasn1-6": "libtasn1-6", "libnettle8": "nettle", "libhogweed6": "nettle",
 	"libidn2-0": "libidn2", "libunistring2": "libunistring", "libkrb5-3": "krb5", "libgssapi-krb5-2": "krb5",
-	"libk5crypto3": "krb5", "libpam0g": "pam", "libtinfo6": "ncurses", "ncurses-bin": "ncurses",
+	"libk5crypto3": "krb5", "libkrb5support0": "krb5", "libpam0g": "pam", "libtinfo6": "ncurses",
+	"libncurses6": "ncurses", "libncursesw6": "ncurses", "ncurses-bin": "ncurses",
 	"ncurses-base": "ncurses", "perl-base": "perl", "gpgv": "gnupg2", "login": "shadow", "passwd": "shadow",
+	"gcc-12-base": "gcc-12", "libgcc-s1": "gcc-12", "libstdc++6": "gcc-12",
 	"bsdutils": "util-linux", "mount": "util-linux", "util-linux": "util-linux",
 	"libblkid1": "util-linux", "libmount1": "util-linux", "libsmartcols1": "util-linux", "libuuid1": "util-linux",
+}
+
+func alignEpochForDistroAdvGo(candVer string, binVer string, advVer string, isSrcLookup bool) string {
+	advHasEp := false
+	if c := strings.IndexByte(advVer, ':'); c > 0 {
+		if _, err := strconv.Atoi(advVer[:c]); err == nil {
+			advHasEp = true
+		}
+	}
+	candCol := strings.IndexByte(candVer, ':')
+	candHasEp := false
+	if candCol > 0 {
+		if _, err := strconv.Atoi(candVer[:candCol]); err == nil {
+			candHasEp = true
+		}
+	}
+	if advHasEp && !candHasEp {
+		if bCol := strings.IndexByte(binVer, ':'); bCol > 0 {
+			if _, err := strconv.Atoi(binVer[:bCol]); err == nil {
+				return binVer[:bCol+1] + candVer
+			}
+		}
+	} else if !advHasEp && candHasEp && isSrcLookup {
+		return candVer[candCol+1:]
+	}
+	return candVer
 }
 
 func mapPurlEcoToVendorGo(purl string) (string, string) {
@@ -1090,18 +1120,21 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 				if len(hitCves) > 0 {
 					break
 				}
+				isSrcLookup := cand.prod != binPkg
 				for _, vend := range vendors {
-					rows := rd.queryCvesByVendorProdGo(vend, cand.prod, 200)
+					rows := rd.queryCvesByVendorProdGo(vend, cand.prod, 2000)
 					for _, rw := range rows {
-						if !isDistroComparableGo(cand.cmpVer, rw.MaxVer) {
+						effVer := alignEpochForDistroAdvGo(cand.cmpVer, binVer, rw.MaxVer, isSrcLookup)
+						if !isDistroComparableGo(effVer, rw.MaxVer) {
 							continue
 						}
 						if rw.MinVer != "" && rw.MinVer != "*" && rw.MinVer != "0" {
-							if !isDistroComparableGo(cand.cmpVer, rw.MinVer) || compareDistroVerGo(cand.cmpVer, rw.MinVer) < 0 {
+							effMin := alignEpochForDistroAdvGo(cand.cmpVer, binVer, rw.MinVer, isSrcLookup)
+							if !isDistroComparableGo(effMin, rw.MinVer) || compareDistroVerGo(effMin, rw.MinVer) < 0 {
 								continue
 							}
 						}
-						if compareDistroVerGo(cand.cmpVer, rw.MaxVer) < 0 {
+						if compareDistroVerGo(effVer, rw.MaxVer) < 0 {
 							if !seenCve[rw.CveID] {
 								seenCve[rw.CveID] = true
 								hitCves = append(hitCves, rw.CveID)
@@ -1116,7 +1149,7 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 								}
 							}
 							matchedSrc = cand.prod
-							usedVer = cand.cmpVer
+							usedVer = effVer
 						}
 					}
 				}
@@ -1256,6 +1289,8 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 		ElapsedMs:       float64(time.Since(t0).Microseconds()) / 1000.0,
 		PeakHeapMB:      math.Round((float64(ms.Sys)/(1024.0*1024.0))*100.0) / 100.0,
 		Vulnerabilities: vulns,
+		RawPackagesText: cat.PackagesText,
+		RawDependencies: cat.Dependencies,
 	}, nil
 }
 
@@ -1316,9 +1351,45 @@ func printStandaloneHelpGo() {
 	fmt.Println("SPECTRE v24.3.0 Standalone Zero-Python Static Security Engine (ABI=1000, CGO_ENABLED=0)")
 	fmt.Println("Usage:")
 	fmt.Println("  spectre-core doctor [--intel-db path] [--json]")
-	fmt.Println("  spectre-core oci <image.tar | oci://registry/repo:tag> [--intel-db path] [--json]")
-	fmt.Println("  spectre-core scan <host_or_url> [--ports 22,80,443,6379] [--proxy url] [--json]")
-	fmt.Println("  spectre-core bola --url <endpoint> --role-a <hdr> --role-b <hdr> [--proxy url] [--json]")
+	fmt.Println("  spectre-core oci <image.tar | oci://registry/repo:tag> [--intel-db path] [--sarif out.sarif] [--sbom out.cdx.json] [--json]")
+	fmt.Println("  spectre-core scan <host_or_url> [--ports 22,80,443,6379] [--proxy url] [--sarif out.sarif] [--json]")
+	fmt.Println("  spectre-core bola --url <endpoint> --role-a <hdr> --role-b <hdr> [--proxy url] [--sarif out.sarif] [--json]")
+	fmt.Println("  spectre-core sync-db [--url <bundle.sqlite.gz>] [--intel-db dest] [--sha256 hex] [--proxy url] [--json]")
+	fmt.Println("  spectre-core bundle-db [--intel-db src] --out <spectre-intel-db.sqlite.gz> [--json]")
+}
+
+func permuteFlagSetArgsGo(fs *flag.FlagSet, rawArgs []string) []string {
+	type boolFlagger interface {
+		IsBoolFlag() bool
+	}
+	var flagsPart, posPart []string
+	for i := 0; i < len(rawArgs); i++ {
+		tok := rawArgs[i]
+		if tok == "--" {
+			posPart = append(posPart, rawArgs[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(tok, "-") && len(tok) > 1 {
+			flagsPart = append(flagsPart, tok)
+			trimmed := strings.TrimLeft(tok, "-")
+			if strings.IndexByte(trimmed, '=') < 0 {
+				fl := fs.Lookup(trimmed)
+				isBool := false
+				if fl != nil {
+					if bf, ok := fl.Value.(boolFlagger); ok && bf.IsBoolFlag() {
+						isBool = true
+					}
+				}
+				if fl != nil && !isBool && i+1 < len(rawArgs) {
+					i++
+					flagsPart = append(flagsPart, rawArgs[i])
+				}
+			}
+		} else {
+			posPart = append(posPart, tok)
+		}
+	}
+	return append(flagsPart, posPart...)
 }
 
 func maybeRunStandaloneCliSubcommandGo(args []string) bool {
@@ -1337,7 +1408,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		fs := flag.NewFlagSet("doctor", flag.ExitOnError)
 		dbFlag := fs.String("intel-db", "", "Path to spectre_intel.db SQLite3 B-Tree")
 		asJson := fs.Bool("json", false, "Output JSON diagnostics")
-		_ = fs.Parse(args[2:])
+		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
 		dbPath := resolveDefaultIntelDbPathGo(*dbFlag)
 		rd, err := openSqliteBTreeReaderGo(dbPath)
 		if err != nil {
@@ -1394,20 +1465,33 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		dbFlag := fs.String("intel-db", "", "Path to spectre_intel.db SQLite3 B-Tree")
 		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
 		insec := fs.Bool("insecure", false, "Skip TLS verification for local registry")
+		sarifOut := fs.String("sarif", "", "Optional OASIS SARIF 2.1.0 output path (or '-')")
+		sbomOut := fs.String("sbom", "", "Optional CycloneDX 1.5 SBOM+VEX output path (or '-')")
 		asJson := fs.Bool("json", false, "Emit JSON report")
-		_ = fs.Parse(args[2:])
+		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
 		target := ""
 		if fs.NArg() >= 1 {
 			target = fs.Arg(0)
 		}
 		if target == "" {
-			fmt.Fprintln(os.Stderr, "Usage: spectre-core oci <archive.tar | oci://image:tag> [--json]")
+			fmt.Fprintln(os.Stderr, "Usage: spectre-core oci <archive.tar | oci://image:tag> [--sarif out.sarif] [--sbom out.cdx.json] [--json]")
 			os.Exit(2)
 		}
 		rep, err := auditOciStandaloneGo(target, *dbFlag, *pxFlag, *insec)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[OCI-ERR] %v\n", err)
 			os.Exit(1)
+		}
+		if err := WriteStandaloneOciSarifGo(rep, *sarifOut); err != nil {
+			fmt.Fprintf(os.Stderr, "[SARIF-ERR] %v\n", err)
+			os.Exit(1)
+		}
+		if err := WriteStandaloneOciCycloneDxGo(rep, rep.RawPackagesText, rep.RawDependencies, *sbomOut); err != nil {
+			fmt.Fprintf(os.Stderr, "[SBOM-ERR] %v\n", err)
+			os.Exit(1)
+		}
+		if *sarifOut == "-" || *sbomOut == "-" {
+			return true
 		}
 		if *asJson {
 			b, _ := json.MarshalIndent(rep, "", "  ")
@@ -1444,8 +1528,9 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		plugDir := fs.String("plugins-dir", "", "Optional YAML plugins directory")
 		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
 		tMs := fs.Int("timeout-ms", 2500, "Probe timeout in milliseconds")
+		sarifOut := fs.String("sarif", "", "Optional OASIS SARIF 2.1.0 output path (or '-')")
 		asJson := fs.Bool("json", false, "Emit JSON report")
-		_ = fs.Parse(args[2:])
+		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
 		if fs.NArg() < 1 {
 			fmt.Fprintln(os.Stderr, "Usage: spectre-core scan <host_or_url> [--ports 22,80,443] [--json]")
 			os.Exit(2)
@@ -1499,6 +1584,13 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			"socket_findings": sockHits,
 			"web_findings":    nvtFindings,
 		}
+		if err := WriteStandaloneScanSarifGo(rawTarget, sockHits, nvtFindings, *sarifOut); err != nil {
+			fmt.Fprintf(os.Stderr, "[SARIF-ERR] %v\n", err)
+			os.Exit(1)
+		}
+		if *sarifOut == "-" {
+			return true
+		}
 		if *asJson {
 			b, _ := json.MarshalIndent(outObj, "", "  ")
 			fmt.Println(string(b))
@@ -1522,10 +1614,11 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		roleB := fs.String("role-b", "", "Cross-tenant (Role-B) Authorization/Cookie header")
 		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
 		tMs := fs.Int("timeout-ms", 5000, "Request timeout in ms")
+		sarifOut := fs.String("sarif", "", "Optional OASIS SARIF 2.1.0 output path (or '-')")
 		asJson := fs.Bool("json", false, "Emit JSON report")
-		_ = fs.Parse(args[2:])
+		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
 		if strings.TrimSpace(*uFlag) == "" {
-			fmt.Fprintln(os.Stderr, "Usage: spectre-core bola --url <endpoint> --role-a <hdr> --role-b <hdr> [--json]")
+			fmt.Fprintln(os.Stderr, "Usage: spectre-core bola --url <endpoint> --role-a <hdr> --role-b <hdr> [--sarif out.sarif] [--json]")
 			os.Exit(2)
 		}
 		rep, err := RunLiveBolaReplayGo(&LiveBolaReplayRequestGo{
@@ -1540,6 +1633,13 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			fmt.Fprintf(os.Stderr, "[BOLA-ERR] %v\n", err)
 			os.Exit(1)
 		}
+		if err := WriteStandaloneBolaSarifGo(rep, *sarifOut); err != nil {
+			fmt.Fprintf(os.Stderr, "[SARIF-ERR] %v\n", err)
+			os.Exit(1)
+		}
+		if *sarifOut == "-" {
+			return true
+		}
 		if *asJson {
 			b, _ := json.MarshalIndent(rep, "", "  ")
 			fmt.Println(string(b))
@@ -1550,6 +1650,63 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			for _, f := range rep.Findings {
 				fmt.Printf("  [%s %s] %s — %s\n", f.Severity, f.CWE, f.Class, f.Evidence)
 			}
+		}
+		return true
+
+	case "bundle-db":
+		fs := flag.NewFlagSet("bundle-db", flag.ExitOnError)
+		dbFlag := fs.String("intel-db", "", "Source spectre_intel.db SQLite3 B-Tree")
+		outFlag := fs.String("out", "", "Destination .sqlite.gz path")
+		asJson := fs.Bool("json", false, "Emit JSON report")
+		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
+		if strings.TrimSpace(*outFlag) == "" {
+			fmt.Fprintln(os.Stderr, "Usage: spectre-core bundle-db [--intel-db src] --out <spectre-intel-db.sqlite.gz>")
+			os.Exit(2)
+		}
+		rep, err := BundleIntelDbGzipGo(*dbFlag, *outFlag)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[BUNDLE-DB-ERR] %v\n", err)
+			os.Exit(1)
+		}
+		if *asJson {
+			b, _ := json.MarshalIndent(rep, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			fmt.Printf("SPECTRE_DB_BUNDLE_OK | Bundle=%s | CompressedMB=%.2f | RawMB=%.2f | SHA256=%s | Records=%d\n",
+				rep.BundlePath, float64(rep.CompressedBytes)/(1024*1024),
+				float64(rep.RawBytes)/(1024*1024), rep.CompressedSHA256, rep.TotalRecords)
+		}
+		return true
+
+	case "sync-db":
+		fs := flag.NewFlagSet("sync-db", flag.ExitOnError)
+		urlFlag := fs.String("url", "", "Threat-Intel DB .sqlite.gz URL")
+		dbFlag := fs.String("intel-db", "", "Destination spectre_intel.db path")
+		shaFlag := fs.String("sha256", "", "Expected 64-hex SHA-256 of .sqlite.gz bundle")
+		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
+		allowLo := fs.Bool("allow-loopback", false, "Allow loopback http://127.0.0.1 or file:// mirror")
+		tSec := fs.Int("timeout-sec", 180, "Download timeout in seconds")
+		asJson := fs.Bool("json", false, "Emit JSON report")
+		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
+		rep, err := SyncIntelDbFromUrlGo(StandaloneSyncDbReqGo{
+			URL:            *urlFlag,
+			DestDBPath:     *dbFlag,
+			ExpectedSHA256: *shaFlag,
+			ProxyURL:       *pxFlag,
+			AllowLoopback:  *allowLo,
+			TimeoutSec:     *tSec,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[SYNC-DB-ERR] %v\n", err)
+			os.Exit(1)
+		}
+		if *asJson {
+			b, _ := json.MarshalIndent(rep, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			fmt.Printf("SPECTRE_SYNC_DB_OK | Dest=%s | Pages=%d | Records=%d | NotusLSC=%d | DefensiveMitNVTs=%d | SHA256=%s\n",
+				rep.DestDBPath, rep.TotalPages, rep.TotalRecords,
+				rep.NotusLSCRows, rep.DefensiveMitNVTs, rep.CompressedSHA256)
 		}
 		return true
 	}

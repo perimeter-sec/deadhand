@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-CMDI-SHELL
+kind: sast-taint-v1
+title: Python Subprocess Shell Command Execution with Tainted Argument (CWE-78)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.8
+cwe: CWE-78
+owasp: A03:2021
+qod: 96
+languages:
+- python
+mode: taint
+callees:
+- subprocess.run
+- subprocess.Popen
+- subprocess.call
+sources:
+- request.args
+- request.form
+- sys.argv
+param_sources: true
+sanitizers:
+- shlex.quote
+- int
+tainted_arg_indices:
+- 0
+arg_must_contain_any:
+- shell=True
+remediation: Pass command arguments as an explicit argv list with `shell=False` and validate tokens against an allowlist.
+test_cases:
+  true_positive:
+    language: python
+    code: "import subprocess\ndef archive_report(report_tag):\n    subprocess.run(f\"tar -cf out.tar {report_tag}\", shell=True)\n"
+  true_negative:
+    language: python
+    code: "import subprocess\ndef archive_report_safe(report_tag):\n    subprocess.run([\"tar\", \"-cf\", \"out.tar\", report_tag], check=True)\n"

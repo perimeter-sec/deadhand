@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-SQLI-STMT
+kind: sast-taint-v1
+title: Java JDBC Statement Execution with Concatenated Parameter (CWE-89)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.1
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- java
+mode: taint
+callees:
+- stmt.executeQuery
+- stmt.executeUpdate
+- statement.executeQuery
+sources:
+- request.getParameter
+- req.getParameter
+param_sources: true
+sanitizers:
+- Integer.parseInt
+- Long.parseLong
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: Replace `Statement.executeQuery` string concatenation with `PreparedStatement` and `?` bind parameters.
+test_cases:
+  true_positive:
+    language: java
+    code: "import java.sql.*;\npublic class AccountDao {\n  public ResultSet findByEmail(Statement stmt, String email) throws SQLException {\n\
+      \    String sql = \"SELECT id FROM accounts WHERE email = '\" + email + \"'\";\n    return stmt.executeQuery(sql);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import java.sql.*;\npublic class AccountDaoSafe {\n  public ResultSet findHealth(Statement stmt) throws SQLException {\n    return\
+      \ stmt.executeQuery(\"SELECT 1\");\n  }\n}\n"

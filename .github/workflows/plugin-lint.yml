@@ -20,13 +20,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Go and Python dependencies
+      - name: Install Go, Rust, and Python dependencies
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            g++ libssl-dev rustc golang-go python3-cryptography python3-urllib3 python3-yaml
+            build-essential pkg-config libssl-dev cargo rustc golang-go \
+            python3-cryptography python3-urllib3 python3-yaml
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
+          cargo build --release --manifest-path core/native/Cargo.toml
+          cp core/native/target/release/libspectre_rust_core.so core/native/libspectre_rust_core.so
 
-      - name: Validate all YAML plugins against schema and 5-persona Soft-200 decoy fuzzer
+      - name: Validate all HTTP/NVT and tree-sitter SAST YAML plugins
         run: |
           python3 spectre_cli.py --validate-plugin plugins

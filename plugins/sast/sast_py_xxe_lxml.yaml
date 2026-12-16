@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-XXE-PARSE
+kind: sast-taint-v1
+title: Python XML Entity Expansion Sink Without Entity Resolution Disabled (CWE-611)
+category: XML External Entity (SAST)
+severity: High
+cvss: 8.2
+cwe: CWE-611
+owasp: A05:2021
+qod: 92
+languages:
+- python
+mode: taint
+callees:
+- etree.fromstring
+- etree.XML
+sources:
+- request.data
+param_sources: true
+sanitizers:
+- defusedxml.fromstring
+tainted_arg_indices:
+- 0
+arg_must_not_contain_any:
+- resolve_entities=False
+remediation: Use `defusedxml` or pass an `XMLParser(resolve_entities=False, no_network=True)` instance to `lxml.etree`.
+test_cases:
+  true_positive:
+    language: python
+    code: "from lxml import etree\ndef parse_invoice(xml_payload):\n    return etree.fromstring(xml_payload)\n"
+  true_negative:
+    language: python
+    code: "from lxml import etree\ndef parse_invoice_safe(xml_payload):\n    return etree.fromstring(xml_payload, etree.XMLParser(resolve_entities=False))\n"

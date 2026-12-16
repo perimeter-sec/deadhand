@@ -21,14 +21,33 @@ import yaml
 
 from core.compliance_exporter import map_finding_compliance_controls
 from core.http_engine import SpectreHttpSession
-from core.native_bridge import fast_go_run_yaml_plugins
+from core.native_bridge import (
+    fast_go_run_yaml_plugins,
+    fast_rust_eval_declarative_sast_rules,
+)
 from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 PLUGINS_DIR = ROOT_DIR / "plugins"
+SAST_PLUGINS_DIR = PLUGINS_DIR / "sast"
 
 _VALID_SEVERITIES = frozenset({"Low", "Medium", "High", "Critical"})
 _VALID_METHODS = frozenset({"GET", "HEAD", "POST", "OPTIONS"})
+_VALID_SAST_LANGS = frozenset(
+    {"python", "javascript", "typescript", "tsx", "go", "java", "php", "csharp"}
+)
+_VALID_SAST_MODES = frozenset({"taint", "call-ast", "dom-sink"})
+_SAST_LANG_EXT = {
+    "python": ".py",
+    "javascript": ".js",
+    "typescript": ".ts",
+    "tsx": ".tsx",
+    "go": ".go",
+    "java": ".java",
+    "php": ".php",
+    "csharp": ".cs",
+}
+_SAST_RULES_CACHE: tuple[tuple[tuple[str, int, int], ...], list[dict[str, Any]]] | None = None
 _CWE_RE = re.compile(r"^CWE-[0-9]{1,5}$")
 _ID_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]{3,63}$")
 _EMOJI_RE = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
@@ -139,6 +158,77 @@ remediation: "Upgrade the affected service to >= 1.4.2 and restrict public versi
     return {"ok": True, "id": canon_id, "path": str(out_pf)}
 
 
+def _is_sast_rule_doc(doc: dict[str, Any], pf: Path) -> bool:
+    return (
+        str(doc.get("kind") or "").strip().lower() == "sast-taint-v1"
+        or pf.parent.name == "sast"
+    )
+
+
+def load_declarative_sast_rules(rules_dir: str | Path | None = None) -> list[dict[str, Any]]:
+    global _SAST_RULES_CACHE
+    target_dir = Path(rules_dir) if rules_dir is not None else SAST_PLUGINS_DIR
+    if not target_dir.is_dir():
+        return []
+    y_files = sorted(target_dir.glob("*.yaml"))
+    sig = tuple(
+        (str(f), int(f.stat().st_mtime_ns), int(f.stat().st_size))
+        for f in y_files
+        if f.is_file() and not f.is_symlink()
+    )
+    if rules_dir is None and _SAST_RULES_CACHE is not None and _SAST_RULES_CACHE[0] == sig:
+        return list(_SAST_RULES_CACHE[1])
+
+    loaded: list[dict[str, Any]] = []
+    for pf in y_files:
+        doc, errs = _validate_single_plugin_static(pf)
+        if doc is not None and not errs and _is_sast_rule_doc(doc, pf):
+            loaded.append(doc)
+    if rules_dir is None:
+        _SAST_RULES_CACHE = (sig, loaded)
+    return list(loaded)
+
+
+def _validate_sast_rule_static(pf: Path, doc: dict[str, Any], errors: list[str]) -> None:
+    if str(doc.get("kind") or "").strip() != "sast-taint-v1":
+        errors.append(f"[SAST_KIND_INVALID] {pf.name}: kind must equal 'sast-taint-v1'")
+    langs = doc.get("languages")
+    if not isinstance(langs, list) or not langs:
+        errors.append(f"[SAST_LANGS_MISSING] {pf.name}: non-empty 'languages' list required")
+    else:
+        for lg in langs:
+            if str(lg or "").strip().lower() not in _VALID_SAST_LANGS:
+                errors.append(f"[SAST_LANG_INVALID] {pf.name}: unsupported language '{lg}'")
+    mode = str(doc.get("mode") or "taint").strip().lower()
+    if mode not in _VALID_SAST_MODES:
+        errors.append(f"[SAST_MODE_INVALID] {pf.name}: mode '{mode}' must be in {sorted(_VALID_SAST_MODES)}")
+    callees = doc.get("callees")
+    if not isinstance(callees, list) or not [c for c in callees if str(c or "").strip()]:
+        errors.append(f"[SAST_CALLEES_MISSING] {pf.name}: non-empty 'callees' list required")
+    try:
+        qod_v = int(doc.get("qod", 92))
+        if not (80 <= qod_v <= 100):
+            errors.append(f"[LAW0_QOD_LOW] {pf.name}: qod {qod_v} must be within 80..100")
+    except Exception:
+        errors.append(f"[SAST_QOD_TYPE] {pf.name}: qod must be integer 80..100")
+
+    tcases = doc.get("test_cases")
+    if not isinstance(tcases, dict):
+        errors.append(f"[SAST_TESTS_MISSING] {pf.name}: 'test_cases' with true_positive & true_negative required")
+    else:
+        for tkey in ("true_positive", "true_negative"):
+            tc = tcases.get(tkey)
+            if not isinstance(tc, dict):
+                errors.append(f"[SAST_TEST_INVALID] {pf.name}: test_cases.{tkey} must be mapping")
+                continue
+            t_lang = str(tc.get("language") or "").strip().lower()
+            t_code = str(tc.get("code") or "").strip()
+            if t_lang not in _VALID_SAST_LANGS:
+                errors.append(f"[SAST_TEST_LANG] {pf.name}: test_cases.{tkey}.language '{t_lang}' invalid")
+            if len(t_code) < 12:
+                errors.append(f"[SAST_TEST_CODE] {pf.name}: test_cases.{tkey}.code must be >= 12 chars")
+
+
 def _validate_single_plugin_static(pf: Path) -> tuple[dict[str, Any] | None, list[str]]:
     errors: list[str] = []
     if not pf.is_file() or pf.is_symlink():
@@ -175,58 +265,61 @@ def _validate_single_plugin_static(pf: Path) -> tuple[dict[str, Any] | None, lis
     if len(rem) < 12:
         errors.append(f"[REMEDIATION_MISSING] {pf.name}: remediation must be >= 12 characters")
 
-    for mk in doc.get("mandatory_keys") or []:
-        mk_s = str(mk or "").strip()
-        if mk_s.lower().startswith("cve/detected="):
-            errors.append(f"[LAW34_CIRCULAR_STUB] {pf.name}: circular mandatory_key '{mk_s}' is forbidden")
-
-    steps = doc.get("steps")
-    top_path = str(doc.get("path") or "").strip()
-    effective_steps: list[dict[str, Any]] = []
-    if isinstance(steps, list) and steps:
-        for s in steps:
-            if isinstance(s, dict):
-                effective_steps.append(s)
-            else:
-                errors.append(f"[STEP_TYPE] {pf.name}: step entry must be mapping")
-    elif top_path:
-        effective_steps.append(doc)
+    if _is_sast_rule_doc(doc, pf):
+        _validate_sast_rule_static(pf, doc, errors)
     else:
-        errors.append(f"[STEPS_MISSING] {pf.name}: non-empty 'steps' list or top-level 'path' required")
+        for mk in doc.get("mandatory_keys") or []:
+            mk_s = str(mk or "").strip()
+            if mk_s.lower().startswith("cve/detected="):
+                errors.append(f"[LAW34_CIRCULAR_STUB] {pf.name}: circular mandatory_key '{mk_s}' is forbidden")
 
-    if effective_steps:
-        has_strong_matcher = False
-        for idx, st in enumerate(effective_steps, start=1):
-            meth = str(st.get("method") or "GET").upper()
-            if meth not in _VALID_METHODS:
-                errors.append(f"[LAW28_READONLY_METHOD] {pf.name} step #{idx}: method '{meth}' not read-only")
-            pth = str(st.get("path") or "")
-            if not pth.startswith("/"):
-                errors.append(f"[STEP_PATH] {pf.name} step #{idx}: path '{pth}' must start with '/'")
-            if (
-                st.get("match_all")
-                or st.get("match_any")
-                or st.get("header_match_any")
-                or st.get("header_regex")
-                or st.get("body_regex")
-                or st.get("extractors")
-            ):
-                has_strong_matcher = True
-            for rgx in st.get("negative_regex") or []:
-                try:
-                    re.compile(str(rgx))
-                except re.error as r_err:
-                    errors.append(f"[REGEX_INVALID] {pf.name} step #{idx} negative_regex: {r_err}")
-            for ext in st.get("extractors") or []:
-                if isinstance(ext, dict) and str(ext.get("type") or "") == "regex":
+        steps = doc.get("steps")
+        top_path = str(doc.get("path") or "").strip()
+        effective_steps: list[dict[str, Any]] = []
+        if isinstance(steps, list) and steps:
+            for s in steps:
+                if isinstance(s, dict):
+                    effective_steps.append(s)
+                else:
+                    errors.append(f"[STEP_TYPE] {pf.name}: step entry must be mapping")
+        elif top_path:
+            effective_steps.append(doc)
+        else:
+            errors.append(f"[STEPS_MISSING] {pf.name}: non-empty 'steps' list or top-level 'path' required")
+
+        if effective_steps:
+            has_strong_matcher = False
+            for idx, st in enumerate(effective_steps, start=1):
+                meth = str(st.get("method") or "GET").upper()
+                if meth not in _VALID_METHODS:
+                    errors.append(f"[LAW28_READONLY_METHOD] {pf.name} step #{idx}: method '{meth}' not read-only")
+                pth = str(st.get("path") or "")
+                if not pth.startswith("/"):
+                    errors.append(f"[STEP_PATH] {pf.name} step #{idx}: path '{pth}' must start with '/'")
+                if (
+                    st.get("match_all")
+                    or st.get("match_any")
+                    or st.get("header_match_any")
+                    or st.get("header_regex")
+                    or st.get("body_regex")
+                    or st.get("extractors")
+                ):
+                    has_strong_matcher = True
+                for rgx in st.get("negative_regex") or []:
                     try:
-                        re.compile(str(ext.get("pattern") or ""))
+                        re.compile(str(rgx))
                     except re.error as r_err:
-                        errors.append(f"[EXTRACTOR_REGEX_INVALID] {pf.name} step #{idx}: {r_err}")
-        if not has_strong_matcher:
-            errors.append(
-                f"[SOFT200_BLIND_RULE] {pf.name}: at least one step must define match_all, match_any, header_match_any, or extractors"
-            )
+                        errors.append(f"[REGEX_INVALID] {pf.name} step #{idx} negative_regex: {r_err}")
+                for ext in st.get("extractors") or []:
+                    if isinstance(ext, dict) and str(ext.get("type") or "") == "regex":
+                        try:
+                            re.compile(str(ext.get("pattern") or ""))
+                        except re.error as r_err:
+                            errors.append(f"[EXTRACTOR_REGEX_INVALID] {pf.name} step #{idx}: {r_err}")
+            if not has_strong_matcher:
+                errors.append(
+                    f"[SOFT200_BLIND_RULE] {pf.name}: at least one step must define match_all, match_any, header_match_any, or extractors"
+                )
 
     if _CWE_RE.match(cwe):
         sample_f = {
@@ -309,23 +402,109 @@ def _fuzz_plugin_against_decoys(pf: Path, doc: dict[str, Any]) -> list[str]:
     return fp_errors
 
 
+_SAST_DECOY_SNIPPETS: tuple[tuple[str, str, str], ...] = (
+    (
+        "py_param_sql",
+        "python",
+        "def get_row(cursor, uid):\n    cursor.execute('SELECT * FROM items WHERE id = %s', (uid,))\n",
+    ),
+    (
+        "py_const_cmd",
+        "python",
+        "import subprocess\ndef run_status():\n    subprocess.run(['git', 'status'], check=True)\n",
+    ),
+    (
+        "ts_type_decl_only",
+        "typescript",
+        "export interface ViewProps {\n  dangerouslySetInnerHTML?: { __html: string };\n}\n",
+    ),
+    (
+        "ts_dompurify_clean",
+        "typescript",
+        "function renderSafe(el: HTMLElement, raw: string) {\n  el.innerHTML = DOMPurify.sanitize(raw);\n}\n",
+    ),
+    (
+        "go_dominator_allowlist",
+        "go",
+        "package p\nimport \"database/sql\"\nfunc q(db *sql.DB, id string) {\n  db.Query(\"SELECT name FROM users WHERE id = $1\", id)\n}\n",
+    ),
+)
+
+
+def _verify_sast_rule_test_cases(pf: Path, doc: dict[str, Any]) -> list[str]:
+    errs: list[str] = []
+    tcases = doc.get("test_cases") or {}
+    tp = tcases.get("true_positive") or {}
+    tn = tcases.get("true_negative") or {}
+    tp_lang = str(tp.get("language") or "python").strip().lower()
+    tn_lang = str(tn.get("language") or "python").strip().lower()
+    tp_ext = _SAST_LANG_EXT.get(tp_lang, ".py")
+    tn_ext = _SAST_LANG_EXT.get(tn_lang, ".py")
+
+    batch_files = [
+        {"path": f"tp_case{tp_ext}", "language": tp_lang, "content": str(tp.get("code") or "")},
+        {"path": f"tn_case{tn_ext}", "language": tn_lang, "content": str(tn.get("code") or "")},
+    ]
+    for d_name, d_lang, d_code in _SAST_DECOY_SNIPPETS:
+        d_ext = _SAST_LANG_EXT.get(d_lang, ".py")
+        batch_files.append({"path": f"decoy_{d_name}{d_ext}", "language": d_lang, "content": d_code})
+
+    rep = fast_rust_eval_declarative_sast_rules([doc], batch_files)
+    if not rep.get("ok"):
+        return [f"[SAST_ENGINE_ERR] {pf.name}: Rust tree-sitter rule engine failed: {rep}"]
+    findings = [f for f in (rep.get("findings") or []) if isinstance(f, dict)]
+    tp_hits = [f for f in findings if str(f.get("file") or "").startswith("tp_case")]
+    tn_hits = [f for f in findings if str(f.get("file") or "").startswith("tn_case")]
+    decoy_hits = [f for f in findings if str(f.get("file") or "").startswith("decoy_")]
+
+    if not tp_hits:
+        errs.append(f"[SAST_TP_MISSED] {pf.name}: test_cases.true_positive produced 0 findings in Rust tree-sitter")
+    if tn_hits:
+        errs.append(
+            f"[SAST_TN_FALSE_POSITIVE] {pf.name}: test_cases.true_negative falsely matched at line {tn_hits[0].get('line')}"
+        )
+    if decoy_hits:
+        errs.append(
+            f"[SAST_DECOY_FALSE_POSITIVE] {pf.name}: falsely triggered on safe decoy {decoy_hits[0].get('file')}"
+        )
+    return errs
+
+
 def validate_plugin_target(
     target_path: str | Path,
     *,
     run_decoy_fuzz: bool = True,
 ) -> dict[str, Any]:
     p = Path(target_path)
-    files = sorted(p.glob("*.yaml")) if p.is_dir() else [p]
+    if p.is_dir():
+        files = sorted(p.glob("*.yaml"))
+        sast_sub = p / "sast"
+        if sast_sub.is_dir():
+            files.extend(sorted(sast_sub.glob("*.yaml")))
+    else:
+        files = [p]
     if not files:
         return {"ok": False, "checked": 0, "errors": [f"No .yaml plugin files found at {p}"]}
 
     all_errors: list[str] = []
     passed_ids: list[str] = []
+    sast_checked = 0
+    http_checked = 0
     for pf in files:
         doc, errs = _validate_single_plugin_static(pf)
         if errs:
             all_errors.extend(errs)
             continue
+        if doc is not None and _is_sast_rule_doc(doc, pf):
+            sast_checked += 1
+            if run_decoy_fuzz:
+                s_errs = _verify_sast_rule_test_cases(pf, doc)
+                if s_errs:
+                    all_errors.extend(s_errs)
+                    continue
+            passed_ids.append(str(doc.get("id")))
+            continue
+        http_checked += 1
         if run_decoy_fuzz and doc is not None:
             fp_errs = _fuzz_plugin_against_decoys(pf, doc)
             if fp_errs:
@@ -338,6 +517,8 @@ def validate_plugin_target(
         "ok": len(all_errors) == 0,
         "checked": len(files),
         "passed": len(passed_ids),
+        "http_plugins_checked": http_checked,
+        "sast_rules_checked": sast_checked,
         "decoy_personas_tested_per_plugin": len(_DECOY_PERSONAS) if run_decoy_fuzz else 0,
         "plugin_ids": passed_ids,
         "errors": all_errors,

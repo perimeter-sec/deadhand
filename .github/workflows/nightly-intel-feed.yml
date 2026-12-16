@@ -1,0 +1,48 @@
+name: SPECTRE Nightly Threat-Intel SQLite B-Tree Feed Refresh
+
+on:
+  schedule:
+    - cron: '15 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-nightly-intel-db:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Sync clean-room OSV/Ubuntu/Debian/KEV feeds and bundle SQLite B-Tree
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            g++ libssl-dev golang-go python3-cryptography python3-urllib3 python3-yaml
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
+          ./core/native/spectre-intel-indexer -sync-feeds intel/cleanroom_osv_nvd_stream.tsv \
+            -ecosystems "Debian,Ubuntu,Alpine,AlmaLinux,Rocky Linux,PyPI,npm,Go,Maven,crates.io,Packagist,RubyGems,NuGet"
+          python3 spectre_cli.py --rebuild-intel
+          mkdir -p nightly-db
+          ./core/native/spectre-intel-indexer bundle-db --out nightly-db/spectre-intel-db.sqlite.gz
+          ./core/native/spectre-intel-indexer doctor
+          if gh release view "intel-feed-latest" >/dev/null 2>&1; then
+            gh release upload "intel-feed-latest" --clobber \
+              nightly-db/spectre-intel-db.sqlite.gz \
+              nightly-db/spectre-intel-db.sqlite.gz.sha256
+          else
+            gh release create "intel-feed-latest" \
+              --title "SPECTRE Nightly Threat-Intel B-Tree Bundle" \
+              --notes "Automated clean-room OSV/Ubuntu-USN/Debian-DSA/CISA-KEV SQLite3 B-Tree bundle." \
+              --prerelease \
+              nightly-db/spectre-intel-db.sqlite.gz \
+              nightly-db/spectre-intel-db.sqlite.gz.sha256
+          fi

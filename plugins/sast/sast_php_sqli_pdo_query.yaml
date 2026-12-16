@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-SQLI-QUERY
+kind: sast-taint-v1
+title: PHP PDO/MySQLi Direct SQL Query Execution with Tainted Variable (CWE-89)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.1
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- php
+mode: taint
+callees:
+- pdo.query
+- db.query
+- mysqli_query
+sources:
+- $_GET
+- $_POST
+- $_REQUEST
+param_sources: true
+sanitizers:
+- intval
+tainted_arg_indices:
+- 0
+- 1
+remediation: Use `$pdo->prepare('SELECT ... WHERE id = :id')` with bound parameters via `$stmt->execute(['id' => $id])`.
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction loadProfile($pdo, $username) {\n  $sql = \"SELECT id FROM profiles WHERE username = '\" . $username . \"'\";\n  return\
+      \ $pdo->query($sql);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction loadProfileSafe($pdo, $userId) {\n  $cleanId = intval($userId);\n  return $pdo->query($cleanId);\n}\n"

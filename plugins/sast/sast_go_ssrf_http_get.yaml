@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-SSRF-HTTP
+kind: sast-taint-v1
+title: Go net/http Request Dispatched to Tainted URL Parameter (CWE-918)
+category: Server-Side Request Forgery (SAST)
+severity: High
+cvss: 8.6
+cwe: CWE-918
+owasp: A10:2021
+qod: 92
+languages:
+- go
+mode: taint
+callees:
+- http.Get
+- http.Head
+- client.Get
+sources:
+- r.URL.Query
+- r.FormValue
+param_sources: true
+sanitizers:
+- verifyAllowedEndpoint
+tainted_arg_indices:
+- 0
+remediation: Validate scheme and host against an explicit allowlist and block private/link-local IPs in `net.Dialer.Control`.
+test_cases:
+  true_positive:
+    language: go
+    code: "package proxy\nimport \"net/http\"\nfunc FetchAvatar(avatarURL string) (*http.Response, error) {\n  return http.Get(avatarURL)\n}\n"
+  true_negative:
+    language: go
+    code: "package proxy\nimport \"net/http\"\nfunc FetchAvatarSafe(avatarURL string) (*http.Response, error) {\n  cleanURL := verifyAllowedEndpoint(avatarURL)\n\
+      \  return http.Get(cleanURL)\n}\n"

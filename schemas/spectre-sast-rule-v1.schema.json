@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/AmaQi701/spectre-recon/schemas/spectre-sast-rule-v1.schema.json",
+  "title": "SPECTRE Declarative tree-sitter SAST Rule v1",
+  "description": "Open YAML rule schema for SPECTRE's 8-grammar tree-sitter CST, Basic-Block CFG, and Phi-SSA static analysis engine.",
+  "type": "object",
+  "required": [
+    "id",
+    "kind",
+    "title",
+    "category",
+    "severity",
+    "cvss",
+    "cwe",
+    "languages",
+    "mode",
+    "callees",
+    "remediation",
+    "test_cases"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^SAST-[A-Z0-9][A-Z0-9_-]{3,58}$"
+    },
+    "kind": {
+      "type": "string",
+      "const": "sast-taint-v1"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 180
+    },
+    "category": {
+      "type": "string",
+      "minLength": 4
+    },
+    "severity": {
+      "type": "string",
+      "enum": ["Low", "Medium", "High", "Critical"]
+    },
+    "cvss": {
+      "type": "number",
+      "minimum": 0.1,
+      "maximum": 10.0
+    },
+    "cwe": {
+      "type": "string",
+      "pattern": "^CWE-[0-9]{1,5}$"
+    },
+    "owasp": {
+      "type": "string"
+    },
+    "qod": {
+      "type": "integer",
+      "minimum": 80,
+      "maximum": 100
+    },
+    "languages": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "enum": [
+          "python",
+          "typescript",
+          "tsx",
+          "javascript",
+          "go",
+          "java",
+          "php",
+          "csharp"
+        ]
+      }
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["taint", "call-ast", "dom-sink"]
+    },
+    "callees": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "sources": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "param_sources": {
+      "type": "boolean"
+    },
+    "sanitizers": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "tainted_arg_indices": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 0, "maximum": 8 }
+    },
+    "require_single_arg": {
+      "type": "boolean"
+    },
+    "arg_must_contain_any": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "arg_must_not_contain_any": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "remediation": {
+      "type": "string",
+      "minLength": 12
+    },
+    "test_cases": {
+      "type": "object",
+      "required": ["true_positive", "true_negative"],
+      "additionalProperties": false,
+      "properties": {
+        "true_positive": {
+          "type": "object",
+          "required": ["language", "code"],
+          "additionalProperties": false,
+          "properties": {
+            "language": { "type": "string" },
+            "code": { "type": "string", "minLength": 8 }
+          }
+        },
+        "true_negative": {
+          "type": "object",
+          "required": ["language", "code"],
+          "additionalProperties": false,
+          "properties": {
+            "language": { "type": "string" },
+            "code": { "type": "string", "minLength": 8 }
+          }
+        }
+      }
+    }
+  }
+}

@@ -101,3 +101,17 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+---
+
+## 8. Canonical Ubuntu Security Metadata (USN & CVE OVAL Advisories)
+- **Source:** Canonical Ubuntu Security Team (`https://security-metadata.canonical.com/oval/`) & Ubuntu CVE Tracker (`https://ubuntu.com/security`)
+- **SPDX Identifier:** `CC-BY-4.0`
+- **Attribution:** Ubuntu LTS (`20.04`, `22.04`, `24.04`) source-package fixed version bounds incorporate security advisory data published by Canonical Ltd. under Creative Commons Attribution 4.0 International (`https://creativecommons.org/licenses/by/4.0/`).
+
+---
+
+## 9. Tree-sitter Incremental Parsing Library & Language Grammars
+- **Source:** `https://github.com/tree-sitter/tree-sitter` and official language grammar repositories (`tree-sitter-python`, `tree-sitter-javascript`, `tree-sitter-typescript`, `tree-sitter-go`, `tree-sitter-java`, `tree-sitter-php`, `tree-sitter-c-sharp`)
+- **SPDX Identifier:** `MIT`
+- **Attribution:** Statically compiled into `libspectre_rust_core` under the MIT License (`Copyright (c) 2018-2025 Max Brunsfeld and Tree-sitter Contributors`).

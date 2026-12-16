@@ -29,7 +29,8 @@ from core.native_bridge import (
     fast_go_run_web_posture_batch, fast_go_run_yaml_plugins,
     fast_rust_analyze_cross_file_sast, fast_rust_audit_http_posture, fast_rust_audit_jwt_and_oidc,
     fast_rust_audit_open_ports, fast_rust_consolidate_cpe, fast_rust_consolidate_js_surface,
-    fast_rust_expand_changed_dependents, fast_rust_sast_polyglot, fast_rust_verify_reflection_context,
+    fast_rust_eval_declarative_sast_rules, fast_rust_expand_changed_dependents,
+    fast_rust_sast_polyglot, fast_rust_verify_reflection_context,
     fast_sast_prefilter_mask, get_go_indexer_bin, is_native_eligible_engine, is_vendor_js_or_map_py,
     persist_go_web_posture_report,
 )
@@ -49,6 +50,7 @@ def _is_static_or_vendor_endpoint(url_or_path: str) -> bool:
     ))
 from core.nvt_declarative_engine import build_host_kb_facts, run_declarative_nvt_catalog, run_hostkb_nvt_v3_dag_audit
 from core.plugin_runner import PhaseOrchestrator, QoD, ScanContextKB, ScanPhase
+from core.plugin_sdk import load_declarative_sast_rules
 from core.protocol_verifiers import run_active_protocol_verifiers
 from core.scope_guard import ScopeGuard
 from core.cicd_workflow_auditor import run_cicd_and_registry_audit
@@ -790,7 +792,11 @@ class SpectreVulnAuditor:
         cand_files = walk_safe_repo_files(
             root,
             max_files=1400,
-            match_fn=lambda p: p.suffix.lower() in exts and not p.name.endswith((".spec.js", ".test.js", ".spec.ts", ".test.ts")),
+            match_fn=lambda p: (
+                p.suffix.lower() in exts
+                and not p.name.endswith((".spec.js", ".test.js", ".spec.ts", ".test.ts", ".min.js", ".pack.js"))
+                and not (p.suffix.lower() in (".js", ".mjs", ".cjs") and _is_vendor_js_or_map(str(p.relative_to(root))))
+            ),
         )
         cand_files.sort(key=_sast_file_priority)
         ws_manifest_names = {"package.json", "tsconfig.json", "tsconfig.base.json", "jsconfig.json", "go.mod", "composer.json"}
@@ -987,6 +993,60 @@ class SpectreVulnAuditor:
                     hits += 1
             except Exception:
                 pass
+        try:
+            decl_rules = load_declarative_sast_rules()
+            decl_src_batch = [
+                it for it in files_batch
+                if str(it.get("path") or "") in by_rel
+                and (rev_dependents_filter is None or str(it.get("path") or "") in rev_dependents_filter)
+            ]
+            if decl_rules and decl_src_batch:
+                decl_rep = fast_rust_eval_declarative_sast_rules(decl_rules, decl_src_batch)
+                for dh in (decl_rep.get("findings") or []):
+                    if not isinstance(dh, dict):
+                        continue
+                    d_rel = self._clean_rel_repo_path(dh.get("file") or "")
+                    rec = by_rel.get(d_rel)
+                    if rec is None:
+                        continue
+                    d_fpath, d_lines = rec
+                    d_ln = int(dh.get("line") or 0)
+                    d_title = str(dh.get("title") or "").strip()
+                    d_cwe = str(dh.get("cwe") or "CWE-20").upper()
+                    f_abs = str(d_fpath)
+                    rep_lns = reported_lines_by_path.setdefault(f_abs, set())
+                    if (
+                        not d_title
+                        or not (1 <= d_ln <= len(d_lines))
+                        or (f_abs, d_ln, d_cwe) in xf_verified_keys
+                        or d_ln in rep_lns
+                        or rule_counts.get(d_title, 0) >= 5
+                    ):
+                        continue
+                    rule_counts[d_title] = rule_counts.get(d_title, 0) + 1
+                    xf_verified_keys.add((f_abs, d_ln, d_cwe))
+                    rep_lns.add(d_ln)
+                    d_qod = max(80, min(99, int(dh.get("qod") or 92)))
+                    self.db.upsert_finding(
+                        project_id,
+                        "SPECTRE-SAST",
+                        d_title,
+                        str(dh.get("category") or "Injection / Data-Flow (SAST)"),
+                        str(dh.get("severity") or "High"),
+                        float(dh.get("cvss") or 8.0),
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+                        d_cwe,
+                        str(dh.get("owasp") or "A03:2021"),
+                        f"{d_fpath}:{d_ln}",
+                        f"Rule: {dh.get('rule_id')} | Line {d_ln}: {d_lines[d_ln - 1].strip()[:160]}",
+                        f"Declarative tree-sitter CST/CFG/SSA rule ({dh.get('rule_id')}) confirmed unsanitized data flow into '{dh.get('callee')}' at line {d_ln}.",
+                        str(dh.get("remediation") or "Parameterize or sanitize untrusted inputs before sink invocation."),
+                        confidence=f"Confirmed-AST (QoD: {d_qod}%)",
+                        rule_id=str(dh.get("rule_id") or ""),
+                    )
+                    hits += 1
+        except Exception:
+            pass
         log_fn(f"  [+] SAST yakunlandi: {len(files)} ta fayl tekshirildi, {hits} ta xavfli qator topildi.")
 
     def _extract_fail_closed_proxy_url(self) -> str:

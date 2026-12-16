@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-CODE-EVAL
+kind: sast-taint-v1
+title: Python Dynamic Code Evaluation via Tainted Expression (CWE-94)
+category: Code Injection (SAST)
+severity: Critical
+cvss: 9.6
+cwe: CWE-94
+owasp: A03:2021
+qod: 96
+languages:
+- python
+mode: taint
+callees:
+- eval
+- exec
+sources:
+- request.args
+- request.json
+param_sources: true
+sanitizers:
+- ast.literal_eval
+- int
+- float
+tainted_arg_indices:
+- 0
+remediation: Replace `eval`/`exec` with `ast.literal_eval` or an explicit table of permitted arithmetic/filter operators.
+test_cases:
+  true_positive:
+    language: python
+    code: "def compute_formula(expr_text):\n    return eval(expr_text)\n"
+  true_negative:
+    language: python
+    code: "import ast\ndef compute_formula_safe(expr_text):\n    val = ast.literal_eval(expr_text)\n    return val\n"

@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-SQLI-QUERY
+kind: sast-taint-v1
+title: Node.js/TypeScript Dynamic SQL Query String Concatenation (CWE-89)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.1
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- javascript
+- typescript
+mode: taint
+callees:
+- db.query
+- pool.query
+- client.query
+- sequelize.query
+sources:
+- req.query
+- req.body
+- req.params
+param_sources: true
+sanitizers:
+- parseInt
+- Number
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: Use parameterized placeholders (`pool.query('SELECT * FROM accounts WHERE id = $1', [id])`).
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export async function findTenant(pool: any, slug: string) {\n  return pool.query(`SELECT id FROM tenants WHERE slug = '${slug}'`);\n\
+      }\n"
+  true_negative:
+    language: typescript
+    code: "export async function findTenantSafe(pool: any, slug: string) {\n  return pool.query('SELECT id FROM tenants WHERE slug = $1', [slug]);\n\
+      }\n"

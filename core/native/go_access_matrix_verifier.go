@@ -176,6 +176,48 @@ func routeHasObjectIdentifierGo(endpoint string) bool {
 			}
 		}
 	}
+	// Recognize RESTful slug identifiers directly under plural entity collections (e.g. /books/v1/AliceLedger, /accounts/acme_corp)
+	entityCollections := map[string]bool{
+		"users": true, "accounts": true, "books": true, "orders": true, "invoices": true,
+		"baskets": true, "basket": true, "profiles": true, "tenants": true, "orgs": true,
+		"organizations": true, "wallets": true, "documents": true, "projects": true, "workspaces": true,
+	}
+	reservedActions := map[string]bool{
+		"login": true, "logout": true, "register": true, "signup": true, "signin": true,
+		"me": true, "self": true, "current": true, "whoami": true, "profile": true,
+		"list": true, "all": true, "search": true, "public": true, "health": true,
+		"status": true, "config": true, "settings": true, "export": true, "import": true,
+		"count": true, "stats": true, "schema": true, "meta": true,
+	}
+	var cleanSegs []string
+	for _, seg := range strings.Split(pathPart, "/") {
+		s := strings.TrimSpace(seg)
+		if s == "" {
+			continue
+		}
+		if (s[0] == 'v' || s[0] == 'V') && len(s) >= 2 && len(s) <= 6 {
+			isVer := true
+			for i := 1; i < len(s); i++ {
+				if (s[i] < '0' || s[i] > '9') && s[i] != '.' {
+					isVer = false
+					break
+				}
+			}
+			if isVer {
+				continue
+			}
+		}
+		cleanSegs = append(cleanSegs, s)
+	}
+	for i := 0; i+1 < len(cleanSegs); i++ {
+		if entityCollections[strings.ToLower(cleanSegs[i])] {
+			cand := cleanSegs[i+1]
+			lowCand := strings.ToLower(cand)
+			if len(cand) >= 3 && !reservedActions[lowCand] && !entityCollections[lowCand] {
+				return true
+			}
+		}
+	}
 	return false
 }
 
@@ -280,27 +322,32 @@ func isPublicCatalogRouteGo(endpoint string) bool {
 	return false
 }
 
-func hasSharedOwnerFieldGo(bodyA string, bodyB string) bool {
-	var mapA, mapB map[string]any
-	if json.Unmarshal([]byte(bodyA), &mapA) != nil || json.Unmarshal([]byte(bodyB), &mapB) != nil {
-		return false
-	}
+func compareEntityOwnerMapsGo(mapA map[string]any, mapB map[string]any) (matched bool, conflict bool) {
 	ownerKeys := []string{
-		"owner_id", "ownerId", "user_id", "userId", "account_id", "accountId",
-		"org_id", "orgId", "tenant_id", "tenantId", "organization_id", "organizationId",
-		"workspace_id", "workspaceId", "customer_id", "customerId", "order_id", "orderId",
-		"invoice_id", "invoiceId", "wallet_id", "walletId", "email", "id", "uuid", "_id",
+		"owner_id", "ownerId", "OwnerId", "owner", "Owner",
+		"user_id", "userId", "UserId", "username",
+		"account_id", "accountId", "AccountId",
+		"org_id", "orgId", "OrgId",
+		"tenant_id", "tenantId", "TenantId",
+		"organization_id", "organizationId",
+		"workspace_id", "workspaceId",
+		"customer_id", "customerId", "CustomerId",
+		"order_id", "orderId", "invoice_id", "invoiceId",
+		"wallet_id", "walletId", "email", "id", "uuid", "_id",
 	}
 	explicitKeys := map[string]bool{
-		"owner_id": true, "ownerId": true, "user_id": true, "userId": true,
-		"account_id": true, "accountId": true, "org_id": true, "orgId": true,
-		"tenant_id": true, "tenantId": true, "organization_id": true, "organizationId": true,
-		"workspace_id": true, "workspaceId": true, "customer_id": true, "customerId": true,
+		"owner_id": true, "ownerId": true, "OwnerId": true, "owner": true, "Owner": true,
+		"user_id": true, "userId": true, "UserId": true, "username": true,
+		"account_id": true, "accountId": true, "AccountId": true,
+		"org_id": true, "orgId": true, "OrgId": true,
+		"tenant_id": true, "tenantId": true, "TenantId": true,
+		"organization_id": true, "organizationId": true,
+		"workspace_id": true, "workspaceId": true,
+		"customer_id": true, "customerId": true, "CustomerId": true,
 		"email": true,
 	}
 	_, isJsonRpcA := mapA["jsonrpc"]
 	_, isJsonRpcB := mapB["jsonrpc"]
-	matchedAny := false
 	for _, k := range ownerKeys {
 		if k == "id" && (isJsonRpcA || isJsonRpcB) {
 			continue
@@ -317,13 +364,41 @@ func hasSharedOwnerFieldGo(bodyA string, bodyB string) bool {
 		}
 		if sa != sb {
 			if explicitKeys[k] || k == "id" || k == "uuid" {
-				return false
+				return false, true
 			}
 			continue
 		}
-		matchedAny = true
+		matched = true
 	}
-	return matchedAny
+	return matched, false
+}
+
+func hasSharedOwnerFieldGo(bodyA string, bodyB string) bool {
+	var mapA, mapB map[string]any
+	if json.Unmarshal([]byte(bodyA), &mapA) != nil || json.Unmarshal([]byte(bodyB), &mapB) != nil {
+		return false
+	}
+	mTop, conflictTop := compareEntityOwnerMapsGo(mapA, mapB)
+	if conflictTop {
+		return false
+	}
+	if mTop {
+		return true
+	}
+	for _, envKey := range []string{"data", "result", "item", "record"} {
+		subA, okA := mapA[envKey].(map[string]any)
+		subB, okB := mapB[envKey].(map[string]any)
+		if okA && okB {
+			mSub, conflictSub := compareEntityOwnerMapsGo(subA, subB)
+			if conflictSub {
+				return false
+			}
+			if mSub {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func toScalarStringAuthzGo(v any) string {

@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-DOM-INNERHTML
+kind: sast-taint-v1
+title: TypeScript/JS Unsanitized DOM HTML Sink Assignment (CWE-79)
+category: Cross-Site Scripting (SAST)
+severity: High
+cvss: 7.6
+cwe: CWE-79
+owasp: A03:2021
+qod: 94
+languages:
+- javascript
+- typescript
+- tsx
+mode: dom-sink
+callees:
+- innerHTML
+- outerHTML
+- dangerouslySetInnerHTML
+sources:
+- location.search
+- location.hash
+- window.name
+param_sources: true
+sanitizers:
+- DOMPurify.sanitize
+- sanitizeHtml
+- escapeHtml
+remediation: Assign untrusted text via `element.textContent` or sanitize HTML markup with `DOMPurify.sanitize(...)`.
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function mountBanner(node: HTMLElement, rawHtml: string) {\n  node.innerHTML = rawHtml;\n}\n"
+  true_negative:
+    language: typescript
+    code: "export function mountBannerSafe(node: HTMLElement, rawHtml: string) {\n  node.innerHTML = DOMPurify.sanitize(rawHtml);\n}\n"

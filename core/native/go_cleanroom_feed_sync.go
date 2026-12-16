@@ -7,9 +7,11 @@ package main
 import (
 	"archive/zip"
 	"bufio"
+	"compress/bzip2"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -19,14 +21,15 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
 
 const (
-	maxZipDownloadBytes = 512 << 20 // 512 MiB max OSV archive stream on disk
-	maxEntryJsonBytes   = 2 << 20   // 2 MiB max decompressed OSV JSON entry
+	maxZipDownloadBytes = 1024 << 20 // 1 GiB max OSV archive stream on disk
+	maxEntryJsonBytes   = 2 << 20    // 2 MiB max decompressed OSV JSON entry
 )
 
 type osvEvent struct {
@@ -142,13 +145,224 @@ func mapOsvSeverityGo(dbSpec map[string]any) (string, float64, string) {
 
 func isAllowedOsvFeedHostGo(host string) bool {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if h == "osv-vulnerabilities.storage.googleapis.com" || h == "storage.googleapis.com" {
+	if h == "osv-vulnerabilities.storage.googleapis.com" ||
+		h == "storage.googleapis.com" ||
+		h == "security-metadata.canonical.com" {
 		return true
 	}
 	return strings.HasSuffix(h, ".googleusercontent.com") && len(h) > len(".googleusercontent.com")
 }
 
-func downloadTempZipFileGo(urlStr string) (*os.File, int64, error) {
+func ubuntuEcoToCanonicalOvalGo(eco string) (string, string) {
+	switch strings.TrimSpace(eco) {
+	case "Ubuntu:24.04:LTS", "Ubuntu:24.04":
+		return "noble", "https://security-metadata.canonical.com/oval/com.ubuntu.noble.cve.oval.xml.bz2"
+	case "Ubuntu:22.04:LTS", "Ubuntu:22.04":
+		return "jammy", "https://security-metadata.canonical.com/oval/com.ubuntu.jammy.cve.oval.xml.bz2"
+	case "Ubuntu:20.04:LTS", "Ubuntu:20.04":
+		return "focal", "https://security-metadata.canonical.com/oval/com.ubuntu.focal.cve.oval.xml.bz2"
+	}
+	return "", ""
+}
+
+func parseCanonicalOvalCriterionGo(comment string, codename string) (string, string, bool) {
+	needle := " source package in " + codename + ", is affected and has been fixed (note: '"
+	idx := strings.Index(comment, needle)
+	if idx <= 0 {
+		return "", "", false
+	}
+	srcPkg := strings.TrimSpace(comment[:idx])
+	if srcPkg == "" || strings.ContainsAny(srcPkg, " \t/") {
+		return "", "", false
+	}
+	rest := comment[idx+len(needle):]
+	qEnd := strings.IndexByte(rest, '\'')
+	if qEnd <= 0 {
+		return "", "", false
+	}
+	fixVer := strings.TrimSpace(rest[:qEnd])
+	if fixVer == "" || strings.Contains(strings.ToLower(fixVer), "~esm") {
+		return "", "", false
+	}
+	return srcPkg, fixVer, true
+}
+
+func streamCanonicalUbuntuOvalGo(
+	eco string,
+	codename string,
+	ovalURL string,
+	bw *bufio.Writer,
+	seenKeys map[uint64]struct{},
+	maxRows int,
+) int {
+	allowedFeedScopes := []string{"security-metadata.canonical.com"}
+	rawPx := getSocketProxyUrlGo()
+	if rawPx != "" {
+		if _, _, _, ok := parseValidatedProxyUrlGo(rawPx); !ok {
+			return 0
+		}
+	}
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 15 * time.Second}
+	dialFn, px, hasProxy, allowLoopback, _ := buildScopedSafeDialContextGo(
+		dialer, rawPx, allowedFeedScopes, nil, []string{ovalURL}, nil,
+	)
+	if isUnsafeTargetReconGo(ovalURL, allowedFeedScopes, nil, allowLoopback, hasProxy) {
+		return 0
+	}
+	tr := &http.Transport{ForceAttemptHTTP2: true, DialContext: dialFn}
+	configureTransportProxyFailClosedGo(tr, px)
+	defer tr.CloseIdleConnections()
+	cli := &http.Client{Transport: tr, Timeout: 240 * time.Second}
+	resp, err := cli.Get(ovalURL)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return 0
+	}
+	bzReader := bzip2.NewReader(io.LimitReader(resp.Body, 64<<20))
+	dec := xml.NewDecoder(io.LimitReader(bzReader, 512<<20))
+	added := 0
+
+	inDef := false
+	curTag := ""
+	var cveID, titleStr, sevStr string
+	cvssScore := 0.0
+	type pkgFix struct{ pkg, ver string }
+	var fixes []pkgFix
+
+	flushDef := func() {
+		if cveID == "" || len(fixes) == 0 {
+			return
+		}
+		sc := cvssScore
+		sv := sevStr
+		if sc <= 0 {
+			switch strings.ToLower(strings.TrimSpace(sv)) {
+			case "critical":
+				sc, sv = 9.4, "Critical"
+			case "high":
+				sc, sv = 8.1, "High"
+			case "low", "negligible":
+				sc, sv = 3.7, "Low"
+			default:
+				sc, sv = 5.9, "Medium"
+			}
+		} else {
+			if sc >= 9.0 {
+				sv = "Critical"
+			} else if sc >= 7.0 {
+				sv = "High"
+			} else if sc >= 4.0 {
+				sv = "Medium"
+			} else {
+				sv = "Low"
+			}
+		}
+		vSlug := slugCpeTokenGo(eco)
+		summ := titleStr
+		if summ == "" {
+			summ = fmt.Sprintf("%s security update (%s)", eco, cveID)
+		}
+		for _, pf := range fixes {
+			if added >= maxRows {
+				break
+			}
+			compK := hashAdvDedupKey64Go(cveID, eco, pf.pkg, "*", pf.ver)
+			if _, dup := seenKeys[compK]; dup {
+				continue
+			}
+			seenKeys[compK] = struct{}{}
+			cpe := fmt.Sprintf("cpe:2.3:a:%s:%s:*:*:*:*:*:*:*:*", vSlug, slugCpeTokenGo(pf.pkg))
+			rem := fmt.Sprintf("Upgrade %s (%s) to patched version >= %s", pf.pkg, eco, pf.ver)
+			_, _ = fmt.Fprintf(
+				bw,
+				"%s\t%s\t%s\t%s\t*\t%s\t%.1f\t%s\tCWE-1104\t0\tUnknown\t0.15\t%s\t%s\tCC-BY-4.0\n",
+				cleanTsvFieldGo(cveID, 40),
+				cleanTsvFieldGo(eco, 40),
+				cleanTsvFieldGo(pf.pkg, 80),
+				cleanTsvFieldGo(cpe, 140),
+				cleanTsvFieldGo(pf.ver, 40),
+				sc,
+				sv,
+				cleanTsvFieldGo(summ, 240),
+				cleanTsvFieldGo(rem, 200),
+			)
+			added++
+		}
+	}
+
+	for added < maxRows {
+		tok, tErr := dec.Token()
+		if tErr != nil {
+			break
+		}
+		switch el := tok.(type) {
+		case xml.StartElement:
+			curTag = el.Name.Local
+			if curTag == "definition" {
+				cls := ""
+				for _, at := range el.Attr {
+					if at.Name.Local == "class" {
+						cls = at.Value
+					}
+				}
+				inDef = (cls == "vulnerability" || cls == "patch")
+				cveID, titleStr, sevStr = "", "", ""
+				cvssScore = 0.0
+				fixes = fixes[:0]
+			} else if inDef && curTag == "reference" {
+				src, ref := "", ""
+				for _, at := range el.Attr {
+					if at.Name.Local == "source" {
+						src = at.Value
+					} else if at.Name.Local == "ref_id" {
+						ref = at.Value
+					}
+				}
+				if src == "CVE" && cveID == "" {
+					cveID = extractCanonicalCveTokenGo(ref)
+				}
+			} else if inDef && curTag == "cve" {
+				for _, at := range el.Attr {
+					if at.Name.Local == "cvss_score" {
+						if f, fErr := strconv.ParseFloat(strings.TrimSpace(at.Value), 64); fErr == nil && f > cvssScore {
+							cvssScore = f
+						}
+					} else if at.Name.Local == "cvss_vector" && cvssScore <= 0 {
+						if sc, _, ok := scoreCvss31VectorGo(at.Value); ok && sc > cvssScore {
+							cvssScore = sc
+						}
+					}
+				}
+			} else if inDef && curTag == "criterion" {
+				for _, at := range el.Attr {
+					if at.Name.Local == "comment" {
+						if sp, fv, ok := parseCanonicalOvalCriterionGo(at.Value, codename); ok {
+							fixes = append(fixes, pkgFix{pkg: sp, ver: fv})
+						}
+					}
+				}
+			}
+		case xml.CharData:
+			if inDef && curTag == "title" && titleStr == "" {
+				titleStr = strings.TrimSpace(string(el))
+			} else if inDef && curTag == "severity" && sevStr == "" {
+				sevStr = strings.TrimSpace(string(el))
+			}
+		case xml.EndElement:
+			if el.Name.Local == "definition" && inDef {
+				flushDef()
+				inDef = false
+			}
+			curTag = ""
+		}
+	}
+	return added
+}
+
+func downloadTempZipFileGo(urlStr string, tempDir string) (*os.File, int64, error) {
 	uClean := strings.TrimSpace(urlStr)
 	if !strings.HasPrefix(strings.ToLower(uClean), "https://") {
 		return nil, 0, fmt.Errorf("HTTPS scheme required for feed sync")
@@ -179,7 +393,7 @@ func downloadTempZipFileGo(urlStr string) (*os.File, int64, error) {
 	defer tr.CloseIdleConnections()
 	cli := &http.Client{
 		Transport: tr,
-		Timeout:   120 * time.Second,
+		Timeout:   240 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return fmt.Errorf("too many feed redirects")
@@ -204,7 +418,7 @@ func downloadTempZipFileGo(urlStr string) (*os.File, int64, error) {
 	if resp.StatusCode != 200 {
 		return nil, 0, fmt.Errorf("status %d", resp.StatusCode)
 	}
-	tmpF, err := os.CreateTemp("", "spectre_osv_*.zip")
+	tmpF, err := os.CreateTemp(tempDir, ".spectre_osv_*.zip")
 	if err != nil {
 		return nil, 0, err
 	}
@@ -353,21 +567,64 @@ func scoreCvss31VectorGo(vec string) (float64, string, bool) {
 	return score, sev, true
 }
 
-func resolvePrimaryAdvIDGo(ent *osvEntry) string {
-	if c := extractCanonicalCveTokenGo(ent.ID); c != "" {
-		return c
-	}
-	for _, al := range ent.Aliases {
-		if c := extractCanonicalCveTokenGo(al); c != "" {
-			return c
+func resolveAllAdvCveIDsGo(ent *osvEntry) []string {
+	var out []string
+	seen := make(map[string]struct{}, 8)
+	addTok := func(raw string) {
+		if len(out) >= 24 {
+			return
 		}
+		if c := extractCanonicalCveTokenGo(raw); c != "" {
+			if _, ok := seen[c]; !ok {
+				seen[c] = struct{}{}
+				out = append(out, c)
+			}
+		}
+	}
+	addTok(ent.ID)
+	for _, al := range ent.Aliases {
+		addTok(al)
 	}
 	for _, up := range ent.Upstream {
-		if c := extractCanonicalCveTokenGo(up); c != "" {
-			return c
+		addTok(up)
+	}
+	if len(out) == 0 {
+		fallback := strings.ToUpper(strings.TrimSpace(ent.ID))
+		if fallback != "" {
+			out = append(out, fallback)
 		}
 	}
-	return strings.ToUpper(strings.TrimSpace(ent.ID))
+	return out
+}
+
+func resolvePrimaryAdvIDGo(ent *osvEntry) string {
+	ids := resolveAllAdvCveIDsGo(ent)
+	if len(ids) > 0 {
+		return ids[0]
+	}
+	return ""
+}
+
+func isSupportedDistroEcoGo(eco string) (bool, bool) {
+	if strings.HasPrefix(eco, "Debian:") {
+		ok := eco == "Debian:10" || eco == "Debian:11" || eco == "Debian:12" || eco == "Debian:13"
+		return true, ok
+	}
+	if strings.HasPrefix(eco, "Ubuntu:") {
+		if strings.Contains(eco, ":Pro:") || strings.Contains(eco, ":FIPS") || strings.Contains(eco, ":for:") {
+			return true, false
+		}
+		ok := eco == "Ubuntu:18.04:LTS" || eco == "Ubuntu:20.04:LTS" ||
+			eco == "Ubuntu:22.04:LTS" || eco == "Ubuntu:24.04:LTS" ||
+			eco == "Ubuntu:18.04" || eco == "Ubuntu:20.04" ||
+			eco == "Ubuntu:22.04" || eco == "Ubuntu:24.04"
+		return true, ok
+	}
+	if strings.HasPrefix(eco, "Alpine:") || strings.HasPrefix(eco, "AlmaLinux:") ||
+		strings.HasPrefix(eco, "Rocky Linux:") || eco == "Wolfi" || eco == "Chainguard" {
+		return true, true
+	}
+	return false, true
 }
 
 func isGitCommitShaVerGo(v string) bool {
@@ -384,7 +641,21 @@ func isGitCommitShaVerGo(v string) bool {
 }
 
 func extractOsvRowsWithIDGo(ent *osvEntry, chosenID string) []string {
-	if chosenID == "" || strings.HasPrefix(chosenID, "MAL-") || len(ent.Affected) == 0 {
+	if strings.TrimSpace(chosenID) == "" {
+		return nil
+	}
+	return extractOsvRowsWithIDsGo(ent, []string{chosenID})
+}
+
+func extractOsvRowsWithIDsGo(ent *osvEntry, chosenIDs []string) []string {
+	var validIDs []string
+	for _, cid := range chosenIDs {
+		c := strings.TrimSpace(cid)
+		if c != "" && !strings.HasPrefix(c, "MAL-") {
+			validIDs = append(validIDs, c)
+		}
+	}
+	if len(validIDs) == 0 || len(ent.Affected) == 0 {
 		return nil
 	}
 	sev, cvss, cwe := mapOsvSeverityGo(ent.DatabaseSpecific)
@@ -395,11 +666,12 @@ func extractOsvRowsWithIDGo(ent *osvEntry, chosenID string) []string {
 		}
 	}
 	var outRows []string
-	maxPkg := len(ent.Affected)
-	if maxPkg > 6 {
-		maxPkg = 6
+	maxScan := len(ent.Affected)
+	if maxScan > 256 {
+		maxScan = 256
 	}
-	for aIdx := 0; aIdx < maxPkg; aIdx++ {
+	matchedAff := 0
+	for aIdx := 0; aIdx < maxScan && matchedAff < 24; aIdx++ {
 		aff := ent.Affected[aIdx]
 		eco := strings.TrimSpace(aff.Package.Ecosystem)
 		pkg := strings.TrimSpace(aff.Package.Name)
@@ -409,13 +681,8 @@ func extractOsvRowsWithIDGo(ent *osvEntry, chosenID string) []string {
 		if strings.HasPrefix(eco, "Packagist:") {
 			eco = "Packagist"
 		}
-		if strings.HasPrefix(eco, "Debian:") &&
-			eco != "Debian:10" && eco != "Debian:11" && eco != "Debian:12" && eco != "Debian:13" {
-			continue
-		}
-		if strings.HasPrefix(eco, "Ubuntu:") &&
-			!strings.Contains(eco, "18.04") && !strings.Contains(eco, "20.04") &&
-			!strings.Contains(eco, "22.04") && !strings.Contains(eco, "24.04") {
+		isDistro, okDistro := isSupportedDistroEcoGo(eco)
+		if !okDistro {
 			continue
 		}
 		aSev, aCvss, aCwe := sev, cvss, cwe
@@ -462,12 +729,13 @@ func extractOsvRowsWithIDGo(ent *osvEntry, chosenID string) []string {
 			}
 		}
 		if len(pairs) == 0 {
-			if strings.HasPrefix(chosenID, "CVE-") {
+			if !isDistro && strings.HasPrefix(validIDs[0], "CVE-") {
 				pairs = append(pairs, verPair{minV: "*", maxV: "*"})
 			} else {
 				continue
 			}
 		}
+		matchedAff++
 		vSlug := slugCpeTokenGo(eco)
 		pSlug := slugCpeTokenGo(pkg)
 		cpe := fmt.Sprintf("cpe:2.3:a:%s:%s:*:*:*:*:*:*:*:*", vSlug, pSlug)
@@ -475,28 +743,31 @@ func extractOsvRowsWithIDGo(ent *osvEntry, chosenID string) []string {
 		if summ == "" {
 			summ = ent.Details
 		}
-		if summ == "" {
-			summ = fmt.Sprintf("%s %s security advisory (%s)", eco, pkg, chosenID)
-		}
-		for _, vp := range pairs {
-			rem := fmt.Sprintf("Upgrade %s (%s) to patched version >= %s", pkg, eco, vp.maxV)
-			if vp.maxV == "*" {
-				rem = fmt.Sprintf("Apply official %s security update for %s (%s)", eco, pkg, chosenID)
+		for _, chosenID := range validIDs {
+			rowSumm := summ
+			if rowSumm == "" {
+				rowSumm = fmt.Sprintf("%s %s security advisory (%s)", eco, pkg, chosenID)
 			}
-			line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%.1f\t%s\t%s\t0\tUnknown\t0.15\t%s\t%s\tCC-BY-4.0",
-				cleanTsvFieldGo(chosenID, 40),
-				cleanTsvFieldGo(eco, 40),
-				cleanTsvFieldGo(pkg, 80),
-				cleanTsvFieldGo(cpe, 140),
-				cleanTsvFieldGo(vp.minV, 40),
-				cleanTsvFieldGo(vp.maxV, 40),
-				aCvss,
-				aSev,
-				cleanTsvFieldGo(aCwe, 20),
-				cleanTsvFieldGo(summ, 240),
-				cleanTsvFieldGo(rem, 200),
-			)
-			outRows = append(outRows, line)
+			for _, vp := range pairs {
+				rem := fmt.Sprintf("Upgrade %s (%s) to patched version >= %s", pkg, eco, vp.maxV)
+				if vp.maxV == "*" {
+					rem = fmt.Sprintf("Apply official %s security update for %s (%s)", eco, pkg, chosenID)
+				}
+				line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%.1f\t%s\t%s\t0\tUnknown\t0.15\t%s\t%s\tCC-BY-4.0",
+					cleanTsvFieldGo(chosenID, 40),
+					cleanTsvFieldGo(eco, 40),
+					cleanTsvFieldGo(pkg, 80),
+					cleanTsvFieldGo(cpe, 140),
+					cleanTsvFieldGo(vp.minV, 40),
+					cleanTsvFieldGo(vp.maxV, 40),
+					aCvss,
+					aSev,
+					cleanTsvFieldGo(aCwe, 20),
+					cleanTsvFieldGo(rowSumm, 240),
+					cleanTsvFieldGo(rem, 200),
+				)
+				outRows = append(outRows, line)
+			}
 		}
 	}
 	return outRows
@@ -514,8 +785,8 @@ func hashAdvDedupKey64Go(parts ...string) uint64 {
 }
 
 func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFeedsReport, error) {
-	const maxTotalAdvisories = 420000
-	const maxPerEco = 72000
+	const maxTotalAdvisories = 550000
+	const maxPerEco = 220000
 	if lfi, lErr := os.Lstat(outTsvPath); lErr == nil && (lfi.Mode()&os.ModeSymlink != 0 || !lfi.Mode().IsRegular()) {
 		return nil, fmt.Errorf("refusing non-regular output path: %s", outTsvPath)
 	}
@@ -550,24 +821,52 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 		total++
 	}
 
-	for _, eco := range ecosystems {
+	var expandedEcos []string
+	ovalOnly := false
+	for _, rawEco := range ecosystems {
+		trimmedEco := strings.TrimSpace(rawEco)
+		if strings.EqualFold(trimmedEco, "Ubuntu-OVAL") {
+			ovalOnly = true
+			expandedEcos = append(expandedEcos, "Ubuntu:24.04:LTS", "Ubuntu:22.04:LTS", "Ubuntu:20.04:LTS")
+		} else if strings.EqualFold(trimmedEco, "Ubuntu") {
+			expandedEcos = append(expandedEcos, "Ubuntu:24.04:LTS", "Ubuntu:22.04:LTS", "Ubuntu:20.04:LTS")
+		} else if trimmedEco != "" {
+			expandedEcos = append(expandedEcos, trimmedEco)
+		}
+	}
+
+	for _, eco := range expandedEcos {
 		if total >= maxTotalAdvisories {
 			break
+		}
+		if codename, ovalURL := ubuntuEcoToCanonicalOvalGo(eco); ovalURL != "" {
+			remCap := maxTotalAdvisories - total
+			if maxPerEco-ecoCounts[eco] < remCap {
+				remCap = maxPerEco - ecoCounts[eco]
+			}
+			if remCap > 0 {
+				ovAdded := streamCanonicalUbuntuOvalGo(eco, codename, ovalURL, bw, seenKeys, remCap)
+				ecoCounts[eco] += ovAdded
+				total += ovAdded
+			}
+			if ovalOnly {
+				continue
+			}
 		}
 		escEco := url.PathEscape(strings.TrimSpace(eco))
 		if escEco == "" {
 			continue
 		}
 		urlStr := fmt.Sprintf("https://osv-vulnerabilities.storage.googleapis.com/%s/all.zip", escEco)
-		tmpF, zipSz, derr := downloadTempZipFileGo(urlStr)
+		tmpF, zipSz, derr := downloadTempZipFileGo(urlStr, filepath.Dir(outTsvPath))
 		if derr != nil {
 			continue
 		}
 		tmpName := tmpF.Name()
 		zr, zerr := zip.NewReader(tmpF, zipSz)
 		if zerr == nil {
-			const maxZipEntries = 220000
-			const maxCumulativeUnpacked = int64(1024 << 20)
+			const maxZipEntries = 400000
+			const maxCumulativeUnpacked = int64(4096 << 20)
 			var cumUnpacked int64
 			processed := 0
 			for zIdx := len(zr.File) - 1; zIdx >= 0; zIdx-- {
@@ -592,8 +891,8 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 				}
 				var ent osvEntry
 				if json.Unmarshal(rawJSON, &ent) == nil {
-					candID := resolvePrimaryAdvIDGo(&ent)
-					rows := extractOsvRowsWithIDGo(&ent, candID)
+					candIDs := resolveAllAdvCveIDsGo(&ent)
+					rows := extractOsvRowsWithIDsGo(&ent, candIDs)
 					for _, row := range rows {
 						if total >= maxTotalAdvisories {
 							break

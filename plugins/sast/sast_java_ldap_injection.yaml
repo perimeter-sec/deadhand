@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-LDAP-SEARCH
+kind: sast-taint-v1
+title: Java JNDI DirContext LDAP Filter Constructed from Untrusted Input (CWE-90)
+category: Injection / Data-Flow (SAST)
+severity: High
+cvss: 8.4
+cwe: CWE-90
+owasp: A03:2021
+qod: 92
+languages:
+- java
+mode: taint
+callees:
+- ctx.search
+- dirContext.search
+sources:
+- request.getParameter
+param_sources: true
+sanitizers:
+- escapeLdapFilter
+tainted_arg_indices:
+- 1
+remediation: Use JNDI parameterized filter arguments (`ctx.search(base, "(uid={0})", new Object[]{uid}, ctls)`).
+test_cases:
+  true_positive:
+    language: java
+    code: "import javax.naming.directory.*;\nimport javax.naming.*;\npublic class LdapDirectory {\n  public NamingEnumeration<?> lookup(DirContext\
+      \ ctx, String uid) throws NamingException {\n    String filter = \"(uid=\" + uid + \")\";\n    return ctx.search(\"ou=people,dc=example,dc=org\"\
+      , filter, new SearchControls());\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import javax.naming.directory.*;\nimport javax.naming.*;\npublic class LdapDirectorySafe {\n  public NamingEnumeration<?> lookupSafe(DirContext\
+      \ ctx, String uid) throws NamingException {\n    String safeUid = escapeLdapFilter(uid);\n    return ctx.search(\"ou=people,dc=example,dc=org\"\
+      , safeUid, new SearchControls());\n  }\n}\n"

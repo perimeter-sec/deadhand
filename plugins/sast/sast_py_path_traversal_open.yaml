@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-PATH-OPEN
+kind: sast-taint-v1
+title: Python File Open Sink Reached by Unsanitized Path Parameter (CWE-22)
+category: Path Traversal (SAST)
+severity: High
+cvss: 7.8
+cwe: CWE-22
+owasp: A01:2021
+qod: 91
+languages:
+- python
+mode: taint
+callees:
+- open
+- send_file
+sources:
+- request.args
+- request.view_args
+param_sources: true
+sanitizers:
+- os.path.basename
+- secure_filename
+tainted_arg_indices:
+- 0
+remediation: Strip directory components with `os.path.basename` / `secure_filename` and verify `.resolve().is_relative_to(BASE_DIR)`.
+test_cases:
+  true_positive:
+    language: python
+    code: "def read_template(doc_name):\n    target = f\"/srv/templates/{doc_name}\"\n    return open(target, \"r\", encoding=\"utf-8\")\n"
+  true_negative:
+    language: python
+    code: "import os\ndef read_template_safe(doc_name):\n    clean = os.path.basename(doc_name)\n    return open(clean, \"r\", encoding=\"utf-8\"\
+      )\n"

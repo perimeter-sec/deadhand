@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-SQLI-QUERY
+kind: sast-taint-v1
+title: Go database/sql Dynamic Query Execution Without Placeholders (CWE-89)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.1
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- go
+mode: taint
+callees:
+- db.Query
+- db.QueryRow
+- db.Exec
+- tx.Exec
+sources:
+- r.URL.Query
+- r.FormValue
+param_sources: true
+sanitizers:
+- strconv.Atoi
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: Pass untrusted arguments as separate bind parameters (`db.Query("SELECT ... WHERE id = $1", id)`).
+test_cases:
+  true_positive:
+    language: go
+    code: "package store\nimport \"database/sql\"\nfunc FindItem(db *sql.DB, sku string) (*sql.Rows, error) {\n  q := \"SELECT id FROM items WHERE\
+      \ sku = '\" + sku + \"'\"\n  return db.Query(q)\n}\n"
+  true_negative:
+    language: go
+    code: "package store\nimport \"database/sql\"\nfunc FindItemSafe(db *sql.DB, sku string) (*sql.Rows, error) {\n  return db.Query(\"SELECT\
+      \ id FROM items WHERE sku = $1\", sku)\n}\n"

@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -682,7 +683,7 @@ func StartEngineDaemonServerGo(
 	if tokClean == "" {
 		return nil, errors.New("empty daemon auth token forbidden (fail-closed)")
 	}
-	isAbstract := netProto == "unix" && (strings.HasPrefix(bindAddr, "@") || strings.HasPrefix(bindAddr, "\x00"))
+	isAbstract := runtime.GOOS == "linux" && netProto == "unix" && (strings.HasPrefix(bindAddr, "@") || strings.HasPrefix(bindAddr, "\x00"))
 	if netProto == "unix" && !isAbstract {
 		bindAddr = filepath.Clean(bindAddr)
 		parent := filepath.Dir(bindAddr)

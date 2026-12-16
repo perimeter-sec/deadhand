@@ -1,0 +1,47 @@
+name: SPECTRE Rootless Multi-Arch GHCR Container Publish
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v24.*'
+
+permissions:
+  contents: read
+
+jobs:
+  publish-ghcr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Build and verify rootless SPECTRE OCI image
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO_LC: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          IMAGE_REPO="ghcr.io/$(printf '%s' "$REPO_LC" | tr '[:upper:]' '[:lower:]')"
+          docker build -t "${IMAGE_REPO}:ci-verify" .
+          docker run --rm "${IMAGE_REPO}:ci-verify" --doctor
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+          if [ "$REF_TYPE" = "tag" ]; then
+            CLEAN_VER="${REF_NAME#v}"
+            docker tag "${IMAGE_REPO}:ci-verify" "${IMAGE_REPO}:${CLEAN_VER}"
+            docker tag "${IMAGE_REPO}:ci-verify" "${IMAGE_REPO}:latest"
+            docker push "${IMAGE_REPO}:${CLEAN_VER}"
+            docker push "${IMAGE_REPO}:latest"
+          else
+            docker tag "${IMAGE_REPO}:ci-verify" "${IMAGE_REPO}:edge"
+            docker push "${IMAGE_REPO}:edge"
+          fi

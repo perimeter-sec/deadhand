@@ -380,6 +380,16 @@ def get_native_lib() -> ctypes.CDLL | None:
                     finally:
                         tmp_so.unlink(missing_ok=True)
             if SO_PATH.exists():
+                if sys.platform.startswith("win") and hasattr(os, "add_dll_directory"):
+                    for dll_dir in (
+                        str(NATIVE_DIR),
+                        r"C:\msys64\mingw64\bin",
+                        r"C:\mingw64\bin",
+                        r"C:\Program Files\OpenSSL-Win64\bin",
+                    ):
+                        if os.path.isdir(dll_dir):
+                            with contextlib.suppress(Exception):
+                                os.add_dll_directory(dll_dir)
                 lib = ctypes.CDLL(str(SO_PATH))
                 lib.spectre_mmh3_32.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32]
                 lib.spectre_mmh3_32.restype = ctypes.c_uint32
@@ -684,6 +694,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_resolve_asset_identity_json",
                     "spectre_rust_evaluate_declarative_benchmarks_json",
                     "spectre_rust_analyze_ast_cfg_ssa_json",
+                    "spectre_rust_eval_declarative_sast_rules_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -3784,7 +3795,7 @@ def is_vendor_js_or_map_py(url_or_path: str) -> bool:
             r"react-dom|axios|popper|popperjs|swiper|chart|chartjs|lodash|moment|"
             r"sweetalert|sweetalert2|select2|datatables|tinymce|ckeditor|ckeditor5|"
             r"polyfill|polyfills|htmx|modernizr|videojs|playerjs|jwplayer|plyr|"
-            r"shaka-player|clappr|dplayer|fontawesome|fancybox|gsap)(?:$|[\-._])"
+            r"shaka-player|clappr|dplayer|fontawesome|fancybox|gsap|highlight|fullcalendar)(?:$|[\-._])"
         )
     norm = str(url_or_path or "").strip().replace("\\", "/").lower()
     if not norm:
@@ -4008,6 +4019,7 @@ CANONICAL_RUST_FFI_EXPORTS: tuple[str, ...] = (
     "spectre_rust_resolve_asset_identity_json",
     "spectre_rust_evaluate_declarative_benchmarks_json",
     "spectre_rust_analyze_ast_cfg_ssa_json",
+    "spectre_rust_eval_declarative_sast_rules_json",
 )
 
 
@@ -4582,6 +4594,96 @@ def fast_rust_evaluate_declarative_benchmarks(
     ).encode("utf-8")
     res = _call_rust_json_fn("spectre_rust_evaluate_declarative_benchmarks_json", raw_b)
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "failed_items": []}
+
+
+def fast_go_bundle_intel_db(
+    out_gz_path: str,
+    *,
+    intel_db_path: str = "",
+    timeout_s: float = 180.0,
+) -> dict[str, Any]:
+    """Streams `spectre_intel.db` into a SHA-256-manifested `.sqlite.gz` release bundle via pure-Go `CGO=0`."""
+    gobin = get_go_indexer_bin()
+    if gobin is None:
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_indexer_missing"}
+    cmd = [str(gobin), "bundle-db", "--out", str(out_gz_path), "--json"]
+    if str(intel_db_path or "").strip():
+        cmd.extend(["--intel-db", str(intel_db_path).strip()])
+    try:
+        cp = _run_isolated_subproc(cmd, text_mode=True, timeout=timeout_s)
+    except Exception as exc:
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": str(exc)}
+    if cp.returncode != 0:
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": (cp.stderr or cp.stdout or "bundle_failed").strip()}
+    try:
+        parsed = json.loads(cp.stdout or "{}")
+        return parsed if isinstance(parsed, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False}
+    except Exception as exc:
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": str(exc)}
+
+
+def fast_go_sync_intel_db(
+    url: str = "",
+    *,
+    dest_db_path: str = "",
+    sha256_hex: str = "",
+    proxy_url: str = "",
+    allow_loopback: bool = False,
+    timeout_s: float = 240.0,
+) -> dict[str, Any]:
+    """Downloads, SHA-256 verifies, B-Tree validates, and atomically installs `spectre-intel-db.sqlite.gz`."""
+    gobin = get_go_indexer_bin()
+    if gobin is None:
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_indexer_missing"}
+    cmd = [str(gobin), "sync-db", "--json"]
+    if str(url or "").strip():
+        cmd.extend(["--url", str(url).strip()])
+    if str(dest_db_path or "").strip():
+        cmd.extend(["--intel-db", str(dest_db_path).strip()])
+    if str(sha256_hex or "").strip():
+        cmd.extend(["--sha256", str(sha256_hex).strip()])
+    if str(proxy_url or "").strip():
+        cmd.extend(["--proxy", str(proxy_url).strip()])
+    if allow_loopback:
+        cmd.append("--allow-loopback")
+    try:
+        cp = _run_isolated_subproc(cmd, text_mode=True, timeout=timeout_s)
+    except Exception as exc:
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": str(exc)}
+    if cp.returncode != 0:
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": (cp.stderr or cp.stdout or "sync_db_failed").strip()}
+    try:
+        parsed = json.loads(cp.stdout or "{}")
+        return parsed if isinstance(parsed, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False}
+    except Exception as exc:
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": str(exc)}
+
+
+def fast_rust_eval_declarative_sast_rules(
+    rules: list[dict[str, Any]],
+    files: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Evaluates declarative YAML `sast-taint-v1` rules over 8-grammar Rust tree-sitter CST + CFG/Phi-SSA."""
+    if not rules or not files:
+        return {
+            "abi": EXPECTED_NATIVE_ABI,
+            "ok": True,
+            "rules_loaded": len(rules or []),
+            "files_scanned": 0,
+            "findings": [],
+        }
+    raw_b = json.dumps(
+        {"rules": list(rules), "files": list(files)},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    res = _call_rust_json_fn("spectre_rust_eval_declarative_sast_rules_json", raw_b)
+    return (
+        res
+        if isinstance(res, dict)
+        else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "findings": []}
+    )
+
 
 
 
