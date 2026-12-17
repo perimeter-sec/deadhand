@@ -17,10 +17,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from core.compliance_exporter import map_finding_compliance_controls
 from core.http_engine import SpectreHttpSession
+from core.models import safe_yaml_load_fallback
 from core.native_bridge import (
     fast_go_run_yaml_plugins,
     fast_rust_eval_declarative_sast_rules,
@@ -237,7 +236,7 @@ def _validate_single_plugin_static(pf: Path) -> tuple[dict[str, Any] | None, lis
     if _EMOJI_RE.search(raw_txt):
         errors.append(f"[LAW19_EMOJI] {pf.name} contains forbidden emoji characters")
     try:
-        doc = yaml.safe_load(raw_txt)
+        doc = safe_yaml_load_fallback(raw_txt)
     except Exception as exc:
         return None, [f"[YAML_SYNTAX_ERR] {pf.name}: {exc}"]
     if not isinstance(doc, dict):

@@ -28,6 +28,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             g++ libssl-dev golang-go python3-cryptography python3-urllib3 python3-yaml
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
+          mkdir -p intel
+          ./core/native/spectre-intel-indexer sync-db --intel-db intel/spectre_intel.db || echo "[BOOTSTRAP] Seeding initial Threat-Intel B-Tree"
           ./core/native/spectre-intel-indexer -sync-feeds intel/cleanroom_osv_nvd_stream.tsv \
             -ecosystems "Debian,Ubuntu,Alpine,AlmaLinux,Rocky Linux,PyPI,npm,Go,Maven,crates.io,Packagist,RubyGems,NuGet"
           python3 spectre_cli.py --rebuild-intel

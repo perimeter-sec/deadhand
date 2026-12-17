@@ -21,12 +21,18 @@ import time
 from pathlib import Path
 from typing import Any
 
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import (
-    Ed25519PrivateKey,
-    Ed25519PublicKey,
-)
+try:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+        Ed25519PrivateKey,
+        Ed25519PublicKey,
+    )
+except ImportError:
+    InvalidSignature = Exception  # type: ignore[assignment,misc]
+    serialization = None  # type: ignore[assignment]
+    Ed25519PrivateKey = None  # type: ignore[assignment,misc]
+    Ed25519PublicKey = None  # type: ignore[assignment,misc]
 
 from core.models import resolve_writable_runtime_dir
 
@@ -472,6 +478,8 @@ def _load_ed25519_public_key(public_key_pem: str | bytes | Path | None) -> Ed255
                     pem_b = s_val.encode("utf-8")
             else:
                 pem_b = s_val.encode("utf-8")
+        if serialization is None or Ed25519PublicKey is None:
+            return None
         loaded = serialization.load_pem_public_key(pem_b)
         return loaded if isinstance(loaded, Ed25519PublicKey) else None
     except Exception:
@@ -487,6 +495,8 @@ def sign_feed_bundle_ed25519(
     """Creates a canonical SHA-256 + Ed25519 signed delta-feed bundle envelope."""
     if not isinstance(payload_obj, dict):
         raise ValueError("payload_obj must be a dictionary")
+    if serialization is None or Ed25519PrivateKey is None:
+        raise RuntimeError("cryptography package required for Ed25519 feed signing")
     priv_b = private_key_pem.encode("utf-8") if isinstance(private_key_pem, str) else bytes(private_key_pem)
     priv_k = serialization.load_pem_private_key(priv_b, password=None)
     if not isinstance(priv_k, Ed25519PrivateKey):

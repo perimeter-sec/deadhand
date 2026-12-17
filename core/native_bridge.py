@@ -1996,6 +1996,8 @@ class SpectreNativeDaemonClient:
     _ALLOW_DAEMON_ENV = (
         "PATH", "HOME", "TMPDIR", "TEMP", "TMP", "XDG_RUNTIME_DIR",
         "SSL_CERT_FILE", "SSL_CERT_DIR", "USER", "LOGNAME", "LANG", "LC_ALL",
+        "SYSTEMROOT", "WINDIR", "COMSPEC", "USERPROFILE", "APPDATA",
+        "LOCALAPPDATA", "PROGRAMDATA", "SYSTEMDRIVE",
     )
 
     def _drain_pool(self) -> None:
@@ -2080,7 +2082,8 @@ class SpectreNativeDaemonClient:
                 cli_addr = f"tcp://127.0.0.1:{free_port}"
                 uds_addr = cli_addr
             tok = os.urandom(32).hex()
-            child_env = {k: os.environ[k] for k in self._ALLOW_DAEMON_ENV if k in os.environ}
+            allow_upper = {x.upper() for x in self._ALLOW_DAEMON_ENV}
+            child_env = {k: v for k, v in os.environ.items() if k.upper() in allow_upper}
             child_env["SPECTRE_DAEMON_TOKEN"] = tok
 
             proc = subprocess.Popen(

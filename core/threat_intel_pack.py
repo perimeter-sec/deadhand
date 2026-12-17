@@ -1243,7 +1243,8 @@ def build_offline_intel_pack(
             conn.execute("DROP TABLE IF EXISTS cve_advisories")
             conn.execute("DROP TABLE IF EXISTS favicon_mmh3")
             conn.execute("DROP TABLE IF EXISTS tech_fingerprints")
-            conn.execute("DROP TABLE IF EXISTS defensive_mit_nvts")
+            if INTEL_DEFENSIVE_MIT_NVTS_PATH.is_file() and not INTEL_DEFENSIVE_MIT_NVTS_PATH.is_symlink():
+                conn.execute("DROP TABLE IF EXISTS defensive_mit_nvts")
             _init_intel_schema(conn)
             kev_meta_map: dict[str, tuple[str, float]] = {}
             cve_rows: dict[tuple[str, str, str, str, str], tuple[Any, ...]] = {}
@@ -1430,20 +1431,22 @@ def build_offline_intel_pack(
 
 def _refresh_kev_nvt_pack_v2_if_stale() -> None:
     global _VERIFIED_NVT_PACK_SIG
-    if not INTEL_NVT_PACK_PATH.is_file() or INTEL_NVT_PACK_PATH.is_symlink():
+    if INTEL_NVT_PACK_PATH.is_symlink():
         return
-    try:
-        st_nvt = INTEL_NVT_PACK_PATH.stat()
-        cur_sig = (str(INTEL_NVT_PACK_PATH), st_nvt.st_mtime_ns, st_nvt.st_size)
-        if _VERIFIED_NVT_PACK_SIG == cur_sig:
-            return
-        if st_nvt.st_size >= 100000:
-            raw_s = INTEL_NVT_PACK_PATH.read_text(encoding="utf-8", errors="ignore")
-            if '"pack_schema": 3' in raw_s[:256] and '"nvt_engine_v": 3' in raw_s[:256] and "cve/detected=" not in raw_s:
-                _VERIFIED_NVT_PACK_SIG = cur_sig
+    if INTEL_NVT_PACK_PATH.is_file():
+        try:
+            st_nvt = INTEL_NVT_PACK_PATH.stat()
+            cur_sig = (str(INTEL_NVT_PACK_PATH), st_nvt.st_mtime_ns, st_nvt.st_size)
+            if _VERIFIED_NVT_PACK_SIG == cur_sig:
                 return
-    except Exception:
-        return
+            if st_nvt.st_size >= 100000:
+                raw_s = INTEL_NVT_PACK_PATH.read_text(encoding="utf-8", errors="ignore")
+                if '"pack_schema": 3' in raw_s[:256] and '"nvt_engine_v": 3' in raw_s[:256] and "cve/detected=" not in raw_s:
+                    _VERIFIED_NVT_PACK_SIG = cur_sig
+                    return
+        except Exception:
+            return
+    INTEL_NVT_PACK_PATH.parent.mkdir(parents=True, exist_ok=True)
     if not os.access(INTEL_NVT_PACK_PATH.parent, os.W_OK):
         return
     with _INTEL_LOCK:
@@ -1476,10 +1479,13 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
 
 
 def ensure_offline_intel_pack() -> Path:
-    """Ensures `intel/spectre_intel.db`, CSAF MSRC/PSIRT B-Trees, and `intel/cleanroom_kev_nvt_pack.json` exist on disk."""
-    if not INTEL_DB_PATH.is_file() or not INTEL_NVT_PACK_PATH.is_file():
+    """Ensures `intel/spectre_intel.db`, CSAF MSRC/PSIRT B-Trees, wordlists, and `intel/cleanroom_kev_nvt_pack.json` exist on disk without overwriting a synced B-Tree DB."""
+    if not INTEL_DB_PATH.is_file():
         build_offline_intel_pack()
     else:
+        if not INTEL_WORDLISTS_DIR.is_dir() or not any(INTEL_WORDLISTS_DIR.glob("*.txt")):
+            with contextlib.suppress(Exception):
+                _compile_seclists_wordlists(INTEL_WORDLISTS_DIR)
         _refresh_kev_nvt_pack_v2_if_stale()
         _refresh_csaf_msrc_psirt_if_empty()
     return INTEL_DB_PATH

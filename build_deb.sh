@@ -62,7 +62,11 @@ GO_BIN="$(command -v go || true)"
 (cd "${ROOT_DIR}/core/native" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "${GO_BIN}" build -ldflags="-s -w" -o "${ROOT_DIR}/core/native/spectre-agent" ./cmd/spectre-agent)
 (cd "${ROOT_DIR}/core/native" && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 "${GO_BIN}" build -ldflags="-s -w" -o "${ROOT_DIR}/core/native/spectre-agent-windows-amd64.exe" ./cmd/spectre-agent)
 
-python3 "${ROOT_DIR}/spectre_cli.py" --rebuild-intel >/dev/null
+if [ -f "${ROOT_DIR}/intel/cleanroom_osv_nvd_stream.tsv" ]; then
+    python3 "${ROOT_DIR}/spectre_cli.py" --rebuild-intel >/dev/null
+else
+    python3 "${ROOT_DIR}/spectre_cli.py" --intel-status >/dev/null
+fi
 
 python3 - "${ROOT_DIR}" "${PKG_DIR}/opt/spectre" << 'PYEOF'
 import pathlib, shutil, sqlite3, sys

@@ -544,8 +544,8 @@ def _run_live_cpp_benchmark() -> int:
 
 def _run_doctor_diagnostics(db_path: str, db_url: str = "") -> int:
     import os as _os
-    import yaml as _yaml
     from core.advisory_kb import _CPE_VENDOR_PRODUCT
+    from core.models import safe_yaml_load_fallback
     from core.native_bridge import (
         count_verified_rust_ffi_exports,
         fast_cpp_barrier_selftest,
@@ -616,7 +616,7 @@ def _run_doctor_diagnostics(db_path: str, db_url: str = "") -> int:
     reg_pf = RUNTIME_DIR / "config" / "tools_registry.yaml"
     if not reg_pf.is_file():
         reg_pf = BASE_DIR / "config" / "tools_registry.yaml"
-    reg_tools = (_yaml.safe_load(reg_pf.read_text(encoding="utf-8")) or {}).get("tools") or [] if reg_pf.is_file() else []
+    reg_tools = (safe_yaml_load_fallback(reg_pf.read_text(encoding="utf-8")) or {}).get("tools") or [] if reg_pf.is_file() else []
     total_caps = len(reg_tools)
     builtin_caps = sum(
         1 for t in reg_tools

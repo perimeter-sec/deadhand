@@ -1458,7 +1458,7 @@ class SpectreVulnAuditor:
     def _resolve_vuln_active_tool_ids(active_tool_ids: list[str] | set[str] | None) -> set[str]:
         if active_tool_ids is not None:
             return set(active_tool_ids)
-        import yaml
+        from core.models import safe_yaml_load_fallback
         rt_dir = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent)
         reg_pf = rt_dir / "config" / "tools_registry.yaml"
         if not reg_pf.is_file():
@@ -1466,7 +1466,7 @@ class SpectreVulnAuditor:
         if not reg_pf.is_file():
             return {"spectre_nvt_cluster", "spectre_yaml_nvt_v2", "spectre_reflection_ast"}
         try:
-            reg_obj = yaml.safe_load(reg_pf.read_text(encoding="utf-8")) or {}
+            reg_obj = safe_yaml_load_fallback(reg_pf.read_text(encoding="utf-8")) or {}
             return {str(t["id"]) for t in (reg_obj.get("tools") or []) if t.get("id") and t.get("enabled", True)}
         except Exception:
             return {"spectre_nvt_cluster", "spectre_yaml_nvt_v2", "spectre_reflection_ast"}

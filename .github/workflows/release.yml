@@ -22,7 +22,7 @@ jobs:
           - os: ubuntu-24.04-arm
             target_id: linux-arm64
             archive_ext: tar.gz
-          - os: macos-14
+          - os: macos-15
             target_id: darwin-arm64
             archive_ext: tar.gz
           - os: macos-15-intel
@@ -56,6 +56,8 @@ jobs:
           cp /tmp/spectre_cargo/release/libspectre_rust_core.so core/native/libspectre_rust_core.so
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-agent ./cmd/spectre-agent)
+          mkdir -p intel
+          ./core/native/spectre-intel-indexer sync-db --intel-db intel/spectre_intel.db || echo "[BOOTSTRAP] Using embedded clean-room Threat-Intel seed"
           python3 spectre_cli.py --doctor
           ./core/native/spectre-intel-indexer doctor
           mkdir -p dist-assets release-out/spectre/intel
@@ -86,6 +88,8 @@ jobs:
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-agent ./cmd/spectre-agent)
           python3 -m pip install --break-system-packages --quiet pyyaml cryptography urllib3 || python3 -m pip install --quiet pyyaml cryptography urllib3
+          mkdir -p intel
+          ./core/native/spectre-intel-indexer sync-db --intel-db intel/spectre_intel.db || echo "[BOOTSTRAP] Using embedded clean-room Threat-Intel seed"
           python3 spectre_cli.py --doctor
           ./core/native/spectre-intel-indexer doctor
           mkdir -p dist-assets release-out/spectre/intel
@@ -115,6 +119,8 @@ jobs:
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer.exe .)
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-agent-windows-amd64.exe ./cmd/spectre-agent)
           python -m pip install pyyaml cryptography urllib3
+          mkdir -p intel
+          ./core/native/spectre-intel-indexer.exe sync-db --intel-db intel/spectre_intel.db || echo "[BOOTSTRAP] Using embedded clean-room Threat-Intel seed"
           python spectre_cli.py --doctor
           ./core/native/spectre-intel-indexer.exe doctor
           mkdir -p dist-assets release-out/spectre/intel

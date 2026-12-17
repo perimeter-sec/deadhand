@@ -4,8 +4,12 @@ import os
 import posixpath
 import re
 import socket
-from urllib.parse import unquote, urlparse
-from urllib3.util import parse_url as urllib3_parse_url
+from urllib.parse import unquote, urlparse, urlsplit
+
+try:
+    from urllib3.util import parse_url as urllib3_parse_url
+except ImportError:
+    urllib3_parse_url = None  # type: ignore[assignment]
 
 
 class ScopeGuard:
@@ -276,16 +280,36 @@ class ScopeGuard:
             parsed = urlparse(raw)
             if parsed.username or parsed.password or "@" in (parsed.netloc or ""):
                 return ""
-            try:
-                u3 = urllib3_parse_url(raw)
-            except Exception:
-                return ""
-            if u3.auth:
-                return ""
-            h_std = cls._strip_ipv6_zone_only((parsed.hostname or "").strip().lower())
-            h_u3 = cls._strip_ipv6_zone_only((u3.host or "").strip("[]").strip().lower())
-            h_std = h_std.strip(".")
-            h_u3 = h_u3.strip(".")
+            if urllib3_parse_url is not None:
+                try:
+                    u3 = urllib3_parse_url(raw)
+                except Exception:
+                    return ""
+                if u3.auth:
+                    return ""
+                h_u3 = cls._strip_ipv6_zone_only((u3.host or "").strip("[]").strip().lower()).strip(".")
+            else:
+                if not re.fullmatch(r"[a-z][a-z0-9+\-.]*", parsed.scheme or ""):
+                    return ""
+                sp = urlsplit(raw)
+                netloc = sp.netloc or ""
+                if "@" in netloc or sp.username or sp.password:
+                    return ""
+                try:
+                    _ = sp.port
+                    _ = parsed.port
+                except ValueError:
+                    return ""
+                if netloc.startswith("["):
+                    if "]" not in netloc:
+                        return ""
+                    rem = netloc[netloc.index("]") + 1 :]
+                    if rem and not (rem.startswith(":") and rem[1:].isdigit() and 1 <= int(rem[1:]) <= 65535):
+                        return ""
+                elif netloc.count(":") > 1:
+                    return ""
+                h_u3 = cls._strip_ipv6_zone_only((sp.hostname or "").strip().lower()).strip(".")
+            h_std = cls._strip_ipv6_zone_only((parsed.hostname or "").strip().lower()).strip(".")
             if not h_std or h_std != h_u3:
                 return ""
             host = h_std

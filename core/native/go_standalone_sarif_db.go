@@ -23,9 +23,10 @@ import (
 )
 
 const (
-	defaultIntelDbReleaseURL = "https://github.com/AmaQi701/spectre-recon/releases/download/v24.3.0/spectre-intel-db.sqlite.gz"
-	maxCompressedDbBytes     = 512 << 20  // 512 MiB cap for compressed .gz stream
-	maxDecompressedDbBytes   = 1536 << 20 // 1.5 GiB cap against gzip decompression bombs
+	defaultIntelDbFeedLatestURL = "https://github.com/AmaQi701/spectre-recon/releases/download/intel-feed-latest/spectre-intel-db.sqlite.gz"
+	defaultIntelDbReleaseURL    = "https://github.com/AmaQi701/spectre-recon/releases/download/v24.3.0/spectre-intel-db.sqlite.gz"
+	maxCompressedDbBytes        = 512 << 20  // 512 MiB cap for compressed .gz stream
+	maxDecompressedDbBytes      = 1536 << 20 // 1.5 GiB cap against gzip decompression bombs
 )
 
 type StandaloneBundleDbReportGo struct {
@@ -280,11 +281,15 @@ func openSyncDbStreamGo(rawURL string, allowLoopback bool, cli *http.Client) (io
 		if !allowLoopback {
 			return nil, errors.New("file:// scheme requires --allow-loopback")
 		}
-		lfi, sErr := os.Lstat(u.Path)
+		fp := filepath.FromSlash(u.Path)
+		if len(fp) >= 3 && (fp[0] == '/' || fp[0] == '\\') && fp[2] == ':' && ((fp[1] >= 'A' && fp[1] <= 'Z') || (fp[1] >= 'a' && fp[1] <= 'z')) {
+			fp = fp[1:]
+		}
+		lfi, sErr := os.Lstat(fp)
 		if sErr != nil || (lfi.Mode()&os.ModeSymlink) != 0 || !lfi.Mode().IsRegular() {
 			return nil, errors.New("invalid local file:// bundle source")
 		}
-		return os.Open(u.Path)
+		return os.Open(fp)
 	}
 	if scheme == "http" {
 		if !allowLoopback || !isLoopbackHostGo(u.Hostname()) {
@@ -317,8 +322,10 @@ func SyncIntelDbFromUrlGo(req StandaloneSyncDbReqGo) (*StandaloneSyncDbReportGo,
 	if srcURL == "" {
 		srcURL = strings.TrimSpace(os.Getenv("SPECTRE_DB_URL"))
 	}
+	autoFallbackURL := ""
 	if srcURL == "" {
-		srcURL = defaultIntelDbReleaseURL
+		srcURL = defaultIntelDbFeedLatestURL
+		autoFallbackURL = defaultIntelDbReleaseURL
 	}
 	destDB := resolveDestIntelDbWritePathGo(req.DestDBPath)
 	if lfi, err := os.Lstat(destDB); err == nil && ((lfi.Mode()&os.ModeSymlink) != 0 || !lfi.Mode().IsRegular()) {
@@ -333,6 +340,13 @@ func SyncIntelDbFromUrlGo(req StandaloneSyncDbReqGo) (*StandaloneSyncDbReportGo,
 	expSha := strings.ToLower(strings.TrimSpace(req.ExpectedSHA256))
 	if expSha == "" {
 		manRc, mErr := openSyncDbStreamGo(srcURL+".sha256", req.AllowLoopback, cli)
+		if mErr != nil && autoFallbackURL != "" {
+			if fbRc, fbErr := openSyncDbStreamGo(autoFallbackURL+".sha256", req.AllowLoopback, cli); fbErr == nil {
+				srcURL = autoFallbackURL
+				manRc = fbRc
+				mErr = nil
+			}
+		}
 		if mErr != nil {
 			return nil, fmt.Errorf("sha256_manifest_fetch_failed: %w", mErr)
 		}

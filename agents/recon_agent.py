@@ -3,9 +3,13 @@ import shlex, socket, ssl, threading, time, urllib.parse
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-import yaml
+try:
+    import yaml
+except ImportError:
+    yaml = None  # type: ignore[assignment]
 
 from core.database import DatabaseManager
+from core.models import safe_yaml_load_fallback
 from core.http_engine import (
     _SENSITIVE_AUTH_HEADERS,
     _UNSAFE_METADATA_HOSTNAMES,
@@ -549,7 +553,7 @@ class SpectreReconEngine:
         reg_pf = self._get_readable_registry_path()
         if not reg_pf.exists() or reg_pf.is_symlink():
             return []
-        data = yaml.safe_load(reg_pf.read_text(encoding="utf-8")) or {}
+        data = safe_yaml_load_fallback(reg_pf.read_text(encoding="utf-8")) or {}
         tools = data.get("tools", [])
         result = []
         for t in tools:
@@ -570,22 +574,26 @@ class SpectreReconEngine:
         return [t["id"] for t in tools if t.get("enabled", True) and t.get("installed")]
 
     def save_custom_tool(self, tool_data: dict):
+        import json as _json
         src_pf = self._get_readable_registry_path()
         raw_txt = src_pf.read_text(encoding="utf-8") if (src_pf.is_file() and not src_pf.is_symlink()) else ""
-        data = yaml.safe_load(raw_txt) or {"version": "2.0", "tools": []}
+        data = safe_yaml_load_fallback(raw_txt) or {"version": "2.0", "tools": []}
         tools = [t for t in data.get("tools", []) if t.get("id") != tool_data.get("id")]
         tools.append(tool_data)
         data["tools"] = tools
-        self._atomic_write_registry(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
+        dumped = yaml.safe_dump(data, sort_keys=False, allow_unicode=True) if yaml is not None else _json.dumps(data, indent=2, ensure_ascii=False)
+        self._atomic_write_registry(dumped)
 
     def toggle_tool(self, tool_id: str, enabled: bool):
+        import json as _json
         src_pf = self._get_readable_registry_path()
         raw_txt = src_pf.read_text(encoding="utf-8") if (src_pf.is_file() and not src_pf.is_symlink()) else ""
-        data = yaml.safe_load(raw_txt) or {}
+        data = safe_yaml_load_fallback(raw_txt) or {}
         for t in data.get("tools", []):
             if t.get("id") == tool_id:
                 t["enabled"] = bool(enabled)
-        self._atomic_write_registry(yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
+        dumped = yaml.safe_dump(data, sort_keys=False, allow_unicode=True) if yaml is not None else _json.dumps(data, indent=2, ensure_ascii=False)
+        self._atomic_write_registry(dumped)
 
     def _run_cli(self, cmd: str | list[str], log_fn, timeout: int = 45, project_id: int = 0) -> str:
         if self._is_aborted(project_id):

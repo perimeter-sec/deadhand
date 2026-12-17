@@ -6,9 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-from core.models import walk_safe_repo_files
+from core.models import safe_yaml_load_fallback, walk_safe_repo_files
 from core.native_bridge import fast_rust_audit_iac_and_cicd
 from core.plugin_runner import QoD
 
@@ -52,11 +50,11 @@ def _yaml_to_ast_json(content: str) -> str:
     if len(re.findall(r"(?:^|\s)&[A-Za-z0-9_\-]+", raw)) > 16 and len(re.findall(r"\*[A-Za-z0-9_\-]+", raw)) > 64:
         return ""
     try:
-        doc = yaml.safe_load(raw)
+        doc = safe_yaml_load_fallback(raw)
     except Exception:
         patched = _UNQUOTED_GHA_EXPR_RE.sub(lambda m: m.group(1) + json.dumps(m.group(2).strip()), raw)
         try:
-            doc = yaml.safe_load(patched)
+            doc = safe_yaml_load_fallback(patched)
         except Exception:
             return ""
     if not isinstance(doc, dict) or not doc:

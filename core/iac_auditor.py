@@ -6,9 +6,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-import yaml
-
-from core.models import walk_safe_repo_files
+from core.models import safe_yaml_load_all_fallback, safe_yaml_load_fallback, walk_safe_repo_files
 from core.native_bridge import (
     fast_rust_audit_iac_and_cicd,
     fast_rust_audit_k8s_posture,
@@ -56,7 +54,7 @@ def _safe_yaml_load(content: str, multi: bool = False) -> Any:
         return [] if multi else {}
     if len(re.findall(r"(?:^|\s)&[A-Za-z0-9_\-]+", raw)) > 16 and len(re.findall(r"\*[A-Za-z0-9_\-]+", raw)) > 64:
         return [] if multi else {}
-    return list(yaml.safe_load_all(raw)) if multi else (yaml.safe_load(raw) or {})
+    return safe_yaml_load_all_fallback(raw) if multi else (safe_yaml_load_fallback(raw) or {})
 
 
 def audit_compose_yaml(content: str) -> list[tuple[str, str, float, str, str]]:

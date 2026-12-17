@@ -35,14 +35,19 @@ class Spectre < Formula
 
   def install
     libexec.install Dir["*"]
-    py = Formula["python@3.12"].opt_bin/"python3"
+    py = Formula["python@3.12"].opt_bin/"python3.12"
+    py_libexec = Formula["python@3.12"].opt_libexec/"bin"
+    ossl_lib = Formula["openssl@3"].opt_lib
 
     (bin/"spectre").write <<~EOS
       #!/usr/bin/env bash
+      export PATH="#{py_libexec}:$PATH"
+      export DYLD_FALLBACK_LIBRARY_PATH="#{ossl_lib}:${DYLD_FALLBACK_LIBRARY_PATH:-}"
       exec "#{libexec}/launch_spectre.sh" "$@"
     EOS
     (bin/"spectre-cli").write <<~EOS
       #!/usr/bin/env bash
+      export DYLD_FALLBACK_LIBRARY_PATH="#{ossl_lib}:${DYLD_FALLBACK_LIBRARY_PATH:-}"
       exec "#{py}" "#{libexec}/spectre_cli.py" "$@"
     EOS
     (bin/"spectre-core").write <<~EOS

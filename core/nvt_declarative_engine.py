@@ -179,11 +179,11 @@ def _check_yaml_node_budget(node: Any, _budget: list[int] | None = None, _depth:
 
 def parse_custom_yaml_nvt(raw_yaml: str) -> list[dict[str, Any]]:
     """Parses native SPECTRE YAML rules or Nuclei-compatible HTTP YAML templates (including negative matchers)."""
-    import yaml
+    from core.models import safe_yaml_load_fallback
     if not raw_yaml or len(raw_yaml) > 524288 or raw_yaml.count("*") > 64:
         return []
     try:
-        doc = yaml.safe_load(raw_yaml)
+        doc = safe_yaml_load_fallback(raw_yaml)
     except Exception:
         return []
     if not _check_yaml_node_budget(doc):

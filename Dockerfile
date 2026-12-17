@@ -61,7 +61,8 @@ RUN g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
       -std=c++17 -shared -fPIC -pthread core/native/*.cpp \
       -lssl -lcrypto -o core/native/libspectre_accel.so && \
     mkdir -p intel workspaces reports && \
-    python3 spectre_cli.py --rebuild-intel >/dev/null
+    (./core/native/spectre-intel-indexer sync-db --intel-db intel/spectre_intel.db || echo "[BOOTSTRAP] Using embedded clean-room seed") && \
+    python3 spectre_cli.py --intel-status >/dev/null
 
 FROM debian:12.8-slim AS runtime
 

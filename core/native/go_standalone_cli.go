@@ -1656,6 +1656,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 	case "bundle-db":
 		fs := flag.NewFlagSet("bundle-db", flag.ExitOnError)
 		dbFlag := fs.String("intel-db", "", "Source spectre_intel.db SQLite3 B-Tree")
+		dbAlias := fs.String("db", "", "Alias for --intel-db")
 		outFlag := fs.String("out", "", "Destination .sqlite.gz path")
 		asJson := fs.Bool("json", false, "Emit JSON report")
 		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
@@ -1663,7 +1664,11 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			fmt.Fprintln(os.Stderr, "Usage: spectre-core bundle-db [--intel-db src] --out <spectre-intel-db.sqlite.gz>")
 			os.Exit(2)
 		}
-		rep, err := BundleIntelDbGzipGo(*dbFlag, *outFlag)
+		effSrcDb := *dbFlag
+		if strings.TrimSpace(effSrcDb) == "" {
+			effSrcDb = *dbAlias
+		}
+		rep, err := BundleIntelDbGzipGo(effSrcDb, *outFlag)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[BUNDLE-DB-ERR] %v\n", err)
 			os.Exit(1)
@@ -1682,15 +1687,20 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		fs := flag.NewFlagSet("sync-db", flag.ExitOnError)
 		urlFlag := fs.String("url", "", "Threat-Intel DB .sqlite.gz URL")
 		dbFlag := fs.String("intel-db", "", "Destination spectre_intel.db path")
+		dbAlias := fs.String("db", "", "Alias for --intel-db")
 		shaFlag := fs.String("sha256", "", "Expected 64-hex SHA-256 of .sqlite.gz bundle")
 		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
 		allowLo := fs.Bool("allow-loopback", false, "Allow loopback http://127.0.0.1 or file:// mirror")
 		tSec := fs.Int("timeout-sec", 180, "Download timeout in seconds")
 		asJson := fs.Bool("json", false, "Emit JSON report")
 		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
+		effDestDb := *dbFlag
+		if strings.TrimSpace(effDestDb) == "" {
+			effDestDb = *dbAlias
+		}
 		rep, err := SyncIntelDbFromUrlGo(StandaloneSyncDbReqGo{
 			URL:            *urlFlag,
-			DestDBPath:     *dbFlag,
+			DestDBPath:     effDestDb,
 			ExpectedSHA256: *shaFlag,
 			ProxyURL:       *pxFlag,
 			AllowLoopback:  *allowLo,

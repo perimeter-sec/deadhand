@@ -499,3 +499,254 @@ def walk_safe_repo_files(
                 return out
     return out
 
+
+def _strip_yaml_inline_comment(line: str) -> str:
+    in_sq = False
+    in_dq = False
+    esc = False
+    for i, ch in enumerate(line):
+        if esc:
+            esc = False
+            continue
+        if in_dq and ch == "\\":
+            esc = True
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif ch == "#" and not in_sq and not in_dq and (i == 0 or line[i - 1].isspace()):
+            return line[:i].rstrip()
+    return line.rstrip()
+
+
+def _split_yaml_kv(text: str) -> tuple[str, bool, str]:
+    in_sq = False
+    in_dq = False
+    esc = False
+    depth = 0
+    n = len(text)
+    for i, ch in enumerate(text):
+        if esc:
+            esc = False
+            continue
+        if in_dq and ch == "\\":
+            esc = True
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+        elif ch == '"' and not in_sq:
+            in_dq = not in_dq
+        elif not in_sq and not in_dq:
+            if ch in "[{":
+                depth += 1
+            elif ch in "]}" and depth > 0:
+                depth -= 1
+            elif ch == ":" and depth == 0 and (i + 1 == n or text[i + 1].isspace()):
+                return text[:i].strip(), True, text[i + 1 :].strip()
+    return text, False, ""
+
+
+def _parse_yaml_scalar_stdlib(val: str):
+    import json
+    import re
+
+    s = val.strip()
+    if not s:
+        return None
+    if len(s) >= 2 and s[0] == "'" and s[-1] == "'":
+        return s[1:-1].replace("''", "'")
+    if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+        try:
+            return json.loads(s)
+        except Exception:
+            return bytes(s[1:-1], "utf-8").decode("unicode_escape")
+    if len(s) >= 2 and s[0] == "[" and s[-1] == "]":
+        try:
+            return json.loads(s)
+        except Exception:
+            inner = s[1:-1].strip()
+            return [_parse_yaml_scalar_stdlib(x) for x in inner.split(",")] if inner else []
+    if len(s) >= 2 and s[0] == "{" and s[-1] == "}":
+        try:
+            return json.loads(s)
+        except Exception:
+            out_d = {}
+            inner = s[1:-1].strip()
+            if inner:
+                for part in inner.split(","):
+                    k_r, ok_c, v_r = _split_yaml_kv(part.strip())
+                    if ok_c:
+                        out_d[str(_parse_yaml_scalar_stdlib(k_r))] = _parse_yaml_scalar_stdlib(v_r)
+            return out_d
+    low = s.lower()
+    if low in ("null", "~"):
+        return None
+    if low in ("true", "yes", "on"):
+        return True
+    if low in ("false", "no", "off"):
+        return False
+    if re.fullmatch(r"[+-]?(?:0|[1-9][0-9]*)", s):
+        return int(s)
+    if re.fullmatch(r"[+-]?(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", s):
+        return float(s)
+    return s
+
+
+def _stdlib_yaml_load_single(raw_doc: str):
+    raw_lines = raw_doc.splitlines()
+    total_ln = len(raw_lines)
+    idx_ln = [0]
+
+    def _next_token_from(start_i: int) -> tuple[int, int, str] | None:
+        i = start_i
+        while i < total_ln:
+            cleaned = _strip_yaml_inline_comment(raw_lines[i])
+            stripped = cleaned.lstrip(" ")
+            if stripped and stripped not in ("---", "..."):
+                return i, len(cleaned) - len(stripped), stripped
+            i += 1
+        return None
+
+    def _consume_block(parent_indent: int, style: str) -> str:
+        buf: list[str] = []
+        blk_indent: int | None = None
+        i = idx_ln[0]
+        while i < total_ln:
+            ln = raw_lines[i]
+            sp = ln.lstrip(" ")
+            ind = len(ln) - len(sp)
+            if not sp:
+                buf.append("")
+                i += 1
+                continue
+            if blk_indent is None:
+                if ind <= parent_indent:
+                    break
+                blk_indent = ind
+            elif ind < blk_indent:
+                break
+            buf.append(ln[blk_indent:])
+            i += 1
+        idx_ln[0] = i
+        while buf and buf[-1] == "":
+            buf.pop()
+        joined = " ".join(x if x else "\n" for x in buf) if style.startswith(">") else "\n".join(buf)
+        if style.endswith("-"):
+            return joined
+        return (joined + "\n") if joined else ""
+
+    def _parse_key(k_raw: str):
+        kp = _parse_yaml_scalar_stdlib(k_raw)
+        return kp if isinstance(kp, bool) else str(kp if kp is not None else "")
+
+    def _parse_node(min_indent: int):
+        tok = _next_token_from(idx_ln[0])
+        if tok is None or tok[1] < min_indent:
+            return None
+        if tok[2] == "-" or tok[2].startswith("- "):
+            return _parse_seq(tok[1])
+        return _parse_map(tok[1])
+
+    def _parse_map(map_indent: int) -> dict:
+        out: dict = {}
+        while True:
+            tok = _next_token_from(idx_ln[0])
+            if tok is None or tok[1] != map_indent or tok[2] == "-" or tok[2].startswith("- "):
+                break
+            k_raw, has_c, v_raw = _split_yaml_kv(tok[2])
+            if not has_c:
+                break
+            k = _parse_key(k_raw)
+            idx_ln[0] = tok[0] + 1
+            if v_raw in ("|", "|-", "|+", ">", ">-", ">+"):
+                out[k] = _consume_block(map_indent, v_raw)
+            elif v_raw != "":
+                out[k] = _parse_yaml_scalar_stdlib(v_raw)
+            else:
+                ntok = _next_token_from(idx_ln[0])
+                if ntok is not None and (
+                    ntok[1] > map_indent
+                    or (ntok[1] == map_indent and (ntok[2] == "-" or ntok[2].startswith("- ")))
+                ):
+                    out[k] = _parse_node(ntok[1])
+                else:
+                    out[k] = None
+        return out
+
+    def _parse_seq(seq_indent: int) -> list:
+        items: list = []
+        while True:
+            tok = _next_token_from(idx_ln[0])
+            if tok is None or tok[1] != seq_indent or not (tok[2] == "-" or tok[2].startswith("- ")):
+                break
+            rest_raw = tok[2][1:]
+            lead_sp = len(rest_raw) - len(rest_raw.lstrip(" "))
+            rest = rest_raw.strip()
+            item_col = seq_indent + 1 + max(1, lead_sp)
+            idx_ln[0] = tok[0] + 1
+            if not rest:
+                ntok = _next_token_from(idx_ln[0])
+                items.append(_parse_node(ntok[1]) if (ntok is not None and ntok[1] > seq_indent) else None)
+            elif rest in ("|", "|-", "|+", ">", ">-", ">+"):
+                items.append(_consume_block(seq_indent, rest))
+            else:
+                k_raw, has_c, v_raw = _split_yaml_kv(rest)
+                if has_c:
+                    imap: dict = {}
+                    k0 = _parse_key(k_raw)
+                    if v_raw in ("|", "|-", "|+", ">", ">-", ">+"):
+                        imap[k0] = _consume_block(seq_indent, v_raw)
+                    elif v_raw != "":
+                        imap[k0] = _parse_yaml_scalar_stdlib(v_raw)
+                    else:
+                        ntok = _next_token_from(idx_ln[0])
+                        if ntok is not None and (
+                            ntok[1] > item_col
+                            or (ntok[1] == item_col and (ntok[2] == "-" or ntok[2].startswith("- ")))
+                        ):
+                            imap[k0] = _parse_node(ntok[1])
+                        else:
+                            imap[k0] = None
+                    ntok2 = _next_token_from(idx_ln[0])
+                    if ntok2 is not None and ntok2[1] == item_col and not (
+                        ntok2[2] == "-" or ntok2[2].startswith("- ")
+                    ):
+                        imap.update(_parse_map(item_col))
+                    items.append(imap)
+                else:
+                    items.append(_parse_yaml_scalar_stdlib(rest))
+        return items
+
+    return _parse_node(0)
+
+
+def safe_yaml_load_fallback(raw_text: str):
+    if not raw_text:
+        return None
+    try:
+        import yaml as _pyyaml  # type: ignore[import-untyped]
+    except ImportError:
+        _pyyaml = None
+    if _pyyaml is not None:
+        return _pyyaml.safe_load(raw_text)
+    return _stdlib_yaml_load_single(raw_text)
+
+
+def safe_yaml_load_all_fallback(raw_text: str) -> list:
+    if not raw_text:
+        return []
+    try:
+        import yaml as _pyyaml  # type: ignore[import-untyped]
+    except ImportError:
+        _pyyaml = None
+    if _pyyaml is not None:
+        return list(_pyyaml.safe_load_all(raw_text))
+    import re
+
+    parts = re.split(r"(?m)^---\s*$", raw_text)
+    docs = [_stdlib_yaml_load_single(p) for p in parts if p.strip()]
+    return [d for d in docs if d is not None]
+
+
+
