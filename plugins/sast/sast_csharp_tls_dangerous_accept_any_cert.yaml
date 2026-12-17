@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-TLS-ACCEPT-ANY-CERT
+kind: sast-taint-v1
+title: C# HttpClientHandler Bypasses TLS Certificate Verification via DangerousAcceptAnyServerCertificateValidator (CWE-295)
+category: Cryptographic / TLS Posture (SAST)
+severity: High
+cvss: 7.5
+cwe: CWE-295
+owasp: A02:2021
+qod: 97
+languages:
+- csharp
+mode: call-ast
+callees:
+- HttpClientHandler
+arg_must_contain_any:
+- DangerousAcceptAnyServerCertificateValidator
+remediation: Remove `DangerousAcceptAnyServerCertificateValidator` and validate server X.509 chains against trusted enterprise root CAs.
+test_cases:
+  true_positive:
+    language: csharp
+    code: "using System.Net.Http;\npublic class TlsBypass {\n  public HttpClientHandler Make() {\n    return new HttpClientHandler { ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator };\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "using System.Net.Http;\npublic class TlsDefault {\n  public HttpClientHandler Make() {\n    return new HttpClientHandler();\n  }\n}\n"

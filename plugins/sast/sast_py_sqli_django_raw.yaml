@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-SQLI-DJANGO-RAW
+kind: sast-taint-v1
+title: Python Django ORM Raw SQL Query Formatting with Tainted Input (CWE-89)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.1
+cwe: CWE-89
+owasp: A03:2021
+qod: 94
+languages:
+- python
+mode: taint
+callees:
+- objects.raw
+- RawSQL
+sources:
+- request.args
+- request.form
+- request.json
+- request.values
+- request.cookies
+- request.headers
+- request.GET
+- request.POST
+- request.query_params
+param_sources: true
+sanitizers:
+- int
+- UUID
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: Pass query values via the `params` list argument (`Model.objects.raw('SELECT * FROM app_item WHERE code = %s', [code])`).
+test_cases:
+  true_positive:
+    language: python
+    code: "def find_invoice(Invoice, inv_code):\n    return Invoice.objects.raw(f\"SELECT * FROM billing_invoice WHERE code = '{inv_code}'\")\n"
+  true_negative:
+    language: python
+    code: "def find_invoice_safe(Invoice, inv_code):\n    return Invoice.objects.raw(\"SELECT * FROM billing_invoice WHERE code = %s\", [inv_code])\n"

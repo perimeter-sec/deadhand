@@ -1,0 +1,51 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-XPATH-EVAL
+kind: sast-taint-v1
+title: Java XPath.evaluate / compile Invoked on Concatenated User Input (CWE-643)
+category: Injection / Data-Flow (SAST)
+severity: High
+cvss: 8.4
+cwe: CWE-643
+owasp: A03:2021
+qod: 94
+languages:
+- java
+mode: taint
+callees:
+- .evaluate
+- .compile
+sources:
+- req.getParameter
+- request.getParameter
+- req.getParameterValues
+- request.getParameterValues
+- req.getParameterMap
+- request.getParameterMap
+- req.getHeader
+- request.getHeader
+- req.getHeaders
+- request.getHeaders
+- req.getHeaderNames
+- request.getHeaderNames
+- req.getQueryString
+- request.getQueryString
+- req.getCookies
+- request.getCookies
+- req.getPathInfo
+- request.getPathInfo
+- req.getInputStream
+- request.getInputStream
+param_sources: true
+sanitizers:
+- Integer.parseInt
+tainted_arg_indices:
+- 0
+remediation: Parameterize XPath queries via `XPathVariableResolver` instead of concatenating user input into XPath expressions.
+test_cases:
+  true_positive:
+    language: java
+    code: "import javax.xml.xpath.*;\npublic class XpAuth {\n  public String findUser(XPath xpath, String user, Object doc) throws Exception {\n    String expr = \"//users/user[@name='\" + user + \"']/role\";\n    return xpath.evaluate(expr, doc);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import javax.xml.xpath.*;\npublic class XpAuthSafe {\n  public String findUser(XPath xpath, Object doc) throws Exception {\n    return xpath.evaluate(\"//users/user[@id=$uid]/role\", doc);\n  }\n}\n"

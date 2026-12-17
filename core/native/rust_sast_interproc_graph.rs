@@ -170,6 +170,7 @@ struct TaintVal {
     has_http_source: bool,
     origin_file: usize,
     origin_line: usize,
+    local_assign_line: usize,
     sanitized_cwes: u16,
 }
 
@@ -184,6 +185,9 @@ impl TaintVal {
         }
         self.sanitized_cwes &= other.sanitized_cwes;
         self.param_bits |= other.param_bits;
+        if other.local_assign_line > self.local_assign_line {
+            self.local_assign_line = other.local_assign_line;
+        }
         if other.has_http_source && !self.has_http_source {
             self.has_http_source = true;
             self.origin_file = other.origin_file;
@@ -4050,6 +4054,7 @@ fn eval_expr_taint(
                                             has_http_source: true,
                                             origin_file: of_idx,
                                             origin_line: ol_idx,
+                                            local_assign_line: ctx.cur_line,
                                             sanitized_cwes: 0,
                                         });
                                     }
@@ -4073,6 +4078,7 @@ fn eval_expr_taint(
                                     has_http_source: true,
                                     origin_file: cal.return_origin.0,
                                     origin_line: cal.return_origin.1,
+                                    local_assign_line: ctx.cur_line,
                                     sanitized_cwes: cal.return_sanitized_cwes,
                                 });
                             }
@@ -4099,6 +4105,7 @@ fn eval_expr_taint(
                             has_http_source: true,
                             origin_file: ctx.caller_file.file_idx,
                             origin_line: ctx.cur_line,
+                            local_assign_line: ctx.cur_line,
                             sanitized_cwes: 0,
                         });
                     }
@@ -4153,6 +4160,7 @@ fn eval_expr_taint(
             has_http_source: true,
             origin_file: ctx.caller_file.file_idx,
             origin_line: ctx.cur_line,
+            local_assign_line: ctx.cur_line,
             sanitized_cwes: 0,
         });
         saw_non_sanitized_part = true;
@@ -4358,6 +4366,27 @@ fn classify_sink_call(
         };
         let sql_arg = call.args.get(sql_idx)?.trim();
         if sql_arg.starts_with('[') {
+            return None;
+        }
+        if lang == InterprocLang::Python
+            && !sql_arg.contains("text(")
+            && [
+                "select(",
+                "delete(",
+                "update(",
+                "insert(",
+                "sa.select(",
+                "sa.delete(",
+                "sa.update(",
+                "sa.insert(",
+                "sqlalchemy.select(",
+                "sqlalchemy.delete(",
+                "sqlalchemy.update(",
+                "sqlalchemy.insert(",
+            ]
+            .iter()
+            .any(|pfx| sql_arg.starts_with(pfx))
+        {
             return None;
         }
         if lang == InterprocLang::Go
@@ -4630,6 +4659,7 @@ fn init_fn_vars(summary: &FnSummary) -> HashMap<String, TaintVal> {
             has_http_source: has_http,
             origin_file: summary.file_idx,
             origin_line: summary.decl_line,
+            local_assign_line: summary.decl_line,
             sanitized_cwes: 0,
         };
         vars.insert(pname.clone(), tv);
@@ -4645,6 +4675,7 @@ fn init_fn_vars(summary: &FnSummary) -> HashMap<String, TaintVal> {
             has_http_source: false,
             origin_file: summary.file_idx,
             origin_line: summary.decl_line,
+            local_assign_line: summary.decl_line,
             sanitized_cwes: 0,
         };
         vars.insert(format!("self.{sf}"), tv);
@@ -4697,6 +4728,7 @@ fn eval_call_return_field_map(
                 has_http_source: true,
                 origin_file: of_i,
                 origin_line: ol_i,
+                local_assign_line: ctx.cur_line,
                 sanitized_cwes: 0,
             });
         }
@@ -4749,6 +4781,7 @@ fn apply_stmt_call_side_effects(
                         acc.merge(at);
                     }
                 }
+                    acc.local_assign_line = ctx.cur_line;
                 vars.insert(format!("{recv_base}.{sf}"), acc);
             }
             for (sf, of_i, ol_i) in &cal.self_field_http_writes {
@@ -4757,6 +4790,7 @@ fn apply_stmt_call_side_effects(
                     has_http_source: true,
                     origin_file: *of_i,
                     origin_line: *ol_i,
+                    local_assign_line: ctx.cur_line,
                     sanitized_cwes: 0,
                 });
             }
@@ -4781,7 +4815,8 @@ fn apply_stmt_assignment(
         }
         if is_destruct {
             for lv in lhs_vars {
-                let tv = evaluated.get(lv.trim_start_matches('$')).copied().unwrap_or_default();
+                let mut tv = evaluated.get(lv.trim_start_matches('$')).copied().unwrap_or_default();
+                tv.local_assign_line = ctx.cur_line;
                 vars.insert(lv.clone(), tv);
             }
             return;
@@ -4790,7 +4825,8 @@ fn apply_stmt_assignment(
             let base = lhs_vars[0].trim_start_matches('$').to_string();
             let pfx = format!("{base}.");
             vars.retain(|k, _| k != &base && !k.starts_with(&pfx));
-            for (fk, ftv) in evaluated {
+            for (fk, mut ftv) in evaluated {
+                ftv.local_assign_line = ctx.cur_line;
                 vars.insert(format!("{base}.{fk}"), ftv);
             }
             return;
@@ -4799,7 +4835,8 @@ fn apply_stmt_assignment(
     if let Some(fmap) = eval_call_return_field_map(rhs, vars, ctx) {
         if is_destruct {
             for lv in lhs_vars {
-                let tv = fmap.get(lv.trim_start_matches('$')).copied().unwrap_or_default();
+                let mut tv = fmap.get(lv.trim_start_matches('$')).copied().unwrap_or_default();
+                tv.local_assign_line = ctx.cur_line;
                 vars.insert(lv.clone(), tv);
             }
             return;
@@ -4808,13 +4845,15 @@ fn apply_stmt_assignment(
             let base = lhs_vars[0].trim_start_matches('$').to_string();
             let pfx = format!("{base}.");
             vars.retain(|k, _| k != &base && !k.starts_with(&pfx));
-            for (fk, ftv) in fmap {
+            for (fk, mut ftv) in fmap {
+                ftv.local_assign_line = ctx.cur_line;
                 vars.insert(format!("{base}.{fk}"), ftv);
             }
             return;
         }
     }
-    let (tv, _) = eval_expr_taint(rhs, vars, ctx, 0);
+    let (mut tv, _) = eval_expr_taint(rhs, vars, ctx, 0);
+    tv.local_assign_line = ctx.cur_line;
     for lv in lhs_vars {
         vars.insert(lv.clone(), tv);
         if let Some(sub) = lv.strip_prefix("this.").or_else(|| lv.strip_prefix("self.")) {
@@ -4859,6 +4898,21 @@ fn recompute_return_summary(
     let mut wrote_self_fields: HashSet<String> = HashSet::new();
 
     for stmt in &summary.stmts {
+        let stmt_ln = match stmt {
+            IrStmt::Assign { line, .. }
+            | IrStmt::Return { line, .. }
+            | IrStmt::Expr { line, .. } => *line,
+        };
+        if !file.dominator_kills.is_empty() {
+            vars.retain(|v_nm, tv| {
+                !is_var_killed_by_dominator_guard(
+                    &file.dominator_kills,
+                    v_nm,
+                    stmt_ln,
+                    tv.local_assign_line,
+                )
+            });
+        }
         match stmt {
             IrStmt::Assign { line, lhs_vars, is_destruct, rhs } => {
                 let ctx = EvalCtx {
@@ -5156,7 +5210,14 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
                 IrStmt::Expr { line, expr } => (*line, expr.as_str(), None, false),
             };
             if !file.dominator_kills.is_empty() {
-                vars.retain(|v_nm, tv| !is_var_killed_by_dominator_guard(&file.dominator_kills, v_nm, line, tv.origin_line));
+                vars.retain(|v_nm, tv| {
+                    !is_var_killed_by_dominator_guard(
+                        &file.dominator_kills,
+                        v_nm,
+                        line,
+                        tv.local_assign_line,
+                    )
+                });
             }
             let ctx = EvalCtx {
                 caller_file: file,
@@ -5260,7 +5321,14 @@ pub fn analyze_cross_file_sast_json(raw_json: &str) -> String {
                     IrStmt::Expr { line, expr } => (*line, expr.as_str(), None, false),
                 };
                 if !caller_file.dominator_kills.is_empty() {
-                    vars.retain(|v_nm, tv| !is_var_killed_by_dominator_guard(&caller_file.dominator_kills, v_nm, line, tv.origin_line));
+                    vars.retain(|v_nm, tv| {
+                        !is_var_killed_by_dominator_guard(
+                            &caller_file.dominator_kills,
+                            v_nm,
+                            line,
+                            tv.local_assign_line,
+                        )
+                    });
                 }
                 let ctx = EvalCtx {
                     caller_file,

@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-JSON-TYPENAMEHANDLING
+kind: sast-taint-v1
+title: C# Json.NET Configured with Unsafe TypeNameHandling Polymorphic Deserialization (CWE-502)
+category: Insecure Deserialization (SAST)
+severity: Critical
+cvss: 9.4
+cwe: CWE-502
+owasp: A08:2021
+qod: 95
+languages:
+- csharp
+mode: call-ast
+callees:
+- JsonConvert.DeserializeObject
+arg_must_contain_any:
+- TypeNameHandling.All
+- TypeNameHandling.Objects
+- TypeNameHandling.Auto
+remediation: Enforce `TypeNameHandling = TypeNameHandling.None` or bind strictly through a custom `ISerializationBinder` allowlist.
+test_cases:
+  true_positive:
+    language: csharp
+    code: "using Newtonsoft.Json;\npublic class JsonLoader {\n  public object Parse(string json) {\n    return JsonConvert.DeserializeObject(json, new JsonSerializerSettings { TypeNameHandling = TypeNameHandling.All });\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "using Newtonsoft.Json;\npublic class JsonLoaderSafe {\n  public object Parse(string json) {\n    return JsonConvert.DeserializeObject(json);\n  }\n}\n"

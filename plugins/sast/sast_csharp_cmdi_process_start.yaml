@@ -27,9 +27,7 @@ remediation: Pin `ProcessStartInfo.FileName` to a fixed binary path, set `UseShe
 test_cases:
   true_positive:
     language: csharp
-    code: "using System.Diagnostics;\npublic class ExportRunner {\n  public Process RunExport(string formatArg) {\n    return Process.Start(\"\
-      exporter\", formatArg);\n  }\n}\n"
+    code: "using System.Diagnostics;\npublic class ExportRunner {\n  public Process RunExport(string formatArg) {\n    return Process.Start(\"exporter\", formatArg);\n  }\n}\n"
   true_negative:
     language: csharp
-    code: "using System.Diagnostics;\npublic class ExportRunnerSafe {\n  public Process RunExportSafe() {\n    return Process.Start(\"exporter\"\
-      , \"--version\");\n  }\n}\n"
+    code: "using System.Diagnostics;\npublic class ExportRunnerSafe {\n  public Process RunExportSafe() {\n    return Process.Start(\"exporter\", \"--version\");\n  }\n}\n"

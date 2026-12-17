@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-SQLI-SQLX
+kind: sast-taint-v1
+title: Go sqlx Select/Get/MustExec Query Concatenated with Tainted Input (CWE-89)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.1
+cwe: CWE-89
+owasp: A03:2021
+qod: 94
+languages:
+- go
+mode: taint
+callees:
+- sqlxDB.MustExec
+- sqlxDB.Queryx
+sources:
+- r.URL.Query
+- r.FormValue
+- r.PostFormValue
+- r.Header.Get
+- c.Query
+- c.Param
+- c.PostForm
+- ctx.QueryParam
+param_sources: true
+sanitizers:
+- strconv.Atoi
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: Pass positional parameters (`$1` / `?`) to `sqlxDB.Queryx(query, arg)` rather than concatenating SQL filters.
+test_cases:
+  true_positive:
+    language: go
+    code: "package store\nimport \"github.com/jmoiron/sqlx\"\nfunc PurgeByTag(sqlxDB *sqlx.DB, tag string) {\n  sqlxDB.MustExec(\"DELETE FROM cache_entries WHERE tag = '\" + tag + \"'\")\n}\n"
+  true_negative:
+    language: go
+    code: "package store\nimport \"github.com/jmoiron/sqlx\"\nfunc PurgeByTagSafe(sqlxDB *sqlx.DB, tag string) {\n  sqlxDB.MustExec(\"DELETE FROM cache_entries WHERE tag = $1\", tag)\n}\n"

@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-LDAP-SEARCH
+kind: sast-taint-v1
+title: PHP ldap_search Filter Concatenated Without ldap_escape (CWE-90)
+category: Injection / Data-Flow (SAST)
+severity: High
+cvss: 8.4
+cwe: CWE-90
+owasp: A03:2021
+qod: 93
+languages:
+- php
+mode: taint
+callees:
+- ldap_search
+- ldap_list
+sources:
+- $_GET
+- $_POST
+- $_REQUEST
+- $_COOKIE
+- $request->input
+- $request->query
+- $request->get
+param_sources: true
+sanitizers:
+- ldap_escape
+tainted_arg_indices:
+- 2
+remediation: Escape filter inputs via `ldap_escape($user, '', LDAP_ESCAPE_FILTER)` before invoking `ldap_search`.
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction searchLdap($ds, $uid) {\n  $flt = '(uid=' . $uid . ')';\n  return ldap_search($ds, 'dc=example,dc=org', $flt);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction searchLdapSafe($ds, $uid) {\n  $flt = ldap_escape($uid, '', LDAP_ESCAPE_FILTER);\n  return ldap_search($ds, 'dc=example,dc=org', $flt);\n}\n"

@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-LDAP-SEARCHER
+kind: sast-taint-v1
+title: C# DirectorySearcher Constructed with Unescaped LDAP Filter Input (CWE-90)
+category: Injection / Data-Flow (SAST)
+severity: High
+cvss: 8.4
+cwe: CWE-90
+owasp: A03:2021
+qod: 93
+languages:
+- csharp
+mode: taint
+callees:
+- DirectorySearcher
+sources:
+- req.Query
+- Request.Query
+- req.Form
+- Request.Form
+- req.Headers
+- Request.Headers
+- req.Cookies
+- Request.Cookies
+param_sources: true
+sanitizers:
+- Encoder.LdapFilterEncode
+tainted_arg_indices:
+- 1
+remediation: Escape user-supplied filter values with `AntiXssEncoder` / RFC 4515 hex escaping before constructing `DirectorySearcher`.
+test_cases:
+  true_positive:
+    language: csharp
+    code: "using System.DirectoryServices;\npublic class AdLookup {\n  public DirectorySearcher Make(DirectoryEntry root, string accountName) {\n    return new DirectorySearcher(root, \"(sAMAccountName=\" + accountName + \")\");\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "using System.DirectoryServices;\npublic class AdLookupSafe {\n  public DirectorySearcher Make(DirectoryEntry root) {\n    return new DirectorySearcher(root, \"(objectClass=user)\");\n  }\n}\n"

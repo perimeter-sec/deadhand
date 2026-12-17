@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-XXE-LIBXML-NOENT
+kind: sast-taint-v1
+title: PHP simplexml_load_string / DOMDocument::loadXML with LIBXML_NOENT Enabled (CWE-611)
+category: XML External Entity (SAST)
+severity: High
+cvss: 8.6
+cwe: CWE-611
+owasp: A05:2021
+qod: 95
+languages:
+- php
+mode: call-ast
+callees:
+- simplexml_load_string
+- loadXML
+arg_must_contain_any:
+- LIBXML_NOENT
+- LIBXML_DTDLOAD
+remediation: Omit `LIBXML_NOENT` and `LIBXML_DTDLOAD` flags and pass `LIBXML_NONET` when parsing untrusted XML.
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction parseXmlUnsafe($xmlStr) {\n  return simplexml_load_string($xmlStr, 'SimpleXMLElement', LIBXML_NOENT);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction parseXmlSafe($xmlStr) {\n  return simplexml_load_string($xmlStr, 'SimpleXMLElement', LIBXML_NONET);\n}\n"

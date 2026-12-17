@@ -2,7 +2,7 @@
 
 ## 1. Design Philosophy
 
-SPECTRE's static analysis kernel (`libspectre_rust_core.so`, `ABI v1000`) is engineered as a **high-precision (`QoD >= 85%`), low-noise DevSecOps CI gate** operating across **Python, TypeScript/TSX, JavaScript, Go, Java, PHP, and C#** via compiled **`tree-sitter` C/Rust Concrete Syntax Trees (`CST`)** (`tree-sitter 0.24` + 8 compiled language grammars, `cargo build --release --offline`, `0` `.unwrap()` / `.expect()`, `nm -D` verified `tree_sitter_*_grammar_abi` exports).
+SPECTRE's static analysis kernel (`libspectre_rust_core.so`, `ABI v1000`) is engineered as a **high-precision (`QoD >= 85%`), low-noise DevSecOps CI gate** operating across **Python, TypeScript/TSX, JavaScript, Go, Java, PHP, and C#** via compiled **`tree-sitter` C/Rust Concrete Syntax Trees (`CST`)** (`tree-sitter 0.25` + 8 compiled language grammars, `cargo build --release --offline`, `0` `.unwrap()` / `.expect()`, `nm -D` verified `tree_sitter_*_grammar_abi` exports).
 
 Rather than emitting hundreds of unverified regex matches, SPECTRE lowers real compiler CSTs into a unified Taint IR and only reports findings backed by **concrete source-to-sink data flow** or **provably unsafe cryptographic/configuration invariants**.
 
@@ -17,7 +17,10 @@ Rather than emitting hundreds of unverified regex matches, SPECTRE lowers real c
 3. **Tarjan SCC Reverse-Topological Inter-Procedural Convergence (`rust_sast_ast_cfg_ssa.rs` & `rust_sast_interproc_graph.rs`):**
    - Resolves cross-file imports across monorepo workspaces (`package.json` `exports`, `tsconfig.json` `paths`, `go.mod`, `composer.json` PSR-4, barrel `export * from` re-exports).
    - Partitions the project call graph into Strongly Connected Components via iterative Tarjan SCC (`compute_tarjan_sccs`) and converges `IrFunctionSummary` / `FnSummary` (`tainted_param_to_return_mask`, `param_to_sink_mask`, receiver/field taint) in reverse-topological order (`MAX_TAINT_SCC_HOPS = 8`), emitting OASIS SARIF 2.1.0 `codeFlows`.
-4. **Lexical Invariant & Call-Site Symbol VEX Verification (`rust_sast_sharp_engine.rs` & `rust_sca_reachability.rs`):**
+4. **Constant-Folding Dead-Branch DFA, Key/Index Container Sensitivity & CHA Helper Summaries (`rust_cst_const_container_dfa.rs` & `rust_declarative_sast_rules.rs`):**
+   - Evaluates constant expressions (`7 * 42 - num > 200`, `switch` char/string selectors, backtick template literals) over `tree-sitter` CSTs to prune unreachable branches while conservatively joining non-constant branches to `Top`.
+   - Tracks per-key `Map`/`dict`/`Properties`/`ConfigParser` taint and per-index `List`/`ArrayList` (`add`/`remove`/`get`) taint alongside Class-Hierarchy Analysis (`HelperSummaryMap`) and `115` open `plugins/sast/*.yaml` rules (`+57.42%` Youden / `0.53%` FPR on OWASP BenchmarkJava v1.2; `+54.49%` Youden on OWASP BenchmarkPython v0.1).
+5. **Lexical Invariant & Call-Site Symbol VEX Verification (`rust_sast_sharp_engine.rs` & `rust_sca_reachability.rs`):**
    - Verifies sharp-edge cryptographic/auth invariants and cross-checks lockfile CVEs against actual imported call-site symbols to emit CycloneDX 1.5 VEX (`affected` vs `not_affected: code_not_present`).
 
 ## 3. Honest Soundness Boundaries & Known Limitations

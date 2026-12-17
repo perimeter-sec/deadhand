@@ -13,12 +13,25 @@ languages:
 - python
 mode: taint
 callees:
-- subprocess.run
 - subprocess.Popen
+- subprocess.run
 - subprocess.call
+- subprocess.check_output
 sources:
 - request.args
 - request.form
+- request.json
+- request.values
+- request.cookies
+- request.headers
+- request.data
+- request.get_data
+- request.get_json
+- request.view_args
+- request.GET
+- request.POST
+- request.COOKIES
+- request.query_params
 - sys.argv
 param_sources: true
 sanitizers:
@@ -28,6 +41,10 @@ tainted_arg_indices:
 - 0
 arg_must_contain_any:
 - shell=True
+- '''-c'''
+- '"-c"'
+- '''/c'''
+- '"/c"'
 remediation: Pass command arguments as an explicit argv list with `shell=False` and validate tokens against an allowlist.
 test_cases:
   true_positive:

@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-WEAK-HASH
+kind: sast-taint-v1
+title: C# Collision-Broken Hash Algorithm MD5.Create or SHA1.Create (CWE-328)
+category: Cryptographic / TLS Posture (SAST)
+severity: Medium
+cvss: 6.2
+cwe: CWE-328
+owasp: A02:2021
+qod: 94
+languages:
+- csharp
+mode: call-ast
+callees:
+- MD5.Create
+- SHA1.Create
+- MD5CryptoServiceProvider
+- SHA1Managed
+remediation: Use `SHA256.HashData` for integrity digests and `Rfc2898DeriveBytes` (`HashAlgorithmName.SHA256`, `>= 600,000` iterations) for passwords.
+test_cases:
+  true_positive:
+    language: csharp
+    code: "using System.Security.Cryptography;\npublic class LegacyDigest {\n  public HashAlgorithm Make() {\n    return MD5.Create();\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "using System.Security.Cryptography;\npublic class ModernDigest {\n  public HashAlgorithm Make() {\n    return SHA256.Create();\n  }\n}\n"

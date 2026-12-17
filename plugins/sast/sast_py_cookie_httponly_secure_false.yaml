@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-INSECURE-COOKIE
+kind: sast-taint-v1
+title: Python HTTP Session Cookie Emitted with Secure Flag Disabled (CWE-614)
+category: Session & Cookie Posture (SAST)
+severity: Medium
+cvss: 5.4
+cwe: CWE-614
+owasp: A05:2021
+qod: 92
+languages:
+- python
+mode: call-ast
+callees:
+- .set_cookie
+arg_must_contain_any:
+- secure=False
+remediation: Set `secure=True, httponly=True, samesite='Lax'` on all session and authentication cookies.
+test_cases:
+  true_positive:
+    language: python
+    code: "def attach_session(response, sid):\n    response.set_cookie('session_id', sid, secure=False, httponly=True)\n"
+  true_negative:
+    language: python
+    code: "def attach_session_safe(response, sid):\n    response.set_cookie('session_id', sid, secure=True, httponly=True)\n"

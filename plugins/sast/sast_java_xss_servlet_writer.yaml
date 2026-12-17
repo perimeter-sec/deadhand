@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-XSS-SERVLET-WRITER
+kind: sast-taint-v1
+title: Java Servlet Response PrintWriter Reflects Unescaped Request Input (CWE-79)
+category: Cross-Site Scripting (SAST)
+severity: High
+cvss: 7.8
+cwe: CWE-79
+owasp: A03:2021
+qod: 93
+languages:
+- java
+mode: taint
+callees:
+- response.getWriter().write
+- response.getWriter().println
+- response.getWriter().print
+- out.println
+- out.write
+sources:
+- req.getParameter
+- request.getParameter
+- req.getHeader
+- request.getHeader
+- req.getQueryString
+- request.getQueryString
+- req.getCookies
+- request.getCookies
+param_sources: false
+sanitizers:
+- Encode.forHtml
+- HtmlUtils.htmlEscape
+- StringEscapeUtils.escapeHtml4
+remediation: 'Encode untrusted strings with OWASP Java Encoder (`Encode.forHtml(input)`) and enforce `Content-Type: text/html; charset=UTF-8` with CSP.'
+test_cases:
+  true_positive:
+    language: java
+    code: "import javax.servlet.http.*;\nimport java.io.*;\npublic class EchoServlet {\n  public void doGet(HttpServletRequest request, PrintWriter out) {\n    String q = request.getParameter(\"q\");\n    out.println(\"<div>\" + q + \"</div>\");\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import javax.servlet.http.*;\nimport java.io.*;\npublic class EchoServletSafe {\n  public void doGet(HttpServletRequest request, PrintWriter out) {\n    String q = Encode.forHtml(request.getParameter(\"q\"));\n    out.println(q);\n  }\n}\n"

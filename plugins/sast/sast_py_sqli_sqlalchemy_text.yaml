@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-SQLI-SQLALCHEMY-TEXT
+kind: sast-taint-v1
+title: Python SQLAlchemy Raw Text Clause Built from Untrusted Input (CWE-89)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.1
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- python
+mode: taint
+callees:
+- sqlalchemy.text
+- sa.text
+sources:
+- request.args
+- request.form
+- request.json
+- request.values
+- request.cookies
+- request.headers
+- request.GET
+- request.POST
+- request.query_params
+param_sources: true
+sanitizers:
+- int
+- UUID
+tainted_arg_indices:
+- 0
+remediation: Use bound SQLAlchemy `:param` placeholders (`sa.text('SELECT * FROM users WHERE email = :e').bindparams(e=email)`).
+test_cases:
+  true_positive:
+    language: python
+    code: "import sqlalchemy as sa\ndef query_by_role(role_name):\n    return sa.text(f\"SELECT id FROM accounts WHERE role = '{role_name}'\")\n"
+  true_negative:
+    language: python
+    code: "import sqlalchemy as sa\ndef query_by_role_safe():\n    return sa.text(\"SELECT id FROM accounts WHERE role = :role_name\")\n"

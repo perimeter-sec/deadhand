@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-TLS-NOOP-HOSTNAME
+kind: sast-taint-v1
+title: Java HTTPS Client Disables Hostname Verification via NoopHostnameVerifier (CWE-295)
+category: Cryptographic / TLS Posture (SAST)
+severity: High
+cvss: 7.4
+cwe: CWE-295
+owasp: A02:2021
+qod: 96
+languages:
+- java
+mode: call-ast
+callees:
+- setSSLHostnameVerifier
+- setHostnameVerifier
+arg_must_contain_any:
+- NoopHostnameVerifier
+- ALLOW_ALL_HOSTNAME_VERIFIER
+remediation: Use `DefaultHostnameVerifier` so TLS server certificates are strictly matched against the target SAN/CN.
+test_cases:
+  true_positive:
+    language: java
+    code: "public class TlsClientCfg {\n  public void configure(javax.net.ssl.HttpsURLConnection conn) {\n    conn.setHostnameVerifier(org.apache.http.conn.ssl.NoopHostnameVerifier.INSTANCE);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "public class TlsClientCfgSafe {\n  public void configure(javax.net.ssl.HttpsURLConnection conn, javax.net.ssl.HostnameVerifier v) {\n    conn.setHostnameVerifier(v);\n  }\n}\n"

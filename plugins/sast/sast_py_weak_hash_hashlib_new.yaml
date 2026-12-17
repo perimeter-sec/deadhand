@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-WEAK-HASH-NEW
+kind: sast-taint-v1
+title: Python Cryptographic Digest Initialized with Broken MD2/MD4/MD5/SHA-1 Algorithm (CWE-328)
+category: Cryptographic / TLS Posture (SAST)
+severity: Medium
+cvss: 6.2
+cwe: CWE-328
+owasp: A02:2021
+qod: 93
+languages:
+- python
+mode: call-ast
+callees:
+- hashlib.md5
+- hashlib.sha1
+- hashlib.new
+- MD5.new
+- SHA.new
+- SHA1.new
+- MD2.new
+- MD4.new
+- hashes.MD5
+- hashes.SHA1
+arg_must_not_contain_any:
+- usedforsecurity=False
+- sha256
+- sha384
+- sha512
+- SHA256
+- SHA512
+- blake2
+remediation: Use `hashlib.sha256()` / `hashes.SHA256()` (or pass `usedforsecurity=False` strictly for non-security cache checksums).
+test_cases:
+  true_positive:
+    language: python
+    code: "import hashlib\ndef digest_pw(raw_pw: bytes):\n    return hashlib.new('md5', raw_pw)\n"
+  true_negative:
+    language: python
+    code: "import hashlib\ndef digest_cache(raw_b: bytes):\n    return hashlib.md5(raw_b, usedforsecurity=False)\n"

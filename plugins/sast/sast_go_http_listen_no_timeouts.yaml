@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-HTTP-DEFAULT-MUX-LISTEN
+kind: sast-taint-v1
+title: Go http.ListenAndServe Without ReadHeaderTimeout Slowloris Protection (CWE-770)
+category: Resource & Timeout Posture (SAST)
+severity: Medium
+cvss: 5.3
+cwe: CWE-770
+owasp: A05:2021
+qod: 88
+languages:
+- go
+mode: call-ast
+callees:
+- http.ListenAndServe
+arg_must_contain_any:
+- nil
+remediation: 'Instantiate `&http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}` instead of `http.ListenAndServe(addr, nil)`.'
+test_cases:
+  true_positive:
+    language: go
+    code: "package srv\nimport \"net/http\"\nfunc Start() error {\n  return http.ListenAndServe(\":8080\", nil)\n}\n"
+  true_negative:
+    language: go
+    code: "package srv\nimport \"net/http\"\nfunc StartSafe(mux *http.ServeMux) error {\n  return http.ListenAndServe(\":8080\", mux)\n}\n"

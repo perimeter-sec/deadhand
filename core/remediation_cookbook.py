@@ -740,10 +740,30 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "snmp-server group SECOPS v3 priv\n"
             "snmp-server user snmp_poller SECOPS v3 auth sha <STRONG_AUTH_KEY> priv aes 128 <STRONG_PRIV_KEY>"
         )
-    if cwe in ("CWE-319", "CWE-326", "CWE-327", "CWE-295", "CWE-522") or "tls" in title:
+    if cwe in ("CWE-319", "CWE-326", "CWE-327", "CWE-328", "CWE-295", "CWE-522", "CWE-759", "CWE-916") or "tls" in title:
         return (
             "ssl_protocols TLSv1.2 TLSv1.3;\n"
             "add_header Strict-Transport-Security \"max-age=63072000; includeSubDomains; preload\" always;"
+        )
+    if cwe in ("CWE-330", "CWE-338") or "prng" in title or "math.random" in title or "math/rand" in title:
+        return (
+            "# Replace Non-Cryptographic PRNG with CSPRNG for Security Tokens:\n"
+            "token = secrets.token_urlsafe(32)  # Go: crypto/rand.Read | Java: SecureRandom | JS: crypto.randomBytes"
+        )
+    if cwe == "CWE-611" or "xxe" in title or "xml external entity" in title:
+        return (
+            "# Disable DTDs & External XML Entities Before Parsing:\n"
+            "parser = etree.XMLParser(resolve_entities=False, no_network=True, dtd_validation=False)"
+        )
+    if cwe in ("CWE-90", "CWE-643", "CWE-943") or "ldap" in title or "xpath" in title or "nosql" in title:
+        return (
+            "# Enforce Strict Filter Escaping / Parameterized Query Operators:\n"
+            "safe_filter = escape_filter_chars(user_input)  # MongoDB: enforce str(user_input) scalar cast"
+        )
+    if cwe in ("CWE-1333", "CWE-1321", "CWE-113") or "redos" in title or "prototype pollution" in title:
+        return (
+            "# Reject Dynamic Regex / Unsanitized Object Merge Keys / CRLF Header Characters:\n"
+            "re.escape(untrusted_pattern)  # JS merge: block '__proto__', 'constructor', 'prototype'"
         )
     if cwe == "CWE-1336" or "template expression" in title or "ssti" in title:
         return (
@@ -757,7 +777,7 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "if parsed.scheme != 'https' or parsed.hostname not in ALLOWED_UPSTREAM_HOSTS:\n"
             "    raise PermissionError('Untrusted outbound SSRF destination')"
         )
-    if cwe == "CWE-22" or "path traversal" in title or "file inclusion" in title:
+    if cwe in ("CWE-22", "CWE-73", "CWE-98") or "path traversal" in title or "file inclusion" in title:
         return (
             "# Canonicalize & Confine File Path Strictly Within Base Directory:\n"
             "safe_path = (BASE_STORAGE_DIR / os.path.basename(untrusted_name)).resolve()\n"
@@ -812,7 +832,7 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "def protected_handler(request): ...\n"
             "# OIDC: code_challenge_methods_supported = ['S256']"
         )
-    if cwe in ("CWE-347", "CWE-613", "CWE-312") or "jwt" in title:
+    if cwe in ("CWE-347", "CWE-501", "CWE-613", "CWE-312") or "jwt" in title or "trust boundary" in title:
         return (
             "# Verify JWT with Strict Algorithm Allowlist, Trusted JWKS & Mandatory Expiration:\n"
             "jwt.decode(token, public_key, algorithms=['RS256', 'EdDSA'], options={'require': ['exp', 'iss', 'sub']})"

@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-SCRIPT-EVAL
+kind: sast-taint-v1
+title: Java ScriptEngine / SpEL Expression Evaluated on Untrusted User Input (CWE-94)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.6
+cwe: CWE-94
+owasp: A03:2021
+qod: 95
+languages:
+- java
+mode: taint
+callees:
+- scriptEngine.eval
+- spelParser.parseExpression
+sources:
+- req.getParameter
+- request.getParameter
+- req.getHeader
+- request.getHeader
+- req.getQueryString
+- request.getQueryString
+- req.getCookies
+- request.getCookies
+param_sources: true
+tainted_arg_indices:
+- 0
+remediation: Do not evaluate untrusted expressions in `ScriptEngine` or `StandardEvaluationContext`; use `SimpleEvaluationContext.forReadOnlyDataBinding()`.
+test_cases:
+  true_positive:
+    language: java
+    code: "import javax.script.*;\npublic class RuleEval {\n  public Object run(ScriptEngine scriptEngine, String expr) throws Exception {\n    return scriptEngine.eval(expr);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import javax.script.*;\npublic class RuleEvalSafe {\n  public Object run(ScriptEngine scriptEngine) throws Exception {\n    return scriptEngine.eval(\"1 + 1\");\n  }\n}\n"

@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-XSS-FLASK-RETURN
+kind: sast-taint-v1
+title: Python Flask Route Handler Returns Unescaped HTML Containing Request Input (CWE-79)
+category: Cross-Site Scripting (SAST)
+severity: High
+cvss: 7.8
+cwe: CWE-79
+owasp: A03:2021
+qod: 93
+languages:
+- python
+mode: taint
+callees:
+- flask_route_html_return
+sources:
+- request.args
+- request.form
+- request.json
+- request.values
+- request.cookies
+- request.headers
+- request.data
+- request.get_data
+- request.get_json
+- request.view_args
+- request.GET
+- request.POST
+- request.COOKIES
+- request.query_params
+param_sources: false
+sanitizers:
+- escape_for_html
+- html.escape
+- markupsafe.escape
+- escape
+- bleach.clean
+- cgi.escape
+tainted_arg_indices:
+- 0
+remediation: Render responses via Jinja2 auto-escaped templates (`render_template`) or wrap dynamic values with `markupsafe.escape(...)`.
+test_cases:
+  true_positive:
+    language: python
+    code: "from flask import Flask, request\napp = Flask(__name__)\n@app.route('/greet')\ndef greet():\n    q = request.args.get('name', '')\n    out = f'<h1>Hello {q}</h1>'\n    return out\n"
+  true_negative:
+    language: python
+    code: "import html\nfrom flask import Flask, request\napp = Flask(__name__)\n@app.route('/greet_safe')\ndef greet_safe():\n    q = html.escape(request.args.get('name', ''))\n    out = f'<h1>Hello {q}</h1>'\n    return out\n"

@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: MIT
+# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+id: YAML-NVT-039
+title: Exposed etcd Cluster Version & Key-Value Endpoint Without Client TLS Auth (/version)
+category: Cloud & Orchestration Posture
+severity: High
+cvss: 8.6
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: false
+mandatory_keys:
+- tech/stack=(?:etcd|kubernetes)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /version
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 24
+  content_type_any:
+  - application/json
+  match_all:
+  - '"etcdserver"'
+  - '"etcdcluster"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Enterprise Portal
+  - Web Server's Default Page
+  - Sign In - SSO
+remediation: Enforce `--client-cert-auth=true` on etcd (`2379/tcp`) and restrict access exclusively to Kubernetes control-plane API servers.

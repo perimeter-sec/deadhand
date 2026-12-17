@@ -1,0 +1,53 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-TRUST-BOUNDARY-SESSION
+kind: sast-taint-v1
+title: Java HttpSession Trust Boundary Violation via Unvalidated setAttribute/putValue (CWE-501)
+category: Session & Trust Boundary (SAST)
+severity: Medium
+cvss: 6.4
+cwe: CWE-501
+owasp: A04:2021
+qod: 90
+languages:
+- java
+mode: taint
+callees:
+- .setAttribute
+- .putValue
+sources:
+- req.getParameter
+- request.getParameter
+- req.getParameterValues
+- request.getParameterValues
+- req.getParameterMap
+- request.getParameterMap
+- req.getHeader
+- request.getHeader
+- req.getHeaders
+- request.getHeaders
+- req.getHeaderNames
+- request.getHeaderNames
+- req.getQueryString
+- request.getQueryString
+- req.getCookies
+- request.getCookies
+- req.getPathInfo
+- request.getPathInfo
+- req.getInputStream
+- request.getInputStream
+param_sources: false
+sanitizers:
+- Integer.parseInt
+arg_must_not_contain_any:
+- request.setAttribute(
+- req.setAttribute(
+- model.setAttribute(
+remediation: Validate and map external input against fixed enum/DTO types before storing values in `HttpSession`.
+test_cases:
+  true_positive:
+    language: java
+    code: "import javax.servlet.http.*;\npublic class SessTrust {\n  public void store(HttpServletRequest request) {\n    String p = request.getParameter(\"roleKey\");\n    request.getSession().setAttribute(p, \"true\");\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import javax.servlet.http.*;\npublic class SessTrustSafe {\n  public void store(HttpServletRequest request) {\n    request.getSession().setAttribute(\"authenticated_theme\", \"dark\");\n  }\n}\n"

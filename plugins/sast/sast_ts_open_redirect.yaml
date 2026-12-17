@@ -32,5 +32,4 @@ test_cases:
     code: "export function bounceAfterLogin(res: any, nextUrl: string) {\n  res.redirect(nextUrl);\n}\n"
   true_negative:
     language: typescript
-    code: "export function bounceAfterLoginSafe(res: any, nextUrl: string) {\n  const cleanPath = resolveSafeRelativePath(nextUrl);\n  res.redirect(cleanPath);\n\
-      }\n"
+    code: "export function bounceAfterLoginSafe(res: any, nextUrl: string) {\n  const cleanPath = resolveSafeRelativePath(nextUrl);\n  res.redirect(cleanPath);\n}\n"

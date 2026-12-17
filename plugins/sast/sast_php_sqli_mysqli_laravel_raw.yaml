@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-SQLI-MYSQLI-RAW
+kind: sast-taint-v1
+title: PHP mysqli_query / Laravel DB::raw SQL Concatenation with Tainted Input (CWE-89)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.3
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- php
+mode: taint
+callees:
+- mysqli_query
+- DB::select
+- DB::statement
+sources:
+- $_GET
+- $_POST
+- $_REQUEST
+- $_COOKIE
+- $request->input
+- $request->query
+- $request->get
+param_sources: true
+sanitizers:
+- intval
+- mysqli_real_escape_string
+remediation: Use PDO or Laravel bound parameter arrays (`DB::select('SELECT * FROM users WHERE email = ?', [$email])`).
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction findByEmail($emailInput) {\n  return DB::select(\"SELECT * FROM users WHERE email = '\" . $emailInput . \"'\");\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction findByIdSafe($idInput) {\n  $id = intval($idInput);\n  return DB::select($id);\n}\n"

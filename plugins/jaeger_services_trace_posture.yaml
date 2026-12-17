@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MIT
+# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+id: YAML-NVT-052
+title: Unauthenticated Jaeger Distributed Tracing Service Catalog Exposed (/api/services)
+category: Observability & Telemetry Posture
+severity: Medium
+cvss: 6.5
+cwe: CWE-200
+qod: 'Confirmed-PoC (QoD: 93%)'
+cookie_reuse: false
+mandatory_keys:
+- tech/stack=(?:jaeger|opentelemetry)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /api/services
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 24
+  content_type_any:
+  - application/json
+  match_all:
+  - '"data"'
+  - '"total"'
+  - '"errors"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Enterprise Portal
+  - Web Server's Default Page
+  - Sign In - SSO
+remediation: Place Jaeger Query UI (`16686/tcp`) behind an OAuth2/OIDC authenticating reverse proxy and scrub PII attributes in OpenTelemetry collectors.

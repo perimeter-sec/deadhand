@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-OPEN-REDIRECT
+kind: sast-taint-v1
+title: Python Unvalidated HTTP Redirect Target from Request Input (CWE-601)
+category: Open Redirect (SAST)
+severity: Medium
+cvss: 6.1
+cwe: CWE-601
+owasp: A01:2021
+qod: 90
+languages:
+- python
+mode: taint
+callees:
+- HttpResponseRedirect
+- RedirectResponse
+- flask.redirect
+sources:
+- request.args
+- request.form
+- request.json
+- request.values
+- request.cookies
+- request.headers
+- request.GET
+- request.POST
+- request.query_params
+param_sources: false
+sanitizers:
+- url_has_allowed_host_and_scheme
+- validate_redirect_target
+tainted_arg_indices:
+- 0
+remediation: Validate redirect destinations with `url_has_allowed_host_and_scheme` or restrict targets to relative paths on an allowlist.
+test_cases:
+  true_positive:
+    language: python
+    code: "from fastapi.responses import RedirectResponse\ndef bounce(request):\n    nxt = request.query_params.get('next')\n    return RedirectResponse(nxt)\n"
+  true_negative:
+    language: python
+    code: "from fastapi.responses import RedirectResponse\ndef bounce_safe():\n    return RedirectResponse('/dashboard')\n"

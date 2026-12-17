@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-WEAK-CIPHER
+kind: sast-taint-v1
+title: Python Deprecated Broken Symmetric Cipher DES/ARC4/ECB Instantiation (CWE-327)
+category: Cryptographic / TLS Posture (SAST)
+severity: Medium
+cvss: 6.5
+cwe: CWE-327
+owasp: A02:2021
+qod: 94
+languages:
+- python
+mode: call-ast
+callees:
+- DES.new
+- DES3.new
+- ARC4.new
+- ARC2.new
+- Blowfish.new
+remediation: Migrate symmetric encryption to `AESGCM` (`cryptography.hazmat.primitives.ciphers.aead.AESGCM`) or `ChaCha20Poly1305`.
+test_cases:
+  true_positive:
+    language: python
+    code: "from Crypto.Cipher import DES\ndef make_legacy_cipher(secret_k):\n    return DES.new(secret_k, DES.MODE_ECB)\n"
+  true_negative:
+    language: python
+    code: "from cryptography.hazmat.primitives.ciphers.aead import AESGCM\ndef make_modern_cipher(secret_k):\n    return AESGCM(secret_k)\n"

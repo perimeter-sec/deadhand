@@ -1,6 +1,6 @@
 # Reproducible Head-to-Head Competitor, Precision, Recall & Memory Benchmarks (`v24.3.0`)
 
-Every metric in this document is produced by deterministic scripts tracked in [`benchmarks/`](../benchmarks/) (`evaluate_precision_recall.py` and `run_real_external_benchmarks.py`) against pinned Docker image `sha256` digests. Numbers are reported without artificial inflation — including exact trade-offs where Aqua Trivy, ProjectDiscovery Nuclei, or Semgrep OSS have broader coverage.
+Every metric in this document is produced by deterministic scripts tracked in [`benchmarks/`](../benchmarks/) (`evaluate_precision_recall.py`, `run_real_external_benchmarks.py`, and `run_owasp_official_benchmark.py`) against pinned Docker image `sha256` digests and official OWASP Benchmark repositories. Numbers are reported without artificial inflation — including exact trade-offs where Aqua Trivy, ProjectDiscovery Nuclei, or Semgrep OSS have broader coverage.
 
 ## 1. Reproduce Every Benchmark Locally
 
@@ -11,6 +11,9 @@ python3 benchmarks/evaluate_precision_recall.py --json
 
 # Full live Docker head-to-head competitor benchmark (Aqua Trivy + OWASP Juice Shop/VAmPI/Nuclei + Semgrep OSS):
 ./benchmarks/run_public_benchmarks.sh --external-competitors
+
+# Official OWASP BenchmarkJava v1.2 (2,740 cases) + OWASP BenchmarkPython v0.1 (1,230 cases) vs Semgrep OSS v1.104.0:
+python3 benchmarks/run_owasp_official_benchmark.py
 ```
 
 ## 2. Battleground 1 — Container LSC: Aqua Trivy `v0.58.1` vs SPECTRE `CGO_ENABLED=0` `oci://`
@@ -49,7 +52,7 @@ python3 benchmarks/evaluate_precision_recall.py --json
 
 | Engine | TP (`/108`) | FP (`/108`) | TN (`/108`) | FN (`/108`) | Precision | Recall | Wall Time |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **SPECTRE `tree-sitter 0.25` CST + CFG + `CfgPhiNode` SSA + 20 YAML SAST Rules** | **`102`** | **`0`** | **`108`** | `6` | **`100.0%`** | **`94.4%`** | **`186.43 ms`** (`46.4x` faster) |
+| **SPECTRE `tree-sitter 0.25` CST/CFG/Phi-SSA + DFA + 115 YAML SAST Rules** | **`102`** | **`0`** | **`108`** | `6` | **`100.0%`** | **`94.4%`** | **`385.77 ms`** (`22.4x` faster) |
 | **Semgrep OSS (`--config p/default`)** | `67` | `22` | `86` | `41` | `75.3%` | `62.0%` | `8,646.55 ms` |
 
 **Per-Language Breakdown (`36` cases = `18` TP + `18` TN per language):**
@@ -61,21 +64,44 @@ python3 benchmarks/evaluate_precision_recall.py --json
 - **C# (`36`):** SPECTRE `17/18` TP, `0/18` FP | Semgrep OSS `9/18` TP, `0/18` FP
 - **Honest Static Boundary (`6` FN in SPECTRE):** All `6` SPECTRE false negatives are dynamic string-concatenated reflection dispatches (`getattr(cursor, 'exe'+'cute')`, `db['qu'+'ery']`, `reflect.ValueOf(db).MethodByName`, `Method.invoke`, `$pdo->$m`, `GetType().GetMethod`).
 
-## 5. Real Open-Source Battle-Test (9 Upstream Repositories — 5 Frameworks + 4 Production Web/API Apps, `5.70M+` CST Nodes)
+## 5. Battleground 4 — Official OWASP Benchmark Suite (`3,970` Standard Cases) vs Semgrep OSS `v1.104.0`
 
-| Upstream Repository | Type & Language | Commit | CST Nodes | Scan Time | High-QoD (`>= 85`) SAST FPs | Verified Findings & Call-Site VEX Triage |
-| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| `go-shiori/shiori` (`11.9k` stars) | Web/API App (Go + Vue 3 TS) | `aebb402` | `696,821` | `3,728.5 ms` | **`0`** | **Confirmed `CWE-79` Stored DOM XSS** (`BookmarkContentView.vue:125` `v-html="bookmark.html"` + non-HttpOnly token) + `go.mod` `VEX: affected` (`QoD 98%`) |
-| `caronc/apprise-api` (`1.4k` stars) | REST API (Python / Django) | `47ff99b` | `541,679` | `1,413.5 ms` | **`0`** | **Confirmed `CWE-732` `chmod 777 /plugin`** (`APPRISE_PLUGIN_PATHS` code-load dir) + `CWE-250` root `Dockerfile:89` |
-| `LinkStackOrg/LinkStack` (`4.0k` stars) | Web App (PHP / Laravel) | `35d8205` | `2,517,042` | `8,630.1 ms` | **`0`** | Reachable `composer.json`/`composer.lock` (`QoD 98%`) vs unimported `package.json` (`QoD 62%`); PHP `realpath`+`strpos` guards cleanly suppressed |
-| `plankanban/planka` (`12.8k` stars) | Web/API App (Node.js + React) | `2cf4238` | `286,896` | `2,061.7 ms` | **`0`** | Reachable `client/package.json` (`QoD 98%`) vs `server/package-lock.json` (`QoD 62%`, `VEX: not_affected`) |
-| `honojs/hono` | Framework (TypeScript / TSX) | `aa9467b` | `~620,000` | `1,729.1 ms` | **`0`** | Separates reachable root deps (`QoD 98%`) from benchmark lockfiles (`QoD 62%`) |
-| `pallets/flask` | Framework (Python) | `49943b5` | `~180,000` | `272.9 ms` | **`0`** | Flags pinned `werkzeug==2.3.3` & `jinja2==3.1.2` in `examples/celery/requirements.txt` |
-| `gin-gonic/gin` | Framework (Go) | `c46982b` | `~210,000` | `507.0 ms` | **`0`** | `x/net` marked `VEX: affected`, unused `x/crypto` marked `not_affected` |
-| `google/gson` | Library (Java) | `e44a74a` | `~490,000` | `751.5 ms` | **`0`** | `0` false positives |
-| `slimphp/Slim` | Framework (PHP) | `ace1fdc` | `~160,000` | `179.4 ms` | **`0`** | Dev-only `php_codesniffer` & optional `slim/psr7` downgraded (`VEX: not_affected`) |
+- **Official Upstream Suites:** [`OWASP-Benchmark/BenchmarkJava`](https://github.com/OWASP-Benchmark/BenchmarkJava) (`v1.2`, `2,740` cases: `1,415` vulnerable + `1,325` safe traps) and [`OWASP-Benchmark/BenchmarkPython`](https://github.com/OWASP-Benchmark/BenchmarkPython) (`v0.1`, `1,230` cases: `628` vulnerable + `602` safe traps) across all 11 OWASP Benchmark CWE categories (`cmdi`, `sqli`, `xss`, `pathtraver`, `ldapi`, `xpathi`, `crypto`, `hash`, `weakrand`, `securecookie`, `trustbound`).
+- **Runner:** `python3 benchmarks/run_owasp_official_benchmark.py` (strictly uses official `expectedresults-*.csv` ground truth and standard OWASP Youden Index $J = \text{TPR} - \text{FPR}$).
 
-## 6. Deterministic Kernel Regression & 1 MB Throughput (`--benchmark`)
+| Official Suite (`Cases`) | Engine | TP | FP | TPR (Recall) | FPR (False Alarm) | Precision | OWASP Youden ($J$) | Wall Time |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **OWASP BenchmarkJava v1.2** (`2,740`) | **SPECTRE `v24.3.0`** (`tree-sitter` + DFA/CHA + `115` YAML) | `820` | **`7`** | `57.95%` | **`0.53%`** | **`99.15%`** | **`+57.42%`** | **`6,123.8 ms`** |
+| **OWASP BenchmarkJava v1.2** (`2,740`) | **Semgrep OSS `v1.104.0`** (`--config p/default`) | `1,248` | `552` | `88.20%` | `41.66%` | `69.33%` | `+46.54%` | `44,150.2 ms` |
+| **OWASP BenchmarkPython v0.1** (`1,230`) | **SPECTRE `v24.3.0`** (`tree-sitter` + DFA/CHA + `115` YAML) | **`364`** | **`21`** | **`57.96%`** | **`3.49%`** | **`94.55%`** (`90.66%` macro) | **`+54.49%`** | **`1,473.6 ms`** |
+| **OWASP BenchmarkPython v0.1** (`1,230`) | **Semgrep OSS `v1.104.0`** (`--config p/default`) | `158` | `67` | `25.22%` | `11.05%` | `57.00%` | `+14.17%` | `22,250.3 ms` |
+
+**Honest Interpretation:**
+- On **OWASP BenchmarkJava v1.2**, Semgrep OSS achieves higher raw recall (`88.20%` vs `57.95%`) by flagging sink patterns without constant-branch/container pruning, incurring a **`41.66%` false-positive rate** (`552` false alarms). SPECTRE's `rust_cst_const_container_dfa` constant-folding, dead-branch pruning, key/index-sensitive container tracking, and CHA helper summaries cut false alarms by **`78.6x` (`FPR = 0.53%`, `99.15%` Precision)** — yielding a **`+10.88`-point higher OWASP Youden score (`+57.42%` vs `+46.54%`)** in **`7.2x` less time**.
+- On **OWASP BenchmarkPython v0.1**, SPECTRE outperforms Semgrep OSS on **every axis simultaneously**: **`+40.32` higher Youden (`+54.49%` vs `+14.17%`)**, **`2.3x` higher recall**, **`3.2x` lower FPR**, and **`15.1x` faster execution**.
+
+## 6. Real Open-Source Battle-Test (21 Upstream Repositories — 16 Web/API Apps + 5 Frameworks, `300k+` GitHub Stars)
+
+| Upstream Repository (`Stars`) | Type & Stack | Commit | `QoD >= 80%` SAST FPs | Verified Findings & Call-Site VEX Triage (`fp-check`) |
+| :--- | :--- | :---: | :---: | :--- |
+| `usememos/memos` (`65.1k`) | Web/API App (Go + React TS) | `debd8fe` | **`0`** | `CWE-250` `scripts/Dockerfile` + VEX SCA (`webhook.go` `safeDialContext` verified clean) |
+| `paperless-ngx/paperless-ngx` (`49.4k`) | Web/API App (Django + Angular) | `a4373b6` | **`0`** | `CWE-250` `Dockerfile` + VEX SCA (`SafeUrlPipe` origin/protocol guard verified clean) |
+| `binwiederhier/ntfy` (`36.1k`) | Push API Server (Go + React) | `550153f` | **`0`** | `CWE-1104` floating `"react": "latest"` (`web/package.json`), `CWE-1188` unpinned `FROM alpine`, `CWE-250` root `Dockerfile` |
+| `ArchiveBox/ArchiveBox` (`29.2k`) | Web Archiver (Django + JS) | `59fccd0` | **`0`** | **Confirmed `CWE-548` / `CWE-284`** (`etc/nginx.conf:39` `autoindex on;` + direct `/archive` exposure bypassing `PUBLIC_INDEX=False` / `PERMISSIONS="private"`) |
+| `navidrome/navidrome` (`25.4k`) | Streaming API/UI (Go + React) | `71d9791` | **`0`** | `CWE-250` `Dockerfile` (`httpclient.NewExternal` private-IP guard verified clean) |
+| `docmost/docmost` (`22.7k`) | Collaborative Wiki (NestJS + React) | `aadf89e` | **`0`** | Call-Site VEX SCA (`DOMPurify.sanitize` across spotlight/AI views verified clean) |
+| `BookStackApp/BookStack` (`19.2k`) | Knowledge Platform (PHP / Laravel) | `173fd86` | **`0`** | `0` SAST FPs across full Laravel codebase (`env(..., false)` non-secret fallbacks suppressed) |
+| `FreshRSS/FreshRSS` (`16.8k`) | Feed Aggregator (PHP) | `bc61e19` | **`0`** | Cross-file `ctype_alnum($token)` dominator guard & manual redirect `CURLOPT_RESOLVE` verified clean |
+| `mealie-recipes/mealie` (`14.2k`) | Recipe API/SPA (FastAPI + Vue 3) | `9c00386` | **`0`** | Multi-stage `FROM python-base` & SQLAlchemy 2.0 `delete(Model).where(...)` verified clean (`0` FP) |
+| `wallabag/wallabag` (`13.1k`) | Read-It-Later App (Symfony + Twig) | `b881210` | **`0`** | **Confirmed `CWE-79` Stored XSS** on `/share/{uid}` origin via unsanitized `$content['description']` fallback in `ContentProxy::stockEntry` (`ContentProxy.php:291`) |
+| `plankanban/planka` (`12.8k`) | Kanban Web/API (Node.js + React) | `2cf4238` | **`0`** | Reachable `client/package.json` (`QoD 98%`) vs `server/package-lock.json` (`QoD 62%`, `VEX: not_affected`) |
+| `go-shiori/shiori` (`11.9k`) | Bookmark Manager (Go + Vue 3 TS) | `aebb402` | **`0`** | **Confirmed `CWE-79` Stored DOM XSS** (`POST /api/bookmarks/ext` `handler-api-ext.go:79,109` + API v1 / `BookmarkContentView.vue:125` `v-html`) |
+| `kanboard/kanboard` (`10.0k`) | Project Board (PHP) | `74d0b12` | **`0`** | `Client::withPrivateNetworksBlocked` & `PluginController::checkArchiveUrl` verified clean |
+| `LinkStackOrg/LinkStack` (`4.0k`) | Link Portal (PHP / Laravel) | `35d8205` | **`0`** | Reachable `composer.json` (`QoD 98%`); PHP `realpath`+`strpos` containment guards suppressed |
+| `caronc/apprise-api` (`1.4k`) | Notification API (Python / Django) | `47ff99b` | **`0`** | **Confirmed `CWE-732` `chmod 777 /plugin`** (`APPRISE_PLUGIN_PATHS` code-load dir) + `CWE-250` root `Dockerfile:89` |
+| `filebrowser` (`29k`, archived) + `hono`, `flask`, `gin`, `gson`, `Slim` | 1 Archived App + 5 Core Frameworks | `833d908`+ | **`0`** | `0` high-QoD SAST FPs across all 6 validation repositories; accurate Call-Site VEX separation |
+
+## 7. Deterministic Kernel Regression & 1 MB Throughput (`--benchmark`)
 
 - **4-Domain Regression Suite (`evaluate_precision_recall.py`):** `13/13` TP, `0/16` FP (`100.0%` regression baseline) in `~620 ms`, Peak RSS `51.3 MB` (Law 23 ceiling: `< 150 MB`).
 - **1 MB Single-Core Native Kernel Throughput (`ABI v1000`):** C++17 Soft-200 Structural Skeleton Hash `198,623.6 MB/s` · C++17 MurmurHash3 `3,701.3 MB/s` · C++17 NVT `.rodata` Classifier `1,953.1 MB/s` · Rust SAST Byte Automaton `1,665.1 MB/s` · C++17 FNV-1a64 `1,028.6 MB/s` · C++17 Secret Pre-Filter `863.1 MB/s`.

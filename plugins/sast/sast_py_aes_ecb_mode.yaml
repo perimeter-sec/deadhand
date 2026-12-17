@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-AES-ECB-MODE
+kind: sast-taint-v1
+title: Python AES Cipher Initialized in Deterministic ECB Mode (CWE-327)
+category: Cryptographic / TLS Posture (SAST)
+severity: Medium
+cvss: 6.5
+cwe: CWE-327
+owasp: A02:2021
+qod: 95
+languages:
+- python
+mode: call-ast
+callees:
+- AES.new
+- Cipher
+arg_must_contain_any:
+- MODE_ECB
+- modes.ECB
+remediation: Replace deterministic ECB mode with authenticated encryption (`AES.MODE_GCM` or `AESGCM`) using a unique 96-bit nonce.
+test_cases:
+  true_positive:
+    language: python
+    code: "from Crypto.Cipher import AES\ndef build_aes_ecb(key_bytes):\n    return AES.new(key_bytes, AES.MODE_ECB)\n"
+  true_negative:
+    language: python
+    code: "from Crypto.Cipher import AES\ndef build_aes_gcm(key_bytes):\n    return AES.new(key_bytes, AES.MODE_GCM)\n"

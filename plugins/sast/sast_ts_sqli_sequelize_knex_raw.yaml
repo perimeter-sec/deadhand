@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-SQLI-KNEX-RAW
+kind: sast-taint-v1
+title: TypeScript Knex/TypeORM/Sequelize Raw Query String Concatenation (CWE-89)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.1
+cwe: CWE-89
+owasp: A03:2021
+qod: 94
+languages:
+- javascript
+- typescript
+mode: taint
+callees:
+- knex.raw
+- sequelize.literal
+- dataSource.query
+- entityManager.query
+sources:
+- req.query
+- req.body
+- req.params
+- req.headers
+- req.cookies
+- ctx.query
+- ctx.request.body
+- searchParams.get
+- location.search
+- location.hash
+param_sources: true
+sanitizers:
+- Number
+- parseInt
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: Pass positional parameter arrays (`knex.raw('SELECT * FROM orders WHERE code = ?', [code])`) rather than interpolated SQL strings.
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function rawOrder(knex: any, orderCode: string) {\n  return knex.raw(`SELECT * FROM orders WHERE code = '${orderCode}'`);\n}\n"
+  true_negative:
+    language: typescript
+    code: "export function rawOrderSafe(knex: any, orderCode: string) {\n  return knex.raw('SELECT * FROM orders WHERE code = ?', [orderCode]);\n}\n"

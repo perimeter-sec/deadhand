@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-PATH-FILE-CTOR
+kind: sast-taint-v1
+title: Java java.io.File / java.nio.file.Files Path Constructed from Unsanitized Servlet Input (CWE-22)
+category: Path Traversal (SAST)
+severity: High
+cvss: 8.2
+cwe: CWE-22
+owasp: A01:2021
+qod: 93
+languages:
+- java
+mode: taint
+callees:
+- File
+- java.io.File
+- FileInputStream
+- java.io.FileInputStream
+- FileOutputStream
+- java.io.FileOutputStream
+- Files.newInputStream
+- Files.newOutputStream
+sources:
+- req.getParameter
+- request.getParameter
+- req.getParameterValues
+- request.getParameterValues
+- req.getParameterMap
+- request.getParameterMap
+- req.getHeader
+- request.getHeader
+- req.getHeaders
+- request.getHeaders
+- req.getHeaderNames
+- request.getHeaderNames
+- req.getQueryString
+- request.getQueryString
+- req.getCookies
+- request.getCookies
+- req.getPathInfo
+- request.getPathInfo
+- req.getInputStream
+- request.getInputStream
+param_sources: false
+sanitizers:
+- FilenameUtils.getName
+remediation: Resolve candidate paths via `basePath.resolve(userFile).normalize()` and assert `resolved.startsWith(basePath)`.
+test_cases:
+  true_positive:
+    language: java
+    code: "import java.io.File;\nimport javax.servlet.http.*;\npublic class FileOpen {\n  public File open(HttpServletRequest request) {\n    String name = request.getParameter(\"f\");\n    return new File(\"/var/uploads\", name);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import java.io.File;\npublic class FileOpenSafe {\n  public File open() {\n    return new File(\"/var/uploads\", \"default.txt\");\n  }\n}\n"

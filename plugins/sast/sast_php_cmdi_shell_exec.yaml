@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-CMDI-EXEC
+kind: sast-taint-v1
+title: PHP OS Command Injection via shell_exec / system / passthru / proc_open (CWE-78)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.6
+cwe: CWE-78
+owasp: A03:2021
+qod: 96
+languages:
+- php
+mode: taint
+callees:
+- shell_exec
+- system
+- passthru
+- popen
+- proc_open
+sources:
+- $_GET
+- $_POST
+- $_REQUEST
+- $_COOKIE
+- $request->input
+- $request->query
+- $request->get
+param_sources: true
+sanitizers:
+- escapeshellarg
+- intval
+tainted_arg_indices:
+- 0
+remediation: Escape shell arguments via `escapeshellarg($arg)` or pass argument arrays to Symfony `Process(['/usr/bin/tool', $arg])`.
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction runTrace($hostInput) {\n  return shell_exec('traceroute ' . $hostInput);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction runTraceSafe($hostInput) {\n  $clean = escapeshellarg($hostInput);\n  return shell_exec($clean);\n}\n"

@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-CMDI-EXEC
+kind: sast-taint-v1
+title: Java OS Command Injection via Runtime.exec or ProcessBuilder (CWE-78)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.6
+cwe: CWE-78
+owasp: A03:2021
+qod: 95
+languages:
+- java
+mode: taint
+callees:
+- .exec
+- ProcessBuilder
+sources:
+- req.getParameter
+- request.getParameter
+- req.getParameterValues
+- request.getParameterValues
+- req.getParameterMap
+- request.getParameterMap
+- req.getHeader
+- request.getHeader
+- req.getHeaders
+- request.getHeaders
+- req.getHeaderNames
+- request.getHeaderNames
+- req.getQueryString
+- request.getQueryString
+- req.getCookies
+- request.getCookies
+- req.getPathInfo
+- request.getPathInfo
+- req.getInputStream
+- request.getInputStream
+param_sources: true
+sanitizers:
+- Integer.parseInt
+remediation: Avoid shell command execution on user input; pass fixed command binaries with strictly allowlisted arguments.
+test_cases:
+  true_positive:
+    language: java
+    code: "public class CmdRunner {\n  public Process runDiag(String hostArg) throws Exception {\n    return Runtime.getRuntime().exec(\"ping -c 1 \" + hostArg);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "public class CmdRunnerSafe {\n  public Process runDiag() throws Exception {\n    return Runtime.getRuntime().exec(\"uptime\");\n  }\n}\n"

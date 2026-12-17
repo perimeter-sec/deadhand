@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: MIT
+# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+id: YAML-NVT-050
+title: Unauthenticated Meilisearch Index Statistics & Document Counts Exposed (/stats)
+category: Database & Search Posture
+severity: High
+cvss: 7.8
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 94%)'
+cookie_reuse: false
+mandatory_keys:
+- tech/stack=(?:meilisearch)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /stats
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 24
+  content_type_any:
+  - application/json
+  match_all:
+  - '"databaseSize"'
+  - '"indexes"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Enterprise Portal
+  - Web Server's Default Page
+  - Sign In - SSO
+remediation: Launch Meilisearch in production mode (`--env production`) with a strong `--master-key` (`>= 16` bytes).

@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-CODE-EVAL
+kind: sast-taint-v1
+title: JavaScript/TypeScript Dynamic Code Execution via eval or Function Constructor (CWE-94)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.4
+cwe: CWE-94
+owasp: A03:2021
+qod: 95
+languages:
+- javascript
+- typescript
+- tsx
+mode: taint
+callees:
+- eval
+- Function
+- vm.runInNewContext
+- vm.runInThisContext
+sources:
+- req.query
+- req.body
+- req.params
+- req.headers
+- req.cookies
+- ctx.query
+- ctx.request.body
+- searchParams.get
+- location.search
+- location.hash
+param_sources: true
+sanitizers:
+- JSON.parse
+- Number
+tainted_arg_indices:
+- 0
+remediation: Replace `eval` / `new Function` / Node `vm` execution with `JSON.parse` or a declarative expression AST evaluator.
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function computeExpr(formulaText: string) {\n  return eval(formulaText);\n}\n"
+  true_negative:
+    language: typescript
+    code: "export function computeExprSafe(formulaText: string) {\n  return JSON.parse(formulaText);\n}\n"

@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MIT
+# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+id: YAML-NVT-032
+title: Unauthenticated ChromaDB Vector Store Collections API Exposed (/api/v1/collections)
+category: AI / Vector Database Posture
+severity: High
+cvss: 8.6
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: false
+mandatory_keys:
+- tech/stack=(?:chroma|chromadb|uvicorn|fastapi)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /api/v1/collections
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 18
+  content_type_any:
+  - application/json
+  match_all:
+  - '"dimension"'
+  - '"metadata"'
+  - '"tenant"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Enterprise Portal
+  - Web Server's Default Page
+  - Sign In - SSO
+remediation: Enable ChromaDB server token or basic authentication (`CHROMA_SERVER_AUTHN_PROVIDER`) and isolate vector stores on private networks.

@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-TRUST-BOUNDARY-SESSION
+kind: sast-taint-v1
+title: Python Web Session Trust Boundary Violation via Unvalidated Session Key/Attribute (CWE-501)
+category: Session & Trust Boundary (SAST)
+severity: Medium
+cvss: 6.4
+cwe: CWE-501
+owasp: A04:2021
+qod: 90
+languages:
+- python
+mode: taint
+callees:
+- session.__setitem__
+- flask.session.__setitem__
+sources:
+- request.args
+- request.form
+- request.json
+- request.values
+- request.cookies
+- request.headers
+- request.data
+- request.get_data
+- request.get_json
+- request.view_args
+- request.GET
+- request.POST
+- request.COOKIES
+- request.query_params
+param_sources: false
+sanitizers:
+- int
+- UUID
+- validate_session_key
+remediation: Never use untrusted request parameters directly as server-side session attribute names or unvalidated trust flags.
+test_cases:
+  true_positive:
+    language: python
+    code: "import flask\ndef save_pref(request):\n    k = request.cookies.get('pref_key')\n    flask.session[k] = 'enabled'\n"
+  true_negative:
+    language: python
+    code: "import flask\ndef save_pref_safe():\n    flask.session['theme'] = 'dark'\n"

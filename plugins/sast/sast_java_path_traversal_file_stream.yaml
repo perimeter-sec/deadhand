@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-PATH-STREAM
+kind: sast-taint-v1
+title: Java FileInputStream/FileOutputStream Opened on Unsanitized Request Path (CWE-22)
+category: Path Traversal (SAST)
+severity: High
+cvss: 8.2
+cwe: CWE-22
+owasp: A01:2021
+qod: 93
+languages:
+- java
+mode: taint
+callees:
+- FileInputStream
+- FileOutputStream
+- FileReader
+- FileWriter
+sources:
+- req.getParameter
+- request.getParameter
+- req.getHeader
+- request.getHeader
+- req.getQueryString
+- request.getQueryString
+- req.getCookies
+- request.getCookies
+param_sources: false
+sanitizers:
+- FilenameUtils.getName
+tainted_arg_indices:
+- 0
+remediation: Canonicalize paths via `baseDir.resolve(name).normalize()` and assert `resolved.startsWith(baseDir)` before opening streams.
+test_cases:
+  true_positive:
+    language: java
+    code: "import java.io.*;\nimport javax.servlet.http.*;\npublic class DocServlet {\n  public InputStream load(HttpServletRequest request) throws Exception {\n    String p = request.getParameter(\"doc\");\n    return new FileInputStream(\"/var/docs/\" + p);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import java.io.*;\npublic class DocServletSafe {\n  public InputStream load() throws Exception {\n    return new FileInputStream(\"/var/docs/readme.txt\");\n  }\n}\n"

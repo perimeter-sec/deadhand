@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MIT
+# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+id: YAML-NVT-041
+title: Unauthenticated Docker Engine Daemon REST API Exposed (/info)
+category: Cloud & Orchestration Posture
+severity: Critical
+cvss: 9.8
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 98%)'
+cookie_reuse: false
+mandatory_keys:
+- tech/stack=(?:docker|containerd)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /info
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 60
+  content_type_any:
+  - application/json
+  match_all:
+  - '"Containers"'
+  - '"DockerRootDir"'
+  - '"ServerVersion"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Enterprise Portal
+  - Web Server's Default Page
+  - Sign In - SSO
+remediation: Bind `dockerd` strictly to `unix:///var/run/docker.sock` or enforce mutual TLS (`--tlsverify --tlscacert --tlscert --tlskey`) on TCP `2376`.

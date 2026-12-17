@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-TLS-NOVERIFY
+kind: sast-taint-v1
+title: 'Node.js HTTPS Agent Configured with rejectUnauthorized: false (CWE-295)'
+category: Cryptographic / TLS Posture (SAST)
+severity: High
+cvss: 7.4
+cwe: CWE-295
+owasp: A02:2021
+qod: 95
+languages:
+- javascript
+- typescript
+mode: call-ast
+callees:
+- https.Agent
+- tls.connect
+arg_must_contain_any:
+- 'rejectUnauthorized: false'
+- rejectUnauthorized:false
+remediation: 'Keep `rejectUnauthorized: true` and provide internal root certificates via the `ca` option.'
+test_cases:
+  true_positive:
+    language: typescript
+    code: "import * as https from 'https';\nexport function makeAgent() {\n  return new https.Agent({ rejectUnauthorized: false });\n}\n"
+  true_negative:
+    language: typescript
+    code: "import * as https from 'https';\nexport function makeAgentSafe() {\n  return new https.Agent({ rejectUnauthorized: true });\n}\n"

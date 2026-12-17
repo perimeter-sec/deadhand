@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-SQLI-SQLCOMMAND
+kind: sast-taint-v1
+title: C# ADO.NET SqlCommand / ExecuteSqlRaw Concatenated with Request Input (CWE-89)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.3
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- csharp
+mode: taint
+callees:
+- SqlCommand
+- ExecuteSqlRaw
+- FromSqlRaw
+sources:
+- req.Query
+- Request.Query
+- req.Form
+- Request.Form
+- req.Headers
+- Request.Headers
+- req.Cookies
+- Request.Cookies
+param_sources: false
+sanitizers:
+- int.Parse
+tainted_arg_indices:
+- 0
+remediation: Use `@param` placeholders with `cmd.Parameters.Add("@param", SqlDbType.NVarChar).Value = val` or EF Core `FromSqlInterpolated`.
+test_cases:
+  true_positive:
+    language: csharp
+    code: "using Microsoft.Data.SqlClient;\npublic class AcctRepo {\n  public SqlCommand Build(Microsoft.AspNetCore.Http.HttpRequest Request, SqlConnection conn) {\n    string u = Request.Query[\"u\"];\n    return new SqlCommand(\"SELECT * FROM Users WHERE Name='\" + u + \"'\", conn);\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "using Microsoft.Data.SqlClient;\npublic class AcctRepoSafe {\n  public SqlCommand Build(SqlConnection conn) {\n    return new SqlCommand(\"SELECT * FROM Users WHERE Name = @u\", conn);\n  }\n}\n"

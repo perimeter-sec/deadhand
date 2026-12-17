@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MIT
+# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+id: YAML-NVT-031
+title: Unauthenticated Ollama LLM Model Registry Exposed (/api/tags)
+category: AI / LLM Infrastructure Posture
+severity: High
+cvss: 8.2
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: false
+mandatory_keys:
+- tech/stack=(?:ollama|llm|ai)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /api/tags
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 24
+  content_type_any:
+  - application/json
+  match_all:
+  - '"models"'
+  - '"digest"'
+  - '"modified_at"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Enterprise Portal
+  - Web Server's Default Page
+  - Sign In - SSO
+remediation: Bind Ollama strictly to loopback (`OLLAMA_HOST=127.0.0.1:11434`) and enforce mTLS or bearer authentication at an upstream gateway.

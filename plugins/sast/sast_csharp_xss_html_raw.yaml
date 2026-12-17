@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-XSS-HTML-RAW
+kind: sast-taint-v1
+title: C# ASP.NET Core Html.Raw Renders Unencoded Request Input (CWE-79)
+category: Cross-Site Scripting (SAST)
+severity: High
+cvss: 7.8
+cwe: CWE-79
+owasp: A03:2021
+qod: 94
+languages:
+- csharp
+mode: taint
+callees:
+- Html.Raw
+sources:
+- req.Query
+- Request.Query
+- req.Form
+- Request.Form
+- req.Headers
+- Request.Headers
+- req.Cookies
+- Request.Cookies
+param_sources: false
+sanitizers:
+- HtmlEncoder.Default.Encode
+tainted_arg_indices:
+- 0
+remediation: Allow Razor default contextual HTML encoding or sanitize rich markup through `Ganss.Xss.HtmlSanitizer` before `Html.Raw`.
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class ViewHelper {\n  public object RenderBio(Microsoft.AspNetCore.Mvc.Rendering.IHtmlHelper Html, Microsoft.AspNetCore.Http.HttpRequest Request) {\n    string bio = Request.Query[\"bio\"];\n    return Html.Raw(bio);\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "public class ViewHelperSafe {\n  public object RenderBio(Microsoft.AspNetCore.Mvc.Rendering.IHtmlHelper Html) {\n    return Html.Raw(\"<span>Static Footer</span>\");\n  }\n}\n"

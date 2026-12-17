@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-SQLI-JDBCTEMPLATE
+kind: sast-taint-v1
+title: Java Spring JdbcTemplate SQL Query Concatenated with Tainted Input (CWE-89)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.1
+cwe: CWE-89
+owasp: A03:2021
+qod: 94
+languages:
+- java
+mode: taint
+callees:
+- jdbcTemplate.execute
+- jdbcTemplate.queryForList
+- jdbcTemplate.update
+- entityManager.createNativeQuery
+sources:
+- req.getParameter
+- request.getParameter
+- req.getHeader
+- request.getHeader
+- req.getQueryString
+- request.getQueryString
+- req.getCookies
+- request.getCookies
+param_sources: true
+sanitizers:
+- Integer.parseInt
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: Bind parameters via `JdbcTemplate` varargs (`jdbcTemplate.queryForList("SELECT * FROM orders WHERE code = ?", code)`).
+test_cases:
+  true_positive:
+    language: java
+    code: "public class OrderDao {\n  public void purge(org.springframework.jdbc.core.JdbcTemplate jdbcTemplate, String code) {\n    jdbcTemplate.execute(\"DELETE FROM orders WHERE code = '\" + code + \"'\");\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "public class OrderDaoSafe {\n  public void purge(org.springframework.jdbc.core.JdbcTemplate jdbcTemplate) {\n    jdbcTemplate.execute(\"DELETE FROM orders WHERE expired = 1\");\n  }\n}\n"

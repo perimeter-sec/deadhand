@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-CMDI-OS-SYSTEM
+kind: sast-taint-v1
+title: Python OS Shell Command Execution via os.system or os.popen (CWE-78)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.6
+cwe: CWE-78
+owasp: A03:2021
+qod: 96
+languages:
+- python
+mode: taint
+callees:
+- os.system
+- os.popen
+- commands.getoutput
+sources:
+- request.args
+- request.form
+- request.json
+- request.values
+- request.cookies
+- request.headers
+- request.GET
+- request.POST
+- request.query_params
+param_sources: true
+sanitizers:
+- shlex.quote
+- int
+tainted_arg_indices:
+- 0
+remediation: Replace `os.system`/`os.popen` with `subprocess.run([binary, arg], shell=False, check=True)`.
+test_cases:
+  true_positive:
+    language: python
+    code: "import os\ndef ping_diag(target_host):\n    return os.popen(f\"ping -c 1 {target_host}\")\n"
+  true_negative:
+    language: python
+    code: "import os, shlex\ndef ping_diag_safe(target_host):\n    safe_h = shlex.quote(target_host)\n    return os.popen(safe_h)\n"

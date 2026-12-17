@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-CODE-EXEC
+kind: sast-taint-v1
+title: PHP Dynamic Code Evaluation via create_function or assert on String Input (CWE-94)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.4
+cwe: CWE-94
+owasp: A03:2021
+qod: 95
+languages:
+- php
+mode: taint
+callees:
+- create_function
+- assert
+sources:
+- $_GET
+- $_POST
+- $_REQUEST
+- $_COOKIE
+- $request->input
+- $request->query
+- $request->get
+param_sources: false
+tainted_arg_indices:
+- 0
+remediation: Eliminate `create_function` and string-based `assert()` on external input; use strict boolean predicates.
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction checkExpr() {\n  $rule = $_GET['expr'];\n  return assert($rule);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction checkExprSafe() {\n  return assert(true);\n}\n"

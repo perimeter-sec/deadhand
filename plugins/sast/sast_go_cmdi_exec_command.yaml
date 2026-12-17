@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-CMDI-EXEC
+kind: sast-taint-v1
+title: Go Shell Command Execution via exec.Command sh -c with Tainted Input (CWE-78)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.6
+cwe: CWE-78
+owasp: A03:2021
+qod: 95
+languages:
+- go
+mode: taint
+callees:
+- exec.Command
+- exec.CommandContext
+sources:
+- r.URL.Query
+- r.FormValue
+- r.PostFormValue
+- r.Header.Get
+- c.Query
+- c.Param
+- c.PostForm
+- ctx.QueryParam
+param_sources: true
+arg_must_contain_any:
+- '"-c"'
+- '"/c"'
+remediation: Invoke the target binary directly with separate argument tokens (`exec.CommandContext(ctx, '/usr/bin/tool', arg)`) without `sh -c`.
+test_cases:
+  true_positive:
+    language: go
+    code: "package ops\nimport \"os/exec\"\nfunc RunHook(userCmd string) *exec.Cmd {\n  return exec.Command(\"sh\", \"-c\", userCmd)\n}\n"
+  true_negative:
+    language: go
+    code: "package ops\nimport \"os/exec\"\nfunc RunHookSafe() *exec.Cmd {\n  return exec.Command(\"git\", \"status\")\n}\n"

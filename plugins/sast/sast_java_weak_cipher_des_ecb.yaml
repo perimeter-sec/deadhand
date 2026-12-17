@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-WEAK-CIPHER
+kind: sast-taint-v1
+title: Java javax.crypto.Cipher Initialized with Broken DES/RC4/ECB Transformation (CWE-327)
+category: Cryptographic / TLS Posture (SAST)
+severity: Medium
+cvss: 6.8
+cwe: CWE-327
+owasp: A02:2021
+qod: 96
+languages:
+- java
+mode: call-ast
+callees:
+- Cipher.getInstance
+- javax.crypto.Cipher.getInstance
+arg_must_contain_any:
+- '"DES'
+- '"RC2'
+- '"RC4'
+- '"ARCFOUR'
+- /ECB/
+- '"Blowfish'
+remediation: Use `Cipher.getInstance("AES/GCM/NoPadding")` with a 128-bit authentication tag and a unique 96-bit `SecureRandom` IV.
+test_cases:
+  true_positive:
+    language: java
+    code: "import javax.crypto.Cipher;\npublic class LegacyCrypto {\n  public Cipher init() throws Exception {\n    return Cipher.getInstance(\"AES/ECB/PKCS5Padding\");\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import javax.crypto.Cipher;\npublic class ModernCrypto {\n  public Cipher init() throws Exception {\n    return Cipher.getInstance(\"AES/GCM/NoPadding\");\n  }\n}\n"

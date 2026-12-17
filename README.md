@@ -25,7 +25,7 @@ SPECTRE (`spectre` / `spectre-core` / `spectre-cli`, **v24.3.0**) is an offline-
 
 1. **Stateful 4-Role API BOLA & Dual-Baseline Posture Verification:** Replays authenticated API traffic across `Admin`, `Role-A`, `Role-B`, and `Guest` principals (including nested JSON entity envelopes & REST slug collections, verified live on **OWASP Juice Shop** & **OWASP VAmPI** JWT endpoints: `4/4` TP, `0/6` FP) with singleflight OAuth2/JWT refresh and structural Soft-200 calibration (`0.0%` FP across 5 Soft-200 decoy personas).
 2. **Zero-Extraction, Zero-Compiler OCI Container LSC & 101-Protocol Wire Auditing:** Standalone `CGO_ENABLED=0` static Go binary (`spectre-core`) reads `intel/spectre_intel.db` (`SQLite format 3` B-Tree pages via pure-Go `io.ReaderAt` `O(log N)` index seeks), updates feeds without compilers via `spectre-core sync-db`, exports OASIS **SARIF 2.1.0** (`--sarif`) & **CycloneDX 1.5 SBOM+VEX** (`--sbom`), and streams `oci://` archives & registries across `330,729` Notus/Canonical-OVAL distro advisories (**`37/37` `100%` Ubuntu 22.04 fixed-CVE parity with Aqua Trivy** in `< 30 MB` RSS and `0 MB` temp disk) alongside `101` read-only TCP/UDP protocol verifiers.
-3. **Air-Gapped 8-Grammar `tree-sitter 0.25` CST/CFG/`CfgPhiNode`-SSA SAST & Open YAML Rule SDK:** Parses TypeScript, TSX, JavaScript, Python, Go, Java, PHP, and C# into concrete syntax trees, builds Basic-Block CFGs with join-point `CfgPhiNode` taint kills, `try/catch` & early-return dominator guard suppression, Tarjan SCC inter-procedural summaries, and open user-extensible `plugins/sast/*.yaml` rules (`100.0%` Precision, `94.4%` Recall across `216` multi-language benchmark cases in `186 ms`).
+3. **Air-Gapped 8-Grammar `tree-sitter 0.25` CST/CFG/`CfgPhiNode`-SSA + DFA SAST & `170` Open YAML Plugins:** Parses TypeScript, TSX, JavaScript, Python, Go, Java, PHP, and C# into concrete syntax trees with constant-folding dead-branch pruning, key/index-sensitive container taint, CHA helper summaries, and `115` open `plugins/sast/*.yaml` rules — achieving **`99.15%` Precision (`FPR = 0.53%`, `Youden = +57.42%` in `6.1 s` vs Semgrep OSS `+46.54%`, `FPR = 41.66%` in `44.2 s`) on Official OWASP BenchmarkJava v1.2 (`2,740` cases)**, **`+54.49%` Youden (`15.1x` faster than Semgrep OSS `+14.17%`) on OWASP BenchmarkPython v0.1 (`1,230` cases)**, and **`0` `QoD >= 80%` SAST false positives across `21` production open-source repositories (`300k+` GitHub stars)**.
 
 | Studio Findings & QoD Triage | 4-Role BOLA Cross-Tenant Diff | Correlated Attack-Graph Chains |
 | :---: | :---: | :---: |
@@ -88,7 +88,7 @@ python3 spectre_cli.py --source-path . --since-git-ref origin/main --fail-on hig
 spectre-core bola --url https://api.staging.example.org/v1/orgs/101/invoices \
   --auth-a "Authorization: Bearer $JWT_A" --auth-b "Authorization: Bearer $JWT_B" --sarif bola.sarif
 
-# Validate All 30 HTTP/NVT v2 Plugins (5 Soft-200 Decoys) & 20 Open YAML tree-sitter SAST Rules:
+# Validate All 55 HTTP/NVT v2 Plugins (5 Soft-200 Decoys) & 115 Open YAML tree-sitter SAST Rules (170 Total):
 python3 spectre_cli.py --validate-plugin plugins
 ```
 
@@ -99,8 +99,8 @@ python3 spectre_cli.py --validate-plugin plugins
 | **Soft-200 SPA Decoy Calibration** | Dual-Baseline + Skeleton Hash (`0` FP across 5 decoys) | Manual template `negative-words` | N/A | N/A |
 | **Stateful 4-Role API BOLA Diffing** | Live JWT `Admin/Role-A/Role-B/Guest` (`4/4` TP, `0/6` FP) | Single-session HTTP templates | N/A | N/A |
 | **Container Image LSC Auditing** | `CGO=0` streaming `tar`/`zstd` (`37/37` Ubuntu 22.04 CVEs, `~27 MB` RSS, `0 MB` disk) | N/A | Broadest OS/lang DB (`~700 MB` DB + layer cache) | N/A |
-| **Cross-File SAST & Dominator CFG** | 8-Grammar `tree-sitter 0.25` + Open YAML rules (`216` cases: `100%` Prec, `94.4%` Rec, `186 ms`) | N/A | Lockfile SCA (no cross-file SAST) | `30+` langs (`216` cases: `75.3%` Prec, `62.0%` Rec, `8.6 s`; Pro for cross-file) |
-| **Threat-Intel & Rule Volume** | `5,833` checks + `50` open YAML HTTP/SAST plugins + `635,931` Threat-Intel B-Tree rows | `9,000+` community YAML templates | Comprehensive live OS/lang DB | `3,000+` AST pattern rules |
+| **Cross-File SAST & Dominator CFG** | 8-Grammar `tree-sitter 0.25` + DFA (`OWASP Java 2,740`: `+57.4%` J, `0.53%` FPR; `Python 1,230`: `+54.5%` J; `21` OSS repos: `0` FP) | N/A | Lockfile SCA (no cross-file SAST) | `30+` langs (`OWASP Java`: `+46.5%` J, `41.7%` FPR; `Python`: `+14.2%` J; Pro for cross-file) |
+| **Threat-Intel & Rule Volume** | `5,833` checks + `170` open YAML plugins (`55` HTTP + `115` SAST) + `635,931` Threat-Intel B-Tree rows | `9,000+` community YAML templates | Comprehensive live OS/lang DB | `3,000+` AST pattern rules |
 
 Need `9,000+` community recon templates, Chainguard/Wolfi/Amazon-Linux OS advisory feeds, or `30+` language SAST grammars (`Rust`/`Swift`/`Kotlin`)? Pair **Nuclei**, **Trivy**, or **Semgrep** alongside SPECTRE — see [Head-to-Head Benchmarks & Real OSS Battle-Tests](docs/BENCHMARKS.md) for un-inflated Docker measurements, image `sha256` digests, and honest trade-offs.
 

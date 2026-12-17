@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: MIT
+# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+id: YAML-NVT-049
+title: Unauthenticated Apache CouchDB Database Inventory Exposed (/_all_dbs)
+category: Database & Search Posture
+severity: High
+cvss: 8.6
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: false
+mandatory_keys:
+- tech/stack=(?:couchdb|erlang)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /_all_dbs
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 12
+  content_type_any:
+  - application/json
+  match_all:
+  - '"_users"'
+  match_any:
+  - '"_replicator"'
+  - '"_global_changes"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Enterprise Portal
+  - Web Server's Default Page
+  - Sign In - SSO
+remediation: Set `require_valid_user = true` under `[chttpd]` in CouchDB `local.ini` and remove Admin Party unauthenticated access.

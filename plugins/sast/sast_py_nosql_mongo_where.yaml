@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-NOSQL-WHERE
+kind: sast-taint-v1
+title: Python MongoDB $where JavaScript Operator with Tainted Input (CWE-943)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.1
+cwe: CWE-943
+owasp: A03:2021
+qod: 94
+languages:
+- python
+mode: taint
+callees:
+- collection.find
+- collection.find_one
+- users_col.find
+sources:
+- request.args
+- request.form
+- request.json
+- request.values
+- request.cookies
+- request.headers
+- request.GET
+- request.POST
+- request.query_params
+param_sources: true
+sanitizers:
+- int
+- ObjectId
+arg_must_contain_any:
+- $where
+tainted_arg_indices:
+- 0
+remediation: 'Eliminate `$where` JavaScript evaluation in MongoDB queries and use typed field equality operators (`{''tenant'': str(val)}`).'
+test_cases:
+  true_positive:
+    language: python
+    code: "def search_mongo(collection, tenant_code):\n    return collection.find({\"$where\": f\"this.code == '{tenant_code}'\"})\n"
+  true_negative:
+    language: python
+    code: "def search_mongo_safe(collection, tenant_code):\n    return collection.find({\"code\": tenant_code})\n"

@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: MIT
+# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+id: YAML-NVT-033
+title: Unauthenticated Weaviate Vector Knowledge Schema Exposed (/v1/schema)
+category: AI / Vector Database Posture
+severity: High
+cvss: 8.2
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: false
+mandatory_keys:
+- tech/stack=(?:weaviate|vector)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /v1/schema
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 24
+  content_type_any:
+  - application/json
+  match_all:
+  - '"classes"'
+  - '"vectorIndexType"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Enterprise Portal
+  - Web Server's Default Page
+  - Sign In - SSO
+remediation: Disable anonymous access (`AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED=false`) and require API key or OIDC authentication in Weaviate.

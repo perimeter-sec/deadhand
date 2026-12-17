@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-JWT-DECODE-NO-VERIFY
+kind: sast-taint-v1
+title: Node.js JWT ClaimsTrusted via jwt.decode Without Signature Verification (CWE-347)
+category: Authentication & JWT Posture (SAST)
+severity: High
+cvss: 8.4
+cwe: CWE-347
+owasp: A07:2021
+qod: 92
+languages:
+- javascript
+- typescript
+mode: taint
+callees:
+- jwt.decode
+sources:
+- req.headers
+- req.cookies
+param_sources: false
+tainted_arg_indices:
+- 0
+remediation: 'Replace `jwt.decode(token)` with `jwt.verify(token, key, { algorithms: [''RS256''] })` on all authorization paths.'
+test_cases:
+  true_positive:
+    language: typescript
+    code: "import jwt from 'jsonwebtoken';\nexport function readAuth(req: any) {\n  const bearer = req.headers.authorization;\n  return jwt.decode(bearer);\n}\n"
+  true_negative:
+    language: typescript
+    code: "import jwt from 'jsonwebtoken';\nexport function readAuthSafe(req: any, pubKey: string) {\n  const bearer = req.headers.authorization;\n  return jwt.verify(bearer, pubKey, { algorithms: ['RS256'] });\n}\n"

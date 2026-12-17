@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-WEAK-CIPHER
+kind: sast-taint-v1
+title: Node.js crypto.createCipheriv Using Broken DES/RC4/ECB Cipher Suite (CWE-327)
+category: Cryptographic / TLS Posture (SAST)
+severity: Medium
+cvss: 6.5
+cwe: CWE-327
+owasp: A02:2021
+qod: 95
+languages:
+- javascript
+- typescript
+mode: call-ast
+callees:
+- crypto.createCipher
+- crypto.createCipheriv
+arg_must_contain_any:
+- des-ecb
+- des-cbc
+- rc4
+- aes-128-ecb
+- aes-256-ecb
+remediation: Use authenticated encryption `crypto.createCipheriv('aes-256-gcm', key, iv)` with a 12-byte random IV.
+test_cases:
+  true_positive:
+    language: typescript
+    code: "import * as crypto from 'crypto';\nexport function encryptLegacy(key: Buffer, iv: Buffer) {\n  return crypto.createCipheriv('aes-128-ecb', key, null);\n}\n"
+  true_negative:
+    language: typescript
+    code: "import * as crypto from 'crypto';\nexport function encryptModern(key: Buffer, iv: Buffer) {\n  return crypto.createCipheriv('aes-256-gcm', key, iv);\n}\n"

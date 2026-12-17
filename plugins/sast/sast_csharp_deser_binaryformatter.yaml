@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-BINARYFORMATTER
+kind: sast-taint-v1
+title: C# Unsafe BinaryFormatter / LosFormatter / NetDataContractSerializer Deserialization (CWE-502)
+category: Insecure Deserialization (SAST)
+severity: Critical
+cvss: 9.8
+cwe: CWE-502
+owasp: A08:2021
+qod: 97
+languages:
+- csharp
+mode: call-ast
+callees:
+- BinaryFormatter
+- LosFormatter
+- NetDataContractSerializer
+- SoapFormatter
+remediation: Migrate serialization to `System.Text.Json.JsonSerializer` with strongly-typed DTO classes (SYSLIB0011).
+test_cases:
+  true_positive:
+    language: csharp
+    code: "using System.Runtime.Serialization.Formatters.Binary;\npublic class LegacySer {\n  public object Make() {\n    return new BinaryFormatter();\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "public class ModernSer {\n  public string Make(object dto) {\n    return System.Text.Json.JsonSerializer.Serialize(dto);\n  }\n}\n"

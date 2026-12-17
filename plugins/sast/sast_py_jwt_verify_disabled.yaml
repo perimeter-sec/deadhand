@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-JWT-UNVERIFIED
+kind: sast-taint-v1
+title: Python JWT Token Decoded with Signature Verification Disabled (CWE-347)
+category: Authentication & JWT Posture (SAST)
+severity: High
+cvss: 8.7
+cwe: CWE-347
+owasp: A07:2021
+qod: 96
+languages:
+- python
+mode: call-ast
+callees:
+- jwt.decode
+- jwt.get_unverified_claims
+arg_must_contain_any:
+- 'verify_signature": False'
+- 'verify_signature'': False'
+- verify=False
+remediation: Enforce cryptographic signature validation with an explicit algorithm allowlist (`jwt.decode(tok, key, algorithms=['RS256'])`).
+test_cases:
+  true_positive:
+    language: python
+    code: "import jwt\ndef parse_claims(raw_tok):\n    return jwt.decode(raw_tok, options={'verify_signature': False})\n"
+  true_negative:
+    language: python
+    code: "import jwt\ndef parse_claims_safe(raw_tok, pub_key):\n    return jwt.decode(raw_tok, pub_key, algorithms=['RS256'])\n"

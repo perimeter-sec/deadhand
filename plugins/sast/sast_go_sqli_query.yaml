@@ -30,9 +30,7 @@ remediation: Pass untrusted arguments as separate bind parameters (`db.Query("SE
 test_cases:
   true_positive:
     language: go
-    code: "package store\nimport \"database/sql\"\nfunc FindItem(db *sql.DB, sku string) (*sql.Rows, error) {\n  q := \"SELECT id FROM items WHERE\
-      \ sku = '\" + sku + \"'\"\n  return db.Query(q)\n}\n"
+    code: "package store\nimport \"database/sql\"\nfunc FindItem(db *sql.DB, sku string) (*sql.Rows, error) {\n  q := \"SELECT id FROM items WHERE sku = '\" + sku + \"'\"\n  return db.Query(q)\n}\n"
   true_negative:
     language: go
-    code: "package store\nimport \"database/sql\"\nfunc FindItemSafe(db *sql.DB, sku string) (*sql.Rows, error) {\n  return db.Query(\"SELECT\
-      \ id FROM items WHERE sku = $1\", sku)\n}\n"
+    code: "package store\nimport \"database/sql\"\nfunc FindItemSafe(db *sql.DB, sku string) (*sql.Rows, error) {\n  return db.Query(\"SELECT id FROM items WHERE sku = $1\", sku)\n}\n"

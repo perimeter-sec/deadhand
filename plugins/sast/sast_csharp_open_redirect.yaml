@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-OPEN-REDIRECT
+kind: sast-taint-v1
+title: C# ASP.NET Core Controller.Redirect Invoked on Unvalidated ReturnUrl (CWE-601)
+category: Open Redirect (SAST)
+severity: Medium
+cvss: 6.1
+cwe: CWE-601
+owasp: A01:2021
+qod: 92
+languages:
+- csharp
+mode: taint
+callees:
+- Redirect
+sources:
+- req.Query
+- Request.Query
+- req.Form
+- Request.Form
+- req.Headers
+- Request.Headers
+- req.Cookies
+- Request.Cookies
+param_sources: false
+sanitizers:
+- Url.IsLocalUrl
+tainted_arg_indices:
+- 0
+remediation: Use `LocalRedirect(returnUrl)` or verify `Url.IsLocalUrl(returnUrl)` prior to redirecting.
+test_cases:
+  true_positive:
+    language: csharp
+    code: "using Microsoft.AspNetCore.Mvc;\npublic class AuthCtrl : Controller {\n  public IActionResult Next() {\n    string u = Request.Query[\"returnUrl\"];\n    return Redirect(u);\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "using Microsoft.AspNetCore.Mvc;\npublic class AuthCtrlSafe : Controller {\n  public IActionResult Next() {\n    return Redirect(\"/account\");\n  }\n}\n"

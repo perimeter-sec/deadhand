@@ -32,8 +32,7 @@ remediation: Replace `child_process.exec` with `child_process.execFile` passing 
 test_cases:
   true_positive:
     language: typescript
-    code: "import { execSync } from 'child_process';\nexport function convertDoc(fileArg: string) {\n  return execSync(`pandoc ${fileArg} -o out.pdf`);\n\
-      }\n"
+    code: "import { execSync } from 'child_process';\nexport function convertDoc(fileArg: string) {\n  return execSync(`pandoc ${fileArg} -o out.pdf`);\n}\n"
   true_negative:
     language: typescript
     code: "import { execSync } from 'child_process';\nexport function convertDocSafe() {\n  return execSync('pandoc --version');\n}\n"

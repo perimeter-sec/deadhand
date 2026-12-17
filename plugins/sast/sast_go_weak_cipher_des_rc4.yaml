@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-WEAK-CIPHER
+kind: sast-taint-v1
+title: Go Broken Legacy Cipher Initialization (crypto/des or crypto/rc4) (CWE-327)
+category: Cryptographic / TLS Posture (SAST)
+severity: Medium
+cvss: 6.5
+cwe: CWE-327
+owasp: A02:2021
+qod: 96
+languages:
+- go
+mode: call-ast
+callees:
+- des.NewCipher
+- des.NewTripleDESCipher
+- rc4.NewCipher
+remediation: Migrate encryption to `aes.NewCipher` wrapped in `cipher.NewGCM` or `chacha20poly1305.NewX`.
+test_cases:
+  true_positive:
+    language: go
+    code: "package legacycrypto\nimport (\"crypto/cipher\"; \"crypto/rc4\")\nfunc MakeStream(k []byte) (cipher.Stream, error) {\n  return rc4.NewCipher(k)\n}\n"
+  true_negative:
+    language: go
+    code: "package legacycrypto\nimport (\"crypto/aes\"; \"crypto/cipher\")\nfunc MakeBlock(k []byte) (cipher.Block, error) {\n  return aes.NewCipher(k)\n}\n"

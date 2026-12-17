@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-PATH-OPEN
+kind: sast-taint-v1
+title: Go Filesystem Read via os.ReadFile or os.Open on Request-Tainted Path (CWE-22)
+category: Path Traversal (SAST)
+severity: High
+cvss: 8.2
+cwe: CWE-22
+owasp: A01:2021
+qod: 93
+languages:
+- go
+mode: taint
+callees:
+- os.ReadFile
+- os.Open
+- os.OpenFile
+- http.ServeFile
+sources:
+- r.URL.Query
+- r.FormValue
+- r.PostFormValue
+- r.Header.Get
+- c.Query
+- c.Param
+- c.PostForm
+- ctx.QueryParam
+param_sources: false
+sanitizers:
+- filepath.Base
+- path.Base
+remediation: Sanitize user file names with `filepath.Base(name)` and verify containment inside the root directory via `os.OpenRoot` (Go 1.24+).
+test_cases:
+  true_positive:
+    language: go
+    code: "package files\nimport (\"net/http\"; \"os\")\nfunc ReadAsset(r *http.Request) ([]byte, error) {\n  f := r.URL.Query().Get(\"name\")\n  return os.ReadFile(\"/srv/data/\" + f)\n}\n"
+  true_negative:
+    language: go
+    code: "package files\nimport (\"net/http\"; \"os\"; \"path/filepath\")\nfunc ReadAssetSafe(r *http.Request) ([]byte, error) {\n  f := filepath.Base(r.URL.Query().Get(\"name\"))\n  return os.ReadFile(f)\n}\n"

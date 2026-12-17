@@ -1,0 +1,54 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-XPATH-QUERY
+kind: sast-taint-v1
+title: Python XPath Query Evaluated with Unsanitized User Input (CWE-643)
+category: Injection / Data-Flow (SAST)
+severity: High
+cvss: 8.2
+cwe: CWE-643
+owasp: A03:2021
+qod: 93
+languages:
+- python
+mode: taint
+callees:
+- .xpath
+- .findall
+- .find
+- .iterfind
+- etree.XPath
+sources:
+- request.args
+- request.form
+- request.json
+- request.values
+- request.cookies
+- request.headers
+- request.data
+- request.get_data
+- request.get_json
+- request.view_args
+- request.GET
+- request.POST
+- request.COOKIES
+- request.query_params
+param_sources: true
+sanitizers:
+- int
+- sanitize_xpath_var
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: Bind untrusted values via lxml XPath variables (`root.xpath('//user[@name=$n]', n=user_name)`) instead of string formatting.
+test_cases:
+  true_positive:
+    language: python
+    code: "def select_account(root, acct_name):\n    expr = f\"//account[@login='{acct_name}']\"\n    return root.xpath(expr)\n"
+  true_negative:
+    language: python
+    code: "def select_account_safe(root, acct_name):\n    return root.xpath(\"//account[@login=$n]\", n=acct_name)\n"
+arg_must_not_contain_any:
+- str.find(
+- .find('
+- .find("

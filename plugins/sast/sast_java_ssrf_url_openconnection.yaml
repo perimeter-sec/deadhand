@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-SSRF-URL
+kind: sast-taint-v1
+title: Java Outbound URL/HttpClient Connection to Request-Controlled Endpoint (CWE-918)
+category: Server-Side Request Forgery (SAST)
+severity: High
+cvss: 8.6
+cwe: CWE-918
+owasp: A10:2021
+qod: 92
+languages:
+- java
+mode: taint
+callees:
+- URI.create
+- restTemplate.getForObject
+sources:
+- req.getParameter
+- request.getParameter
+- req.getHeader
+- request.getHeader
+- req.getQueryString
+- request.getQueryString
+- req.getCookies
+- request.getCookies
+param_sources: false
+sanitizers:
+- validateAllowedHost
+tainted_arg_indices:
+- 0
+remediation: Enforce an HTTPS hostname allowlist and verify resolved `InetAddress` values are not loopback, site-local, or link-local.
+test_cases:
+  true_positive:
+    language: java
+    code: "import java.net.URI;\nimport javax.servlet.http.*;\npublic class FetchCtrl {\n  public URI target(HttpServletRequest request) {\n    String u = request.getParameter(\"endpoint\");\n    return URI.create(u);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import java.net.URI;\npublic class FetchCtrlSafe {\n  public URI target() {\n    return URI.create(\"https://api.example.org/v1/ping\");\n  }\n}\n"

@@ -31,5 +31,4 @@ test_cases:
     code: "package proxy\nimport \"net/http\"\nfunc FetchAvatar(avatarURL string) (*http.Response, error) {\n  return http.Get(avatarURL)\n}\n"
   true_negative:
     language: go
-    code: "package proxy\nimport \"net/http\"\nfunc FetchAvatarSafe(avatarURL string) (*http.Response, error) {\n  cleanURL := verifyAllowedEndpoint(avatarURL)\n\
-      \  return http.Get(cleanURL)\n}\n"
+    code: "package proxy\nimport \"net/http\"\nfunc FetchAvatarSafe(avatarURL string) (*http.Response, error) {\n  cleanURL := verifyAllowedEndpoint(avatarURL)\n  return http.Get(cleanURL)\n}\n"

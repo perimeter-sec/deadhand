@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-JNDI-LOOKUP
+kind: sast-taint-v1
+title: Java JNDI InitialContext.lookup Invoked on Untrusted Name Parameter (CWE-74)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.8
+cwe: CWE-74
+owasp: A03:2021
+qod: 96
+languages:
+- java
+mode: taint
+callees:
+- initialCtx.lookup
+- jndiCtx.lookup
+- InitialContext.doLookup
+sources:
+- req.getParameter
+- request.getParameter
+- req.getHeader
+- request.getHeader
+- req.getQueryString
+- request.getQueryString
+- req.getCookies
+- request.getCookies
+param_sources: true
+tainted_arg_indices:
+- 0
+remediation: Never pass external input into JNDI `Context.lookup`; map logical service names via a static `java:comp/env/...` allowlist.
+test_cases:
+  true_positive:
+    language: java
+    code: "import javax.naming.*;\npublic class JndiResolver {\n  public Object resolve(String jndiName) throws Exception {\n    return InitialContext.doLookup(jndiName);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import javax.naming.*;\npublic class JndiResolverSafe {\n  public Object resolve() throws Exception {\n    return InitialContext.doLookup(\"java:comp/env/jdbc/PrimaryDS\");\n  }\n}\n"

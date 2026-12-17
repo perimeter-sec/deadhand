@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-XXE-DTD-PARSE
+kind: sast-taint-v1
+title: C# XmlReader / XmlDocument Configured with DtdProcessing.Parse or XmlUrlResolver (CWE-611)
+category: XML External Entity (SAST)
+severity: High
+cvss: 8.6
+cwe: CWE-611
+owasp: A05:2021
+qod: 95
+languages:
+- csharp
+mode: call-ast
+callees:
+- XmlReader.Create
+arg_must_contain_any:
+- DtdProcessing.Parse
+- XmlUrlResolver
+remediation: Configure `XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }`.
+test_cases:
+  true_positive:
+    language: csharp
+    code: "using System.Xml;\npublic class XmlImport {\n  public XmlReader Open(System.IO.Stream s) {\n    return XmlReader.Create(s, new XmlReaderSettings { DtdProcessing = DtdProcessing.Parse });\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "using System.Xml;\npublic class XmlImportSafe {\n  public XmlReader Open(System.IO.Stream s) {\n    return XmlReader.Create(s, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit });\n  }\n}\n"

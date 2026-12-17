@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-WEAK-PRNG-COOKIE
+kind: sast-taint-v1
+title: Java Non-Cryptographic java.util.Random / Math.random Used for Cookie or Session Credential (CWE-330)
+category: Cryptographic / TLS Posture (SAST)
+severity: High
+cvss: 7.5
+cwe: CWE-330
+owasp: A02:2021
+qod: 94
+languages:
+- java
+mode: taint
+callees:
+- Cookie
+- javax.servlet.http.Cookie
+- .setAttribute
+sources:
+- java.util.Random
+- new Random(
+- Math.random(
+param_sources: false
+sanitizers:
+- SecureRandom
+tainted_arg_indices:
+- 1
+remediation: Use `java.security.SecureRandom` (at least 128 bits of entropy) for all session tokens and `rememberMe` cookies.
+test_cases:
+  true_positive:
+    language: java
+    code: "import javax.servlet.http.Cookie;\npublic class RememberMe {\n  public Cookie issue() {\n    String val = Double.toString(Math.random());\n    return new Cookie(\"rememberMe\", val);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import javax.servlet.http.Cookie;\nimport java.security.SecureRandom;\npublic class RememberMeSafe {\n  public Cookie issue() {\n    int v = new SecureRandom().nextInt();\n    return new Cookie(\"rememberMe\", \"static_ok\");\n  }\n}\n"

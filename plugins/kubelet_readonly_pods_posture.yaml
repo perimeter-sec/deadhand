@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MIT
+# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+id: YAML-NVT-040
+title: Unauthenticated Kubernetes Kubelet Read-Only Pod Manifest Inventory (/pods)
+category: Cloud & Orchestration Posture
+severity: High
+cvss: 8.4
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 96%)'
+cookie_reuse: false
+mandatory_keys:
+- tech/stack=(?:kubelet|kubernetes)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /pods
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 32
+  content_type_any:
+  - application/json
+  match_all:
+  - '"kind":"PodList"'
+  - '"apiVersion":"v1"'
+  - '"items"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Enterprise Portal
+  - Web Server's Default Page
+  - Sign In - SSO
+remediation: Disable the Kubelet read-only port (`--read-only-port=0`), set `--anonymous-auth=false`, and enable `--authorization-mode=Webhook`.

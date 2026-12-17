@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-UNSAFE-DESER
+kind: sast-taint-v1
+title: Java Unsafe Native Deserialization via ObjectInputStream or XMLDecoder (CWE-502)
+category: Insecure Deserialization (SAST)
+severity: Critical
+cvss: 9.8
+cwe: CWE-502
+owasp: A08:2021
+qod: 95
+languages:
+- java
+mode: taint
+callees:
+- ois.readObject
+- XMLDecoder
+- XStream.fromXML
+sources:
+- request.getInputStream
+- req.getInputStream
+param_sources: true
+remediation: Replace `ObjectInputStream`/`XMLDecoder` with typed Jackson JSON binding or enforce an `ObjectInputFilter` class allowlist (JEP 290).
+test_cases:
+  true_positive:
+    language: java
+    code: "import java.beans.XMLDecoder;\nimport java.io.InputStream;\npublic class XmlLoader {\n  public Object decode(InputStream bodyStream) {\n    return new XMLDecoder(bodyStream);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "public class XmlLoaderSafe {\n  public String decode() {\n    return \"ok\";\n  }\n}\n"

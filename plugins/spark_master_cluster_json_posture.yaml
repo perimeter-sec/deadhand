@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MIT
+# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+id: YAML-NVT-046
+title: Unauthenticated Apache Spark Master Cluster Topology & Workers JSON Exposed (/json/)
+category: Data & Analytics Infrastructure Posture
+severity: High
+cvss: 8.2
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: false
+mandatory_keys:
+- tech/stack=(?:spark|jetty)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /json/
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 40
+  content_type_any:
+  - application/json
+  match_all:
+  - '"activeapps"'
+  - '"workers"'
+  - '"cores"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Enterprise Portal
+  - Web Server's Default Page
+  - Sign In - SSO
+remediation: Enable `spark.authenticate=true`, configure `spark.ui.filters` authentication, and isolate Spark Master UI (`8080/tcp`) from public networks.

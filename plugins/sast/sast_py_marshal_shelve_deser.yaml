@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-MARSHAL-DESER
+kind: sast-taint-v1
+title: Python Unsafe Bytecode/Object Deserialization via marshal or jsonpickle (CWE-502)
+category: Insecure Deserialization (SAST)
+severity: Critical
+cvss: 9.4
+cwe: CWE-502
+owasp: A08:2021
+qod: 95
+languages:
+- python
+mode: taint
+callees:
+- marshal.loads
+- jsonpickle.decode
+- dill.loads
+- cloudpickle.loads
+sources:
+- request.args
+- request.form
+- request.json
+- request.values
+- request.cookies
+- request.headers
+- request.GET
+- request.POST
+- request.query_params
+param_sources: true
+tainted_arg_indices:
+- 0
+remediation: Deserialize untrusted payloads strictly with `json.loads` and schema-validated Pydantic/dataclass models.
+test_cases:
+  true_positive:
+    language: python
+    code: "import marshal\ndef decode_blob(raw_bytes):\n    return marshal.loads(raw_bytes)\n"
+  true_negative:
+    language: python
+    code: "import json\ndef decode_blob_safe(raw_bytes):\n    return json.loads(raw_bytes)\n"

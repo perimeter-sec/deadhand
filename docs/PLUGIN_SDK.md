@@ -93,7 +93,7 @@ test_cases:
       }
 ```
 
-Validate all `30` HTTP/NVT plugins and `20+` `tree-sitter` SAST rules in one command:
+Validate all `55` HTTP/NVT v2 plugins and `115` `tree-sitter` SAST rules (`170` total open YAML plugins) in one command:
 
 ```bash
 python3 spectre_cli.py --validate-plugin plugins

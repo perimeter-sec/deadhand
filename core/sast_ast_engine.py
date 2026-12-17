@@ -37,10 +37,14 @@ _AST_TYPE_SANITIZERS = frozenset({
 })
 
 
+_AST_ATTR_SANITIZERS = frozenset({"quote_name", "Identifier"})
+
+
 def _expr_uses_names(node: ast.AST, names: set[str]) -> bool:
     if isinstance(node, ast.Call):
         fn_name = ast.unparse(node.func) if hasattr(ast, "unparse") else ""
-        if fn_name in _AST_TYPE_SANITIZERS:
+        attr_nm = node.func.attr if isinstance(node.func, ast.Attribute) else ""
+        if fn_name in _AST_TYPE_SANITIZERS or attr_nm in _AST_ATTR_SANITIZERS:
             return False
     if isinstance(node, ast.Name):
         return node.id in names
@@ -50,7 +54,8 @@ def _expr_uses_names(node: ast.AST, names: set[str]) -> bool:
 def _expr_is_external_source(node: ast.AST) -> bool:
     if isinstance(node, ast.Call):
         fn_name = ast.unparse(node.func) if hasattr(ast, "unparse") else ""
-        if fn_name in _AST_TYPE_SANITIZERS:
+        attr_nm = node.func.attr if isinstance(node.func, ast.Attribute) else ""
+        if fn_name in _AST_TYPE_SANITIZERS or attr_nm in _AST_ATTR_SANITIZERS:
             return False
     src = ast.unparse(node) if hasattr(ast, "unparse") else ""
     return any(tok in src for tok in ("request.", "req.", "sys.argv", "input("))

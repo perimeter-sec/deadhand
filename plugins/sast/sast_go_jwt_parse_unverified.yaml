@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-JWT-UNVERIFIED
+kind: sast-taint-v1
+title: Go JWT Token Parsed via ParseUnverified Without Signature Validation (CWE-347)
+category: Authentication & JWT Posture (SAST)
+severity: High
+cvss: 8.6
+cwe: CWE-347
+owasp: A07:2021
+qod: 95
+languages:
+- go
+mode: call-ast
+callees:
+- ParseUnverified
+remediation: Validate JWT signatures and signing methods using `jwt.ParseWithClaims(tok, claims, keyFunc, jwt.WithValidMethods([]string{"RS256"}))`.
+test_cases:
+  true_positive:
+    language: go
+    code: "package token\nfunc ExtractInsecure(parser any, raw string) {\n  _ = raw\n  ParseUnverified(raw)\n}\n"
+  true_negative:
+    language: go
+    code: "package token\nfunc ExtractSecure(raw string) string {\n  return raw\n}\n"

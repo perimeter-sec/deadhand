@@ -30,9 +30,7 @@ remediation: Replace `Statement.executeQuery` string concatenation with `Prepare
 test_cases:
   true_positive:
     language: java
-    code: "import java.sql.*;\npublic class AccountDao {\n  public ResultSet findByEmail(Statement stmt, String email) throws SQLException {\n\
-      \    String sql = \"SELECT id FROM accounts WHERE email = '\" + email + \"'\";\n    return stmt.executeQuery(sql);\n  }\n}\n"
+    code: "import java.sql.*;\npublic class AccountDao {\n  public ResultSet findByEmail(Statement stmt, String email) throws SQLException {\n    String sql = \"SELECT id FROM accounts WHERE email = '\" + email + \"'\";\n    return stmt.executeQuery(sql);\n  }\n}\n"
   true_negative:
     language: java
-    code: "import java.sql.*;\npublic class AccountDaoSafe {\n  public ResultSet findHealth(Statement stmt) throws SQLException {\n    return\
-      \ stmt.executeQuery(\"SELECT 1\");\n  }\n}\n"
+    code: "import java.sql.*;\npublic class AccountDaoSafe {\n  public ResultSet findHealth(Statement stmt) throws SQLException {\n    return stmt.executeQuery(\"SELECT 1\");\n  }\n}\n"

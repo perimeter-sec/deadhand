@@ -1,0 +1,47 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-XXE-SAX-GES
+kind: sast-taint-v1
+title: Python xml.sax / minidom XML Parsing of Tainted Payload with External Entities Enabled (CWE-611)
+category: XML External Entity (SAST)
+severity: High
+cvss: 8.6
+cwe: CWE-611
+owasp: A05:2021
+qod: 96
+languages:
+- python
+mode: taint
+callees:
+- .parseString
+- .parse
+sources:
+- request.args
+- request.form
+- request.json
+- request.values
+- request.cookies
+- request.headers
+- request.data
+- request.get_data
+- request.get_json
+- request.view_args
+- request.GET
+- request.POST
+- request.COOKIES
+- request.query_params
+param_sources: true
+sanitizers:
+- defusedxml.parseString
+tainted_arg_indices:
+- 0
+arg_must_contain_any:
+- SAX_EXT_GES_ACTIVE
+remediation: Keep `feature_external_ges` and `feature_external_pes` disabled (`False`) or parse XML with `defusedxml`.
+test_cases:
+  true_positive:
+    language: python
+    code: "import xml.sax, xml.sax.handler, xml.dom.minidom\ndef parse_xml(raw_xml):\n    p = xml.sax.make_parser()\n    p.setFeature(xml.sax.handler.feature_external_ges, True)\n    return xml.dom.minidom.parseString(raw_xml, p)\n"
+  true_negative:
+    language: python
+    code: "import xml.sax, xml.sax.handler, xml.dom.minidom\ndef parse_xml_safe(raw_xml):\n    p = xml.sax.make_parser()\n    p.setFeature(xml.sax.handler.feature_external_ges, False)\n    return xml.dom.minidom.parseString(raw_xml, p)\n"

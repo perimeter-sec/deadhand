@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-SSTI-JINJA
+kind: sast-taint-v1
+title: Python Server-Side Template Injection via Dynamic Template String (CWE-1336)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.3
+cwe: CWE-1336
+owasp: A03:2021
+qod: 95
+languages:
+- python
+mode: taint
+callees:
+- render_template_string
+- from_string
+- jinja2.Template
+sources:
+- request.args
+- request.form
+- request.json
+- request.values
+- request.cookies
+- request.headers
+- request.GET
+- request.POST
+- request.query_params
+param_sources: true
+sanitizers:
+- escape
+- bleach.clean
+tainted_arg_indices:
+- 0
+remediation: Render static template files via `render_template('view.html', val=user_input)` instead of compiling user strings as templates.
+test_cases:
+  true_positive:
+    language: python
+    code: "from flask import render_template_string\ndef preview_card(tpl_body):\n    return render_template_string(tpl_body)\n"
+  true_negative:
+    language: python
+    code: "from flask import render_template_string\ndef preview_card_safe():\n    return render_template_string('<h1>Static Header</h1>')\n"

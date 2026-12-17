@@ -13,14 +13,23 @@ languages:
 - python
 mode: taint
 callees:
-- cursor.execute
-- cur.execute
-- db.execute
-- conn.execute
+- .execute
+- .executemany
 sources:
 - request.args
 - request.form
 - request.json
+- request.values
+- request.cookies
+- request.headers
+- request.data
+- request.get_data
+- request.get_json
+- request.view_args
+- request.GET
+- request.POST
+- request.COOKIES
+- request.query_params
 param_sources: true
 sanitizers:
 - int

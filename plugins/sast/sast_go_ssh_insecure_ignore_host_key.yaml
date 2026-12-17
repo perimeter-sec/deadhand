@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-SSH-IGNORE-HOSTKEY
+kind: sast-taint-v1
+title: Go x/crypto/ssh Client Disables Host Key Verification (ssh.InsecureIgnoreHostKey) (CWE-295)
+category: Cryptographic / TLS Posture (SAST)
+severity: High
+cvss: 7.4
+cwe: CWE-295
+owasp: A02:2021
+qod: 96
+languages:
+- go
+mode: call-ast
+callees:
+- ssh.InsecureIgnoreHostKey
+remediation: Verify remote SSH server identities against pinned keys via `knownhosts.New("/etc/ssh/ssh_known_hosts")` or `ssh.FixedHostKey`.
+test_cases:
+  true_positive:
+    language: go
+    code: "package sshcli\nimport \"golang.org/x/crypto/ssh\"\nfunc Callback() ssh.HostKeyCallback {\n  return ssh.InsecureIgnoreHostKey()\n}\n"
+  true_negative:
+    language: go
+    code: "package sshcli\nimport \"golang.org/x/crypto/ssh\"\nfunc CallbackSafe(k ssh.PublicKey) ssh.HostKeyCallback {\n  return ssh.FixedHostKey(k)\n}\n"

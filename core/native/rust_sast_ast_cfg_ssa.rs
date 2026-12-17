@@ -2018,8 +2018,9 @@ pub fn is_var_killed_by_dominator_guard(
     stmt_line: usize,
     last_taint_assign_line: usize,
 ) -> bool {
+    let vn = var_name.trim().trim_start_matches('$');
     kills.iter().any(|k| {
-        k.var_name == var_name
+        k.var_name.trim().trim_start_matches('$') == vn
             && stmt_line >= k.effective_from_line
             && stmt_line <= k.scope_end_line
             && k.guard_line >= last_taint_assign_line

@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-WEAK-PRNG-SESSION
+kind: sast-taint-v1
+title: Python Non-Cryptographic random.* PRNG Output Stored in Session or Auth Cookie (CWE-330)
+category: Cryptographic / TLS Posture (SAST)
+severity: High
+cvss: 7.5
+cwe: CWE-330
+owasp: A02:2021
+qod: 94
+languages:
+- python
+mode: taint
+callees:
+- .__setitem__
+- .set_cookie
+sources:
+- random.random
+- random.randint
+- random.randrange
+- random.uniform
+- random.normalvariate
+- random.choice
+- random.getrandbits
+- random.gauss
+param_sources: false
+sanitizers:
+- secrets.token_urlsafe
+- secrets.token_hex
+- secrets.randbelow
+tainted_arg_indices:
+- 1
+remediation: Generate session identifiers, CSRF tokens, and remember-me cookies strictly with `secrets.token_urlsafe(32)` (`CSPRNG`).
+test_cases:
+  true_positive:
+    language: python
+    code: "import random\ndef remember_user(mysession):\n    tok = str(random.randint(1000, 999999))\n    mysession['rememberMe'] = tok\n"
+  true_negative:
+    language: python
+    code: "import secrets\ndef remember_user_safe(mysession):\n    tok = secrets.token_hex(32)\n    mysession['rememberMe'] = tok\n"

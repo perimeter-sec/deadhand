@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-SQLI-PREPARE-CONCAT
+kind: sast-taint-v1
+title: Java Connection.prepareStatement / prepareCall Invoked on Concatenated SQL String (CWE-89)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.3
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- java
+mode: taint
+callees:
+- c.prepareStatement
+- conn.prepareStatement
+- connection.prepareStatement
+- connection.prepareCall
+- conn.prepareCall
+sources:
+- req.getParameter
+- request.getParameter
+- req.getHeader
+- request.getHeader
+- req.getQueryString
+- request.getQueryString
+- req.getCookies
+- request.getCookies
+param_sources: false
+sanitizers:
+- Integer.parseInt
+tainted_arg_indices:
+- 0
+remediation: Pass a static SQL template with `?` placeholders to `prepareStatement` and bind user values via `ps.setString(1, val)`.
+test_cases:
+  true_positive:
+    language: java
+    code: "import java.sql.*;\nimport javax.servlet.http.*;\npublic class BadPrep {\n  public PreparedStatement build(Connection conn, HttpServletRequest request) throws Exception {\n    String u = request.getParameter(\"user\");\n    return conn.prepareStatement(\"SELECT * FROM users WHERE login='\" + u + \"'\");\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import java.sql.*;\npublic class GoodPrep {\n  public PreparedStatement build(Connection conn) throws Exception {\n    return conn.prepareStatement(\"SELECT * FROM users WHERE login = ?\");\n  }\n}\n"

@@ -323,16 +323,49 @@ fn audit_dockerfile_rs(content: &str, out: &mut Vec<String>) {
             }
         }
     }
+    let mut joined_lines: Vec<String> = Vec::new();
+    let mut cur_buf = String::new();
+    for raw_ln in content.lines() {
+        let lt = raw_ln.trim_start();
+        if lt.starts_with('#') {
+            continue;
+        }
+        let rt = lt.trim_end();
+        if let Some(stripped_bs) = rt.strip_suffix('\\') {
+            cur_buf.push_str(stripped_bs.trim_end());
+            cur_buf.push(' ');
+        } else {
+            cur_buf.push_str(rt);
+            let fin = cur_buf.trim().to_string();
+            cur_buf.clear();
+            if !fin.is_empty() && !fin.starts_with('#') {
+                joined_lines.push(fin);
+            }
+        }
+    }
+    let tail_fin = cur_buf.trim().to_string();
+    if !tail_fin.is_empty() && !tail_fin.starts_with('#') {
+        joined_lines.push(tail_fin);
+    }
     let mut stage_aliases: Vec<String> = Vec::new();
-    for ln in &lines {
+    for ln in &joined_lines {
         if strip_ci_ascii(ln, b"FROM ").map(|r| !r.trim().is_empty()).unwrap_or(false) {
             let toks: Vec<&str> = ln.split_whitespace().collect();
             let mut img_ref = "";
-            for tk in toks.iter().skip(1) {
+            let mut img_idx = 0usize;
+            for (idx, tk) in toks.iter().enumerate().skip(1) {
                 if !tk.starts_with("--") {
                     img_ref = *tk;
+                    img_idx = idx;
                     break;
                 }
+            }
+            // Reject embedded Python heredoc `from <module> import <sym>` lines inside `RUN <<'PY'`
+            if img_idx + 1 < toks.len()
+                && !toks[img_idx + 1].eq_ignore_ascii_case("AS")
+                && !toks[img_idx + 1].starts_with('#')
+            {
+                continue;
             }
             let mut alias_name = String::new();
             let mut ti = 1usize;
@@ -361,30 +394,6 @@ fn audit_dockerfile_rs(content: &str, out: &mut Vec<String>) {
                 stage_aliases.push(alias_name);
             }
         }
-    }
-    let mut joined_lines: Vec<String> = Vec::new();
-    let mut cur_buf = String::new();
-    for raw_ln in content.lines() {
-        let lt = raw_ln.trim_start();
-        if lt.starts_with('#') {
-            continue;
-        }
-        let rt = lt.trim_end();
-        if let Some(stripped_bs) = rt.strip_suffix('\\') {
-            cur_buf.push_str(stripped_bs.trim_end());
-            cur_buf.push(' ');
-        } else {
-            cur_buf.push_str(rt);
-            let fin = cur_buf.trim().to_string();
-            cur_buf.clear();
-            if !fin.is_empty() && !fin.starts_with('#') {
-                joined_lines.push(fin);
-            }
-        }
-    }
-    let tail_fin = cur_buf.trim().to_string();
-    if !tail_fin.is_empty() && !tail_fin.starts_with('#') {
-        joined_lines.push(tail_fin);
     }
     for jln in &joined_lines {
         if strip_ci_ascii(jln, b"RUN ").is_some() && has_pipe_to_shell(jln) {

@@ -97,6 +97,8 @@ def run_cicd_and_registry_audit(
     only_rel_files: set[str] | None = None,
 ) -> int:
     written = 0
+    if isinstance(code_paths, (str, Path)):
+        code_paths = [str(code_paths)]
     for cp in code_paths:
         if not cp:
             continue

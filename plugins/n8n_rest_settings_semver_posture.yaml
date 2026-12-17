@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: MIT
+# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+id: YAML-NVT-036
+title: Outdated n8n Automation Control Plane Verified via Settings SemVer Probe
+category: Enterprise DevSecOps Posture
+severity: High
+cvss: 8.1
+cwe: CWE-1104
+qod: 'Confirmed-PoC (QoD: 93%)'
+cookie_reuse: false
+mandatory_keys:
+- tech/stack=(?:n8n|express)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /rest/settings
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 40
+  content_type_any:
+  - application/json
+  match_all:
+  - '"versionCli"'
+  - ' instanceId"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Enterprise Portal
+  - Web Server's Default Page
+  - Sign In - SSO
+  extractors:
+  - name: n8n_ver
+    type: json
+    pattern: data.versionCli
+  version_constraints:
+  - variable: n8n_ver
+    min_inc: 0.100.0
+    max_excl: 1.32.0
+remediation: Upgrade n8n to the latest patched LTS release (>= 1.32.0) and restrict `/rest/*` management endpoints behind SSO.

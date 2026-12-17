@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-SSL-UNVERIFIED-CTX
+kind: sast-taint-v1
+title: Python Unverified stdlib SSL Context Creation (CWE-295)
+category: Cryptographic / TLS Posture (SAST)
+severity: High
+cvss: 7.4
+cwe: CWE-295
+owasp: A02:2021
+qod: 96
+languages:
+- python
+mode: call-ast
+callees:
+- ssl._create_unverified_context
+- _create_unverified_context
+remediation: Use `ssl.create_default_context()` with hostname verification and CA trust validation enabled.
+test_cases:
+  true_positive:
+    language: python
+    code: "import ssl\ndef insecure_tls_ctx():\n    return ssl._create_unverified_context()\n"
+  true_negative:
+    language: python
+    code: "import ssl\ndef secure_tls_ctx():\n    return ssl.create_default_context()\n"

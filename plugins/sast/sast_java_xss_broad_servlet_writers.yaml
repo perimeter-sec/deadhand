@@ -1,0 +1,61 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-XSS-SERVLET-SINKS
+kind: sast-taint-v1
+title: Java Servlet PrintWriter / OutputStream Reflects Unescaped Request Data (CWE-79)
+category: Cross-Site Scripting (SAST)
+severity: High
+cvss: 7.8
+cwe: CWE-79
+owasp: A03:2021
+qod: 93
+languages:
+- java
+mode: taint
+callees:
+- .write
+- .print
+- .println
+- .printf
+- .format
+sources:
+- req.getParameter
+- request.getParameter
+- req.getParameterValues
+- request.getParameterValues
+- req.getParameterMap
+- request.getParameterMap
+- req.getHeader
+- request.getHeader
+- req.getHeaders
+- request.getHeaders
+- req.getHeaderNames
+- request.getHeaderNames
+- req.getQueryString
+- request.getQueryString
+- req.getCookies
+- request.getCookies
+- req.getPathInfo
+- request.getPathInfo
+- req.getInputStream
+- request.getInputStream
+param_sources: false
+sanitizers:
+- Encode.forHtml
+- encodeForHTML
+- HtmlUtils.htmlEscape
+- StringEscapeUtils.escapeHtml4
+- StringEscapeUtils.escapeHtml
+arg_must_not_contain_any:
+- System.out.
+- System.err.
+- logger.
+- log.
+remediation: HTML-encode all untrusted servlet outputs via `Encode.forHtml(...)` before writing to `response.getWriter()`.
+test_cases:
+  true_positive:
+    language: java
+    code: "import javax.servlet.http.*;\npublic class PrintXss {\n  public void render(HttpServletRequest request, HttpServletResponse response) throws Exception {\n    String v = request.getHeader(\"X-User\");\n    response.getWriter().printf(\"Hello %s\", v);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import javax.servlet.http.*;\npublic class PrintXssSafe {\n  public void render(HttpServletResponse response) throws Exception {\n    response.getWriter().printf(\"Hello %s\", \"Guest\");\n  }\n}\n"

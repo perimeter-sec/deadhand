@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-HEADER-REDIRECT
+kind: sast-taint-v1
+title: PHP Unvalidated Location Header / CRLF Injection from Request Input (CWE-601)
+category: Open Redirect (SAST)
+severity: Medium
+cvss: 6.5
+cwe: CWE-601
+owasp: A01:2021
+qod: 91
+languages:
+- php
+mode: taint
+callees:
+- header
+sources:
+- $_GET
+- $_POST
+- $_REQUEST
+param_sources: false
+arg_must_contain_any:
+- 'Location:'
+sanitizers:
+- filter_var
+tainted_arg_indices:
+- 0
+remediation: Validate redirect paths against an allowlist of local application routes and strip CR/LF bytes.
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction redirectUser() {\n  $dest = $_GET['return_to'];\n  header('Location: ' . $dest);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction redirectUserSafe() {\n  header('Location: /dashboard');\n}\n"

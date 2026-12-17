@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-INSECURE-COOKIE
+kind: sast-taint-v1
+title: 'Node.js/Express Cookie Set Explicitly with httpOnly: false or secure: false (CWE-614)'
+category: Session & Cookie Posture (SAST)
+severity: Medium
+cvss: 5.4
+cwe: CWE-614
+owasp: A05:2021
+qod: 91
+languages:
+- javascript
+- typescript
+mode: call-ast
+callees:
+- res.cookie
+- cookies.set
+arg_must_contain_any:
+- 'httpOnly: false'
+- httpOnly:false
+remediation: 'Configure authentication cookies with `{ httpOnly: true, secure: true, sameSite: ''lax'' }`.'
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function issueAuthCookie(res: any, jwtTok: string) {\n  res.cookie('auth_token', jwtTok, { httpOnly: false, secure: false });\n}\n"
+  true_negative:
+    language: typescript
+    code: "export function issueAuthCookieSafe(res: any, jwtTok: string) {\n  res.cookie('auth_token', jwtTok, { httpOnly: true, secure: true });\n}\n"

@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MIT
+# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+id: YAML-NVT-047
+title: Unauthenticated Elasticsearch Cluster Health & Shard Inventory Exposed (/_cluster/health)
+category: Database & Search Posture
+severity: High
+cvss: 8.6
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 96%)'
+cookie_reuse: false
+mandatory_keys:
+- tech/stack=(?:elasticsearch|elastic)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /_cluster/health
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 48
+  content_type_any:
+  - application/json
+  match_all:
+  - '"cluster_name"'
+  - '"number_of_nodes"'
+  - '"active_primary_shards"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Enterprise Portal
+  - Web Server's Default Page
+  - Sign In - SSO
+remediation: 'Enable Elasticsearch security (`xpack.security.enabled: true`), enforce TLS transport encryption, and bind `network.host` to private VLANs.'

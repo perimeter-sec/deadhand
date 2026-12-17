@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-FILE-INCLUSION
+kind: sast-taint-v1
+title: PHP Dynamic File Inclusion via include or require on Request Input (CWE-98)
+category: File Inclusion / Path Traversal (SAST)
+severity: Critical
+cvss: 9.4
+cwe: CWE-98
+owasp: A03:2021
+qod: 95
+languages:
+- php
+mode: taint
+callees:
+- include
+- include_once
+- require
+- require_once
+sources:
+- $_GET
+- $_POST
+- $_REQUEST
+- $_COOKIE
+- $request->input
+- $request->query
+- $request->get
+param_sources: false
+sanitizers:
+- basename
+remediation: Map module identifiers through a strict associative allowlist (`$MODULES[$key]`) instead of dynamically including user paths.
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction loadView() {\n  $page = $_GET['view'];\n  include '/var/www/views/' . $page;\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction loadViewSafe() {\n  include '/var/www/views/home.php';\n}\n"

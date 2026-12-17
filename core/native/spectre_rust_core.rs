@@ -36,6 +36,7 @@ pub mod rust_nvt_v3_dag_planner;
 pub mod rust_asset_cmdb_correlator;
 pub mod rust_declarative_cis_stig;
 pub mod rust_sast_ast_cfg_ssa;
+pub mod rust_cst_const_container_dfa;
 pub mod rust_declarative_sast_rules;
 
 use std::collections::{HashMap, HashSet};

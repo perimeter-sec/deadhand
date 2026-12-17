@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MIT
+# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+id: YAML-NVT-053
+title: Publicly Exposed PHP-FPM Real-Time Process Pool Telemetry (/status?json)
+category: Web Server & Runtime Posture
+severity: Medium
+cvss: 5.8
+cwe: CWE-200
+qod: 'Confirmed-PoC (QoD: 94%)'
+cookie_reuse: false
+mandatory_keys:
+- tech/stack=(?:php|nginx|apache)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /status?json
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 40
+  content_type_any:
+  - application/json
+  match_all:
+  - '"pool"'
+  - '"process manager"'
+  - '"accepted conn"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Enterprise Portal
+  - Web Server's Default Page
+  - Sign In - SSO
+remediation: Restrict Nginx/Apache `pm.status_path` locations via `allow 127.0.0.1; deny all;`.

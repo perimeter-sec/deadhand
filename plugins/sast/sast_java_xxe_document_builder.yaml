@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-XXE-SAX-DOM
+kind: sast-taint-v1
+title: Java XML Parser Configured with External DTD or Entity Expansion Enabled (CWE-611)
+category: XML External Entity (SAST)
+severity: High
+cvss: 8.6
+cwe: CWE-611
+owasp: A05:2021
+qod: 95
+languages:
+- java
+mode: call-ast
+callees:
+- dbf.setFeature
+- spf.setFeature
+- factory.setFeature
+arg_must_contain_any:
+- external-general-entities", true
+- disallow-doctype-decl", false
+remediation: Enable `http://apache.org/xml/features/disallow-doctype-decl` = `true` on `DocumentBuilderFactory` and `SAXParserFactory`.
+test_cases:
+  true_positive:
+    language: java
+    code: "import javax.xml.parsers.*;\npublic class XmlCfg {\n  public void init(DocumentBuilderFactory dbf) throws Exception {\n    dbf.setFeature(\"http://apache.org/xml/features/disallow-doctype-decl\", false);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import javax.xml.parsers.*;\npublic class XmlCfgSafe {\n  public void init(DocumentBuilderFactory dbf) throws Exception {\n    dbf.setFeature(\"http://apache.org/xml/features/disallow-doctype-decl\", true);\n  }\n}\n"

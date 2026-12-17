@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-XSS-TEMPLATE-HTML
+kind: sast-taint-v1
+title: Go html/template Auto-Escaping Bypassed via template.HTML Cast on Tainted Data (CWE-79)
+category: Cross-Site Scripting (SAST)
+severity: High
+cvss: 8.1
+cwe: CWE-79
+owasp: A03:2021
+qod: 94
+languages:
+- go
+mode: taint
+callees:
+- template.HTML
+- template.JS
+- template.HTMLAttr
+sources:
+- r.URL.Query
+- r.FormValue
+- r.PostFormValue
+- r.Header.Get
+- c.Query
+- c.Param
+- c.PostForm
+- ctx.QueryParam
+param_sources: false
+sanitizers:
+- bluemonday.UGCPolicy
+- html.EscapeString
+tainted_arg_indices:
+- 0
+remediation: Pass untrusted strings directly as `string` into `html/template` or sanitize rich HTML via `bluemonday.UGCPolicy().Sanitize(...)` before `template.HTML`.
+test_cases:
+  true_positive:
+    language: go
+    code: "package views\nimport (\"html/template\"; \"net/http\")\nfunc Bio(r *http.Request) template.HTML {\n  raw := r.URL.Query().Get(\"bio\")\n  return template.HTML(raw)\n}\n"
+  true_negative:
+    language: go
+    code: "package views\nimport \"html/template\"\nfunc BioSafe() template.HTML {\n  return template.HTML(\"<b>Verified Badge</b>\")\n}\n"

@@ -1,0 +1,43 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-DOM-DOC-WRITE
+kind: sast-taint-v1
+title: JavaScript/TypeScript DOM XSS via document.write or insertAdjacentHTML (CWE-79)
+category: Cross-Site Scripting (SAST)
+severity: High
+cvss: 7.6
+cwe: CWE-79
+owasp: A03:2021
+qod: 94
+languages:
+- javascript
+- typescript
+- tsx
+mode: taint
+callees:
+- document.write
+- document.writeln
+- insertAdjacentHTML
+sources:
+- req.query
+- req.body
+- req.params
+- req.headers
+- req.cookies
+- ctx.query
+- ctx.request.body
+- searchParams.get
+- location.search
+- location.hash
+param_sources: true
+sanitizers:
+- DOMPurify.sanitize
+- escapeHtml
+remediation: Construct DOM nodes via `document.createElement` and `textContent` or sanitize HTML with `DOMPurify.sanitize`.
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function writeNotice(bannerHtml: string) {\n  document.write(bannerHtml);\n}\n"
+  true_negative:
+    language: typescript
+    code: "export function writeNoticeSafe(bannerHtml: string) {\n  document.write(DOMPurify.sanitize(bannerHtml));\n}\n"

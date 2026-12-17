@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-TEMPLATE-PARSE-TAINT
+kind: sast-taint-v1
+title: Go html/template or text/template Parse Invoked on Request-Controlled Source (CWE-1336)
+category: Injection / Data-Flow (SAST)
+severity: High
+cvss: 8.6
+cwe: CWE-1336
+owasp: A03:2021
+qod: 92
+languages:
+- go
+mode: taint
+callees:
+- tmpl.Parse
+sources:
+- r.URL.Query
+- r.FormValue
+- r.PostFormValue
+- r.Header.Get
+- c.Query
+- c.Param
+- c.PostForm
+- ctx.QueryParam
+param_sources: false
+tainted_arg_indices:
+- 0
+remediation: Parse only static embedded templates (`embed.FS`) and pass user input into `tmpl.Execute(w, data)`.
+test_cases:
+  true_positive:
+    language: go
+    code: "package mail\nimport (\"html/template\"; \"net/http\")\nfunc RenderDynamic(tmpl *template.Template, r *http.Request) error {\n  body := r.FormValue(\"tpl\")\n  _, err := tmpl.Parse(body)\n  return err\n}\n"
+  true_negative:
+    language: go
+    code: "package mail\nimport \"html/template\"\nfunc RenderStatic(tmpl *template.Template) error {\n  _, err := tmpl.Parse(\"<h1>Welcome</h1>\")\n  return err\n}\n"

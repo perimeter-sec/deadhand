@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-XXE-LIBXMLJS
+kind: sast-taint-v1
+title: Node.js libxmljs XML Parsing with External Entity Substitution Enabled (CWE-611)
+category: XML External Entity (SAST)
+severity: High
+cvss: 8.6
+cwe: CWE-611
+owasp: A05:2021
+qod: 95
+languages:
+- javascript
+- typescript
+mode: call-ast
+callees:
+- libxmljs.parseXml
+- libxmljs.parseXmlString
+arg_must_contain_any:
+- 'noent: true'
+- noent:true
+remediation: 'Set `{ noent: false, dtdload: false, net: false }` when parsing untrusted XML payloads in `libxmljs`.'
+test_cases:
+  true_positive:
+    language: typescript
+    code: "import * as libxmljs from 'libxmljs';\nexport function parseSaml(xmlDoc: string) {\n  return libxmljs.parseXml(xmlDoc, { noent: true });\n}\n"
+  true_negative:
+    language: typescript
+    code: "import * as libxmljs from 'libxmljs';\nexport function parseSamlSafe(xmlDoc: string) {\n  return libxmljs.parseXml(xmlDoc, { noent: false });\n}\n"

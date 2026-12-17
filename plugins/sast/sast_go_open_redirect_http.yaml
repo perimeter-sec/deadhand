@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-OPEN-REDIRECT
+kind: sast-taint-v1
+title: Go http.Redirect Dispatched to Unvalidated Query Parameter (CWE-601)
+category: Open Redirect (SAST)
+severity: Medium
+cvss: 6.1
+cwe: CWE-601
+owasp: A01:2021
+qod: 91
+languages:
+- go
+mode: taint
+callees:
+- http.Redirect
+sources:
+- r.URL.Query
+- r.FormValue
+- r.PostFormValue
+- r.Header.Get
+- c.Query
+- c.Param
+- c.PostForm
+- ctx.QueryParam
+param_sources: false
+sanitizers:
+- validateLocalRedirect
+tainted_arg_indices:
+- 2
+remediation: Ensure redirect paths start with a single `/` (`strings.HasPrefix(u, "/") && !strings.HasPrefix(u, "//")`).
+test_cases:
+  true_positive:
+    language: go
+    code: "package auth\nimport \"net/http\"\nfunc Bounce(w http.ResponseWriter, r *http.Request) {\n  nxt := r.URL.Query().Get(\"next\")\n  http.Redirect(w, r, nxt, http.StatusFound)\n}\n"
+  true_negative:
+    language: go
+    code: "package auth\nimport \"net/http\"\nfunc BounceSafe(w http.ResponseWriter, r *http.Request) {\n  http.Redirect(w, r, \"/home\", http.StatusFound)\n}\n"

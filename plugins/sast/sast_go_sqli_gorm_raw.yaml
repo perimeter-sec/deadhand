@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-SQLI-GORM
+kind: sast-taint-v1
+title: Go GORM Raw/Where SQL Filter Built via String Concatenation (CWE-89)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.1
+cwe: CWE-89
+owasp: A03:2021
+qod: 94
+languages:
+- go
+mode: taint
+callees:
+- gormDB.Raw
+- gormDB.Exec
+- tx.Raw
+sources:
+- r.URL.Query
+- r.FormValue
+- r.PostFormValue
+- r.Header.Get
+- c.Query
+- c.Param
+- c.PostForm
+- ctx.QueryParam
+param_sources: true
+sanitizers:
+- strconv.Atoi
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: Use GORM `?` placeholders (`gormDB.Raw("SELECT * FROM users WHERE email = ?", email)`).
+test_cases:
+  true_positive:
+    language: go
+    code: "package repo\nimport \"gorm.io/gorm\"\nfunc LookupRaw(gormDB *gorm.DB, email string) {\n  q := \"SELECT * FROM accounts WHERE email = '\" + email + \"'\"\n  gormDB.Raw(q)\n}\n"
+  true_negative:
+    language: go
+    code: "package repo\nimport \"gorm.io/gorm\"\nfunc LookupRawSafe(gormDB *gorm.DB, email string) {\n  gormDB.Raw(\"SELECT * FROM accounts WHERE email = ?\", email)\n}\n"

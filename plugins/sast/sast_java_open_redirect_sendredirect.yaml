@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-OPEN-REDIRECT
+kind: sast-taint-v1
+title: Java HttpServletResponse.sendRedirect Dispatched to Unvalidated Parameter (CWE-601)
+category: Open Redirect (SAST)
+severity: Medium
+cvss: 6.1
+cwe: CWE-601
+owasp: A01:2021
+qod: 92
+languages:
+- java
+mode: taint
+callees:
+- response.sendRedirect
+- resp.sendRedirect
+sources:
+- req.getParameter
+- request.getParameter
+- req.getHeader
+- request.getHeader
+- req.getQueryString
+- request.getQueryString
+- req.getCookies
+- request.getCookies
+param_sources: false
+sanitizers:
+- validateInternalPath
+tainted_arg_indices:
+- 0
+remediation: Restrict `sendRedirect` targets to an allowlist of relative application routes.
+test_cases:
+  true_positive:
+    language: java
+    code: "import javax.servlet.http.*;\npublic class LoginRedirect {\n  public void go(HttpServletRequest request, HttpServletResponse response) throws Exception {\n    String dest = request.getParameter(\"next\");\n    response.sendRedirect(dest);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import javax.servlet.http.*;\npublic class LoginRedirectSafe {\n  public void go(HttpServletResponse response) throws Exception {\n    response.sendRedirect(\"/portal/home\");\n  }\n}\n"

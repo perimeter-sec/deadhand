@@ -4662,6 +4662,7 @@ def fast_go_sync_intel_db(
 def fast_rust_eval_declarative_sast_rules(
     rules: list[dict[str, Any]],
     files: list[dict[str, Any]],
+    helper_files: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Evaluates declarative YAML `sast-taint-v1` rules over 8-grammar Rust tree-sitter CST + CFG/Phi-SSA."""
     if not rules or not files:
@@ -4672,8 +4673,11 @@ def fast_rust_eval_declarative_sast_rules(
             "files_scanned": 0,
             "findings": [],
         }
+    payload: dict[str, Any] = {"rules": list(rules), "files": list(files)}
+    if helper_files:
+        payload["helper_files"] = list(helper_files)
     raw_b = json.dumps(
-        {"rules": list(rules), "files": list(files)},
+        payload,
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")

@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: MIT
+# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+id: YAML-NVT-038
+title: Unauthenticated HashiCorp Nomad Cluster Agent State Exposed (/v1/agent/self)
+category: Cloud & Orchestration Posture
+severity: Critical
+cvss: 9.1
+cwe: CWE-306
+qod: 'Confirmed-PoC (QoD: 96%)'
+cookie_reuse: false
+mandatory_keys:
+- tech/stack=(?:nomad|hashicorp)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /v1/agent/self
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 40
+  content_type_any:
+  - application/json
+  match_all:
+  - '"config"'
+  - '"Datacenter"'
+  - '"Nomad"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Enterprise Portal
+  - Web Server's Default Page
+  - Sign In - SSO
+remediation: Enable Nomad ACLs (`acl { enabled = true }`) and mTLS (`tls { http = true rpc = true }`) across all Nomad servers and clients.

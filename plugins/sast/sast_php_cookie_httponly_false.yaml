@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-INSECURE-SETCOOKIE
+kind: sast-taint-v1
+title: PHP setcookie Invoked with Secure or HttpOnly Explicitly Disabled (CWE-614)
+category: Session & Cookie Posture (SAST)
+severity: Medium
+cvss: 5.4
+cwe: CWE-614
+owasp: A05:2021
+qod: 91
+languages:
+- php
+mode: call-ast
+callees:
+- setcookie
+arg_must_contain_any:
+- '''secure'' => false'
+- '"secure" => false'
+- '''httponly'' => false'
+remediation: Pass `['secure' => true, 'httponly' => true, 'samesite' => 'Lax']` when calling `setcookie`.
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction writeSid($sid) {\n  setcookie('SID', $sid, ['secure' => false, 'httponly' => false]);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction writeSidSafe($sid) {\n  setcookie('SID', $sid, ['secure' => true, 'httponly' => true]);\n}\n"

@@ -548,14 +548,14 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.AA-05 (Access Permissions & Authorization)"
         soc2 = "SOC 2 CC6.1 & CC6.3 (Logical Access Authorization)"
         mitre = "MITRE ATT&CK v15 T1078 / T1190 (Privilege & Access Abuse)"
-    elif cwe in ("CWE-287", "CWE-306", "CWE-312", "CWE-347", "CWE-352", "CWE-521", "CWE-613", "CWE-614", "CWE-798") or "jwt" in cat or "session" in cat or "cookie" in cat or "oauth2" in cat or re.search(r"\b(?:ai|llm|mcp|rag)\b", cat):
+    elif cwe in ("CWE-287", "CWE-306", "CWE-312", "CWE-347", "CWE-352", "CWE-501", "CWE-521", "CWE-532", "CWE-613", "CWE-614", "CWE-798", "CWE-1004") or "jwt" in cat or "session" in cat or "cookie" in cat or "oauth2" in cat or re.search(r"\b(?:ai|llm|mcp|rag)\b", cat):
         api_ctrl = "API2:2023 - Broken Authentication"
         pci = "PCI-DSS v4.0 Req 8.3 & Req 6.2.4 (Authentication & Credentials)"
         iso = "ISO/IEC 27001:2022 A.8.5 (Secure Authentication)"
         nist = "NIST CSF 2.0 PR.AA-01 (Identity & Credential Management)"
         soc2 = "SOC 2 CC6.1 (Authentication & Secret Protection)"
         mitre = "MITRE ATT&CK v15 T1552 / T1190 (Unsecured Credentials & Exposed Service)"
-    elif cwe in ("CWE-208", "CWE-295", "CWE-298", "CWE-300", "CWE-319", "CWE-326", "CWE-327", "CWE-330", "CWE-345", "CWE-522") or "tls" in cat or "ssl" in cat or "certificate" in cat or "crypt" in cat or "csp" in cat:
+    elif cwe in ("CWE-208", "CWE-295", "CWE-298", "CWE-300", "CWE-319", "CWE-326", "CWE-327", "CWE-328", "CWE-330", "CWE-338", "CWE-345", "CWE-522", "CWE-759", "CWE-916") or "tls" in cat or "ssl" in cat or "certificate" in cat or "crypt" in cat or "csp" in cat:
         api_ctrl = "API8:2023 - Security Misconfiguration (Cryptography & Transport)"
         pci = "PCI-DSS v4.0 Req 4.2.1 & Req 6.2.4 (Strong Cryptography & Side-Channel Resistance)"
         iso = "ISO/IEC 27001:2022 A.8.24 (Use of Cryptography)"
@@ -580,7 +580,7 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.PS-01 (Secure Default Configuration Baseline)"
         soc2 = "SOC 2 CC6.1 & CC7.1 (Fail-Closed Access & Configuration Integrity)"
         mitre = "MITRE ATT&CK v15 T1552.001 / T1078.001 (Fallback Secrets & Default Initialization)"
-    elif cwe in ("CWE-79", "CWE-89", "CWE-78", "CWE-77", "CWE-74", "CWE-94", "CWE-1336", "CWE-502", "CWE-601", "CWE-22", "CWE-362", "CWE-915", "CWE-770") or "injection" in cat or "xss" in cat or "redirect" in cat or "prompt" in cat:
+    elif cwe in ("CWE-79", "CWE-89", "CWE-78", "CWE-77", "CWE-74", "CWE-73", "CWE-90", "CWE-94", "CWE-95", "CWE-98", "CWE-113", "CWE-1336", "CWE-502", "CWE-601", "CWE-611", "CWE-643", "CWE-22", "CWE-362", "CWE-915", "CWE-943", "CWE-770", "CWE-1321", "CWE-1333") or "injection" in cat or "xss" in cat or "redirect" in cat or "prompt" in cat:
         api_ctrl = "API3:2023 - Broken Object Property Level Authorization" if cwe == "CWE-915" else ("API4:2023 - Unrestricted Resource Consumption" if cwe == "CWE-770" else "API8:2023 - Security Misconfiguration / Input Validation")
         pci = "PCI-DSS v4.0 Req 6.2.4 (Injection, Concurrency & Schema Integrity)"
         iso = "ISO/IEC 27001:2022 A.8.28 (Secure Coding)"

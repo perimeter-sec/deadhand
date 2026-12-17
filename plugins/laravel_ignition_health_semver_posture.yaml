@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: MIT
+# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+id: YAML-NVT-055
+title: Exposed Laravel Ignition Debug Endpoint in Non-Local Environment (/_ignition/health-check)
+category: Enterprise Application Posture
+severity: High
+cvss: 8.1
+cwe: CWE-489
+qod: 'Confirmed-PoC (QoD: 95%)'
+cookie_reuse: false
+mandatory_keys:
+- tech/stack=(?:laravel|php)
+excluded_keys:
+- cdn/waf=cloudflare
+steps:
+- method: GET
+  path: /_ignition/health-check
+  headers:
+    Accept: application/json
+  status_any:
+  - 200
+  min_bytes: 16
+  content_type_any:
+  - application/json
+  match_all:
+  - '"can_execute_commands"'
+  negative_words:
+  - Welcome to nginx!
+  - Attention Required!
+  - Enterprise Portal
+  - Web Server's Default Page
+  - Sign In - SSO
+remediation: Set `APP_DEBUG=false` and `APP_ENV=production` in `.env`, upgrade `facade/ignition` / `spatie/laravel-ignition`, and block `/_ignition/*` at Nginx.

@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-SSTI-TEMPLATE
+kind: sast-taint-v1
+title: Node.js Server-Side Template Compilation of Untrusted Input (EJS/Pug/Handlebars) (CWE-1336)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.3
+cwe: CWE-1336
+owasp: A03:2021
+qod: 94
+languages:
+- javascript
+- typescript
+mode: taint
+callees:
+- ejs.render
+- pug.compile
+- pug.render
+- Handlebars.compile
+sources:
+- req.query
+- req.body
+- req.params
+- req.headers
+- req.cookies
+- ctx.query
+- ctx.request.body
+- searchParams.get
+- location.search
+- location.hash
+param_sources: false
+tainted_arg_indices:
+- 0
+remediation: Compile static template files at startup and pass untrusted user data strictly inside the template data context object.
+test_cases:
+  true_positive:
+    language: typescript
+    code: "import * as ejs from 'ejs';\nexport function renderPreview(req: any) {\n  const src = req.body.template;\n  return ejs.render(src, { user: 'guest' });\n}\n"
+  true_negative:
+    language: typescript
+    code: "import * as ejs from 'ejs';\nexport function renderPreviewSafe(req: any) {\n  return ejs.render('<p><%= msg %></p>', { msg: req.body.template });\n}\n"

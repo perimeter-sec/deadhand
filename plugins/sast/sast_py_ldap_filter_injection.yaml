@@ -1,0 +1,50 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-LDAP-SEARCH
+kind: sast-taint-v1
+title: Python LDAP Search Filter Constructed from Unescaped User Input (CWE-90)
+category: Injection / Data-Flow (SAST)
+severity: High
+cvss: 8.4
+cwe: CWE-90
+owasp: A03:2021
+qod: 93
+languages:
+- python
+mode: taint
+callees:
+- .search
+- .search_s
+- .search_ext_s
+sources:
+- request.args
+- request.form
+- request.json
+- request.values
+- request.cookies
+- request.headers
+- request.data
+- request.get_data
+- request.get_json
+- request.view_args
+- request.GET
+- request.POST
+- request.COOKIES
+- request.query_params
+param_sources: true
+sanitizers:
+- escape_filter_chars
+- ldap.filter.escape_filter_chars
+tainted_arg_indices:
+- 1
+- 2
+remediation: Escape all untrusted filter values using `ldap3.utils.conv.escape_filter_chars` before constructing RFC 4515 filters.
+test_cases:
+  true_positive:
+    language: python
+    code: "def find_member(ldap_conn, username):\n    flt = f\"(uid={username})\"\n    return ldap_conn.search(\"dc=corp,dc=local\", flt)\n"
+  true_negative:
+    language: python
+    code: "def find_member_safe(ldap_conn, username):\n    flt = escape_filter_chars(username)\n    return ldap_conn.search(\"dc=corp,dc=local\", flt)\n"
+arg_must_not_contain_any:
+- re.search(

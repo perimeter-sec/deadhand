@@ -1,0 +1,40 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-XPATH-SELECT
+kind: sast-taint-v1
+title: C# XmlNode.SelectNodes / XPathNavigator.Evaluate Invoked on Tainted XPath String (CWE-643)
+category: Injection / Data-Flow (SAST)
+severity: High
+cvss: 8.2
+cwe: CWE-643
+owasp: A03:2021
+qod: 93
+languages:
+- csharp
+mode: taint
+callees:
+- xmlDoc.SelectNodes
+- xmlDoc.SelectSingleNode
+- nav.Select
+sources:
+- req.Query
+- Request.Query
+- req.Form
+- Request.Form
+- req.Headers
+- Request.Headers
+- req.Cookies
+- Request.Cookies
+param_sources: true
+sanitizers:
+- int.Parse
+tainted_arg_indices:
+- 0
+remediation: Bind untrusted values through `XsltContext` XPath variables instead of string concatenation.
+test_cases:
+  true_positive:
+    language: csharp
+    code: "using System.Xml;\npublic class XmlAuth {\n  public XmlNodeList Find(XmlDocument xmlDoc, string roleName) {\n    return xmlDoc.SelectNodes(\"//account[@role='\" + roleName + \"']\");\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "using System.Xml;\npublic class XmlAuthSafe {\n  public XmlNodeList Find(XmlDocument xmlDoc) {\n    return xmlDoc.SelectNodes(\"//account[@active='true']\");\n  }\n}\n"

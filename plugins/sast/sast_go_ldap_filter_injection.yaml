@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-LDAP-SEARCH
+kind: sast-taint-v1
+title: Go go-ldap SearchRequest Filter Built Without ldap.EscapeFilter (CWE-90)
+category: Injection / Data-Flow (SAST)
+severity: High
+cvss: 8.4
+cwe: CWE-90
+owasp: A03:2021
+qod: 93
+languages:
+- go
+mode: taint
+callees:
+- ldap.NewSearchRequest
+sources:
+- r.URL.Query
+- r.FormValue
+- r.PostFormValue
+- r.Header.Get
+- c.Query
+- c.Param
+- c.PostForm
+- ctx.QueryParam
+param_sources: true
+sanitizers:
+- ldap.EscapeFilter
+tainted_arg_indices:
+- 6
+remediation: Escape all user inputs with `ldap.EscapeFilter(uid)` before passing the filter string to `ldap.NewSearchRequest`.
+test_cases:
+  true_positive:
+    language: go
+    code: "package dir\nimport \"github.com/go-ldap/ldap/v3\"\nfunc BuildReq(uid string) *ldap.SearchRequest {\n  flt := \"(uid=\" + uid + \")\"\n  return ldap.NewSearchRequest(\"dc=org\", 2, 0, 0, 0, false, flt, nil, nil)\n}\n"
+  true_negative:
+    language: go
+    code: "package dir\nimport \"github.com/go-ldap/ldap/v3\"\nfunc BuildReqSafe(uid string) *ldap.SearchRequest {\n  flt := ldap.EscapeFilter(uid)\n  return ldap.NewSearchRequest(\"dc=org\", 2, 0, 0, 0, false, flt, nil, nil)\n}\n"

@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-WEAK-HASH
+kind: sast-taint-v1
+title: Java MessageDigest Initialized with Collision-Broken MD2/MD5/SHA-1 Digest (CWE-328)
+category: Cryptographic / TLS Posture (SAST)
+severity: Medium
+cvss: 6.2
+cwe: CWE-328
+owasp: A02:2021
+qod: 94
+languages:
+- java
+mode: call-ast
+callees:
+- MessageDigest.getInstance
+- java.security.MessageDigest.getInstance
+arg_must_contain_any:
+- '"MD2"'
+- '"MD5"'
+- '"SHA1"'
+- '"SHA-1"'
+remediation: Use `MessageDigest.getInstance("SHA-256")` for integrity digests and `Argon2id`/`PBKDF2WithHmacSHA256` for passwords.
+test_cases:
+  true_positive:
+    language: java
+    code: "import java.security.MessageDigest;\npublic class HashUtil {\n  public MessageDigest md() throws Exception {\n    return MessageDigest.getInstance(\"MD5\");\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import java.security.MessageDigest;\npublic class HashUtilSafe {\n  public MessageDigest md() throws Exception {\n    return MessageDigest.getInstance(\"SHA-256\");\n  }\n}\n"

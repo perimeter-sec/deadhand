@@ -33,9 +33,7 @@ remediation: Use parameterized placeholders (`pool.query('SELECT * FROM accounts
 test_cases:
   true_positive:
     language: typescript
-    code: "export async function findTenant(pool: any, slug: string) {\n  return pool.query(`SELECT id FROM tenants WHERE slug = '${slug}'`);\n\
-      }\n"
+    code: "export async function findTenant(pool: any, slug: string) {\n  return pool.query(`SELECT id FROM tenants WHERE slug = '${slug}'`);\n}\n"
   true_negative:
     language: typescript
-    code: "export async function findTenantSafe(pool: any, slug: string) {\n  return pool.query('SELECT id FROM tenants WHERE slug = $1', [slug]);\n\
-      }\n"
+    code: "export async function findTenantSafe(pool: any, slug: string) {\n  return pool.query('SELECT id FROM tenants WHERE slug = $1', [slug]);\n}\n"

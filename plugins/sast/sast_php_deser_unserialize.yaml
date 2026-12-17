@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-UNSAFE-UNSERIALIZE
+kind: sast-taint-v1
+title: 'PHP Object Injection via unserialize Without allowed_classes: false (CWE-502)'
+category: Insecure Deserialization (SAST)
+severity: Critical
+cvss: 9.6
+cwe: CWE-502
+owasp: A08:2021
+qod: 96
+languages:
+- php
+mode: taint
+callees:
+- unserialize
+sources:
+- $_GET
+- $_POST
+- $_REQUEST
+- $_COOKIE
+- $request->input
+- $request->query
+- $request->get
+param_sources: true
+arg_must_not_contain_any:
+- allowed_classes' => false
+- allowed_classes" => false
+tainted_arg_indices:
+- 0
+remediation: Use `json_decode($payload, true)` or enforce `unserialize($payload, ['allowed_classes' => false])`.
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction unpackSession($blob) {\n  return unserialize($blob);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction unpackSessionSafe($blob) {\n  return unserialize($blob, ['allowed_classes' => false]);\n}\n"

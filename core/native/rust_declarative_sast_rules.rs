@@ -6,6 +6,11 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::rust_cst_const_container_dfa::{
+    build_helper_summaries_ts, eval_bool_cond, eval_int_expr, eval_str_expr,
+    is_quoted_literal_no_interp, unquote_lit, ConstFoldState, ContainerTaintState,
+    HelperSummaryMap,
+};
 use crate::rust_k8s_posture_auditor::{parse_j_val, JsonVal};
 use crate::rust_sast_ast_cfg_ssa::{
     analyze_file_ast_cfg_ssa_with_path, CfgDominatorGuardKill, FileAstCfgSsaSummary,
@@ -224,19 +229,52 @@ fn extract_identifiers_ascii(expr: &str) -> Vec<String> {
     let mut i = 0usize;
     let mut in_sq = false;
     let mut in_dq = false;
+    let mut in_bt = false;
     while i < bytes.len() {
         let b = bytes[i];
-        if b == b'\\' && (in_sq || in_dq) {
+        if b == b'\\' && (in_sq || in_dq || in_bt) {
             i += 2;
             continue;
         }
-        if b == b'\'' && !in_dq {
+        if b == b'\'' && !in_dq && !in_bt {
             in_sq = !in_sq;
             i += 1;
             continue;
         }
-        if b == b'"' && !in_sq {
+        if b == b'"' && !in_sq && !in_bt {
             in_dq = !in_dq;
+            i += 1;
+            continue;
+        }
+        if b == b'`' && !in_sq && !in_dq {
+            in_bt = !in_bt;
+            i += 1;
+            continue;
+        }
+        if in_bt {
+            // Only extract JS/TS `${ident}` expressions inside backtick template literals
+            if b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                let mut k = i + 2;
+                let mut depth = 1usize;
+                while k < bytes.len() && depth > 0 {
+                    if bytes[k] == b'{' {
+                        depth += 1;
+                    } else if bytes[k] == b'}' {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    k += 1;
+                }
+                if let Ok(inner) = std::str::from_utf8(&bytes[(i + 2)..k.min(bytes.len())]) {
+                    for sub_id in extract_identifiers_ascii(inner) {
+                        out.push(sub_id);
+                    }
+                }
+                i = (k + 1).min(bytes.len());
+                continue;
+            }
             i += 1;
             continue;
         }
@@ -359,7 +397,11 @@ fn callee_matches_rule(full_callee: &str, short_callee: &str, rule_callees: &[St
         if r.is_empty() {
             continue;
         }
-        if r.contains('.') || r.contains("::") || r.contains("->") {
+        if let Some(meth) = r.strip_prefix('.') {
+            if sc == meth && (fc.contains('.') || fc.contains("->")) {
+                return true;
+            }
+        } else if r.contains('.') || r.contains("::") || r.contains("->") {
             if fc == r || fc.ends_with(&format!(".{}", r)) || fc.ends_with(r) {
                 return true;
             }
@@ -370,19 +412,34 @@ fn callee_matches_rule(full_callee: &str, short_callee: &str, rule_callees: &[St
     false
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
+enum ContainerWriteOp {
+    #[default]
+    None,
+    MapSet {
+        var: String,
+        key: String,
+        val_expr: String,
+    },
+}
+
+#[derive(Clone, Debug, Default)]
 struct ExtractedAstStmt {
     line: usize,
+    seq: usize,
     is_assign: bool,
+    is_return: bool,
     lhs_vars: Vec<String>,
     rhs_text: String,
     is_call: bool,
     full_callee: String,
     short_callee: String,
+    receiver_var: String,
     args_text: Vec<String>,
     whole_call_text: String,
     is_dom_prop_assign: bool,
     dom_prop_name: String,
+    container_write: ContainerWriteOp,
 }
 
 #[cfg(feature = "treesitter")]
@@ -434,13 +491,83 @@ fn extract_call_args_ts(args_node: tree_sitter::Node<'_>, src: &[u8]) -> Vec<Str
 }
 
 #[cfg(feature = "treesitter")]
-fn collect_cst_statements_ts(
+fn invalidate_modified_consts_ts(
     node: tree_sitter::Node<'_>,
     src: &[u8],
+    cstate: &mut ConstFoldState,
+) {
+    let k = node.kind();
+    if matches!(
+        k,
+        "assignment"
+            | "assignment_expression"
+            | "augmented_assignment"
+            | "variable_declarator"
+            | "short_var_declaration"
+    ) {
+        if let Some(l_n) = node
+            .child_by_field_name("left")
+            .or_else(|| node.child_by_field_name("name"))
+            .or_else(|| node.named_child(0))
+        {
+            for id in extract_identifiers_ascii(node_slice(l_n, src)) {
+                cstate.ints.remove(&id);
+                cstate.strs.remove(&id);
+            }
+        }
+    }
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        invalidate_modified_consts_ts(ch, src, cstate);
+    }
+}
+
+#[cfg(feature = "treesitter")]
+fn fold_rhs_ternary_ts(
+    r_n: tree_sitter::Node<'_>,
+    lang_key: &str,
+    src: &[u8],
+    cstate: &ConstFoldState,
+    default_rhs: &str,
+) -> String {
+    let rk = r_n.kind();
+    if rk == "conditional_expression" || rk == "ternary_expression" {
+        if lang_key == "python" && r_n.named_child_count() >= 3 {
+            if let (Some(t_n), Some(c_n), Some(f_n)) = (
+                r_n.named_child(0),
+                r_n.named_child(1),
+                r_n.named_child(2),
+            ) {
+                let c_txt = node_slice(c_n, src).trim();
+                if let Some(b) = eval_bool_cond(c_txt, &cstate.ints, &cstate.strs, 0) {
+                    return node_slice(if b { t_n } else { f_n }, src).trim().to_string();
+                }
+            }
+        } else {
+            let c_opt = r_n.child_by_field_name("condition").or_else(|| r_n.named_child(0));
+            let t_opt = r_n.child_by_field_name("consequence").or_else(|| r_n.named_child(1));
+            let f_opt = r_n.child_by_field_name("alternative").or_else(|| r_n.named_child(2));
+            if let (Some(c_n), Some(t_n), Some(f_n)) = (c_opt, t_opt, f_opt) {
+                let c_txt = node_slice(c_n, src).trim();
+                if let Some(b) = eval_bool_cond(c_txt, &cstate.ints, &cstate.strs, 0) {
+                    return node_slice(if b { t_n } else { f_n }, src).trim().to_string();
+                }
+            }
+        }
+    }
+    default_rhs.to_string()
+}
+
+#[cfg(feature = "treesitter")]
+fn collect_cst_statements_ts(
+    node: tree_sitter::Node<'_>,
+    lang_key: &str,
+    src: &[u8],
+    cstate: &mut ConstFoldState,
+    in_flask_route: bool,
     out: &mut Vec<ExtractedAstStmt>,
 ) {
     let kind = node.kind();
-    // Skip pure type/interface declarations so TypeScript `dangerouslySetInnerHTML?: ...` never triggers!
     if matches!(
         kind,
         "interface_declaration"
@@ -454,7 +581,218 @@ fn collect_cst_statements_ts(
         return;
     }
 
+    // Track Python `@app.route(...)` decorated view functions
+    if kind == "decorated_definition" && lang_key == "python" {
+        let whole_dec = node_slice(node, src);
+        let is_route = whole_dec.contains(".route(")
+            || whole_dec.contains(".get(")
+            || whole_dec.contains(".post(");
+        let mut local_cs = ConstFoldState::default();
+        let mut w = node.walk();
+        for ch in node.children(&mut w) {
+            if ch.kind() != "decorator" {
+                collect_cst_statements_ts(ch, lang_key, src, &mut local_cs, is_route, out);
+            }
+        }
+        return;
+    }
+
+    if matches!(
+        kind,
+        "function_definition"
+            | "method_declaration"
+            | "function_declaration"
+            | "method_definition"
+            | "constructor_declaration"
+    ) {
+        let mut fn_cs = ConstFoldState::default();
+        let mut w = node.walk();
+        for ch in node.children(&mut w) {
+            collect_cst_statements_ts(ch, lang_key, src, &mut fn_cs, in_flask_route, out);
+        }
+        return;
+    }
+
+    // Constant-folded Dead-Branch Pruning on `if_statement` / `elif_clause`
+    if kind == "if_statement" || kind == "elif_clause" {
+        if let Some(cond_n) = node.child_by_field_name("condition") {
+            let cond_txt = node_slice(cond_n, src).trim();
+            if let Some(cond_val) = eval_bool_cond(cond_txt, &cstate.ints, &cstate.strs, 0) {
+                if cond_val {
+                    if let Some(cons_n) = node.child_by_field_name("consequence") {
+                        collect_cst_statements_ts(cons_n, lang_key, src, cstate, in_flask_route, out);
+                    }
+                } else {
+                    let mut w = node.walk();
+                    for ch in node.children(&mut w) {
+                        let ck = ch.kind();
+                        if ck == "elif_clause" || ck == "else_clause" {
+                            collect_cst_statements_ts(ch, lang_key, src, cstate, in_flask_route, out);
+                            break;
+                        }
+                    }
+                    if lang_key != "python" {
+                        if let Some(alt_n) = node.child_by_field_name("alternative") {
+                            collect_cst_statements_ts(alt_n, lang_key, src, cstate, in_flask_route, out);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+        let mut branch_cs = cstate.clone();
+        let mut w = node.walk();
+        for ch in node.children(&mut w) {
+            collect_cst_statements_ts(ch, lang_key, src, &mut branch_cs, in_flask_route, out);
+        }
+        invalidate_modified_consts_ts(node, src, cstate);
+        return;
+    }
+
+    // Constant-folded `switch` / Python `match` pruning
+    if matches!(kind, "switch_statement" | "switch_expression" | "match_statement") {
+        let scrut_opt = node
+            .child_by_field_name("condition")
+            .or_else(|| node.child_by_field_name("subject"))
+            .or_else(|| node.child_by_field_name("value"));
+        if let Some(sc_n) = scrut_opt {
+            let sc_txt = node_slice(sc_n, src).trim();
+            let resolved_s = eval_str_expr(sc_txt, &cstate.strs, &cstate.ints)
+                .or_else(|| eval_int_expr(sc_txt, &cstate.ints, 0).map(|v| v.to_string()));
+            if let Some(target_val) = resolved_s {
+                if let Some(body_n) = node.child_by_field_name("body") {
+                    let mut matched_any = false;
+                    let mut fallthrough = false;
+                    let mut default_arm: Option<tree_sitter::Node<'_>> = None;
+                    let mut w = body_n.walk();
+                    for arm in body_n.named_children(&mut w) {
+                        let ak = arm.kind();
+                        if !matches!(
+                            ak,
+                            "case_clause"
+                                | "switch_block_statement_group"
+                                | "switch_rule"
+                                | "switch_case"
+                                | "switch_default"
+                        ) {
+                            continue;
+                        }
+                        let arm_txt = node_slice(arm, src).trim();
+                        let header = arm_txt.lines().next().unwrap_or("");
+                        if header.starts_with("default") || header.starts_with("case _") {
+                            default_arm = Some(arm);
+                            if !fallthrough {
+                                continue;
+                            }
+                        }
+                        let needle_sq = format!("'{}'", target_val);
+                        let needle_dq = format!("\"{}\"", target_val);
+                        let needle_num = format!("case {}", target_val);
+                        let hits_label = header.contains(&needle_sq)
+                            || header.contains(&needle_dq)
+                            || header.starts_with(&needle_num);
+                        if hits_label || fallthrough {
+                            matched_any = true;
+                            collect_cst_statements_ts(arm, lang_key, src, cstate, in_flask_route, out);
+                            let has_break = arm_txt.contains("break;")
+                                || arm_txt.contains("return ")
+                                || ak == "case_clause"
+                                || ak == "switch_rule";
+                            fallthrough = !has_break;
+                            if !fallthrough {
+                                break;
+                            }
+                        }
+                    }
+                    if !matched_any {
+                        if let Some(def_n) = default_arm {
+                            collect_cst_statements_ts(def_n, lang_key, src, cstate, in_flask_route, out);
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+        invalidate_modified_consts_ts(node, src, cstate);
+    }
+
     let line = node.start_position().row + 1;
+
+    // Loop header iterator propagation (`for (Cookie c : cookies)` / `for x in items:`)
+    if matches!(
+        kind,
+        "enhanced_for_statement" | "for_in_statement" | "foreach_statement"
+    ) || (kind == "for_statement" && lang_key == "python")
+    {
+        let lhs_n = node
+            .child_by_field_name("name")
+            .or_else(|| node.child_by_field_name("left"));
+        let rhs_n = node
+            .child_by_field_name("value")
+            .or_else(|| node.child_by_field_name("right"));
+        if let (Some(ln), Some(rn)) = (lhs_n, rhs_n) {
+            let lids = extract_identifiers_ascii(node_slice(ln, src));
+            let rtxt = node_slice(rn, src).trim();
+            if !lids.is_empty() && !rtxt.is_empty() {
+                let seq = out.len();
+                out.push(ExtractedAstStmt {
+                    line,
+                    seq,
+                    is_assign: true,
+                    lhs_vars: lids,
+                    rhs_text: rtxt.to_string(),
+                    ..Default::default()
+                });
+            }
+        }
+        invalidate_modified_consts_ts(node, src, cstate);
+    }
+
+    // Record general `return expr;` statements for intra-file inter-procedural return summaries
+    if kind == "return_statement" {
+        let raw_ret = node_slice(node, src).trim();
+        let ret_expr = raw_ret
+            .strip_prefix("return")
+            .unwrap_or("")
+            .trim()
+            .trim_end_matches(';')
+            .trim();
+        if !ret_expr.is_empty() {
+            let seq = out.len();
+            out.push(ExtractedAstStmt {
+                line,
+                seq,
+                is_return: true,
+                rhs_text: ret_expr.to_string(),
+                ..Default::default()
+            });
+        }
+    }
+
+    // Flask decorated route raw HTML return statement (`return RESPONSE`)
+    if kind == "return_statement" && in_flask_route && lang_key == "python" {
+        let raw_ret = node_slice(node, src).trim();
+        let ret_expr = raw_ret.strip_prefix("return").unwrap_or("").trim();
+        if !ret_expr.is_empty()
+            && !ret_expr.starts_with("render_template(")
+            && !ret_expr.starts_with("redirect(")
+            && !ret_expr.starts_with("jsonify(")
+            && !ret_expr.starts_with("send_file(")
+            && !ret_expr.starts_with("make_response(")
+        {
+            let seq = out.len();
+            out.push(ExtractedAstStmt {
+                line,
+                seq,
+                is_call: true,
+                full_callee: "flask_route_html_return".to_string(),
+                short_callee: "flask_route_html_return".to_string(),
+                args_text: vec![ret_expr.to_string()],
+                whole_call_text: raw_ret.to_string(),
+                ..Default::default()
+            });
+        }
+    }
 
     // 1. Assignment / variable declaration nodes
     if matches!(
@@ -468,47 +806,126 @@ fn collect_cst_statements_ts(
     ) {
         let lhs_opt = node
             .child_by_field_name("left")
-            .or_else(|| node.child_by_field_name("name"));
+            .or_else(|| node.child_by_field_name("name"))
+            .or_else(|| {
+                if kind == "variable_declarator" {
+                    node.named_child(0)
+                } else {
+                    None
+                }
+            });
         let rhs_opt = node
             .child_by_field_name("right")
-            .or_else(|| node.child_by_field_name("value"));
+            .or_else(|| node.child_by_field_name("value"))
+            .or_else(|| node.child_by_field_name("initializer"))
+            .or_else(|| {
+                if kind == "variable_declarator" && node.named_child_count() >= 2 {
+                    node.named_child(node.named_child_count() - 1)
+                } else {
+                    None
+                }
+            });
         if let (Some(l_n), Some(r_n)) = (lhs_opt, rhs_opt) {
             let l_txt = node_slice(l_n, src).trim();
-            let r_txt = node_slice(r_n, src).trim();
-            if l_txt.ends_with(".innerHTML") || l_txt.ends_with(".outerHTML") {
-                let prop = if l_txt.ends_with(".outerHTML") {
-                    "outerHTML"
-                } else {
-                    "innerHTML"
-                };
+            let r_txt_raw = node_slice(r_n, src).trim();
+            let r_base = r_txt_raw.strip_prefix('=').map(|s| s.trim()).unwrap_or(r_txt_raw);
+            let r_folded = fold_rhs_ternary_ts(r_n, lang_key, src, cstate, r_base);
+            let r_txt = r_folded.as_str();
+            let dom_prop_opt = if l_txt.ends_with(".innerHTML") {
+                Some("innerHTML")
+            } else if l_txt.ends_with(".outerHTML") {
+                Some("outerHTML")
+            } else if l_txt.ends_with(".srcdoc") {
+                Some("srcdoc")
+            } else if l_txt == "location.href"
+                || l_txt.ends_with(".location.href")
+                || l_txt == "window.location"
+                || l_txt == "document.location"
+            {
+                Some("location.href")
+            } else {
+                None
+            };
+            if let Some(prop) = dom_prop_opt {
+                let seq = out.len();
                 out.push(ExtractedAstStmt {
                     line,
-                    is_assign: false,
-                    lhs_vars: Vec::new(),
-                    rhs_text: String::new(),
-                    is_call: false,
-                    full_callee: prop.to_string(),
-                    short_callee: prop.to_string(),
+                    seq,
                     args_text: vec![r_txt.to_string()],
                     whole_call_text: node_slice(node, src).trim().to_string(),
                     is_dom_prop_assign: true,
                     dom_prop_name: prop.to_string(),
+                    full_callee: prop.to_string(),
+                    short_callee: prop.to_string(),
+                    ..Default::default()
                 });
+            } else if let Some(lb) = l_txt.find('[') {
+                // Subscript assignment `obj[key] = val` (session trust boundary or map container write)
+                if l_txt.ends_with(']') {
+                    let base_obj = l_txt[..lb].trim();
+                    let key_expr = l_txt[lb + 1..l_txt.len() - 1].trim();
+                    if base_obj.to_ascii_lowercase().contains("session") {
+                        let seq = out.len();
+                        out.push(ExtractedAstStmt {
+                            line,
+                            seq,
+                            is_call: true,
+                            full_callee: format!("{}.__setitem__", base_obj),
+                            short_callee: "__setitem__".to_string(),
+                            args_text: vec![key_expr.to_string(), r_txt.to_string()],
+                            whole_call_text: node_slice(node, src).trim().to_string(),
+                            ..Default::default()
+                        });
+                    } else if !base_obj.is_empty() && !key_expr.is_empty() {
+                        let res_k = eval_str_expr(key_expr, &cstate.strs, &cstate.ints)
+                            .map(|s| format!("\"{}\"", s))
+                            .unwrap_or_else(|| key_expr.to_string());
+                        let seq = out.len();
+                        out.push(ExtractedAstStmt {
+                            line,
+                            seq,
+                            container_write: ContainerWriteOp::MapSet {
+                                var: base_obj.to_string(),
+                                key: res_k,
+                                val_expr: r_txt.to_string(),
+                            },
+                            ..Default::default()
+                        });
+                    }
+                }
             } else {
                 let lhs_ids = extract_identifiers_ascii(l_txt);
                 if !lhs_ids.is_empty() && !r_txt.is_empty() {
+                    let eff_rhs = if kind == "augmented_assignment" {
+                        for id in &lhs_ids {
+                            cstate.ints.remove(id);
+                            cstate.strs.remove(id);
+                        }
+                        format!("{} + ({})", l_txt, r_txt)
+                    } else {
+                        if lhs_ids.len() == 1 {
+                            let single = &lhs_ids[0];
+                            if let Some(iv) = eval_int_expr(r_txt, &cstate.ints, 0) {
+                                cstate.ints.insert(single.clone(), iv);
+                                cstate.strs.remove(single);
+                            } else if let Some(sv) = eval_str_expr(r_txt, &cstate.strs, &cstate.ints) {
+                                cstate.strs.insert(single.clone(), sv);
+                                cstate.ints.remove(single);
+                            } else {
+                                cstate.ints.remove(single);
+                                cstate.strs.remove(single);
+                            }
+                        }
+                        r_txt.to_string()
+                    };
+                    let seq = out.len();
                     out.push(ExtractedAstStmt {
                         line,
+                        seq,
                         is_assign: true,
                         lhs_vars: lhs_ids,
-                        rhs_text: r_txt.to_string(),
-                        is_call: false,
-                        full_callee: String::new(),
-                        short_callee: String::new(),
-                        args_text: Vec::new(),
-                        whole_call_text: String::new(),
-                        is_dom_prop_assign: false,
-                        dom_prop_name: String::new(),
+                        rhs_text: eff_rhs,
+                        ..Default::default()
                     });
                 }
             }
@@ -519,18 +936,86 @@ fn collect_cst_statements_ts(
     if kind == "jsx_attribute" {
         let whole = node_slice(node, src).trim();
         if whole.starts_with("dangerouslySetInnerHTML") {
+            let seq = out.len();
             out.push(ExtractedAstStmt {
                 line,
-                is_assign: false,
-                lhs_vars: Vec::new(),
-                rhs_text: String::new(),
-                is_call: false,
+                seq,
                 full_callee: "dangerouslySetInnerHTML".to_string(),
                 short_callee: "dangerouslySetInnerHTML".to_string(),
                 args_text: vec![whole.to_string()],
                 whole_call_text: whole.to_string(),
                 is_dom_prop_assign: true,
                 dom_prop_name: "dangerouslySetInnerHTML".to_string(),
+                ..Default::default()
+            });
+        }
+    }
+
+    // 2b. Go `composite_literal` (e.g. `tls.Config{InsecureSkipVerify: true}`)
+    if kind == "composite_literal" {
+        if let (Some(t_n), Some(b_n)) = (
+            node.child_by_field_name("type"),
+            node.child_by_field_name("body"),
+        ) {
+            let full_c = node_slice(t_n, src).trim().replace(' ', "");
+            let short_c = full_c.rsplit('.').next().unwrap_or(&full_c).to_string();
+            let b_txt = node_slice(b_n, src).trim().to_string();
+            if !short_c.is_empty() && !b_txt.is_empty() {
+                let seq = out.len();
+                out.push(ExtractedAstStmt {
+                    line,
+                    seq,
+                    is_call: true,
+                    full_callee: full_c,
+                    short_callee: short_c,
+                    args_text: vec![b_txt],
+                    whole_call_text: node_slice(node, src).trim().to_string(),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    // 2c. PHP intrinsic expressions (`include`, `require`, `echo`, `print`)
+    if matches!(
+        kind,
+        "include_expression"
+            | "include_once_expression"
+            | "require_expression"
+            | "require_once_expression"
+            | "echo_statement"
+            | "print_intrinsic"
+    ) {
+        let cname = match kind {
+            "include_expression" => "include",
+            "include_once_expression" => "include_once",
+            "require_expression" => "require",
+            "require_once_expression" => "require_once",
+            "print_intrinsic" => "print",
+            _ => "echo",
+        };
+        let mut c_args = Vec::new();
+        let mut w = node.walk();
+        for ch in node.named_children(&mut w) {
+            let ck = ch.kind();
+            if ck != "comment" {
+                let t = node_slice(ch, src).trim();
+                if !t.is_empty() {
+                    c_args.push(t.to_string());
+                }
+            }
+        }
+        if !c_args.is_empty() {
+            let seq = out.len();
+            out.push(ExtractedAstStmt {
+                line,
+                seq,
+                is_call: true,
+                full_callee: cname.to_string(),
+                short_callee: cname.to_string(),
+                args_text: c_args,
+                whole_call_text: node_slice(node, src).trim().to_string(),
+                ..Default::default()
             });
         }
     }
@@ -590,23 +1075,41 @@ fn collect_cst_statements_ts(
                 .unwrap_or(&full_c)
                 .trim_start_matches('-')
                 .to_string();
-            let args_vec = match args_node {
+            let raw_args = match args_node {
                 Some(an) => extract_call_args_ts(an, src),
                 None => Vec::new(),
             };
+            let mut whole_txt = node_slice(node, src).trim().to_string();
+            let mut args_vec = Vec::with_capacity(raw_args.len());
+            for a in raw_args {
+                if !is_quoted_literal_no_interp(&a) {
+                    if let Some(sv) = eval_str_expr(&a, &cstate.strs, &cstate.ints) {
+                        let q = format!("\"{}\"", sv);
+                        whole_txt.push_str(" /*const:");
+                        whole_txt.push_str(&q);
+                        whole_txt.push_str("*/");
+                        args_vec.push(q);
+                        continue;
+                    }
+                }
+                args_vec.push(a);
+            }
+            let recv_v = full_c
+                .rsplit_once('.')
+                .map(|(r, _)| r.trim_start_matches('$').to_string())
+                .unwrap_or_default();
             if !short_c.is_empty() {
+                let seq = out.len();
                 out.push(ExtractedAstStmt {
                     line,
-                    is_assign: false,
-                    lhs_vars: Vec::new(),
-                    rhs_text: String::new(),
+                    seq,
                     is_call: true,
                     full_callee: full_c,
                     short_callee: short_c,
+                    receiver_var: recv_v,
                     args_text: args_vec,
-                    whole_call_text: node_slice(node, src).trim().to_string(),
-                    is_dom_prop_assign: false,
-                    dom_prop_name: String::new(),
+                    whole_call_text: whole_txt,
+                    ..Default::default()
                 });
             }
         }
@@ -614,8 +1117,299 @@ fn collect_cst_statements_ts(
 
     let mut cur = node.walk();
     for ch in node.children(&mut cur) {
-        collect_cst_statements_ts(ch, src, out);
+        collect_cst_statements_ts(ch, lang_key, src, cstate, in_flask_route, out);
     }
+}
+
+fn strip_leading_type_cast(raw: &str) -> &str {
+    let t = raw.trim();
+    if t.starts_with('(') {
+        if let Some(rp) = t.find(')') {
+            let inside = t[1..rp].trim();
+            let after = t[rp + 1..].trim();
+            if !inside.is_empty()
+                && !after.is_empty()
+                && !after.starts_with('.')
+                && !after.starts_with(')')
+                && !after.starts_with('+')
+                && !after.starts_with('-')
+                && !after.starts_with('*')
+                && !after.starts_with('/')
+                && inside
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'<' | b'>' | b'[' | b']' | b' '))
+            {
+                return after;
+            }
+        }
+    }
+    t
+}
+
+fn resolve_container_or_helper_rhs(
+    rhs: &str,
+    containers: &ContainerTaintState,
+    helpers: &HelperSummaryMap,
+    local_clean_fns: &HashSet<String>,
+) -> Option<bool> {
+    let t = strip_leading_type_cast(rhs);
+    // 1. Subscript read `obj['key']` or `lst[0]` (when no outer binary operator `+`)
+    if !t.contains(" + ") && t.ends_with(']') {
+        if let Some(lb) = t.find('[') {
+            let base = t[..lb].trim();
+            let key_or_idx = t[lb + 1..t.len() - 1].trim();
+            if !key_or_idx.contains(':') {
+                if let Ok(idx) = key_or_idx.parse::<usize>() {
+                    if let Some(lt) = containers.list_get(base, idx) {
+                        return Some(lt);
+                    }
+                }
+                if let Some(mt) = containers.get_map_key(base, key_or_idx) {
+                    return Some(mt);
+                }
+            }
+        }
+    }
+    // 2. Method call `obj.method(args...)` or `fn(args...)`
+    if !t.contains(" + ") && t.ends_with(')') {
+        if let Some(lp) = t.rfind('(') {
+            // Handle chained constructor call `new Test().doSomething(req, param)` -> find method `(`
+            let outer_lp = find_primary_call_lparen(t).unwrap_or(lp);
+            let callee = t[..outer_lp].trim();
+            let args_raw = t[outer_lp + 1..t.len() - 1].trim();
+            let (recv, short_m) = match callee.rsplit_once('.') {
+                Some((r, m)) => (r.trim(), m.trim()),
+                None => ("", callee),
+            };
+            // Check container `.get(...)` / `.getProperty(...)` FIRST before any helper summary!
+            if !recv.is_empty() && (short_m == "get" || short_m == "getProperty") {
+                if let Some((sec_a, key_a)) = args_raw.split_once(',') {
+                    let comp_k = format!("\"{}:{}\"", unquote_lit(sec_a), unquote_lit(key_a));
+                    if let Some(mt) = containers.get_map_key(recv, &comp_k) {
+                        return Some(mt);
+                    }
+                } else if let Ok(idx) = args_raw.parse::<usize>() {
+                    if let Some(lt) = containers.list_get(recv, idx) {
+                        return Some(lt);
+                    }
+                } else if let Some(mt) = containers.get_map_key(recv, args_raw) {
+                    return Some(mt);
+                }
+            }
+            if local_clean_fns.contains(short_m)
+                || helpers.const_return_methods.contains(short_m)
+                || helpers.sanitizer_methods.contains(short_m)
+            {
+                return Some(false);
+            }
+            if helpers.source_return_methods.contains(short_m) {
+                return Some(true);
+            }
+        }
+    }
+    None
+}
+
+fn find_primary_call_lparen(t: &str) -> Option<usize> {
+    // Walks backward from final `)` matching balanced parens to locate the outer call's `(`
+    let b = t.as_bytes();
+    if b.last().copied() != Some(b')') {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut in_q: u8 = 0;
+    let mut i = b.len();
+    while i > 0 {
+        i -= 1;
+        let c = b[i];
+        if in_q != 0 {
+            if c == in_q && (i == 0 || b[i - 1] != b'\\') {
+                in_q = 0;
+            }
+            continue;
+        }
+        if c == b'\'' || c == b'"' {
+            in_q = c;
+            continue;
+        }
+        if c == b')' {
+            depth += 1;
+        } else if c == b'(' {
+            depth -= 1;
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+fn compute_intra_file_clean_functions(
+    ast_sum: &FileAstCfgSsaSummary,
+    ordered_stmts: &[ExtractedAstStmt],
+    rule: &DeclarativeSastRule,
+    helpers: &HelperSummaryMap,
+) -> HashSet<String> {
+    let mut clean_fns = HashSet::new();
+    let empty_clean = HashSet::new();
+    for f in &ast_sum.functions {
+        let short_fn = f
+            .fn_name
+            .rsplit(|c| c == '.' || c == ':')
+            .next()
+            .unwrap_or(&f.fn_name);
+        if short_fn.is_empty()
+            || matches!(
+                short_fn,
+                "doPost" | "doGet" | "main" | "init" | "__init__"
+            )
+            || f.params.is_empty()
+        {
+            continue;
+        }
+        let mut tv: HashMap<String, usize> = HashMap::new();
+        let mut cont = ContainerTaintState::default();
+        for p in &f.params {
+            if !is_safe_infra_param(&p.name) {
+                tv.insert(p.name.trim_start_matches('$').to_string(), p.line);
+            }
+        }
+        if tv.is_empty() {
+            continue;
+        }
+        let mut saw_ret = false;
+        let mut any_tainted_ret = false;
+        for st in ordered_stmts {
+            if st.line < f.start_line || st.line > f.end_line {
+                continue;
+            }
+            if let ContainerWriteOp::MapSet {
+                ref var,
+                ref key,
+                ref val_expr,
+            } = st.container_write
+            {
+                let vt = !is_pure_constant_expr(val_expr)
+                    && !expr_has_sanitizer_call(val_expr, &rule.sanitizers)
+                    && (expr_has_source_token(val_expr, &rule.sources)
+                        || extract_identifiers_ascii(val_expr)
+                            .iter()
+                            .any(|id| tv.contains_key(id.as_str())));
+                cont.set_map_key(var, key, vt);
+                continue;
+            }
+            if st.is_assign {
+                if st.rhs_text.trim() == "[]"
+                    || st.rhs_text.trim() == "{}"
+                    || st.rhs_text.contains("ArrayList")
+                    || st.rhs_text.contains("HashMap")
+                {
+                    for lv in &st.lhs_vars {
+                        let c = lv.trim_start_matches('$');
+                        tv.remove(c);
+                        cont.list_entries.remove(c);
+                    }
+                    continue;
+                }
+                if let Some(pt) =
+                    resolve_container_or_helper_rhs(&st.rhs_text, &cont, helpers, &empty_clean)
+                {
+                    for lv in &st.lhs_vars {
+                        let c = lv.trim_start_matches('$').to_string();
+                        if pt {
+                            tv.insert(c, st.line);
+                        } else {
+                            tv.remove(&c);
+                        }
+                    }
+                    continue;
+                }
+                let killed = expr_has_sanitizer_call(&st.rhs_text, &rule.sanitizers)
+                    || is_pure_constant_expr(&st.rhs_text);
+                if killed {
+                    for lv in &st.lhs_vars {
+                        tv.remove(lv.trim_start_matches('$'));
+                    }
+                } else {
+                    let has_t = expr_has_source_token(&st.rhs_text, &rule.sources)
+                        || extract_identifiers_ascii(&st.rhs_text).iter().any(|id| {
+                            tv.contains_key(id.as_str())
+                                && !is_killed_by_dominator(id, st.line, &ast_sum.dominator_kills)
+                        });
+                    for lv in &st.lhs_vars {
+                        let c = lv.trim_start_matches('$').to_string();
+                        if has_t {
+                            if !is_safe_infra_param(&c) {
+                                tv.insert(c, st.line);
+                            }
+                        } else {
+                            tv.remove(&c);
+                        }
+                    }
+                }
+                continue;
+            }
+            if st.is_call && !st.receiver_var.is_empty() {
+                let sc = st.short_callee.as_str();
+                let arg_t = |a: &str| -> bool {
+                    !is_pure_constant_expr(a)
+                        && !expr_has_sanitizer_call(a, &rule.sanitizers)
+                        && (expr_has_source_token(a, &rule.sources)
+                            || extract_identifiers_ascii(a)
+                                .iter()
+                                .any(|id| tv.contains_key(id.as_str())))
+                };
+                if (sc == "put" || sc == "setProperty") && st.args_text.len() == 2 {
+                    cont.set_map_key(&st.receiver_var, &st.args_text[0], arg_t(&st.args_text[1]));
+                } else if sc == "set" && st.args_text.len() == 3 {
+                    let ck = format!(
+                        "\"{}:{}\"",
+                        unquote_lit(&st.args_text[0]),
+                        unquote_lit(&st.args_text[1])
+                    );
+                    cont.set_map_key(&st.receiver_var, &ck, arg_t(&st.args_text[2]));
+                } else if (sc == "add" || sc == "append" || sc == "push") && st.args_text.len() == 1 {
+                    let vt = arg_t(&st.args_text[0]);
+                    cont.list_push(&st.receiver_var, vt);
+                    if sc == "append" && vt {
+                        tv.insert(st.receiver_var.clone(), st.line);
+                    }
+                } else if (sc == "add" || sc == "insert") && st.args_text.len() == 2 {
+                    if let Ok(idx) = st.args_text[0].trim().parse::<usize>() {
+                        cont.list_insert(&st.receiver_var, idx, arg_t(&st.args_text[1]));
+                    }
+                } else if (sc == "remove" || sc == "pop") && st.args_text.len() == 1 {
+                    if let Ok(idx) = st.args_text[0].trim().parse::<usize>() {
+                        cont.list_remove(&st.receiver_var, idx);
+                    }
+                }
+            }
+            if st.is_return {
+                saw_ret = true;
+                let r = &st.rhs_text;
+                let ret_t = if let Some(pt) =
+                    resolve_container_or_helper_rhs(r, &cont, helpers, &empty_clean)
+                {
+                    pt
+                } else if is_pure_constant_expr(r) || expr_has_sanitizer_call(r, &rule.sanitizers) {
+                    false
+                } else {
+                    expr_has_source_token(r, &rule.sources)
+                        || extract_identifiers_ascii(r).iter().any(|id| {
+                            tv.contains_key(id.as_str())
+                                && !is_killed_by_dominator(id, st.line, &ast_sum.dominator_kills)
+                        })
+                };
+                if ret_t {
+                    any_tainted_ret = true;
+                }
+            }
+        }
+        if saw_ret && !any_tainted_ret {
+            clean_fns.insert(short_fn.to_string());
+        }
+    }
+    clean_fns
 }
 
 fn evaluate_file_against_rules(
@@ -626,6 +1420,7 @@ fn evaluate_file_against_rules(
     rules: &[DeclarativeSastRule],
     ast_sum: &FileAstCfgSsaSummary,
     stmts: &[ExtractedAstStmt],
+    helpers: &HelperSummaryMap,
 ) -> Vec<DeclarativeSastHit> {
     let _ = lexer_lang;
     let lines: Vec<&str> = content.lines().collect();
@@ -663,11 +1458,15 @@ fn evaluate_file_against_rules(
         }
 
         let mut tainted_vars: HashMap<String, usize> = HashMap::new();
+        let mut containers = ContainerTaintState::default();
         let mut active_scope_idx: Option<usize> = None;
 
-        // Sort statements in source order to track SSA assignments and kills
+        // Sort statements in exact lexical execution order to track SSA reassignments and container mutations
         let mut ordered = stmts.to_vec();
-        ordered.sort_by_key(|s| (s.line, if s.is_assign { 0usize } else { 1usize }));
+        ordered.sort_by_key(|s| (s.line, s.seq));
+        let local_clean_fns = compute_intra_file_clean_functions(ast_sum, &ordered, rule, helpers);
+        let file_has_sax_ges = content.contains("feature_external_ges, True")
+            || content.contains("feature_external_pes, True");
 
         for st in &ordered {
             let enclosing_idx = top_scopes
@@ -675,6 +1474,7 @@ fn evaluate_file_against_rules(
                 .position(|(s_ln, e_ln, _)| st.line >= *s_ln && st.line <= *e_ln);
             if enclosing_idx != active_scope_idx {
                 tainted_vars.clear();
+                containers.clear();
                 active_scope_idx = enclosing_idx;
                 if rule.param_sources {
                     if let Some(sc_i) = enclosing_idx {
@@ -684,7 +1484,54 @@ fn evaluate_file_against_rules(
                     }
                 }
             }
+
+            if let ContainerWriteOp::MapSet {
+                ref var,
+                ref key,
+                ref val_expr,
+            } = st.container_write
+            {
+                let v_tainted = !is_pure_constant_expr(val_expr)
+                    && !expr_has_sanitizer_call(val_expr, &rule.sanitizers)
+                    && (expr_has_source_token(val_expr, &rule.sources)
+                        || extract_identifiers_ascii(val_expr)
+                            .iter()
+                            .any(|id| tainted_vars.contains_key(id.as_str())));
+                containers.set_map_key(var, key, v_tainted);
+                continue;
+            }
+
             if st.is_assign {
+                if st.rhs_text.trim() == "[]"
+                    || st.rhs_text.trim() == "{}"
+                    || st.rhs_text.contains("ArrayList")
+                    || st.rhs_text.contains("HashMap")
+                {
+                    for lv in &st.lhs_vars {
+                        let clean = lv.trim_start_matches('$');
+                        tainted_vars.remove(clean);
+                        containers.list_entries.remove(clean);
+                    }
+                    continue;
+                }
+                if let Some(precise_taint) = resolve_container_or_helper_rhs(
+                    &st.rhs_text,
+                    &containers,
+                    helpers,
+                    &local_clean_fns,
+                ) {
+                    for lv in &st.lhs_vars {
+                        let clean_lv = lv.trim_start_matches('$').to_string();
+                        if precise_taint {
+                            if !is_safe_infra_param(&clean_lv) {
+                                tainted_vars.insert(clean_lv, st.line);
+                            }
+                        } else {
+                            tainted_vars.remove(&clean_lv);
+                        }
+                    }
+                    continue;
+                }
                 let killed_by_san = expr_has_sanitizer_call(&st.rhs_text, &rule.sanitizers);
                 let is_const = is_pure_constant_expr(&st.rhs_text);
                 if killed_by_san || is_const {
@@ -698,16 +1545,67 @@ fn evaluate_file_against_rules(
                         tainted_vars.contains_key(id.as_str())
                             && !is_killed_by_dominator(id, st.line, &ast_sum.dominator_kills)
                     });
-                    if has_src || has_tainted_id {
-                        for lv in &st.lhs_vars {
-                            let clean_lv = lv.trim_start_matches('$').to_string();
+                    for lv in &st.lhs_vars {
+                        let clean_lv = lv.trim_start_matches('$').to_string();
+                        if has_src || has_tainted_id {
                             if !is_safe_infra_param(&clean_lv) {
                                 tainted_vars.insert(clean_lv, st.line);
                             }
+                        } else {
+                            tainted_vars.remove(&clean_lv);
                         }
                     }
                 }
                 continue;
+            }
+
+            // Track stateful Map/List/StringBuilder method mutations before checking sinks
+            if st.is_call && !st.receiver_var.is_empty() {
+                let sc = st.short_callee.as_str();
+                let arg_is_tainted = |a: &str| -> bool {
+                    !is_pure_constant_expr(a)
+                        && !expr_has_sanitizer_call(a, &rule.sanitizers)
+                        && (expr_has_source_token(a, &rule.sources)
+                            || extract_identifiers_ascii(a)
+                                .iter()
+                                .any(|id| tainted_vars.contains_key(id.as_str())))
+                };
+                if (sc == "put" || sc == "setProperty") && st.args_text.len() == 2 {
+                    containers.set_map_key(
+                        &st.receiver_var,
+                        &st.args_text[0],
+                        arg_is_tainted(&st.args_text[1]),
+                    );
+                } else if sc == "set" && st.args_text.len() == 3 {
+                    let comp_k = format!(
+                        "\"{}:{}\"",
+                        unquote_lit(&st.args_text[0]),
+                        unquote_lit(&st.args_text[1])
+                    );
+                    containers.set_map_key(
+                        &st.receiver_var,
+                        &comp_k,
+                        arg_is_tainted(&st.args_text[2]),
+                    );
+                } else if (sc == "add" || sc == "append" || sc == "push") && st.args_text.len() == 1 {
+                    let t_val = arg_is_tainted(&st.args_text[0]);
+                    containers.list_push(&st.receiver_var, t_val);
+                    if sc == "append" && t_val && !is_safe_infra_param(&st.receiver_var) {
+                        tainted_vars.insert(st.receiver_var.clone(), st.line);
+                    }
+                } else if (sc == "add" || sc == "insert") && st.args_text.len() == 2 {
+                    if let Ok(idx) = st.args_text[0].trim().parse::<usize>() {
+                        containers.list_insert(
+                            &st.receiver_var,
+                            idx,
+                            arg_is_tainted(&st.args_text[1]),
+                        );
+                    }
+                } else if (sc == "remove" || sc == "pop") && st.args_text.len() == 1 {
+                    if let Ok(idx) = st.args_text[0].trim().parse::<usize>() {
+                        containers.list_remove(&st.receiver_var, idx);
+                    }
+                }
             }
 
             if rule.mode == "dom-sink" {
@@ -774,10 +1672,11 @@ fn evaluate_file_against_rules(
                 }
             }
             if !rule.arg_must_contain_any.is_empty() {
-                let matched_req = rule
-                    .arg_must_contain_any
-                    .iter()
-                    .any(|req| !req.is_empty() && st.whole_call_text.contains(req.as_str()));
+                let matched_req = rule.arg_must_contain_any.iter().any(|req| {
+                    !req.is_empty()
+                        && (st.whole_call_text.contains(req.as_str())
+                            || (req == "SAX_EXT_GES_ACTIVE" && file_has_sax_ges))
+                });
                 if !matched_req {
                     continue;
                 }
@@ -903,6 +1802,18 @@ pub fn evaluate_declarative_sast_rules_json(in_json: &str) -> String {
         );
     };
 
+    let mut helper_pairs: Vec<(String, String)> = Vec::new();
+    if let Some(h_arr) = root.get("helper_files").and_then(|v| v.as_arr()) {
+        for h_val in h_arr {
+            let hp = j_str(h_val, "path", "");
+            let hc = h_val.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            if !hp.is_empty() && !hc.is_empty() {
+                helper_pairs.push((hp, hc.to_string()));
+            }
+        }
+    }
+    let helpers = build_helper_summaries_ts(&helper_pairs);
+
     let mut all_hits: Vec<DeclarativeSastHit> = Vec::new();
     let mut files_scanned = 0usize;
 
@@ -924,7 +1835,15 @@ pub fn evaluate_declarative_sast_rules_json(in_json: &str) -> String {
         {
             if let Some(mut parser) = build_ts_parser_for_lang(lang_key) {
                 if let Some(tree) = parser.parse(content.as_bytes(), None) {
-                    collect_cst_statements_ts(tree.root_node(), content.as_bytes(), &mut stmts);
+                    let mut cs = ConstFoldState::default();
+                    collect_cst_statements_ts(
+                        tree.root_node(),
+                        lang_key,
+                        content.as_bytes(),
+                        &mut cs,
+                        false,
+                        &mut stmts,
+                    );
                 }
             }
         }
@@ -936,6 +1855,7 @@ pub fn evaluate_declarative_sast_rules_json(in_json: &str) -> String {
             &rules,
             &ast_sum,
             &stmts,
+            &helpers,
         );
         all_hits.extend(file_hits);
     }

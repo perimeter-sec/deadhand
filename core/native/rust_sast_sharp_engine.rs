@@ -322,7 +322,10 @@ pub fn classify_fail_open_pair(
     }
     if is_fail_open_secret_key(k)
         && v.len() >= 3
-        && !matches!(v_low.as_str(), "none" | "null" | "undefined")
+        && !matches!(
+            v_low.as_str(),
+            "none" | "null" | "undefined" | "false" | "true" | "nil" | "\"\"" | "''"
+        )
     {
         return Some(SastFinding {
             lineno,
@@ -3339,7 +3342,7 @@ fn find_word_call_open_paren(
         if ub[i..i + wb.len()].eq_ignore_ascii_case(wb) {
             let left_ok = i == 0
                 || (!is_word_byte(ub[i - 1])
-                    && (!forbid_dot_prefix || !matches!(ub[i - 1], b'.' | b'>' | b':')));
+                    && (!forbid_dot_prefix || !matches!(ub[i - 1], b'.' | b'>' | b':' | b'$')));
             let right_idx = i + wb.len();
             let right_ok = right_idx == ub.len() || !is_word_byte(ub[right_idx]);
             if left_ok && right_ok {
@@ -3484,6 +3487,43 @@ fn is_parameterized_sql_call_at(line: &str, open_p: usize) -> bool {
     m < b.len() && b[m] == b','
 }
 
+fn all_interp_braces_identifier_quoted(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = 0usize;
+    let mut saw_brace = false;
+    while i < b.len() {
+        if b[i] == b'{' {
+            if i + 1 < b.len() && b[i + 1] == b'{' {
+                i += 2;
+                continue;
+            }
+            let start = i + 1;
+            let mut depth = 1usize;
+            let mut j = start;
+            while j < b.len() && depth > 0 {
+                if b[j] == b'{' {
+                    depth += 1;
+                } else if b[j] == b'}' {
+                    depth -= 1;
+                }
+                j += 1;
+            }
+            if depth != 0 {
+                return false;
+            }
+            saw_brace = true;
+            let inner = s.get(start..j - 1).unwrap_or("").trim();
+            if !(contains_ci(inner, "quote_name(") || contains_ci(inner, "sql.identifier(")) {
+                return false;
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    saw_brace
+}
+
 fn match_baseline_cwe89(unq: &str, line: &str) -> bool {
     if contains_ci(unq, "preparedstatement")
         || contains_ci(unq, "->prepare(")
@@ -3594,7 +3634,7 @@ fn match_baseline_cwe89(unq: &str, line: &str) -> bool {
             let after_b = after_q.as_bytes();
             let has_format_call = contains_ci(after_q, ".format(");
             let brace_is_interp = if is_prefixed_interp || has_format_call {
-                lit_b.contains(&b'{')
+                lit_b.contains(&b'{') && !all_interp_braces_identifier_quoted(lit_slice)
             } else if q == b'`' {
                 lit_b.windows(2).any(|w| w == b"${")
             } else if q == b'"' {

@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-EXTRACT-SUPERGLOBAL
+kind: sast-taint-v1
+title: PHP Symbol Table Overwrite via extract() on Untrusted Request Array (CWE-915)
+category: Mass Assignment / State Tampering (SAST)
+severity: High
+cvss: 8.2
+cwe: CWE-915
+owasp: A04:2021
+qod: 94
+languages:
+- php
+mode: taint
+callees:
+- extract
+sources:
+- $_GET
+- $_POST
+- $_REQUEST
+- $_COOKIE
+- $request->input
+- $request->query
+- $request->get
+param_sources: false
+arg_must_not_contain_any:
+- EXTR_SKIP
+tainted_arg_indices:
+- 0
+remediation: Do not call `extract($_GET)` / `extract($_POST)`; read explicit allowlisted keys directly from the request.
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction bindParams() {\n  $params = $_POST;\n  extract($params);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction bindParamsSafe() {\n  $params = $_POST;\n  extract($params, EXTR_SKIP);\n}\n"

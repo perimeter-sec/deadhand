@@ -30,8 +30,7 @@ remediation: Use `$pdo->prepare('SELECT ... WHERE id = :id')` with bound paramet
 test_cases:
   true_positive:
     language: php
-    code: "<?php\nfunction loadProfile($pdo, $username) {\n  $sql = \"SELECT id FROM profiles WHERE username = '\" . $username . \"'\";\n  return\
-      \ $pdo->query($sql);\n}\n"
+    code: "<?php\nfunction loadProfile($pdo, $username) {\n  $sql = \"SELECT id FROM profiles WHERE username = '\" . $username . \"'\";\n  return $pdo->query($sql);\n}\n"
   true_negative:
     language: php
     code: "<?php\nfunction loadProfileSafe($pdo, $userId) {\n  $cleanId = intval($userId);\n  return $pdo->query($cleanId);\n}\n"

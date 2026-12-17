@@ -1,0 +1,64 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-SQLI-SERVLET-SINKS
+kind: sast-taint-v1
+title: Java JDBC / Spring JdbcTemplate SQL Execution with Concatenated Servlet Input (CWE-89)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.3
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- java
+mode: taint
+callees:
+- .execute
+- .executeQuery
+- .executeUpdate
+- .executeLargeUpdate
+- .addBatch
+- .prepareCall
+- .prepareStatement
+- .batchUpdate
+- .query
+- .queryForObject
+- .queryForRowSet
+- .queryForMap
+- .queryForList
+- .update
+sources:
+- req.getParameter
+- request.getParameter
+- req.getParameterValues
+- request.getParameterValues
+- req.getParameterMap
+- request.getParameterMap
+- req.getHeader
+- request.getHeader
+- req.getHeaders
+- request.getHeaders
+- req.getHeaderNames
+- request.getHeaderNames
+- req.getQueryString
+- request.getQueryString
+- req.getCookies
+- request.getCookies
+- req.getPathInfo
+- request.getPathInfo
+- req.getInputStream
+- request.getInputStream
+param_sources: false
+sanitizers:
+- Integer.parseInt
+- encodeForSQL
+tainted_arg_indices:
+- 0
+remediation: Use static SQL templates with `?` bind parameters on `PreparedStatement` or `JdbcTemplate`.
+test_cases:
+  true_positive:
+    language: java
+    code: "import java.sql.*;\nimport javax.servlet.http.*;\npublic class SqlBatch {\n  public void run(Statement st, HttpServletRequest request) throws Exception {\n    String p = request.getParameter(\"id\");\n    st.addBatch(\"DELETE FROM logs WHERE id='\" + p + \"'\");\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import java.sql.*;\npublic class SqlBatchSafe {\n  public void run(Statement st) throws Exception {\n    st.addBatch(\"DELETE FROM logs WHERE archived = 1\");\n  }\n}\n"

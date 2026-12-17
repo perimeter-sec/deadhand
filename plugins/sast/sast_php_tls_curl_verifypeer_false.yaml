@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-TLS-NOVERIFY
+kind: sast-taint-v1
+title: PHP cURL Disables Peer Certificate Verification (CURLOPT_SSL_VERIFYPEER => false) (CWE-295)
+category: Cryptographic / TLS Posture (SAST)
+severity: High
+cvss: 7.4
+cwe: CWE-295
+owasp: A02:2021
+qod: 95
+languages:
+- php
+mode: call-ast
+callees:
+- curl_setopt
+arg_must_contain_any:
+- CURLOPT_SSL_VERIFYPEER, false
+- CURLOPT_SSL_VERIFYPEER, 0
+remediation: Keep `CURLOPT_SSL_VERIFYPEER => true` and `CURLOPT_SSL_VERIFYHOST => 2` on all PHP cURL handles.
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction disableTls($ch) {\n  curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction enableTls($ch) {\n  curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);\n}\n"
