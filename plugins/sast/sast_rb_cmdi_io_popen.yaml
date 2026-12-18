@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-CMDI-IO-POPEN
+kind: sast-taint-v1
+title: "Ruby IO.popen Untrusted Shell Pipe Execution (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-78
+owasp: A03:2021
+qod: 96
+languages:
+- ruby
+mode: taint
+callees:
+- "IO.popen"
+param_sources: true
+sanitizers:
+- "Shellwords.escape"
+tainted_arg_indices:
+- 0
+remediation: "Invoke `IO.popen(['/usr/bin/tool', arg])` with an array instead of a single command string."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def read_pipe(cmd_arg)\n  IO.popen(\"whois #{cmd_arg}\")\nend\n"
+  true_negative:
+    language: ruby
+    code: "def read_pipe_safe(cmd_arg)\n  safe = Shellwords.escape(cmd_arg)\n  IO.popen(safe)\nend\n"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """
-SPECTRE v24.3.0 Official OWASP Benchmark Scorecard Runner (Java v1.2 + Python v0.1)
+SPECTRE v25.0.0 Official OWASP Benchmark Scorecard Runner (Java v1.2 + Python v0.1)
 ===================================================================================
 Evaluates SPECTRE (`tree-sitter 0.25` CST/CFG/Phi-SSA + Open Declarative YAML SAST)
 head-to-head against Semgrep OSS (`semgrep/semgrep:1.104.0 --config p/default`) across

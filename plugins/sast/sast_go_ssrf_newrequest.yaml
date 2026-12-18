@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-SSRF-NEWREQUEST
+kind: sast-taint-v1
+title: "Go http.NewRequestWithContext Outbound SSRF Sink (CWE-918)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-918
+owasp: A03:2021
+qod: 93
+languages:
+- go
+mode: taint
+callees:
+- "http.NewRequest"
+- "http.NewRequestWithContext"
+param_sources: true
+sanitizers:
+- "validateOutboundURL"
+tainted_arg_indices:
+- 1
+- 2
+remediation: "Validate target URL host against an allowlist and enforce a custom `DialContext` blocking RFC1918/IMDS."
+test_cases:
+  true_positive:
+    language: go
+    code: "package fetch\nimport \"net/http\"\nfunc BuildReq(rawURL string) {\n  _, _ = http.NewRequest(\"GET\", rawURL, nil)\n}\n"
+  true_negative:
+    language: go
+    code: "package fetch\nimport \"net/http\"\nfunc BuildReqSafe(rawURL string) {\n  ok := validateOutboundURL(rawURL)\n  _, _ = http.NewRequest(\"GET\", ok, nil)\n}\n"

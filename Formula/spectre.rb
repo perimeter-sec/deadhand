@@ -1,29 +1,29 @@
 class Spectre < Formula
-  desc "Zero-wrapper infrastructure, container, protocol, BOLA & tree-sitter SAST security verifier"
+  desc "Zero-wrapper 6-layer AppSec, 12-OS LSC, 125-protocol, Cloud CSPM, BOLA & 12-lang SAST verifier"
   homepage "https://github.com/AmaQi701/spectre-recon"
-  version "24.3.0"
+  version "25.0.0"
   license "MIT"
 
   # Note: `.github/workflows/release.yml` automatically stamps exact per-OS archive SHA-256
-  # digests into the published `spectre.rb` GitHub Release asset upon `v24.*` tag build.
+  # digests into the published `spectre.rb` GitHub Release asset upon `v25.*` tag build.
   on_macos do
     on_arm do
-      url "https://github.com/AmaQi701/spectre-recon/releases/download/v24.3.0/spectre-darwin-arm64.tar.gz"
+      url "https://github.com/AmaQi701/spectre-recon/releases/download/v25.0.0/spectre-darwin-arm64.tar.gz"
       sha256 "94e08a58e1390425f891a2e46f0730e27e43898359029758d125a34978b27988"
     end
     on_intel do
-      url "https://github.com/AmaQi701/spectre-recon/releases/download/v24.3.0/spectre-darwin-amd64.tar.gz"
+      url "https://github.com/AmaQi701/spectre-recon/releases/download/v25.0.0/spectre-darwin-amd64.tar.gz"
       sha256 "328c61c6313a159f28141c24372d9767a22871e30784e154c982610c0f281891"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/AmaQi701/spectre-recon/releases/download/v24.3.0/spectre-linux-arm64.tar.gz"
+      url "https://github.com/AmaQi701/spectre-recon/releases/download/v25.0.0/spectre-linux-arm64.tar.gz"
       sha256 "4c92a2251d785966a59e772429a338184514111457593e36966619c487c24317"
     end
     on_intel do
-      url "https://github.com/AmaQi701/spectre-recon/releases/download/v24.3.0/spectre-linux-amd64.tar.gz"
+      url "https://github.com/AmaQi701/spectre-recon/releases/download/v25.0.0/spectre-linux-amd64.tar.gz"
       sha256 "6e30f40f2c1b06c4498a9a56871669315218a98732d917469103c75a69436270"
     end
   end

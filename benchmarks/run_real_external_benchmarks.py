@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """
-SPECTRE v24.3.0 Head-to-Head External Competitor & Real Polygon Benchmark Runner
+SPECTRE v25.0.0 Head-to-Head External Competitor & Real Polygon Benchmark Runner
 ================================================================================
 Executes reproducible, un-inflated head-to-head benchmarks on real Docker targets
 and real external security tools installed on the workstation:
@@ -915,7 +915,7 @@ def main() -> int:
     self_rss_mb = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2)
     full_report = {
         "generated_at_epoch": int(time.time()),
-        "spectre_version": "24.3.0",
+        "spectre_version": "25.0.0",
         "abi": 1000,
         "orchestrator_peak_rss_mb": self_rss_mb,
         "battleground_1_container_lsc": b1,

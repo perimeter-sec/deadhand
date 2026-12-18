@@ -314,6 +314,54 @@ def _store_cis_fs_findings(
     return cnt
 
 
+def _store_installed_software_lsc_findings(
+    db: Any,
+    project_id: int,
+    host_label: str,
+    asset_uri: str,
+    installed_apps: list[dict[str, Any]] | None,
+    *,
+    os_type: str = "windows",
+    intel_db_path: Path | None = None,
+) -> int:
+    if not installed_apps:
+        return 0
+    from core.threat_intel_pack import query_offline_installed_software_advisories
+
+    sw_rep = query_offline_installed_software_advisories(
+        installed_apps, os_type=os_type, db_path=intel_db_path
+    )
+    cnt = 0
+    for f_it in sw_rep.get("findings") or []:
+        if not isinstance(f_it, dict) or not f_it.get("title"):
+            continue
+        cvss_f = float(f_it.get("cvss") or 7.8)
+        qod_i = int(f_it.get("qod") or 97)
+        vec = (
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+            if cvss_f >= 9.0
+            else "CVSS:3.1/AV:L/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"
+        )
+        db.upsert_finding(
+            project_id,
+            "SPECTRE-Socket-NVT",
+            f"{f_it['title']} ({host_label}) [{f_it.get('cve', '')}]",
+            "Authenticated 3rd-Party Software CPE Audit (LSC)",
+            str(f_it.get("severity") or "High"),
+            cvss_f,
+            vec,
+            str(f_it.get("cwe") or "CWE-1104"),
+            "A06:2021 - Vulnerable and Outdated Components",
+            asset_uri,
+            str(f_it.get("evidence") or ""),
+            "Autentifikatsiyalangan LSC reestr/bundle inventari orqali eskirgan 3rd-party dastur va CPE 2.3 SemVer zaifligi aniq tasdiqlandi.",
+            str(f_it.get("remediation") or ""),
+            confidence=f"Confirmed-LSC (QoD: {qod_i}%)",
+        )
+        cnt += 1
+    return cnt
+
+
 def run_local_or_rootfs_lsc_audit(
     db: Any,
     project_id: int,
@@ -397,6 +445,15 @@ def run_local_or_rootfs_lsc_audit(
             adv["remediation"], confidence=QoD.ACTIVE_VERIFIED,
         )
         written += 1
+    if snap.get("installed_apps"):
+        written += _store_installed_software_lsc_findings(
+            db,
+            project_id,
+            host_label,
+            asset_uri,
+            list(snap.get("installed_apps") or []),
+            os_type="macos" if "macos" in os_rel.lower() else "linux",
+        )
     if is_rootfs:
         from core.sca_engine import run_sca_dependency_audit
         written += run_sca_dependency_audit(
@@ -631,6 +688,10 @@ def run_ldap_directory_posture_audit(
     bind_dn: str = "",
     bind_password: str = "",
     base_dn: str = "",
+    auth_mode: str = "",
+    realm: str = "",
+    kdc_host_port: str = "",
+    aes256_key_hex: str = "",
 ) -> int:
     from core.native_bridge import fast_go_audit_ldap_posture
 
@@ -647,6 +708,10 @@ def run_ldap_directory_posture_audit(
         raw_tgt,
         bind_dn=eff_dn,
         bind_password=eff_pw,
+        auth_mode=auth_mode or os.environ.get("SPECTRE_KRB5_AUTH_MODE", ""),
+        realm=realm or os.environ.get("SPECTRE_KRB5_REALM", ""),
+        kdc_host_port=kdc_host_port or os.environ.get("SPECTRE_KRB5_KDC", ""),
+        aes256_key_hex=aes256_key_hex,
         base_dn=eff_base,
         proxy_url=(proxy_url or "").strip(),
     )
@@ -700,6 +765,10 @@ def run_windows_posture_lsc_audit(
     username: str = "",
     password: str = "",
     bearer_token: str = "",
+    auth_mode: str = "",
+    realm: str = "",
+    kdc_host_port: str = "",
+    aes256_key_hex: str = "",
 ) -> int:
     from core.native_bridge import fast_go_collect_windows_posture, fast_rust_evaluate_windows_lsc
     from core.threat_intel_pack import query_offline_windows_msrc_advisories
@@ -719,6 +788,10 @@ def run_windows_posture_lsc_audit(
         username=eff_user,
         password=eff_pw,
         bearer_token=eff_tok,
+        auth_mode=auth_mode or os.environ.get("SPECTRE_KRB5_AUTH_MODE", ""),
+        realm=realm or os.environ.get("SPECTRE_KRB5_REALM", ""),
+        kdc_host_port=kdc_host_port or os.environ.get("SPECTRE_KRB5_KDC", ""),
+        aes256_key_hex=aes256_key_hex,
         proxy_url=(proxy_url or "").strip(),
         in_scope_hosts=in_sc_w,
         out_of_scope=out_sc_w,
@@ -786,6 +859,10 @@ def run_windows_posture_lsc_audit(
         )
         written += 1
     eff_ubr = int(eval_res.get("effective_ubr") or ubr_i)
+    if rep.get("installed_apps"):
+        written += _store_installed_software_lsc_findings(
+            db, project_id, host_lbl, asset_uri, list(rep.get("installed_apps") or []), os_type="windows"
+        )
     db.log_task(
         project_id,
         "SPECTRE-Socket-NVT",
@@ -989,6 +1066,16 @@ def _evaluate_fleet_inventory_record(
                 str(c_it.get("remediation") or ""), confidence=f"Confirmed-PoC (QoD: {int(c_it.get('qod') or 99)}%)",
             )
             written += 1
+        if inv.get("installed_apps"):
+            written += _store_installed_software_lsc_findings(
+                db,
+                project_id,
+                host_lbl,
+                asset_uri,
+                list(inv.get("installed_apps") or []),
+                os_type="windows",
+                intel_db_path=intel_db_path,
+            )
         return written
 
     os_rel = str(inv.get("os_release") or "")
@@ -1026,6 +1113,16 @@ def _evaluate_fleet_inventory_record(
             str(d_adv["remediation"]), confidence=str(d_adv.get("confidence") or QoD.PACKAGE_LSC),
         )
         written += 1
+    if inv.get("installed_apps"):
+        written += _store_installed_software_lsc_findings(
+            db,
+            project_id,
+            host_lbl,
+            asset_uri,
+            list(inv.get("installed_apps") or []),
+            os_type=os_t,
+            intel_db_path=intel_db_path,
+        )
     return written
 
 
@@ -1113,6 +1210,11 @@ def run_smb_posture_lsc_audit(
     password: str = "",
     share_name: str = "",
     inspect_path: str = "",
+    auth_mode: str = "",
+    realm: str = "",
+    kdc_host_port: str = "",
+    aes256_key_hex: str = "",
+    collect_winreg: bool = True,
 ) -> int:
     from core.native_bridge import fast_go_collect_smb_posture, fast_rust_evaluate_windows_lsc
     from core.threat_intel_pack import query_offline_windows_msrc_advisories
@@ -1132,6 +1234,11 @@ def run_smb_posture_lsc_audit(
         domain=eff_dom,
         username=eff_usr,
         password=eff_pw,
+        auth_mode=auth_mode or os.environ.get("SPECTRE_KRB5_AUTH_MODE", ""),
+        realm=realm or os.environ.get("SPECTRE_KRB5_REALM", ""),
+        kdc_host_port=kdc_host_port or os.environ.get("SPECTRE_KRB5_KDC", ""),
+        aes256_key_hex=aes256_key_hex,
+        collect_winreg=bool(collect_winreg),
         share_name=share_name,
         inspect_path=inspect_path,
         proxy_url=(proxy_url or "").strip(),
@@ -1179,16 +1286,94 @@ def run_smb_posture_lsc_audit(
             confidence=f"Confirmed-PoC (QoD: {qod_i}%)",
         )
         written += 1
+    if rep.get("installed_apps"):
+        written += _store_installed_software_lsc_findings(
+            db, project_id, host_lbl, asset_uri, list(rep.get("installed_apps") or []), os_type="windows"
+        )
     db.log_task(
         project_id,
         "SPECTRE-Socket-NVT",
         "smb2_pe_version_lsc",
         "COMPLETED",
         asset_uri,
-        f"Dialect={rep.get('dialect_hex', '')} | Build={bmaj}.{ubr_i} | Findings={written}",
+        f"Dialect={rep.get('dialect_hex', '')} | Auth={rep.get('auth_protocol_used', 'ntlmv2')} | Build={bmaj}.{ubr_i} | Apps={len(rep.get('installed_apps') or [])} | Findings={written}",
     )
     if log_fn:
         log_fn(f"  [SMB2-PE-LSC] {host_lbl} ({bmaj}.{ubr_i}) tekshirildi -> {written} ta topilma.")
+    return written
+
+
+def run_db_hypervisor_lsc_audit(
+    db: Any,
+    project_id: int,
+    target_uri: str,
+    log_fn: Any = None,
+    proxy_url: str = "",
+    username: str = "",
+    password: str = "",
+    database: str = "",
+    api_token: str = "",
+) -> int:
+    from core.native_bridge import fast_go_collect_db_hypervisor_lsc
+
+    raw_tgt = (target_uri or "").strip()
+    if not raw_tgt:
+        return 0
+    sc_ok, sg, tgt_host = _check_credentialed_scope(db, project_id, raw_tgt, proxy_url=proxy_url)
+    if not sc_ok:
+        return 0
+    in_sc_d, out_sc_d = sg.serialize_native_lists()
+    rep = fast_go_collect_db_hypervisor_lsc(
+        raw_tgt,
+        username=username or os.environ.get("SPECTRE_DB_USER", ""),
+        password=password or os.environ.get("SPECTRE_DB_PASSWORD", ""),
+        database=database or os.environ.get("SPECTRE_DB_NAME", ""),
+        api_token=api_token or os.environ.get("SPECTRE_HV_TOKEN", ""),
+        proxy_url=(proxy_url or "").strip(),
+        in_scope_hosts=in_sc_d,
+        out_of_scope=out_sc_d,
+    )
+    if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
+        return 0
+    asset_uri = str(rep.get("asset_uri") or raw_tgt)
+    host_lbl = str(rep.get("host") or tgt_host or "db-hv-node")
+    plat = str(rep.get("platform") or "service")
+    written = 0
+    for c_it in rep.get("cis_findings") or []:
+        if not isinstance(c_it, dict) or not c_it.get("title"):
+            continue
+        qod_i = int(c_it.get("qod") or 98)
+        db.upsert_finding(
+            project_id,
+            "SPECTRE-Socket-NVT",
+            f"{c_it['title']} ({host_lbl})",
+            "Authenticated Database / Hypervisor CIS Posture (LSC)",
+            str(c_it.get("severity") or "Medium"),
+            float(c_it.get("cvss") or 6.5),
+            "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:L/A:N",
+            str(c_it.get("cwe") or "CWE-319"),
+            "A05:2021 - Security Misconfiguration",
+            asset_uri,
+            str(c_it.get("evidence") or ""),
+            "Read-only autentifikatsiyalangan ma'lumotlar bazasi/gipervizor sozlamalari CIS me'yoriga zidligi tasdiqlandi.",
+            str(c_it.get("remediation") or ""),
+            confidence=f"Confirmed-LSC (QoD: {qod_i}%)",
+        )
+        written += 1
+    if rep.get("installed_apps"):
+        written += _store_installed_software_lsc_findings(
+            db, project_id, host_lbl, asset_uri, list(rep.get("installed_apps") or []), os_type=plat
+        )
+    db.log_task(
+        project_id,
+        "SPECTRE-Socket-NVT",
+        "db_hypervisor_lsc",
+        "COMPLETED",
+        asset_uri,
+        f"Platform={plat} | Version={rep.get('version', '')} | Build={rep.get('build', '')} | Findings={written}",
+    )
+    if log_fn:
+        log_fn(f"  [DB-HYPERVISOR-LSC] {host_lbl} ({plat} {rep.get('version', '')}) tekshirildi -> {written} ta topilma.")
     return written
 
 
@@ -1411,6 +1596,9 @@ def run_credentialed_ssh_audit(
             db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url,
             bind_dn=vault_secrets.get("bind_dn", vault_secrets.get("username", "")),
             bind_password=vault_secrets.get("bind_password", vault_secrets.get("password", password)),
+            auth_mode=vault_secrets.get("auth_mode", ""),
+            realm=vault_secrets.get("realm", ""),
+            kdc_host_port=vault_secrets.get("kdc_host_port", ""),
         )
     if low_tgt.startswith(("winrm://", "winrms://")):
         return run_windows_posture_lsc_audit(
@@ -1418,6 +1606,9 @@ def run_credentialed_ssh_audit(
             username=vault_secrets.get("username", ""),
             password=vault_secrets.get("password", password),
             bearer_token=vault_secrets.get("bearer_token", vault_secrets.get("token", "")),
+            auth_mode=vault_secrets.get("auth_mode", ""),
+            realm=vault_secrets.get("realm", ""),
+            kdc_host_port=vault_secrets.get("kdc_host_port", ""),
         )
     if low_tgt.startswith("smb://"):
         return run_smb_posture_lsc_audit(
@@ -1425,6 +1616,21 @@ def run_credentialed_ssh_audit(
             domain=vault_secrets.get("domain", ""),
             username=vault_secrets.get("username", ""),
             password=vault_secrets.get("password", password),
+            auth_mode=vault_secrets.get("auth_mode", ""),
+            realm=vault_secrets.get("realm", ""),
+            kdc_host_port=vault_secrets.get("kdc_host_port", ""),
+        )
+    if low_tgt.startswith((
+        "postgres://", "postgresql://", "postgress://", "postgresqls://",
+        "postgres+tls://", "postgresql+tls://", "mysql://", "mariadb://",
+        "esxi://", "vcenter://", "vsphere://", "proxmox://", "pve://",
+    )):
+        return run_db_hypervisor_lsc_audit(
+            db, project_id, raw_tgt, log_fn=log_fn, proxy_url=proxy_url,
+            username=vault_secrets.get("username", ""),
+            password=vault_secrets.get("password", password),
+            database=vault_secrets.get("database", ""),
+            api_token=vault_secrets.get("api_token", vault_secrets.get("token", "")),
         )
     if low_tgt.startswith(("snmp://", "snmpv3://", "snmpv2c://")):
         return run_snmp_posture_lsc_audit(

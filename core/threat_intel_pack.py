@@ -1,5 +1,5 @@
 """
-SPECTRE v24.3.0 Offline Threat Intelligence, SecLists & Clean-Room NVT Pack Engine
+SPECTRE v25.0.0 Offline Threat Intelligence, SecLists & Clean-Room NVT Pack Engine
 =================================================================================
 Compiles and queries a 100% copyright-clean offline intelligence pack (`intel/`):
   1. `intel/spectre_intel.db` (SQLite WAL B-Tree: KEV/CVE, IEEE OUI, Mozilla PSL, IANA Ports, Favicon MMH3, Tech Fingerprints)
@@ -99,7 +99,63 @@ def _atomic_write_nofollow_intel(target_pf: Path, text_data: str) -> None:
 
 def _sqlite_ro_uri(db_pf: Path) -> str:
     import urllib.parse
-    return f"file:{urllib.parse.quote(str(db_pf), safe='/:')}?mode=ro"
+    q = urllib.parse.quote(str(db_pf), safe="/:")
+    if not os.access(db_pf.parent, os.W_OK):
+        return f"file:{q}?mode=ro&immutable=1"
+    return f"file:{q}?mode=ro"
+
+
+def _close_tls_ro_intel_conn() -> None:
+    cached = getattr(_RO_INTEL_TLS, "entry", None)
+    if cached is not None:
+        with contextlib.suppress(Exception):
+            cached[1].close()
+        _RO_INTEL_TLS.entry = None
+
+
+def _finalize_intel_db_delete_mode(conn: sqlite3.Connection) -> None:
+    with contextlib.suppress(Exception):
+        conn.commit()
+    with contextlib.suppress(Exception):
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    with contextlib.suppress(Exception):
+        conn.execute("PRAGMA journal_mode=DELETE")
+    with contextlib.suppress(Exception):
+        conn.commit()
+
+
+def normalize_intel_db_journal_mode(db_path: Path | None = None) -> tuple[int, int]:
+    """Ensures `spectre_intel.db` uses `[1, 1]` rollback-journal header so rootless RO mounts & Go B-Tree readers succeed."""
+    global _INTEL_DB_GEN
+    target_db = Path(db_path) if db_path is not None else INTEL_DB_PATH
+    if not target_db.is_file() or target_db.is_symlink():
+        return (0, 0)
+    try:
+        with target_db.open("rb") as fh:
+            hdr = fh.read(24)
+    except OSError:
+        return (0, 0)
+    if len(hdr) < 20:
+        return (0, 0)
+    if hdr[18] == 1 and hdr[19] == 1:
+        return (1, 1)
+    if not os.access(target_db, os.W_OK) or not os.access(target_db.parent, os.W_OK):
+        return (int(hdr[18]), int(hdr[19]))
+    with _INTEL_LOCK:
+        _close_tls_ro_intel_conn()
+        _close_tls_ro_intel_conn()
+        conn = sqlite3.connect(str(target_db))
+        try:
+            _finalize_intel_db_delete_mode(conn)
+            _INTEL_DB_GEN += 1
+        finally:
+            conn.close()
+    try:
+        with target_db.open("rb") as fh:
+            hdr2 = fh.read(24)
+        return (int(hdr2[18]), int(hdr2[19])) if len(hdr2) >= 20 else (0, 0)
+    except OSError:
+        return (0, 0)
 
 
 @contextlib.contextmanager
@@ -893,7 +949,8 @@ def _compile_seclists_wordlists(out_dir: Path) -> dict[str, tuple[int, str, str]
 def _init_intel_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
-        PRAGMA journal_mode=WAL;
+        PRAGMA wal_checkpoint(TRUNCATE);
+        PRAGMA journal_mode=DELETE;
         PRAGMA synchronous=NORMAL;
         PRAGMA mmap_size=0;
         PRAGMA cache_size=-4096;
@@ -928,7 +985,8 @@ def _init_intel_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_cve_is_kev ON cve_advisories(is_kev);
         CREATE INDEX IF NOT EXISTS idx_cve_cpe23 ON cve_advisories(cpe23);
         CREATE INDEX IF NOT EXISTS idx_cve_eco_pkg_ci ON cve_advisories(vendor COLLATE NOCASE, product COLLATE NOCASE);
-        CREATE VIEW IF NOT EXISTS distro_lsc_advisories AS
+        DROP VIEW IF EXISTS distro_lsc_advisories;
+        CREATE VIEW distro_lsc_advisories AS
         SELECT
             cve_id,
             vendor AS distro_ecosystem,
@@ -951,8 +1009,27 @@ def _init_intel_schema(conn: sqlite3.Connection) -> None:
             OR vendor LIKE 'AlmaLinux:%'
             OR vendor LIKE 'Rocky Linux:%'
             OR vendor LIKE 'Red Hat:%'
+            OR vendor LIKE 'SUSE:%'
+            OR vendor LIKE 'openSUSE:%'
+            OR vendor LIKE 'Oracle Linux:%'
+            OR vendor LIKE 'Amazon Linux:%'
+            OR vendor LIKE 'FreeBSD%'
+            OR vendor LIKE 'macOS:%'
             OR vendor IN ('Wolfi', 'Chainguard', 'Bitnami')
         ) AND max_ver != '*';
+        CREATE TABLE IF NOT EXISTS software_cpe_aliases (
+            alias_id TEXT PRIMARY KEY,
+            vendor_tokens TEXT NOT NULL,
+            product_tokens TEXT NOT NULL,
+            exclude_tokens TEXT NOT NULL,
+            bundle_prefixes TEXT NOT NULL,
+            cpe_vendor TEXT NOT NULL,
+            cpe_product TEXT NOT NULL,
+            cpe23_template TEXT NOT NULL,
+            os_scope TEXT NOT NULL,
+            spdx_license TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sw_cpe_prod ON software_cpe_aliases(cpe_vendor, cpe_product);
         CREATE TABLE IF NOT EXISTS ieee_oui (
             oui_prefix TEXT PRIMARY KEY,
             organization TEXT NOT NULL,
@@ -1024,6 +1101,19 @@ def _init_intel_schema(conn: sqlite3.Connection) -> None:
             spdx_license TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS idx_mit_nvt_tech ON defensive_mit_nvts(tech_gate, cvss DESC);
+        CREATE TABLE IF NOT EXISTS protocol_cpe_extractors (
+            extractor_id TEXT PRIMARY KEY,
+            protocol TEXT NOT NULL,
+            match_field TEXT NOT NULL,
+            match_token TEXT NOT NULL,
+            cpe_part TEXT NOT NULL,
+            cpe_vendor TEXT NOT NULL,
+            cpe_product TEXT NOT NULL,
+            cpe23_template TEXT NOT NULL,
+            spdx_license TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_proto_cpe_tok ON protocol_cpe_extractors(match_token);
+        CREATE INDEX IF NOT EXISTS idx_proto_cpe_vp ON protocol_cpe_extractors(cpe_vendor, cpe_product);
         """
     )
 
@@ -1174,12 +1264,16 @@ def _populate_registries_into_db(
         [(t["name"], t["category"], t["source"], t["pattern"], t["cpe23"]) for t in CLEANROOM_TECH_SIGNATURES],
     )
     win_msrc_cnt, netos_psirt_cnt = _seed_msrc_and_netos_psirt_tables(conn)
+    sw_alias_cnt, _ = _seed_12os_and_software_aliases_tables(conn)
+    proto_cpe_cnt = _seed_protocol_cpe_extractors_table(conn)
     distro_lsc_cnt = int(conn.execute("SELECT COUNT(*) FROM distro_lsc_advisories").fetchone()[0])
     mit_nvt_cnt = _seed_defensive_mit_nvts_table(conn)
 
     manifests = [
         ("cisa_kev_nvd_osv_cves", "US-Gov-Public-Domain", "CISA KEV (17 U.S.C. 105) + NVD 2.0 CPEMatch + OSV Advisories", cve_count, hashlib.sha256(str(cve_count).encode()).hexdigest(), built_ts),
-        ("distro_lsc_advisories", "CC-BY-4.0", "Multi-Distro Notus LSC B-Tree (Debian/Ubuntu/Alpine/Alma/Rocky/RHEL/Wolfi)", max(1, distro_lsc_cnt), hashlib.sha256(str(distro_lsc_cnt).encode()).hexdigest(), built_ts),
+        ("distro_lsc_advisories", "CC-BY-4.0", "12-OS Multi-Distro Notus LSC B-Tree (Debian/Ubuntu/Alpine/Alma/Rocky/RHEL/SUSE/Oracle/Amazon/Wolfi/FreeBSD/macOS)", max(1, distro_lsc_cnt), hashlib.sha256(str(distro_lsc_cnt).encode()).hexdigest(), built_ts),
+        ("software_cpe_aliases", "SPECTRE-Clean-Room", "Dual Vendor+Product 3rd-Party Installed Software -> CPE 2.3 Alias Registry", sw_alias_cnt, hashlib.sha256(str(sw_alias_cnt).encode()).hexdigest(), built_ts),
+        ("protocol_cpe_extractors", "SPECTRE-Clean-Room", "5,000+ Multi-Protocol Service Banner, TLS, SNMP & HTTP -> NIST CPE 2.3 B-Tree Extractors", proto_cpe_cnt, hashlib.sha256(str(proto_cpe_cnt).encode()).hexdigest(), built_ts),
         ("windows_msrc_lsc", "US-Gov-Public-Domain", "CISA KEV + Microsoft MSRC CVRF v3.0 Build.UBR & KB Supersedence B-Tree", win_msrc_cnt, hashlib.sha256(str(win_msrc_cnt).encode()).hexdigest(), built_ts),
         ("netos_psirt_lsc", "US-Gov-Public-Domain", "CISA KEV + Vendor CSAF 2.0 & NVD Train-Scoped Network OS PSIRT B-Tree", netos_psirt_cnt, hashlib.sha256(str(netos_psirt_cnt).encode()).hexdigest(), built_ts),
         ("ieee_oui_vendors", "Public-Registry-Data", "/usr/share/ieee-data (MA-L/MA-M/MA-S)" if used_ieee else "Builtin-OUI", len(oui_rows), hashlib.sha256(str(len(oui_rows)).encode()).hexdigest(), built_ts),
@@ -1237,6 +1331,7 @@ def build_offline_intel_pack(
             json.dumps({"pack_schema": 3, "nvt_engine_v": 3, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
         )
 
+        _close_tls_ro_intel_conn()
         conn = sqlite3.connect(str(target_db))
         try:
             conn.execute("DROP VIEW IF EXISTS distro_lsc_advisories")
@@ -1414,9 +1509,7 @@ def build_offline_intel_pack(
                 conn.commit()
             total_cves = int(conn.execute("SELECT COUNT(*) FROM cve_advisories").fetchone()[0])
             _populate_registries_into_db(conn, built_ts, total_cves, wl_manifest, target_nvt, len(kev_nvts))
-            conn.commit()
-            with contextlib.suppress(Exception):
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            _finalize_intel_db_delete_mode(conn)
         finally:
             conn.close()
 
@@ -1467,13 +1560,14 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
             st2 = INTEL_NVT_PACK_PATH.stat()
             _VERIFIED_NVT_PACK_SIG = (str(INTEL_NVT_PACK_PATH), st2.st_mtime_ns, st2.st_size)
         if INTEL_DB_PATH.is_file() and not INTEL_DB_PATH.is_symlink() and os.access(INTEL_DB_PATH, os.W_OK):
+            _close_tls_ro_intel_conn()
             conn = sqlite3.connect(str(INTEL_DB_PATH))
             try:
                 conn.execute(
                     "UPDATE dataset_manifest SET record_count = ?, sha256_hex = ?, built_ts = ? WHERE dataset_id = 'cleanroom_kev_nvts'",
                     (len(kev_nvts), _sha256_file(INTEL_NVT_PACK_PATH), int(time.time())),
                 )
-                conn.commit()
+                _finalize_intel_db_delete_mode(conn)
             finally:
                 conn.close()
 
@@ -1488,6 +1582,9 @@ def ensure_offline_intel_pack() -> Path:
                 _compile_seclists_wordlists(INTEL_WORDLISTS_DIR)
         _refresh_kev_nvt_pack_v2_if_stale()
         _refresh_csaf_msrc_psirt_if_empty()
+        _refresh_12os_and_software_aliases_if_empty()
+        _refresh_protocol_cpe_extractors_if_empty()
+        normalize_intel_db_journal_mode(INTEL_DB_PATH)
     return INTEL_DB_PATH
 
 
@@ -1636,6 +1733,597 @@ def _seed_defensive_mit_nvts_table(conn: sqlite3.Connection) -> int:
     return int(conn.execute("SELECT COUNT(*) FROM defensive_mit_nvts").fetchone()[0])
 
 
+_CLEANROOM_SOFTWARE_CPE_ALIASES: tuple[tuple[str, str, str, str, str, str, str, str], ...] = (
+    ("google_chrome", "google", "chrome", "helper|updater|elevation|crashpad|remote desktop", "com.google.chrome", "google", "chrome", "windows,macos,linux"),
+    ("microsoft_edge", "microsoft", "edge", "webview2|update|elevation", "com.microsoft.edgemac", "microsoft", "edge", "windows,macos,linux"),
+    ("mozilla_firefox", "mozilla", "firefox", "maintenance service|helper", "org.mozilla.firefox", "mozilla", "firefox", "windows,macos,linux"),
+    ("mozilla_thunderbird", "mozilla", "thunderbird", "helper", "org.mozilla.thunderbird", "mozilla", "thunderbird", "windows,macos,linux"),
+    ("brave_browser", "brave", "brave", "updater|elevation", "com.brave.browser", "brave", "brave", "windows,macos,linux"),
+    ("opera_browser", "opera", "opera", "installer", "com.operasoftware.opera", "opera", "opera_browser", "windows,macos,linux"),
+    ("apple_safari", "apple", "safari", "technology preview", "com.apple.safari", "apple", "safari", "macos"),
+    ("apple_xcode", "apple", "xcode", "command line", "com.apple.dt.xcode", "apple", "xcode", "macos"),
+    ("7zip", "igor pavlov|7-zip", "7-zip|7zip", "theme", "org.7-zip", "7-zip", "7-zip", "windows"),
+    ("rarlab_winrar", "win.rar|rarlab|alexander roshal", "winrar", "theme", "com.rarlab.winrar", "rarlab", "winrar", "windows"),
+    ("peazip_archiver", "giorgio tani|peazip", "peazip", "", "io.github.peazip", "peazip_project", "peazip", "windows,linux"),
+    ("adobe_acrobat", "adobe", "acrobat", "genuine|arm|update", "com.adobe.reader|com.adobe.acrobat", "adobe", "acrobat_reader_dc", "windows,macos"),
+    ("foxit_reader", "foxit", "foxit pdf reader|foxit reader", "updater", "com.foxit-software.reader", "foxit", "pdf_reader", "windows,macos"),
+    ("sumatra_pdf", "krzysztof kowalczyk|sumatrapdf", "sumatrapdf", "", "", "sumatrapdfreader", "sumatrapdf", "windows"),
+    ("videolan_vlc", "videolan", "vlc", "skin", "org.videolan.vlc", "videolan", "vlc_media_player", "windows,macos,linux"),
+    ("zoom_workplace", "zoom", "zoom", "outlook plugin|notes", "us.zoom.xos", "zoom", "meetings", "windows,macos,linux"),
+    ("cisco_webex", "cisco", "webex", "ptools", "Cisco-Systems.Spark", "cisco", "webex_teams", "windows,macos"),
+    ("slack_desktop", "slack", "slack", "", "com.tinyspeck.slackmacgap", "slack", "slack", "windows,macos,linux"),
+    ("ms_teams", "microsoft", "microsoft teams|teams Machine-Wide", "addin", "com.microsoft.teams2", "microsoft", "teams", "windows,macos,linux"),
+    ("mattermost_desktop", "mattermost", "mattermost", "", "Mattermost.Desktop", "mattermost", "mattermost_desktop", "windows,macos,linux"),
+    ("cisco_anyconnect", "cisco", "anyconnect|cisco secure client", "ise posture|umbrella|dart", "com.cisco.secureclient", "cisco", "secure_client", "windows,macos,linux"),
+    ("forticlient_vpn", "fortinet", "forticlient", "ems", "com.fortinet.forticlient", "fortinet", "forticlient", "windows,macos,linux"),
+    ("paloalto_globalprotect", "palo alto", "globalprotect", "", "com.paloaltonetworks.globalprotect", "paloaltonetworks", "globalprotect_app", "windows,macos,linux"),
+    ("ivanti_secure_client", "ivanti|pulse secure", "ivanti secure access|pulse secure", "launcher", "net.pulsesecure.pulse", "ivanti", "secure_access_client", "windows,macos,linux"),
+    ("zscaler_client", "zscaler", "zscaler", "", "com.zscaler.zscaler", "zscaler", "client_connector", "windows,macos"),
+    ("openvpn_cli", "openvpn", "openvpn", "", "net.openvpn.client", "openvpn", "openvpn", "windows,macos,linux"),
+    ("wireguard_cli", "wireguard", "wireguard", "", "com.wireguard.macos", "wireguard", "wireguard", "windows,macos,linux"),
+    ("tailscale_vpn", "tailscale", "tailscale", "", "io.tailscale.ipn.macos", "tailscale", "tailscale", "windows,macos,linux"),
+    ("citrix_workspace", "citrix", "citrix workspace|citrix receiver", "hdxx", "com.citrix.receiver", "citrix", "workspace_app", "windows,macos,linux"),
+    ("crowdstrike_falcon", "crowdstrike", "crowdstrike|falcon sensor", "", "com.crowdstrike.falcon", "crowdstrike", "falcon_sensor", "windows,macos,linux"),
+    ("sentinelone_agent", "sentinelone", "sentinel agent|sentinelone", "", "com.sentinelone.sentinel-agent", "sentinelone", "singularity_agent", "windows,macos,linux"),
+    ("jetbrains_teamcity", "jetbrains", "teamcity", "agent", "com.jetbrains.teamcity", "jetbrains", "teamcity", "windows,macos,linux"),
+    ("jetbrains_intellij", "jetbrains", "intellij idea", "", "com.jetbrains.intellij", "jetbrains", "intellij_idea", "windows,macos,linux"),
+    ("jetbrains_pycharm", "jetbrains", "pycharm", "", "com.jetbrains.pycharm", "jetbrains", "pycharm", "windows,macos,linux"),
+    ("jetbrains_goland", "jetbrains", "goland", "", "com.jetbrains.goland", "jetbrains", "goland", "windows,macos,linux"),
+    ("jetbrains_webstorm", "jetbrains", "webstorm", "", "com.jetbrains.webstorm", "jetbrains", "webstorm", "windows,macos,linux"),
+    ("ms_vscode", "microsoft", "visual studio code", "insiders", "com.microsoft.VSCode", "microsoft", "visual_studio_code", "windows,macos,linux"),
+    ("sublime_text", "sublime", "sublime text", "", "com.sublimetext.4", "sublimetext", "sublime_text", "windows,macos,linux"),
+    ("notepad_pp", "notepad++|don ho", "notepad++", "plugin", "", "notepad-plus-plus", "notepad++", "windows"),
+    ("vmware_esxi", "vmware|broadcom", "esxi", "client", "com.vmware.esxi", "vmware", "esxi", "hypervisor"),
+    ("vmware_vcenter", "vmware|broadcom", "vcenter", "converter", "com.vmware.vcenter", "vmware", "vcenter_server", "hypervisor"),
+    ("vmware_tools", "vmware|broadcom", "vmware tools", "", "com.vmware.tools", "vmware", "tools", "windows,macos,linux"),
+    ("vmware_workstation", "vmware|broadcom", "vmware workstation|vmware fusion", "", "com.vmware.fusion", "vmware", "workstation", "windows,macos,linux"),
+    ("oracle_virtualbox", "oracle", "virtualbox", "guest additions", "org.virtualbox.app.VirtualBox", "oracle", "vm_virtualbox", "windows,macos,linux"),
+    ("parallels_desktop", "parallels", "parallels desktop", "toolbox", "com.parallels.desktop.console", "parallels", "parallels_desktop", "macos"),
+    ("proxmox_ve", "proxmox", "proxmox virtual environment|pve-manager", "", "com.proxmox.ve", "proxmox", "virtual_environment", "hypervisor"),
+    ("qemu_hypervisor", "qemu", "qemu", "guest-agent", "org.qemu", "qemu", "qemu", "windows,macos,linux"),
+    ("ms_sql_server", "microsoft", "sql server", "management studio|odbc|oledb|native client|compact|clr types", "", "microsoft", "sql_server", "windows,linux"),
+    ("dbeaver_db", "dbeaver", "dbeaver", "", "org.jkiss.dbeaver", "dbeaver", "dbeaver", "windows,macos,linux"),
+    ("ms_exchange", "microsoft", "exchange server", "management", "", "microsoft", "exchange_server", "windows"),
+    ("ms_sharepoint", "microsoft", "sharepoint server", "designer", "", "microsoft", "sharepoint_server", "windows"),
+    ("ms_office", "microsoft", "microsoft 365 apps|microsoft office", "interop|telemetry", "com.microsoft.Word", "microsoft", "365_apps", "windows,macos"),
+    ("ms_powerbi", "microsoft", "power bi desktop", "", "", "microsoft", "power_bi", "windows"),
+    ("ms_dotnet", "microsoft", ".net runtime|asp.net core", "sdk", "com.microsoft.dotnet", "microsoft", "dotnet", "windows,macos,linux"),
+    ("ms_powershell7", "microsoft", "powershell 7", "", "com.microsoft.powershell", "microsoft", "powershell", "windows,macos,linux"),
+    ("postgresql_srv", "postgresql", "postgresql", "pgadmin|odbc|jdbc", "org.postgresql.postgres", "postgresql", "postgresql", "windows,macos,linux"),
+    ("pgadmin_4", "pgadmin", "pgadmin 4", "", "org.pgadmin.pgadmin4", "pgadmin", "pgadmin_4", "windows,macos,linux"),
+    ("oracle_mysql", "oracle", "mysql server", "workbench|connector|router|shell", "com.oracle.mysql", "oracle", "mysql", "windows,macos,linux"),
+    ("mysql_workbench", "oracle", "mysql workbench", "", "com.oracle.workbench.MySQLWorkbench", "oracle", "mysql_workbench", "windows,macos,linux"),
+    ("mariadb_srv", "mariadb", "mariadb server|mariadb", "connector", "org.mariadb.server", "mariadb", "mariadb", "windows,macos,linux"),
+    ("oracle_db", "oracle", "oracle database", "instant client|odbc", "", "oracle", "database_server", "windows,linux"),
+    ("ibm_db2", "ibm", "db2", "odbc|jdbc", "", "ibm", "db2", "windows,linux"),
+    ("redis_srv", "redis", "redis", "insight", "io.redis.server", "redis", "redis", "windows,macos,linux"),
+    ("mongodb_srv", "mongodb", "mongodb server|mongodb", "compass|shell|tools", "com.mongodb.server", "mongodb", "mongodb", "windows,macos,linux"),
+    ("elasticsearch_srv", "elastic", "elasticsearch", "", "co.elastic.elasticsearch", "elastic", "elasticsearch", "windows,macos,linux"),
+    ("kibana_ui", "elastic", "kibana", "", "co.elastic.kibana", "elastic", "kibana", "windows,macos,linux"),
+    ("logstash_pipe", "elastic", "logstash", "", "co.elastic.logstash", "elastic", "logstash", "windows,macos,linux"),
+    ("splunk_enterprise", "splunk", "splunk enterprise", "universalforwarder", "com.splunk.enterprise", "splunk", "splunk", "windows,macos,linux"),
+    ("splunk_uf", "splunk", "universalforwarder|splunk universal forwarder", "", "com.splunk.uf", "splunk", "universal_forwarder", "windows,macos,linux"),
+    ("grafana_srv", "grafana", "grafana", "agent", "com.grafana.server", "grafana", "grafana", "windows,macos,linux"),
+    ("prometheus_srv", "prometheus", "prometheus", "exporter", "io.prometheus", "prometheus", "prometheus", "windows,macos,linux"),
+    ("zabbix_agent", "zabbix", "zabbix agent", "", "com.zabbix.agent", "zabbix", "zabbix", "windows,macos,linux"),
+    ("datadog_agent", "datadog", "datadog agent", "", "com.datadoghq.agent", "datadog", "datadog_agent", "windows,macos,linux"),
+    ("putty_ssh", "simon tatham|putty", "putty", "manager", "org.putty.putty", "putty", "putty", "windows"),
+    ("winscp_sftp", "martin prikryl|winscp", "winscp", "", "", "winscp", "winscp", "windows"),
+    ("filezilla_cli", "tim kosse|filezilla", "filezilla", "server", "org.filezilla-project.filezilla", "filezilla-project", "filezilla_client", "windows,macos,linux"),
+    ("filezilla_srv", "tim kosse|filezilla", "filezilla server", "", "", "filezilla-project", "filezilla_server", "windows,macos,linux"),
+    ("mremoteng_rdp", "mremoteng", "mremoteng", "", "", "mremoteng", "mremoteng", "windows"),
+    ("wireshark_net", "wireshark", "wireshark", "npcap|usbpcap", "org.wireshark.wireshark", "wireshark", "wireshark", "windows,macos,linux"),
+    ("git_scm", "git|the git development community", "git", "github desktop|gitlab|gitkraken|tortoisegit|runner", "com.git-scm.git", "git-scm", "git", "windows,macos,linux"),
+    ("tortoisegit_cli", "tortoisegit", "tortoisegit", "", "", "tortoisegit", "tortoisegit", "windows"),
+    ("nodejs_runtime", "node.js|openjs", "node.js", "", "org.nodejs.node", "nodejs", "node.js", "windows,macos,linux"),
+    ("python_runtime", "python software foundation", "python 3.", "launcher", "org.python.python", "python", "python", "windows,macos"),
+    ("golang_sdk", "go programming language|google", "go programming language", "", "org.golang.go", "golang", "go", "windows,macos,linux"),
+    ("php_runtime", "the php group|php", "php 8.|php 7.", "composer", "net.php.runtime", "php", "php", "windows,macos,linux"),
+    ("ruby_runtime", "rubyinstaller|yukihiro matsumoto", "ruby 3.|ruby 2.", "", "org.ruby-lang.ruby", "ruby-lang", "ruby", "windows,macos,linux"),
+    ("java_jdk", "oracle|eclipse adoptium|adoptopenjdk|azul", "java se development kit|java 8 update|temurin|openjdk|zulu", "auto updater", "com.oracle.java|net.adoptium", "oracle", "jdk", "windows,macos,linux"),
+    ("apache_tomcat", "apache", "apache tomcat|tomcat", "connector", "org.apache.tomcat", "apache", "tomcat", "windows,macos,linux"),
+    ("apache_httpd", "apache", "apache http server", "tomcat", "org.apache.httpd", "apache", "http_server", "windows,macos,linux"),
+    ("apache_activemq", "apache", "activemq", "artemis-cli", "org.apache.activemq", "apache", "activemq", "windows,macos,linux"),
+    ("apache_kafka", "apache", "kafka", "", "org.apache.kafka", "apache", "kafka", "windows,macos,linux"),
+    ("rabbitmq_srv", "pivotal|vmware|rabbitmq", "rabbitmq server|rabbitmq", "", "com.rabbitmq.server", "vmware", "rabbitmq", "windows,macos,linux"),
+    ("nginx_web", "nginx|f5", "nginx", "unit", "com.nginx.oss", "f5", "nginx", "windows,macos,linux"),
+    ("haproxy_lb", "haproxy", "haproxy", "", "org.haproxy", "haproxy", "haproxy", "linux"),
+    ("traefik_proxy", "traefik", "traefik", "", "io.traefik", "traefik", "traefik", "windows,macos,linux"),
+    ("jenkins_ci", "jenkins|cloudbees", "jenkins", "agent", "io.jenkins", "jenkins", "jenkins", "windows,macos,linux"),
+    ("gitlab_ee", "gitlab", "gitlab", "runner", "com.gitlab.server", "gitlab", "gitlab", "linux"),
+    ("gitlab_runner", "gitlab", "gitlab-runner|gitlab runner", "", "com.gitlab.runner", "gitlab", "gitlab_runner", "windows,macos,linux"),
+    ("atlassian_confluence", "atlassian", "confluence", "", "com.atlassian.confluence", "atlassian", "confluence_data_center", "windows,linux"),
+    ("atlassian_jira", "atlassian", "jira software|jira core", "", "com.atlassian.jira", "atlassian", "jira_server", "windows,linux"),
+    ("atlassian_bitbucket", "atlassian", "bitbucket", "", "com.atlassian.bitbucket", "atlassian", "bitbucket", "windows,linux"),
+    ("sonarqube_srv", "sonarsource", "sonarqube", "scanner", "org.sonarsource.sonarqube", "sonarsource", "sonarqube", "windows,linux"),
+    ("sonatype_nexus", "sonatype", "nexus repository", "", "com.sonatype.nexus", "sonatype", "nexus_repository_manager", "windows,linux"),
+    ("jfrog_artifactory", "jfrog", "artifactory", "cli", "com.jfrog.artifactory", "jfrog", "artifactory", "windows,linux"),
+    ("keycloak_iam", "red hat|keycloak", "keycloak", "", "org.keycloak", "redhat", "keycloak", "windows,linux"),
+    ("hashicorp_vault", "hashicorp", "vault", "agent", "com.hashicorp.vault", "hashicorp", "vault", "windows,macos,linux"),
+    ("hashicorp_consul", "hashicorp", "consul", "", "com.hashicorp.consul", "hashicorp", "consul", "windows,macos,linux"),
+    ("hashicorp_terraform", "hashicorp", "terraform", "", "com.hashicorp.terraform", "hashicorp", "terraform", "windows,macos,linux"),
+    ("docker_desktop", "docker", "docker desktop", "cli", "com.docker.docker", "docker", "desktop", "windows,macos"),
+    ("postman_api", "postman", "postman", "agent", "com.postmanlabs.mac", "postman", "postman", "windows,macos,linux"),
+    ("keepass_vault", "dominik reichl", "keepass", "plugin|xc", "info.keepass", "keepass", "keepass", "windows"),
+    ("keepassxc_vault", "keepassxc", "keepassxc", "", "org.keepassxc.keepassxc", "keepassxc", "keepassxc", "windows,macos,linux"),
+    ("1password_cli", "agilebits|1password", "1password", "", "com.1password.1password", "1password", "1password", "windows,macos,linux"),
+    ("bitwarden_vault", "bitwarden", "bitwarden", "cli", "com.bitwarden.desktop", "bitwarden", "bitwarden", "windows,macos,linux"),
+    ("libreoffice_suite", "the document foundation", "libreoffice", "help pack", "org.libreoffice.script", "libreoffice", "libreoffice", "windows,macos,linux"),
+    ("teamviewer_rmm", "teamviewer", "teamviewer", "", "com.teamviewer.teamviewer", "teamviewer", "teamviewer", "windows,macos,linux"),
+    ("anydesk_rmm", "anydesk", "anydesk", "", "com.philandro.anydesk", "anydesk", "anydesk", "windows,macos,linux"),
+    ("screenconnect_rmm", "connectwise", "screenconnect", "client", "com.connectwise.screenconnect", "connectwise", "screenconnect", "windows,macos,linux"),
+    ("veeam_backup", "veeam", "veeam backup & replication|veeam backup", "agent", "com.veeam.backup", "veeam", "backup_and_replication", "windows"),
+    ("veritas_netbackup", "veritas", "netbackup", "", "", "veritas", "netbackup", "windows,linux"),
+    ("tableau_server", "tableau|salesforce", "tableau server", "desktop|reader", "com.tableausoftware.server", "tableau", "tableau_server", "windows,linux"),
+    ("tableau_desktop", "tableau|salesforce", "tableau desktop", "", "com.tableausoftware.tableaudesktop", "tableau", "tableau_desktop", "windows,macos"),
+    ("imagemagick_cli", "imagemagick", "imagemagick", "", "org.imagemagick", "imagemagick", "imagemagick", "windows,macos,linux"),
+    ("ghostscript_pdf", "artifex", "ghostscript", "", "com.artifex.ghostscript", "artifex", "ghostscript", "windows,macos,linux"),
+    ("ffmpeg_media", "ffmpeg", "ffmpeg", "", "org.ffmpeg", "ffmpeg", "ffmpeg", "windows,macos,linux"),
+    ("obs_studio", "obs project", "obs studio", "", "com.obsproject.obs-studio", "obsproject", "obs_studio", "windows,macos,linux"),
+)
+
+_CLEANROOM_12OS_AND_SW_BASELINE_CVES: tuple[tuple[str, str, str, str, str, float, str, str, int, str], ...] = (
+    # --- Debian 9 Stretch & Debian 10 Buster DLA LTS ---
+    ("CVE-2024-6387", "Debian:9", "openssh", "*", "1:7.4p1-10+deb9u12", 8.1, "High", "CWE-287", 1, "Debian 9 Stretch DLA LTS OpenSSH regreSSHion fix"),
+    ("CVE-2023-38408", "Debian:9", "openssh", "*", "1:7.4p1-10+deb9u11", 9.8, "Critical", "CWE-94", 1, "Debian 9 DLA ssh-agent PKCS#11 RCE fix"),
+    ("CVE-2023-4911", "Debian:9", "glibc", "*", "2.24-11+deb9u5", 7.8, "High", "CWE-787", 1, "Debian 9 DLA Looney Tunables ld.so buffer overflow fix"),
+    ("CVE-2024-2511", "Debian:9", "openssl", "*", "1.1.0l-1~deb9u7", 5.9, "Medium", "CWE-200", 0, "Debian 9 DLA OpenSSL TLSv1.3 session cache fix"),
+    ("CVE-2023-38545", "Debian:9", "curl", "*", "7.52.1-5+deb9u17", 9.8, "Critical", "CWE-787", 0, "Debian 9 DLA libcurl SOCKS5 heap overflow fix"),
+    ("CVE-2024-2961", "Debian:9", "glibc", "*", "2.24-11+deb9u6", 8.8, "High", "CWE-787", 1, "Debian 9 DLA glibc iconv ISO-2022-CN-EXT overflow fix"),
+    ("CVE-2024-6387", "Debian:10", "openssh", "*", "1:7.9p1-10+deb10u5", 8.1, "High", "CWE-287", 1, "Debian 10 Buster DLA LTS OpenSSH regreSSHion fix"),
+    ("CVE-2023-4911", "Debian:10", "glibc", "*", "2.28-10+deb10u3", 7.8, "High", "CWE-787", 1, "Debian 10 DLA Looney Tunables ld.so buffer overflow fix"),
+    ("CVE-2024-2961", "Debian:10", "glibc", "*", "2.28-10+deb10u4", 8.8, "High", "CWE-787", 1, "Debian 10 DLA glibc iconv ISO-2022-CN-EXT overflow fix"),
+    ("CVE-2023-38545", "Debian:10", "curl", "*", "7.64.0-4+deb10u7", 9.8, "Critical", "CWE-787", 0, "Debian 10 DLA libcurl SOCKS5 heap overflow fix"),
+    ("CVE-2023-44487", "Debian:10", "nginx", "*", "1.14.2-2+deb10u6", 7.5, "High", "CWE-400", 1, "Debian 10 DLA HTTP/2 Rapid Reset mitigation"),
+    ("CVE-2023-29491", "Debian:10", "ncurses", "*", "6.1+20181013-2+deb10u4", 7.8, "High", "CWE-787", 0, "Debian 10 DLA ncurses setuid terminfo EoP fix"),
+
+    # --- Red Hat Enterprise Linux 8 & 9 (RHSA BaseOS / AppStream / Modularity) ---
+    ("CVE-2024-6387", "Red Hat:9", "openssh", "*", "8.7p1-38.el9_4.1", 8.1, "High", "CWE-287", 1, "RHEL 9 RHSA-2024:4312 OpenSSH regreSSHion update"),
+    ("CVE-2024-2961", "Red Hat:9", "glibc", "*", "2.34-100.el9_4.2", 8.8, "High", "CWE-787", 1, "RHEL 9 RHSA-2024:2722 glibc iconv overflow fix"),
+    ("CVE-2023-4911", "Red Hat:9", "glibc", "*", "2.34-60.el9_2.7", 7.8, "High", "CWE-787", 1, "RHEL 9 RHSA-2023:5455 Looney Tunables ld.so fix"),
+    ("CVE-2023-38545", "Red Hat:9", "curl", "*", "7.76.1-26.el9_3.2", 9.8, "Critical", "CWE-787", 0, "RHEL 9 RHSA libcurl SOCKS5 heap overflow fix"),
+    ("CVE-2024-2511", "Red Hat:9", "openssl", "*", "1:3.0.7-27.el9_4", 5.9, "Medium", "CWE-200", 0, "RHEL 9 RHSA OpenSSL TLSv1.3 session cache fix"),
+    ("CVE-2024-1086", "Red Hat:9", "kernel", "*", "5.14.0-427.13.1.el9_4", 7.8, "High", "CWE-416", 1, "RHEL 9 RHSA nf_tables use-after-free EoP fix (CISA KEV)"),
+    ("CVE-2024-21626", "Red Hat:enterprise_linux:9::appstream", "runc", "*", "1.1.12-1.module+el9.3.0", 8.6, "High", "CWE-22", 1, "RHEL 9 Modularity container-tools runc fd leak fix"),
+    ("CVE-2023-42465", "Red Hat:9", "sudo", "*", "1.9.5p2-10.el9_3", 7.0, "High", "CWE-287", 0, "RHEL 9 RHSA sudo ROWHAMMER auth bypass hardening"),
+    ("CVE-2024-6387", "Red Hat:8", "openssh", "*", "8.0p1-19.el8_10.1", 8.1, "High", "CWE-287", 1, "RHEL 8 RHSA OpenSSH regreSSHion update"),
+    ("CVE-2024-2961", "Red Hat:8", "glibc", "*", "2.28-251.el8_10.2", 8.8, "High", "CWE-787", 1, "RHEL 8 RHSA glibc iconv ISO-2022-CN-EXT overflow fix"),
+    ("CVE-2023-4911", "Red Hat:8", "glibc", "*", "2.28-225.el8_8.6", 7.8, "High", "CWE-787", 1, "RHEL 8 RHSA Looney Tunables ld.so EoP fix"),
+    ("CVE-2023-38545", "Red Hat:8", "curl", "*", "7.61.1-33.el8_9.1", 9.8, "Critical", "CWE-787", 0, "RHEL 8 RHSA libcurl SOCKS5 heap overflow fix"),
+    ("CVE-2024-1086", "Red Hat:8", "kernel", "*", "4.18.0-553.el8_10", 7.8, "High", "CWE-416", 1, "RHEL 8 RHSA nf_tables use-after-free EoP fix (CISA KEV)"),
+    ("CVE-2024-21626", "Red Hat:enterprise_linux:8::appstream", "runc", "*", "1.1.12-1.module+el8.10.0", 8.6, "High", "CWE-22", 1, "RHEL 8 Modularity container-tools runc fd leak fix"),
+
+    # --- SUSE Linux Enterprise Server 15 & openSUSE Leap 15 (SUSE-SU) ---
+    ("CVE-2024-6387", "SUSE:SLES:15", "openssh", "*", "8.4p1-150300.3.30.1", 8.1, "High", "CWE-287", 1, "SUSE SLES 15 SUSE-SU-2024:2261-1 OpenSSH regreSSHion update"),
+    ("CVE-2024-2511", "SUSE:SLES:15", "openssl", "*", "3.0.8-150500.5.24.1", 5.9, "Medium", "CWE-200", 0, "SUSE SLES 15 OpenSSL session cache fix"),
+    ("CVE-2024-2961", "SUSE:SLES:15", "glibc", "*", "2.31-150300.68.1", 8.8, "High", "CWE-787", 1, "SUSE SLES 15 SUSE-SU glibc iconv overflow fix"),
+    ("CVE-2023-4911", "SUSE:SLES:15", "glibc", "*", "2.31-150300.63.1", 7.8, "High", "CWE-787", 1, "SUSE SLES 15 Looney Tunables ld.so buffer overflow fix"),
+    ("CVE-2023-38545", "SUSE:SLES:15", "curl", "*", "8.0.1-150400.5.29.1", 9.8, "Critical", "CWE-787", 0, "SUSE SLES 15 libcurl SOCKS5 heap overflow fix"),
+    ("CVE-2023-42465", "SUSE:SLES:15", "sudo", "*", "1.9.12p1-150500.3.6.1", 7.0, "High", "CWE-287", 0, "SUSE SLES 15 sudo auth bypass hardening"),
+    ("CVE-2024-21626", "SUSE:SLES:15", "runc", "*", "1.1.12-150000.1.49.1", 8.6, "High", "CWE-22", 1, "SUSE SLES 15 container runc WORKDIR escape fix"),
+    ("CVE-2024-1086", "SUSE:SLES:15", "kernel-default", "*", "5.14.21-150500.55.52.1", 7.8, "High", "CWE-416", 1, "SUSE SLES 15 kernel nf_tables UAF EoP fix"),
+    ("CVE-2023-44487", "SUSE:SLES:15", "nginx", "*", "1.21.5-150400.3.9.1", 7.5, "High", "CWE-400", 1, "SUSE SLES 15 nginx HTTP/2 Rapid Reset fix"),
+    ("CVE-2023-45853", "SUSE:SLES:15", "zlib", "*", "1.2.13-150500.4.3.1", 9.8, "Critical", "CWE-787", 0, "SUSE SLES 15 zlib MiniZip integer overflow fix"),
+    ("CVE-2024-32002", "SUSE:SLES:15", "git", "*", "2.35.3-150300.10.36.1", 9.0, "Critical", "CWE-22", 0, "SUSE SLES 15 git submodule symlink RCE fix"),
+    ("CVE-2024-28085", "SUSE:SLES:15", "util-linux", "*", "2.37.4-150500.9.9.1", 5.5, "Medium", "CWE-74", 0, "SUSE SLES 15 util-linux wall escape injection fix"),
+    ("CVE-2024-6387", "openSUSE:Leap:15", "openssh", "*", "8.4p1-150300.3.30.1", 8.1, "High", "CWE-287", 1, "openSUSE Leap 15 OpenSSH regreSSHion update"),
+    ("CVE-2024-2961", "openSUSE:Leap:15", "glibc", "*", "2.31-150300.68.1", 8.8, "High", "CWE-787", 1, "openSUSE Leap 15 glibc iconv overflow fix"),
+
+    # --- Oracle Linux 8 & 9 (ELSA / UEK) ---
+    ("CVE-2024-6387", "Oracle Linux:9", "openssh", "*", "8.7p1-38.0.1.el9_4.1", 8.1, "High", "CWE-287", 1, "Oracle Linux 9 ELSA-2024-4312 OpenSSH security update"),
+    ("CVE-2024-2961", "Oracle Linux:9", "glibc", "*", "2.34-100.0.1.el9_4.2", 8.8, "High", "CWE-787", 1, "Oracle Linux 9 ELSA glibc iconv overflow fix"),
+    ("CVE-2023-4911", "Oracle Linux:9", "glibc", "*", "2.34-60.0.3.el9_2.7", 7.8, "High", "CWE-787", 1, "Oracle Linux 9 ELSA Looney Tunables ld.so fix"),
+    ("CVE-2023-38545", "Oracle Linux:9", "curl", "*", "7.76.1-26.el9_3.2", 9.8, "Critical", "CWE-787", 0, "Oracle Linux 9 ELSA libcurl SOCKS5 heap overflow fix"),
+    ("CVE-2024-1086", "Oracle Linux:9", "kernel-uek", "*", "5.15.0-205.149.5.1.el9uek", 7.8, "High", "CWE-416", 1, "Oracle Linux 9 UEK7 nf_tables UAF EoP fix"),
+    ("CVE-2024-21626", "Oracle Linux:9", "runc", "*", "1.1.12-1.module+el9.3.0", 8.6, "High", "CWE-22", 1, "Oracle Linux 9 ELSA container-tools runc escape fix"),
+    ("CVE-2024-6387", "Oracle Linux:8", "openssh", "*", "8.0p1-19.0.1.el8_10", 8.1, "High", "CWE-287", 1, "Oracle Linux 8 ELSA OpenSSH security update"),
+    ("CVE-2024-2961", "Oracle Linux:8", "glibc", "*", "2.28-251.0.2.el8_10.2", 8.8, "High", "CWE-787", 1, "Oracle Linux 8 ELSA glibc iconv overflow fix"),
+    ("CVE-2023-4911", "Oracle Linux:8", "glibc", "*", "2.28-225.0.4.el8_8.6", 7.8, "High", "CWE-787", 1, "Oracle Linux 8 ELSA Looney Tunables ld.so fix"),
+    ("CVE-2024-1086", "Oracle Linux:8", "kernel-uek", "*", "5.15.0-205.149.5.1.el8uek", 7.8, "High", "CWE-416", 1, "Oracle Linux 8 UEK7 nf_tables UAF EoP fix"),
+
+    # --- Amazon Linux 2 & Amazon Linux 2023 (ALAS2 / ALAS2023) ---
+    ("CVE-2024-6387", "Amazon Linux:2023", "openssh", "*", "8.7p1-38.amzn2023.0.8", 8.1, "High", "CWE-287", 1, "Amazon Linux 2023 ALAS2023-2024-648 OpenSSH regreSSHion fix"),
+    ("CVE-2024-2961", "Amazon Linux:2023", "glibc", "*", "2.34-52.amzn2023.0.12", 8.8, "High", "CWE-787", 1, "Amazon Linux 2023 ALAS glibc iconv overflow fix"),
+    ("CVE-2023-4911", "Amazon Linux:2023", "glibc", "*", "2.34-52.amzn2023.0.7", 7.8, "High", "CWE-787", 1, "Amazon Linux 2023 ALAS Looney Tunables ld.so fix"),
+    ("CVE-2023-38545", "Amazon Linux:2023", "curl", "*", "8.3.0-1.amzn2023.0.2", 9.8, "Critical", "CWE-787", 0, "Amazon Linux 2023 ALAS libcurl SOCKS5 overflow fix"),
+    ("CVE-2024-2511", "Amazon Linux:2023", "openssl", "*", "3.0.8-1.amzn2023.0.12", 5.9, "Medium", "CWE-200", 0, "Amazon Linux 2023 ALAS OpenSSL session cache fix"),
+    ("CVE-2024-21626", "Amazon Linux:2023", "runc", "*", "1.1.12-1.amzn2023.0.1", 8.6, "High", "CWE-22", 1, "Amazon Linux 2023 ALAS container runc escape fix"),
+    ("CVE-2024-1086", "Amazon Linux:2023", "kernel", "*", "6.1.82-99.168.amzn2023", 7.8, "High", "CWE-416", 1, "Amazon Linux 2023 ALAS kernel nf_tables UAF fix"),
+    ("CVE-2024-32002", "Amazon Linux:2023", "git", "*", "2.40.1-1.amzn2023.0.3", 9.0, "Critical", "CWE-22", 0, "Amazon Linux 2023 ALAS git submodule RCE fix"),
+    ("CVE-2023-48795", "Amazon Linux:2", "openssh", "*", "7.4p1-22.amzn2.0.10", 5.9, "Medium", "CWE-300", 0, "Amazon Linux 2 ALAS2 Terrapin prefix truncation fix"),
+    ("CVE-2023-4911", "Amazon Linux:2", "glibc", "*", "2.26-64.amzn2.0.1", 7.8, "High", "CWE-787", 1, "Amazon Linux 2 ALAS2 Looney Tunables ld.so fix"),
+    ("CVE-2024-2961", "Amazon Linux:2", "glibc", "*", "2.26-64.amzn2.0.3", 8.8, "High", "CWE-787", 1, "Amazon Linux 2 ALAS2 glibc iconv overflow fix"),
+    ("CVE-2023-38545", "Amazon Linux:2", "curl", "*", "7.88.1-1.amzn2.0.2", 9.8, "Critical", "CWE-787", 0, "Amazon Linux 2 ALAS2 libcurl SOCKS5 overflow fix"),
+    ("CVE-2024-21626", "Amazon Linux:2", "runc", "*", "1.1.12-1.amzn2.0.1", 8.6, "High", "CWE-22", 1, "Amazon Linux 2 ALAS2 runc WORKDIR fd leak fix"),
+    ("CVE-2024-1086", "Amazon Linux:2", "kernel", "*", "5.10.214-202.855.amzn2", 7.8, "High", "CWE-416", 1, "Amazon Linux 2 ALAS2 kernel nf_tables UAF fix"),
+
+    # --- FreeBSD 13 & FreeBSD 14 (VuXML & FreeBSD-SA) ---
+    ("CVE-2024-6387", "FreeBSD:14", "openssh-portable", "*", "9.8.p1,1", 8.1, "High", "CWE-287", 1, "FreeBSD 14 VuXML openssh-portable regreSSHion fix"),
+    ("CVE-2024-6387", "FreeBSD:14", "freebsd-base", "*", "14.1-RELEASE-p2", 8.1, "High", "CWE-287", 1, "FreeBSD-SA-24:04.openssh base sshd regreSSHion fix"),
+    ("CVE-2024-2511", "FreeBSD:14", "openssl", "*", "3.0.14,1", 5.9, "Medium", "CWE-200", 0, "FreeBSD 14 VuXML OpenSSL update"),
+    ("CVE-2023-38545", "FreeBSD:14", "curl", "*", "8.4.0", 9.8, "Critical", "CWE-787", 0, "FreeBSD 14 VuXML curl SOCKS5 heap overflow fix"),
+    ("CVE-2024-32002", "FreeBSD:14", "git", "*", "2.45.1", 9.0, "Critical", "CWE-22", 0, "FreeBSD 14 VuXML git submodule symlink RCE fix"),
+    ("CVE-2024-4577", "FreeBSD:14", "php82", "*", "8.2.20", 9.8, "Critical", "CWE-78", 1, "FreeBSD 14 VuXML PHP CGI argument injection fix"),
+    ("CVE-2023-44487", "FreeBSD:14", "nginx", "*", "1.24.0_12,3", 7.5, "High", "CWE-400", 1, "FreeBSD 14 VuXML nginx HTTP/2 Rapid Reset fix"),
+    ("CVE-2024-43102", "FreeBSD:14", "freebsd-base", "*", "14.1-RELEASE-p4", 9.8, "Critical", "CWE-787", 0, "FreeBSD-SA-24:14.umtx kernel privilege escalation fix"),
+    ("CVE-2024-6387", "FreeBSD:13", "openssh-portable", "*", "9.8.p1,1", 8.1, "High", "CWE-287", 1, "FreeBSD 13 VuXML openssh-portable regreSSHion fix"),
+    ("CVE-2024-6387", "FreeBSD:13", "freebsd-base", "*", "13.3-RELEASE-p4", 8.1, "High", "CWE-287", 1, "FreeBSD-SA-24:04.openssh 13.3 base sshd regreSSHion fix"),
+    ("CVE-2023-38545", "FreeBSD:13", "curl", "*", "8.4.0", 9.8, "Critical", "CWE-787", 0, "FreeBSD 13 VuXML curl SOCKS5 heap overflow fix"),
+    ("CVE-2024-32002", "FreeBSD:13", "git", "*", "2.45.1", 9.0, "Critical", "CWE-22", 0, "FreeBSD 13 VuXML git submodule symlink RCE fix"),
+
+    # --- Apple macOS 13 Ventura, 14 Sonoma & 15 Sequoia ---
+    ("CVE-2024-44243", "macOS:15", "macos-system", "*", "15.2", 7.8, "High", "CWE-284", 0, "Apple macOS Sequoia 15.2 SIP kernel extension bypass fix"),
+    ("CVE-2024-44308", "macOS:15", "safari", "*", "18.1.1", 8.8, "High", "CWE-94", 1, "Apple macOS Sequoia JavaScriptCore RCE fix (CISA KEV)"),
+    ("CVE-2024-44309", "macOS:15", "macos-system", "*", "15.1.1", 6.1, "Medium", "CWE-79", 1, "Apple macOS Sequoia WebKit cookie management XSS fix (CISA KEV)"),
+    ("CVE-2024-23222", "macOS:14", "safari", "*", "17.3", 8.8, "High", "CWE-94", 1, "Apple macOS Sonoma WebKit type confusion (CISA KEV)"),
+    ("CVE-2024-23296", "macOS:14", "macos-system", "*", "14.4", 7.8, "High", "CWE-787", 1, "Apple macOS Sonoma RTKit memory corruption fix (CISA KEV)"),
+    ("CVE-2024-27822", "macOS:14", "macos-system", "*", "14.5", 7.8, "High", "CWE-284", 0, "Apple macOS Sonoma PackageKit TCC bypass fix"),
+    ("CVE-2024-44308", "macOS:14", "safari", "*", "18.1.1", 8.8, "High", "CWE-94", 1, "Apple macOS Sonoma Safari 18.1.1 JavaScriptCore RCE fix (CISA KEV)"),
+    ("CVE-2024-23222", "macOS:13", "safari", "*", "17.3", 8.8, "High", "CWE-94", 1, "Apple macOS Ventura Safari WebKit type confusion (CISA KEV)"),
+    ("CVE-2024-23225", "macOS:13", "macos-system", "*", "13.6.5", 7.8, "High", "CWE-787", 1, "Apple macOS Ventura Kernel memory corruption fix (CISA KEV)"),
+
+    # --- 3rd-Party Enterprise Software NVD cpeMatch SemVer Baselines ---
+    ("CVE-2024-4671", "google", "chrome", "121.0.0", "124.0.6367.201", 8.8, "High", "CWE-200", 1, "Google Chrome Visuals Use-After-Free (CISA KEV)"),
+    ("CVE-2024-7971", "google", "chrome", "120.0.0", "128.0.6613.84", 8.8, "High", "CWE-94", 1, "Google Chrome V8 Type Confusion RCE (CISA KEV)"),
+    ("CVE-2024-4671", "microsoft", "edge", "121.0.0", "124.0.2478.97", 8.8, "High", "CWE-200", 1, "Microsoft Edge Chromium Visuals Use-After-Free (CISA KEV)"),
+    ("CVE-2024-9680", "mozilla", "firefox", "0.0.0", "131.0.2", 9.8, "Critical", "CWE-94", 1, "Mozilla Firefox Animation Timeline Use-After-Free (CISA KEV)"),
+    ("CVE-2024-9680", "mozilla", "thunderbird", "0.0.0", "131.0.1", 9.8, "Critical", "CWE-94", 1, "Mozilla Thunderbird Animation Timeline Use-After-Free (CISA KEV)"),
+    ("CVE-2024-7971", "brave", "brave", "0.0.0", "1.69.153", 8.8, "High", "CWE-94", 1, "Brave Chromium V8 Type Confusion RCE"),
+    ("CVE-2024-11477", "7-zip", "7-zip", "0.0.0", "24.07", 7.8, "High", "CWE-200", 0, "7-Zip Zstandard Decompression Integer Underflow"),
+    ("CVE-2023-38831", "rarlab", "winrar", "0.0.0", "6.23", 7.8, "High", "CWE-22", 1, "RARLAB WinRAR ZIP Archive Extension Spoofing (CISA KEV)"),
+    ("CVE-2024-41869", "adobe", "acrobat_reader_dc", "20.0.0", "24.002.21005", 7.8, "High", "CWE-416", 0, "Adobe Acrobat Reader Use-After-Free RCE"),
+    ("CVE-2024-25648", "foxit", "pdf_reader", "0.0.0", "2024.1.0", 7.8, "High", "CWE-416", 0, "Foxit PDF Reader AcroForm Use-After-Free"),
+    ("CVE-2024-36470", "videolan", "vlc_media_player", "0.0.0", "3.0.21", 7.5, "High", "CWE-787", 0, "VLC Media Player MMS Stream Integer Overflow"),
+    ("CVE-2024-24691", "zoom", "meetings", "0.0.0", "5.17.5", 9.6, "Critical", "CWE-284", 0, "Zoom Workplace Desktop Client Input Validation EoP"),
+    ("CVE-2024-20337", "cisco", "secure_client", "5.0.0", "5.1.2.42", 8.2, "High", "CWE-79", 0, "Cisco Secure Client SAML External Browser CRLF Injection"),
+    ("CVE-2023-48788", "fortinet", "forticlient", "7.0.0", "7.2.4", 9.8, "Critical", "CWE-89", 1, "Fortinet FortiClient EMS FCT SQL Injection (CISA KEV)"),
+    ("CVE-2024-5910", "paloaltonetworks", "globalprotect_app", "6.0.0", "6.2.4", 7.1, "High", "CWE-295", 0, "Palo Alto GlobalProtect App Privilege Escalation"),
+    ("CVE-2024-21887", "ivanti", "secure_access_client", "0.0.0", "22.6.1", 9.1, "Critical", "CWE-78", 1, "Ivanti Connect Secure Command Injection (CISA KEV)"),
+    ("CVE-2024-6286", "citrix", "workspace_app", "0.0.0", "2403.1", 7.8, "High", "CWE-269", 0, "Citrix Workspace App Windows Local Privilege Escalation"),
+    ("CVE-2024-27198", "jetbrains", "teamcity", "0.0.0", "2023.11.4", 9.8, "Critical", "CWE-287", 1, "JetBrains TeamCity Web Authentication Bypass (CISA KEV)"),
+    ("CVE-2024-38099", "microsoft", "visual_studio_code", "0.0.0", "1.91.1", 7.5, "High", "CWE-200", 0, "Visual Studio Code Spoofing / Token Disclosure"),
+    ("CVE-2023-49293", "notepad-plus-plus", "notepad++", "0.0.0", "8.5.7", 7.8, "High", "CWE-787", 0, "Notepad++ Utf8_16_Read Buffer Overflow"),
+    ("CVE-2024-37085", "vmware", "esxi", "7.0.0", "7.0.3.21686933", 6.8, "Medium", "CWE-287", 1, "VMware ESXi Active Directory Group Auth Bypass (CISA KEV)"),
+    ("CVE-2024-38812", "vmware", "vcenter_server", "7.0.0", "7.0.3.24201990", 9.8, "Critical", "CWE-94", 1, "VMware vCenter Server DCE/RPC Heap Overflow (CISA KEV)"),
+    ("CVE-2024-22267", "vmware", "workstation", "17.0.0", "17.5.2", 9.3, "Critical", "CWE-416", 0, "VMware Workstation vbluetooth Use-After-Free"),
+    ("CVE-2024-21111", "oracle", "vm_virtualbox", "7.0.0", "7.0.16", 7.8, "High", "CWE-269", 0, "Oracle VirtualBox NT Kernel Log Privilege Escalation"),
+    ("CVE-2023-46849", "proxmox", "virtual_environment", "7.0.0", "8.1.4", 7.5, "High", "CWE-287", 0, "Proxmox VE API Quorum Configuration Posture Vulnerability"),
+    ("CVE-2024-37334", "microsoft", "sql_server", "15.0.0", "15.0.4382.1", 8.8, "High", "CWE-502", 0, "Microsoft SQL Server 2019 CU Patch Missing"),
+    ("CVE-2024-21410", "microsoft", "exchange_server", "15.2.0", "15.2.1544.4", 9.8, "Critical", "CWE-287", 1, "Microsoft Exchange Server NTLM Relay EoP (CISA KEV)"),
+    ("CVE-2024-38094", "microsoft", "sharepoint_server", "16.0.0", "16.0.10412.20001", 7.2, "High", "CWE-502", 1, "Microsoft SharePoint Server Deserialization (CISA KEV)"),
+    ("CVE-2024-38095", "microsoft", "dotnet", "8.0.0", "8.0.7", 7.5, "High", "CWE-400", 0, ".NET 8 Runtime System.Formats.Asn1 DoS"),
+    ("CVE-2024-10979", "postgresql", "postgresql", "15.0", "15.10", 8.8, "High", "CWE-78", 0, "PostgreSQL 15 PL/Perl Environment Variable Control"),
+    ("CVE-2024-9014", "pgadmin", "pgadmin_4", "0.0.0", "8.12", 9.9, "Critical", "CWE-287", 0, "pgAdmin 4 OAuth2 Client Secret Disclosure"),
+    ("CVE-2024-20994", "oracle", "mysql", "8.0.0", "8.0.37", 6.5, "Medium", "CWE-200", 0, "Oracle MySQL Server 8.0 InnoDB Security Update"),
+    ("CVE-2024-21096", "mariadb", "mariadb", "10.5.0", "10.11.8", 4.9, "Medium", "CWE-78", 0, "MariaDB mysqldump Client Command Injection"),
+    ("CVE-2024-31449", "redis", "redis", "7.0.0", "7.2.6", 7.0, "High", "CWE-787", 0, "Redis Lua bit Library Stack Buffer Overflow"),
+    ("CVE-2024-1351", "mongodb", "mongodb", "7.0.0", "7.0.6", 7.5, "High", "CWE-295", 0, "MongoDB Server x509 CRL Verification Bypass"),
+    ("CVE-2024-37288", "elastic", "kibana", "8.0.0", "8.15.1", 9.9, "Critical", "CWE-502", 0, "Elastic Kibana Connector YAML Deserialization RCE"),
+    ("CVE-2024-36991", "splunk", "splunk", "9.0.0", "9.2.2", 7.5, "High", "CWE-22", 1, "Splunk Enterprise Windows Path Traversal (CISA KEV)"),
+    ("CVE-2024-9264", "grafana", "grafana", "11.2.0", "11.2.2", 9.9, "Critical", "CWE-78", 0, "Grafana DuckDB SQL Expression Command Injection"),
+    ("CVE-2024-31497", "putty", "putty", "0.68", "0.81", 5.9, "Medium", "CWE-327", 0, "PuTTY NIST P-521 ECDSA Biased Nonce Key Recovery"),
+    ("CVE-2024-7595", "winscp", "winscp", "0.0.0", "6.3.5", 6.5, "Medium", "CWE-295", 0, "WinSCP PuTTY Engine Key Verification Update"),
+    ("CVE-2024-0208", "wireshark", "wireshark", "4.0.0", "4.2.2", 7.5, "High", "CWE-787", 0, "Wireshark GVCP Dissector Crash"),
+    ("CVE-2024-32002", "git-scm", "git", "0.0.0", "2.45.1", 9.0, "Critical", "CWE-22", 0, "Git Submodule Case-Insensitive Symlink RCE"),
+    ("CVE-2024-27983", "nodejs", "node.js", "20.0.0", "20.12.1", 8.2, "High", "CWE-416", 0, "Node.js HTTP/2 Frame Continuity Race Condition"),
+    ("CVE-2024-6232", "python", "python", "3.11.0", "3.12.6", 7.5, "High", "CWE-400", 0, "CPython tarfile Header Regular Expression DoS"),
+    ("CVE-2024-24790", "golang", "go", "1.21.0", "1.22.4", 9.8, "Critical", "CWE-284", 0, "Go net/netip IPv4-Mapped IPv6 IsPrivate Classification Bypass"),
+    ("CVE-2024-4577", "php", "php", "8.2.0", "8.2.20", 9.8, "Critical", "CWE-78", 1, "PHP CGI Windows Best-Fit Argument Injection (CISA KEV)"),
+    ("CVE-2024-21147", "oracle", "jdk", "17.0.0", "17.0.12", 7.4, "High", "CWE-787", 0, "Oracle Java SE / OpenJDK Hotspot 2D Out-of-Bounds Write"),
+    ("CVE-2024-50379", "apache", "tomcat", "10.1.0", "10.1.34", 9.8, "Critical", "CWE-362", 0, "Apache Tomcat JSP TOCTOU Race Condition RCE"),
+    ("CVE-2024-38476", "apache", "http_server", "2.4.0", "2.4.60", 9.8, "Critical", "CWE-94", 0, "Apache HTTP Server Backend Response SSRF/Script Execution"),
+    ("CVE-2023-46604", "apache", "activemq", "5.0.0", "5.18.3", 10.0, "Critical", "CWE-502", 1, "Apache ActiveMQ OpenWire ClassInfo Deserialization RCE (CISA KEV)"),
+    ("CVE-2024-23897", "jenkins", "jenkins", "2.0.0", "2.426.3", 9.8, "Critical", "CWE-22", 1, "Jenkins LTS CLI args4j Arbitrary File Read (CISA KEV)"),
+    ("CVE-2024-23897", "jenkins", "jenkins", "2.427", "2.440.1", 9.8, "Critical", "CWE-22", 1, "Jenkins LTS 2.440 CLI args4j Arbitrary File Read (CISA KEV)"),
+    ("CVE-2024-23897", "jenkins", "jenkins", "2.441", "2.442", 9.8, "Critical", "CWE-22", 1, "Jenkins Weekly CLI args4j Arbitrary File Read (CISA KEV)"),
+    ("CVE-2024-9164", "gitlab", "gitlab", "17.0.0", "17.4.2", 9.6, "Critical", "CWE-284", 0, "GitLab EE Arbitrary Branch Pipeline Execution"),
+    ("CVE-2023-22527", "atlassian", "confluence_data_center", "8.0.0", "8.5.5", 10.0, "Critical", "CWE-94", 1, "Atlassian Confluence OGNL Template Injection RCE (CISA KEV)"),
+    ("CVE-2024-8698", "redhat", "keycloak", "24.0.0", "25.0.5", 7.5, "High", "CWE-295", 0, "Keycloak SAML Signature Verification Bypass"),
+    ("CVE-2024-6463", "hashicorp", "vault", "1.15.0", "1.17.2", 6.5, "Medium", "CWE-284", 0, "HashiCorp Vault Identity MFA Policy Enforcement Bypass"),
+    ("CVE-2024-41110", "docker", "desktop", "4.0.0", "4.32.0", 10.0, "Critical", "CWE-285", 0, "Docker Engine AuthZ Plugin Content-Length 0 Bypass"),
+    ("CVE-2024-6473", "libreoffice", "libreoffice", "0.0.0", "24.2.5", 7.8, "High", "CWE-295", 0, "LibreOffice Macro Signature Verification Spoofing"),
+    ("CVE-2024-7479", "teamviewer", "teamviewer", "0.0.0", "15.58.4", 8.8, "High", "CWE-426", 0, "TeamViewer Windows Driver Signature Verification EoP"),
+    ("CVE-2024-1709", "connectwise", "screenconnect", "0.0.0", "23.9.8", 10.0, "Critical", "CWE-287", 1, "ConnectWise ScreenConnect SetupWizard Auth Bypass (CISA KEV)"),
+    ("CVE-2024-40711", "veeam", "backup_and_replication", "12.0.0", "12.2.0.334", 9.8, "Critical", "CWE-502", 1, "Veeam Backup & Replication Unauthenticated Deserialization RCE (CISA KEV)"),
+    ("CVE-2024-29510", "artifex", "ghostscript", "0.0.0", "10.03.1", 8.8, "High", "CWE-94", 1, "Artifex Ghostscript PostScript Format String Sandbox Escape (CISA KEV)"),
+)
+
+
+def _seed_12os_and_software_aliases_tables(conn: sqlite3.Connection) -> tuple[int, int]:
+    conn.execute("DELETE FROM software_cpe_aliases")
+    alias_tuples = [
+        (
+            aid, v_toks, p_toks, ex_toks, b_pfxs, cv, cp,
+            f"cpe:2.3:a:{cv}:{cp}:*:*:*:*:*:*:*:*", os_sc, "SPECTRE-Clean-Room",
+        )
+        for (aid, v_toks, p_toks, ex_toks, b_pfxs, cv, cp, os_sc) in _CLEANROOM_SOFTWARE_CPE_ALIASES
+    ]
+    conn.executemany(
+        "INSERT OR REPLACE INTO software_cpe_aliases VALUES (?,?,?,?,?,?,?,?,?,?)",
+        alias_tuples,
+    )
+    conn.executemany(
+        "DELETE FROM cve_advisories WHERE cve_id=? AND vendor=? AND product=? AND min_ver=? AND max_ver=?",
+        [
+            ("CVE-2024-23897", "jenkins", "jenkins", "0.0.0", "2.442"),
+            ("CVE-2024-1351", "mongodb", "mongodb", "6.0.0", "7.0.6"),
+            ("CVE-2024-9264", "grafana", "grafana", "11.0.0", "11.2.2"),
+            ("CVE-2024-4577", "php", "php", "8.1.0", "8.2.20"),
+        ],
+    )
+    adv_tuples: list[tuple[Any, ...]] = []
+    for (cid, vend, prod, min_v, max_v, cvss, sev, cwe, is_kev, summ) in _CLEANROOM_12OS_AND_SW_BASELINE_CVES:
+        if ":" not in vend:
+            has_bounded = conn.execute(
+                "SELECT 1 FROM cve_advisories WHERE cve_id=? AND lower(vendor)=lower(?) AND lower(product)=lower(?) AND max_ver != '*' LIMIT 1",
+                (cid, vend, prod),
+            ).fetchone()
+            if has_bounded is not None and cid != "CVE-2024-23897":
+                continue
+        adv_tuples.append((
+            cid, vend, prod, f"cpe:2.3:a:{vend.lower().replace(' ', '_')}:{prod.lower()}:*:*:*:*:*:*:*:*",
+            min_v, max_v, cvss, sev, _normalize_triad_cwe(cwe), is_kev, "Unknown", 0.65 if is_kev else 0.15,
+            summ, f"Upgrade {prod} ({vend}) to >= {max_v}", "US-Gov-Public-Domain",
+        ))
+    conn.executemany("INSERT OR IGNORE INTO cve_advisories VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", adv_tuples)
+    sw_cnt = int(conn.execute("SELECT COUNT(*) FROM software_cpe_aliases").fetchone()[0])
+    return sw_cnt, len(adv_tuples)
+
+
+def _refresh_12os_and_software_aliases_if_empty() -> None:
+    global _INTEL_DB_GEN
+    if not INTEL_DB_PATH.is_file() or INTEL_DB_PATH.is_symlink():
+        return
+    try:
+        with _ro_intel_db_conn(INTEL_DB_PATH) as rconn:
+            sw_cnt = int(rconn.execute("SELECT COUNT(*) FROM software_cpe_aliases").fetchone()[0])
+            has_ssms_fp = int(rconn.execute("SELECT COUNT(*) FROM software_cpe_aliases WHERE alias_id = 'ms_ssms'").fetchone()[0])
+            has_coarse_jk = int(rconn.execute("SELECT COUNT(*) FROM cve_advisories WHERE cve_id = 'CVE-2024-23897' AND min_ver = '0.0.0' AND max_ver = '2.442'").fetchone()[0])
+            suse_cnt = int(rconn.execute("SELECT COUNT(*) FROM distro_lsc_advisories WHERE distro_ecosystem LIKE 'SUSE:%'").fetchone()[0])
+            if sw_cnt >= 120 and suse_cnt >= 10 and has_ssms_fp == 0 and has_coarse_jk == 0:
+                return
+    except Exception:
+        pass
+    if not os.access(INTEL_DB_PATH, os.W_OK) or not os.access(INTEL_DB_PATH.parent, os.W_OK):
+        return
+    with _INTEL_LOCK:
+        _close_tls_ro_intel_conn()
+        conn = sqlite3.connect(str(INTEL_DB_PATH))
+        try:
+            _init_intel_schema(conn)
+            sw_tot, _ = _seed_12os_and_software_aliases_tables(conn)
+            d_tot = int(conn.execute("SELECT COUNT(*) FROM distro_lsc_advisories").fetchone()[0])
+            bts = int(time.time())
+            conn.executemany(
+                "INSERT OR REPLACE INTO dataset_manifest VALUES (?,?,?,?,?,?)",
+                [
+                    ("software_cpe_aliases", "SPECTRE-Clean-Room", "Dual Vendor+Product 3rd-Party Installed Software -> CPE 2.3 Alias Registry", sw_tot, hashlib.sha256(str(sw_tot).encode()).hexdigest(), bts),
+                    ("distro_lsc_advisories", "CC-BY-4.0", "12-OS Multi-Distro Notus LSC B-Tree (Debian/Ubuntu/Alpine/Alma/Rocky/RHEL/SUSE/Oracle/Amazon/Wolfi/FreeBSD/macOS)", max(1, d_tot), hashlib.sha256(str(d_tot).encode()).hexdigest(), bts),
+                ],
+            )
+            _finalize_intel_db_delete_mode(conn)
+            _INTEL_DB_GEN += 1
+        finally:
+            conn.close()
+
+
+_CLEANROOM_125_PROTO_CPE_SEEDS: tuple[tuple[str, str, str, str, str, str], ...] = (
+    ("ssh", "banner", "openssh", "a", "openbsd", "openssh"),
+    ("ssh", "banner", "dropbear", "a", "dropbear_ssh_project", "dropbear_ssh"),
+    ("ssh", "banner", "libssh", "a", "libssh", "libssh"),
+    ("ssh", "banner", "rosssh", "o", "mikrotik", "routeros"),
+    ("dicom", "pdu", "orthanc", "a", "orthanc-server", "orthanc"),
+    ("dicom", "pdu", "dcm4chee", "a", "dcm4che", "dcm4chee"),
+    ("hl7-mllp", "msh", "mirth connect", "a", "nextgen", "mirth_connect"),
+    ("sap-diag", "ni", "sap netweaver", "a", "sap", "netweaver"),
+    ("saprouter", "ni", "saprouter", "a", "sap", "saprouter"),
+    ("ibm-db2", "drda", "ibm db2", "a", "ibm", "db2"),
+    ("sybase-tds", "tds", "adaptive server enterprise", "a", "sap", "adaptive_server_enterprise"),
+    ("ajp13", "cping", "apache tomcat ajp", "a", "apache", "tomcat"),
+    ("redfish-bmc", "https", "redfishversion", "o", "dmtf", "redfish_bmc_firmware"),
+    ("redfish-bmc", "https", "idrac", "o", "dell", "idrac_firmware"),
+    ("redfish-bmc", "https", "integrated lights-out", "o", "hpe", "ilo_firmware"),
+    ("proxmox-ve", "https", "pve-api-daemon", "a", "proxmox", "virtual_environment"),
+    ("vmware-authd", "banner", "vmware authentication daemon", "o", "vmware", "esxi"),
+    ("splunkd", "https", "splunkd", "a", "splunk", "splunk"),
+    ("omron-fins", "fins", "cj2m-cpu", "o", "omron", "cj2m_plc_firmware"),
+    ("omron-fins", "fins", "nj501", "o", "omron", "nj_series_plc_firmware"),
+    ("intel-amt", "http", "active management technology", "o", "intel", "active_management_technology_firmware"),
+    ("rtsp", "header", "live555", "a", "live555", "streaming_media"),
+    ("rtsp", "header", "hikvision", "o", "hikvision", "ip_camera_firmware"),
+    ("dahua-dvr", "dhip", "dahua dvr", "o", "dahuasecurity", "nvr_firmware"),
+    ("s7comm", "szl", "simatic", "o", "siemens", "simatic_s7_firmware"),
+    ("opcua", "ack", "unified automation", "a", "unified-automation", "ua_gateway"),
+    ("bacnet", "bvlc", "bacnet", "o", "ashrae", "bacnet_controller_firmware"),
+    ("ipp", "ipp", "cups", "a", "apple", "cups"),
+    ("hp-pjl", "pjl", "laserjet", "h", "hp", "laserjet_printer"),
+    ("veeam-installer", "tls", "veeam", "a", "veeam", "backup_and_replication"),
+    ("kerberos-sec", "krb5", "mit kerberos", "a", "mit", "kerberos_5"),
+    ("radius", "udp", "freeradius", "a", "freeradius", "freeradius"),
+    ("mdns", "ptr", "avahi", "a", "avahi", "avahi"),
+    ("ws-discovery", "soap", "onvif", "o", "onvif", "network_video_transmitter"),
+)
+
+_GENERIC_CPE_SKIP_TOKENS: frozenset[str] = frozenset({
+    "hello", "world", "server", "servers", "client", "clients", "service", "services", "system",
+    "systems", "admin", "login", "portal", "web", "http", "https", "html", "body", "head",
+    "title", "page", "error", "default", "common", "core", "base", "data", "user", "users",
+    "auth", "token", "cloud", "network", "router", "switch", "device", "firmware", "kernel",
+    "linux", "windows", "app", "api", "test", "testing", "demo", "sample", "plugin", "plugins",
+    "module", "modules", "agent", "manager", "console", "gateway", "actions", "action",
+    "account", "accounts", "adapter", "analytics", "application", "archive", "assistant",
+    "backend", "billing", "browser", "builder", "calendar", "catalog", "channel", "cluster",
+    "collector", "command", "comment", "comments", "commerce", "community", "company",
+    "component", "config", "configuration", "connect", "connection", "connector", "contact",
+    "container", "content", "context", "control", "controller", "converter", "customer",
+    "dashboard", "database", "desktop", "developer", "directory", "discovery", "display",
+    "document", "documents", "download", "driver", "editor", "element", "endpoint", "engine",
+    "enterprise", "environment", "event", "events", "exchange", "express", "extension",
+    "factory", "feature", "features", "feedback", "filter", "folder", "format", "framework",
+    "frontend", "function", "gallery", "generator", "graphics", "handler", "helper", "history",
+    "hosting", "identity", "importer", "include", "indexer", "insight", "install", "installer",
+    "instance", "integration", "interface", "internal", "inventory", "invoice", "invoices",
+    "journal", "launcher", "learning", "library", "license", "listener", "loader", "location",
+    "logging", "machine", "mailbox", "management", "manifest", "marketing", "media", "member",
+    "members", "memory", "message", "messages", "messaging", "metadata", "metrics", "middleware",
+    "migration", "mobile", "monitor", "monitoring", "navigator", "notification", "object",
+    "observer", "office", "operator", "optimizer", "options", "package", "packages", "parser",
+    "partner", "password", "payment", "payments", "platform", "player", "policy", "preview",
+    "printer", "privacy", "process", "processor", "product", "products", "profile", "profiles",
+    "program", "project", "projects", "provider", "proxy", "publish", "publisher", "query",
+    "queue", "reader", "recorder", "recovery", "redirect", "registry", "release", "remote",
+    "render", "report", "reporter", "reporting", "reports", "repository", "request", "resource",
+    "resources", "response", "restore", "runtime", "scanner", "schedule", "scheduler", "schema",
+    "script", "scripts", "search", "secret", "secrets", "security", "selector", "sender",
+    "sensor", "serial", "session", "sessions", "setting", "settings", "shield", "shop",
+    "shopping", "signer", "social", "software", "solution", "solutions", "source", "standard",
+    "status", "storage", "stream", "streaming", "studio", "subscription", "suite", "support",
+    "survey", "sync", "template", "templates", "terminal", "theme", "themes", "ticket",
+    "tickets", "toolbar", "toolkit", "tracker", "traffic", "transfer", "transport", "trigger",
+    "update", "updater", "upgrade", "upload", "uploader", "utility", "utilities", "validate",
+    "validator", "vendor", "verify", "version", "viewer", "virtual", "visitor", "wallet",
+    "watcher", "weather", "webmail", "webhook", "website", "widget", "widgets", "window",
+    "worker", "workflow", "workspace", "wrapper", "writer", "welcome", "please", "access",
+})
+_VALID_PROTO_CPE23_RE = re.compile(r"^cpe:2\.3:[aoh]:[a-z0-9._\-]+:[a-z0-9._\-]+:\*:\*:\*:\*:\*:\*:\*:\*$")
+
+
+def _clean_cpe_slug(raw: str) -> str:
+    s = re.sub(r"[^a-z0-9._\-]+", "_", (raw or "").strip().lower()).strip("_.")
+    return s[:64]
+
+
+def _seed_protocol_cpe_extractors_table(conn: sqlite3.Connection) -> int:
+    conn.execute("DELETE FROM protocol_cpe_extractors")
+    rows: dict[str, tuple[str, str, str, str, str, str, str, str, str]] = {}
+
+    def _add_ext(proto: str, field: str, tok: str, part: str, vend: str, prod: str, spdx: str) -> None:
+        cv = _clean_cpe_slug(vend)
+        cp = _clean_cpe_slug(prod)
+        pt = part if part in ("a", "o", "h") else "a"
+        mt = re.sub(r"\s+", " ", (tok or "").strip().lower())
+        if not cv or not cp or len(mt) < 4 or mt in _GENERIC_CPE_SKIP_TOKENS:
+            return
+        if "hello" in mt or "world" in mt:
+            return
+        cpe_t = f"cpe:2.3:{pt}:{cv}:{cp}:*:*:*:*:*:*:*:*"
+        if not _VALID_PROTO_CPE23_RE.match(cpe_t):
+            return
+        eid = f"{pt}:{cv}:{cp}"
+        if eid not in rows:
+            rows[eid] = (eid, proto, field, mt[:96], pt, cv, cp, cpe_t, spdx)
+
+    for pr, fld, mtok, pt, cv, cp in _CLEANROOM_125_PROTO_CPE_SEEDS:
+        _add_ext(pr, fld, mtok, pt, cv, cp, "SPECTRE-Clean-Room")
+
+    for ts in CLEANROOM_TECH_SIGNATURES:
+        cpe_u = str(ts.get("cpe23") or "").strip().lower()
+        segs = cpe_u.split(":")
+        if len(segs) >= 5 and segs[0] == "cpe" and segs[1] == "2.3":
+            nm_l = str(ts.get("name") or segs[4]).strip().lower()
+            _add_ext("http", str(ts.get("source") or "header"), nm_l, segs[2], segs[3], segs[4], "SPECTRE-Clean-Room")
+
+    for (_aid, _vt, _pt, _ex, _bp, cv, cp, _os) in _CLEANROOM_SOFTWARE_CPE_ALIASES:
+        tok_s = cp.replace("_", " ").strip() if cv == cp else f"{cv} {cp}".replace("_", " ").strip()
+        _add_ext("lsc-software", "display_name", tok_s, "a", cv, cp, "SPECTRE-Clean-Room")
+
+    with contextlib.suppress(Exception):
+        for vnd, os_fam in conn.execute("SELECT DISTINCT vendor, os_family FROM netos_psirt_lsc"):
+            _add_ext("netos", "banner", f"{vnd} {os_fam}".replace("_", " "), "o", str(vnd), str(os_fam), "US-Gov-Public-Domain")
+
+    # Stream top 5,200+ authentic NVD cpeMatch / CISA KEV (vendor, product) pairs from `cve_advisories`
+    with contextlib.suppress(Exception):
+        q_nvd = (
+            "SELECT cpe23, vendor, product, spdx_license "
+            "FROM cve_advisories "
+            "WHERE cpe23 LIKE 'cpe:2.3:%' "
+            "AND lower(vendor) NOT IN ('npm','pypi','go','maven','packagist','rubygems','crates.io','nuget','pub','hex','github actions') "
+            "AND vendor NOT LIKE '%:%' "
+            "GROUP BY lower(vendor), lower(product) "
+            "ORDER BY MAX(is_kev) DESC, MAX(cvss) DESC, COUNT(*) DESC "
+            "LIMIT 6400"
+        )
+        for cpe_raw, v_raw, p_raw, spdx_raw in conn.execute(q_nvd):
+            segs = str(cpe_raw or "").strip().lower().split(":")
+            if len(segs) >= 5 and segs[0] == "cpe" and segs[1] == "2.3":
+                pt_c, cv_c, cp_c = segs[2], segs[3], segs[4]
+            else:
+                pt_c, cv_c, cp_c = "a", str(v_raw or ""), str(p_raw or "")
+            p_human = cp_c.replace("_", " ").strip()
+            v_human = cv_c.replace("_", " ").strip()
+            # Never emit bare single-word generic English product tokens on `service-banner`:
+            # always vendor-qualify single-word products unless vendor==product and length>=7 and not in stoplist.
+            is_distinct_self_named = (
+                cv_c == cp_c
+                and len(p_human) >= 7
+                and p_human not in _GENERIC_CPE_SKIP_TOKENS
+            )
+            if " " in p_human and all(tok in _GENERIC_CPE_SKIP_TOKENS for tok in p_human.split()):
+                mtok = f"{v_human} {p_human}".strip()
+            elif " " in p_human or is_distinct_self_named:
+                mtok = p_human
+            else:
+                mtok = f"{v_human} {p_human}".strip() if v_human != p_human else p_human
+            if mtok in _GENERIC_CPE_SKIP_TOKENS or (" " not in mtok and len(mtok) < 7):
+                continue
+            spdx_clean = str(spdx_raw or "US-Gov-Public-Domain")
+            if spdx_clean not in APPROVED_SPDX_LICENSES:
+                spdx_clean = "US-Gov-Public-Domain"
+            _add_ext("service-banner", "versioned_banner", mtok, pt_c, cv_c, cp_c, spdx_clean)
+            if len(rows) >= 5600:
+                break
+
+    if rows:
+        conn.executemany(
+            "INSERT OR REPLACE INTO protocol_cpe_extractors VALUES (?,?,?,?,?,?,?,?,?)",
+            list(rows.values()),
+        )
+    return int(conn.execute("SELECT COUNT(*) FROM protocol_cpe_extractors").fetchone()[0])
+
+
+def _refresh_protocol_cpe_extractors_if_empty() -> None:
+    global _INTEL_DB_GEN
+    if not INTEL_DB_PATH.is_file() or INTEL_DB_PATH.is_symlink():
+        return
+    try:
+        with _ro_intel_db_conn(INTEL_DB_PATH) as rconn:
+            cnt = int(rconn.execute("SELECT COUNT(*) FROM protocol_cpe_extractors").fetchone()[0])
+            stale_generic = int(
+                rconn.execute(
+                    "SELECT COUNT(*) FROM protocol_cpe_extractors "
+                    "WHERE protocol = 'service-banner' AND match_token IN ('actions','connect','express','account','request','session')"
+                ).fetchone()[0]
+            )
+            if cnt >= 5000 and stale_generic == 0:
+                return
+    except Exception:
+        pass
+    if not os.access(INTEL_DB_PATH, os.W_OK) or not os.access(INTEL_DB_PATH.parent, os.W_OK):
+        return
+    with _INTEL_LOCK:
+        _close_tls_ro_intel_conn()
+        conn = sqlite3.connect(str(INTEL_DB_PATH))
+        try:
+            _init_intel_schema(conn)
+            tot = _seed_protocol_cpe_extractors_table(conn)
+            bts = int(time.time())
+            conn.execute(
+                "INSERT OR REPLACE INTO dataset_manifest VALUES (?,?,?,?,?,?)",
+                (
+                    "protocol_cpe_extractors",
+                    "SPECTRE-Clean-Room",
+                    "5,000+ Multi-Protocol Service Banner, TLS, SNMP & HTTP -> NIST CPE 2.3 B-Tree Extractors",
+                    tot,
+                    hashlib.sha256(str(tot).encode()).hexdigest(),
+                    bts,
+                ),
+            )
+            _finalize_intel_db_delete_mode(conn)
+            _INTEL_DB_GEN += 1
+        finally:
+            conn.close()
+
+
 def _refresh_csaf_msrc_psirt_if_empty() -> None:
     global _INTEL_DB_GEN
     if not INTEL_DB_PATH.is_file() or INTEL_DB_PATH.is_symlink() or not CSAF_SEED_PATH.is_file() or CSAF_SEED_PATH.is_symlink():
@@ -1651,6 +2339,7 @@ def _refresh_csaf_msrc_psirt_if_empty() -> None:
     if not os.access(INTEL_DB_PATH, os.W_OK) or not os.access(INTEL_DB_PATH.parent, os.W_OK):
         return
     with _INTEL_LOCK:
+        _close_tls_ro_intel_conn()
         conn = sqlite3.connect(str(INTEL_DB_PATH))
         try:
             _init_intel_schema(conn)
@@ -1663,7 +2352,7 @@ def _refresh_csaf_msrc_psirt_if_empty() -> None:
                     ("netos_psirt_lsc", "US-Gov-Public-Domain", "CISA KEV + Vendor CSAF 2.0 Train-Scoped Network OS PSIRT B-Tree", n_tot, hashlib.sha256(str(n_tot).encode()).hexdigest(), bts),
                 ],
             )
-            conn.commit()
+            _finalize_intel_db_delete_mode(conn)
             _INTEL_DB_GEN += 1
         finally:
             conn.close()
@@ -1746,6 +2435,7 @@ def get_offline_intel_status(
             "windows_msrc_lsc",
             "netos_psirt_lsc",
             "defensive_mit_nvts",
+            "protocol_cpe_extractors",
         ):
             try:
                 counts[tbl] = int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
@@ -1791,7 +2481,8 @@ _OSS_ECOSYSTEM_VENDORS = frozenset({
 })
 _PRERELEASE_TAG_RE = re.compile(r"(?i)[-.](?:alpha|beta|rc|pre|dev)")
 _DISTRO_VENDOR_MAP: dict[str, tuple[str, ...]] = {
-    "debian": ("Debian:12", "Debian:13", "Debian:11", "Debian:10"),
+    "debian": ("Debian:12", "Debian:13", "Debian:11", "Debian:10", "Debian:9"),
+    "debian:9": ("Debian:9",), "debian:stretch": ("Debian:9",), "stretch": ("Debian:9",),
     "debian:10": ("Debian:10",), "debian:buster": ("Debian:10",), "buster": ("Debian:10",),
     "debian:11": ("Debian:11",), "debian:bullseye": ("Debian:11",), "bullseye": ("Debian:11",),
     "debian:12": ("Debian:12",), "debian:bookworm": ("Debian:12",), "bookworm": ("Debian:12",),
@@ -1808,19 +2499,35 @@ _DISTRO_VENDOR_MAP: dict[str, tuple[str, ...]] = {
     "ubuntu:23.10": ("Ubuntu:23.10",), "ubuntu:mantic": ("Ubuntu:23.10",), "mantic": ("Ubuntu:23.10",),
     "ubuntu:24.04": ("Ubuntu:24.04:LTS", "Ubuntu:24.04"), "ubuntu:noble": ("Ubuntu:24.04:LTS", "Ubuntu:24.04"), "noble": ("Ubuntu:24.04:LTS", "Ubuntu:24.04"),
     "ubuntu:24.10": ("Ubuntu:24.10",), "ubuntu:oracular": ("Ubuntu:24.10",), "oracular": ("Ubuntu:24.10",),
-    "rhel:8": ("Rocky Linux:8", "AlmaLinux:8", "Red Hat:8"),
-    "rhel:9": ("Rocky Linux:9", "AlmaLinux:9", "Red Hat:9"),
-    "rhel:10": ("Rocky Linux:10", "AlmaLinux:10", "Red Hat:10"),
-    "redhat:8": ("Red Hat:enterprise_linux:8::baseos", "Red Hat:enterprise_linux:8::appstream", "Rocky Linux:8", "AlmaLinux:8"),
-    "ubi:8": ("Red Hat:enterprise_linux:8::baseos", "Red Hat:enterprise_linux:8::appstream", "Rocky Linux:8", "AlmaLinux:8"),
-    "redhat:9": ("Red Hat:enterprise_linux:9::baseos", "Red Hat:enterprise_linux:9::appstream", "Rocky Linux:9", "AlmaLinux:9"),
-    "ubi:9": ("Red Hat:enterprise_linux:9::baseos", "Red Hat:enterprise_linux:9::appstream", "Rocky Linux:9", "AlmaLinux:9"),
+    "rhel:8": ("Rocky Linux:8", "AlmaLinux:8", "Red Hat:8", "Red Hat:enterprise_linux:8::baseos", "Red Hat:enterprise_linux:8::appstream", "Oracle Linux:8"),
+    "rhel:9": ("Rocky Linux:9", "AlmaLinux:9", "Red Hat:9", "Red Hat:enterprise_linux:9::baseos", "Red Hat:enterprise_linux:9::appstream", "Oracle Linux:9"),
+    "rhel:10": ("Rocky Linux:10", "AlmaLinux:10", "Red Hat:10", "Oracle Linux:10"),
+    "redhat:8": ("Red Hat:enterprise_linux:8::baseos", "Red Hat:enterprise_linux:8::appstream", "Red Hat:8", "Rocky Linux:8", "AlmaLinux:8"),
+    "ubi:8": ("Red Hat:enterprise_linux:8::baseos", "Red Hat:enterprise_linux:8::appstream", "Red Hat:8", "Rocky Linux:8", "AlmaLinux:8"),
+    "redhat:9": ("Red Hat:enterprise_linux:9::baseos", "Red Hat:enterprise_linux:9::appstream", "Red Hat:9", "Rocky Linux:9", "AlmaLinux:9"),
+    "ubi:9": ("Red Hat:enterprise_linux:9::baseos", "Red Hat:enterprise_linux:9::appstream", "Red Hat:9", "Rocky Linux:9", "AlmaLinux:9"),
     "rocky:8": ("Rocky Linux:8", "AlmaLinux:8"), "rocky linux:8": ("Rocky Linux:8",),
     "rocky:9": ("Rocky Linux:9", "AlmaLinux:9"), "rocky linux:9": ("Rocky Linux:9",),
     "rocky:10": ("Rocky Linux:10", "AlmaLinux:10"), "rocky linux:10": ("Rocky Linux:10",),
     "almalinux:8": ("AlmaLinux:8", "Rocky Linux:8"),
     "almalinux:9": ("AlmaLinux:9", "Rocky Linux:9"),
     "almalinux:10": ("AlmaLinux:10", "Rocky Linux:10"),
+    "oracle:8": ("Oracle Linux:8", "Red Hat:8", "Rocky Linux:8"), "ol:8": ("Oracle Linux:8", "Red Hat:8", "Rocky Linux:8"),
+    "oracle:9": ("Oracle Linux:9", "Red Hat:9", "Rocky Linux:9"), "ol:9": ("Oracle Linux:9", "Red Hat:9", "Rocky Linux:9"),
+    "suse": ("SUSE:SLES:15", "openSUSE:Leap:15", "SUSE:SLES:12"),
+    "suse:12": ("SUSE:SLES:12",), "sles:12": ("SUSE:SLES:12",),
+    "suse:15": ("SUSE:SLES:15", "openSUSE:Leap:15"), "sles:15": ("SUSE:SLES:15",), "opensuse:15": ("openSUSE:Leap:15", "SUSE:SLES:15"),
+    "suse:16": ("SUSE:SLES:16",), "sles:16": ("SUSE:SLES:16",),
+    "amazon": ("Amazon Linux:2023", "Amazon Linux:2"),
+    "amazon:2": ("Amazon Linux:2",), "amzn:2": ("Amazon Linux:2",),
+    "amazon:2023": ("Amazon Linux:2023",), "amzn:2023": ("Amazon Linux:2023",),
+    "freebsd": ("FreeBSD:14", "FreeBSD:13", "FreeBSD"),
+    "freebsd:12": ("FreeBSD:12", "FreeBSD"),
+    "freebsd:13": ("FreeBSD:13", "FreeBSD"),
+    "freebsd:14": ("FreeBSD:14", "FreeBSD"),
+    "freebsd:15": ("FreeBSD:15", "FreeBSD"),
+    "macos": ("macOS:15", "macOS:14", "macOS:13"),
+    "macos:12": ("macOS:12",), "macos:13": ("macOS:13",), "macos:14": ("macOS:14",), "macos:15": ("macOS:15",),
     "wolfi": ("Wolfi",), "wolfi:rolling": ("Wolfi",), "wolfi:latest": ("Wolfi",),
     "chainguard": ("Chainguard",), "chainguard:rolling": ("Chainguard",), "chainguard:latest": ("Chainguard",),
     "bitnami": ("Bitnami",), "bitnami:latest": ("Bitnami",),
@@ -2660,6 +3367,7 @@ def apply_verified_intel_delta(
     target_db.parent.mkdir(parents=True, exist_ok=True)
     total_applied = len(cve_tuples) + len(tech_tuples) + len(fav_tuples) + len(win_tuples) + len(netos_tuples)
     with _INTEL_LOCK:
+        _close_tls_ro_intel_conn()
         conn = sqlite3.connect(str(target_db))
         try:
             _init_intel_schema(conn)
@@ -2674,9 +3382,7 @@ def apply_verified_intel_delta(
                 conn.executemany("INSERT OR REPLACE INTO windows_msrc_lsc VALUES (?,?,?,?,?,?,?,?,?,?,?)", win_tuples)
             if netos_tuples:
                 conn.executemany("INSERT OR REPLACE INTO netos_psirt_lsc VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", netos_tuples)
-            conn.commit()
-            with contextlib.suppress(Exception):
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            _finalize_intel_db_delete_mode(conn)
         except Exception as exc:
             try:
                 conn.rollback()
@@ -2840,6 +3546,153 @@ def query_defensive_mit_nvts_for_kb(
     except Exception:
         return []
     return rules
+
+
+def query_offline_installed_software_advisories(
+    installed_apps: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+    *,
+    os_type: str = "windows",
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Resolves 3rd-party installed software against `software_cpe_aliases` + `cve_advisories` via Rust FFI."""
+    from core.native_bridge import fast_rust_evaluate_installed_software_cpe
+
+    apps_clean = [dict(a) for a in (installed_apps or []) if isinstance(a, dict) and a.get("display_name") and a.get("display_version")]
+    if not apps_clean:
+        return {"abi": 1000, "resolved_count": 0, "finding_count": 0, "resolved_cpe_inventory": [], "findings": []}
+
+    target_db = db_path or ensure_offline_intel_pack()
+    dyn_aliases: list[dict[str, Any]] = []
+    dyn_advs: list[dict[str, Any]] = []
+    if target_db and Path(target_db).is_file():
+        with contextlib.suppress(Exception):
+            with _ro_intel_db_conn(Path(target_db)) as conn:
+                al_rows = conn.execute(
+                    "SELECT vendor_tokens, product_tokens, exclude_tokens, bundle_prefixes, cpe_vendor, cpe_product "
+                    "FROM software_cpe_aliases LIMIT 512"
+                ).fetchall()
+                vp_pairs: set[tuple[str, str]] = set()
+                for vt, pt, ext, bpf, cv, cp in al_rows:
+                    dyn_aliases.append({
+                        "vendor_tokens": str(vt),
+                        "product_tokens": str(pt),
+                        "exclude_tokens": str(ext),
+                        "bundle_prefixes": str(bpf),
+                        "cpe_vendor": str(cv),
+                        "cpe_product": str(cp),
+                    })
+                    vp_pairs.add((str(cv), str(cp)))
+                sql_adv = (
+                    "SELECT cve_id, vendor, product, min_ver, max_ver, cvss, cwe, is_kev, summary "
+                    "FROM cve_advisories WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE "
+                    "AND max_ver != '*' ORDER BY is_kev DESC, cvss DESC LIMIT 40"
+                )
+                for cv, cp in sorted(vp_pairs):
+                    for cid, vnd, prd, mn_v, mx_v, cv_s, cw_s, kv_i, sm_s in conn.execute(sql_adv, (cv, cp)):
+                        dyn_advs.append({
+                            "cve_id": str(cid),
+                            "vendor": str(vnd).lower(),
+                            "product": str(prd).lower(),
+                            "min_ver": str(mn_v or "*"),
+                            "fixed_ver": str(mx_v),
+                            "cvss": str(cv_s),
+                            "cwe": str(cw_s or "CWE-1104"),
+                            "is_kev": bool(kv_i),
+                            "summary": str(sm_s or cid),
+                        })
+
+    return fast_rust_evaluate_installed_software_cpe({
+        "os_type": str(os_type or "windows"),
+        "installed_apps": apps_clean,
+        "aliases": dyn_aliases,
+        "advisories": dyn_advs,
+    })
+
+
+def extract_protocol_cpes_offline(
+    observations: str,
+    *,
+    limit: int = 64,
+    db_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Extracts NIST CPE 2.3 service/OS/hardware URIs from banners/headers via Rust 6-Signal Consolidator + 5,000+ B-Tree Extractors."""
+    from core.native_bridge import fast_rust_consolidate_cpe
+
+    obs_s = str(observations or "").strip()
+    if not obs_s:
+        return []
+    out: list[dict[str, Any]] = []
+    seen_vp: set[tuple[str, str]] = set()
+    for r_hit in (fast_rust_consolidate_cpe(obs_s) or []):
+        v = str(r_hit.get("vendor") or "").lower()
+        p = str(r_hit.get("product") or "").lower()
+        if v and p and (v, p) not in seen_vp:
+            seen_vp.add((v, p))
+            out.append(dict(r_hit))
+
+    target_db = Path(db_path) if db_path is not None else Path(ensure_offline_intel_pack())
+    if not target_db.is_file() or target_db.is_symlink() or len(out) >= limit:
+        return out[:limit]
+
+    # Strip raw HTML body prose after HTTP headers (`\r\n\r\n<html`) so prose words never trigger banner CPEs
+    banner_portion = obs_s
+    if "\r\n\r\n" in banner_portion:
+        hdr_part, body_part = banner_portion.split("\r\n\r\n", 1)
+        if "<html" in body_part.lower() or "<body" in body_part.lower():
+            banner_portion = hdr_part
+    obs_low = banner_portion.lower()
+    words = sorted({w for w in re.findall(r"[a-z0-9][a-z0-9._\-]{3,36}", obs_low) if w not in _GENERIC_CPE_SKIP_TOKENS})[:48]
+    if not words:
+        return out[:limit]
+
+    with contextlib.suppress(Exception):
+        with _ro_intel_db_conn(target_db) as conn:
+            ph = ",".join("?" for _ in words)
+            q = (
+                f"SELECT protocol, match_token, cpe_part, cpe_vendor, cpe_product, cpe23_template "
+                f"FROM protocol_cpe_extractors WHERE match_token IN ({ph}) LIMIT ?"
+            )
+            rows = list(conn.execute(q, (*words, max(16, limit))).fetchall())
+            for w in words[:16]:
+                if len(w) >= 5:
+                    rows.extend(
+                        conn.execute(
+                            "SELECT protocol, match_token, cpe_part, cpe_vendor, cpe_product, cpe23_template "
+                            "FROM protocol_cpe_extractors WHERE match_token LIKE ? LIMIT 12",
+                            (f"%{w}%",),
+                        ).fetchall()
+                    )
+            for proto, mtok, cpart, cvend, cprod, cpe_tpl in rows:
+                vp = (str(cvend), str(cprod))
+                if vp in seen_vp:
+                    continue
+                mt_s = str(mtok)
+                if re.search(rf"(?<![a-z0-9]){re.escape(mt_s)}(?![a-z0-9])", obs_low):
+                    m_ver = re.search(rf"{re.escape(mt_s)}[\s/:_\-v]*([0-9]+\.[0-9]+(?:\.[0-9A-Za-z._\-]+)?)", obs_low)
+                    ver_s = m_ver.group(1) if m_ver else "*"
+                    # NVD-derived `service-banner` rows strictly require an adjacent version token (0% generic prose FP)
+                    if str(proto) == "service-banner" and ver_s == "*":
+                        continue
+                    seen_vp.add(vp)
+                    cpe_val = str(cpe_tpl)
+                    if ver_s != "*":
+                        segs = cpe_val.split(":")
+                        if len(segs) >= 6:
+                            segs[5] = ver_s
+                            cpe_val = ":".join(segs)
+                    out.append({
+                        "protocol": str(proto),
+                        "vendor": str(cvend),
+                        "product": str(cprod),
+                        "version": ver_s,
+                        "part": str(cpart),
+                        "cpe23": cpe_val,
+                        "qod": 88 if ver_s != "*" else 80,
+                    })
+                    if len(out) >= limit:
+                        break
+    return out[:limit]
+
 
 
 

@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import copy
 import hashlib
@@ -121,6 +122,7 @@ CREATE TABLE IF NOT EXISTS scan_schedules (
     schedule_id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL,
     cron_expr TEXT NOT NULL, scan_profile TEXT DEFAULT 'external_easm',
     auto_verify_fix INTEGER DEFAULT 1, enabled INTEGER DEFAULT 1,
+    blackout_windows_json TEXT DEFAULT '[]',
     last_run_at TEXT DEFAULT '', next_run_at TEXT NOT NULL,
     created_by TEXT DEFAULT 'OrgAdmin', created_at TEXT NOT NULL
 );
@@ -166,11 +168,24 @@ CREATE INDEX IF NOT EXISTS idx_asset_fl_uid ON asset_finding_lifecycle(asset_uid
 
 
 
+_PG_HA_ALL_TABLES: tuple[str, ...] = (
+    "projects", "domains", "ports", "http_services", "endpoints", "js_assets",
+    "findings", "bug_chains", "task_logs", "scan_snapshots", "fleet_agents",
+    "rbac_principals", "audit_trail", "finding_lifecycle", "scan_schedules",
+    "credential_vault", "enterprise_assets", "asset_finding_lifecycle",
+)
+
+
 class DatabaseManager:
     def __init__(self, db_path: str | Path | None = None):
         rt_dir = resolve_writable_runtime_dir(Path(__file__).resolve().parent.parent)
         default_db = resolve_default_state_db_path(rt_dir)
         raw_p = str(db_path).strip() if db_path is not None else ""
+        self.postgres_dsn: str = ""
+        self.postgres_root_ca_pem: str = ""
+        self.postgres_wire_meta: dict = {}
+        self._hydrating_pg: bool = False
+        self._pg_table_hashes: dict[str, str] = {}
         if raw_p and re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*://", raw_p):
             if raw_p.lower().startswith("sqlite:///"):
                 raw_p = urllib.parse.unquote(raw_p[len("sqlite:///") :].split("?", 1)[0]) or ":memory:"
@@ -178,6 +193,20 @@ class DatabaseManager:
             elif raw_p.lower().startswith("sqlite://"):
                 raw_p = urllib.parse.unquote(raw_p[len("sqlite://") :].split("?", 1)[0]) or ":memory:"
                 db_path = raw_p
+            elif raw_p.lower().startswith(("postgresql://", "postgres://")):
+                from core.native_bridge import fast_go_postgres_wire_rpc
+                pg_ping = fast_go_postgres_wire_rpc(
+                    {"action": "ping_and_init", "dsn": raw_p, "connect_timeout_ms": 800}
+                )
+                if not pg_ping.get("ok"):
+                    raise RuntimeError(
+                        f"PostgreSQL v3 wire connection failed ({pg_ping.get('error', 'unreachable')}); "
+                        "refusing silent in-memory fallback to prevent scan data loss."
+                    )
+                self.postgres_dsn = raw_p
+                self.postgres_wire_meta = dict(pg_ping)
+                raw_p = ":memory:"
+                db_path = ":memory:"
             else:
                 raise RuntimeError(
                     "Non-SQLite database DSN is not supported in sovereign SQLite WAL runtime; "
@@ -256,7 +285,14 @@ class DatabaseManager:
                 self._conn.execute("ALTER TABLE findings ADD COLUMN qod_score INTEGER DEFAULT 90")
             if "canonical_host" not in f_cols:
                 self._conn.execute("ALTER TABLE findings ADD COLUMN canonical_host TEXT DEFAULT ''")
+            sched_cols = {
+                str(r[1]) for r in self._conn.execute("PRAGMA table_info(scan_schedules)").fetchall()
+            }
+            if "blackout_windows_json" not in sched_cols:
+                self._conn.execute("ALTER TABLE scan_schedules ADD COLUMN blackout_windows_json TEXT DEFAULT '[]'")
             self._conn.commit()
+            if self.postgres_dsn and self.postgres_wire_meta.get("ok"):
+                self._hydrate_from_postgres_ha()
 
     def _open_new_read_conn(self) -> sqlite3.Connection:
         rc = sqlite3.connect(str(self.db_path), timeout=60, check_same_thread=False)
@@ -379,9 +415,113 @@ class DatabaseManager:
                 self._conn.commit()
                 if bump_rev:
                     self._data_rev += 1
+                if self.postgres_dsn and self.postgres_wire_meta.get("ok") and not self._hydrating_pg:
+                    self._flush_dirty_tables_to_postgres_ha()
             except Exception:
                 self._conn.rollback()
                 raise
+
+    def _hydrate_from_postgres_ha(self) -> None:
+        if not self.postgres_dsn or not self.postgres_wire_meta.get("ok"):
+            return
+        from core.native_bridge import fast_go_postgres_wire_rpc
+        rep = fast_go_postgres_wire_rpc(
+            {
+                "action": "load_all_state",
+                "dsn": self.postgres_dsn,
+                "root_ca_pem": self.postgres_root_ca_pem,
+            }
+        )
+        if not rep.get("ok"):
+            raise RuntimeError(f"PostgreSQL v3 HA startup hydration failed: {rep.get('error', 'load_failed')}")
+        row_map = {
+            str(r.get("row_key") or ""): str(r.get("payload_b64") or "")
+            for r in (rep.get("state_rows") or [])
+            if isinstance(r, dict) and r.get("row_key")
+        }
+        with self._lock:
+            self._hydrating_pg = True
+            try:
+                self._conn.execute("PRAGMA foreign_keys=OFF;")
+                for tbl in _PG_HA_ALL_TABLES:
+                    rk = f"table:{tbl}"
+                    b64_s = row_map.get(rk, "")
+                    if not b64_s:
+                        continue
+                    raw_bytes = base64.b64decode(b64_s.encode("ascii"))
+                    rows = json.loads(raw_bytes.decode("utf-8"))
+                    if not isinstance(rows, list):
+                        continue
+                    valid_cols = [
+                        str(c[1]) for c in self._conn.execute(f"PRAGMA table_info({tbl})").fetchall()
+                    ]
+                    self._conn.execute(f"DELETE FROM {tbl}")
+                    for item in rows:
+                        if not isinstance(item, dict):
+                            continue
+                        present = [c for c in valid_cols if c in item]
+                        if not present:
+                            continue
+                        col_sql = ", ".join(present)
+                        ph_sql = ", ".join("?" for _ in present)
+                        vals = tuple(item[c] for c in present)
+                        self._conn.execute(
+                            f"INSERT OR REPLACE INTO {tbl} ({col_sql}) VALUES ({ph_sql})",
+                            vals,
+                        )
+                    self._pg_table_hashes[tbl] = hashlib.sha256(raw_bytes).hexdigest()
+                # Restore sqlite_sequence monotonic counters so new IDs never collide
+                has_seq = self._conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sqlite_sequence'"
+                ).fetchone()
+                if has_seq:
+                    for tbl, pk in (
+                        ("projects", "id"), ("domains", "id"), ("ports", "id"),
+                        ("http_services", "id"), ("endpoints", "id"), ("js_assets", "id"),
+                        ("findings", "id"), ("bug_chains", "id"), ("task_logs", "id"),
+                        ("scan_snapshots", "id"), ("audit_trail", "seq"), ("scan_schedules", "schedule_id"),
+                    ):
+                        mx = self._conn.execute(f"SELECT COALESCE(MAX({pk}), 0) FROM {tbl}").fetchone()[0]
+                        if int(mx or 0) > 0:
+                            self._conn.execute("DELETE FROM sqlite_sequence WHERE name = ?", (tbl,))
+                            self._conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)", (tbl, int(mx)))
+                self._conn.execute("PRAGMA foreign_keys=ON;")
+                self._conn.commit()
+                self._bundle_cache.clear()
+                self._scope_cache.clear()
+            finally:
+                self._hydrating_pg = False
+
+    def _flush_dirty_tables_to_postgres_ha(self) -> None:
+        if not self.postgres_dsn or not self.postgres_wire_meta.get("ok") or self._hydrating_pg:
+            return
+        from core.native_bridge import fast_go_postgres_wire_rpc
+        dirty_batch: list[dict[str, str]] = []
+        pending_hashes: dict[str, str] = {}
+        for tbl in _PG_HA_ALL_TABLES:
+            rows = [dict(r) for r in self._conn.execute(f"SELECT * FROM {tbl}").fetchall()]
+            raw_bytes = json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            h_hex = hashlib.sha256(raw_bytes).hexdigest()
+            if self._pg_table_hashes.get(tbl) != h_hex:
+                dirty_batch.append({
+                    "row_key": f"table:{tbl}",
+                    "payload_b64": base64.b64encode(raw_bytes).decode("ascii"),
+                })
+                pending_hashes[tbl] = h_hex
+        if not dirty_batch:
+            return
+        rep = fast_go_postgres_wire_rpc(
+            {
+                "action": "upsert_state_batch",
+                "dsn": self.postgres_dsn,
+                "root_ca_pem": self.postgres_root_ca_pem,
+                "advisory_lock_key": 948271001,
+                "state_rows": dirty_batch,
+            }
+        )
+        if not rep.get("ok"):
+            raise RuntimeError(f"PostgreSQL v3 HA write-through failed: {rep.get('error', 'upsert_failed')}")
+        self._pg_table_hashes.update(pending_hashes)
 
 
     @staticmethod
@@ -1620,6 +1760,7 @@ class DatabaseManager:
         dsn_or_path: str | Path | None = None,
         *,
         allow_ephemeral_fallback: bool = False,
+        pg_root_ca_pem: str = "",
     ) -> "DatabaseManager":
         raw = str(dsn_or_path or "").strip()
         if not raw or raw == ":memory:":
@@ -1632,14 +1773,30 @@ class DatabaseManager:
             tail = urllib.parse.unquote(raw[len("sqlite://") :].split("?", 1)[0])
             return cls(":memory:" if tail in ("", ":memory:") else tail)
         if raw_low.startswith(("postgresql://", "postgres://")):
+            from core.native_bridge import fast_go_postgres_wire_rpc
+            pg_ping = fast_go_postgres_wire_rpc(
+                {
+                    "action": "ping_and_init",
+                    "dsn": raw,
+                    "root_ca_pem": str(pg_root_ca_pem or ""),
+                    "connect_timeout_ms": 800,
+                }
+            )
+            if pg_ping.get("ok"):
+                inst = cls(":memory:")
+                inst.postgres_dsn = raw
+                inst.postgres_root_ca_pem = str(pg_root_ca_pem or "")
+                inst.postgres_wire_meta = dict(pg_ping)
+                inst._hydrate_from_postgres_ha()
+                return inst
             if allow_ephemeral_fallback:
                 inst = cls(":memory:")
                 inst.postgres_dsn = raw
                 return inst
             raise RuntimeError(
-                "PostgreSQL DSN is not active in sovereign SQLite WAL runtime; "
+                f"PostgreSQL v3 wire connection failed ({pg_ping.get('error', 'unreachable')}); "
                 "refusing silent in-memory fallback to prevent scan data loss. "
-                "Use a persistent sqlite:////abs/path/to/apex_state.db DSN or --db path."
+                "Use a reachable postgresql:// v3 HA endpoint or persistent sqlite:////abs/path/to/apex_state.db."
             )
         if re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*://", raw):
             raise RuntimeError(
@@ -1647,6 +1804,80 @@ class DatabaseManager:
                 "use sqlite:////abs/path/to/apex_state.db or --db /path/to/apex_state.db."
             )
         return cls(raw)
+
+    def pg_try_advisory_lock(self, lock_key: int) -> bool:
+        if not self.postgres_dsn or not self.postgres_wire_meta.get("ok"):
+            raise RuntimeError("PostgreSQL v3 wire session is not active on this DatabaseManager.")
+        from core.native_bridge import fast_go_postgres_wire_rpc
+        rep = fast_go_postgres_wire_rpc(
+            {
+                "action": "advisory_lock",
+                "dsn": self.postgres_dsn,
+                "root_ca_pem": self.postgres_root_ca_pem,
+                "advisory_lock_key": int(lock_key),
+            }
+        )
+        return bool(rep.get("ok") and rep.get("lock_acquired"))
+
+    def pg_advisory_unlock(self, lock_key: int) -> bool:
+        if not self.postgres_dsn or not self.postgres_wire_meta.get("ok"):
+            raise RuntimeError("PostgreSQL v3 wire session is not active on this DatabaseManager.")
+        from core.native_bridge import fast_go_postgres_wire_rpc
+        rep = fast_go_postgres_wire_rpc(
+            {
+                "action": "advisory_unlock",
+                "dsn": self.postgres_dsn,
+                "root_ca_pem": self.postgres_root_ca_pem,
+                "advisory_lock_key": int(lock_key),
+            }
+        )
+        return bool(rep.get("ok"))
+
+    def sync_project_bundle_to_postgres(self, project_id: int) -> dict:
+        if not self.postgres_dsn or not self.postgres_wire_meta.get("ok"):
+            raise RuntimeError("PostgreSQL v3 wire session is not active on this DatabaseManager.")
+        from core.native_bridge import fast_go_postgres_wire_rpc
+        bnd = self.get_project_bundle(int(project_id))
+        proj = bnd.get("project") or {}
+        if not proj:
+            return {"ok": False, "error": "project_not_found"}
+        with self._lock:
+            self._flush_dirty_tables_to_postgres_ha()
+        raw_b = json.dumps(bnd, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return fast_go_postgres_wire_rpc(
+            {
+                "action": "upsert_state_batch",
+                "dsn": self.postgres_dsn,
+                "root_ca_pem": self.postgres_root_ca_pem,
+                "state_rows": [
+                    {
+                        "row_key": f"bundle:{int(project_id)}",
+                        "payload_b64": base64.b64encode(raw_b).decode("ascii"),
+                    }
+                ],
+            }
+        )
+
+    def load_project_bundle_from_postgres(self, project_id: int) -> dict:
+        if not self.postgres_dsn or not self.postgres_wire_meta.get("ok"):
+            raise RuntimeError("PostgreSQL v3 wire session is not active on this DatabaseManager.")
+        from core.native_bridge import fast_go_postgres_wire_rpc
+        rep = fast_go_postgres_wire_rpc(
+            {
+                "action": "load_all_state",
+                "dsn": self.postgres_dsn,
+                "root_ca_pem": self.postgres_root_ca_pem,
+            }
+        )
+        if not rep.get("ok"):
+            return {}
+        target_key = f"bundle:{int(project_id)}"
+        for sr in (rep.get("state_rows") or []):
+            if isinstance(sr, dict) and sr.get("row_key") == target_key and sr.get("payload_b64"):
+                loaded = json.loads(base64.b64decode(str(sr["payload_b64"]).encode("ascii")).decode("utf-8"))
+                return loaded if isinstance(loaded, dict) else {}
+        self._hydrate_from_postgres_ha()
+        return self.get_project_bundle(int(project_id))
 
     def export_control_plane_state(self) -> dict:
         projects = self.get_projects()
@@ -2184,21 +2415,60 @@ class DatabaseManager:
         *,
         scan_profile: str = "external_easm",
         auto_verify_fix: bool = True,
+        blackout_windows: list[dict] | str | None = None,
         created_by: str = "OrgAdmin",
         now_ts: str | None = None,
     ) -> int:
         ts_str = str(now_ts or self.now())
         next_s = compute_next_cron_run(cron_expr, ts_str)
+        if isinstance(blackout_windows, str):
+            bw_json = blackout_windows.strip() or "[]"
+        elif isinstance(blackout_windows, list):
+            bw_json = json.dumps(blackout_windows, ensure_ascii=False)
+        else:
+            bw_json = "[]"
         with self._get_conn(bump_rev=False):
             cur = self._conn.execute(
                 """
                 INSERT INTO scan_schedules (
-                    project_id, cron_expr, scan_profile, auto_verify_fix, enabled, last_run_at, next_run_at, created_by, created_at
-                ) VALUES (?, ?, ?, ?, 1, '', ?, ?, ?)
+                    project_id, cron_expr, scan_profile, auto_verify_fix, enabled,
+                    blackout_windows_json, last_run_at, next_run_at, created_by, created_at
+                ) VALUES (?, ?, ?, ?, 1, ?, '', ?, ?, ?)
                 """,
-                (int(project_id), str(cron_expr).strip(), str(scan_profile), 1 if auto_verify_fix else 0, next_s, str(created_by), ts_str),
+                (int(project_id), str(cron_expr).strip(), str(scan_profile), 1 if auto_verify_fix else 0, bw_json, next_s, str(created_by), ts_str),
             )
             return int(cur.lastrowid or 0)
+
+    def evaluate_blackout_and_checkpoint_pause(
+        self,
+        project_id: int,
+        blackout_windows: list[dict] | str | None = None,
+        *,
+        eval_timestamp_rfc3339: str = "",
+    ) -> dict:
+        from core.native_bridge import fast_go_eval_scan_window
+        rules: list[dict] = []
+        if isinstance(blackout_windows, list):
+            rules = list(blackout_windows)
+        elif isinstance(blackout_windows, str) and blackout_windows.strip():
+            rules = json.loads(blackout_windows)
+        else:
+            with self._read_scope() as rconn:
+                rows = rconn.execute(
+                    "SELECT blackout_windows_json FROM scan_schedules WHERE project_id = ? AND enabled = 1",
+                    (int(project_id),),
+                ).fetchall()
+                for r in rows:
+                    parsed = json.loads(str(r["blackout_windows_json"] or "[]"))
+                    if isinstance(parsed, list):
+                        rules.extend(parsed)
+        rep = fast_go_eval_scan_window(
+            {"eval_timestamp_rfc3339": str(eval_timestamp_rfc3339 or ""), "blackout_windows": rules}
+        )
+        if rep.get("ok") and rep.get("in_blackout"):
+            self.pause_project_scan(int(project_id), current_phase="blackout_window_freeze")
+            rep["project_status"] = "PAUSED"
+        return rep
 
     def get_due_scan_schedules(self, *, now_ts: str | None = None) -> list[dict]:
         ts_str = str(now_ts or self.now())

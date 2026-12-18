@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-TLS-CURL-VERIFYPEER-OFF
+kind: sast-taint-v1
+title: "C/C++ libcurl CURLOPT_SSL_VERIFYPEER Disabled (0L) (CWE-295)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: High
+cvss: 7.8
+cwe: CWE-295
+owasp: A02:2021
+qod: 97
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "curl_easy_setopt"
+param_sources: true
+arg_must_contain_any:
+- "CURLOPT_SSL_VERIFYPEER, 0"
+- "CURLOPT_SSL_VERIFYHOST, 0"
+remediation: "Enforce `curl_easy_setopt(ch, CURLOPT_SSL_VERIFYPEER, 1L)` and `CURLOPT_SSL_VERIFYHOST, 2L`."
+test_cases:
+  true_positive:
+    language: c
+    code: "void bad_curl(CURL *ch) {\n    curl_easy_setopt(ch, CURLOPT_SSL_VERIFYPEER, 0);\n}\n"
+  true_negative:
+    language: c
+    code: "void good_curl(CURL *ch) {\n    curl_easy_setopt(ch, CURLOPT_SSL_VERIFYPEER, 1);\n}\n"

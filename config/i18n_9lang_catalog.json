@@ -71,7 +71,7 @@
     }
   ],
   "key_count": 238,
-  "catalog_sha256": "96b02c1dac8a9af2bba447218044f3789015688c6507efd3ea4c57791a93e31d",
+  "catalog_sha256": "75459ec484af74eaab04e3b695bd52d811a0c3d64dbf8a6581bb28f8a3b7a43f",
   "translations": {
     "en": {
       "brand_sub": "Attack Surface Studio",
@@ -96,7 +96,7 @@
       "btn_pause": "Pause",
       "btn_stop": "Stop",
       "tip_lang_select": "Interface & Report Language",
-      "st_ready": "SPECTRE v24.3.0 ready — Select a project or start an audit",
+      "st_ready": "SPECTRE v25.0.0 ready — Select a project or start an audit",
       "st_daemon_checking": "UDS Daemon: Checking",
       "st_daemon_standby": "UDS Daemon: STANDBY",
       "kpi_domains": "Subdomains & DNS",
@@ -311,7 +311,9 @@
       "cat_cicd": "CI/CD Pipeline Security",
       "cat_network": "Network & Protocol Posture",
       "cat_web_api": "Web & API Security Posture",
-      "cat_authz": "Authentication & Authorization"
+      "cat_authz": "Authentication & Authorization",
+      "kpi_sieve_eps": "6-Layer Sieve & CVSS v4.0",
+      "kpi_sieve_sub": "{n}/6 layers · EPS"
     },
     "ru": {
       "brand_sub": "Студия анализа поверхности атаки",
@@ -336,7 +338,7 @@
       "btn_pause": "Пауза",
       "btn_stop": "Стоп",
       "tip_lang_select": "Язык интерфейса и отчётов",
-      "st_ready": "SPECTRE v24.3.0 готов — Выберите проект или запустите аудит",
+      "st_ready": "SPECTRE v25.0.0 готов — Выберите проект или запустите аудит",
       "st_daemon_checking": "UDS Демон: Проверка",
       "st_daemon_standby": "UDS Демон: ОЖИДАНИЕ",
       "kpi_domains": "Субдомены и DNS",
@@ -551,7 +553,9 @@
       "cat_cicd": "Безопасность конвейера CI/CD",
       "cat_network": "Сетевые сервисы и протоколы",
       "cat_web_api": "Защищённость Веб и API",
-      "cat_authz": "Аутентификация и авторизация"
+      "cat_authz": "Аутентификация и авторизация",
+      "kpi_sieve_eps": "6-слойный Sieve и CVSS v4.0",
+      "kpi_sieve_sub": "{n}/6 слоёв · EPS"
     },
     "fr": {
       "brand_sub": "Studio de surface d'attaque",
@@ -576,7 +580,7 @@
       "btn_pause": "Pause",
       "btn_stop": "Arrêter",
       "tip_lang_select": "Langue de l'interface et des rapports",
-      "st_ready": "SPECTRE v24.3.0 prêt — Sélectionnez un projet ou lancez un audit",
+      "st_ready": "SPECTRE v25.0.0 prêt — Sélectionnez un projet ou lancez un audit",
       "st_daemon_checking": "Démon UDS : Vérification",
       "st_daemon_standby": "Démon UDS : VEILLE",
       "kpi_domains": "Sous-domaines & DNS",
@@ -791,7 +795,9 @@
       "cat_cicd": "Sécurité des pipelines CI/CD",
       "cat_network": "Posture réseau & protocoles",
       "cat_web_api": "Posture de sécurité Web & API",
-      "cat_authz": "Authentification & Autorisation"
+      "cat_authz": "Authentification & Autorisation",
+      "kpi_sieve_eps": "Tamis 6 couches & CVSS v4.0",
+      "kpi_sieve_sub": "{n}/6 couches · EPS"
     },
     "de": {
       "brand_sub": "Angriffsflächen-Studio",
@@ -816,7 +822,7 @@
       "btn_pause": "Pause",
       "btn_stop": "Stopp",
       "tip_lang_select": "Oberflächen- und Berichtssprache",
-      "st_ready": "SPECTRE v24.3.0 bereit — Projekt auswählen oder Audit starten",
+      "st_ready": "SPECTRE v25.0.0 bereit — Projekt auswählen oder Audit starten",
       "st_daemon_checking": "UDS-Daemon: Prüfung",
       "st_daemon_standby": "UDS-Daemon: BEREIT",
       "kpi_domains": "Subdomains & DNS",
@@ -1031,7 +1037,9 @@
       "cat_cicd": "CI/CD-Pipeline-Sicherheit",
       "cat_network": "Netzwerk- & Protokoll-Posture",
       "cat_web_api": "Web- & API-Sicherheitsstatus",
-      "cat_authz": "Authentifizierung & Autorisierung"
+      "cat_authz": "Authentifizierung & Autorisierung",
+      "kpi_sieve_eps": "6-Schicht-Sieve & CVSS v4.0",
+      "kpi_sieve_sub": "{n}/6 Schichten · EPS"
     },
     "pt": {
       "brand_sub": "Estúdio de Superfície de Ataque",
@@ -1056,7 +1064,7 @@
       "btn_pause": "Pausar",
       "btn_stop": "Parar",
       "tip_lang_select": "Idioma da Interface e Relatórios",
-      "st_ready": "SPECTRE v24.3.0 pronto — Selecione um projeto ou inicie uma auditoria",
+      "st_ready": "SPECTRE v25.0.0 pronto — Selecione um projeto ou inicie uma auditoria",
       "st_daemon_checking": "Daemon UDS: Verificando",
       "st_daemon_standby": "Daemon UDS: ESPERA",
       "kpi_domains": "Subdomínios e DNS",
@@ -1271,7 +1279,9 @@
       "cat_cicd": "Segurança de Pipeline CI/CD",
       "cat_network": "Postura de Rede & Protocolos",
       "cat_web_api": "Postura de Segurança Web & API",
-      "cat_authz": "Autenticação & Autorização"
+      "cat_authz": "Autenticação & Autorização",
+      "kpi_sieve_eps": "Crivo 6 camadas & CVSS v4.0",
+      "kpi_sieve_sub": "{n}/6 camadas · EPS"
     },
     "ar": {
       "brand_sub": "استوديو تحليل سطح الهجوم",
@@ -1296,7 +1306,7 @@
       "btn_pause": "إيقاف مؤقت",
       "btn_stop": "إيقاف",
       "tip_lang_select": "لغة الواجهة والتقارير",
-      "st_ready": "SPECTRE v24.3.0 جاهز — اختر مشروعاً أو ابدأ الفحص الأمني",
+      "st_ready": "SPECTRE v25.0.0 جاهز — اختر مشروعاً أو ابدأ الفحص الأمني",
       "st_daemon_checking": "خدمة UDS: جاري التحقق",
       "st_daemon_standby": "خدمة UDS: وضع الاستعداد",
       "kpi_domains": "النطاقات الفرعية وDNS",
@@ -1511,7 +1521,9 @@
       "cat_cicd": "أمن خطوط أنابيب CI/CD",
       "cat_network": "وضع الشبكة والبروتوكولات",
       "cat_web_api": "وضع أمن الويب وواجهات API",
-      "cat_authz": "المصادقة والتفويض"
+      "cat_authz": "المصادقة والتفويض",
+      "kpi_sieve_eps": "مصفاة 6 طبقات و CVSS v4.0",
+      "kpi_sieve_sub": "{n}/6 طبقات · EPS"
     },
     "zh": {
       "brand_sub": "攻击面安全工作台",
@@ -1536,7 +1548,7 @@
       "btn_pause": "暂停",
       "btn_stop": "停止",
       "tip_lang_select": "界面与报告语言",
-      "st_ready": "SPECTRE v24.3.0 就绪 — 请选择项目或启动安全审计",
+      "st_ready": "SPECTRE v25.0.0 就绪 — 请选择项目或启动安全审计",
       "st_daemon_checking": "UDS 守护进程：检测中",
       "st_daemon_standby": "UDS 守护进程：待命",
       "kpi_domains": "子域名与 DNS",
@@ -1751,7 +1763,9 @@
       "cat_cicd": "CI/CD 流水线安全",
       "cat_network": "网络与协议安全态势",
       "cat_web_api": "Web 与 API 安全态势",
-      "cat_authz": "身份认证与访问授权"
+      "cat_authz": "身份认证与访问授权",
+      "kpi_sieve_eps": "6层全谱筛查与 CVSS v4.0",
+      "kpi_sieve_sub": "{n}/6 层 · EPS"
     },
     "ko": {
       "brand_sub": "공격 표면 분석 스튜디오",
@@ -1776,7 +1790,7 @@
       "btn_pause": "일시중지",
       "btn_stop": "중지",
       "tip_lang_select": "인터페이스 및 보고서 언어",
-      "st_ready": "SPECTRE v24.3.0 준비 완료 — 프로젝트를 선택하거나 감사를 시작하세요",
+      "st_ready": "SPECTRE v25.0.0 준비 완료 — 프로젝트를 선택하거나 감사를 시작하세요",
       "st_daemon_checking": "UDS 데몬: 확인 중",
       "st_daemon_standby": "UDS 데몬: 대기 중",
       "kpi_domains": "서브도메인 및 DNS",
@@ -1991,7 +2005,9 @@
       "cat_cicd": "CI/CD 파이프라인 보안",
       "cat_network": "네트워크 및 프로토콜 태세",
       "cat_web_api": "웹 및 API 보안 태세",
-      "cat_authz": "인증 및 권한 부여"
+      "cat_authz": "인증 및 권한 부여",
+      "kpi_sieve_eps": "6계층 전체 스펙트럼 및 CVSS v4.0",
+      "kpi_sieve_sub": "{n}/6 계층 · EPS"
     },
     "uz": {
       "brand_sub": "Hujum Yuzasi Studiyasi",
@@ -2016,7 +2032,7 @@
       "btn_pause": "Pauza",
       "btn_stop": "To'xtatish",
       "tip_lang_select": "Interfeys va hisobot tili",
-      "st_ready": "SPECTRE v24.3.0 tayyor — Loyiha tanlang yoki skan boshlang",
+      "st_ready": "SPECTRE v25.0.0 tayyor — Loyiha tanlang yoki skan boshlang",
       "st_daemon_checking": "UDS Daemon: Tekshirilmoqda",
       "st_daemon_standby": "UDS Daemon: KUTISHDA",
       "kpi_domains": "Subdomenlar va DNS",
@@ -2231,8 +2247,10 @@
       "cat_cicd": "CI/CD quvuri xavfsizligi",
       "cat_network": "Tarmoq va protokollar holati",
       "cat_web_api": "Veb va API xavfsizlik holati",
-      "cat_authz": "Autentifikatsiya va avtorizatsiya"
+      "cat_authz": "Autentifikatsiya va avtorizatsiya",
+      "kpi_sieve_eps": "6-Qavatli Elak va CVSS v4.0",
+      "kpi_sieve_sub": "{n}/6 qavat · EPS"
     }
   },
-  "version": "24.3.0"
+  "version": "25.0.0"
 }

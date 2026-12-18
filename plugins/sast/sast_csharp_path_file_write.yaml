@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CSHARP-PATH-FILE-WRITE
+kind: sast-taint-v1
+title: "C# File.WriteAllBytes / WriteAllText Arbitrary File Overwrite (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.0
+cwe: CWE-22
+owasp: A03:2021
+qod: 95
+languages:
+- csharp
+mode: taint
+callees:
+- "File.WriteAllBytes"
+- "File.WriteAllText"
+param_sources: true
+sanitizers:
+- "Path.GetFileName"
+tainted_arg_indices:
+- 0
+remediation: "Sanitize filenames with `Path.GetFileName(name)` and verify `Path.GetFullPath` starts with the storage root."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "using System.IO;\nclass Writer {\n  void Save(string targetFile, string text) {\n    File.WriteAllText(targetFile, text);\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "using System.IO;\nclass WriterSafe {\n  void Save(string targetFile, string text) {\n    string clean = Path.GetFileName(targetFile);\n    File.WriteAllText(clean, text);\n  }\n}\n"

@@ -3370,6 +3370,13 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"zone_mtls13_ed25519_signed_job_and_zstd_relay", runZoneMtls13Ed25519SignedJobAndZstdRelayCheckGo},
 		{"zone_tampered_sig_and_out_of_zone_cidr_containment", runZoneTamperedSigAndDualCustodyCidrCheckGo},
 		{"defensive_mit_compiler_5decoy_and_msrc_cvrf_v3", runDefensiveMitCompilerAndMsrcCvrfV3CheckGo},
+		{"pure_go_kerberos_v5_aes256_spnego_smb2_winrm_ldap", runPureGoKerberosV5SpnegoWireCheckGo},
+		{"smb2_winreg_dcerpc_and_db_hypervisor_lsc", runSmb2WinregDcerpcAndDbHypervisorLscCheckGo},
+		{"enterprise_125_protocols_dicom_hl7_ajp_db2_redfish_fins", runEnterprise125ProtocolsWireCheckGo},
+		{"cloud_cspm_sigv4_gcp_rs256_azure_arm_cloudflare_origin_wire", runCloudCspmSigV4GcpRs256AzureCfWireCheckGo},
+		{"stateful_api_crud_bola_graphql_4role_and_grpc_reflection_wire", runApiCrudBolaGraphql4RoleAndGrpcWireCheckGo},
+		{"pure_go_postgres_v3_scram_sha256_tls13_and_advisory_lock_wire", runPureGoPostgresV3ScramTls13AndAdvisoryLockWireCheckGo},
+		{"blackout_window_scheduler_four_eyes_rbac_and_zone_cidr_sharding_wire", runBlackoutSchedulerFourEyesRbacAndZoneShardingWireCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

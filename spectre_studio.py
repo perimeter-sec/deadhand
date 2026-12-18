@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-SPECTRE Universal Studio Controller (`spectre_studio.py` v24.3.0)
+SPECTRE Universal Studio Controller (`spectre_studio.py` v25.0.0)
 =================================================================
 Canonical cross-platform workstation entrypoint for SPECTRE Studio:
 - Launches the native GTK3 + WebKit2 desktop workstation (`SpectreStudioWindow`)
@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-SPECTRE_STUDIO_VERSION = "24.3.0"
+SPECTRE_STUDIO_VERSION = "25.0.0"
 BASE_DIR = Path(__file__).resolve().parent
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))

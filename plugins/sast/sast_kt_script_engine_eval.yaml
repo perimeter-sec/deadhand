@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-SCRIPT-ENGINE-EVAL
+kind: sast-taint-v1
+title: "Kotlin JSR-223 ScriptEngine.eval Arbitrary Code Execution (CWE-94)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-94
+owasp: A03:2021
+qod: 96
+languages:
+- kotlin
+mode: taint
+callees:
+- "scriptEngine.eval"
+- "engine.eval"
+param_sources: true
+sanitizers:
+- "allowlistedFormula"
+tainted_arg_indices:
+- 0
+remediation: "Remove dynamic ScriptEngine.eval on user expressions; evaluate arithmetic/rules via a non-Turing AST evaluator."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun evalExpr(scriptEngine: ScriptEngine, expr: String) {\n    scriptEngine.eval(expr)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun evalExprSafe(scriptEngine: ScriptEngine) {\n    scriptEngine.eval(\"1 + 1\")\n}\n"

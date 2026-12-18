@@ -754,7 +754,7 @@ func probeUdpAmpAndDiscoveryGo(host string, disp string, logicalPort int, connec
 			return &SocketProbeResult{Host: disp, Port: 1900, Service: "upnp", Version: "UPnP SSDP", Banner: truncStrGo(string(raw), 120)}
 		}
 	}
-	return nil
+	return probeEnterprise125UdpSocketsGo(host, disp, logicalPort, connectPort, tms)
 }
 
 func ProbeUdpPortsConcurrentGo(host string, dispHost string, specs []SocketProbeSpec, timeoutMs int) []SocketProbeResult {
@@ -934,6 +934,10 @@ type LdapPostureAuditReqGo struct {
 	SNI          string `json:"sni,omitempty"`
 	BindDN       string `json:"bind_dn,omitempty"`
 	BindPassword string `json:"bind_password,omitempty"`
+	AuthMode     string `json:"auth_mode,omitempty"` // "auto" | "kerberos" | "simple"
+	Realm        string `json:"realm,omitempty"`
+	KdcHostPort  string `json:"kdc_host_port,omitempty"`
+	Aes256Hex    string `json:"aes256_key_hex,omitempty"`
 	BaseDN       string `json:"base_dn,omitempty"`
 	ProxyURL     string `json:"proxy_url,omitempty"`
 	TimeoutMs    int    `json:"timeout_ms,omitempty"`
@@ -963,6 +967,7 @@ type LdapPostureAuditReportGo struct {
 	Port             int                    `json:"port"`
 	UseTLS           bool                   `json:"use_tls"`
 	BindSucceeded    bool                   `json:"bind_succeeded"`
+	AuthProtocolUsed string                 `json:"auth_protocol_used,omitempty"`
 	BaseDN           string                 `json:"base_dn,omitempty"`
 	ConfigDN         string                 `json:"config_dn,omitempty"`
 	DnsHostName      string                 `json:"dns_host_name,omitempty"`
@@ -1360,8 +1365,47 @@ func AuditLdapDirectoryPostureGo(req *LdapPostureAuditReqGo) *LdapPostureAuditRe
 	}
 	defer func() { _ = conn.Close() }()
 
-	// Step 1: Read-Only RFC 4511 Simple Bind
-	bindReq := buildBerSimpleBindReqGo(1, strings.TrimSpace(req.BindDN), req.BindPassword)
+	// Step 1: Read-Only RFC 4511 Simple Bind or SASL GSS-SPNEGO Kerberos v5 Bind
+	authMode := strings.ToLower(strings.TrimSpace(req.AuthMode))
+	if authMode == "" {
+		authMode = "auto"
+	}
+	var bindReq []byte
+	authUsed := "ldap_simple_bind"
+	tryKrb := authMode == "kerberos" || (authMode == "auto" && (strings.TrimSpace(req.KdcHostPort) != "" || strings.TrimSpace(req.Aes256Hex) != ""))
+	if tryKrb {
+		dom, usr := splitDomainAndUserCredGo(req.BindDN, req.Realm)
+		realm := strings.TrimSpace(req.Realm)
+		if realm == "" {
+			realm = dom
+		}
+		krbTok, krbSign, kErr := BuildSpnegoKerberosApReqTokenGo(
+			KerberosAuthSpecGo{
+				Realm:       realm,
+				KdcHostPort: req.KdcHostPort,
+				Principal:   usr,
+				Password:    req.BindPassword,
+				Aes256Hex:   req.Aes256Hex,
+				TargetSPN:   "ldap/" + host,
+				ProxyURL:    req.ProxyURL,
+				TimeoutMs:   tms,
+			},
+			host, nil, nil,
+		)
+		wipeBytesGo(krbSign[:])
+		if kErr != nil {
+			if authMode == "kerberos" {
+				rep.Error = kErr.Error()
+				return rep
+			}
+		} else {
+			bindReq = buildBerSaslSpnegoBindReqGo(1, krbTok)
+			authUsed = "kerberos_v5_sasl_spnego"
+		}
+	}
+	if len(bindReq) == 0 {
+		bindReq = buildBerSimpleBindReqGo(1, strings.TrimSpace(req.BindDN), req.BindPassword)
+	}
 	_ = conn.SetDeadline(time.Now().Add(dur))
 	if _, err := conn.Write(bindReq); err != nil {
 		rep.Error = "bind_write_failed"
@@ -1384,6 +1428,7 @@ func AuditLdapDirectoryPostureGo(req *LdapPostureAuditReqGo) *LdapPostureAuditRe
 		return rep
 	}
 	rep.BindSucceeded = true
+	rep.AuthProtocolUsed = authUsed
 	rep.OK = true
 
 	// Step 2: Query RootDSE for defaultNamingContext & configurationNamingContext

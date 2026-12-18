@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-SQLI-DIESEL-SQL-QUERY
+kind: sast-taint-v1
+title: "Rust diesel::sql_query Unparameterized Raw SQL Execution (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.9
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- rust
+mode: taint
+callees:
+- "diesel::sql_query"
+- "sql_query"
+param_sources: true
+sanitizers:
+- "parse_uuid"
+tainted_arg_indices:
+- 0
+remediation: "Use diesel::sql_query with `.bind::<Text, _>(val)` placeholders instead of format! concatenation."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn search_orders(sku: &str) {\n    let raw = format!(\"SELECT * FROM orders WHERE sku = '{sku}'\");\n    let _ = diesel::sql_query(raw);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn search_orders_safe() {\n    let _ = diesel::sql_query(\"SELECT * FROM orders WHERE sku = $1\");\n}\n"

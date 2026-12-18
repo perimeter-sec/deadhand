@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-ZIPSLIP-EXTRACTALL
+kind: sast-taint-v1
+title: "Python zipfile.ZipFile.extractall Unvalidated Archive Extraction (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-22
+owasp: A03:2021
+qod: 93
+languages:
+- python
+mode: taint
+callees:
+- "zf.extractall"
+- "zip_ref.extractall"
+param_sources: true
+sanitizers:
+- "verify_zip_members"
+tainted_arg_indices:
+- 0
+remediation: "Inspect every `ZipInfo.filename` to reject `..` and absolute paths before extracting archive members."
+test_cases:
+  true_positive:
+    language: python
+    code: "def unpack_zip(zf, out_dir):\n    zf.extractall(out_dir)\n"
+  true_negative:
+    language: python
+    code: "def unpack_zip_safe(zf, out_dir):\n    clean_d = verify_zip_members(out_dir)\n    zf.extractall(clean_d)\n"

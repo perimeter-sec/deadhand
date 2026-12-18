@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-CMDI-SHELLJS
+kind: sast-taint-v1
+title: "Node.js shelljs.exec OS Command Injection (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.7
+cwe: CWE-78
+owasp: A03:2021
+qod: 96
+languages:
+- typescript
+- javascript
+mode: taint
+callees:
+- "shell.exec"
+- "shelljs.exec"
+param_sources: true
+sanitizers:
+- "shellEscape"
+tainted_arg_indices:
+- 0
+remediation: "Replace `shelljs.exec` with `child_process.execFile(binary, [args], { shell: false })`."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function runGit(shell: any, branch: string) {\n  return shell.exec(`git checkout ${branch}`);\n}\n"
+  true_negative:
+    language: typescript
+    code: "export function runGitSafe(shell: any) {\n  return shell.exec('git status');\n}\n"

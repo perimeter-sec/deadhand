@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-DESER-XSTREAM
+kind: sast-taint-v1
+title: "Java XStream.fromXML Arbitrary Object Deserialization (CWE-502)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-502
+owasp: A08:2021
+qod: 96
+languages:
+- java
+mode: taint
+callees:
+- "xstream.fromXML"
+param_sources: true
+sanitizers:
+- "allowTypesByWildcard"
+tainted_arg_indices:
+- 0
+remediation: "Configure `xstream.addPermission(NoTypePermission.NONE)` and allowlist only explicit DTO classes."
+test_cases:
+  true_positive:
+    language: java
+    code: "class XmlDec {\n  Object parse(XStream xstream, String xml) {\n    return xstream.fromXML(xml);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "class XmlDecSafe {\n  Object parse(XStream xstream) {\n    return xstream.fromXML(\"<ok/>\");\n  }\n}\n"

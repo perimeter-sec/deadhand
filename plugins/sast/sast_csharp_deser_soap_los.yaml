@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CSHARP-DESER-SOAP-LOS
+kind: sast-taint-v1
+title: "C# LosFormatter / SoapFormatter Unsafe Object Deserialization (CWE-502)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-502
+owasp: A08:2021
+qod: 97
+languages:
+- csharp
+mode: taint
+callees:
+- "losFormatter.Deserialize"
+- "soapFormatter.Deserialize"
+param_sources: true
+sanitizers:
+- "JsonSerializer.Deserialize"
+tainted_arg_indices:
+- 0
+remediation: "Migrate from obsolete `SoapFormatter`/`LosFormatter` to `System.Text.Json.JsonSerializer` with typed DTOs."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "class LegacyDeser {\n  object Read(SoapFormatter soapFormatter, Stream body) {\n    return soapFormatter.Deserialize(body);\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "class SafeDeser {\n  string Read() {\n    return \"System.Text.Json\";\n  }\n}\n"

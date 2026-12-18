@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-CMDI-POPEN
+kind: sast-taint-v1
+title: "C/C++ popen / _popen Untrusted Shell Pipe Command Injection (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-78
+owasp: A03:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "popen"
+- "_popen"
+param_sources: true
+sanitizers:
+- "allowlist_cmd"
+tainted_arg_indices:
+- 0
+remediation: "Use `pipe()` + `posix_spawnp()` with an argument vector instead of shell-backed `popen()`."
+test_cases:
+  true_positive:
+    language: c
+    code: "void read_proc(const char *filter_cmd) {\n    popen(filter_cmd, \"r\");\n}\n"
+  true_negative:
+    language: c
+    code: "void read_proc_safe() {\n    popen(\"/bin/uname -r\", \"r\");\n}\n"

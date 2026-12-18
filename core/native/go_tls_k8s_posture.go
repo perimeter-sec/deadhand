@@ -585,27 +585,47 @@ type K8sLiveTargetGo struct {
 }
 
 type K8sLiveAuditReqGo struct {
-	Targets     []K8sLiveTargetGo `json:"targets,omitempty"`
-	URL         string            `json:"url,omitempty"`
-	BearerToken string            `json:"bearer_token,omitempty"`
-	ProxyURL    string            `json:"proxy_url,omitempty"`
-	VhostIPMap  map[string]string `json:"vhost_ip_map,omitempty"`
-	InScope     []string          `json:"in_scope_hosts,omitempty"`
-	OutOfScope  []string          `json:"out_of_scope,omitempty"`
-	TimeoutMs   int               `json:"timeout_ms,omitempty"`
+	Targets              []K8sLiveTargetGo `json:"targets,omitempty"`
+	URL                  string            `json:"url,omitempty"`
+	BearerToken          string            `json:"bearer_token,omitempty"`
+	InspectRuntimeOci    bool              `json:"inspect_runtime_oci,omitempty"`
+	RegistryBearerToken  string            `json:"registry_bearer_token,omitempty"`
+	RegistryInsecureHTTP bool              `json:"registry_insecure_http,omitempty"`
+	ProxyURL             string            `json:"proxy_url,omitempty"`
+	VhostIPMap           map[string]string `json:"vhost_ip_map,omitempty"`
+	InScope              []string          `json:"in_scope_hosts,omitempty"`
+	OutOfScope           []string          `json:"out_of_scope,omitempty"`
+	TimeoutMs            int               `json:"timeout_ms,omitempty"`
+}
+
+type K8sWorkloadLineageGo struct {
+	Pod              string `json:"pod"`
+	Container        string `json:"container"`
+	Image            string `json:"image"`
+	ImageID          string `json:"image_id,omitempty"`
+	ImageDigest      string `json:"image_digest,omitempty"`
+	OciRegistryRef   string `json:"oci_registry_ref,omitempty"`
+	OciInspected     bool   `json:"oci_inspected"`
+	PackageCount     int    `json:"package_count,omitempty"`
+	OsRelease        string `json:"os_release,omitempty"`
+	RunsAsRoot       bool   `json:"runs_as_root,omitempty"`
+	SignaturePresent bool   `json:"signature_present,omitempty"`
+	GitRevision      string `json:"git_revision,omitempty"`
+	GitRepository    string `json:"git_repository,omitempty"`
 }
 
 type K8sClusterPostureResultGo struct {
-	URL                    string   `json:"url"`
-	Reachable              bool     `json:"reachable"`
-	Soft200DecoyRejected   bool     `json:"soft200_decoy_rejected,omitempty"`
-	GitVersion             string   `json:"git_version,omitempty"`
-	AnonymousNamespaces    bool     `json:"anonymous_namespaces"`
-	AnonymousRbac          bool     `json:"anonymous_rbac"`
-	AnonymousPods          bool     `json:"anonymous_pods"`
-	Namespaces             []string `json:"namespaces,omitempty"`
-	WildcardAdminBindings  []string `json:"wildcard_admin_bindings,omitempty"`
-	PrivilegedPods         []string `json:"privileged_pods,omitempty"`
+	URL                   string                 `json:"url"`
+	Reachable             bool                   `json:"reachable"`
+	Soft200DecoyRejected  bool                   `json:"soft200_decoy_rejected,omitempty"`
+	GitVersion            string                 `json:"git_version,omitempty"`
+	AnonymousNamespaces   bool                   `json:"anonymous_namespaces"`
+	AnonymousRbac         bool                   `json:"anonymous_rbac"`
+	AnonymousPods         bool                   `json:"anonymous_pods"`
+	Namespaces            []string               `json:"namespaces,omitempty"`
+	WildcardAdminBindings []string               `json:"wildcard_admin_bindings,omitempty"`
+	PrivilegedPods        []string               `json:"privileged_pods,omitempty"`
+	WorkloadLineage       []K8sWorkloadLineageGo `json:"workload_lineage,omitempty"`
 }
 
 type K8sLiveAuditReportGo struct {
@@ -622,8 +642,9 @@ type k8sVersionDocGo struct {
 }
 
 type k8sMetaGo struct {
-	Name      string `json:"name"`
-	Namespace string `json:"namespace"`
+	Name        string            `json:"name"`
+	Namespace   string            `json:"namespace"`
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 type k8sNamespaceListDocGo struct {
@@ -653,6 +674,7 @@ type k8sClusterRoleBindingListDocGo struct {
 
 type k8sContainerSpecGo struct {
 	Name            string `json:"name"`
+	Image           string `json:"image,omitempty"`
 	SecurityContext *struct {
 		Privileged               *bool `json:"privileged"`
 		AllowPrivilegeEscalation *bool `json:"allowPrivilegeEscalation"`
@@ -677,7 +699,74 @@ type k8sPodListDocGo struct {
 				} `json:"hostPath"`
 			} `json:"volumes"`
 		} `json:"spec"`
+		Status struct {
+			ContainerStatuses []struct {
+				Name    string `json:"name"`
+				Image   string `json:"image"`
+				ImageID string `json:"imageID"`
+			} `json:"containerStatuses"`
+		} `json:"status"`
 	} `json:"items"`
+}
+
+func resolveK8sContainerOciRefGo(specImg string, statusImg string, imageID string) (string, string) {
+	extractDigest := func(s string) string {
+		low := strings.ToLower(strings.TrimSpace(s))
+		idx := strings.Index(low, "sha256:")
+		if idx < 0 || idx+71 > len(low) {
+			return ""
+		}
+		cand := low[idx : idx+71]
+		if isValidOciTagOrDigestGo(cand) {
+			return cand
+		}
+		return ""
+	}
+	digest := extractDigest(imageID)
+	if digest == "" {
+		digest = extractDigest(statusImg)
+	}
+	if digest == "" {
+		digest = extractDigest(specImg)
+	}
+
+	stripRuntimePfx := func(s string) string {
+		t := strings.TrimSpace(s)
+		for _, pfx := range []string{"docker-pullable://", "containerd://", "cri-o://", "oci-registry://", "https://", "http://"} {
+			if strings.HasPrefix(strings.ToLower(t), pfx) {
+				t = t[len(pfx):]
+			}
+		}
+		return strings.TrimSpace(t)
+	}
+
+	candRef := stripRuntimePfx(imageID)
+	if !strings.Contains(candRef, "/") {
+		candRef = stripRuntimePfx(statusImg)
+	}
+	if !strings.Contains(candRef, "/") {
+		candRef = stripRuntimePfx(specImg)
+	}
+	if !strings.Contains(candRef, "/") {
+		return digest, ""
+	}
+	repoBase := candRef
+	if atIdx := strings.IndexByte(repoBase, '@'); atIdx > 0 {
+		repoBase = repoBase[:atIdx]
+	} else if slashIdx := strings.IndexByte(repoBase, '/'); slashIdx > 0 {
+		afterHost := repoBase[slashIdx:]
+		if colIdx := strings.LastIndexByte(afterHost, ':'); colIdx > 0 {
+			repoBase = repoBase[:slashIdx+colIdx]
+		}
+	}
+	firstSeg := repoBase[:strings.IndexByte(repoBase, '/')]
+	if !strings.Contains(firstSeg, ".") && !strings.Contains(firstSeg, ":") && firstSeg != "localhost" {
+		repoBase = "registry-1.docker.io/" + repoBase
+	}
+	if digest != "" {
+		return digest, "oci-registry://" + repoBase + "@" + digest
+	}
+	return "", "oci-registry://" + candRef
 }
 
 func isStrictK8sApiJsonGo(status int, hdr http.Header, body []byte, soft200 bool, baseLen int, jitterThr int, basePrefix string) bool {
@@ -1018,6 +1107,35 @@ func inspectK8sPodsEndpointGo(
 		if len(reasons) > 0 && len(out.PrivilegedPods) < 12 {
 			out.PrivilegedPods = append(out.PrivilegedPods, fmt.Sprintf("%s [%s]", podRef, strings.Join(reasons, ",")))
 		}
+		annRev, annRepo := extractOciSourceLineageGo(nil, pod.Metadata.Annotations)
+		statusByName := make(map[string][2]string, len(pod.Status.ContainerStatuses))
+		for _, cs := range pod.Status.ContainerStatuses {
+			statusByName[cs.Name] = [2]string{cs.Image, cs.ImageID}
+		}
+		for _, c := range pod.Spec.Containers {
+			if len(out.WorkloadLineage) >= 24 {
+				break
+			}
+			stPair := statusByName[c.Name]
+			dig, ociRef := resolveK8sContainerOciRefGo(c.Image, stPair[0], stPair[1])
+			imgVal := c.Image
+			if imgVal == "" {
+				imgVal = stPair[0]
+			}
+			if imgVal == "" && stPair[1] == "" {
+				continue
+			}
+			out.WorkloadLineage = append(out.WorkloadLineage, K8sWorkloadLineageGo{
+				Pod:            podRef,
+				Container:      c.Name,
+				Image:          imgVal,
+				ImageID:        stPair[1],
+				ImageDigest:    dig,
+				OciRegistryRef: ociRef,
+				GitRevision:    annRev,
+				GitRepository:  annRepo,
+			})
+		}
 	}
 	if len(out.PrivilegedPods) > 0 {
 		*findings = append(*findings, TlsPostureFindingGo{
@@ -1064,6 +1182,42 @@ func AuditK8sLivePostureGo(req *K8sLiveAuditReqGo) (*K8sLiveAuditReportGo, error
 	for _, t := range targets {
 		cl, fs := auditSingleK8sLiveTargetGo(t, req.VhostIPMap, px, req.InScope, req.OutOfScope, tms)
 		if cl != nil {
+			if req.InspectRuntimeOci && len(cl.WorkloadLineage) > 0 {
+				ociCache := make(map[string]OciArchiveInspectReportGo)
+				for i := range cl.WorkloadLineage {
+					wl := &cl.WorkloadLineage[i]
+					if wl.OciRegistryRef == "" {
+						continue
+					}
+					ociRep, cached := ociCache[wl.OciRegistryRef]
+					if !cached {
+						ociRep = InspectOciRegistryGo(OciRegistryInspectReqGo{
+							ImageRef:     wl.OciRegistryRef,
+							BearerToken:  req.RegistryBearerToken,
+							ProxyURL:     px,
+							VHostIPMap:   req.VhostIPMap,
+							InScopeHosts: req.InScope,
+							OutOfScope:   req.OutOfScope,
+							InsecureHTTP: req.RegistryInsecureHTTP,
+							TimeoutMs:    tms,
+						})
+						ociCache[wl.OciRegistryRef] = ociRep
+					}
+					if ociRep.OK {
+						wl.OciInspected = true
+						wl.PackageCount = ociRep.PackageCount
+						wl.OsRelease = truncStrGo(strings.ReplaceAll(ociRep.OsRelease, "\n", "; "), 120)
+						wl.RunsAsRoot = ociRep.RunsAsRoot
+						wl.SignaturePresent = ociRep.SignaturePresent
+						if ociRep.SourceRevision != "" {
+							wl.GitRevision = ociRep.SourceRevision
+						}
+						if ociRep.SourceRepository != "" {
+							wl.GitRepository = ociRep.SourceRepository
+						}
+					}
+				}
+			}
 			clusters = append(clusters, *cl)
 		}
 		if len(fs) > 0 {

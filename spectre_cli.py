@@ -36,7 +36,7 @@ FIND_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v24.3.0")
+    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v25.0.0")
     p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--retriage/--benchmark/--doctor/--intel-status/--rebuild-intel)")
     p.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
     p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize SPECTRE-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
@@ -62,6 +62,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--auth-b", default="", help="Secondary Role-B header for Multi-Role BOLA matrix")
     p.add_argument("--auth-admin", default="", help="Optional Admin header or Cookie for 4-Role Vertical BFLA matrix")
     p.add_argument("--auth-config", default="", help="Optional JSON file path for stateful login & barrier specs")
+    p.add_argument("--bola-mode", choices=("readonly", "stateful-sandbox"), default="readonly", help="API BOLA lifecycle mode ('readonly' GET/GraphQL query default; 'stateful-sandbox' opt-in CRUD/BOPLA)")
+    p.add_argument("--openapi-spec", default="", help="Optional OpenAPI 3.0/3.1 JSON/YAML file path for Resource->ID BOLA DAG")
+    p.add_argument("--postman-spec", default="", help="Optional Postman v2.1 collection JSON path for Resource->ID BOLA DAG")
+    p.add_argument("--proxy-har", default="", help="Optional :8088 Live Proxy HAR JSON path for observed ID BOLA DAG")
     p.add_argument("--proxy", default="", help="Outbound HTTP/SOCKS proxy URL")
     p.add_argument("--ssh-audit", default="", help="Optional user@host[:port] for read-only SSH CIS/package audit")
     p.add_argument("--ssh-key", default="", help="Optional SSH private key path for --ssh-audit")
@@ -83,7 +87,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--discover-alive", default="", help="Run Boreas multi-probe CIDR/subnet alive & identity discovery (comma-separated CIDRs/hosts)")
     p.add_argument("--asset-cmdb", nargs="?", const="all", default="", help="Inspect Asset-Centric CMDB inventory & cross-scan finding lifecycle ('all' or project ID)")
     p.add_argument("--audit-benchmark", default="", help="Evaluate 360-control CIS/DISA STIG posture ('<platform>:<config_or_json_path>', e.g. linux_os:/etc/ssh/sshd_config)")
-    p.add_argument("--new-plugin", default="", help="Scaffold a schema-linked YAML v2 plugin template for a CVE or rule ID (e.g. CVE-2026-1001)")
+    p.add_argument("--audit-manifest", default="", help="Run Unified 6-Layer Full-Spectrum Sieve from YAML/JSON manifest or target ('spectre_cli.py audit <target|--manifest FILE>')")
+    p.add_argument("--json", action="store_true", help="Emit structured JSON summary on stdout for unified audit mode")
+    p.add_argument("--new-plugin", default="", help="Scaffold a schema-linked YAML v3 plugin template for a CVE or rule ID (e.g. CVE-2026-1001)")
+    p.add_argument("--plugin-kind", choices=("http-nvt", "tcp-udp-wire", "host-lsc", "cloud-cspm", "sast-treesitter"), default="http-nvt", help="Open YAML Plugin SDK v3 kind for --new-plugin")
     p.add_argument("--plugin-out-dir", default="", help="Optional output directory for --new-plugin (defaults to plugins/)")
     p.add_argument("--validate-plugin", default="", help="Validate a YAML plugin file or directory against schema, Law 21/34, and 5-persona Soft-200 decoy fuzzer")
     p.add_argument("--test-plugin", default="", help="Execute a single YAML plugin file against --target")
@@ -528,7 +535,7 @@ def _run_live_cpp_benchmark() -> int:
     r_sast = _rate(fast_sast_prefilter_mask)
     r_tech = _rate(fast_tech_fingerprint_mask)
     r_str = _rate(fast_structural_hash, iters=4)
-    print(f"SPECTRE v24.3.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
+    print(f"SPECTRE v25.0.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
     print("=" * 80)
     print(f"  1. C++17 MurmurHash3 (Favicon/Asset Fingerprint) : {r_mmh:8.1f} MB/s")
     print(f"  2. C++17 FNV-1a64 Case-Insensitive Indexer       : {r_fnv:8.1f} MB/s")
@@ -631,7 +638,7 @@ def _run_doctor_diagnostics(db_path: str, db_url: str = "") -> int:
         return 1
     projs = len(db_chk.get_projects())
     db_chk.close()
-    print("SPECTRE v24.3.0 Sovereign Native Diagnostics (ABI=1000)")
+    print("SPECTRE v25.0.0 Sovereign Native Diagnostics (ABI=1000)")
     print(
         f"  [KERNELS] C++17=libspectre_accel.so (Barrier={bar_ok_n}/4) "
         f"| Rust=libspectre_rust_core.so (FFI={rust_ffi_ok}/{rust_ffi_exp}) "
@@ -648,7 +655,7 @@ def _run_doctor_diagnostics(db_path: str, db_url: str = "") -> int:
         f"| SecretFormats={sec_fmts} | BuiltinCaps={builtin_caps}/{total_caps} | ExternalScannerDeps={ext_deps}"
     )
     print(
-        f"SPECTRE_DOCTOR_OK | Version=24.3.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
+        f"SPECTRE_DOCTOR_OK | Version=25.0.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
         f"| GoIndexer={go_ok} | GoWireSelfTests={go_wire_ok}/{go_wire_tot} | IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
         f"| SocketProtocols={tcp_n}TCP+{udp_n}UDP | NVTs={nvts} | CircularStubs={circ_stubs} | CPEs={cpe_sigs} "
         f"| FaviconMMH3={fav_mmh3} | NotusLSC={distro_rows} | WinMsrcLSC={win_msrc_rows} | NetOsPsirtLSC={netos_psirt_rows} "
@@ -668,9 +675,63 @@ def _run_doctor_diagnostics(db_path: str, db_url: str = "") -> int:
     ) else 1
 
 
+def _normalize_audit_subcommand_argv(raw_argv: list[str]) -> list[str]:
+    if not raw_argv or raw_argv[0] != "audit":
+        return raw_argv
+    rest = list(raw_argv[1:])
+    if any(t in ("-h", "--help") for t in rest):
+        return ["-h"]
+    bool_flags = {
+        "--json", "--no-cli", "--debug-wire", "--fail-on-drift",
+        "--ui-no-open", "--ui-allow-remote", "--allow-loopback-db-mirror",
+        "--benchmark", "--doctor", "--intel-status", "--rebuild-intel",
+        "--mcp-server", "--list-languages",
+    }
+    out: list[str] = []
+    has_manifest = False
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok == "--manifest" and i + 1 < len(rest):
+            out.extend(["--audit-manifest", rest[i + 1]])
+            has_manifest = True
+            i += 2
+            continue
+        if tok.startswith("--manifest="):
+            out.append("--audit-manifest=" + tok.split("=", 1)[1])
+            has_manifest = True
+            i += 1
+            continue
+        if tok == "--audit-manifest" or tok.startswith("--audit-manifest="):
+            has_manifest = True
+            out.append(tok)
+            if tok == "--audit-manifest" and i + 1 < len(rest):
+                out.append(rest[i + 1])
+                i += 2
+                continue
+            i += 1
+            continue
+        if tok.startswith("-"):
+            out.append(tok)
+            if "=" not in tok and tok not in bool_flags and i + 1 < len(rest) and not rest[i + 1].startswith("-"):
+                out.append(rest[i + 1])
+                i += 2
+                continue
+            i += 1
+            continue
+        if not has_manifest:
+            out.extend(["--audit-manifest", tok])
+            has_manifest = True
+        else:
+            out.append(tok)
+        i += 1
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     import subprocess as _sp
-    args = build_parser().parse_args(argv)
+    eff_argv = _normalize_audit_subcommand_argv(list(sys.argv[1:] if argv is None else argv))
+    args = build_parser().parse_args(eff_argv)
     if args.list_languages:
         print(json.dumps({"default": "en", "languages": get_ordered_languages()}, indent=2, ensure_ascii=False))
         return 0
@@ -832,6 +893,7 @@ def main(argv: list[str] | None = None) -> int:
             out_info = scaffold_new_yaml_plugin(
                 str(args.new_plugin).strip(),
                 output_dir=str(args.plugin_out_dir).strip() or None,
+                plugin_kind=str(args.plugin_kind or "http-nvt"),
             )
             print(json.dumps(out_info, indent=2, ensure_ascii=False))
             return 0
@@ -928,6 +990,38 @@ def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str
             print(f"[ERR] Project ID {args.sla_report} not found.", file=sys.stderr)
             return 1
         print(json.dumps(build_sla_executive_report(db, int(args.sla_report)), indent=2, ensure_ascii=False))
+        return 0
+
+    if str(args.audit_manifest or "").strip():
+        from core.unified_sieve_orchestrator import run_unified_sieve_audit
+        target_spec = str(args.audit_manifest).strip()
+        p_chk = Path(target_spec).expanduser()
+        if p_chk.is_symlink():
+            print(json.dumps({"ok": False, "error": "symlink_manifest_blocked"}), file=sys.stderr)
+            return 1
+        default_rep = str(RUNTIME_DIR / "reports")
+        exp_rep_dir = args.reports_dir if (not args.json or str(args.reports_dir) != default_rep) else None
+        rep_sv = run_unified_sieve_audit(
+            db,
+            target_spec,
+            bola_mode=str(args.bola_mode or "readonly"),
+            proxy_url=px_cli,
+            resume_project_id=int(args.resume_project or 0),
+            reports_dir=exp_rep_dir,
+        )
+        print(json.dumps(rep_sv, indent=2, ensure_ascii=False))
+        if not rep_sv.get("ok"):
+            return 1
+        if args.fail_on != "none":
+            pid_sv = int(rep_sv.get("project_id") or 0)
+            thresh_sv = SEV_RANK[args.fail_on]
+            finds_sv = db.get_project_bundle(pid_sv).get("findings", []) if pid_sv > 0 else []
+            if any(
+                FIND_RANK.get(str(f.get("severity") or ""), 0) >= thresh_sv
+                and _extract_qod_pct(str(f.get("confidence") or ""), str(f.get("title") or ""), f.get("qod_score")) >= int(args.min_qod)
+                for f in finds_sv if f.get("triage_status") not in ("False-Positive", "Remediated", "Risk-Accepted")
+            ):
+                return 2
         return 0
 
     if args.discover_alive.strip():

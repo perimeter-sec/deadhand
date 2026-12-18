@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-OPEN-REDIRECT-RAILS
+kind: sast-taint-v1
+title: "Ruby on Rails redirect_to Open Redirect via Untrusted Parameter (CWE-601)"
+category: "Injection / Data-Flow (SAST)"
+severity: Medium
+cvss: 6.4
+cwe: CWE-601
+owasp: A01:2021
+qod: 93
+languages:
+- ruby
+mode: taint
+callees:
+- "redirect_to"
+param_sources: true
+sanitizers:
+- "url_from"
+tainted_arg_indices:
+- 0
+arg_must_not_contain_any:
+- "allow_other_host: false"
+remediation: "Pass `allow_other_host: false` to `redirect_to` or validate target via Rails `url_from(params[:next])`."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def after_login(next_url)\n  redirect_to(next_url)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def after_login_safe(next_url)\n  safe = url_from(next_url)\n  redirect_to(safe)\nend\n"

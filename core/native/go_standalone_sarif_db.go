@@ -1,8 +1,9 @@
-// SPECTRE Standalone Zero-Python SARIF 2.1.0, CycloneDX 1.5 SBOM & Threat-Intel DB Sync (v24.3.0, ABI=1000, CGO=0)
+// SPECTRE Standalone Zero-Python SARIF 2.1.0, CycloneDX 1.5 SBOM & Threat-Intel DB Sync (v25.0.0, ABI=1000, CGO=0)
 // SPDX-License-Identifier: MIT
 package main
 
 import (
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -24,7 +25,8 @@ import (
 
 const (
 	defaultIntelDbFeedLatestURL = "https://github.com/AmaQi701/spectre-recon/releases/download/intel-feed-latest/spectre-intel-db.sqlite.gz"
-	defaultIntelDbReleaseURL    = "https://github.com/AmaQi701/spectre-recon/releases/download/v24.3.0/spectre-intel-db.sqlite.gz"
+	defaultIntelDbReleaseURL    = "https://github.com/AmaQi701/spectre-recon/releases/download/v25.0.0/spectre-intel-db.sqlite.gz"
+	defaultIntelDbLatestStable  = "https://github.com/AmaQi701/spectre-recon/releases/latest/download/spectre-intel-db.sqlite.gz"
 	maxCompressedDbBytes        = 512 << 20  // 512 MiB cap for compressed .gz stream
 	maxDecompressedDbBytes      = 1536 << 20 // 1.5 GiB cap against gzip decompression bombs
 )
@@ -113,6 +115,41 @@ func writeAtomicRegularOrStdoutGo(outPath string, data []byte, perm os.FileMode)
 	return nil
 }
 
+func normalizeStandaloneSqliteHeaderDeleteModeGo(dbPath string) (bool, string, error) {
+	f, err := os.OpenFile(dbPath, os.O_RDWR, 0o600)
+	if err != nil {
+		return false, "", err
+	}
+	defer f.Close()
+	var hdr [100]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return false, "", err
+	}
+	if !bytes.Equal(hdr[:16], []byte("SQLite format 3\x00")) {
+		return false, "", errors.New("invalid SQLite3 magic header")
+	}
+	changed := false
+	if hdr[18] == 2 || hdr[19] == 2 {
+		hdr[18] = 1
+		hdr[19] = 1
+		if _, err := f.WriteAt(hdr[18:20], 18); err != nil {
+			return false, "", err
+		}
+		if err := f.Sync(); err != nil {
+			return false, "", err
+		}
+		changed = true
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return changed, "", err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return changed, "", err
+	}
+	return changed, hex.EncodeToString(h.Sum(nil)), nil
+}
+
 func BundleIntelDbGzipGo(srcDbPath string, outGzPath string) (*StandaloneBundleDbReportGo, error) {
 	resolvedSrc := resolveDefaultIntelDbPathGo(srcDbPath)
 	sfi, err := os.Lstat(resolvedSrc)
@@ -121,6 +158,17 @@ func BundleIntelDbGzipGo(srcDbPath string, outGzPath string) (*StandaloneBundleD
 	}
 	if (sfi.Mode()&os.ModeSymlink) != 0 || !sfi.Mode().IsRegular() {
 		return nil, errors.New("refusing symlink or non-regular source SQLite DB")
+	}
+	if walFi, wErr := os.Stat(resolvedSrc + "-wal"); wErr == nil && walFi.Size() > 0 {
+		return nil, errors.New("refusing to bundle SQLite DB with non-empty -wal sidecar; run PRAGMA wal_checkpoint(TRUNCATE) and PRAGMA journal_mode=DELETE first")
+	}
+	if hdrF, hErr := os.Open(resolvedSrc); hErr == nil {
+		var hdr24 [24]byte
+		_, rErr := io.ReadFull(hdrF, hdr24[:])
+		_ = hdrF.Close()
+		if rErr == nil && (hdr24[18] != 1 || hdr24[19] != 1) {
+			return nil, fmt.Errorf("refusing to bundle SQLite DB in WAL header mode [%d,%d]; expected rollback-journal [1,1] for rootless read-only mounts", hdr24[18], hdr24[19])
+		}
 	}
 	rd, err := openSqliteBTreeReaderGo(resolvedSrc)
 	if err != nil {
@@ -305,7 +353,7 @@ func openSyncDbStreamGo(rawURL string, allowLoopback bool, cli *http.Client) (io
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "SPECTRE-ThreatIntel-Sync/24.3.0")
+	req.Header.Set("User-Agent", "SPECTRE-ThreatIntel-Sync/25.0.0")
 	resp, err := cli.Do(req)
 	if err != nil {
 		return nil, err
@@ -322,10 +370,10 @@ func SyncIntelDbFromUrlGo(req StandaloneSyncDbReqGo) (*StandaloneSyncDbReportGo,
 	if srcURL == "" {
 		srcURL = strings.TrimSpace(os.Getenv("SPECTRE_DB_URL"))
 	}
-	autoFallbackURL := ""
+	var fallbackURLs []string
 	if srcURL == "" {
 		srcURL = defaultIntelDbFeedLatestURL
-		autoFallbackURL = defaultIntelDbReleaseURL
+		fallbackURLs = []string{defaultIntelDbReleaseURL, defaultIntelDbLatestStable}
 	}
 	destDB := resolveDestIntelDbWritePathGo(req.DestDBPath)
 	if lfi, err := os.Lstat(destDB); err == nil && ((lfi.Mode()&os.ModeSymlink) != 0 || !lfi.Mode().IsRegular()) {
@@ -340,11 +388,15 @@ func SyncIntelDbFromUrlGo(req StandaloneSyncDbReqGo) (*StandaloneSyncDbReportGo,
 	expSha := strings.ToLower(strings.TrimSpace(req.ExpectedSHA256))
 	if expSha == "" {
 		manRc, mErr := openSyncDbStreamGo(srcURL+".sha256", req.AllowLoopback, cli)
-		if mErr != nil && autoFallbackURL != "" {
-			if fbRc, fbErr := openSyncDbStreamGo(autoFallbackURL+".sha256", req.AllowLoopback, cli); fbErr == nil {
-				srcURL = autoFallbackURL
+		for _, fbURL := range fallbackURLs {
+			if mErr == nil {
+				break
+			}
+			if fbRc, fbErr := openSyncDbStreamGo(fbURL+".sha256", req.AllowLoopback, cli); fbErr == nil {
+				srcURL = fbURL
 				manRc = fbRc
 				mErr = nil
+				break
 			}
 		}
 		if mErr != nil {
@@ -433,6 +485,12 @@ func SyncIntelDbFromUrlGo(req StandaloneSyncDbReqGo) (*StandaloneSyncDbReportGo,
 	}
 	_ = tmpDb.Close()
 
+	_, normSha, normErr := normalizeStandaloneSqliteHeaderDeleteModeGo(tmpDbName)
+	if normErr != nil {
+		_ = os.Remove(tmpDbName)
+		return nil, fmt.Errorf("sqlite_header_normalize_failed: %w", normErr)
+	}
+
 	rd, vErr := openSqliteBTreeReaderGo(tmpDbName)
 	if vErr != nil {
 		_ = os.Remove(tmpDbName)
@@ -457,7 +515,10 @@ func SyncIntelDbFromUrlGo(req StandaloneSyncDbReqGo) (*StandaloneSyncDbReportGo,
 		_ = os.Remove(tmpDbName)
 		return nil, err
 	}
-	rawSha := hex.EncodeToString(rawHash.Sum(nil))
+	rawSha := normSha
+	if rawSha == "" {
+		rawSha = hex.EncodeToString(rawHash.Sum(nil))
+	}
 	_ = writeAtomicRegularOrStdoutGo(
 		destDB+".sha256",
 		[]byte(fmt.Sprintf("%s  %s\n", rawSha, filepath.Base(destDB))),
@@ -562,7 +623,7 @@ func renderSarif210BytesGo(items []sarifItemInputGo) ([]byte, error) {
 				"tool": map[string]any{
 					"driver": map[string]any{
 						"name":           "SPECTRE",
-						"version":        "24.3.0",
+						"version":        "25.0.0",
 						"informationUri": "https://github.com/AmaQi701/spectre-recon",
 						"rules":          rules,
 					},
@@ -699,7 +760,7 @@ func WriteStandaloneOciCycloneDxGo(
 		"metadata": map[string]any{
 			"timestamp": time.Now().UTC().Format(time.RFC3339),
 			"tools": []map[string]any{
-				{"vendor": "SPECTRE", "name": "spectre-core", "version": "24.3.0"},
+				{"vendor": "SPECTRE", "name": "spectre-core", "version": "25.0.0"},
 			},
 			"component": map[string]any{
 				"type":    "container",

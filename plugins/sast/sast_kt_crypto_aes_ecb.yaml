@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-CRYPTO-AES-ECB
+kind: sast-taint-v1
+title: "Kotlin Cipher.getInstance Insecure AES/ECB Mode Selection (CWE-327)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: High
+cvss: 7.4
+cwe: CWE-327
+owasp: A02:2021
+qod: 96
+languages:
+- kotlin
+mode: call-ast
+callees:
+- "Cipher.getInstance"
+param_sources: true
+arg_must_contain_any:
+- "AES/ECB"
+- "\"DES\""
+remediation: "Use authenticated encryption `Cipher.getInstance(\"AES/GCM/NoPadding\")` with a fresh 96-bit IV."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun badCipher() {\n    Cipher.getInstance(\"AES/ECB/PKCS5Padding\")\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun goodCipher() {\n    Cipher.getInstance(\"AES/GCM/NoPadding\")\n}\n"

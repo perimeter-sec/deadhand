@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-YAML-FROM-STR-UNTRUSTED
+kind: sast-taint-v1
+title: "Rust std::env::set_var Process-Wide Unsynchronized Environment Mutation (CWE-362)"
+category: "Concurrency & Race Conditions (SAST)"
+severity: Medium
+cvss: 6.2
+cwe: CWE-362
+owasp: A03:2021
+qod: 90
+languages:
+- rust
+mode: taint
+callees:
+- "env::set_var"
+- "std::env::set_var"
+param_sources: true
+sanitizers:
+- "allowlist_env_key"
+tainted_arg_indices:
+- 0
+- 1
+remediation: "Avoid mutating process-wide environment variables from request data (`std::env::set_var` is unsound across threads); pass scoped config structs."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn apply_override(k: &str, v: &str) {\n    std::env::set_var(k, v);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn apply_override_safe() {\n    std::env::set_var(\"RUST_BACKTRACE\", \"1\");\n}\n"

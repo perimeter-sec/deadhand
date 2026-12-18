@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-LIBLOADING-DLOPEN
+kind: sast-taint-v1
+title: "Rust libloading::Library::new Untrusted Dynamic Shared Library Load (CWE-427)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-427
+owasp: A03:2021
+qod: 96
+languages:
+- rust
+mode: taint
+callees:
+- "Library::new"
+- "libloading::Library::new"
+param_sources: true
+sanitizers:
+- "verify_signed_plugin_path"
+tainted_arg_indices:
+- 0
+remediation: "Load shared libraries only from root-owned immutable paths and verify Ed25519/SHA-256 digests prior to dlopen."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub unsafe fn load_ext(so_path: &str) {\n    let _ = libloading::Library::new(so_path);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub unsafe fn load_ext_safe(so_path: &str) {\n    let verified = verify_signed_plugin_path(so_path);\n    let _ = libloading::Library::new(verified);\n}\n"

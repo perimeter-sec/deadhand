@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-PATH-TRAVERSAL-REMOVE
+kind: sast-taint-v1
+title: "Rust std::fs::remove_file / remove_dir_all Untrusted Path Deletion (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-22
+owasp: A03:2021
+qod: 95
+languages:
+- rust
+mode: taint
+callees:
+- "fs::remove_file"
+- "std::fs::remove_file"
+- "fs::remove_dir_all"
+param_sources: true
+sanitizers:
+- "canonical_jail"
+tainted_arg_indices:
+- 0
+remediation: "Validate target path against a strict allowlisted directory and reject symlinks before removal."
+test_cases:
+  true_positive:
+    language: rust
+    code: "use std::fs;\npub fn purge_entry(target_p: &str) {\n    let _ = fs::remove_file(target_p);\n}\n"
+  true_negative:
+    language: rust
+    code: "use std::fs;\npub fn purge_entry_safe(target_p: &str) {\n    let jailed = canonical_jail(target_p);\n    let _ = fs::remove_file(jailed);\n}\n"

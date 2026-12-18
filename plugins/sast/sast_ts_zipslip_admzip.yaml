@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-ZIPSLIP-ADMZIP
+kind: sast-taint-v1
+title: "Node.js AdmZip.extractAllTo Arbitrary Path Extraction (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-22
+owasp: A03:2021
+qod: 93
+languages:
+- typescript
+- javascript
+mode: taint
+callees:
+- "admZip.extractAllTo"
+- "zipArchive.extractAllTo"
+param_sources: true
+sanitizers:
+- "verifyArchiveEntries"
+tainted_arg_indices:
+- 0
+remediation: "Validate every zip entry's normalized destination path before extracting."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function unpackBundle(admZip: any, destDir: string) {\n  admZip.extractAllTo(destDir, true);\n}\n"
+  true_negative:
+    language: typescript
+    code: "export function unpackBundleSafe(admZip: any, destDir: string) {\n  const safe = verifyArchiveEntries(destDir);\n  admZip.extractAllTo(safe, false);\n}\n"

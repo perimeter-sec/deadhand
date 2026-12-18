@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-WEBVIEW-LOADURL
+kind: sast-taint-v1
+title: "Kotlin Android WebView.loadUrl with Untrusted javascript:/file: URI (CWE-79)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.1
+cwe: CWE-79
+owasp: A03:2021
+qod: 93
+languages:
+- kotlin
+mode: taint
+callees:
+- "webView.loadUrl"
+param_sources: true
+sanitizers:
+- "validateHttpsWebViewUrl"
+tainted_arg_indices:
+- 0
+remediation: "Verify scheme equals `https` and host matches an explicit allowlist before calling `webView.loadUrl`."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun openLink(webView: WebView, deepUrl: String) {\n    webView.loadUrl(deepUrl)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun openLinkSafe(webView: WebView, deepUrl: String) {\n    val clean = validateHttpsWebViewUrl(deepUrl)\n    webView.loadUrl(clean)\n}\n"

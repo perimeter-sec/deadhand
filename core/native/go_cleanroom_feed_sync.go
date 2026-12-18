@@ -607,7 +607,8 @@ func resolvePrimaryAdvIDGo(ent *osvEntry) string {
 
 func isSupportedDistroEcoGo(eco string) (bool, bool) {
 	if strings.HasPrefix(eco, "Debian:") {
-		ok := eco == "Debian:10" || eco == "Debian:11" || eco == "Debian:12" || eco == "Debian:13"
+		ok := eco == "Debian:9" || eco == "Debian:10" || eco == "Debian:11" ||
+			eco == "Debian:12" || eco == "Debian:13" || eco == "Debian:14"
 		return true, ok
 	}
 	if strings.HasPrefix(eco, "Ubuntu:") {
@@ -621,10 +622,165 @@ func isSupportedDistroEcoGo(eco string) (bool, bool) {
 		return true, ok
 	}
 	if strings.HasPrefix(eco, "Alpine:") || strings.HasPrefix(eco, "AlmaLinux:") ||
-		strings.HasPrefix(eco, "Rocky Linux:") || eco == "Wolfi" || eco == "Chainguard" {
+		strings.HasPrefix(eco, "Rocky Linux:") || strings.HasPrefix(eco, "Red Hat:") ||
+		strings.HasPrefix(eco, "SUSE:") || strings.HasPrefix(eco, "openSUSE:") ||
+		strings.HasPrefix(eco, "Oracle Linux:") || strings.HasPrefix(eco, "Amazon Linux:") ||
+		strings.HasPrefix(eco, "macOS:") || eco == "FreeBSD" || strings.HasPrefix(eco, "FreeBSD:") ||
+		eco == "Wolfi" || eco == "Chainguard" {
 		return true, true
 	}
 	return false, true
+}
+
+// ParseEnterpriseDistroOvalOrVuxmlRowsGo parses FreeBSD VuXML (<vuln><affects><package><name>/<range><lt>)
+// and Red Hat / SUSE / Oracle / Amazon / Debian-DLA OVAL (<definition> + <criterion comment="... less than ...">)
+// into canonical 15-column SPECTRE clean-room TSV rows.
+func ParseEnterpriseDistroOvalOrVuxmlRowsGo(eco string, xmlBytes []byte) []string {
+	dec := xml.NewDecoder(strings.NewReader(string(xmlBytes)))
+	var rows []string
+	inVuln := false
+	inDef := false
+	curTag := ""
+	var cves []string
+	var curPkgName string
+	var curMinVer string
+	var curLtVer string
+	var titleStr string
+	cvss := 7.5
+	type fixItem struct{ pkg, minV, fixV string }
+	var fixes []fixItem
+
+	emitRows := func() {
+		if len(cves) == 0 || len(fixes) == 0 {
+			return
+		}
+		sev := "High"
+		if cvss >= 9.0 {
+			sev = "Critical"
+		} else if cvss < 4.0 {
+			sev = "Low"
+		} else if cvss < 7.0 {
+			sev = "Medium"
+		}
+		vSlug := slugCpeTokenGo(eco)
+		for _, cid := range cves {
+			for _, fx := range fixes {
+				if fx.pkg == "" || fx.fixV == "" {
+					continue
+				}
+				minV := fx.minV
+				if minV == "" {
+					minV = "*"
+				}
+				pSlug := slugCpeTokenGo(fx.pkg)
+				cpe := fmt.Sprintf("cpe:2.3:a:%s:%s:*:*:*:*:*:*:*:*", vSlug, pSlug)
+				summ := titleStr
+				if summ == "" {
+					summ = fmt.Sprintf("%s %s security advisory (%s)", eco, fx.pkg, cid)
+				}
+				rem := fmt.Sprintf("Upgrade %s (%s) to >= %s", fx.pkg, eco, fx.fixV)
+				rows = append(rows, fmt.Sprintf(
+					"%s\t%s\t%s\t%s\t%s\t%s\t%.1f\t%s\tCWE-1104\t0\tUnknown\t0.15\t%s\t%s\tCC-BY-4.0",
+					cleanTsvFieldGo(cid, 40), cleanTsvFieldGo(eco, 40), cleanTsvFieldGo(fx.pkg, 80),
+					cleanTsvFieldGo(cpe, 140), cleanTsvFieldGo(minV, 40), cleanTsvFieldGo(fx.fixV, 40),
+					cvss, sev, cleanTsvFieldGo(summ, 240), cleanTsvFieldGo(rem, 200),
+				))
+			}
+		}
+	}
+
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch el := tok.(type) {
+		case xml.StartElement:
+			curTag = strings.ToLower(el.Name.Local)
+			switch curTag {
+			case "vuln":
+				inVuln = true
+				cves, fixes, titleStr, cvss = nil, nil, "", 7.5
+			case "definition":
+				inDef = true
+				cves, fixes, titleStr, cvss = nil, nil, "", 7.5
+			case "package":
+				curPkgName = ""
+			case "range":
+				curMinVer, curLtVer = "", ""
+			case "reference":
+				if inDef {
+					var src, ref string
+					for _, at := range el.Attr {
+						if at.Name.Local == "source" {
+							src = at.Value
+						} else if at.Name.Local == "ref_id" {
+							ref = at.Value
+						}
+					}
+					if strings.EqualFold(src, "CVE") {
+						if c := extractCanonicalCveTokenGo(ref); c != "" {
+							cves = append(cves, c)
+						}
+					}
+				}
+			case "criterion":
+				if inDef {
+					for _, at := range el.Attr {
+						if at.Name.Local == "comment" {
+							cm := strings.TrimSpace(at.Value)
+							for _, sep := range []string{" is earlier than ", " is less than ", " < "} {
+								if idx := strings.Index(cm, sep); idx > 0 {
+									pTok := strings.Fields(cm[:idx])
+									vTok := strings.Fields(cm[idx+len(sep):])
+									if len(pTok) > 0 && len(vTok) > 0 {
+										pClean := strings.Trim(pTok[len(pTok)-1], "'\"")
+										vClean := strings.Trim(vTok[0], "'\",.;)")
+										vClean = strings.TrimPrefix(vClean, "0:")
+										if pClean != "" && vClean != "" {
+											fixes = append(fixes, fixItem{pkg: pClean, minV: "*", fixV: vClean})
+										}
+									}
+									break
+								}
+							}
+						}
+					}
+				}
+			}
+		case xml.CharData:
+			val := strings.TrimSpace(string(el))
+			if val == "" {
+				continue
+			}
+			if (inVuln || inDef) && (curTag == "topic" || curTag == "title") && titleStr == "" {
+				titleStr = val
+			} else if inVuln && curTag == "cvename" {
+				if c := extractCanonicalCveTokenGo(val); c != "" {
+					cves = append(cves, c)
+				}
+			} else if inVuln && curTag == "name" && curPkgName == "" {
+				curPkgName = val
+			} else if inVuln && (curTag == "ge" || curTag == "gt") {
+				curMinVer = val
+			} else if inVuln && curTag == "lt" {
+				curLtVer = val
+			}
+		case xml.EndElement:
+			lowEnd := strings.ToLower(el.Name.Local)
+			if lowEnd == "range" && inVuln && curPkgName != "" && curLtVer != "" {
+				fixes = append(fixes, fixItem{pkg: curPkgName, minV: curMinVer, fixV: curLtVer})
+			} else if lowEnd == "vuln" && inVuln {
+				emitRows()
+				inVuln = false
+			} else if lowEnd == "definition" && inDef {
+				emitRows()
+				inDef = false
+			}
+			curTag = ""
+		}
+	}
+	return rows
 }
 
 func isGitCommitShaVerGo(v string) bool {

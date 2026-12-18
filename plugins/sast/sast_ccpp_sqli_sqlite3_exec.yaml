@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-SQLI-SQLITE3-EXEC
+kind: sast-taint-v1
+title: "C/C++ sqlite3_exec Dynamic Formatted SQL Injection (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.3
+cwe: CWE-89
+owasp: A03:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "sqlite3_exec"
+param_sources: true
+sanitizers:
+- "sqlite3_mprintf_q"
+tainted_arg_indices:
+- 1
+remediation: "Use `sqlite3_prepare_v2` + `sqlite3_bind_text` instead of dynamic SQL with `sqlite3_exec`."
+test_cases:
+  true_positive:
+    language: cpp
+    code: "void run_sql(sqlite3 *db, const char *uid) {\n    char sql[256];\n    snprintf(sql, 256, \"SELECT * FROM users WHERE id='%s'\", uid);\n    sqlite3_exec(db, sql, 0, 0, 0);\n}\n"
+  true_negative:
+    language: cpp
+    code: "void run_sql_safe(sqlite3 *db) {\n    sqlite3_exec(db, \"PRAGMA journal_mode=WAL;\", 0, 0, 0);\n}\n"

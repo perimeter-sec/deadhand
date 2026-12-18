@@ -8,7 +8,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::rust_attack_graph_scorer::{refute_triage_seven_gates_json, score_attack_graph_json};
+use crate::rust_attack_graph_scorer::{
+    compute_exposure_priority_score_eps, refute_triage_seven_gates_json, score_attack_graph_json,
+};
 use crate::rust_js_sourcemap_extractor::is_vendor_js_asset;
 use crate::rust_k8s_posture_auditor::{parse_j_val, JsonVal};
 use crate::rust_vuln_posture_engine::is_exempt_cookie_name_rs;
@@ -2019,6 +2021,187 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         }
     }
 
+    // 5b. Full-Spectrum 8-Node Cross-Layer Sieve Synthesis & EPS (0..100)
+    // Canonical order: ExternalSurface -> NetworkService -> HostOS -> ContainerImage -> K8sWorkload -> CloudIAM -> ApiEndpoint -> SourceCodeSink
+    let mut layer_hits: [Option<&FindingRow>; 8] = [None, None, None, None, None, None, None, None];
+    let mut max_proj_cvss = 0.0f64;
+    let mut any_kev = false;
+    let mut max_epss = 0.0f64;
+
+    if !http_svcs.is_empty() || !confirmed_origins.is_empty() {
+        for (f, _) in &active_findings {
+            if !is_low_qod_or_passive_unverified(f) {
+                let cl = f.category.to_ascii_lowercase();
+                let tl = f.title.to_ascii_lowercase();
+                if cl.contains("waf bypass")
+                    || cl.contains("origin")
+                    || tl.contains("waf-bypass")
+                    || tl.contains("subdomain")
+                    || starts_with_http_scheme(&f.asset)
+                {
+                    if layer_hits[0].is_none() {
+                        layer_hits[0] = Some(f);
+                    }
+                }
+            }
+        }
+    }
+
+    for (f, _) in &active_findings {
+        if is_low_qod_or_passive_unverified(f) {
+            continue;
+        }
+        if f.cvss_score > max_proj_cvss {
+            max_proj_cvss = f.cvss_score;
+        }
+        if f.title.contains("[KEV") || f.evidence.contains("KEV") {
+            any_kev = true;
+        }
+        if let Some(ep_v) = extract_epss_pct(&f.evidence) {
+            if ep_v > max_epss {
+                max_epss = ep_v;
+            }
+        }
+        let al = f.asset.to_ascii_lowercase();
+        let cl = f.category.to_ascii_lowercase();
+        let tl = f.title.to_ascii_lowercase();
+        let ag = f.agent.as_str();
+        let cwe_u = f.cwe.to_ascii_uppercase();
+
+        if (ag == "SPECTRE-SAST"
+            || cl.contains("(sast)")
+            || tl.contains("[reachable in code]")
+            || (ag == "SPECTRE-SCA" && f.evidence.to_ascii_lowercase().contains("reachable")))
+            && layer_hits[7].is_none()
+        {
+            layer_hits[7] = Some(f);
+        } else if (matches!(cwe_u.as_str(), "CWE-639" | "CWE-285" | "CWE-915")
+            || cl.contains("bola")
+            || cl.contains("bfla")
+            || cl.contains("bopla")
+            || cl.contains("graphql")
+            || cl.contains("grpc"))
+            && layer_hits[6].is_none()
+        {
+            layer_hits[6] = Some(f);
+        } else if (al.starts_with("arn:aws:")
+            || al.starts_with("gs://")
+            || al.starts_with("projects/")
+            || al.starts_with("/subscriptions/")
+            || al.starts_with("cloudflare://")
+            || cl.contains("cloud cspm")
+            || cl.contains("iam privilege"))
+            && layer_hits[5].is_none()
+        {
+            layer_hits[5] = Some(f);
+        } else if (cl.contains("kubernetes")
+            || tl.contains("k8s")
+            || tl.contains("pod")
+            || tl.contains("clusterrole"))
+            && layer_hits[4].is_none()
+        {
+            layer_hits[4] = Some(f);
+        } else if (al.starts_with("oci://")
+            || al.starts_with("oci-registry://")
+            || cl.contains("container"))
+            && layer_hits[3].is_none()
+        {
+            layer_hits[3] = Some(f);
+        } else if (al.starts_with("fleet-agent://")
+            || al.starts_with("winrm")
+            || al.starts_with("ssh://")
+            || al.starts_with("smb://")
+            || cl.contains("3rd-party software")
+            || cl.contains("windows msrc")
+            || cl.contains("authenticated package")
+            || cl.contains("cis "))
+            && layer_hits[2].is_none()
+        {
+            layer_hits[2] = Some(f);
+        } else if (ag == "SPECTRE-Protocol"
+            || ag == "SPECTRE-Network"
+            || cl.contains("protocol")
+            || cl.contains("socket")
+            || cl.contains("tls"))
+            && layer_hits[1].is_none()
+        {
+            layer_hits[1] = Some(f);
+        } else if layer_hits[0].is_none() {
+            layer_hits[0] = Some(f);
+        }
+    }
+
+    const LAYER_NAMES: [&str; 8] = [
+        "ExternalSurface",
+        "NetworkService",
+        "HostOS",
+        "ContainerImage",
+        "K8sWorkload",
+        "CloudIAM",
+        "ApiEndpoint",
+        "SourceCodeSink",
+    ];
+    let mut active_layer_names: Vec<&str> = Vec::new();
+    let mut cross_nodes: Vec<String> = Vec::new();
+    let mut cross_rems: Vec<String> = Vec::new();
+    for idx in 0..8 {
+        if let Some(fh) = layer_hits[idx] {
+            active_layer_names.push(LAYER_NAMES[idx]);
+            cross_nodes.push(format!("{}: {} ({})", LAYER_NAMES[idx], fh.title, fh.asset));
+            if !fh.remediation.is_empty() && cross_rems.len() < 4 {
+                cross_rems.push(fh.remediation.clone());
+            }
+        }
+    }
+
+    let (proj_eps_score, proj_eps_tier) = compute_exposure_priority_score_eps(
+        layer_hits[0].is_some() || layer_hits[1].is_some() || !http_svcs.is_empty(),
+        any_kev,
+        max_epss,
+        layer_hits[6].is_some(),
+        layer_hits[2].is_some() || layer_hits[4].is_some() || layer_hits[5].is_some(),
+        layer_hits[7].is_some(),
+        active_layer_names.len(),
+        max_proj_cvss,
+    );
+
+    if active_layer_names.len() >= 3 {
+        let path_lbl = active_layer_names.join(" -> ");
+        let chain_cvss = (max_proj_cvss.max(8.5) + 0.4).min(10.0);
+        push_chain(
+            &mut chains,
+            &mut seen_titles,
+            format!(
+                "[Full-Spectrum {}-Layer Graph | EPS={:.1} {}] {}",
+                active_layer_names.len(),
+                proj_eps_score,
+                proj_eps_tier,
+                path_lbl
+            ),
+            if proj_eps_score >= 80.0 || chain_cvss >= 9.0 {
+                "Critical"
+            } else {
+                "High"
+            },
+            chain_cvss,
+            cross_nodes,
+            format!(
+                "Yagona Elak (Full-Spectrum Sieve) tahlili {} ta qavatni ({}) uzviy bog'lovchi tasdiqlangan ekspozitsiya zanjirini aniqladi (EPS={:.1}/100, {}).",
+                active_layer_names.len(),
+                path_lbl,
+                proj_eps_score,
+                proj_eps_tier
+            ),
+            "Tashqi perimetrdan API, konteyner/bulut IAM va manba kodigacha bo'lgan ko'p qavatli ruxsatsiz kirish xavfi.",
+            if cross_rems.is_empty() {
+                "Zanjirdagi barcha chokepoint tugunlarda RBAC, tarmoq segmentatsiyasi va patchlarni qo'llang.".to_string()
+            } else {
+                cross_rems.join(" | ")
+            },
+            String::new(),
+        );
+    }
+
     // 6. Serialize Response JSON
     let mut out = String::with_capacity(
         triage_updates
@@ -2031,7 +2214,20 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
     out.push_str(&verified_count.to_string());
     out.push_str(",\"manual_count\":");
     out.push_str(&manual_count.to_string());
-    out.push_str(",\"triage_updates\":[");
+    out.push_str(",\"eps_score\":");
+    out.push_str(&format!("{:.1}", proj_eps_score));
+    out.push_str(",\"eps_priority\":\"");
+    out.push_str(proj_eps_tier);
+    out.push_str("\",\"active_sieve_layers\":[");
+    for (li, ln) in active_layer_names.iter().enumerate() {
+        if li > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        out.push_str(ln);
+        out.push('"');
+    }
+    out.push_str("],\"triage_updates\":[");
     for (idx, tu) in triage_updates.iter().enumerate() {
         if idx > 0 {
             out.push(',');

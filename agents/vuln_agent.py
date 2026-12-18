@@ -864,7 +864,12 @@ class SpectreVulnAuditor:
                 norm_rel = self._clean_rel_repo_path(rel_fname)
                 reported_lines_by_path[str(fpath)] = set()
                 raw_files_data.append((fpath, sfx, rel_fname, raw_src, lines))
-                if sfx in (".py", ".js", ".jsx", ".ts", ".tsx", ".vue", ".go", ".java", ".php", ".cs"):
+                if sfx in (
+                    ".py", ".js", ".jsx", ".ts", ".tsx", ".vue",
+                    ".go", ".java", ".php", ".cs",
+                    ".rs", ".kt", ".kts", ".rb",
+                    ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp",
+                ):
                     files_batch.append({"path": norm_rel, "content": raw_src})
                     by_rel[norm_rel] = (fpath, lines)
             except Exception:
@@ -1924,6 +1929,7 @@ class SpectreVulnAuditor:
         *,
         resume_skip_completed: bool = False,
         since_git_ref: str = "",
+        skip_whitebox_sast: bool = False,
     ):
         from agents.recon_agent import _ACTIVE_VHOST_SCOPE, set_virtual_host_scope
         tok_vh = set_virtual_host_scope(str(project_id))
@@ -1939,6 +1945,7 @@ class SpectreVulnAuditor:
                 active_tool_ids=active_tool_ids,
                 resume_skip_completed=resume_skip_completed,
                 since_git_ref=since_git_ref,
+                skip_whitebox_sast=skip_whitebox_sast,
             )
         finally:
             _ACTIVE_VHOST_SCOPE.reset(tok_vh)
@@ -1956,6 +1963,7 @@ class SpectreVulnAuditor:
         *,
         resume_skip_completed: bool = False,
         since_git_ref: str = "",
+        skip_whitebox_sast: bool = False,
     ):
         bundle = self.db.get_project_bundle(project_id)
         proj = bundle.get("project", {})
@@ -2004,7 +2012,7 @@ class SpectreVulnAuditor:
                     for cpe_h in extract_cpe_inventory(f"{pt_h.get('service', '')}\n{pt_h.get('version', '')}\n{pt_h.get('banner', '')}"):
                         kb.add_fact("CPE/inventory", cpe_h)
 
-        log_fn(f"--- [PHASE 2] SPECTRE v24.3.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
+        log_fn(f"--- [PHASE 2] SPECTRE v25.0.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
         has_scope_rules = bool(str(proj.get("in_scope") or "").strip())
         http_svcs = [
             s for s in bundle.get("http_services", [])
@@ -2074,7 +2082,7 @@ class SpectreVulnAuditor:
             if (eff_since_git_ref and proj.get("source_code_path"))
             else None
         )
-        if proj.get("source_code_path"):
+        if proj.get("source_code_path") and not skip_whitebox_sast:
             orch.register(
                 "nvt_whitebox_sast",
                 ScanPhase.ACT_GATHER_INFO,
@@ -2134,7 +2142,7 @@ class SpectreVulnAuditor:
                 if (diff_scope is not None and diff_scope.get("ok"))
                 else None
             )
-            if src_code_p:
+            if src_code_p and not skip_whitebox_sast:
                 run_sca_dependency_audit(
                     self.db, project_id, [src_code_p], log_fn,
                     allow_online_osv=enable_cli, proxies=sess_px, only_rel_files=diff_only_rel,

@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-WEAK-HASH-MD5-SHA1
+kind: sast-taint-v1
+title: "Go crypto/md5 or crypto/sha1 Weak Cryptographic Hash Usage (CWE-328)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: Medium
+cvss: 5.8
+cwe: CWE-328
+owasp: A02:2021
+qod: 93
+languages:
+- go
+mode: call-ast
+callees:
+- "md5.New"
+- "md5.Sum"
+- "sha1.New"
+- "sha1.Sum"
+param_sources: true
+remediation: "Use `sha256.Sum256` (`crypto/sha256`) or `golang.org/x/crypto/argon2`."
+test_cases:
+  true_positive:
+    language: go
+    code: "package h\nimport \"crypto/md5\"\nfunc WeakSum(b []byte) {\n  _ = md5.Sum(b)\n}\n"
+  true_negative:
+    language: go
+    code: "package h\nimport \"crypto/sha256\"\nfunc StrongSum(b []byte) {\n  _ = sha256.Sum256(b)\n}\n"

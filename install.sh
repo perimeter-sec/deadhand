@@ -4,7 +4,7 @@
 # Usage:
 #   ./install.sh                              # Install into ~/.local/share/spectre & ~/.local/bin
 #   ./install.sh --prefix "$HOME/.local"      # Install into <prefix>/share/spectre & <prefix>/bin
-#   SPECTRE_VERSION=24.3.0 ./install.sh --from-release [--prefix "$HOME/.local"]
+#   SPECTRE_VERSION=25.0.0 ./install.sh --from-release [--prefix "$HOME/.local"]
 #   ./install.sh --go-only [--prefix "$HOME/.local"]
 set -euo pipefail
 
@@ -54,7 +54,7 @@ else
 fi
 
 REPO_SLUG="AmaQi701/spectre-recon"
-VERSION="${SPECTRE_VERSION:-24.3.0}"
+VERSION="${SPECTRE_VERSION:-25.0.0}"
 
 detect_target() {
     local os arch
@@ -108,6 +108,9 @@ if [[ "${FROM_RELEASE}" -eq 1 ]]; then
            curl -fsSL "${BASE_URL}/${DB_GZ}.sha256" -o "${STAGE_DIR}/${DB_GZ}.sha256" 2>/dev/null; then
             verify_sha256 "${STAGE_DIR}/${DB_GZ}" "${STAGE_DIR}/${DB_GZ}.sha256"
             gzip -dc "${STAGE_DIR}/${DB_GZ}" > "${PREFIX_DIR}/intel/spectre_intel.db"
+            if command -v python3 >/dev/null 2>&1; then
+                python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("PRAGMA wal_checkpoint(TRUNCATE);"); c.execute("PRAGMA journal_mode=DELETE;"); c.close()' "${PREFIX_DIR}/intel/spectre_intel.db" 2>/dev/null || true
+            fi
         elif command -v python3 >/dev/null 2>&1 && python3 -c "import yaml, cryptography" >/dev/null 2>&1; then
             python3 "${PREFIX_DIR}/spectre_cli.py" --rebuild-intel >/dev/null
         fi

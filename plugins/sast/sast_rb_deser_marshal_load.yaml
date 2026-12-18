@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-DESER-MARSHAL-LOAD
+kind: sast-taint-v1
+title: "Ruby Marshal.load / Marshal.restore Unsafe Deserialization (CWE-502)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-502
+owasp: A08:2021
+qod: 98
+languages:
+- ruby
+mode: taint
+callees:
+- "Marshal.load"
+- "Marshal.restore"
+param_sources: true
+sanitizers:
+- "verify_hmac_blob"
+tainted_arg_indices:
+- 0
+remediation: "Replace `Marshal.load` with `JSON.parse` or MessagePack restricted to primitive data types."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def unpack_session(raw_cookie)\n  Marshal.load(raw_cookie)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def unpack_session_safe(raw_cookie)\n  verified = verify_hmac_blob(raw_cookie)\n  Marshal.load(verified)\nend\n"

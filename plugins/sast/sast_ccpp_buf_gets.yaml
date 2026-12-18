@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-BUF-GETS
+kind: sast-taint-v1
+title: "C/C++ Inherently Unsafe gets() Unbounded Stdin Read (CWE-242)"
+category: "Memory Safety (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-242
+owasp: A03:2021
+qod: 99
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "gets"
+param_sources: true
+remediation: "Replace removed C11 `gets(buf)` with `fgets(buf, sizeof(buf), stdin)`."
+test_cases:
+  true_positive:
+    language: c
+    code: "void read_line(char *buf) {\n    gets(buf);\n}\n"
+  true_negative:
+    language: c
+    code: "void read_line_safe(char *buf) {\n    fgets(buf, 64, stdin);\n}\n"

@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-CMDI-COMMAND-CONTEXT
+kind: sast-taint-v1
+title: "Go exec.CommandContext Untrusted Binary or Shell Injection (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.7
+cwe: CWE-78
+owasp: A03:2021
+qod: 96
+languages:
+- go
+mode: taint
+callees:
+- "exec.CommandContext"
+param_sources: true
+sanitizers:
+- "allowlistBin"
+tainted_arg_indices:
+- 1
+- 3
+remediation: "Pin `exec.CommandContext` binary name to a constant path and avoid `sh -c`."
+test_cases:
+  true_positive:
+    language: go
+    code: "package runner\nimport (\"context\"; \"os/exec\")\nfunc ExecCtx(ctx context.Context, userBin string) {\n  _ = exec.CommandContext(ctx, userBin)\n}\n"
+  true_negative:
+    language: go
+    code: "package runner\nimport (\"context\"; \"os/exec\")\nfunc ExecCtxSafe(ctx context.Context) {\n  _ = exec.CommandContext(ctx, \"/usr/bin/uptime\")\n}\n"

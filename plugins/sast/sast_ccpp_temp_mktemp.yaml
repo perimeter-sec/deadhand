@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-TEMP-MKTEMP
+kind: sast-taint-v1
+title: "C/C++ Insecure mktemp / tmpnam TOCTOU Temporary File Creation (CWE-367)"
+category: "Concurrency & Race Conditions (SAST)"
+severity: High
+cvss: 7.4
+cwe: CWE-367
+owasp: A03:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "mktemp"
+- "tmpnam"
+- "tempnam"
+param_sources: true
+remediation: "Replace `mktemp`/`tmpnam` with `mkstemp` creating an exclusive `0600` file descriptor atomically."
+test_cases:
+  true_positive:
+    language: c
+    code: "void make_tmp(char *tpl) {\n    mktemp(tpl);\n}\n"
+  true_negative:
+    language: c
+    code: "void make_tmp_safe(char *tpl) {\n    mkstemp(tpl);\n}\n"

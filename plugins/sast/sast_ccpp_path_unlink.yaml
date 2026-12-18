@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-PATH-UNLINK
+kind: sast-taint-v1
+title: "C/C++ unlink / remove Untrusted File Deletion Path (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-22
+owasp: A03:2021
+qod: 94
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "unlink"
+- "std::filesystem::remove"
+param_sources: true
+sanitizers:
+- "realpath_jailed"
+tainted_arg_indices:
+- 0
+remediation: "Verify canonical containment and reject symlinks (`O_NOFOLLOW`) before unlinking files."
+test_cases:
+  true_positive:
+    language: cpp
+    code: "void delete_tmp(const char *target_file) {\n    unlink(target_file);\n}\n"
+  true_negative:
+    language: cpp
+    code: "void delete_tmp_safe(const char *target_file) {\n    const char *ok = realpath_jailed(target_file);\n    unlink(ok);\n}\n"

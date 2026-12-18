@@ -14,22 +14,22 @@ mkdir -p "${DIST_DIR}"
 
 cat << 'EOF' > "${PKG_DIR}/DEBIAN/control"
 Package: spectre
-Version: 24.3.0
+Version: 25.0.0
 Section: security
 Priority: optional
 Architecture: amd64
 Provides: spectre-recon
-Replaces: spectre-recon (<= 24.3.0)
-Conflicts: spectre-recon (<= 24.3.0)
+Replaces: spectre-recon (<= 25.0.0)
+Conflicts: spectre-recon (<= 25.0.0)
 Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, python3-yaml, python3-cryptography, python3-urllib3, libssl3t64 | libssl3 | libssl1.1
 Recommends: ca-certificates, openssh-client
 Suggests: g++, rustc, golang-go, libssl-dev
 Maintainer: AmaQi701 <67887617+AmaQi701@users.noreply.github.com>
 Homepage: https://github.com/AmaQi701/spectre-recon
 Description: SPECTRE Sovereign Polyglot C++17/Rust/Go/Python AppSec, EASM & Compliance Studio
- Native Linux 9-Language WebKit2/GTK3 (EN/RU/FR/DE/PT/AR/ZH/KO/UZ), Multi-User HTTPS Web-RBAC Control Plane & CLI with C++17, Rust FFI (53 exports) & Go UDS Daemon (ABI 1000),
- 5,833 authentic declarative, HostKB NVT v3 DAG, Defensive MIT & YAML NVTs, 580k+ Offline Threat Intel, CSAF 2.0 + Notus + Windows MSRC + NetOS LSC & 360-control CIS/STIG DSL,
- Boreas discovery & Asset CMDB, 101 TCP/UDP/OT/ICS socket verifiers, SSHv2/SMB2/SNMPv3 vault, mTLS 1.3 spectre-agent & Zone Relay, VEX SCA, and 8-grammar tree-sitter SAST.
+ Native Linux 9-Language WebKit2/GTK3 (EN/RU/FR/DE/PT/AR/ZH/KO/UZ), Multi-User HTTPS Web-RBAC Control Plane & CLI with C++17, Rust FFI (58 exports) & Go UDS Daemon (ABI 1000, 63/63 wire self-tests),
+ 5,858 authentic declarative, HostKB NVT v3 DAG, Defensive MIT & YAML NVTs, 641k+ Offline Threat Intel, CSAF 2.0 + 12-OS Notus + 126-App Software + Windows MSRC + NetOS LSC & 360-control CIS/STIG DSL,
+ Boreas v2 discovery, Cloud CSPM, 125 TCP/UDP/OT/ICS/Medical socket verifiers, Kerberos v5/SSHv2/SMB2 winreg/SNMPv3 vault, PostgreSQL v3 HA, CVSS v4.0, 2-hop VEX SCA, and 12-language Hybrid SAST (260 YAML rules).
 EOF
 
 g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong -std=c++17 \
@@ -119,7 +119,7 @@ Version=1.0
 Type=Application
 Name=SPECTRE Recon Studio
 GenericName=Enterprise AppSec, EASM & SAST/SCA Studio
-Comment=SPECTRE v24.3.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 315k+ Threat Intel & 148k+ Notus LSC, 2,355-NVT & 7-Framework Studio
+Comment=SPECTRE v25.0.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 641k+ Threat Intel & 330k+ 12-OS Notus LSC, 5,858-NVT, 125-Protocol & 12-Language SAST Studio
 Exec=/bin/bash /opt/spectre/launch_spectre.sh
 Path=/opt/spectre
 Icon=/opt/spectre/ui/spectre-icon.svg
@@ -143,7 +143,7 @@ chmod 0755 \
     "${PKG_DIR}/opt/spectre/core/native/libspectre_accel.so" \
     "${PKG_DIR}/opt/spectre/core/native/libspectre_rust_core.so"
 
-dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_24.3.0_amd64.deb"
-cp -f "${DIST_DIR}/spectre_24.3.0_amd64.deb" "${DIST_DIR}/spectre-recon_24.3.0_amd64.deb"
-(cd "${DIST_DIR}" && sha256sum "spectre_24.3.0_amd64.deb" "spectre-recon_24.3.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
-echo "[+] Built package: ${DIST_DIR}/spectre_24.3.0_amd64.deb"
+dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_25.0.0_amd64.deb"
+cp -f "${DIST_DIR}/spectre_25.0.0_amd64.deb" "${DIST_DIR}/spectre-recon_25.0.0_amd64.deb"
+(cd "${DIST_DIR}" && sha256sum "spectre_25.0.0_amd64.deb" "spectre-recon_25.0.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
+echo "[+] Built package: ${DIST_DIR}/spectre_25.0.0_amd64.deb"

@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-CMDI-PROCESS-BUILDER
+kind: sast-taint-v1
+title: "Java ProcessBuilder Untrusted OS Command Execution (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-78
+owasp: A03:2021
+qod: 95
+languages:
+- java
+mode: taint
+callees:
+- "ProcessBuilder"
+param_sources: true
+sanitizers:
+- "validateArgToken"
+tainted_arg_indices:
+- 0
+- 2
+remediation: "Pin the executable path in ProcessBuilder to a constant binary and validate arguments without invoking a shell."
+test_cases:
+  true_positive:
+    language: java
+    code: "class Proc {\n  Object spawn(String cmd) {\n    return new ProcessBuilder(\"sh\", \"-c\", cmd);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "class ProcSafe {\n  Object spawn() {\n    return new ProcessBuilder(\"/usr/bin/uptime\");\n  }\n}\n"

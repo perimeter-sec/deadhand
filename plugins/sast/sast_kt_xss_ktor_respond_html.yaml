@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-XSS-KTOR-RESPOND-HTML
+kind: sast-taint-v1
+title: "Kotlin Ktor respondText Raw HTML Reflection Without Escaping (CWE-79)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 7.6
+cwe: CWE-79
+owasp: A03:2021
+qod: 93
+languages:
+- kotlin
+mode: taint
+callees:
+- "call.respondText"
+param_sources: true
+sanitizers:
+- "escapeHTML"
+tainted_arg_indices:
+- 0
+arg_must_contain_any:
+- "Text.Html"
+remediation: "Escape user strings via Ktor `String.escapeHTML()` or kotlinx.html typed builders before responding."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "suspend fun page(call: ApplicationCall, q: String) {\n    call.respondText(\"<b>$q</b>\", ContentType.Text.Html)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "suspend fun pageSafe(call: ApplicationCall, q: String) {\n    val safe = escapeHTML(q)\n    call.respondText(safe, ContentType.Text.Html)\n}\n"

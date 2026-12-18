@@ -82,6 +82,29 @@ fn norm_lang_key(raw: &str, path: &str) -> (&'static str, SourceLang) {
     if low == "csharp" || low == "cs" || low == "c#" || low == "c_sharp" || p_low.ends_with(".cs") {
         return ("csharp", SourceLang::CSharp);
     }
+    if low == "rust" || low == "rs" || p_low.ends_with(".rs") {
+        return ("rust", SourceLang::Rust);
+    }
+    if low == "kotlin" || low == "kt" || low == "kts" || p_low.ends_with(".kt") || p_low.ends_with(".kts") {
+        return ("kotlin", SourceLang::Kotlin);
+    }
+    if low == "ruby" || low == "rb" || p_low.ends_with(".rb") {
+        return ("ruby", SourceLang::Ruby);
+    }
+    if low == "cpp"
+        || low == "c++"
+        || low == "cxx"
+        || low == "cc"
+        || p_low.ends_with(".cpp")
+        || p_low.ends_with(".cc")
+        || p_low.ends_with(".cxx")
+        || p_low.ends_with(".hpp")
+    {
+        return ("cpp", SourceLang::CCpp);
+    }
+    if low == "c" || p_low.ends_with(".c") || p_low.ends_with(".h") {
+        return ("c", SourceLang::CCpp);
+    }
     ("python", SourceLang::Python)
 }
 
@@ -252,8 +275,8 @@ fn extract_identifiers_ascii(expr: &str) -> Vec<String> {
             continue;
         }
         if in_bt {
-            // Only extract JS/TS `${ident}` expressions inside backtick template literals
-            if b == b'$' && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+            // Extract JS/TS `${ident}` and Ruby `#{ident}` expressions inside backtick literals
+            if (b == b'$' || b == b'#') && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
                 let mut k = i + 2;
                 let mut depth = 1usize;
                 while k < bytes.len() && depth > 0 {
@@ -279,7 +302,30 @@ fn extract_identifiers_ascii(expr: &str) -> Vec<String> {
             continue;
         }
         if in_sq || in_dq {
-            // Check interpolated `{var}` or `$var` inside f-strings / template strings / PHP double quotes
+            // Check interpolated `#{expr}` / `${expr}` inside Ruby/Kotlin/JS double quotes
+            if in_dq && (b == b'#' || b == b'$') && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                let mut k = i + 2;
+                let mut depth = 1usize;
+                while k < bytes.len() && depth > 0 {
+                    if bytes[k] == b'{' {
+                        depth += 1;
+                    } else if bytes[k] == b'}' {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    k += 1;
+                }
+                if let Ok(inner) = std::str::from_utf8(&bytes[(i + 2)..k.min(bytes.len())]) {
+                    for sub_id in extract_identifiers_ascii(inner) {
+                        out.push(sub_id);
+                    }
+                }
+                i = (k + 1).min(bytes.len());
+                continue;
+            }
+            // Check interpolated `{var}` or `$var` inside f-strings / template strings / PHP / Kotlin double quotes
             if b == b'{' || b == b'$' {
                 let start = if b == b'{' { i + 1 } else { i };
                 let mut j = start;
@@ -413,7 +459,7 @@ fn callee_matches_rule(full_callee: &str, short_callee: &str, rule_callees: &[St
 }
 
 #[derive(Clone, Debug, Default)]
-enum ContainerWriteOp {
+pub(crate) enum ContainerWriteOp {
     #[default]
     None,
     MapSet {
@@ -424,22 +470,22 @@ enum ContainerWriteOp {
 }
 
 #[derive(Clone, Debug, Default)]
-struct ExtractedAstStmt {
-    line: usize,
-    seq: usize,
-    is_assign: bool,
-    is_return: bool,
-    lhs_vars: Vec<String>,
-    rhs_text: String,
-    is_call: bool,
-    full_callee: String,
-    short_callee: String,
-    receiver_var: String,
-    args_text: Vec<String>,
-    whole_call_text: String,
-    is_dom_prop_assign: bool,
-    dom_prop_name: String,
-    container_write: ContainerWriteOp,
+pub(crate) struct ExtractedAstStmt {
+    pub(crate) line: usize,
+    pub(crate) seq: usize,
+    pub(crate) is_assign: bool,
+    pub(crate) is_return: bool,
+    pub(crate) lhs_vars: Vec<String>,
+    pub(crate) rhs_text: String,
+    pub(crate) is_call: bool,
+    pub(crate) full_callee: String,
+    pub(crate) short_callee: String,
+    pub(crate) receiver_var: String,
+    pub(crate) args_text: Vec<String>,
+    pub(crate) whole_call_text: String,
+    pub(crate) is_dom_prop_assign: bool,
+    pub(crate) dom_prop_name: String,
+    pub(crate) container_write: ContainerWriteOp,
 }
 
 #[cfg(feature = "treesitter")]
@@ -1846,6 +1892,15 @@ pub fn evaluate_declarative_sast_rules_json(in_json: &str) -> String {
                     );
                 }
             }
+        }
+        if stmts.is_empty()
+            && matches!(lang_key, "rust" | "kotlin" | "ruby" | "c" | "cpp")
+        {
+            stmts = crate::rust_sast_4lang_cst_ssa::extract_4lang_cst_statements(
+                content,
+                lang_key,
+                lexer_lang,
+            );
         }
         let file_hits = evaluate_file_against_rules(
             &path,

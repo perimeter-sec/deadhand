@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-DESER-SNAKEYAML
+kind: sast-taint-v1
+title: "Kotlin SnakeYAML Yaml.load Arbitrary Constructor Deserialization (CWE-502)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-502
+owasp: A08:2021
+qod: 95
+languages:
+- kotlin
+mode: taint
+callees:
+- "yamlParser.load"
+- "yaml.load"
+param_sources: true
+sanitizers:
+- "SafeConstructor"
+tainted_arg_indices:
+- 0
+remediation: "Instantiate SnakeYAML with `Yaml(SafeConstructor(LoaderOptions()))` before parsing untrusted YAML."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun parseYaml(yamlParser: Yaml, doc: String) {\n    yamlParser.load(doc)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun parseYamlSafe(yamlParser: Yaml) {\n    yamlParser.load(\"version: 1\")\n}\n"

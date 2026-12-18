@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-DESER-OBJECT-INPUT
+kind: sast-taint-v1
+title: "Kotlin ObjectInputStream Unsafe JVM Deserialization (CWE-502)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-502
+owasp: A08:2021
+qod: 96
+languages:
+- kotlin
+mode: taint
+callees:
+- "ObjectInputStream"
+param_sources: true
+sanitizers:
+- "ValidatingObjectInputStream"
+tainted_arg_indices:
+- 0
+remediation: "Replace Java serialization with kotlinx.serialization JSON/Protobuf or enforce JEP 290 ObjectInputFilter."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun decodeObj(rawStream: InputStream) {\n    ObjectInputStream(rawStream)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun decodeObjSafe() {\n    println(\"kotlinx.serialization.json.Json\")\n}\n"

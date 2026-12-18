@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-SQLI-MYSQL-PQEXEC
+kind: sast-taint-v1
+title: "C/C++ mysql_query / PQexec Unparameterized SQL Execution (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.3
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "mysql_query"
+- "PQexec"
+param_sources: true
+sanitizers:
+- "PQexecParams"
+tainted_arg_indices:
+- 1
+remediation: "Use `PQexecParams` or `mysql_stmt_prepare` + `mysql_stmt_bind_param`."
+test_cases:
+  true_positive:
+    language: c
+    code: "void pg_find(PGconn *pg, const char *raw_q) {\n    PQexec(pg, raw_q);\n}\n"
+  true_negative:
+    language: c
+    code: "void pg_find_safe(PGconn *pg) {\n    PQexec(pg, \"SELECT 1\");\n}\n"

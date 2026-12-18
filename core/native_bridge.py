@@ -499,6 +499,26 @@ def get_native_lib() -> ctypes.CDLL | None:
                         ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t,
                     ]
                     lib.spectre_cpp_boreas_alive_probe.restype = ctypes.c_int
+                if hasattr(lib, "spectre_cpp_boreas_alive_probe_ex"):
+                    lib.spectre_cpp_boreas_alive_probe_ex.argtypes = [
+                        ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_size_t,
+                        ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
+                    ]
+                    lib.spectre_cpp_boreas_alive_probe_ex.restype = ctypes.c_int
+                if hasattr(lib, "spectre_cpp_boreas_raw_cap_status"):
+                    lib.spectre_cpp_boreas_raw_cap_status.argtypes = [ctypes.c_char_p]
+                    lib.spectre_cpp_boreas_raw_cap_status.restype = ctypes.c_int
+                if hasattr(lib, "spectre_cpp_boreas_arp_ndp_lookup"):
+                    lib.spectre_cpp_boreas_arp_ndp_lookup.argtypes = [
+                        ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
+                    ]
+                    lib.spectre_cpp_boreas_arp_ndp_lookup.restype = ctypes.c_int
+                if hasattr(lib, "spectre_cpp_boreas_hybrid_port_scan"):
+                    lib.spectre_cpp_boreas_hybrid_port_scan.argtypes = [
+                        ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_size_t,
+                        ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
+                    ]
+                    lib.spectre_cpp_boreas_hybrid_port_scan.restype = ctypes.c_int
                 _LIB = lib
         except Exception:
             _LIB = None
@@ -695,6 +715,10 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "spectre_rust_evaluate_declarative_benchmarks_json",
                     "spectre_rust_analyze_ast_cfg_ssa_json",
                     "spectre_rust_eval_declarative_sast_rules_json",
+                    "spectre_rust_evaluate_installed_software_cpe_json",
+                    "spectre_rust_fingerprint_os_and_device_json",
+                    "spectre_rust_evaluate_cloud_cspm_graph_json",
+                    "spectre_rust_compute_cvss40_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -1935,6 +1959,11 @@ _DAEMON_SUPPORTED_JSON_FLAGS = frozenset({
     "-collect-ssh-posture",
     "-collect-smb-posture",
     "-collect-snmp-posture",
+    "-collect-db-hypervisor-lsc",
+    "-collect-cloud-cspm",
+    "-audit-api-crud-bola",
+    "-postgres-wire-rpc",
+    "-eval-scan-window",
     "-sync-csaf-feeds",
     "-run-nvt-v3-dag",
     "-discover-subnet-alive",
@@ -2753,6 +2782,10 @@ def fast_go_audit_ldap_posture(
     *,
     bind_dn: str = "",
     bind_password: str = "",
+    auth_mode: str = "",
+    realm: str = "",
+    kdc_host_port: str = "",
+    aes256_key_hex: str = "",
     base_dn: str = "",
     proxy_url: str = "",
     verify_tls: bool = False,
@@ -2763,6 +2796,10 @@ def fast_go_audit_ldap_posture(
         "target": str(target or "").strip(),
         "bind_dn": str(bind_dn or "").strip(),
         "bind_password": str(bind_password or ""),
+        "auth_mode": str(auth_mode or "").strip(),
+        "realm": str(realm or "").strip(),
+        "kdc_host_port": str(kdc_host_port or "").strip(),
+        "aes256_key_hex": str(aes256_key_hex or "").strip(),
         "base_dn": str(base_dn or "").strip(),
         "verify_tls": bool(verify_tls),
         "timeout_ms": int(timeout_ms),
@@ -3437,6 +3474,8 @@ def fast_go_run_stateful_authz(req_payload: dict, timeout_s: float = 28.0) -> di
 def fast_rust_verify_sca_reachability(
     packages: list[tuple[str, str]],
     sources: list[tuple[str, str | bytes]],
+    *,
+    custom_symbols: dict[str, list[str]] | None = None,
 ) -> list[dict]:
     if not packages:
         return []
@@ -3448,6 +3487,16 @@ def fast_rust_verify_sca_reachability(
             lines.append(f"PKG\t{e_s}\t{p_s}")
     if not lines:
         return []
+    if isinstance(custom_symbols, dict):
+        for sym_pkg, sym_list in custom_symbols.items():
+            pk_clean = str(sym_pkg or "").strip().replace("\t", "").replace("\n", "")
+            joined = ",".join(
+                str(s or "").strip().replace("\t", "").replace("\n", "")
+                for s in (sym_list or [])
+                if str(s or "").strip()
+            )
+            if pk_clean and joined:
+                lines.append(f"SYM\t{pk_clean}\t{joined}")
     for ext, src in sources:
         ext_s = str(ext or "").strip().lstrip(".").replace("\t", "").replace("\n", "") or "txt"
         raw_s = src.decode("utf-8", errors="ignore") if isinstance(src, (bytes, bytearray, memoryview)) else str(src or "")
@@ -3904,12 +3953,26 @@ def fast_rust_score_cis_benchmark(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def fast_rust_evaluate_installed_software_cpe(payload: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        return {"abi": 1000, "resolved_count": 0, "finding_count": 0, "resolved_cpe_inventory": [], "findings": []}
+    raw_b = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="ignore")
+    res = _call_rust_json_fn("spectre_rust_evaluate_installed_software_cpe_json", raw_b)
+    if isinstance(res, dict) and "findings" in res:
+        return res
+    return {"abi": 1000, "resolved_count": 0, "finding_count": 0, "resolved_cpe_inventory": [], "findings": []}
+
+
 def fast_go_collect_windows_posture(
     target: str,
     *,
     username: str = "",
     password: str = "",
     bearer_token: str = "",
+    auth_mode: str = "",
+    realm: str = "",
+    kdc_host_port: str = "",
+    aes256_key_hex: str = "",
     proxy_url: str = "",
     vhost_ip_map: dict[str, str] | None = None,
     in_scope_hosts: list[str] | None = None,
@@ -3923,6 +3986,10 @@ def fast_go_collect_windows_posture(
         "username": str(username or ""),
         "password": str(password or ""),
         "bearer_token": str(bearer_token or ""),
+        "auth_mode": str(auth_mode or "").strip(),
+        "realm": str(realm or "").strip(),
+        "kdc_host_port": str(kdc_host_port or "").strip(),
+        "aes256_key_hex": str(aes256_key_hex or "").strip(),
         "proxy_url": str(proxy_url or "").strip(),
         "vhost_ip_map": dict(vhost_ip_map or {}),
         "in_scope_hosts": [str(h) for h in (in_scope_hosts or []) if str(h).strip()],
@@ -4023,6 +4090,10 @@ CANONICAL_RUST_FFI_EXPORTS: tuple[str, ...] = (
     "spectre_rust_evaluate_declarative_benchmarks_json",
     "spectre_rust_analyze_ast_cfg_ssa_json",
     "spectre_rust_eval_declarative_sast_rules_json",
+    "spectre_rust_evaluate_installed_software_cpe_json",
+    "spectre_rust_fingerprint_os_and_device_json",
+    "spectre_rust_evaluate_cloud_cspm_graph_json",
+    "spectre_rust_compute_cvss40_json",
 )
 
 
@@ -4299,6 +4370,11 @@ def fast_go_collect_smb_posture(
     domain: str = "",
     username: str = "",
     password: str = "",
+    auth_mode: str = "",
+    realm: str = "",
+    kdc_host_port: str = "",
+    aes256_key_hex: str = "",
+    collect_winreg: bool = False,
     share_name: str = "",
     inspect_path: str = "",
     proxy_url: str = "",
@@ -4313,6 +4389,11 @@ def fast_go_collect_smb_posture(
         "domain": str(domain or "").strip(),
         "username": str(username or ""),
         "password": str(password or ""),
+        "auth_mode": str(auth_mode or "").strip(),
+        "realm": str(realm or "").strip(),
+        "kdc_host_port": str(kdc_host_port or "").strip(),
+        "aes256_key_hex": str(aes256_key_hex or "").strip(),
+        "collect_winreg": bool(collect_winreg),
         "share_name": str(share_name or "").strip(),
         "inspect_path": str(inspect_path or "").strip(),
         "proxy_url": str(proxy_url or "").strip(),
@@ -4323,6 +4404,40 @@ def fast_go_collect_smb_posture(
     }
     res = _call_go_json_mode("-collect-smb-posture", payload, timeout_s=float(timeout_s))
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_smb_collector_unavailable"}
+
+
+def fast_go_collect_db_hypervisor_lsc(
+    target: str,
+    *,
+    platform_hint: str = "",
+    username: str = "",
+    password: str = "",
+    database: str = "",
+    api_token: str = "",
+    verify_tls: bool = False,
+    proxy_url: str = "",
+    vhost_ip_map: dict[str, str] | None = None,
+    in_scope_hosts: list[str] | None = None,
+    out_of_scope: list[str] | None = None,
+    timeout_ms: int = 6000,
+    timeout_s: float = 15.0,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "target": str(target or "").strip(),
+        "platform_hint": str(platform_hint or "").strip(),
+        "username": str(username or ""),
+        "password": str(password or ""),
+        "database": str(database or "").strip(),
+        "api_token": str(api_token or ""),
+        "verify_tls": bool(verify_tls),
+        "proxy_url": str(proxy_url or "").strip(),
+        "vhost_ip_map": dict(vhost_ip_map or {}),
+        "in_scope_hosts": [str(h) for h in (in_scope_hosts or []) if str(h).strip()],
+        "out_of_scope": [str(h) for h in (out_of_scope or []) if str(h).strip()],
+        "timeout_ms": int(timeout_ms),
+    }
+    res = _call_go_json_mode("-collect-db-hypervisor-lsc", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_db_hypervisor_collector_unavailable"}
 
 
 def fast_go_collect_snmp_posture(
@@ -4690,6 +4805,234 @@ def fast_rust_eval_declarative_sast_rules(
         if isinstance(res, dict)
         else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "findings": []}
     )
+
+
+def fast_cpp_boreas_raw_cap_status(proxy_url: str = "") -> int:
+    """Returns C++17 Boreas v2 raw capability bitmask (`0` whenever `proxy_url` is set per Law 32)."""
+    px_s = str(proxy_url or "").strip()
+    if px_s:
+        return 0
+    clib = get_native_lib()
+    if clib is None or not hasattr(clib, "spectre_cpp_boreas_raw_cap_status"):
+        return 0
+    return int(clib.spectre_cpp_boreas_raw_cap_status(px_s.encode("utf-8")))
+
+
+def fast_cpp_boreas_arp_ndp_lookup(
+    ips: list[str] | tuple[str, ...],
+    *,
+    proxy_url: str = "",
+) -> list[dict[str, str]]:
+    """Performs Dual-Mode L2 ARP / IPv6 NDP / kernel neighbor cache MAC -> IEEE OUI resolution (`0` packets under proxy)."""
+    px_s = str(proxy_url or "").strip()
+    if px_s or not ips:
+        return []
+    clib = get_native_lib()
+    if clib is None or not hasattr(clib, "spectre_cpp_boreas_arp_ndp_lookup"):
+        return []
+    csv_b = ",".join(str(x).strip() for x in ips if str(x).strip()).encode("utf-8")
+    if not csv_b:
+        return []
+    cap = max(4096, min(262144, len(ips) * 96))
+    buf = ctypes.create_string_buffer(cap)
+    rc = int(clib.spectre_cpp_boreas_arp_ndp_lookup(csv_b, px_s.encode("utf-8"), buf, cap))
+    if rc == -2:
+        cap *= 4
+        buf = ctypes.create_string_buffer(cap)
+        rc = int(clib.spectre_cpp_boreas_arp_ndp_lookup(csv_b, px_s.encode("utf-8"), buf, cap))
+    if rc <= 0:
+        return []
+    out: list[dict[str, str]] = []
+    for ln in buf.value.decode("utf-8", errors="ignore").splitlines():
+        parts = ln.split("|")
+        if len(parts) >= 4:
+            out.append({
+                "ip": parts[0],
+                "mac_address": parts[1],
+                "oui_prefix": parts[2],
+                "method": parts[3],
+            })
+    return out
+
+
+def fast_cpp_boreas_hybrid_port_scan(
+    host_ip: str,
+    ports: list[int] | tuple[int, ...],
+    *,
+    timeout_ms: int = 450,
+    max_pps: int = 2500,
+    proxy_url: str = "",
+) -> dict[str, Any]:
+    """Runs C++17 Boreas v2 Dual-Mode 65,535-port token-bucket SYN/SpectrePoller scan (fail-closed when `proxy_url` is set)."""
+    px_s = str(proxy_url or "").strip()
+    if px_s:
+        return {
+            "abi": EXPECTED_NATIVE_ABI,
+            "ok": False,
+            "proxy_blocked_raw": True,
+            "reason": "proxy_url_requires_go_proxy_transport",
+            "open_ports": [],
+        }
+    clean_ip = str(host_ip or "").strip()
+    clean_ports = [int(p) for p in (ports or ()) if 1 <= int(p) <= 65535][:65535]
+    if not clean_ip or not clean_ports:
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": True, "open_ports": []}
+    clib = get_native_lib()
+    if clib is None or not hasattr(clib, "spectre_cpp_boreas_hybrid_port_scan"):
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "cpp_kernel_missing", "open_ports": []}
+    arr_t = ctypes.c_int * len(clean_ports)
+    c_ports = arr_t(*clean_ports)
+    cap = max(8192, min(4194304, len(clean_ports) * 64))
+    buf = ctypes.create_string_buffer(cap)
+    rc = int(
+        clib.spectre_cpp_boreas_hybrid_port_scan(
+            clean_ip.encode("utf-8"),
+            c_ports,
+            len(clean_ports),
+            _clamp_i32(timeout_ms, 450),
+            _clamp_i32(max_pps, 2500),
+            b"",
+            buf,
+            cap,
+        )
+    )
+    if rc == -2:
+        cap = min(8388608, cap * 4)
+        buf = ctypes.create_string_buffer(cap)
+        rc = int(
+            clib.spectre_cpp_boreas_hybrid_port_scan(
+                clean_ip.encode("utf-8"),
+                c_ports,
+                len(clean_ports),
+                _clamp_i32(timeout_ms, 450),
+                _clamp_i32(max_pps, 2500),
+                b"",
+                buf,
+                cap,
+            )
+        )
+    if rc < 0:
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "rc": rc, "open_ports": []}
+    items: list[dict[str, Any]] = []
+    for ln in buf.value.decode("utf-8", errors="ignore").splitlines():
+        parts = ln.split("|")
+        if len(parts) >= 7:
+            items.append({
+                "port": int(parts[0]),
+                "mode": parts[1],
+                "rtt_us": int(parts[2]),
+                "tcp_ttl": int(parts[3]),
+                "tcp_window": int(parts[4]),
+                "tcp_mss": int(parts[5]),
+                "tcp_options": parts[6],
+            })
+    return {
+        "abi": EXPECTED_NATIVE_ABI,
+        "ok": True,
+        "host_ip": clean_ip,
+        "scanned_ports": len(clean_ports),
+        "open_count": len(items),
+        "open_ports": items,
+    }
+
+
+def fast_rust_fingerprint_os_and_device(
+    payload: dict[str, Any] | list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Fuses TCP stack (TTL/Window/MSS/Options), TLS JA4S, NTLMSSP, SSH, SNMP, HTTP & MAC OUI into `os_cpe23` via Rust FFI."""
+    if not payload:
+        return {"abi": EXPECTED_NATIVE_ABI, "count": 0, "results": []}
+    raw_b = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    res = _call_rust_json_fn("spectre_rust_fingerprint_os_and_device_json", raw_b)
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "count": 0, "results": []}
+
+
+def fast_rust_evaluate_cloud_cspm_graph(
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Evaluates 24 Transitive Cloud IAM Privilege-Escalation paths + 128 CIS AWS/GCP/Azure/Cloudflare controls via Rust FFI."""
+    raw_b = json.dumps(payload or {"provider": "aws", "principals": [], "resource_facts": []}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    res = _call_rust_json_fn("spectre_rust_evaluate_cloud_cspm_graph_json", raw_b)
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "escalation_paths": [], "cis_findings": []}
+
+
+def fast_go_collect_cloud_cspm(
+    payload: dict[str, Any],
+    *,
+    evaluate_graph: bool = True,
+    timeout_s: float = 20.0,
+) -> dict[str, Any]:
+    """Runs Agentless Go Cloud CSPM Collector (AWS SigV4 / GCP RS256 / Azure ARM / Cloudflare) + Rust IAM/CIS Graph."""
+    if not isinstance(payload, dict) or not payload.get("provider"):
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "missing_provider"}
+    req_obj = dict(payload)
+    req_obj.setdefault("proxy_url", "")
+    res = _call_go_json_mode("-collect-cloud-cspm", req_obj, timeout_s=float(timeout_s))
+    if not isinstance(res, dict):
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_cloud_cspm_unavailable"}
+    if res.get("ok") and evaluate_graph:
+        graph_rep = fast_rust_evaluate_cloud_cspm_graph({
+            "provider": str(res.get("provider") or req_obj.get("provider") or ""),
+            "principals": list(res.get("principals") or []),
+            "resource_facts": list(res.get("resource_facts") or []),
+        })
+        res["graph_evaluation"] = graph_rep
+    return res
+
+
+def fast_go_audit_api_crud_bola(
+    payload: dict[str, Any],
+    *,
+    timeout_s: float = 20.0,
+) -> dict[str, Any]:
+    """Executes Go Stateful API CRUD BOLA/BOPLA DAG, GraphQL 4-Role Field Diffing & Native gRPC Reflection AuthZ."""
+    if not isinstance(payload, dict):
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "invalid_payload", "findings": []}
+    req_obj = dict(payload)
+    mode = str(req_obj.get("bola_mode") or "readonly").strip().lower()
+    req_obj["bola_mode"] = "stateful-sandbox" if mode == "stateful-sandbox" else "readonly"
+    req_obj.setdefault("proxy_url", "")
+    res = _call_go_json_mode("-audit-api-crud-bola", req_obj, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_api_crud_bola_unavailable", "findings": []}
+
+
+def fast_rust_compute_cvss40(
+    vector_or_payload: str | dict[str, Any],
+) -> dict[str, Any]:
+    """Evaluates official FIRST.org CVSS v4.0 MacroVector (EQ1..EQ6) & severity-distance score via Rust FFI #58."""
+    if isinstance(vector_or_payload, dict):
+        raw_b = json.dumps(vector_or_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    else:
+        raw_b = str(vector_or_payload or "").strip().encode("utf-8")
+    if not raw_b:
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "missing_cvss_vector"}
+    res = _call_rust_json_fn("spectre_rust_compute_cvss40_json", raw_b)
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "rust_cvss40_unavailable"}
+
+
+def fast_go_postgres_wire_rpc(
+    payload: dict[str, Any],
+    *,
+    timeout_s: float = 12.0,
+) -> dict[str, Any]:
+    """Executes Pure-Go PostgreSQL v3 (TLS 1.3 + SCRAM-SHA-256 + pg_advisory_lock) Wire RPC."""
+    if not isinstance(payload, dict) or not str(payload.get("dsn") or "").strip():
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "missing_postgres_dsn"}
+    res = _call_go_json_mode("-postgres-wire-rpc", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_postgres_wire_unavailable"}
+
+
+def fast_go_eval_scan_window(
+    payload: dict[str, Any],
+    *,
+    timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Evaluates Business-Hour Blackout Windows & Outbound mTLS 1.3 Zone CIDR Sharding via Go."""
+    if not isinstance(payload, dict):
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "invalid_scan_window_payload"}
+    res = _call_go_json_mode("-eval-scan-window", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_scan_window_unavailable"}
+
 
 
 

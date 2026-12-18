@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-ALLOC-MALLOC-UNTRUSTED
+kind: sast-taint-v1
+title: "C/C++ malloc / realloc Unbounded Allocation Size from Untrusted Input (CWE-190)"
+category: "Memory Safety (SAST)"
+severity: High
+cvss: 8.1
+cwe: CWE-190
+owasp: A03:2021
+qod: 91
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "malloc"
+- "realloc"
+param_sources: true
+sanitizers:
+- "checked_alloc_size"
+- "clamp_size"
+tainted_arg_indices:
+- 0
+remediation: "Use `calloc(count, elem_size)` with explicit upper-bound validation to prevent integer-overflow wraparound."
+test_cases:
+  true_positive:
+    language: c
+    code: "void *alloc_items(size_t count) {\n    return malloc(count * 64);\n}\n"
+  true_negative:
+    language: c
+    code: "void *alloc_items_safe() {\n    return malloc(4096);\n}\n"

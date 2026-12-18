@@ -5,7 +5,7 @@ on:
     branches:
       - main
     tags:
-      - 'v24.*'
+      - 'v2[45].*'
 
 permissions:
   contents: read

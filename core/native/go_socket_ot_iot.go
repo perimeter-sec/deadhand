@@ -588,5 +588,5 @@ func probeOtIcsAndPrinterSocketsGo(host string, disp string, port int, cp int, t
 	case 44818:
 		return verifyEthernetIpCipSocketGo(host, disp, port, cp, tms)
 	}
-	return nil
+	return probeEnterprise125SocketsGo(host, disp, port, cp, tms)
 }

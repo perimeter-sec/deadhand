@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-BUF-SPRINTF
+kind: sast-taint-v1
+title: "C/C++ Unbounded sprintf / vsprintf Buffer Overflow (CWE-120)"
+category: "Memory Safety (SAST)"
+severity: Critical
+cvss: 9.3
+cwe: CWE-120
+owasp: A03:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "sprintf"
+- "vsprintf"
+param_sources: true
+sanitizers:
+- "clamp_str"
+tainted_arg_indices:
+- 1
+- 2
+- 3
+remediation: "Replace `sprintf(buf, ...)` with bounded `snprintf(buf, sizeof(buf), ...)`."
+test_cases:
+  true_positive:
+    language: cpp
+    code: "void fmt_msg(char *out, const char *user_msg) {\n    sprintf(out, \"msg=%s\", user_msg);\n}\n"
+  true_negative:
+    language: cpp
+    code: "void fmt_msg_safe(char *out) {\n    sprintf(out, \"status=ok\");\n}\n"

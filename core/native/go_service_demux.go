@@ -182,6 +182,13 @@ func classifyGreetingBytesGo(raw []byte, port int) *ClassifiedPortServiceGo {
 		}
 	}
 	if reDemuxFtpBanner.MatchString(firstLine) {
+		if strings.Contains(strings.ToLower(firstLine), "vmware authentication daemon") {
+			ver := strings.TrimSpace(strings.TrimPrefix(firstLine, "220"))
+			return &ClassifiedPortServiceGo{
+				Port: port, Transport: "tcp", Protocol: "vmware-authd",
+				Version: ver, Banner: firstLine, QoD: 98,
+			}
+		}
 		ver := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(firstLine, "220-"), "220"))
 		if port == 25 || port == 465 || port == 587 || port == 2525 {
 			return &ClassifiedPortServiceGo{
@@ -366,6 +373,14 @@ func probeAndClassifyHttpServiceGo(
 		subSvc = "ollama"
 	case strings.Contains(titleLow, "qdrant") || (strings.Contains(body, `"title":"qdrant`) && strings.Contains(body, `"version"`)):
 		subSvc = "qdrant"
+	case strings.Contains(srvLow, "pve-api-daemon") || strings.Contains(titleLow, "proxmox virtual environment"):
+		subSvc = "proxmox-ve"
+	case strings.Contains(srvLow, "splunkd"):
+		subSvc = "splunkd"
+	case strings.Contains(body, `"RedfishVersion"`) || strings.Contains(body, `"/redfish/v1"`):
+		subSvc = "redfish-bmc"
+	case strings.Contains(srvLow, "active management technology"):
+		subSvc = "intel-amt"
 	}
 
 	subTms := minIntGo(timeoutMs, 700)

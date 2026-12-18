@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-TLS-VERIFY-NONE
+kind: sast-taint-v1
+title: "Ruby OpenSSL TLS Certificate Verification Disabled via VERIFY_NONE (CWE-295)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: High
+cvss: 7.7
+cwe: CWE-295
+owasp: A02:2021
+qod: 96
+languages:
+- ruby
+mode: call-ast
+callees:
+- "HTTParty.get"
+- "Faraday.new"
+param_sources: true
+arg_must_contain_any:
+- "verify: false"
+- "VERIFY_NONE"
+remediation: "Enforce `OpenSSL::SSL::VERIFY_PEER` (`verify: true`) on all outbound TLS HTTP clients."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def call_insecure\n  HTTParty.get(\"https://api.example.com\", verify: false)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def call_secure\n  HTTParty.get(\"https://api.example.com\", verify: true)\nend\n"

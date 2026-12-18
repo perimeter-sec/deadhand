@@ -29,13 +29,14 @@ type ArtifactScaCatalogReqGo struct {
 }
 
 type CatalogedDependencyGo struct {
-	Ecosystem    string `json:"ecosystem"`
-	Package      string `json:"package"`
-	Version      string `json:"version"`
-	Purl         string `json:"purl"`
-	ArtifactPath string `json:"artifact_path"`
-	ArtifactKind string `json:"artifact_kind"`
-	QoD          int    `json:"qod"`
+	Ecosystem       string   `json:"ecosystem"`
+	Package         string   `json:"package"`
+	Version         string   `json:"version"`
+	Purl            string   `json:"purl"`
+	ArtifactPath    string   `json:"artifact_path"`
+	ArtifactKind    string   `json:"artifact_kind"`
+	QoD             int      `json:"qod"`
+	ExportedSymbols []string `json:"exported_symbols,omitempty"`
 }
 
 type ArtifactScaCatalogReportGo struct {
@@ -379,6 +380,8 @@ func parseMavenPomPropertiesBytesGo(data []byte, artifactPath string) *Cataloged
 
 func inspectZipEntriesMavenGo(files []*zip.File, artifactPath string, allowNested bool) []CatalogedDependencyGo {
 	var out []CatalogedDependencyGo
+	var classSymbols []string
+	var mfTitle, mfSymName, mfVer string
 	limit := len(files)
 	if limit > 65536 {
 		limit = 65536
@@ -392,6 +395,45 @@ func inspectZipEntriesMavenGo(files []*zip.File, artifactPath string, allowNeste
 			continue
 		}
 		norm := strings.TrimLeft(strings.ReplaceAll(zf.Name, "\\", "/"), "/")
+		if strings.HasSuffix(norm, ".class") && !strings.Contains(norm, "$") && len(classSymbols) < 64 {
+			clsPath := strings.TrimPrefix(norm, "BOOT-INF/classes/")
+			clsPath = strings.TrimPrefix(clsPath, "WEB-INF/classes/")
+			clsPath = strings.TrimSuffix(clsPath, ".class")
+			if clsPath != "" && !strings.HasPrefix(clsPath, "META-INF/") {
+				fqcn := strings.ReplaceAll(clsPath, "/", ".")
+				classSymbols = append(classSymbols, fqcn)
+			}
+			continue
+		}
+		if norm == "META-INF/MANIFEST.MF" && zf.UncompressedSize64 <= 65536 {
+			if rc, err := zf.Open(); err == nil {
+				b, rErr := io.ReadAll(io.LimitReader(rc, 65536))
+				_ = rc.Close()
+				if rErr == nil {
+					for _, ln := range strings.Split(string(b), "\n") {
+						lt := strings.TrimSpace(ln)
+						if kv := strings.SplitN(lt, ":", 2); len(kv) == 2 {
+							k := strings.ToLower(strings.TrimSpace(kv[0]))
+							v := strings.TrimSpace(kv[1])
+							switch k {
+							case "bundle-symbolicname":
+								if semi := strings.IndexByte(v, ';'); semi > 0 {
+									v = strings.TrimSpace(v[:semi])
+								}
+								mfSymName = v
+							case "implementation-title":
+								mfTitle = v
+							case "bundle-version", "implementation-version":
+								if mfVer == "" {
+									mfVer = v
+								}
+							}
+						}
+					}
+				}
+			}
+			continue
+		}
 		if strings.HasPrefix(norm, "META-INF/maven/") && strings.HasSuffix(norm, "/pom.properties") && strings.Count(norm, "/") >= 4 {
 			if pomOpens >= 512 {
 				continue
@@ -440,6 +482,168 @@ func inspectZipEntriesMavenGo(files []*zip.File, artifactPath string, allowNeste
 			if innerZr, zErr := zip.NewReader(bytes.NewReader(innerBuf), int64(len(innerBuf))); zErr == nil {
 				out = append(out, inspectZipEntriesMavenGo(innerZr.File, artifactPath, false)...)
 			}
+		}
+	}
+	if len(out) == 0 && mfVer != "" {
+		cleanV := normalizeArtifactVerGo(mfVer)
+		pkgCand := mfSymName
+		if pkgCand == "" && strings.Contains(mfTitle, ".") {
+			pkgCand = mfTitle
+		}
+		if cleanV != "" && pkgCand != "" {
+			if !strings.Contains(pkgCand, ":") && strings.Contains(pkgCand, ".") {
+				lastDot := strings.LastIndexByte(pkgCand, '.')
+				pkgCand = pkgCand[:lastDot] + ":" + pkgCand[lastDot+1:]
+			}
+			out = append(out, CatalogedDependencyGo{
+				Ecosystem:    "Maven",
+				Package:      pkgCand,
+				Version:      cleanV,
+				Purl:         buildArtifactPurlGo("Maven", pkgCand, cleanV),
+				ArtifactPath: artifactPath,
+				ArtifactKind: "jar_manifest",
+				QoD:          90,
+			})
+		}
+	}
+	if len(classSymbols) > 0 {
+		for idx := range out {
+			if len(out[idx].ExportedSymbols) == 0 {
+				out[idx].ExportedSymbols = classSymbols
+			}
+		}
+	}
+	return out
+}
+
+func catalogPythonWheelArchiveGo(filePath string) []CatalogedDependencyGo {
+	zr, err := zip.OpenReader(filePath)
+	if err != nil {
+		return nil
+	}
+	defer zr.Close()
+	var name, ver string
+	var symbols []string
+	seenSym := make(map[string]bool)
+	addSym := func(s string) {
+		t := strings.TrimSpace(s)
+		if t != "" && !seenSym[t] && len(symbols) < 64 {
+			seenSym[t] = true
+			symbols = append(symbols, t)
+		}
+	}
+	limit := len(zr.File)
+	if limit > 16384 {
+		limit = 16384
+	}
+	for i := 0; i < limit; i++ {
+		zf := zr.File[i]
+		if zf == nil || zf.FileInfo().IsDir() {
+			continue
+		}
+		norm := strings.TrimLeft(strings.ReplaceAll(zf.Name, "\\", "/"), "/")
+		if strings.HasSuffix(norm, ".dist-info/METADATA") && zf.UncompressedSize64 <= 131072 {
+			if rc, errO := zf.Open(); errO == nil {
+				b, rErr := io.ReadAll(io.LimitReader(rc, 131072))
+				_ = rc.Close()
+				if rErr == nil {
+					for _, ln := range strings.Split(string(b), "\n") {
+						if strings.TrimSpace(ln) == "" {
+							break
+						}
+						if len(ln) > 5 && strings.EqualFold(ln[:5], "Name:") {
+							name = strings.ToLower(strings.TrimSpace(ln[5:]))
+						} else if len(ln) > 8 && strings.EqualFold(ln[:8], "Version:") {
+							ver = normalizeArtifactVerGo(ln[8:])
+						}
+					}
+				}
+			}
+			continue
+		}
+		if strings.HasSuffix(norm, ".py") && !strings.Contains(norm, ".dist-info/") && len(symbols) < 64 {
+			modName := strings.TrimSuffix(norm, ".py")
+			modName = strings.TrimSuffix(modName, "/__init__")
+			modDot := strings.ReplaceAll(modName, "/", ".")
+			if modDot != "" {
+				addSym(modDot)
+			}
+			if zf.UncompressedSize64 <= 131072 && len(symbols) < 48 {
+				if rc, errO := zf.Open(); errO == nil {
+					b, rErr := io.ReadAll(io.LimitReader(rc, 65536))
+					_ = rc.Close()
+					if rErr == nil {
+						for _, rawLn := range strings.Split(string(b), "\n") {
+							trimmed := strings.TrimLeft(rawLn, " \t")
+							if len(trimmed) == len(rawLn) {
+								if strings.HasPrefix(trimmed, "def ") || strings.HasPrefix(trimmed, "class ") {
+									toks := strings.FieldsFunc(trimmed[4:], func(r rune) bool {
+										return r == '(' || r == ':' || r == ' '
+									})
+									if len(toks) > 0 && !strings.HasPrefix(toks[0], "_") {
+										if modDot != "" {
+											addSym(modDot + "." + toks[0])
+										} else {
+											addSym(toks[0])
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if name == "" || ver == "" {
+		return nil
+	}
+	return []CatalogedDependencyGo{{
+		Ecosystem:       "PyPI",
+		Package:         name,
+		Version:         ver,
+		Purl:            buildArtifactPurlGo("PyPI", name, ver),
+		ArtifactPath:    filePath,
+		ArtifactKind:    "python_wheel",
+		QoD:             96,
+		ExportedSymbols: symbols,
+	}}
+}
+
+func catalogDotnetDepsJsonGo(filePath string) []CatalogedDependencyGo {
+	raw := readSmallTextGo(filePath, 4*1024*1024)
+	if raw == "" {
+		return nil
+	}
+	var doc struct {
+		Libraries map[string]struct {
+			Type string `json:"type"`
+		} `json:"libraries"`
+	}
+	if json.Unmarshal([]byte(raw), &doc) != nil || len(doc.Libraries) == 0 {
+		return nil
+	}
+	var out []CatalogedDependencyGo
+	for k, lib := range doc.Libraries {
+		if !strings.EqualFold(strings.TrimSpace(lib.Type), "package") {
+			continue
+		}
+		parts := strings.SplitN(k, "/", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		pkg := strings.TrimSpace(parts[0])
+		ver := normalizeArtifactVerGo(parts[1])
+		if pkg != "" && ver != "" {
+			out = append(out, CatalogedDependencyGo{
+				Ecosystem:    "NuGet",
+				Package:      pkg,
+				Version:      ver,
+				Purl:         buildArtifactPurlGo("NuGet", pkg, ver),
+				ArtifactPath: filePath,
+				ArtifactKind: "dotnet_deps_json",
+				QoD:          96,
+			})
 		}
 	}
 	return out
@@ -774,6 +978,20 @@ func CatalogArtifactsScaGo(req ArtifactScaCatalogReqGo) ArtifactScaCatalogReport
 		if extLow == ".jar" || extLow == ".war" || extLow == ".ear" {
 			rep.InspectedFiles++
 			for _, d := range catalogJavaArchiveGo(fullPath) {
+				addDep(d)
+			}
+			return
+		}
+		if extLow == ".whl" {
+			rep.InspectedFiles++
+			for _, d := range catalogPythonWheelArchiveGo(fullPath) {
+				addDep(d)
+			}
+			return
+		}
+		if strings.HasSuffix(fnameLow, ".deps.json") && fi.Size() <= 4*1024*1024 {
+			rep.InspectedFiles++
+			for _, d := range catalogDotnetDepsJsonGo(fullPath) {
 				addDep(d)
 			}
 			return

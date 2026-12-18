@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-PATH-TRAVERSAL-FILE
+kind: sast-taint-v1
+title: "Kotlin java.io.File / Paths.get Untrusted Path Traversal (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.2
+cwe: CWE-22
+owasp: A03:2021
+qod: 93
+languages:
+- kotlin
+mode: taint
+callees:
+- "FileInputStream"
+- "Files.readString"
+- "Paths.get"
+param_sources: true
+sanitizers:
+- "canonicalizeInRoot"
+- "sanitizeFileName"
+tainted_arg_indices:
+- 0
+remediation: "Resolve `baseDir.resolve(name).normalize()` and verify `resolved.startsWith(baseDir)` before opening."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun readAsset(fileName: String) {\n    FileInputStream(fileName)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun readAssetSafe(fileName: String) {\n    val safe = sanitizeFileName(fileName)\n    FileInputStream(safe)\n}\n"

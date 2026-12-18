@@ -4,11 +4,11 @@
 
 # SPECTRE
 
-**Zero-False-Positive Polyglot AppSec, Stateful 4-Role BOLA, Extraction-Free Container LSC & 101-Protocol Posture Engine**
+**Zero-False-Positive Unified 6-Layer Exposure Platform: 12-OS & 3rd-Party LSC, Cloud CSPM, Stateful API BOLA, 12-Language SAST & 125-Protocol Posture Engine**
 
 [![CI](https://github.com/AmaQi701/spectre-recon/actions/workflows/ci.yml/badge.svg)](https://github.com/AmaQi701/spectre-recon/actions/workflows/ci.yml)
 [![Plugin Lint](https://github.com/AmaQi701/spectre-recon/actions/workflows/plugin-lint.yml/badge.svg)](https://github.com/AmaQi701/spectre-recon/actions/workflows/plugin-lint.yml)
-[![Release](https://img.shields.io/badge/release-v24.3.0-0ea5e9)](https://github.com/AmaQi701/spectre-recon/releases)
+[![Release](https://img.shields.io/badge/release-v25.0.0-0ea5e9)](https://github.com/AmaQi701/spectre-recon/releases)
 [![Kernels](https://img.shields.io/badge/kernels-Rust%20%7C%20Go%20%7C%20C%2B%2B17%20(ABI%201000)-ef4444)](docs/ARCHITECTURE.md)
 [![OS](https://img.shields.io/badge/OS-Linux%20%7C%20macOS%20%7C%20Windows%20%7C%20Docker-6366f1)](#10-second-zero-root-quickstart)
 [![License](https://img.shields.io/badge/license-MIT-f59e0b)](LICENSE)
@@ -21,11 +21,11 @@
 
 ## Three Focused Wedges
 
-SPECTRE (`spectre` / `spectre-core` / `spectre-cli`, **v24.3.0**) is an offline-capable defensive security verifier written in **Rust, Go, C++17, and Python** (`0` external CLI scanner wrappers, `env PATH=""` ready, `635,931`-row Threat-Intel SQLite B-Tree, `5,833` verified high-QoD checks). Instead of flooding teams with unverified banner guesses or Soft-200 SPA noise, SPECTRE focuses on three concrete verification problems:
+SPECTRE (`spectre` / `spectre-core` / `spectre-cli`, **v25.0.0**) is an offline-capable defensive security verifier written in **Rust, Go, C++17, and Python** (`0` external CLI scanner wrappers, `env PATH=""` ready, `641,681`-row Threat-Intel SQLite B-Tree, `5,858` verified high-QoD checks, official FIRST **CVSS v4.0** scoring, and dual SQLite WAL / pure-Go **PostgreSQL v3 HA** storage). Run `spectre audit <target | --manifest spectre.yaml>` to pass an entire stack through all 6 defensive verification layers:
 
-1. **Stateful 4-Role API BOLA & Dual-Baseline Posture Verification:** Replays authenticated API traffic across `Admin`, `Role-A`, `Role-B`, and `Guest` principals (including nested JSON entity envelopes & REST slug collections, verified live on **OWASP Juice Shop** & **OWASP VAmPI** JWT endpoints: `4/4` TP, `0/6` FP) with singleflight OAuth2/JWT refresh and structural Soft-200 calibration (`0.0%` FP across 5 Soft-200 decoy personas).
-2. **Zero-Extraction, Zero-Compiler OCI Container LSC & 101-Protocol Wire Auditing:** Standalone `CGO_ENABLED=0` static Go binary (`spectre-core`) reads `intel/spectre_intel.db` (`SQLite format 3` B-Tree pages via pure-Go `io.ReaderAt` `O(log N)` index seeks), updates feeds without compilers via `spectre-core sync-db`, exports OASIS **SARIF 2.1.0** (`--sarif`) & **CycloneDX 1.5 SBOM+VEX** (`--sbom`), and streams `oci://` archives & registries across `330,729` Notus/Canonical-OVAL distro advisories (**`37/37` `100%` Ubuntu 22.04 fixed-CVE parity with Aqua Trivy** in `< 30 MB` RSS and `0 MB` temp disk) alongside `101` read-only TCP/UDP protocol verifiers.
-3. **Air-Gapped 8-Grammar `tree-sitter 0.25` CST/CFG/`CfgPhiNode`-SSA + DFA SAST & `170` Open YAML Plugins:** Parses TypeScript, TSX, JavaScript, Python, Go, Java, PHP, and C# into concrete syntax trees with constant-folding dead-branch pruning, key/index-sensitive container taint, CHA helper summaries, and `115` open `plugins/sast/*.yaml` rules — achieving **`99.15%` Precision (`FPR = 0.53%`, `Youden = +57.42%` in `6.1 s` vs Semgrep OSS `+46.54%`, `FPR = 41.66%` in `44.2 s`) on Official OWASP BenchmarkJava v1.2 (`2,740` cases)**, **`+54.49%` Youden (`15.1x` faster than Semgrep OSS `+14.17%`) on OWASP BenchmarkPython v0.1 (`1,230` cases)**, and **`0` `QoD >= 80%` SAST false positives across `21` production open-source repositories (`300k+` GitHub stars)**.
+1. **Stateful 4-Role API CRUD BOLA/BOPLA, GraphQL, gRPC & Cloud CSPM:** Replays authenticated API traffic from OpenAPI 3.1, Postman, or HAR specs across `Admin`, `Role-A`, `Role-B`, and `Guest` (`readonly` zero-mutation default or `--bola-mode stateful-sandbox` with auto-cleanup; `4/4` TP, `0/6` FP on live **OWASP Juice Shop** & **OWASP VAmPI**) alongside 4-role GraphQL field diffing, native `h2`/`h2c` gRPC Reflection AuthZ, live Kubernetes pod->OCI->Git lineage, and zero-SDK AWS SigV4 / GCP RS256 / Azure ARM / Cloudflare CSPM (`24` IAM privilege-escalation paths + `128` CIS Cloud controls).
+2. **12-OS & `126`-App Agentless LSC, Zero-Extraction OCI & 125-Protocol Wire Auditing:** Standalone `CGO_ENABLED=0` static Go binary (`spectre-core`) reads `intel/spectre_intel.db` (`SQLite format 3` B-Tree `io.ReaderAt` `O(log N)` seeks), updates signed Ed25519+SHA-256 feeds without compilers, audits hosts via Pure-Go **SSHv2**, **Kerberos v5 (`AES256-CTS` `PA-ETYPE-INFO2` SPNEGO)**, **SMB2 `\pipe\winreg` DCE/RPC**, **PostgreSQL/MySQL/VMware `vim25`/Proxmox**, and streams `oci://` containers across `330,814` 12-OS Notus advisories (**`37/37` `100%` Ubuntu 22.04 fixed-CVE parity with Aqua Trivy** in `< 30 MB` RSS) plus `125` (`110` TCP + `15` UDP) read-only protocol verifiers and C++17 Dual-Mode `Boreas` v2 discovery.
+3. **Air-Gapped 12-Language Hybrid CST/CFG/`CfgPhiNode`-SSA + DFA SAST, `260` Open YAML Rules & 2-Hop VEX:** Combines `8` compiled `tree-sitter 0.25` C grammars (TypeScript, TSX, JavaScript, Python, Go, Java, PHP, C#) with `4` pure-Rust recursive-descent compiler CST/CFG/Phi-SSA frontends (Rust, Kotlin, Ruby, C/C++), `260` open `plugins/sast/*.yaml` rules, and 2-hop transitive call-site SCA VEX — achieving **`99.15%` Precision (`FPR = 0.53%`, `Youden = +57.42%` in `6.1 s` vs Semgrep OSS `+46.54%`, `FPR = 41.66%` in `44.2 s`) on Official OWASP BenchmarkJava v1.2 (`2,740` cases)**, **`+54.49%` Youden (`15.1x` faster than Semgrep OSS `+14.17%`) on OWASP BenchmarkPython v0.1 (`1,230` cases)**, and **`0` `QoD >= 80%` SAST false positives across `21` production open-source repositories (`300k+` GitHub stars)**.
 
 | Studio Findings & QoD Triage | 4-Role BOLA Cross-Tenant Diff | Correlated Attack-Graph Chains |
 | :---: | :---: | :---: |
@@ -46,8 +46,8 @@ spectre-core oci ./app-image.tar --sarif container.sarif --sbom container.cdx.js
 ### 2. Docker / OCI Container or Homebrew (Linux, macOS, Windows)
 
 ```bash
-docker run --rm ghcr.io/amaqi701/spectre-recon:24.3.0 --doctor
-docker run --rm -v "$PWD:/src:ro" ghcr.io/amaqi701/spectre-recon:24.3.0 --source-path /src --fail-on high --min-qod 90
+docker run --rm ghcr.io/amaqi701/spectre-recon:25.0.0 --doctor
+docker run --rm -v "$PWD:/src:ro" ghcr.io/amaqi701/spectre-recon:25.0.0 --source-path /src --fail-on high --min-qod 90
 
 # macOS (Apple Silicon / Intel) & Linuxbrew:
 brew install AmaQi701/tap/spectre && spectre --doctor
@@ -81,34 +81,37 @@ sudo apt update && sudo apt install -y spectre
 ## Core Workflows
 
 ```bash
-# Differential Pull-Request SAST (8-Grammar tree-sitter + plugins/sast/*.yaml) + Call-Site VEX Gate:
+# Unified 6-Layer Full-Spectrum Sieve Audit (auto-classifies URL, CIDR, oci://, repo, or declarative spectre.yaml):
+python3 spectre_cli.py audit --manifest spectre.yaml --bola-mode readonly --json
+
+# Differential Pull-Request SAST (12-Language Hybrid tree-sitter + Rust CST, 260 YAML rules) + 2-Hop VEX Gate:
 python3 spectre_cli.py --source-path . --since-git-ref origin/main --fail-on high --min-qod 90
 
 # Standalone Go Zero-Python BOLA & Posture Verification with SARIF 2.1.0 Export:
 spectre-core bola --url https://api.staging.example.org/v1/orgs/101/invoices \
-  --auth-a "Authorization: Bearer $JWT_A" --auth-b "Authorization: Bearer $JWT_B" --sarif bola.sarif
+  --role-a "Authorization: Bearer $JWT_A" --role-b "Authorization: Bearer $JWT_B" --sarif bola.sarif
 
-# Validate All 55 HTTP/NVT v2 Plugins (5 Soft-200 Decoys) & 115 Open YAML tree-sitter SAST Rules (170 Total):
+# Validate All 55 HTTP/NVT v2 Plugins (5 Soft-200 Decoys) & 260 Open YAML 12-Language SAST Rules (315 Total):
 python3 spectre_cli.py --validate-plugin plugins
 ```
 
 ## Engineering Comparison & Honest Trade-Offs
 
-| Capability | SPECTRE (`v24.3.0`) | ProjectDiscovery Nuclei | Aqua Trivy | Semgrep OSS |
+| Capability | SPECTRE (`v25.0.0`) | ProjectDiscovery Nuclei | Aqua Trivy | Semgrep OSS |
 | :--- | :--- | :--- | :--- | :--- |
 | **Soft-200 SPA Decoy Calibration** | Dual-Baseline + Skeleton Hash (`0` FP across 5 decoys) | Manual template `negative-words` | N/A | N/A |
 | **Stateful 4-Role API BOLA Diffing** | Live JWT `Admin/Role-A/Role-B/Guest` (`4/4` TP, `0/6` FP) | Single-session HTTP templates | N/A | N/A |
 | **Container Image LSC Auditing** | `CGO=0` streaming `tar`/`zstd` (`37/37` Ubuntu 22.04 CVEs, `~27 MB` RSS, `0 MB` disk) | N/A | Broadest OS/lang DB (`~700 MB` DB + layer cache) | N/A |
-| **Cross-File SAST & Dominator CFG** | 8-Grammar `tree-sitter 0.25` + DFA (`OWASP Java 2,740`: `+57.4%` J, `0.53%` FPR; `Python 1,230`: `+54.5%` J; `21` OSS repos: `0` FP) | N/A | Lockfile SCA (no cross-file SAST) | `30+` langs (`OWASP Java`: `+46.5%` J, `41.7%` FPR; `Python`: `+14.2%` J; Pro for cross-file) |
-| **Threat-Intel & Rule Volume** | `5,833` checks + `170` open YAML plugins (`55` HTTP + `115` SAST) + `635,931` Threat-Intel B-Tree rows | `9,000+` community YAML templates | Comprehensive live OS/lang DB | `3,000+` AST pattern rules |
+| **Cross-File SAST & Dominator CFG** | 12-Lang Hybrid (`8` `tree-sitter 0.25` + `4` Rust CSTs, `260` YAML; `OWASP Java`: `+57.4%` J, `0.53%` FPR; `Python`: `+54.5%` J) | N/A | Lockfile SCA (no cross-file SAST) | `30+` langs (`OWASP Java`: `+46.5%` J, `41.7%` FPR; `Python`: `+14.2%` J; Pro for cross-file) |
+| **Threat-Intel & Rule Volume** | `5,858` checks + `315` open YAML plugins (`55` HTTP + `260` SAST) + `641,681` Threat-Intel B-Tree rows (`12`-OS LSC, `125` protocols) | `9,000+` community YAML templates | Comprehensive live OS/lang DB | `3,000+` AST pattern rules |
 
-Need `9,000+` community recon templates, Chainguard/Wolfi/Amazon-Linux OS advisory feeds, or `30+` language SAST grammars (`Rust`/`Swift`/`Kotlin`)? Pair **Nuclei**, **Trivy**, or **Semgrep** alongside SPECTRE — see [Head-to-Head Benchmarks & Real OSS Battle-Tests](docs/BENCHMARKS.md) for un-inflated Docker measurements, image `sha256` digests, and honest trade-offs.
+Need `9,000+` community recon templates, esoteric mainframe/BSD sub-feeds, or `30+` language SAST grammars (`Swift`/`Elixir`/`Scala`)? Pair **Nuclei**, **Trivy**, or **Semgrep** alongside SPECTRE — see [Head-to-Head Benchmarks & Real OSS Battle-Tests](docs/BENCHMARKS.md) for un-inflated Docker measurements, image `sha256` digests, and honest trade-offs.
 
 ## Documentation & Community
 
-- **[Architecture & Native ABI v1000](docs/ARCHITECTURE.md)** — Rust (`54` FFI exports + `8` `tree-sitter` grammar ABIs), Go (`56/56` wire self-tests, `CGO=0`), C++17 (`SpectrePoller`), and SQLite WAL schema.
-- **[SAST `tree-sitter` CST/CFG/Phi-SSA Design](docs/SAST_ARCHITECTURE.md)** — 8-grammar CST lowering, `CfgPhiNode` SSA, `try/catch` & early-return dominator guards, Tarjan SCC, and soundness boundaries.
-- **[Open YAML HTTP & `tree-sitter` SAST Plugin SDK](docs/PLUGIN_SDK.md)** — JSON Schemas (`schemas/`), `plugins/sast/*.yaml` rule authoring, OASIS CSAF 2.0 generator, and decoy fuzzers.
+- **[Architecture & Native ABI v1000](docs/ARCHITECTURE.md)** — Rust (`58` FFI exports + `12`-language hybrid CST/CFG/Phi-SSA SAST), Go (`63/63` wire self-tests, `CGO=0`), C++17 (`Boreas` v2 & `SpectrePoller`), and SQLite WAL / PostgreSQL v3 HA schema.
+- **[SAST Hybrid `tree-sitter` & Rust CST/CFG/Phi-SSA Design](docs/SAST_ARCHITECTURE.md)** — 8 `tree-sitter 0.25` C grammars + 4 pure-Rust compiler CSTs, `CfgPhiNode` SSA, dominator guards, Tarjan SCC, and soundness boundaries.
+- **[Open YAML Plugin SDK v3 (`5` Rule Kinds)](docs/PLUGIN_SDK.md)** — JSON Schemas (`schemas/`), `plugins/sast/*.yaml` rule authoring, OASIS CSAF 2.0 generator, and 5-persona decoy fuzzers.
 - **[CLI & Control-Plane Reference](docs/CLI_REFERENCE.md)** · **[Reproducible Benchmarks](docs/BENCHMARKS.md)** · **[Changelog](CHANGELOG.md)** · **[Contributing](CONTRIBUTING.md)** · **[Security Policy](SECURITY.md)**
 
 ## Legal Disclaimer

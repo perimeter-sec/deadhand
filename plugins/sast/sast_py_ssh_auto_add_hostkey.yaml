@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-SSH-AUTO-ADD-HOSTKEY
+kind: sast-taint-v1
+title: "Python Paramiko AutoAddPolicy Disabling SSH Host-Key Verification (CWE-295)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: High
+cvss: 7.6
+cwe: CWE-295
+owasp: A02:2021
+qod: 96
+languages:
+- python
+mode: call-ast
+callees:
+- "set_missing_host_key_policy"
+param_sources: true
+arg_must_contain_any:
+- "AutoAddPolicy"
+- "WarningPolicy"
+remediation: "Use `paramiko.RejectPolicy()` and load pinned host keys via `load_system_host_keys()`."
+test_cases:
+  true_positive:
+    language: python
+    code: "def connect_ssh(ssh_cli):\n    ssh_cli.set_missing_host_key_policy(paramiko.AutoAddPolicy())\n"
+  true_negative:
+    language: python
+    code: "def connect_ssh_safe(ssh_cli):\n    ssh_cli.set_missing_host_key_policy(paramiko.RejectPolicy())\n"

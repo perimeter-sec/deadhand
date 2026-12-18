@@ -394,35 +394,42 @@ func doWinrmSpnegoNegotiateGo(
 // --- Read-Only Authenticated SMB2/3 (445/tcp) File & PE VS_FIXEDFILEINFO Version Reader ---
 
 type Smb2PostureCollectReqGo struct {
-	Target       string            `json:"target"`
-	Domain       string            `json:"domain,omitempty"`
-	Username     string            `json:"username"`
-	Password     string            `json:"password"`
-	ShareName    string            `json:"share_name,omitempty"`
-	InspectPath  string            `json:"inspect_path,omitempty"`
-	ProxyURL     string            `json:"proxy_url,omitempty"`
-	VHostIPMap   map[string]string `json:"vhost_ip_map,omitempty"`
-	InScopeHosts []string          `json:"in_scope_hosts,omitempty"`
-	OutOfScope   []string          `json:"out_of_scope,omitempty"`
-	TimeoutMs    int               `json:"timeout_ms,omitempty"`
+	Target        string            `json:"target"`
+	Domain        string            `json:"domain,omitempty"`
+	Username      string            `json:"username"`
+	Password      string            `json:"password"`
+	AuthMode      string            `json:"auth_mode,omitempty"` // "auto" | "kerberos" | "ntlmv2"
+	Realm         string            `json:"realm,omitempty"`
+	KdcHostPort   string            `json:"kdc_host_port,omitempty"`
+	Aes256Hex     string            `json:"aes256_key_hex,omitempty"`
+	CollectWinreg bool              `json:"collect_winreg,omitempty"`
+	ShareName     string            `json:"share_name,omitempty"`
+	InspectPath   string            `json:"inspect_path,omitempty"`
+	ProxyURL      string            `json:"proxy_url,omitempty"`
+	VHostIPMap    map[string]string `json:"vhost_ip_map,omitempty"`
+	InScopeHosts  []string          `json:"in_scope_hosts,omitempty"`
+	OutOfScope    []string          `json:"out_of_scope,omitempty"`
+	TimeoutMs     int               `json:"timeout_ms,omitempty"`
 }
 
 type Smb2PostureCollectReportGo struct {
-	ABI             int               `json:"abi"`
-	OK              bool              `json:"ok"`
-	AssetURI        string            `json:"asset_uri"`
-	Host            string            `json:"host"`
-	Port            int               `json:"port"`
-	DialectHex      string            `json:"dialect_hex,omitempty"`
-	SigningRequired bool              `json:"signing_required"`
-	ProductName     string            `json:"product_name,omitempty"`
-	FileInspected   string            `json:"file_inspected,omitempty"`
-	FileVersion     string            `json:"file_version,omitempty"`
-	BuildMajor      int               `json:"build_major"`
-	UBR             int               `json:"ubr"`
-	InstalledKBs    []string          `json:"installed_kbs,omitempty"`
-	Registry        map[string]string `json:"registry,omitempty"`
-	Error           string            `json:"error,omitempty"`
+	ABI              int                       `json:"abi"`
+	OK               bool                      `json:"ok"`
+	AssetURI         string                    `json:"asset_uri"`
+	Host             string                    `json:"host"`
+	Port             int                       `json:"port"`
+	DialectHex       string                    `json:"dialect_hex,omitempty"`
+	SigningRequired  bool                      `json:"signing_required"`
+	AuthProtocolUsed string                    `json:"auth_protocol_used,omitempty"`
+	ProductName      string                    `json:"product_name,omitempty"`
+	FileInspected    string                    `json:"file_inspected,omitempty"`
+	FileVersion      string                    `json:"file_version,omitempty"`
+	BuildMajor       int                       `json:"build_major"`
+	UBR              int                       `json:"ubr"`
+	InstalledKBs     []string                  `json:"installed_kbs,omitempty"`
+	InstalledApps    []InstalledSoftwareItemGo `json:"installed_apps,omitempty"`
+	Registry         map[string]string         `json:"registry,omitempty"`
+	Error            string                    `json:"error,omitempty"`
 }
 
 func extractPeFixedFileVersionGo(buf []byte) (int, int, int, int, bool) {
@@ -575,62 +582,139 @@ func CollectSmb2PostureGo(req Smb2PostureCollectReqGo) Smb2PostureCollectReportG
 	rep.DialectHex = fmt.Sprintf("0x%04x", dialect)
 	rep.SigningRequired = (secMode & 0x0002) != 0
 
-	// 2. SMB2 SESSION_SETUP Round 1 (SPNEGO NTLMv2 Type-1)
-	spnegoT1 := buildNtlmType1NegotiateGo(true)
-	ss1Body := make([]byte, 24+len(spnegoT1))
-	binary.LittleEndian.PutUint16(ss1Body[0:2], 25)
-	ss1Body[3] = 1
-	binary.LittleEndian.PutUint16(ss1Body[12:14], 64+24)
-	binary.LittleEndian.PutUint16(ss1Body[14:16], uint16(len(spnegoT1)))
-	copy(ss1Body[24:], spnegoT1)
-	if _, err := conn.Write(buildSmb2HeaderGo(0x0001, 1, 0, 0, nil, ss1Body)); err != nil {
-		rep.Error = err.Error()
-		return rep
+	// 2. SMB2 SESSION_SETUP (Pure-Go Kerberos v5 AES256 SPNEGO or NTLMv2 SPNEGO)
+	var sessID uint64
+	var activeSessKey [16]byte
+	defer wipeBytesGo(activeSessKey[:])
+	nextMsgID := uint64(0)
+	authMode := strings.ToLower(strings.TrimSpace(req.AuthMode))
+	if authMode == "" {
+		authMode = "auto"
 	}
-	ss1Resp, st1, err1 := readSmb2PacketGo(br, conn, tDur)
-	if err1 != nil || st1 != 0xc0000016 || len(ss1Resp) < 72 {
-		rep.Error = fmt.Sprintf("smb2_session_setup1_status_0x%08x", st1)
-		return rep
+	realm := strings.TrimSpace(req.Realm)
+	if realm == "" {
+		realm = dom
 	}
-	sessID := binary.LittleEndian.Uint64(ss1Resp[40:48])
-	secOff1 := int(binary.LittleEndian.Uint16(ss1Resp[68:70]))
-	secLen1 := int(binary.LittleEndian.Uint16(ss1Resp[70:72]))
-	if secOff1 < 64 || secLen1 <= 0 || secOff1 > len(ss1Resp) || secLen1 > len(ss1Resp)-secOff1 {
-		rep.Error = "smb2_invalid_type2_security_buffer"
-		return rep
-	}
-	srvChal, targetInfo, srvTs, okT2 := parseNtlmType2ChallengeCredGo(ss1Resp[secOff1 : secOff1+secLen1])
-	if !okT2 {
-		rep.Error = "smb2_ntlm_type2_parse_failed"
-		return rep
+	tryKrb := authMode == "kerberos" || (authMode == "auto" && (strings.TrimSpace(req.KdcHostPort) != "" || strings.TrimSpace(req.Aes256Hex) != ""))
+	krbDone := false
+	if tryKrb {
+		krbTok, krbSign, kErr := BuildSpnegoKerberosApReqTokenGo(
+			KerberosAuthSpecGo{
+				Realm:       realm,
+				KdcHostPort: req.KdcHostPort,
+				Principal:   usr,
+				Password:    req.Password,
+				Aes256Hex:   req.Aes256Hex,
+				TargetSPN:   "cifs/" + hostClean,
+				ProxyURL:    req.ProxyURL,
+				TimeoutMs:   tMs,
+			},
+			hostClean, req.InScopeHosts, req.OutOfScope,
+		)
+		if kErr != nil {
+			if authMode == "kerberos" {
+				rep.Error = kErr.Error()
+				return rep
+			}
+		} else {
+			defer wipeBytesGo(krbSign[:])
+			nextMsgID++
+			ssKBody := make([]byte, 24+len(krbTok))
+			binary.LittleEndian.PutUint16(ssKBody[0:2], 25)
+			ssKBody[3] = 1
+			binary.LittleEndian.PutUint16(ssKBody[12:14], 64+24)
+			binary.LittleEndian.PutUint16(ssKBody[14:16], uint16(len(krbTok)))
+			copy(ssKBody[24:], krbTok)
+			if _, err := conn.Write(buildSmb2HeaderGo(0x0001, nextMsgID, 0, 0, nil, ssKBody)); err != nil {
+				rep.Error = err.Error()
+				return rep
+			}
+			ssKResp, stK, errK := readSmb2PacketGo(br, conn, tDur)
+			if errK != nil || stK != 0 || len(ssKResp) < 64 {
+				rep.Error = fmt.Sprintf("smb2_kerberos_auth_rejected_0x%08x", stK)
+				return rep
+			}
+			sessID = binary.LittleEndian.Uint64(ssKResp[40:48])
+			activeSessKey = krbSign
+			rep.AuthProtocolUsed = "kerberos_v5_aes256"
+			krbDone = true
+		}
 	}
 
-	// 3. SMB2 SESSION_SETUP Round 2 (SPNEGO NTLMv2 Type-3)
-	spnegoT3, sessKey, t3Err := buildNtlmType3AuthGo(dom, usr, req.Password, "SPECTRE", srvChal, targetInfo, srvTs, true)
-	defer wipeBytesGo(sessKey[:])
-	if t3Err != nil {
-		rep.Error = t3Err.Error()
-		return rep
-	}
-	ss2Body := make([]byte, 24+len(spnegoT3))
-	binary.LittleEndian.PutUint16(ss2Body[0:2], 25)
-	ss2Body[3] = 1
-	binary.LittleEndian.PutUint16(ss2Body[12:14], 64+24)
-	binary.LittleEndian.PutUint16(ss2Body[14:16], uint16(len(spnegoT3)))
-	copy(ss2Body[24:], spnegoT3)
-	if _, err := conn.Write(buildSmb2HeaderGo(0x0001, 2, 0, sessID, nil, ss2Body)); err != nil {
-		rep.Error = err.Error()
-		return rep
-	}
-	_, st2, err2 := readSmb2PacketGo(br, conn, tDur)
-	if err2 != nil || st2 != 0 {
-		rep.Error = fmt.Sprintf("smb2_auth_rejected_0x%08x", st2)
-		return rep
+	if !krbDone {
+		spnegoT1 := buildNtlmType1NegotiateGo(true)
+		ss1Body := make([]byte, 24+len(spnegoT1))
+		binary.LittleEndian.PutUint16(ss1Body[0:2], 25)
+		ss1Body[3] = 1
+		binary.LittleEndian.PutUint16(ss1Body[12:14], 64+24)
+		binary.LittleEndian.PutUint16(ss1Body[14:16], uint16(len(spnegoT1)))
+		copy(ss1Body[24:], spnegoT1)
+		nextMsgID++
+		if _, err := conn.Write(buildSmb2HeaderGo(0x0001, nextMsgID, 0, 0, nil, ss1Body)); err != nil {
+			rep.Error = err.Error()
+			return rep
+		}
+		ss1Resp, st1, err1 := readSmb2PacketGo(br, conn, tDur)
+		if err1 != nil || st1 != 0xc0000016 || len(ss1Resp) < 72 {
+			rep.Error = fmt.Sprintf("smb2_session_setup1_status_0x%08x", st1)
+			return rep
+		}
+		sessID = binary.LittleEndian.Uint64(ss1Resp[40:48])
+		secOff1 := int(binary.LittleEndian.Uint16(ss1Resp[68:70]))
+		secLen1 := int(binary.LittleEndian.Uint16(ss1Resp[70:72]))
+		if secOff1 < 64 || secLen1 <= 0 || secOff1 > len(ss1Resp) || secLen1 > len(ss1Resp)-secOff1 {
+			rep.Error = "smb2_invalid_type2_security_buffer"
+			return rep
+		}
+		srvChal, targetInfo, srvTs, okT2 := parseNtlmType2ChallengeCredGo(ss1Resp[secOff1 : secOff1+secLen1])
+		if !okT2 {
+			rep.Error = "smb2_ntlm_type2_parse_failed"
+			return rep
+		}
+
+		// 3. SMB2 SESSION_SETUP Round 2 (SPNEGO NTLMv2 Type-3)
+		spnegoT3, sessKey, t3Err := buildNtlmType3AuthGo(dom, usr, req.Password, "SPECTRE", srvChal, targetInfo, srvTs, true)
+		defer wipeBytesGo(sessKey[:])
+		if t3Err != nil {
+			rep.Error = t3Err.Error()
+			return rep
+		}
+		ss2Body := make([]byte, 24+len(spnegoT3))
+		binary.LittleEndian.PutUint16(ss2Body[0:2], 25)
+		ss2Body[3] = 1
+		binary.LittleEndian.PutUint16(ss2Body[12:14], 64+24)
+		binary.LittleEndian.PutUint16(ss2Body[14:16], uint16(len(spnegoT3)))
+		copy(ss2Body[24:], spnegoT3)
+		nextMsgID++
+		if _, err := conn.Write(buildSmb2HeaderGo(0x0001, nextMsgID, 0, sessID, nil, ss2Body)); err != nil {
+			rep.Error = err.Error()
+			return rep
+		}
+		_, st2, err2 := readSmb2PacketGo(br, conn, tDur)
+		if err2 != nil || st2 != 0 {
+			rep.Error = fmt.Sprintf("smb2_auth_rejected_0x%08x", st2)
+			return rep
+		}
+		activeSessKey = sessKey
+		rep.AuthProtocolUsed = "ntlmv2_spnego"
 	}
 
 	var signKey []byte
 	if rep.SigningRequired {
-		signKey = sessKey[:]
+		signKey = activeSessKey[:]
+	}
+
+	if req.CollectWinreg || strings.EqualFold(strings.TrimSpace(req.InspectPath), "winreg") {
+		nextMsgID = collectSmb2WinregInventoryOverSessionGo(conn, br, hostClean, sessID, signKey, nextMsgID, tDur, &rep)
+		if strings.EqualFold(strings.TrimSpace(req.InspectPath), "winreg") {
+			if rep.BuildMajor > 0 || len(rep.InstalledApps) > 0 || len(rep.Registry) > 0 {
+				rep.FileInspected = `IPC$\winreg`
+				rep.OK = true
+			} else {
+				rep.Error = "smb2_winreg_empty_inventory"
+			}
+			return rep
+		}
 	}
 
 	// 4. SMB2 TREE_CONNECT (\\<host>\ADMIN$)
@@ -648,7 +732,8 @@ func CollectSmb2PostureGo(req Smb2PostureCollectReqGo) Smb2PostureCollectReportG
 	binary.LittleEndian.PutUint16(tcBody[4:6], 64+8)
 	binary.LittleEndian.PutUint16(tcBody[6:8], uint16(len(uncUtf16)))
 	copy(tcBody[8:], uncUtf16)
-	if _, err := conn.Write(buildSmb2HeaderGo(0x0003, 3, 0, sessID, signKey, tcBody)); err != nil {
+	nextMsgID++
+	if _, err := conn.Write(buildSmb2HeaderGo(0x0003, nextMsgID, 0, sessID, signKey, tcBody)); err != nil {
 		rep.Error = err.Error()
 		return rep
 	}
@@ -679,15 +764,16 @@ func CollectSmb2PostureGo(req Smb2PostureCollectReqGo) Smb2PostureCollectReportG
 	pathUtf16 := utf16LeCredGo(relPath)
 	crBody := make([]byte, 56+len(pathUtf16))
 	binary.LittleEndian.PutUint16(crBody[0:2], 57)
-	binary.LittleEndian.PutUint32(crBody[4:8], 0x00000002)   // Impersonation
-	binary.LittleEndian.PutUint32(crBody[24:28], 0x00000081)  // Read-Only
-	binary.LittleEndian.PutUint32(crBody[32:36], 0x00000007)  // Share R/W/D
-	binary.LittleEndian.PutUint32(crBody[36:40], 0x00000001)  // FILE_OPEN (never creates/modifies)
-	binary.LittleEndian.PutUint32(crBody[40:44], 0x00000040)  // FILE_NON_DIRECTORY_FILE
+	binary.LittleEndian.PutUint32(crBody[4:8], 0x00000002)  // Impersonation
+	binary.LittleEndian.PutUint32(crBody[24:28], 0x00000081) // Read-Only
+	binary.LittleEndian.PutUint32(crBody[32:36], 0x00000007) // Share R/W/D
+	binary.LittleEndian.PutUint32(crBody[36:40], 0x00000001) // FILE_OPEN (never creates/modifies)
+	binary.LittleEndian.PutUint32(crBody[40:44], 0x00000040) // FILE_NON_DIRECTORY_FILE
 	binary.LittleEndian.PutUint16(crBody[44:46], 64+56)
 	binary.LittleEndian.PutUint16(crBody[46:48], uint16(len(pathUtf16)))
 	copy(crBody[56:], pathUtf16)
-	if _, err := conn.Write(buildSmb2HeaderGo(0x0005, 4, treeID, sessID, signKey, crBody)); err != nil {
+	nextMsgID++
+	if _, err := conn.Write(buildSmb2HeaderGo(0x0005, nextMsgID, treeID, sessID, signKey, crBody)); err != nil {
 		rep.Error = err.Error()
 		return rep
 	}
@@ -712,7 +798,8 @@ func CollectSmb2PostureGo(req Smb2PostureCollectReqGo) Smb2PostureCollectReportG
 	binary.LittleEndian.PutUint32(rdBody[4:8], readLen)
 	binary.LittleEndian.PutUint64(rdBody[8:16], readOff)
 	copy(rdBody[16:32], fileID)
-	if _, err := conn.Write(buildSmb2HeaderGo(0x0008, 5, treeID, sessID, signKey, rdBody[:])); err != nil {
+	nextMsgID++
+	if _, err := conn.Write(buildSmb2HeaderGo(0x0008, nextMsgID, treeID, sessID, signKey, rdBody[:])); err != nil {
 		rep.Error = err.Error()
 		return rep
 	}
@@ -722,7 +809,8 @@ func CollectSmb2PostureGo(req Smb2PostureCollectReqGo) Smb2PostureCollectReportG
 	var clBody [24]byte
 	binary.LittleEndian.PutUint16(clBody[0:2], 24)
 	copy(clBody[8:24], fileID)
-	_, _ = conn.Write(buildSmb2HeaderGo(0x0006, 6, treeID, sessID, signKey, clBody[:]))
+	nextMsgID++
+	_, _ = conn.Write(buildSmb2HeaderGo(0x0006, nextMsgID, treeID, sessID, signKey, clBody[:]))
 
 	if err5 != nil || st5 != 0 || len(rdResp) < 80 {
 		rep.Error = fmt.Sprintf("smb2_read_failed_0x%08x", st5)
@@ -744,6 +832,9 @@ func CollectSmb2PostureGo(req Smb2PostureCollectReqGo) Smb2PostureCollectReportG
 			rep.UBR = tmpW.UBR
 			rep.ProductName = tmpW.ProductName
 			rep.InstalledKBs = tmpW.InstalledKBs
+			if len(tmpW.InstalledApps) > 0 {
+				rep.InstalledApps = append(rep.InstalledApps, tmpW.InstalledApps...)
+			}
 			rep.Registry = tmpW.Registry
 			rep.FileVersion = fmt.Sprintf("10.0.%d.%d", rep.BuildMajor, rep.UBR)
 			rep.OK = true

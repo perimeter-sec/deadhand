@@ -24,11 +24,23 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config libssl-dev cargo rustc golang-go \
-            python3-cryptography python3-urllib3 python3-yaml
+            curl g++ libssl-dev python3-cryptography python3-urllib3 python3-yaml
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1 || ! python3 -c 'import subprocess,sys; v=subprocess.check_output(["rustc","--version"],text=True).split()[1]; p=[int(x) for x in v.split(".")[:2]]; sys.exit(0 if (p[0],p[1])>=(1,85) else 1)'; then
+            if command -v rustup >/dev/null 2>&1; then
+              rustup toolchain install 1.85.0 --profile minimal && rustup default 1.85.0
+            else
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.85.0
+            fi
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v go >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends golang-go
+          g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
+            -std=c++17 -shared -fPIC -pthread core/native/*.cpp \
+            -lssl -lcrypto -o core/native/libspectre_accel.so
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
-          cargo build --release --manifest-path core/native/Cargo.toml
-          cp core/native/target/release/libspectre_rust_core.so core/native/libspectre_rust_core.so
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/spectre_cargo
+          cp /tmp/spectre_cargo/release/libspectre_rust_core.so core/native/libspectre_rust_core.so
 
       - name: Validate all HTTP/NVT and tree-sitter SAST YAML plugins
         run: |

@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-CRYPTO-WEAK-SHA1
+kind: sast-taint-v1
+title: "Rust Collision-Prone SHA-1 Cryptographic Digest Usage (CWE-328)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: Medium
+cvss: 5.5
+cwe: CWE-328
+owasp: A02:2021
+qod: 91
+languages:
+- rust
+mode: call-ast
+callees:
+- "Sha1::new"
+- "sha1::Sha1::new"
+param_sources: true
+remediation: "Migrate from SHA-1 to SHA-256 or SHA-384 (`sha2::Sha256::new()`)."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn sign_legacy() {\n    let _ = Sha1::new();\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn sign_modern() {\n    let _ = Sha256::new();\n}\n"

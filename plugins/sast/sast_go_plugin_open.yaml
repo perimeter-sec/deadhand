@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-PLUGIN-OPEN
+kind: sast-taint-v1
+title: "Go plugin.Open Untrusted Shared Object (.so) Execution (CWE-427)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.5
+cwe: CWE-427
+owasp: A03:2021
+qod: 96
+languages:
+- go
+mode: taint
+callees:
+- "plugin.Open"
+param_sources: true
+sanitizers:
+- "verifySignedSo"
+tainted_arg_indices:
+- 0
+remediation: "Load Go plugins only from immutable root-owned paths after Ed25519 signature verification."
+test_cases:
+  true_positive:
+    language: go
+    code: "package ext\nimport \"plugin\"\nfunc LoadMod(soPath string) {\n  _, _ = plugin.Open(soPath)\n}\n"
+  true_negative:
+    language: go
+    code: "package ext\nimport \"plugin\"\nfunc LoadModSafe(soPath string) {\n  ok := verifySignedSo(soPath)\n  _, _ = plugin.Open(ok)\n}\n"

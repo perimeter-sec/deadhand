@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-TLS-DANGER-INVALID-CERTS
+kind: sast-taint-v1
+title: "Rust TLS Certificate Verification Disabled via danger_accept_invalid_certs (CWE-295)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: High
+cvss: 7.8
+cwe: CWE-295
+owasp: A02:2021
+qod: 97
+languages:
+- rust
+mode: call-ast
+callees:
+- "danger_accept_invalid_certs"
+param_sources: true
+arg_must_contain_any:
+- "true"
+remediation: "Remove `.danger_accept_invalid_certs(true)` and configure trusted enterprise root CAs via `add_root_certificate`."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn build_cli(b: Builder) {\n    b.danger_accept_invalid_certs(true);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn build_cli_safe(b: Builder) {\n    b.danger_accept_invalid_certs(false);\n}\n"

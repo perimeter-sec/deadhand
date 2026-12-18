@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-TLS-DANGER-INVALID-HOSTS
+kind: sast-taint-v1
+title: "Rust TLS Hostname Verification Disabled via danger_accept_invalid_hostnames (CWE-295)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: High
+cvss: 7.5
+cwe: CWE-295
+owasp: A02:2021
+qod: 97
+languages:
+- rust
+mode: call-ast
+callees:
+- "danger_accept_invalid_hostnames"
+param_sources: true
+arg_must_contain_any:
+- "true"
+remediation: "Set `danger_accept_invalid_hostnames(false)` so X.509 SAN hostname matching is strictly enforced."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn configure_tls(b: Builder) {\n    b.danger_accept_invalid_hostnames(true);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn configure_tls_safe(b: Builder) {\n    b.danger_accept_invalid_hostnames(false);\n}\n"

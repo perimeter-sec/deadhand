@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-SSTI-NUNJUCKS-HANDLEBARS
+kind: sast-taint-v1
+title: "Node.js nunjucks.renderString / Handlebars.compile Template Injection (CWE-1336)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-1336
+owasp: A03:2021
+qod: 95
+languages:
+- typescript
+- javascript
+mode: taint
+callees:
+- "nunjucks.renderString"
+- "Handlebars.compile"
+param_sources: true
+sanitizers:
+- "escapeHtml"
+tainted_arg_indices:
+- 0
+remediation: "Compile only static application templates and pass user strings in the data context object."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function renderEmail(nunjucks: any, userTpl: string) {\n  return nunjucks.renderString(userTpl, {});\n}\n"
+  true_negative:
+    language: typescript
+    code: "export function renderEmailSafe(nunjucks: any) {\n  return nunjucks.renderString('Hello {{name}}', {});\n}\n"

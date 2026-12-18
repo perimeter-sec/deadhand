@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-SSRF-CURL-URL
+kind: sast-taint-v1
+title: "C/C++ libcurl CURLOPT_URL Untrusted Outbound Target (SSRF, CWE-918)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-918
+owasp: A03:2021
+qod: 93
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "curl_easy_setopt"
+param_sources: true
+sanitizers:
+- "validate_https_url"
+tainted_arg_indices:
+- 2
+arg_must_contain_any:
+- "CURLOPT_URL"
+remediation: "Set `CURLOPT_PROTOCOLS_STR` to `\"https\"` and validate target host/IP against private/IMDS ranges."
+test_cases:
+  true_positive:
+    language: cpp
+    code: "void fetch_u(CURL *ch, const char *user_url) {\n    curl_easy_setopt(ch, CURLOPT_URL, user_url);\n}\n"
+  true_negative:
+    language: cpp
+    code: "void fetch_u_safe(CURL *ch) {\n    curl_easy_setopt(ch, CURLOPT_URL, \"https://api.corp.example/health\");\n}\n"

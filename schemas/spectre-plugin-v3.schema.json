@@ -1,0 +1,215 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/AmaQi701/spectre-recon/schemas/spectre-plugin-v3.schema.json",
+  "title": "SPECTRE Open YAML Plugin SDK v3 Unified 5-Kind Schema",
+  "description": "Unified zero-false-positive declarative rule schema across 5 security domains: http-nvt, tcp-udp-wire, host-lsc, cloud-cspm, and sast-treesitter.",
+  "type": "object",
+  "required": [
+    "id",
+    "kind",
+    "title",
+    "category",
+    "severity",
+    "cvss",
+    "cwe",
+    "remediation"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Z0-9][A-Z0-9_-]{3,63}$"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "http-nvt",
+        "tcp-udp-wire",
+        "host-lsc",
+        "cloud-cspm",
+        "sast-treesitter"
+      ]
+    },
+    "title": {
+      "type": "string",
+      "minLength": 10,
+      "maxLength": 200
+    },
+    "category": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 120
+    },
+    "severity": {
+      "type": "string",
+      "enum": ["Low", "Medium", "High", "Critical"]
+    },
+    "cvss": {
+      "type": "number",
+      "minimum": 0.1,
+      "maximum": 10.0
+    },
+    "cwe": {
+      "type": "string",
+      "pattern": "^CWE-[0-9]{1,5}$"
+    },
+    "owasp": {
+      "type": "string"
+    },
+    "qod": {
+      "oneOf": [
+        { "type": "integer", "minimum": 80, "maximum": 100 },
+        { "type": "string", "minLength": 4 }
+      ]
+    },
+    "remediation": {
+      "type": "string",
+      "minLength": 12
+    },
+    "mandatory_keys": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 3 }
+    },
+    "excluded_keys": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 3 }
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "object" }
+    },
+    "transport": {
+      "type": "string",
+      "enum": ["tcp", "udp", "tls"]
+    },
+    "default_port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "probe_hex": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]*$"
+    },
+    "response_match_all": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "response_negative_any": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "os_family": {
+      "type": "string",
+      "minLength": 2
+    },
+    "package_or_app": {
+      "type": "string",
+      "minLength": 2
+    },
+    "fixed_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "provider": {
+      "type": "string",
+      "enum": ["aws", "gcp", "azure", "cloudflare", "kubernetes"]
+    },
+    "service": {
+      "type": "string",
+      "minLength": 2
+    },
+    "fact_key": {
+      "type": "string",
+      "minLength": 2
+    },
+    "expected_equals": {
+      "type": "string",
+      "minLength": 1
+    },
+    "languages": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "enum": [
+          "python",
+          "typescript",
+          "tsx",
+          "javascript",
+          "go",
+          "java",
+          "php",
+          "csharp",
+          "rust",
+          "kotlin",
+          "ruby",
+          "c",
+          "cpp"
+        ]
+      }
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["taint", "call-ast", "dom-sink"]
+    },
+    "callees": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "sources": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "param_sources": {
+      "type": "boolean"
+    },
+    "sanitizers": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "tainted_arg_indices": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 0, "maximum": 12 }
+    },
+    "require_single_arg": {
+      "type": "boolean"
+    },
+    "arg_must_contain_any": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "arg_must_not_contain_any": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "test_cases": {
+      "type": "object",
+      "required": ["true_positive", "true_negative"]
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "kind": { "const": "http-nvt" } } },
+      "then": { "required": ["steps"] }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "tcp-udp-wire" } } },
+      "then": { "required": ["transport", "default_port", "response_match_all", "test_cases"] }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "host-lsc" } } },
+      "then": { "required": ["os_family", "package_or_app", "fixed_version", "test_cases"] }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "cloud-cspm" } } },
+      "then": { "required": ["provider", "service", "fact_key", "expected_equals", "test_cases"] }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "sast-treesitter" } } },
+      "then": { "required": ["languages", "mode", "callees", "test_cases"] }
+    }
+  ]
+}

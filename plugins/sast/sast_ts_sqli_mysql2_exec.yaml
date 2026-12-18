@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-SQLI-MYSQL2-EXEC
+kind: sast-taint-v1
+title: "Node.js mysql2 Connection.execute Dynamic Template SQL Injection (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.2
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- typescript
+- javascript
+mode: taint
+callees:
+- "mysqlConn.execute"
+- "mysqlPool.execute"
+param_sources: true
+sanitizers:
+- "Number"
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: "Use `?` placeholders with bind array `mysqlConn.execute('SELECT * FROM orders WHERE id = ?', [id])`."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export async function findOrd(mysqlConn: any, sku: string) {\n  return mysqlConn.execute(`SELECT * FROM orders WHERE sku = '${sku}'`);\n}\n"
+  true_negative:
+    language: typescript
+    code: "export async function findOrdSafe(mysqlConn: any, sku: string) {\n  return mysqlConn.execute('SELECT * FROM orders WHERE sku = ?', [sku]);\n}\n"

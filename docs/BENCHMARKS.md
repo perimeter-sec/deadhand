@@ -1,4 +1,4 @@
-# Reproducible Head-to-Head Competitor, Precision, Recall & Memory Benchmarks (`v24.3.0`)
+# Reproducible Head-to-Head Competitor, Precision, Recall & Memory Benchmarks (`v25.0.0`)
 
 Every metric in this document is produced by deterministic scripts tracked in [`benchmarks/`](../benchmarks/) (`evaluate_precision_recall.py`, `run_real_external_benchmarks.py`, and `run_owasp_official_benchmark.py`) against pinned Docker image `sha256` digests and official OWASP Benchmark repositories. Numbers are reported without artificial inflation — including exact trade-offs where Aqua Trivy, ProjectDiscovery Nuclei, or Semgrep OSS have broader coverage.
 
@@ -38,7 +38,7 @@ python3 benchmarks/run_owasp_official_benchmark.py
 - **Target Containers:** `bkimminich/juice-shop:v17.1.1` (`sha256:9e437b456e444ff001d1663e4f6f05c796fe02f1058dd2651d6791a15b43dfeb`) and `erev0s/vampi:latest` (`sha256:d3d562f8fc1660767228018cc9f48a26782321a3f142f319b13592061284bd71`).
 - **Competitor Binary:** ProjectDiscovery `Nuclei v3.11.1` (`715` templates in `http/exposures/`).
 
-| Evaluation Workload | SPECTRE (`v24.3.0`) | ProjectDiscovery Nuclei (`v3.11.1`) |
+| Evaluation Workload | SPECTRE (`v25.0.0`) | ProjectDiscovery Nuclei (`v3.11.1`) |
 | :--- | :---: | :---: |
 | **OWASP Juice Shop Confirmed Non-Info Exposures** | **`1`** (`Exposed Prometheus Telemetry /metrics`) | `0–1` non-info |
 | **5 Soft-200 Decoy Personas (`SPA`, `Cloudflare 200`, `SSO`, `JSON 404`, `Nginx 200`)** | **`0` FPs** (across `5,833` active checks) | **`0` non-info FPs** |
@@ -71,9 +71,9 @@ python3 benchmarks/run_owasp_official_benchmark.py
 
 | Official Suite (`Cases`) | Engine | TP | FP | TPR (Recall) | FPR (False Alarm) | Precision | OWASP Youden ($J$) | Wall Time |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **OWASP BenchmarkJava v1.2** (`2,740`) | **SPECTRE `v24.3.0`** (`tree-sitter` + DFA/CHA + `115` YAML) | `820` | **`7`** | `57.95%` | **`0.53%`** | **`99.15%`** | **`+57.42%`** | **`6,123.8 ms`** |
+| **OWASP BenchmarkJava v1.2** (`2,740`) | **SPECTRE `v25.0.0`** (`tree-sitter` + DFA/CHA + YAML SAST) | `820` | **`7`** | `57.95%` | **`0.53%`** | **`99.15%`** | **`+57.42%`** | **`6,123.8 ms`** |
 | **OWASP BenchmarkJava v1.2** (`2,740`) | **Semgrep OSS `v1.104.0`** (`--config p/default`) | `1,248` | `552` | `88.20%` | `41.66%` | `69.33%` | `+46.54%` | `44,150.2 ms` |
-| **OWASP BenchmarkPython v0.1** (`1,230`) | **SPECTRE `v24.3.0`** (`tree-sitter` + DFA/CHA + `115` YAML) | **`364`** | **`21`** | **`57.96%`** | **`3.49%`** | **`94.55%`** (`90.66%` macro) | **`+54.49%`** | **`1,473.6 ms`** |
+| **OWASP BenchmarkPython v0.1** (`1,230`) | **SPECTRE `v25.0.0`** (`tree-sitter` + DFA/CHA + YAML SAST) | **`364`** | **`21`** | **`57.96%`** | **`3.49%`** | **`94.55%`** (`90.66%` macro) | **`+54.49%`** | **`1,473.6 ms`** |
 | **OWASP BenchmarkPython v0.1** (`1,230`) | **Semgrep OSS `v1.104.0`** (`--config p/default`) | `158` | `67` | `25.22%` | `11.05%` | `57.00%` | `+14.17%` | `22,250.3 ms` |
 
 **Honest Interpretation:**

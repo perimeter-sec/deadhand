@@ -421,13 +421,244 @@ fn evaluate_curated_symbol_reachability<'a>(
             }
             Some((false, ""))
         }
+        "snakeyaml" => {
+            for src in importing_srcs {
+                if src.contains("new Yaml()") || (src.contains("Yaml(") && !src.contains("SafeConstructor")) {
+                    return Some((true, "Yaml()"));
+                }
+            }
+            Some((false, ""))
+        }
+        "fastjson" => {
+            for src in importing_srcs {
+                for &bad in &["JSON.parseObject(", "JSON.parse(", "AutoType"] {
+                    if src.contains(bad) {
+                        return Some((true, bad));
+                    }
+                }
+            }
+            Some((false, ""))
+        }
+        "jackson-databind" => {
+            for src in importing_srcs {
+                for &bad in &["enableDefaultTyping", "activateDefaultTyping"] {
+                    if src.contains(bad) {
+                        return Some((true, bad));
+                    }
+                }
+            }
+            Some((false, ""))
+        }
+        "log4j-core" => {
+            for src in importing_srcs {
+                for &bad in &["logger.error(", "logger.info(", "logger.warn(", "LogManager.getLogger"] {
+                    if src.contains(bad) {
+                        return Some((true, bad));
+                    }
+                }
+            }
+            Some((false, ""))
+        }
         _ => None,
     }
+}
+
+struct VexFnDef {
+    file_lbl: String,
+    fn_name: String,
+    body: String,
+}
+
+fn extract_lightweight_fn_defs(file_lbl: &str, ext: &str, src: &str) -> (Vec<VexFnDef>, String) {
+    let mut fns: Vec<VexFnDef> = Vec::new();
+    let mut top_level = String::new();
+    let lines: Vec<&str> = src.lines().collect();
+    if ext == "py" || ext == "rb" {
+        let mut cur_name = String::new();
+        let mut cur_indent = 0usize;
+        let mut cur_body = String::new();
+        for &ln in &lines {
+            let trimmed = ln.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let indent = ln.len() - ln.trim_start().len();
+            if let Some(after_def) = trimmed.strip_prefix("def ") {
+                if !cur_name.is_empty() {
+                    fns.push(VexFnDef {
+                        file_lbl: file_lbl.to_string(),
+                        fn_name: std::mem::take(&mut cur_name),
+                        body: std::mem::take(&mut cur_body),
+                    });
+                }
+                let nm = after_def
+                    .split(|c: char| c == '(' || c.is_ascii_whitespace() || c == ':')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                cur_name = nm.to_string();
+                cur_indent = indent;
+                continue;
+            }
+            if !cur_name.is_empty() {
+                if (ext == "py" && indent > cur_indent) || (ext == "rb" && trimmed != "end") {
+                    cur_body.push_str(trimmed);
+                    cur_body.push('\n');
+                    continue;
+                } else {
+                    fns.push(VexFnDef {
+                        file_lbl: file_lbl.to_string(),
+                        fn_name: std::mem::take(&mut cur_name),
+                        body: std::mem::take(&mut cur_body),
+                    });
+                }
+            }
+            top_level.push_str(trimmed);
+            top_level.push('\n');
+        }
+        if !cur_name.is_empty() {
+            fns.push(VexFnDef {
+                file_lbl: file_lbl.to_string(),
+                fn_name: cur_name,
+                body: cur_body,
+            });
+        }
+    } else {
+        let mut cur_name = String::new();
+        let mut brace_depth = 0i32;
+        let mut cur_body = String::new();
+        for &ln in &lines {
+            let trimmed = ln.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let opens = trimmed.bytes().filter(|&b| b == b'{').count() as i32;
+            let closes = trimmed.bytes().filter(|&b| b == b'}').count() as i32;
+            if cur_name.is_empty() && opens > 0 && trimmed.contains('(') {
+                for kw in ["function ", "func ", "fn ", "fun ", "def "] {
+                    if let Some(pos) = trimmed.find(kw) {
+                        let rest = &trimmed[pos + kw.len()..];
+                        let nm = rest
+                            .split(|c: char| c == '(' || c == '<' || c.is_ascii_whitespace())
+                            .find(|s| !s.is_empty())
+                            .unwrap_or("");
+                        if !nm.is_empty() {
+                            cur_name = nm.to_string();
+                            break;
+                        }
+                    }
+                }
+                if cur_name.is_empty() {
+                    if let Some(lp) = trimmed.find('(') {
+                        let cand = trimmed[..lp].split_whitespace().last().unwrap_or("");
+                        if !cand.is_empty() && !matches!(cand, "if" | "for" | "while" | "switch") {
+                            cur_name = cand.to_string();
+                        }
+                    }
+                }
+            }
+            if !cur_name.is_empty() {
+                cur_body.push_str(trimmed);
+                cur_body.push('\n');
+                brace_depth += opens - closes;
+                if brace_depth <= 0 {
+                    fns.push(VexFnDef {
+                        file_lbl: file_lbl.to_string(),
+                        fn_name: std::mem::take(&mut cur_name),
+                        body: std::mem::take(&mut cur_body),
+                    });
+                    brace_depth = 0;
+                }
+            } else {
+                top_level.push_str(trimmed);
+                top_level.push('\n');
+            }
+        }
+    }
+    (fns, top_level)
+}
+
+fn resolve_2hop_call_chain(
+    sym_lbl: &str,
+    importing_files: &[(&str, &str, &str)],
+    all_sources: &[(String, String, String)],
+) -> (usize, String, bool) {
+    if sym_lbl.is_empty() || all_sources.len() < 2 {
+        let f0 = importing_files.first().map(|(_, fl, _)| *fl).unwrap_or("");
+        return (1, format!("{} -> {}", f0, sym_lbl), true);
+    }
+    // Check which helper functions or top-level in importing files invoke `sym_lbl`
+    let sym_tok = sym_lbl.trim_end_matches('(');
+    let mut vuln_helpers: Vec<(String, String)> = Vec::new();
+    for &(ext, fl, src) in importing_files {
+        let (fns, top) = extract_lightweight_fn_defs(fl, ext, src);
+        if top.contains(sym_lbl) || top.contains(sym_tok) {
+            return (1, format!("{}:<module> -> {}", fl, sym_lbl), true);
+        }
+        for fd in fns {
+            if fd.body.contains(sym_lbl) || fd.body.contains(sym_tok) {
+                if matches!(fd.fn_name.as_str(), "main" | "handler" | "index" | "doGet" | "doPost") {
+                    return (1, format!("{}:{} -> {}", fl, fd.fn_name, sym_lbl), true);
+                }
+                vuln_helpers.push((fd.file_lbl, fd.fn_name));
+            }
+        }
+    }
+    if vuln_helpers.is_empty() {
+        let f0 = importing_files.first().map(|(_, fl, _)| *fl).unwrap_or("");
+        return (1, format!("{} -> {}", f0, sym_lbl), true);
+    }
+    // Search across same-language files (especially caller modules importing the helper module!) for 2-hop calls to `helper_fn(`
+    let mut has_explicit_caller_module = false;
+    for (ext, fl, src) in all_sources {
+        let is_imp = importing_files.iter().any(|(_, ifl, _)| *ifl == fl.as_str());
+        if !is_imp {
+            for &(imp_ext, imp_fl, _) in importing_files {
+                if imp_ext == ext.as_str() {
+                    let stem = imp_fl
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(imp_fl)
+                        .split('.')
+                        .next()
+                        .unwrap_or("");
+                    if !stem.is_empty() && stem != "*" && source_imports_token(src, ext, stem) {
+                        has_explicit_caller_module = true;
+                    }
+                }
+            }
+        }
+        let (fns, top) = extract_lightweight_fn_defs(fl, ext, src);
+        for (h_file, h_fn) in &vuln_helpers {
+            let call_pat = format!("{}(", h_fn);
+            if top.contains(&call_pat) {
+                return (2, format!("{}:<module> -> {}:{} -> {}", fl, h_file, h_fn, sym_lbl), true);
+            }
+            for caller in &fns {
+                if &(caller.file_lbl.clone(), caller.fn_name.clone()) != &(h_file.clone(), h_fn.clone())
+                    && caller.body.contains(&call_pat)
+                {
+                    return (
+                        2,
+                        format!("{}:{} -> {}:{} -> {}", fl, caller.fn_name, h_file, h_fn, sym_lbl),
+                        true,
+                    );
+                }
+            }
+        }
+    }
+    // If an explicit caller module imports the helper module without calling `vuln_helpers`, mark dead helper unreachable!
+    if has_explicit_caller_module {
+        return (0, String::new(), false);
+    }
+    let (hf, hn) = &vuln_helpers[0];
+    (1, format!("{}:{} -> {}", hf, hn, sym_lbl), true)
 }
 
 pub fn verify_sca_reachability_tsv_json(tsv: &str) -> String {
     let mut pkgs: Vec<(String, String)> = Vec::new();
     let mut sources: Vec<(String, String, String)> = Vec::new();
+    let mut custom_syms: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
     for line in tsv.lines() {
         let lt = line.trim();
         if lt.is_empty() {
@@ -440,6 +671,16 @@ pub fn verify_sca_reachability_tsv_json(tsv: &str) -> String {
         let kind = cols[0].trim();
         if kind.eq_ignore_ascii_case("PKG") {
             pkgs.push((cols[1].trim().to_string(), cols[2].trim().to_string()));
+        } else if kind.eq_ignore_ascii_case("SYM") {
+            let pk_low = cols[1].trim().to_ascii_lowercase();
+            let syms: Vec<String> = cols[2]
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !pk_low.is_empty() && !syms.is_empty() {
+                custom_syms.insert(pk_low, syms);
+            }
         } else if kind.eq_ignore_ascii_case("SRC") {
             let meta_col = cols[1].trim();
             let raw_col = cols[2].trim();
@@ -469,6 +710,7 @@ pub fn verify_sca_reachability_tsv_json(tsv: &str) -> String {
         let mut matched_tok = String::new();
         let mut first_file = String::new();
         let mut importing_srcs: Vec<&str> = Vec::new();
+        let mut importing_files: Vec<(&str, &str, &str)> = Vec::new();
         for (ext, f_lbl, src_txt) in &sources {
             for cand in &cands {
                 if source_imports_token(src_txt, ext, cand) {
@@ -477,12 +719,30 @@ pub fn verify_sca_reachability_tsv_json(tsv: &str) -> String {
                         first_file = f_lbl.clone();
                     }
                     importing_srcs.push(src_txt.as_str());
+                    importing_files.push((ext.as_str(), f_lbl.as_str(), src_txt.as_str()));
                     break;
                 }
             }
         }
         if !matched_tok.is_empty() {
-            if let Some((sym_reach, sym_lbl)) = evaluate_curated_symbol_reachability(&pkg, &importing_srcs) {
+            let custom_eval: Option<(bool, String)> = custom_syms
+                .get(&pkg.trim().to_ascii_lowercase())
+                .map(|s_list| {
+                    for src in &importing_srcs {
+                        for sym in s_list {
+                            let short_s = sym.rsplit('.').next().unwrap_or(sym.as_str());
+                            if src.contains(sym.as_str()) || (short_s.len() >= 4 && contains_ident_token(src, short_s)) {
+                                return (true, sym.clone());
+                            }
+                        }
+                    }
+                    (false, String::new())
+                });
+            let sym_decision: Option<(bool, String)> = custom_eval.or_else(|| {
+                evaluate_curated_symbol_reachability(&pkg, &importing_srcs)
+                    .map(|(r, s)| (r, s.to_string()))
+            });
+            if let Some((sym_reach, sym_lbl)) = sym_decision {
                 if !sym_reach {
                     out.push(format!(
                         concat!(
@@ -497,17 +757,36 @@ pub fn verify_sca_reachability_tsv_json(tsv: &str) -> String {
                     ));
                     continue;
                 }
+                let (hops, chain_str, live_call) =
+                    resolve_2hop_call_chain(&sym_lbl, &importing_files, &sources);
+                if !live_call {
+                    out.push(format!(
+                        concat!(
+                            "{{\"ecosystem\":\"{}\",\"package\":\"{}\",\"reachable\":false,",
+                            "\"vex_status\":\"not_affected\",\"justification\":\"code_not_reachable\",",
+                            "\"importing_file\":\"{}\",\"matched_import\":\"{}\",\"qod\":88}}"
+                        ),
+                        json_esc_vex(&eco),
+                        json_esc_vex(&pkg),
+                        json_esc_vex(&first_file),
+                        json_esc_vex(&matched_tok)
+                    ));
+                    continue;
+                }
                 out.push(format!(
                     concat!(
                         "{{\"ecosystem\":\"{}\",\"package\":\"{}\",\"reachable\":true,",
                         "\"vex_status\":\"affected\",\"justification\":\"reachable\",",
-                        "\"importing_file\":\"{}\",\"qod\":99,\"matched_import\":\"{}\",\"matched_symbol\":\"{}\"}}"
+                        "\"importing_file\":\"{}\",\"qod\":99,\"matched_import\":\"{}\",",
+                        "\"matched_symbol\":\"{}\",\"hop_count\":{},\"call_chain\":\"{}\"}}"
                     ),
                     json_esc_vex(&eco),
                     json_esc_vex(&pkg),
                     json_esc_vex(&first_file),
                     json_esc_vex(&matched_tok),
-                    json_esc_vex(sym_lbl)
+                    json_esc_vex(&sym_lbl),
+                    hops,
+                    json_esc_vex(&chain_str)
                 ));
                 continue;
             }

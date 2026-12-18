@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-SSTI-TWIG-CREATE
+kind: sast-taint-v1
+title: "PHP Twig Environment::createTemplate Server-Side Template Injection (CWE-1336)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-1336
+owasp: A03:2021
+qod: 96
+languages:
+- php
+mode: taint
+callees:
+- "createTemplate"
+- "$twig->createTemplate"
+sources:
+- "$_GET"
+- "$_POST"
+param_sources: true
+sanitizers:
+- "htmlspecialchars"
+tainted_arg_indices:
+- 0
+remediation: "Load Twig templates from static `.twig` files and pass user variables in the render context array."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction render_tpl($twig, $tplSrc) {\n    return $twig->createTemplate($tplSrc);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction render_tpl_safe($twig) {\n    return $twig->createTemplate('Hello {{ name }}');\n}\n"

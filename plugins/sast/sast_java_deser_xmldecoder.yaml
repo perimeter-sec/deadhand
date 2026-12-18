@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-DESER-XMLDECODER
+kind: sast-taint-v1
+title: "Java java.beans.XMLDecoder Untrusted Stream Deserialization RCE (CWE-502)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-502
+owasp: A08:2021
+qod: 98
+languages:
+- java
+mode: taint
+callees:
+- "XMLDecoder"
+param_sources: true
+sanitizers:
+- "validateSchema"
+tainted_arg_indices:
+- 0
+remediation: "Never pass untrusted XML to `java.beans.XMLDecoder`; use JAXB or Jackson XML with explicit POJOs."
+test_cases:
+  true_positive:
+    language: java
+    code: "import java.beans.XMLDecoder;\nclass BeanLoad {\n  Object load(InputStream inStream) {\n    return new XMLDecoder(inStream);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "class BeanLoadSafe {\n  String load() {\n    return \"safe\";\n  }\n}\n"

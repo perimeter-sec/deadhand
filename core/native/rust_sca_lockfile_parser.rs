@@ -93,6 +93,8 @@ pub fn build_purl_rs(eco: &str, pkg: &str, ver: &str) -> String {
         "NuGet" => "nuget",
         "Pub" => "pub",
         "Hex" => "hex",
+        "SwiftPM" => "swift",
+        "Conda" => "conda",
         other => {
             return format!(
                 "pkg:{}/{}@{}",
@@ -134,7 +136,7 @@ impl ParseState {
             pk_trim.to_string()
         };
         let dedup_pkg = match eco {
-            "PyPI" | "npm" | "RubyGems" | "crates.io" | "NuGet" | "Pub" | "Hex" => {
+            "PyPI" | "npm" | "RubyGems" | "crates.io" | "NuGet" | "Pub" | "Hex" | "SwiftPM" | "Conda" => {
                 pk_trim.to_ascii_lowercase()
             }
             _ => pk_trim.to_string(),
@@ -2724,6 +2726,172 @@ fn parse_mix_lock(src_file: &str, content: &str, st: &mut ParseState) {
     }
 }
 
+fn parse_dotnet_deps_json(src_file: &str, content: &str, st: &mut ParseState) {
+    let Some((root, _)) = parse_j_val(content.trim().as_bytes(), 0, 0) else {
+        return;
+    };
+    let Some(libs) = root.get("libraries").and_then(|v| v.as_obj()) else {
+        return;
+    };
+    for (lib_key, lib_val) in libs {
+        let ltype = lib_val.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if !ltype.eq_ignore_ascii_case("package") {
+            continue;
+        }
+        if let Some((pkg, raw_ver)) = lib_key.split_once('/') {
+            if let Some(ver) = extract_leading_ver(raw_ver) {
+                st.add_dep(src_file, "NuGet", pkg.trim(), &ver, false);
+            }
+        }
+    }
+}
+
+fn parse_swift_package_resolved(src_file: &str, content: &str, st: &mut ParseState) {
+    let Some((root, _)) = parse_j_val(content.trim().as_bytes(), 0, 0) else {
+        return;
+    };
+    let pins_opt = root
+        .get("pins")
+        .and_then(|v| v.as_arr())
+        .or_else(|| root.get("object").and_then(|o| o.get("pins")).and_then(|v| v.as_arr()));
+    let Some(pins) = pins_opt else {
+        return;
+    };
+    for pin in pins {
+        let ver_raw = pin
+            .get("state")
+            .and_then(|s| s.get("version"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let Some(ver) = extract_leading_ver(ver_raw) else {
+            continue;
+        };
+        let loc = pin
+            .get("location")
+            .or_else(|| pin.get("repositoryURL"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let ident = pin
+            .get("identity")
+            .or_else(|| pin.get("package"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let mut pkg_name = ident.trim().to_string();
+        if let Some(after_gh) = loc
+            .strip_prefix("https://github.com/")
+            .or_else(|| loc.strip_prefix("git@github.com:"))
+        {
+            let clean_gh = after_gh.trim_end_matches('/').trim_end_matches(".git");
+            if clean_gh.contains('/') {
+                pkg_name = format!("github.com/{}", clean_gh);
+            }
+        }
+        if !pkg_name.is_empty() {
+            st.add_dep(src_file, "SwiftPM", &pkg_name, &ver, true);
+        }
+    }
+}
+
+fn parse_conda_environment_yml(src_file: &str, content: &str, st: &mut ParseState) {
+    let mut in_deps = false;
+    let mut in_pip = false;
+    let mut pip_indent = 0usize;
+    for raw_ln in content.lines() {
+        let no_comment = raw_ln.split('#').next().unwrap_or("");
+        let trimmed = no_comment.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let indent = no_comment.len() - no_comment.trim_start().len();
+        if indent == 0 {
+            in_deps = trimmed == "dependencies:";
+            in_pip = false;
+            continue;
+        }
+        if !in_deps {
+            continue;
+        }
+        if in_pip && indent <= pip_indent {
+            in_pip = false;
+        }
+        if let Some(item) = trimmed.strip_prefix('-') {
+            let entry = item.trim();
+            if entry == "pip:" {
+                in_pip = true;
+                pip_indent = indent;
+                continue;
+            }
+            if in_pip {
+                for sep in ["==", ">=", "~=", "="] {
+                    if let Some((p, v_rest)) = entry.split_once(sep) {
+                        let pkg = p.split('[').next().unwrap_or(p).trim();
+                        if let Some(ver) = extract_leading_ver(v_rest) {
+                            st.add_dep(src_file, "PyPI", pkg, &ver, true);
+                        }
+                        break;
+                    }
+                }
+            } else {
+                let clean_e = entry.rsplit("::").next().unwrap_or(entry).trim();
+                for sep in ["==", ">=", "="] {
+                    if let Some((p, v_rest)) = clean_e.split_once(sep) {
+                        let pkg = p.trim();
+                        if pkg != "python" && pkg != "pip" {
+                            if let Some(ver) = extract_leading_ver(v_rest) {
+                                st.add_dep(src_file, "Conda", pkg, &ver, true);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn parse_scala_build_sbt(src_file: &str, content: &str, st: &mut ParseState) {
+    let mut vars: HashMap<String, String> = HashMap::new();
+    for raw_ln in content.lines() {
+        let ln = raw_ln.split("//").next().unwrap_or("").trim();
+        if let Some(rest) = ln.strip_prefix("val ").or_else(|| ln.strip_prefix("lazy val ")) {
+            if let Some((k, v)) = rest.split_once('=') {
+                let key = k.split(':').next().unwrap_or(k).trim();
+                let val_trim = v.trim().trim_matches('"');
+                if !key.is_empty() && extract_leading_ver(val_trim).is_some() {
+                    vars.insert(key.to_string(), val_trim.to_string());
+                }
+            }
+        }
+    }
+    for raw_ln in content.lines() {
+        let ln = raw_ln.split("//").next().unwrap_or("").trim();
+        if !ln.contains('%') || !ln.contains('"') {
+            continue;
+        }
+        let segs: Vec<&str> = ln.split('%').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        if segs.len() >= 3 {
+            let grp = segs[0]
+                .rsplit('"')
+                .nth(1)
+                .unwrap_or("")
+                .trim();
+            let art = segs[1].trim_matches('"').trim();
+            let raw_v_tok = segs[2]
+                .split(|c: char| c == ',' || c == ')' || c.is_ascii_whitespace())
+                .find(|t| !t.is_empty())
+                .unwrap_or("")
+                .trim_matches('"');
+            let resolved_v = vars.get(raw_v_tok).map(|s| s.as_str()).unwrap_or(raw_v_tok);
+            if !grp.is_empty() && !art.is_empty() {
+                if let Some(ver) = extract_leading_ver(resolved_v) {
+                    let coord = format!("{}:{}", grp, art);
+                    st.add_dep(src_file, "Maven", &coord, &ver, true);
+                }
+            }
+        }
+    }
+}
+
 fn parse_registry_config(src_file: &str, fname_low: &str, content: &str, st: &mut ParseState) {
     let mut has_idx_issue = false;
     for raw_ln in content.lines() {
@@ -2768,6 +2936,9 @@ fn dispatch_manifest_file(raw_filename: &str, content: &str, st: &mut ParseState
         "packages.lock.json" => parse_nuget_packages_lock_json(src_file, content, st),
         "pubspec.lock" => parse_pubspec_lock(src_file, content, st),
         "mix.lock" => parse_mix_lock(src_file, content, st),
+        "package.resolved" => parse_swift_package_resolved(src_file, content, st),
+        "environment.yml" | "environment.yaml" => parse_conda_environment_yml(src_file, content, st),
+        "build.sbt" => parse_scala_build_sbt(src_file, content, st),
         ".npmrc" | "pip.conf" => parse_registry_config(src_file, &fname_low, content, st),
         other => {
             if other.ends_with(".csproj")
@@ -2775,6 +2946,8 @@ fn dispatch_manifest_file(raw_filename: &str, content: &str, st: &mut ParseState
                 || other == "directory.packages.props"
             {
                 parse_csproj_xml(src_file, content, st);
+            } else if other.ends_with(".deps.json") {
+                parse_dotnet_deps_json(src_file, content, st);
             } else if other.starts_with("requirements") && other.ends_with(".txt") {
                 parse_requirements_txt(src_file, &fname_low, content, st);
             }

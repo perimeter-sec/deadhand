@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-SSRF-NET-HTTP
+kind: sast-taint-v1
+title: "Ruby Net::HTTP / HTTParty / Faraday Server-Side Request Forgery (CWE-918)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-918
+owasp: A03:2021
+qod: 94
+languages:
+- ruby
+mode: taint
+callees:
+- "Net::HTTP.get"
+- "HTTParty.get"
+- "Faraday.get"
+param_sources: true
+sanitizers:
+- "SsrfFilter.get"
+- "validate_public_uri"
+tainted_arg_indices:
+- 0
+remediation: "Use `ssrf_filter` gem or validate resolved IP addresses to reject private/link-local ranges."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def fetch_feed(feed_url)\n  HTTParty.get(feed_url)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def fetch_feed_safe(feed_url)\n  ok = validate_public_uri(feed_url)\n  HTTParty.get(ok)\nend\n"

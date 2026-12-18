@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-SSRF-REQWEST-GET
+kind: sast-taint-v1
+title: "Rust reqwest Outbound Request to Untrusted URL (SSRF, CWE-918)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-918
+owasp: A03:2021
+qod: 94
+languages:
+- rust
+mode: taint
+callees:
+- "reqwest::get"
+- "http_client.get"
+- "http_client.post"
+param_sources: true
+sanitizers:
+- "validate_external_url"
+tainted_arg_indices:
+- 0
+remediation: "Enforce scheme/host allowlists and block RFC1918, loopback, and 169.254.169.254 metadata IPs in a custom Resolver."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub async fn fetch_preview(target_url: &str) {\n    let _ = reqwest::get(target_url);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub async fn fetch_preview_safe(target_url: &str) {\n    let ok_u = validate_external_url(target_url);\n    let _ = reqwest::get(ok_u);\n}\n"

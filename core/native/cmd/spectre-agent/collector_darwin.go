@@ -74,13 +74,18 @@ func collectPlatformInventoryGo(agentID string, hostname string, rootPrefix stri
 	if prodVer == "" {
 		prodVer = extractPlistKeyStringDarwin(sysPlist, "ProductVersion")
 	}
+	extraVer := extractPlistKeyStringDarwin(sysPlist, "ProductExtraVersion")
 	buildVer := extractPlistKeyStringDarwin(sysPlist, "ProductBuildVersion")
 	if prodName == "" {
 		prodName = "macOS"
 	}
-	inv.ProductName = strings.TrimSpace(prodName + " " + prodVer)
+	dispVer := prodVer
+	if extraVer != "" {
+		dispVer = strings.TrimSpace(prodVer + " " + extraVer)
+	}
+	inv.ProductName = strings.TrimSpace(prodName + " " + dispVer)
 	inv.KernelVersion = buildVer
-	inv.OSRelease = fmt.Sprintf("ID=macos\nVERSION_ID=%q\nBUILD_ID=%q\n", prodVer, buildVer)
+	inv.OSRelease = fmt.Sprintf("ID=macos\nVERSION_ID=%q\nBUILD_ID=%q\nEXTRA_VERSION=%q\n", prodVer, buildVer, extraVer)
 
 	sshdTxt := readSafeTextCapDarwin(filepath.Join(root, "private/etc/ssh/sshd_config"), 65536)
 	if sshdTxt == "" {
@@ -96,6 +101,81 @@ func collectPlatformInventoryGo(agentID string, hostname string, rootPrefix stri
 
 	var pkgLines []string
 	seenPkg := make(map[string]bool)
+	seenApps := make(map[string]bool)
+	for _, appRel := range []string{"Applications", "System/Applications"} {
+		appDir := filepath.Join(root, appRel)
+		entries, err := os.ReadDir(appDir)
+		if err != nil {
+			continue
+		}
+		for _, ent := range entries {
+			if !ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".app") {
+				continue
+			}
+			infoPlistPath := filepath.Join(appDir, ent.Name(), "Contents", "Info.plist")
+			infoXml := readSafeTextCapDarwin(infoPlistPath, 131072)
+			if infoXml == "" {
+				continue
+			}
+			bundleID := extractPlistKeyStringDarwin(infoXml, "CFBundleIdentifier")
+			appVer := extractPlistKeyStringDarwin(infoXml, "CFBundleShortVersionString")
+			if appVer == "" {
+				appVer = extractPlistKeyStringDarwin(infoXml, "CFBundleVersion")
+			}
+			appName := extractPlistKeyStringDarwin(infoXml, "CFBundleDisplayName")
+			if appName == "" {
+				appName = extractPlistKeyStringDarwin(infoXml, "CFBundleName")
+			}
+			if appName == "" {
+				appName = strings.TrimSuffix(ent.Name(), ".app")
+			}
+			if appName != "" && appVer != "" {
+				dk := strings.ToLower(appName + "|" + appVer + "|" + bundleID)
+				if !seenApps[dk] {
+					seenApps[dk] = true
+					inv.InstalledApps = append(inv.InstalledApps, AgentInstalledApp{
+						DisplayName:     appName,
+						DisplayVersion:  appVer,
+						BundleID:        bundleID,
+						InstallLocation: "/" + filepath.ToSlash(filepath.Join(appRel, ent.Name())),
+						Source:          "macos_app_bundle",
+					})
+				}
+			}
+		}
+	}
+
+	for _, rcptRel := range []string{"Library/Apple/System/Library/Receipts", "var/db/receipts"} {
+		rcptDir := filepath.Join(root, rcptRel)
+		entries, err := os.ReadDir(rcptDir)
+		if err != nil {
+			continue
+		}
+		for _, ent := range entries {
+			if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".plist") {
+				continue
+			}
+			pxml := readSafeTextCapDarwin(filepath.Join(rcptDir, ent.Name()), 65536)
+			if pxml == "" {
+				continue
+			}
+			pid := extractPlistKeyStringDarwin(pxml, "PackageIdentifier")
+			pver := extractPlistKeyStringDarwin(pxml, "PackageVersion")
+			if pid != "" && pver != "" {
+				dk := strings.ToLower(pid + "|" + pver)
+				if !seenApps[dk] {
+					seenApps[dk] = true
+					inv.InstalledApps = append(inv.InstalledApps, AgentInstalledApp{
+						DisplayName:    pid,
+						DisplayVersion: pver,
+						BundleID:       pid,
+						Source:         "macos_pkg_receipt",
+					})
+				}
+			}
+		}
+	}
+
 	for _, cellarRel := range []string{"opt/homebrew/Cellar", "usr/local/Cellar"} {
 		cellarDir := filepath.Join(root, cellarRel)
 		entries, err := os.ReadDir(cellarDir)
@@ -129,7 +209,7 @@ func collectPlatformInventoryGo(agentID string, hostname string, rootPrefix stri
 		}
 	}
 	sort.Strings(pkgLines)
-	inv.PackageCount = len(pkgLines)
+	inv.PackageCount = len(pkgLines) + len(inv.InstalledApps)
 	inv.PackagesText = strings.Join(pkgLines, "\n")
 	return inv
 }

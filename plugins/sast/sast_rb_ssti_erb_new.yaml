@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-SSTI-ERB-NEW
+kind: sast-taint-v1
+title: "Ruby ERB.new Server-Side Template Injection (CWE-1336)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-1336
+owasp: A03:2021
+qod: 96
+languages:
+- ruby
+mode: taint
+callees:
+- "ERB.new"
+param_sources: true
+sanitizers:
+- "Liquid::Template.parse"
+tainted_arg_indices:
+- 0
+remediation: "Never compile user-supplied templates with `ERB.new`; use sandboxed `Liquid::Template` for user templates."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def render_custom(tpl_src)\n  ERB.new(tpl_src)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def render_custom_safe\n  ERB.new(\"<h1>Welcome</h1>\")\nend\n"

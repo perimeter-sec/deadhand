@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-DYNAMIC-SEND
+kind: sast-taint-v1
+title: "Ruby Object#send / public_send Arbitrary Method Dispatch (CWE-94)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.7
+cwe: CWE-94
+owasp: A03:2021
+qod: 93
+languages:
+- ruby
+mode: taint
+callees:
+- "public_send"
+- "obj.send"
+- "__send__"
+param_sources: true
+sanitizers:
+- "allowlist_action"
+tainted_arg_indices:
+- 0
+remediation: "Check requested method names against a frozen Symbol allowlist (`ALLOWED_ACTIONS.include?(m)`) before dispatch."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def dispatch_act(obj, action_name)\n  obj.send(action_name)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def dispatch_act_safe(obj, action_name)\n  ok = allowlist_action(action_name)\n  obj.send(ok)\nend\n"

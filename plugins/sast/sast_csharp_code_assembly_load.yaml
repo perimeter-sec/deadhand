@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CSHARP-CODE-ASSEMBLY-LOAD
+kind: sast-taint-v1
+title: "C# Assembly.LoadFrom / LoadFile Untrusted Managed DLL Execution (CWE-427)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.5
+cwe: CWE-427
+owasp: A03:2021
+qod: 96
+languages:
+- csharp
+mode: taint
+callees:
+- "Assembly.LoadFrom"
+- "Assembly.LoadFile"
+param_sources: true
+sanitizers:
+- "VerifyAuthenticodePath"
+tainted_arg_indices:
+- 0
+remediation: "Load assemblies only from immutable installation directories and verify strong-name / Authenticode signatures."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "using System.Reflection;\nclass Loader {\n  Assembly Run(string dllPath) {\n    return Assembly.LoadFrom(dllPath);\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "using System.Reflection;\nclass LoaderSafe {\n  Assembly Run(string dllPath) {\n    string ok = VerifyAuthenticodePath(dllPath);\n    return Assembly.LoadFrom(ok);\n  }\n}\n"

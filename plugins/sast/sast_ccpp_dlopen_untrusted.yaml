@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-DLOPEN-UNTRUSTED
+kind: sast-taint-v1
+title: "C/C++ dlopen / LoadLibraryA Untrusted Shared Object Load (CWE-427)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.5
+cwe: CWE-427
+owasp: A03:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "dlopen"
+- "LoadLibraryA"
+- "LoadLibraryW"
+param_sources: true
+sanitizers:
+- "verify_plugin_path"
+tainted_arg_indices:
+- 0
+remediation: "Restrict `dlopen` to immutable absolute paths and verify cryptographic signatures before loading."
+test_cases:
+  true_positive:
+    language: cpp
+    code: "void load_mod(const char *so_name) {\n    dlopen(so_name, 2);\n}\n"
+  true_negative:
+    language: cpp
+    code: "void load_mod_safe() {\n    dlopen(\"/usr/lib/libz.so.1\", 2);\n}\n"

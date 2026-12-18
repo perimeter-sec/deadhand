@@ -743,3 +743,21 @@ func RunZoneHubOnceFromJsonGo(rawArg string) (map[string]any, error) {
 	}
 	return out, nil
 }
+
+// ShardCidrsAcrossZoneRelaysGo partitions enterprise supernet CIDRs into bounded /24../30
+// Ed25519-signed ZoneScanJobGo units balanced round-robin across authorized mTLS 1.3 Zone Relays.
+func ShardCidrsAcrossZoneRelaysGo(
+	targetCIDRs []string,
+	zoneRelays []ZoneRelayDescriptorGo,
+	maxShardPrefixLen int,
+	tcpPorts []int,
+	signingPrivKeyHex string,
+) ScanWindowEvalRespGo {
+	return EvaluateScanWindowAndZoneShardsGo(ScanWindowEvalReqGo{
+		TargetCIDRs:       targetCIDRs,
+		ZoneRelays:        zoneRelays,
+		MaxShardPrefixLen: maxShardPrefixLen,
+		TcpPorts:          tcpPorts,
+		SigningPrivKeyHex: signingPrivKeyHex,
+	})
+}

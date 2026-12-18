@@ -369,7 +369,7 @@ func SyncOfficialMsrcCvrfMonthsGo(req MsrcLiveSyncRequestGo) CsafSyncReportGo {
 					return
 				}
 				httpReq.Header.Set("Accept", "application/json")
-				httpReq.Header.Set("User-Agent", "SPECTRE-MSRC-Sync/24.3")
+				httpReq.Header.Set("User-Agent", "SPECTRE-MSRC-Sync/25.0")
 				resp, dErr := cli.Do(httpReq)
 				if dErr != nil {
 					continue
@@ -740,7 +740,7 @@ func StreamSyncNvdCpeMatchGo(req NvdCpeSyncRequestGo) NvdCpeSyncReportGo {
 			u := fmt.Sprintf("https://services.nvd.nist.gov/rest/json/cves/2.0?resultsPerPage=2000&startIndex=%d", curIdx)
 			hReq, _ := http.NewRequest(http.MethodGet, u, nil)
 			hReq.Header.Set("Accept", "application/json")
-			hReq.Header.Set("User-Agent", "SPECTRE-NVD-CPEMatch-Compiler/24.3")
+			hReq.Header.Set("User-Agent", "SPECTRE-NVD-CPEMatch-Compiler/25.0")
 			resp, dErr := cli.Do(hReq)
 			if dErr != nil {
 				break

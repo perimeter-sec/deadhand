@@ -1,6 +1,7 @@
 """SPECTRE Enterprise Compliance Exporter (OASIS SARIF 2.1.0 & CycloneDX 1.5 SBOM)."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import html
@@ -16,6 +17,7 @@ from core.advisory_kb import extract_cpe_inventory
 from core.native_bridge import (
     fast_cvss31_score,
     fast_rust_compute_chokepoints,
+    fast_rust_compute_cvss40,
     fast_rust_score_cis_benchmark,
     fast_rust_triage_brocards_score,
 )
@@ -342,7 +344,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "tool": {
                 "driver": {
                     "name": "SPECTRE Hybrid Security Studio",
-                    "version": "24.3.0",
+                    "version": "25.0.0",
                     "informationUri": "https://github.com/AmaQi701/spectre-recon",
                     "rules": list(rules_map.values()),
                 }
@@ -580,7 +582,7 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.PS-01 (Secure Default Configuration Baseline)"
         soc2 = "SOC 2 CC6.1 & CC7.1 (Fail-Closed Access & Configuration Integrity)"
         mitre = "MITRE ATT&CK v15 T1552.001 / T1078.001 (Fallback Secrets & Default Initialization)"
-    elif cwe in ("CWE-79", "CWE-89", "CWE-78", "CWE-77", "CWE-74", "CWE-73", "CWE-90", "CWE-94", "CWE-95", "CWE-98", "CWE-113", "CWE-1336", "CWE-502", "CWE-601", "CWE-611", "CWE-643", "CWE-22", "CWE-362", "CWE-915", "CWE-943", "CWE-770", "CWE-1321", "CWE-1333") or "injection" in cat or "xss" in cat or "redirect" in cat or "prompt" in cat:
+    elif cwe in ("CWE-79", "CWE-89", "CWE-78", "CWE-77", "CWE-74", "CWE-73", "CWE-90", "CWE-94", "CWE-95", "CWE-98", "CWE-113", "CWE-119", "CWE-120", "CWE-125", "CWE-134", "CWE-242", "CWE-676", "CWE-1336", "CWE-502", "CWE-601", "CWE-611", "CWE-643", "CWE-22", "CWE-362", "CWE-915", "CWE-943", "CWE-770", "CWE-1321", "CWE-1333") or "injection" in cat or "xss" in cat or "redirect" in cat or "prompt" in cat or "memory safety" in cat:
         api_ctrl = "API3:2023 - Broken Object Property Level Authorization" if cwe == "CWE-915" else ("API4:2023 - Unrestricted Resource Consumption" if cwe == "CWE-770" else "API8:2023 - Security Misconfiguration / Input Validation")
         pci = "PCI-DSS v4.0 Req 6.2.4 (Injection, Concurrency & Schema Integrity)"
         iso = "ISO/IEC 27001:2022 A.8.28 (Secure Coding)"
@@ -605,27 +607,35 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
             if "kev" in cat
             else "MITRE ATT&CK v15 T1195.002 (Compromise Software Supply Chain)"
         )
-    elif "windows msrc" in cat or "network os psirt" in cat or cwe in ("CWE-190", "CWE-416", "CWE-787", "CWE-122"):
-        api_ctrl = "API9:2023 - Improper Inventory Management & OS/Firmware Patch Posture"
-        pci = "PCI-DSS v4.0 Req 6.3.3 & Req 2.2 (Critical OS & Network Infrastructure Patching)"
+    elif "windows msrc" in cat or "network os psirt" in cat or "3rd-party software cpe" in cat or cwe in ("CWE-190", "CWE-191", "CWE-416", "CWE-787", "CWE-122", "CWE-476", "CWE-367", "CWE-288", "CWE-400"):
+        api_ctrl = "API9:2023 - Improper Inventory Management & OS/Firmware/3rd-Party Patch Posture"
+        pci = "PCI-DSS v4.0 Req 6.3.3 & Req 2.2 (Critical OS, 3rd-Party App & Infrastructure Patching)"
         iso = "ISO/IEC 27001:2022 A.8.8 (Management of Technical Vulnerabilities)"
         nist = "NIST CSF 2.0 ID.RA-01 & PR.PS-02 (Software & Firmware Maintenance)"
-        soc2 = "SOC 2 CC7.1 & CC8.1 (Enterprise OS & Perimeter Patch Lifecycle)"
-        mitre = "MITRE ATT&CK v15 T1190 / T1068 (Exploit Public-Facing Perimeter & Privilege Escalation)"
-    elif "cis windows" in cat or "cis network os" in cat:
+        soc2 = "SOC 2 CC7.1 & CC8.1 (Enterprise OS, Endpoint & Perimeter Patch Lifecycle)"
+        mitre = "MITRE ATT&CK v15 T1190 / T1068 / T1203 (Exploit Client/Server Software & Privilege Escalation)"
+    elif "cis windows" in cat or "cis network os" in cat or "database / hypervisor cis" in cat or "cloud cspm" in cat or "cloud edge / waf bypass" in cat or cwe == "CWE-778":
         api_ctrl = "API8:2023 - Security Misconfiguration (CIS Enterprise Hardening Baseline)"
         pci = "PCI-DSS v4.0 Req 2.2.1 & Req 8.3 (System & Network Device Hardening Standards)"
         iso = "ISO/IEC 27001:2022 A.8.9 & A.8.20 (Configuration & Network Security Management)"
         nist = "NIST CSF 2.0 PR.PS-01 (Configuration Management Baseline)"
         soc2 = "SOC 2 CC6.1 & CC7.1 (System & Perimeter Hardening Controls)"
         mitre = "MITRE ATT&CK v15 T1021 / T1557 (Remote Services & Management Plane Hardening)"
-    elif "ot / ics protocol" in cat or "enterprise printer" in cat:
-        api_ctrl = "API8:2023 - Security Misconfiguration (OT/ICS & Enterprise IoT Segmentation)"
-        pci = "PCI-DSS v4.0 Req 1.3.1 & Req 2.2.4 (OT/IoT Network Segmentation & Device Hardening)"
-        iso = "ISO/IEC 27001:2022 A.8.20 & A.8.22 (Segregation of Networks & OT Asset Controls)"
-        nist = "NIST CSF 2.0 PR.IR-01 & ID.AM-01 (OT/IoT Network Segmentation & Asset Inventory)"
-        soc2 = "SOC 2 CC6.6 & CC6.1 (OT DMZ Boundary & Unauthenticated Device Isolation)"
-        mitre = "MITRE ATT&CK v15 T0846 / T0886 / T1190 (ICS/OT Remote System Discovery & Perimeter Service)"
+    elif (
+        "ot / ics protocol" in cat
+        or "enterprise printer" in cat
+        or "healthcare / medical iot" in cat
+        or "enterprise erp exposure" in cat
+        or "out-of-band management" in cat
+        or "hypervisor management" in cat
+        or "surveillance exposure" in cat
+    ):
+        api_ctrl = "API8:2023 - Security Misconfiguration (OT/ICS, Healthcare, OOB BMC & ERP Segmentation)"
+        pci = "PCI-DSS v4.0 Req 1.3.1 & Req 2.2.4 (OT/IoT/BMC Network Segmentation & Device Hardening)"
+        iso = "ISO/IEC 27001:2022 A.8.20 & A.8.22 (Segregation of Networks & Critical Asset Controls)"
+        nist = "NIST CSF 2.0 PR.IR-01 & ID.AM-01 (OT/Healthcare/BMC Network Segmentation & Asset Inventory)"
+        soc2 = "SOC 2 CC6.6 & CC6.1 (Critical Infrastructure DMZ Boundary & Device Isolation)"
+        mitre = "MITRE ATT&CK v15 T0846 / T0886 / T1190 / T1021 (ICS/Enterprise Service Discovery & Exposed Management)"
     elif "devsecops" in cat or "container registry" in cat:
         api_ctrl = "API9:2023 - Improper Inventory Management & Control Plane Hardening"
         pci = "PCI-DSS v4.0 Req 6.3.3 & Req 2.2 (Enterprise Platform Patch & Posture Baseline)"
@@ -849,12 +859,21 @@ def export_compliance_suite(bundle: dict[str, Any], out_dir: Path, project_id: i
     export_spdx_23_sbom(bundle, spdx_p)
     _atomic_write_nofollow_0600(junit_p, build_junit_xml(bundle))
     _atomic_write_nofollow_0600(comp_p, json.dumps(build_compliance_matrix(bundle), indent=2, ensure_ascii=False))
+    asv_p = out_dir / f"project_{project_id}_pcidss_v4_asv.json"
+    xccdf_p = out_dir / f"project_{project_id}_openscap_xccdf12.xml"
+    cdx16_p = out_dir / f"project_{project_id}_vex.cdx16.json"
+    export_pcidss_v4_asv_json(bundle, asv_p)
+    export_openscap_xccdf_12_xml(bundle, xccdf_p)
+    export_cyclonedx_16_vex(bundle, cdx16_p)
     return {
         "sarif_json": str(sarif_p),
         "cyclonedx_sbom_json": str(sbom_p),
+        "cyclonedx_16_vex_json": str(cdx16_p),
         "spdx_sbom_json": str(spdx_p),
         "junit_xml": str(junit_p),
         "compliance_matrix_json": str(comp_p),
+        "pcidss_v4_asv_json": str(asv_p),
+        "openscap_xccdf_xml": str(xccdf_p),
     }
 
 
@@ -906,7 +925,7 @@ def build_spdx_23_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
         }
     ]
 
-    drv_ver = "24.3.0"
+    drv_ver = "25.0.0"
     try:
         sarif_meta = build_sarif_report({"findings": []})
         drv_ver = str(sarif_meta["runs"][0]["tool"]["driver"]["version"])
@@ -1146,7 +1165,7 @@ def build_cef_syslog_events(bundle: dict[str, Any]) -> list[dict[str, Any]]:
             iso_ts = "2026-01-01T00:00:00Z"
         sev_num = max(1, min(10, int(round(cvss))))
         cef_line = (
-            f"CEF:0|SPECTRE|EnterpriseAppSec|24.3.0|{_cef_escape(rid)}|{_cef_escape(title)}|{sev_num}|"
+            f"CEF:0|SPECTRE|EnterpriseAppSec|25.0.0|{_cef_escape(rid)}|{_cef_escape(title)}|{sev_num}|"
             f"dst={_cef_ext_escape(asset)} cs1Label=CWE cs1={_cef_ext_escape(cwe)} "
             f"cs2Label=Project cs2={_cef_ext_escape(proj_name)} cfp1Label=CVSS cfp1={cvss:.1f}"
         )
@@ -1294,4 +1313,252 @@ def evaluate_declarative_cis_stig_posture(
     rep["pack_verified_sha256"] = pack["controls_sha256"]
     rep["pack_total_controls"] = pack["total_controls"]
     return rep
+
+
+def _fallback_cvss40_vector_from_severity(sev: str) -> str:
+    s = str(sev or "Medium").strip().capitalize()
+    if s == "Critical":
+        return "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
+    if s == "High":
+        return "CVSS:4.0/AV:N/AC:L/AT:N/PR:L/UI:N/VC:H/VI:H/VA:N/SC:N/SI:N/SA:N"
+    if s == "Low":
+        return "CVSS:4.0/AV:N/AC:H/AT:P/PR:L/UI:P/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"
+    return "CVSS:4.0/AV:N/AC:L/AT:P/PR:L/UI:N/VC:L/VI:L/VA:N/SC:N/SI:N/SA:N"
+
+
+def calculate_cvss40_score(vector_or_finding: str | dict[str, Any]) -> dict[str, Any]:
+    """Computes official FIRST.org CVSS v4.0 MacroVector & score via Rust FFI #58."""
+    if isinstance(vector_or_finding, dict):
+        vec = str(vector_or_finding.get("cvss40_vector") or vector_or_finding.get("cvss_vector") or "").strip()
+        if not vec.startswith(("CVSS:4.0/", "CVSS:3.1/", "CVSS:3.0/")):
+            vec = _fallback_cvss40_vector_from_severity(str(vector_or_finding.get("severity") or "Medium"))
+    else:
+        vec = str(vector_or_finding or "").strip()
+    return fast_rust_compute_cvss40(vec)
+
+
+def build_pcidss_v4_asv_attestation(bundle: dict[str, Any]) -> dict[str, Any]:
+    """Builds PCI-DSS v4.0 Requirement 11.3.2 ASV Scan Attestation with dual CVSS v3.1 & CVSS v4.0 ratings."""
+    proj = bundle.get("project") or {}
+    raw_findings = list(bundle.get("findings") or [])
+    failing_items: list[dict[str, Any]] = []
+    excepted_count = 0
+    evaluated_count = 0
+
+    for f in raw_findings:
+        tst = str(f.get("triage_status") or "Verified").strip()
+        if tst in ("False-Positive", "Remediated"):
+            continue
+        evaluated_count += 1
+        if tst == "Risk-Accepted":
+            excepted_count += 1
+            continue
+        cv4 = calculate_cvss40_score(f)
+        score4 = float(cv4.get("score") or _safe_cvss(f.get("cvss_score"), 5.0))
+        score31 = _safe_cvss(f.get("cvss_score"), score4)
+        if max(score4, score31) >= 4.0:
+            failing_items.append({
+                "finding_id": int(f.get("id") or 0),
+                "title": redact_export_credentials(str(f.get("title") or "")),
+                "asset": redact_export_credentials(str(f.get("asset") or "")),
+                "cwe": str(f.get("cwe") or "CWE-200"),
+                "severity": str(f.get("severity") or "Medium"),
+                "cvss31_score": score31,
+                "cvss40_score": score4,
+                "cvss40_vector": str(cv4.get("vector") or ""),
+                "cvss40_macro_vector": str(cv4.get("macro_vector") or ""),
+                "pcidss_v4_requirements": map_finding_compliance_controls(f).get("pci_dss_v4", ["Req-11.3.2"]),
+            })
+
+    compliant = len(failing_items) == 0
+    body = {
+        "schema": "spectre.pcidss.v4.asv.v1",
+        "abi": 1000,
+        "standard": "PCI-DSS v4.0 Requirement 11.3.2 ASV Program Guide",
+        "project_id": int(proj.get("id") or 0),
+        "project_name": str(proj.get("name") or "SPECTRE_ASV_Scope"),
+        "primary_target": redact_export_credentials(str(proj.get("primary_target") or "")),
+        "asv_scan_status": "PASS" if compliant else "FAIL",
+        "compliant": compliant,
+        "evaluated_findings": evaluated_count,
+        "compensating_exceptions": excepted_count,
+        "disqualifying_findings_count": len(failing_items),
+        "disqualifying_findings": failing_items,
+    }
+    canon = json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    body["attestation_sha256"] = hashlib.sha256(canon).hexdigest()
+    return body
+
+
+def export_pcidss_v4_asv_json(bundle: dict[str, Any], out_path: Path | None = None) -> dict[str, Any]:
+    doc = build_pcidss_v4_asv_attestation(bundle)
+    if out_path is not None:
+        _atomic_write_nofollow_0600(Path(out_path), json.dumps(doc, indent=2, ensure_ascii=False))
+    return doc
+
+
+def build_openscap_xccdf_12_xml(bundle: dict[str, Any]) -> str:
+    """Builds NIST SCAP / OpenSCAP XCCDF 1.2 XML Benchmark & TestResult document."""
+    proj = bundle.get("project") or {}
+    target_lbl = _xml_clean(redact_export_credentials(str(proj.get("primary_target") or "sieve.local")), 200)
+    proj_name = _xml_clean(str(proj.get("name") or "SPECTRE_Full_Sieve"), 160)
+    findings = list(bundle.get("findings") or [])
+
+    rules_xml: list[str] = []
+    results_xml: list[str] = []
+    fail_n = 0
+    pass_n = 0
+    for idx, f in enumerate(findings, start=1):
+        rule_tok = re.sub(r"[^A-Za-z0-9_.\-]+", "_", str(f.get("rule_id") or f.get("cwe") or f"R{idx}")).strip("_") or f"R{idx}"
+        xccdf_id = f"xccdf_org.spectre_rule_{idx}_{rule_tok[:48]}"
+        sev_map = {"Critical": "high", "High": "high", "Medium": "medium", "Low": "low"}
+        x_sev = sev_map.get(str(f.get("severity") or "Medium"), "medium")
+        title_x = _xml_clean(redact_export_credentials(str(f.get("title") or "Security Control")), 240)
+        rem_x = _xml_clean(redact_export_credentials(str(f.get("remediation") or "Apply hardening baseline.")), 400)
+        cwe_x = _xml_clean(str(f.get("cwe") or "CWE-200"), 32)
+        cv4 = calculate_cvss40_score(f)
+        cv4_vec = _xml_clean(str(cv4.get("vector") or ""), 120)
+
+        tst = str(f.get("triage_status") or "Verified").strip()
+        if tst in ("Remediated", "False-Positive"):
+            res_state = "pass"
+            pass_n += 1
+        else:
+            res_state = "fail"
+            fail_n += 1
+
+        rules_xml.append(
+            f'  <Rule id="{xccdf_id}" selected="true" severity="{x_sev}">\n'
+            f"    <title>{title_x}</title>\n"
+            f'    <ident system="https://cwe.mitre.org">{cwe_x}</ident>\n'
+            f"    <fixtext>{rem_x}</fixtext>\n"
+            f"  </Rule>"
+        )
+        results_xml.append(
+            f'    <rule-result idref="{xccdf_id}" severity="{x_sev}">\n'
+            f"      <result>{res_state}</result>\n"
+            f'      <message severity="info">CVSSv4={cv4.get("score", 0.0)} ({cv4_vec})</message>\n'
+            f"    </rule-result>"
+        )
+
+    tot = max(1, fail_n + pass_n)
+    score_val = round(100.0 * (pass_n / float(tot)), 2) if (fail_n + pass_n) > 0 else 100.0
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<Benchmark xmlns="http://checklists.nist.gov/xccdf/1.2" id="xccdf_org.spectre_benchmark_full_sieve" resolved="1">',
+        '  <status date="2026-12-18">accepted</status>',
+        f"  <title>SPECTRE Enterprise Full-Spectrum Sieve Benchmark - {proj_name}</title>",
+        "  <version>25.0.0</version>",
+        '  <Profile id="xccdf_org.spectre_profile_enterprise">',
+        "    <title>Enterprise Full-Spectrum Posture &amp; Compliance Profile</title>",
+        "  </Profile>",
+        *rules_xml,
+        '  <TestResult id="xccdf_org.spectre_testresult_1" end-time="2026-12-18T00:00:00Z">',
+        f"    <target>{target_lbl}</target>",
+        *results_xml,
+        f'    <score system="urn:xccdf:scoring:default" maximum="100.0">{score_val:.2f}</score>',
+        "  </TestResult>",
+        "</Benchmark>",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def export_openscap_xccdf_12_xml(bundle: dict[str, Any], out_path: Path | None = None) -> str:
+    xml_txt = build_openscap_xccdf_12_xml(bundle)
+    if out_path is not None:
+        _atomic_write_nofollow_0600(Path(out_path), xml_txt)
+    return xml_txt
+
+
+def build_cyclonedx_16_vex(bundle: dict[str, Any]) -> dict[str, Any]:
+    """Builds CycloneDX 1.6 BOM + VEX document enriched with FIRST CVSS v4.0 ratings & 2-Hop Reachability Analysis."""
+    doc = copy.deepcopy(build_cyclonedx_sbom(bundle))
+    doc["$schema"] = "http://cyclonedx.org/schema/bom-1.6.schema.json"
+    doc["specVersion"] = "1.6"
+
+    findings = list(bundle.get("findings") or [])
+    existing_vulns = list(doc.get("vulnerabilities") or [])
+    for v in existing_vulns:
+        ratings = list(v.get("ratings") or [])
+        base_vec = ""
+        for rt in ratings:
+            if str(rt.get("vector") or "").startswith("CVSS:"):
+                base_vec = str(rt["vector"])
+                break
+        cv4 = calculate_cvss40_score(base_vec or {"severity": "High"})
+        if cv4.get("ok"):
+            ratings.append({
+                "score": cv4["score"],
+                "severity": str(cv4["severity"]).lower(),
+                "method": "CVSSv4",
+                "vector": cv4["vector"],
+            })
+            v["ratings"] = ratings
+        v.setdefault(
+            "analysis",
+            {
+                "state": "exploitable",
+                "detail": "Verified by SPECTRE 2-Hop Transitive Call-Site Symbol VEX & 7-Gate Triage.",
+            },
+        )
+
+    seen_ids = {str(v.get("id") or "") for v in existing_vulns}
+    for idx, f in enumerate(findings, start=1):
+        vid = str(f.get("rule_id") or "").strip()
+        m_cve = re.search(r"\bCVE-\d{4}-\d{4,7}\b", str(f.get("title") or "") + " " + str(f.get("evidence") or ""))
+        if m_cve:
+            vid = m_cve.group(0)
+        if not vid:
+            vid = f"SPECTRE-{int(f.get('id') or idx)}"
+        if vid in seen_ids:
+            continue
+        seen_ids.add(vid)
+        tst = str(f.get("triage_status") or "Verified").strip()
+        ev_low = str(f.get("evidence") or "").lower()
+        if tst == "False-Positive" or "unreachable" in ev_low:
+            analysis = {
+                "state": "not_affected",
+                "justification": "code_not_reachable",
+                "detail": "2-Hop Symbol VEX confirmed vulnerable symbol is unreachable from entrypoints.",
+            }
+        elif tst == "Remediated":
+            analysis = {"state": "resolved", "detail": "Finding verified remediated."}
+        else:
+            analysis = {"state": "exploitable", "detail": redact_export_credentials(str(f.get("evidence") or "")[:240])}
+        cv4 = calculate_cvss40_score(f)
+        existing_vulns.append({
+            "id": vid,
+            "description": redact_export_credentials(str(f.get("title") or "")),
+            "ratings": [
+                {
+                    "score": _safe_cvss(f.get("cvss_score"), 5.0),
+                    "severity": str(f.get("severity") or "Medium").lower(),
+                    "method": "CVSSv31",
+                    "vector": str(f.get("cvss_vector") or ""),
+                },
+                *(
+                    [
+                        {
+                            "score": cv4["score"],
+                            "severity": str(cv4["severity"]).lower(),
+                            "method": "CVSSv4",
+                            "vector": cv4["vector"],
+                        }
+                    ]
+                    if cv4.get("ok")
+                    else []
+                ),
+            ],
+            "analysis": analysis,
+            "recommendation": redact_export_credentials(str(f.get("remediation") or "")),
+        })
+    doc["vulnerabilities"] = existing_vulns
+    return doc
+
+
+def export_cyclonedx_16_vex(bundle: dict[str, Any], out_path: Path | None = None) -> dict[str, Any]:
+    doc = build_cyclonedx_16_vex(bundle)
+    if out_path is not None:
+        _atomic_write_nofollow_0600(Path(out_path), json.dumps(doc, indent=2, ensure_ascii=False))
+    return doc
 

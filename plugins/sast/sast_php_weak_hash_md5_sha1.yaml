@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-WEAK-HASH-MD5-SHA1
+kind: sast-taint-v1
+title: "PHP Weak md5() / sha1() Digest Function Call (CWE-328)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: Medium
+cvss: 5.8
+cwe: CWE-328
+owasp: A02:2021
+qod: 92
+languages:
+- php
+mode: taint
+callees:
+- "md5"
+- "sha1"
+sources:
+- "$_POST"
+param_sources: true
+sanitizers:
+- "password_hash"
+tainted_arg_indices:
+- 0
+remediation: "Use `password_hash($pwd, PASSWORD_ARGON2ID)` for passwords or `hash('sha256', $data)` for integrity."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction hash_pwd($pwd) {\n    return md5($pwd);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction hash_pwd_safe() {\n    return md5('static-asset-etag');\n}\n"

@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-CONSTANTIZE-CLASS
+kind: sast-taint-v1
+title: "Ruby ActiveSupport String#constantize Arbitrary Class Reflection (CWE-94)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-94
+owasp: A03:2021
+qod: 94
+languages:
+- ruby
+mode: taint
+callees:
+- "constantize"
+- "klass_name.constantize"
+param_sources: true
+sanitizers:
+- "allowlist_class"
+tainted_arg_indices:
+- 0
+remediation: "Map client type identifiers through a constant Hash (`HANDLERS.fetch(kind)`) instead of calling `.constantize`."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def build_worker(klass_name)\n  constantize(klass_name)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def build_worker_safe(klass_name)\n  clean = allowlist_class(klass_name)\n  constantize(clean)\nend\n"

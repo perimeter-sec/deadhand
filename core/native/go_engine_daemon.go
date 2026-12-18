@@ -1291,6 +1291,30 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 		}
 		return marshalRpcSuccessGo(req.ID, rep), false
 
+	case "collect_db_hypervisor_lsc":
+		rep, err := CollectDbHypervisorLscFromBytesGo(payload)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		if rep.OK && rep.Host != "" {
+			srv.State.UpsertHostFacts(rep.Host, map[string][]string{"lsc/verified": {"true"}})
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "collect_cloud_cspm":
+		rep, err := CollectCloudCspmFromBytesGo(payload)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "audit_api_crud_bola":
+		rep, err := RunApiCrudBolaFromBytesGo(payload)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
 	case "sync_csaf_feeds":
 		rep, err := SyncCsafFeedsFromBytesGo(payload)
 		if err != nil {
@@ -1536,6 +1560,22 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 		}
 		snap := CollectLocalLscSnapshotGo(rootPfx)
 		return marshalRpcSuccessGo(req.ID, snap), false
+
+	case "postgres_wire_rpc":
+		var r PostgresWireRpcReqGo
+		if err := json.Unmarshal(payload, &r); err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		rep := RunPostgresWireRpcGo(r)
+		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "eval_scan_window":
+		var r ScanWindowEvalReqGo
+		if err := json.Unmarshal(payload, &r); err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		rep := EvaluateScanWindowAndZoneShardsGo(r)
+		return marshalRpcSuccessGo(req.ID, rep), false
 
 	default:
 		return DaemonRpcResponse{

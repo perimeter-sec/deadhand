@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-PATH-WRITEFILE
+kind: sast-taint-v1
+title: "Go os.WriteFile / ioutil.WriteFile Arbitrary File Write Traversal (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.0
+cwe: CWE-22
+owasp: A03:2021
+qod: 95
+languages:
+- go
+mode: taint
+callees:
+- "os.WriteFile"
+- "ioutil.WriteFile"
+param_sources: true
+sanitizers:
+- "filepath.Base"
+tainted_arg_indices:
+- 0
+remediation: "Strip directory traversal components via `filepath.Base(name)` and verify `os.Root` containment."
+test_cases:
+  true_positive:
+    language: go
+    code: "package store\nimport \"os\"\nfunc SaveBlob(targetPath string, data []byte) error {\n  return os.WriteFile(targetPath, data, 0600)\n}\n"
+  true_negative:
+    language: go
+    code: "package store\nimport (\"os\"; \"path/filepath\")\nfunc SaveBlobSafe(targetPath string, data []byte) error {\n  clean := filepath.Base(targetPath)\n  return os.WriteFile(clean, data, 0600)\n}\n"

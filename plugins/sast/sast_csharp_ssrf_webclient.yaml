@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CSHARP-SSRF-WEBCLIENT
+kind: sast-taint-v1
+title: "C# WebClient.DownloadString / DownloadData Outbound SSRF Sink (CWE-918)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-918
+owasp: A03:2021
+qod: 94
+languages:
+- csharp
+mode: taint
+callees:
+- "webClient.DownloadString"
+- "webClient.DownloadData"
+param_sources: true
+sanitizers:
+- "ValidateOutboundUri"
+tainted_arg_indices:
+- 0
+remediation: "Validate target URI scheme (`https`), host allowlist, and resolved IPs before outbound requests."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "class Fetcher {\n  string Pull(WebClient webClient, string remoteUrl) {\n    return webClient.DownloadString(remoteUrl);\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "class FetcherSafe {\n  string Pull(WebClient webClient, string remoteUrl) {\n    string ok = ValidateOutboundUri(remoteUrl);\n    return webClient.DownloadString(ok);\n  }\n}\n"

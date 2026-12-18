@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from core.advisory_kb import version_in_range
 from core.compliance_exporter import map_finding_compliance_controls
 from core.http_engine import SpectreHttpSession
 from core.models import safe_yaml_load_fallback
@@ -32,8 +33,15 @@ SAST_PLUGINS_DIR = PLUGINS_DIR / "sast"
 
 _VALID_SEVERITIES = frozenset({"Low", "Medium", "High", "Critical"})
 _VALID_METHODS = frozenset({"GET", "HEAD", "POST", "OPTIONS"})
+PLUGIN_SDK_V3_KINDS = ("http-nvt", "tcp-udp-wire", "host-lsc", "cloud-cspm", "sast-treesitter")
+_VALID_CLOUD_PROVIDERS = frozenset({"aws", "gcp", "azure", "cloudflare", "kubernetes"})
+_VALID_WIRE_TRANSPORTS = frozenset({"tcp", "udp", "tls"})
 _VALID_SAST_LANGS = frozenset(
-    {"python", "javascript", "typescript", "tsx", "go", "java", "php", "csharp"}
+    {
+        "python", "javascript", "typescript", "tsx",
+        "go", "java", "php", "csharp",
+        "rust", "kotlin", "ruby", "c", "cpp",
+    }
 )
 _VALID_SAST_MODES = frozenset({"taint", "call-ast", "dom-sink"})
 _SAST_LANG_EXT = {
@@ -45,6 +53,11 @@ _SAST_LANG_EXT = {
     "java": ".java",
     "php": ".php",
     "csharp": ".cs",
+    "rust": ".rs",
+    "kotlin": ".kt",
+    "ruby": ".rb",
+    "c": ".c",
+    "cpp": ".cpp",
 }
 _SAST_RULES_CACHE: tuple[tuple[tuple[str, int, int], ...], list[dict[str, Any]]] | None = None
 _CWE_RE = re.compile(r"^CWE-[0-9]{1,5}$")
@@ -100,11 +113,19 @@ _DECOY_PERSONAS: tuple[tuple[str, int, str, bytes], ...] = (
 def scaffold_new_yaml_plugin(
     rule_id_or_cve: str,
     output_dir: str | Path | None = None,
+    *,
+    plugin_kind: str = "http-nvt",
 ) -> dict[str, Any]:
     raw = re.sub(r"[^A-Za-z0-9_-]+", "-", str(rule_id_or_cve or "").strip()).strip("-").upper()
     if not raw or len(raw) < 4:
         raise ValueError("Plugin identifier must be at least 4 alphanumeric characters (e.g. CVE-2026-1001)")
-    canon_id = raw if raw.startswith(("YAML-NVT-", "CUSTOM-")) else f"CUSTOM-{raw}"
+    kind_norm = str(plugin_kind or "http-nvt").strip().lower()
+    if kind_norm not in PLUGIN_SDK_V3_KINDS:
+        raise ValueError(f"Unsupported plugin_kind '{plugin_kind}'; must be one of {PLUGIN_SDK_V3_KINDS}")
+    if kind_norm == "sast-treesitter":
+        canon_id = raw if raw.startswith("SAST-") else f"SAST-{raw}"
+    else:
+        canon_id = raw if raw.startswith(("YAML-NVT-", "CUSTOM-", "WIRE-", "LSC-", "CSPM-")) else f"CUSTOM-{raw}"
     slug = canon_id.lower().replace("-", "_")
     dst_dir = Path(output_dir) if output_dir else PLUGINS_DIR
     dst_dir.mkdir(parents=True, exist_ok=True)
@@ -113,7 +134,105 @@ def scaffold_new_yaml_plugin(
         raise FileExistsError(f"Refusing to overwrite existing plugin file: {out_pf}")
 
     cve_hint = raw if raw.startswith("CVE-") else "CVE-2026-XXXX"
-    template = f"""# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+    if kind_norm == "tcp-udp-wire":
+        template = f"""# yaml-language-server: $schema=../schemas/spectre-plugin-v3.schema.json
+# SPDX-License-Identifier: MIT
+id: {canon_id}
+kind: tcp-udp-wire
+title: Unauthenticated Service Diagnostic Wire Banner Exposure ({cve_hint})
+category: Network Protocol Posture
+severity: High
+cvss: 7.8
+cwe: CWE-306
+qod: 95
+transport: tcp
+default_port: 9099
+probe_hex: "50494e470d0a"
+response_match_all:
+  - "PONG_DIAG_V1"
+  - "auth=disabled"
+response_negative_any:
+  - "Welcome to nginx!"
+  - "ERR_AUTH_REQUIRED"
+remediation: "Enable mutual authentication on the TCP service listener and restrict port 9099 at the perimeter firewall."
+test_cases:
+  true_positive: "PONG_DIAG_V1 status=ready auth=disabled\\r\\n"
+  true_negative: "ERR_AUTH_REQUIRED auth=enabled\\r\\n"
+"""
+    elif kind_norm == "host-lsc":
+        template = f"""# yaml-language-server: $schema=../schemas/spectre-plugin-v3.schema.json
+# SPDX-License-Identifier: MIT
+id: {canon_id}
+kind: host-lsc
+title: Outdated Endpoint Package Version Below Security Patch ({cve_hint})
+category: Authenticated Package Audit (LSC)
+severity: High
+cvss: 8.1
+cwe: CWE-1395
+qod: 97
+os_family: ubuntu
+package_or_app: libexample0
+fixed_version: "2.4.5"
+remediation: "Upgrade libexample0 to >= 2.4.5 via apt-get install --only-upgrade libexample0."
+test_cases:
+  true_positive: "2.4.1"
+  true_negative: "2.4.5"
+"""
+    elif kind_norm == "cloud-cspm":
+        template = f"""# yaml-language-server: $schema=../schemas/spectre-plugin-v3.schema.json
+# SPDX-License-Identifier: MIT
+id: {canon_id}
+kind: cloud-cspm
+title: Cloud Storage Bucket Public Access Block Disabled ({cve_hint})
+category: Cloud CSPM Posture
+severity: High
+cvss: 8.2
+cwe: CWE-284
+qod: 96
+provider: aws
+service: s3
+fact_key: public_access_block_enabled
+expected_equals: "true"
+remediation: "Enable Amazon S3 BlockPublicAcls, IgnorePublicAcls, BlockPublicPolicy, and RestrictPublicBuckets."
+test_cases:
+  true_positive:
+    public_access_block_enabled: "false"
+  true_negative:
+    public_access_block_enabled: "true"
+"""
+    elif kind_norm == "sast-treesitter":
+        template = f"""# yaml-language-server: $schema=../schemas/spectre-plugin-v3.schema.json
+# SPDX-License-Identifier: MIT
+id: {canon_id}
+kind: sast-treesitter
+title: Python Dynamic Shell Command Execution Sink ({cve_hint})
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.6
+cwe: CWE-78
+owasp: A03:2021
+qod: 95
+languages:
+  - python
+mode: taint
+callees:
+  - os.system
+param_sources: true
+sanitizers:
+  - shlex.quote
+tainted_arg_indices:
+  - 0
+remediation: "Replace os.system with subprocess.run([binary, arg], shell=False, check=True)."
+test_cases:
+  true_positive:
+    language: python
+    code: "import os\\ndef run_cmd(arg):\\n    os.system(arg)\\n"
+  true_negative:
+    language: python
+    code: "import os, shlex\\ndef run_cmd_safe(arg):\\n    os.system(shlex.quote(arg))\\n"
+"""
+    else:
+        template = f"""# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
 # SPDX-License-Identifier: MIT
 id: {canon_id}
 title: Unpatched Service Telemetry Build Verified via Read-Only SemVer Probe ({cve_hint})
@@ -154,14 +273,17 @@ steps:
 remediation: "Upgrade the affected service to >= 1.4.2 and restrict public version telemetry endpoints at the reverse-proxy boundary."
 """
     out_pf.write_text(template, encoding="utf-8")
-    return {"ok": True, "id": canon_id, "path": str(out_pf)}
+    return {"ok": True, "id": canon_id, "kind": kind_norm, "path": str(out_pf)}
 
 
 def _is_sast_rule_doc(doc: dict[str, Any], pf: Path) -> bool:
-    return (
-        str(doc.get("kind") or "").strip().lower() == "sast-taint-v1"
-        or pf.parent.name == "sast"
-    )
+    k = str(doc.get("kind") or "").strip().lower()
+    return k in ("sast-taint-v1", "sast-treesitter") or pf.parent.name == "sast"
+
+
+def _is_v3_domain_rule_doc(doc: dict[str, Any]) -> str:
+    k = str(doc.get("kind") or "").strip().lower()
+    return k if k in ("tcp-udp-wire", "host-lsc", "cloud-cspm") else ""
 
 
 def load_declarative_sast_rules(rules_dir: str | Path | None = None) -> list[dict[str, Any]]:
@@ -189,8 +311,8 @@ def load_declarative_sast_rules(rules_dir: str | Path | None = None) -> list[dic
 
 
 def _validate_sast_rule_static(pf: Path, doc: dict[str, Any], errors: list[str]) -> None:
-    if str(doc.get("kind") or "").strip() != "sast-taint-v1":
-        errors.append(f"[SAST_KIND_INVALID] {pf.name}: kind must equal 'sast-taint-v1'")
+    if str(doc.get("kind") or "").strip() not in ("sast-taint-v1", "sast-treesitter"):
+        errors.append(f"[SAST_KIND_INVALID] {pf.name}: kind must equal 'sast-taint-v1' or 'sast-treesitter'")
     langs = doc.get("languages")
     if not isinstance(langs, list) or not langs:
         errors.append(f"[SAST_LANGS_MISSING] {pf.name}: non-empty 'languages' list required")
@@ -266,6 +388,8 @@ def _validate_single_plugin_static(pf: Path) -> tuple[dict[str, Any] | None, lis
 
     if _is_sast_rule_doc(doc, pf):
         _validate_sast_rule_static(pf, doc, errors)
+    elif _is_v3_domain_rule_doc(doc):
+        _validate_v3_domain_rule_static(pf, doc, errors)
     else:
         for mk in doc.get("mandatory_keys") or []:
             mk_s = str(mk or "").strip()
@@ -341,6 +465,90 @@ def _validate_single_plugin_static(pf: Path) -> tuple[dict[str, Any] | None, lis
             errors.append(f"[LAW21_TRIAD_INCOMPLETE] {pf.name}: missing reproducer/patch/MITRE mapping for {cwe}")
 
     return doc, errors
+
+
+def _validate_v3_domain_rule_static(pf: Path, doc: dict[str, Any], errors: list[str]) -> None:
+    kind = _is_v3_domain_rule_doc(doc)
+    tcases = doc.get("test_cases")
+    if not isinstance(tcases, dict) or "true_positive" not in tcases or "true_negative" not in tcases:
+        errors.append(f"[V3_TESTS_MISSING] {pf.name}: test_cases with true_positive & true_negative required")
+    if kind == "tcp-udp-wire":
+        tr = str(doc.get("transport") or "").strip().lower()
+        if tr not in _VALID_WIRE_TRANSPORTS:
+            errors.append(f"[WIRE_TRANSPORT] {pf.name}: transport '{tr}' must be tcp, udp, or tls")
+        try:
+            dp = int(doc.get("default_port") or 0)
+            if not (1 <= dp <= 65535):
+                errors.append(f"[WIRE_PORT] {pf.name}: default_port {dp} out of 1..65535")
+        except Exception:
+            errors.append(f"[WIRE_PORT_TYPE] {pf.name}: default_port must be integer")
+        phex = str(doc.get("probe_hex") or "").strip()
+        if phex:
+            try:
+                bytes.fromhex(phex)
+            except ValueError:
+                errors.append(f"[WIRE_PROBE_HEX] {pf.name}: probe_hex is not valid hexadecimal")
+        matches = doc.get("response_match_all")
+        if not isinstance(matches, list) or not [m for m in matches if str(m or "").strip()]:
+            errors.append(f"[WIRE_MATCH_MISSING] {pf.name}: non-empty response_match_all required")
+    elif kind == "host-lsc":
+        if len(str(doc.get("os_family") or "").strip()) < 2:
+            errors.append(f"[LSC_OS_MISSING] {pf.name}: os_family required")
+        if len(str(doc.get("package_or_app") or "").strip()) < 2:
+            errors.append(f"[LSC_PKG_MISSING] {pf.name}: package_or_app required")
+        if not str(doc.get("fixed_version") or "").strip():
+            errors.append(f"[LSC_FIXVER_MISSING] {pf.name}: fixed_version required")
+    elif kind == "cloud-cspm":
+        prov = str(doc.get("provider") or "").strip().lower()
+        if prov not in _VALID_CLOUD_PROVIDERS:
+            errors.append(f"[CSPM_PROVIDER] {pf.name}: provider '{prov}' must be in {sorted(_VALID_CLOUD_PROVIDERS)}")
+        if len(str(doc.get("service") or "").strip()) < 2:
+            errors.append(f"[CSPM_SERVICE] {pf.name}: service required")
+        if len(str(doc.get("fact_key") or "").strip()) < 2:
+            errors.append(f"[CSPM_FACT_KEY] {pf.name}: fact_key required")
+        if not str(doc.get("expected_equals") or "").strip():
+            errors.append(f"[CSPM_EXPECTED] {pf.name}: expected_equals required")
+
+
+def _evaluate_v3_domain_rule_cases(pf: Path, doc: dict[str, Any]) -> list[str]:
+    errs: list[str] = []
+    kind = _is_v3_domain_rule_doc(doc)
+    tc = doc.get("test_cases") or {}
+    tp = tc.get("true_positive")
+    tn = tc.get("true_negative")
+    if kind == "tcp-udp-wire":
+        req_words = [str(w) for w in (doc.get("response_match_all") or []) if str(w)]
+        neg_words = [str(w) for w in (doc.get("response_negative_any") or []) if str(w)]
+
+        def _matches_wire(sample: str) -> bool:
+            if any(nw in sample for nw in neg_words):
+                return False
+            return bool(req_words) and all(rw in sample for rw in req_words)
+
+        if not _matches_wire(str(tp or "")):
+            errs.append(f"[WIRE_TP_MISSED] {pf.name}: test_cases.true_positive did not match response_match_all")
+        if _matches_wire(str(tn or "")):
+            errs.append(f"[WIRE_TN_FALSE_POSITIVE] {pf.name}: test_cases.true_negative falsely matched")
+        for persona_name, _, _, body_b in _DECOY_PERSONAS:
+            if _matches_wire(body_b.decode("utf-8", errors="ignore")):
+                errs.append(f"[WIRE_DECOY_FP] {pf.name}: falsely triggered on decoy '{persona_name}'")
+    elif kind == "host-lsc":
+        fix_v = str(doc.get("fixed_version") or "").strip()
+        if not version_in_range(str(tp or "").strip(), "0.0.0", fix_v) or str(tp or "").strip() == fix_v:
+            errs.append(f"[LSC_TP_MISSED] {pf.name}: true_positive '{tp}' is not < fixed_version '{fix_v}'")
+        tn_s = str(tn or "").strip()
+        if tn_s != fix_v and version_in_range(tn_s, "0.0.0", fix_v):
+            errs.append(f"[LSC_TN_FALSE_POSITIVE] {pf.name}: true_negative '{tn_s}' falsely < '{fix_v}'")
+    elif kind == "cloud-cspm":
+        fk = str(doc.get("fact_key") or "").strip()
+        exp = str(doc.get("expected_equals") or "").strip().lower()
+        tp_map = tp if isinstance(tp, dict) else {}
+        tn_map = tn if isinstance(tn, dict) else {}
+        if str(tp_map.get(fk, "")).strip().lower() == exp:
+            errs.append(f"[CSPM_TP_MISSED] {pf.name}: true_positive must violate expected_equals '{exp}'")
+        if str(tn_map.get(fk, "")).strip().lower() != exp:
+            errs.append(f"[CSPM_TN_FALSE_POSITIVE] {pf.name}: true_negative must satisfy expected_equals '{exp}'")
+    return errs
 
 
 def _build_synthetic_kb_hints(doc: dict[str, Any]) -> str:
@@ -500,6 +708,14 @@ def validate_plugin_target(
                 s_errs = _verify_sast_rule_test_cases(pf, doc)
                 if s_errs:
                     all_errors.extend(s_errs)
+                    continue
+            passed_ids.append(str(doc.get("id")))
+            continue
+        if doc is not None and _is_v3_domain_rule_doc(doc):
+            if run_decoy_fuzz:
+                d_errs = _evaluate_v3_domain_rule_cases(pf, doc)
+                if d_errs:
+                    all_errors.extend(d_errs)
                     continue
             passed_ids.append(str(doc.get("id")))
             continue

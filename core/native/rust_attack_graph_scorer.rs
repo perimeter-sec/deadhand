@@ -71,6 +71,58 @@ fn infer_crown_jewel_acr(
     (clamped >= 8, clamped)
 }
 
+pub fn compute_exposure_priority_score_eps(
+    external_reachable: bool,
+    is_kev: bool,
+    epss_prob: f64,
+    has_auth_or_bola: bool,
+    has_cloud_k8s_or_host_lsc: bool,
+    has_code_sast_or_vex: bool,
+    layers_spanned: usize,
+    max_cvss: f64,
+) -> (f64, &'static str) {
+    let epss_norm = if !epss_prob.is_finite() || epss_prob <= 0.0 {
+        0.0
+    } else if epss_prob > 1.0 {
+        (epss_prob / 100.0).clamp(0.0, 1.0)
+    } else {
+        epss_prob.clamp(0.0, 1.0)
+    };
+    let mut score = (max_cvss.clamp(0.0, 10.0)) * 2.2;
+    if external_reachable {
+        score += 18.0;
+    }
+    if is_kev {
+        score += 20.0;
+    }
+    score += epss_norm * 12.0;
+    if has_auth_or_bola {
+        score += 14.0;
+    }
+    if has_cloud_k8s_or_host_lsc {
+        score += 12.0;
+    }
+    if has_code_sast_or_vex {
+        score += 12.0;
+    }
+    if layers_spanned >= 5 {
+        score += 10.0;
+    } else if layers_spanned >= 3 {
+        score += 6.0;
+    }
+    let clamped = ((score.clamp(0.0, 100.0)) * 10.0).round() / 10.0;
+    let tier = if clamped >= 85.0 {
+        "P0-Immediate"
+    } else if clamped >= 65.0 {
+        "P1-Urgent"
+    } else if clamped >= 40.0 {
+        "P2-Scheduled"
+    } else {
+        "P3-Backlog"
+    };
+    (clamped, tier)
+}
+
 pub fn compute_threat_bt_score(
     base_cvss: f64,
     is_kev: bool,
@@ -422,12 +474,28 @@ pub fn score_attack_graph_json(tsv_nodes: &str) -> String {
         } else {
             "Medium"
         };
+        let (eps_val, eps_tier) = compute_exposure_priority_score_eps(
+            true,
+            is_kev,
+            epss_pct,
+            has_bola,
+            has_cloud || has_k8s || has_db,
+            false,
+            hops.len(),
+            max_cvss,
+        );
         let chain_str = hops.join(" -> ");
         let mitre_str = mitre.join(",");
         let entry = format!(
-            "{{\"host\":\"{}\",\"score\":{},\"severity\":\"{}\",\"hop_count\":{},\"is_crown_jewel\":{},\"acr\":{},\"vpr_score\":{:.1},\"chain\":\"{}\",\"mitre\":\"{}\"}}",
+            concat!(
+                "{{\"host\":\"{}\",\"score\":{},\"eps_score\":{:.1},\"eps_priority\":\"{}\",",
+                "\"severity\":\"{}\",\"hop_count\":{},\"is_crown_jewel\":{},\"acr\":{},",
+                "\"vpr_score\":{:.1},\"chain\":\"{}\",\"mitre\":\"{}\"}}"
+            ),
             json_escape_rs(host),
             final_score,
+            eps_val,
+            eps_tier,
             sev,
             hops.len(),
             if is_crown_jewel { "true" } else { "false" },

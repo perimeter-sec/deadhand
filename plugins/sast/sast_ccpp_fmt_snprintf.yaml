@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-FMT-SNPRINTF
+kind: sast-taint-v1
+title: "C/C++ snprintf / fprintf User-Controlled Format Specifier (CWE-134)"
+category: "Memory Safety (SAST)"
+severity: High
+cvss: 8.9
+cwe: CWE-134
+owasp: A03:2021
+qod: 95
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "snprintf"
+param_sources: true
+sanitizers:
+- "sanitize_fmt"
+tainted_arg_indices:
+- 2
+remediation: "Pass a constant format string literal `\"%s\"` as the 3rd argument to `snprintf`."
+test_cases:
+  true_positive:
+    language: cpp
+    code: "void write_hdr(char *buf, const char *user_fmt) {\n    snprintf(buf, 128, user_fmt);\n}\n"
+  true_negative:
+    language: cpp
+    code: "void write_hdr_safe(char *buf, const char *user_fmt) {\n    snprintf(buf, 128, \"%s\", user_fmt);\n}\n"

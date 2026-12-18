@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-SSRF-UNDICI-GOT
+kind: sast-taint-v1
+title: "Node.js undici.request / got Outbound SSRF Sink (CWE-918)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-918
+owasp: A03:2021
+qod: 94
+languages:
+- typescript
+- javascript
+mode: taint
+callees:
+- "undici.request"
+- "got.get"
+- "got.post"
+param_sources: true
+sanitizers:
+- "validateOutboundOrigin"
+tainted_arg_indices:
+- 0
+remediation: "Validate target URL hostname/scheme against an allowlist and block private/IMDS IP ranges."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export async function mirrorDoc(undici: any, remoteUrl: string) {\n  return undici.request(remoteUrl);\n}\n"
+  true_negative:
+    language: typescript
+    code: "export async function mirrorDocSafe(undici: any, remoteUrl: string) {\n  const ok = validateOutboundOrigin(remoteUrl);\n  return undici.request(ok);\n}\n"

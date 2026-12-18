@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-SQLI-SQLX-QUERY
+kind: sast-taint-v1
+title: "Rust sqlx::query Dynamic Formatted SQL String Injection (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.3
+cwe: CWE-89
+owasp: A03:2021
+qod: 96
+languages:
+- rust
+mode: taint
+callees:
+- "sqlx::query"
+- "sqlx::query_as"
+- "sqlx::raw_sql"
+sources:
+- "req.query"
+param_sources: true
+sanitizers:
+- "parse_i64"
+tainted_arg_indices:
+- 0
+remediation: "Use sqlx::query(\"SELECT ... WHERE id = $1\").bind(user_id) instead of format! string interpolation."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub async fn find_user(uid: &str) {\n    let sql = format!(\"SELECT * FROM users WHERE id = '{uid}'\");\n    let _ = sqlx::query(&sql);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub async fn find_user_safe() {\n    let _ = sqlx::query(\"SELECT * FROM users WHERE id = $1\");\n}\n"

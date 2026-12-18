@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-ALLOCA-STACK-EXHAUSTION
+kind: sast-taint-v1
+title: "C/C++ alloca() Stack Allocation Driven by Untrusted Size (CWE-770)"
+category: "Memory Safety (SAST)"
+severity: High
+cvss: 8.2
+cwe: CWE-770
+owasp: A03:2021
+qod: 95
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "alloca"
+- "__builtin_alloca"
+param_sources: true
+sanitizers:
+- "clamp_stack_size"
+tainted_arg_indices:
+- 0
+remediation: "Never pass untrusted sizes to `alloca()`; use bounded heap buffers (`std::vector` with max size check)."
+test_cases:
+  true_positive:
+    language: c
+    code: "void scratch_buf(size_t user_n) {\n    void *p = alloca(user_n);\n}\n"
+  true_negative:
+    language: c
+    code: "void scratch_buf_safe() {\n    void *p = alloca(128);\n}\n"

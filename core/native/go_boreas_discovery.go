@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -52,6 +53,61 @@ type BoreasDiscoveredHostGo struct {
 	TlsSpkiSHA256    string  `json:"tls_spki_sha256,omitempty"`
 	Banners          string  `json:"banners,omitempty"`
 	OsHint           string  `json:"os_hint,omitempty"`
+	OsCpe23          string  `json:"os_cpe23,omitempty"`
+	MacAddress       string  `json:"mac_address,omitempty"`
+	MacVendor        string  `json:"mac_vendor,omitempty"`
+	HardwareClass    string  `json:"hardware_class,omitempty"`
+}
+
+func loadLocalProcArpMapBoreasGo(proxyRouted bool) map[string]string {
+	out := make(map[string]string)
+	if proxyRouted {
+		return out // Law 32: 0 local L2 ARP reads when proxy_url is active
+	}
+	raw, err := os.ReadFile("/proc/net/arp")
+	if err != nil || len(raw) == 0 {
+		return out
+	}
+	for idx, ln := range strings.Split(string(raw), "\n") {
+		if idx == 0 {
+			continue
+		}
+		fields := strings.Fields(ln)
+		if len(fields) < 4 || fields[2] == "0x0" || fields[2] == "0x00" {
+			continue
+		}
+		macUp := strings.ToUpper(strings.TrimSpace(fields[3]))
+		if len(macUp) == 17 && macUp != "00:00:00:00:00:00" && macUp != "FF:FF:FF:FF:FF:FF" {
+			out[strings.TrimSpace(fields[0])] = macUp
+		}
+	}
+	return out
+}
+
+func classifyBoreasOsCpeAndHwGo(osHint string, macVendor string) (string, string) {
+	oh := strings.ToLower(strings.TrimSpace(osHint))
+	mv := strings.ToLower(strings.TrimSpace(macVendor))
+	osCpe := ""
+	switch {
+	case strings.Contains(oh, "ubuntu"):
+		osCpe = "cpe:2.3:o:canonical:ubuntu_linux:*:*:*:*:*:*:*:*"
+	case strings.Contains(oh, "debian"):
+		osCpe = "cpe:2.3:o:debian:debian_linux:*:*:*:*:*:*:*:*"
+	case strings.Contains(oh, "windows"):
+		osCpe = "cpe:2.3:o:microsoft:windows_server:*:*:*:*:*:*:*:*"
+	case strings.Contains(oh, "cisco"):
+		osCpe = "cpe:2.3:o:cisco:ios_xe:*:*:*:*:*:*:*:*"
+	}
+	hw := ""
+	switch {
+	case strings.Contains(mv, "vmware") || strings.Contains(mv, "qemu") || strings.Contains(mv, "kvm") || strings.Contains(mv, "hyper-v") || strings.Contains(mv, "virtualbox"):
+		hw = "virtual_machine"
+	case strings.Contains(mv, "cisco") || strings.Contains(mv, "juniper") || strings.Contains(mv, "fortinet") || strings.Contains(mv, "mikrotik") || strings.Contains(oh, "cisco"):
+		hw = "network_appliance"
+	case strings.Contains(mv, "siemens") || strings.Contains(mv, "omron") || strings.Contains(mv, "rockwell"):
+		hw = "ot_ics_plc"
+	}
+	return osCpe, hw
 }
 
 type BoreasAliveReportGo struct {
@@ -510,6 +566,7 @@ func RunBoreasAliveDiscoveryGo(req BoreasAliveRequestGo) BoreasAliveReportGo {
 	}
 
 	collectID := req.CollectIdentity && !req.SkipIdentity
+	arpTable := loadLocalProcArpMapBoreasGo(rep.ProxyRouted)
 
 	jobs := make(chan boreasCandidateTargetGo, len(candidates))
 	for _, c := range candidates {
@@ -627,6 +684,14 @@ func RunBoreasAliveDiscoveryGo(req BoreasAliveRequestGo) BoreasAliveReportGo {
 				mu.Lock()
 				if len(openPorts) > 0 {
 					sort.Ints(openPorts)
+					macAddr := arpTable[resolvedIP]
+					macVend := ""
+					if macAddr != "" {
+						if ouiHit := LookupOuiBinaryGo(macAddr); ouiHit != nil {
+							macVend = ouiHit.Org
+						}
+					}
+					osCpe, hwCls := classifyBoreasOsCpeAndHwGo(osHint, macVend)
 					rep.AliveCount++
 					rep.AliveHosts = append(rep.AliveHosts, BoreasDiscoveredHostGo{
 						Target:           cand.rawLabel,
@@ -641,6 +706,10 @@ func RunBoreasAliveDiscoveryGo(req BoreasAliveRequestGo) BoreasAliveReportGo {
 						TlsSpkiSHA256:    tlsSpki,
 						Banners:          strings.Join(bannerParts, " | "),
 						OsHint:           osHint,
+						OsCpe23:          osCpe,
+						MacAddress:       macAddr,
+						MacVendor:        macVend,
+						HardwareClass:    hwCls,
 					})
 				} else {
 					rep.DeadCount++

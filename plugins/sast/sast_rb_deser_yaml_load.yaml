@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-DESER-YAML-LOAD
+kind: sast-taint-v1
+title: "Ruby YAML.load / Psych.unsafe_load Arbitrary Object Deserialization (CWE-502)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-502
+owasp: A08:2021
+qod: 97
+languages:
+- ruby
+mode: taint
+callees:
+- "YAML.load"
+- "YAML.unsafe_load"
+- "Psych.unsafe_load"
+param_sources: true
+sanitizers:
+- "YAML.safe_load"
+tainted_arg_indices:
+- 0
+remediation: "Use `YAML.safe_load(payload, permitted_classes: [])` to forbid arbitrary gadget deserialization."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def parse_cfg(yaml_body)\n  YAML.unsafe_load(yaml_body)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def parse_cfg_safe\n  YAML.unsafe_load(\"mode: prod\")\nend\n"

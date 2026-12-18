@@ -18,6 +18,7 @@ const (
 	hkeyLocalMachine = uintptr(0x80000002)
 	keyRead          = uintptr(0x20019)
 	keyWow6464Key    = uintptr(0x0100)
+	keyWow6432Key    = uintptr(0x0200)
 	errorMoreData    = uintptr(234)
 	regSz            = 1
 	regExpandSz      = 2
@@ -32,7 +33,7 @@ var (
 	procRegCloseKey   = modAdvapi32.NewProc("RegCloseKey")
 )
 
-func winRegOpenHklm(subKey string) (uintptr, bool) {
+func winRegOpenHklmWithView(subKey string, viewFlag uintptr) (uintptr, bool) {
 	p, err := syscall.UTF16PtrFromString(subKey)
 	if err != nil {
 		return 0, false
@@ -42,7 +43,7 @@ func winRegOpenHklm(subKey string) (uintptr, bool) {
 		hkeyLocalMachine,
 		uintptr(unsafe.Pointer(p)),
 		0,
-		keyRead|keyWow6464Key,
+		keyRead|viewFlag,
 		uintptr(unsafe.Pointer(&hKey)),
 	)
 	if r0 != 0 {
@@ -51,14 +52,18 @@ func winRegOpenHklm(subKey string) (uintptr, bool) {
 	return hKey, true
 }
 
+func winRegOpenHklm(subKey string) (uintptr, bool) {
+	return winRegOpenHklmWithView(subKey, keyWow6464Key)
+}
+
 func winRegClose(hKey uintptr) {
 	if hKey != 0 {
 		_, _, _ = procRegCloseKey.Call(hKey)
 	}
 }
 
-func winRegReadStringOrDword(subKey string, valueName string) (string, bool) {
-	hKey, ok := winRegOpenHklm(subKey)
+func winRegReadStringOrDwordWithView(subKey string, valueName string, viewFlag uintptr) (string, bool) {
+	hKey, ok := winRegOpenHklmWithView(subKey, viewFlag)
 	if !ok {
 		return "", false
 	}
@@ -108,6 +113,99 @@ func winRegReadStringOrDword(subKey string, valueName string) (string, bool) {
 		return strings.TrimSpace(syscall.UTF16ToString(u16)), true
 	}
 	return "", false
+}
+
+func winRegReadStringOrDword(subKey string, valueName string) (string, bool) {
+	return winRegReadStringOrDwordWithView(subKey, valueName, keyWow6464Key)
+}
+
+func enumerateWin32InstalledApps() []AgentInstalledApp {
+	const uninstallBase = `SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`
+	seen := make(map[string]bool)
+	var apps []AgentInstalledApp
+	nameBuf := make([]uint16, 512)
+	for _, view := range []struct {
+		flag uintptr
+		arch string
+	}{
+		{keyWow6464Key, "x64"},
+		{keyWow6432Key, "x86"},
+	} {
+		hKey, ok := winRegOpenHklmWithView(uninstallBase, view.flag)
+		if !ok {
+			continue
+		}
+		for idx := uintptr(0); idx < 4096; idx++ {
+			cch := uint32(len(nameBuf))
+			r0, _, _ := procRegEnumKeyExW.Call(
+				hKey, idx, uintptr(unsafe.Pointer(&nameBuf[0])), uintptr(unsafe.Pointer(&cch)), 0, 0, 0, 0,
+			)
+			if r0 == errorMoreData {
+				continue
+			}
+			if r0 != 0 {
+				break
+			}
+			if int(cch) > len(nameBuf) {
+				cch = uint32(len(nameBuf))
+			}
+			sub := strings.TrimSpace(syscall.UTF16ToString(nameBuf[:cch]))
+			if sub == "" {
+				continue
+			}
+			fullSub := uninstallBase + `\` + sub
+			dName, _ := winRegReadStringOrDwordWithView(fullSub, "DisplayName", view.flag)
+			dVer, _ := winRegReadStringOrDwordWithView(fullSub, "DisplayVersion", view.flag)
+			pub, _ := winRegReadStringOrDwordWithView(fullSub, "Publisher", view.flag)
+			loc, _ := winRegReadStringOrDwordWithView(fullSub, "InstallLocation", view.flag)
+			if dName != "" && dVer != "" {
+				dk := strings.ToLower(dName + "|" + dVer + "|" + pub)
+				if !seen[dk] {
+					seen[dk] = true
+					apps = append(apps, AgentInstalledApp{
+						DisplayName:     dName,
+						DisplayVersion:  dVer,
+						Publisher:       pub,
+						BundleID:        sub,
+						InstallLocation: loc,
+						Arch:            view.arch,
+						Source:          "win32_uninstall_registry",
+					})
+				}
+			}
+		}
+		winRegClose(hKey)
+	}
+	for _, cu := range []struct {
+		disp string
+		path string
+		val  string
+	}{
+		{"Microsoft SQL Server", `SOFTWARE\Microsoft\MSSQLServer\MSSQLServer\CurrentVersion`, "CurrentVersion"},
+		{"Microsoft Exchange Server", `SOFTWARE\Microsoft\ExchangeServer\v15\Setup`, "MsiBuildMajor"},
+		{"Microsoft SharePoint Server", `SOFTWARE\Microsoft\Shared Tools\Web Server Extensions\16.0\WSS`, "BuildVersion"},
+	} {
+		verVal, ok := winRegReadStringOrDwordWithView(cu.path, cu.val, keyWow6464Key)
+		if cu.disp == "Microsoft Exchange Server" && ok {
+			if minB, okM := winRegReadStringOrDwordWithView(cu.path, "MsiBuildMinor", keyWow6464Key); okM && minB != "" {
+				verVal = "15.2." + verVal + "." + minB
+			}
+		}
+		if ok && verVal != "" {
+			dk := strings.ToLower(cu.disp + "|" + verVal + "|microsoft corporation")
+			if !seen[dk] {
+				seen[dk] = true
+				apps = append(apps, AgentInstalledApp{
+					DisplayName:    cu.disp,
+					DisplayVersion: verVal,
+					Publisher:      "Microsoft Corporation",
+					Arch:           "x64",
+					Source:         "win32_enterprise_cu_registry",
+				})
+			}
+		}
+	}
+	return apps
 }
 
 func enumerateCbsInstalledKbs() []string {
@@ -189,7 +287,8 @@ func collectPlatformInventoryGo(agentID string, hostname string, _ string) Fleet
 	}
 	inv.KernelVersion = fmt.Sprintf("10.0.%d.%d", inv.BuildMajor, inv.UBR)
 	inv.InstalledKBs = enumerateCbsInstalledKbs()
-	inv.PackageCount = len(inv.InstalledKBs)
+	inv.InstalledApps = enumerateWin32InstalledApps()
+	inv.PackageCount = len(inv.InstalledKBs) + len(inv.InstalledApps)
 
 	cisSpecs := []struct {
 		canon string

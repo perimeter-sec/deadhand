@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-MEM-MEMCPY-LEN
+kind: sast-taint-v1
+title: "C/C++ memcpy / memmove with Untrusted Length Argument (CWE-787)"
+category: "Memory Safety (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-787
+owasp: A03:2021
+qod: 94
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "memcpy"
+- "memmove"
+param_sources: true
+sanitizers:
+- "clamp_size"
+- "std::min"
+tainted_arg_indices:
+- 2
+remediation: "Clamp `n` against destination buffer capacity (`if (n > sizeof(dst)) return -1;`) prior to `memcpy`."
+test_cases:
+  true_positive:
+    language: cpp
+    code: "void copy_pkt(char *dst, const char *src, size_t pkt_len) {\n    memcpy(dst, src, pkt_len);\n}\n"
+  true_negative:
+    language: cpp
+    code: "void copy_pkt_safe(char *dst, const char *src, size_t pkt_len) {\n    size_t n = clamp_size(pkt_len);\n    memcpy(dst, src, n);\n}\n"

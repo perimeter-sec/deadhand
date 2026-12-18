@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-MEM-TRANSMUTE
+kind: sast-taint-v1
+title: "Rust std::mem::transmute Unsafe Bitwise Type Reinterpretation (CWE-787)"
+category: "Memory Safety (SAST)"
+severity: High
+cvss: 7.8
+cwe: CWE-787
+owasp: A03:2021
+qod: 93
+languages:
+- rust
+mode: call-ast
+callees:
+- "mem::transmute"
+- "std::mem::transmute"
+param_sources: true
+remediation: "Replace `std::mem::transmute` with safe `TryFrom`, `from_ne_bytes`, or checked pointer casts."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub unsafe fn cast_raw(v: u64) -> *const u8 {\n    std::mem::transmute(v)\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn cast_safe(v: u32) -> u64 {\n    u64::from(v)\n}\n"

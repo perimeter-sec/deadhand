@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-SSRF-KTOR-CLIENT
+kind: sast-taint-v1
+title: "Kotlin Ktor HttpClient Outbound Request to Untrusted URL (CWE-918)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-918
+owasp: A03:2021
+qod: 94
+languages:
+- kotlin
+mode: taint
+callees:
+- "ktorClient.get"
+- "ktorClient.post"
+param_sources: true
+sanitizers:
+- "validateOutboundUrl"
+tainted_arg_indices:
+- 0
+remediation: "Restrict Ktor HttpClient targets to allowlisted hosts and block internal metadata IP literals."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "suspend fun proxyGet(ktorClient: HttpClient, endpoint: String) {\n    ktorClient.get(endpoint)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "suspend fun proxyGetSafe(ktorClient: HttpClient) {\n    ktorClient.get(\"https://api.corp.example/v1/status\")\n}\n"

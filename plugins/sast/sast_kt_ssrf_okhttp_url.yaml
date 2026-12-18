@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-SSRF-OKHTTP-URL
+kind: sast-taint-v1
+title: "Kotlin OkHttp / java.net.URL Server-Side Request Forgery (CWE-918)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-918
+owasp: A03:2021
+qod: 94
+languages:
+- kotlin
+mode: taint
+callees:
+- "reqBuilder.url"
+- "URL"
+param_sources: true
+sanitizers:
+- "validateOutboundUrl"
+tainted_arg_indices:
+- 0
+remediation: "Validate scheme (`https`) and hostname against an allowlist, and block RFC1918/link-local DNS resolutions."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun callRemote(reqBuilder: RequestBuilder, target: String) {\n    reqBuilder.url(target)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun callRemoteSafe(reqBuilder: RequestBuilder, target: String) {\n    val verified = validateOutboundUrl(target)\n    reqBuilder.url(verified)\n}\n"

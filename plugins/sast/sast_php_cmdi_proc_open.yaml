@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-CMDI-PROC-OPEN
+kind: sast-taint-v1
+title: "PHP proc_open / popen Untrusted Shell Command Injection (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-78
+owasp: A03:2021
+qod: 96
+languages:
+- php
+mode: taint
+callees:
+- "proc_open"
+- "popen"
+sources:
+- "$_GET"
+- "$_POST"
+- "$_REQUEST"
+param_sources: true
+sanitizers:
+- "escapeshellarg"
+- "escapeshellcmd"
+tainted_arg_indices:
+- 0
+remediation: "Pass an argv array (`proc_open(['/usr/bin/git', 'status'], ...)`) in PHP 7.4+ so `/bin/sh` is bypassed."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction run_pipe($host) {\n    return popen(\"ping -c 1 \" . $host, \"r\");\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction run_pipe_safe($host) {\n    $safe = escapeshellarg($host);\n    return popen($safe, \"r\");\n}\n"

@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-BUF-STRCPY
+kind: sast-taint-v1
+title: "C/C++ Unbounded strcpy / wcscpy Stack or Heap Buffer Overflow (CWE-120)"
+category: "Memory Safety (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-120
+owasp: A03:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "strcpy"
+- "wcscpy"
+param_sources: true
+sanitizers:
+- "strnlen_checked"
+tainted_arg_indices:
+- 1
+remediation: "Replace `strcpy` with `snprintf(dst, sizeof(dst), \"%s\", src)` or `std::string`."
+test_cases:
+  true_positive:
+    language: c
+    code: "#include <string.h>\nvoid copy_name(char *dst, const char *user_in) {\n    strcpy(dst, user_in);\n}\n"
+  true_negative:
+    language: c
+    code: "#include <string.h>\nvoid copy_name_safe(char *dst) {\n    strcpy(dst, \"guest\");\n}\n"

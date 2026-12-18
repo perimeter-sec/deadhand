@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-JWT-DISABLE-SIG-VAL
+kind: sast-taint-v1
+title: "Rust jsonwebtoken Signature Verification Disabled via insecure_disable_signature_validation (CWE-347)"
+category: "Authentication & JWT Posture (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-347
+owasp: A07:2021
+qod: 98
+languages:
+- rust
+mode: call-ast
+callees:
+- "insecure_disable_signature_validation"
+param_sources: true
+remediation: "Never call `insecure_disable_signature_validation()`; enforce explicit `Algorithm::RS256` or `EdDSA` verification."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn bad_jwt(mut v: Validation) {\n    v.insecure_disable_signature_validation();\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn good_jwt(mut v: Validation) {\n    v.validate_exp = true;\n}\n"

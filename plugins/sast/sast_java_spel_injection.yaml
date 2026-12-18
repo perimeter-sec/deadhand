@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-SPEL-INJECTION
+kind: sast-taint-v1
+title: "Java Spring SpelExpressionParser.parseExpression Code Injection (CWE-94)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-94
+owasp: A03:2021
+qod: 97
+languages:
+- java
+mode: taint
+callees:
+- "spelParser.parseExpression"
+- "expressionParser.parseExpression"
+param_sources: true
+sanitizers:
+- "SimpleEvaluationContext"
+tainted_arg_indices:
+- 0
+remediation: "Do not parse user strings as SpEL; if unavoidable, evaluate solely against `SimpleEvaluationContext.forReadOnlyDataBinding()`."
+test_cases:
+  true_positive:
+    language: java
+    code: "class RuleEval {\n  Object run(ExpressionParser spelParser, String expr) {\n    return spelParser.parseExpression(expr);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "class RuleEvalSafe {\n  Object run(ExpressionParser spelParser) {\n    return spelParser.parseExpression(\"1 + 1\");\n  }\n}\n"

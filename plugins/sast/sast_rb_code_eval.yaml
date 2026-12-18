@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-CODE-EVAL
+kind: sast-taint-v1
+title: "Ruby Kernel#eval / instance_eval / class_eval Code Injection (CWE-94)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-94
+owasp: A03:2021
+qod: 97
+languages:
+- ruby
+mode: taint
+callees:
+- "eval"
+- "instance_eval"
+- "class_eval"
+- "module_eval"
+param_sources: true
+sanitizers:
+- "allowlist_token"
+tainted_arg_indices:
+- 0
+remediation: "Eliminate `eval`/`instance_eval` on external data; use JSON.parse or explicit hash dispatch tables."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def calc_rule(expr)\n  eval(expr)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def calc_rule_safe\n  eval(\"2 + 2\")\nend\n"

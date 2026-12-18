@@ -519,4 +519,28 @@ int spectre_cpp_boreas_alive_probe(
     return alive_cnt;
 }
 
+int spectre_cpp_boreas_alive_probe_ex(
+    const char* ip_csv,
+    const int* tcp_ports,
+    size_t num_ports,
+    int timeout_ms,
+    int max_concurrency,
+    const char* proxy_url,
+    char* out_buf,
+    size_t out_cap
+) {
+    if (!out_buf || out_cap == 0) return 0;
+    out_buf[0] = '\0';
+    if (proxy_url) {
+        const char* p = proxy_url;
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+        if (*p != '\0') {
+            return -3; // Law 32: refuse direct raw/poller sockets when proxy_url is set
+        }
+    }
+    return spectre_cpp_boreas_alive_probe(
+        ip_csv, tcp_ports, num_ports, timeout_ms, max_concurrency, out_buf, out_cap
+    );
+}
+
 } // extern "C"

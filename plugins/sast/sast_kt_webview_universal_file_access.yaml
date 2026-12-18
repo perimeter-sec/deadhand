@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-WEBVIEW-UNIVERSAL-FILE-ACCESS
+kind: sast-taint-v1
+title: "Kotlin Android WebView Universal Access From File URLs Enabled (CWE-200)"
+category: "Mobile / Client Posture (SAST)"
+severity: High
+cvss: 7.9
+cwe: CWE-200
+owasp: A05:2021
+qod: 96
+languages:
+- kotlin
+mode: call-ast
+callees:
+- "setAllowUniversalAccessFromFileURLs"
+param_sources: true
+arg_must_contain_any:
+- "true"
+remediation: "Set `allowUniversalAccessFromFileURLs = false` and `allowFileAccess = false` on WebSettings."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun cfgWeb(ws: WebSettings) {\n    ws.setAllowUniversalAccessFromFileURLs(true)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun cfgWebSafe(ws: WebSettings) {\n    ws.setAllowUniversalAccessFromFileURLs(false)\n}\n"

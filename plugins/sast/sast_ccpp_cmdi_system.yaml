@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-CMDI-SYSTEM
+kind: sast-taint-v1
+title: "C/C++ stdlib system() Untrusted OS Shell Command Execution (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-78
+owasp: A03:2021
+qod: 97
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "system"
+- "std::system"
+param_sources: true
+sanitizers:
+- "allowlist_cmd"
+tainted_arg_indices:
+- 0
+remediation: "Replace `system()` with `posix_spawn` or `execve` using an explicit argv array without `/bin/sh`."
+test_cases:
+  true_positive:
+    language: cpp
+    code: "void run_diag(const char *host_cmd) {\n    std::system(host_cmd);\n}\n"
+  true_negative:
+    language: cpp
+    code: "void run_diag_safe() {\n    std::system(\"/usr/bin/true\");\n}\n"

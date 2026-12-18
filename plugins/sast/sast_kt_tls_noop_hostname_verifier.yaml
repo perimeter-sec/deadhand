@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-TLS-NOOP-HOSTNAME-VERIFIER
+kind: sast-taint-v1
+title: "Kotlin NoopHostnameVerifier Disabling TLS Hostname Validation (CWE-295)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: High
+cvss: 7.7
+cwe: CWE-295
+owasp: A02:2021
+qod: 96
+languages:
+- kotlin
+mode: call-ast
+callees:
+- "hostnameVerifier"
+param_sources: true
+arg_must_contain_any:
+- "NoopHostnameVerifier"
+- "ALLOW_ALL_HOSTNAME_VERIFIER"
+remediation: "Use the default RFC 2818/6125 TLS hostname verifier (`HttpsURLConnection.getDefaultHostnameVerifier()`)."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun insecureTls(b: OkHttpBuilder) {\n    b.hostnameVerifier(NoopHostnameVerifier.INSTANCE)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun secureTls(b: OkHttpBuilder) {\n    b.hostnameVerifier(DefaultHostnameVerifier())\n}\n"

@@ -38,6 +38,11 @@ pub mod rust_declarative_cis_stig;
 pub mod rust_sast_ast_cfg_ssa;
 pub mod rust_cst_const_container_dfa;
 pub mod rust_declarative_sast_rules;
+pub mod rust_software_cpe_lsc;
+pub mod rust_os_device_fingerprinter;
+pub mod rust_cloud_iam_graph;
+pub mod rust_sast_4lang_cst_ssa;
+pub mod rust_cvss40_calculator;
 
 use std::collections::{HashMap, HashSet};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -2018,7 +2023,7 @@ fn upstream_branch_matches(up_i: &[u8], rev_i: &[u8], up_f: &[u8], rev_f: &[u8])
     if s0_i.is_none() || s0_i != s0_f {
         return false;
     }
-    if is_apk_rev_bytes(rev_i) || is_apk_rev_bytes(rev_f) {
+    if (rev_i.is_empty() && rev_f.is_empty()) || is_apk_rev_bytes(rev_i) || is_apk_rev_bytes(rev_f) {
         return true;
     }
     it_i.next() == it_f.next()
@@ -2514,6 +2519,162 @@ pub extern "C" fn spectre_rust_eval_declarative_sast_rules_json(
             return -1;
         };
         let out_s = rust_declarative_sast_rules::evaluate_declarative_sast_rules_json(in_str);
+        if write_c_buf(out_s.as_bytes(), out_ptr, out_cap) {
+            1
+        } else {
+            -2
+        }
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_evaluate_installed_software_cpe_json(
+    in_ptr: *const u8,
+    in_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
+        return -2;
+    }
+    unsafe {
+        *out_ptr = 0;
+    }
+    if in_ptr.is_null() || in_len == 0 {
+        return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(raw) = ffi_slice(in_ptr, in_len) else {
+            return -1;
+        };
+        let Ok(in_str) = std::str::from_utf8(raw) else {
+            return -1;
+        };
+        let out_s = rust_software_cpe_lsc::evaluate_installed_software_cpe_json(in_str);
+        if write_c_buf(out_s.as_bytes(), out_ptr, out_cap) {
+            1
+        } else {
+            -2
+        }
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_fingerprint_os_and_device_json(
+    in_ptr: *const u8,
+    in_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
+        return -2;
+    }
+    unsafe {
+        *out_ptr = 0;
+    }
+    if in_ptr.is_null() || in_len == 0 {
+        return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(raw) = ffi_slice(in_ptr, in_len) else {
+            return -1;
+        };
+        let Ok(in_str) = std::str::from_utf8(raw) else {
+            return -1;
+        };
+        let out_s = rust_os_device_fingerprinter::fingerprint_os_and_device_json(in_str);
+        if write_c_buf(out_s.as_bytes(), out_ptr, out_cap) {
+            1
+        } else {
+            -2
+        }
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_evaluate_cloud_cspm_graph_json(
+    in_ptr: *const u8,
+    in_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
+        return -2;
+    }
+    unsafe {
+        *out_ptr = 0;
+    }
+    if in_ptr.is_null() || in_len == 0 {
+        return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(raw) = ffi_slice(in_ptr, in_len) else {
+            return -1;
+        };
+        let Ok(in_str) = std::str::from_utf8(raw) else {
+            return -1;
+        };
+        let out_s = rust_cloud_iam_graph::evaluate_cloud_cspm_graph_json(in_str);
+        if write_c_buf(out_s.as_bytes(), out_ptr, out_cap) {
+            1
+        } else {
+            -2
+        }
+    }))
+    .unwrap_or(-1)
+}
+
+#[no_mangle]
+pub extern "C" fn spectre_rust_compute_cvss40_json(
+    in_ptr: *const u8,
+    in_len: usize,
+    out_ptr: *mut u8,
+    out_cap: usize,
+) -> i32 {
+    if out_ptr.is_null() {
+        return -1;
+    }
+    if out_cap < 4 {
+        if out_cap > 0 {
+            unsafe { *out_ptr = 0; }
+        }
+        return -2;
+    }
+    unsafe {
+        *out_ptr = 0;
+    }
+    if in_ptr.is_null() || in_len == 0 {
+        return if write_c_buf(b"{}", out_ptr, out_cap) { 0 } else { -2 };
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(raw) = ffi_slice(in_ptr, in_len) else {
+            return -1;
+        };
+        let Ok(in_str) = std::str::from_utf8(raw) else {
+            return -1;
+        };
+        let out_s = rust_cvss40_calculator::compute_cvss40_json(in_str);
         if write_c_buf(out_s.as_bytes(), out_ptr, out_cap) {
             1
         } else {

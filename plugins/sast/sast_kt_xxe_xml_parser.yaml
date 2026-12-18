@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-XXE-XML-PARSER
+kind: sast-taint-v1
+title: "Kotlin XML DocumentBuilder.parse Untrusted External Entity Stream (CWE-611)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-611
+owasp: A05:2021
+qod: 92
+languages:
+- kotlin
+mode: taint
+callees:
+- "xmlBuilder.parse"
+- "saxParser.parse"
+param_sources: true
+sanitizers:
+- "disableDtdEntities"
+tainted_arg_indices:
+- 0
+remediation: "Enable `http://apache.org/xml/features/disallow-doctype-decl` on DocumentBuilderFactory before parsing."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun readXml(xmlBuilder: DocumentBuilder, xmlIn: InputSource) {\n    xmlBuilder.parse(xmlIn)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun readXmlSafe(xmlBuilder: DocumentBuilder, xmlIn: InputSource) {\n    val clean = disableDtdEntities(xmlIn)\n    xmlBuilder.parse(clean)\n}\n"

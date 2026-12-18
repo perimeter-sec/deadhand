@@ -23,10 +23,18 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            g++ libssl-dev \
+            curl g++ libssl-dev \
             python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0 gir1.2-webkit2-4.1 \
             python3-cryptography python3-urllib3 python3-yaml
-          command -v cargo >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends cargo rustc
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1 || ! python3 -c 'import subprocess,sys; v=subprocess.check_output(["rustc","--version"],text=True).split()[1]; p=[int(x) for x in v.split(".")[:2]]; sys.exit(0 if (p[0],p[1])>=(1,85) else 1)'; then
+            if command -v rustup >/dev/null 2>&1; then
+              rustup toolchain install 1.85.0 --profile minimal && rustup default 1.85.0
+            else
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.85.0
+            fi
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           command -v go >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends golang-go
 
       - name: Compile C++17, Rust tree-sitter, and Go native engines (ABI 1000)
@@ -67,6 +75,14 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           brew install openssl@3 go
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1 || ! python3 -c 'import subprocess,sys; v=subprocess.check_output(["rustc","--version"],text=True).split()[1]; p=[int(x) for x in v.split(".")[:2]]; sys.exit(0 if (p[0],p[1])>=(1,85) else 1)'; then
+            if command -v rustup >/dev/null 2>&1; then
+              rustup toolchain install 1.85.0 --profile minimal && rustup default 1.85.0
+            else
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.85.0
+            fi
+          fi
           OPENSSL_PREFIX="$(brew --prefix openssl@3)"
           clang++ -O3 -Werror -Wall -Wextra -std=c++17 -dynamiclib -fPIC \
             -I"${OPENSSL_PREFIX}/include" -L"${OPENSSL_PREFIX}/lib" \

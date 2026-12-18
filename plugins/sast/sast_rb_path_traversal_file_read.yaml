@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-PATH-TRAVERSAL-FILE-READ
+kind: sast-taint-v1
+title: "Ruby File.read / File.binread Untrusted Path Traversal (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.2
+cwe: CWE-22
+owasp: A03:2021
+qod: 95
+languages:
+- ruby
+mode: taint
+callees:
+- "File.read"
+- "File.binread"
+- "IO.read"
+param_sources: true
+sanitizers:
+- "File.basename"
+tainted_arg_indices:
+- 0
+remediation: "Strip directory components with `File.basename(name)` and verify `File.expand_path` starts with base root."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def download_doc(doc_path)\n  File.read(doc_path)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def download_doc_safe(doc_path)\n  base = File.basename(doc_path)\n  File.read(base)\nend\n"

@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-CMDI-EXECL-SH
+kind: sast-taint-v1
+title: "C/C++ execl / execlp Invoking /bin/sh -c with Untrusted Command (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-78
+owasp: A03:2021
+qod: 95
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "execl"
+- "execlp"
+param_sources: true
+sanitizers:
+- "allowlist_cmd"
+tainted_arg_indices:
+- 3
+arg_must_contain_any:
+- "\"-c\""
+remediation: "Execute target binary directly with `execv(binary_path, argv)` instead of `/bin/sh -c`."
+test_cases:
+  true_positive:
+    language: c
+    code: "void exec_sh(const char *arg_cmd) {\n    execl(\"/bin/sh\", \"sh\", \"-c\", arg_cmd, 0);\n}\n"
+  true_negative:
+    language: c
+    code: "void exec_sh_safe() {\n    execl(\"/usr/bin/id\", \"id\", 0);\n}\n"

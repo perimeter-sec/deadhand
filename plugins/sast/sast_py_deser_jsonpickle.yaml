@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-DESER-JSONPICKLE
+kind: sast-taint-v1
+title: "Python jsonpickle.decode / cloudpickle.loads Arbitrary Code Execution (CWE-502)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-502
+owasp: A08:2021
+qod: 97
+languages:
+- python
+mode: taint
+callees:
+- "jsonpickle.decode"
+- "cloudpickle.loads"
+- "dill.loads"
+param_sources: true
+sanitizers:
+- "json.loads"
+tainted_arg_indices:
+- 0
+remediation: "Replace `jsonpickle`/`dill`/`cloudpickle` on external payloads with standard `json.loads`."
+test_cases:
+  true_positive:
+    language: python
+    code: "import jsonpickle\ndef load_job(raw_payload):\n    return jsonpickle.decode(raw_payload)\n"
+  true_negative:
+    language: python
+    code: "import jsonpickle\ndef load_job_safe():\n    return jsonpickle.decode(\"{}\")\n"

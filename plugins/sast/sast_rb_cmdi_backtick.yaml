@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-CMDI-BACKTICK
+kind: sast-taint-v1
+title: "Ruby Backtick Subshell Command Execution with Untrusted Interpolation (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-78
+owasp: A03:2021
+qod: 97
+languages:
+- ruby
+mode: taint
+callees:
+- "ruby_backtick"
+sources:
+- "params["
+param_sources: true
+sanitizers:
+- "Shellwords.escape"
+tainted_arg_indices:
+- 0
+remediation: "Replace backticks `` `cmd #{arg}` `` with `Open3.capture2e('cmd', arg)` array invocation."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def check_ns(domain)\n  out = `nslookup #{domain}`\n  return out\nend\n"
+  true_negative:
+    language: ruby
+    code: "def check_ns_safe\n  out = `uname -r`\n  return out\nend\n"

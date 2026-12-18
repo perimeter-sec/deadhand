@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-FMT-PRINTF
+kind: sast-taint-v1
+title: "C/C++ Externally Controlled Format String in printf / syslog (CWE-134)"
+category: "Memory Safety (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-134
+owasp: A03:2021
+qod: 97
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "printf"
+- "vprintf"
+param_sources: true
+sanitizers:
+- "sanitize_fmt"
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: "Always supply a constant format literal: `printf(\"%s\", user_str)`."
+test_cases:
+  true_positive:
+    language: c
+    code: "void log_audit(const char *user_line) {\n    printf(user_line);\n}\n"
+  true_negative:
+    language: c
+    code: "void log_audit_safe(const char *user_line) {\n    printf(\"%s\", user_line);\n}\n"

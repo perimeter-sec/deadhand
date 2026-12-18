@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-BUF-STRCAT
+kind: sast-taint-v1
+title: "C/C++ Unbounded strcat / wcscat Buffer Overflow (CWE-120)"
+category: "Memory Safety (SAST)"
+severity: High
+cvss: 8.8
+cwe: CWE-120
+owasp: A03:2021
+qod: 95
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "strcat"
+- "wcscat"
+param_sources: true
+sanitizers:
+- "bounds_check"
+tainted_arg_indices:
+- 1
+remediation: "Replace `strcat` with bounded `snprintf` or `std::string::append`."
+test_cases:
+  true_positive:
+    language: c
+    code: "void append_tag(char *buf, const char *tag) {\n    strcat(buf, tag);\n}\n"
+  true_negative:
+    language: c
+    code: "void append_tag_safe(char *buf) {\n    strcat(buf, \".log\");\n}\n"

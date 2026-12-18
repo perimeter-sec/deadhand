@@ -118,6 +118,46 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
         uri_q = shlex.quote(f"{sch_l}://{raw_h}:{port_l}")
         return f"ldapsearch -x -H {uri_q} -b '' -s base defaultNamingContext configurationNamingContext"
 
+    if asset.lower().startswith(("postgres://", "postgresql://", "postgress://")):
+        p = _safe_urlparse(asset)
+        rh = _bracket_host((p.hostname or "db.example.org").lstrip("-") or "db.example.org")
+        rp = _safe_port_or(p, 5432)
+        return f"psql -h {shlex.quote(rh)} -p {rp} -U postgres -c \"SELECT name, setting FROM pg_settings WHERE name IN ('server_version','ssl','password_encryption');\""
+
+    if asset.lower().startswith(("mysql://", "mariadb://")):
+        p = _safe_urlparse(asset)
+        rh = _bracket_host((p.hostname or "db.example.org").lstrip("-") or "db.example.org")
+        rp = _safe_port_or(p, 3306)
+        return f"mysql -h {shlex.quote(rh)} -P {rp} -e 'SELECT @@version, @@local_infile, @@have_ssl;'"
+
+    if asset.lower().startswith(("esxi://", "vcenter://", "vsphere://")):
+        p = _safe_urlparse(asset)
+        rh = _bracket_host((p.hostname or "esxi.example.org").lstrip("-") or "esxi.example.org")
+        rp = _safe_port_or(p, 443)
+        return f"curl -isk --max-time 8 -X POST -H 'Content-Type: text/xml; charset=utf-8' -H 'SOAPAction: \"urn:vim25/7.0\"' -- {shlex.quote(f'https://{rh}:{rp}/sdk')}"
+
+    if asset.lower().startswith(("proxmox://", "pve://")):
+        p = _safe_urlparse(asset)
+        rh = _bracket_host((p.hostname or "pve.example.org").lstrip("-") or "pve.example.org")
+        rp = _safe_port_or(p, 8006)
+        return f"curl -isk --max-time 8 -H 'Authorization: PVEAPIToken=<TOKEN>' -- {shlex.quote(f'https://{rh}:{rp}/api2/json/version')}"
+
+    if asset.lower().startswith("arn:aws:"):
+        if ":s3:::" in asset.lower():
+            b_nm = asset.split(":::", 1)[1].split("/", 1)[0]
+            return f"aws s3api get-public-access-block --bucket {shlex.quote(b_nm)}"
+        return f"aws iam get-account-summary --output json  # Inspect asset: {shlex.quote(asset)}"
+
+    if asset.lower().startswith("gs://") or asset.lower().startswith("projects/"):
+        return f"gcloud asset search-all-iam-policies --query={shlex.quote(asset)} --limit=5"
+
+    if asset.lower().startswith("/subscriptions/"):
+        return f"az resource show --ids {shlex.quote(asset)} --output json"
+
+    if asset.lower().startswith("cloudflare://zone/"):
+        zid = asset.rsplit("/", 1)[-1] or "<ZONE_ID>"
+        return f"curl -fsSL -H 'Authorization: Bearer <CF_READONLY_TOKEN>' -- {shlex.quote(f'https://api.cloudflare.com/client/v4/zones/{zid}/dns_records?per_page=100')}"
+
     if asset.lower().startswith(("winrm://", "winrms://")):
         p = _safe_urlparse(asset)
         is_tls_w = asset.lower().startswith("winrms://")
@@ -395,6 +435,18 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
                 return f"showmount -e -- {qh}"
             if port_p in ("22", "1022"):
                 return f"ssh -vvv -o BatchMode=yes -o ConnectTimeout=4 -p {port_p} -- {qh} 2>&1 | grep -i kex"
+            if port_p in ("104", "11112", "2575", "3200", "3299", "4100", "8009", "9600", "37777", "50000"):
+                return f"nc -vz -w 3 -- {qh} {port_p}"
+            if port_p == "5989":
+                return "curl -isk --max-time 5 -- " + shlex.quote(f"https://{url_hp}:5989/redfish/v1")
+            if port_p == "8006":
+                return "curl -isk --max-time 5 -- " + shlex.quote(f"https://{url_hp}:8006/api2/json/version")
+            if port_p == "8089":
+                return "curl -isk --max-time 5 -- " + shlex.quote(f"https://{url_hp}:8089/services/server/info?output_mode=json")
+            if port_p == "16992":
+                return "curl -is --max-time 5 -- " + shlex.quote(f"http://{url_hp}:16992/logon.htm")
+            if port_p == "554":
+                return f"printf 'OPTIONS * RTSP/1.0\\r\\nCSeq: 1\\r\\n\\r\\n' | nc -w 3 -- {qh} 554"
             return f"nc -vz -w 3 -- {qh} {port_p}"
 
     if ":" in asset and ("/" in asset or "\\" in asset):
@@ -454,6 +506,68 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
     cat = str(finding.get("category") or "").lower()
     title = str(finding.get("title") or "").lower()
     asset_l = str(finding.get("asset") or "").lower()
+
+    if "cloud edge / waf bypass" in cat or asset_l.startswith("cloudflare://"):
+        return (
+            "# Restrict Origin Ingress Strictly to Cloudflare IP Ranges & Enable Authenticated Origin Pulls (mTLS):\n"
+            "ssl_client_certificate /etc/nginx/certs/cloudflare-origin-pull-ca.pem;\n"
+            "ssl_verify_client on;\n"
+            "# Rotate exposed Origin IP and move non-HTTP MX/SSH records to separate dedicated hosts."
+        )
+    if "cloud cspm" in cat or "cloud iam" in cat or asset_l.startswith(("arn:aws:", "gs://", "projects/", "/subscriptions/")):
+        return (
+            "# Enforce CIS Cloud Foundations Least-Privilege IAM, Encryption-at-Rest & Public Access Block (Terraform):\n"
+            "resource \"aws_s3_account_public_access_block\" \"corp\" {\n"
+            "  block_public_acls       = true\n"
+            "  block_public_policy     = true\n"
+            "  ignore_public_acls      = true\n"
+            "  restrict_public_buckets = true\n"
+            "}"
+        )
+    if "healthcare / medical iot" in cat or "dicom" in title or "hl7" in title:
+        return (
+            "# Enforce Mutual TLS (TLS 1.3 Client Certificates) & Strict AE Title / VLAN Whitelisting:\n"
+            "# Orthanc / dcm4chee / Mirth Connect MLLP Configuration:\n"
+            "DicomTlsEnabled = true\n"
+            "DicomTlsRemoteCertificateRequired = true\n"
+            "DicomCheckCalledAet = true"
+        )
+    if "enterprise erp exposure" in cat or "ajp13" in title or "redfish bmc" in title or "intel amt" in title or "omron fins" in title:
+        if "ajp13" in title:
+            return (
+                "<!-- Disable or Bind Apache Tomcat AJP/1.3 Connector to Loopback with Secret (conf/server.xml): -->\n"
+                "<Connector protocol=\"AJP/1.3\" address=\"127.0.0.1\" port=\"8009\" secretRequired=\"true\" secret=\"<STRONG_SECRET>\" />"
+            )
+        return (
+            "# Isolate Out-of-Band BMC / ERP / OT PLC Interface to Dedicated Management VLAN:\n"
+            "nft add rule inet filter input tcp dport { 3200, 3299, 5989, 8006, 8089, 9600, 16992, 50000 } ip saddr != 10.250.0.0/24 drop"
+        )
+    if "3rd-party software cpe audit" in cat or "outdated installed software" in title:
+        return (
+            "# Upgrade Vulnerable 3rd-Party Enterprise Software via Native Package Manager:\n"
+            "winget upgrade --all --silent --accept-package-agreements --accept-source-agreements\n"
+            "# macOS Endpoints: brew upgrade && softwareupdate --install --recommended"
+        )
+    if "database / hypervisor cis posture" in cat or asset_l.startswith(("postgres://", "postgresql://", "mysql://", "mariadb://", "esxi://", "vcenter://", "proxmox://")):
+        if asset_l.startswith(("postgres://", "postgresql://")) or "postgresql" in title:
+            return (
+                "# Enforce CIS PostgreSQL Transport TLS & SCRAM-SHA-256 Hardening (postgresql.conf):\n"
+                "ssl = on\n"
+                "password_encryption = 'scram-sha-256'\n"
+                "log_connections = on\n"
+                "log_disconnections = on"
+            )
+        if asset_l.startswith(("mysql://", "mariadb://")) or "mysql" in title:
+            return (
+                "# Enforce CIS MySQL/MariaDB Hardening ([mysqld] in my.cnf):\n"
+                "local_infile = 0\n"
+                "require_secure_transport = ON"
+            )
+        return (
+            "# Apply Vendor Hypervisor Security Patch Baseline (VMware ESXi/vCenter / Proxmox VE):\n"
+            "esxcli software profile update -d https://hostupdate.vmware.com/software/VUM/PRODUCTION/main/vmw-depot-index.xml\n"
+            "# Proxmox VE: apt-get update && apt-get dist-upgrade -y"
+        )
 
     if asset_l.startswith(("winrm://", "winrms://")) or "windows msrc" in cat or "cis windows" in cat:
         if "windows msrc" in cat or "cumulative" in title:
@@ -819,6 +933,17 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
         return (
             "# Enforce Object Ownership & Role Guard on Every Resource Query:\n"
             "record = db.query(Order).filter_by(id=order_id, owner_id=current_user.id).first_or_404()"
+        )
+    if cwe == "CWE-915" or "bopla" in title or "mass-assignment" in title or "mass assignment" in title:
+        return (
+            "# Enforce Strict DTO Field Allowlist & Block Privileged Property Binding (CWE-915):\n"
+            "ALLOWED_UPDATE_FIELDS = {'title', 'description'}\n"
+            "clean_dto = {k: v for k, v in payload.items() if k in ALLOWED_UPDATE_FIELDS}"
+        )
+    if cwe in ("CWE-119", "CWE-120", "CWE-122", "CWE-125", "CWE-134", "CWE-242", "CWE-676"):
+        return (
+            "/* Replace Unbounded Buffer / Format-String Calls with Bounded Safe Primitives: */\n"
+            "snprintf(dst, sizeof(dst), \"%s\", untrusted_input);"
         )
     if cwe == "CWE-521" or ("directory" in title and "password" in title):
         return (

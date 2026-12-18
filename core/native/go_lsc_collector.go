@@ -27,8 +27,28 @@ type LocalLscSnapshot struct {
 	PackageCount     int      `json:"package_count"`
 	ShadowWorldRead  bool     `json:"shadow_world_read"`
 	PasswdWorldWrite bool     `json:"passwd_world_write"`
-	DockerSockOpen   bool     `json:"docker_sock_open"`
-	RiskySuidBins    []string `json:"risky_suid_bins,omitempty"`
+	DockerSockOpen   bool                      `json:"docker_sock_open"`
+	RiskySuidBins    []string                  `json:"risky_suid_bins,omitempty"`
+	InstalledApps    []InstalledSoftwareItemGo `json:"installed_apps,omitempty"`
+}
+
+func extractPlistKeyStringLscGo(xmlText string, keyName string) string {
+	needle := "<key>" + keyName + "</key>"
+	idx := strings.Index(xmlText, needle)
+	if idx < 0 {
+		return ""
+	}
+	rest := xmlText[idx+len(needle):]
+	sOpen := strings.Index(rest, "<string>")
+	if sOpen < 0 {
+		return ""
+	}
+	valStart := rest[sOpen+len("<string>"):]
+	sClose := strings.Index(valStart, "</string>")
+	if sClose < 0 {
+		return ""
+	}
+	return strings.TrimSpace(valStart[:sClose])
 }
 
 func openRegularLscFileGo(path string) (*os.File, bool) {
@@ -971,6 +991,21 @@ func CollectLocalLscSnapshotGo(rootPrefix string) LocalLscSnapshot {
 	if osRel == "" {
 		osRel = readContainedTextGo(absRoot, rp("/usr/lib/os-release"), 4096)
 	}
+	if osRel == "" {
+		sysPlist := readContainedTextGo(absRoot, rp("/System/Library/CoreServices/SystemVersion.plist"), 32768)
+		if sysPlist != "" {
+			pVer := extractPlistKeyStringLscGo(sysPlist, "ProductUserVisibleVersion")
+			if pVer == "" {
+				pVer = extractPlistKeyStringLscGo(sysPlist, "ProductVersion")
+			}
+			bVer := extractPlistKeyStringLscGo(sysPlist, "ProductBuildVersion")
+			exVer := extractPlistKeyStringLscGo(sysPlist, "ProductExtraVersion")
+			osRel = "ID=macos\nVERSION_ID=\"" + pVer + "\"\nBUILD_ID=\"" + bVer + "\"\nEXTRA_VERSION=\"" + exVer + "\"\n"
+			if snap.KernelVersion == "" && bVer != "" {
+				snap.KernelVersion = bVer
+			}
+		}
+	}
 	snap.OsRelease = osRel
 
 	var sshChunks []string
@@ -1034,6 +1069,86 @@ func CollectLocalLscSnapshotGo(rootPrefix string) LocalLscSnapshot {
 	}
 	snap.PackageCount = len(pkgs)
 	snap.PackagesText = strings.Join(pkgs, "\n")
+
+	seenApps := make(map[string]bool)
+	for _, appRel := range []string{"/Applications", "/System/Applications"} {
+		appDir := rp(appRel)
+		if !isContainedInRootGo(absRoot, appDir) {
+			continue
+		}
+		entries, err := os.ReadDir(appDir)
+		if err != nil {
+			continue
+		}
+		for _, ent := range entries {
+			if !ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".app") {
+				continue
+			}
+			infoP := filepath.Join(appDir, ent.Name(), "Contents", "Info.plist")
+			infoXml := readContainedTextGo(absRoot, infoP, 131072)
+			if infoXml == "" {
+				continue
+			}
+			bID := extractPlistKeyStringLscGo(infoXml, "CFBundleIdentifier")
+			aVer := extractPlistKeyStringLscGo(infoXml, "CFBundleShortVersionString")
+			if aVer == "" {
+				aVer = extractPlistKeyStringLscGo(infoXml, "CFBundleVersion")
+			}
+			aName := extractPlistKeyStringLscGo(infoXml, "CFBundleDisplayName")
+			if aName == "" {
+				aName = extractPlistKeyStringLscGo(infoXml, "CFBundleName")
+			}
+			if aName == "" {
+				aName = strings.TrimSuffix(ent.Name(), ".app")
+			}
+			if aName != "" && aVer != "" {
+				dk := strings.ToLower(aName + "|" + aVer + "|" + bID)
+				if !seenApps[dk] {
+					seenApps[dk] = true
+					snap.InstalledApps = append(snap.InstalledApps, InstalledSoftwareItemGo{
+						DisplayName:     aName,
+						DisplayVersion:  aVer,
+						BundleID:        bID,
+						InstallLocation: filepath.Join(appRel, ent.Name()),
+						Source:          "macos_app_bundle",
+					})
+				}
+			}
+		}
+	}
+	for _, rcptRel := range []string{"/Library/Apple/System/Library/Receipts", "/var/db/receipts"} {
+		rcptDir := rp(rcptRel)
+		if !isContainedInRootGo(absRoot, rcptDir) {
+			continue
+		}
+		entries, err := os.ReadDir(rcptDir)
+		if err != nil {
+			continue
+		}
+		for _, ent := range entries {
+			if ent.IsDir() || !strings.HasSuffix(strings.ToLower(ent.Name()), ".plist") {
+				continue
+			}
+			pxml := readContainedTextGo(absRoot, filepath.Join(rcptDir, ent.Name()), 65536)
+			if pxml == "" {
+				continue
+			}
+			pid := extractPlistKeyStringLscGo(pxml, "PackageIdentifier")
+			pver := extractPlistKeyStringLscGo(pxml, "PackageVersion")
+			if pid != "" && pver != "" {
+				dk := strings.ToLower(pid + "|" + pver)
+				if !seenApps[dk] {
+					seenApps[dk] = true
+					snap.InstalledApps = append(snap.InstalledApps, InstalledSoftwareItemGo{
+						DisplayName:    pid,
+						DisplayVersion: pver,
+						BundleID:       pid,
+						Source:         "macos_pkg_receipt",
+					})
+				}
+			}
+		}
+	}
 
 	if shP := rp("/etc/shadow"); isContainedInRootGo(absRoot, shP) {
 		if fi, err := os.Lstat(shP); err == nil && (fi.Mode()&os.ModeSymlink) == 0 {

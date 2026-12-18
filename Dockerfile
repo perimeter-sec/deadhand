@@ -62,7 +62,8 @@ RUN g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
       -lssl -lcrypto -o core/native/libspectre_accel.so && \
     mkdir -p intel workspaces reports && \
     (./core/native/spectre-intel-indexer sync-db --intel-db intel/spectre_intel.db || echo "[BOOTSTRAP] Using embedded clean-room seed") && \
-    python3 spectre_cli.py --intel-status >/dev/null
+    python3 spectre_cli.py --intel-status >/dev/null && \
+    python3 -c 'b=open("intel/spectre_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
 
 FROM debian:12.8-slim AS runtime
 

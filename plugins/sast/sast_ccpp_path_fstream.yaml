@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-PATH-FSTREAM
+kind: sast-taint-v1
+title: "C++ std::ifstream / std::ofstream Untrusted File Path Traversal (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.2
+cwe: CWE-22
+owasp: A03:2021
+qod: 93
+languages:
+- cpp
+mode: taint
+callees:
+- "std::ifstream"
+- "std::ofstream"
+- "ifstream"
+- "ofstream"
+param_sources: true
+sanitizers:
+- "canonical_jail"
+tainted_arg_indices:
+- 0
+remediation: "Canonicalize via `std::filesystem::weakly_canonical` and verify containment within base directory."
+test_cases:
+  true_positive:
+    language: cpp
+    code: "void open_doc(const std::string &user_path) {\n    std::ifstream(user_path);\n}\n"
+  true_negative:
+    language: cpp
+    code: "void open_doc_safe(const std::string &user_path) {\n    auto ok = canonical_jail(user_path);\n    std::ifstream(ok);\n}\n"

@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-PATH-TRAVERSAL-SEND-FILE
+kind: sast-taint-v1
+title: "Ruby on Rails send_file Arbitrary File Disclosure (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-22
+owasp: A03:2021
+qod: 95
+languages:
+- ruby
+mode: taint
+callees:
+- "send_file"
+param_sources: true
+sanitizers:
+- "File.basename"
+tainted_arg_indices:
+- 0
+remediation: "Look up downloadable files by database UUID rather than passing request filenames to `send_file`."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def export_attachment(req_file)\n  send_file(req_file)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def export_attachment_safe(req_file)\n  clean = File.basename(req_file)\n  send_file(clean)\nend\n"

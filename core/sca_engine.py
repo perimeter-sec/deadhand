@@ -37,7 +37,9 @@ SUPPORTED_MANIFEST_NAMES = {
     "go.mod", "cargo.lock", "gemfile.lock", "pom.xml",
     "build.gradle", "build.gradle.kts", "packages.lock.json",
     "packages.props", "directory.packages.props",
-    "pubspec.lock", "mix.lock", ".npmrc", "pip.conf",
+    "pubspec.lock", "mix.lock", "package.resolved",
+    "environment.yml", "environment.yaml", "build.sbt",
+    ".npmrc", "pip.conf",
 }
 
 CISA_KEV_CVES: frozenset[str] = frozenset({
@@ -72,6 +74,7 @@ def build_purl(eco: str, pkg: str, ver: str) -> str:
         "npm": "npm", "PyPI": "pypi", "Packagist": "composer",
         "Go": "golang", "Maven": "maven", "RubyGems": "gem",
         "crates.io": "cargo", "NuGet": "nuget", "Pub": "pub", "Hex": "hex",
+        "SwiftPM": "swift", "Conda": "conda",
     }
     p_type = eco_map.get(eco, eco.lower())
     clean_p = pkg.strip()
@@ -467,6 +470,7 @@ def run_sca_dependency_audit(
         return (
             fl in manifest_names
             or fl.endswith(".csproj")
+            or fl.endswith(".deps.json")
             or (fl.startswith("requirements") and fl.endswith(".txt"))
         )
 

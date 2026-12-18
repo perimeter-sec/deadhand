@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-SQLI-AR-ORDER
+kind: sast-taint-v1
+title: "Ruby ActiveRecord .order Dynamic SQL Clause Injection (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.2
+cwe: CWE-89
+owasp: A03:2021
+qod: 92
+languages:
+- ruby
+mode: taint
+callees:
+- "User.order"
+- "Order.order"
+param_sources: true
+sanitizers:
+- "Arel.sql_allowlist"
+- "allowlist_column"
+tainted_arg_indices:
+- 0
+remediation: "Validate sort columns against an explicit symbol allowlist (`%i[created_at id].include?(col)`)."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def sorted_orders(sort_col)\n  Order.order(\"#{sort_col} DESC\")\nend\n"
+  true_negative:
+    language: ruby
+    code: "def sorted_orders_safe(sort_col)\n  col = allowlist_column(sort_col)\n  Order.order(col)\nend\n"

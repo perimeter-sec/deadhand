@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-PATH-TRAVERSAL-FILE-OUT
+kind: sast-taint-v1
+title: "Kotlin FileOutputStream Arbitrary File Write via Untrusted Path (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.0
+cwe: CWE-22
+owasp: A03:2021
+qod: 95
+languages:
+- kotlin
+mode: taint
+callees:
+- "FileOutputStream"
+- "Files.write"
+param_sources: true
+sanitizers:
+- "sanitizeFileName"
+tainted_arg_indices:
+- 0
+remediation: "Strip directory separators and enforce canonical containment inside the target storage directory."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun writeUpload(destPath: String) {\n    FileOutputStream(destPath)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun writeUploadSafe(destPath: String) {\n    val clean = sanitizeFileName(destPath)\n    FileOutputStream(clean)\n}\n"

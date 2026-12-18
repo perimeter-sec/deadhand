@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-CMDI-RUNTIME-EXEC
+kind: sast-taint-v1
+title: "Kotlin Runtime.getRuntime().exec OS Command Injection (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-78
+owasp: A03:2021
+qod: 96
+languages:
+- kotlin
+mode: taint
+callees:
+- "exec"
+- "Runtime.getRuntime().exec"
+param_sources: true
+sanitizers:
+- "allowlistCommand"
+tainted_arg_indices:
+- 0
+remediation: "Use ProcessBuilder with a constant binary path and strictly allowlisted argument tokens."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun runPing(host: String) {\n    val cmd = \"ping -c 1 $host\"\n    Runtime.getRuntime().exec(cmd)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun runPingSafe() {\n    Runtime.getRuntime().exec(\"uptime\")\n}\n"

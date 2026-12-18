@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-BUF-SCANF-STR
+kind: sast-taint-v1
+title: "C/C++ sscanf / scanf Unbounded %s String Conversion Overflow (CWE-120)"
+category: "Memory Safety (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-120
+owasp: A03:2021
+qod: 94
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "scanf"
+- "sscanf"
+- "fscanf"
+param_sources: true
+arg_must_contain_any:
+- "\"%s\""
+remediation: "Specify an explicit width limit matching `sizeof(buf) - 1` (e.g. `\"%63s\"`) or parse via `std::string_view`."
+test_cases:
+  true_positive:
+    language: c
+    code: "void parse_tok(const char *raw, char *tok) {\n    sscanf(raw, \"%s\", tok);\n}\n"
+  true_negative:
+    language: c
+    code: "void parse_tok_safe(const char *raw, char *tok) {\n    sscanf(raw, \"%63s\", tok);\n}\n"

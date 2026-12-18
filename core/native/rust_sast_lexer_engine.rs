@@ -3,7 +3,7 @@
 // Grammar-aware comment stripper and scope depth analyzer across Python,
 // JavaScript, TypeScript, Go, Java, and PHP while preserving exact line numbers.
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SourceLang {
     Python,
     JsTs,
@@ -11,6 +11,10 @@ pub enum SourceLang {
     Java,
     Php,
     CSharp,
+    Rust,
+    Kotlin,
+    Ruby,
+    CCpp,
 }
 
 impl SourceLang {
@@ -47,6 +51,28 @@ impl SourceLang {
                 || tag.eq_ignore_ascii_case(b"c#")
             {
                 return Self::CSharp;
+            }
+            if tag.eq_ignore_ascii_case(b"rs") || tag.eq_ignore_ascii_case(b"rust") {
+                return Self::Rust;
+            }
+            if tag.eq_ignore_ascii_case(b"kt")
+                || tag.eq_ignore_ascii_case(b"kts")
+                || tag.eq_ignore_ascii_case(b"kotlin")
+            {
+                return Self::Kotlin;
+            }
+            if tag.eq_ignore_ascii_case(b"rb") || tag.eq_ignore_ascii_case(b"ruby") {
+                return Self::Ruby;
+            }
+            if tag.eq_ignore_ascii_case(b"c")
+                || tag.eq_ignore_ascii_case(b"cc")
+                || tag.eq_ignore_ascii_case(b"cpp")
+                || tag.eq_ignore_ascii_case(b"cxx")
+                || tag.eq_ignore_ascii_case(b"c++")
+                || tag.eq_ignore_ascii_case(b"h")
+                || tag.eq_ignore_ascii_case(b"hpp")
+            {
+                return Self::CCpp;
             }
         }
         sniff_language(src)
@@ -214,7 +240,12 @@ fn strip_c_like(src: &[u8], lang: SourceLang) -> Vec<u8> {
     while i < n {
         let b = src[i];
 
-        if lang == SourceLang::Java && b == b'"' && i + 2 < n && src[i + 1] == b'"' && src[i + 2] == b'"' {
+        if matches!(lang, SourceLang::Java | SourceLang::Kotlin)
+            && b == b'"'
+            && i + 2 < n
+            && src[i + 1] == b'"'
+            && src[i + 2] == b'"'
+        {
             out.extend_from_slice(b"\"\"\"");
             i += 3;
             while i < n {
@@ -294,6 +325,17 @@ fn strip_c_like(src: &[u8], lang: SourceLang) -> Vec<u8> {
             prev_non_ws = b'"';
             last_ident.clear();
             continue;
+        }
+
+        if lang == SourceLang::Rust && b == b'\'' {
+            let is_char_lit = (i + 2 < n && src[i + 1] != b'\\' && src[i + 2] == b'\'')
+                || (i + 3 < n && src[i + 1] == b'\\' && src[i + 3] == b'\'');
+            if !is_char_lit {
+                out.push(b'\'');
+                prev_non_ws = b'\'';
+                i += 1;
+                continue;
+            }
         }
 
         if b == b'\'' || b == b'"' {
@@ -457,9 +499,65 @@ fn consume_js_template_segment(
     i
 }
 
+fn strip_ruby(src: &[u8]) -> Vec<u8> {
+    let n = src.len();
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        let b = src[i];
+        let at_line_start = i == 0 || src[i - 1] == b'\n';
+        if at_line_start && src[i..].starts_with(b"=begin") {
+            while i < n {
+                let ls = i == 0 || src[i - 1] == b'\n';
+                if ls && src[i..].starts_with(b"=end") {
+                    while i < n && src[i] != b'\n' {
+                        out.push(b' ');
+                        i += 1;
+                    }
+                    break;
+                }
+                out.push(if src[i] == b'\n' { b'\n' } else { b' ' });
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'#' {
+            while i < n && src[i] != b'\n' {
+                out.push(b' ');
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'\'' || b == b'"' || b == b'`' {
+            let q = b;
+            out.push(q);
+            i += 1;
+            while i < n {
+                if src[i] == b'\\' && i + 1 < n {
+                    out.push(src[i]);
+                    out.push(src[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                out.push(src[i]);
+                if src[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        out.push(b);
+        i += 1;
+    }
+    out
+}
+
 pub fn strip_comments_for_lang(src: &[u8], lang: SourceLang) -> Vec<u8> {
     match lang {
         SourceLang::Python => strip_python(src),
+        SourceLang::Ruby => strip_ruby(src),
         other => strip_c_like(src, other),
     }
 }

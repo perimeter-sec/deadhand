@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-XSS-AXUM-HTML
+kind: sast-taint-v1
+title: "Rust Axum Html Response Unescaped User Markup Reflection (CWE-79)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 7.6
+cwe: CWE-79
+owasp: A03:2021
+qod: 92
+languages:
+- rust
+mode: taint
+callees:
+- "axum::response::Html"
+- "Html::from"
+param_sources: true
+sanitizers:
+- "html_escape"
+- "ammonia::clean"
+tainted_arg_indices:
+- 0
+remediation: "HTML-encode user input via `html_escape::encode_text` or `ammonia::clean` before wrapping in `Html(...)`."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn greet_html(name: &str) {\n    let body = format!(\"<h1>Hello {name}</h1>\");\n    let _ = Html::from(body);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn greet_html_safe(name: &str) {\n    let clean = html_escape(name);\n    let _ = Html::from(clean);\n}\n"

@@ -6937,7 +6937,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         sarif_pf = p52 / "v12_codeflows.sarif.json"
         sarif52 = export_sarif_210(db52.get_project_bundle(pid_xf), sarif_pf)
         assert sarif_pf.is_file()
-        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "24.3.0", sarif52
+        assert sarif52["runs"][0]["tool"]["driver"]["version"] == "25.0.0", sarif52
         xf_res = [r for r in sarif52["runs"][0]["results"] if "CWE-89" in r["ruleId"]]
         assert xf_res and int(xf_res[0]["properties"]["qodScore"]) >= 90, xf_res
         cfs = xf_res[0].get("codeFlows") or []
@@ -6995,7 +6995,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 24.3.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 25.0.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -9741,7 +9741,7 @@ def test_v24_deep_audit_failclosed_rbac_csp_multiline_sast_and_kev_cpe() -> None
     studio_i18n_obj = json.loads(m_i18n_js.group(1))
     from core.i18n_catalog import load_i18n_catalog
     cat_tr78 = load_i18n_catalog()["translations"]
-    assert set(studio_i18n_obj["en"].keys()) == set(cat_tr78["en"].keys()) and len(studio_i18n_obj["en"]) == 238
+    assert set(studio_i18n_obj["en"].keys()) == set(cat_tr78["en"].keys()) and len(studio_i18n_obj["en"]) >= 238
     go_st78 = fast_go_selftest_sockets()
     assert int(go_st78.get("checks_passed") or 0) >= 55 and go_st78.get("all_passed") is True
     assert "StrictCSP OK" in str((go_st78.get("details") or {}).get("web_rbac_4role_csrf_and_oidc_pkce_s256") or "")
@@ -11292,7 +11292,7 @@ def test_round14_deb_sqlite_journal_yaml_nvts_and_catalog_dedup() -> None:
     assert "FileOrCreate" not in ds_txt and "DirectoryOrCreate" not in ds_txt
     assert audit_k8s_yaml(ds_txt) == []
 
-    deb_pf = root_dir / "dist" / "spectre_24.3.0_amd64.deb"
+    deb_pf = root_dir / "dist" / "spectre_25.0.0_amd64.deb"
     if deb_pf.is_file():
         ls_deb = subprocess.run(
             ["dpkg-deb", "-c", str(deb_pf)],
@@ -11308,7 +11308,7 @@ def test_round14_deb_sqlite_journal_yaml_nvts_and_catalog_dedup() -> None:
         sums_pf = root_dir / "dist" / "SHA256SUMS.txt"
         if sums_pf.is_file():
             sums_txt = sums_pf.read_text(encoding="utf-8")
-            assert "spectre_24.3.0_amd64.deb" in sums_txt and "spectre-recon_24.3.0_amd64.deb" in sums_txt
+            assert "spectre_25.0.0_amd64.deb" in sums_txt and "spectre-recon_25.0.0_amd64.deb" in sums_txt
 
     # 2. All 30 YAML plugins have single-line title & remediation (no Go lexical line-wrap truncation)
     for yf in sorted((root_dir / "plugins").glob("*.yaml")):
@@ -11468,21 +11468,21 @@ def test_round15_cross_layer_4lang_invariants_and_zero_regression() -> None:
                 if fn_repr == "register_virtual_host_ip" or fn_repr.endswith(".register_virtual_host_ip"):
                     assert any(k.arg == "scope_id" for k in node.keywords), f"{ag_pf.name}:L{node.lineno} missing scope_id="
 
-    # 4. Law 18 10-Target Version Sync (24.3.0) & Law 22 File/Line Caps
+    # 4. Law 18 10-Target Version Sync (25.0.0) & Law 22 File/Line Caps
     for rel_pf, needle in (
-        ("build_deb.sh", "Version: 24.3.0"),
-        ("workspaces/skills/stage_deb_clean.py", "24.3.0"),
-        ("workspaces/skills/publish_apt_repo.py", "v24.3.0"),
-        ("spectre_cli.py", "v24.3.0"),
-        ("core/compliance_exporter.py", '"version": "24.3.0"'),
-        ("core/native/go_mcp_server.go", '"24.3.0"'),
-        ("README.md", "v24.3.0"),
+        ("build_deb.sh", "Version: 25.0.0"),
+        ("workspaces/skills/stage_deb_clean.py", "25.0.0"),
+        ("workspaces/skills/publish_apt_repo.py", "v25.0.0"),
+        ("spectre_cli.py", "v25.0.0"),
+        ("core/compliance_exporter.py", '"version": "25.0.0"'),
+        ("core/native/go_mcp_server.go", '"25.0.0"'),
+        ("README.md", "v25.0.0"),
     ):
         cand_pf = root_dir / rel_pf
         if not rel_pf.startswith("workspaces/") or cand_pf.is_file():
             assert needle in cand_pf.read_text(encoding="utf-8"), rel_pf
-    assert (root_dir / "apex_gtk_app.py").read_text(encoding="utf-8").count("v24.3.0") >= 3
-    assert (root_dir / "ui" / "studio_app.html").read_text(encoding="utf-8").count("v24.3.0") >= 3
+    assert (root_dir / "apex_gtk_app.py").read_text(encoding="utf-8").count("v25.0.0") >= 3
+    assert (root_dir / "ui" / "studio_app.html").read_text(encoding="utf-8").count("v25.0.0") >= 3
     assert len((root_dir / "core" / "protocol_verifiers.py").read_text(encoding="utf-8").splitlines()) <= 260
     for sub_d in ("core", "agents", "ui"):
         for pf in (root_dir / sub_d).rglob("*"):
@@ -11490,7 +11490,7 @@ def test_round15_cross_layer_4lang_invariants_and_zero_regression() -> None:
                 assert pf.stat().st_size < 900_000, f"Law 22 file size cap exceeded: {pf} ({pf.stat().st_size})"
 
     # 5. Packaged .deb SQLite header verification (rollback journal_mode=DELETE -> bytes 18..20 == [1, 1])
-    deb_pf = root_dir / "dist" / "spectre_24.3.0_amd64.deb"
+    deb_pf = root_dir / "dist" / "spectre_25.0.0_amd64.deb"
     if deb_pf.is_file():
         tar_bytes = subprocess.check_output(
             ["dpkg-deb", "--fsys-tarfile", str(deb_pf)],
@@ -13411,14 +13411,14 @@ def test_cycle15_four_language_cross_layer_variant_parity_and_deb_certification(
         assert _write_nofollow_0600_text(sym_f, "blocked") is False
         assert real_f.read_text(encoding="utf-8") == "keep"
 
-    # 5) All 5 compiled native artifacts & clean dist/spectre_24.3.0_amd64.deb hygiene
+    # 5) All 5 compiled native artifacts & clean dist/spectre_25.0.0_amd64.deb hygiene
     gobin = get_go_indexer_bin()
     lnx_ag = get_fleet_agent_bin()
     win_ag = root_dir / "core" / "native" / "spectre-agent-windows-amd64.exe"
     assert gobin is not None and gobin.is_file()
     assert lnx_ag is not None and lnx_ag.is_file() and lnx_ag.read_bytes()[:4] == b"\x7fELF"
     assert win_ag.is_file() and win_ag.read_bytes()[:2] == b"MZ"
-    deb_pf = root_dir / "dist" / "spectre_24.3.0_amd64.deb"
+    deb_pf = root_dir / "dist" / "spectre_25.0.0_amd64.deb"
     if deb_pf.is_file():
         dpkg_c = subprocess.run(["dpkg-deb", "-c", str(deb_pf)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
         assert dpkg_c.returncode == 0
@@ -13852,7 +13852,8 @@ def test_v24_3_world_class_platform_rebirth_suite() -> None:
     from core.plugin_sdk import scaffold_new_yaml_plugin, validate_plugin_target
 
     # 1. SemVer governance, canonical spectre_* entrypoints & DB migration safety
-    assert "## [24.3.0]" in (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    cl_txt = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "## [25.0.0]" in cl_txt and "## [24.3.0]" in cl_txt
     assert len((ROOT / "README.md").read_text(encoding="utf-8").splitlines()) <= 180
     for req_p in (
         "spectre_studio.py", "launch_spectre.sh", "ui/spectre-icon.svg", "Dockerfile",

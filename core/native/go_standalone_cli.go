@@ -1,4 +1,4 @@
-// SPECTRE Zero-Python Standalone Static Go CLI & Direct SQLite3 B-Tree Reader (v24.3.0, ABI=1000, CGO=0)
+// SPECTRE Zero-Python Standalone Static Go CLI & Direct SQLite3 B-Tree Reader (v25.0.0, ABI=1000, CGO=0)
 // SPDX-License-Identifier: MIT
 // Provides human-friendly subcommands (`doctor`, `oci`, `scan`, `bola`, `version`, `help`) and reads
 // canonical `intel/spectre_intel.db` ("SQLite format 3\x00" B-Tree index & table pages) directly via
@@ -952,11 +952,32 @@ func detectOciDistroAndVendorsGo(osRel string) (string, []string) {
 		maj := strings.SplitN(verVal, ".", 2)[0]
 		if maj != "" {
 			return "rhel:" + maj, []string{
+				"Red Hat:" + maj,
 				"Red Hat:enterprise_linux:" + maj + "::baseos",
 				"Red Hat:enterprise_linux:" + maj + "::appstream",
 				"Rocky Linux:" + maj,
 				"AlmaLinux:" + maj,
 			}
+		}
+	case "ol", "oracle":
+		maj := strings.SplitN(verVal, ".", 2)[0]
+		if maj != "" {
+			return "oracle:" + maj, []string{"Oracle Linux:" + maj, "Red Hat:" + maj, "Rocky Linux:" + maj, "AlmaLinux:" + maj}
+		}
+	case "sles", "suse", "opensuse-leap", "opensuse":
+		maj := strings.SplitN(verVal, ".", 2)[0]
+		if maj != "" {
+			return "sles:" + maj, []string{"SUSE:SLES:" + maj, "openSUSE:Leap:" + maj}
+		}
+	case "amzn", "amazon":
+		if strings.HasPrefix(verVal, "2023") {
+			return "amazon:2023", []string{"Amazon Linux:2023"}
+		}
+		return "amazon:2", []string{"Amazon Linux:2"}
+	case "freebsd":
+		maj := strings.SplitN(verVal, ".", 2)[0]
+		if maj != "" {
+			return "freebsd:" + maj, []string{"FreeBSD:" + maj, "FreeBSD"}
 		}
 	case "wolfi":
 		return "wolfi", []string{"Wolfi"}
@@ -1348,14 +1369,166 @@ func compareSemverSimpleGo(ver, minV, maxV string) bool {
 }
 
 func printStandaloneHelpGo() {
-	fmt.Println("SPECTRE v24.3.0 Standalone Zero-Python Static Security Engine (ABI=1000, CGO_ENABLED=0)")
+	fmt.Println("SPECTRE v25.0.0 Standalone Zero-Python Static Security Engine (ABI=1000, CGO_ENABLED=0)")
 	fmt.Println("Usage:")
+	fmt.Println("  spectre-core audit <target | --manifest FILE> [--bola-mode readonly] [--proxy url] [--json]")
 	fmt.Println("  spectre-core doctor [--intel-db path] [--json]")
 	fmt.Println("  spectre-core oci <image.tar | oci://registry/repo:tag> [--intel-db path] [--sarif out.sarif] [--sbom out.cdx.json] [--json]")
 	fmt.Println("  spectre-core scan <host_or_url> [--ports 22,80,443,6379] [--proxy url] [--sarif out.sarif] [--json]")
 	fmt.Println("  spectre-core bola --url <endpoint> --role-a <hdr> --role-b <hdr> [--proxy url] [--sarif out.sarif] [--json]")
 	fmt.Println("  spectre-core sync-db [--url <bundle.sqlite.gz>] [--intel-db dest] [--sha256 hex] [--proxy url] [--json]")
 	fmt.Println("  spectre-core bundle-db [--intel-db src] --out <spectre-intel-db.sqlite.gz> [--json]")
+}
+
+type standaloneSieveManifestGo struct {
+	Name             string                   `json:"name"`
+	BolaMode         string                   `json:"bola_mode"`
+	ProxyURL         string                   `json:"proxy_url"`
+	PerimeterTargets []json.RawMessage        `json:"perimeter_targets"`
+	OciTargets       []string                 `json:"oci_targets"`
+	SourceTargets    []string                 `json:"source_targets"`
+	K8sTargets       []map[string]any         `json:"k8s_targets"`
+	CloudTargets     []map[string]any         `json:"cloud_targets"`
+	ApiTargets       []ApiCrudBolaRequestGo   `json:"api_targets"`
+	Scope            struct {
+		Domains []string `json:"domains"`
+		URLs    []string `json:"urls"`
+		Hosts   []string `json:"hosts"`
+		CIDRs   []string `json:"cidrs"`
+	} `json:"scope"`
+	Sources struct {
+		Repositories  []string         `json:"repositories"`
+		Containers    []string         `json:"containers"`
+		Kubernetes    []json.RawMessage `json:"kubernetes"`
+		CloudAccounts []map[string]any `json:"cloud_accounts"`
+	} `json:"sources"`
+}
+
+func parseSimpleYamlSieveManifestGo(rawText string) (*standaloneSieveManifestGo, error) {
+	out := &standaloneSieveManifestGo{}
+	section := ""
+	subKey := ""
+	for _, rawLn := range strings.Split(rawText, "\n") {
+		if idx := strings.IndexByte(rawLn, '#'); idx >= 0 {
+			rawLn = rawLn[:idx]
+		}
+		if strings.TrimSpace(rawLn) == "" {
+			continue
+		}
+		indent := len(rawLn) - len(strings.TrimLeft(rawLn, " "))
+		trim := strings.TrimSpace(rawLn)
+		if strings.HasPrefix(trim, "- ") {
+			val := strings.Trim(strings.TrimSpace(trim[2:]), `"'`)
+			if val == "" {
+				continue
+			}
+			switch section + "." + subKey {
+			case ".oci_targets", "sources.containers":
+				out.OciTargets = append(out.OciTargets, val)
+			case ".source_targets", "sources.repositories":
+				out.SourceTargets = append(out.SourceTargets, val)
+			case "scope.domains", "scope.urls", "scope.hosts", ".perimeter_targets":
+				b, _ := json.Marshal(val)
+				out.PerimeterTargets = append(out.PerimeterTargets, b)
+			case "scope.cidrs":
+				out.Scope.CIDRs = append(out.Scope.CIDRs, val)
+			case "sources.kubernetes":
+				out.K8sTargets = append(out.K8sTargets, map[string]any{"api_url": val})
+			}
+			continue
+		}
+		kv := strings.SplitN(trim, ":", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		k := strings.TrimSpace(kv[0])
+		v := strings.Trim(strings.TrimSpace(kv[1]), `"'`)
+		if indent == 0 {
+			section = k
+			subKey = ""
+			switch k {
+			case "name":
+				out.Name = v
+			case "bola_mode":
+				out.BolaMode = v
+			case "proxy_url":
+				out.ProxyURL = v
+			case "oci_targets", "source_targets", "perimeter_targets":
+				section = ""
+				subKey = k
+			}
+		} else if indent <= 4 {
+			subKey = k
+		}
+	}
+	return out, nil
+}
+
+func loadStandaloneSieveManifestGo(manifestPath string) (*standaloneSieveManifestGo, string, error) {
+	fi, err := os.Lstat(manifestPath)
+	if err != nil {
+		return nil, "", err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 || fi.IsDir() {
+		return nil, "", errors.New("manifest_must_be_regular_file")
+	}
+	rawBytes, err := os.ReadFile(manifestPath)
+	if err != nil {
+		return nil, "", err
+	}
+	absPath, err := filepath.Abs(manifestPath)
+	baseDir := filepath.Dir(manifestPath)
+	if err == nil {
+		baseDir = filepath.Dir(absPath)
+	}
+	lowExt := strings.ToLower(filepath.Ext(manifestPath))
+	if lowExt == ".yaml" || lowExt == ".yml" {
+		m, yErr := parseSimpleYamlSieveManifestGo(string(rawBytes))
+		return m, baseDir, yErr
+	}
+	var m standaloneSieveManifestGo
+	if jErr := json.Unmarshal(rawBytes, &m); jErr != nil {
+		return nil, "", jErr
+	}
+	return &m, baseDir, nil
+}
+
+func resolveRelManifestPathGo(p, baseDir string) string {
+	t := strings.TrimSpace(p)
+	if t == "" || filepath.IsAbs(t) || baseDir == "" {
+		return t
+	}
+	cand := filepath.Join(baseDir, t)
+	if _, err := os.Stat(cand); err == nil {
+		return cand
+	}
+	return t
+}
+
+func runStandaloneWebNvtProbeGo(webURL, dbFlag, pxFlag string, tMs int) []YamlPluginFinding {
+	if webURL == "" {
+		return nil
+	}
+	var rules []*YamlPluginRule
+	if rd, err := openSqliteBTreeReaderGo(resolveDefaultIntelDbPathGo(dbFlag)); err == nil {
+		rules = rd.loadDefensiveMitRulesGo(map[string]bool{}, 80, 0)
+		_ = rd.Close()
+	}
+	pDir := ""
+	if fi, err := os.Stat("plugins"); err == nil && fi.IsDir() {
+		pDir = "plugins"
+	}
+	batchRep, bErr := RunClusteredNvtBatchGo(&NvtBatchRequestGo{
+		Targets:    []NvtBatchTargetGo{{URL: webURL, KB: map[string]string{}}},
+		Rules:      rules,
+		PluginsDir: pDir,
+		ProxyURL:   pxFlag,
+		TimeoutMs:  tMs,
+	})
+	if bErr == nil && batchRep != nil {
+		return batchRep.Findings
+	}
+	return nil
 }
 
 func permuteFlagSetArgsGo(fs *flag.FlagSet, rawArgs []string) []string {
@@ -1402,7 +1575,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		printStandaloneHelpGo()
 		return true
 	case "version":
-		fmt.Println("SPECTRE Standalone Go Core v24.3.0 (ABI=1000, CGO_ENABLED=0, Zero-Python)")
+		fmt.Println("SPECTRE Standalone Go Core v25.0.0 (ABI=1000, CGO_ENABLED=0, Zero-Python)")
 		return true
 	case "doctor":
 		fs := flag.NewFlagSet("doctor", flag.ExitOnError)
@@ -1430,7 +1603,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		if *asJson {
 			rep := map[string]any{
 				"ok":              totalRecs > 0 && len(rd.roots) >= 6,
-				"version":         "24.3.0",
+				"version":         "25.0.0",
 				"abi":             1000,
 				"cgo_enabled":     0,
 				"python_required": false,
@@ -1444,16 +1617,16 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 				"win_msrc_rows":   manifests["windows_msrc_lsc"],
 				"mit_nvt_rows":    manifests["defensive_mit_nvts"],
 				"index_probe_hits": len(probeRows),
-				"socket_protocols": "91TCP+10UDP",
+				"socket_protocols": "110TCP+15UDP",
 				"sys_mem_mb":      heapMB,
 			}
 			b, _ := json.MarshalIndent(rep, "", "  ")
 			fmt.Println(string(b))
 		} else {
 			fmt.Printf(
-				"SPECTRE_GO_STANDALONE_DOCTOR_OK | Version=24.3.0 | ABI=1000 | CGO=0 | PythonRequired=false " +
+				"SPECTRE_GO_STANDALONE_DOCTOR_OK | Version=25.0.0 | ABI=1000 | CGO=0 | PythonRequired=false " +
 					"| Format=SQLite3-BTree-Direct | Pages=%d | IntelDB=%d | NotusLSC=%d | WinMsrcLSC=%d " +
-					"| DefensiveMitNVTs=%d | IndexProbe=%d | Sockets=91TCP+10UDP | MemMB=%.2f\n",
+					"| DefensiveMitNVTs=%d | IndexProbe=%d | Sockets=110TCP+15UDP | MemMB=%.2f\n",
 				rd.totalPages, totalRecs, manifests["distro_lsc_advisories"],
 				manifests["windows_msrc_lsc"], manifests["defensive_mit_nvts"], len(probeRows), heapMB,
 			)
@@ -1497,7 +1670,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			b, _ := json.MarshalIndent(rep, "", "  ")
 			fmt.Println(string(b))
 		} else {
-			fmt.Printf("SPECTRE Zero-Python OCI Container Audit (v24.3.0, CGO=0)\n")
+			fmt.Printf("SPECTRE Zero-Python OCI Container Audit (v25.0.0, CGO=0)\n")
 			fmt.Printf("  Target      : %s\n", rep.Target)
 			fmt.Printf("  Intel DB    : %s (%s)\n", rep.IntelDBPath, rep.IntelFormat)
 			fmt.Printf("  Distro / OS : %s (Layers=%d, Packages=%d, Deps=%d, RunsAsRoot=%v)\n",
@@ -1717,6 +1890,308 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			fmt.Printf("SPECTRE_SYNC_DB_OK | Dest=%s | Pages=%d | Records=%d | NotusLSC=%d | DefensiveMitNVTs=%d | SHA256=%s\n",
 				rep.DestDBPath, rep.TotalPages, rep.TotalRecords,
 				rep.NotusLSCRows, rep.DefensiveMitNVTs, rep.CompressedSHA256)
+		}
+		return true
+
+	case "audit":
+		fs := flag.NewFlagSet("audit", flag.ExitOnError)
+		manifestFlag := fs.String("manifest", "", "Optional JSON/YAML manifest path for Full-Spectrum Sieve")
+		bolaMode := fs.String("bola-mode", "readonly", "API BOLA mode ('readonly' default or 'stateful-sandbox')")
+		roleA := fs.String("role-a", "", "Optional Role-A Authorization header")
+		roleB := fs.String("role-b", "", "Optional Role-B Authorization header")
+		adminHdr := fs.String("auth-admin", "", "Optional Admin Authorization header")
+		portsStr := fs.String("ports", "22,80,443,6379,5432,3306,9200", "Comma-separated TCP ports")
+		dbFlag := fs.String("intel-db", "", "Path to spectre_intel.db")
+		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
+		tMs := fs.Int("timeout-ms", 2500, "Probe timeout in milliseconds")
+		asJson := fs.Bool("json", false, "Emit JSON report")
+		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
+
+		rawTarget := strings.TrimSpace(*manifestFlag)
+		isExplicitManifest := rawTarget != ""
+		if rawTarget == "" && fs.NArg() >= 1 {
+			rawTarget = strings.TrimSpace(fs.Arg(0))
+		}
+		if rawTarget == "" {
+			fmt.Fprintln(os.Stderr, "Usage: spectre-core audit <target | --manifest spectre.yaml> [--bola-mode readonly] [--json]")
+			os.Exit(2)
+		}
+		setSocketProxyUrlGo(*pxFlag)
+		layersExecuted := make([]string, 0, 6)
+		addLayerOnce := func(lbl string) {
+			for _, ex := range layersExecuted {
+				if ex == lbl {
+					return
+				}
+			}
+			layersExecuted = append(layersExecuted, lbl)
+		}
+		reportMap := map[string]any{
+			"abi":       1000,
+			"engine":    "spectre-go-unified-sieve-cgo0",
+			"target":    rawTarget,
+			"bola_mode": normalizeBolaModeGo(*bolaMode),
+			"ok":        true,
+		}
+		lowT := strings.ToLower(rawTarget)
+		isManifestFile := isExplicitManifest
+		if !isManifestFile && (strings.HasSuffix(lowT, ".json") || strings.HasSuffix(lowT, ".yaml") || strings.HasSuffix(lowT, ".yml")) {
+			if fi, stErr := os.Stat(rawTarget); stErr == nil && !fi.IsDir() {
+				isManifestFile = true
+			}
+		}
+
+		if isManifestFile {
+			man, baseDir, mErr := loadStandaloneSieveManifestGo(rawTarget)
+			if mErr != nil {
+				fmt.Fprintf(os.Stderr, "[AUDIT-MANIFEST-ERR] %v\n", mErr)
+				os.Exit(1)
+			}
+			effMode := *bolaMode
+			if strings.TrimSpace(man.BolaMode) != "" && *bolaMode == "readonly" {
+				effMode = man.BolaMode
+			}
+			effPx := *pxFlag
+			if effPx == "" && strings.TrimSpace(man.ProxyURL) != "" {
+				effPx = strings.TrimSpace(man.ProxyURL)
+				setSocketProxyUrlGo(effPx)
+			}
+			reportMap["bola_mode"] = normalizeBolaModeGo(effMode)
+			if man.Name != "" {
+				reportMap["manifest_name"] = man.Name
+			}
+
+			var cidrs []string
+			var perimHosts []string
+			cidrs = append(cidrs, man.Scope.CIDRs...)
+			perimHosts = append(perimHosts, man.Scope.Domains...)
+			perimHosts = append(perimHosts, man.Scope.URLs...)
+			perimHosts = append(perimHosts, man.Scope.Hosts...)
+			for _, rawP := range man.PerimeterTargets {
+				var sVal string
+				if json.Unmarshal(rawP, &sVal) == nil && strings.TrimSpace(sVal) != "" {
+					perimHosts = append(perimHosts, strings.TrimSpace(sVal))
+					continue
+				}
+				var objP map[string]any
+				if json.Unmarshal(rawP, &objP) == nil {
+					if c, ok := objP["cidr"].(string); ok && strings.TrimSpace(c) != "" {
+						cidrs = append(cidrs, strings.TrimSpace(c))
+					} else if t, ok := objP["target"].(string); ok && strings.TrimSpace(t) != "" {
+						perimHosts = append(perimHosts, strings.TrimSpace(t))
+					}
+				}
+			}
+			if len(cidrs) > 0 {
+				addLayerOnce("L1:PerimeterAliveDiscovery")
+				reportMap["boreas_discovery"] = RunBoreasAliveDiscoveryGo(BoreasAliveRequestGo{
+					Targets:  cidrs,
+					ProxyURL: effPx,
+				})
+			}
+			if len(perimHosts) > 0 {
+				addLayerOnce("L1:PerimeterAndSockets")
+				var allSock []SocketProbeResult
+				var allWeb []YamlPluginFinding
+				for _, ph := range perimHosts {
+					hOnly := ph
+					wURL := ""
+					pCsv := *portsStr
+					lowPh := strings.ToLower(ph)
+					if strings.HasPrefix(lowPh, "http://") || strings.HasPrefix(lowPh, "https://") {
+						wURL = strings.TrimRight(ph, "/")
+						if u, err := url.Parse(wURL); err == nil && u.Hostname() != "" {
+							hOnly = u.Hostname()
+							if u.Port() != "" && pCsv == "22,80,443,6379,5432,3306,9200" {
+								pCsv = u.Port()
+							}
+						}
+					} else if h, p, err := net.SplitHostPort(ph); err == nil && h != "" {
+						hOnly = h
+						pCsv = p
+					}
+					allSock = append(allSock, ProbePortsConcurrentGo(hOnly, hOnly, parseSocketSpecsFlagGo(pCsv, 0), *tMs)...)
+					if wURL != "" {
+						allWeb = append(allWeb, runStandaloneWebNvtProbeGo(wURL, *dbFlag, effPx, *tMs)...)
+					}
+				}
+				reportMap["socket_findings"] = allSock
+				reportMap["web_findings"] = allWeb
+			}
+
+			ociItems := append([]string{}, man.OciTargets...)
+			ociItems = append(ociItems, man.Sources.Containers...)
+			if len(ociItems) > 0 {
+				addLayerOnce("L3:ContainerImage")
+				var ociReps []*StandaloneOciAuditReportGo
+				for _, oc := range ociItems {
+					ocPath := oc
+					if strings.HasPrefix(strings.ToLower(ocPath), "oci://") {
+						inner := resolveRelManifestPathGo(ocPath[6:], baseDir)
+						if _, err := os.Stat(inner); err == nil {
+							ocPath = "oci://" + inner
+						}
+					} else if !strings.HasPrefix(strings.ToLower(ocPath), "oci-registry://") {
+						ocPath = resolveRelManifestPathGo(ocPath, baseDir)
+					}
+					if rep, err := auditOciStandaloneGo(ocPath, *dbFlag, effPx, true); err == nil && rep != nil {
+						ociReps = append(ociReps, rep)
+					}
+				}
+				reportMap["oci_audits"] = ociReps
+			}
+
+			k8sItems := append([]map[string]any{}, man.K8sTargets...)
+			for _, rawK := range man.Sources.Kubernetes {
+				var ks string
+				if json.Unmarshal(rawK, &ks) == nil && ks != "" {
+					k8sItems = append(k8sItems, map[string]any{"api_url": ks})
+				} else {
+					var km map[string]any
+					if json.Unmarshal(rawK, &km) == nil {
+						k8sItems = append(k8sItems, km)
+					}
+				}
+			}
+			if len(k8sItems) > 0 {
+				addLayerOnce("L3:KubernetesLive")
+				var kTargets []K8sLiveTargetGo
+				for _, ki := range k8sItems {
+					u, _ := ki["api_url"].(string)
+					tok, _ := ki["bearer_token"].(string)
+					if strings.TrimSpace(u) != "" {
+						kTargets = append(kTargets, K8sLiveTargetGo{URL: strings.TrimSpace(u), BearerToken: tok})
+					}
+				}
+				if kRep, kErr := AuditK8sLivePostureGo(&K8sLiveAuditReqGo{Targets: kTargets, ProxyURL: effPx}); kErr == nil {
+					reportMap["k8s_audit"] = kRep
+				}
+			}
+
+			cloudItems := append([]map[string]any{}, man.CloudTargets...)
+			cloudItems = append(cloudItems, man.Sources.CloudAccounts...)
+			if len(cloudItems) > 0 {
+				addLayerOnce("L3:CloudCSPM")
+				var cReps []*CloudCspmCollectReportGo
+				for _, ci := range cloudItems {
+					ci["proxy_url"] = effPx
+					if b, err := json.Marshal(ci); err == nil {
+						if cRep, cErr := CollectCloudCspmFromBytesGo(b); cErr == nil && cRep != nil {
+							cReps = append(cReps, cRep)
+						}
+					}
+				}
+				reportMap["cloud_audits"] = cReps
+			}
+
+			if len(man.ApiTargets) > 0 {
+				addLayerOnce("L4:StatefulApiBola")
+				var apiReps []ApiCrudBolaReportGo
+				for _, apiReq := range man.ApiTargets {
+					apiReq.BolaMode = normalizeBolaModeGo(effMode)
+					if apiReq.ProxyURL == "" {
+						apiReq.ProxyURL = effPx
+					}
+					if apiReq.TimeoutMs <= 0 {
+						apiReq.TimeoutMs = *tMs
+					}
+					apiReps = append(apiReps, RunApiCrudBolaAuditGo(apiReq))
+				}
+				reportMap["api_bola_audits"] = apiReps
+			}
+
+			srcRoots := make([]string, 0, len(man.SourceTargets)+len(man.Sources.Repositories))
+			for _, sp := range append(append([]string{}, man.SourceTargets...), man.Sources.Repositories...) {
+				resolved := resolveRelManifestPathGo(sp, baseDir)
+				if resolved != "" {
+					srcRoots = append(srcRoots, resolved)
+				}
+			}
+			if len(srcRoots) > 0 {
+				addLayerOnce("L5:SourceAndArtifactSCA")
+				reportMap["artifact_sca"] = CatalogArtifactsScaGo(ArtifactScaCatalogReqGo{
+					RootPaths:           srcRoots,
+					IncludeNodeModules:  true,
+					IncludeSitePackages: true,
+				})
+			}
+		} else if strings.HasPrefix(lowT, "oci://") || strings.HasPrefix(lowT, "oci-registry://") || strings.HasSuffix(lowT, ".tar") || strings.HasSuffix(lowT, ".tar.gz") {
+			addLayerOnce("L3:ContainerImage")
+			ociRep, err := auditOciStandaloneGo(rawTarget, *dbFlag, *pxFlag, true)
+			if err != nil {
+				reportMap["ok"] = false
+				reportMap["error"] = err.Error()
+			} else {
+				reportMap["oci_audit"] = ociRep
+			}
+		} else if fi, stErr := os.Stat(rawTarget); stErr == nil && fi.IsDir() {
+			addLayerOnce("L5:SourceAndArtifactSCA")
+			artRep := CatalogArtifactsScaGo(ArtifactScaCatalogReqGo{
+				RootPaths:           []string{rawTarget},
+				IncludeNodeModules:  true,
+				IncludeSitePackages: true,
+			})
+			reportMap["artifact_sca"] = artRep
+		} else if _, ipNet, cidrErr := net.ParseCIDR(rawTarget); cidrErr == nil && ipNet != nil {
+			addLayerOnce("L1:PerimeterAliveDiscovery")
+			borRep := RunBoreasAliveDiscoveryGo(BoreasAliveRequestGo{
+				Targets:  []string{rawTarget},
+				ProxyURL: *pxFlag,
+			})
+			reportMap["boreas_discovery"] = borRep
+		} else {
+			addLayerOnce("L1:PerimeterAndSockets")
+			hostOnly := rawTarget
+			webURL := ""
+			if strings.HasPrefix(lowT, "http://") || strings.HasPrefix(lowT, "https://") {
+				webURL = strings.TrimRight(rawTarget, "/")
+				if u, err := url.Parse(webURL); err == nil && u.Hostname() != "" {
+					hostOnly = u.Hostname()
+					if u.Port() != "" && *portsStr == "22,80,443,6379,5432,3306,9200" {
+						*portsStr = u.Port()
+					}
+				}
+			} else if h, p, err := net.SplitHostPort(rawTarget); err == nil && h != "" {
+				hostOnly = h
+				*portsStr = p
+			}
+			specs := parseSocketSpecsFlagGo(*portsStr, 0)
+			sockHits := ProbePortsConcurrentGo(hostOnly, hostOnly, specs, *tMs)
+			reportMap["socket_findings"] = sockHits
+			if webURL != "" {
+				reportMap["web_findings"] = runStandaloneWebNvtProbeGo(webURL, *dbFlag, *pxFlag, *tMs)
+			}
+			if webURL != "" && (*roleA != "" || *roleB != "" || *adminHdr != "") {
+				addLayerOnce("L4:StatefulApiBola")
+				mkHdr := func(raw string) map[string]string {
+					t := strings.TrimSpace(raw)
+					if t == "" {
+						return nil
+					}
+					if kv := strings.SplitN(t, ":", 2); len(kv) == 2 {
+						return map[string]string{strings.TrimSpace(kv[0]): strings.TrimSpace(kv[1])}
+					}
+					return map[string]string{"Authorization": t}
+				}
+				bolaRep := RunApiCrudBolaAuditGo(ApiCrudBolaRequestGo{
+					BaseURL:   webURL,
+					BolaMode:  *bolaMode,
+					ProxyURL:  *pxFlag,
+					AdminAuth: mkHdr(*adminHdr),
+					RoleAAuth: mkHdr(*roleA),
+					RoleBAuth: mkHdr(*roleB),
+					TimeoutMs: *tMs,
+				})
+				reportMap["api_bola_audit"] = bolaRep
+			}
+		}
+		reportMap["layers_executed"] = layersExecuted
+		if *asJson {
+			b, _ := json.MarshalIndent(reportMap, "", "  ")
+			fmt.Println(string(b))
+		} else {
+			fmt.Printf("SPECTRE Unified Sieve Audit: target=%s | layers=%s | bola_mode=%s\n",
+				rawTarget, strings.Join(layersExecuted, ","), normalizeBolaModeGo(*bolaMode))
 		}
 		return true
 	}

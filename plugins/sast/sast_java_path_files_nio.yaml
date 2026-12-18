@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-PATH-FILES-NIO
+kind: sast-taint-v1
+title: "Java java.nio.file.Files.readString / write Arbitrary Path Access (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-22
+owasp: A03:2021
+qod: 94
+languages:
+- java
+mode: taint
+callees:
+- "Files.readString"
+- "Files.readAllBytes"
+- "Files.write"
+param_sources: true
+sanitizers:
+- "resolveInJail"
+tainted_arg_indices:
+- 0
+remediation: "Normalize paths via `baseDir.resolve(userPath).normalize()` and enforce `startsWith(baseDir)`."
+test_cases:
+  true_positive:
+    language: java
+    code: "class DocStore {\n  byte[] read(Path userPath) throws Exception {\n    return Files.readAllBytes(userPath);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "class DocStoreSafe {\n  byte[] read(Path userPath) throws Exception {\n    Path jailed = resolveInJail(userPath);\n    return Files.readAllBytes(jailed);\n  }\n}\n"

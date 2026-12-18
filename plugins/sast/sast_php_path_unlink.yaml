@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-PATH-UNLINK
+kind: sast-taint-v1
+title: "PHP unlink() Arbitrary File Deletion via Untrusted Path (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-22
+owasp: A03:2021
+qod: 95
+languages:
+- php
+mode: taint
+callees:
+- "unlink"
+sources:
+- "$_GET"
+- "$_POST"
+param_sources: true
+sanitizers:
+- "basename"
+tainted_arg_indices:
+- 0
+remediation: "Strip traversal segments via `basename()` and verify `realpath()` prefix inside an isolated directory."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction remove_upload($file_p) {\n    unlink($file_p);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction remove_upload_safe($file_p) {\n    $clean = basename($file_p);\n    unlink($clean);\n}\n"

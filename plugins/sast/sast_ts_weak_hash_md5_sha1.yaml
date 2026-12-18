@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-WEAK-HASH-MD5-SHA1
+kind: sast-taint-v1
+title: "Node.js crypto.createHash Weak MD5 / SHA-1 Digest (CWE-328)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: Medium
+cvss: 5.8
+cwe: CWE-328
+owasp: A02:2021
+qod: 94
+languages:
+- typescript
+- javascript
+mode: call-ast
+callees:
+- "crypto.createHash"
+- "createHash"
+param_sources: true
+arg_must_contain_any:
+- "'md5'"
+- "\"md5\""
+- "'sha1'"
+- "\"sha1\""
+remediation: "Use `crypto.createHash('sha256')` or `crypto.scrypt` for credential hashing."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "import crypto from 'node:crypto';\nexport function weakHash() {\n  return crypto.createHash('md5');\n}\n"
+  true_negative:
+    language: typescript
+    code: "import crypto from 'node:crypto';\nexport function strongHash() {\n  return crypto.createHash('sha256');\n}\n"

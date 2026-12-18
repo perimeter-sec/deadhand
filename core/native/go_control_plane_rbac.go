@@ -1,5 +1,5 @@
 // SPECTRE Enterprise Multi-User HTTPS Web-RBAC Control Plane, OIDC PKCE S256,
-// Tamper-Evident HMAC-SHA256 Audit Chain & Signed SIEM/Webhook Emitter (v24.3.0, ABI=1000)
+// Tamper-Evident HMAC-SHA256 Audit Chain & Signed SIEM/Webhook Emitter (v25.0.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -404,17 +404,34 @@ func VerifyAuditChainGo(entries []ControlPlaneAuditEntryGo, hmacKey []byte) (boo
 }
 
 type ControlPlanePrincipalGo struct {
-	Username     string `json:"username"`
-	Role         string `json:"role"`
-	PasswordHash string `json:"password_hash"`
+	Username         string   `json:"username"`
+	Role             string   `json:"role"`
+	PasswordHash     string   `json:"password_hash"`
+	AllowedAssetTags []string `json:"allowed_asset_tags,omitempty"`
 }
 
 type controlPlaneSessionGo struct {
-	SessionID string
-	Username  string
-	Role      string
-	CsrfToken string
-	ExpiresAt time.Time
+	SessionID        string
+	Username         string
+	Role             string
+	CsrfToken        string
+	AllowedAssetTags []string
+	ExpiresAt        time.Time
+}
+
+type ControlPlaneExceptionRequestGo struct {
+	RequestID   string `json:"request_id"`
+	FindingKey  string `json:"finding_key"`
+	FindingID   int    `json:"finding_id,omitempty"`
+	TargetState string `json:"target_state"` // Risk-Accepted | False-Positive
+	Reason      string `json:"reason"`
+	ExpiresAt   string `json:"expires_at,omitempty"`
+	RequestedBy string `json:"requested_by"`
+	RequestedAt string `json:"requested_at"`
+	Status      string `json:"status"` // PENDING_FOUR_EYES | APPROVED | REJECTED
+	DecidedBy   string `json:"decided_by,omitempty"`
+	DecidedAt   string `json:"decided_at,omitempty"`
+	Comment     string `json:"comment,omitempty"`
 }
 
 type controlPlanePkceStateGo struct {
@@ -449,12 +466,13 @@ type ControlPlaneScanJobGo struct {
 }
 
 type ControlPlanePersistedStateGo struct {
-	Principals []ControlPlanePrincipalGo  `json:"principals"`
-	AuditLog   []ControlPlaneAuditEntryGo `json:"audit_log"`
-	Projects   []map[string]any           `json:"projects"`
-	Findings   []map[string]any           `json:"findings"`
-	ScanJobs   []ControlPlaneScanJobGo    `json:"scan_jobs,omitempty"`
-	SlaMetrics ControlPlaneSlaSnapshotGo  `json:"sla_metrics"`
+	Principals        []ControlPlanePrincipalGo        `json:"principals"`
+	AuditLog          []ControlPlaneAuditEntryGo       `json:"audit_log"`
+	Projects          []map[string]any                 `json:"projects"`
+	Findings          []map[string]any                 `json:"findings"`
+	ScanJobs          []ControlPlaneScanJobGo          `json:"scan_jobs,omitempty"`
+	PendingExceptions []ControlPlaneExceptionRequestGo `json:"pending_exceptions,omitempty"`
+	SlaMetrics        ControlPlaneSlaSnapshotGo        `json:"sla_metrics"`
 }
 
 type ControlPlaneServerStateGo struct {
@@ -475,6 +493,7 @@ type ControlPlaneServerStateGo struct {
 	projects           []map[string]any
 	findings           []map[string]any
 	scanJobs           []ControlPlaneScanJobGo
+	pendingExceptions  []ControlPlaneExceptionRequestGo
 	slaMetrics         ControlPlaneSlaSnapshotGo
 }
 
@@ -506,6 +525,7 @@ func NewControlPlaneServerStateGo(
 		projects:           []map[string]any{},
 		findings:           []map[string]any{},
 		scanJobs:           []ControlPlaneScanJobGo{},
+		pendingExceptions:  []ControlPlaneExceptionRequestGo{},
 		slaMetrics: ControlPlaneSlaSnapshotGo{
 			TotalOpen:        0,
 			RemediatedCount:  0,
@@ -615,12 +635,13 @@ func (st *ControlPlaneServerStateGo) persistStateLockedGo() {
 		prList = append(prList, p)
 	}
 	snap := ControlPlanePersistedStateGo{
-		Principals: prList,
-		AuditLog:   st.auditLog,
-		Projects:   st.projects,
-		Findings:   st.findings,
-		ScanJobs:   st.scanJobs,
-		SlaMetrics: st.slaMetrics,
+		Principals:        prList,
+		AuditLog:          st.auditLog,
+		Projects:          st.projects,
+		Findings:          st.findings,
+		ScanJobs:          st.scanJobs,
+		PendingExceptions: st.pendingExceptions,
+		SlaMetrics:        st.slaMetrics,
 	}
 	raw, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
@@ -680,12 +701,19 @@ func (st *ControlPlaneServerStateGo) BindStateFileGo(path string) error {
 			st.scanJobs = loaded.ScanJobs
 		}
 	}
+	if loaded.PendingExceptions != nil {
+		st.pendingExceptions = loaded.PendingExceptions
+	}
 	st.slaMetrics = loaded.SlaMetrics
 	st.recomputeSlaLockedGo()
 	return nil
 }
 
 func (st *ControlPlaneServerStateGo) UpsertPrincipalGo(username, role, password string) error {
+	return st.UpsertPrincipalScopedGo(username, role, password, nil)
+}
+
+func (st *ControlPlaneServerStateGo) UpsertPrincipalScopedGo(username, role, password string, allowedTags []string) error {
 	u := strings.TrimSpace(username)
 	if u == "" || len(u) > 128 || hasForbiddenAuditDelimiterGo(u) || roleRankControlPlaneGo(role) == 0 {
 		return errors.New("invalid_principal_or_role")
@@ -694,8 +722,20 @@ func (st *ControlPlaneServerStateGo) UpsertPrincipalGo(username, role, password 
 	if err != nil {
 		return err
 	}
+	cleanTags := make([]string, 0, len(allowedTags))
+	for _, tg := range allowedTags {
+		t := strings.ToLower(strings.TrimSpace(tg))
+		if t != "" {
+			cleanTags = append(cleanTags, t)
+		}
+	}
 	st.mu.Lock()
-	st.principals[u] = ControlPlanePrincipalGo{Username: u, Role: strings.TrimSpace(role), PasswordHash: pwHash}
+	st.principals[u] = ControlPlanePrincipalGo{
+		Username:         u,
+		Role:             strings.TrimSpace(role),
+		PasswordHash:     pwHash,
+		AllowedAssetTags: cleanTags,
+	}
 	for sid, sess := range st.sessions {
 		if sess.Username == u {
 			delete(st.sessions, sid)
@@ -704,6 +744,206 @@ func (st *ControlPlaneServerStateGo) UpsertPrincipalGo(username, role, password 
 	st.persistStateLockedGo()
 	st.mu.Unlock()
 	return nil
+}
+
+func PrincipalCanAccessAssetGo(role string, allowedTags []string, assetTags []string) bool {
+	if strings.TrimSpace(role) == RoleOrgAdmin || len(allowedTags) == 0 {
+		return true
+	}
+	allowedSet := make(map[string]struct{}, len(allowedTags))
+	for _, t := range allowedTags {
+		tl := strings.ToLower(strings.TrimSpace(t))
+		if tl == "*" {
+			return true
+		}
+		if tl != "" {
+			allowedSet[tl] = struct{}{}
+		}
+	}
+	if len(allowedSet) == 0 {
+		return true
+	}
+	for _, at := range assetTags {
+		atl := strings.ToLower(strings.TrimSpace(at))
+		if _, ok := allowedSet[atl]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func extractRecordAssetTagsGo(rec map[string]any) []string {
+	if rec == nil {
+		return nil
+	}
+	var out []string
+	switch tv := rec["asset_tags"].(type) {
+	case []string:
+		out = append(out, tv...)
+	case []any:
+		for _, item := range tv {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				out = append(out, strings.TrimSpace(s))
+			}
+		}
+	case string:
+		for _, p := range strings.Split(tv, ",") {
+			if strings.TrimSpace(p) != "" {
+				out = append(out, strings.TrimSpace(p))
+			}
+		}
+	}
+	return out
+}
+
+func (st *ControlPlaneServerStateGo) RequestFindingExceptionGo(
+	requester, role, findingKey string,
+	findingID int,
+	targetState, reason, expiresAt string,
+) (ControlPlaneExceptionRequestGo, error) {
+	u := strings.TrimSpace(requester)
+	if u == "" || roleRankControlPlaneGo(role) < roleRankControlPlaneGo(RoleSecOpsEngineer) {
+		return ControlPlaneExceptionRequestGo{}, errors.New("insufficient_role_for_exception_request")
+	}
+	tsClean := strings.TrimSpace(targetState)
+	if tsClean != "Risk-Accepted" && tsClean != "False-Positive" {
+		return ControlPlaneExceptionRequestGo{}, errors.New("invalid_exception_target_state")
+	}
+	rsnClean := strings.TrimSpace(reason)
+	if len(rsnClean) < 12 {
+		return ControlPlaneExceptionRequestGo{}, errors.New("exception_reason_too_short")
+	}
+	if tsClean == "Risk-Accepted" {
+		expParsed, expOk := parseControlPlaneExpiryGo(expiresAt)
+		if !expOk || !expParsed.After(time.Now().UTC()) {
+			return ControlPlaneExceptionRequestGo{}, errors.New("risk_acceptance_requires_valid_future_expiry")
+		}
+	}
+
+	st.mu.Lock()
+	pr, hasPr := st.principals[u]
+	var allowedTags []string
+	if hasPr {
+		allowedTags = pr.AllowedAssetTags
+	}
+	foundIdx := -1
+	for idx := range st.findings {
+		fk, _ := st.findings[idx]["finding_key"].(string)
+		fid := extractFindingIntGo(st.findings[idx]["id"])
+		if (findingKey != "" && fk == findingKey) || (findingID > 0 && fid == findingID) {
+			if !PrincipalCanAccessAssetGo(role, allowedTags, extractRecordAssetTagsGo(st.findings[idx])) {
+				st.mu.Unlock()
+				st.AppendAuditEventGo(u, role, "ASSET_TAG_RBAC_DENIED", fk)
+				return ControlPlaneExceptionRequestGo{}, errors.New("asset_tag_scope_denied")
+			}
+			foundIdx = idx
+			if findingKey == "" {
+				findingKey = fk
+			}
+			break
+		}
+	}
+	if foundIdx < 0 {
+		st.mu.Unlock()
+		return ControlPlaneExceptionRequestGo{}, errors.New("finding_not_found")
+	}
+	tok, _ := randomHexTokenGo(8)
+	rec := ControlPlaneExceptionRequestGo{
+		RequestID:   "exc_" + tok,
+		FindingKey:  findingKey,
+		FindingID:   findingID,
+		TargetState: tsClean,
+		Reason:      rsnClean,
+		ExpiresAt:   strings.TrimSpace(expiresAt),
+		RequestedBy: u,
+		RequestedAt: time.Now().UTC().Format(time.RFC3339),
+		Status:      "PENDING_FOUR_EYES",
+	}
+	st.findings[foundIdx]["pending_exception_id"] = rec.RequestID
+	st.pendingExceptions = append(st.pendingExceptions, rec)
+	st.persistStateLockedGo()
+	st.mu.Unlock()
+
+	st.AppendAuditEventGo(u, role, "EXCEPTION_REQUESTED", rec.RequestID+":"+findingKey)
+	return rec, nil
+}
+
+func (st *ControlPlaneServerStateGo) ApproveFindingExceptionGo(
+	approver, role, requestID, decision, comment string,
+) (ControlPlaneExceptionRequestGo, error) {
+	u := strings.TrimSpace(approver)
+	if u == "" || roleRankControlPlaneGo(role) < roleRankControlPlaneGo(RoleSecOpsEngineer) {
+		return ControlPlaneExceptionRequestGo{}, errors.New("insufficient_role_for_exception_approval")
+	}
+	decClean := strings.ToUpper(strings.TrimSpace(decision))
+	if decClean != "APPROVE" && decClean != "REJECT" {
+		return ControlPlaneExceptionRequestGo{}, errors.New("invalid_exception_decision")
+	}
+
+	st.mu.Lock()
+	reqIdx := -1
+	for i := range st.pendingExceptions {
+		if st.pendingExceptions[i].RequestID == strings.TrimSpace(requestID) {
+			reqIdx = i
+			break
+		}
+	}
+	if reqIdx < 0 {
+		st.mu.Unlock()
+		return ControlPlaneExceptionRequestGo{}, errors.New("exception_request_not_found")
+	}
+	rec := st.pendingExceptions[reqIdx]
+	if rec.Status != "PENDING_FOUR_EYES" {
+		st.mu.Unlock()
+		return ControlPlaneExceptionRequestGo{}, errors.New("exception_request_already_decided")
+	}
+	if strings.EqualFold(u, rec.RequestedBy) {
+		st.mu.Unlock()
+		st.AppendAuditEventGo(u, role, "FOUR_EYES_VIOLATION_BLOCKED", rec.RequestID)
+		return ControlPlaneExceptionRequestGo{}, errors.New("four_eyes_violation_same_principal")
+	}
+	if pr, hasPr := st.principals[u]; hasPr && len(pr.AllowedAssetTags) > 0 {
+		for idx := range st.findings {
+			fk, _ := st.findings[idx]["finding_key"].(string)
+			fid := extractFindingIntGo(st.findings[idx]["id"])
+			if (rec.FindingKey != "" && fk == rec.FindingKey) || (rec.FindingID > 0 && fid == rec.FindingID) {
+				if !PrincipalCanAccessAssetGo(role, pr.AllowedAssetTags, extractRecordAssetTagsGo(st.findings[idx])) {
+					st.mu.Unlock()
+					st.AppendAuditEventGo(u, role, "ASSET_TAG_RBAC_DENIED", rec.RequestID)
+					return ControlPlaneExceptionRequestGo{}, errors.New("asset_tag_scope_denied")
+				}
+				break
+			}
+		}
+	}
+
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+	rec.DecidedBy = u
+	rec.DecidedAt = nowStr
+	rec.Comment = strings.TrimSpace(comment)
+	if decClean == "APPROVE" {
+		rec.Status = "APPROVED"
+		for idx := range st.findings {
+			fk, _ := st.findings[idx]["finding_key"].(string)
+			fid := extractFindingIntGo(st.findings[idx]["id"])
+			if (rec.FindingKey != "" && fk == rec.FindingKey) || (rec.FindingID > 0 && fid == rec.FindingID) {
+				st.findings[idx]["triage_status"] = rec.TargetState
+				st.findings[idx]["lifecycle_state"] = rec.TargetState
+				st.findings[idx]["accepted_by"] = rec.RequestedBy + " (approved:" + u + ")"
+				st.findings[idx]["acceptance_reason"] = rec.Reason
+				st.findings[idx]["acceptance_expires_at"] = rec.ExpiresAt
+			}
+		}
+		st.recomputeSlaLockedGo()
+	} else {
+		rec.Status = "REJECTED"
+	}
+	st.pendingExceptions[reqIdx] = rec
+	st.persistStateLockedGo()
+	st.mu.Unlock()
+
+	st.AppendAuditEventGo(u, role, "EXCEPTION_"+rec.Status, rec.RequestID+":"+rec.FindingKey)
+	return rec, nil
 }
 
 func (st *ControlPlaneServerStateGo) AppendAuditEventGo(actor, role, action, target string) ControlPlaneAuditEntryGo {
@@ -794,6 +1034,9 @@ func (st *ControlPlaneServerStateGo) issueSessionGo(w http.ResponseWriter, usern
 		ExpiresAt: nowUtc.Add(8 * time.Hour),
 	}
 	st.mu.Lock()
+	if pr, hasPr := st.principals[username]; hasPr && len(pr.AllowedAssetTags) > 0 {
+		sess.AllowedAssetTags = append([]string{}, pr.AllowedAssetTags...)
+	}
 	var userSids []string
 	for k, v := range st.sessions {
 		if nowUtc.After(v.ExpiresAt) {
@@ -1350,8 +1593,19 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 			return
 		}
 		st.mu.RLock()
-		projs := cloneControlPlaneMapSliceGo(st.projects)
-		findCnt := len(st.findings)
+		rawProjs := cloneControlPlaneMapSliceGo(st.projects)
+		projs := make([]map[string]any, 0, len(rawProjs))
+		for _, pr := range rawProjs {
+			if PrincipalCanAccessAssetGo(sess.Role, sess.AllowedAssetTags, extractRecordAssetTagsGo(pr)) {
+				projs = append(projs, pr)
+			}
+		}
+		findCnt := 0
+		for _, fn := range st.findings {
+			if PrincipalCanAccessAssetGo(sess.Role, sess.AllowedAssetTags, extractRecordAssetTagsGo(fn)) {
+				findCnt++
+			}
+		}
 		jobCnt := len(st.scanJobs)
 		st.mu.RUnlock()
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -1415,7 +1669,7 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 			ass, _ := f["asset"].(string)
 			cwe, _ := f["cwe"].(string)
 			cvss, _ := f["cvss_score"].(float64)
-			cefEvents = append(cefEvents, FormatArcSightCefGo("24.3.0", rID, tit, cvss, ass, cwe))
+			cefEvents = append(cefEvents, FormatArcSightCefGo("25.0.0", rID, tit, cvss, ass, cwe))
 		}
 		slaSnap := st.slaMetrics
 		st.mu.RUnlock()
@@ -1593,6 +1847,80 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 			"updated":     updated,
 			"sla_metrics": slaSnap,
 		})
+	})
+
+	mux.HandleFunc("/api/v1/findings/exceptions/request", func(w http.ResponseWriter, r *http.Request) {
+		applyControlPlaneSecurityHeadersGo(w)
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodPost {
+			http.Error(w, `{"error":"method_not_allowed"}`, http.StatusMethodNotAllowed)
+			return
+		}
+		sess, ok := st.authenticateRequestGo(w, r, RoleSecOpsEngineer, true)
+		if !ok {
+			return
+		}
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 16384))
+		var req struct {
+			FindingKey  string `json:"finding_key"`
+			FindingID   int    `json:"finding_id"`
+			TargetState string `json:"target_state"`
+			Reason      string `json:"reason"`
+			ExpiresAt   string `json:"expires_at"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			http.Error(w, `{"error":"bad_json"}`, http.StatusBadRequest)
+			return
+		}
+		rec, err := st.RequestFindingExceptionGo(
+			sess.Username, sess.Role, req.FindingKey, req.FindingID, req.TargetState, req.Reason, req.ExpiresAt,
+		)
+		if err != nil {
+			code := http.StatusBadRequest
+			if err.Error() == "asset_tag_scope_denied" {
+				code = http.StatusForbidden
+			}
+			w.WriteHeader(code)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "exception": rec})
+	})
+
+	mux.HandleFunc("/api/v1/findings/exceptions/approve", func(w http.ResponseWriter, r *http.Request) {
+		applyControlPlaneSecurityHeadersGo(w)
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodPost {
+			http.Error(w, `{"error":"method_not_allowed"}`, http.StatusMethodNotAllowed)
+			return
+		}
+		sess, ok := st.authenticateRequestGo(w, r, RoleSecOpsEngineer, true)
+		if !ok {
+			return
+		}
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 16384))
+		var req struct {
+			RequestID string `json:"request_id"`
+			Decision  string `json:"decision"`
+			Comment   string `json:"comment"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			http.Error(w, `{"error":"bad_json"}`, http.StatusBadRequest)
+			return
+		}
+		rec, err := st.ApproveFindingExceptionGo(
+			sess.Username, sess.Role, req.RequestID, req.Decision, req.Comment,
+		)
+		if err != nil {
+			code := http.StatusBadRequest
+			if err.Error() == "four_eyes_violation_same_principal" || err.Error() == "asset_tag_scope_denied" {
+				code = http.StatusForbidden
+			}
+			w.WriteHeader(code)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "exception": rec})
 	})
 
 	mux.HandleFunc("/api/v1/studio/ipc", func(w http.ResponseWriter, r *http.Request) {

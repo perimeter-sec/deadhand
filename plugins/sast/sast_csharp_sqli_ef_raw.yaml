@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CSHARP-SQLI-EF-RAW
+kind: sast-taint-v1
+title: "C# Entity Framework ExecuteSqlRaw Dynamic SQL String Injection (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.2
+cwe: CWE-89
+owasp: A03:2021
+qod: 96
+languages:
+- csharp
+mode: taint
+callees:
+- "Database.ExecuteSqlRaw"
+- "db.Database.ExecuteSqlRaw"
+- "FromSqlRaw"
+param_sources: true
+sanitizers:
+- "int.Parse"
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: "Use `ExecuteSqlInterpolated($\"...\")` or pass `{0}` placeholders with `SqlParameter` arguments."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "class EfStore {\n  void Purge(DbContext db, string role) {\n    string q = \"DELETE FROM Users WHERE Role = '\" + role + \"'\";\n    db.Database.ExecuteSqlRaw(q);\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "class EfStoreSafe {\n  void Purge(DbContext db, string role) {\n    db.Database.ExecuteSqlRaw(\"DELETE FROM Users WHERE Role = {0}\", role);\n  }\n}\n"

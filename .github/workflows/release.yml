@@ -3,7 +3,7 @@ name: SPECTRE Multi-OS Prebuilt Release & Threat-Intel DB Pipeline
 on:
   push:
     tags:
-      - 'v24.*'
+      - 'v2[45].*'
 
 permissions:
   contents: read
@@ -46,8 +46,16 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            dpkg-dev fakeroot g++ libssl-dev python3-cryptography python3-urllib3 python3-yaml
-          command -v cargo >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends cargo rustc
+            curl dpkg-dev fakeroot g++ libssl-dev python3-cryptography python3-urllib3 python3-yaml
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1 || ! python3 -c 'import subprocess,sys; v=subprocess.check_output(["rustc","--version"],text=True).split()[1]; p=[int(x) for x in v.split(".")[:2]]; sys.exit(0 if (p[0],p[1])>=(1,85) else 1)'; then
+            if command -v rustup >/dev/null 2>&1; then
+              rustup toolchain install 1.85.0 --profile minimal && rustup default 1.85.0
+            else
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.85.0
+            fi
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
           command -v go >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends golang-go
           g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
             -std=c++17 -shared -fPIC -pthread core/native/*.cpp \
@@ -60,6 +68,7 @@ jobs:
           ./core/native/spectre-intel-indexer sync-db --intel-db intel/spectre_intel.db || echo "[BOOTSTRAP] Using embedded clean-room Threat-Intel seed"
           python3 spectre_cli.py --doctor
           ./core/native/spectre-intel-indexer doctor
+          python3 -c 'b=open("intel/spectre_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
           mkdir -p dist-assets release-out/spectre/intel
           cp intel/spectre_intel.db release-out/spectre/intel/spectre_intel.db
           if [ "$TARGET_ID" = "linux-amd64" ]; then
@@ -79,6 +88,14 @@ jobs:
           TARGET_ID: ${{ matrix.target_id }}
         run: |
           brew install openssl@3 go
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1 || ! python3 -c 'import subprocess,sys; v=subprocess.check_output(["rustc","--version"],text=True).split()[1]; p=[int(x) for x in v.split(".")[:2]]; sys.exit(0 if (p[0],p[1])>=(1,85) else 1)'; then
+            if command -v rustup >/dev/null 2>&1; then
+              rustup toolchain install 1.85.0 --profile minimal && rustup default 1.85.0
+            else
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.85.0
+            fi
+          fi
           OPENSSL_PREFIX="$(brew --prefix openssl@3)"
           clang++ -O3 -Werror -Wall -Wextra -std=c++17 -dynamiclib -fPIC \
             -I"${OPENSSL_PREFIX}/include" -L"${OPENSSL_PREFIX}/lib" \
@@ -92,6 +109,7 @@ jobs:
           ./core/native/spectre-intel-indexer sync-db --intel-db intel/spectre_intel.db || echo "[BOOTSTRAP] Using embedded clean-room Threat-Intel seed"
           python3 spectre_cli.py --doctor
           ./core/native/spectre-intel-indexer doctor
+          python3 -c 'b=open("intel/spectre_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
           mkdir -p dist-assets release-out/spectre/intel
           cp intel/spectre_intel.db release-out/spectre/intel/spectre_intel.db
           cp -R agents config core plugins schemas ui CHANGELOG.md LICENSE README.md \
@@ -123,6 +141,7 @@ jobs:
           ./core/native/spectre-intel-indexer.exe sync-db --intel-db intel/spectre_intel.db || echo "[BOOTSTRAP] Using embedded clean-room Threat-Intel seed"
           python spectre_cli.py --doctor
           ./core/native/spectre-intel-indexer.exe doctor
+          python -c 'b=open("intel/spectre_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
           mkdir -p dist-assets release-out/spectre/intel
           cp intel/spectre_intel.db release-out/spectre/intel/spectre_intel.db
           cp -R agents config core plugins schemas ui CHANGELOG.md LICENSE README.md \

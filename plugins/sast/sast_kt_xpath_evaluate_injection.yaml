@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-XPATH-EVALUATE-INJECTION
+kind: sast-taint-v1
+title: "Kotlin XPath.evaluate Dynamic Expression Injection (CWE-643)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.2
+cwe: CWE-643
+owasp: A03:2021
+qod: 93
+languages:
+- kotlin
+mode: taint
+callees:
+- "xpath.evaluate"
+- "xpath.compile"
+param_sources: true
+sanitizers:
+- "escapeXPath"
+tainted_arg_indices:
+- 0
+remediation: "Bind user inputs via `XPathVariableResolver` instead of interpolating strings into XPath queries."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun queryXml(xpath: XPath, user: String, doc: Document) {\n    val q = \"//users/user[@name='$user']\"\n    xpath.evaluate(q, doc)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun queryXmlSafe(xpath: XPath, doc: Document) {\n    xpath.evaluate(\"//users/user[@active='true']\", doc)\n}\n"

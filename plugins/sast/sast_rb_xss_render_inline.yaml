@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-XSS-RENDER-INLINE
+kind: sast-taint-v1
+title: "Ruby on Rails render inline: Untrusted ERB Template Execution (CWE-79)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.3
+cwe: CWE-79
+owasp: A03:2021
+qod: 95
+languages:
+- ruby
+mode: taint
+callees:
+- "render_inline_erb"
+param_sources: true
+sanitizers:
+- "ERB::Util.html_escape"
+tainted_arg_indices:
+- 0
+remediation: "Render static view templates with bound locals instead of dynamic inline ERB strings."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def preview_snippet(user_tpl)\n  render_inline_erb(user_tpl)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def preview_snippet_safe(user_tpl)\n  esc = ERB::Util.html_escape(user_tpl)\n  render_inline_erb(esc)\nend\n"

@@ -1,4 +1,4 @@
-// SPECTRE Ultra-Light Outbound mTLS 1.3 + Ed25519-Pinned Fleet Sensor (`spectre-agent` v24.3.0, ABI 1000)
+// SPECTRE Ultra-Light Outbound mTLS 1.3 + Ed25519-Pinned Fleet Sensor (`spectre-agent` v25.0.0, ABI 1000)
 // SPDX-License-Identifier: MIT
 // Zero inbound listening sockets, < 15 MB RSS memory ceiling, 2-phase SHA-256 delta + RFC 8878 zstd push.
 package main
@@ -24,21 +24,32 @@ import (
 	"time"
 )
 
-const SpectreAgentVersion = "24.3.0"
+const SpectreAgentVersion = "25.0.0"
+
+type AgentInstalledApp struct {
+	DisplayName     string `json:"display_name"`
+	DisplayVersion  string `json:"display_version"`
+	Publisher       string `json:"publisher,omitempty"`
+	BundleID        string `json:"bundle_id,omitempty"`
+	InstallLocation string `json:"install_location,omitempty"`
+	Arch            string `json:"arch,omitempty"`
+	Source          string `json:"source,omitempty"`
+}
 
 type FleetAgentInventory struct {
-	ABI              int               `json:"abi"`
-	AgentVersion     string            `json:"agent_version"`
-	AgentID          string            `json:"agent_id"`
-	Hostname         string            `json:"hostname"`
-	OSType           string            `json:"os_type"`
-	OSRelease        string            `json:"os_release,omitempty"`
-	KernelVersion    string            `json:"kernel_version,omitempty"`
-	ProductName      string            `json:"product_name,omitempty"`
-	BuildMajor       int               `json:"build_major,omitempty"`
-	UBR              int               `json:"ubr,omitempty"`
-	InstalledKBs     []string          `json:"installed_kbs,omitempty"`
-	Registry         map[string]string `json:"registry,omitempty"`
+	ABI              int                 `json:"abi"`
+	AgentVersion     string              `json:"agent_version"`
+	AgentID          string              `json:"agent_id"`
+	Hostname         string              `json:"hostname"`
+	OSType           string              `json:"os_type"`
+	OSRelease        string              `json:"os_release,omitempty"`
+	KernelVersion    string              `json:"kernel_version,omitempty"`
+	ProductName      string              `json:"product_name,omitempty"`
+	BuildMajor       int                 `json:"build_major,omitempty"`
+	UBR              int                 `json:"ubr,omitempty"`
+	InstalledKBs     []string            `json:"installed_kbs,omitempty"`
+	InstalledApps    []AgentInstalledApp `json:"installed_apps,omitempty"`
+	Registry         map[string]string   `json:"registry,omitempty"`
 	SshdConfig       string            `json:"sshd_config,omitempty"`
 	PackagesText     string            `json:"packages_text,omitempty"`
 	PackageCount     int               `json:"package_count"`

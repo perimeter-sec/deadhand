@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-SQLI-EXPOSED-EXEC
+kind: sast-taint-v1
+title: "Kotlin JetBrains Exposed Transaction.exec Dynamic Raw SQL Injection (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.8
+cwe: CWE-89
+owasp: A03:2021
+qod: 94
+languages:
+- kotlin
+mode: taint
+callees:
+- "currentTxn.exec"
+- "exposedTx.exec"
+param_sources: true
+sanitizers:
+- "toLong"
+tainted_arg_indices:
+- 0
+remediation: "Use Exposed type-safe DSL (`Users.select { Users.email eq email }`) or parameterized `exec(sql, args)`."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun rawLookup(exposedTx: Transaction, code: String) {\n    val q = \"SELECT * FROM vouchers WHERE code = '$code'\"\n    exposedTx.exec(q)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun rawLookupSafe(exposedTx: Transaction) {\n    exposedTx.exec(\"SELECT 1\")\n}\n"

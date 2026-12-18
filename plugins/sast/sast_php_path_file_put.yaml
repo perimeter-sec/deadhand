@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-PATH-FILE-PUT
+kind: sast-taint-v1
+title: "PHP file_put_contents Arbitrary File Write / Webshell Upload (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-22
+owasp: A03:2021
+qod: 96
+languages:
+- php
+mode: taint
+callees:
+- "file_put_contents"
+sources:
+- "$_GET"
+- "$_POST"
+param_sources: true
+sanitizers:
+- "basename"
+tainted_arg_indices:
+- 0
+remediation: "Generate server-side UUID filenames and store uploads outside the PHP-executable webroot."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction save_file($dest, $data) {\n    file_put_contents($dest, $data);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction save_file_safe($dest, $data) {\n    $clean = basename($dest);\n    file_put_contents($clean, $data);\n}\n"

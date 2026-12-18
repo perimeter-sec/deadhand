@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-CMDI-COMMAND-NEW
+kind: sast-taint-v1
+title: "Rust std::process::Command::new Untrusted Binary Execution (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-78
+owasp: A03:2021
+qod: 96
+languages:
+- rust
+mode: taint
+callees:
+- "Command::new"
+- "std::process::Command::new"
+- "tokio::process::Command::new"
+sources:
+- "env::args"
+- "req.query"
+param_sources: true
+sanitizers:
+- "sanitize_bin"
+- "allowlist_bin"
+tainted_arg_indices:
+- 0
+remediation: "Pin Command::new to a constant allowlisted binary path and validate arguments without invoking a shell."
+test_cases:
+  true_positive:
+    language: rust
+    code: "use std::process::Command;\npub fn run_tool(user_bin: &str) {\n    let _ = Command::new(user_bin);\n}\n"
+  true_negative:
+    language: rust
+    code: "use std::process::Command;\npub fn run_tool_safe() {\n    let _ = Command::new(\"/usr/bin/uptime\");\n}\n"

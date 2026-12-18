@@ -40,6 +40,8 @@ type OciArchiveInspectReportGo struct {
 	ImageUser         string                  `json:"image_user"`
 	HasImageConfig    bool                    `json:"has_image_config"`
 	RunsAsRoot        bool                    `json:"runs_as_root"`
+	SourceRevision    string                  `json:"source_revision,omitempty"`
+	SourceRepository  string                  `json:"source_repository,omitempty"`
 	EnvEntries        []string                `json:"env_entries,omitempty"`
 	Dependencies      []CatalogedDependencyGo `json:"dependencies,omitempty"`
 }
@@ -51,9 +53,42 @@ type dockerSaveManifestEntryGo struct {
 
 type ociImageConfigDocGo struct {
 	Config struct {
-		User string   `json:"User"`
-		Env  []string `json:"Env"`
+		User   string            `json:"User"`
+		Env    []string          `json:"Env"`
+		Labels map[string]string `json:"Labels"`
 	} `json:"config"`
+}
+
+func extractOciSourceLineageGo(labels map[string]string, annotations map[string]string) (string, string) {
+	pick := func(keys ...string) string {
+		for _, k := range keys {
+			if labels != nil {
+				if v := strings.TrimSpace(labels[k]); v != "" {
+					return v
+				}
+			}
+			if annotations != nil {
+				if v := strings.TrimSpace(annotations[k]); v != "" {
+					return v
+				}
+			}
+		}
+		return ""
+	}
+	rev := pick(
+		"org.opencontainers.image.revision",
+		"org.label-schema.vcs-ref",
+		"vcs-ref",
+		"git.commit",
+		"io.openshift.build.commit.id",
+	)
+	repo := pick(
+		"org.opencontainers.image.source",
+		"org.opencontainers.image.url",
+		"org.label-schema.vcs-url",
+		"io.openshift.build.source-location",
+	)
+	return truncStrGo(rev, 80), truncStrGo(repo, 200)
 }
 
 func normalizeTarRelPathGo(raw string) string {

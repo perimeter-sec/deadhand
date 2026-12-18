@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-PATH-TRAVERSAL-FS-READ
+kind: sast-taint-v1
+title: "Rust std::fs::read_to_string / File::open Arbitrary Path Read (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.2
+cwe: CWE-22
+owasp: A03:2021
+qod: 94
+languages:
+- rust
+mode: taint
+callees:
+- "fs::read_to_string"
+- "std::fs::read_to_string"
+- "File::open"
+- "std::fs::read"
+param_sources: true
+sanitizers:
+- "canonical_jail"
+- "sanitize_filename"
+tainted_arg_indices:
+- 0
+remediation: "Canonicalize paths via Path::canonicalize() and enforce Path::starts_with(BASE_DIR) containment."
+test_cases:
+  true_positive:
+    language: rust
+    code: "use std::fs;\npub fn load_doc(rel_path: &str) -> String {\n    fs::read_to_string(rel_path).unwrap_or_default()\n}\n"
+  true_negative:
+    language: rust
+    code: "use std::fs;\npub fn load_doc_safe(rel_path: &str) -> String {\n    let safe_p = canonical_jail(rel_path);\n    fs::read_to_string(safe_p).unwrap_or_default()\n}\n"

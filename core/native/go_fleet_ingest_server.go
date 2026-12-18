@@ -44,8 +44,9 @@ type FleetIngestAgentRecordGo struct {
 	ProductName      string            `json:"product_name,omitempty"`
 	BuildMajor       int               `json:"build_major,omitempty"`
 	UBR              int               `json:"ubr,omitempty"`
-	InstalledKBs     []string          `json:"installed_kbs,omitempty"`
-	Registry         map[string]string `json:"registry,omitempty"`
+	InstalledKBs     []string                  `json:"installed_kbs,omitempty"`
+	InstalledApps    []InstalledSoftwareItemGo `json:"installed_apps,omitempty"`
+	Registry         map[string]string         `json:"registry,omitempty"`
 	SshdConfig       string            `json:"sshd_config,omitempty"`
 	PackagesText     string            `json:"packages_text,omitempty"`
 	PackageCount     int               `json:"package_count"`

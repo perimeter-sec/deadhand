@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-CRYPTO-WEAK-SHA1
+kind: sast-taint-v1
+title: "C/C++ OpenSSL Weak SHA-1 Digest Initialization (CWE-328)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: Medium
+cvss: 5.5
+cwe: CWE-328
+owasp: A02:2021
+qod: 93
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "EVP_sha1"
+- "SHA1_Init"
+param_sources: true
+remediation: "Migrate signature and integrity digests from `EVP_sha1()` to `EVP_sha256()`."
+test_cases:
+  true_positive:
+    language: c
+    code: "void init_sha() {\n    EVP_sha1();\n}\n"
+  true_negative:
+    language: c
+    code: "void init_sha_safe() {\n    EVP_sha256();\n}\n"

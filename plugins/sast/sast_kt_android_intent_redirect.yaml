@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-ANDROID-INTENT-REDIRECT
+kind: sast-taint-v1
+title: "Kotlin Android startActivity Untrusted Nested Intent Redirection (CWE-601)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 7.8
+cwe: CWE-601
+owasp: A01:2021
+qod: 92
+languages:
+- kotlin
+mode: taint
+callees:
+- "startActivity"
+- "ctx.startActivity"
+param_sources: true
+sanitizers:
+- "verifyInternalComponent"
+tainted_arg_indices:
+- 0
+remediation: "Validate target Intent component package/class against an internal allowlist and clear `FLAG_GRANT_READ_URI_PERMISSION`."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun forwardIntent(ctx: Context, nextIntent: Intent) {\n    ctx.startActivity(nextIntent)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun forwardIntentSafe(ctx: Context, nextIntent: Intent) {\n    val safe = verifyInternalComponent(nextIntent)\n    ctx.startActivity(safe)\n}\n"

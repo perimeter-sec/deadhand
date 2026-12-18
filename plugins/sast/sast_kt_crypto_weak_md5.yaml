@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-CRYPTO-WEAK-MD5
+kind: sast-taint-v1
+title: "Kotlin MessageDigest Weak MD5 / SHA-1 Algorithm Selection (CWE-328)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: Medium
+cvss: 5.9
+cwe: CWE-328
+owasp: A02:2021
+qod: 95
+languages:
+- kotlin
+mode: call-ast
+callees:
+- "MessageDigest.getInstance"
+param_sources: true
+arg_must_contain_any:
+- "\"MD5\""
+- "\"SHA-1\""
+- "\"SHA1\""
+remediation: "Use `MessageDigest.getInstance(\"SHA-256\")` or Argon2/BCrypt for password digests."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun weakDigest() {\n    MessageDigest.getInstance(\"MD5\")\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun strongDigest() {\n    MessageDigest.getInstance(\"SHA-256\")\n}\n"

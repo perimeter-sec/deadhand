@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-LDAP-SEARCH-INJECTION
+kind: sast-taint-v1
+title: "Kotlin DirContext.search Unescaped LDAP Filter Injection (CWE-90)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-90
+owasp: A03:2021
+qod: 94
+languages:
+- kotlin
+mode: taint
+callees:
+- "dirCtx.search"
+- "ldapCtx.search"
+param_sources: true
+sanitizers:
+- "escapeLdapFilter"
+tainted_arg_indices:
+- 1
+remediation: "Use parameterized JNDI `dirCtx.search(baseDn, \"(uid={0})\", arrayOf(uid), ctrls)` filter arguments."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun findLdap(dirCtx: DirContext, uid: String) {\n    val f = \"(uid=$uid)\"\n    dirCtx.search(\"ou=users\", f, null)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun findLdapSafe(dirCtx: DirContext, uid: String) {\n    val safe = escapeLdapFilter(uid)\n    dirCtx.search(\"ou=users\", safe, null)\n}\n"

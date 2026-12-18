@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CSHARP-SQLI-DAPPER
+kind: sast-taint-v1
+title: "C# Dapper QueryAsync / ExecuteAsync Concatenated SQL Injection (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.3
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- csharp
+mode: taint
+callees:
+- "dbConn.QueryAsync"
+- "dbConn.ExecuteAsync"
+param_sources: true
+sanitizers:
+- "int.Parse"
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: "Use Dapper `@Param` anonymous object binding: `dbConn.QueryAsync(\"SELECT ... WHERE Id = @Id\", new { Id = id })`."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "class Repo {\n  object Find(IDbConnection dbConn, string email) {\n    string sql = \"SELECT * FROM Users WHERE Email = '\" + email + \"'\";\n    return dbConn.QueryAsync(sql);\n  }\n}\n"
+  true_negative:
+    language: csharp
+    code: "class RepoSafe {\n  object Find(IDbConnection dbConn, string email) {\n    return dbConn.QueryAsync(\"SELECT * FROM Users WHERE Email = @Email\", email);\n  }\n}\n"

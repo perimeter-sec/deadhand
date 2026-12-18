@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-CRYPTO-WEAK-MD5
+kind: sast-taint-v1
+title: "Rust Weak Cryptographic MD5 Digest Usage (CWE-328)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: Medium
+cvss: 5.9
+cwe: CWE-328
+owasp: A02:2021
+qod: 92
+languages:
+- rust
+mode: call-ast
+callees:
+- "Md5::new"
+- "md5::compute"
+param_sources: true
+remediation: "Replace MD5 with SHA-256 (`sha2::Sha256`) or Argon2id for credential hashing."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn hash_token(buf: &[u8]) {\n    let _ = md5::compute(buf);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn hash_token_safe(buf: &[u8]) {\n    let _ = Sha256::digest(buf);\n}\n"

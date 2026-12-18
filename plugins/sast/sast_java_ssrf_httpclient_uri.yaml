@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-SSRF-HTTPCLIENT-URI
+kind: sast-taint-v1
+title: "Java HttpRequest.newBuilder(URI.create(...)) Outbound SSRF Sink (CWE-918)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-918
+owasp: A03:2021
+qod: 93
+languages:
+- java
+mode: taint
+callees:
+- "HttpRequest.newBuilder"
+param_sources: true
+sanitizers:
+- "validateOutboundUri"
+tainted_arg_indices:
+- 0
+remediation: "Validate scheme (`https`), host allowlist, and resolved IP addresses before building `HttpRequest`."
+test_cases:
+  true_positive:
+    language: java
+    code: "class Fetch {\n  Object call(URI userUri) {\n    return HttpRequest.newBuilder(userUri);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "class FetchSafe {\n  Object call(URI userUri) {\n    URI clean = validateOutboundUri(userUri);\n    return HttpRequest.newBuilder(clean);\n  }\n}\n"

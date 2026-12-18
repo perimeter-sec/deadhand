@@ -9,6 +9,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [25.0.0] - 2026-12-18
+
+### Added
+- **Full-Spectrum 6-Layer Sieve Orchestrator (`spectre audit`) & 8-Node Cross-Layer Attack Graph (`Gate 53`):** Unified `core/unified_sieve_orchestrator.py`, `spectre_cli.py audit`, and `spectre-core audit` across Perimeter/Boreas, 12-OS & 3rd-Party LSC, Multi-Cloud CSPM & Live K8s Lineage, Stateful API CRUD BOLA/GraphQL/gRPC, and 12-Language SAST/2-Hop VEX with atomic `(sieve_stage, asset_uid)` checkpoint pause/resume, `EPS (0..100)` Exposure Priority Score, Open YAML Plugin SDK v3 (`5` rule kinds), and 6-hour Ed25519-signed Threat-Intel workflow.
+- **Enterprise Credentialed LSC, Pure-Go Kerberos v5 & Universal 3rd-Party Software -> CPE Engine (`Gate 49`):** Added pure-Go RFC 4120/3962/4121/4178 Kerberos v5 (`AES256-CTS-HMAC-SHA1-96` SPNEGO over SMB2/WinRM/LDAPv3), agentless SMB2 `\pipe\winreg` DCE/RPC + macOS `.app` `Info.plist` + PostgreSQL/MySQL/VMware `vim25`/Proxmox LSC, 12-OS `distro_lsc_advisories`, and Rust FFI `#55` dual `Vendor + Product` CPE matcher (`0%` collision FP).
+- **Dual-Mode Hybrid `Boreas` v2, Multi-Signal OS Fingerprinter, `125` Protocols & `5,600` CPEs (`Gate 50`):** Hardened C++17 `CAP_NET_RAW` L2 ARP/NDP + 65,535-port TCP SYN discovery with user-space `SpectrePoller` / `--proxy` fallback, Rust FFI `#56` TCP+JA4S+SMB2+SNMP OS/device fingerprinter, `125` active TCP/UDP protocol verifiers (`110` TCP + `15` UDP), and `5,600` CPE 2.3 extractors.
+- **Agentless Multi-Cloud Control-Plane CSPM & Live K8s Runtime-to-Git Lineage (`Gate 51`):** Added `CGO_ENABLED=0` read-only AWS SigV4, GCP RS256 OAuth2, Azure Entra ARM, and Cloudflare Direct-Origin WAF-Bypass collectors, Rust FFI `#57` (`24` transitive IAM Privilege-Escalation paths + `128` CIS Cloud controls), and K8s Pod `imageID` -> `oci-registry://` -> Git commit lineage.
+- **Stateful API CRUD Lifecycle BOLA, GraphQL/gRPC AuthZ, 12-Language SAST (`260` Rules) & 2-Hop VEX (`Gate 52`):** Added OpenAPI/Postman/HAR `Resource -> ID` DAG (`readonly` 0-mutation default + opt-in `stateful-sandbox` CRUD/BOPLA), GraphQL 4-Role field diffing, native HTTP/2 (`h2`/`h2c`) gRPC Reflection AuthZ, Rust/Kotlin/Ruby/C/C++ CST/CFG/Phi-SSA analyzers (`12` languages, `260` YAML rules), and `.deps.json`/`Package.resolved`/`environment.yml`/`build.sbt`/`.jar`/`.whl` 2-hop symbol VEX.
+- **Pure-Go PostgreSQL v3 HA Driver, Blackout Scheduler, Scoped Four-Eyes RBAC & FIRST CVSS v4.0 (`Gate 54`):** Added `CGO_ENABLED=0` PostgreSQL v3 (`TLS 1.3` + `SCRAM-SHA-256` + `pg_try_advisory_lock`) wire store preserving fail-closed `RuntimeError` guarantees, business-hour blackout checkpoint scheduler + Ed25519 Zone CIDR sharding, Scoped Asset-Tag RBAC + Two-Person (`Four-Eyes`) exception workflow, Rust FFI `#58` official FIRST CVSS v4.0 MacroVector calculator (`58/58` FFI exports, `63/63` Go wire self-tests), and PCI-DSS v4.0 ASV / OpenSCAP XCCDF 1.2 / CycloneDX 1.6 VEX exporters.
+
 ## [24.3.0] - 2026-12-16
 
 ### Added

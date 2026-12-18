@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-PATH-FOPEN
+kind: sast-taint-v1
+title: "C/C++ fopen / open Untrusted File Path Traversal (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.2
+cwe: CWE-22
+owasp: A03:2021
+qod: 93
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "fopen"
+- "fopen64"
+param_sources: true
+sanitizers:
+- "realpath_jailed"
+tainted_arg_indices:
+- 0
+remediation: "Use `openat2` with `RESOLVE_IN_ROOT` or verify `realpath()` prefix inside the sandbox root."
+test_cases:
+  true_positive:
+    language: c
+    code: "void load_cfg(const char *cfg_path) {\n    fopen(cfg_path, \"rb\");\n}\n"
+  true_negative:
+    language: c
+    code: "void load_cfg_safe(const char *cfg_path) {\n    const char *safe = realpath_jailed(cfg_path);\n    fopen(safe, \"rb\");\n}\n"

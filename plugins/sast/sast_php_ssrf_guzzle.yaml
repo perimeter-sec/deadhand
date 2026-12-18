@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-SSRF-GUZZLE
+kind: sast-taint-v1
+title: "PHP GuzzleHttp Client->get / request Outbound SSRF Sink (CWE-918)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-918
+owasp: A03:2021
+qod: 94
+languages:
+- php
+mode: taint
+callees:
+- "$guzzle->get"
+- "$guzzle->post"
+- "guzzle.get"
+sources:
+- "$_GET"
+- "$_POST"
+param_sources: true
+sanitizers:
+- "validate_public_url"
+tainted_arg_indices:
+- 0
+remediation: "Validate scheme (`https`) and hostname against an allowlist and reject private/IMDS IP targets."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction fetch_remote($guzzle, $url) {\n    return $guzzle->get($url);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction fetch_remote_safe($guzzle, $url) {\n    $ok = validate_public_url($url);\n    return $guzzle->get($ok);\n}\n"

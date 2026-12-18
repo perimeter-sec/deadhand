@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-KERNEL-OPEN-PIPE
+kind: sast-taint-v1
+title: "Ruby Kernel#open / URI.open Leading-Pipe Command & SSRF Sink (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-78
+owasp: A03:2021
+qod: 96
+languages:
+- ruby
+mode: taint
+callees:
+- "Kernel.open"
+- "URI.open"
+param_sources: true
+sanitizers:
+- "File.basename"
+tainted_arg_indices:
+- 0
+remediation: "Never pass untrusted input to `Kernel.open`/`URI.open` (which executes `|cmd`); use `File.open` or `Net::HTTP`."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def fetch_resource(target_uri)\n  URI.open(target_uri)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def fetch_resource_safe(target_uri)\n  name = File.basename(target_uri)\n  URI.open(name)\nend\n"

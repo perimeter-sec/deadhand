@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-SQLI-AR-WHERE
+kind: sast-taint-v1
+title: "Ruby ActiveRecord .where String Interpolation SQL Injection (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.3
+cwe: CWE-89
+owasp: A03:2021
+qod: 96
+languages:
+- ruby
+mode: taint
+callees:
+- "User.where"
+- "Account.where"
+- "Order.where"
+param_sources: true
+sanitizers:
+- "sanitize_sql"
+- "to_i"
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: "Use hash conditions `User.where(email: email)` or placeholder arrays `User.where('email = ?', email)`."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def lookup_user(email)\n  User.where(\"email = '#{email}'\")\nend\n"
+  true_negative:
+    language: ruby
+    code: "def lookup_user_safe(email)\n  User.where(\"email = ?\", email)\nend\n"

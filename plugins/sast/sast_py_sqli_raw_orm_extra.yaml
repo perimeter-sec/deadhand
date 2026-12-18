@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-SQLI-RAW-ORM-EXTRA
+kind: sast-taint-v1
+title: "Python Django QuerySet.extra Dynamic SQL Where Clause Injection (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.9
+cwe: CWE-89
+owasp: A03:2021
+qod: 94
+languages:
+- python
+mode: taint
+callees:
+- "User.objects.extra"
+- "Order.objects.extra"
+param_sources: true
+sanitizers:
+- "int"
+tainted_arg_indices:
+- 0
+remediation: "Replace deprecated `QuerySet.extra()` with parameterized Django ORM `filter()` or `RawSQL(sql, [param])`."
+test_cases:
+  true_positive:
+    language: python
+    code: "def search_extra(clause):\n    return User.objects.extra(clause)\n"
+  true_negative:
+    language: python
+    code: "def search_extra_safe():\n    return User.objects.extra(\"is_active = 1\")\n"

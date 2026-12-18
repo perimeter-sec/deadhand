@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-CMDI-OPEN3
+kind: sast-taint-v1
+title: "Ruby Open3.capture3 / popen3 Single-String Shell Command Injection (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.5
+cwe: CWE-78
+owasp: A03:2021
+qod: 95
+languages:
+- ruby
+mode: taint
+callees:
+- "Open3.capture3"
+- "Open3.capture2"
+- "Open3.popen3"
+param_sources: true
+sanitizers:
+- "Shellwords.escape"
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: "Pass binary and arguments separately (`Open3.capture3('/usr/bin/dig', host)`) so Ruby bypasses `/bin/sh`."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def dig_host(host)\n  Open3.capture3(\"dig #{host}\")\nend\n"
+  true_negative:
+    language: ruby
+    code: "def dig_host_safe(host)\n  Open3.capture3(\"dig\", host)\nend\n"

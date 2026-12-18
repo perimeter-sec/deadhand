@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-JWT-DECODE-UNVERIFIED
+kind: sast-taint-v1
+title: "Ruby JWT.decode Signature Verification Disabled (CWE-347)"
+category: "Authentication & JWT Posture (SAST)"
+severity: Critical
+cvss: 9.3
+cwe: CWE-347
+owasp: A07:2021
+qod: 97
+languages:
+- ruby
+mode: call-ast
+callees:
+- "JWT.decode"
+param_sources: true
+arg_must_contain_any:
+- "nil, false"
+remediation: "Always verify JWT signatures: `JWT.decode(token, public_key, true, { algorithm: 'RS256' })`."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def read_claims(tok)\n  JWT.decode(tok, nil, false)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def read_claims_safe(tok, pub_key)\n  JWT.decode(tok, pub_key, true)\nend\n"

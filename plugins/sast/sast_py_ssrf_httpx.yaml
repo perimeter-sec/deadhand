@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-SSRF-HTTPX
+kind: sast-taint-v1
+title: "Python httpx.get / AsyncClient Outbound SSRF Sink (CWE-918)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-918
+owasp: A03:2021
+qod: 94
+languages:
+- python
+mode: taint
+callees:
+- "httpx.get"
+- "httpx.post"
+- "async_client.get"
+param_sources: true
+sanitizers:
+- "validate_public_url"
+tainted_arg_indices:
+- 0
+remediation: "Validate target URL host/scheme against an allowlist and block private/link-local IP connections."
+test_cases:
+  true_positive:
+    language: python
+    code: "import httpx\ndef proxy_fetch(target_u):\n    return httpx.get(target_u)\n"
+  true_negative:
+    language: python
+    code: "import httpx\ndef proxy_fetch_safe(target_u):\n    ok = validate_public_url(target_u)\n    return httpx.get(ok)\n"

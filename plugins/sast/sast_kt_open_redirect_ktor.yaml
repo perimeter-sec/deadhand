@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-OPEN-REDIRECT-KTOR
+kind: sast-taint-v1
+title: "Kotlin Ktor call.respondRedirect Untrusted Target URL (CWE-601)"
+category: "Injection / Data-Flow (SAST)"
+severity: Medium
+cvss: 6.4
+cwe: CWE-601
+owasp: A01:2021
+qod: 94
+languages:
+- kotlin
+mode: taint
+callees:
+- "call.respondRedirect"
+param_sources: true
+sanitizers:
+- "sanitizeRelativeRedirect"
+tainted_arg_indices:
+- 0
+remediation: "Restrict `call.respondRedirect` to relative in-app routes or verified allowlisted origins."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "suspend fun redir(call: ApplicationCall, returnTo: String) {\n    call.respondRedirect(returnTo)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "suspend fun redirSafe(call: ApplicationCall, returnTo: String) {\n    val ok = sanitizeRelativeRedirect(returnTo)\n    call.respondRedirect(ok)\n}\n"

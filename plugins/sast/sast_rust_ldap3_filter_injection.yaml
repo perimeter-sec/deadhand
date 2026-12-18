@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-LDAP3-FILTER-INJECTION
+kind: sast-taint-v1
+title: "Rust ldap3::Ldap::search Dynamic Unescaped Filter Injection (CWE-90)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-90
+owasp: A03:2021
+qod: 94
+languages:
+- rust
+mode: taint
+callees:
+- "ldap.search"
+- "ldap.streaming_search"
+param_sources: true
+sanitizers:
+- "ldap_escape"
+tainted_arg_indices:
+- 2
+remediation: "Escape all user values with `ldap3::ldap_escape` before interpolating into RFC 4515 LDAP search filters."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub async fn find_uid(ldap: &mut Ldap, uid: &str) {\n    let flt = format!(\"(uid={uid})\");\n    let _ = ldap.search(\"dc=corp,dc=local\", Scope::Subtree, &flt);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub async fn find_uid_safe(ldap: &mut Ldap, uid: &str) {\n    let clean = ldap_escape(uid);\n    let _ = ldap.search(\"dc=corp,dc=local\", Scope::Subtree, &clean);\n}\n"

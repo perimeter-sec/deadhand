@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-XSS-RAW-HELPER
+kind: sast-taint-v1
+title: "Ruby on Rails raw() Helper Unescaped HTML Output (CWE-79)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 7.6
+cwe: CWE-79
+owasp: A03:2021
+qod: 93
+languages:
+- ruby
+mode: taint
+callees:
+- "raw"
+param_sources: true
+sanitizers:
+- "ERB::Util.html_escape"
+- "sanitize"
+tainted_arg_indices:
+- 0
+remediation: "Remove `raw(...)` or clean rich HTML with Rails `ActionView::Helpers::SanitizeHelper#sanitize`."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def show_bio(bio_html)\n  raw(bio_html)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def show_bio_safe(bio_html)\n  clean = sanitize(bio_html)\n  raw(clean)\nend\n"

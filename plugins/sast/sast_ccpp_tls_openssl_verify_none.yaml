@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-TLS-OPENSSL-VERIFY-NONE
+kind: sast-taint-v1
+title: "C/C++ OpenSSL SSL_CTX_set_verify Configured with SSL_VERIFY_NONE (CWE-295)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: High
+cvss: 7.9
+cwe: CWE-295
+owasp: A02:2021
+qod: 97
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "SSL_CTX_set_verify"
+- "SSL_set_verify"
+param_sources: true
+arg_must_contain_any:
+- "SSL_VERIFY_NONE"
+remediation: "Configure `SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, nullptr)` and enable `X509_VERIFY_PARAM_set1_host`."
+test_cases:
+  true_positive:
+    language: cpp
+    code: "void init_tls(SSL_CTX *ctx) {\n    SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, 0);\n}\n"
+  true_negative:
+    language: cpp
+    code: "void init_tls_safe(SSL_CTX *ctx) {\n    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, 0);\n}\n"

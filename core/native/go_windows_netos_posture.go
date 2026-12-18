@@ -21,32 +21,38 @@ import (
 )
 
 type WindowsPostureCollectReqGo struct {
-	Target       string            `json:"target"`
-	Username     string            `json:"username,omitempty"`
-	Password     string            `json:"password,omitempty"`
-	BearerToken  string            `json:"bearer_token,omitempty"`
-	ProxyURL     string            `json:"proxy_url,omitempty"`
-	VHostIPMap   map[string]string `json:"vhost_ip_map,omitempty"`
-	InScopeHosts []string          `json:"in_scope_hosts,omitempty"`
-	OutOfScope   []string          `json:"out_of_scope,omitempty"`
+	Target                string            `json:"target"`
+	Username              string            `json:"username,omitempty"`
+	Password              string            `json:"password,omitempty"`
+	BearerToken           string            `json:"bearer_token,omitempty"`
+	AuthMode              string            `json:"auth_mode,omitempty"` // "auto" | "kerberos" | "ntlmv2" | "basic"
+	Realm                 string            `json:"realm,omitempty"`
+	KdcHostPort           string            `json:"kdc_host_port,omitempty"`
+	Aes256Hex             string            `json:"aes256_key_hex,omitempty"`
+	ProxyURL              string            `json:"proxy_url,omitempty"`
+	VHostIPMap            map[string]string `json:"vhost_ip_map,omitempty"`
+	InScopeHosts          []string          `json:"in_scope_hosts,omitempty"`
+	OutOfScope            []string          `json:"out_of_scope,omitempty"`
 	VerifyTLS             bool              `json:"verify_tls"`
 	ExpectedHostKeySHA256 string            `json:"expected_hostkey_sha256,omitempty"`
 	TimeoutMs             int               `json:"timeout_ms,omitempty"`
 }
 
 type WindowsPostureCollectReportGo struct {
-	ABI          int               `json:"abi"`
-	OK           bool              `json:"ok"`
-	AssetURI     string            `json:"asset_uri"`
-	Host         string            `json:"host"`
-	Port         int               `json:"port"`
-	UseTLS       bool              `json:"use_tls"`
-	ProductName  string            `json:"product_name,omitempty"`
-	BuildMajor   int               `json:"build_major"`
-	UBR          int               `json:"ubr"`
-	InstalledKBs []string          `json:"installed_kbs,omitempty"`
-	Registry     map[string]string `json:"registry,omitempty"`
-	Error        string            `json:"error,omitempty"`
+	ABI              int                       `json:"abi"`
+	OK               bool                      `json:"ok"`
+	AssetURI         string                    `json:"asset_uri"`
+	Host             string                    `json:"host"`
+	Port             int                       `json:"port"`
+	UseTLS           bool                      `json:"use_tls"`
+	AuthProtocolUsed string                    `json:"auth_protocol_used,omitempty"`
+	ProductName      string                    `json:"product_name,omitempty"`
+	BuildMajor       int                       `json:"build_major"`
+	UBR              int                       `json:"ubr"`
+	InstalledKBs     []string                  `json:"installed_kbs,omitempty"`
+	InstalledApps    []InstalledSoftwareItemGo `json:"installed_apps,omitempty"`
+	Registry         map[string]string         `json:"registry,omitempty"`
+	Error            string                    `json:"error,omitempty"`
 }
 
 type NetOsPostureCollectReqGo struct {
@@ -250,7 +256,28 @@ func parseWsmanSoapPostureXmlGo(xmlBytes []byte, rep *WindowsPostureCollectRepor
 	var curElem string
 	var curKeyAttr string
 	inReg := false
+	inApp := false
+	var appName, appVer, appPub string
 	seenKBs := make(map[string]struct{})
+	seenApps := make(map[string]struct{})
+	for _, ex := range rep.InstalledApps {
+		seenApps[strings.ToLower(ex.DisplayName+"|"+ex.DisplayVersion+"|"+ex.Publisher)] = struct{}{}
+	}
+	addApp := func(dn, dv, pub string) {
+		dn = strings.TrimSpace(dn)
+		dv = strings.TrimSpace(dv)
+		pub = strings.TrimSpace(pub)
+		if dn == "" || dv == "" {
+			return
+		}
+		k := strings.ToLower(dn + "|" + dv + "|" + pub)
+		if _, dup := seenApps[k]; !dup {
+			seenApps[k] = struct{}{}
+			rep.InstalledApps = append(rep.InstalledApps, InstalledSoftwareItemGo{
+				DisplayName: dn, DisplayVersion: dv, Publisher: pub, Source: "winrm_wsman",
+			})
+		}
+	}
 	if rep.Registry == nil {
 		rep.Registry = make(map[string]string)
 	}
@@ -268,6 +295,25 @@ func parseWsmanSoapPostureXmlGo(xmlBytes []byte, rep *WindowsPostureCollectRepor
 			if localLow == "registry" {
 				inReg = true
 			}
+			if localLow == "software" || localLow == "installedapp" || localLow == "win32_product" {
+				inApp = true
+				appName, appVer, appPub = "", "", ""
+				for _, attr := range t.Attr {
+					al := strings.ToLower(attr.Name.Local)
+					av := strings.TrimSpace(attr.Value)
+					switch al {
+					case "name", "displayname":
+						appName = av
+					case "version", "displayversion":
+						appVer = av
+					case "publisher", "vendor":
+						appPub = av
+					}
+				}
+				if appName != "" && appVer != "" {
+					addApp(appName, appVer, appPub)
+				}
+			}
 			for _, attr := range t.Attr {
 				al := strings.ToLower(attr.Name.Local)
 				if al == "name" || al == "key" {
@@ -279,11 +325,27 @@ func parseWsmanSoapPostureXmlGo(xmlBytes []byte, rep *WindowsPostureCollectRepor
 			if localLow == "registry" {
 				inReg = false
 			}
+			if localLow == "software" || localLow == "installedapp" || localLow == "win32_product" {
+				addApp(appName, appVer, appPub)
+				inApp = false
+				appName, appVer, appPub = "", "", ""
+			}
 			curElem = ""
 			curKeyAttr = ""
 		case xml.CharData:
 			val := strings.TrimSpace(string(t))
 			if val == "" || curElem == "" {
+				continue
+			}
+			if inApp {
+				switch curElem {
+				case "displayname", "name":
+					appName = val
+				case "displayversion", "version":
+					appVer = val
+				case "publisher", "vendor":
+					appPub = val
+				}
 				continue
 			}
 			if inReg && curElem != "registry" {
@@ -385,7 +447,64 @@ func CollectWindowsPostureGo(req WindowsPostureCollectReqGo) WindowsPostureColle
 		return rep
 	}
 	var bodyBytes []byte
-	if isCleartextRemote && (req.Username != "" || req.Password != "") {
+	authMode := strings.ToLower(strings.TrimSpace(req.AuthMode))
+	if authMode == "" {
+		authMode = "auto"
+	}
+	dom, usr := splitDomainAndUserCredGo(req.Username, req.Realm)
+	realm := strings.TrimSpace(req.Realm)
+	if realm == "" {
+		realm = dom
+	}
+	tryKrb := authMode == "kerberos" || (authMode == "auto" && (strings.TrimSpace(req.KdcHostPort) != "" || strings.TrimSpace(req.Aes256Hex) != ""))
+	krbDone := false
+	if tryKrb && usr != "" {
+		krbTok, krbSign, kErr := BuildSpnegoKerberosApReqTokenGo(
+			KerberosAuthSpecGo{
+				Realm:       realm,
+				KdcHostPort: req.KdcHostPort,
+				Principal:   usr,
+				Password:    req.Password,
+				Aes256Hex:   req.Aes256Hex,
+				TargetSPN:   "http/" + hostOnly,
+				ProxyURL:    req.ProxyURL,
+				TimeoutMs:   req.TimeoutMs,
+			},
+			hostOnly, req.InScopeHosts, req.OutOfScope,
+		)
+		wipeBytesGo(krbSign[:])
+		if kErr != nil {
+			if authMode == "kerberos" {
+				rep.Error = kErr.Error()
+				return rep
+			}
+		} else {
+			kReq, rErr := http.NewRequest(http.MethodPost, httpURL, strings.NewReader(readonlyWsmanEnumerateEnvelopeGo))
+			if rErr != nil {
+				rep.Error = rErr.Error()
+				return rep
+			}
+			kReq.Header.Set("Content-Type", "application/soap+xml;charset=UTF-8")
+			kReq.Header.Set("User-Agent", "Microsoft WinRM Client")
+			kReq.Header.Set("Authorization", "Negotiate "+base64.StdEncoding.EncodeToString(krbTok))
+			kResp, dErr := cli.Do(kReq)
+			if dErr != nil {
+				rep.Error = dErr.Error()
+				return rep
+			}
+			bK, _ := io.ReadAll(io.LimitReader(kResp.Body, 2*1024*1024))
+			_ = kResp.Body.Close()
+			if kResp.StatusCode != http.StatusOK {
+				rep.Error = fmt.Sprintf("winrm_kerberos_http_%d", kResp.StatusCode)
+				return rep
+			}
+			bodyBytes = bK
+			rep.AuthProtocolUsed = "kerberos_v5_aes256"
+			krbDone = true
+		}
+	}
+
+	if !krbDone && isCleartextRemote && (req.Username != "" || req.Password != "") {
 		scSp, bSp, spErr := doWinrmSpnegoNegotiateGo(cli, httpURL, readonlyWsmanEnumerateEnvelopeGo, req.Username, req.Password)
 		if spErr != nil {
 			rep.Error = spErr.Error()
@@ -396,7 +515,8 @@ func CollectWindowsPostureGo(req WindowsPostureCollectReqGo) WindowsPostureColle
 			return rep
 		}
 		bodyBytes = bSp
-	} else {
+		rep.AuthProtocolUsed = "ntlmv2_spnego"
+	} else if !krbDone {
 		hReq, rErr := http.NewRequest(http.MethodPost, httpURL, strings.NewReader(readonlyWsmanEnumerateEnvelopeGo))
 		if rErr != nil {
 			rep.Error = rErr.Error()
@@ -431,6 +551,7 @@ func CollectWindowsPostureGo(req WindowsPostureCollectReqGo) WindowsPostureColle
 					return rep
 				}
 				bodyBytes = bSp
+				rep.AuthProtocolUsed = "ntlmv2_spnego"
 			} else {
 				rep.Error = "winrm_http_401"
 				return rep
@@ -447,10 +568,13 @@ func CollectWindowsPostureGo(req WindowsPostureCollectReqGo) WindowsPostureColle
 				rep.Error = ioErr.Error()
 				return rep
 			}
+			if rep.AuthProtocolUsed == "" {
+				rep.AuthProtocolUsed = "http_basic_or_bearer"
+			}
 		}
 	}
 	parseWsmanSoapPostureXmlGo(bodyBytes, &rep)
-	if rep.BuildMajor <= 0 && rep.ProductName == "" && len(rep.InstalledKBs) == 0 && len(rep.Registry) == 0 {
+	if rep.BuildMajor <= 0 && rep.ProductName == "" && len(rep.InstalledKBs) == 0 && len(rep.Registry) == 0 && len(rep.InstalledApps) == 0 {
 		rep.Error = "winrm_empty_posture_payload"
 		return rep
 	}

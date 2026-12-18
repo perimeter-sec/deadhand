@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-CRYPTO-WEAK-MD5
+kind: sast-taint-v1
+title: "Ruby Digest::MD5 / Digest::SHA1 Weak Cryptographic Digest (CWE-328)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: Medium
+cvss: 5.8
+cwe: CWE-328
+owasp: A02:2021
+qod: 94
+languages:
+- ruby
+mode: call-ast
+callees:
+- "Digest::MD5.hexdigest"
+- "Digest::SHA1.hexdigest"
+param_sources: true
+remediation: "Replace MD5/SHA1 with `Digest::SHA256.hexdigest` or `BCrypt::Password.create`."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def digest_token(tok)\n  Digest::MD5.hexdigest(tok)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def digest_token_safe(tok)\n  Digest::SHA256.hexdigest(tok)\nend\n"

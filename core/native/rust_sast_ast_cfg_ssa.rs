@@ -236,6 +236,7 @@ fn build_ts_parser_for_lang(lang: SourceLang, path_hint: &str, raw_src: &str) ->
             }
         }
         SourceLang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
+        _ => return None,
     };
     if parser.set_language(&ts_lang).is_err() {
         return None;
@@ -1997,6 +1998,12 @@ pub fn analyze_file_ast_cfg_ssa_with_path(
     lang: SourceLang,
     file_path: &str,
 ) -> FileAstCfgSsaSummary {
+    if matches!(
+        lang,
+        SourceLang::Rust | SourceLang::Kotlin | SourceLang::Ruby | SourceLang::CCpp
+    ) {
+        return crate::rust_sast_4lang_cst_ssa::analyze_4lang_cst_cfg_ssa(raw_src, lang, file_path);
+    }
     #[cfg(feature = "treesitter")]
     {
         if let Some(ts_sum) = ts_compiler::analyze_with_treesitter(raw_src, lang, file_path) {
@@ -2057,6 +2064,10 @@ pub fn analyze_ast_cfg_ssa_json(raw_json: &str) -> String {
             "java" => SourceLang::Java,
             "php" => SourceLang::Php,
             "cs" => SourceLang::CSharp,
+            "rs" => SourceLang::Rust,
+            "kt" | "kts" => SourceLang::Kotlin,
+            "rb" => SourceLang::Ruby,
+            "c" | "cc" | "cpp" | "cxx" | "h" | "hpp" => SourceLang::CCpp,
             _ => continue,
         };
         let sum = analyze_file_ast_cfg_ssa_with_path(content, lang, path);

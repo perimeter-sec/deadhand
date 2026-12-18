@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-XXE-LIBXML2-NOENT
+kind: sast-taint-v1
+title: "C/C++ libxml2 xmlReadMemory with XML_PARSE_NOENT External Entity Expansion (CWE-611)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-611
+owasp: A05:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "xmlReadMemory"
+- "xmlReadFile"
+- "xmlCtxtReadMemory"
+param_sources: true
+arg_must_contain_any:
+- "XML_PARSE_NOENT"
+- "XML_PARSE_DTDLOAD"
+remediation: "Omit `XML_PARSE_NOENT` / `XML_PARSE_DTDLOAD` and pass `XML_PARSE_NONET` to libxml2 parsers."
+test_cases:
+  true_positive:
+    language: cpp
+    code: "void parse_doc(const char *xml, int len) {\n    xmlReadMemory(xml, len, \"in.xml\", 0, XML_PARSE_NOENT);\n}\n"
+  true_negative:
+    language: cpp
+    code: "void parse_doc_safe(const char *xml, int len) {\n    xmlReadMemory(xml, len, \"in.xml\", 0, XML_PARSE_NONET);\n}\n"

@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-SSTI-MAKO
+kind: sast-taint-v1
+title: "Python Mako / Tornado Template Server-Side Template Injection (CWE-1336)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-1336
+owasp: A03:2021
+qod: 96
+languages:
+- python
+mode: taint
+callees:
+- "mako.template.Template"
+- "MakoTemplate"
+param_sources: true
+sanitizers:
+- "html.escape"
+tainted_arg_indices:
+- 0
+remediation: "Load Mako templates exclusively from static files and pass user data into `.render(**ctx)`."
+test_cases:
+  true_positive:
+    language: python
+    code: "def render_mako(tpl_body):\n    return MakoTemplate(tpl_body)\n"
+  true_negative:
+    language: python
+    code: "def render_mako_safe():\n    return MakoTemplate(\"<h1>Static</h1>\")\n"

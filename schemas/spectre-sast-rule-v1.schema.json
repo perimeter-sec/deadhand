@@ -71,7 +71,12 @@
           "go",
           "java",
           "php",
-          "csharp"
+          "csharp",
+          "rust",
+          "kotlin",
+          "ruby",
+          "c",
+          "cpp"
         ]
       }
     },

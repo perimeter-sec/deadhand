@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-SSRF-UREQ-AGENT
+kind: sast-taint-v1
+title: "Rust ureq HTTP Client Untrusted Target URL (SSRF, CWE-918)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-918
+owasp: A03:2021
+qod: 94
+languages:
+- rust
+mode: taint
+callees:
+- "ureq::get"
+- "ureq::post"
+param_sources: true
+sanitizers:
+- "validate_external_url"
+tainted_arg_indices:
+- 0
+remediation: "Validate outbound URL host against an explicit allowlist and deny link-local/private IP ranges."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn sync_webhook(hook_url: &str) {\n    let _ = ureq::post(hook_url);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn sync_webhook_safe() {\n    let _ = ureq::post(\"https://hooks.corp.example/ingest\");\n}\n"

@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-PATH-TRAVERSAL-FS-WRITE
+kind: sast-taint-v1
+title: "Rust std::fs::write / File::create Arbitrary File Overwrite (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.0
+cwe: CWE-22
+owasp: A03:2021
+qod: 95
+languages:
+- rust
+mode: taint
+callees:
+- "fs::write"
+- "std::fs::write"
+- "File::create"
+param_sources: true
+sanitizers:
+- "canonical_jail"
+- "sanitize_filename"
+tainted_arg_indices:
+- 0
+remediation: "Reject '..' components and verify canonical parent directory stays inside an isolated upload root."
+test_cases:
+  true_positive:
+    language: rust
+    code: "use std::fs;\npub fn save_upload(dest: &str, body: &[u8]) {\n    let _ = fs::write(dest, body);\n}\n"
+  true_negative:
+    language: rust
+    code: "use std::fs;\npub fn save_upload_safe(dest: &str, body: &[u8]) {\n    let clean = sanitize_filename(dest);\n    let _ = fs::write(clean, body);\n}\n"

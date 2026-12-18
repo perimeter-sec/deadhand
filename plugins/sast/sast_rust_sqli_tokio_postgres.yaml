@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-SQLI-TOKIO-POSTGRES
+kind: sast-taint-v1
+title: "Rust tokio_postgres simple_query Dynamic SQL Injection (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.1
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- rust
+mode: taint
+callees:
+- "client.simple_query"
+- "pg_client.simple_query"
+param_sources: true
+sanitizers:
+- "parse_i32"
+tainted_arg_indices:
+- 0
+remediation: "Replace client.simple_query(dynamic_sql) with client.query(const_sql, &[&param])."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub async fn run_pg(pg_client: &Client, email: &str) {\n    let q = format!(\"SELECT id FROM accounts WHERE email = '{email}'\");\n    let _ = pg_client.simple_query(&q);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub async fn run_pg_safe(pg_client: &Client) {\n    let _ = pg_client.simple_query(\"SELECT 1\");\n}\n"

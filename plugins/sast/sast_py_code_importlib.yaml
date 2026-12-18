@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-CODE-IMPORTLIB
+kind: sast-taint-v1
+title: "Python importlib.import_module Dynamic Module Loading Injection (CWE-94)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.1
+cwe: CWE-94
+owasp: A03:2021
+qod: 94
+languages:
+- python
+mode: taint
+callees:
+- "importlib.import_module"
+- "__import__"
+param_sources: true
+sanitizers:
+- "allowlist_plugin_mod"
+tainted_arg_indices:
+- 0
+remediation: "Resolve plugin names against an explicit frozen dictionary of permitted module objects."
+test_cases:
+  true_positive:
+    language: python
+    code: "import importlib\ndef load_driver(driver_name):\n    return importlib.import_module(driver_name)\n"
+  true_negative:
+    language: python
+    code: "import importlib\ndef load_driver_safe(driver_name):\n    ok = allowlist_plugin_mod(driver_name)\n    return importlib.import_module(ok)\n"

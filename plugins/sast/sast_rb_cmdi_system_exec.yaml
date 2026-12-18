@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-CMDI-SYSTEM-EXEC
+kind: sast-taint-v1
+title: "Ruby Kernel#system / exec Interpolated Shell Command Injection (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-78
+owasp: A03:2021
+qod: 96
+languages:
+- ruby
+mode: taint
+callees:
+- "system"
+- "Kernel.system"
+- "Kernel.exec"
+sources:
+- "params["
+param_sources: true
+sanitizers:
+- "Shellwords.escape"
+- "to_i"
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: "Pass argv as separate arguments `system('ping', '-c', '1', host)` or sanitize with `Shellwords.escape`."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def run_ping(host)\n  system(\"ping -c 1 #{host}\")\nend\n"
+  true_negative:
+    language: ruby
+    code: "def run_ping_safe(host)\n  clean = Shellwords.escape(host)\n  system(clean)\nend\n"

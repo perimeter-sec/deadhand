@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-CMDI-SHELL-ARG
+kind: sast-taint-v1
+title: "Rust Command Shell Argument Injection via .arg / .args (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-78
+owasp: A03:2021
+qod: 95
+languages:
+- rust
+mode: taint
+callees:
+- "Command.arg"
+- "cmd.arg"
+sources:
+- "req.query"
+- "params.get"
+param_sources: true
+sanitizers:
+- "shell_escape"
+- "parse_u64"
+tainted_arg_indices:
+- 0
+remediation: "Avoid passing user-controlled strings to `sh -c` via Command::arg; pass validated tokens directly to the target binary."
+test_cases:
+  true_positive:
+    language: rust
+    code: "use std::process::Command;\npub fn diag(host: &str) {\n    let mut cmd = Command::new(\"sh\");\n    cmd.arg(host);\n}\n"
+  true_negative:
+    language: rust
+    code: "use std::process::Command;\npub fn diag_safe(host: &str) {\n    let clean = shell_escape(host);\n    let mut cmd = Command::new(\"ping\");\n    cmd.arg(clean);\n}\n"

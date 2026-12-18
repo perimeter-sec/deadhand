@@ -316,7 +316,7 @@ class SpectreTriageEngine:
 
         # Localized Markdown Audit Report (9 Languages: en, ru, fr, de, pt, ar, zh, ko, uz)
         md_lines = [
-            f"# SPECTRE v24.3.0 — {tr('rep_title', eff_lang)}: {redact_export_credentials(proj.get('name', ''))}",
+            f"# SPECTRE v25.0.0 — {tr('rep_title', eff_lang)}: {redact_export_credentials(proj.get('name', ''))}",
             f"- **{tr('rep_primary_target', eff_lang)}:** `{safe_prim_tgt}`",
             f"- **{tr('rep_in_scope', eff_lang)}:** `{proj.get('in_scope', '')}`",
             f"- **{tr('rep_date', eff_lang)}:** `{proj.get('created_at', '')}`",
@@ -514,7 +514,7 @@ class SpectreTriageEngine:
         safe_proj_name = redact_export_credentials(str(proj.get("name", "")))
         safe_in_scope = redact_export_credentials(str(proj.get("in_scope", "")))
         html_content = f"""<!DOCTYPE html>
-<html lang="{eff_lang}" dir="{eff_dir}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;"><title>SPECTRE v24.3.0 — {_html.escape(tr('rep_title', eff_lang))} - {_html.escape(safe_proj_name)}</title>
+<html lang="{eff_lang}" dir="{eff_dir}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;"><title>SPECTRE v25.0.0 — {_html.escape(tr('rep_title', eff_lang))} - {_html.escape(safe_proj_name)}</title>
 <style>
 body {{ font-family: "Inter", system-ui, sans-serif; background: #090c0a; color: #e2e8f0; padding: 32px; direction: {eff_dir}; }}
 h1, h2 {{ color: #4ade80; border-bottom: 1px solid #1b2a21; padding-bottom: 8px; }}
@@ -528,7 +528,7 @@ code {{ color: #86efac; background: #080b09; padding: 2px 6px; border-radius: 4p
 .flt-inp {{ background: #090c0a; color: #f1f5f9; border: 1px solid #24362b; border-radius: 6px; padding: 6px 12px; min-width: 280px; font-size: 12.5px; }}
 @media print {{ body {{ background: #ffffff; color: #111827; padding: 12px; }} table, th, td {{ border-color: #d1d5db; background: #ffffff; color: #111827; }} code {{ background: #f3f4f6; color: #065f46; }} .flt-bar {{ display: none; }} }}
 </style></head><body>
-<h1>SPECTRE v24.3.0 — {_html.escape(tr('rep_title', eff_lang))}: {_html.escape(safe_proj_name)}</h1>
+<h1>SPECTRE v25.0.0 — {_html.escape(tr('rep_title', eff_lang))}: {_html.escape(safe_proj_name)}</h1>
 <p><b>{_html.escape(tr('rep_primary_target', eff_lang))}:</b> <code>{_html.escape(safe_prim_tgt)}</code> | <b>{_html.escape(tr('rep_in_scope', eff_lang))}:</b> <code>{_html.escape(safe_in_scope)}</code></p>
 {kpi_bar}
 <h2>{_html.escape(tr('rep_sec_chains', eff_lang))} ({len(chains)})</h2>

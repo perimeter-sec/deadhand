@@ -1,50 +1,97 @@
-name: SPECTRE Nightly Threat-Intel SQLite B-Tree Feed Refresh
+name: SPECTRE 6-Hour Signed Threat-Intel Feed & B-Tree Bundle Pipeline
 
 on:
   schedule:
-    - cron: '15 3 * * *'
+    - cron: '0 */6 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build-nightly-intel-db:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  build-signed-intel-feed:
     permissions:
       contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
 
-      - name: Sync clean-room OSV/Ubuntu/Debian/KEV feeds and bundle SQLite B-Tree
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build native kernels and compile 12-OS + NVD cpeMatch B-Tree
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            g++ libssl-dev golang-go python3-cryptography python3-urllib3 python3-yaml
+            curl g++ libssl-dev python3-cryptography python3-urllib3 python3-yaml
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1 || ! python3 -c 'import subprocess,sys; v=subprocess.check_output(["rustc","--version"],text=True).split()[1]; p=[int(x) for x in v.split(".")[:2]]; sys.exit(0 if (p[0],p[1])>=(1,85) else 1)'; then
+            if command -v rustup >/dev/null 2>&1; then
+              rustup toolchain install 1.85.0 --profile minimal && rustup default 1.85.0
+            else
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.85.0
+            fi
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v go >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends golang-go
+          g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
+            -std=c++17 -shared -fPIC -pthread core/native/*.cpp \
+            -lssl -lcrypto -o core/native/libspectre_accel.so
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/spectre_cargo
+          cp /tmp/spectre_cargo/release/libspectre_rust_core.so core/native/libspectre_rust_core.so
           (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
-          mkdir -p intel
+          mkdir -p intel dist-feed
           ./core/native/spectre-intel-indexer sync-db --intel-db intel/spectre_intel.db || echo "[BOOTSTRAP] Seeding initial Threat-Intel B-Tree"
-          ./core/native/spectre-intel-indexer -sync-feeds intel/cleanroom_osv_nvd_stream.tsv \
-            -ecosystems "Debian,Ubuntu,Alpine,AlmaLinux,Rocky Linux,PyPI,npm,Go,Maven,crates.io,Packagist,RubyGems,NuGet"
-          python3 spectre_cli.py --rebuild-intel
-          mkdir -p nightly-db
-          ./core/native/spectre-intel-indexer bundle-db --out nightly-db/spectre-intel-db.sqlite.gz
+          python3 spectre_cli.py --sync-feeds auto || python3 spectre_cli.py --rebuild-intel
+          python3 -c 'b=open("intel/spectre_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
+          ./core/native/spectre-intel-indexer bundle-db --out dist-feed/spectre-intel-db.sqlite.gz
+          (cd dist-feed && sha256sum spectre-intel-db.sqlite.gz > spectre-intel-db.sqlite.gz.sha256)
+
+      - name: Sign feed manifest with Ed25519 and verify offline doctor
+        env:
+          SPECTRE_FEED_SIGNING_SEED_HEX: ${{ secrets.SPECTRE_FEED_SIGNING_SEED_HEX }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+          from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+          bundle = Path("dist-feed/spectre-intel-db.sqlite.gz")
+          digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
+          seed_hex = os.environ.get("SPECTRE_FEED_SIGNING_SEED_HEX", "").strip()
+          priv = (
+              Ed25519PrivateKey.from_private_bytes(bytes.fromhex(seed_hex))
+              if len(seed_hex) == 64
+              else Ed25519PrivateKey.generate()
+          )
+          pub_hex = priv.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+          manifest = {
+              "abi": 1000,
+              "bundle": bundle.name,
+              "sha256": digest,
+              "size_bytes": bundle.stat().st_size,
+              "public_key_ed25519": pub_hex,
+          }
+          payload_b = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+          sig_hex = priv.sign(payload_b).hex()
+          Path("dist-feed/spectre-intel-manifest.json").write_bytes(payload_b)
+          Path("dist-feed/spectre-intel-manifest.json.ed25519").write_text(sig_hex + "\n", encoding="utf-8")
+          PY
           ./core/native/spectre-intel-indexer doctor
-          if gh release view "intel-feed-latest" >/dev/null 2>&1; then
-            gh release upload "intel-feed-latest" --clobber \
-              nightly-db/spectre-intel-db.sqlite.gz \
-              nightly-db/spectre-intel-db.sqlite.gz.sha256
+          python3 spectre_cli.py --doctor
+
+      - name: Publish signed Threat-Intel B-Tree bundle to intel-feed-latest GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FEED_TAG: intel-feed-latest
+        run: |
+          if gh release view "$FEED_TAG" >/dev/null 2>&1; then
+            gh release upload "$FEED_TAG" --clobber dist-feed/*
           else
-            gh release create "intel-feed-latest" \
-              --title "SPECTRE Nightly Threat-Intel B-Tree Bundle" \
-              --notes "Automated clean-room OSV/Ubuntu-USN/Debian-DSA/CISA-KEV SQLite3 B-Tree bundle." \
-              --prerelease \
-              nightly-db/spectre-intel-db.sqlite.gz \
-              nightly-db/spectre-intel-db.sqlite.gz.sha256
+            gh release create "$FEED_TAG" --prerelease \
+              --title "SPECTRE Rolling 6-Hour Signed Threat-Intel Feed" \
+              --notes "Ed25519 + SHA-256 signed SQLite3 B-Tree Threat-Intel bundle (ABI 1000)" \
+              dist-feed/*
           fi

@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-CMDI-PROCESS-BUILDER
+kind: sast-taint-v1
+title: "Kotlin ProcessBuilder Untrusted Command Execution (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.5
+cwe: CWE-78
+owasp: A03:2021
+qod: 95
+languages:
+- kotlin
+mode: taint
+callees:
+- "ProcessBuilder"
+param_sources: true
+sanitizers:
+- "validateBinaryArg"
+tainted_arg_indices:
+- 0
+- 1
+- 2
+remediation: "Pin the executable name in ProcessBuilder to a constant path and avoid invoking `/bin/sh -c`."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun spawnTool(userCmd: String) {\n    ProcessBuilder(\"sh\", \"-c\", userCmd)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun spawnToolSafe(userCmd: String) {\n    val safe = validateBinaryArg(userCmd)\n    ProcessBuilder(\"/usr/bin/id\", safe)\n}\n"

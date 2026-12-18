@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-SQLI-JPA-QUERY
+kind: sast-taint-v1
+title: "Java JPA EntityManager.createNativeQuery / createQuery Concatenated Injection (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.3
+cwe: CWE-89
+owasp: A03:2021
+qod: 96
+languages:
+- java
+mode: taint
+callees:
+- "entityManager.createNativeQuery"
+- "entityManager.createQuery"
+- "em.createNativeQuery"
+param_sources: true
+sanitizers:
+- "Long.parseLong"
+tainted_arg_indices:
+- 0
+remediation: "Use named parameters `em.createQuery(\"SELECT u FROM User u WHERE u.email = :email\").setParameter(\"email\", email)`."
+test_cases:
+  true_positive:
+    language: java
+    code: "class Repo {\n  Object find(EntityManager em, String email) {\n    String q = \"SELECT * FROM users WHERE email = '\" + email + \"'\";\n    return em.createNativeQuery(q);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "class RepoSafe {\n  Object find(EntityManager em) {\n    return em.createNativeQuery(\"SELECT * FROM users WHERE active = 1\");\n  }\n}\n"

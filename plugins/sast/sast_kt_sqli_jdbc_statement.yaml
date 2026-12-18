@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-SQLI-JDBC-STATEMENT
+kind: sast-taint-v1
+title: "Kotlin JDBC Statement.executeQuery / executeUpdate String Template SQLi (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-89
+owasp: A03:2021
+qod: 96
+languages:
+- kotlin
+mode: taint
+callees:
+- "stmt.executeQuery"
+- "stmt.executeUpdate"
+- "statement.executeQuery"
+param_sources: true
+sanitizers:
+- "toInt"
+- "toLong"
+tainted_arg_indices:
+- 0
+remediation: "Use connection.prepareStatement(\"SELECT ... WHERE id = ?\") with typed setString/setLong bindings."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun findAcct(stmt: Statement, email: String) {\n    val sql = \"SELECT * FROM accounts WHERE email = '$email'\"\n    stmt.executeQuery(sql)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun findAcctSafe(stmt: Statement) {\n    stmt.executeQuery(\"SELECT count(*) FROM accounts\")\n}\n"

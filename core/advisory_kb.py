@@ -359,6 +359,7 @@ _UBUNTU_CODENAME_TO_VER: dict[str, str] = {
     "oracular": "24.10",
 }
 _DEBIAN_CODENAME_TO_VER: dict[str, str] = {
+    "stretch": "9",
     "buster": "10",
     "bullseye": "11",
     "bookworm": "12",
@@ -393,7 +394,7 @@ def detect_distro_family(os_release_text: str) -> str:
         if os_id == "debian":
             if codename in _DEBIAN_CODENAME_TO_VER:
                 return f"debian:{_DEBIAN_CODENAME_TO_VER[codename]}"
-            for dv in ("15", "14", "13", "12", "11", "10"):
+            for dv in ("15", "14", "13", "12", "11", "10", "9"):
                 if ver_id == dv or ver_id.startswith(f"{dv}.") or f" {dv}" in ver_id:
                     return f"debian:{dv}"
             return ""
@@ -402,6 +403,27 @@ def detect_distro_family(os_release_text: str) -> str:
                 if ver_id == rv or ver_id.startswith(f"{rv}.") or re.search(rf"\b{rv}(?:\.\d+|\b)", ver_id):
                     return f"rhel:{rv}"
             return ""
+        if os_id in ("sles", "suse", "opensuse", "opensuse-leap"):
+            for sv in ("16", "15", "12"):
+                if ver_id == sv or ver_id.startswith(f"{sv}.") or re.search(rf"\b{sv}(?:\.\d+|\b)", ver_id):
+                    return f"suse:{sv}"
+            return "suse:15"
+        if os_id in ("amzn", "amazon", "amazonlinux"):
+            if "2023" in ver_id:
+                return "amazon:2023"
+            if ver_id == "2" or ver_id.startswith("2."):
+                return "amazon:2"
+            return "amazon:2023"
+        if os_id == "freebsd":
+            for fv in ("15", "14", "13", "12"):
+                if ver_id == fv or ver_id.startswith(f"{fv}."):
+                    return f"freebsd:{fv}"
+            return "freebsd"
+        if os_id in ("macos", "darwin"):
+            for mv in ("15", "14", "13", "12"):
+                if ver_id == mv or ver_id.startswith(f"{mv}."):
+                    return f"macos:{mv}"
+            return "macos"
         if os_id == "alpine":
             m_alp = re.match(r"^v?(\d+\.\d+)", ver_id)
             if m_alp:
@@ -432,10 +454,24 @@ def detect_distro_family(os_release_text: str) -> str:
             return f"debian:{dv}"
     for rv in ("10", "9", "8"):
         if re.search(
-            rf"\b(?:red\s+hat(?:\s+enterprise\s+linux)?|rhel|rocky(?:\s+linux)?|alma(?:\s*linux)?|centos(?:\s+stream)?)\s+{rv}(?:\.\d+|\b)",
+            rf"\b(?:red\s+hat(?:\s+enterprise\s+linux)?|rhel|rocky(?:\s+linux)?|alma(?:\s*linux)?|centos(?:\s+stream)?|oracle\s+linux)\s+{rv}(?:\.\d+|\b)",
             low,
         ) or re.search(rf"(?:\bel{rv}(?:_\d+|\b)|\.el{rv})", low):
             return f"rhel:{rv}"
+    if "suse" in low or "sles" in low:
+        return "suse:12" if "12" in low and "15" not in low else "suse:15"
+    if "amazon linux" in low or "amzn2023" in low:
+        return "amazon:2" if ("amazon linux 2" in low and "2023" not in low) else "amazon:2023"
+    if "freebsd" in low:
+        for fv in ("15", "14", "13"):
+            if re.search(rf"\bfreebsd\s+{fv}(?:\.\d+|\b)", low):
+                return f"freebsd:{fv}"
+        return "freebsd"
+    if "macos" in low or "mac os x" in low:
+        for mv in ("15", "14", "13"):
+            if re.search(rf"\bmacos\s+{mv}(?:\.\d+|\b)", low):
+                return f"macos:{mv}"
+        return "macos"
     return ""
 
 

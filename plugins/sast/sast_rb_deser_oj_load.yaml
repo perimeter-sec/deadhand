@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-DESER-OJ-LOAD
+kind: sast-taint-v1
+title: "Ruby Oj.load Object Deserialization Without Safe Mode (CWE-502)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.8
+cwe: CWE-502
+owasp: A08:2021
+qod: 93
+languages:
+- ruby
+mode: taint
+callees:
+- "Oj.load"
+- "Oj.object_load"
+param_sources: true
+sanitizers:
+- "JSON.parse"
+tainted_arg_indices:
+- 0
+arg_must_not_contain_any:
+- "mode: :strict"
+- "mode: :compat"
+remediation: "Use `Oj.strict_load(payload)` or `Oj.load(payload, mode: :strict)` to disable Ruby class marshaling."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def decode_json(raw_json)\n  Oj.object_load(raw_json)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def decode_json_safe(raw_json)\n  Oj.load(raw_json, mode: :strict)\nend\n"

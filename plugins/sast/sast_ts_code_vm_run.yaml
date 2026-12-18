@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-CODE-VM-RUN
+kind: sast-taint-v1
+title: "Node.js vm.runInNewContext / vm.runInThisContext Sandbox Escape RCE (CWE-94)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-94
+owasp: A03:2021
+qod: 97
+languages:
+- typescript
+- javascript
+mode: taint
+callees:
+- "vm.runInNewContext"
+- "vm.runInThisContext"
+- "vm.compileFunction"
+param_sources: true
+sanitizers:
+- "validateFormulaAst"
+tainted_arg_indices:
+- 0
+remediation: "Node.js `node:vm` is not a security boundary; evaluate untrusted logic in an isolated WebAssembly sandbox."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "import vm from 'node:vm';\nexport function evalRule(code: string) {\n  return vm.runInNewContext(code, {});\n}\n"
+  true_negative:
+    language: typescript
+    code: "import vm from 'node:vm';\nexport function evalRuleSafe() {\n  return vm.runInNewContext('1 + 1', {});\n}\n"

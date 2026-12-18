@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-PATH-REMOVEALL
+kind: sast-taint-v1
+title: "Go os.RemoveAll / os.Remove Untrusted Path Deletion (CWE-22)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-22
+owasp: A03:2021
+qod: 94
+languages:
+- go
+mode: taint
+callees:
+- "os.RemoveAll"
+- "os.Remove"
+param_sources: true
+sanitizers:
+- "filepath.Base"
+tainted_arg_indices:
+- 0
+remediation: "Validate target path via `filepath.Base` and ensure canonical path resides strictly under a scratch root."
+test_cases:
+  true_positive:
+    language: go
+    code: "package clean\nimport \"os\"\nfunc PurgeDir(dirArg string) error {\n  return os.RemoveAll(dirArg)\n}\n"
+  true_negative:
+    language: go
+    code: "package clean\nimport (\"os\"; \"path/filepath\")\nfunc PurgeDirSafe(dirArg string) error {\n  safe := filepath.Base(dirArg)\n  return os.Remove(safe)\n}\n"

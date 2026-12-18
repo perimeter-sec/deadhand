@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-CRYPTO-DES-RC4
+kind: sast-taint-v1
+title: "C/C++ OpenSSL Broken DES / RC4 Symmetric Cipher Usage (CWE-327)"
+category: "Cryptographic / TLS Posture (SAST)"
+severity: High
+cvss: 7.5
+cwe: CWE-327
+owasp: A02:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "EVP_des_ecb"
+- "EVP_des_cbc"
+- "EVP_rc4"
+param_sources: true
+remediation: "Replace DES/RC4 with `EVP_aes_256_gcm()` authenticated encryption."
+test_cases:
+  true_positive:
+    language: cpp
+    code: "void init_cipher() {\n    EVP_rc4();\n}\n"
+  true_negative:
+    language: cpp
+    code: "void init_cipher_safe() {\n    EVP_aes_256_gcm();\n}\n"

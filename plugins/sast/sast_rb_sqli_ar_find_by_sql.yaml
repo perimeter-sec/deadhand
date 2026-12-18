@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-SQLI-AR-FIND-BY-SQL
+kind: sast-taint-v1
+title: "Ruby ActiveRecord find_by_sql / connection.execute Raw SQL Injection (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-89
+owasp: A03:2021
+qod: 96
+languages:
+- ruby
+mode: taint
+callees:
+- "User.find_by_sql"
+- "connection.execute"
+- "ActiveRecord::Base.connection.execute"
+param_sources: true
+sanitizers:
+- "sanitize_sql_array"
+- "to_i"
+tainted_arg_indices:
+- 0
+remediation: "Pass a bind array `User.find_by_sql(['SELECT * FROM users WHERE role = ?', role])`."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def raw_report(dept)\n  User.find_by_sql(\"SELECT * FROM users WHERE dept = '#{dept}'\")\nend\n"
+  true_negative:
+    language: ruby
+    code: "def raw_report_safe(dept)\n  q = sanitize_sql_array(dept)\n  User.find_by_sql(q)\nend\n"

@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-OPEN-REDIRECT-AXUM
+kind: sast-taint-v1
+title: "Rust Axum / Actix Open Redirect via Untrusted Redirect::to Target (CWE-601)"
+category: "Injection / Data-Flow (SAST)"
+severity: Medium
+cvss: 6.4
+cwe: CWE-601
+owasp: A01:2021
+qod: 93
+languages:
+- rust
+mode: taint
+callees:
+- "Redirect::to"
+- "Redirect::temporary"
+- "Redirect::permanent"
+param_sources: true
+sanitizers:
+- "validate_relative_path"
+tainted_arg_indices:
+- 0
+remediation: "Allow only relative paths starting with a single '/' (not '//') or exact allowlisted hosts."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn bounce(next_url: &str) {\n    let _ = Redirect::to(next_url);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn bounce_safe(next_url: &str) {\n    let safe_p = validate_relative_path(next_url);\n    let _ = Redirect::to(safe_p);\n}\n"

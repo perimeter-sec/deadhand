@@ -58,6 +58,7 @@ type ociRegistryIndexDocGo struct {
 	Manifests     []ociIndexManifestEntryGo `json:"manifests"`
 	Config        ociDescriptorGo           `json:"config"`
 	Layers        []ociDescriptorGo         `json:"layers"`
+	Annotations   map[string]string         `json:"annotations,omitempty"`
 }
 
 type ociTokenExchangeRespGo struct {
@@ -1066,6 +1067,9 @@ func InspectOciRegistryGo(req OciRegistryInspectReqGo) OciArchiveInspectReportGo
 					rep.HasImageConfig = true
 					rep.ImageUser = strings.TrimSpace(cfgDoc.Config.User)
 					rep.RunsAsRoot = isRootContainerUserGo(rep.ImageUser)
+					rev, repo := extractOciSourceLineageGo(cfgDoc.Config.Labels, activeDoc.Annotations)
+					rep.SourceRevision = rev
+					rep.SourceRepository = repo
 					for _, envLn := range cfgDoc.Config.Env {
 						if len(rep.EnvEntries) >= 128 {
 							break
@@ -1122,6 +1126,13 @@ func InspectOciRegistryGo(req OciRegistryInspectReqGo) OciArchiveInspectReportGo
 	}
 
 	finalizeOciVfsInventoryGo(vfs, &rep)
+	if rep.SourceRevision == "" && len(activeDoc.Annotations) > 0 {
+		rev, repo := extractOciSourceLineageGo(nil, activeDoc.Annotations)
+		rep.SourceRevision = rev
+		if rep.SourceRepository == "" {
+			rep.SourceRepository = repo
+		}
+	}
 	rep.OK = rep.LayerCount > 0 || rep.HasImageConfig
 	if !rep.OK && rep.Error == "" {
 		rep.Error = "no_oci_layers_streamed"

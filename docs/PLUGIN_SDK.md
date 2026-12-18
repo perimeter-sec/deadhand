@@ -6,8 +6,9 @@ SPECTRE makes authoring deterministic, zero-false-positive (`0%` Soft-200 FP) vu
 
 Point your editor's YAML/JSON language server at the schemas in [`schemas/`](../schemas/):
 
+- `schemas/spectre-plugin-v3.schema.json` — Unified Open YAML Plugin SDK v3 (`http-nvt`, `tcp-nvt`, `sast-taint`, `host-lsc`, `cloud-cis`)
 - `schemas/spectre-plugin-v2.schema.json` — Stateful multi-step YAML v2 plugins (`plugins/*.yaml`)
-- `schemas/spectre-sast-rule-v1.schema.json` — Declarative 8-grammar `tree-sitter` CST/CFG/Phi-SSA SAST rules (`plugins/sast/*.yaml`)
+- `schemas/spectre-sast-rule-v1.schema.json` — Declarative 12-language hybrid (`8` `tree-sitter` + `4` pure-Rust CST) CFG/Phi-SSA SAST rules (`plugins/sast/*.yaml`, `260` rules)
 - `schemas/spectre-nvt-v3.schema.json` — Topological `HostKB` `Detect -> Gate -> Verify` NVT v3 rules (`config/nvt_v3_enterprise_pack.json`)
 - `schemas/spectre-cis-stig.schema.json` — Declarative CIS Level-1/2 & DISA STIG controls (`config/cis_stig_declarative_pack.json`)
 
@@ -56,7 +57,7 @@ python3 tools/nvt_sdk_generator.py --from-csaf advisory.csaf.json --out-dir /tmp
 
 ## 4. Authoring Open YAML `tree-sitter` SAST Rules (`plugins/sast/*.yaml`)
 
-Drop any `kind: sast-taint-v1` YAML rule into `plugins/sast/` to evaluate custom sinks, sources, and sanitizers over SPECTRE's compiled 8-grammar Rust `tree-sitter` CST, Basic-Block CFG dominator kills, and `CfgPhiNode` SSA engine — **zero Rust recompilation required**:
+Drop any `kind: sast-taint-v1` YAML rule into `plugins/sast/` to evaluate custom sinks, sources, and sanitizers over SPECTRE's 12-language hybrid Rust SAST engine (`8` compiled `tree-sitter 0.25` C grammars + `4` pure-Rust compiler CSTs, Basic-Block CFG dominator kills, and `CfgPhiNode` SSA) — **zero Rust recompilation required**:
 
 ```yaml
 # yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json

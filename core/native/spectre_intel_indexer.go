@@ -1,4 +1,4 @@
-// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v24.3.0, ABI=1000)
+// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v25.0.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 // Build: go build -ldflags="-s -w" -o core/native/spectre-intel-indexer *.go
 package main
@@ -168,7 +168,7 @@ func main() {
 	catalogArtifactsSca := flag.String("catalog-artifacts-sca", "", "JSON input path (or '-') for Pure-Go Binary, Archive & Deployed Package SCA Cataloger")
 	timeoutMs := flag.Int("timeout-ms", 2400, "Socket/HTTP timeout in milliseconds")
 	syncFeeds := flag.String("sync-feeds", "", "Stream OSV + Clean-Room advisories into TSV path")
-	syncEcos := flag.String("ecosystems", "npm,PyPI,Go,Maven,Packagist,RubyGems,crates.io,NuGet,Pub,Hex,Debian,Ubuntu,Alpine,AlmaLinux,Rocky Linux,Wolfi,Bitnami,Linux,GitHub Actions", "OSV ecosystems to sync")
+	syncEcos := flag.String("ecosystems", "npm,PyPI,Go,Maven,Packagist,RubyGems,crates.io,NuGet,Pub,Hex,Debian,Ubuntu,Alpine,AlmaLinux,Rocky Linux,Red Hat,SUSE,openSUSE,Wolfi,Chainguard,Bitnami,Linux,GitHub Actions", "OSV ecosystems to sync")
 	runPlugins := flag.String("run-plugins", "", "Target base URL to execute YAML plugins against")
 	runNvtBatch := flag.String("run-nvt-batch", "", "JSON input path (or '-') for multi-host HTTP/2 clustered NVT & negative-matcher engine")
 	runWebPostureBatch := flag.String("run-web-posture-batch", "", "JSON input path (or '-') for clustered Go Web-Posture, CMS & AI/LLM batch engine")
@@ -189,8 +189,13 @@ func main() {
 	collectWindowsPosture := flag.String("collect-windows-posture", "", "JSON input path (or '-') for Read-Only Windows WS-Management (WinRM) LSC Collector")
 	collectNetosPosture := flag.String("collect-netos-posture", "", "JSON input path (or '-') for Read-Only Enterprise Network OS (PAN-OS/FortiOS/RESTCONF/SSH) Collector")
 	collectSshPosture := flag.String("collect-ssh-posture", "", "JSON input path (or '-') for Pure-Go RFC 4253/8731 SSHv2 Read-Only LSC & NetOS Collector")
-	collectSmbPosture := flag.String("collect-smb-posture", "", "JSON input path (or '-') for Read-Only Authenticated SMB2/3 PE FileVersion Collector")
+	collectSmbPosture := flag.String("collect-smb-posture", "", "JSON input path (or '-') for Read-Only Authenticated SMB2/3 PE & Winreg Collector")
 	collectSnmpPosture := flag.String("collect-snmp-posture", "", "JSON input path (or '-') for Read-Only SNMPv2c/SNMPv3 USM MIB Posture Collector")
+	collectDbHypervisorLsc := flag.String("collect-db-hypervisor-lsc", "", "JSON input path (or '-') for Read-Only PostgreSQL/MySQL/ESXi/vCenter/Proxmox LSC Collector")
+	collectCloudCspm := flag.String("collect-cloud-cspm", "", "JSON input path (or '-') for Agentless Read-Only Cloud CSPM Collector (AWS/GCP/Azure/Cloudflare)")
+	auditApiCrudBola := flag.String("audit-api-crud-bola", "", "JSON input path (or '-') for Stateful API CRUD BOLA/BOPLA, GraphQL 4-Role & Native gRPC Verifier")
+	postgresWireRpc := flag.String("postgres-wire-rpc", "", "JSON input path (or '-') for Pure-Go PostgreSQL v3 TLS 1.3 + SCRAM-SHA-256 + Advisory Lock Wire RPC")
+	evalScanWindow := flag.String("eval-scan-window", "", "JSON input path (or '-') for Business-Hour Blackout Window Scheduler & Zone Relay CIDR Sharding")
 	vaultSeal := flag.String("vault-seal", "", "JSON input path (or '-') for AES-256-GCM Credential Vault Envelope Sealer")
 	vaultUnseal := flag.String("vault-unseal", "", "JSON input path (or '-') for AES-256-GCM Credential Vault Envelope Unsealer")
 	syncCsafFeeds := flag.String("sync-csaf-feeds", "", "JSON input path (or '-') for OASIS CSAF 2.0 / MSRC CVRF v3.0 & PSIRT Feed Indexer")
@@ -257,6 +262,46 @@ func main() {
 		if err != nil {
 			os.Exit(1)
 		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *auditApiCrudBola != "" {
+		res, err := RunApiCrudBolaFromFileGo(*auditApiCrudBola)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *postgresWireRpc != "" {
+		raw, err := readJsonFileOrStdinGo(*postgresWireRpc)
+		if err != nil {
+			os.Exit(1)
+		}
+		var req PostgresWireRpcReqGo
+		if err := json.Unmarshal(raw, &req); err != nil {
+			os.Exit(1)
+		}
+		res := RunPostgresWireRpcGo(req)
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *evalScanWindow != "" {
+		raw, err := readJsonFileOrStdinGo(*evalScanWindow)
+		if err != nil {
+			os.Exit(1)
+		}
+		var req ScanWindowEvalReqGo
+		if err := json.Unmarshal(raw, &req); err != nil {
+			os.Exit(1)
+		}
+		res := EvaluateScanWindowAndZoneShardsGo(req)
 		b, _ := json.Marshal(res)
 		fmt.Println(string(b))
 		return
@@ -354,6 +399,26 @@ func main() {
 
 	if *collectSnmpPosture != "" {
 		res, err := CollectSnmpPostureFromFileGo(*collectSnmpPosture)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *collectDbHypervisorLsc != "" {
+		res, err := CollectDbHypervisorLscFromFileGo(*collectDbHypervisorLsc)
+		if err != nil {
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *collectCloudCspm != "" {
+		res, err := CollectCloudCspmFromFileGo(*collectCloudCspm)
 		if err != nil {
 			os.Exit(1)
 		}
@@ -576,7 +641,7 @@ func main() {
 	}
 
 	if *showVer {
-		fmt.Printf("SPECTRE-Go-Security-Engine v24.3.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
+		fmt.Printf("SPECTRE-Go-Security-Engine v25.0.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
 			len(CompiledPslTable), len(CompiledOuiTable), len(CompiledScaTable),
 			len(CompiledCleanroomAdvisories), len(SupportedSocketPorts))
 		return

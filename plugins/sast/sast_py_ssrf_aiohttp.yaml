@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-SSRF-AIOHTTP
+kind: sast-taint-v1
+title: "Python aiohttp ClientSession.get / post Outbound SSRF Sink (CWE-918)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-918
+owasp: A03:2021
+qod: 93
+languages:
+- python
+mode: taint
+callees:
+- "http_sess.get"
+- "http_sess.post"
+- "aio_session.get"
+param_sources: true
+sanitizers:
+- "validate_public_url"
+tainted_arg_indices:
+- 0
+remediation: "Restrict aiohttp requests to allowlisted domains and reject RFC1918/IMDS resolved addresses."
+test_cases:
+  true_positive:
+    language: python
+    code: "async def pull_webhook(aio_session, hook_u):\n    return await aio_session.get(hook_u)\n"
+  true_negative:
+    language: python
+    code: "async def pull_webhook_safe(aio_session):\n    return await aio_session.get(\"https://api.example.org/ping\")\n"
