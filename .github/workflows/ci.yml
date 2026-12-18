@@ -73,8 +73,13 @@ jobs:
 
       - name: Compile Rust tree-sitter and Go native engines on macOS ARM64
         if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
         run: |
-          brew install openssl@3 go
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          command -v go >/dev/null 2>&1 || brew install go
           export PATH="$HOME/.cargo/bin:$PATH"
           if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1 || ! python3 -c 'import subprocess,sys; v=subprocess.check_output(["rustc","--version"],text=True).split()[1]; p=[int(x) for x in v.split(".")[:2]]; sys.exit(0 if (p[0],p[1])>=(1,85) else 1)'; then
             if command -v rustup >/dev/null 2>&1; then

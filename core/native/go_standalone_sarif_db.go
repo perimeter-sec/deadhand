@@ -1,4 +1,4 @@
-// SPECTRE Standalone Zero-Python SARIF 2.1.0, CycloneDX 1.5 SBOM & Threat-Intel DB Sync (v25.0.0, ABI=1000, CGO=0)
+// SPECTRE Standalone Zero-Python SARIF 2.1.0, CycloneDX 1.5 SBOM & Threat-Intel DB Sync (v0.1.0, ABI=1000, CGO=0)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -25,7 +25,7 @@ import (
 
 const (
 	defaultIntelDbFeedLatestURL = "https://github.com/AmaQi701/spectre-recon/releases/download/intel-feed-latest/spectre-intel-db.sqlite.gz"
-	defaultIntelDbReleaseURL    = "https://github.com/AmaQi701/spectre-recon/releases/download/v25.0.0/spectre-intel-db.sqlite.gz"
+	defaultIntelDbReleaseURL    = "https://github.com/AmaQi701/spectre-recon/releases/download/v0.1.0/spectre-intel-db.sqlite.gz"
 	defaultIntelDbLatestStable  = "https://github.com/AmaQi701/spectre-recon/releases/latest/download/spectre-intel-db.sqlite.gz"
 	maxCompressedDbBytes        = 512 << 20  // 512 MiB cap for compressed .gz stream
 	maxDecompressedDbBytes      = 1536 << 20 // 1.5 GiB cap against gzip decompression bombs
@@ -353,7 +353,7 @@ func openSyncDbStreamGo(rawURL string, allowLoopback bool, cli *http.Client) (io
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "SPECTRE-ThreatIntel-Sync/25.0.0")
+	req.Header.Set("User-Agent", "SPECTRE-ThreatIntel-Sync/0.1.0")
 	resp, err := cli.Do(req)
 	if err != nil {
 		return nil, err
@@ -623,7 +623,7 @@ func renderSarif210BytesGo(items []sarifItemInputGo) ([]byte, error) {
 				"tool": map[string]any{
 					"driver": map[string]any{
 						"name":           "SPECTRE",
-						"version":        "25.0.0",
+						"version":        "0.1.0",
 						"informationUri": "https://github.com/AmaQi701/spectre-recon",
 						"rules":          rules,
 					},
@@ -760,7 +760,7 @@ func WriteStandaloneOciCycloneDxGo(
 		"metadata": map[string]any{
 			"timestamp": time.Now().UTC().Format(time.RFC3339),
 			"tools": []map[string]any{
-				{"vendor": "SPECTRE", "name": "spectre-core", "version": "25.0.0"},
+				{"vendor": "SPECTRE", "name": "spectre-core", "version": "0.1.0"},
 			},
 			"component": map[string]any{
 				"type":    "container",

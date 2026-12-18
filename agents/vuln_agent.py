@@ -83,7 +83,7 @@ class SpectreVulnAuditor:
         self.http_engine = RateLimitedHttpEngine(shared_session, max_rps_per_host=10.0, fail_threshold=4)
         self.session = self.http_engine.session
         if shared_session is None:
-            self.session.headers.update({"User-Agent": "SPECTRE-VulnAgent/3.3"})
+            self.session.headers.update({"User-Agent": "SPECTRE-VulnAgent/0.1.0"})
         self.admin_headers: dict[str, str] = {}
         self.role_a_headers: dict[str, str] = {}
         self.role_b_headers: dict[str, str] = {}
@@ -2012,7 +2012,7 @@ class SpectreVulnAuditor:
                     for cpe_h in extract_cpe_inventory(f"{pt_h.get('service', '')}\n{pt_h.get('version', '')}\n{pt_h.get('banner', '')}"):
                         kb.add_fact("CPE/inventory", cpe_h)
 
-        log_fn(f"--- [PHASE 2] SPECTRE v25.0.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
+        log_fn(f"--- [PHASE 2] SPECTRE v0.1.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
         has_scope_rules = bool(str(proj.get("in_scope") or "").strip())
         http_svcs = [
             s for s in bundle.get("http_services", [])

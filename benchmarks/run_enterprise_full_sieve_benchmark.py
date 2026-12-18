@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-SPECTRE v25.0.0 Full-Spectrum Sieve Enterprise Benchmark Suite
+SPECTRE v0.1.0 Full-Spectrum Sieve Enterprise Benchmark Suite
 ==============================================================
 Reproducibly benchmarks all 6 defensive verification layers, compiled native kernels
 (C++17 libspectre_accel.so, Rust libspectre_rust_core.so, Go spectre-intel-indexer),
@@ -93,7 +93,7 @@ def main() -> int:
     elapsed_s = round(time.perf_counter() - t0, 3)
     rss_mb = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2)
     report = {
-        "version": "25.0.0",
+        "version": "0.1.0",
         "abi": 1000,
         "cpp_barrier": f"{bar_ok}/4",
         "rust_ffi_exports": f"{ffi_ok}/{ffi_tot}",

@@ -1122,7 +1122,7 @@ func RunClusteredYamlPluginsGo(
 		if rerr != nil {
 			return 0, nil, ""
 		}
-		req.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
+		req.Header.Set("User-Agent", "SPECTRE-Audit/0.1.0")
 		for hk, hv := range extraHdrs {
 			hkTrim := strings.TrimSpace(hk)
 			if hkTrim != "" && !strings.EqualFold(hkTrim, "Proxy-Authorization") {
@@ -1748,7 +1748,7 @@ func RunClusteredNvtBatchGo(req *NvtBatchRequestGo) (*NvtBatchReportGo, error) {
 			if rerr != nil {
 				return 0, nil, ""
 			}
-			httpReq.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
+			httpReq.Header.Set("User-Agent", "SPECTRE-Audit/0.1.0")
 			for ek, ev := range req.ExtraHeaders {
 				ekTrim := strings.TrimSpace(ek)
 				if ekTrim != "" && ev != "" && !strings.EqualFold(ekTrim, "Proxy-Authorization") {

@@ -4,7 +4,7 @@
 # Usage:
 #   ./install.sh                              # Install into ~/.local/share/spectre & ~/.local/bin
 #   ./install.sh --prefix "$HOME/.local"      # Install into <prefix>/share/spectre & <prefix>/bin
-#   SPECTRE_VERSION=25.0.0 ./install.sh --from-release [--prefix "$HOME/.local"]
+#   SPECTRE_VERSION=0.1.0 ./install.sh --from-release [--prefix "$HOME/.local"]
 #   ./install.sh --go-only [--prefix "$HOME/.local"]
 set -euo pipefail
 
@@ -54,7 +54,7 @@ else
 fi
 
 REPO_SLUG="AmaQi701/spectre-recon"
-VERSION="${SPECTRE_VERSION:-25.0.0}"
+VERSION="${SPECTRE_VERSION:-0.1.0}"
 
 detect_target() {
     local os arch

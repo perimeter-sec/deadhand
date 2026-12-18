@@ -890,7 +890,7 @@ func VerifyDanglingCnameTakeoverWithProxyGo(
 		if err != nil {
 			continue
 		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 SPECTRE-Recon/10.1")
+		req.Header.Set("User-Agent", "Mozilla/5.0 SPECTRE-Recon/0.1.0")
 		resp, err := client.Do(req)
 		if err != nil {
 			continue
@@ -955,7 +955,7 @@ func fetchOriginWithHostAndSniGo(originIP string, port int, scheme string, hostH
 		return 0, 0, "", ""
 	}
 	req.Host = hostHeader
-	req.Header.Set("User-Agent", "Mozilla/5.0 SPECTRE-Recon/10.1")
+	req.Header.Set("User-Agent", "Mozilla/5.0 SPECTRE-Recon/0.1.0")
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, 0, "", ""

@@ -5,7 +5,8 @@ on:
     branches:
       - main
     tags:
-      - 'v2[45].*'
+      - 'v0.*'
+      - 'v[1-9]*'
 
 permissions:
   contents: read

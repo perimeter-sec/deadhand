@@ -1,5 +1,5 @@
 // SPECTRE Enterprise Multi-User HTTPS Web-RBAC Control Plane, OIDC PKCE S256,
-// Tamper-Evident HMAC-SHA256 Audit Chain & Signed SIEM/Webhook Emitter (v25.0.0, ABI=1000)
+// Tamper-Evident HMAC-SHA256 Audit Chain & Signed SIEM/Webhook Emitter (v0.1.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -1669,7 +1669,7 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 			ass, _ := f["asset"].(string)
 			cwe, _ := f["cwe"].(string)
 			cvss, _ := f["cvss_score"].(float64)
-			cefEvents = append(cefEvents, FormatArcSightCefGo("25.0.0", rID, tit, cvss, ass, cwe))
+			cefEvents = append(cefEvents, FormatArcSightCefGo("0.1.0", rID, tit, cvss, ass, cwe))
 		}
 		slaSnap := st.slaMetrics
 		st.mu.RUnlock()
@@ -2163,7 +2163,7 @@ func EmitSignedSiemWebhookGo(req SiemWebhookEmitRequestGo) SiemWebhookEmitReport
 		return rep
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("User-Agent", "SPECTRE-ControlPlane-Webhook/24.1")
+	httpReq.Header.Set("User-Agent", "SPECTRE-ControlPlane-Webhook/0.1.0")
 	httpReq.Header.Set("X-Spectre-Timestamp", tsStr)
 	httpReq.Header.Set("X-Spectre-Signature-256", sigHeader)
 

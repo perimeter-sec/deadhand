@@ -404,7 +404,7 @@ func fetchRemoteCsafDocumentGo(
 		return nil, rErr
 	}
 	req.Header.Set("Accept", "application/csaf+json, application/json")
-	req.Header.Set("User-Agent", "SPECTRE-CSAF-Feed-Sync/20.0")
+	req.Header.Set("User-Agent", "SPECTRE-CSAF-Feed-Sync/0.1.0")
 	resp, dErr := cli.Do(req)
 	if dErr != nil {
 		return nil, dErr

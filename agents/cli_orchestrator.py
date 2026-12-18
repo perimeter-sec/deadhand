@@ -324,7 +324,7 @@ def send_repeater_request(
             return f"[HTTP REPEATER ERROR] DNS aniqlanmadi: {host}"
         pinned_ip = str(res_ips[0])
 
-    headers = {"User-Agent": "SPECTRE-Studio-Repeater/10.1", "Accept": "*/*"}
+    headers = {"User-Agent": "SPECTRE-Studio-Repeater/0.1.0", "Accept": "*/*"}
     if auth_header.strip():
         ah_trim = re.sub(r"[\r\n\x00]+", "", auth_header).strip()
         if ah_trim.lower().startswith(("bearer ", "basic ")):

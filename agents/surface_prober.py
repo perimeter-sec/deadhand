@@ -240,7 +240,7 @@ def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
             f"{scheme}://{fmt_ip}/",
             headers={
                 "Host": host_hdr,
-                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) SPECTRE/24.1",
+                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) SPECTRE/0.1.0",
                 "Accept": "text/html,*/*",
             },
             verify_tls=False,

@@ -556,7 +556,7 @@ func httpSocketProbeWithHdrSniGo(
 	if sni != "" && !strings.EqualFold(sni, cleanHost) {
 		req.Host = normalizeHttpHostHeaderGo(sni, scheme, port)
 	}
-	req.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
+	req.Header.Set("User-Agent", "SPECTRE-Audit/0.1.0")
 	for hk, hv := range extraHdrs {
 		if hk != "" && hv != "" {
 			if strings.EqualFold(hk, "Host") {

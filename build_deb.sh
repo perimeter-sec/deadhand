@@ -14,7 +14,7 @@ mkdir -p "${DIST_DIR}"
 
 cat << 'EOF' > "${PKG_DIR}/DEBIAN/control"
 Package: spectre
-Version: 25.0.0
+Version: 0.1.0
 Section: security
 Priority: optional
 Architecture: amd64
@@ -119,7 +119,7 @@ Version=1.0
 Type=Application
 Name=SPECTRE Recon Studio
 GenericName=Enterprise AppSec, EASM & SAST/SCA Studio
-Comment=SPECTRE v25.0.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 641k+ Threat Intel & 330k+ 12-OS Notus LSC, 5,858-NVT, 125-Protocol & 12-Language SAST Studio
+Comment=SPECTRE v0.1.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 641k+ Threat Intel & 330k+ 12-OS Notus LSC, 5,858-NVT, 125-Protocol & 12-Language SAST Studio
 Exec=/bin/bash /opt/spectre/launch_spectre.sh
 Path=/opt/spectre
 Icon=/opt/spectre/ui/spectre-icon.svg
@@ -143,7 +143,7 @@ chmod 0755 \
     "${PKG_DIR}/opt/spectre/core/native/libspectre_accel.so" \
     "${PKG_DIR}/opt/spectre/core/native/libspectre_rust_core.so"
 
-dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_25.0.0_amd64.deb"
-cp -f "${DIST_DIR}/spectre_25.0.0_amd64.deb" "${DIST_DIR}/spectre-recon_25.0.0_amd64.deb"
-(cd "${DIST_DIR}" && sha256sum "spectre_25.0.0_amd64.deb" "spectre-recon_25.0.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
-echo "[+] Built package: ${DIST_DIR}/spectre_25.0.0_amd64.deb"
+dpkg-deb --root-owner-group --build "${PKG_DIR}" "${DIST_DIR}/spectre_0.1.0_amd64.deb"
+cp -f "${DIST_DIR}/spectre_0.1.0_amd64.deb" "${DIST_DIR}/spectre-recon_0.1.0_amd64.deb"
+(cd "${DIST_DIR}" && sha256sum "spectre_0.1.0_amd64.deb" "spectre-recon_0.1.0_amd64.deb" > "${DIST_DIR}/SHA256SUMS.txt")
+echo "[+] Built package: ${DIST_DIR}/spectre_0.1.0_amd64.deb"

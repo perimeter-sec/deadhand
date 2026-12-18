@@ -344,7 +344,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "tool": {
                 "driver": {
                     "name": "SPECTRE Hybrid Security Studio",
-                    "version": "25.0.0",
+                    "version": "0.1.0",
                     "informationUri": "https://github.com/AmaQi701/spectre-recon",
                     "rules": list(rules_map.values()),
                 }
@@ -925,7 +925,7 @@ def build_spdx_23_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
         }
     ]
 
-    drv_ver = "25.0.0"
+    drv_ver = "0.1.0"
     try:
         sarif_meta = build_sarif_report({"findings": []})
         drv_ver = str(sarif_meta["runs"][0]["tool"]["driver"]["version"])
@@ -1165,7 +1165,7 @@ def build_cef_syslog_events(bundle: dict[str, Any]) -> list[dict[str, Any]]:
             iso_ts = "2026-01-01T00:00:00Z"
         sev_num = max(1, min(10, int(round(cvss))))
         cef_line = (
-            f"CEF:0|SPECTRE|EnterpriseAppSec|25.0.0|{_cef_escape(rid)}|{_cef_escape(title)}|{sev_num}|"
+            f"CEF:0|SPECTRE|EnterpriseAppSec|0.1.0|{_cef_escape(rid)}|{_cef_escape(title)}|{sev_num}|"
             f"dst={_cef_ext_escape(asset)} cs1Label=CWE cs1={_cef_ext_escape(cwe)} "
             f"cs2Label=Project cs2={_cef_ext_escape(proj_name)} cfp1Label=CVSS cfp1={cvss:.1f}"
         )
@@ -1448,7 +1448,7 @@ def build_openscap_xccdf_12_xml(bundle: dict[str, Any]) -> str:
         '<Benchmark xmlns="http://checklists.nist.gov/xccdf/1.2" id="xccdf_org.spectre_benchmark_full_sieve" resolved="1">',
         '  <status date="2026-12-18">accepted</status>',
         f"  <title>SPECTRE Enterprise Full-Spectrum Sieve Benchmark - {proj_name}</title>",
-        "  <version>25.0.0</version>",
+        "  <version>0.1.0</version>",
         '  <Profile id="xccdf_org.spectre_profile_enterprise">',
         "    <title>Enterprise Full-Spectrum Posture &amp; Compliance Profile</title>",
         "  </Profile>",

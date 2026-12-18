@@ -341,7 +341,7 @@ func doAwsSignedQueryGo(
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("User-Agent", "SPECTRE-CSPM-ReadOnly/25.0")
+	req.Header.Set("User-Agent", "SPECTRE-CSPM-ReadOnly/0.1.0")
 	SignAwsSigV4RequestGo(req, nil, accessKey, secretKey, sessionToken, region, service, time.Now().UTC())
 	resp, err := cli.Do(req)
 	if err != nil {
@@ -842,7 +842,7 @@ func doBearerJsonReqCloudGo(
 	if len(jsonBody) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("User-Agent", "SPECTRE-CSPM-ReadOnly/25.0")
+	req.Header.Set("User-Agent", "SPECTRE-CSPM-ReadOnly/0.1.0")
 	resp, err := cli.Do(req)
 	if err != nil {
 		return 0, nil, err

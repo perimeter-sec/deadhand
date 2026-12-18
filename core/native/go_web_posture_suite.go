@@ -470,7 +470,7 @@ func (e *webPostureBatchEngine) inspectRawWireRfc9112PostureGo(pu *url.URL, base
 		return
 	}
 	wireReq := fmt.Sprintf(
-		"HEAD %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SPECTRE-Framing-Audit/10.1\r\nConnection: close\r\n\r\n",
+		"HEAD %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SPECTRE-Framing-Audit/0.1.0\r\nConnection: close\r\n\r\n",
 		reqPath, hostHdr,
 	)
 	if _, wErr := conn.Write([]byte(wireReq)); wErr != nil {

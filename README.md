@@ -8,7 +8,7 @@
 
 [![CI](https://github.com/AmaQi701/spectre-recon/actions/workflows/ci.yml/badge.svg)](https://github.com/AmaQi701/spectre-recon/actions/workflows/ci.yml)
 [![Plugin Lint](https://github.com/AmaQi701/spectre-recon/actions/workflows/plugin-lint.yml/badge.svg)](https://github.com/AmaQi701/spectre-recon/actions/workflows/plugin-lint.yml)
-[![Release](https://img.shields.io/badge/release-v25.0.0-0ea5e9)](https://github.com/AmaQi701/spectre-recon/releases)
+[![Release](https://img.shields.io/badge/release-v0.1.0-0ea5e9)](https://github.com/AmaQi701/spectre-recon/releases)
 [![Kernels](https://img.shields.io/badge/kernels-Rust%20%7C%20Go%20%7C%20C%2B%2B17%20(ABI%201000)-ef4444)](docs/ARCHITECTURE.md)
 [![OS](https://img.shields.io/badge/OS-Linux%20%7C%20macOS%20%7C%20Windows%20%7C%20Docker-6366f1)](#10-second-zero-root-quickstart)
 [![License](https://img.shields.io/badge/license-MIT-f59e0b)](LICENSE)
@@ -21,7 +21,7 @@
 
 ## Three Focused Wedges
 
-SPECTRE (`spectre` / `spectre-core` / `spectre-cli`, **v25.0.0**) is an offline-capable defensive security verifier written in **Rust, Go, C++17, and Python** (`0` external CLI scanner wrappers, `env PATH=""` ready, `641,681`-row Threat-Intel SQLite B-Tree, `5,858` verified high-QoD checks, official FIRST **CVSS v4.0** scoring, and dual SQLite WAL / pure-Go **PostgreSQL v3 HA** storage). Run `spectre audit <target | --manifest spectre.yaml>` to pass an entire stack through all 6 defensive verification layers:
+SPECTRE (`spectre` / `spectre-core` / `spectre-cli`, **v0.1.0**) is an offline-capable defensive security verifier written in **Rust, Go, C++17, and Python** (`0` external CLI scanner wrappers, `env PATH=""` ready, `641,681`-row Threat-Intel SQLite B-Tree, `5,858` verified high-QoD checks, official FIRST **CVSS v4.0** scoring, and dual SQLite WAL / pure-Go **PostgreSQL v3 HA** storage). Run `spectre audit <target | --manifest spectre.yaml>` to pass an entire stack through all 6 defensive verification layers:
 
 1. **Stateful 4-Role API CRUD BOLA/BOPLA, GraphQL, gRPC & Cloud CSPM:** Replays authenticated API traffic from OpenAPI 3.1, Postman, or HAR specs across `Admin`, `Role-A`, `Role-B`, and `Guest` (`readonly` zero-mutation default or `--bola-mode stateful-sandbox` with auto-cleanup; `4/4` TP, `0/6` FP on live **OWASP Juice Shop** & **OWASP VAmPI**) alongside 4-role GraphQL field diffing, native `h2`/`h2c` gRPC Reflection AuthZ, live Kubernetes pod->OCI->Git lineage, and zero-SDK AWS SigV4 / GCP RS256 / Azure ARM / Cloudflare CSPM (`24` IAM privilege-escalation paths + `128` CIS Cloud controls).
 2. **12-OS & `126`-App Agentless LSC, Zero-Extraction OCI & 125-Protocol Wire Auditing:** Standalone `CGO_ENABLED=0` static Go binary (`spectre-core`) reads `intel/spectre_intel.db` (`SQLite format 3` B-Tree `io.ReaderAt` `O(log N)` seeks), updates signed Ed25519+SHA-256 feeds without compilers, audits hosts via Pure-Go **SSHv2**, **Kerberos v5 (`AES256-CTS` `PA-ETYPE-INFO2` SPNEGO)**, **SMB2 `\pipe\winreg` DCE/RPC**, **PostgreSQL/MySQL/VMware `vim25`/Proxmox**, and streams `oci://` containers across `330,814` 12-OS Notus advisories (**`37/37` `100%` Ubuntu 22.04 fixed-CVE parity with Aqua Trivy** in `< 30 MB` RSS) plus `125` (`110` TCP + `15` UDP) read-only protocol verifiers and C++17 Dual-Mode `Boreas` v2 discovery.
@@ -46,8 +46,8 @@ spectre-core oci ./app-image.tar --sarif container.sarif --sbom container.cdx.js
 ### 2. Docker / OCI Container or Homebrew (Linux, macOS, Windows)
 
 ```bash
-docker run --rm ghcr.io/amaqi701/spectre-recon:25.0.0 --doctor
-docker run --rm -v "$PWD:/src:ro" ghcr.io/amaqi701/spectre-recon:25.0.0 --source-path /src --fail-on high --min-qod 90
+docker run --rm ghcr.io/amaqi701/spectre-recon:0.1.0 --doctor
+docker run --rm -v "$PWD:/src:ro" ghcr.io/amaqi701/spectre-recon:0.1.0 --source-path /src --fail-on high --min-qod 90
 
 # macOS (Apple Silicon / Intel) & Linuxbrew:
 brew install AmaQi701/tap/spectre && spectre --doctor
@@ -97,7 +97,7 @@ python3 spectre_cli.py --validate-plugin plugins
 
 ## Engineering Comparison & Honest Trade-Offs
 
-| Capability | SPECTRE (`v25.0.0`) | ProjectDiscovery Nuclei | Aqua Trivy | Semgrep OSS |
+| Capability | SPECTRE (`v0.1.0`) | ProjectDiscovery Nuclei | Aqua Trivy | Semgrep OSS |
 | :--- | :--- | :--- | :--- | :--- |
 | **Soft-200 SPA Decoy Calibration** | Dual-Baseline + Skeleton Hash (`0` FP across 5 decoys) | Manual template `negative-words` | N/A | N/A |
 | **Stateful 4-Role API BOLA Diffing** | Live JWT `Admin/Role-A/Role-B/Guest` (`4/4` TP, `0/6` FP) | Single-session HTTP templates | N/A | N/A |

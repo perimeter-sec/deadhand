@@ -1,6 +1,6 @@
 [package]
 name = "spectre_rust_core"
-version = "25.0.0"
+version = "0.1.0"
 edition = "2021"
 license = "MIT"
 description = "SPECTRE ABI v1000 memory-safe 12-language hybrid SAST (8 tree-sitter 0.25 C grammars + 4 pure-Rust compiler CSTs), CFG/Phi-SSA taint, 2-hop SCA VEX, 12-OS LSC, Cloud IAM/CIS, CVSS v4.0, and triage kernel"

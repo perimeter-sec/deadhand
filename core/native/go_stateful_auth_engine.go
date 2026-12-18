@@ -554,7 +554,7 @@ func (r *statefulAuthzRunner) execSingleRoleHttp(
 	if err != nil {
 		return nil, err
 	}
-	hReq.Header.Set("User-Agent", "SPECTRE-AuthzEngine/10.0")
+	hReq.Header.Set("User-Agent", "SPECTRE-AuthzEngine/0.1.0")
 	hReq.Header.Set("Accept", "application/json,text/html;q=0.8,*/*;q=0.5")
 	if contentType != "" {
 		hReq.Header.Set("Content-Type", contentType)
@@ -880,7 +880,7 @@ func (r *statefulAuthzRunner) tryRefreshRoleSession(sess *authzRoleSession, obse
 	if err != nil {
 		return false
 	}
-	hReq.Header.Set("User-Agent", "SPECTRE-AuthzEngine/10.0")
+	hReq.Header.Set("User-Agent", "SPECTRE-AuthzEngine/0.1.0")
 	hReq.Header.Set("Accept", "application/json,*/*;q=0.5")
 	if spec.Body != "" {
 		trimB := strings.TrimSpace(spec.Body)

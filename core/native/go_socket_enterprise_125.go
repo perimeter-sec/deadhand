@@ -477,7 +477,7 @@ func verifyIntelAmtSocketGo(host string, disp string, port int, cp int, tms int)
 
 func verifyRtspSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
-	req := []byte("OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: SPECTRE-Audit/25.0\r\n\r\n")
+	req := []byte("OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: SPECTRE-Audit/0.1.0\r\n\r\n")
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{req}, tms, false, false)
 	if err != nil || !bytes.HasPrefix(raw, []byte("RTSP/1.0 ")) {
 		return nil

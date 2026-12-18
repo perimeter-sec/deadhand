@@ -1104,7 +1104,7 @@ func doStatefulStepFetchGo(
 		if rErr != nil {
 			return 0, nil, "", ""
 		}
-		httpReq.Header.Set("User-Agent", "SPECTRE-Audit/10.1")
+		httpReq.Header.Set("User-Agent", "SPECTRE-Audit/0.1.0")
 		for ek, ev := range extraHdrs {
 			ekTrim := strings.TrimSpace(ek)
 			if ekTrim != "" && ev != "" && !strings.EqualFold(ekTrim, "Proxy-Authorization") {

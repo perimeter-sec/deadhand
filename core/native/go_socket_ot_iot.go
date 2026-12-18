@@ -428,7 +428,7 @@ func verifyIppPrinterSocketGo(host string, disp string, port int, cp int, tms in
 		return nil
 	}
 	req.Header.Set("Content-Type", "application/ipp")
-	req.Header.Set("User-Agent", "SPECTRE-Audit/16.0")
+	req.Header.Set("User-Agent", "SPECTRE-Audit/0.1.0")
 	resp, err := cli.Do(req)
 	if err != nil {
 		return nil

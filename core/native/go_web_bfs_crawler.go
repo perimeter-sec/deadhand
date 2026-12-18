@@ -493,7 +493,7 @@ func (st *webBfsState) fetchURL(method, targetURL string, reqBody []byte, ctype 
 	if err != nil {
 		return 0, nil, nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) SPECTRE-Audit/10.0")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) SPECTRE-Audit/0.1.0")
 	req.Header.Set("Accept", "text/html,application/json,application/xml;q=0.9,*/*;q=0.8")
 	if ctype != "" {
 		req.Header.Set("Content-Type", ctype)

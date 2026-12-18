@@ -189,7 +189,7 @@ def _ensure_go_web_suite_host_data(
 
 def _get_unauth_session(session: Any) -> Any:
     unauth = RateLimitedHttpEngine(max_rps_per_host=8.0).session
-    unauth.headers.update({"User-Agent": "SPECTRE-Public-Registry-Check/11.0"})
+    unauth.headers.update({"User-Agent": "SPECTRE-Public-Registry-Check/0.1.0"})
     px_map = dict(getattr(session, "proxies", None) or {})
     if px_map:
         px_u = str(px_map.get("https") or px_map.get("http") or px_map.get("all") or next(iter(px_map.values()), "")).strip()

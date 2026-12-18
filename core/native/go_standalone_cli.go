@@ -1,4 +1,4 @@
-// SPECTRE Zero-Python Standalone Static Go CLI & Direct SQLite3 B-Tree Reader (v25.0.0, ABI=1000, CGO=0)
+// SPECTRE Zero-Python Standalone Static Go CLI & Direct SQLite3 B-Tree Reader (v0.1.0, ABI=1000, CGO=0)
 // SPDX-License-Identifier: MIT
 // Provides human-friendly subcommands (`doctor`, `oci`, `scan`, `bola`, `version`, `help`) and reads
 // canonical `intel/spectre_intel.db` ("SQLite format 3\x00" B-Tree index & table pages) directly via
@@ -1369,7 +1369,7 @@ func compareSemverSimpleGo(ver, minV, maxV string) bool {
 }
 
 func printStandaloneHelpGo() {
-	fmt.Println("SPECTRE v25.0.0 Standalone Zero-Python Static Security Engine (ABI=1000, CGO_ENABLED=0)")
+	fmt.Println("SPECTRE v0.1.0 Standalone Zero-Python Static Security Engine (ABI=1000, CGO_ENABLED=0)")
 	fmt.Println("Usage:")
 	fmt.Println("  spectre-core audit <target | --manifest FILE> [--bola-mode readonly] [--proxy url] [--json]")
 	fmt.Println("  spectre-core doctor [--intel-db path] [--json]")
@@ -1575,7 +1575,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		printStandaloneHelpGo()
 		return true
 	case "version":
-		fmt.Println("SPECTRE Standalone Go Core v25.0.0 (ABI=1000, CGO_ENABLED=0, Zero-Python)")
+		fmt.Println("SPECTRE Standalone Go Core v0.1.0 (ABI=1000, CGO_ENABLED=0, Zero-Python)")
 		return true
 	case "doctor":
 		fs := flag.NewFlagSet("doctor", flag.ExitOnError)
@@ -1603,7 +1603,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		if *asJson {
 			rep := map[string]any{
 				"ok":              totalRecs > 0 && len(rd.roots) >= 6,
-				"version":         "25.0.0",
+				"version":         "0.1.0",
 				"abi":             1000,
 				"cgo_enabled":     0,
 				"python_required": false,
@@ -1624,7 +1624,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			fmt.Println(string(b))
 		} else {
 			fmt.Printf(
-				"SPECTRE_GO_STANDALONE_DOCTOR_OK | Version=25.0.0 | ABI=1000 | CGO=0 | PythonRequired=false " +
+				"SPECTRE_GO_STANDALONE_DOCTOR_OK | Version=0.1.0 | ABI=1000 | CGO=0 | PythonRequired=false " +
 					"| Format=SQLite3-BTree-Direct | Pages=%d | IntelDB=%d | NotusLSC=%d | WinMsrcLSC=%d " +
 					"| DefensiveMitNVTs=%d | IndexProbe=%d | Sockets=110TCP+15UDP | MemMB=%.2f\n",
 				rd.totalPages, totalRecs, manifests["distro_lsc_advisories"],
@@ -1670,7 +1670,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			b, _ := json.MarshalIndent(rep, "", "  ")
 			fmt.Println(string(b))
 		} else {
-			fmt.Printf("SPECTRE Zero-Python OCI Container Audit (v25.0.0, CGO=0)\n")
+			fmt.Printf("SPECTRE Zero-Python OCI Container Audit (v0.1.0, CGO=0)\n")
 			fmt.Printf("  Target      : %s\n", rep.Target)
 			fmt.Printf("  Intel DB    : %s (%s)\n", rep.IntelDBPath, rep.IntelFormat)
 			fmt.Printf("  Distro / OS : %s (Layers=%d, Packages=%d, Deps=%d, RunsAsRoot=%v)\n",

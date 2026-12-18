@@ -2,13 +2,12 @@
 
 ## Supported Versions
 
-Security fixes and advisory updates are maintained on the current stable `v24.x` release track distributed via `main` and the RSA-4096 signed APT repository (`apt-repo`).
+Security fixes and advisory updates are maintained on the current `0.1.x` release track (with daily fixes landing on `main`, 6-hour signed Threat-Intel feed updates, and weekly Sunday `+0.0.1` patch releases distributed via GitHub Releases, GHCR, Homebrew, and the RSA-4096 signed APT repository `apt-repo`).
 
 | Version | Supported |
 | :--- | :--- |
-| `24.1.x` | Yes |
-| `24.0.x` | Security fixes |
-| `< 24.0` | No |
+| `0.1.x` | Yes |
+| `< 0.1.0` | No |
 
 ## Reporting a Vulnerability
 

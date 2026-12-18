@@ -371,7 +371,7 @@ func (r *activeDastRunner) doRequest(
 	if err != nil {
 		return nil, err
 	}
-	hReq.Header.Set("User-Agent", "SPECTRE-VulnAgent/10.0")
+	hReq.Header.Set("User-Agent", "SPECTRE-VulnAgent/0.1.0")
 	hReq.Header.Set("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
 	if contentType != "" {
 		hReq.Header.Set("Content-Type", contentType)
@@ -1217,7 +1217,7 @@ func (r *activeDastRunner) inspectRawWireRfc9112(u *url.URL, hostK string) {
 		return
 	}
 	wireReq := fmt.Sprintf(
-		"HEAD %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SPECTRE-Framing-Audit/10.0\r\nConnection: close\r\n\r\n",
+		"HEAD %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SPECTRE-Framing-Audit/0.1.0\r\nConnection: close\r\n\r\n",
 		reqPath, hostHdr,
 	)
 	if _, err := conn.Write([]byte(wireReq)); err != nil {
@@ -1411,7 +1411,7 @@ func (r *activeDastRunner) performRfc6455Handshake(u *url.URL, originHdr string,
 	fmt.Fprintf(&sb, "Sec-WebSocket-Key: %s\r\n", wsKey)
 	sb.WriteString("Sec-WebSocket-Version: 13\r\n")
 	fmt.Fprintf(&sb, "Origin: %s\r\n", originHdr)
-	sb.WriteString("User-Agent: SPECTRE-WS-Audit/10.0\r\n")
+	sb.WriteString("User-Agent: SPECTRE-WS-Audit/0.1.0\r\n")
 	if includeAuth {
 		for k, v := range r.req.AuthHeaders {
 			if strings.EqualFold(strings.TrimSpace(k), "cookie") && v != "" && !strings.ContainsAny(k+v, "\r\n") {

@@ -681,7 +681,7 @@ func (rt *externalPublicVerifyRoundTripperGo) RoundTrip(r *http.Request) (*http.
 	}
 	clone := r.Clone(r.Context())
 	if clone.Header.Get("User-Agent") == "" {
-		clone.Header.Set("User-Agent", "SPECTRE-Public-Verify/10.1")
+		clone.Header.Set("User-Agent", "SPECTRE-Public-Verify/0.1.0")
 	}
 	for _, sensitiveHdr := range []string{
 		"Authorization", "Proxy-Authorization", "Cookie",
@@ -854,7 +854,7 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 		CheckRedirect: noRedir,
 		Transport: &postureRoundTripperGo{
 			base:           tr,
-			userAgent:      "Mozilla/5.0 SPECTRE-Posture/10.1",
+			userAgent:      "Mozilla/5.0 SPECTRE-Posture/0.1.0",
 			attachAuth:     true,
 			authHeaders:    req.AuthHeaders,
 			proxyURL:       rawPx,
@@ -871,7 +871,7 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 		CheckRedirect: noRedir,
 		Transport: &postureRoundTripperGo{
 			base:           tr,
-			userAgent:      "SPECTRE-Audit/10.1",
+			userAgent:      "SPECTRE-Audit/0.1.0",
 			attachAuth:     false,
 			proxyURL:       rawPx,
 			inScopeOrigins: inScopeOrigins,

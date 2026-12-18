@@ -59,7 +59,7 @@ func httpSocketProbeJsonPostSniGo(
 	if sni != "" && !strings.EqualFold(sni, cleanHost) {
 		req.Host = normalizeHttpHostHeaderGo(sni, scheme, port)
 	}
-	req.Header.Set("User-Agent", "SPECTRE-Audit/12.0")
+	req.Header.Set("User-Agent", "SPECTRE-Audit/0.1.0")
 	if jsonBody != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}

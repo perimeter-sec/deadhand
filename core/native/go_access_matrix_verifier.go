@@ -736,7 +736,7 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 		if withBody && len(req.Body) > 0 {
 			hr.ContentLength = int64(len(req.Body))
 		}
-		hr.Header.Set("User-Agent", "SPECTRE-BOLA-Matrix/10.1")
+		hr.Header.Set("User-Agent", "SPECTRE-BOLA-Matrix/0.1.0")
 		for _, ln := range strings.Split(strings.ReplaceAll(req.HeadersRaw, "\r\n", "\n"), "\n") {
 			if idx := strings.IndexByte(ln, ':'); idx > 0 {
 				hk := strings.TrimSpace(ln[:idx])

@@ -805,7 +805,7 @@ func k8sReadOnlyGetGo(cli *http.Client, baseURL string, hostHdr string, path str
 	if hostHdr != "" {
 		req.Host = hostHdr
 	}
-	req.Header.Set("User-Agent", "SPECTRE-K8s-Audit/12.0")
+	req.Header.Set("User-Agent", "SPECTRE-K8s-Audit/0.1.0")
 	req.Header.Set("Accept", "application/json")
 	if strings.TrimSpace(bearer) != "" {
 		tok := strings.TrimSpace(bearer)

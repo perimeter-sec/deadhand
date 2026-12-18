@@ -11,7 +11,7 @@ Contributions to protocol verifiers, YAML v2 / NVT v3 rules, CIS/DISA STIG bench
    - Rust FFI exports (`#[no_mangle] pub extern "C" fn`) must check `.is_null()`, wrap execution in `catch_unwind`, and use zero `.unwrap()` / `.expect()` calls.
    - C++17 code must compile cleanly with `-Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong -std=c++17` and cleanse sensitive key material with `OPENSSL_cleanse`.
    - Go modules must pass `go vet .` and honor `proxy_url` fail-closed routing.
-5. **Semantic Versioning 2.0.0:** Document user-visible additions, fixes, and security hardening under `## [Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md).
+5. **Semantic Versioning 2.0.0 & Weekly Sunday Release Cadence:** Daily commits and pull requests to `main` must leave the active `0.1.x` version string unchanged and document user-visible additions, fixes, and security hardening under `## [Unreleased]` in [`CHANGELOG.md`](CHANGELOG.md). Official version releases (`v0.1.0` -> `v0.1.1` -> `v0.1.2`, sequential `+0.0.1` increments) are cut weekly on **Sundays**.
 
 ## 2. Local Verification Before Opening a Pull Request
 
