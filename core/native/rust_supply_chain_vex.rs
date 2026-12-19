@@ -226,15 +226,22 @@ fn source_imports_token(cleaned_src: &str, lang_ext: &str, tok: &str) -> bool {
         }
         match ext.as_str() {
             "py" => {
+                let tok_low = tok.to_ascii_lowercase();
                 if let Some(rest) = ln.strip_prefix("from ") {
-                    let mod_part = rest.split_whitespace().next().unwrap_or("");
-                    if mod_part == tok || mod_part.starts_with(&format!("{}.", tok)) {
+                    let mod_part = rest.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                    if mod_part == tok_low
+                        || mod_part.starts_with(&format!("{}.", tok_low))
+                        || mod_part.ends_with(&format!(".{}", tok_low))
+                    {
                         return true;
                     }
                 } else if let Some(rest) = ln.strip_prefix("import ") {
                     for seg in rest.split(',') {
-                        let m = seg.split_whitespace().next().unwrap_or("");
-                        if m == tok || m.starts_with(&format!("{}.", tok)) {
+                        let m = seg.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+                        if m == tok_low
+                            || m.starts_with(&format!("{}.", tok_low))
+                            || m.ends_with(&format!(".{}", tok_low))
+                        {
                             return true;
                         }
                     }
@@ -525,8 +532,10 @@ fn extract_lightweight_fn_defs(file_lbl: &str, ext: &str, src: &str) -> (Vec<Vex
         }
     } else {
         let mut cur_name = String::new();
+        let mut pending_sig_name = String::new();
         let mut brace_depth = 0i32;
         let mut cur_body = String::new();
+        let mut prev_decorator = false;
         for &ln in &lines {
             let trimmed = ln.trim();
             if trimmed.is_empty() {
@@ -534,7 +543,18 @@ fn extract_lightweight_fn_defs(file_lbl: &str, ext: &str, src: &str) -> (Vec<Vex
             }
             let opens = trimmed.bytes().filter(|&b| b == b'{').count() as i32;
             let closes = trimmed.bytes().filter(|&b| b == b'}').count() as i32;
-            if cur_name.is_empty() && opens > 0 && trimmed.contains('(') {
+            if cur_name.is_empty() && opens == 0 && (trimmed.starts_with('@') || trimmed.starts_with("[Http") || trimmed.starts_with("[Route")) {
+                prev_decorator = true;
+                continue;
+            }
+            if cur_name.is_empty() && !pending_sig_name.is_empty() && opens > 0 {
+                cur_name = std::mem::take(&mut pending_sig_name);
+                if prev_decorator {
+                    cur_body.push_str("__SPECTRE_ROUTE_ENTRYPOINT__\n");
+                    prev_decorator = false;
+                }
+            } else if cur_name.is_empty() && trimmed.contains('(') && !trimmed.ends_with(';') {
+                let mut cand_name = String::new();
                 for kw in ["function ", "func ", "fn ", "fun ", "def "] {
                     if let Some(pos) = trimmed.find(kw) {
                         let rest = &trimmed[pos + kw.len()..];
@@ -543,19 +563,40 @@ fn extract_lightweight_fn_defs(file_lbl: &str, ext: &str, src: &str) -> (Vec<Vex
                             .find(|s| !s.is_empty())
                             .unwrap_or("");
                         if !nm.is_empty() {
-                            cur_name = nm.to_string();
+                            cand_name = nm.to_string();
                             break;
                         }
                     }
                 }
-                if cur_name.is_empty() {
+                if cand_name.is_empty() {
                     if let Some(lp) = trimmed.find('(') {
                         let cand = trimmed[..lp].split_whitespace().last().unwrap_or("");
-                        if !cand.is_empty() && !matches!(cand, "if" | "for" | "while" | "switch") {
-                            cur_name = cand.to_string();
+                        if !cand.is_empty() && !matches!(cand, "if" | "for" | "while" | "switch" | "catch") {
+                            cand_name = cand.to_string();
                         }
                     }
                 }
+                if !cand_name.is_empty() {
+                    if opens > 0 {
+                        cur_name = cand_name;
+                        if prev_decorator || trimmed.starts_with("export ") {
+                            cur_body.push_str("__SPECTRE_ROUTE_ENTRYPOINT__\n");
+                        }
+                        prev_decorator = false;
+                    } else {
+                        pending_sig_name = cand_name;
+                        if trimmed.starts_with("export ") {
+                            prev_decorator = true;
+                        }
+                        continue;
+                    }
+                } else {
+                    pending_sig_name.clear();
+                    prev_decorator = false;
+                }
+            } else if cur_name.is_empty() {
+                pending_sig_name.clear();
+                prev_decorator = false;
             }
             if !cur_name.is_empty() {
                 cur_body.push_str(trimmed);
@@ -597,7 +638,9 @@ fn resolve_2hop_call_chain(
         }
         for fd in fns {
             if fd.body.contains(sym_lbl) || fd.body.contains(sym_tok) {
-                if matches!(fd.fn_name.as_str(), "main" | "handler" | "index" | "doGet" | "doPost") {
+                if matches!(fd.fn_name.as_str(), "main" | "handler" | "index" | "doGet" | "doPost")
+                    || fd.body.contains("__SPECTRE_ROUTE_ENTRYPOINT__")
+                {
                     return (1, format!("{}:{} -> {}", fl, fd.fn_name, sym_lbl), true);
                 }
                 vuln_helpers.push((fd.file_lbl, fd.fn_name));
@@ -629,14 +672,29 @@ fn resolve_2hop_call_chain(
             }
         }
         let (fns, top) = extract_lightweight_fn_defs(fl, ext, src);
+        let has_bounded_call = |hay: &str, fn_nm: &str| -> bool {
+            if fn_nm.is_empty() {
+                return false;
+            }
+            let hb = hay.as_bytes();
+            let pat = format!("{}(", fn_nm);
+            let mut from = 0usize;
+            while let Some(rel) = hay[from..].find(&pat) {
+                let pos = from + rel;
+                if pos == 0 || !(hb[pos - 1].is_ascii_alphanumeric() || hb[pos - 1] == b'_') {
+                    return true;
+                }
+                from = pos + 1;
+            }
+            false
+        };
         for (h_file, h_fn) in &vuln_helpers {
-            let call_pat = format!("{}(", h_fn);
-            if top.contains(&call_pat) {
+            if has_bounded_call(&top, h_fn) {
                 return (2, format!("{}:<module> -> {}:{} -> {}", fl, h_file, h_fn, sym_lbl), true);
             }
             for caller in &fns {
                 if &(caller.file_lbl.clone(), caller.fn_name.clone()) != &(h_file.clone(), h_fn.clone())
-                    && caller.body.contains(&call_pat)
+                    && has_bounded_call(&caller.body, h_fn)
                 {
                     return (
                         2,
@@ -870,8 +928,8 @@ fn decode_aws_account_from_key_id(token: &str) -> Option<String> {
         };
         bits = (bits << 5) | v;
     }
-    let top64 = (bits >> 16) as u64;
-    let acct_id = (top64 & 0x7FFF_FFFF_FF80) >> 7;
+    let top48 = (bits >> 32) as u64;
+    let acct_id = (top48 & 0x7FFF_FFFF_FF80) >> 7;
     if acct_id == 0 || acct_id > 999_999_999_999 {
         return None;
     }

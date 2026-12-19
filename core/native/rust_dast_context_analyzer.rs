@@ -196,15 +196,26 @@ fn eval_quoted_attr_hit(
             verdict: v_id,
         });
     }
-    if is_uri_nav_attr(attr_name) && super::trim_ascii(&val_slice[..m_rel]).is_empty() && rem_in_val.contains(&b':') {
-        return Some(ReflectionVerdict {
-            executable: true,
-            severity: "High",
-            cvss: "7.1",
-            qod: 96,
-            context: "html_uri_attr",
-            verdict: "URI_ATTR_SCHEME_CONTROL",
-        });
+    if is_uri_nav_attr(attr_name) && super::trim_ascii(&val_slice[..m_rel]).is_empty() {
+        let full_from_marker = &val_slice[m_rel..];
+        if let Some(colon_idx) = full_from_marker.iter().position(|&c| c == b':') {
+            let scheme_cand = &full_from_marker[..colon_idx];
+            let valid_rfc3986_scheme = !scheme_cand.is_empty()
+                && scheme_cand[0].is_ascii_alphabetic()
+                && scheme_cand
+                    .iter()
+                    .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'));
+            if valid_rfc3986_scheme {
+                return Some(ReflectionVerdict {
+                    executable: true,
+                    severity: "High",
+                    cvss: "7.1",
+                    qod: 96,
+                    context: "html_uri_attr",
+                    verdict: "URI_ATTR_SCHEME_CONTROL",
+                });
+            }
+        }
     }
     if is_event_handler_attr(attr_name)
         && rem_in_val.iter().any(|&c| c == b'\'' || c == b'"' || c == b'`' || c == b';')

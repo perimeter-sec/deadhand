@@ -529,9 +529,20 @@ func (st *webBfsState) fetchURL(method, targetURL string, reqBody []byte, ctype 
 	return resp.StatusCode, resp.Header, data, nil
 }
 
+func (st *webBfsState) cleanBaseRootURL() string {
+	if st == nil || st.baseURL == nil {
+		return ""
+	}
+	uCopy := *st.baseURL
+	uCopy.RawQuery = ""
+	uCopy.Fragment = ""
+	return strings.TrimRight(uCopy.String(), "/")
+}
+
 func (st *webBfsState) calibrateSoft200() {
-	u1 := strings.TrimRight(st.baseURL.String(), "/") + "/spectre-cal-a-99182"
-	u2 := strings.TrimRight(st.baseURL.String(), "/") + "/spectre-cal-b-44821"
+	baseR := st.cleanBaseRootURL()
+	u1 := baseR + "/spectre-cal-a-99182"
+	u2 := baseR + "/spectre-cal-b-44821"
 	sc1, _, b1, err1 := st.fetchURL("GET", u1, nil, "")
 	if err1 != nil || sc1 <= 0 {
 		return
@@ -1090,7 +1101,7 @@ func (st *webBfsState) parseOpenAPISpec(specBytes []byte, specURL string) int {
 func (st *webBfsState) probeActiveSurface(conc int) []string {
 	var extraSeeds []string
 	var seedMu sync.Mutex
-	baseRoot := strings.TrimRight(st.baseURL.String(), "/")
+	baseRoot := st.cleanBaseRootURL()
 	paths := []string{
 		"/robots.txt", "/sitemap.xml", "/.well-known/openid-configuration",
 		"/.well-known/security.txt", "/swagger.json", "/openapi.json", "/v1/openapi.json",
@@ -1231,7 +1242,7 @@ func (st *webBfsState) probeActiveSurface(conc int) []string {
 }
 
 func (st *webBfsState) probeGraphQLIntrospection() {
-	baseRoot := strings.TrimRight(st.baseURL.String(), "/")
+	baseRoot := st.cleanBaseRootURL()
 	payload := []byte(`{"query":"{__schema{types{name}}}"}`)
 	for _, gp := range []string{"/graphql", "/api/graphql"} {
 		gu := baseRoot + gp
@@ -1273,7 +1284,7 @@ func (st *webBfsState) probeGraphQLIntrospection() {
 }
 
 func (st *webBfsState) mineDifferentialParams() {
-	baseRoot := strings.TrimRight(st.baseURL.String(), "/")
+	baseRoot := st.cleanBaseRootURL()
 	targetU := baseRoot + "/"
 	sc1, _, b1, err1 := st.fetchURL("GET", targetU+"?_sp_cal1=101", nil, "")
 	sc2, _, b2, err2 := st.fetchURL("GET", targetU+"?_sp_cal2=202", nil, "")

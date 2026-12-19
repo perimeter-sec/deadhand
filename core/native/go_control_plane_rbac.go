@@ -414,6 +414,7 @@ type controlPlaneSessionGo struct {
 	SessionID        string
 	Username         string
 	Role             string
+	AuthSource       string
 	CsrfToken        string
 	AllowedAssetTags []string
 	ExpiresAt        time.Time
@@ -1017,6 +1018,13 @@ func cloneControlPlaneMapSliceGo(src []map[string]any) []map[string]any {
 }
 
 func (st *ControlPlaneServerStateGo) issueSessionGo(w http.ResponseWriter, username, role string) (string, error) {
+	return st.issueSessionWithSourceGo(w, username, role, "local")
+}
+
+func (st *ControlPlaneServerStateGo) issueSessionWithSourceGo(
+	w http.ResponseWriter,
+	username, role, authSource string,
+) (string, error) {
 	sid, err := randomHexTokenGo(32)
 	if err != nil {
 		return "", err
@@ -1025,17 +1033,23 @@ func (st *ControlPlaneServerStateGo) issueSessionGo(w http.ResponseWriter, usern
 	if err != nil {
 		return "", err
 	}
+	if authSource == "" {
+		authSource = "local"
+	}
 	nowUtc := time.Now().UTC()
 	sess := controlPlaneSessionGo{
-		SessionID: sid,
-		Username:  username,
-		Role:      role,
-		CsrfToken: csrfTok,
-		ExpiresAt: nowUtc.Add(8 * time.Hour),
+		SessionID:  sid,
+		Username:   username,
+		Role:       role,
+		AuthSource: authSource,
+		CsrfToken:  csrfTok,
+		ExpiresAt:  nowUtc.Add(8 * time.Hour),
 	}
 	st.mu.Lock()
-	if pr, hasPr := st.principals[username]; hasPr && len(pr.AllowedAssetTags) > 0 {
-		sess.AllowedAssetTags = append([]string{}, pr.AllowedAssetTags...)
+	if authSource == "local" {
+		if pr, hasPr := st.principals[username]; hasPr && len(pr.AllowedAssetTags) > 0 {
+			sess.AllowedAssetTags = append([]string{}, pr.AllowedAssetTags...)
+		}
 	}
 	var userSids []string
 	for k, v := range st.sessions {
@@ -1103,11 +1117,23 @@ func hasExternalScriptSrcAttrGo(attrSlice []byte) bool {
 	return false
 }
 
+func asciiLowerBytesGo(src []byte) []byte {
+	out := make([]byte, len(src))
+	for i, b := range src {
+		if b >= 'A' && b <= 'Z' {
+			out[i] = b + ('a' - 'A')
+		} else {
+			out[i] = b
+		}
+	}
+	return out
+}
+
 func computeHtmlScriptSha256CspGo(htmlDoc []byte) string {
 	var hashes []string
 	cur := htmlDoc
 	for len(cur) > 0 && len(hashes) < 16 {
-		lowCur := bytes.ToLower(cur)
+		lowCur := asciiLowerBytesGo(cur)
 		openIdx := -1
 		for off := 0; off < len(lowCur); {
 			rel := bytes.Index(lowCur[off:], []byte("<script"))
@@ -1194,9 +1220,10 @@ func (st *ControlPlaneServerStateGo) authenticateRequestGo(
 	}
 	st.mu.RLock()
 	sess, ok := st.sessions[ck.Value]
-	if ok {
+	if ok && (sess.AuthSource == "" || sess.AuthSource == "local") {
 		if livePr, hasLocal := st.principals[sess.Username]; hasLocal {
 			sess.Role = livePr.Role
+			sess.AllowedAssetTags = append([]string{}, livePr.AllowedAssetTags...)
 		}
 	}
 	st.mu.RUnlock()
@@ -1464,7 +1491,8 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 			http.Error(w, `{"error":"oidc_id_token_invalid"}`, http.StatusUnauthorized)
 			return
 		}
-		if pkceRec.Nonce != "" && subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(pkceRec.Nonce)) != 1 {
+		if (pkceRec.Nonce != "" || claims.Nonce != "") &&
+			subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(pkceRec.Nonce)) != 1 {
 			st.AppendAuditEventGo("oidc-pending", "anonymous", "OIDC_NONCE_MISMATCH", "/api/v1/auth/oidc/callback")
 			http.Error(w, `{"error":"oidc_nonce_mismatch"}`, http.StatusUnauthorized)
 			return
@@ -1503,7 +1531,7 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 		if principalID == "" {
 			principalID = strings.TrimSpace(claims.Sub)
 		}
-		csrfTok, err := st.issueSessionGo(w, principalID, mappedRole)
+		csrfTok, err := st.issueSessionWithSourceGo(w, principalID, mappedRole, "oidc")
 		if err != nil {
 			http.Error(w, `{"error":"session_error"}`, http.StatusInternalServerError)
 			return
@@ -1653,6 +1681,9 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 		cefEvents := make([]string, 0, len(st.findings))
 		sevRollup := map[string]int{"Critical": 0, "High": 0, "Medium": 0, "Low": 0}
 		for _, f := range st.findings {
+			if !PrincipalCanAccessAssetGo(sess.Role, sess.AllowedAssetTags, extractRecordAssetTagsGo(f)) {
+				continue
+			}
 			tst, _ := f["triage_status"].(string)
 			if tst == "False-Positive" || tst == "Remediated" {
 				continue
@@ -1811,6 +1842,12 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 			fk, _ := st.findings[idx]["finding_key"].(string)
 			fid := extractFindingIntGo(st.findings[idx]["id"])
 			if (req.FindingKey != "" && fk == req.FindingKey) || (req.FindingID > 0 && fid == req.FindingID) {
+				if !PrincipalCanAccessAssetGo(sess.Role, sess.AllowedAssetTags, extractRecordAssetTagsGo(st.findings[idx])) {
+					st.mu.Unlock()
+					st.AppendAuditEventGo(sess.Username, sess.Role, "ASSET_TAG_RBAC_DENIED", "/api/v1/findings/lifecycle")
+					http.Error(w, `{"error":"asset_tag_scope_denied"}`, http.StatusForbidden)
+					return
+				}
 				st.findings[idx]["triage_status"] = triageSt
 				st.findings[idx]["lifecycle_state"] = lcSt
 				if lcSt == "Remediated" {
@@ -1977,6 +2014,12 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 				fid := extractFindingIntGo(st.findings[idx]["id"])
 				fpid := extractFindingIntGo(st.findings[idx]["project_id"])
 				if fid == req.FindingID && (req.ProjectID <= 0 || fpid == req.ProjectID) {
+					if !PrincipalCanAccessAssetGo(sess.Role, sess.AllowedAssetTags, extractRecordAssetTagsGo(st.findings[idx])) {
+						st.mu.Unlock()
+						st.AppendAuditEventGo(sess.Username, sess.Role, "ASSET_TAG_RBAC_DENIED", "/api/v1/studio/ipc")
+						http.Error(w, `{"error":"asset_tag_scope_denied"}`, http.StatusForbidden)
+						return
+					}
 					st.findings[idx]["triage_status"] = triageSt
 					st.findings[idx]["lifecycle_state"] = lcSt
 					if lcSt == "Remediated" {
@@ -1994,7 +2037,13 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 			st.mu.Unlock()
 		}
 		st.mu.RLock()
-		projs := cloneControlPlaneMapSliceGo(st.projects)
+		rawProjs := cloneControlPlaneMapSliceGo(st.projects)
+		projs := make([]map[string]any, 0, len(rawProjs))
+		for _, pr := range rawProjs {
+			if PrincipalCanAccessAssetGo(sess.Role, sess.AllowedAssetTags, extractRecordAssetTagsGo(pr)) {
+				projs = append(projs, pr)
+			}
+		}
 		selPid := req.ProjectID
 		if selPid <= 0 && len(projs) > 0 {
 			selPid = extractFindingIntGo(projs[0]["id"])
@@ -2008,8 +2057,11 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 			}
 		}
 		for _, f := range st.findings {
+			if !PrincipalCanAccessAssetGo(sess.Role, sess.AllowedAssetTags, extractRecordAssetTagsGo(f)) {
+				continue
+			}
 			fpid := extractFindingIntGo(f["project_id"])
-			if selPid <= 0 || fpid == selPid {
+			if (selPid <= 0 && len(rawProjs) == 0) || (selProj != nil && fpid == selPid) {
 				cf := cloneControlPlaneMapGo(f)
 				if sess.Role == RoleExecutiveReadOnly {
 					if _, hasEv := cf["evidence"]; hasEv {
@@ -2046,15 +2098,16 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 		}
 		body, _ := io.ReadAll(io.LimitReader(r.Body, 16384))
 		var req struct {
-			Username string `json:"username"`
-			Role     string `json:"role"`
-			Password string `json:"password"`
+			Username         string   `json:"username"`
+			Role             string   `json:"role"`
+			Password         string   `json:"password"`
+			AllowedAssetTags []string `json:"allowed_asset_tags,omitempty"`
 		}
 		if err := json.Unmarshal(body, &req); err != nil {
 			http.Error(w, `{"error":"bad_json"}`, http.StatusBadRequest)
 			return
 		}
-		if err := st.UpsertPrincipalGo(req.Username, req.Role, req.Password); err != nil {
+		if err := st.UpsertPrincipalScopedGo(req.Username, req.Role, req.Password, req.AllowedAssetTags); err != nil {
 			http.Error(w, fmt.Sprintf(`{"error":%q}`, err.Error()), http.StatusBadRequest)
 			return
 		}

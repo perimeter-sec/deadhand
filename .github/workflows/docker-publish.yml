@@ -35,6 +35,7 @@ jobs:
           IMAGE_REPO="ghcr.io/$(printf '%s' "$REPO_LC" | tr '[:upper:]' '[:lower:]')"
           docker build -t "${IMAGE_REPO}:ci-verify" .
           docker run --rm "${IMAGE_REPO}:ci-verify" --doctor
+          docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m "${IMAGE_REPO}:ci-verify" --doctor
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
           if [ "$REF_TYPE" = "tag" ]; then
             CLEAN_VER="${REF_NAME#v}"

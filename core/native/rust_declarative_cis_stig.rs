@@ -139,13 +139,27 @@ fn parse_config_lines_and_kv(raw_text: &str) -> (Vec<String>, HashMap<String, St
             active_lines.push(low_line);
         }
 
-        if let Some((k_raw, v_raw)) = cleaned.split_once('=') {
+        let kv_src = if cleaned
+            .as_bytes()
+            .get(..4)
+            .map(|p| p.eq_ignore_ascii_case(b"set "))
+            .unwrap_or(false)
+        {
+            cleaned.get(4..).unwrap_or("").trim_start()
+        } else {
+            cleaned
+        };
+
+        if let Some((k_raw, v_raw)) = kv_src
+            .split_once('=')
+            .filter(|(kr, _)| !kr.trim().contains(char::is_whitespace))
+        {
             let k = k_raw.trim().to_ascii_lowercase();
             let v = v_raw.trim().trim_matches('"').trim_matches('\'').to_string();
             if !k.is_empty() && !v.is_empty() {
                 extracted_kv.insert(k, v);
             }
-        } else if let Some((k_raw, v_raw)) = cleaned
+        } else if let Some((k_raw, v_raw)) = kv_src
             .split_once(':')
             .filter(|(kr, _)| !kr.trim().contains(char::is_whitespace))
         {
@@ -155,16 +169,6 @@ fn parse_config_lines_and_kv(raw_text: &str) -> (Vec<String>, HashMap<String, St
                 extracted_kv.insert(k, v);
             }
         } else {
-            let kv_src = if cleaned
-                .as_bytes()
-                .get(..4)
-                .map(|p| p.eq_ignore_ascii_case(b"set "))
-                .unwrap_or(false)
-            {
-                cleaned.get(4..).unwrap_or("").trim_start()
-            } else {
-                cleaned
-            };
             let mut parts = kv_src.splitn(2, char::is_whitespace);
             if let (Some(k_tok), Some(v_tok)) = (parts.next(), parts.next()) {
                 let k = k_tok.trim().to_ascii_lowercase();

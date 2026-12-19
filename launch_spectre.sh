@@ -32,6 +32,13 @@ if [[ $# -gt 0 ]]; then
                 exec "${GO_CORE_BIN}" "$@"
             fi
             ;;
+        audit)
+            if command -v python3 >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/spectre_cli.py" ]]; then
+                exec python3 "${SCRIPT_DIR}/spectre_cli.py" "$@"
+            elif [[ -x "${GO_CORE_BIN}" ]]; then
+                exec "${GO_CORE_BIN}" "$@"
+            fi
+            ;;
     esac
 fi
 if ! command -v python3 >/dev/null 2>&1 && [[ -x "${GO_CORE_BIN}" ]]; then

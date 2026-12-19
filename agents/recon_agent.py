@@ -745,6 +745,8 @@ class SpectreReconEngine:
         recon_stage12_native.run_passive_osint_mesh(self, project_id, domain, scope, log_fn)
 
     def _stage1_dns_enum(self, project_id: int, base_domain: str, scope: ScopeGuard, log_fn, only_unresolved: bool = False):
+        if getattr(self.session, "proxies", None):
+            return
         from agents import recon_stage12_native
         apex_domain = ScopeGuard.extract_apex_domain(base_domain)
         existing = self.db.get_project_bundle(project_id).get("domains", [])
@@ -1758,9 +1760,10 @@ class SpectreReconEngine:
     def _load_pass_domain_state(self, project_id: int, primary_host: str):
         b_cur = self.db.get_project_bundle(project_id)
         dom_rows = b_cur.get("domains", [])
+        has_px_dom = bool(getattr(self.session, "proxies", None))
         raw_domains = [
             d["domain"] for d in dom_rows
-            if (d.get("ip") or (d.get("cname") and not str(d.get("cname", "")).startswith("loopback:")) or d["domain"] == primary_host)
+            if (has_px_dom or d.get("ip") or (d.get("cname") and not str(d.get("cname", "")).startswith("loopback:")) or d["domain"] == primary_host)
             and not d["domain"].startswith("localhost.")
         ]
         dom_ip_map = {d["domain"]: d.get("ip", "") for d in dom_rows}
@@ -1822,6 +1825,31 @@ class SpectreReconEngine:
         *,
         resume_skip_completed: bool = False,
     ):
+        tok_vh = set_virtual_host_scope(str(project_id))
+        try:
+            return self._run_full_recon_scoped(
+                project_id,
+                selected_tools,
+                log_fn,
+                recon_mode=recon_mode,
+                progress_fn=progress_fn,
+                cancel_event=cancel_event,
+                resume_skip_completed=resume_skip_completed,
+            )
+        finally:
+            _ACTIVE_VHOST_SCOPE.reset(tok_vh)
+
+    def _run_full_recon_scoped(
+        self,
+        project_id: int,
+        selected_tools: list[str] | None,
+        log_fn,
+        recon_mode: str = "full",
+        progress_fn=None,
+        cancel_event: threading.Event | None = None,
+        *,
+        resume_skip_completed: bool = False,
+    ):
         def _prog(frac: float, text: str):
             if progress_fn:
                 try:
@@ -1838,6 +1866,7 @@ class SpectreReconEngine:
         _prog(0.05, "Scope va nishon tekshirilmoqda...")
         scope = ScopeGuard(proj["in_scope"], proj["out_of_scope"])
         self._active_scope = scope
+        self.session.scope = scope
         self.osint_session.proxies = dict(getattr(self.session, "proxies", None) or {})
         has_proxy_recon = bool(getattr(self.session, "proxies", None))
         raw_primary = (proj.get("primary_target") or "").strip()
@@ -1995,7 +2024,8 @@ class SpectreReconEngine:
         if has_proxy_recon:
             px_chk_u = cli_orchestrator._get_session_proxy_url(self)
             if not px_chk_u or not cli_orchestrator._verify_proxy_fail_closed(px_chk_u):
-                log_fn(f"[PROXY-FAIL-CLOSED] Sozlangan proksi ({px_chk_u or 'invalid'}) mavjud emas — razvedka to'xtatildi.")
+                px_disp = cli_orchestrator._redact_proxy_for_msg(px_chk_u) if px_chk_u else "invalid"
+                log_fn(f"[PROXY-FAIL-CLOSED] Sozlangan proksi ({px_disp}) mavjud emas — razvedka to'xtatildi.")
                 self.db.update_project_status(project_id, "ABORTED")
                 return
 
@@ -2095,7 +2125,7 @@ class SpectreReconEngine:
             fuzz_candidates: list[tuple[str, str, bool, list[str], float]] = []
             archive_hosts_seen: set[str] = set()
             for pass_num in (1, 2):
-                if pass_num == 2 and recon_mode == "full" and target_kind == "domain":
+                if pass_num == 2 and recon_mode == "full" and target_kind == "domain" and not has_proxy_recon:
                     self._stage1_dns_enum(project_id, primary_host, scope, log_fn, only_unresolved=True)
                     self._stage2_shodan_internetdb(project_id, scope, log_fn)
                     cli_orchestrator.enrich_asn_and_isp_intel(self.db, project_id, log_fn)
@@ -2187,7 +2217,7 @@ class SpectreReconEngine:
                     return dip, is_hv_dom, live_pts | dyn_pts, cand_urls
 
                 def _fast_probe_host(dom_item: str):
-                    if project_id in self.abort_flags:
+                    if self._is_aborted(project_id):
                         return
                     built = _build_host_candidates(dom_item)
                     if built is None:
@@ -2240,7 +2270,7 @@ class SpectreReconEngine:
 
                 used_go_batch = False
                 if "spectre_http_prober" in active_ids:
-                    if batch_to_probe and project_id not in self.abort_flags and is_native_eligible_session(self.session) and get_go_indexer_bin() is not None:
+                    if batch_to_probe and not self._is_aborted(project_id) and is_native_eligible_session(self.session) and get_go_indexer_bin() is not None:
                         from agents import recon_stage36_native
                         go_host_specs: list[dict] = []
                         for d_i in batch_to_probe:
@@ -2269,7 +2299,7 @@ class SpectreReconEngine:
                                 go_fresh_probed.update(go_live.keys())
                     if not used_go_batch:
                         ex_p = concurrent.futures.ThreadPoolExecutor(max_workers=12)
-                        futs_p = [ex_p.submit(_fast_probe_host, d_i) for d_i in batch_to_probe]
+                        futs_p = [ex_p.submit(contextvars.copy_context().run, _fast_probe_host, d_i) for d_i in batch_to_probe]
                         concurrent.futures.wait(futs_p, timeout=35)
                         ex_p.shutdown(wait=False, cancel_futures=True)
 
@@ -2294,7 +2324,7 @@ class SpectreReconEngine:
                 live_sorted = sorted(probe_snapshot.keys(), key=lambda x: (-_dom_priority(x), x))
                 deep_scanned_count = 0
                 for dom in live_sorted[:max_deep_cap]:
-                    if project_id in self.abort_flags:
+                    if self._is_aborted(project_id):
                         break
                     url, html = probe_snapshot[dom]
                     dip = dom_ip_map.get(dom, "")
@@ -2411,7 +2441,15 @@ class SpectreReconEngine:
                             ("r1_runtime_suite", runtime_and_network.run_runtime_network_suite, (self, project_id, apex_domain, primary_host, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
                         ])
                         ex_hs = concurrent.futures.ThreadPoolExecutor(max_workers=4)
-                        futs_hs = [ex_hs.submit(run_plugin_safely, self.db, project_id, j_nm, j_fn, *j_args, log_fn=log_fn, phase=j_ph) for j_nm, j_fn, j_args, j_ph in suite_jobs]
+                        futs_hs = [
+                            ex_hs.submit(
+                                contextvars.copy_context().run,
+                                lambda _nm=j_nm, _fn=j_fn, _ar=j_args, _ph=j_ph: run_plugin_safely(
+                                    self.db, project_id, _nm, _fn, *_ar, log_fn=log_fn, phase=_ph
+                                ),
+                            )
+                            for j_nm, j_fn, j_args, j_ph in suite_jobs
+                        ]
                         concurrent.futures.wait(futs_hs, timeout=34.0)
                         ex_hs.shutdown(wait=False, cancel_futures=True)
                     host_crawl_dur = time.monotonic() - host_t0
@@ -2538,10 +2576,11 @@ class SpectreReconEngine:
             return
         scope = ScopeGuard(proj["in_scope"], proj["out_of_scope"])
         self._active_scope = scope
+        self.session.scope = scope
         self.osint_session.proxies = dict(getattr(self.session, "proxies", None) or {})
         px_single = cli_orchestrator._get_session_proxy_url(self.session)
         if px_single and not cli_orchestrator._verify_proxy_fail_closed(px_single):
-            log_fn(f"[PROXY-FAIL-CLOSED] Single-host recon to'xtatildi: proksi ({px_single}) mavjud emas.")
+            log_fn(f"[PROXY-FAIL-CLOSED] Single-host recon to'xtatildi: proksi ({cli_orchestrator._redact_proxy_for_msg(px_single)}) mavjud emas.")
             return
         t_info = ScopeGuard.classify_target(target_host)
         target_host = t_info.get("host") or ScopeGuard.extract_host(target_host)
@@ -2576,10 +2615,10 @@ class SpectreReconEngine:
         _prog(0.20, f"Single-Host DNS, TLS & Native C++17/Go Socket Demux: {target_host}...")
         tls_p = int(explicit_port) if explicit_port and (explicit_port in (443, 8443, 9443) or explicit_scheme == "https") else 443
         tls_info = self._stage2_tls_inspect(project_id, target_host, scope, log_fn, tls_port=tls_p, single_host_only=True)
-        if project_id in self.abort_flags or (cancel_ev is not None and cancel_ev.is_set()):
+        if self._is_aborted(project_id) or (cancel_ev is not None and cancel_ev.is_set()):
             return
         cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, target_host, active_ids, log_fn, target_host_only=target_host)
-        if project_id in self.abort_flags or (cancel_ev is not None and cancel_ev.is_set()):
+        if self._is_aborted(project_id) or (cancel_ev is not None and cancel_ev.is_set()):
             return
         surface_prober.probe_nonstandard_web_ports(self.db, self.session, project_id, log_fn, target_host=target_host)
 
@@ -2649,7 +2688,15 @@ class SpectreReconEngine:
                 ("r1_single_runtime", runtime_and_network.run_runtime_network_suite, (self, project_id, apex_domain, target_host, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY),
             ]
             ex_s1 = concurrent.futures.ThreadPoolExecutor(max_workers=4)
-            futs_s1 = [ex_s1.submit(run_plugin_safely, self.db, project_id, j_nm, j_fn, *j_a, log_fn=log_fn, phase=j_p) for j_nm, j_fn, j_a, j_p in s_jobs]
+            futs_s1 = [
+                ex_s1.submit(
+                    contextvars.copy_context().run,
+                    lambda _nm=j_nm, _fn=j_fn, _ar=j_a, _ph=j_p: run_plugin_safely(
+                        self.db, project_id, _nm, _fn, *_ar, log_fn=log_fn, phase=_ph
+                    ),
+                )
+                for j_nm, j_fn, j_a, j_p in s_jobs
+            ]
             concurrent.futures.wait(futs_s1, timeout=34.0)
             ex_s1.shutdown(wait=False, cancel_futures=True)
             cli_orchestrator.run_deep_web_and_fuzz_tools(self, project_id, url, target_host, target_host, True, scope, active_ids, js_list, log_fn, phase="fuzz_only")

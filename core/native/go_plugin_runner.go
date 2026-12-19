@@ -1753,7 +1753,29 @@ func RunClusteredNvtBatchGo(req *NvtBatchRequestGo) (*NvtBatchReportGo, error) {
 				ekTrim := strings.TrimSpace(ek)
 				if ekTrim != "" && ev != "" && !strings.EqualFold(ekTrim, "Proxy-Authorization") {
 					if strings.EqualFold(ekTrim, "Host") {
-						httpReq.Host = strings.TrimSpace(ev)
+						evTrim := strings.TrimSpace(ev)
+						evHost := evTrim
+						if hOnly, _, sErr := net.SplitHostPort(evTrim); sErr == nil {
+							evHost = hOnly
+						}
+						reqHost := normalizeHostTokenGo(httpReq.URL.Hostname())
+						evHostNorm := normalizeHostTokenGo(evHost)
+						allowHostOverride := evHostNorm != "" && !isCloudMetadataAddrGo(evHostNorm) && !strings.ContainsAny(evTrim, "\r\n\x00 ")
+						if allowHostOverride {
+							if parseNormalizedIPGo(reqHost) != nil {
+								for vk, vip := range req.VHostIPMap {
+									if normalizeHostTokenGo(vk) == evHostNorm && normalizeHostTokenGo(vip) != "" && normalizeHostTokenGo(vip) != reqHost {
+										allowHostOverride = false
+										break
+									}
+								}
+							} else if len(req.Targets) > 1 && evHostNorm != reqHost {
+								allowHostOverride = false
+							}
+						}
+						if allowHostOverride {
+							httpReq.Host = evTrim
+						}
 					} else {
 						httpReq.Header.Set(ekTrim, ev)
 					}

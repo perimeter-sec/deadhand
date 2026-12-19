@@ -6820,7 +6820,7 @@ def test_v12_500_authentic_nvts_30_yaml_zero_circular_kev_and_120_rust_secrets()
         gtail.append(b62[gcrc % 62])
         gcrc //= 62
     gh_tok = "ghp_" + gb30 + "".join(reversed(gtail))
-    abits = (((357912468012 << 7) & 0x7FFFFFFFFF80) << 16) | 0x4E2B
+    abits = (((357912468012 << 7) & 0x7FFFFFFFFF80) << 32) | 0x4E2B7A19
     b32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
     aws_tok = "AKIA" + "".join(b32[(abits >> (75 - 5 * idx_c)) & 0x1F] for idx_c in range(16))
 
@@ -7040,7 +7040,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
             gt_s.append(b62_s[gc_s % 62])
             gc_s //= 62
         gh_p = "ghp_" + gb_s + "".join(reversed(gt_s))
-        ab_s = (((468024681357 << 7) & 0x7FFFFFFFFF80) << 16) | 0x2F7A
+        ab_s = (((468024681357 << 7) & 0x7FFFFFFFFF80) << 32) | 0x2F7A9C3D
         b32_s = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
         aws_p = "AKIA" + "".join(b32_s[(ab_s >> (75 - 5 * i_k)) & 0x1F] for i_k in range(16))
         sec_pos1 = fast_rust_scan_secrets_verified(f'GITHUB_TOKEN="{gh_p}"\n', "prod/.env").get("findings") or []
@@ -13226,7 +13226,8 @@ def test_cycle13_cli_exporters_credential_redaction_cookbook_and_i18n():
 
     # 4) i18n single-pass placeholder safety & CLI fail-closed guards
     assert tr("msg_sending_req", "en", m="{url}", url="https://portal.example.com") == "Sending request: {url} https://portal.example.com ..."
-    assert spectre_cli.main(["--min-qod", "105", "--list-languages"]) == 0 or spectre_cli.main(["--min-qod", "105", "-t", "example.com"]) == 1
+    assert spectre_cli.main(["--min-qod", "105", "--list-languages"]) == 0
+    assert spectre_cli.main(["--min-qod", "105", "-t", "example.com"]) == 1
     assert spectre_cli.main(["--min-qod", "-5", "-t", "example.com"]) == 1
     assert spectre_cli.main(["--sync-csaf", "https://169.254.169.254/latest/csaf.json"]) == 1
     assert spectre_cli._sanitize_cli_auth_header("Host: internal.local") is None
@@ -13938,6 +13939,95 @@ def test_v24_3_world_class_platform_rebirth_suite() -> None:
     assert bench_rep["ok"] is True and bench_rep["aggregate"]["precision"] == 1.0 and bench_rep["aggregate"]["recall"] == 1.0
 
 
+def test_peer_review_6_residual_refinements() -> None:
+    import json
+    import os
+    import subprocess
+    import tempfile
+    from pathlib import Path
+    from core.iac_auditor import audit_terraform_hcl
+    from core.models import resolve_writable_runtime_dir
+    from core.native_bridge import fast_go_audit_api_crud_bola, get_go_indexer_bin
+
+    # 1. Single deterministic .spectre_rw_probe (no per-PID inode accumulation)
+    with tempfile.TemporaryDirectory(prefix="spectre_ro_probe_test_") as td:
+        ro_base = Path(td) / "ro_opt"
+        xdg_dir = Path(td) / "xdg_data"
+        ro_base.mkdir(parents=True, exist_ok=True)
+        xdg_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(ro_base, 0o555)
+        old_xdg = os.environ.get("XDG_DATA_HOME")
+        os.environ["XDG_DATA_HOME"] = str(xdg_dir)
+        try:
+            rt_dir = resolve_writable_runtime_dir(ro_base)
+            ws_entries = [p.name for p in (rt_dir / "workspaces").iterdir()]
+            assert ".spectre_rw_probe" in ws_entries, ws_entries
+            assert not any(n.startswith(".spectre_rw_probe_") for n in ws_entries), ws_entries
+        finally:
+            if old_xdg is None:
+                os.environ.pop("XDG_DATA_HOME", None)
+            else:
+                os.environ["XDG_DATA_HOME"] = old_xdg
+            os.chmod(ro_base, 0o755)
+
+    # 2. Go standalone `spectre-core doctor` dynamic 112TCP+15UDP parity with Python `--doctor`
+    gobin = get_go_indexer_bin()
+    assert gobin is not None
+    doc_txt = subprocess.run(
+        [str(gobin), "doctor"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert doc_txt.returncode == 0 and "Sockets=112TCP+15UDP" in doc_txt.stdout, doc_txt.stdout
+    doc_js = subprocess.run(
+        [str(gobin), "doctor", "--json"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert doc_js.returncode == 0
+    assert json.loads(doc_js.stdout).get("socket_protocols") == "112TCP+15UDP", doc_js.stdout
+
+    # 3. Malformed proxy URL credential redaction in Go API CRUD BOLA error output (including >160B JWT secrets)
+    bad_px_rep = fast_go_audit_api_crud_bola({
+        "base_url": "https://api.example.org",
+        "proxy_url": "ftp://proxyuser:TopSecretPass99!@127.0.0.1:99999",
+    })
+    err_s = json.dumps(bad_px_rep)
+    assert "invalid_or_unsafe_proxy_url" in err_s, err_s
+    assert "TopSecretPass99!" not in err_s and "proxyuser:" not in err_s, err_s
+    long_tok = "eyJLongJwtSecretTokenSegment" * 10
+    bad_long_px = fast_go_audit_api_crud_bola({
+        "base_url": "https://api.example.org",
+        "proxy_url": f"ftp://oauth2:{long_tok}@127.0.0.1:99999",
+    })
+    err_long_s = json.dumps(bad_long_px)
+    assert "invalid_or_unsafe_proxy_url" in err_long_s, err_long_s
+    assert "eyJLongJwtSecretTokenSegment" not in err_long_s and "oauth2:" not in err_long_s, err_long_s
+    assert "***@127.0.0.1:99999" in err_long_s, err_long_s
+
+    # 4. Unclosed Terraform HCL `/* ...` block comment drops final trailing byte cleanly
+    unclosed_tf = (
+        'resource "aws_s3_bucket" "safe_bkt" {\n'
+        '  bucket = "corp-logs"\n'
+        '}\n'
+        '/* unclosed trailing comment cidr_blocks = ["0.0.0.0/0"]'
+    )
+    assert audit_terraform_hcl(unclosed_tf) == []
+
+    # 5 & 6. stage_deb_clean.py `--locked` parity and Windows sensor PE binary presence
+    root_pf = Path(__file__).resolve().parent.parent
+    stage_pf = root_pf / "workspaces" / "skills" / "stage_deb_clean.py"
+    if stage_pf.is_file():
+        assert '"--locked"' in stage_pf.read_text(encoding="utf-8")
+    win_ag = root_pf / "core" / "native" / "spectre-agent-windows-amd64.exe"
+    if win_ag.is_file():
+        assert win_ag.read_bytes()[:2] == b"MZ"
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -14059,4 +14149,5 @@ if __name__ == "__main__":
     test_pass3_zero_trust_full_repo_remediations()
     test_pass4_zero_trust_full_repo_remediations()
     test_v24_3_world_class_platform_rebirth_suite()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_120_OF_120")
+    test_peer_review_6_residual_refinements()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_121_OF_121")

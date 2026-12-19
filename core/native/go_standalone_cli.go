@@ -1072,10 +1072,21 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 
 	var cat OciArchiveInspectReportGo
 	trimmed := strings.TrimSpace(target)
-	if strings.HasPrefix(strings.ToLower(trimmed), "oci://") || strings.HasPrefix(strings.ToLower(trimmed), "docker://") {
+	lowTrim := strings.ToLower(trimmed)
+	isLocalOciTar := false
+	if strings.HasPrefix(lowTrim, "oci://") {
+		candLocal := strings.TrimSpace(trimmed[6:])
+		if fi, stErr := os.Lstat(candLocal); stErr == nil && fi.Mode().IsRegular() {
+			trimmed = candLocal
+			isLocalOciTar = true
+		}
+	}
+	if !isLocalOciTar && (strings.HasPrefix(lowTrim, "oci://") || strings.HasPrefix(lowTrim, "docker://") || strings.HasPrefix(lowTrim, "oci-registry://")) {
 		ref := trimmed
-		if strings.HasPrefix(strings.ToLower(ref), "docker://") {
+		if strings.HasPrefix(lowTrim, "docker://") {
 			ref = "oci://" + ref[9:]
+		} else if strings.HasPrefix(lowTrim, "oci-registry://") {
+			ref = "oci://" + ref[15:]
 		}
 		cat = InspectOciRegistryGo(OciRegistryInspectReqGo{
 			ImageRef:     ref,
@@ -1600,35 +1611,36 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
 		heapMB := math.Round((float64(ms.Sys)/(1024.0*1024.0))*100.0) / 100.0
+		sockProtoSummary := fmt.Sprintf("%dTCP+%dUDP", len(SupportedSocketPorts), len(SupportedUdpPorts))
 		if *asJson {
 			rep := map[string]any{
-				"ok":              totalRecs > 0 && len(rd.roots) >= 6,
-				"version":         "0.1.0",
-				"abi":             1000,
-				"cgo_enabled":     0,
-				"python_required": false,
-				"intel_format":    "SQLite format 3 B-Tree (direct io.ReaderAt)",
-				"intel_db_path":   dbPath,
-				"page_size":       rd.pageSize,
-				"total_pages":     rd.totalPages,
-				"btree_roots":     len(rd.roots),
-				"total_records":   totalRecs,
-				"distro_lsc_rows": manifests["distro_lsc_advisories"],
-				"win_msrc_rows":   manifests["windows_msrc_lsc"],
-				"mit_nvt_rows":    manifests["defensive_mit_nvts"],
+				"ok":               totalRecs > 0 && len(rd.roots) >= 6,
+				"version":          "0.1.0",
+				"abi":              1000,
+				"cgo_enabled":      0,
+				"python_required":  false,
+				"intel_format":     "SQLite format 3 B-Tree (direct io.ReaderAt)",
+				"intel_db_path":    dbPath,
+				"page_size":        rd.pageSize,
+				"total_pages":      rd.totalPages,
+				"btree_roots":      len(rd.roots),
+				"total_records":    totalRecs,
+				"distro_lsc_rows":  manifests["distro_lsc_advisories"],
+				"win_msrc_rows":    manifests["windows_msrc_lsc"],
+				"mit_nvt_rows":     manifests["defensive_mit_nvts"],
 				"index_probe_hits": len(probeRows),
-				"socket_protocols": "110TCP+15UDP",
-				"sys_mem_mb":      heapMB,
+				"socket_protocols": sockProtoSummary,
+				"sys_mem_mb":       heapMB,
 			}
 			b, _ := json.MarshalIndent(rep, "", "  ")
 			fmt.Println(string(b))
 		} else {
 			fmt.Printf(
-				"SPECTRE_GO_STANDALONE_DOCTOR_OK | Version=0.1.0 | ABI=1000 | CGO=0 | PythonRequired=false " +
-					"| Format=SQLite3-BTree-Direct | Pages=%d | IntelDB=%d | NotusLSC=%d | WinMsrcLSC=%d " +
-					"| DefensiveMitNVTs=%d | IndexProbe=%d | Sockets=110TCP+15UDP | MemMB=%.2f\n",
+				"SPECTRE_GO_STANDALONE_DOCTOR_OK | Version=0.1.0 | ABI=1000 | CGO=0 | PythonRequired=false "+
+					"| Format=SQLite3-BTree-Direct | Pages=%d | IntelDB=%d | NotusLSC=%d | WinMsrcLSC=%d "+
+					"| DefensiveMitNVTs=%d | IndexProbe=%d | Sockets=%s | MemMB=%.2f\n",
 				rd.totalPages, totalRecs, manifests["distro_lsc_advisories"],
-				manifests["windows_msrc_lsc"], manifests["defensive_mit_nvts"], len(probeRows), heapMB,
+				manifests["windows_msrc_lsc"], manifests["defensive_mit_nvts"], len(probeRows), sockProtoSummary, heapMB,
 			)
 		}
 		return true
@@ -1903,6 +1915,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		portsStr := fs.String("ports", "22,80,443,6379,5432,3306,9200", "Comma-separated TCP ports")
 		dbFlag := fs.String("intel-db", "", "Path to spectre_intel.db")
 		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
+		insecAudit := fs.Bool("insecure", false, "Allow HTTP/unverified TLS for local test OCI registries")
 		tMs := fs.Int("timeout-ms", 2500, "Probe timeout in milliseconds")
 		asJson := fs.Bool("json", false, "Emit JSON report")
 		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
@@ -2034,7 +2047,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 					} else if !strings.HasPrefix(strings.ToLower(ocPath), "oci-registry://") {
 						ocPath = resolveRelManifestPathGo(ocPath, baseDir)
 					}
-					if rep, err := auditOciStandaloneGo(ocPath, *dbFlag, effPx, true); err == nil && rep != nil {
+					if rep, err := auditOciStandaloneGo(ocPath, *dbFlag, effPx, *insecAudit); err == nil && rep != nil {
 						ociReps = append(ociReps, rep)
 					}
 				}
@@ -2115,9 +2128,9 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 					IncludeSitePackages: true,
 				})
 			}
-		} else if strings.HasPrefix(lowT, "oci://") || strings.HasPrefix(lowT, "oci-registry://") || strings.HasSuffix(lowT, ".tar") || strings.HasSuffix(lowT, ".tar.gz") {
+		} else if strings.HasPrefix(lowT, "oci://") || strings.HasPrefix(lowT, "oci-registry://") || strings.HasSuffix(lowT, ".tar") || strings.HasSuffix(lowT, ".tar.gz") || strings.HasSuffix(lowT, ".tar.zst") {
 			addLayerOnce("L3:ContainerImage")
-			ociRep, err := auditOciStandaloneGo(rawTarget, *dbFlag, *pxFlag, true)
+			ociRep, err := auditOciStandaloneGo(rawTarget, *dbFlag, *pxFlag, *insecAudit)
 			if err != nil {
 				reportMap["ok"] = false
 				reportMap["error"] = err.Error()

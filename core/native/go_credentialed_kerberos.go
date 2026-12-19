@@ -847,7 +847,11 @@ func wrapSpnegoKrb5ApReqGo(apReq []byte) []byte {
 func resolveKdcHostAndPortGo(spec KerberosAuthSpecGo, realm string, fallbackHost string) (string, int, error) {
 	raw := strings.TrimSpace(spec.KdcHostPort)
 	if raw == "" {
-		if strings.TrimSpace(spec.ProxyURL) == "" && strings.TrimSpace(realm) != "" {
+		effPx := strings.TrimSpace(spec.ProxyURL)
+		if effPx == "" {
+			effPx = getSocketProxyUrlGo()
+		}
+		if effPx == "" && strings.TrimSpace(realm) != "" {
 			if _, srvs, srvErr := net.LookupSRV("kerberos", "tcp", strings.ToLower(strings.TrimSpace(realm))); srvErr == nil && len(srvs) > 0 {
 				srvHost := normalizeHostTokenGo(strings.TrimRight(srvs[0].Target, "."))
 				srvPort := int(srvs[0].Port)

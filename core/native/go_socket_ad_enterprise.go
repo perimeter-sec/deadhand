@@ -90,8 +90,8 @@ func buildBerLdapMaqSearchGo(baseDN string) []byte {
 }
 
 func extractBerMaqValueGo(raw []byte) string {
-	idx := bytes.Index(bytes.ToLower(raw), []byte("ms-ds-machineaccountquota"))
-	if idx < 0 {
+	idx := bytes.Index(asciiLowerBytesGo(raw), []byte("ms-ds-machineaccountquota"))
+	if idx < 0 || idx+25 > len(raw) {
 		return ""
 	}
 	sub := raw[idx+25:]

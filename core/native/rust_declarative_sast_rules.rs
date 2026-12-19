@@ -235,11 +235,20 @@ fn is_safe_infra_param(name: &str) -> bool {
     )
 }
 
-fn is_killed_by_dominator(var_name: &str, line: usize, kills: &[CfgDominatorGuardKill]) -> bool {
+fn is_killed_by_dominator(
+    var_name: &str,
+    line: usize,
+    last_assign_line: usize,
+    kills: &[CfgDominatorGuardKill],
+) -> bool {
     let clean = var_name.trim().trim_start_matches('$');
     for k in kills {
         let kv = k.var_name.trim().trim_start_matches('$');
-        if kv == clean && line >= k.effective_from_line && line <= k.scope_end_line {
+        if kv == clean
+            && line >= k.effective_from_line
+            && line <= k.scope_end_line
+            && k.guard_line >= last_assign_line
+        {
             return true;
         }
     }
@@ -388,15 +397,25 @@ fn extract_identifiers_ascii(expr: &str) -> Vec<String> {
 
 fn expr_has_sanitizer_call(expr: &str, sanitizers: &[String]) -> bool {
     let trimmed = expr.trim();
+    let tb = trimmed.as_bytes();
     for san in sanitizers {
         let s = san.trim();
         if s.is_empty() {
             continue;
         }
-        let pat1 = format!("{}(", s);
-        let pat2 = format!("{} (", s);
-        if trimmed.contains(&pat1) || trimmed.contains(&pat2) {
-            return true;
+        for pat in [format!("{}(", s), format!("{} (", s)] {
+            let mut from = 0usize;
+            while let Some(rel) = trimmed[from..].find(&pat) {
+                let pos = from + rel;
+                let left_ok = pos == 0 || {
+                    let prev = tb[pos - 1];
+                    !prev.is_ascii_alphanumeric() && prev != b'_' && prev != b'$'
+                };
+                if left_ok {
+                    return true;
+                }
+                from = pos + 1;
+            }
         }
     }
     false
@@ -489,7 +508,7 @@ pub(crate) struct ExtractedAstStmt {
 }
 
 #[cfg(feature = "treesitter")]
-fn build_ts_parser_for_lang(lang_key: &str) -> Option<tree_sitter::Parser> {
+fn build_ts_parser_for_lang(lang_key: &str, content: &str) -> Option<tree_sitter::Parser> {
     let mut parser = tree_sitter::Parser::new();
     let ts_lang: tree_sitter::Language = match lang_key {
         "python" => tree_sitter_python::LANGUAGE.into(),
@@ -498,7 +517,13 @@ fn build_ts_parser_for_lang(lang_key: &str) -> Option<tree_sitter::Parser> {
         "javascript" => tree_sitter_javascript::LANGUAGE.into(),
         "go" => tree_sitter_go::LANGUAGE.into(),
         "java" => tree_sitter_java::LANGUAGE.into(),
-        "php" => tree_sitter_php::LANGUAGE_PHP.into(),
+        "php" => {
+            if content.contains("<?") {
+                tree_sitter_php::LANGUAGE_PHP.into()
+            } else {
+                tree_sitter_php::LANGUAGE_PHP_ONLY.into()
+            }
+        }
         "csharp" => tree_sitter_c_sharp::LANGUAGE.into(),
         _ => return None,
     };
@@ -1379,8 +1404,9 @@ fn compute_intra_file_clean_functions(
                 } else {
                     let has_t = expr_has_source_token(&st.rhs_text, &rule.sources)
                         || extract_identifiers_ascii(&st.rhs_text).iter().any(|id| {
-                            tv.contains_key(id.as_str())
-                                && !is_killed_by_dominator(id, st.line, &ast_sum.dominator_kills)
+                            tv.get(id.as_str())
+                                .map(|&asn_ln| !is_killed_by_dominator(id, st.line, asn_ln, &ast_sum.dominator_kills))
+                                .unwrap_or(false)
                         });
                     for lv in &st.lhs_vars {
                         let c = lv.trim_start_matches('$').to_string();
@@ -1442,8 +1468,9 @@ fn compute_intra_file_clean_functions(
                 } else {
                     expr_has_source_token(r, &rule.sources)
                         || extract_identifiers_ascii(r).iter().any(|id| {
-                            tv.contains_key(id.as_str())
-                                && !is_killed_by_dominator(id, st.line, &ast_sum.dominator_kills)
+                            tv.get(id.as_str())
+                                .map(|&asn_ln| !is_killed_by_dominator(id, st.line, asn_ln, &ast_sum.dominator_kills))
+                                .unwrap_or(false)
                         })
                 };
                 if ret_t {
@@ -1588,8 +1615,10 @@ fn evaluate_file_against_rules(
                     let rhs_ids = extract_identifiers_ascii(&st.rhs_text);
                     let has_src = expr_has_source_token(&st.rhs_text, &rule.sources);
                     let has_tainted_id = rhs_ids.iter().any(|id| {
-                        tainted_vars.contains_key(id.as_str())
-                            && !is_killed_by_dominator(id, st.line, &ast_sum.dominator_kills)
+                        tainted_vars
+                            .get(id.as_str())
+                            .map(|&asn_ln| !is_killed_by_dominator(id, st.line, asn_ln, &ast_sum.dominator_kills))
+                            .unwrap_or(false)
                     });
                     for lv in &st.lhs_vars {
                         let clean_lv = lv.trim_start_matches('$').to_string();
@@ -1671,8 +1700,10 @@ fn evaluate_file_against_rules(
                 let rhs_ids = extract_identifiers_ascii(rhs);
                 let is_tainted = expr_has_source_token(rhs, &rule.sources)
                     || rhs_ids.iter().any(|id| {
-                        tainted_vars.contains_key(id.as_str())
-                            && !is_killed_by_dominator(id, st.line, &ast_sum.dominator_kills)
+                        tainted_vars
+                            .get(id.as_str())
+                            .map(|&asn_ln| !is_killed_by_dominator(id, st.line, asn_ln, &ast_sum.dominator_kills))
+                            .unwrap_or(false)
                     });
                 if !is_tainted {
                     continue;
@@ -1788,19 +1819,20 @@ fn evaluate_file_against_rules(
                 }
                 let arg_ids = extract_identifiers_ascii(arg_s);
                 for id in arg_ids {
-                    if tainted_vars.contains_key(id.as_str())
-                        && !is_killed_by_dominator(&id, st.line, &ast_sum.dominator_kills)
-                    {
-                        // Also check join-point Phi-SSA kills (`!phi.may_tainted` at `join_line <= st.line`)
-                        let phi_clean = ast_sum.phi_nodes.iter().any(|phi| {
-                            phi.var_name.trim_start_matches('$') == id
-                                && !phi.may_tainted
-                                && phi.join_line <= st.line
-                                && tainted_vars.get(id.as_str()).copied().unwrap_or(0) < phi.join_line
-                        });
-                        if !phi_clean {
-                            arg_tainted = true;
-                            break;
+                    if let Some(&asn_ln) = tainted_vars.get(id.as_str()) {
+                        if !is_killed_by_dominator(&id, st.line, asn_ln, &ast_sum.dominator_kills)
+                        {
+                            // Also check join-point Phi-SSA kills (`!phi.may_tainted` at `join_line <= st.line`)
+                            let phi_clean = ast_sum.phi_nodes.iter().any(|phi| {
+                                phi.var_name.trim_start_matches('$') == id
+                                    && !phi.may_tainted
+                                    && phi.join_line <= st.line
+                                    && asn_ln < phi.join_line
+                            });
+                            if !phi_clean {
+                                arg_tainted = true;
+                                break;
+                            }
                         }
                     }
                 }
@@ -1879,7 +1911,7 @@ pub fn evaluate_declarative_sast_rules_json(in_json: &str) -> String {
         let mut stmts: Vec<ExtractedAstStmt> = Vec::new();
         #[cfg(feature = "treesitter")]
         {
-            if let Some(mut parser) = build_ts_parser_for_lang(lang_key) {
+            if let Some(mut parser) = build_ts_parser_for_lang(lang_key, content) {
                 if let Some(tree) = parser.parse(content.as_bytes(), None) {
                     let mut cs = ConstFoldState::default();
                     collect_cst_statements_ts(

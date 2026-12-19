@@ -1061,7 +1061,7 @@ class ApexNativeWindow(Gtk.Window):
             _emit_bola_block("[SCOPE-BLOCKED] Loyiha topilmadi.")
             return
         sc_g = ScopeGuard(proj_r.get("in_scope") or "", proj_r.get("out_of_scope") or "")
-        ok_s, rsn = sc_g.is_in_scope(url)
+        ok_s, rsn = sc_g.is_in_scope(url, proxy_active=bool(px_u))
         if not ok_s:
             _emit_bola_block(f"[SCOPE-BLOCKED] {url} ko'lam tashqarisida ({rsn}).")
             return
@@ -1136,6 +1136,13 @@ class ApexNativeWindow(Gtk.Window):
                 self.db.pause_project_scan(int(pid), current_phase="shutdown")
             except Exception:
                 pass
+        for attr_s in ("session", "osint_session"):
+            sess_o = getattr(self.recon_agent, attr_s, None)
+            if sess_o is not None and hasattr(sess_o, "close"):
+                try:
+                    sess_o.close()
+                except Exception:
+                    pass
         try:
             self.db.close()
         except Exception:
@@ -1212,7 +1219,7 @@ class ApexNativeWindow(Gtk.Window):
                                         proj_p = self.db.get_project(pid) or {}
                                         cached_sg = ScopeGuard(proj_p.get("in_scope") or "", proj_p.get("out_of_scope") or "")
                                         cached_pid = pid
-                                    if cached_sg.is_in_scope(u_str)[0]:
+                                    if cached_sg.is_in_scope(u_str, proxy_active=True)[0]:
                                         cat = "api_endpoint" if ("/api/" in u_str.lower() or "json" in str(ev.get("content_type") or "").lower()) else "live_proxy"
                                         self.db.upsert_endpoint(pid, u_str, method=m_str, params=list(ev.get("params") or []), category=cat, status_code=self._safe_int(ev.get("status"), 0), source="live_proxy")
                         except Exception:
@@ -1419,8 +1426,9 @@ class ApexNativeWindow(Gtk.Window):
             try:
                 from core.native_bridge import fast_go_daemon_ping
                 p_obj = fast_go_daemon_ping(timeout_s=2.0)
+                ipc_s = str(p_obj.get("ipc") or "")
                 is_ok = (
-                    str(p_obj.get("ipc") or "") == "AF_UNIX_SO_PEERCRED"
+                    ipc_s in ("AF_UNIX_SO_PEERCRED", "AF_UNIX_LOCAL_PEERCRED", "TCP_LOOPBACK_TOKEN")
                     and int(p_obj.get("abi") or 0) >= 1000
                 )
                 self._js_emit("daemon_telemetry", {

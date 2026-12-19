@@ -208,8 +208,13 @@ fn normalize_script_basename(src: &str) -> Option<String> {
     for sep in 0..sb.len() {
         if matches!(sb[sep], b'-' | b'_' | b'.') {
             let tail = &sb[sep + 1..];
+            let has_digit = tail.iter().any(|&c| c.is_ascii_digit());
+            let has_mixed_case = tail.iter().any(|&c| c.is_ascii_uppercase())
+                && tail.iter().any(|&c| c.is_ascii_lowercase());
+            let is_hex_hash = tail.len() >= 8 && tail.iter().all(|&c| c.is_ascii_hexdigit());
             if (6..=16).contains(&tail.len())
                 && tail.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+                && (has_digit || has_mixed_case || is_hex_hash)
             {
                 let prefix = stem.get(..sep).unwrap_or("");
                 let mut res = String::with_capacity(prefix.len() + ext.len());
@@ -274,7 +279,7 @@ fn extract_meta_refresh_url(content: &str) -> Option<String> {
 #[inline]
 fn is_inline_route_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric()
-        || matches!(b, b'_' | b'-' | b'/' | b'.' | b'?' | b'=' | b'&' | b'{' | b'}')
+        || matches!(b, b'_' | b'-' | b'/' | b'.' | b'?' | b'=' | b'&' | b'{' | b'}' | b'$' | b':')
 }
 
 fn match_inline_route_prefix(rem: &[u8]) -> Option<usize> {

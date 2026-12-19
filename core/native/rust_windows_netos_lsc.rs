@@ -377,6 +377,15 @@ pub fn evaluate_windows_lsc_json(raw_json: &str) -> String {
                         sup_graph.entry(fix_kb.clone()).or_default().push(sup_kb);
                     }
                 }
+            } else if let Some(sup_arr) = ex.get("superseded_by_kb").and_then(|v| v.as_arr()) {
+                for item in sup_arr {
+                    if let Some(tok) = item.as_str() {
+                        let sup_kb = normalize_kb_token(tok);
+                        if !fix_kb.is_empty() && !sup_kb.is_empty() {
+                            sup_graph.entry(fix_kb.clone()).or_default().push(sup_kb);
+                        }
+                    }
+                }
             }
             if seen_cves.insert(cve_s.clone()) {
                 let cvss_v = parse_f64_json(ex.get("cvss"), 7.8);
@@ -893,10 +902,10 @@ fn parse_netos_ver_tuple(ver: &str) -> [i32; 8] {
         let is_prerel = ["alpha", "beta", "rc", "pre", "dev", "canary", "snapshot"]
             .iter()
             .any(|p| hf_l.starts_with(p));
-        let stripped = hf_l.trim_start_matches(|c: char| c.is_ascii_alphabetic());
-        let hf_digits: String = stripped.chars().take_while(|c| c.is_ascii_digit()).collect();
-        let hn = hf_digits.parse::<i32>().unwrap_or(0);
         if is_prerel {
+            let stripped = hf_l.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+            let hf_digits: String = stripped.chars().take_while(|c| c.is_ascii_digit()).collect();
+            let hn = hf_digits.parse::<i32>().unwrap_or(0);
             let rank = if hf_l.starts_with("dev") || hf_l.starts_with("snapshot") {
                 -4000
             } else if hf_l.starts_with("alpha") {
@@ -907,8 +916,27 @@ fn parse_netos_ver_tuple(ver: &str) -> [i32; 8] {
                 -1000
             };
             out[7] = rank + hn.clamp(0, 900);
-        } else if hn > 0 {
-            out[7] = hn;
+        } else {
+            // Only recognize true vendor hotfix/service-pack suffixes (-h3, -s2, -p1, or pure numeric patch)
+            // and ignore build/image metadata suffixes (-build2571, -fw, -generic).
+            let hotfix_tail = hf_l
+                .strip_prefix("hf")
+                .or_else(|| hf_l.strip_prefix('h'))
+                .or_else(|| hf_l.strip_prefix('s'))
+                .or_else(|| hf_l.strip_prefix('p'))
+                .unwrap_or_else(|| {
+                    if hf_l.bytes().next().map(|b| b.is_ascii_digit()).unwrap_or(false) {
+                        hf_l.as_str()
+                    } else {
+                        ""
+                    }
+                });
+            let hf_digits: String = hotfix_tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(hn) = hf_digits.parse::<i32>() {
+                if hn > 0 {
+                    out[7] = hn;
+                }
+            }
         }
     }
     out
@@ -972,8 +1000,23 @@ fn audit_cisco_ios_blocks(cfg: &str, host: &str, asset: &str, out: &mut Vec<Stri
         }
         let is_top = !raw_ln.starts_with(' ') && !raw_ln.starts_with('\t');
         let low = trimmed.to_ascii_lowercase();
-        if is_top {
+        if low.starts_with("line ") {
             in_vty = low.starts_with("line vty");
+        } else if low == "exit" || low == "end" {
+            in_vty = false;
+        } else if is_top
+            && (low.starts_with("interface ")
+                || low.starts_with("router ")
+                || low.starts_with("ip ")
+                || low.starts_with("no ip ")
+                || low.starts_with("snmp-server ")
+                || low.starts_with("crypto ")
+                || low.starts_with("aaa ")
+                || low.starts_with("access-list ")
+                || low.starts_with("banner ")
+                || low.starts_with("hostname "))
+        {
+            in_vty = false;
         }
         if low == "ip http server" {
             http_enabled = true;

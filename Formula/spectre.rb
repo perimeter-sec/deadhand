@@ -1,5 +1,5 @@
 class Spectre < Formula
-  desc "Zero-wrapper 6-layer AppSec, 12-OS LSC, 125-protocol, Cloud CSPM, BOLA & 12-lang SAST verifier"
+  desc "Zero-wrapper 6-layer AppSec, 12-OS LSC, 127-protocol, Cloud CSPM, BOLA & 12-lang SAST verifier"
   homepage "https://github.com/AmaQi701/spectre-recon"
   version "0.1.0"
   license "MIT"
@@ -54,7 +54,15 @@ class Spectre < Formula
       #!/usr/bin/env bash
       exec "#{libexec}/core/native/spectre-intel-indexer" "$@"
     EOS
-    chmod 0755, [bin/"spectre", bin/"spectre-cli", bin/"spectre-core"]
+    bins = [bin/"spectre", bin/"spectre-cli", bin/"spectre-core"]
+    if (libexec/"core/native/spectre-agent").exist?
+      (bin/"spectre-agent").write <<~EOS
+        #!/usr/bin/env bash
+        exec "#{libexec}/core/native/spectre-agent" "$@"
+      EOS
+      bins << (bin/"spectre-agent")
+    end
+    chmod 0755, bins
   end
 
   test do

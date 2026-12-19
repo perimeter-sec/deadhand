@@ -294,14 +294,17 @@ pub fn eval_str_expr(
             let idx = eval_int_expr(idx_expr, ints, 0)?;
             let chars: Vec<char> = base_s.chars().collect();
             let resolved = if idx >= 0 {
-                chars.get(idx as usize).copied()
+                usize::try_from(idx).ok().and_then(|u| chars.get(u).copied())
             } else {
-                let back = (-idx) as usize;
-                if back <= chars.len() {
-                    chars.get(chars.len() - back).copied()
-                } else {
-                    None
-                }
+                idx.checked_neg()
+                    .and_then(|neg| usize::try_from(neg).ok())
+                    .and_then(|back| {
+                        if back >= 1 && back <= chars.len() {
+                            chars.get(chars.len() - back).copied()
+                        } else {
+                            None
+                        }
+                    })
             };
             return resolved.map(|c| c.to_string());
         }
@@ -521,7 +524,12 @@ pub fn build_helper_summaries_ts(helper_files: &[(String, String)]) -> HelperSum
         } else if p_low.ends_with(".go") {
             parser.set_language(&tree_sitter_go::LANGUAGE.into())
         } else if p_low.ends_with(".php") {
-            parser.set_language(&tree_sitter_php::LANGUAGE_PHP.into())
+            let php_lang = if content.contains("<?") {
+                tree_sitter_php::LANGUAGE_PHP
+            } else {
+                tree_sitter_php::LANGUAGE_PHP_ONLY
+            };
+            parser.set_language(&php_lang.into())
         } else if p_low.ends_with(".cs") {
             parser.set_language(&tree_sitter_c_sharp::LANGUAGE.into())
         } else {

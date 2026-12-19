@@ -1031,14 +1031,39 @@ func DiffGitWorkspaceGo(req GitDiffWorkspaceReqGo) GitDiffWorkspaceReportGo {
 			rel := filepath.ToSlash(relOs)
 			seenDisk[rel] = true
 			fi, iErr := d.Info()
-			if iErr != nil || !fi.Mode().IsRegular() || fi.Size() > 8*1024*1024 {
+			if iErr != nil || !fi.Mode().IsRegular() || fi.Size() < 0 || fi.Size() > 512*1024*1024 {
 				return nil
 			}
-			raw, _, rdErr := readBoundedRegularFileGo(fullP, 8*1024*1024)
-			if rdErr != nil {
-				return nil
+			var blobSha string
+			if fi.Size() <= 8*1024*1024 {
+				raw, _, rdErr := readBoundedRegularFileGo(fullP, 8*1024*1024)
+				if rdErr != nil {
+					return nil
+				}
+				blobSha = computeGitBlobSha1HexGo(raw)
+			} else {
+				lfi, lErr := os.Lstat(fullP)
+				if lErr != nil || !lfi.Mode().IsRegular() {
+					return nil
+				}
+				fBig, oErr := os.Open(fullP)
+				if oErr != nil {
+					return nil
+				}
+				stBig, sErr := fBig.Stat()
+				if sErr != nil || !os.SameFile(lfi, stBig) || !stBig.Mode().IsRegular() {
+					_ = fBig.Close()
+					return nil
+				}
+				h := sha1.New()
+				_, _ = fmt.Fprintf(h, "blob %d\x00", stBig.Size())
+				nCopied, cErr := io.Copy(h, io.LimitReader(fBig, stBig.Size()+1))
+				_ = fBig.Close()
+				if cErr != nil || nCopied != stBig.Size() {
+					return nil
+				}
+				blobSha = hex.EncodeToString(h.Sum(nil))
 			}
-			blobSha := computeGitBlobSha1HexGo(raw)
 			if oldSha, exists := baseMap[rel]; !exists || oldSha != blobSha {
 				changedSet[rel] = true
 			}

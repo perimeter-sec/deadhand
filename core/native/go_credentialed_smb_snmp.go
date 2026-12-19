@@ -145,8 +145,8 @@ func buildNtlmType1NegotiateGo(spnego bool) []byte {
 	var buf [32]byte
 	copy(buf[0:8], "NTLMSSP\x00")
 	binary.LittleEndian.PutUint32(buf[8:12], 1)
-	// UNICODE | OEM | REQUEST_TARGET | NTLM | ALWAYS_SIGN | EXTENDED_SESSIONSECURITY | 128 | 56
-	const flags = 0xe2088297
+	// UNICODE | OEM | REQUEST_TARGET | NTLM | ALWAYS_SIGN | EXTENDED_SESSIONSECURITY | 128 | 56 (KEY_EXCH cleared because EncryptedRandomSessionKey is empty)
+	const flags = 0xa2088297
 	binary.LittleEndian.PutUint32(buf[12:16], flags)
 	if spnego {
 		return wrapSpnegoNegTokenInitGo(buf[:])
@@ -265,7 +265,7 @@ func buildNtlmType3AuthGo(
 	putSecBuf(hdr, 36, usrB)
 	putSecBuf(hdr, 44, wksB)
 	putSecBuf(hdr, 52, nil)
-	binary.LittleEndian.PutUint32(hdr[60:64], 0xe2088295)
+	binary.LittleEndian.PutUint32(hdr[60:64], 0xa2088295)
 	hdr[64], hdr[65] = 10, 0
 	binary.LittleEndian.PutUint16(hdr[66:68], 20348)
 	hdr[71] = 15
@@ -1438,6 +1438,14 @@ func CollectSnmpPostureGo(req SnmpPostureCollectReqGo) SnmpPostureCollectReportG
 			}
 		}
 		rep.SecurityLevel = secLvl
+		if secLvl != "noauthnopriv" && len(strings.TrimSpace(req.AuthPassword)) < 8 {
+			rep.Error = "snmpv3_auth_password_too_short_rfc3414"
+			return rep
+		}
+		if secLvl == "authpriv" && len(strings.TrimSpace(req.PrivPassword)) < 8 {
+			rep.Error = "snmpv3_priv_password_too_short_rfc3414"
+			return rep
+		}
 
 		// Step 1: USM AuthoritativeEngineID Discovery
 		emptyScoped := berWrapGo(0x30, append([]byte{0x04, 0x00, 0x04, 0x00}, buildSnmpGetPduGo(2001, nil)...))

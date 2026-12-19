@@ -33,30 +33,37 @@ def _unpack_rust_taint(ext: str, src_text: str) -> tuple[list[dict[str, Any]], s
 _AST_TYPE_SANITIZERS = frozenset({
     "int", "float", "bool", "len", "ord", "hex", "oct", "bin",
     "UUID", "uuid.UUID", "Decimal", "decimal.Decimal",
-    "shlex.quote", "pipes.quote", "html.escape", "markupsafe.escape",
 })
+_AST_CMD_SANITIZERS = frozenset({"shlex.quote", "pipes.quote"})
 
 
 _AST_ATTR_SANITIZERS = frozenset({"quote_name", "Identifier"})
 
 
-def _expr_uses_names(node: ast.AST, names: set[str]) -> bool:
+def _expr_uses_names(node: ast.AST, names: set[str], extra_sanitizers: frozenset[str] = frozenset()) -> bool:
     if isinstance(node, ast.Call):
         fn_name = ast.unparse(node.func) if hasattr(ast, "unparse") else ""
         attr_nm = node.func.attr if isinstance(node.func, ast.Attribute) else ""
-        if fn_name in _AST_TYPE_SANITIZERS or attr_nm in _AST_ATTR_SANITIZERS:
+        if fn_name in _AST_TYPE_SANITIZERS or fn_name in extra_sanitizers or attr_nm in _AST_ATTR_SANITIZERS:
             return False
     if isinstance(node, ast.Name):
         return node.id in names
-    return any(_expr_uses_names(ch, names) for ch in ast.iter_child_nodes(node))
+    return any(_expr_uses_names(ch, names, extra_sanitizers) for ch in ast.iter_child_nodes(node))
 
 
-def _expr_is_external_source(node: ast.AST) -> bool:
+def _expr_is_external_source(node: ast.AST, extra_sanitizers: frozenset[str] = frozenset()) -> bool:
     if isinstance(node, ast.Call):
         fn_name = ast.unparse(node.func) if hasattr(ast, "unparse") else ""
         attr_nm = node.func.attr if isinstance(node.func, ast.Attribute) else ""
-        if fn_name in _AST_TYPE_SANITIZERS or attr_nm in _AST_ATTR_SANITIZERS:
+        if fn_name in _AST_TYPE_SANITIZERS or fn_name in extra_sanitizers or attr_nm in _AST_ATTR_SANITIZERS:
             return False
+    if isinstance(node, ast.JoinedStr):
+        return any(
+            isinstance(ch, ast.FormattedValue) and _expr_is_external_source(ch.value, extra_sanitizers)
+            for ch in node.values
+        )
+    if isinstance(node, ast.BinOp):
+        return _expr_is_external_source(node.left, extra_sanitizers) or _expr_is_external_source(node.right, extra_sanitizers)
     src = ast.unparse(node) if hasattr(ast, "unparse") else ""
     return any(tok in src for tok in ("request.", "req.", "sys.argv", "input("))
 
@@ -159,6 +166,7 @@ def analyze_python_ast_taint(src_text: str) -> tuple[list[dict[str, Any]], set[i
 
     for stmts, init_taint in scopes:
         tainted = set(init_taint)
+        cmd_tainted = set(init_taint)
         sql_tainted: set[str] = set()
 
         for stmt in stmts:
@@ -168,6 +176,7 @@ def analyze_python_ast_taint(src_text: str) -> tuple[list[dict[str, Any]], set[i
                     val = sub.value
                     is_sql_t = _expr_is_formatted_sql(val, tainted)
                     is_gen_t = is_sql_t or _expr_uses_names(val, tainted) or _expr_is_external_source(val)
+                    is_cmd_t = _expr_uses_names(val, cmd_tainted, _AST_CMD_SANITIZERS) or _expr_is_external_source(val, _AST_CMD_SANITIZERS)
                     for tgt in sub.targets:
                         if isinstance(tgt, ast.Name):
                             if is_sql_t:
@@ -178,10 +187,15 @@ def analyze_python_ast_taint(src_text: str) -> tuple[list[dict[str, Any]], set[i
                                 tainted.add(tgt.id)
                             elif is_unconditional_stmt:
                                 tainted.discard(tgt.id)
+                            if is_cmd_t:
+                                cmd_tainted.add(tgt.id)
+                            elif is_unconditional_stmt:
+                                cmd_tainted.discard(tgt.id)
                 elif isinstance(sub, ast.AnnAssign) and sub.value is not None and isinstance(sub.target, ast.Name):
                     val = sub.value
                     is_sql_t = _expr_is_formatted_sql(val, tainted)
                     is_gen_t = is_sql_t or _expr_uses_names(val, tainted) or _expr_is_external_source(val)
+                    is_cmd_t = _expr_uses_names(val, cmd_tainted, _AST_CMD_SANITIZERS) or _expr_is_external_source(val, _AST_CMD_SANITIZERS)
                     if is_sql_t:
                         sql_tainted.add(sub.target.id)
                     elif is_unconditional_stmt:
@@ -190,14 +204,21 @@ def analyze_python_ast_taint(src_text: str) -> tuple[list[dict[str, Any]], set[i
                         tainted.add(sub.target.id)
                     elif is_unconditional_stmt:
                         tainted.discard(sub.target.id)
+                    if is_cmd_t:
+                        cmd_tainted.add(sub.target.id)
+                    elif is_unconditional_stmt:
+                        cmd_tainted.discard(sub.target.id)
                 elif isinstance(sub, ast.AugAssign) and isinstance(sub.target, ast.Name):
                     val = sub.value
                     is_sql_t = _expr_is_formatted_sql(val, tainted) or (sub.target.id in sql_tainted and (_expr_uses_names(val, tainted) or _expr_is_external_source(val)))
                     is_gen_t = is_sql_t or _expr_uses_names(val, tainted) or _expr_is_external_source(val)
+                    is_cmd_t = _expr_uses_names(val, cmd_tainted, _AST_CMD_SANITIZERS) or _expr_is_external_source(val, _AST_CMD_SANITIZERS)
                     if is_sql_t:
                         sql_tainted.add(sub.target.id)
                     if is_gen_t:
                         tainted.add(sub.target.id)
+                    if is_cmd_t:
+                        cmd_tainted.add(sub.target.id)
 
                 elif isinstance(sub, ast.Call):
                     fn_s = ast.unparse(sub.func) if hasattr(ast, "unparse") else ""
@@ -225,8 +246,12 @@ def analyze_python_ast_taint(src_text: str) -> tuple[list[dict[str, Any]], set[i
                     if (fn_s == "os.system" or (fn_s.startswith("subprocess.") and any(kw.arg == "shell" and isinstance(kw.value, ast.Constant) and kw.value.value is True for kw in sub.keywords))):
                         if sub.args:
                             arg0 = sub.args[0]
-                            is_t_cmd = (isinstance(arg0, ast.Name) and arg0.id in tainted) or (
-                                not isinstance(arg0, ast.Constant) and (_expr_uses_names(arg0, tainted) or _expr_is_external_source(arg0))
+                            is_t_cmd = (isinstance(arg0, ast.Name) and arg0.id in cmd_tainted) or (
+                                not isinstance(arg0, ast.Constant)
+                                and (
+                                    _expr_uses_names(arg0, cmd_tainted, _AST_CMD_SANITIZERS)
+                                    or _expr_is_external_source(arg0, _AST_CMD_SANITIZERS)
+                                )
                             )
                             if is_t_cmd:
                                 key = (sub.lineno, "CWE-78")

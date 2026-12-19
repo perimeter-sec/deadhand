@@ -966,9 +966,9 @@ def execute_via_go_http_exchange(
         body_bytes=body_b,
         proxy_url=px_u,
         vhost_ip_map=vhost_map,
-        in_scope_hosts=in_hosts[:120],
-        out_of_scope=out_hosts[:120],
-        out_of_scope_paths=out_paths[:60],
+        in_scope_hosts=in_hosts[:2000],
+        out_of_scope=out_hosts[:2000],
+        out_of_scope_paths=out_paths[:500],
         verify_tls=bool(hop_kw.get("verify", False)),
         follow_redirects=False,
         strict_block_unscoped_loopback=strict_block_unscoped_loopback,
@@ -1050,6 +1050,15 @@ def fetch_cached_text(
     try:
         from core.native_bridge import get_go_indexer_bin, is_native_eligible_session
 
+        sess_scope = getattr(session, "scope", None) if session is not None else None
+        px_on_fc = bool(getattr(session, "proxies", None)) if session is not None else False
+        if sess_scope is not None and sess_scope.is_out_of_scope(url, proxy_active=px_on_fc)[0]:
+            return ""
+        strip_auth_fc = bool(
+            sess_scope is not None
+            and sess_scope.in_scope
+            and not sess_scope.is_in_scope(url, proxy_active=px_on_fc)[0]
+        )
         if is_native_eligible_session(session) and get_go_indexer_bin() is not None:
             resp = execute_via_go_http_exchange(
                 session,
@@ -1057,6 +1066,8 @@ def fetch_cached_text(
                 url,
                 {"timeout": timeout, "verify": False},
                 max_bytes=min(max_chars * 2, 1800000),
+                scope=sess_scope,
+                strip_auth=strip_auth_fc,
             )
         else:
             resp = session.get(url, timeout=timeout, verify=False, allow_redirects=False)

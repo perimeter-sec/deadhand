@@ -390,6 +390,8 @@ def load_nvt_catalog(extra_dir: Path | None = None) -> list[dict[str, Any]]:
                     jd = json.loads(pf.read_text(encoding="utf-8", errors="ignore"))
                     if isinstance(jd, dict) and isinstance(jd.get("rules"), list):
                         for jr in jd["rules"]:
+                            if not isinstance(jr, dict) or not _has_valid_nvt_fields(jr):
+                                continue
                             jrid = str(jr.get("id") or "")
                             if jrid and jrid not in seen_ids:
                                 seen_ids.add(jrid)
@@ -965,11 +967,13 @@ def run_hostkb_nvt_v3_dag_audit(
         return {"ok": False, "findings_written": 0, "requests_saved_by_kb": 0, "error": "invalid_http_target"}
     eff_in_scope = list(in_scope_hosts) if in_scope_hosts is not None else None
     eff_out_scope = list(out_of_scope) if out_of_scope is not None else None
+    vh_map: dict[str, str] = {}
     if db is not None and hasattr(db, "get_project") and int(project_id or 0) > 0:
         proj_r = db.get_project(int(project_id)) or {}
         in_s = str(proj_r.get("in_scope") or "").strip()
         out_s = str(proj_r.get("out_of_scope") or "").strip()
         if in_s or out_s:
+            from agents.recon_stage36_native import serialize_scope_lists
             from core.scope_guard import ScopeGuard
             sg = ScopeGuard(in_s, out_s)
             px_on = bool(str(proxy_url or "").strip())
@@ -977,10 +981,17 @@ def run_hostkb_nvt_v3_dag_audit(
                 return {"ok": False, "findings_written": 0, "requests_saved_by_kb": 0, "error": "out_of_scope"}
             if sg.in_scope and not sg.is_in_scope(raw_u, proxy_active=px_on)[0]:
                 return {"ok": False, "findings_written": 0, "requests_saved_by_kb": 0, "error": "not_in_scope"}
+            ser_in, ser_out = serialize_scope_lists(sg)
             if eff_in_scope is None:
-                eff_in_scope = list(sg.in_scope)
+                eff_in_scope = ser_in
             if eff_out_scope is None:
-                eff_out_scope = list(sg.out_of_scope)
+                eff_out_scope = ser_out
+        if hasattr(db, "get_project_bundle"):
+            for d_row in (db.get_project_bundle(int(project_id)) or {}).get("domains") or []:
+                if isinstance(d_row, dict) and d_row.get("domain") and d_row.get("ip"):
+                    dip = str(d_row["ip"]).split(",")[0].strip()
+                    if dip:
+                        vh_map.setdefault(str(d_row["domain"]).strip().lower(), dip)
     kb_map = dict(initial_host_kb or {})
     plan = fast_rust_plan_nvt_v3_dag(kb_map, active_rules)
     waves = list(plan.get("waves") or [])
@@ -991,6 +1002,7 @@ def run_hostkb_nvt_v3_dag_audit(
         host_kb=kb_map,
         waves=waves,
         proxy_url=proxy_url,
+        vhost_ip_map=vh_map or None,
         in_scope_hosts=eff_in_scope,
         out_of_scope=eff_out_scope,
     )

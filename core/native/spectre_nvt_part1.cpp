@@ -6606,8 +6606,15 @@ static std::string json_esc_nvt(const char* s) {
     if (!s) return "";
     std::string out;
     for (const char* p = s; *p; ++p) {
-        if (*p == '"' || *p == '\\') out.push_back('\\');
-        if (static_cast<unsigned char>(*p) >= 0x20) out.push_back(*p);
+        const unsigned char uc = static_cast<unsigned char>(*p);
+        if (uc == '"') { out += "\\\""; }
+        else if (uc == '\\') { out += "\\\\"; }
+        else if (uc == '\n') { out += "\\n"; }
+        else if (uc == '\r') { out += "\\r"; }
+        else if (uc == '\t') { out += "\\t"; }
+        else if (uc == '\b') { out += "\\b"; }
+        else if (uc == '\f') { out += "\\f"; }
+        else if (uc >= 0x20) { out.push_back(*p); }
     }
     return out;
 }

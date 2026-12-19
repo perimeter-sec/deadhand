@@ -359,6 +359,10 @@ func collectPostgresLscGo(req DbHypervisorLscReqGo, hostClean string, portNum in
 
 	br := bufio.NewReaderSize(conn, 65536)
 
+	if strings.ContainsRune(usr, 0) || strings.ContainsRune(dbName, 0) {
+		rep.Error = "pgwire_null_byte_in_principal"
+		return rep
+	}
 	var stBuf bytes.Buffer
 	var protoB [4]byte
 	binary.BigEndian.PutUint32(protoB[:], 196608) // v3.0
@@ -380,6 +384,14 @@ func collectPostgresLscGo(req DbHypervisorLscReqGo, hostClean string, portNum in
 	case 0:
 		// AuthenticationOk
 	case 3:
+		if rep.Settings["wire_tls"] != "true" && !isLoopbackHostOrIPGo(hostClean) {
+			rep.Error = "pgwire_cleartext_auth_refused_without_tls"
+			return rep
+		}
+		if strings.ContainsRune(req.Password, 0) {
+			rep.Error = "pgwire_null_byte_in_password"
+			return rep
+		}
 		if err := writePgMsgGo(conn, 'p', append([]byte(req.Password), 0)); err != nil {
 			rep.Error = err.Error()
 			return rep
@@ -651,7 +663,30 @@ func collectMysqlLscGo(req DbHypervisorLscReqGo, hostClean string, portNum int, 
 						continue
 					}
 					vLen := int(lByte)
-					if rOff+vLen <= len(rowPkt) {
+					if lByte == 0xfc {
+						if rOff+2 > len(rowPkt) {
+							break
+						}
+						vLen = int(rowPkt[rOff]) | int(rowPkt[rOff+1])<<8
+						rOff += 2
+					} else if lByte == 0xfd {
+						if rOff+3 > len(rowPkt) {
+							break
+						}
+						vLen = int(rowPkt[rOff]) | int(rowPkt[rOff+1])<<8 | int(rowPkt[rOff+2])<<16
+						rOff += 3
+					} else if lByte == 0xfe {
+						if rOff+8 > len(rowPkt) {
+							break
+						}
+						u64 := binary.LittleEndian.Uint64(rowPkt[rOff : rOff+8])
+						if u64 > uint64(len(rowPkt)) {
+							break
+						}
+						vLen = int(u64)
+						rOff += 8
+					}
+					if vLen >= 0 && rOff+vLen <= len(rowPkt) {
 						vals = append(vals, string(rowPkt[rOff:rOff+vLen]))
 						rOff += vLen
 					} else {

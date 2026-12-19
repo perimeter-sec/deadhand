@@ -87,6 +87,7 @@ verify_sha256() {
 }
 
 mkdir -p -m 0700 "${PREFIX_DIR}"
+chmod 0700 "${PREFIX_DIR}" 2>/dev/null || true
 mkdir -p -m 0755 "${BIN_DIR}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -160,7 +161,16 @@ else
     if [[ "${GO_ONLY}" -eq 0 ]]; then
         CPP_OUT="${PREFIX_DIR}/core/native/libspectre_accel.${SHLIB_EXT}"
         if [[ ! -f "${CPP_OUT}" && ! -f "${PREFIX_DIR}/core/native/libspectre_accel.so" ]] && command -v c++ >/dev/null 2>&1; then
-            c++ -O3 -std=c++17 ${SHLIB_FLAG} -fPIC -pthread \
+            CPP_EXTRA_FLAGS=(-Werror -Wall -Wextra)
+            if [[ "${OS_NAME}" == "darwin" ]]; then
+                if command -v brew >/dev/null 2>&1 && brew --prefix openssl@3 >/dev/null 2>&1; then
+                    OSSL_PFX="$(brew --prefix openssl@3)"
+                    CPP_EXTRA_FLAGS+=("-I${OSSL_PFX}/include" "-L${OSSL_PFX}/lib")
+                fi
+            else
+                CPP_EXTRA_FLAGS+=(-D_FORTIFY_SOURCE=2 -fstack-protector-strong)
+            fi
+            c++ -O3 "${CPP_EXTRA_FLAGS[@]}" -std=c++17 ${SHLIB_FLAG} -fPIC -pthread \
                 "${PREFIX_DIR}"/core/native/*.cpp -lssl -lcrypto -o "${CPP_OUT}"
         fi
 
@@ -176,7 +186,7 @@ else
             fi
             if [[ -n "${CARGO_BIN}" && -f "${PREFIX_DIR}/core/native/Cargo.toml" ]]; then
                 BUILD_TDIR="${PREFIX_DIR}/workspaces/cargo_target"
-                CARGO_ARGS=(build --release --manifest-path "${PREFIX_DIR}/core/native/Cargo.toml" --target-dir "${BUILD_TDIR}")
+                CARGO_ARGS=(build --release --locked --manifest-path "${PREFIX_DIR}/core/native/Cargo.toml" --target-dir "${BUILD_TDIR}")
                 if [[ -d "${SCRIPT_DIR}/workspaces/cargo_vendor" ]]; then
                     CARGO_ARGS+=(--offline --config 'source.crates-io.replace-with="v"' --config "source.v.directory=\"${SCRIPT_DIR}/workspaces/cargo_vendor\"")
                 fi
@@ -201,11 +211,15 @@ if [[ -f "${PREFIX_DIR}/core/native/spectre-intel-indexer" ]]; then
     chmod 0755 "${PREFIX_DIR}/core/native/spectre-intel-indexer"
     ln -sfn "${PREFIX_DIR}/core/native/spectre-intel-indexer" "${BIN_DIR}/spectre-core"
 fi
+if [[ -f "${PREFIX_DIR}/core/native/spectre-agent" ]]; then
+    chmod 0755 "${PREFIX_DIR}/core/native/spectre-agent"
+    ln -sfn "${PREFIX_DIR}/core/native/spectre-agent" "${BIN_DIR}/spectre-agent"
+fi
 ln -sfn "${PREFIX_DIR}/launch_spectre.sh" "${BIN_DIR}/spectre"
 ln -sfn "${PREFIX_DIR}/spectre_cli.py" "${BIN_DIR}/spectre-cli"
 
 echo "[OK] Installed SPECTRE v${VERSION} to ${PREFIX_DIR}"
-echo "[OK] Linked ${BIN_DIR}/spectre, ${BIN_DIR}/spectre-cli, and ${BIN_DIR}/spectre-core"
+echo "[OK] Linked ${BIN_DIR}/spectre, ${BIN_DIR}/spectre-cli, ${BIN_DIR}/spectre-core${PREFIX_DIR:+$( [[ -L "${BIN_DIR}/spectre-agent" ]] && printf ', and %s/spectre-agent' "${BIN_DIR}" || true )}"
 if [[ "${GO_ONLY}" -eq 1 ]] || ! command -v python3 >/dev/null 2>&1 || ! python3 -c "import yaml, cryptography" >/dev/null 2>&1; then
     "${BIN_DIR}/spectre-core" doctor
 else

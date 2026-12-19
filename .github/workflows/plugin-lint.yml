@@ -6,6 +6,8 @@ on:
       - 'plugins/**'
       - 'schemas/**'
       - 'core/plugin_sdk.py'
+      - 'core/native/go_plugin_runner*.go'
+      - 'core/native/rust_declarative_sast_rules.rs'
 
 permissions:
   contents: read

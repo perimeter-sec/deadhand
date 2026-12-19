@@ -2,7 +2,7 @@
 
 ## 1. Zero-Python Static Go CLI (`spectre-core` / `spectre`, `CGO_ENABLED=0`)
 
-Operate extraction-free OCI container LSC, 101-protocol socket posture checks, Defensive MIT YAML NVTs, and 4-Role BOLA diffing with **zero Python, GTK, or C++ runtime dependencies** via direct `SQLite format 3` B-Tree `io.ReaderAt` page seeks (`< 35 MB` RSS):
+Operate extraction-free OCI container LSC, 127-protocol socket posture checks, Defensive MIT YAML NVTs, and 4-Role BOLA diffing with **zero Python, GTK, or C++ runtime dependencies** via direct `SQLite format 3` B-Tree `io.ReaderAt` page seeks (`< 35 MB` RSS):
 
 ```bash
 # Verify standalone CGO_ENABLED=0 binary & direct SQLite3 B-Tree index health (runs with env PATH="")
@@ -11,9 +11,9 @@ spectre-core doctor --json
 
 # Extraction-free container image LSC audit (dpkg Source: & apk o: origin normalized, 0 MB temp disk)
 spectre-core oci ./app-image.tar
-spectre-core oci oci://ghcr.io/org/service:1.2.0 --json
+spectre-core oci oci-registry://ghcr.io/org/service:1.2.0 --json
 
-# Read-only 101-protocol TCP/UDP posture & HostKB-gated web NVT check
+# Read-only 127-protocol TCP/UDP posture & HostKB-gated web NVT check
 spectre-core scan https://staging.example.org --ports 22,80,443,6379 --json
 
 # Standalone Role-A vs Role-B cross-tenant BOLA differential check
@@ -25,7 +25,7 @@ spectre-core bola --url https://api.example.org/v2/orgs/101/invoices \
 ## 2. Full Polyglot Diagnostics & Studio UI (`spectre_cli.py`)
 
 ```bash
-# Verify compiled Rust tree-sitter + Go + C++17 kernels, UDS daemon, 5,833 NVTs & 580k+ Threat-Intel DB
+# Verify compiled Rust tree-sitter + Go + C++17 kernels, UDS daemon, 5,858 NVTs & 641k+ Threat-Intel DB
 python3 spectre_cli.py --doctor
 
 # Run 1 MB native C++17 + Rust + Go throughput micro-benchmark
@@ -36,10 +36,10 @@ python3 spectre_cli.py --ui
 python3 spectre_cli.py --ui 127.0.0.1:9090 --lang uz
 ```
 
-## 2. Infrastructure, Container & Web/API Verification
+## 3. Infrastructure, Container & Web/API Verification
 
 ```bash
-# Full enterprise EASM, 101-protocol socket demux, NVT v3 DAG & CIS Level-2 scoring
+# Full enterprise EASM, 127-protocol socket demux, NVT v3 DAG & CIS Level-2 scoring
 python3 spectre_cli.py --target example.org --profile enterprise_deep --cis-level 2 --fail-on high --min-qod 90
 
 # Multi-Role Stateful BOLA / BFLA differential verification
@@ -61,10 +61,10 @@ python3 spectre_cli.py --asset-cmdb all
 python3 spectre_cli.py --audit-benchmark linux_os:/etc/ssh/sshd_config
 ```
 
-## 3. White-Box SAST, Call-Site VEX SCA & Differential Pull-Request Gate
+## 4. White-Box SAST, Call-Site VEX SCA & Differential Pull-Request Gate
 
 ```bash
-# Full repository 6-language AST/CFG/SSA SAST, 25-manifest VEX SCA, IaC & secret verification
+# Full repository 12-language Hybrid CST/CFG/Phi-SSA SAST (260 rules), 25-manifest 2-hop VEX SCA, IaC & secret verification
 python3 spectre_cli.py --source-path /path/to/repo --fail-on high --min-qod 90
 
 # Fast incremental PR gate scanning only changed files + 4-hop reverse-import dependents (0 git subprocesses)
@@ -74,7 +74,7 @@ python3 spectre_cli.py --source-path . --since-git-ref origin/main --fail-on hig
 python3 spectre_cli.py --target example.org --diff-project 1 --fail-on-drift
 ```
 
-## 4. Open YAML Plugin Authoring SDK
+## 5. Open YAML Plugin Authoring SDK
 
 ```bash
 # Scaffold a schema-linked YAML v2 plugin in plugins/
@@ -88,7 +88,7 @@ python3 spectre_cli.py --validate-plugin plugins
 python3 spectre_cli.py --test-plugin plugins/grafana_health_semver_posture.yaml --target http://127.0.0.1:3000 --debug-wire
 ```
 
-## 5. CI/CD Exit Codes
+## 6. CI/CD Exit Codes
 
 | Exit Code | Meaning |
 |---|---|

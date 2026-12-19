@@ -250,7 +250,7 @@ void run_opportunistic_icmp_stage(std::vector<BoreasTargetEntry>& targets, int w
         struct epoll_event rev{};
         int n = epoll_wait(epfd, &rev, 1, 15);
         if (n < 0) {
-            if (errno == EINTR) continue;
+            if (spectre_sock_errno() == EINTR) continue;
             break;
         }
         if (n == 0) continue;
@@ -454,7 +454,7 @@ int spectre_cpp_boreas_alive_probe(
         while (active_cnt > 0) {
             int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), 15);
             if (n < 0) {
-                if (errno == EINTR) continue;
+                if (spectre_sock_errno() == EINTR) continue;
                 break;
             }
             auto now_tp = SteadyClock::now();

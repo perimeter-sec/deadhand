@@ -564,33 +564,73 @@ func isGraphqlMutationQueryGo(q string) bool {
 	return strings.HasPrefix(low, "mutation") || strings.Contains(low, "mutation ") || strings.Contains(low, "mutation{")
 }
 
-func buildScopedApiHttpClientGo(proxyURL string, timeout time.Duration, forceH2 bool) (*http.Client, error) {
+func redactProxyForErrorGo(raw string) string {
+	var clean strings.Builder
+	for _, r := range strings.TrimSpace(raw) {
+		if r >= 0x20 && r != 0x7f {
+			clean.WriteRune(r)
+		}
+	}
+	s := clean.String()
+	if schIdx := strings.Index(s, "://"); schIdx >= 0 {
+		rest := s[schIdx+3:]
+		endAuth := len(rest)
+		if sl := strings.IndexAny(rest, "/?#"); sl >= 0 {
+			endAuth = sl
+		}
+		if at := strings.LastIndex(rest[:endAuth], "@"); at >= 0 {
+			s = s[:schIdx+3] + "***@" + rest[at+1:]
+		}
+		return truncateValidUTF8Go(s, 160)
+	}
+	if at := strings.LastIndex(s, "@"); at >= 0 {
+		s = "***@" + s[at+1:]
+	}
+	return truncateValidUTF8Go(s, 160)
+}
+
+func buildScopedApiHttpClientGo(
+	proxyURL string,
+	inScope []string,
+	seedURLs []string,
+	timeout time.Duration,
+	forceH2 bool,
+) (*http.Client, error) {
 	px := strings.TrimSpace(proxyURL)
+	if px == "" {
+		px = getSocketProxyUrlGo()
+	}
+	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 5 * time.Second}
+	if px != "" {
+		_, _, pHostPort, ok := parseValidatedProxyUrlGo(px)
+		if !ok {
+			return nil, fmt.Errorf("invalid_or_unsafe_proxy_url: %s", redactProxyForErrorGo(px))
+		}
+		// Fail-closed preflight TCP connect check on proxy host:port
+		pConn, dErr := net.DialTimeout("tcp", pHostPort, timeout)
+		if dErr != nil {
+			return nil, fmt.Errorf("proxy_unreachable_fail_closed: %w", dErr)
+		}
+		_ = pConn.Close()
+	}
+	dialFn, effPx, hasProxy, allowLoopback, _ := buildScopedSafeDialContextGo(
+		dialer, px, inScope, nil, seedURLs, nil,
+	)
 	tr := &http.Transport{
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: true,
 			NextProtos:         []string{"h2", "http/1.1"},
 		},
-		ForceAttemptHTTP2: forceH2,
-		DisableKeepAlives: false,
+		ForceAttemptHTTP2:   forceH2,
+		DisableKeepAlives:   false,
+		IdleConnTimeout:     5 * time.Second,
+		MaxIdleConns:        16,
+		MaxIdleConnsPerHost: 8,
+		DialContext:         dialFn,
 	}
-	if px != "" {
-		pu, err := url.Parse(px)
-		if err != nil || pu == nil || pu.Host == "" {
-			return nil, fmt.Errorf("invalid proxy_url: %s", px)
-		}
-		sch := strings.ToLower(pu.Scheme)
-		if sch != "http" && sch != "https" && sch != "socks5" && sch != "socks5h" {
-			return nil, fmt.Errorf("unsupported proxy scheme: %s", sch)
-		}
-		// Fail-closed preflight TCP connect check on proxy host:port
-		pConn, dErr := net.DialTimeout("tcp", pu.Host, timeout)
-		if dErr != nil {
-			return nil, fmt.Errorf("proxy_unreachable_fail_closed: %w", dErr)
-		}
-		_ = pConn.Close()
-		tr.Proxy = http.ProxyURL(pu)
-	}
+	configureTransportProxyFailClosedGo(tr, effPx)
+	_ = hasProxy
+	_ = allowLoopback
 	return &http.Client{
 		Timeout:   timeout,
 		Transport: tr,
@@ -640,8 +680,10 @@ func doApiRoleHttpGo(
 		req.Header.Set("Content-Type", contentType)
 	}
 	for k, v := range roleHeaders {
-		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
-			req.Header.Set(strings.TrimSpace(k), strings.TrimSpace(v))
+		kTrim := strings.TrimSpace(k)
+		vTrim := strings.TrimSpace(v)
+		if kTrim != "" && vTrim != "" && !strings.EqualFold(kTrim, "proxy-authorization") {
+			req.Header.Set(kTrim, vTrim)
 		}
 	}
 	resp, err := cli.Do(req)
@@ -750,8 +792,10 @@ func verifyGraphql4RoleFieldDiffGo(
 		hReq.Header.Set("Content-Type", "application/json")
 		hReq.Header.Set("Accept", "application/json")
 		for k, v := range auth {
-			if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
-				hReq.Header.Set(k, v)
+			kTrim := strings.TrimSpace(k)
+			vTrim := strings.TrimSpace(v)
+			if kTrim != "" && vTrim != "" && !strings.EqualFold(kTrim, "proxy-authorization") {
+				hReq.Header.Set(kTrim, vTrim)
 			}
 		}
 		resp, err := cli.Do(hReq)
@@ -845,12 +889,27 @@ func verifyGraphql4RoleFieldDiffGo(
 	return findings
 }
 
+func writeHpackIntGo(b *bytes.Buffer, prefixBits uint, firstMask byte, val int) {
+	limit := (1 << prefixBits) - 1
+	if val < limit {
+		b.WriteByte(firstMask | byte(val))
+		return
+	}
+	b.WriteByte(firstMask | byte(limit))
+	rem := val - limit
+	for rem >= 128 {
+		b.WriteByte(byte((rem & 0x7f) | 0x80))
+		rem >>= 7
+	}
+	b.WriteByte(byte(rem))
+}
+
 func encodeHpackLiteralNoIndexGo(name string, val string) []byte {
 	var b bytes.Buffer
 	b.WriteByte(0x00)
-	b.WriteByte(byte(len(name)))
+	writeHpackIntGo(&b, 7, 0x00, len(name))
 	b.WriteString(name)
-	b.WriteByte(byte(len(val)))
+	writeHpackIntGo(&b, 7, 0x00, len(val))
 	b.WriteString(val)
 	return b.Bytes()
 }
@@ -874,17 +933,75 @@ func writeH2FrameGo(w io.Writer, frameType byte, flags byte, streamID uint32, pa
 	return nil
 }
 
+func readHpackIntGo(buf []byte, prefixBits uint) (int, int, bool) {
+	if len(buf) == 0 {
+		return 0, 0, false
+	}
+	mask := byte((1 << prefixBits) - 1)
+	v := int(buf[0] & mask)
+	if v < int(mask) {
+		return v, 1, true
+	}
+	shift := uint(0)
+	for i := 1; i < len(buf) && i < 6; i++ {
+		b := buf[i]
+		v += int(b&0x7f) << shift
+		if (b & 0x80) == 0 {
+			return v, i + 1, true
+		}
+		shift += 7
+	}
+	return 0, 0, false
+}
+
 func parseHpackGrpcStatusGo(block []byte) (int, bool) {
-	// Handles both indexed/literal HPACK representations of `grpc-status`
-	if idx := bytes.Index(block, []byte("grpc-status")); idx >= 0 {
-		rest := block[idx+len("grpc-status"):]
-		if len(rest) >= 2 {
-			vLen := int(rest[0] & 0x7f)
-			if vLen > 0 && 1+vLen <= len(rest) {
-				if st, err := strconv.Atoi(strings.TrimSpace(string(rest[1 : 1+vLen]))); err == nil {
-					return st, true
-				}
+	// Handles literal ASCII and RFC 7541 Appendix B Huffman `grpc-status` representations
+	extractAfterKey := func(rest []byte) (int, bool) {
+		if len(rest) < 2 {
+			return -1, false
+		}
+		isHuff := (rest[0] & 0x80) != 0
+		vLen, consumed, ok := readHpackIntGo(rest, 7)
+		if !ok || vLen <= 0 || consumed+vLen > len(rest) {
+			return -1, false
+		}
+		valB := rest[consumed : consumed+vLen]
+		if !isHuff {
+			if st, err := strconv.Atoi(strings.TrimSpace(string(valB))); err == nil {
+				return st, true
 			}
+			return -1, false
+		}
+		if len(valB) == 1 {
+			switch valB[0] {
+			case 0x07:
+				return 0, true
+			case 0x63:
+				return 1, true
+			case 0x73:
+				return 2, true
+			case 0xef:
+				return 7, true
+			}
+		} else if len(valB) == 2 && valB[0] == 0x63 {
+			switch valB[1] {
+			case 0x97:
+				return 12, true
+			case 0xaf:
+				return 16, true
+			}
+		}
+		return -1, false
+	}
+	if idx := bytes.Index(block, []byte("grpc-status")); idx >= 0 {
+		if st, ok := extractAfterKey(block[idx+len("grpc-status"):]); ok {
+			return st, true
+		}
+	}
+	huffKey := []byte{0x9d, 0x29, 0xad, 0x17, 0x18, 0x63, 0xc7, 0x8f}
+	if idx := bytes.Index(block, huffKey); idx >= 0 {
+		if st, ok := extractAfterKey(block[idx+len(huffKey):]); ok {
+			return st, true
 		}
 	}
 	return -1, false
@@ -896,14 +1013,19 @@ func invokeNativeGrpcH2cUnaryGo(
 	protoMsg []byte,
 	authHeaders map[string]string,
 	proxyURL string,
+	inScope []string,
 	timeout time.Duration,
 ) ([]byte, int, bool, error) {
 	hostOnly, _, errS := net.SplitHostPort(hostPort)
 	if errS != nil {
 		hostOnly = hostPort
 	}
-	if isCloudMetadataAddrGo(normalizeHostTokenGo(hostOnly)) {
+	hNorm := normalizeHostTokenGo(hostOnly)
+	if isCloudMetadataAddrGo(hNorm) {
 		return nil, -1, false, errors.New("cloud_metadata_blocked")
+	}
+	if len(inScope) > 0 && !isHostInScopeReconGo(hNorm, inScope, nil) {
+		return nil, -1, false, errors.New("grpc_target_out_of_scope")
 	}
 	conn, dErr := dialExplicitOrGlobalProxyTcpGo(hostPort, strings.TrimSpace(proxyURL), timeout)
 	if dErr != nil {
@@ -931,7 +1053,9 @@ func invokeNativeGrpcH2cUnaryGo(
 	for k, v := range authHeaders {
 		kl := strings.ToLower(strings.TrimSpace(k))
 		vt := strings.TrimSpace(v)
-		if kl != "" && vt != "" && len(kl) < 64 && len(vt) < 120 {
+		if kl != "" && vt != "" && kl != "proxy-authorization" && !strings.HasPrefix(kl, ":") &&
+			!strings.ContainsAny(kl, "\r\n\x00") && !strings.ContainsAny(vt, "\r\n\x00") &&
+			len(kl) < 64 && len(vt) <= 8192 {
 			hp.Write(encodeHpackLiteralNoIndexGo(kl, vt))
 		}
 	}
@@ -974,12 +1098,31 @@ func invokeNativeGrpcH2cUnaryGo(
 			_ = writeH2FrameGo(conn, 0x04, 0x01, 0, nil)
 			continue
 		}
-		if fStream == 1 && fType == 0x01 {
-			if st, ok := parseHpackGrpcStatusGo(payload); ok {
+		if fStream == 1 && (fType == 0x01 || fType == 0x09) {
+			hdrBlock := payload
+			if fType == 0x01 {
+				if (fFlags & 0x08) != 0 {
+					if len(hdrBlock) < 1 {
+						break
+					}
+					padLen := int(hdrBlock[0])
+					if 1+padLen > len(hdrBlock) {
+						break
+					}
+					hdrBlock = hdrBlock[1 : len(hdrBlock)-padLen]
+				}
+				if (fFlags & 0x20) != 0 {
+					if len(hdrBlock) < 5 {
+						break
+					}
+					hdrBlock = hdrBlock[5:]
+				}
+			}
+			if st, ok := parseHpackGrpcStatusGo(hdrBlock); ok {
 				grpcStatus = st
 				hasStatus = true
 			}
-			if (fFlags & 0x01) != 0 {
+			if fType == 0x01 && (fFlags&0x01) != 0 {
 				break
 			}
 		} else if fStream == 1 && fType == 0x00 {
@@ -1054,12 +1197,12 @@ func verifyNativeGrpcReflectionAndAuthzGo(
 		timeout = 2500 * time.Millisecond
 	}
 	hostPort := pu.Host
-	if !strings.Contains(hostPort, ":") {
+	if pu.Port() == "" {
+		defPort := "80"
 		if strings.EqualFold(pu.Scheme, "https") {
-			hostPort += ":443"
-		} else {
-			hostPort += ":80"
+			defPort = "443"
 		}
+		hostPort = net.JoinHostPort(pu.Hostname(), defPort)
 	}
 
 	callGrpc := func(rpcPath string, msg []byte, auth map[string]string) ([]byte, int, bool) {
@@ -1078,8 +1221,10 @@ func verifyNativeGrpcReflectionAndAuthzGo(
 			hReq.Header.Set("Content-Type", "application/grpc")
 			hReq.Header.Set("TE", "trailers")
 			for k, v := range auth {
-				if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
-					hReq.Header.Set(k, v)
+				kTrim := strings.TrimSpace(k)
+				vTrim := strings.TrimSpace(v)
+				if kTrim != "" && vTrim != "" && !strings.EqualFold(kTrim, "proxy-authorization") {
+					hReq.Header.Set(kTrim, vTrim)
 				}
 			}
 			resp, errD := h2Cli.Do(hReq)
@@ -1105,7 +1250,7 @@ func verifyNativeGrpcReflectionAndAuthzGo(
 			}
 			return msgOut, st, true
 		}
-		msgOut, st, ok, errH2 := invokeNativeGrpcH2cUnaryGo(hostPort, rpcPath, msg, auth, req.ProxyURL, timeout)
+		msgOut, st, ok, errH2 := invokeNativeGrpcH2cUnaryGo(hostPort, rpcPath, msg, auth, req.ProxyURL, req.InScopeHosts, timeout)
 		if errH2 != nil || !ok {
 			return nil, -1, false
 		}
@@ -1183,7 +1328,13 @@ func RunApiCrudBolaAuditGo(req ApiCrudBolaRequestGo) ApiCrudBolaReportGo {
 	}
 	tDur := time.Duration(tMs) * time.Millisecond
 
-	cli, err := buildScopedApiHttpClientGo(req.ProxyURL, tDur, false)
+	var apiSeeds []string
+	for _, su := range []string{req.BaseURL, req.GraphqlURL, req.GrpcURL} {
+		if strings.TrimSpace(su) != "" {
+			apiSeeds = append(apiSeeds, strings.TrimSpace(su))
+		}
+	}
+	cli, err := buildScopedApiHttpClientGo(req.ProxyURL, req.InScopeHosts, apiSeeds, tDur, false)
 	if err != nil {
 		return ApiCrudBolaReportGo{
 			ABI:      1000,
@@ -1193,7 +1344,8 @@ func RunApiCrudBolaAuditGo(req ApiCrudBolaRequestGo) ApiCrudBolaReportGo {
 			Findings: []ActiveDastFinding{},
 		}
 	}
-	h2Cli, errH2 := buildScopedApiHttpClientGo(req.ProxyURL, tDur, true)
+	defer cli.CloseIdleConnections()
+	h2Cli, errH2 := buildScopedApiHttpClientGo(req.ProxyURL, req.InScopeHosts, apiSeeds, tDur, true)
 	if errH2 != nil {
 		return ApiCrudBolaReportGo{
 			ABI:      1000,
@@ -1203,6 +1355,7 @@ func RunApiCrudBolaAuditGo(req ApiCrudBolaRequestGo) ApiCrudBolaReportGo {
 			Findings: []ActiveDastFinding{},
 		}
 	}
+	defer h2Cli.CloseIdleConnections()
 
 	dag, discoveredGql := BuildApiResourceDagGo(req)
 	rep := ApiCrudBolaReportGo{
@@ -1225,14 +1378,20 @@ func RunApiCrudBolaAuditGo(req ApiCrudBolaRequestGo) ApiCrudBolaReportGo {
 				anonSt, _, _, _ := doApiRoleHttpGo(cli, "GET", listU, nil, nil, "", &rep.RequestsExecuted, &rep.MutationsExecuted)
 				adminSt, adminHdr, adminBody, _ := doApiRoleHttpGo(cli, "GET", listU, req.AdminAuth, nil, "", &rep.RequestsExecuted, &rep.MutationsExecuted)
 				_, adminOk := isValidJsonObjectRecordGo(adminSt, adminHdr, adminBody)
-				if !adminOk && adminSt == 200 && strings.HasPrefix(strings.TrimSpace(string(adminBody)), "[") {
-					adminOk = true
+				if !adminOk && adminSt == 200 {
+					var adminArr []any
+					if json.Unmarshal(adminBody, &adminArr) == nil && len(adminArr) > 0 {
+						adminOk = true
+					}
 				}
 				if anonSt >= 400 && adminOk && len(req.RoleBAuth) > 0 {
 					rbSt, rbHdr, rbBody, _ := doApiRoleHttpGo(cli, "GET", listU, req.RoleBAuth, nil, "", &rep.RequestsExecuted, &rep.MutationsExecuted)
 					_, rbOk := isValidJsonObjectRecordGo(rbSt, rbHdr, rbBody)
-					if !rbOk && rbSt == 200 && strings.HasPrefix(strings.TrimSpace(string(rbBody)), "[") {
-						rbOk = true
+					if !rbOk && rbSt == 200 {
+						var rbArr []any
+						if json.Unmarshal(rbBody, &rbArr) == nil && len(rbArr) > 0 {
+							rbOk = true
+						}
 					}
 					if rbOk && len(rbBody) > 4 {
 						rep.Findings = append(rep.Findings, ActiveDastFinding{
@@ -1268,7 +1427,29 @@ func RunApiCrudBolaAuditGo(req ApiCrudBolaRequestGo) ApiCrudBolaReportGo {
 				if anonSt >= 400 && raOk && (bogusSt != 200 || !bytes.Equal(bogusBody, raBody)) {
 					rbSt, rbHdr, rbBody, _ := doApiRoleHttpGo(cli, "GET", itemU, req.RoleBAuth, nil, "", &rep.RequestsExecuted, &rep.MutationsExecuted)
 					rbObj, rbOk := isValidJsonObjectRecordGo(rbSt, rbHdr, rbBody)
-					if rbOk && fmt.Sprint(raObj["id"]) == fmt.Sprint(rbObj["id"]) && bytes.Equal(bytes.TrimSpace(raBody), bytes.TrimSpace(rbBody)) {
+					extractRecId := func(m map[string]any) (string, bool) {
+						for _, k := range []string{"id", "_id", "uuid"} {
+							if v, ok := m[k]; ok && v != nil {
+								s := strings.TrimSpace(fmt.Sprint(v))
+								if s != "" && s != "<nil>" {
+									return s, true
+								}
+							}
+						}
+						for k, v := range m {
+							kl := strings.ToLower(k)
+							if (strings.HasSuffix(kl, "_id") || strings.HasSuffix(k, "Id")) && v != nil {
+								s := strings.TrimSpace(fmt.Sprint(v))
+								if s == testID {
+									return s, true
+								}
+							}
+						}
+						return "", false
+					}
+					raID, raHasID := extractRecId(raObj)
+					rbID, rbHasID := extractRecId(rbObj)
+					if rbOk && raHasID && rbHasID && raID == rbID && bytes.Equal(bytes.TrimSpace(raBody), bytes.TrimSpace(rbBody)) {
 						rep.Findings = append(rep.Findings, ActiveDastFinding{
 							Agent:       "SPECTRE-Schema",
 							Title:       fmt.Sprintf("[CONFIRMED] 4-Role Read-Only Object BOLA (GET %s)", node.ItemPath),

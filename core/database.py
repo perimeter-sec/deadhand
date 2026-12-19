@@ -1143,8 +1143,12 @@ class DatabaseManager:
     def update_finding_triage(self, finding_id: int, triage_status: str):
         with self._lock, self._get_conn() as conn:
             conn.execute("UPDATE findings SET triage_status = ? WHERE id = ?", (triage_status, int(finding_id)))
-            if triage_status in {"Remediated", "False-Positive", "Verified", "Manual-Review"}:
-                lc_st = "Remediated" if triage_status == "Remediated" else ("False-Positive" if triage_status == "False-Positive" else "Open")
+            if triage_status in {"Remediated", "False-Positive", "Risk-Accepted", "Verified", "Manual-Review"}:
+                lc_st = (
+                    "Remediated"
+                    if triage_status == "Remediated"
+                    else ("False-Positive" if triage_status == "False-Positive" else ("Risk-Accepted" if triage_status == "Risk-Accepted" else "Open"))
+                )
                 rem_ts = self.now() if lc_st == "Remediated" else ""
                 conn.execute(
                     """
@@ -1234,8 +1238,12 @@ class DatabaseManager:
                 )
             else:
                 conn.execute("UPDATE findings SET triage_status = ? WHERE id = ?", (triage_status, int(finding_id)))
-            if triage_status in {"Remediated", "False-Positive", "Verified", "Manual-Review"}:
-                lc_st = "Remediated" if triage_status == "Remediated" else ("False-Positive" if triage_status == "False-Positive" else "Open")
+            if triage_status in {"Remediated", "False-Positive", "Risk-Accepted", "Verified", "Manual-Review"}:
+                lc_st = (
+                    "Remediated"
+                    if triage_status == "Remediated"
+                    else ("False-Positive" if triage_status == "False-Positive" else ("Risk-Accepted" if triage_status == "Risk-Accepted" else "Open"))
+                )
                 rem_ts = self.now() if lc_st == "Remediated" else ""
                 conn.execute(
                     """
@@ -2242,7 +2250,7 @@ class DatabaseManager:
                 fkey = f"{int(project_id)}:{fid}"
                 sev = str(fr["severity"] or "Medium")
                 blob = f"{fr['title']} {fr['evidence']}"
-                is_kev = 1 if ("[CISA-KEV]" in blob or "CISA KEV" in blob) else 0
+                is_kev = 1 if ("[CISA-KEV" in blob or "CISA KEV" in blob) else 0
                 sla_h = _sla_hours_for_finding(sev, bool(is_kev))
                 due_s = _fmt_ts(base_dt + timedelta(hours=sla_h))
                 triage_st = str(fr["triage_status"] or "Verified")

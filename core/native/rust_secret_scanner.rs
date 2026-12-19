@@ -97,11 +97,11 @@ pub static PREFIX_SECRET_SPECS: &[PrefixSecretSpec] = &[
     pfx_spec!("scaleway_access_key", "Scaleway", "SCW", 20, 20, Alnum, 345, "High", 85, Standard),
     // 2. VCS, CI/CD & Package Registries
     pfx_spec!("github_fine_grained_pat", "GitHub", "github_pat_", 93, 96, AlnumUnderDash, 390, "Critical", 91, GitHubFineGrained),
-    pfx_spec!("github_token", "GitHub", "ghp_", 40, 40, AlnumUnderDash, 380, "Critical", 91, GitHubClassic),
-    pfx_spec!("github_oauth_token", "GitHub", "gho_", 40, 40, AlnumUnderDash, 380, "Critical", 91, GitHubClassic),
-    pfx_spec!("github_user_token", "GitHub", "ghu_", 40, 40, AlnumUnderDash, 380, "High", 86, GitHubClassic),
-    pfx_spec!("github_server_token", "GitHub", "ghs_", 40, 40, AlnumUnderDash, 380, "High", 86, GitHubClassic),
-    pfx_spec!("github_refresh_token", "GitHub", "ghr_", 40, 84, AlnumUnderDash, 380, "High", 86, GitHubClassic),
+    pfx_spec!("github_token", "GitHub", "ghp_", 40, 40, Alnum, 380, "Critical", 91, GitHubClassic),
+    pfx_spec!("github_oauth_token", "GitHub", "gho_", 40, 40, Alnum, 380, "Critical", 91, GitHubClassic),
+    pfx_spec!("github_user_token", "GitHub", "ghu_", 40, 40, Alnum, 380, "High", 86, GitHubClassic),
+    pfx_spec!("github_server_token", "GitHub", "ghs_", 40, 40, Alnum, 380, "High", 86, GitHubClassic),
+    pfx_spec!("github_refresh_token", "GitHub", "ghr_", 40, 84, Alnum, 380, "High", 86, GitHubClassic),
     pfx_spec!("gitlab_agent_token", "GitLab", "glagent-", 28, 84, AlnumUnderDash, 360, "Critical", 91, Standard),
     pfx_spec!("gitlab_pipeline_trigger", "GitLab", "glptt-", 26, 72, AlnumUnderDash, 360, "High", 86, Standard),
     pfx_spec!("gitlab_incoming_mail_token", "GitLab", "glimt-", 26, 64, AlnumUnderDash, 355, "Medium", 65, Standard),
@@ -370,12 +370,17 @@ fn is_placeholder_token(tok: &str) -> bool {
     }
     let low = tok.to_ascii_lowercase();
     const PLACEHOLDERS: &[&str] = &[
-        "example", "dummy", "test", "your_", "your-", "changeme", "change_me",
+        "example", "dummy", "test_key", "test-key", "test_secret", "test-secret",
+        "test_token", "test-token", "test00", "test123", "your_", "your-", "changeme", "change_me",
         "000000", "111111", "123456", "654321", "abcdef", "fedcba", "xxxxxx",
-        "placeholder", "replace_me", "replaceme", "sample", "insert_", "fake",
-        "mock_", "demo", "deadbeef", "cafebabe", "process.env", "os.environ",
+        "placeholder", "replace_me", "replaceme", "sample", "insert_", "fake_key", "fake-key",
+        "fake_secret", "fake_token", "mock_", "demo_key", "demo-key", "demo_secret", "demo_token",
+        "deadbeef", "cafebabe", "process.env", "os.environ",
         "os.getenv", "d41d8cd98f00b204", "e3b0c44298fc1c14", "da39a3ee5e6b4b0d",
     ];
+    if low.starts_with("test") || low.ends_with("test") || low.starts_with("demo") || low.starts_with("fake") {
+        return true;
+    }
     PLACEHOLDERS.iter().any(|p| low.contains(p))
 }
 
@@ -433,8 +438,8 @@ fn verify_aws_key_account(tok: &str) -> bool {
         };
         bits = (bits << 5) | v;
     }
-    let top64 = (bits >> 16) as u64;
-    let acct_id = (top64 & 0x7FFF_FFFF_FF80) >> 7;
+    let top48 = (bits >> 32) as u64;
+    let acct_id = (top48 & 0x7FFF_FFFF_FF80) >> 7;
     acct_id > 0 && acct_id <= 999_999_999_999
 }
 
@@ -483,10 +488,14 @@ fn evaluate_prefix_candidate(tok: &str, ctx_low: &str) -> Option<( &'static Pref
             }
             VerifierKind::GitHubClassic => {
                 chk_ok = verify_github_classic_crc32(tok);
-                let has_up = tail.iter().any(|b| b.is_ascii_uppercase());
-                let has_lo = tail.iter().any(|b| b.is_ascii_lowercase());
-                let has_dg = tail.iter().any(|b| b.is_ascii_digit());
-                chk_ok || (has_up && has_lo && has_dg && ent >= 400)
+                if tb.len() == 40 {
+                    chk_ok
+                } else {
+                    let has_up = tail.iter().any(|b| b.is_ascii_uppercase());
+                    let has_lo = tail.iter().any(|b| b.is_ascii_lowercase());
+                    let has_dg = tail.iter().any(|b| b.is_ascii_digit());
+                    chk_ok || (has_up && has_lo && has_dg && ent >= 420)
+                }
             }
             VerifierKind::GitHubFineGrained => tail.contains(&b'_') && tail.split(|&b| b == b'_').count() >= 2,
             VerifierKind::SendGrid => {
@@ -499,19 +508,19 @@ fn evaluate_prefix_candidate(tok: &str, ctx_low: &str) -> Option<( &'static Pref
                 let mut pts = tail.split(|&b| b == b'-');
                 let p1 = pts.next().unwrap_or(&[]);
                 let p2 = pts.next().unwrap_or(&[]);
-                p1.len() == 24 && p2.len() == 34 && p1.iter().all(|b| b.is_ascii_hexdigit()) && p2.iter().all(|b| b.is_ascii_hexdigit())
+                p1.len() == 24 && p2.len() == 34 && pts.next().is_none() && p1.iter().all(|b| b.is_ascii_hexdigit()) && p2.iter().all(|b| b.is_ascii_hexdigit())
             }
             VerifierKind::Airtable => {
                 let mut pts = tail.split(|&b| b == b'.');
                 let p1 = pts.next().unwrap_or(&[]);
                 let p2 = pts.next().unwrap_or(&[]);
-                p1.len() == 14 && p2.len() == 64 && p2.iter().all(|b| b.is_ascii_hexdigit())
+                p1.len() == 14 && p2.len() == 64 && pts.next().is_none() && p2.iter().all(|b| b.is_ascii_hexdigit())
             }
             VerifierKind::GrafanaSa => {
                 let mut pts = tail.split(|&b| b == b'_');
                 let p1 = pts.next().unwrap_or(&[]);
                 let p2 = pts.next().unwrap_or(&[]);
-                p1.len() == 32 && p2.len() == 8 && p2.iter().all(|b| b.is_ascii_hexdigit())
+                p1.len() == 32 && p2.len() == 8 && pts.next().is_none() && p2.iter().all(|b| b.is_ascii_hexdigit())
             }
             VerifierKind::LangSmith => tail.split(|&b| b == b'_').count() == 2,
             VerifierKind::SlackBotUser => tail.split(|&b| b == b'-').count() >= 3,
@@ -661,7 +670,9 @@ fn scan_dsn_and_webhooks_in_line(line: &str, line_no: usize, hits: &mut Vec<Secr
     ];
     if line.contains("://") {
         for &(sch, rid, prov) in DSN_SCHEMES {
-            if let Some(pos) = line.find(sch) {
+            let mut search_from = 0usize;
+            while let Some(rel_pos) = line.get(search_from..).and_then(|s| s.find(sch)) {
+                let pos = search_from + rel_pos;
                 let rest = line.get(pos + sch.len()..).unwrap_or("");
                 let uri_end = rest.find(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\'' | '`' | '>' | ')')).unwrap_or(rest.len());
                 let uri_body = rest.get(..uri_end).unwrap_or("");
@@ -677,6 +688,7 @@ fn scan_dsn_and_webhooks_in_line(line: &str, line_no: usize, hits: &mut Vec<Secr
                         }
                     }
                 }
+                search_from = pos + sch.len() + uri_end;
             }
         }
         if let Some(p_sw) = line.find("https://hooks.slack.com/services/T") {
@@ -885,7 +897,12 @@ fn eval_single_contextual_kv_pair(
     }
     let is_hex = vb.iter().all(|b| b.is_ascii_hexdigit());
     for cspec in CONTEXT_SECRET_SPECS {
-        if !cspec.key_tokens.iter().any(|&kt| key_norm == kt || key_norm.ends_with(kt)) {
+        if !cspec.key_tokens.iter().any(|&kt| {
+            key_norm == kt
+                || (key_norm.len() > kt.len()
+                    && key_norm.ends_with(kt)
+                    && matches!(key_norm.as_bytes()[key_norm.len() - kt.len() - 1], b'_' | b'-' | b'.'))
+        }) {
             continue;
         }
         if vb.len() < cspec.min_val_len || vb.len() > cspec.max_val_len {

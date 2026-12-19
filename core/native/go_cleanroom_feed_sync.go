@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io"
@@ -33,8 +34,28 @@ const (
 )
 
 type osvEvent struct {
-	Introduced string `json:"introduced"`
-	Fixed      string `json:"fixed"`
+	Introduced   string `json:"introduced"`
+	Fixed        string `json:"fixed"`
+	LastAffected string `json:"last_affected"`
+}
+
+func bumpLastAffectedSemverGo(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" || isGitCommitShaVerGo(v) {
+		return ""
+	}
+	base := v
+	if idx := strings.IndexAny(base, "-+"); idx > 0 {
+		base = base[:idx]
+	}
+	segs := strings.Split(base, ".")
+	for i := len(segs) - 1; i >= 0; i-- {
+		if n, err := strconv.Atoi(segs[i]); err == nil && n >= 0 {
+			segs[i] = strconv.Itoa(n + 1)
+			return strings.Join(segs, ".")
+		}
+	}
+	return ""
 }
 
 type osvRange struct {
@@ -212,7 +233,19 @@ func streamCanonicalUbuntuOvalGo(
 	tr := &http.Transport{ForceAttemptHTTP2: true, DialContext: dialFn}
 	configureTransportProxyFailClosedGo(tr, px)
 	defer tr.CloseIdleConnections()
-	cli := &http.Client{Transport: tr, Timeout: 240 * time.Second}
+	cli := &http.Client{
+		Transport: tr,
+		Timeout:   240 * time.Second,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) >= 4 || r.URL == nil || !strings.EqualFold(r.URL.Scheme, "https") {
+				return errors.New("oval_https_redirect_blocked")
+			}
+			if isUnsafeTargetReconGo(r.URL.String(), allowedFeedScopes, nil, allowLoopback, hasProxy) {
+				return errors.New("oval_redirect_outside_canonical_host")
+			}
+			return nil
+		},
+	}
 	resp, err := cli.Get(ovalURL)
 	if err != nil {
 		return 0
@@ -837,7 +870,7 @@ func extractOsvRowsWithIDsGo(ent *osvEntry, chosenIDs []string) []string {
 		if strings.HasPrefix(eco, "Packagist:") {
 			eco = "Packagist"
 		}
-		isDistro, okDistro := isSupportedDistroEcoGo(eco)
+		_, okDistro := isSupportedDistroEcoGo(eco)
 		if !okDistro {
 			continue
 		}
@@ -878,18 +911,25 @@ func extractOsvRowsWithIDsGo(ent *osvEntry, chosenIDs []string) []string {
 					if len(pairs) >= 4 {
 						break
 					}
+				} else if ev.LastAffected != "" {
+					if maxExcl := bumpLastAffectedSemverGo(ev.LastAffected); maxExcl != "" {
+						pairs = append(pairs, verPair{minV: curIntro, maxV: maxExcl})
+						curIntro = "*"
+						if len(pairs) >= 4 {
+							break
+						}
+					}
 				}
+			}
+			if curIntro != "*" && len(pairs) < 4 {
+				pairs = append(pairs, verPair{minV: curIntro, maxV: "*"})
 			}
 			if len(pairs) >= 4 {
 				break
 			}
 		}
 		if len(pairs) == 0 {
-			if !isDistro && strings.HasPrefix(validIDs[0], "CVE-") {
-				pairs = append(pairs, verPair{minV: "*", maxV: "*"})
-			} else {
-				continue
-			}
+			continue
 		}
 		matchedAff++
 		vSlug := slugCpeTokenGo(eco)

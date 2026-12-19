@@ -58,7 +58,7 @@ func isOwnedByCurrentUidGo(fi os.FileInfo) bool {
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok || st == nil {
-		return true
+		return false
 	}
 	return st.Uid == uint32(os.Getuid())
 }

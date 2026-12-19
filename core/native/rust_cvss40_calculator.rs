@@ -106,9 +106,9 @@ fn upgrade_cvss31_to_cvss40(v31: &str) -> Option<String> {
     let va = *m.get("A").unwrap_or(&"N");
     let (sc, si, sa) = if scope == "C" {
         (
-            if vc == "H" { "L" } else { "N" },
-            if vi == "H" { "L" } else { "N" },
-            if va == "H" { "L" } else { "N" },
+            if vc != "N" { "L" } else { "N" },
+            if vi != "N" { "L" } else { "N" },
+            if va != "N" { "L" } else { "N" },
         )
     } else {
         ("N", "N", "N")
@@ -176,13 +176,37 @@ pub fn evaluate_cvss40_vector(raw_vector: &str) -> Result<(String, String, f64, 
         if key.is_empty() || val.is_empty() {
             return Err("empty_cvss40_metric");
         }
-        m.insert(key, val);
+        if m.insert(key, val).is_some() {
+            return Err("duplicate_cvss40_metric");
+        }
     }
 
     for req_base in ["AV", "AC", "AT", "PR", "UI", "VC", "VI", "VA", "SC", "SI", "SA"] {
         if !m.contains_key(req_base) {
             return Err("missing_mandatory_cvss40_base_metric");
         }
+    }
+
+    let b_av = m.get("AV").map(String::as_str).unwrap_or("");
+    let b_ac = m.get("AC").map(String::as_str).unwrap_or("");
+    let b_at = m.get("AT").map(String::as_str).unwrap_or("");
+    let b_pr = m.get("PR").map(String::as_str).unwrap_or("");
+    let b_ui = m.get("UI").map(String::as_str).unwrap_or("");
+    let b_vc = m.get("VC").map(String::as_str).unwrap_or("");
+    let b_vi = m.get("VI").map(String::as_str).unwrap_or("");
+    let b_va = m.get("VA").map(String::as_str).unwrap_or("");
+    let b_sc = m.get("SC").map(String::as_str).unwrap_or("");
+    let b_si = m.get("SI").map(String::as_str).unwrap_or("");
+    let b_sa = m.get("SA").map(String::as_str).unwrap_or("");
+
+    if av_level(b_av) < 0 || ac_level(b_ac) < 0 || at_level(b_at) < 0 || pr_level(b_pr) < 0 || ui_level(b_ui) < 0 {
+        return Err("invalid_cvss40_exploitability_value");
+    }
+    if cia_level(b_vc) <= 0 || cia_level(b_vi) <= 0 || cia_level(b_va) <= 0 || cia_level(b_sc) <= 0 {
+        return Err("invalid_cvss40_vulnerable_impact_value");
+    }
+    if cia_level(b_si) <= 0 || cia_level(b_sa) <= 0 {
+        return Err("invalid_cvss40_base_subsequent_impact_value");
     }
 
     let av = eff_metric(&m, "AV", "MAV", "N");
@@ -214,9 +238,21 @@ pub fn evaluate_cvss40_vector(raw_vector: &str) -> Result<(String, String, f64, 
         return Err("invalid_cvss40_threat_maturity");
     }
 
-    let canon_vec = format!(
-        "CVSS:4.0/AV:{av}/AC:{ac}/AT:{at}/PR:{pr}/UI:{ui}/VC:{vc}/VI:{vi}/VA:{va}/SC:{sc}/SI:{si}/SA:{sa}"
+    let mut canon_vec = format!(
+        "CVSS:4.0/AV:{b_av}/AC:{b_ac}/AT:{b_at}/PR:{b_pr}/UI:{b_ui}/VC:{b_vc}/VI:{b_vi}/VA:{b_va}/SC:{b_sc}/SI:{b_si}/SA:{b_sa}"
     );
+    for opt_k in [
+        "E", "CR", "IR", "AR", "MAV", "MAC", "MAT", "MPR", "MUI", "MVC", "MVI", "MVA", "MSC", "MSI", "MSA",
+    ] {
+        if let Some(ov) = m.get(opt_k) {
+            if !ov.is_empty() && ov != "X" {
+                canon_vec.push('/');
+                canon_vec.push_str(opt_k);
+                canon_vec.push(':');
+                canon_vec.push_str(ov);
+            }
+        }
+    }
 
     if vc == "N" && vi == "N" && va == "N" && sc == "N" && si == "N" && sa == "N" {
         return Ok((canon_vec, "212221".to_string(), 0.0, "None"));
@@ -400,19 +436,39 @@ fn extract_json_string_field(raw: &str, key: &str) -> Option<String> {
         return None;
     }
     let bytes = after_c.as_bytes();
-    let mut out = String::new();
+    let mut out: Vec<u8> = Vec::new();
     let mut i = 1usize;
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'\\' && i + 1 < bytes.len() {
-            out.push(bytes[i + 1] as char);
+            let esc = bytes[i + 1];
+            match esc {
+                b'n' => out.push(b'\n'),
+                b'r' => out.push(b'\r'),
+                b't' => out.push(b'\t'),
+                b'\\' | b'"' | b'/' => out.push(esc),
+                b'u' if i + 5 < bytes.len() => {
+                    if let Ok(hx) = std::str::from_utf8(&bytes[i + 2..i + 6]) {
+                        if let Ok(cp) = u32::from_str_radix(hx, 16) {
+                            if let Some(ch) = char::from_u32(cp) {
+                                let mut tmp = [0u8; 4];
+                                out.extend_from_slice(ch.encode_utf8(&mut tmp).as_bytes());
+                                i += 6;
+                                continue;
+                            }
+                        }
+                    }
+                    out.push(esc);
+                }
+                _ => out.push(esc),
+            }
             i += 2;
             continue;
         }
         if b == b'"' {
-            return Some(out);
+            return String::from_utf8(out).ok();
         }
-        out.push(b as char);
+        out.push(b);
         i += 1;
     }
     None

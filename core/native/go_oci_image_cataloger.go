@@ -420,8 +420,9 @@ type ociIndexDocGo struct {
 }
 
 type ociManifestDocGo struct {
-	Config ociDescriptorGo   `json:"config"`
-	Layers []ociDescriptorGo `json:"layers"`
+	Config      ociDescriptorGo   `json:"config"`
+	Layers      []ociDescriptorGo `json:"layers"`
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 func ociDigestToBlobPathGo(digest string) string {
@@ -568,8 +569,8 @@ func InspectOciArchiveFromBytesGo(archiveRaw []byte, labelPath string) OciArchiv
 
 	outerEntries := make(map[string][]byte)
 	tr := tar.NewReader(rc)
-	const maxOuterBlob = 128 * 1024 * 1024
-	const maxOuterCumulative = int64(256 * 1024 * 1024)
+	const maxOuterBlob = 48 * 1024 * 1024
+	const maxOuterCumulative = int64(80 * 1024 * 1024)
 	var outerTotalBytes int64
 	outerHdrCount := 0
 	for {
@@ -601,6 +602,7 @@ func InspectOciArchiveFromBytesGo(archiveRaw []byte, labelPath string) OciArchiv
 
 	var layerPaths []string
 	var configPath string
+	var manifestAnnotations map[string]string
 	if rawManifest, ok := outerEntries["manifest.json"]; ok {
 		var entries []dockerSaveManifestEntryGo
 		if json.Unmarshal(rawManifest, &entries) == nil && len(entries) > 0 {
@@ -621,6 +623,7 @@ func InspectOciArchiveFromBytesGo(archiveRaw []byte, labelPath string) OciArchiv
 					var mDoc ociManifestDocGo
 					if json.Unmarshal(rawM, &mDoc) == nil {
 						configPath = ociDigestToBlobPathGo(mDoc.Config.Digest)
+						manifestAnnotations = mDoc.Annotations
 						for _, ld := range mDoc.Layers {
 							if lp := ociDigestToBlobPathGo(ld.Digest); lp != "" {
 								layerPaths = append(layerPaths, lp)
@@ -674,6 +677,7 @@ func InspectOciArchiveFromBytesGo(archiveRaw []byte, labelPath string) OciArchiv
 				rep.HasImageConfig = true
 				rep.ImageUser = strings.TrimSpace(cfgDoc.Config.User)
 				rep.RunsAsRoot = isRootContainerUserGo(rep.ImageUser)
+				rep.SourceRevision, rep.SourceRepository = extractOciSourceLineageGo(cfgDoc.Config.Labels, manifestAnnotations)
 				for _, envLn := range cfgDoc.Config.Env {
 					if len(rep.EnvEntries) >= 128 {
 						break
@@ -858,6 +862,7 @@ func inspectSeekableTarOciArchiveGo(f *os.File, fileSize int64, labelPath string
 	}
 	var layerPaths []string
 	var configPath string
+	var manifestAnnotations map[string]string
 	if rawManifest, ok := smallMeta["manifest.json"]; ok {
 		var entries []dockerSaveManifestEntryGo
 		if json.Unmarshal(rawManifest, &entries) == nil && len(entries) > 0 {
@@ -878,6 +883,7 @@ func inspectSeekableTarOciArchiveGo(f *os.File, fileSize int64, labelPath string
 					var mDoc ociManifestDocGo
 					if json.Unmarshal(rawM, &mDoc) == nil {
 						configPath = ociDigestToBlobPathGo(mDoc.Config.Digest)
+						manifestAnnotations = mDoc.Annotations
 						for _, ld := range mDoc.Layers {
 							if lp := ociDigestToBlobPathGo(ld.Digest); lp != "" {
 								layerPaths = append(layerPaths, lp)
@@ -936,6 +942,7 @@ func inspectSeekableTarOciArchiveGo(f *os.File, fileSize int64, labelPath string
 				rep.HasImageConfig = true
 				rep.ImageUser = strings.TrimSpace(cfgDoc.Config.User)
 				rep.RunsAsRoot = isRootContainerUserGo(rep.ImageUser)
+				rep.SourceRevision, rep.SourceRepository = extractOciSourceLineageGo(cfgDoc.Config.Labels, manifestAnnotations)
 				for _, envLn := range cfgDoc.Config.Env {
 					if len(rep.EnvEntries) >= 128 {
 						break
@@ -992,11 +999,19 @@ func InspectOciArchiveGo(req OciArchiveInspectReqGo) OciArchiveInspectReportGo {
 		}
 		_, _ = f.Seek(0, io.SeekStart)
 	}
-	raw, rErr := io.ReadAll(io.LimitReader(f, maxB+1))
+	const maxInMemArchiveBytes = int64(64 * 1024 * 1024)
+	if fi.Size() > maxInMemArchiveBytes {
+		return OciArchiveInspectReportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "compressed_archive_exceeds_inmem_rss_cap", RunsAsRoot: false}
+	}
+	inMemCap := maxB
+	if inMemCap > maxInMemArchiveBytes {
+		inMemCap = maxInMemArchiveBytes
+	}
+	raw, rErr := io.ReadAll(io.LimitReader(f, inMemCap+1))
 	if rErr != nil {
 		return OciArchiveInspectReportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_read_failed", RunsAsRoot: false}
 	}
-	if int64(len(raw)) > maxB {
+	if int64(len(raw)) > inMemCap {
 		return OciArchiveInspectReportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_exceeds_max_bytes", RunsAsRoot: false}
 	}
 	return InspectOciArchiveFromBytesGo(raw, cleanPath)

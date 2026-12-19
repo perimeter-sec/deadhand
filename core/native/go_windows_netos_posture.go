@@ -504,7 +504,8 @@ func CollectWindowsPostureGo(req WindowsPostureCollectReqGo) WindowsPostureColle
 		}
 	}
 
-	if !krbDone && isCleartextRemote && (req.Username != "" || req.Password != "") {
+	preferSpnego := isCleartextRemote || authMode == "ntlmv2" || authMode == "ntlm" || authMode == "spnego"
+	if !krbDone && preferSpnego && strings.TrimSpace(req.BearerToken) == "" && (req.Username != "" || req.Password != "") {
 		scSp, bSp, spErr := doWinrmSpnegoNegotiateGo(cli, httpURL, readonlyWsmanEnumerateEnvelopeGo, req.Username, req.Password)
 		if spErr != nil {
 			rep.Error = spErr.Error()
@@ -671,17 +672,18 @@ func parseNetOsEndpointTargetGo(raw string, hint string) (string, string, string
 }
 
 func extractXmlTagTextGo(xmlStr string, tag string) string {
-	low := strings.ToLower(xmlStr)
-	openT := "<" + strings.ToLower(tag) + ">"
-	closeT := "</" + strings.ToLower(tag) + ">"
+	low := asciiLowerBytesStrGo(xmlStr)
+	tagLow := asciiLowerBytesStrGo(tag)
+	openT := "<" + tagLow + ">"
+	closeT := "</" + tagLow + ">"
 	i1 := strings.Index(low, openT)
-	if i1 < 0 {
+	if i1 < 0 || i1+len(openT) > len(xmlStr) {
 		return ""
 	}
 	after := xmlStr[i1+len(openT):]
 	afterLow := low[i1+len(openT):]
 	i2 := strings.Index(afterLow, closeT)
-	if i2 < 0 {
+	if i2 < 0 || i2 > len(after) {
 		return ""
 	}
 	return strings.TrimSpace(after[:i2])

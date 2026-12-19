@@ -380,28 +380,28 @@ func collectSmb2WinregInventoryOverSessionGo(
 	startMsgID uint64,
 	dur time.Duration,
 	rep *Smb2PostureCollectReportGo,
-) uint64 {
-	msgID := startMsgID
+) (nextMsgID uint64) {
+	nextMsgID = startMsgID
 	uncIpc := utf16LeCredGo(`\\` + hostClean + `\IPC$`)
 	tcBody := make([]byte, 8+len(uncIpc))
 	binary.LittleEndian.PutUint16(tcBody[0:2], 9)
 	binary.LittleEndian.PutUint16(tcBody[4:6], 64+8)
 	binary.LittleEndian.PutUint16(tcBody[6:8], uint16(len(uncIpc)))
 	copy(tcBody[8:], uncIpc)
-	msgID++
-	if _, err := conn.Write(buildSmb2HeaderGo(0x0003, msgID, 0, sessID, signKey, tcBody)); err != nil {
-		return msgID
+	nextMsgID++
+	if _, err := conn.Write(buildSmb2HeaderGo(0x0003, nextMsgID, 0, sessID, signKey, tcBody)); err != nil {
+		return nextMsgID
 	}
 	tcResp, stTc, errTc := readSmb2PacketGo(br, conn, dur)
 	if errTc != nil || stTc != 0 || len(tcResp) < 68 {
-		return msgID
+		return nextMsgID
 	}
 	ipcTreeID := binary.LittleEndian.Uint32(tcResp[36:40])
 	defer func() {
 		var tdBody [4]byte
 		binary.LittleEndian.PutUint16(tdBody[0:2], 4)
-		msgID++
-		_, _ = conn.Write(buildSmb2HeaderGo(0x0004, msgID, ipcTreeID, sessID, signKey, tdBody[:]))
+		nextMsgID++
+		_, _ = conn.Write(buildSmb2HeaderGo(0x0004, nextMsgID, ipcTreeID, sessID, signKey, tdBody[:]))
 		_, _, _ = readSmb2PacketGo(br, conn, dur)
 	}()
 
@@ -415,20 +415,20 @@ func collectSmb2WinregInventoryOverSessionGo(
 	binary.LittleEndian.PutUint16(crBody[44:46], 64+56)
 	binary.LittleEndian.PutUint16(crBody[46:48], uint16(len(pipeUtf16)))
 	copy(crBody[56:], pipeUtf16)
-	msgID++
-	if _, err := conn.Write(buildSmb2HeaderGo(0x0005, msgID, ipcTreeID, sessID, signKey, crBody)); err != nil {
-		return msgID
+	nextMsgID++
+	if _, err := conn.Write(buildSmb2HeaderGo(0x0005, nextMsgID, ipcTreeID, sessID, signKey, crBody)); err != nil {
+		return nextMsgID
 	}
 	crResp, stCr, errCr := readSmb2PacketGo(br, conn, dur)
 	if errCr != nil || stCr != 0 || len(crResp) < 144 {
-		return msgID
+		return nextMsgID
 	}
 	var pipeID [16]byte
 	copy(pipeID[:], crResp[128:144])
 
 	cli := &smb2WinregPipeClientGo{
 		conn: conn, br: br, dur: dur, sessID: sessID, treeID: ipcTreeID,
-		fileID: pipeID, signKey: signKey, msgID: msgID,
+		fileID: pipeID, signKey: signKey, msgID: nextMsgID,
 	}
 	defer func() {
 		var clBody [24]byte
@@ -437,7 +437,7 @@ func collectSmb2WinregInventoryOverSessionGo(
 		cli.msgID++
 		_, _ = conn.Write(buildSmb2HeaderGo(0x0006, cli.msgID, ipcTreeID, sessID, signKey, clBody[:]))
 		_, _, _ = readSmb2PacketGo(br, conn, dur)
-		msgID = cli.msgID
+		nextMsgID = cli.msgID
 	}()
 
 	bindAck, bErr := cli.transceiveDcerpc(buildDcerpcBindWinregGo(1))

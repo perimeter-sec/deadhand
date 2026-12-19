@@ -1559,7 +1559,13 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
         with contextlib.suppress(OSError):
             st2 = INTEL_NVT_PACK_PATH.stat()
             _VERIFIED_NVT_PACK_SIG = (str(INTEL_NVT_PACK_PATH), st2.st_mtime_ns, st2.st_size)
-        if INTEL_DB_PATH.is_file() and not INTEL_DB_PATH.is_symlink() and os.access(INTEL_DB_PATH, os.W_OK):
+        if (
+            INTEL_DB_PATH.is_file()
+            and not INTEL_DB_PATH.is_symlink()
+            and os.access(INTEL_DB_PATH, os.W_OK)
+            and os.access(INTEL_DB_PATH.parent, os.W_OK)
+        ):
+            global _INTEL_DB_GEN
             _close_tls_ro_intel_conn()
             conn = sqlite3.connect(str(INTEL_DB_PATH))
             try:
@@ -1568,6 +1574,7 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
                     (len(kev_nvts), _sha256_file(INTEL_NVT_PACK_PATH), int(time.time())),
                 )
                 _finalize_intel_db_delete_mode(conn)
+                _INTEL_DB_GEN += 1
             finally:
                 conn.close()
 

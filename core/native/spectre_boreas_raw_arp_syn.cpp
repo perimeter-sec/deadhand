@@ -436,13 +436,21 @@ void run_privileged_ipv6_ndp_probe(std::vector<NeighborLookupItem>& items) {
                             if (opt_off + opt_bytes > static_cast<size_t>(r)) break;
                             if (opt_type == ND_OPT_TARGET_LINKADDR && opt_bytes >= 8) {
                                 const uint8_t* mac_p = rbuf + opt_off + 2;
-                                for (auto& it : items) {
-                                    if (!it.resolved && it.is_v6 &&
-                                        (std::memcmp(&it.addr6, &tgt6, 16) == 0 ||
-                                         std::memcmp(&it.addr6, &src6.sin6_addr, 16) == 0)) {
-                                        it.mac_upper = format_mac_upper_and_oui(mac_p, it.oui6);
-                                        it.method = "l2_ndp_raw";
-                                        it.resolved = true;
+                                bool mac_nz = false;
+                                bool mac_all_ff = true;
+                                for (int mi = 0; mi < 6; ++mi) {
+                                    if (mac_p[mi] != 0x00U) mac_nz = true;
+                                    if (mac_p[mi] != 0xFFU) mac_all_ff = false;
+                                }
+                                if (mac_nz && !mac_all_ff) {
+                                    for (auto& it : items) {
+                                        if (!it.resolved && it.is_v6 &&
+                                            (std::memcmp(&it.addr6, &tgt6, 16) == 0 ||
+                                             std::memcmp(&it.addr6, &src6.sin6_addr, 16) == 0)) {
+                                            it.mac_upper = format_mac_upper_and_oui(mac_p, it.oui6);
+                                            it.method = "l2_ndp_raw";
+                                            it.resolved = true;
+                                        }
                                     }
                                 }
                             }
@@ -691,7 +699,7 @@ bool try_raw_tcp_syn_v4_scan(
             next_send++;
         }
 
-        int wait_slice = (next_send < clean_ports.size()) ? pacer.next_wait_ms(4) : 15;
+        int wait_slice = (next_send < clean_ports.size() && pending_cnt < 1024) ? pacer.next_wait_ms(4) : 15;
         struct epoll_event rev{};
         int n = epoll_wait(epfd, &rev, 1, wait_slice);
         auto now_tp = SteadyClock::now();
@@ -939,7 +947,7 @@ void run_poller_fallback_port_scan(
                 if (!launch_slot(s)) break;
             }
         }
-        int wait_ms = (next_idx < clean_ports.size()) ? pacer.next_wait_ms(10) : 15;
+        int wait_ms = (next_idx < clean_ports.size() && active_cnt < slots.size()) ? pacer.next_wait_ms(10) : 15;
         int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), wait_ms);
         if (n < 0 && spectre_sock_errno() != EINTR) break;
         auto now_tp = SteadyClock::now();

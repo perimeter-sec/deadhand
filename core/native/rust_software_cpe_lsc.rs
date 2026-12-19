@@ -144,7 +144,24 @@ fn contains_token_bounded(hay_low: &str, needle_low: &str) -> bool {
     false
 }
 
-fn parse_sw_ver_parts(raw: &str) -> Option<[u64; 5]> {
+fn detect_sw_prerelease_rank(rem: &str) -> i8 {
+    let low = rem.trim_start_matches(|c: char| matches!(c, '.' | '-' | '_' | '+')).to_ascii_lowercase();
+    if low.starts_with("alpha")
+        || low.starts_with("beta")
+        || low.starts_with("rc")
+        || low.starts_with("pre")
+        || low.starts_with("dev")
+        || (low.len() >= 2
+            && matches!(low.as_bytes()[0], b'a' | b'b')
+            && low.as_bytes()[1].is_ascii_digit())
+    {
+        -1
+    } else {
+        0
+    }
+}
+
+fn parse_sw_ver_parts(raw: &str) -> Option<([u64; 5], i8)> {
     let mut out = [0u64; 5];
     let mut s = raw.trim();
     if s.is_empty() || s == "*" {
@@ -153,11 +170,13 @@ fn parse_sw_ver_parts(raw: &str) -> Option<[u64; 5]> {
     if let Some(rest) = s.strip_prefix('v').or_else(|| s.strip_prefix('V')) {
         s = rest;
     }
-    // Handle Java legacy "8.0.3910.13" or "1.8.0_391"
+    // Handle Java legacy "8.0.3910.13" or "1.8.0_391" while preserving prerelease ordering ("131.0b9", "20.11.1-rc1")
     let mut count = 0usize;
     let mut cur_num = 0u64;
     let mut in_digits = false;
-    for b in s.bytes() {
+    let mut pre_rank = 0i8;
+    let bytes = s.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
         if b.is_ascii_digit() {
             in_digits = true;
             cur_num = cur_num.saturating_mul(10).saturating_add((b - b'0') as u64);
@@ -169,11 +188,25 @@ fn parse_sw_ver_parts(raw: &str) -> Option<[u64; 5]> {
                 }
                 cur_num = 0;
                 in_digits = false;
+                if b.is_ascii_alphabetic() {
+                    pre_rank = detect_sw_prerelease_rank(&s[idx..]);
+                    break;
+                }
+                if matches!(b, b'-' | b'_' | b'.') && detect_sw_prerelease_rank(&s[idx..]) < 0 {
+                    pre_rank = -1;
+                    break;
+                }
                 if count >= 5 {
                     break;
                 }
-            } else if count > 0 && b != b'.' && b != b'_' && b != b'-' && b != b'+' {
-                break;
+            } else if count > 0 {
+                if b.is_ascii_alphabetic() {
+                    pre_rank = detect_sw_prerelease_rank(&s[idx..]);
+                    break;
+                }
+                if b != b'.' && b != b'_' && b != b'-' && b != b'+' {
+                    break;
+                }
             }
         }
     }
@@ -184,7 +217,7 @@ fn parse_sw_ver_parts(raw: &str) -> Option<[u64; 5]> {
     if count == 0 {
         None
     } else {
-        Some(out)
+        Some((out, pre_rank))
     }
 }
 

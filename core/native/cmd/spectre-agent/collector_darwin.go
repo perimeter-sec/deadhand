@@ -19,12 +19,11 @@ func extractPlistKeyStringDarwin(xmlText string, keyName string) string {
 	if idx < 0 {
 		return ""
 	}
-	rest := xmlText[idx+len(needle):]
-	sOpen := strings.Index(rest, "<string>")
-	if sOpen < 0 {
+	rest := strings.TrimSpace(xmlText[idx+len(needle):])
+	if !strings.HasPrefix(rest, "<string>") {
 		return ""
 	}
-	valStart := rest[sOpen+len("<string>"):]
+	valStart := rest[len("<string>"):]
 	sClose := strings.Index(valStart, "</string>")
 	if sClose < 0 {
 		return ""
@@ -34,7 +33,7 @@ func extractPlistKeyStringDarwin(xmlText string, keyName string) string {
 
 func readSafeTextCapDarwin(p string, maxBytes int64) string {
 	fi, err := os.Lstat(p)
-	if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 {
+	if err != nil || (fi.Mode()&os.ModeSymlink) != 0 || !fi.Mode().IsRegular() || fi.Size() <= 0 {
 		return ""
 	}
 	f, err := os.Open(p)
@@ -42,6 +41,9 @@ func readSafeTextCapDarwin(p string, maxBytes int64) string {
 		return ""
 	}
 	defer f.Close()
+	if fst, sErr := f.Stat(); sErr != nil || !os.SameFile(fi, fst) || !fst.Mode().IsRegular() {
+		return ""
+	}
 	lim := fi.Size()
 	if lim > maxBytes {
 		lim = maxBytes

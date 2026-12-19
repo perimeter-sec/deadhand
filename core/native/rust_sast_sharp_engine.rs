@@ -1769,12 +1769,17 @@ fn process_php_taint_line(
             if let Some(rhs_raw) = tail.strip_prefix('=').filter(|r| !r.starts_with('=')) {
                 let rhs = rhs_raw.trim().trim_end_matches(';').trim();
                 if rhs.starts_with("(int)")
-                    || ["intval", "floatval", "basename", "escapeshellarg", "htmlspecialchars"]
+                    || ["intval", "floatval"]
                         .iter()
                         .any(|fn_s| contains_word_ci(rhs, fn_s))
                 {
                     tainted.remove(vname);
                     sql_tainted.remove(vname);
+                } else if ["basename", "escapeshellarg"]
+                    .iter()
+                    .any(|fn_s| contains_word_ci(rhs, fn_s))
+                {
+                    tainted.remove(vname);
                 } else {
                     let has_ext = [
                         "$_GET[", "$_POST[", "$_REQUEST[", "$_COOKIE[", "$_SERVER[",
@@ -2297,6 +2302,35 @@ fn has_route_auth_guard(win: &str) -> bool {
     false
 }
 
+fn has_global_router_auth_use(low_src: &str) -> bool {
+    for pfx in ["router.use(", "app.use("] {
+        let mut from = 0usize;
+        while let Some(rel) = low_src[from..].find(pfx) {
+            let pos = from + rel + pfx.len();
+            let inside = low_src[pos..].split(')').next().unwrap_or("");
+            if inside.contains("auth")
+                || inside.contains("jwt")
+                || inside.contains("guard")
+                || inside.contains("protect")
+                || inside.contains("verifytoken")
+            {
+                return true;
+            }
+            from = pos;
+        }
+    }
+    if let Some(pos) = low_src.find("route::middleware(") {
+        let after = &low_src[pos + "route::middleware(".len()..];
+        let head = after.split('\n').next().unwrap_or("");
+        if (head.contains("auth") || head.contains("sanctum") || head.contains("admin"))
+            && after[..after.len().min(160)].contains("group(")
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn analyze_entry_points(filename: &str, src: &str) -> Vec<SastFinding> {
     if src.is_empty() {
         return Vec::new();
@@ -2311,11 +2345,7 @@ pub fn analyze_entry_points(filename: &str, src: &str) -> Vec<SastFinding> {
     let file_level_guard = class_header.contains("[authorize]")
         || class_header.contains("[authorize(")
         || class_header.contains("@preauthorize")
-        || (low_all.contains("router.use(") && low_all.contains("auth"))
-        || low_all.contains("middleware('auth")
-        || low_all.contains("middleware(\"auth")
-        || low_all.contains("middleware(['auth")
-        || low_all.contains("middleware([\"auth");
+        || has_global_router_auth_use(&low_all);
 
     const PUB_SEGS: &[&str] = &[
         "login", "signin", "register", "signup", "webhook", "health",

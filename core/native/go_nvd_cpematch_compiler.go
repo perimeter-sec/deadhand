@@ -353,6 +353,22 @@ func SyncOfficialMsrcCvrfMonthsGo(req MsrcLiveSyncRequestGo) CsafSyncReportGo {
 		if len(mID) != 8 || mID[4] != '-' {
 			continue
 		}
+		validMonth := true
+		for i := 0; i < 4; i++ {
+			if mID[i] < '0' || mID[i] > '9' {
+				validMonth = false
+				break
+			}
+		}
+		for i := 5; i < 8 && validMonth; i++ {
+			c := mID[i]
+			if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+				validMonth = false
+			}
+		}
+		if !validMonth {
+			continue
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(monthID string) {
@@ -562,7 +578,7 @@ func StreamSyncNvdCpeMatchGo(req NvdCpeSyncRequestGo) NvdCpeSyncReportGo {
 	}
 	seenApp := make(map[uint64]struct{}, 131072)
 	seenNet := make(map[string]struct{}, 4096)
-	const maxPageBytes = 256 * 1024 * 1024
+	const maxPageBytes = 48 * 1024 * 1024
 
 	ingestItemsFn := func(items []nvdCveItemGo) {
 		for _, cv := range items {
@@ -711,12 +727,24 @@ func StreamSyncNvdCpeMatchGo(req NvdCpeSyncRequestGo) NvdCpeSyncReportGo {
 
 	if len(req.InputJsonPaths) > 0 {
 		for _, jp := range req.InputJsonPaths {
-			rawJ, _, fErr := readBoundedRegularFileGo(strings.TrimSpace(jp), maxPageBytes)
-			if fErr != nil || len(rawJ) == 0 {
+			cleanJp := strings.TrimSpace(jp)
+			fiJ, lErr := os.Lstat(cleanJp)
+			if lErr != nil || !fiJ.Mode().IsRegular() || fiJ.Size() <= 0 || fiJ.Size() > maxPageBytes {
+				continue
+			}
+			fJ, oErr := os.Open(cleanJp)
+			if oErr != nil {
+				continue
+			}
+			stJ, sErr := fJ.Stat()
+			if sErr != nil || !os.SameFile(fiJ, stJ) || !stJ.Mode().IsRegular() {
+				_ = fJ.Close()
 				continue
 			}
 			var env nvdApiEnvelopeGo
-			if json.Unmarshal(rawJ, &env) != nil {
+			decErr := json.NewDecoder(io.LimitReader(fJ, maxPageBytes)).Decode(&env)
+			_ = fJ.Close()
+			if decErr != nil {
 				continue
 			}
 			rep.PagesFetched++
@@ -785,7 +813,19 @@ func StreamSyncNvdCpeMatchGo(req NvdCpeSyncRequestGo) NvdCpeSyncReportGo {
 		return rep
 	}
 	rep.Sha256Hex = hex.EncodeToString(hasher.Sum(nil))
-	_ = os.WriteFile(outPath+".sha256", []byte(fmt.Sprintf("%s  %s\n", rep.Sha256Hex, filepath.Base(outPath))), 0o644)
+	shaPath := outPath + ".sha256"
+	if lfiS, lErrS := os.Lstat(shaPath); lErrS != nil || (lfiS.Mode()&os.ModeSymlink == 0 && lfiS.Mode().IsRegular()) {
+		if tmpSha, tsErr := os.CreateTemp(filepath.Dir(outPath), ".spectre_nvd_sha_*.tmp"); tsErr == nil {
+			tmpShaName := tmpSha.Name()
+			_, wErr := fmt.Fprintf(tmpSha, "%s  %s\n", rep.Sha256Hex, filepath.Base(outPath))
+			_ = tmpSha.Sync()
+			_ = tmpSha.Close()
+			if wErr == nil {
+				_ = os.Chmod(tmpShaName, 0o644)
+				_ = os.Rename(tmpShaName, shaPath)
+			}
+		}
+	}
 	rep.NetOsPsirtRows = len(rep.NetOsAdvisories)
 	rep.OK = rep.AppCpeRows > 0
 	return rep

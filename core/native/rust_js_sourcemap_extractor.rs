@@ -116,12 +116,23 @@ pub fn is_vendor_js_asset(js_url: &str) -> bool {
     }
     const VENDOR_PATH_SEGS: &[&str] = &[
         "/vendor/", "/vendors/", "/node_modules/", "/.pnpm/", "/wp-includes/",
-        "/wp-admin/js/", "/lib/", "/libs/", "/bower_components/", "/.s/src/", "/livewire/",
+        "/wp-admin/js/", "/libs/", "/bower_components/", "/.s/src/", "/livewire/",
     ];
     for seg in VENDOR_PATH_SEGS {
         let bare = seg.trim_start_matches('/');
         if path_part.contains(seg) || rel_trim.starts_with(bare) {
             return true;
+        }
+    }
+    if let Some(after_scheme) = path_part
+        .strip_prefix("https://")
+        .or_else(|| path_part.strip_prefix("http://"))
+    {
+        if let Some(slash_idx) = after_scheme.find('/') {
+            let url_path = &after_scheme[slash_idx..];
+            if url_path.starts_with("/lib/") && (url_path.ends_with(".js") || url_path.ends_with(".mjs") || url_path.ends_with(".cjs")) {
+                return true;
+            }
         }
     }
     let fname = path_part.rsplit('/').next().unwrap_or(path_part);
@@ -2293,7 +2304,7 @@ pub fn parse_sourcemap_bundle_json(map_bytes: &[u8]) -> String {
                 i = nxt;
             }
             "sourcesContent" => {
-                let (nxt, arr) = read_json_opt_str_array(map_bytes, i, 80, 320_000);
+                let (nxt, arr) = read_json_opt_str_array(map_bytes, i, 400, 320_000);
                 raw_contents = arr;
                 i = nxt;
             }
@@ -2312,6 +2323,7 @@ pub fn parse_sourcemap_bundle_json(map_bytes: &[u8]) -> String {
     let mut acc = JsSurfaceAcc::default();
     let mut non_empty_sources = 0usize;
     let mut all_sources_vendor = true;
+    let mut scanned_app_files = 0usize;
 
     for (idx, opt_s) in raw_sources.iter().enumerate() {
         let raw_s = opt_s.as_deref().unwrap_or("");
@@ -2333,9 +2345,10 @@ pub fn parse_sourcemap_bundle_json(map_bytes: &[u8]) -> String {
         };
         let safe_p = sanitize_sourcemap_rel_path(raw_s, idx);
         safe_sources.push(safe_p);
-        if idx < 60 && !src_is_vendor && !raw_s.contains("node_modules") && !raw_s.contains(".pnpm") {
+        if scanned_app_files < 60 && !src_is_vendor && !raw_s.contains("node_modules") && !raw_s.contains(".pnpm") {
             if let Some(Some(code_s)) = raw_contents.get(idx) {
                 if !code_s.is_empty() {
+                    scanned_app_files += 1;
                     extract_js_surface_into(code_s.as_bytes(), false, &mut acc);
                 }
             }

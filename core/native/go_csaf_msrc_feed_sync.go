@@ -669,7 +669,7 @@ func SyncCsafFeedsGo(req CsafSyncRequestGo) CsafSyncReportGo {
 }
 
 func SyncCsafFeedsFromBytesGo(raw []byte) (CsafSyncReportGo, error) {
-	var req CsafSyncRequestGo
+	req := CsafSyncRequestGo{VerifyTLS: true}
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return CsafSyncReportGo{ABI: 1000, Error: err.Error()}, err
 	}

@@ -525,7 +525,11 @@ class SpectreVulnAuditor:
                     if dk_alias:
                         distro_hosts.add(dk_alias)
                         host_os_map.setdefault(dk_alias, "linux")
-            hdrs_l = {str(k).lower(): str(v) for k, v in json.loads(svc.get("headers_json") or "{}").items()}
+            try:
+                raw_hdrs = json.loads(svc.get("headers_json") or "{}") if isinstance(svc.get("headers_json"), str) else (svc.get("headers_json") or {})
+            except Exception:
+                raw_hdrs = {}
+            hdrs_l = {str(k).lower(): str(v) for k, v in (raw_hdrs.items() if isinstance(raw_hdrs, dict) else ())}
             segments = [
                 str(svc.get("server") or ""),
                 hdrs_l.get("x-powered-by", ""),
@@ -537,7 +541,7 @@ class SpectreVulnAuditor:
                 f"SonarQube/{hdrs_l['x-sonarqube-version']}" if hdrs_l.get("x-sonarqube-version") else "",
                 f"Plesk/{hdrs_l['x-plesk-version']}" if hdrs_l.get("x-plesk-version") else "",
                 hdrs_l.get("via", ""),
-                *[str(t) for t in json.loads(svc.get("tech_stack") or "[]")],
+                *self._parse_tech_stack_items(svc.get("tech_stack")),
             ]
             combined = "\n".join(x for x in segments if x)
             if kb is not None:
@@ -1352,22 +1356,6 @@ class SpectreVulnAuditor:
                 "risk_tags": r_t[:24],
             })
         auto_races = list(self.race_candidates or [])
-        has_auth_ctx = bool(
-            self.role_a_headers or self.role_a_login_spec or self.role_a_refresh_spec
-            or self.admin_headers or self.admin_login_spec or self.admin_refresh_spec
-        )
-        if has_auth_ctx and len(auto_races) < 6:
-            seen_rc = {str(r.get("url") or "") for r in auto_races if isinstance(r, dict)}
-            for e_rc in endpoints:
-                u_rc = str(e_rc.get("url") or "")
-                m_rc = str(e_rc.get("method") or "GET").upper()
-                if m_rc == "POST" and u_rc and u_rc not in seen_rc and "{" not in u_rc:
-                    ul_rc = u_rc.lower()
-                    if any(k in ul_rc for k in ("/redeem", "/claim", "/coupon", "/voucher", "/gift", "/withdraw")):
-                        seen_rc.add(u_rc)
-                        auto_races.append({"url": u_rc, "method": "POST", "workers": 6})
-                        if len(auto_races) >= 6:
-                            break
         rep_az = fast_go_run_stateful_authz({
             "vhost_ip_map": ctx_base["vhost_ip_map"],
             "proxy_url": proxy_str,
@@ -1486,10 +1474,10 @@ class SpectreVulnAuditor:
     ):
         if not enable_cli:
             return
-        from agents.cli_orchestrator import _verify_proxy_fail_closed
+        from agents.cli_orchestrator import _redact_proxy_for_msg, _verify_proxy_fail_closed
         prx_u = self._extract_fail_closed_proxy_url()
         if prx_u and not _verify_proxy_fail_closed(prx_u):
-            log_fn(f"  [PROXY-FAIL-CLOSED] Phase 2 CLI skanerlari to'xtatildi: proksi ({prx_u}) mavjud emas.")
+            log_fn(f"  [PROXY-FAIL-CLOSED] Phase 2 CLI skanerlari to'xtatildi: proksi ({_redact_proxy_for_msg(prx_u)}) mavjud emas.")
             return
         active_ids = self._resolve_vuln_active_tool_ids(active_tool_ids)
         svcs: list[str] = []
@@ -1601,10 +1589,10 @@ class SpectreVulnAuditor:
                 nvt_rules = [r for r in load_nvt_catalog() if not r.get("passive_only")][:240]
                 rule_by_id = {str(r.get("id") or ""): r for r in nvt_rules}
                 findings_nb: list[dict] = []
-                if want_nvt:
+                if want_nvt or (want_yaml and PLUGINS_DIR.is_dir()):
                     rep_nb = fast_go_run_nvt_batch(
-                        live_nvt_targets,
-                        nvt_rules,
+                        live_nvt_targets if want_nvt else live_nvt_targets[:3],
+                        nvt_rules if want_nvt else [],
                         plugins_dir=str(PLUGINS_DIR) if (want_yaml and PLUGINS_DIR.is_dir()) else "",
                         proxy_url=prx_u,
                         extra_headers=dast_ctx.get("auth_headers") or {},
@@ -1613,12 +1601,7 @@ class SpectreVulnAuditor:
                         out_of_scope=dast_ctx.get("out_of_scope") or [],
                     )
                     findings_nb.extend(list((rep_nb or {}).get("findings") or []))
-                if want_yaml and PLUGINS_DIR.is_dir():
-                    for t_it in live_nvt_targets[:3]:
-                        rep_yp = fast_go_run_yaml_plugins(t_it["url"], str(PLUGINS_DIR), timeout_ms=2400, proxy_url=prx_u)
-                        yp_f = list((rep_yp or {}).get("findings") or [])
-                        yaml_hits += len(yp_f)
-                        findings_nb.extend(yp_f)
+                    yaml_hits = sum(1 for f in findings_nb if isinstance(f, dict) and str(f.get("plugin_id") or "") not in rule_by_id)
                 for gf in findings_nb:
                     if not isinstance(gf, dict):
                         continue
@@ -1629,6 +1612,7 @@ class SpectreVulnAuditor:
                     matched_at = str(gf.get("asset") or live_nvt_targets[0]["url"])
                     cvss_v = float(rl_m.get("cvss") or {"Critical": 9.3, "High": 8.1, "Medium": 6.1, "Low": 3.7}.get(n_sev, 5.3))
                     cwe_v = str(rl_m.get("cwe") or gf.get("cwe") or "CWE-200")
+                    conf_lbl = str(gf.get("qod") or "").strip() or QoD.ACTIVE_VERIFIED
                     self.db.upsert_finding(
                         project_id, "SPECTRE-Web", f"[CONFIRMED] {t_title}",
                         str(rl_m.get("category") or "Security Misconfiguration"), n_sev, cvss_v,
@@ -1637,7 +1621,7 @@ class SpectreVulnAuditor:
                         f"NVT {pid_r} | {gf.get('evidence') or matched_at}",
                         str(rl_m.get("description") or f"Kalibratsiyalangan NVT '{pid_r}' tekshiruvi orqali holat tasdiqlandi."),
                         str(rl_m.get("remediation") or "Ushbu resursga tashqi tarmoqdan kirishni cheklang."),
-                        confidence=QoD.ACTIVE_VERIFIED,
+                        confidence=conf_lbl,
                     )
                     nvt_hits += 1
             if want_nvt:

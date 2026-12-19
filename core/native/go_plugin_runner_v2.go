@@ -749,6 +749,37 @@ func formatVersionEvidenceGo(vc YamlVersionConstraint, verVal, stepPath string) 
 	return fmt.Sprintf("Extracted %s=%s (< %s) from %s", vc.Variable, verVal, vc.MaxExcl, stepPath)
 }
 
+func hasDistroBackportVerGo(stepVars map[string]string, vcs []YamlVersionConstraint) bool {
+	if len(stepVars) == 0 || len(vcs) == 0 {
+		return false
+	}
+	for _, vc := range vcs {
+		vl := strings.ToLower(strings.TrimSpace(stepVars[vc.Variable]))
+		if vl == "" {
+			continue
+		}
+		for _, mk := range []string{"ubuntu", "+deb", "-deb", "~deb", "deb1", ".el7", ".el8", ".el9", ".el10", ".amzn2", ".amzn2023"} {
+			if strings.Contains(vl, mk) {
+				return true
+			}
+		}
+		if rIdx := strings.LastIndex(vl, "-r"); rIdx > 0 && rIdx+2 <= len(vl) {
+			tail := vl[rIdx+2:]
+			allDig := len(tail) > 0
+			for i := 0; i < len(tail); i++ {
+				if tail[i] < '0' || tail[i] > '9' {
+					allDig = false
+					break
+				}
+			}
+			if allDig {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func normalizeRuleQodLabelGo(rawQod string, hasVerOrMultiStep bool) (string, int) {
 	q := strings.TrimSpace(rawQod)
 	if q != "" {
@@ -799,6 +830,9 @@ func evalClusteredRuleV2Go(
 		return false, "", "", 0
 	}
 	qodLbl, conf := normalizeRuleQodLabelGo(r.QoD, len(r.VersionConstraints) > 0)
+	if hasDistroBackportVerGo(stepVars, r.VersionConstraints) && !strings.Contains(qodLbl, "Backport") {
+		qodLbl, conf = "Version-Backport-Possible (QoD: 60%) [OS Distro Backport Possible]", 60
+	}
 	return true, ev, qodLbl, conf
 }
 
@@ -1293,6 +1327,9 @@ func runMultiStepYamlRuleGo(
 		}
 		if rl.StopAtFirstMatch && hasStepMatchers {
 			qodLbl, conf := normalizeRuleQodLabelGo(rl.QoD, true)
+			if hasDistroBackportVerGo(stepVars, evalSt.VersionConstraints) && !strings.Contains(qodLbl, "Backport") {
+				qodLbl, conf = "Version-Backport-Possible (QoD: 60%) [OS Distro Backport Possible]", 60
+			}
 			return &YamlPluginFinding{
 				PluginID: rl.ID, Title: rl.Title, Category: rl.Category,
 				Severity: rl.Severity, CVSS: rl.CVSS, CWE: rl.CWE,
@@ -1308,6 +1345,13 @@ func runMultiStepYamlRuleGo(
 		evFinal = evTrail[len(evTrail)-1]
 	}
 	qodLbl, conf := normalizeRuleQodLabelGo(rl.QoD, true)
+	allVcs := append([]YamlVersionConstraint{}, rl.VersionConstraints...)
+	for i := range steps {
+		allVcs = append(allVcs, steps[i].VersionConstraints...)
+	}
+	if hasDistroBackportVerGo(stepVars, allVcs) && !strings.Contains(qodLbl, "Backport") {
+		qodLbl, conf = "Version-Backport-Possible (QoD: 60%) [OS Distro Backport Possible]", 60
+	}
 	return &YamlPluginFinding{
 		PluginID: rl.ID, Title: rl.Title, Category: rl.Category,
 		Severity: rl.Severity, CVSS: rl.CVSS, CWE: rl.CWE,

@@ -436,6 +436,11 @@ func CatalogWebRoutesGo(req *RouteCatalogReqGo) *RouteCatalogReportGo {
 		return &RouteCatalogReportGo{ABI: 1000}
 	}
 	baseClean := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+	if req.ParamMode == "" {
+		if qIdx := strings.IndexAny(baseClean, "?#"); qIdx > 0 {
+			baseClean = strings.TrimRight(baseClean[:qIdx], "/")
+		}
+	}
 	rep := &RouteCatalogReportGo{ABI: 1000, BaseURL: baseClean}
 	if baseClean == "" {
 		return rep

@@ -845,8 +845,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[ERR] Project ID {pid_imp} not found in DB.", file=sys.stderr)
                 return 1
         else:
+            imp_tgt = (args.target or "").strip() or "repo-audit.local"
+            imp_scope = (args.in_scope or "").strip() or imp_tgt
             pid_imp = db_imp.create_project(
-                args.name or "sarif-import", args.target or "repo-audit.local", args.in_scope or "*", args.out_of_scope, args.source_path
+                args.name or "sarif-import", imp_tgt, imp_scope, args.out_of_scope, args.source_path
             )
         rep_imp = ingest_external_sarif_report(str(sarif_pf), db_imp, pid_imp)
         rep_imp["project_id"] = pid_imp

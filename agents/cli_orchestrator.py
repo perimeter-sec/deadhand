@@ -278,10 +278,10 @@ def send_repeater_request(
     host = ScopeGuard.extract_host(clean_url)
     if not host or not clean_url.lower().startswith(("http://", "https://")):
         return "[HTTP REPEATER BLOCKED] Noto'g'ri yoki xavfsizlik talablariga zid URL manzili."
-    if scope is not None and scope.in_scope and not scope.is_in_scope(clean_url)[0]:
+    px_u = (proxy_url or "").strip()
+    if scope is not None and scope.in_scope and not scope.is_in_scope(clean_url, proxy_active=bool(px_u))[0]:
         return f"[HTTP REPEATER SCOPE BLOCK] '{host}' joriy loyiha In-Scope ro'yxatiga kirmaydi."
 
-    px_u = (proxy_url or "").strip()
     if px_u:
         px_safe = _redact_proxy_for_msg(px_u)
         try:
@@ -1100,7 +1100,7 @@ def _reverify_single_finding_scoped(
                     check_url = f"http://{h_url}:{port_n}/"
         if h_part and 1 <= port_n <= 65535:
             scope_target = check_url if is_net_url else h_part
-            if sc_g.in_scope and not sc_g.is_in_scope(scope_target)[0]:
+            if sc_g.in_scope and not sc_g.is_in_scope(scope_target, proxy_active=bool(px_u))[0]:
                 return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": f"[SCOPE-BLOCKED] {h_part} out of scope", "unreachable": False, "diff": None}
             if is_unsafe_redirect_target(check_url, sc_g, proxy_active=bool(px_u)):
                 return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": f"[SSRF-BLOCKED] {h_part}:{port_n} blocked", "unreachable": False, "diff": None}
@@ -1129,7 +1129,7 @@ def _reverify_single_finding_scoped(
         target_url = ("https://" if target_url.lower().startswith("wss://") else "http://") + target_url.split("://", 1)[1]
     if not target_url:
         return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": "Unsupported asset format for live re-verification", "unreachable": False, "diff": None}
-    if sc_g.in_scope and not sc_g.is_in_scope(target_url)[0]:
+    if sc_g.in_scope and not sc_g.is_in_scope(target_url, proxy_active=bool(px_u))[0]:
         return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": f"[SCOPE-BLOCKED] {target_url} out of scope", "unreachable": False, "diff": None}
     if is_unsafe_redirect_target(target_url, sc_g, proxy_active=bool(px_u)):
         return {"ok": False, "finding_id": fid, "triage_status": cur_st, "changed": False, "summary": f"[SSRF-BLOCKED] {target_url} blocked", "unreachable": False, "diff": None}
@@ -1286,7 +1286,7 @@ def run_deep_subdomain_tools(agent, project_id: int, apex_domain: str, scope, ac
 
     proxy_u = _get_session_proxy_url(agent)
     if proxy_u and not _verify_proxy_fail_closed(proxy_u):
-        log_fn(f"  [PROXY-FAIL-CLOSED] {apex_domain}: sozlangan proksi ({proxy_u}) mavjud emas — subdomen kashfiyot to'xtatildi.")
+        log_fn(f"  [PROXY-FAIL-CLOSED] {apex_domain}: sozlangan proksi ({_redact_proxy_for_msg(proxy_u)}) mavjud emas — subdomen kashfiyot to'xtatildi.")
         return
     if proxy_u:
         log_fn("  [OPSEC-Proxy] Raw DNS/AXFR resolvers skipped under --proxy.")
@@ -1828,7 +1828,7 @@ def run_deep_web_and_fuzz_tools(
     safe_dom = shlex.quote(dom)
     proxy_u = _get_session_proxy_url(agent)
     if proxy_u and not _verify_proxy_fail_closed(proxy_u):
-        log_fn(f"  [PROXY-FAIL-CLOSED] {url}: sozlangan proksi ({proxy_u}) mavjud emas — CLI veb kashfiyot to'xtatildi.")
+        log_fn(f"  [PROXY-FAIL-CLOSED] {url}: sozlangan proksi ({_redact_proxy_for_msg(proxy_u)}) mavjud emas — CLI veb kashfiyot to'xtatildi.")
         return
     import hashlib as _hl_ww
     from core.models import resolve_writable_runtime_dir
@@ -2072,7 +2072,7 @@ def run_deep_web_and_fuzz_tools(
         )
 
     def _discover_reactive_params():
-        if is_unresolvable_vhost or (proxy_u and proxy_u.lower().startswith("socks")):
+        if is_unresolvable_vhost and not vh_ip_w and not proxy_u:
             return
         prm_cap = int(prof_d.get("param_miner_max_endpoints", 3))
         if "spectre_param_miner" not in active_ids or prm_cap <= 0 or not is_fuzz_target:
@@ -2202,7 +2202,7 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
     proxy_u = _get_session_proxy_url(agent)
     proxy_ok = (not proxy_u) or _verify_proxy_fail_closed(proxy_u)
     if proxy_u and not proxy_ok:
-        log_fn(f"  [PROXY-FAIL-CLOSED] {apex_domain}: sozlangan proksi ({proxy_u}) mavjud emas — tarmoq OSINT/Cloud CLI vositalari o'tkazib yuborildi.")
+        log_fn(f"  [PROXY-FAIL-CLOSED] {apex_domain}: sozlangan proksi ({_redact_proxy_for_msg(proxy_u)}) mavjud emas — tarmoq OSINT/Cloud CLI vositalari o'tkazib yuborildi.")
     from core.models import resolve_writable_runtime_dir
 
     # 9.1 Native Go Cloud Storage Bucket ACL Posture Verifier
@@ -2217,7 +2217,7 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
     from core.scope_guard import ScopeGuard
 
     is_priv_apex = bool(ScopeGuard.classify_target(apex_domain).get("is_private"))
-    if proxy_ok and "spectre_cloud_storage" in active_ids and not (proxy_u and proxy_u.lower().startswith("socks")):
+    if proxy_ok and "spectre_cloud_storage" in active_ids:
         s3_cands = _collect_dynamic_s3_bucket_candidates(bundle, apex_domain)
         if s3_cands and not is_priv_apex and get_go_indexer_bin() is not None:
             b_specs = [
@@ -2455,7 +2455,7 @@ def run_deep_cloud_osint_and_vuln_tools(agent, project_id: int, apex_domain: str
         )
 
     # 1.6 Passive Corporate Contact Inventory Correlation
-    if proxy_ok and "spectre_contact_osint" in active_ids and not (proxy_u and proxy_u.lower().startswith("socks")):
+    if proxy_ok and "spectre_contact_osint" in active_ids:
         corp_emails: list[str] = []
         for f in bundle.get("findings", []):
             if "Email" in str(f.get("title", "")):

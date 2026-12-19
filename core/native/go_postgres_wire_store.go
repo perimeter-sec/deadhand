@@ -382,8 +382,11 @@ func DialPostgresWireGo(cfg PgDsnConfigGo, insecureSkipVerify bool) (*PgWireConn
 	if timeout <= 0 {
 		timeout = 3500 * time.Millisecond
 	}
+	if isCloudMetadataAddrGo(normalizeHostTokenGo(cfg.Host)) {
+		return nil, errors.New("pg_cloud_metadata_blocked")
+	}
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
-	rawConn, err := net.DialTimeout("tcp", addr, timeout)
+	rawConn, err := dialExplicitOrGlobalProxyTcpGo(addr, "", timeout)
 	if err != nil {
 		return nil, fmt.Errorf("pg_dial_failed: %w", err)
 	}
@@ -833,13 +836,13 @@ func RunPostgresWireRpcGo(req PostgresWireRpcReqGo) PostgresWireRpcRespGo {
 		resp.LockAcquired = ok
 		return resp
 	case "advisory_unlock":
-		ok, err := pg.ReleaseAdvisoryLockGo(req.AdvisoryLockKey)
+		_, err := pg.ReleaseAdvisoryLockGo(req.AdvisoryLockKey)
 		if err != nil {
 			resp.Error = err.Error()
 			return resp
 		}
 		resp.OK = true
-		resp.LockAcquired = !ok
+		resp.LockAcquired = false
 		return resp
 	default:
 		resp.Error = "pg_unknown_rpc_action"

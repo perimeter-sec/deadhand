@@ -664,13 +664,16 @@ def run_oci_registry_lsc_audit(
     if not raw_ref:
         return 0
     full_ref = raw_ref if raw_ref.lower().startswith("oci-registry://") else f"oci-registry://{raw_ref}"
-    sc_ok, _, _ = _check_credentialed_scope(db, project_id, full_ref, proxy_url=proxy_url)
+    sc_ok, sg_oci, _ = _check_credentialed_scope(db, project_id, full_ref, proxy_url=proxy_url)
     if not sc_ok:
         return 0
+    in_sc_o, out_sc_o = sg_oci.serialize_native_lists()
     rep = fast_go_inspect_oci_registry(
         full_ref,
         proxy_url=(proxy_url or "").strip(),
         bearer_token=(bearer_token or os.environ.get("SPECTRE_OCI_TOKEN", "")).strip(),
+        in_scope_hosts=in_sc_o,
+        out_of_scope=out_sc_o,
     )
     if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
         return 0
@@ -698,9 +701,10 @@ def run_ldap_directory_posture_audit(
     raw_tgt = (ldap_target or "").strip()
     if not raw_tgt:
         return 0
-    sc_ok, _, _ = _check_credentialed_scope(db, project_id, raw_tgt, proxy_url=proxy_url)
+    sc_ok, sg_ldap, _ = _check_credentialed_scope(db, project_id, raw_tgt, proxy_url=proxy_url)
     if not sc_ok:
         return 0
+    in_sc_l, out_sc_l = sg_ldap.serialize_native_lists()
     eff_dn = (bind_dn or os.environ.get("SPECTRE_LDAP_BIND_DN", "")).strip()
     eff_pw = bind_password if bind_password else os.environ.get("SPECTRE_LDAP_BIND_PASSWORD", "")
     eff_base = (base_dn or os.environ.get("SPECTRE_LDAP_BASE_DN", "")).strip()
@@ -714,6 +718,8 @@ def run_ldap_directory_posture_audit(
         aes256_key_hex=aes256_key_hex,
         base_dn=eff_base,
         proxy_url=(proxy_url or "").strip(),
+        in_scope_hosts=in_sc_l,
+        out_of_scope=out_sc_l,
     )
     if not rep or int(rep.get("abi") or 0) < 1000 or not bool(rep.get("ok")):
         return 0
@@ -1551,14 +1557,27 @@ def run_credentialed_ssh_audit(
             if not sc_ok_v:
                 return 0
         m_sec = vault_master_secret or os.environ.get("SPECTRE_VAULT_MASTER_KEY", "")
-        proto_v = (
-            "smb" if low_tgt.startswith("smb://")
-            else ("snmpv3" if low_tgt.startswith(("snmp://", "snmpv3://", "snmpv2c://"))
-            else ("winrm" if low_tgt.startswith(("winrm://", "winrms://"))
-            else ("ldap" if low_tgt.startswith(("ldap://", "ldaps://"))
-            else ("oci-registry" if low_tgt.startswith("oci-registry://")
-            else ("netos" if low_tgt.startswith(("panos://", "fortios://", "iosxe://", "junos://", "netos://")) else "ssh")))))
-        )
+        raw_scheme_v = low_tgt.split("://", 1)[0] if "://" in low_tgt else "ssh"
+        if low_tgt.startswith("smb://"):
+            cand_protos = ["smb"]
+        elif low_tgt.startswith(("snmp://", "snmpv3://", "snmpv2c://")):
+            cand_protos = list(dict.fromkeys(["snmpv3", raw_scheme_v, "snmp"]))
+        elif low_tgt.startswith(("winrm://", "winrms://")):
+            cand_protos = list(dict.fromkeys(["winrm", raw_scheme_v]))
+        elif low_tgt.startswith(("ldap://", "ldaps://")):
+            cand_protos = list(dict.fromkeys(["ldap", raw_scheme_v]))
+        elif low_tgt.startswith("oci-registry://"):
+            cand_protos = ["oci-registry"]
+        elif low_tgt.startswith(("panos://", "fortios://", "iosxe://", "junos://", "netos://")):
+            cand_protos = list(dict.fromkeys(["netos", raw_scheme_v]))
+        elif low_tgt.startswith(("postgres://", "postgresql://", "postgress://", "postgresqls://", "postgres+tls://", "postgresql+tls://")):
+            cand_protos = list(dict.fromkeys([raw_scheme_v, "postgres", "postgresql", "db"]))
+        elif low_tgt.startswith(("mysql://", "mariadb://")):
+            cand_protos = list(dict.fromkeys([raw_scheme_v, "mysql", "db"]))
+        elif low_tgt.startswith(("esxi://", "vcenter://", "vsphere://", "proxmox://", "pve://")):
+            cand_protos = list(dict.fromkeys([raw_scheme_v, "esxi", "vsphere", "proxmox", "hypervisor"]))
+        else:
+            cand_protos = ["ssh"]
         cand_scopes = [
             s.strip().lower()
             for s in (
@@ -1570,11 +1589,10 @@ def run_credentialed_ssh_audit(
         ]
         unsealed = None
         for scope_v in dict.fromkeys(cand_scopes):
-            unsealed = db.unseal_vault_credential(vault_id, proto_v, scope_v, m_sec)
-            if unsealed is None and proto_v == "netos":
-                cand_scheme = low_tgt.split("://", 1)[0]
-                if cand_scheme != "netos":
-                    unsealed = db.unseal_vault_credential(vault_id, cand_scheme, scope_v, m_sec)
+            for proto_try in cand_protos:
+                unsealed = db.unseal_vault_credential(vault_id, proto_try, scope_v, m_sec)
+                if unsealed is not None:
+                    break
             if unsealed is not None:
                 break
         if unsealed is None:

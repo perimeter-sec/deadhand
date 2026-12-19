@@ -46,6 +46,8 @@ func verifyDaemonPeerCredGo(conn net.Conn) (string, error) {
 					if peerUID != uint32(os.Getuid()) {
 						gErr = fmt.Errorf("LOCAL_PEERCRED uid mismatch: peer=%d owner=%d", peerUID, os.Getuid())
 					}
+				} else {
+					gErr = fmt.Errorf("short LOCAL_PEERCRED optLen=%d", optLen)
 				}
 			})
 			if ctrlErr != nil {
@@ -54,8 +56,9 @@ func verifyDaemonPeerCredGo(conn net.Conn) (string, error) {
 			if gErr != nil {
 				return "", gErr
 			}
+			return "AF_UNIX_LOCAL_PEERCRED", nil
 		}
-		return "AF_UNIX_LOCAL_PEERCRED", nil
+		return "", fmt.Errorf("AF_UNIX peercred unsupported on %s; use loopback TCP token transport", runtime.GOOS)
 	}
 	if tconn, ok := conn.(*net.TCPConn); ok {
 		ta, okAddr := tconn.RemoteAddr().(*net.TCPAddr)
@@ -73,7 +76,7 @@ func isOwnedByCurrentUidGo(fi os.FileInfo) bool {
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok || st == nil {
-		return true
+		return false
 	}
 	return st.Uid == uint32(os.Getuid())
 }

@@ -462,7 +462,7 @@ struct HttpSvcRow {
 
 const ANALYTICS_CK_PREFIXES: &[&str] = &[
     "_ym_", "_ga", "_gid", "_gat", "_fbp", "_fbc", "_gcl_", "__utm", "_pk_",
-    "mp_", "amplitude_", "cf_", "__cf_", "_cf", "intercom-", "_hj", "_clck", "_clsk",
+    "mp_", "amplitude_", "cf_", "__cf", "_cf", "intercom-", "_hj", "_clck", "_clsk",
     "__ddg", "_ddg", "qrator_", "incap_ses_", "visid_incap_", "nlbi_", "ak_bmsc", "bm_sz",
     "_abck", "bm_sv", "bm_mi", "datadome",
     "cachestatus", "x-cache", "lang", "locale", "theme", "currency", "timezone",
@@ -520,7 +520,11 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
         return "{\"findings\":[],\"jwt_cookies\":[]}".to_string();
     }
 
-    if rows[0].mode == "HTTP" {
+    let (mut http_rows, tls_rows): (Vec<HttpSvcRow>, Vec<HttpSvcRow>) =
+        rows.into_iter().partition(|r| r.mode == "HTTP");
+
+    if !http_rows.is_empty() {
+        let rows = &mut http_rows;
         rows.sort_by_key(|r| {
             let (_, h) = extract_netloc_and_host(&r.url);
             if h.starts_with("www.") { 1u8 } else { 0u8 }
@@ -530,7 +534,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
         let mut srv_disc_items: Vec<(String, String)> = Vec::new();
         let mut seen_ck: HashSet<String> = HashSet::new();
 
-        for svc in &rows {
+        for svc in rows.iter() {
             let srv_prof = normalize_server_profile_key(&svc.server);
             let sec_raw = parse_flat_json_map(&svc.sec_json);
             let mut sec: HashMap<String, String> = HashMap::with_capacity(sec_raw.len());
@@ -706,8 +710,9 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                 QOD_HEADER,
             ));
         }
-    } else {
-        audit_tls_mode_rows(&rows, &mut findings);
+    }
+    if !tls_rows.is_empty() {
+        audit_tls_mode_rows(&tls_rows, &mut findings);
     }
 
     format!(

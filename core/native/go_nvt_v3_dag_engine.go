@@ -124,10 +124,8 @@ type v3OriginBaselineGo struct {
 }
 
 func extractHtmlTitleLowV3Go(body string) string {
-	low := strings.ToLower(body)
-	if len(low) > 16384 {
-		low = low[:16384]
-	}
+	head := truncateValidUTF8Go(body, 16384)
+	low := strings.ToLower(head)
 	i1 := strings.Index(low, "<title")
 	if i1 < 0 {
 		return ""
@@ -204,8 +202,18 @@ func isSoft200CloneV3Go(base v3OriginBaselineGo, status int, body string, _ stri
 	if diff < 0 {
 		diff = -diff
 	}
-	if base.skelHash != 0 && structuralHashGo(body) == base.skelHash && diff <= base.threshold {
-		return true
+	skelHashVal := structuralHashGo(body)
+	if base.skelHash != 0 && skelHashVal == base.skelHash {
+		skelTol := base.threshold
+		if skelTol < 512 {
+			skelTol = 512
+		}
+		if pct35 := int(float64(base.baseLen) * 0.35); pct35 > skelTol {
+			skelTol = pct35
+		}
+		if diff <= skelTol {
+			return true
+		}
 	}
 	tCand := extractHtmlTitleLowV3Go(body)
 	if base.titleLow != "" && tCand == base.titleLow && diff <= base.threshold {
@@ -627,6 +635,14 @@ func parseNvtV3TargetOriginGo(rawTarget, rawHost string) (string, string, int, e
 	return baseOrigin, hClean, portNum, nil
 }
 
+func stepHasPositiveAssertionV3Go(st *NvtV3StepGo) bool {
+	if st == nil {
+		return false
+	}
+	return len(st.MatchAll) > 0 || len(st.MatchAny) > 0 || len(st.HeaderMatchAny) > 0 ||
+		len(st.MatchRegex) > 0 || len(st.VersionConstraints) > 0
+}
+
 func RunNvtV3DagGo(req NvtV3DagRequestGo) NvtV3DagReportGo {
 	rep := NvtV3DagReportGo{ABI: 1000, DetectedFacts: make(map[string][]string)}
 	baseOrigin, hostClean, defPort, pErr := parseNvtV3TargetOriginGo(req.Target, req.Host)
@@ -822,6 +838,9 @@ func RunNvtV3DagGo(req NvtV3DagRequestGo) NvtV3DagReportGo {
 
 			ph := strings.ToLower(strings.TrimSpace(rule.Phase))
 			isDetect := ph == "detect" || (ph == "" && len(rule.SetsKB) > 0)
+			if !isDetect && len(rule.Steps) > 0 && !stepHasPositiveAssertionV3Go(&rule.Steps[len(rule.Steps)-1]) {
+				allMatched = false
+			}
 			if isDetect {
 				rep.ExecutedDetectIDs = append(rep.ExecutedDetectIDs, rule.ID)
 			} else {

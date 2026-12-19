@@ -556,12 +556,16 @@ def _build_synthetic_kb_hints(doc: dict[str, Any]) -> str:
     hints: list[str] = []
     for mk in doc.get("mandatory_keys") or []:
         mk_s = str(mk or "").strip()
+        if not mk_s or mk_s.startswith("!"):
+            continue
         if "=" in mk_s:
             k, pat = mk_s.split("=", 1)
-            toks = re.findall(r"[A-Za-z0-9_.-]{3,}", pat)
-            val = toks[0] if toks else "detected"
-            hints.append(f"{k.strip()}={val}")
-    return ",".join(hints)
+            toks = re.findall(r"[A-Za-z0-9_.-]{2,}", pat)
+            val = toks[0].replace(";", "") if toks else "detected"
+            hints.append(f"{k.strip()}={val or 'detected'}")
+        else:
+            hints.append(f"{mk_s}=1")
+    return ";".join(hints)
 
 
 def _fuzz_plugin_against_decoys(pf: Path, doc: dict[str, Any]) -> list[str]:
@@ -754,34 +758,40 @@ def test_plugin_against_target(
         return {"ok": False, "validation_errors": errs}
 
     eff_kb = kb_hints.strip() or _build_synthetic_kb_hints(doc)
+    px_clean = proxy_url.strip()
+    if px_clean and not px_clean.lower().startswith(("http://", "https://", "socks5://", "socks5h://")):
+        px_clean = "http://127.0.0.1:1"
     wire_steps: list[dict[str, Any]] = []
-    if debug_wire:
+    if debug_wire and target_url.strip():
         sess = SpectreHttpSession()
-        if proxy_url.strip():
-            sess.proxies.update({"http": proxy_url.strip(), "https": proxy_url.strip()})
-        base = target_url.rstrip("/")
-        step_list = doc.get("steps") if isinstance(doc.get("steps"), list) and doc.get("steps") else [doc]
-        for idx, st in enumerate(step_list, start=1):
-            if not isinstance(st, dict):
-                continue
-            meth = str(st.get("method") or "GET").upper()
-            url = base + str(st.get("path") or "/")
-            hdrs = {str(k): str(v) for k, v in (st.get("headers") or {}).items()}
-            try:
-                resp = sess.request(meth, url, headers=hdrs, timeout=6.0, allow_redirects=bool(doc.get("follow_redirects")))
-                wire_steps.append(
-                    {
-                        "step": idx,
-                        "method": meth,
-                        "url": url,
-                        "status_code": resp.status_code,
-                        "content_length": len(resp.content),
-                        "content_type": resp.headers.get("Content-Type", ""),
-                        "body_preview": resp.text[:400],
-                    }
-                )
-            except Exception as exc:
-                wire_steps.append({"step": idx, "method": meth, "url": url, "error": str(exc)})
+        try:
+            if px_clean:
+                sess.proxies.update({"http": px_clean, "https": px_clean})
+            base = target_url.strip().rstrip("/")
+            step_list = doc.get("steps") if isinstance(doc.get("steps"), list) and doc.get("steps") else [doc]
+            for idx, st in enumerate(step_list, start=1):
+                if not isinstance(st, dict):
+                    continue
+                meth = str(st.get("method") or "GET").upper()
+                url = base + str(st.get("path") or "/")
+                hdrs = {str(k): str(v) for k, v in (st.get("headers") or {}).items()}
+                try:
+                    resp = sess.request(meth, url, headers=hdrs, timeout=6.0, allow_redirects=bool(doc.get("follow_redirects")))
+                    wire_steps.append(
+                        {
+                            "step": idx,
+                            "method": meth,
+                            "url": url,
+                            "status_code": resp.status_code,
+                            "content_length": len(resp.content),
+                            "content_type": resp.headers.get("Content-Type", ""),
+                            "body_preview": resp.text[:400],
+                        }
+                    )
+                except Exception as exc:
+                    wire_steps.append({"step": idx, "method": meth, "url": url, "error": str(exc)})
+        finally:
+            sess.close()
 
     with tempfile.TemporaryDirectory(prefix="spectre_sdk_test_") as tmpd:
         shutil.copy2(pf, Path(tmpd) / pf.name)
@@ -790,7 +800,7 @@ def test_plugin_against_target(
             tmpd,
             kb_hints=eff_kb,
             timeout_ms=5000,
-            proxy_url=proxy_url,
+            proxy_url=px_clean,
         )
 
     findings = (runner_out or {}).get("findings") or []

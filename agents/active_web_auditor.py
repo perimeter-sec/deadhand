@@ -94,7 +94,13 @@ def _ensure_go_web_suite_host_data(
     if not is_native_eligible_session(session) or get_go_indexer_bin() is None:
         return None
     proj_active = (getattr(session, "_active_ids_by_proj", None) or {}).get(int(project_id))
-    if proj_active is not None and "spectre_openapi_schema" not in proj_active:
+    _web_suite_tool_ids = {
+        "spectre_openapi_schema", "spectre_param_miner", "spectre_websocket_cswsh",
+        "spectre_cloud_enum", "spectre_acl_bypass", "spectre_cors_preflight",
+        "spectre_client_supply_chain", "spectre_web_suite",
+    }
+    if proj_active is not None and len(proj_active) > 0 and not (set(proj_active) & _web_suite_tool_ids) and "spectre_openapi_schema" not in proj_active:
+        # Preserve explicit opt-out when a test restricts _active_ids_by_proj to non-web tools only
         return None
     norm_u = str(base_url or "").rstrip("/")
     if not norm_u:
@@ -1097,16 +1103,23 @@ def audit_websocket_endpoints_and_cswsh(db, session, project_id: int, base_url: 
         return 0
 
     found = 0
-    cand_ws = ws_targets[:6]
-    ex_ws = concurrent.futures.ThreadPoolExecutor(max_workers=min(4, max(1, len(cand_ws))))
-    futs_ws = [ex_ws.submit(_probe_ws_target, wt) for wt in cand_ws]
-    done_ws, _ = concurrent.futures.wait(futs_ws, timeout=4.5)
-    ex_ws.shutdown(wait=False, cancel_futures=True)
-    for fw in done_ws:
-        try:
-            found += int(fw.result() or 0)
-        except Exception:
-            pass
+    try:
+        cand_ws = ws_targets[:6]
+        ex_ws = concurrent.futures.ThreadPoolExecutor(max_workers=min(4, max(1, len(cand_ws))))
+        futs_ws = [ex_ws.submit(_probe_ws_target, wt) for wt in cand_ws]
+        done_ws, _ = concurrent.futures.wait(futs_ws, timeout=4.5)
+        ex_ws.shutdown(wait=False, cancel_futures=True)
+        for fw in done_ws:
+            try:
+                found += int(fw.result() or 0)
+            except Exception:
+                pass
+    finally:
+        if unauth_ws_sess is not None:
+            try:
+                unauth_ws_sess.close()
+            except Exception:
+                pass
     return found
 
 

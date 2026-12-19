@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/AmaQi701/spectre-recon/schemas/spectre-sast-rule-v1.schema.json",
   "title": "SPECTRE Declarative tree-sitter SAST Rule v1",
-  "description": "Open YAML rule schema for SPECTRE's 8-grammar tree-sitter CST, Basic-Block CFG, and Phi-SSA static analysis engine.",
+  "description": "Open YAML rule schema for SPECTRE's 12-language Hybrid CST (8 tree-sitter + 4 pure-Rust compiler CSTs), Basic-Block CFG, and Phi-SSA static analysis engine.",
   "type": "object",
   "required": [
     "id",
@@ -102,7 +102,7 @@
     },
     "tainted_arg_indices": {
       "type": "array",
-      "items": { "type": "integer", "minimum": 0, "maximum": 8 }
+      "items": { "type": "integer", "minimum": 0, "maximum": 12 }
     },
     "require_single_arg": {
       "type": "boolean"

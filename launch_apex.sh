@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SOURCE_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
-SCRIPT_DIR="$(cd "$(dirname "${SOURCE_PATH}")" && pwd)"
+_S="${BASH_SOURCE[0]}"; while [[ -L "${_S}" ]]; do _D="$(cd -P "$(dirname "${_S}")" && pwd)"; _S="$(readlink "${_S}")"; [[ "${_S}" != /* ]] && _S="${_D}/${_S}"; done
+SCRIPT_DIR="$(cd -P "$(dirname "${_S}")" && pwd)"
 
 if [[ -n "${SNAP:-}" || "${GIO_MODULE_DIR:-}" == *"/snap/"* || "${GTK_PATH:-}" == *"/snap/"* || "${GSETTINGS_SCHEMA_DIR:-}" == *"/snap/"* || "${XDG_DATA_DIRS:-}" == *"/snap/"* ]]; then
     unset GSETTINGS_SCHEMA_DIR GTK_PATH GIO_MODULE_DIR LD_LIBRARY_PATH GTK_EXE_PREFIX GTK_DATA_PREFIX
@@ -14,7 +14,7 @@ export WEBKIT_DISABLE_COMPOSITING_MODE=1
 
 ulimit -n 65536 2>/dev/null || true
 
-if [[ $# -gt 0 && "$1" == -* ]]; then
+if [[ $# -gt 0 && ( "$1" == -* || "$1" == "audit" ) ]]; then
     exec python3 "${SCRIPT_DIR}/spectre_cli.py" "$@"
 fi
 cd "${SCRIPT_DIR}"

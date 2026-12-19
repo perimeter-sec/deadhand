@@ -1498,51 +1498,44 @@ fn parse_toml_package_lock(
     eco: &'static str,
     st: &mut ParseState,
 ) {
-    let mut direct_crates: HashSet<String> = HashSet::new();
+    let mut direct_pkgs: HashSet<String> = HashSet::new();
     let raw_blocks: Vec<&str> = content.split("[[package]]").collect();
 
-    if eco == "crates.io" {
-        for blk in raw_blocks.iter().skip(1) {
-            let mut has_source = false;
-            let mut in_deps = false;
-            let mut local_deps: Vec<String> = Vec::new();
-            for raw_ln in blk.lines() {
-                let ln = raw_ln.split('#').next().unwrap_or("").trim();
-                if ln.starts_with('[') {
-                    break;
-                }
-                if ln.starts_with("source ") || ln.starts_with("source=") {
-                    has_source = true;
-                }
-                if ln.starts_with("dependencies") && ln.contains('[') {
-                    in_deps = true;
-                }
-                if in_deps {
-                    let mut rem = ln;
-                    while let Some(q1) = rem.find('"') {
-                        let Some(after_q1) = rem.get(q1 + 1..) else {
-                            break;
-                        };
-                        let Some(q2) = after_q1.find('"') else {
-                            break;
-                        };
-                        if let Some(item) = after_q1.get(..q2) {
-                            let dep_nm = item.split_whitespace().next().unwrap_or("").trim();
-                            if !dep_nm.is_empty() {
-                                local_deps.push(dep_nm.to_ascii_lowercase());
-                            }
-                        }
-                        rem = after_q1.get(q2 + 1..).unwrap_or("");
-                    }
-                    if ln.contains(']') {
-                        in_deps = false;
-                    }
+    for blk in raw_blocks.iter().skip(1) {
+        let mut has_remote_source = false;
+        let mut is_root_virtual = false;
+        let mut in_deps = false;
+        let mut local_deps: Vec<String> = Vec::new();
+        for raw_ln in blk.lines() {
+            let ln = strip_hash_outside_quotes(raw_ln).trim();
+            if ln.starts_with('[') {
+                break;
+            }
+            if ln.starts_with("source ") || ln.starts_with("source=") {
+                if eco == "PyPI" && (ln.contains("virtual") || ln.contains("editable")) {
+                    is_root_virtual = true;
+                } else {
+                    has_remote_source = true;
                 }
             }
-            if !has_source {
-                for d in local_deps {
-                    direct_crates.insert(d);
+            if ln.starts_with("dependencies") && ln.contains('[') {
+                in_deps = true;
+            }
+            if in_deps {
+                for item in extract_quoted_literals(ln) {
+                    let dep_nm = item.split_whitespace().next().unwrap_or("").trim();
+                    if !dep_nm.is_empty() && dep_nm != "." {
+                        local_deps.push(dep_nm.to_ascii_lowercase());
+                    }
                 }
+                if ln.contains(']') {
+                    in_deps = false;
+                }
+            }
+        }
+        if (eco == "crates.io" && !has_remote_source) || (eco == "PyPI" && is_root_virtual) {
+            for d in local_deps {
+                direct_pkgs.insert(d);
             }
         }
     }
@@ -1554,7 +1547,7 @@ fn parse_toml_package_lock(
         let mut category = "";
 
         for raw_ln in blk.lines() {
-            let ln = raw_ln.split('#').next().unwrap_or("").trim();
+            let ln = strip_hash_outside_quotes(raw_ln).trim();
             if ln.is_empty() {
                 continue;
             }
@@ -1570,7 +1563,7 @@ fn parse_toml_package_lock(
                     if let Some(vs) = extract_toml_str_val(v) {
                         pkg_ver = extract_leading_ver(&vs);
                     }
-                } else if k == "category" {
+                } else if k == "category" || k == "groups" {
                     if v.contains("main") {
                         category = "main";
                     }
@@ -1596,9 +1589,9 @@ fn parse_toml_package_lock(
         }
         if let (Some(nm), Some(ver)) = (pkg_name, pkg_ver) {
             let is_dir = if eco == "crates.io" {
-                direct_crates.contains(&nm.to_ascii_lowercase())
+                direct_pkgs.contains(&nm.to_ascii_lowercase())
             } else {
-                category == "main"
+                category == "main" || direct_pkgs.contains(&nm.to_ascii_lowercase())
             };
             st.add_dep(src_file, eco, &nm, &ver, is_dir);
         }
@@ -1797,8 +1790,31 @@ fn parse_pyproject_toml(src_file: &str, fname_low: &str, content: &str, st: &mut
     }
 }
 
+fn parse_go_mod_ver_tok(ver_tok: &str) -> Option<String> {
+    let after_v = ver_tok.strip_prefix('v')?;
+    let (ver, _) = parse_semver_at(after_v.as_bytes(), 0)?;
+    if ver.matches('.').count() >= 2 {
+        Some(ver)
+    } else {
+        None
+    }
+}
+
+fn is_valid_go_mod_path(mod_path: &str) -> bool {
+    mod_path.contains('.')
+        && !mod_path.starts_with('.')
+        && !mod_path.starts_with('/')
+        && mod_path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'/' | b'_' | b'-'))
+}
+
 fn parse_go_mod(src_file: &str, content: &str, st: &mut ParseState) {
     let mut in_skip_block = false;
+    let mut in_replace_block = false;
+    let mut reqs: Vec<(String, String, bool)> = Vec::new();
+    let mut replaces: Vec<(String, Option<String>, Option<(String, String)>)> = Vec::new();
+
     for raw_ln in content.lines() {
         let (code_part, comment_part) = match raw_ln.split_once("//") {
             Some((c, cm)) => (c.trim(), cm.trim()),
@@ -1813,8 +1829,16 @@ fn parse_go_mod(src_file: &str, content: &str, st: &mut ParseState) {
             }
             continue;
         }
+        if in_replace_block && code_part.starts_with(')') {
+            in_replace_block = false;
+            continue;
+        }
         if (code_part.starts_with("exclude") || code_part.starts_with("retract")) && code_part.ends_with('(') {
             in_skip_block = true;
+            continue;
+        }
+        if code_part.starts_with("replace") && code_part.ends_with('(') {
+            in_replace_block = true;
             continue;
         }
         if code_part.starts_with("module ")
@@ -1825,6 +1849,31 @@ fn parse_go_mod(src_file: &str, content: &str, st: &mut ParseState) {
             || code_part == ")"
         {
             continue;
+        }
+        if in_replace_block || code_part.starts_with("replace ") || code_part.contains("=>") {
+            let rep_line = code_part
+                .strip_prefix("replace(")
+                .or_else(|| code_part.strip_prefix("replace ("))
+                .or_else(|| code_part.strip_prefix("replace "))
+                .unwrap_or(code_part)
+                .trim_end_matches(')')
+                .trim();
+            if let Some((lhs, rhs)) = rep_line.split_once("=>") {
+                let mut l_toks = lhs.split_whitespace();
+                let old_mod = l_toks.next().unwrap_or("");
+                let old_ver = l_toks.next().and_then(parse_go_mod_ver_tok);
+                let mut r_toks = rhs.split_whitespace();
+                let new_mod = r_toks.next().unwrap_or("");
+                let new_target = r_toks
+                    .next()
+                    .and_then(parse_go_mod_ver_tok)
+                    .filter(|_| is_valid_go_mod_path(new_mod))
+                    .map(|nv| (new_mod.to_string(), nv));
+                if is_valid_go_mod_path(old_mod) {
+                    replaces.push((old_mod.to_string(), old_ver, new_target));
+                }
+                continue;
+            }
         }
         let trimmed_req = code_part
             .strip_prefix("require(")
@@ -1839,8 +1888,6 @@ fn parse_go_mod(src_file: &str, content: &str, st: &mut ParseState) {
             inner_r
         } else if let Some(rest) = code_part.strip_prefix("require ") {
             rest.trim()
-        } else if let Some((_, rhs)) = code_part.split_once("=>") {
-            rhs.trim()
         } else {
             code_part
         };
@@ -1851,19 +1898,36 @@ fn parse_go_mod(src_file: &str, content: &str, st: &mut ParseState) {
         let Some(ver_tok) = toks.next() else {
             continue;
         };
-        if !mod_path.contains('.')
-            || !mod_path
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'/' | b'_' | b'-'))
-        {
+        if !is_valid_go_mod_path(mod_path) {
             continue;
         }
-        if let Some(after_v) = ver_tok.strip_prefix('v') {
-            if let Some((ver, _)) = parse_semver_at(after_v.as_bytes(), 0) {
-                if ver.matches('.').count() >= 2 {
-                    let is_direct = !comment_part.to_ascii_lowercase().contains("indirect");
-                    st.add_dep(src_file, "Go", mod_path, &ver, is_direct);
+        if let Some(ver) = parse_go_mod_ver_tok(ver_tok) {
+            let is_direct = !comment_part.to_ascii_lowercase().contains("indirect");
+            reqs.push((mod_path.to_string(), ver, is_direct));
+        }
+    }
+
+    let mut matched_rep = vec![false; replaces.len()];
+    for (mod_path, ver, is_direct) in reqs {
+        let mut overridden = false;
+        for (ri, (old_mod, old_ver_opt, new_target)) in replaces.iter().enumerate() {
+            if old_mod == &mod_path && old_ver_opt.as_ref().map(|ov| ov == &ver).unwrap_or(true) {
+                matched_rep[ri] = true;
+                overridden = true;
+                if let Some((new_m, new_v)) = new_target {
+                    st.add_dep(src_file, "Go", new_m, new_v, is_direct);
                 }
+                break;
+            }
+        }
+        if !overridden {
+            st.add_dep(src_file, "Go", &mod_path, &ver, is_direct);
+        }
+    }
+    for (ri, (_, _, new_target)) in replaces.into_iter().enumerate() {
+        if !matched_rep[ri] {
+            if let Some((new_m, new_v)) = new_target {
+                st.add_dep(src_file, "Go", &new_m, &new_v, true);
             }
         }
     }
@@ -2453,7 +2517,13 @@ fn parse_build_gradle(src_file: &str, content: &str, st: &mut ParseState) {
                     && art
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-                if valid_ga {
+                if valid_ga
+                    && !ver_part.ends_with('+')
+                    && !ver_part.contains(".+")
+                    && !ver_part.starts_with(['[', '('])
+                    && !ver_part.to_ascii_lowercase().starts_with("latest.")
+                    && !ver_part.contains('$')
+                {
                     if let Some(ver) = extract_leading_ver(ver_part) {
                         st.add_dep(src_file, "Maven", &format!("{}:{}", grp, art), &ver, is_dir);
                         added = true;
@@ -2479,7 +2549,16 @@ fn parse_build_gradle(src_file: &str, content: &str, st: &mut ParseState) {
                     match kt {
                         "group" => grp_opt = Some(res_v),
                         "name" => name_opt = Some(res_v),
-                        "version" => ver_opt = extract_leading_ver(&res_v),
+                        "version" => {
+                            if !res_v.ends_with('+')
+                                && !res_v.contains(".+")
+                                && !res_v.starts_with(['[', '('])
+                                && !res_v.to_ascii_lowercase().starts_with("latest.")
+                                && !res_v.contains('$')
+                            {
+                                ver_opt = extract_leading_ver(&res_v);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -2797,7 +2876,7 @@ fn parse_conda_environment_yml(src_file: &str, content: &str, st: &mut ParseStat
     let mut in_pip = false;
     let mut pip_indent = 0usize;
     for raw_ln in content.lines() {
-        let no_comment = raw_ln.split('#').next().unwrap_or("");
+        let no_comment = strip_hash_outside_quotes(raw_ln);
         let trimmed = no_comment.trim();
         if trimmed.is_empty() {
             continue;
@@ -2815,33 +2894,44 @@ fn parse_conda_environment_yml(src_file: &str, content: &str, st: &mut ParseStat
             in_pip = false;
         }
         if let Some(item) = trimmed.strip_prefix('-') {
-            let entry = item.trim();
+            let entry = item.trim().trim_matches(|c| c == '"' || c == '\'').trim();
             if entry == "pip:" {
                 in_pip = true;
                 pip_indent = indent;
                 continue;
             }
             if in_pip {
-                for sep in ["==", ">=", "~=", "="] {
-                    if let Some((p, v_rest)) = entry.split_once(sep) {
-                        let pkg = p.split('[').next().unwrap_or(p).trim();
-                        if let Some(ver) = extract_leading_ver(v_rest) {
-                            st.add_dep(src_file, "PyPI", pkg, &ver, true);
-                        }
-                        break;
-                    }
+                if let Some((pkg, ver)) = parse_pep508_pinned_req(entry) {
+                    st.add_dep(src_file, "PyPI", &pkg, &ver, true);
                 }
             } else {
                 let clean_e = entry.rsplit("::").next().unwrap_or(entry).trim();
-                for sep in ["==", ">=", "="] {
-                    if let Some((p, v_rest)) = clean_e.split_once(sep) {
-                        let pkg = p.trim();
-                        if pkg != "python" && pkg != "pip" {
-                            if let Some(ver) = extract_leading_ver(v_rest) {
-                                st.add_dep(src_file, "Conda", pkg, &ver, true);
-                            }
+                if clean_e.contains(">=")
+                    || clean_e.contains("<=")
+                    || clean_e.contains("!=")
+                    || clean_e.contains("~=")
+                    || clean_e.contains('>')
+                    || clean_e.contains('<')
+                    || clean_e.contains('*')
+                    || clean_e.contains('|')
+                {
+                    continue;
+                }
+                let split_pair = clean_e
+                    .split_once("==")
+                    .or_else(|| clean_e.split_once('='));
+                if let Some((p, v_rest)) = split_pair {
+                    let pkg = p.trim();
+                    let vt = v_rest.trim();
+                    if !pkg.is_empty()
+                        && pkg != "python"
+                        && pkg != "pip"
+                        && !vt.is_empty()
+                        && !vt.starts_with('=')
+                    {
+                        if let Some(ver) = extract_leading_ver(vt) {
+                            st.add_dep(src_file, "Conda", pkg, &ver, true);
                         }
-                        break;
                     }
                 }
             }

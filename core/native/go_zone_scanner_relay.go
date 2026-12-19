@@ -421,12 +421,18 @@ func BuildZoneRelayMuxGo(st *ZoneRelayHubStateGo, onResultDone func()) http.Hand
 		certFp := hex.EncodeToString(fpSum[:])
 		zKey := strings.ToLower(strings.TrimSpace(req.ZoneID))
 		st.mu.Lock()
-		if pinnedZ, hasZ := st.certZonePins[certFp]; hasZ && pinnedZ != zKey {
-			st.mu.Unlock()
-			http.Error(w, "mtls_cert_pinned_to_other_zone", http.StatusForbidden)
-			return
-		}
-		if _, hasZ := st.certZonePins[certFp]; !hasZ && len(st.certZonePins) < 4096 {
+		if pinnedZ, hasZ := st.certZonePins[certFp]; hasZ {
+			if pinnedZ != zKey {
+				st.mu.Unlock()
+				http.Error(w, "mtls_cert_pinned_to_other_zone", http.StatusForbidden)
+				return
+			}
+		} else {
+			if len(st.certZonePins) >= 4096 {
+				st.mu.Unlock()
+				http.Error(w, "zone_cert_pin_table_full", http.StatusTooManyRequests)
+				return
+			}
 			st.certZonePins[certFp] = zKey
 		}
 		queue := st.pendingByZID[zKey]
@@ -490,10 +496,19 @@ func BuildZoneRelayMuxGo(st *ZoneRelayHubStateGo, onResultDone func()) http.Hand
 		rep.ResultSHA256 = hex.EncodeToString(rSum[:])
 
 		st.mu.Lock()
-		if pinnedZ, hasZ := st.certZonePins[certFp]; hasZ && pinnedZ != zKey {
-			st.mu.Unlock()
-			http.Error(w, "mtls_cert_pinned_to_other_zone", http.StatusForbidden)
-			return
+		if pinnedZ, hasZ := st.certZonePins[certFp]; hasZ {
+			if pinnedZ != zKey {
+				st.mu.Unlock()
+				http.Error(w, "mtls_cert_pinned_to_other_zone", http.StatusForbidden)
+				return
+			}
+		} else {
+			if len(st.certZonePins) >= 4096 {
+				st.mu.Unlock()
+				http.Error(w, "zone_cert_pin_table_full", http.StatusTooManyRequests)
+				return
+			}
+			st.certZonePins[certFp] = zKey
 		}
 		if st.completedJobs[jID] {
 			st.mu.Unlock()

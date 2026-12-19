@@ -422,8 +422,21 @@ def run_unified_sieve_audit(
     perim_want_active_dast = eff_bola_mode == "stateful-sandbox"
     perim_http_urls: list[str] = []
     scope_g = ScopeGuard(plan["in_scope"], plan["out_of_scope"])
+    sieve_in_hosts, sieve_out_hosts = scope_g.serialize_native_lists()
     recon_engine: Any = None
     reg_pf = Path(__file__).resolve().parent.parent / "config" / "tools_registry.yaml"
+
+    def _close_recon_handles() -> None:
+        nonlocal recon_engine
+        if recon_engine is not None:
+            for attr_s in ("session", "osint_session"):
+                sess_o = getattr(recon_engine, attr_s, None)
+                if sess_o is not None and hasattr(sess_o, "close"):
+                    try:
+                        sess_o.close()
+                    except Exception:
+                        pass
+            recon_engine = None
 
     def _get_recon() -> Any:
         nonlocal recon_engine
@@ -446,7 +459,13 @@ def run_unified_sieve_audit(
         if it.get("active_dast"):
             perim_want_active_dast = True
         if it.get("cidr"):
-            bor = fast_go_discover_subnet_alive([str(it["cidr"])], proxy_url=eff_proxy, timeout_ms=1500)
+            bor = fast_go_discover_subnet_alive(
+                [str(it["cidr"])],
+                in_scope_hosts=sieve_in_hosts,
+                out_of_scope=sieve_out_hosts,
+                proxy_url=eff_proxy,
+                timeout_ms=1500,
+            )
             alive_ips: list[str] = []
             for ah in (bor.get("alive_hosts") or []):
                 ip_s = str(ah.get("ip") or "")
@@ -560,25 +579,29 @@ def run_unified_sieve_audit(
                 perim_ran_live = True
             if not it.get("skip_live_probe") and raw_t and host_only != "sieve.local":
                 rcn = _get_recon()
-                if is_http_url:
-                    clean_url = raw_t.rstrip("/")
-                    perim_http_urls.append(clean_url)
-                    html_doc = rcn._stage3_http_probe(pid, clean_url, {}, scope_g, _noop_log)
-                    if html_doc:
-                        js_found = rcn._stage4_html_and_wayback(pid, clean_url, html_doc, host_only, scope_g, _noop_log)
-                        rcn._stage5_openapi_discovery(pid, clean_url, scope_g, _noop_log)
-                        if js_found:
-                            rcn._stage6_js_analyzer(pid, js_found, clean_url, scope_g, _noop_log)
-                    perim_ran_live = True
-                elif not is_ip_host:
-                    rcn.run_full_recon(
-                        pid,
-                        [],
-                        _noop_log,
-                        recon_mode=str(it.get("recon_mode") or "fast"),
-                        resume_skip_completed=True,
-                    )
-                    perim_ran_live = True
+                try:
+                    if is_http_url:
+                        clean_url = raw_t.rstrip("/")
+                        perim_http_urls.append(clean_url)
+                        html_doc = rcn._stage3_http_probe(pid, clean_url, {}, scope_g, _noop_log)
+                        if html_doc:
+                            js_found = rcn._stage4_html_and_wayback(pid, clean_url, html_doc, host_only, scope_g, _noop_log)
+                            rcn._stage5_openapi_discovery(pid, clean_url, scope_g, _noop_log)
+                            if js_found:
+                                rcn._stage6_js_analyzer(pid, js_found, clean_url, scope_g, _noop_log)
+                        perim_ran_live = True
+                    elif not is_ip_host:
+                        rcn.run_full_recon(
+                            pid,
+                            [],
+                            _noop_log,
+                            recon_mode=str(it.get("recon_mode") or "fast"),
+                            resume_skip_completed=True,
+                        )
+                        perim_ran_live = True
+                except BaseException:
+                    _close_recon_handles()
+                    raise
             if it.get("direct_origin_ip") and it.get("cdn_waf"):
                 findings_written += _persist_non_info_finding(
                     db, pid, agent="SPECTRE-Origin",
@@ -596,21 +619,30 @@ def run_unified_sieve_audit(
         from agents.vuln_agent import SpectreVulnAuditor
         rcn_ref = _get_recon()
         vuln_aud = SpectreVulnAuditor(db, shared_session=rcn_ref.session)
-        vuln_aud.configure_context(proxy_url=eff_proxy)
-        vuln_aud.run_assessment(
-            pid,
-            _noop_log,
-            enable_cli=False,
-            active_dast=perim_want_active_dast,
-            socket_audit=True,
-            active_tool_ids=[],
-            resume_skip_completed=False,
-            skip_whitebox_sast=True,
-        )
-        cur_svcs = db.get_project_bundle(pid).get("http_services") or []
-        if cur_svcs and perim_http_urls:
-            run_declarative_nvt_catalog(db, vuln_aud.http_engine, pid, cur_svcs, _noop_log)
+        try:
+            vuln_aud.configure_context(proxy_url=eff_proxy)
+            vuln_aud.run_assessment(
+                pid,
+                _noop_log,
+                enable_cli=False,
+                active_dast=perim_want_active_dast,
+                socket_audit=True,
+                active_tool_ids=[],
+                resume_skip_completed=False,
+                skip_whitebox_sast=True,
+            )
+            cur_svcs = db.get_project_bundle(pid).get("http_services") or []
+            if cur_svcs and perim_http_urls:
+                run_declarative_nvt_catalog(db, vuln_aud.http_engine, pid, cur_svcs, _noop_log)
+        finally:
+            if getattr(vuln_aud, "http_engine", None) is not None and getattr(vuln_aud.http_engine, "session", None) is not rcn_ref.session:
+                try:
+                    vuln_aud.http_engine.session.close()
+                except Exception:
+                    pass
+            _close_recon_handles()
 
+    _close_recon_handles()
     if _finish_stage("sieve_1_perimeter"):
         return _build_paused_report(db, pid, "sieve_1_perimeter", completed_stages, executed_units, skipped_units)
 
@@ -633,7 +665,7 @@ def run_unified_sieve_audit(
                 ssh_key=str(h_item.get("ssh_key") or ""),
                 password=str(h_item.get("password") or ""),
                 expected_hostkey_sha256=str(h_item.get("hostkey_sha256") or ""),
-                vault_id=int(h_item.get("vault_id") or 0),
+                vault_id=str(h_item.get("vault_id") or "").strip(),
                 proxy_url=eff_proxy,
             )
         distro = str(h_item.get("distro") or "").strip()
@@ -646,15 +678,19 @@ def run_unified_sieve_audit(
             )
             intel_pf = ensure_offline_intel_pack()
             for hit in query_offline_distro_advisories(distro, pkg_map, db_path=intel_pf):
+                pkg_n = str(hit.get("pkg") or hit.get("package") or "")
+                fix_v = str(hit.get("fixed") or hit.get("fixed_version") or "")
+                cve_s = str(hit.get("cve") or hit.get("cve_id") or ", ".join((hit.get("cves") or [])[:3]))
+                cwe_s = str(hit.get("cwe") or "CWE-1395")
                 findings_written += _persist_non_info_finding(
                     db, pid, agent="SPECTRE-LSC",
-                    title=f"[CONFIRMED] {distro} Package {hit.get('package')} < {hit.get('fixed_version')} ({hit.get('cve_id') or ', '.join((hit.get('cves') or [])[:3])})",
+                    title=f"[CONFIRMED] {distro} Package {pkg_n} < {fix_v} ({cve_s})",
                     category="Authenticated Package Audit (LSC)", severity=str(hit.get("severity") or "High"),
-                    cvss=float(hit.get("cvss") or 7.8), cwe="CWE-1395", owasp="A06:2021",
+                    cvss=float(hit.get("cvss") or 7.8), cwe=cwe_s, owasp="A06:2021",
                     asset=f"ssh://{host_lbl}",
-                    evidence=f"Installed={hit.get('installed_version')} < Fixed={hit.get('fixed_version')}",
+                    evidence=f"Installed={hit.get('installed_version')} < Fixed={fix_v}",
                     root_cause="Operatsion tizim paketi xavfsizlik backport versiyasidan orqada qolgan.",
-                    remediation=f"Upgrade {hit.get('package')} to >= {hit.get('fixed_version')}.", qod=97,
+                    remediation=f"Upgrade {pkg_n} to >= {fix_v}.", qod=97,
                 )
         sw_items = list(h_item.get("installed_software") or [])
         adv_rules = list(h_item.get("software_advisories") or [])
@@ -701,7 +737,13 @@ def run_unified_sieve_audit(
             continue
         clean_ar = oci_s[6:] if oci_s.lower().startswith("oci://") else oci_s
         if oci_s.lower().startswith("oci-registry://"):
-            oci_rep = fast_go_inspect_oci_registry(oci_s[len("oci-registry://"):], proxy_url=eff_proxy, verify_tls=False)
+            oci_rep = fast_go_inspect_oci_registry(
+                oci_s[len("oci-registry://"):],
+                proxy_url=eff_proxy,
+                verify_tls=not oci_s.lower().startswith("oci-registry://http://"),
+                in_scope_hosts=sieve_in_hosts,
+                out_of_scope=sieve_out_hosts,
+            )
             asset_uri = oci_s
         else:
             oci_rep = fast_go_inspect_oci_archive(clean_ar)
@@ -729,6 +771,7 @@ def run_unified_sieve_audit(
             str(k8s_it["api_url"]),
             bearer_token=str(k8s_it.get("bearer_token") or ""),
             proxy_url=eff_proxy,
+            out_of_scope=sieve_out_hosts,
         )
         for kf in (k_rep.get("findings") or []):
             findings_written += _persist_non_info_finding(
@@ -801,14 +844,16 @@ def run_unified_sieve_audit(
         return _build_paused_report(db, pid, "sieve_3_cloud_container", completed_stages, executed_units, skipped_units)
 
     # ---------------- LAYER 4: STATEFUL API CRUD BOLA, GRAPHQL & gRPC ----------------
-    existing_http_urls: set[str] = (
-        {
-            str(s.get("url") or "").rstrip("/")
-            for s in (db.get_project_bundle(pid).get("http_services") or [])
-        }
-        if plan["api_targets"]
-        else set()
-    )
+    l4_bundle = db.get_project_bundle(pid) if plan["api_targets"] else {}
+    existing_http_urls: set[str] = {
+        str(s.get("url") or "").rstrip("/")
+        for s in (l4_bundle.get("http_services") or [])
+    }
+    vh_sieve: dict[str, str] = {
+        str(d.get("domain") or "").strip().lower(): str(d.get("ip") or "").split(",")[0].strip()
+        for d in (l4_bundle.get("domains") or [])
+        if isinstance(d, dict) and d.get("domain") and str(d.get("ip") or "").split(",")[0].strip()
+    }
     for idx, api_it in enumerate(plan["api_targets"]):
         if not isinstance(api_it, dict):
             continue
@@ -826,6 +871,10 @@ def run_unified_sieve_audit(
                 req_api[dst_k] = req_api[src_k]
         req_api["bola_mode"] = eff_bola_mode
         req_api["proxy_url"] = eff_proxy
+        req_api.setdefault("in_scope_hosts", sieve_in_hosts)
+        req_api.setdefault("out_of_scope", sieve_out_hosts)
+        if not req_api.get("vhost_ip_map") and vh_sieve:
+            req_api["vhost_ip_map"] = vh_sieve
         api_rep = fast_go_audit_api_crud_bola(req_api)
         if api_rep.get("base_url") or req_api.get("base_url"):
             bu = str(req_api.get("base_url") or "").rstrip("/")
@@ -899,7 +948,11 @@ def run_unified_sieve_audit(
     graph_rep = fast_rust_correlate_and_build_chains(bundle_pre)
     for tu in (graph_rep.get("triage_updates") or []):
         if isinstance(tu, dict) and tu.get("id") and tu.get("triage_status"):
-            db.update_finding_triage(int(tu["id"]), str(tu["triage_status"]), confidence=tu.get("confidence"))
+            db.update_finding_triage_and_confidence(
+                int(tu["id"]),
+                str(tu["triage_status"]),
+                confidence=str(tu["confidence"]) if tu.get("confidence") is not None else None,
+            )
     for ch in (graph_rep.get("chains") or []):
         if isinstance(ch, dict) and ch.get("chain_title"):
             db.upsert_bug_chain(
@@ -926,6 +979,7 @@ def run_unified_sieve_audit(
     exported_paths: dict[str, str] = {}
     if reports_dir is not None:
         exported_paths = export_compliance_suite(final_bundle, Path(reports_dir), pid)
+    _close_recon_handles()
 
     return {
         "abi": 1000,

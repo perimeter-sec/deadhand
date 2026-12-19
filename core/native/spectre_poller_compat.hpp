@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cerrno>
+#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -94,6 +95,10 @@ inline int spectre_socket_nonblock(int domain, int sock_type, int proto) {
 #elif defined(_WIN32)
     SOCKET s = socket(domain, sock_type, proto);
     if (s == INVALID_SOCKET) return -1;
+    if (s > static_cast<SOCKET>(INT_MAX)) {
+        closesocket(s);
+        return -1;
+    }
     u_long mode = 1;
     if (ioctlsocket(s, FIONBIO, &mode) != 0) {
         closesocket(s);
@@ -177,6 +182,17 @@ inline int epoll_ctl(int kq, int op, int fd, struct epoll_event* ev) {
     int n = 0;
     if (op == EPOLL_CTL_ADD || op == EPOLL_CTL_MOD) {
         if (!ev) return -1;
+        if (op == EPOLL_CTL_MOD) {
+            struct kevent dkev{};
+            if (!(ev->events & EPOLLIN)) {
+                EV_SET(&dkev, fd, EVFILT_READ, EV_DELETE, 0, 0, nullptr);
+                (void)kevent(kq, &dkev, 1, nullptr, 0, nullptr);
+            }
+            if (!(ev->events & EPOLLOUT)) {
+                EV_SET(&dkev, fd, EVFILT_WRITE, EV_DELETE, 0, 0, nullptr);
+                (void)kevent(kq, &dkev, 1, nullptr, 0, nullptr);
+            }
+        }
         uint16_t kflags = EV_ADD | EV_ENABLE | ((ev->events & EPOLLET) ? EV_CLEAR : 0);
         void* uptr = reinterpret_cast<void*>(static_cast<uintptr_t>(ev->data.u32));
         if (ev->events & EPOLLIN) {

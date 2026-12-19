@@ -480,7 +480,7 @@ pub fn score_attack_graph_json(tsv_nodes: &str) -> String {
             epss_pct,
             has_bola,
             has_cloud || has_k8s || has_db,
-            false,
+            has_sast,
             hops.len(),
             max_cvss,
         );
@@ -590,19 +590,31 @@ pub fn refute_triage_seven_gates_json(tsv_finding: &str) -> String {
     }
     // Gate 6: Distro Backport Guard
     let is_banner_cve = (ev_l.contains("banner")
-        || (cwe_up.starts_with("CVE-") && (ev_l.contains("server header:") || ev_l.contains("server:"))))
+        || ((cwe_up.starts_with("CVE-") || ev_l.contains("cve-") || ev_l.contains("eol-"))
+            && (ev_l.contains("server header:") || ev_l.contains("server:") || ev_l.contains("x-powered-by:"))))
         && !ev_l.contains("confirmed")
         && !ev_l.contains("lockfile")
         && !ev_l.contains("lsc");
     let has_backport_os = distro_hint.contains("debian")
         || distro_hint.contains("ubuntu")
         || distro_hint.contains("rhel")
+        || distro_hint.contains("rocky")
+        || distro_hint.contains("alma")
+        || distro_hint.contains("centos")
+        || distro_hint.contains("red hat")
         || ev_l.contains("ubuntu-")
         || ev_l.contains("(ubuntu)")
         || ev_l.contains("(debian)")
+        || ev_l.contains("(rocky")
+        || ev_l.contains("(alma")
+        || ev_l.contains("(centos)")
+        || ev_l.contains("(red hat")
         || ev_l.contains("+deb")
+        || ev_l.contains(".el7")
         || ev_l.contains(".el8")
         || ev_l.contains(".el9")
+        || ev_l.contains(".el10")
+        || ev_l.contains(".amzn")
         || ev_l.contains("openssh_8.9p1")
         || ev_l.contains("openssh_9.2p1")
         || ev_l.contains("openssh_9.6p1");

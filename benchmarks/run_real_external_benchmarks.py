@@ -912,7 +912,9 @@ def main() -> int:
     b1 = run_battleground_1_trivy_vs_spectre_oci(work_dir)
     b2 = run_battleground_2_nuclei_vs_spectre_web_and_bola(work_dir)
     b3 = run_battleground_3_semgrep_vs_spectre_sast(work_dir)
-    self_rss_mb = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2)
+    raw_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    rss_div = (1024.0 * 1024.0) if sys.platform == "darwin" else 1024.0
+    self_rss_mb = round(raw_rss / rss_div, 2)
     full_report = {
         "generated_at_epoch": int(time.time()),
         "spectre_version": "0.1.0",

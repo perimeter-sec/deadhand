@@ -388,26 +388,22 @@ fn is_sanitizer_call_name(callee_low: &str, full_txt_low: &str) -> bool {
         "floatval",
         "absint",
         "ctype_digit",
-        "html.escape",
-        "markupsafe.escape",
-        "bleach.clean",
-        "dompurify.sanitize",
-        "encodeuricomponent",
-        "shlex.quote",
-        "escapeshellarg",
-        "filepath.base",
-        "os.path.basename",
-        "path.basename",
         "preparedstatement",
     ] {
-        if callee_low.ends_with(san) || callee_low == san {
+        if callee_low == san
+            || callee_low.ends_with(&format!(".{san}"))
+            || callee_low.ends_with(&format!("::{san}"))
+            || callee_low.ends_with(&format!("->{san}"))
+        {
             return true;
         }
     }
     if matches!(callee_low, "int" | "float" | "bool" | "number" | "bigint") {
         return true;
     }
-    if callee_low.contains("filter_var") && full_txt_low.contains("filter_validate_") {
+    if (callee_low == "filter_var" || callee_low.ends_with("\\filter_var"))
+        && full_txt_low.contains("filter_validate_")
+    {
         return true;
     }
     false

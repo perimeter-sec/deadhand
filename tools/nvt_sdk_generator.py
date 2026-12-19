@@ -51,10 +51,16 @@ def generate_from_csaf(csaf_path: Path, out_dir: Path, probe_path: str = "/api/v
                 fixed_ver = m_ver.group(1)
                 break
         prod_slug = re.sub(r"[^a-z0-9]+", "_", doc_title.lower()).strip("_").split("_")[0] or "service"
+        clean_probe = "/" + re.sub(r"[\r\n\x00]+", "", str(probe_path or "/api/version")).strip().lstrip("/")
+        safe_title = json.dumps(f"{doc_title[:110]} ({cve})")
+        safe_path = json.dumps(clean_probe)
+        safe_rem = json.dumps(
+            f"Upgrade {prod_slug} to >= {fixed_ver} per official OASIS CSAF 2.0 vendor remediation guidance ({cve})."
+        )
         yaml_text = f"""# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
 # SPDX-License-Identifier: MIT
 id: {rid}
-title: "{doc_title[:110]} ({cve})"
+title: {safe_title}
 category: CSAF Advisory Posture
 severity: {sev}
 cvss: {cvss}
@@ -66,7 +72,7 @@ mandatory_keys:
   - tech/stack=(?:{prod_slug})
 steps:
   - method: GET
-    path: {probe_path}
+    path: {safe_path}
     headers:
       Accept: application/json
     status_any: [200]
@@ -87,9 +93,11 @@ steps:
       - variable: app_version
         min_inc: "0.1.0"
         max_excl: "{fixed_ver}"
-remediation: "Upgrade {prod_slug} to >= {fixed_ver} per official OASIS CSAF 2.0 vendor remediation guidance ({cve})."
+remediation: {safe_rem}
 """
         out_pf = out_dir / f"{rid.lower().replace('-', '_')}.yaml"
+        if out_pf.is_symlink() or out_dir.is_symlink():
+            continue
         out_pf.write_text(yaml_text, encoding="utf-8")
         written.append(out_pf)
     return written

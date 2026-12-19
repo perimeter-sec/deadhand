@@ -978,7 +978,13 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         } else {
             tl.as_str()
         };
+        let is_secure_or_samesite_only = (tl.contains("secure") || tl.contains("samesite"))
+            && !tl.contains("httponly")
+            && !tl.contains("cookie flag")
+            && !f.evidence.to_ascii_lowercase().contains("missing httponly")
+            && !f.evidence.to_ascii_lowercase().contains("httponly yo'q");
         if (f.cwe == "CWE-614" || f.cwe == "CWE-1004" || tl.contains("cookie flag") || tl.contains("httponly"))
+            && !is_secure_or_samesite_only
             && f.cwe != "CWE-565"
             && !tl.contains("wildcard cookie scope")
             && g.weak_cookies.is_empty()
@@ -2054,7 +2060,13 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         if f.cvss_score > max_proj_cvss {
             max_proj_cvss = f.cvss_score;
         }
-        if f.title.contains("[KEV") || f.evidence.contains("KEV") {
+        if f.title.contains("[KEV")
+            || f.title.contains("CISA KEV")
+            || f.title.contains("[CISA-KEV")
+            || f.evidence.contains("[CISA-KEV")
+            || f.evidence.contains("CISA KEV")
+            || f.evidence.contains("[KEV]")
+        {
             any_kev = true;
         }
         if let Some(ep_v) = extract_epss_pct(&f.evidence) {
@@ -2076,8 +2088,7 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         {
             layer_hits[7] = Some(f);
         } else if (matches!(cwe_u.as_str(), "CWE-639" | "CWE-285" | "CWE-915")
-            || cl.contains("bola")
-            || cl.contains("bfla")
+            || has_bola_bfla_idor_word(&cl)
             || cl.contains("bopla")
             || cl.contains("graphql")
             || cl.contains("grpc"))
@@ -2095,8 +2106,8 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         {
             layer_hits[5] = Some(f);
         } else if (cl.contains("kubernetes")
-            || tl.contains("k8s")
-            || tl.contains("pod")
+            || has_ascii_word(&tl, b"k8s")
+            || (has_ascii_word(&tl, b"pod") && (cl.contains("container") || cl.contains("iac") || tl.contains("kubernetes")))
             || tl.contains("clusterrole"))
             && layer_hits[4].is_none()
         {

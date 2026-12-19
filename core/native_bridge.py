@@ -360,7 +360,9 @@ def get_native_lib() -> ctypes.CDLL | None:
                     p.stat().st_mtime > SO_PATH.stat().st_mtime for p in (*cpp_files, *hdr_files)
                 )
                 if need_build and cpp_files and shutil.which("g++") and os.access(NATIVE_DIR, os.W_OK):
-                    tmp_so = NATIVE_DIR / f".libspectre_accel.so.tmp.{os.getpid()}.{threading.get_ident()}"
+                    tmp_so = NATIVE_DIR / ".libspectre_accel.tmp.stage"
+                    if tmp_so.is_symlink():
+                        raise RuntimeError("Refusing symlinked C++17 stage artifact")
                     try:
                         _run_isolated_subproc(
                             [
@@ -377,8 +379,6 @@ def get_native_lib() -> ctypes.CDLL | None:
                     except Exception:
                         if not SO_PATH.exists():
                             raise
-                    finally:
-                        tmp_so.unlink(missing_ok=True)
             if SO_PATH.exists():
                 if sys.platform.startswith("win") and hasattr(os, "add_dll_directory"):
                     for dll_dir in (
@@ -545,7 +545,9 @@ def get_rust_lib() -> ctypes.CDLL | None:
                 cargo_bin = _resolve_cargo_bin()
                 rustc_bin = _resolve_rustc_bin()
                 if need_build and RUST_SRC.exists() and (cargo_bin or rustc_bin) and os.access(NATIVE_DIR, os.W_OK):
-                    tmp_rs = NATIVE_DIR / f".libspectre_rust_core.so.tmp.{os.getpid()}.{threading.get_ident()}"
+                    tmp_rs = NATIVE_DIR / ".libspectre_rust_core.tmp.stage"
+                    if tmp_rs.is_symlink():
+                        raise RuntimeError("Refusing symlinked Rust stage artifact")
                     built_via_cargo = False
                     if cargo_bin and cargo_toml.is_file():
                         try:
@@ -594,8 +596,6 @@ def get_rust_lib() -> ctypes.CDLL | None:
                         except Exception:
                             if not RUST_SO_PATH.exists():
                                 raise
-                        finally:
-                            tmp_rs.unlink(missing_ok=True)
             if RUST_SO_PATH.exists():
                 rlib = ctypes.CDLL(str(RUST_SO_PATH))
                 rlib.spectre_rust_abi_version.argtypes = []
@@ -1274,7 +1274,9 @@ def get_go_indexer_bin() -> Path | None:
                 need_build = (not GO_BIN_PATH.is_file()) or any(p.stat().st_mtime > GO_BIN_PATH.stat().st_mtime for p in go_files)
                 go_bin = _resolve_go_bin()
                 if need_build and go_files and go_bin and os.access(NATIVE_DIR, os.W_OK):
-                    tmp_go = NATIVE_DIR / f".spectre-intel-indexer.tmp.{os.getpid()}.{threading.get_ident()}"
+                    tmp_go = NATIVE_DIR / ".spectre-intel-indexer.tmp.stage"
+                    if tmp_go.is_symlink():
+                        raise RuntimeError("Refusing symlinked Go stage artifact")
                     try:
                         _run_isolated_subproc(
                             [go_bin, "build", "-ldflags=-s -w", "-o", str(tmp_go), "."],
@@ -1287,8 +1289,6 @@ def get_go_indexer_bin() -> Path | None:
                     except Exception:
                         if not GO_BIN_PATH.is_file():
                             raise
-                    finally:
-                        tmp_go.unlink(missing_ok=True)
             if GO_BIN_PATH.is_file():
                 _GO_BIN = GO_BIN_PATH
         except Exception:
@@ -2098,11 +2098,26 @@ class SpectreNativeDaemonClient:
                 uds_addr = f"\x00{raw_name}"
             elif hasattr(socket, "AF_UNIX") and not sys.platform.startswith("win"):
                 rt_sock_dir = Path(tempfile.gettempdir()) / f"spectre_rt_{uid}"
-                rt_sock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-                os.chmod(rt_sock_dir, 0o700)
-                sock_pf = rt_sock_dir / f"eng_{cur_pid}_{os.urandom(4).hex()}.sock"
-                cli_addr = str(sock_pf)
-                uds_addr = str(sock_pf)
+                sock_dir_safe = False
+                try:
+                    rt_sock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    lst_rt = rt_sock_dir.lstat()
+                    if not rt_sock_dir.is_symlink() and lst_rt.st_uid == uid:
+                        os.chmod(rt_sock_dir, 0o700)
+                        sock_dir_safe = True
+                except OSError:
+                    sock_dir_safe = False
+                if sock_dir_safe:
+                    sock_pf = rt_sock_dir / f"eng_{cur_pid}_{os.urandom(4).hex()}.sock"
+                    cli_addr = str(sock_pf)
+                    uds_addr = str(sock_pf)
+                else:
+                    ephem = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    ephem.bind(("127.0.0.1", 0))
+                    free_port = int(ephem.getsockname()[1])
+                    ephem.close()
+                    cli_addr = f"tcp://127.0.0.1:{free_port}"
+                    uds_addr = cli_addr
             else:
                 ephem = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 ephem.bind(("127.0.0.1", 0))
@@ -2622,6 +2637,9 @@ def fast_go_inspect_oci_registry(
     max_layer_bytes: int = 67108864,
     timeout_ms: int = 10000,
     timeout_s: float = 45.0,
+    *,
+    in_scope_hosts: list[str] | None = None,
+    out_of_scope: list[str] | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "image_ref": str(image_ref or "").strip(),
@@ -2631,6 +2649,10 @@ def fast_go_inspect_oci_registry(
         "max_layer_bytes": int(max_layer_bytes),
         "timeout_ms": int(timeout_ms),
     }
+    if in_scope_hosts:
+        payload["in_scope_hosts"] = [str(x) for x in in_scope_hosts if str(x).strip()]
+    if out_of_scope:
+        payload["out_of_scope"] = [str(x) for x in out_of_scope if str(x).strip()]
     if bearer_token:
         payload["bearer_token"] = str(bearer_token)
     if username or password:
@@ -2789,6 +2811,8 @@ def fast_go_audit_ldap_posture(
     base_dn: str = "",
     proxy_url: str = "",
     verify_tls: bool = False,
+    in_scope_hosts: list[str] | None = None,
+    out_of_scope: list[str] | None = None,
     timeout_ms: int = 4500,
     timeout_s: float = 15.0,
 ) -> dict[str, Any]:
@@ -2804,6 +2828,10 @@ def fast_go_audit_ldap_posture(
         "verify_tls": bool(verify_tls),
         "timeout_ms": int(timeout_ms),
     }
+    if in_scope_hosts:
+        payload["in_scope_hosts"] = [str(x) for x in in_scope_hosts if str(x).strip()]
+    if out_of_scope:
+        payload["out_of_scope"] = [str(x) for x in out_of_scope if str(x).strip()]
     if proxy_url:
         payload["proxy_url"] = str(proxy_url).strip()
     res = _call_go_json_mode("-audit-ldap-posture", payload, timeout_s=timeout_s)

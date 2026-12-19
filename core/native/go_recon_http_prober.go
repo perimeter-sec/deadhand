@@ -505,11 +505,16 @@ func isUnsafeTargetReconGo(
 		if isSpecialNonRoutableIPGo(parsedIP) {
 			return true
 		}
-		if isPrivateRFC1918OrULAGo(host) && len(inScope) > 0 && !isIPExplicitlyInScopeGo(host, inScope, outScope) {
+		if isPrivateRFC1918OrULAGo(host) && (len(inScope) == 0 || !isIPExplicitlyInScopeGo(host, inScope, outScope)) {
 			return true
 		}
-	} else if !hasProxy {
-		return false
+	} else {
+		if hasProxy && len(inScope) == 0 && (isInternalOrLabDomainGo(host) || isPrivateDomainSuffixGo(host)) {
+			return true
+		}
+		if !hasProxy {
+			return false
+		}
 	}
 	return false
 }
@@ -789,6 +794,7 @@ func probeSingleCandidateReconGo(
 						var fStatus int
 						var fHdr http.Header
 						var fBody []byte
+						latchedHopStrip := false
 						for hop := 1; hop <= 4; hop++ {
 							if isUnsafeTargetReconGo(curURL, req.InScopeHosts, req.OutOfScope, allowLoopback, hasProxy) {
 								break
@@ -798,8 +804,11 @@ func probeSingleCandidateReconGo(
 								break
 							}
 							curOrig := canonicalOriginKeyGo(curU)
-							hopStripAuth := curOrig != initOrig ||
-								shouldStripAuthReconGo(curURL, pHost, req.VHostIPMap, singleHttpTarget)
+							if curOrig != initOrig ||
+								shouldStripAuthReconGo(curURL, pHost, req.VHostIPMap, singleHttpTarget) {
+								latchedHopStrip = true
+							}
+							hopStripAuth := latchedHopStrip
 							scH, hdrH, bH, hErr := doSingleHttpGetReconGo(
 								cli, curURL, req.CustomHeaders, hopStripAuth, 655360,
 							)
@@ -1371,6 +1380,7 @@ func fetchSingleJsBundleReconGo(
 	var finalStatus int
 	var finalHdr http.Header
 	var rawBytes []byte
+	latchedStrip := false
 	for hop := 0; hop <= 4; hop++ {
 		if isUnsafeTargetReconGo(curURL, req.InScopeHosts, req.OutOfScope, allowLoopback, hasProxy) {
 			return nil
@@ -1385,11 +1395,14 @@ func fetchSingleJsBundleReconGo(
 		if req.VHostIPMap != nil {
 			mappedIP = req.VHostIPMap[curHost]
 		}
-		stripAuth := (hop > 0 && curOrig != initOrig) ||
+		if (hop > 0 && curOrig != initOrig) ||
 			(strings.EqualFold(curU.Scheme, "http") &&
 				!isLoopbackHostOrIPGo(curHost) &&
 				!isLoopbackHostOrIPGo(mappedIP) &&
-				(len(req.InScopeHosts) != 1 || hop > 0))
+				(len(req.InScopeHosts) != 1 || hop > 0)) {
+			latchedStrip = true
+		}
+		stripAuth := latchedStrip
 		sc, hdr, body, hErr := doSingleHttpGetReconGo(
 			cli, curURL, req.CustomHeaders, stripAuth, maxFetchBytes,
 		)

@@ -9,6 +9,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed & Hardened
+- **C++17 & Rust ABI 1000 Memory, FFI & Cross-OS Hardening:** Enforced strict UTF-8 rune-boundary truncation across Rust FFI exports, `OPENSSL_cleanse` key-material wiping and non-blocking `SpectrePoller` socket/FD cleanup in `libspectre_accel.so`, exact buffer return-code parity (`0`, `-1`, `-2`), and Base64URL Vite bundle-hash normalization (`index-[A-Za-z0-9_-]{8}.js`).
+- **Go Native Engine Concurrency, B-Tree Bounds & Proxy/SSRF OPSEC:** Hardened `SQLite format 3` B-Tree `io.ReaderAt` varint/cell bounds and `[1, 1]` `DELETE` journal checks, fail-closed `--proxy` routing across `127` (`112` TCP + `15` UDP) wire verifiers, OCI/CSAF/OSV streams, and multi-domain VHost `Host` header isolation without cross-tenant bleed, plus IMDSv4/IMDSv6 and RFC 6052/8215 NAT64 DNS-rebinding blocks.
+- **12-Language Hybrid SAST, 2-Hop VEX SCA & 157-Secret Verifier Precision:** Fixed cross-file monorepo alias resolution, C/C++/Kotlin/Ruby/Rust recursive-descent CST edge cases, filename-aware secret verifier routing, and OSV `LastAffected` SemVer upper-bound synthesis.
+- **Notus Multi-Distro LSC, MSRC/PSIRT & HostKB NVT v3 DAG Detection Parity:** Preserved vendor `-h<N>`/`-s<N>` hotfix tags (PAN-OS `CVE-2024-3400`, OpenSSH `CVE-2024-6387` `< 9.8`), Alpine `-r<N>` and OS distro backport `QoD: 60%` tagging (`Law 10`), JSON-array MSRC `superseded_by_kb`, round-ordered Kahn `HostKB` DAG implicit edges, and `35%` skeleton-hash Soft-200 tolerance.
+- **Web-RBAC Control Plane, Browser Studio, GTK3 UI & Read-Only Runtime Safety:** Added `AuthSource` (`local` vs `oidc`) session isolation, bidirectional OIDC PKCE `nonce` checks, `PrincipalCanAccessAssetGo` enforcement across compliance/lifecycle/Studio IPC routes, fail-closed `4,096`-entry mTLS zone cert pinning, loopback DNS-rebinding `Host` guards in Browser Studio, `--read-only` rootless container CI verification, and cross-OS `ru_maxrss` (`darwin` bytes vs Linux KiB) measurement parity.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

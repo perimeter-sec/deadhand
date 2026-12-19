@@ -16,15 +16,30 @@ from core.scope_guard import ScopeGuard
 
 
 # --- / WAF ORIGIN IP UNMASKER (TRUE TLS SNI + HOST INJECTION) ---
-def _raw_sni_https_get(ip_addr: str, host_name: str, path: str = "/", timeout: float = 4.0) -> tuple[int, bytes, list[str]]:
+def _raw_sni_https_get(ip_addr: str, host_name: str, path: str = "/", timeout: float = 4.0, proxy_url: str = "") -> tuple[int, bytes, list[str]]:
+    import ipaddress
     from core.native_bridge import fast_go_http_exchange
 
+    if str(proxy_url or "").strip():
+        return 0, b"", []
     try:
-        fmt_ip = f"[{ip_addr}]" if (":" in ip_addr and not ip_addr.startswith("[")) else ip_addr
+        ip_obj = ipaddress.ip_address(str(ip_addr or "").strip().strip("[]"))
+        if ScopeGuard.is_cloud_metadata_or_nonroutable_ip(ip_obj):
+            return 0, b"", []
+        clean_host = str(host_name or "").strip().strip("[]")
+        target_u = (
+            f"https://{ScopeGuard.format_url_host(clean_host)}{path}"
+            if clean_host
+            else f"https://{ScopeGuard.format_url_host(str(ip_obj))}{path}"
+        )
+        vh_map = {clean_host.lower(): str(ip_obj)} if clean_host else {}
+        in_sc = [clean_host.lower(), str(ip_obj)] if clean_host else [str(ip_obj)]
         rep = fast_go_http_exchange(
             "GET",
-            f"https://{fmt_ip}{path}",
-            headers={"Host": host_name, "User-Agent": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64)"},
+            target_u,
+            headers={"Host": clean_host or str(ip_obj), "User-Agent": "Mozilla/5.0 (X11; Ubuntu; Linux x86_64)"},
+            vhost_ip_map=vh_map,
+            in_scope_hosts=in_sc,
             verify_tls=False,
             follow_redirects=False,
             max_bytes=65536,
@@ -84,6 +99,8 @@ def unmask_cloudflare_origin_ips(db, session: Any, project_id: int, apex_domain:
 
     log_fn(f"[SPECTRE Origin IP Unmasker] {primary_host} uchun True TLS SNI + Host Injection orqali Origin IP tekshirilmoqda...")
 
+    import ipaddress as _ipa_spf
+    is_priv_prim = bool(ScopeGuard.classify_target(primary_host).get("is_private"))
     candidate_ips = set()
     for d in domains:
         ip = d.get("ip", "")
@@ -94,6 +111,16 @@ def unmask_cloudflare_origin_ips(db, session: Any, project_id: int, apex_domain:
         for txt_val in recs.get("TXT", []):
             for m_ip in re.findall(r"ip4:(\d+\.\d+\.\d+\.\d+)", str(txt_val)):
                 if m_ip not in primary_direct_ips:
+                    try:
+                        ip_spf = _ipa_spf.ip_address(m_ip)
+                    except ValueError:
+                        continue
+                    if ScopeGuard.is_cloud_metadata_or_nonroutable_ip(ip_spf):
+                        continue
+                    if ip_spf.is_loopback or ip_spf.is_link_local or ip_spf.is_multicast or ip_spf.is_unspecified:
+                        continue
+                    if ip_spf.is_private and not is_priv_prim:
+                        continue
                     candidate_ips.add(m_ip)
 
     try:

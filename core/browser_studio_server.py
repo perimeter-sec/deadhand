@@ -37,8 +37,9 @@ from core.compliance_exporter import (
 )
 from core.database import DatabaseManager
 from core.feed_updater import sync_cisa_kev_feed
-from core.http_engine import SpectreHttpSession
+from core.http_engine import SpectreHttpSession, is_unsafe_redirect_target
 from core.i18n_catalog import normalize_lang_code
+from core.nvt_declarative_engine import _is_safe_readonly_step_py
 from core.models import (
     SCAN_PROFILES,
     get_scan_profile,
@@ -68,9 +69,14 @@ def _is_valid_proxy_url(raw_proxy: str) -> bool:
     s = str(raw_proxy or "").strip()
     if not s:
         return True
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in s):
+        return False
     try:
         u = urllib.parse.urlparse(s)
-        return u.scheme.lower() in ("http", "https", "socks5", "socks5h") and bool(u.hostname) and bool(u.port)
+        pt = u.port
+        if u.scheme.lower() not in ("http", "https", "socks5", "socks5h") or not (u.hostname or "").strip():
+            return False
+        return pt is None or (1 <= int(pt) <= 65535)
     except Exception:
         return False
 
@@ -83,8 +89,15 @@ def _sanitize_auth_header(raw_auth: str) -> tuple[str, str] | None:
         return ("Authorization", clean)
     if ":" in clean:
         k, v = clean.split(":", 1)
-        if k.strip() and v.strip():
-            return (k.strip(), v.strip())
+        k_cl, v_cl = k.strip(), v.strip()
+        if (
+            k_cl
+            and v_cl
+            and re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", k_cl)
+            and k_cl.lower() not in ("host", "content-length", "transfer-encoding", "connection", "proxy-authorization")
+        ):
+            return (k_cl, v_cl)
+        return None
     if "=" in clean:
         return ("Cookie", clean)
     return ("Authorization", f"Bearer {clean}")
@@ -135,6 +148,13 @@ class BrowserStudioBackend:
         ev = self._active_cancel_event
         if ev is not None:
             ev.set()
+        for attr_s in ("session", "osint_session"):
+            sess_o = getattr(self.recon_agent, attr_s, None)
+            if sess_o is not None and hasattr(sess_o, "close"):
+                try:
+                    sess_o.close()
+                except Exception:
+                    pass
         self.db.close()
 
     def emit(self, ev_name: str, data: Any) -> tuple[int, dict[str, Any]]:
@@ -160,11 +180,16 @@ class BrowserStudioBackend:
 
     def _build_daemon_payload(self) -> dict[str, Any]:
         ping = fast_go_daemon_ping()
-        ok = isinstance(ping, dict) and int(ping.get("abi") or 0) >= 1000
+        ipc_val = str((ping or {}).get("ipc") or "")
+        ok = (
+            isinstance(ping, dict)
+            and ipc_val in ("AF_UNIX_SO_PEERCRED", "AF_UNIX_LOCAL_PEERCRED", "TCP_LOOPBACK_TOKEN")
+            and int(ping.get("abi") or 0) >= 1000
+        )
         return {
             "active": ok,
             "abi": int((ping or {}).get("abi") or 1000),
-            "ipc": str((ping or {}).get("ipc") or "STANDBY"),
+            "ipc": ipc_val if ok else "STANDBY",
             "peercred": "OK" if ok else "STANDBY",
             "socket_addr": str((ping or {}).get("socket_addr") or ""),
             "rpc_count": int((ping or {}).get("rpc_count") or 0),
@@ -257,31 +282,39 @@ class BrowserStudioBackend:
         self.vuln_agent.configure_context(primary_auth="", secondary_auth="", proxy_url="")
 
     def _start_scan_worker(self, phase: str) -> None:
-        if not self.current_project_id or self.is_running_job:
-            return
-        pid = int(self.current_project_id)
-        if self._proxy_url and not _is_valid_proxy_url(self._proxy_url):
-            self.log_msg("[PROXY-FAIL-CLOSED] Invalid outbound proxy URL rejected.")
-            return
-        self._reset_sessions()
-        cancel_ev = threading.Event()
-        self._active_cancel_event = cancel_ev
-        self.recon_agent.cancel_events[pid] = cancel_ev
-        self.vuln_agent.cancel_events[pid] = cancel_ev
-        parsed_a = _sanitize_auth_header(self._auth_a)
-        if parsed_a is not None:
-            self.recon_agent.session.headers[parsed_a[0]] = parsed_a[1]
-        if self._proxy_url:
-            self.recon_agent.session.proxies.update({"http": self._proxy_url, "https": self._proxy_url})
-            if hasattr(self.recon_agent, "osint_session"):
-                self.recon_agent.osint_session.proxies.update({"http": self._proxy_url, "https": self._proxy_url})
-        self.vuln_agent.configure_context(
-            primary_auth=self._auth_a,
-            secondary_auth=self._auth_b,
-            proxy_url=self._proxy_url,
-            since_git_ref=self._since_git_ref,
-        )
-        self.is_running_job = True
+        with self._lock:
+            if not self.current_project_id or self.is_running_job:
+                return
+            pid = int(self.current_project_id)
+            run_proxy = str(self._proxy_url or "").strip()
+            if run_proxy and not _is_valid_proxy_url(run_proxy):
+                self.log_msg("[PROXY-FAIL-CLOSED] Invalid outbound proxy URL rejected.")
+                return
+            run_auth_a = self._auth_a
+            run_auth_b = self._auth_b
+            run_git_ref = self._since_git_ref
+            run_lsc = self._lsc_target
+            prof_spec = get_scan_profile(self._profile_id)
+            rec_mode = self._recon_mode or str(prof_spec.get("recon_mode") or "full")
+            self._reset_sessions()
+            cancel_ev = threading.Event()
+            self._active_cancel_event = cancel_ev
+            self.recon_agent.cancel_events[pid] = cancel_ev
+            self.vuln_agent.cancel_events[pid] = cancel_ev
+            parsed_a = _sanitize_auth_header(run_auth_a)
+            if parsed_a is not None:
+                self.recon_agent.session.headers[parsed_a[0]] = parsed_a[1]
+            if run_proxy:
+                self.recon_agent.session.proxies.update({"http": run_proxy, "https": run_proxy})
+                if hasattr(self.recon_agent, "osint_session"):
+                    self.recon_agent.osint_session.proxies.update({"http": run_proxy, "https": run_proxy})
+            self.vuln_agent.configure_context(
+                primary_auth=run_auth_a,
+                secondary_auth=run_auth_b,
+                proxy_url=run_proxy,
+                since_git_ref=run_git_ref,
+            )
+            self.is_running_job = True
 
         def _prog(frac: float, text: str) -> None:
             clamped = max(0.0, min(1.0, float(frac)))
@@ -289,21 +322,45 @@ class BrowserStudioBackend:
 
         def _worker() -> None:
             try:
+                proj_row = self.db.get_project(pid) or {}
+                eff_enable_cli = bool(prof_spec.get("enable_cli", True))
+                active_tool_ids = self.recon_agent.resolve_active_tool_ids(enable_cli=eff_enable_cli)
+                notes_obj: dict[str, Any] = {}
+                try:
+                    raw_n = str(proj_row.get("notes") or "").strip()
+                    if raw_n.startswith("{"):
+                        notes_obj = json.loads(raw_n) or {}
+                except Exception:
+                    notes_obj = {}
+                eff_lsc = str(run_lsc or notes_obj.get("lsc_target") or "").strip()
+                eff_git_ref = str(run_git_ref or notes_obj.get("since_git_ref") or "").strip()
+                proj_tgt = str(proj_row.get("primary_target") or "").strip().lower()
+                skip_net_recon = proj_tgt in ("repo-audit.local", "oci-audit.local", "netos-audit.local") or eff_lsc.lower().startswith(("oci://", "oci-registry://"))
                 _prog(0.05, f"SPECTRE {phase.upper()} scan running...")
-                if phase in ("all", "recon") and not cancel_ev.is_set():
+                if (not skip_net_recon) and phase in ("all", "recon") and not cancel_ev.is_set():
                     self.recon_agent.run_full_recon(
                         pid,
+                        active_tool_ids,
                         self.log_msg,
-                        mode=self._recon_mode,
+                        recon_mode=rec_mode or "full",
                         progress_fn=_prog,
-                        scan_profile=self._profile_id,
+                        cancel_event=cancel_ev,
                     )
+                if eff_lsc and phase in ("all", "vuln") and not cancel_ev.is_set():
+                    from core.credentialed_auditor import run_credentialed_ssh_audit
+
+                    run_credentialed_ssh_audit(self.db, pid, eff_lsc, self.log_msg, proxy_url=run_proxy)
                 if phase in ("all", "vuln") and not cancel_ev.is_set():
                     self.vuln_agent.run_assessment(
                         pid,
                         self.log_msg,
+                        enable_cli=eff_enable_cli,
                         progress_fn=_prog,
-                        since_git_ref=self._since_git_ref,
+                        cancel_event=cancel_ev,
+                        active_dast=(not skip_net_recon) and bool(prof_spec.get("active_dast", True)),
+                        socket_audit=(not skip_net_recon) and bool(prof_spec.get("socket_audit", True)),
+                        active_tool_ids=active_tool_ids,
+                        since_git_ref=eff_git_ref,
                     )
                 if phase in ("all", "triage") and not cancel_ev.is_set():
                     self.triage_agent.run_triage_and_chaining(pid, self.log_msg)
@@ -312,7 +369,8 @@ class BrowserStudioBackend:
                 self.log_msg(f"[ERR] Scan worker exception: {exc}")
                 _prog(0.0, "Scan interrupted.")
             finally:
-                self.is_running_job = False
+                with self._lock:
+                    self.is_running_job = False
                 projs = self.db.get_projects()
                 self.emit("projects", {"projects": projs, "current_id": self.current_project_id})
                 self.emit("bundle", self._build_bundle_payload(self.current_project_id))
@@ -431,9 +489,14 @@ class BrowserStudioBackend:
                 self.vuln_agent.abort_project(self.current_project_id)
                 self.log_msg("[ABORT] Active job cancellation requested.")
         elif act == "set_triage":
-            fid = int(msg.get("finding_id") or 0)
+            try:
+                fid = int(msg.get("finding_id") or 0)
+            except (TypeError, ValueError):
+                fid = 0
             st = str(msg.get("status") or "Verified").strip()
-            if fid > 0 and st in ("Verified", "Manual-Review", "False-Positive", "Remediated", "Accepted-Risk"):
+            if st == "Accepted-Risk":
+                st = "Risk-Accepted"
+            if fid > 0 and st in ("Verified", "Manual-Review", "False-Positive", "Remediated", "Risk-Accepted"):
                 self.db.update_finding_triage(fid, st)
                 _push("bundle", self._build_bundle_payload(self.current_project_id))
         elif act == "retriage_project":
@@ -444,8 +507,7 @@ class BrowserStudioBackend:
                 _push("bundle", self._build_bundle_payload(pid))
         elif act == "generate_report":
             if self.current_project_id:
-                os.environ["SPECTRE_LANG"] = self.lang
-                rep = self.triage_agent.generate_reports(int(self.current_project_id))
+                rep = self.triage_agent.generate_reports(int(self.current_project_id), lang=self.lang)
                 _push("report_text", {"text": str(rep.get("markdown_preview") or "")})
         elif act == "export_artifacts":
             if self.current_project_id:
@@ -479,33 +541,41 @@ class BrowserStudioBackend:
             url = str(msg.get("url") or "").strip()
             method = str(msg.get("method") or "GET").strip().upper()
             px = str(msg.get("proxy") or self._proxy_url or "").strip()
+            req_body_s = str(msg.get("body") or "")
             if url and self.current_project_id:
                 proj = self.db.get_project(int(self.current_project_id)) or {}
                 sg = ScopeGuard(str(proj.get("in_scope") or ""), str(proj.get("out_of_scope") or ""))
-                in_sc, reason = sg.is_in_scope(url)
+                in_sc, reason = sg.is_in_scope(url, proxy_active=bool(px))
                 if not in_sc:
                     _push("repeater", {"output": f"[SCOPE-BLOCKED] {url} rejected: {reason}"})
                 elif px and not _is_valid_proxy_url(px):
                     _push("repeater", {"output": "[PROXY-FAIL-CLOSED] Invalid proxy URL"})
+                elif method not in ("GET", "HEAD", "OPTIONS", "POST") or (
+                    method == "POST" and req_body_s and not _is_safe_readonly_step_py("POST", "/", req_body_s)
+                ):
+                    _push("repeater", {"output": f"[READ-ONLY-BLOCKED] Mutating HTTP verb or payload ({method}) disallowed by defensive charter."})
+                elif is_unsafe_redirect_target(url, sg, proxy_active=bool(px)):
+                    _push("repeater", {"output": f"[SSRF-BLOCKED] {url} rejected by loopback/IMDS/rebinding guard."})
                 else:
-                    sess = SpectreHttpSession()
-                    if px:
-                        sess.proxies.update({"http": px, "https": px})
-                    auth_h = _sanitize_auth_header(str(msg.get("auth") or self._auth_a or ""))
-                    hdrs: dict[str, str] = {}
-                    if auth_h:
-                        hdrs[auth_h[0]] = auth_h[1]
-                    for ln in str(msg.get("headers") or "").splitlines():
-                        if ":" in ln:
-                            hk, hv = ln.split(":", 1)
-                            if hk.strip():
-                                hdrs[hk.strip()] = hv.strip()
+                    sess = SpectreHttpSession(scope=sg)
                     try:
+                        if px:
+                            sess.proxies.update({"http": px, "https": px})
+                        auth_h = _sanitize_auth_header(str(msg.get("auth") or self._auth_a or ""))
+                        hdrs: dict[str, str] = {}
+                        if auth_h:
+                            hdrs[auth_h[0]] = auth_h[1]
+                        for ln in str(msg.get("headers") or "").splitlines():
+                            if ":" in ln:
+                                hk, hv = ln.split(":", 1)
+                                hk_c = hk.strip()
+                                if hk_c and hk_c.lower() not in ("host", "content-length", "transfer-encoding", "connection", "proxy-authorization"):
+                                    hdrs[hk_c] = hv.strip()
                         resp = sess.request(
                             method,
                             url,
                             headers=hdrs,
-                            data=str(msg.get("body") or "").encode("utf-8") if msg.get("body") else None,
+                            data=req_body_s.encode("utf-8") if req_body_s else None,
                             timeout=8.0,
                             allow_redirects=False,
                         )
@@ -513,28 +583,71 @@ class BrowserStudioBackend:
                         _push("repeater", {"output": f"HTTP {resp.status_code}\n{hdr_dump}\n\n{resp.text[:16384]}"})
                     except Exception as exc:
                         _push("repeater", {"output": f"[TRANSPORT-ERR] {exc}"})
+                    finally:
+                        sess.close()
         elif act == "verify_bola_live":
             url = str(msg.get("url") or "").strip()
+            method_b = str(msg.get("method") or "GET").strip().upper()
             px = str(msg.get("proxy") or self._proxy_url or "").strip()
+            body_b = str(msg.get("body") or "")
+            try:
+                fid_b = int(msg.get("finding_id") or 0)
+            except (TypeError, ValueError):
+                fid_b = 0
+
+            def _push_bola_err(err_msg: str) -> None:
+                self.log_msg(err_msg)
+                _push("repeater", {"output": err_msg})
+                _push("role_diff", {
+                    "finding_id": fid_b,
+                    "method": method_b,
+                    "url": url,
+                    "error": err_msg,
+                    "report_text": err_msg,
+                    "role_a_status": 0,
+                    "role_b_status": 0,
+                    "anon_status": 0,
+                    "role_a_body": err_msg,
+                    "role_b_body": err_msg,
+                    "anon_body": err_msg,
+                })
+
             if url and self.current_project_id:
-                proj = self.db.get_project(int(self.current_project_id)) or {}
-                sg = ScopeGuard(str(proj.get("in_scope") or ""), str(proj.get("out_of_scope") or ""))
-                if sg.is_in_scope(url)[0]:
-                    res = fast_go_verify_bola_live(
-                        method=str(msg.get("method") or "GET"),
-                        url=url,
-                        headers_raw=str(msg.get("headers") or ""),
-                        body=str(msg.get("body") or ""),
-                        auth_a=str(msg.get("auth_a") or self._auth_a or ""),
-                        auth_b=str(msg.get("auth_b") or self._auth_b or ""),
-                        proxy_url=px,
-                    )
-                    if isinstance(res, dict):
-                        res["finding_id"] = int(msg.get("finding_id") or 0)
-                        _push("role_diff", res)
+                if px and not _is_valid_proxy_url(px):
+                    _push_bola_err("[PROXY-FAIL-CLOSED] Invalid proxy URL rejected in BOLA replay.")
+                elif method_b not in ("GET", "HEAD", "OPTIONS", "POST") or (
+                    method_b == "POST" and body_b and not _is_safe_readonly_step_py("POST", "/", body_b)
+                ):
+                    _push_bola_err(f"[READ-ONLY-BLOCKED] Mutating verb or payload ({method_b}) rejected in BOLA replay.")
+                else:
+                    proj = self.db.get_project(int(self.current_project_id)) or {}
+                    sg = ScopeGuard(str(proj.get("in_scope") or ""), str(proj.get("out_of_scope") or ""))
+                    in_sc_b, rsn_b = sg.is_in_scope(url, proxy_active=bool(px))
+                    if not in_sc_b:
+                        _push_bola_err(f"[SCOPE-BLOCKED] {url} rejected: {rsn_b}")
+                    elif is_unsafe_redirect_target(url, sg, proxy_active=bool(px)):
+                        _push_bola_err(f"[SSRF-BLOCKED] {url} rejected by loopback/IMDS/rebinding guard.")
+                    else:
+                        res = fast_go_verify_bola_live(
+                            method=method_b,
+                            url=url,
+                            headers_raw=str(msg.get("headers") or ""),
+                            body=body_b,
+                            auth_a=str(msg.get("auth_a") or self._auth_a or ""),
+                            auth_b=str(msg.get("auth_b") or self._auth_b or ""),
+                            proxy_url=px,
+                        )
+                        if isinstance(res, dict):
+                            res["finding_id"] = fid_b
+                            _push("role_diff", res)
         elif act == "sync_kev":
-            info = sync_cisa_kev_feed(proxy_url=self._proxy_url)
-            self.log_msg(f"[KEV-SYNC] {info}")
+            px = str(self._proxy_url or "").strip()
+            if px and not _is_valid_proxy_url(px):
+                self.log_msg("[PROXY-FAIL-CLOSED] Invalid proxy URL rejected for KEV sync.")
+            else:
+                px_map = {"http": px, "https": px} if px else None
+                info = sync_cisa_kev_feed(proxies=px_map)
+                self.log_msg(f"[KEV-SYNC] {info}")
 
         return {"ok": True, "seq": self._event_seq, "events": immediate}
 
@@ -557,6 +670,7 @@ class BrowserStudioServer:
             raise ValueError(
                 f"Refusing non-loopback Browser Studio bind host '{host}' without --ui-allow-remote"
             )
+        self.allow_remote = bool(allow_remote)
         self.backend = BrowserStudioBackend(db_path=db_path, reports_dir=reports_dir, lang=lang)
         self.require_boot_token = require_boot_token
         self._raw_html = STUDIO_HTML_PATH.read_text(encoding="utf-8")
@@ -583,8 +697,21 @@ class BrowserStudioServer:
                 morsel = ck.get("spectre_studio_sid")
                 return bool(morsel and hmac.compare_digest(morsel.value, srv_ref.backend.session_cookie))
 
+            def _check_host_authority(self) -> bool:
+                if srv_ref.allow_remote:
+                    return True
+                raw_h = str(self.headers.get("Host") or "").strip().lower()
+                if not raw_h:
+                    return False
+                try:
+                    u_h = urllib.parse.urlparse(f"http://{raw_h}")
+                    h_only = (u_h.hostname or "").strip()
+                except Exception:
+                    return False
+                return bool(h_only and _is_loopback_bind_host(h_only))
+
             def _check_csrf_and_origin(self) -> bool:
-                if not self._check_session_cookie():
+                if not self._check_host_authority() or not self._check_session_cookie():
                     return False
                 got_csrf = str(self.headers.get("X-Spectre-Csrf") or "")
                 if not got_csrf or not hmac.compare_digest(got_csrf, srv_ref.backend.csrf_token):
@@ -608,6 +735,7 @@ class BrowserStudioServer:
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                self.send_header("Referrer-Policy", "no-referrer")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("X-Frame-Options", "DENY")
                 self.send_header("Content-Security-Policy", srv_ref.csp_policy)
@@ -617,6 +745,13 @@ class BrowserStudioServer:
                 self.wfile.write(body)
 
             def do_GET(self) -> None:  # noqa: N802
+                if not self._check_host_authority():
+                    self._send_bytes(
+                        HTTPStatus.FORBIDDEN,
+                        "text/plain; charset=utf-8",
+                        b"SPECTRE Studio loopback Host header required.",
+                    )
+                    return
                 parsed = urllib.parse.urlparse(self.path)
                 qs = urllib.parse.parse_qs(parsed.query)
                 if parsed.path in ("/", "/index.html"):
@@ -702,7 +837,12 @@ class BrowserStudioServer:
                         b'{"ok":false,"error":"object_required"}',
                     )
                     return
-                res = srv_ref.backend.handle_ipc(msg)
+                try:
+                    res = srv_ref.backend.handle_ipc(msg)
+                except Exception as exc:
+                    err_b = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode("utf-8")
+                    self._send_bytes(HTTPStatus.BAD_REQUEST, "application/json; charset=utf-8", err_b)
+                    return
                 out_b = json.dumps(res, ensure_ascii=False).encode("utf-8")
                 self._send_bytes(HTTPStatus.OK, "application/json; charset=utf-8", out_b)
 

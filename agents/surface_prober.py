@@ -409,7 +409,10 @@ def hunt_cloud_and_storage_buckets(db, session, project_id: int, apex_domain: st
             with session.get(url, timeout=(2.5, 3.0), verify=False, stream=True) as r:
                 chunk = next(r.iter_content(chunk_size=24576), b"").decode("utf-8", errors="ignore")
                 status_c = r.status_code
-            if status_c == 200 and ("<ListBucketResult" in chunk or "<EnumerationResults" in chunk or "<AccessControlPolicy" in chunk):
+                ct_hdr = str(r.headers.get("Content-Type") or "").lower()
+            lead_low = chunk.lstrip()[:64].lower()
+            is_html_doc = "text/html" in ct_hdr or lead_low.startswith(("<!doctype", "<html"))
+            if status_c == 200 and not is_html_doc and ("<ListBucketResult" in chunk or "<EnumerationResults" in chunk or "<AccessControlPolicy" in chunk):
                 with c_lock:
                     cloud_xml_Payloads.append({"asset": url, "kind": "bucket_xml", "content": chunk})
                 if not is_cloud_api and ("<Contents>" in chunk or "<Blob>" in chunk):

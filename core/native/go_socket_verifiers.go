@@ -23,9 +23,9 @@ import (
 )
 
 var (
-	socketProxyMu         sync.RWMutex
-	socketProxyOverrideMu sync.Mutex
-	socketProxyUrlGo      string
+	socketProxyMu            sync.RWMutex
+	socketProxyUrlGo         string
+	globalDaemonProxyGateGo  = newDaemonProxyGroupGate("")
 )
 
 func getSocketProxyUrlGo() string {
@@ -42,13 +42,7 @@ func setSocketProxyUrlGo(v string) {
 }
 
 func enterStandaloneSocketProxyScopeGo(reqPx string) func() {
-	socketProxyOverrideMu.Lock()
-	prevPx := getSocketProxyUrlGo()
-	setSocketProxyUrlGo(reqPx)
-	return func() {
-		setSocketProxyUrlGo(prevPx)
-		socketProxyOverrideMu.Unlock()
-	}
+	return globalDaemonProxyGateGo.Enter(reqPx)
 }
 
 func joinDispHostPortGo(disp string, port int) string {
@@ -120,7 +114,7 @@ var SupportedSocketPorts = []int{
 	5671, 5672, 5900, 5984, 5985, 5986, 5989, 6160, 6333, 6379, 6380, 6443, 7001, 7233,
 	7687, 8000, 8001, 8006, 8009, 8081, 8086, 8089, 8123, 8200, 8291, 8500, 8883, 9000, 9042, 9090,
 	9092, 9093, 9100, 9200, 9443, 9600, 9999, 10050, 10250, 10255, 11112, 11211, 11434,
-	15671, 15672, 16992, 19530, 20000, 26257, 27017, 44818, 50051, 50070, 61616,
+	15671, 15672, 16992, 19530, 20000, 26257, 27017, 37777, 44818, 50000, 50051, 50070, 61616,
 }
 
 var SupportedUdpPorts = []int{

@@ -553,8 +553,16 @@ func (p *liveProxyServer) roundTripAndCapture(req *http.Request, schemeOverride 
 
 	ct := resp.Header.Get("Content-Type")
 	if !isNoisyBinaryAssetGo(&outURL, ct) {
-		prevStr := strings.ToValidUTF8(truncateValidUTF8Go(string(respBytes), 6144), "\uFFFD")
-		reqBodySafe := strings.ToValidUTF8(truncateValidUTF8Go(string(reqPreview), 8192), "\uFFFD")
+		respHeadSlice := respBytes
+		if len(respHeadSlice) > 6148 {
+			respHeadSlice = respHeadSlice[:6148]
+		}
+		reqHeadSlice := reqPreview
+		if len(reqHeadSlice) > 8196 {
+			reqHeadSlice = reqHeadSlice[:8196]
+		}
+		prevStr := strings.ToValidUTF8(truncateValidUTF8Go(string(respHeadSlice), 6144), "\uFFFD")
+		reqBodySafe := strings.ToValidUTF8(truncateValidUTF8Go(string(reqHeadSlice), 8192), "\uFFFD")
 		respFull := fmt.Sprintf("HTTP/1.1 %s\n%s\n\n%s", resp.Status, formatHeaderPreviewGo(resp.Header, false), prevStr)
 		p.emit(ProxyCaptureEvent{
 			Type:        "proxy_entry",

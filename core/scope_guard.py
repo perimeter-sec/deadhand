@@ -524,11 +524,34 @@ class ScopeGuard:
         for in_rule in self.in_scope:
             if self._matches_rule(host, in_rule, is_out_of_scope=False):
                 if target_net is not None and target_net.num_addresses > 1 and self.out_of_scope:
-                    rem = [
-                        ip_s for ip_s in self.expand_cidr_hosts(str(target_net), max_hosts=256)
-                        if self.is_in_scope(ip_s)[0]
-                    ]
-                    if not rem:
+                    rem_nets = [target_net]
+                    for out_rule in self.out_of_scope:
+                        raw_or = (out_rule or "").strip().lower()
+                        if not raw_or or raw_or.startswith("/"):
+                            continue
+                        ex_net = self._extract_cidr_network(raw_or)
+                        if ex_net is None:
+                            or_h = self.extract_host(raw_or, _allow_wildcard_rule=True)
+                            if or_h:
+                                try:
+                                    or_ip = self._unwrap_ip(ipaddress.ip_address(or_h))
+                                    ex_net = ipaddress.ip_network(f"{or_ip}/{or_ip.max_prefixlen}", strict=False)
+                                except ValueError:
+                                    ex_net = None
+                        if ex_net is None or ex_net.version != target_net.version:
+                            continue
+                        nxt_nets = []
+                        for rn in rem_nets:
+                            if not rn.overlaps(ex_net):
+                                nxt_nets.append(rn)
+                            elif ex_net.supernet_of(rn):
+                                continue
+                            else:
+                                nxt_nets.extend(rn.address_exclude(ex_net))
+                        rem_nets = nxt_nets
+                        if not rem_nets:
+                            break
+                    if not rem_nets:
                         return False, "CIDR tarmog'idagi barcha hostlar Out-of-Scope qoidasiga tushdi"
                 return True, f"In-Scope ({in_rule})"
 

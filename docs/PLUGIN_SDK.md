@@ -6,7 +6,7 @@ SPECTRE makes authoring deterministic, zero-false-positive (`0%` Soft-200 FP) vu
 
 Point your editor's YAML/JSON language server at the schemas in [`schemas/`](../schemas/):
 
-- `schemas/spectre-plugin-v3.schema.json` — Unified Open YAML Plugin SDK v3 (`http-nvt`, `tcp-nvt`, `sast-taint`, `host-lsc`, `cloud-cis`)
+- `schemas/spectre-plugin-v3.schema.json` — Unified Open YAML Plugin SDK v3 (`http-nvt`, `tcp-udp-wire`, `host-lsc`, `cloud-cspm`, `sast-treesitter`)
 - `schemas/spectre-plugin-v2.schema.json` — Stateful multi-step YAML v2 plugins (`plugins/*.yaml`)
 - `schemas/spectre-sast-rule-v1.schema.json` — Declarative 12-language hybrid (`8` `tree-sitter` + `4` pure-Rust CST) CFG/Phi-SSA SAST rules (`plugins/sast/*.yaml`, `260` rules)
 - `schemas/spectre-nvt-v3.schema.json` — Topological `HostKB` `Detect -> Gate -> Verify` NVT v3 rules (`config/nvt_v3_enterprise_pack.json`)
@@ -94,7 +94,7 @@ test_cases:
       }
 ```
 
-Validate all `55` HTTP/NVT v2 plugins and `115` `tree-sitter` SAST rules (`170` total open YAML plugins) in one command:
+Validate all `55` HTTP/NVT v2 plugins and `260` 12-language SAST rules (`315` total open YAML plugins) in one command:
 
 ```bash
 python3 spectre_cli.py --validate-plugin plugins

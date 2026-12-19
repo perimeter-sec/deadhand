@@ -742,7 +742,7 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 				hk := strings.TrimSpace(ln[:idx])
 				hv := strings.TrimSpace(ln[idx+1:])
 				lowK := strings.ToLower(hk)
-				if lowK == "authorization" || lowK == "cookie" || lowK == "host" || lowK == "content-length" {
+				if isSensitiveAuthHeaderReconGo(hk) || lowK == "proxy-authorization" || lowK == "host" || lowK == "content-length" {
 					continue
 				}
 				if hk != "" && hv != "" {

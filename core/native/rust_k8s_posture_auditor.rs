@@ -88,23 +88,38 @@ pub fn audit_k8s_posture_json(yaml_src: &str) -> String {
         let mut add_indent = 0usize;
         let mut in_host_path = false;
         let mut host_path_indent = 0usize;
+        let mut in_seccomp = false;
+        let mut seccomp_indent = 0usize;
 
         for (offset, raw_ln) in doc.lines().enumerate() {
             let lno = base_line + offset;
-            let trimmed = raw_ln.trim();
+            let raw_no_comment = strip_yaml_inline_comment_k8s(raw_ln);
+            let trimmed = raw_no_comment.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            let indent = raw_ln.len() - raw_ln.trim_start().len();
+            let indent = raw_no_comment.len() - raw_no_comment.trim_start().len();
             if in_caps_add && indent <= add_indent && !trimmed.starts_with('-') {
                 in_caps_add = false;
             }
             if in_host_path && indent <= host_path_indent {
                 in_host_path = false;
             }
+            if in_seccomp && indent <= seccomp_indent {
+                in_seccomp = false;
+            }
             if trimmed == "hostPath:" || trimmed.starts_with("hostPath:") {
                 in_host_path = true;
                 host_path_indent = indent;
+            }
+            if let Some(sp_rest) = trimmed.strip_prefix("seccompProfile:") {
+                in_seccomp = true;
+                seccomp_indent = indent;
+                if sp_rest.contains("RuntimeDefault") || sp_rest.contains("Localhost") {
+                    has_seccomp = true;
+                } else if sp_rest.contains("Unconfined") {
+                    has_seccomp = false;
+                }
             }
             if let Some(rest) = trimmed.strip_prefix("kind:") {
                 kind = rest.trim().trim_matches(|c| c == '"' || c == '\'');
@@ -116,12 +131,14 @@ pub fn audit_k8s_posture_json(yaml_src: &str) -> String {
                     }
                 }
             }
-            if let Some(tv_r) = trimmed.strip_prefix("type:") {
-                let tv = tv_r.trim().trim_matches(|c| c == '"' || c == '\'');
-                if tv == "RuntimeDefault" || tv == "Localhost" {
-                    has_seccomp = true;
-                } else if tv == "Unconfined" {
-                    has_seccomp = false;
+            if in_seccomp {
+                if let Some(tv_r) = trimmed.strip_prefix("type:") {
+                    let tv = tv_r.trim().trim_matches(|c| c == '"' || c == '\'');
+                    if tv == "RuntimeDefault" || tv == "Localhost" {
+                        has_seccomp = true;
+                    } else if tv == "Unconfined" {
+                        has_seccomp = false;
+                    }
                 }
             }
             if trimmed == "privileged: true" && priv_line == 0 {
@@ -220,6 +237,54 @@ pub fn audit_k8s_posture_json(yaml_src: &str) -> String {
     format!("[{}]", findings.join(","))
 }
 
+fn strip_yaml_inline_comment_k8s(raw_ln: &str) -> &str {
+    let mut in_sq = false;
+    let mut in_dq = false;
+    let mut prev_esc = false;
+    let mut prev_ws = true;
+    for (idx, ch) in raw_ln.char_indices() {
+        if prev_esc {
+            prev_esc = false;
+            prev_ws = false;
+            continue;
+        }
+        if ch == '\\' && in_dq {
+            prev_esc = true;
+            prev_ws = false;
+            continue;
+        }
+        if ch == '\'' && !in_dq {
+            in_sq = !in_sq;
+        } else if ch == '"' && !in_sq {
+            in_dq = !in_dq;
+        } else if ch == '#' && !in_sq && !in_dq && prev_ws {
+            return raw_ln.get(..idx).unwrap_or(raw_ln);
+        }
+        prev_ws = ch.is_ascii_whitespace();
+    }
+    raw_ln
+}
+
+fn is_valid_dockerfile_from_line(ln: &str) -> bool {
+    if !strip_ci_ascii(ln, b"FROM ").map(|r| !r.trim().is_empty()).unwrap_or(false) {
+        return false;
+    }
+    let toks: Vec<&str> = ln.split_whitespace().collect();
+    let mut img_idx = 0usize;
+    for (idx, tk) in toks.iter().enumerate().skip(1) {
+        if !tk.starts_with("--") {
+            img_idx = idx;
+            break;
+        }
+    }
+    if img_idx == 0 {
+        return false;
+    }
+    !(img_idx + 1 < toks.len()
+        && !toks[img_idx + 1].eq_ignore_ascii_case("AS")
+        && !toks[img_idx + 1].starts_with('#'))
+}
+
 fn push_iac_item(out: &mut Vec<String>, title: &str, sev: &str, cvss: f64, cwe: &str, rem: &str) {
     out.push(format!(
         "{{\"title\":\"{}\",\"severity\":\"{}\",\"cvss\":{:.1},\"cwe\":\"{}\",\"remediation\":\"{}\"}}",
@@ -289,12 +354,12 @@ fn audit_dockerfile_rs(content: &str, out: &mut Vec<String>) {
         .map(|l| l.trim())
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
-    if !lines.iter().any(|l| strip_ci_ascii(l, b"FROM ").map(|r| !r.trim().is_empty()).unwrap_or(false)) {
+    if !lines.iter().any(|l| is_valid_dockerfile_from_line(l)) {
         return;
     }
     let mut stages: Vec<Vec<&str>> = Vec::new();
     for ln in &lines {
-        if strip_ci_ascii(ln, b"FROM ").map(|r| !r.trim().is_empty()).unwrap_or(false) {
+        if is_valid_dockerfile_from_line(ln) {
             stages.push(vec![*ln]);
         } else if let Some(last_st) = stages.last_mut() {
             last_st.push(*ln);
@@ -467,8 +532,68 @@ fn audit_dockerfile_rs(content: &str, out: &mut Vec<String>) {
     }
 }
 fn strip_hcl_comments_rs(content: &str) -> String {
-    let mut out = String::with_capacity(content.len());
-    for raw_ln in content.lines() {
+    let mut no_block = String::with_capacity(content.len());
+    let cb = content.as_bytes();
+    let mut bi = 0usize;
+    let mut in_str = false;
+    while bi < cb.len() {
+        if in_str {
+            if cb[bi] == b'\\' && bi + 1 < cb.len() {
+                if let Some(s) = content.get(bi..bi + 2) {
+                    no_block.push_str(s);
+                    bi += 2;
+                    continue;
+                }
+            }
+            if cb[bi] == b'"' {
+                in_str = false;
+            }
+            if let Some(ch) = content.get(bi..).and_then(|s| s.chars().next()) {
+                no_block.push(ch);
+                bi += ch.len_utf8();
+            } else {
+                bi += 1;
+            }
+            continue;
+        }
+        if cb[bi] == b'"' {
+            in_str = true;
+            no_block.push('"');
+            bi += 1;
+            continue;
+        }
+        if bi + 1 < cb.len() && cb[bi] == b'/' && cb[bi + 1] == b'*' {
+            bi += 2;
+            let mut closed = false;
+            while bi + 1 < cb.len() {
+                if cb[bi] == b'*' && cb[bi + 1] == b'/' {
+                    bi += 2;
+                    closed = true;
+                    break;
+                }
+                if cb[bi] == b'\n' {
+                    no_block.push('\n');
+                }
+                bi += 1;
+            }
+            if !closed {
+                if bi < cb.len() && cb[bi] == b'\n' {
+                    no_block.push('\n');
+                }
+                bi = cb.len();
+            }
+            continue;
+        }
+        if let Some(ch) = content.get(bi..).and_then(|s| s.chars().next()) {
+            no_block.push(ch);
+            bi += ch.len_utf8();
+        } else {
+            bi += 1;
+        }
+    }
+
+    let mut out = String::with_capacity(no_block.len());
+    for raw_ln in no_block.lines() {
         let lt = raw_ln.trim_start();
         if lt.starts_with('#') || lt.starts_with("//") {
             continue;
@@ -1275,6 +1400,7 @@ fn audit_k8s_ast_rs(ast: &JsonVal, out: &mut Vec<String>) {
                             if ts.len() >= 10
                                 && !ts.starts_with('$')
                                 && !ts.starts_with("${")
+                                && !ts.contains("{{")
                                 && !ts.starts_with('<')
                                 && !ts.starts_with("ENC(")
                             {
@@ -1777,6 +1903,7 @@ fn is_non_dummy_secret_val(v_raw: &str) -> bool {
         || vs.contains(char::is_whitespace)
         || vs.starts_with('$')
         || vs.starts_with("${")
+        || vs.contains("{{")
         || vs.starts_with('<')
         || vs.starts_with("ENC(")
         || vs.contains('#')

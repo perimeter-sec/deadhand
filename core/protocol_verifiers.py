@@ -1,14 +1,15 @@
 """SPECTRE Active Non-Destructive Socket & Protocol NVT Verifiers (Go Kernel Bridge)."""
 from __future__ import annotations
 
-import contextlib, re, socket, ssl, struct
+import contextlib, ipaddress, re, socket, ssl, struct
 from typing import Any
 from core.plugin_runner import QoD
+from core.scope_guard import ScopeGuard
 
 SUPPORTED_ACTIVE_PORTS = {
     21, 22, 25, 88, 102, 104, 110, 135, 139, 143, 179, 389, 445, 465, 502, 515, 523, 554, 587, 631, 636, 873, 902, 990, 993, 995, 1022, 1080, 1099, 1433, 1521, 1883, 1911, 2049, 2181, 2375, 2376,
     2379, 2380, 2404, 2575, 3200, 3268, 3269, 3299, 3306, 3389, 4100, 4222, 4369, 4840, 4911, 5000, 5005, 5060, 5432, 5671, 5672, 5900, 5984, 5985, 5986, 5989, 6160, 6333, 6379, 6380, 6443, 7001, 7233, 7687, 8000, 8001,
-    8006, 8009, 8081, 8086, 8089, 8123, 8200, 8291, 8500, 8883, 9000, 9042, 9090, 9092, 9093, 9100, 9200, 9443, 9600, 9999, 10050, 10250, 10255, 11112, 11211, 11434, 15671, 15672, 16992, 19530, 20000, 26257, 27017, 44818, 50051, 50070, 61616,
+    8006, 8009, 8081, 8086, 8089, 8123, 8200, 8291, 8500, 8883, 9000, 9042, 9090, 9092, 9093, 9100, 9200, 9443, 9600, 9999, 10050, 10250, 10255, 11112, 11211, 11434, 15671, 15672, 16992, 19530, 20000, 26257, 27017, 37777, 44818, 50000, 50051, 50070, 61616,
 }
 SUPPORTED_UDP_PORTS = {53, 69, 88, 123, 161, 500, 623, 1812, 1900, 3702, 5353, 5683, 9600, 11211, 47808}
 
@@ -42,7 +43,11 @@ def _fmt_url_host(host: str) -> str:
     h = (host or "").strip()
     return f"[{h}]" if (":" in h and not h.startswith("[")) else h
 
-def _tcp_exchange(host: str, port: int, payloads: list[bytes], timeout: float = 2.6, read_initial: bool = False, use_tls: bool = False) -> str:
+def _tcp_exchange(host: str, port: int, payloads: list[bytes], timeout: float = 2.6, read_initial: bool = False, use_tls: bool = False, proxy_url: str = "") -> str:
+    h_cl = str(host or "").strip().strip("[]")
+    if str(proxy_url or "").strip() or not h_cl or h_cl.lower() in ("metadata.google.internal", "metadata.azure.internal", "metadata", "instance-data", "instance-data.ec2.internal"): return ""
+    with contextlib.suppress(ValueError):
+        if ScopeGuard.is_cloud_metadata_or_nonroutable_ip(ipaddress.ip_address(h_cl)): return ""
     chunks: list[bytes] = []
     with socket.create_connection((host, port), timeout=timeout) as raw_sock:
         raw_sock.settimeout(timeout)
@@ -70,7 +75,6 @@ def _tcp_exchange(host: str, port: int, payloads: list[bytes], timeout: float = 
     return b"\n".join(chunks).decode("utf-8", errors="ignore")
 
 def _load_proj_scope(db: Any, project_id: int) -> tuple[Any, bool, list[str]]:
-    from core.scope_guard import ScopeGuard
     if hasattr(db, "get_project"):
         with contextlib.suppress(Exception):
             pr = db.get_project(project_id) or {}
@@ -205,8 +209,7 @@ def run_active_protocol_verifiers(db: Any, http_engine: Any, project_id: int, po
     for (dk, conn_h, ch), p_list in by_tcp_host.items():
         has_445, b_hints = any(pn == 445 for pn, _, _ in p_list), {pn: bh for pn, _, bh in p_list if bh}
         go_res = fast_go_probe_sockets(conn_h, ch, [(pn, pn) for pn, _, _ in p_list if not (has_445 and pn == 139)], timeout_ms=2500, proxy_url=proxy_u, banner_hints=b_hints, out_of_scope=oos_list)
-        if go_res is None:
-            continue
+        if go_res is None: continue
         if has_445 and any(pn == 139 for pn, _, _ in p_list) and not any(int(x.get("port") or 0) == 445 for x in go_res):
             go_res.extend(fast_go_probe_sockets(conn_h, ch, [(139, 139)], timeout_ms=2500, proxy_url=proxy_u, banner_hints=b_hints, out_of_scope=oos_list) or [])
         ev_map, als_map = {pn: ev for pn, ev, _ in p_list}, {pn: target_aliases.get((dk, pn, "tcp"), []) for pn, _, _ in p_list}
@@ -226,8 +229,7 @@ def run_active_protocol_verifiers(db: Any, http_engine: Any, project_id: int, po
                     ssh_weak_list.append({**it, "port": p_num, "confidence": 95, "canon_h": ch, "target_ip": tip_s, "aliases": als_map.get(p_num, [])})
                 continue
             rem_items.append(it)
-        if rem_items:
-            other_batches.append((ch, tip_s, "tcp", rem_items, ev_map, als_map))
+        if rem_items: other_batches.append((ch, tip_s, "tcp", rem_items, ev_map, als_map))
 
     for smb_it in smb_consolidated.values():
         total_hits += _store_go_socket_items(db, project_id, smb_it["canon_h"], smb_it["target_ip"], "tcp", [smb_it], {445: "1"}, {445: smb_it["aliases"]}, existing_http_urls, kb=kb)
@@ -245,8 +247,7 @@ def run_active_protocol_verifiers(db: Any, http_engine: Any, project_id: int, po
         total_hits += _store_go_socket_items(db, project_id, ch, tip_s, pr_s, r_items, ev_m, als_m, existing_http_urls, kb=kb)
 
     if udp_tasks and proxy_u:
-        if log_fn:
-            log_fn("  [OPSEC] --proxy faol bo'lgani uchun to'g'ridan-to'g'ri UDP paketlar yuborilmadi (0% Real-IP Leak).")
+        if log_fn: log_fn("  [OPSEC] --proxy faol bo'lgani uchun to'g'ridan-to'g'ri UDP paketlar yuborilmadi (0% Real-IP Leak).")
     elif udp_tasks:
         by_udp_host: dict[tuple[str, str, str], list[tuple[int, str]]] = {}
         for dk, tip, ch, pn, ev in udp_tasks[:24]:
@@ -254,6 +255,5 @@ def run_active_protocol_verifiers(db: Any, http_engine: Any, project_id: int, po
         for (dk, conn_h, ch), u_list in by_udp_host.items():
             if u_res := fast_go_probe_udp_sockets(conn_h, ch, [(pn, pn) for pn, _ in u_list], timeout_ms=1600):
                 total_hits += _store_go_socket_items(db, project_id, ch, conn_h if conn_h != ch else "", "udp", u_res, {pn: ev for pn, ev in u_list}, {pn: target_aliases.get((dk, pn, "udp"), []) for pn, _ in u_list})
-    if total_hits and log_fn:
-        log_fn(f"  [SOCKET-NVT] Jonli protokol tekshiruvi: {total_hits} ta tasdiqlangan xizmat zaifligi/metrikasi aniqlandi.")
+    if total_hits and log_fn: log_fn(f"  [SOCKET-NVT] Jonli protokol tekshiruvi: {total_hits} ta tasdiqlangan xizmat zaifligi/metrikasi aniqlandi.")
     return total_hits

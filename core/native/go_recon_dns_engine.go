@@ -1133,12 +1133,11 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 		ABI:        1000,
 		ApexDomain: apex,
 	}
-	reqPx := strings.TrimSpace(req.ProxyURL)
-	if reqPx != "" && reqPx != getSocketProxyUrlGo() {
-		leavePx := enterStandaloneSocketProxyScopeGo(reqPx)
-		defer leavePx()
+	effPx := strings.TrimSpace(req.ProxyURL)
+	if effPx == "" {
+		effPx = getSocketProxyUrlGo()
 	}
-	hasProxy := getSocketProxyUrlGo() != ""
+	hasProxy := effPx != ""
 	var pool []*net.Resolver
 	if !hasProxy {
 		pool = buildResolverPoolGo(req.Resolvers, timeoutMs)
@@ -1147,8 +1146,12 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 	var wcIPs, wcCnames map[string]struct{}
 	if !hasProxy && apex != "" && net.ParseIP(apex) == nil {
 		rep.Wildcard, wcIPs, wcCnames = CalibrateWildcardProfileGo(pool, apex, timeoutMs)
+		metaRes := net.DefaultResolver
+		if len(pool) > 0 && pool[0] != nil {
+			metaRes = pool[0]
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
-		if nsList, err := net.DefaultResolver.LookupNS(ctx, apex); err == nil {
+		if nsList, err := metaRes.LookupNS(ctx, apex); err == nil {
 			isIntApex := isInternalOrLabDomainGo(apex) || isPrivateDomainSuffixGo(apex)
 			for _, ns := range nsList {
 				h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(ns.Host)), ".")
@@ -1165,7 +1168,7 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 		cancel()
 
 		ctxMx, cancelMx := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
-		if mxList, err := net.DefaultResolver.LookupMX(ctxMx, apex); err == nil {
+		if mxList, err := metaRes.LookupMX(ctxMx, apex); err == nil {
 			for _, mx := range mxList {
 				h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(mx.Host)), ".")
 				if h != "" {
@@ -1177,7 +1180,7 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 		cancelMx()
 
 		ctxTxt, cancelTxt := context.WithTimeout(context.Background(), time.Duration(timeoutMs)*time.Millisecond)
-		if txtList, err := net.DefaultResolver.LookupTXT(ctxTxt, apex); err == nil {
+		if txtList, err := metaRes.LookupTXT(ctxTxt, apex); err == nil {
 			for _, tx := range txtList {
 				if len(tx) > 0 && len(rep.TxtRecords) < 24 {
 					rep.TxtRecords = append(rep.TxtRecords, tx)
@@ -1313,7 +1316,9 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 			domainMap[r.node.Domain] = r.node
 			if r.node.IsDirectOrigin {
 				for _, ip := range r.node.IPv4 {
-					originSet[ip] = struct{}{}
+					if !isIspSinkholeIpGo(ip, apex) {
+						originSet[ip] = struct{}{}
+					}
 				}
 			}
 		}
@@ -1334,7 +1339,7 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 		if parsedIP := net.ParseIP(entryHost); parsedIP != nil {
 			ipCanon := parsedIP.String()
 			cdn := ClassifyIpAndCnameCdnWafGo(ipCanon, "")
-			if cdn == "" && parsedIP.To4() != nil {
+			if cdn == "" && parsedIP.To4() != nil && !isIspSinkholeIpGo(ipCanon, apex) {
 				originSet[ipCanon] = struct{}{}
 			}
 			dialSpec := ipCanon

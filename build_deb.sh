@@ -29,7 +29,7 @@ Homepage: https://github.com/AmaQi701/spectre-recon
 Description: SPECTRE Sovereign Polyglot C++17/Rust/Go/Python AppSec, EASM & Compliance Studio
  Native Linux 9-Language WebKit2/GTK3 (EN/RU/FR/DE/PT/AR/ZH/KO/UZ), Multi-User HTTPS Web-RBAC Control Plane & CLI with C++17, Rust FFI (58 exports) & Go UDS Daemon (ABI 1000, 63/63 wire self-tests),
  5,858 authentic declarative, HostKB NVT v3 DAG, Defensive MIT & YAML NVTs, 641k+ Offline Threat Intel, CSAF 2.0 + 12-OS Notus + 126-App Software + Windows MSRC + NetOS LSC & 360-control CIS/STIG DSL,
- Boreas v2 discovery, Cloud CSPM, 125 TCP/UDP/OT/ICS/Medical socket verifiers, Kerberos v5/SSHv2/SMB2 winreg/SNMPv3 vault, PostgreSQL v3 HA, CVSS v4.0, 2-hop VEX SCA, and 12-language Hybrid SAST (260 YAML rules).
+ Boreas v2 discovery, Cloud CSPM, 127 TCP/UDP/OT/ICS/Medical socket verifiers, Kerberos v5/SSHv2/SMB2 winreg/SNMPv3 vault, PostgreSQL v3 HA, CVSS v4.0, 2-hop VEX SCA, and 12-language Hybrid SAST (260 YAML rules).
 EOF
 
 g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong -std=c++17 \
@@ -45,7 +45,7 @@ if [ -z "${RUSTC_BIN}" ] && [ -x "${HOME}/.cargo/bin/rustc" ]; then
     RUSTC_BIN="${HOME}/.cargo/bin/rustc"
 fi
 if [ -n "${CARGO_BIN}" ] && [ -f "${ROOT_DIR}/core/native/Cargo.toml" ]; then
-    CARGO_ARGS=(build --release --manifest-path "${ROOT_DIR}/core/native/Cargo.toml" --target-dir "${ROOT_DIR}/workspaces/cargo_target")
+    CARGO_ARGS=(build --release --locked --manifest-path "${ROOT_DIR}/core/native/Cargo.toml" --target-dir "${ROOT_DIR}/workspaces/cargo_target")
     if [ -d "${ROOT_DIR}/workspaces/cargo_vendor" ]; then
         CARGO_ARGS+=(--offline --config 'source.crates-io.replace-with="v"' --config "source.v.directory=\"${ROOT_DIR}/workspaces/cargo_vendor\"")
     fi
@@ -119,7 +119,7 @@ Version=1.0
 Type=Application
 Name=SPECTRE Recon Studio
 GenericName=Enterprise AppSec, EASM & SAST/SCA Studio
-Comment=SPECTRE v0.1.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 641k+ Threat Intel & 330k+ 12-OS Notus LSC, 5,858-NVT, 125-Protocol & 12-Language SAST Studio
+Comment=SPECTRE v0.1.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 641k+ Threat Intel & 330k+ 12-OS Notus LSC, 5,858-NVT, 127-Protocol & 12-Language SAST Studio
 Exec=/bin/bash /opt/spectre/launch_spectre.sh
 Path=/opt/spectre
 Icon=/opt/spectre/ui/spectre-icon.svg

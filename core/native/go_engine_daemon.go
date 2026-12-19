@@ -724,13 +724,18 @@ func StartEngineDaemonServerGo(
 	if state == nil {
 		state = GlobalEngineDaemonStateGo
 	}
+	defPx := strings.TrimSpace(getSocketProxyUrlGo())
+	pGate := globalDaemonProxyGateGo
+	if defPx != "" {
+		pGate = newDaemonProxyGroupGate(defPx)
+	}
 	srv := &EngineDaemonServer{
 		socketAddr:    effAddr,
 		ipcMode:       effIpc,
 		expectedToken: tokClean,
 		listener:      ln,
 		State:         state,
-		proxyGate:     newDaemonProxyGroupGate(getSocketProxyUrlGo()),
+		proxyGate:     pGate,
 		connSem:       make(chan struct{}, 128),
 		heavyFrameSem: make(chan struct{}, 2),
 		doneCh:        make(chan struct{}),

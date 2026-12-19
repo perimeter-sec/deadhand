@@ -91,7 +91,9 @@ def main() -> int:
             db.close()
 
     elapsed_s = round(time.perf_counter() - t0, 3)
-    rss_mb = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2)
+    raw_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    rss_div = (1024.0 * 1024.0) if sys.platform == "darwin" else 1024.0
+    rss_mb = round(raw_rss / rss_div, 2)
     report = {
         "version": "0.1.0",
         "abi": 1000,

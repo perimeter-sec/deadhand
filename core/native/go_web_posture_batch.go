@@ -213,6 +213,7 @@ type postureRoundTripperGo struct {
 	authHeaders    map[string]string
 	proxyURL       string
 	inScopeOrigins map[string]bool
+	authOrigins    map[string]bool
 	explicitHosts  map[string]bool
 	inScopeHosts   []string
 	outOfScope     []string
@@ -575,17 +576,18 @@ func (rt *postureRoundTripperGo) RoundTrip(r *http.Request) (*http.Response, err
 		clone.Header.Set("User-Agent", rt.userAgent)
 	}
 	cloneOrig := canonicalOriginKeyGo(clone.URL)
-	if rt.attachAuth && rt.inScopeOrigins[cloneOrig] {
+	if rt.attachAuth && rt.authOrigins[cloneOrig] {
 		for k, v := range rt.authHeaders {
-			if k != "" && v != "" && clone.Header.Get(k) == "" {
+			if k != "" && v != "" && !strings.EqualFold(k, "Proxy-Authorization") && clone.Header.Get(k) == "" {
 				clone.Header.Set(k, v)
 			}
 		}
 	} else {
-		clone.Header.Del("Authorization")
-		clone.Header.Del("Proxy-Authorization")
-		clone.Header.Del("Cookie")
-		clone.Header.Del("X-Api-Key")
+		for hk := range clone.Header {
+			if isSensitiveAuthHeaderReconGo(hk) {
+				clone.Header.Del(hk)
+			}
+		}
 	}
 	return rt.base.RoundTrip(clone)
 }
@@ -683,11 +685,10 @@ func (rt *externalPublicVerifyRoundTripperGo) RoundTrip(r *http.Request) (*http.
 	if clone.Header.Get("User-Agent") == "" {
 		clone.Header.Set("User-Agent", "SPECTRE-Public-Verify/0.1.0")
 	}
-	for _, sensitiveHdr := range []string{
-		"Authorization", "Proxy-Authorization", "Cookie",
-		"X-Api-Key", "X-Auth-Token", "X-Access-Token", "Api-Key",
-	} {
-		clone.Header.Del(sensitiveHdr)
+	for hk := range clone.Header {
+		if isSensitiveAuthHeaderReconGo(hk) {
+			clone.Header.Del(hk)
+		}
 	}
 	return rt.base.RoundTrip(clone)
 }
@@ -786,26 +787,45 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 	tDur := time.Duration(tMs) * time.Millisecond
 
 	inScopeOrigins := make(map[string]bool)
+	authOrigins := make(map[string]bool)
 	explicitHosts := make(map[string]bool)
 	var targetURLs []string
-	var seedURLs []string
+	type seedEntry struct {
+		raw       string
+		allowAuth bool
+	}
+	var seedEntries []seedEntry
+	hasHttpsForPrimary := false
+	ph := normalizeHostTokenGo(req.PrimaryHost)
 	for _, tgt := range req.Targets {
-		seedURLs = append(seedURLs, tgt.URL)
+		seedEntries = append(seedEntries, seedEntry{raw: tgt.URL, allowAuth: true})
+		if puT, eT := url.Parse(strings.TrimSpace(tgt.URL)); eT == nil && puT != nil && strings.EqualFold(puT.Scheme, "https") {
+			if ph != "" && normalizeHostTokenGo(puT.Hostname()) == ph {
+				hasHttpsForPrimary = true
+			}
+		}
 	}
 	for _, sp := range req.ShadowPairs {
-		seedURLs = append(seedURLs, sp.MutURL, sp.OrigURL)
+		seedEntries = append(seedEntries, seedEntry{raw: sp.MutURL, allowAuth: true}, seedEntry{raw: sp.OrigURL, allowAuth: true})
 	}
-	seedURLs = append(seedURLs, req.WaybackURLs...)
-	seedURLs = append(seedURLs, req.StorageURLs...)
-	if ph := normalizeHostTokenGo(req.PrimaryHost); ph != "" {
+	for _, wb := range req.WaybackURLs {
+		seedEntries = append(seedEntries, seedEntry{raw: wb, allowAuth: false})
+	}
+	for _, stU := range req.StorageURLs {
+		seedEntries = append(seedEntries, seedEntry{raw: stU, allowAuth: false})
+	}
+	if ph != "" {
 		phURL := ph
 		if strings.Contains(phURL, ":") && !strings.HasPrefix(phURL, "[") {
 			phURL = "[" + phURL + "]"
 		}
-		seedURLs = append(seedURLs, "https://"+phURL, "http://"+phURL)
+		seedEntries = append(seedEntries,
+			seedEntry{raw: "https://" + phURL, allowAuth: true},
+			seedEntry{raw: "http://" + phURL, allowAuth: !hasHttpsForPrimary},
+		)
 	}
-	for _, rawSeed := range seedURLs {
-		uTrim := strings.TrimSpace(rawSeed)
+	for _, se := range seedEntries {
+		uTrim := strings.TrimSpace(se.raw)
 		if pu, err := url.Parse(uTrim); err == nil && pu != nil && pu.Host != "" {
 			rawH := strings.Trim(strings.TrimSpace(pu.Hostname()), "[]")
 			nh := normalizeHostTokenGo(rawH)
@@ -827,6 +847,9 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 			origK := canonicalOriginKeyGo(pu)
 			if origK != "" {
 				inScopeOrigins[origK] = true
+				if se.allowAuth {
+					authOrigins[origK] = true
+				}
 			}
 		}
 	}
@@ -859,6 +882,7 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 			authHeaders:    req.AuthHeaders,
 			proxyURL:       rawPx,
 			inScopeOrigins: inScopeOrigins,
+			authOrigins:    authOrigins,
 			explicitHosts:  explicitHosts,
 			inScopeHosts:   req.InScopeHosts,
 			outOfScope:     req.OutOfScope,
@@ -875,6 +899,7 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 			attachAuth:     false,
 			proxyURL:       rawPx,
 			inScopeOrigins: inScopeOrigins,
+			authOrigins:    authOrigins,
 			explicitHosts:  explicitHosts,
 			inScopeHosts:   req.InScopeHosts,
 			outOfScope:     req.OutOfScope,

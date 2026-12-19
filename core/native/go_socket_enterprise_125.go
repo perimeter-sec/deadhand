@@ -509,8 +509,17 @@ func verifyLpdPrinterSocketGo(host string, disp string, port int, cp int, tms in
 	if err != nil || len(raw) < 6 {
 		return nil
 	}
+	if raw[0] == 0x01 || raw[0] == 0x02 {
+		return nil
+	}
 	low := strings.ToLower(string(raw))
-	if strings.Contains(low, "no entries") || (strings.Contains(low, "rank") && strings.Contains(low, "owner")) || strings.Contains(low, "printer") {
+	if strings.Contains(low, "http/") || strings.Contains(low, "<html") || strings.Contains(low, "<!doctype") ||
+		strings.Contains(low, "denied") || strings.Contains(low, "unauthorized") || strings.Contains(low, "forbidden") ||
+		strings.Contains(low, "not allowed") || strings.Contains(low, "unknown") {
+		return nil
+	}
+	if strings.Contains(low, "no entries") || (strings.Contains(low, "rank") && strings.Contains(low, "owner")) ||
+		(strings.Contains(low, "printer") && (strings.Contains(low, "ready") || strings.Contains(low, "idle") || strings.Contains(low, "printing") || strings.Contains(low, "queue"))) {
 		ev := "RFC 1179 LPD Queue State (\x03lp): " + truncStrGo(strings.TrimSpace(string(raw)), 88)
 		return makeFindingGo(
 			disp, port, "printer-lpd", "RFC 1179 LPD Daemon", ev,
@@ -591,7 +600,7 @@ func verifyDahuaDvrSocketGo(host string, disp string, port int, cp int, tms int)
 	if err != nil || len(raw) < 32 {
 		return nil
 	}
-	if raw[0] == 0xB4 || (raw[0] == 0xB0 && binary.LittleEndian.Uint32(raw[4:8]) <= 65536) || bytes.Contains(raw[:32], []byte("DHIP")) {
+	if ((raw[0] == 0xB4 || raw[0] == 0xB0) && raw[1] == 0x00 && binary.LittleEndian.Uint32(raw[4:8]) <= 65536) || bytes.Contains(raw[:32], []byte("DHIP")) {
 		toks := extractPrintableTokensGo(raw[32:], 3, 2)
 		ver := "Dahua DVR/NVR"
 		if len(toks) > 0 {
@@ -829,7 +838,11 @@ func verifyMikrotikWinboxSocketGo(host string, disp string, port int, cp int, tm
 	if err != nil || len(raw) < 8 {
 		return nil
 	}
-	if bytes.Contains(raw, []byte("M2")) || bytes.Contains(raw, []byte("roteros")) || bytes.Contains(raw, []byte("advtool")) || bytes.Contains(raw, []byte("routeros")) {
+	if bytes.HasPrefix(raw, []byte("HTTP/")) {
+		return nil
+	}
+	hasM2Hdr := (raw[2] == 'M' && raw[3] == '2') || (raw[4] == 'M' && raw[5] == '2')
+	if hasM2Hdr || bytes.Contains(raw, []byte("roteros")) || bytes.Contains(raw, []byte("advtool")) || bytes.Contains(raw, []byte("routeros")) {
 		toks := extractPrintableTokensGo(raw, 4, 3)
 		ver := "MikroTik RouterOS Winbox"
 		if len(toks) > 0 {

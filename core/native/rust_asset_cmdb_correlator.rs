@@ -241,11 +241,17 @@ fn classify_os_and_criticality(
         String::new()
     };
 
+    let fqdn_low = fqdn.to_ascii_lowercase();
+    let is_dc_host = fqdn_low.strip_prefix("dc").is_some_and(|rest| {
+        rest.is_empty()
+            || rest.as_bytes()[0].is_ascii_digit()
+            || matches!(rest.as_bytes()[0], b'-' | b'_' | b'.')
+    });
     let criticality = if (has_port(88) && has_port(389))
         || has_port(636)
         || has_port(6443)
-        || fqdn.to_ascii_lowercase().starts_with("dc")
-        || fqdn.to_ascii_lowercase().contains("vault")
+        || is_dc_host
+        || fqdn_low.contains("vault")
     {
         String::from("Tier-0-Identity")
     } else if os_family == "Network-OS" || os_family == "OT-ICS" {

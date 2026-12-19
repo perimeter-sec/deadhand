@@ -374,8 +374,9 @@ fn extract_functions_4lang(cleaned: &str, lang: SourceLang, file_path: &str) -> 
             if let Some(after_def) = t.strip_prefix("def ") {
                 let rest = after_def.trim();
                 let (fn_raw, params_raw) = if let Some(lp) = rest.find('(') {
-                    let rp = rest.rfind(')').unwrap_or(rest.len());
-                    (&rest[..lp], &rest[lp + 1..rp])
+                    let after_lp = &rest[lp + 1..];
+                    let rp_rel = after_lp.rfind(')').unwrap_or(after_lp.len());
+                    (&rest[..lp], &after_lp[..rp_rel])
                 } else {
                     let mut sp = rest.splitn(2, char::is_whitespace);
                     (sp.next().unwrap_or(""), sp.next().unwrap_or(""))
@@ -619,7 +620,7 @@ fn extract_calls_in_expr_4lang(
             i += 1;
             while i < n {
                 if bytes[i] == b'\\' {
-                    i += 2;
+                    i = (i + 2).min(n);
                     continue;
                 }
                 if bytes[i] == b'`' {
@@ -628,7 +629,7 @@ fn extract_calls_in_expr_4lang(
                 }
                 i += 1;
             }
-            if let Ok(bt_lit) = std::str::from_utf8(&bytes[start..i]) {
+            if let Ok(bt_lit) = std::str::from_utf8(&bytes[start..i.min(n)]) {
                 let seq = out.len();
                 out.push(ExtractedAstStmt {
                     line,
@@ -1234,6 +1235,12 @@ pub(crate) fn analyze_4lang_cst_cfg_ssa(
             cur_block_start = lineno;
         }
 
+        let enclosing_scope_end = functions
+            .iter()
+            .find(|f| lineno >= f.start_line && lineno <= f.end_line)
+            .map(|f| f.end_line)
+            .unwrap_or(total_lines);
+
         // Guard dominator kills:
         // - Rust/Kotlin/C++: `if !is_allowed(x) { return ... }` / `require(isAllowed(x))`
         // - Ruby: `return unless allowed?(x)` / `raise unless valid?(x)`
@@ -1246,7 +1253,7 @@ pub(crate) fn analyze_4lang_cst_cfg_ssa(
                         var_name: v,
                         guard_line: lineno,
                         effective_from_line: lineno + 1,
-                        scope_end_line: total_lines,
+                        scope_end_line: enclosing_scope_end,
                         guard_kind: "dominator_validation_guard",
                     });
                 }
@@ -1258,7 +1265,7 @@ pub(crate) fn analyze_4lang_cst_cfg_ssa(
                     var_name: v,
                     guard_line: lineno,
                     effective_from_line: lineno + 1,
-                    scope_end_line: total_lines,
+                    scope_end_line: enclosing_scope_end,
                     guard_kind: "kotlin_require_precondition",
                 });
             }
@@ -1269,7 +1276,7 @@ pub(crate) fn analyze_4lang_cst_cfg_ssa(
                     var_name: v,
                     guard_line: lineno,
                     effective_from_line: lineno + 1,
-                    scope_end_line: total_lines,
+                    scope_end_line: enclosing_scope_end,
                     guard_kind: "ruby_unless_guard",
                 });
             }

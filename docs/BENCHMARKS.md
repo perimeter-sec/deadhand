@@ -41,7 +41,7 @@ python3 benchmarks/run_owasp_official_benchmark.py
 | Evaluation Workload | SPECTRE (`v0.1.0`) | ProjectDiscovery Nuclei (`v3.11.1`) |
 | :--- | :---: | :---: |
 | **OWASP Juice Shop Confirmed Non-Info Exposures** | **`1`** (`Exposed Prometheus Telemetry /metrics`) | `0–1` non-info |
-| **5 Soft-200 Decoy Personas (`SPA`, `Cloudflare 200`, `SSO`, `JSON 404`, `Nginx 200`)** | **`0` FPs** (across `5,833` active checks) | **`0` non-info FPs** |
+| **5 Soft-200 Decoy Personas (`SPA`, `Cloudflare 200`, `SSO`, `JSON 404`, `Nginx 200`)** | **`0` FPs** (across `5,858` active checks) | **`0` non-info FPs** |
 | **Live JWT 4-Role BOLA (`OWASP VAmPI` `/books/v1/*`, `Juice Shop` `/rest/basket/*` + 4-Role Org Routes)** | **`4/4` TP (`100%`), `0/6` FP (`0%`)** | Not Supported (`N/A`) |
 | **Total Wall-Clock Execution Time** | **`2,267.2 ms`** | `20,570.6 ms` (`9.1x` slower) |
 
@@ -52,7 +52,7 @@ python3 benchmarks/run_owasp_official_benchmark.py
 
 | Engine | TP (`/108`) | FP (`/108`) | TN (`/108`) | FN (`/108`) | Precision | Recall | Wall Time |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **SPECTRE `tree-sitter 0.25` CST/CFG/Phi-SSA + DFA + 115 YAML SAST Rules** | **`102`** | **`0`** | **`108`** | `6` | **`100.0%`** | **`94.4%`** | **`385.77 ms`** (`22.4x` faster) |
+| **SPECTRE `tree-sitter 0.25` CST/CFG/Phi-SSA + DFA + Open YAML SAST Rules (6-Lang Corpus)** | **`102`** | **`0`** | **`108`** | `6` | **`100.0%`** | **`94.4%`** | **`385.77 ms`** (`22.4x` faster) |
 | **Semgrep OSS (`--config p/default`)** | `67` | `22` | `86` | `41` | `75.3%` | `62.0%` | `8,646.55 ms` |
 
 **Per-Language Breakdown (`36` cases = `18` TP + `18` TN per language):**

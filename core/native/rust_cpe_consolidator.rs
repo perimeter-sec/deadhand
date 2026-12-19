@@ -117,6 +117,14 @@ pub fn json_escape_rs(s: &str) -> String {
     out
 }
 
+fn has_alpine_rev_suffix(vl: &str) -> bool {
+    if let Some((_, tail)) = vl.rsplit_once("-r") {
+        !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit())
+    } else {
+        false
+    }
+}
+
 fn has_distro_backport_marker(local_ctx_lower: &str, prod: &str, ver: &str) -> bool {
     let vl = ver.to_ascii_lowercase();
     if vl.contains("ubuntu")
@@ -130,11 +138,13 @@ fn has_distro_backport_marker(local_ctx_lower: &str, prod: &str, ver: &str) -> b
         || vl.contains(".el10")
         || vl.contains(".amzn2")
         || vl.contains(".amzn2023")
+        || has_alpine_rev_suffix(&vl)
     {
         return true;
     }
     if local_ctx_lower.contains("ubuntu")
         || local_ctx_lower.contains("debian")
+        || local_ctx_lower.contains("alpine")
         || local_ctx_lower.contains("red hat")
         || local_ctx_lower.contains("almalinux")
         || local_ctx_lower.contains("rocky")
@@ -161,12 +171,23 @@ fn is_prerelease_tag_rs(rl: &str) -> bool {
         || (rl.starts_with('m') && rl.as_bytes().get(1).map(|b| b.is_ascii_digit()).unwrap_or(false))
 }
 
+fn is_vendor_hotfix_tag_rs(rl: &str) -> bool {
+    if let Some(d) = rl.strip_prefix('h').or_else(|| rl.strip_prefix('s')) {
+        let digits: String = d.chars().take_while(|c| c.is_ascii_digit()).collect();
+        return !digits.is_empty() && (digits.len() == d.len() || d[digits.len()..].starts_with('.'));
+    }
+    false
+}
+
 fn normalize_upstream_for_cmp(ver: &str) -> String {
     let no_build = ver.split('+').next().unwrap_or(ver);
     if let Some((base, rest)) = no_build.split_once('-') {
         let rl = rest.to_ascii_lowercase();
         if is_prerelease_tag_rs(&rl) {
             return format!("{}~{}", base, rl);
+        }
+        if is_vendor_hotfix_tag_rs(&rl) {
+            return format!("{}-{}", base, rl);
         }
         return base.to_string();
     }
@@ -222,7 +243,7 @@ pub fn consolidate_cpe_and_audit_json(observations: &str) -> String {
                 true
             } else {
                 let prev_b = obs_low.as_bytes()[abs_pos - 1];
-                !prev_b.is_ascii_alphanumeric()
+                !prev_b.is_ascii_alphanumeric() && prev_b != b'-' && prev_b != b'_' && prev_b != b'.'
             };
             if left_ok {
                 if let Some(ver) = extract_version_after(observations, hit_end) {

@@ -81,7 +81,7 @@ const CIS_CLOUD_RULES_128: &[CisCloudRule] = &[
         cwe: "CWE-250", severity: "Critical", cvss_x10: 94, title: "AWS Root Account Active Access Keys Present" },
     CisCloudRule { id: "CIS-AWS-1.5", provider: "aws", service: "iam", prop_key: "AccountMFAEnabled", op: "eq", target_val: "1",
         cwe: "CWE-308", severity: "Critical", cvss_x10: 96, title: "AWS Root Account Hardware/Virtual MFA Disabled" },
-    CisCloudRule { id: "CIS-AWS-1.8", provider: "aws", service: "iam", prop_key: "MinimumPasswordLength", op: "neq", target_val: "6",
+    CisCloudRule { id: "CIS-AWS-1.8", provider: "aws", service: "iam", prop_key: "MinimumPasswordLength", op: "int_ge", target_val: "14",
         cwe: "CWE-521", severity: "Medium", cvss_x10: 65, title: "AWS IAM Password Policy Length Below 14 Characters" },
     CisCloudRule { id: "CIS-AWS-1.9", provider: "aws", service: "iam", prop_key: "PasswordReusePrevention", op: "neq", target_val: "0",
         cwe: "CWE-521", severity: "Medium", cvss_x10: 53, title: "AWS IAM Password Reuse Prevention Disabled" },
@@ -247,7 +247,7 @@ const CIS_CLOUD_RULES_128: &[CisCloudRule] = &[
         cwe: "CWE-284", severity: "High", cvss_x10: 75, title: "Azure Storage Account Network ACL Default Action Set to Allow" },
     CisCloudRule { id: "CIS-AZ-3.10", provider: "azure", service: "storage_account", prop_key: "private_endpoints", op: "eq", target_val: "true",
         cwe: "CWE-284", severity: "Medium", cvss_x10: 59, title: "Azure Storage Account Missing Private Endpoint Connection" },
-    CisCloudRule { id: "CIS-AZ-3.15", provider: "azure", service: "storage_account", prop_key: "min_tls_version", op: "eq", target_val: "TLS1_2",
+    CisCloudRule { id: "CIS-AZ-3.15", provider: "azure", service: "storage_account", prop_key: "min_tls_version", op: "in", target_val: "TLS1_2|TLS1_3",
         cwe: "CWE-326", severity: "High", cvss_x10: 74, title: "Azure Storage Account Permits Legacy TLS < 1.2" },
     CisCloudRule { id: "CIS-AZ-3.17", provider: "azure", service: "storage_account", prop_key: "allow_blob_public_access", op: "eq", target_val: "false",
         cwe: "CWE-284", severity: "High", cvss_x10: 86, title: "Azure Storage Account Allows Anonymous Public Blob Access" },
@@ -289,7 +289,7 @@ const CIS_CLOUD_RULES_128: &[CisCloudRule] = &[
         cwe: "CWE-284", severity: "High", cvss_x10: 78, title: "Azure Key Vault Public Network Access Default Allow" },
     CisCloudRule { id: "CIS-AZ-9.1", provider: "azure", service: "app_service", prop_key: "https_only", op: "eq", target_val: "true",
         cwe: "CWE-319", severity: "High", cvss_x10: 75, title: "Azure App Service Web App Does Not Enforce HTTPS Only" },
-    CisCloudRule { id: "CIS-AZ-9.3", provider: "azure", service: "app_service", prop_key: "min_tls_version", op: "eq", target_val: "1.2",
+    CisCloudRule { id: "CIS-AZ-9.3", provider: "azure", service: "app_service", prop_key: "min_tls_version", op: "in", target_val: "1.2|1.3",
         cwe: "CWE-326", severity: "Medium", cvss_x10: 65, title: "Azure App Service Web App Permits TLS < 1.2" },
     CisCloudRule { id: "CIS-AZ-AKS-1", provider: "azure", service: "aks_cluster", prop_key: "rbac_enabled", op: "eq", target_val: "true",
         cwe: "CWE-284", severity: "Critical", cvss_x10: 91, title: "Azure AKS Managed Kubernetes RBAC Disabled" },
@@ -378,13 +378,15 @@ fn direct_privesc_matches(provider: &str, perms_low: &HashSet<String>) -> Vec<&'
             continue;
         }
         let all_ok = pat.required_perms.iter().all(|req_p| {
-            if perms_low.contains(*req_p) {
+            if perms_low.contains(*req_p) || perms_low.contains("*") || perms_low.contains("*:*") {
                 return true;
             }
-            if let Some((svc_pfx, _)) = req_p.split_once(':') {
-                let wild = format!("{}:*", svc_pfx);
-                if perms_low.contains(&wild) {
-                    return true;
+            for (idx, ch) in req_p.char_indices() {
+                if matches!(ch, ':' | '/' | '.') {
+                    let wild = format!("{}*", &req_p[..=idx]);
+                    if perms_low.contains(&wild) {
+                        return true;
+                    }
                 }
             }
             false
@@ -609,8 +611,13 @@ pub fn evaluate_cloud_cspm_graph_json(raw_json: &str) -> String {
                 if pk == "properties" {
                     if let JsonVal::Obj(pm) = pv {
                         for (mk, mv) in pm {
-                            if let Some(ms) = mv.as_str() {
-                                prop_map.insert(mk.clone(), ms.trim().to_string());
+                            let val_opt = match mv {
+                                JsonVal::Str(s) => Some(s.trim().to_string()),
+                                JsonVal::Bool(b) => Some(if *b { "true".to_string() } else { "false".to_string() }),
+                                _ => None,
+                            };
+                            if let Some(ms) = val_opt {
+                                prop_map.insert(mk.clone(), ms);
                             }
                         }
                     }
@@ -629,6 +636,13 @@ pub fn evaluate_cloud_cspm_graph_json(raw_json: &str) -> String {
                 let passed = match rule.op {
                     "eq" => act_low == tgt_low,
                     "neq" => act_low != tgt_low,
+                    "in" => tgt_low.split('|').any(|cand| cand.trim() == act_low),
+                    "int_ge" => actual_val
+                        .parse::<i64>()
+                        .ok()
+                        .zip(rule.target_val.parse::<i64>().ok())
+                        .map(|(a, t)| a >= t)
+                        .unwrap_or(false),
                     "non_empty" => !act_low.is_empty() && act_low != "none" && act_low != "false",
                     "not_contains" => !actual_val.replace(' ', "").to_ascii_lowercase().contains(&tgt_low.replace(' ', "")),
                     _ => true,

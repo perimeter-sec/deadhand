@@ -293,6 +293,8 @@ def _atomic_write_nofollow_runtime(dst_pf: "Path", raw_bytes: bytes) -> None:
 
 def resolve_writable_runtime_dir(base_dir: "os.PathLike[str] | str") -> "Path":
     import os
+    import stat
+    import tempfile
     from pathlib import Path
 
     root = Path(base_dir).resolve()
@@ -300,19 +302,53 @@ def resolve_writable_runtime_dir(base_dir: "os.PathLike[str] | str") -> "Path":
     if os.access(root, os.W_OK) and not ws_dir.is_symlink() and (not ws_dir.exists() or os.access(ws_dir, os.W_OK)):
         return root
 
+    def _try_prepare_runtime_root(cand_root: Path, require_owner_uid: bool = False) -> bool:
+        if cand_root.is_symlink():
+            raise RuntimeError(f"Refusing symlinked runtime directory: {cand_root}")
+        try:
+            cand_root.mkdir(parents=True, exist_ok=True)
+            lst = cand_root.lstat()
+            if stat.S_ISLNK(lst.st_mode) or not stat.S_ISDIR(lst.st_mode):
+                return False
+            if require_owner_uid and hasattr(os, "getuid") and lst.st_uid != os.getuid():
+                return False
+            try:
+                os.chmod(cand_root, 0o700)
+            except OSError:
+                pass
+            for sub in ("workspaces", "reports", "config"):
+                sub_pf = cand_root / sub
+                if sub_pf.is_symlink():
+                    raise RuntimeError(f"Refusing symlinked runtime subdirectory: {sub_pf}")
+                sub_pf.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.chmod(sub_pf, 0o700)
+                except OSError:
+                    pass
+                if not os.access(sub_pf, os.W_OK):
+                    return False
+            probe_pf = cand_root / "workspaces" / ".spectre_rw_probe"
+            _atomic_write_nofollow_runtime(probe_pf, b"ok")
+            return True
+        except OSError:
+            return False
+
     xdg_base = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
     runtime_root = xdg_base / "spectre-recon"
-    if runtime_root.is_symlink():
-        raise RuntimeError(f"Refusing symlinked runtime directory: {runtime_root}")
-    for sub in ("workspaces", "reports", "config"):
-        sub_pf = runtime_root / sub
-        if sub_pf.is_symlink():
-            raise RuntimeError(f"Refusing symlinked runtime subdirectory: {sub_pf}")
-        sub_pf.mkdir(parents=True, exist_ok=True)
-        try:
-            os.chmod(sub_pf, 0o700)
-        except OSError:
-            pass
+    if not _try_prepare_runtime_root(runtime_root, require_owner_uid=False):
+        uid_tag = str(os.getuid()) if hasattr(os, "getuid") else "user"
+        rt_env = os.environ.get("XDG_RUNTIME_DIR") or ""
+        fallback_bases = [Path(rt_env)] if rt_env else []
+        fallback_bases.append(Path(tempfile.gettempdir()))
+        selected: Path | None = None
+        for fb_base in fallback_bases:
+            cand_fb = fb_base / f"spectre-recon-runtime-{uid_tag}"
+            if _try_prepare_runtime_root(cand_fb, require_owner_uid=True):
+                selected = cand_fb
+                break
+        if selected is None:
+            raise RuntimeError("Unable to provision writable runtime directory on read-only filesystem")
+        runtime_root = selected
     src_reg = root / "config" / "tools_registry.yaml"
     dst_reg = runtime_root / "config" / "tools_registry.yaml"
     if src_reg.is_file() and not src_reg.is_symlink() and not dst_reg.is_symlink():
@@ -560,7 +596,16 @@ def _parse_yaml_scalar_stdlib(val: str):
         try:
             return json.loads(s)
         except Exception:
-            return bytes(s[1:-1], "utf-8").decode("unicode_escape")
+            inner_dq = s[1:-1]
+            return (
+                inner_dq.replace("\\\\", "\x00")
+                .replace('\\"', '"')
+                .replace("\\'", "'")
+                .replace("\\n", "\n")
+                .replace("\\r", "\r")
+                .replace("\\t", "\t")
+                .replace("\x00", "\\")
+            )
     if len(s) >= 2 and s[0] == "[" and s[-1] == "]":
         try:
             return json.loads(s)

@@ -20,10 +20,10 @@ pub struct CleanroomRangeRule {
 pub static CLEANROOM_RANGE_RULES: &[CleanroomRangeRule] = &[
     CleanroomRangeRule {
         cve_id: "CVE-2024-6387", vendor: "openbsd", product: "openssh",
-        cpe23_prefix: "cpe:2.3:a:openbsd:openssh:", min_ver: "8.5p1", max_ver_excl: "9.8p1",
+        cpe23_prefix: "cpe:2.3:a:openbsd:openssh:", min_ver: "8.5", max_ver_excl: "9.8",
         cvss_x10: 81, severity: "High", cwe: "CWE-362", is_kev: true,
         summary: "OpenSSH sshd signal handler race condition (regreSSHion)",
-        fix: "Upgrade OpenSSH to >= 9.8p1 or apply official distro backport",
+        fix: "Upgrade OpenSSH to >= 9.8 / 9.8p1 or apply official distro backport",
     },
     CleanroomRangeRule {
         cve_id: "CVE-2023-38408", vendor: "openbsd", product: "openssh",
@@ -146,21 +146,21 @@ pub static CLEANROOM_RANGE_RULES: &[CleanroomRangeRule] = &[
     },
     CleanroomRangeRule {
         cve_id: "CVE-2024-3400", vendor: "paloaltonetworks", product: "pan-os",
-        cpe23_prefix: "cpe:2.3:o:paloaltonetworks:pan-os:", min_ver: "10.2.0", max_ver_excl: "10.2.9",
+        cpe23_prefix: "cpe:2.3:o:paloaltonetworks:pan-os:", min_ver: "10.2.0", max_ver_excl: "10.2.9-h1",
         cvss_x10: 100, severity: "Critical", cwe: "CWE-78", is_kev: true,
         summary: "PAN-OS GlobalProtect telemetry input validation issue (10.2 branch)",
         fix: "Upgrade PAN-OS 10.2 to >= 10.2.9-h1",
     },
     CleanroomRangeRule {
         cve_id: "CVE-2024-3400", vendor: "paloaltonetworks", product: "pan-os",
-        cpe23_prefix: "cpe:2.3:o:paloaltonetworks:pan-os:", min_ver: "11.0.0", max_ver_excl: "11.0.4",
+        cpe23_prefix: "cpe:2.3:o:paloaltonetworks:pan-os:", min_ver: "11.0.0", max_ver_excl: "11.0.4-h1",
         cvss_x10: 100, severity: "Critical", cwe: "CWE-78", is_kev: true,
         summary: "PAN-OS GlobalProtect telemetry input validation issue (11.0 branch)",
         fix: "Upgrade PAN-OS 11.0 to >= 11.0.4-h1",
     },
     CleanroomRangeRule {
         cve_id: "CVE-2024-3400", vendor: "paloaltonetworks", product: "pan-os",
-        cpe23_prefix: "cpe:2.3:o:paloaltonetworks:pan-os:", min_ver: "11.1.0", max_ver_excl: "11.1.3",
+        cpe23_prefix: "cpe:2.3:o:paloaltonetworks:pan-os:", min_ver: "11.1.0", max_ver_excl: "11.1.2-h3",
         cvss_x10: 100, severity: "Critical", cwe: "CWE-78", is_kev: true,
         summary: "PAN-OS GlobalProtect telemetry input validation issue (11.1 branch)",
         fix: "Upgrade PAN-OS 11.1 to >= 11.1.2-h3 / 11.1.3",

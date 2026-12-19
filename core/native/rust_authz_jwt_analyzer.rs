@@ -714,7 +714,11 @@ fn route_has_object_identifier(route: &str) -> bool {
                     && (kl == "id"
                         || kl == "uuid"
                         || kl.ends_with("_id")
-                        || kl.ends_with("id"))
+                        || (kl.ends_with("id")
+                            && !matches!(
+                                kl.as_str(),
+                                "valid" | "invalid" | "paid" | "unpaid" | "void" | "grid" | "fluid" | "hybrid" | "vivid" | "rapid" | "solid" | "android"
+                            )))
                     && vt.bytes().any(|b| b.is_ascii_digit())
                 {
                     return true;
@@ -1075,15 +1079,10 @@ fn eval_single_authz_row(
     if is_priv && admin_st == 200 && is_valid_non_error_json_body(admin_body) {
         let admin_sig = json_skeleton_signature(admin_body);
         let tol = dual_baseline_tol(admin_body.len(), jitter);
-        let low_hit = if user_a_st == 200 && is_valid_non_error_json_body(user_a_body) {
-            Some(("Role-A", user_a_body))
-        } else if user_b_st == 200 && is_valid_non_error_json_body(user_b_body) {
-            Some(("Role-B", user_b_body))
-        } else {
-            None
-        };
-        if let Some((role_lbl, lb)) = low_hit {
-            if admin_sig != 0
+        for (role_lbl, r_st, lb) in [("Role-A", user_a_st, user_a_body), ("Role-B", user_b_st, user_b_body)] {
+            if r_st == 200
+                && is_valid_non_error_json_body(lb)
+                && admin_sig != 0
                 && admin_sig == json_skeleton_signature(lb)
                 && admin_body.len().abs_diff(lb.len()) <= tol
             {
@@ -1200,7 +1199,7 @@ fn extract_host_from_url_rs(u: &str) -> &str {
     let after_scheme = match trimmed.split_once("://") {
         Some((_, rest)) => rest,
         None => {
-            if trimmed.contains('/') || trimmed.contains('.') {
+            if !trimmed.starts_with('/') && trimmed.contains('.') {
                 trimmed
             } else {
                 ""
@@ -1352,8 +1351,7 @@ fn audit_jwt_token_posture(asset: &str, token: &str) -> Vec<String> {
             let trusted_asset = !asset_host.is_empty() && is_trusted_same_org_host_rs(u_host, asset_host);
             let trusted_iss = !iss_host.is_empty()
                 && is_trusted_same_org_host_rs(u_host, iss_host)
-                && (asset_host.is_empty()
-                    || is_trusted_same_org_host_rs(iss_host, asset_host)
+                && ((!asset_host.is_empty() && is_trusted_same_org_host_rs(iss_host, asset_host))
                     || is_known_federated_idp_host_rs(iss_host));
             if has_spoof_sep || !h_low.starts_with("https://") || (!trusted_iss && !trusted_asset) {
                 let det = format!("{}='{}' (issuer_host='{}', asset_host='{}')", hk, hv, iss_host, asset_host);

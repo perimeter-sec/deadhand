@@ -273,6 +273,7 @@ func RunHttpExchangeGo(req *HttpExchangeReqGo) *HttpExchangeRespGo {
 	}
 	curMethod := method
 	tStart := time.Now()
+	latchedStripAuth := false
 
 	for hop := 0; hop <= maxHops; hop++ {
 		curPU, pErr := url.Parse(curURL)
@@ -291,8 +292,11 @@ func RunHttpExchangeGo(req *HttpExchangeReqGo) *HttpExchangeRespGo {
 			return &HttpExchangeRespGo{ABI: 1000, OK: false, Error: rErr.Error(), ErrorKind: "invalid_url"}
 		}
 		hReq.Header.Set("User-Agent", defaultReconChromeUA)
-		stripAuth := hop > 0 && (originKeyForExchangeGo(curPU) != initOrigin ||
-			(strings.EqualFold(pu.Scheme, "https") && strings.EqualFold(curPU.Scheme, "http")))
+		if hop > 0 && (originKeyForExchangeGo(curPU) != initOrigin ||
+			(strings.EqualFold(pu.Scheme, "https") && strings.EqualFold(curPU.Scheme, "http"))) {
+			latchedStripAuth = true
+		}
+		stripAuth := latchedStripAuth
 		for hk, hv := range req.Headers {
 			if hk == "" {
 				continue

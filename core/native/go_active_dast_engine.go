@@ -380,7 +380,26 @@ func (r *activeDastRunner) doRequest(
 		for k, v := range r.req.AuthHeaders {
 			if k != "" && v != "" && !strings.EqualFold(k, "proxy-authorization") {
 				if strings.EqualFold(k, "host") {
-					hReq.Host = strings.TrimSpace(v)
+					vTrim := strings.TrimSpace(v)
+					vHost := vTrim
+					if hOnly, _, sErr := net.SplitHostPort(vTrim); sErr == nil {
+						vHost = hOnly
+					}
+					reqHost := normalizeHostTokenGo(hReq.URL.Hostname())
+					vHostNorm := normalizeHostTokenGo(vHost)
+					allowHostOverride := vHostNorm != "" && !isCloudMetadataAddrGo(vHostNorm) && !strings.ContainsAny(vTrim, "\r\n\x00 ")
+					if allowHostOverride {
+						if parseNormalizedIPGo(reqHost) != nil {
+							if mappedIP, ok := r.vhostMap[vHostNorm]; ok && mappedIP != "" && mappedIP != reqHost {
+								allowHostOverride = false
+							}
+						} else if len(r.explicitHosts) > 1 && vHostNorm != reqHost {
+							allowHostOverride = false
+						}
+					}
+					if allowHostOverride {
+						hReq.Host = vTrim
+					}
 				} else {
 					hReq.Header.Set(k, v)
 				}

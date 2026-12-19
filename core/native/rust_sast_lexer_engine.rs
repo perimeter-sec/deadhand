@@ -327,6 +327,44 @@ fn strip_c_like(src: &[u8], lang: SourceLang) -> Vec<u8> {
             continue;
         }
 
+        if lang == SourceLang::Rust && last_ident.is_empty() {
+            let r_pos = if b == b'r' {
+                Some(i)
+            } else if (b == b'b' || b == b'c') && i + 1 < n && src[i + 1] == b'r' {
+                Some(i + 1)
+            } else {
+                None
+            };
+            if let Some(rp) = r_pos {
+                let mut p = rp + 1;
+                let mut hashes = 0usize;
+                while p < n && src[p] == b'#' && hashes <= 32 {
+                    hashes += 1;
+                    p += 1;
+                }
+                if hashes <= 32 && p < n && src[p] == b'"' {
+                    out.extend_from_slice(&src[i..=p]);
+                    i = p + 1;
+                    while i < n {
+                        out.push(src[i]);
+                        if src[i] == b'"'
+                            && src
+                                .get(i + 1..i + 1 + hashes)
+                                .is_some_and(|sl| sl.iter().all(|&hc| hc == b'#'))
+                        {
+                            out.extend_from_slice(&src[i + 1..i + 1 + hashes]);
+                            i += 1 + hashes;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    prev_non_ws = b'"';
+                    last_ident.clear();
+                    continue;
+                }
+            }
+        }
+
         if lang == SourceLang::Rust && b == b'\'' {
             let is_char_lit = (i + 2 < n && src[i + 1] != b'\\' && src[i + 2] == b'\'')
                 || (i + 3 < n && src[i + 1] == b'\\' && src[i + 3] == b'\'');

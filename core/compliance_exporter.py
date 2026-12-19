@@ -239,7 +239,7 @@ def _extract_sarif_code_flows(
 def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
     findings = [
         f for f in bundle.get("findings", [])
-        if f.get("triage_status") not in ("False-Positive", "Remediated")
+        if f.get("triage_status") not in ("False-Positive", "Remediated", "Risk-Accepted")
         and str(f.get("severity") or "Medium").strip().capitalize() != "Info"
     ]
     rules_map: dict[str, dict[str, Any]] = {}
@@ -805,7 +805,7 @@ def build_junit_xml(bundle: dict[str, Any]) -> str:
     target_nm = _xml_clean(proj.get("primary_target") or proj.get("name") or "target", 180)
     findings = [
         f for f in bundle.get("findings", [])
-        if f.get("triage_status") not in ("False-Positive", "Remediated")
+        if f.get("triage_status") not in ("False-Positive", "Remediated", "Risk-Accepted")
         and str(f.get("severity") or "Medium").strip().capitalize() != "Info"
     ]
     fail_sevs = {"Critical", "High", "Medium"}
@@ -1317,6 +1317,8 @@ def evaluate_declarative_cis_stig_posture(
 
 def _fallback_cvss40_vector_from_severity(sev: str) -> str:
     s = str(sev or "Medium").strip().capitalize()
+    if s in ("Info", "None"):
+        return "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:N/VI:N/VA:N/SC:N/SI:N/SA:N"
     if s == "Critical":
         return "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"
     if s == "High":
@@ -1346,6 +1348,8 @@ def build_pcidss_v4_asv_attestation(bundle: dict[str, Any]) -> dict[str, Any]:
     evaluated_count = 0
 
     for f in raw_findings:
+        if str(f.get("severity") or "Medium").strip().capitalize() == "Info":
+            continue
         tst = str(f.get("triage_status") or "Verified").strip()
         if tst in ("False-Positive", "Remediated"):
             continue
@@ -1409,6 +1413,8 @@ def build_openscap_xccdf_12_xml(bundle: dict[str, Any]) -> str:
     fail_n = 0
     pass_n = 0
     for idx, f in enumerate(findings, start=1):
+        if str(f.get("severity") or "Medium").strip().capitalize() == "Info":
+            continue
         rule_tok = re.sub(r"[^A-Za-z0-9_.\-]+", "_", str(f.get("rule_id") or f.get("cwe") or f"R{idx}")).strip("_") or f"R{idx}"
         xccdf_id = f"xccdf_org.spectre_rule_{idx}_{rule_tok[:48]}"
         sev_map = {"Critical": "high", "High": "high", "Medium": "medium", "Low": "low"}
@@ -1420,7 +1426,7 @@ def build_openscap_xccdf_12_xml(bundle: dict[str, Any]) -> str:
         cv4_vec = _xml_clean(str(cv4.get("vector") or ""), 120)
 
         tst = str(f.get("triage_status") or "Verified").strip()
-        if tst in ("Remediated", "False-Positive"):
+        if tst in ("Remediated", "False-Positive", "Risk-Accepted"):
             res_state = "pass"
             pass_n += 1
         else:
@@ -1502,17 +1508,25 @@ def build_cyclonedx_16_vex(bundle: dict[str, Any]) -> dict[str, Any]:
             },
         )
 
-    seen_ids = {str(v.get("id") or "") for v in existing_vulns}
+    seen_sbom_id_titles = {
+        (str(v.get("id") or ""), str(v.get("description") or ""))
+        for v in existing_vulns
+    }
+    seen_vex_pairs: set[tuple[str, str]] = set()
     for idx, f in enumerate(findings, start=1):
+        if str(f.get("severity") or "Medium").strip().capitalize() == "Info":
+            continue
         vid = str(f.get("rule_id") or "").strip()
         m_cve = re.search(r"\bCVE-\d{4}-\d{4,7}\b", str(f.get("title") or "") + " " + str(f.get("evidence") or ""))
         if m_cve:
-            vid = m_cve.group(0)
+            vid = m_cve.group(0).upper()
         if not vid:
             vid = f"SPECTRE-{int(f.get('id') or idx)}"
-        if vid in seen_ids:
+        title_clean = redact_export_credentials(str(f.get("title") or ""))
+        asset_clean = redact_export_credentials(str(f.get("asset") or ""))
+        if (vid, title_clean) in seen_sbom_id_titles or (vid, asset_clean) in seen_vex_pairs:
             continue
-        seen_ids.add(vid)
+        seen_vex_pairs.add((vid, asset_clean))
         tst = str(f.get("triage_status") or "Verified").strip()
         ev_low = str(f.get("evidence") or "").lower()
         if tst == "False-Positive" or "unreachable" in ev_low:

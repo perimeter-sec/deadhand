@@ -155,12 +155,10 @@ func buildScopedCloudHttpClientGo(
 		},
 	}
 	if px != "" {
-		pu, _, _, ok := parseValidatedProxyUrlGo(px)
-		if !ok {
+		if _, _, _, ok := parseValidatedProxyUrlGo(px); !ok {
 			tr.CloseIdleConnections()
 			return nil, func() {}, errors.New("invalid_proxy_url_fail_closed")
 		}
-		tr.Proxy = http.ProxyURL(pu)
 	}
 	cli := &http.Client{
 		Transport: tr,

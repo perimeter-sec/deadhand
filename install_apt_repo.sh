@@ -34,7 +34,7 @@ else
 fi
 KEY_COLONS="$(gpg --batch --with-colons --import-options show-only --import "${TMP_KEY}" 2>/dev/null || true)"
 PUB_COUNT="$(printf '%s\n' "${KEY_COLONS}" | awk -F: '/^pub:/ {c++} END {print c+0}')"
-ACTUAL_FPR="$(printf '%s\n' "${KEY_COLONS}" | awk -F: '/^fpr:/ {print $10}')"
+ACTUAL_FPR="$(printf '%s\n' "${KEY_COLONS}" | awk -F: '/^pub:/ {want=1; next} want && /^fpr:/ {print $10; exit}')"
 if [ "${PUB_COUNT}" -ne 1 ] || [ "${ACTUAL_FPR}" != "${EXPECTED_FPR}" ]; then
     echo "[!] GPG keyring verification failed! Expected single key ${EXPECTED_FPR} (pub_count=${PUB_COUNT}, got=${ACTUAL_FPR})" >&2
     exit 1

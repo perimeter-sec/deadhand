@@ -338,8 +338,28 @@ fn evaluate_single_host_fp(obj: &[(String, JsonVal)]) -> HostFpOutcome {
             hw_class = "bmc_out_of_band";
             score += 55;
             signals.push("banner_bmc_redfish");
-        } else if combined_text.contains("omron") || combined_text.contains("fins") || combined_text.contains("simatic") || combined_text.contains("modbus") {
-            os_vendor = if combined_text.contains("omron") || combined_text.contains("fins") { "omron" } else { "siemens" };
+        } else if {
+            let has_fins_word = combined_text
+                .as_bytes()
+                .windows(4)
+                .enumerate()
+                .any(|(idx, w)| {
+                    w == b"fins"
+                        && (idx == 0 || !combined_text.as_bytes()[idx - 1].is_ascii_alphanumeric())
+                        && (idx + 4 == combined_text.len() || !combined_text.as_bytes()[idx + 4].is_ascii_alphanumeric())
+                });
+            combined_text.contains("omron") || has_fins_word || combined_text.contains("simatic") || combined_text.contains("modbus")
+        } {
+            let has_fins_word = combined_text
+                .as_bytes()
+                .windows(4)
+                .enumerate()
+                .any(|(idx, w)| {
+                    w == b"fins"
+                        && (idx == 0 || !combined_text.as_bytes()[idx - 1].is_ascii_alphanumeric())
+                        && (idx + 4 == combined_text.len() || !combined_text.as_bytes()[idx + 4].is_ascii_alphanumeric())
+                });
+            os_vendor = if combined_text.contains("omron") || has_fins_word { "omron" } else { "siemens" };
             os_prod = if os_vendor == "omron" { "cj2m_plc_firmware" } else { "simatic_s7_firmware" };
             os_family = "ot_rtos";
             os_name = "Industrial OT/ICS PLC Controller".to_string();

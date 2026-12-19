@@ -1563,7 +1563,7 @@ fn build_ir_stmts_from_lines(
                 && (raw.starts_with("return {")
                     || raw.starts_with("return ({")
                     || split_assignment(raw, lang)
-                        .map(|(_, r)| r.starts_with('{'))
+                        .map(|(_, r, _)| r.starts_with('{'))
                         .unwrap_or(false)));
         let mut acc = raw.to_string();
         let mut open_diff = count_stmt_open_delta(raw, include_braces);
@@ -1612,16 +1612,22 @@ fn build_ir_stmts_from_lines(
             });
             continue;
         }
-        if let Some((lhs, rhs)) = split_assignment(trimmed, lang) {
+        if let Some((lhs, rhs, is_aug)) = split_assignment(trimmed, lang) {
             record_di_or_local_new(lhs, rhs, lang, local_var_types, file_field_types);
             let is_destr = lhs.contains('{') && lhs.contains('}');
             let vars = parse_lhs_vars(lhs, lang);
             if !vars.is_empty() {
+                let eff_rhs = if is_aug && !is_destr && vars.len() == 1 {
+                    let op = if lang == InterprocLang::Php { "." } else { "+" };
+                    format!("{} {} ({})", vars[0], op, rhs)
+                } else {
+                    rhs.to_string()
+                };
                 stmts.push(IrStmt::Assign {
                     line: lineno,
                     lhs_vars: vars,
                     is_destruct: is_destr,
-                    rhs: rhs.to_string(),
+                    rhs: eff_rhs,
                 });
                 continue;
             }
@@ -1753,7 +1759,7 @@ fn strip_return_kw(s: &str) -> Option<&str> {
     }
 }
 
-fn split_assignment<'a>(s: &'a str, lang: InterprocLang) -> Option<(&'a str, &'a str)> {
+fn split_assignment<'a>(s: &'a str, lang: InterprocLang) -> Option<(&'a str, &'a str, bool)> {
     let b = s.as_bytes();
     let mut depth = 0i32;
     let mut i = 0usize;
@@ -1793,6 +1799,7 @@ fn split_assignment<'a>(s: &'a str, lang: InterprocLang) -> Option<(&'a str, &'a
                     i += 1;
                     continue;
                 }
+                let is_aug = matches!(prev, b'+' | b'.') && i >= 1;
                 let lhs_end = if matches!(prev, b':' | b'+' | b'.') && i >= 1 {
                     i - 1
                 } else {
@@ -1808,7 +1815,7 @@ fn split_assignment<'a>(s: &'a str, lang: InterprocLang) -> Option<(&'a str, &'a
                 {
                     return None;
                 }
-                return Some((lhs, rhs));
+                return Some((lhs, rhs, is_aug));
             }
             _ => {}
         }
@@ -3299,7 +3306,9 @@ fn extract_code_and_interpolations(expr: &str, lang: InterprocLang) -> String {
                         i += 1;
                     }
                     let inner = sub_str(expr, start_in, i).split('!').next().unwrap_or("");
-                    let inner_clean = inner.split(':').next().unwrap_or(inner);
+                    let inner_clean = split_top_level_colon(inner)
+                        .map(|(l, _)| l)
+                        .unwrap_or(inner);
                     out.push_str(" + (");
                     out.push_str(inner_clean);
                     out.push(')');
@@ -3354,7 +3363,10 @@ fn extract_code_and_interpolations(expr: &str, lang: InterprocLang) -> String {
                         }
                         i += 1;
                     }
-                    let inner_cs = sub_str(expr, start_in, i).split(':').next().unwrap_or("");
+                    let raw_inner_cs = sub_str(expr, start_in, i);
+                    let inner_cs = split_top_level_colon(raw_inner_cs)
+                        .map(|(l, _)| l)
+                        .unwrap_or(raw_inner_cs);
                     out.push_str(" + (");
                     out.push_str(inner_cs);
                     out.push(')');
@@ -4420,7 +4432,7 @@ fn classify_sink_call(
                 && ((recv_low.contains("child_process") && matches!(nm, "exec" | "execSync"))
                     || (imports_cp && matches!(nm, "exec" | "execSync")))
         }
-        InterprocLang::Go => recv_s == "exec" && nm == "Command",
+        InterprocLang::Go => recv_s == "exec" && matches!(nm, "Command" | "CommandContext"),
         InterprocLang::Java => {
             (recv_s.contains("Runtime") && nm == "exec") || nm == "ProcessBuilder"
         }
@@ -4430,18 +4442,26 @@ fn classify_sink_call(
         InterprocLang::CSharp => recv_s.ends_with("Process") && nm == "Start",
     };
     if is_cmd_sink {
-        if lang == InterprocLang::Go && recv_s == "exec" && nm == "Command" {
-            let a0 = call.args.first().map(|s| s.as_str()).unwrap_or("");
+        if lang == InterprocLang::Go && recv_s == "exec" && matches!(nm, "Command" | "CommandContext") {
+            let arg_off = if nm == "CommandContext" { 1usize } else { 0usize };
+            let a0 = call.args.get(arg_off).map(|s| s.as_str()).unwrap_or("");
             let (tv0, _) = eval_expr_taint(a0, vars, ctx, 0);
             if tv0.is_tainted() {
                 return Some(("CWE-78", tv0));
             }
             let a0_lit = extract_quoted_literal(a0).unwrap_or("");
-            if matches!(a0_lit, "sh" | "bash" | "/bin/sh" | "/bin/bash" | "cmd" | "cmd.exe") {
-                if let Some(a2) = call.args.get(2) {
-                    let (tv2, _) = eval_expr_taint(a2, vars, ctx, 0);
-                    if tv2.is_tainted() {
-                        return Some(("CWE-78", tv2));
+            if matches!(a0_lit, "sh" | "bash" | "zsh" | "/bin/sh" | "/bin/bash" | "cmd" | "cmd.exe" | "powershell" | "pwsh") {
+                let a1_lit = call.args.get(arg_off + 1).and_then(|s| extract_quoted_literal(s)).unwrap_or("");
+                let is_exec_flag = a1_lit.is_empty()
+                    || a1_lit.eq_ignore_ascii_case("/c")
+                    || a1_lit.eq_ignore_ascii_case("-command")
+                    || (a1_lit.starts_with('-') && !a1_lit.starts_with("--") && a1_lit.contains('c'));
+                if is_exec_flag {
+                    if let Some(a2) = call.args.get(arg_off + 2) {
+                        let (tv2, _) = eval_expr_taint(a2, vars, ctx, 0);
+                        if tv2.is_tainted() {
+                            return Some(("CWE-78", tv2));
+                        }
                     }
                 }
             }

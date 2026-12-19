@@ -305,17 +305,54 @@ func isLoopbackHostGo(host string) bool {
 	return false
 }
 
-func buildDbSyncHTTPClientGo(proxyURL string, timeoutSec int) *http.Client {
+func buildDbSyncHTTPClientGo(proxyURL string, timeoutSec int, allowLoopback bool, seedURLs []string) *http.Client {
 	if timeoutSec <= 0 {
 		timeoutSec = 180
 	}
-	tr := &http.Transport{
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+	dialer := &net.Dialer{Timeout: 12 * time.Second, KeepAlive: 15 * time.Second}
+	var inScopes []string
+	if allowLoopback {
+		inScopes = []string{"127.0.0.1", "localhost", "::1"}
 	}
-	configureTransportProxyFailClosedGo(tr, proxyURL)
+	for _, su := range seedURLs {
+		if pu, err := url.Parse(strings.TrimSpace(su)); err == nil && pu != nil && pu.Hostname() != "" {
+			nh := normalizeHostTokenGo(pu.Hostname())
+			if nh != "" && !isCloudMetadataAddrGo(nh) {
+				inScopes = append(inScopes, nh)
+			}
+		}
+	}
+	// Allow official GitHub asset CDN redirects (objects.githubusercontent.com / release-assets.githubusercontent.com)
+	inScopes = append(inScopes, "github.com", "*.githubusercontent.com")
+	dialFn, effPx, hasProxy, _, _ := buildScopedSafeDialContextGo(
+		dialer, proxyURL, inScopes, nil, seedURLs, nil,
+	)
+	tr := &http.Transport{
+		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
+		ForceAttemptHTTP2: true,
+		DialContext:       dialFn,
+	}
+	configureTransportProxyFailClosedGo(tr, effPx)
 	return &http.Client{
 		Transport: tr,
 		Timeout:   time.Duration(timeoutSec) * time.Second,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) >= 6 || r.URL == nil {
+				return errors.New("sync_db_redirect_limit_exceeded")
+			}
+			sch := strings.ToLower(r.URL.Scheme)
+			if sch == "http" {
+				if !allowLoopback || !isLoopbackHostGo(r.URL.Hostname()) {
+					return errors.New("sync_db_https_downgrade_blocked")
+				}
+			} else if sch != "https" {
+				return errors.New("sync_db_invalid_redirect_scheme")
+			}
+			if isUnsafeTargetReconGo(r.URL.String(), inScopes, nil, allowLoopback, hasProxy) {
+				return errors.New("sync_db_unsafe_redirect_blocked")
+			}
+			return nil
+		},
 	}
 }
 
@@ -384,7 +421,8 @@ func SyncIntelDbFromUrlGo(req StandaloneSyncDbReqGo) (*StandaloneSyncDbReportGo,
 		return nil, err
 	}
 
-	cli := buildDbSyncHTTPClientGo(req.ProxyURL, req.TimeoutSec)
+	seedSyncURLs := append([]string{srcURL}, fallbackURLs...)
+	cli := buildDbSyncHTTPClientGo(req.ProxyURL, req.TimeoutSec, req.AllowLoopback, seedSyncURLs)
 	expSha := strings.ToLower(strings.TrimSpace(req.ExpectedSHA256))
 	if expSha == "" {
 		manRc, mErr := openSyncDbStreamGo(srcURL+".sha256", req.AllowLoopback, cli)
