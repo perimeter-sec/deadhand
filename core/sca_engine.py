@@ -325,7 +325,7 @@ def _is_test_source_filename(name_low: str) -> bool:
 def _collect_repo_source_samples(root: Path) -> list[tuple[str, str]]:
     samples: list[tuple[str, str]] = []
     skip_d = (
-        ".git", "node_modules", "pnpm", ".pnpm", "__pycache__",
+        ".git", "node_modules", "vendor", "cargo_vendor", "pnpm", ".pnpm", "__pycache__",
         ".venv", "venv", ".terraform", "tests", "test", "__tests__", "mocks",
     )
     for sf in walk_safe_repo_files(

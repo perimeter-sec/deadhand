@@ -39,6 +39,10 @@ sources:
 param_sources: true
 sanitizers:
 - Integer.parseInt
+- StringEscapeUtils.escapeXml
+- StringEscapeUtils.escapeXml10
+- StringEscapeUtils.escapeXml11
+- encodeForXPath
 tainted_arg_indices:
 - 0
 remediation: Parameterize XPath queries via `XPathVariableResolver` instead of concatenating user input into XPath expressions.

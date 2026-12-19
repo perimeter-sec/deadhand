@@ -93,7 +93,7 @@ func isDecoyOrStubSnippetGo(snippet string, bodyLen int) bool {
 
 func isPrivilegedAdminRouteGo(endpoint string, method string) bool {
 	low := strings.ToLower(endpoint)
-	for _, p := range []string{"/admin", "/internal", "/manage", "/console", "/actuator", "/_cluster", "/api/v1/users"} {
+	for _, p := range []string{"/admin", "/internal", "/manage", "/console", "/actuator", "/_cluster", "/_debug", "/debug", "/api/v1/users"} {
 		if strings.Contains(low, p) {
 			return true
 		}
@@ -385,20 +385,96 @@ func hasSharedOwnerFieldGo(bodyA string, bodyB string) bool {
 	if mTop {
 		return true
 	}
-	for _, envKey := range []string{"data", "result", "item", "record"} {
+	envKeys := []string{
+		"data", "result", "item", "record", "order", "user", "owner",
+		"account", "profile", "customer", "invoice", "payment", "vehicle", "report",
+	}
+	for _, envKey := range envKeys {
 		subA, okA := mapA[envKey].(map[string]any)
 		subB, okB := mapB[envKey].(map[string]any)
-		if okA && okB {
-			mSub, conflictSub := compareEntityOwnerMapsGo(subA, subB)
-			if conflictSub {
+		if !okA || !okB {
+			continue
+		}
+		mSub, conflictSub := compareEntityOwnerMapsGo(subA, subB)
+		if conflictSub {
+			return false
+		}
+		if mSub {
+			return true
+		}
+		for _, subKey := range envKeys {
+			leafA, okLA := subA[subKey].(map[string]any)
+			leafB, okLB := subB[subKey].(map[string]any)
+			if !okLA || !okLB {
+				continue
+			}
+			mLeaf, conflictLeaf := compareEntityOwnerMapsGo(leafA, leafB)
+			if conflictLeaf {
 				return false
 			}
-			if mSub {
+			if mLeaf {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func extractExplicitPrivateOwnerMapGo(m map[string]any, out map[string]string, depth int) {
+	if m == nil || depth > 3 {
+		return
+	}
+	privKeys := map[string]bool{
+		"email": true, "owner_id": true, "ownerid": true, "user_id": true, "userid": true,
+		"customer_id": true, "customerid": true, "account_id": true, "accountid": true,
+		"tenant_id": true, "tenantid": true, "org_id": true, "orgid": true,
+		"card_number": true, "iban": true, "payroll_iban": true, "ssn": true,
+		"tax_id": true, "taxid": true, "transaction_id": true,
+	}
+	for k, v := range m {
+		kl := strings.ToLower(strings.TrimSpace(k))
+		if sub, ok := v.(map[string]any); ok {
+			extractExplicitPrivateOwnerMapGo(sub, out, depth+1)
+			continue
+		}
+		if !privKeys[kl] {
+			continue
+		}
+		sv := strings.TrimSpace(toScalarStringAuthzGo(v))
+		if sv == "" || sv == "0" {
+			continue
+		}
+		if kl == "email" && !strings.Contains(sv, "@") {
+			continue
+		}
+		out[kl] = sv
+	}
+}
+
+func hasExplicitPrivateOwnerOrPiiFieldGo(bodyAnon string, bodyUserA string) bool {
+	var mapAnon, mapA map[string]any
+	if json.Unmarshal([]byte(bodyAnon), &mapAnon) != nil || json.Unmarshal([]byte(bodyUserA), &mapA) != nil {
+		return false
+	}
+	outAnon := make(map[string]string, 8)
+	outA := make(map[string]string, 8)
+	extractExplicitPrivateOwnerMapGo(mapAnon, outAnon, 0)
+	extractExplicitPrivateOwnerMapGo(mapA, outA, 0)
+	if len(outAnon) == 0 || len(outA) == 0 {
+		return false
+	}
+	matched := 0
+	for k, va := range outA {
+		vb, ok := outAnon[k]
+		if !ok {
+			continue
+		}
+		if va != vb {
+			return false
+		}
+		matched++
+	}
+	return matched > 0
 }
 
 func toScalarStringAuthzGo(v any) string {
@@ -536,6 +612,23 @@ func EvaluateAccessMatrixGo(probes []AccessMatrixProbe) []AccessMatrixFinding {
 						Severity:      "Critical",
 						ConfidenceQoD: 95,
 						Evidence:      "Anon=200 matches Admin=200 structural skeleton within Dual-Baseline jitter",
+					})
+					continue
+				}
+			}
+		}
+		if p.AnonStatus == 200 && p.UserAStatus == 200 && routeHasObjectIdentifierGo(p.Endpoint) && hasExplicitPrivateOwnerOrPiiFieldGo(anonSnip, userASnip) {
+			if !isDecoyOrStubSnippetGo(anonSnip, p.AnonLen) && !isDecoyOrStubSnippetGo(userASnip, p.UserALen) {
+				tol := dualBaselineToleranceGo(p.UserALen, p.BaseJitter)
+				if absIntGo(p.UserALen-p.AnonLen) <= tol && p.UserAHash != 0 && p.UserAHash == p.AnonHash {
+					findings = append(findings, AccessMatrixFinding{
+						Endpoint:      p.Endpoint,
+						Method:        method,
+						Class:         "UNAUTHENTICATED_OBJECT_BOLA",
+						CWE:           "CWE-639",
+						Severity:      "Critical",
+						ConfidenceQoD: 96,
+						Evidence:      "Anon=200 and UserB=200 accessed UserA private object record containing owner/PII identifiers without authentication",
 					})
 					continue
 				}

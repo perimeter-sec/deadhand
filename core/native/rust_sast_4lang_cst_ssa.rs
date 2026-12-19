@@ -8,7 +8,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::rust_cst_const_container_dfa::{
-    eval_bool_cond, eval_int_expr, eval_str_expr, is_quoted_literal_no_interp, ConstFoldState,
+    collect_ccpp_zero_arg_const_fns, eval_bool_cond, eval_int_expr, eval_str_expr,
+    is_quoted_literal_no_interp, ConstFoldState,
 };
 use crate::rust_declarative_sast_rules::{ContainerWriteOp, ExtractedAstStmt};
 use crate::rust_sast_ast_cfg_ssa::{
@@ -839,11 +840,60 @@ pub(crate) fn extract_4lang_cst_statements(
     lang_key: &str,
     lexer_lang: SourceLang,
 ) -> Vec<ExtractedAstStmt> {
+    let empty_i = HashMap::new();
+    let empty_s = HashMap::new();
+    extract_4lang_cst_statements_with_consts(raw_src, lang_key, lexer_lang, &empty_i, &empty_s)
+}
+
+pub(crate) fn extract_4lang_cst_statements_with_consts(
+    raw_src: &str,
+    lang_key: &str,
+    lexer_lang: SourceLang,
+    base_ints: &HashMap<String, i64>,
+    base_strs: &HashMap<String, String>,
+) -> Vec<ExtractedAstStmt> {
     let cleaned_b = strip_comments_for_lang(raw_src.as_bytes(), lexer_lang);
     let cleaned = String::from_utf8(cleaned_b).unwrap_or_else(|_| raw_src.to_string());
     let mut out: Vec<ExtractedAstStmt> = Vec::new();
-    let mut cstate = ConstFoldState::default();
+    let mut file_consts = ConstFoldState {
+        ints: base_ints.clone(),
+        strs: base_strs.clone(),
+    };
+    let mut macro_aliases: HashMap<String, String> = HashMap::new();
+    let mut mutated_globals: HashSet<String> = HashSet::new();
+    if lexer_lang == SourceLang::CCpp {
+        let mut d = 0i32;
+        for raw_ln in cleaned.lines() {
+            let t = raw_ln.trim();
+            if d > 0 {
+                let st_c = t.trim_end_matches(';').trim();
+                if let Some((le, is_aug)) = find_assignment_eq_4lang(st_c) {
+                    let l_raw = st_c[..le].trim();
+                    if is_aug || (!l_raw.contains(' ') && !l_raw.contains('[')) {
+                        for id in extract_vars_4lang(l_raw) {
+                            mutated_globals.insert(id);
+                        }
+                    }
+                }
+                if st_c.contains("++") || st_c.contains("--") {
+                    for id in extract_vars_4lang(st_c) {
+                        mutated_globals.insert(id);
+                    }
+                }
+            }
+            d = (d + t.bytes().filter(|&b| b == b'{').count() as i32
+                - t.bytes().filter(|&b| b == b'}').count() as i32)
+                .max(0);
+        }
+        let (fn_i, fn_s) = collect_ccpp_zero_arg_const_fns(&cleaned, true, &file_consts.ints, &file_consts.strs);
+        file_consts.ints.extend(fn_i);
+        file_consts.strs.extend(fn_s);
+    }
+    let mut cstate = file_consts.clone();
     let mut skip_dead_until_depth: Option<i32> = None;
+    let mut awaiting_true_if_brace: Option<i32> = None;
+    let mut true_if_depths: Vec<i32> = Vec::new();
+    let mut just_closed_true_if_depth: Option<i32> = None;
     let mut brace_depth = 0i32;
     let mut in_cpp_preproc_cont = false;
 
@@ -866,9 +916,14 @@ pub(crate) fn extract_4lang_cst_statements(
                 let m_val = sp.next().unwrap_or("").trim();
                 if !m_name.is_empty() && !m_name.contains('(') && m_name.bytes().all(is_ident_ch) && !m_val.is_empty() {
                     if let Some(iv) = eval_int_expr(m_val, &cstate.ints, 0) {
+                        file_consts.ints.insert(m_name.to_string(), iv);
                         cstate.ints.insert(m_name.to_string(), iv);
                     } else if let Some(sv) = eval_str_expr(m_val, &cstate.strs, &cstate.ints) {
+                        file_consts.strs.insert(m_name.to_string(), sv.clone());
                         cstate.strs.insert(m_name.to_string(), sv);
+                    } else if m_val.bytes().all(|b| is_ident_ch(b) || b == b':') {
+                        let resolved = macro_aliases.get(m_val).cloned().unwrap_or_else(|| m_val.to_string());
+                        macro_aliases.insert(m_name.to_string(), resolved);
                     }
                 }
             }
@@ -906,12 +961,62 @@ pub(crate) fn extract_4lang_cst_statements(
             continue;
         }
 
-        // Reset const-folding on new function header
+        if let Some(d_wait) = awaiting_true_if_brace.take() {
+            if trimmed.starts_with('{') && opens > closes && brace_depth == d_wait {
+                true_if_depths.push(d_wait);
+            } else {
+                just_closed_true_if_depth = Some(d_wait);
+            }
+        }
+        if let Some(d_if) = just_closed_true_if_depth.take() {
+            if brace_depth == d_if
+                && (trimmed == "else"
+                    || trimmed.starts_with("else ")
+                    || trimmed.starts_with("else{")
+                    || trimmed.starts_with("elsif "))
+            {
+                let new_depth = (brace_depth + opens - closes).max(0);
+                let closed_inline = opens > 0 && new_depth <= d_if;
+                if !closed_inline {
+                    skip_dead_until_depth = Some(d_if);
+                }
+                brace_depth = new_depth;
+                continue;
+            }
+        }
+        if trimmed == "}" {
+            brace_depth = (brace_depth - 1).max(0);
+            if true_if_depths.last() == Some(&brace_depth) {
+                true_if_depths.pop();
+                just_closed_true_if_depth = Some(brace_depth);
+            }
+            continue;
+        }
+        if trimmed.starts_with("} else") || trimmed.starts_with("}else") {
+            let d_after = (brace_depth - 1).max(0);
+            if true_if_depths.last() == Some(&d_after) {
+                true_if_depths.pop();
+                let new_depth = (brace_depth + opens - closes).max(0);
+                let after_kw = trimmed.trim_start_matches('}').trim().trim_start_matches("else").trim();
+                let closed_inline = after_kw.contains('{') && new_depth <= d_after;
+                if !closed_inline {
+                    skip_dead_until_depth = Some(d_after);
+                }
+                brace_depth = new_depth;
+                continue;
+            }
+        }
+
+        // Reset function-local const-folding on new function header while preserving file/helper constants
         if (lexer_lang == SourceLang::Rust && (trimmed.starts_with("fn ") || trimmed.starts_with("pub fn ") || trimmed.starts_with("pub async fn ") || trimmed.starts_with("async fn ")))
             || (lexer_lang == SourceLang::Kotlin && (trimmed.starts_with("fun ") || trimmed.contains(" fun ")))
             || (lexer_lang == SourceLang::Ruby && trimmed.starts_with("def "))
+            || (lexer_lang == SourceLang::CCpp && brace_depth == 0 && opens > closes && !trimmed.contains('='))
         {
-            cstate = ConstFoldState::default();
+            cstate = file_consts.clone();
+            true_if_depths.clear();
+            awaiting_true_if_brace = None;
+            just_closed_true_if_depth = None;
             // Kotlin single-expression function `fun f(x: String) = sink(x)`
             if lexer_lang == SourceLang::Kotlin && !trimmed.contains('{') {
                 if let Some(eq_idx) = trimmed.find('=') {
@@ -927,14 +1032,48 @@ pub(crate) fn extract_4lang_cst_statements(
         // Dead-branch pruning on constant `if (...)` conditions
         if trimmed.starts_with("if ") || trimmed.starts_with("if(") {
             let after_if = trimmed.trim_start_matches("if").trim();
-            let cond_part = after_if
-                .trim_end_matches('{')
-                .trim_end_matches("then")
-                .trim();
-            if let Some(false) = eval_bool_cond(cond_part, &cstate.ints, &cstate.strs, 0) {
-                skip_dead_until_depth = Some(brace_depth);
-                brace_depth = (brace_depth + opens - closes).max(0);
-                continue;
+            let (cond_part, after_cond_tail) = if after_if.starts_with('(') {
+                if let Some(rp) = find_matching_delim(after_if.as_bytes(), 0, b'(', b')') {
+                    (
+                        after_if.get(1..rp).unwrap_or(after_if).trim(),
+                        after_if.get((rp + 1)..).unwrap_or("").trim(),
+                    )
+                } else {
+                    (after_if, "")
+                }
+            } else {
+                (
+                    after_if
+                        .trim_end_matches('{')
+                        .trim_end_matches("then")
+                        .trim(),
+                    "",
+                )
+            };
+            match eval_bool_cond(cond_part, &cstate.ints, &cstate.strs, 0) {
+                Some(false) => {
+                    let new_depth = (brace_depth + opens - closes).max(0);
+                    let closed_inline = opens > 0 && new_depth <= brace_depth;
+                    if !closed_inline {
+                        skip_dead_until_depth = Some(brace_depth);
+                    }
+                    brace_depth = new_depth;
+                    continue;
+                }
+                Some(true) => {
+                    if opens > closes {
+                        true_if_depths.push(brace_depth);
+                    } else if opens == 0 {
+                        if after_cond_tail.is_empty() {
+                            awaiting_true_if_brace = Some(brace_depth);
+                            continue;
+                        }
+                        just_closed_true_if_depth = Some(brace_depth);
+                    } else {
+                        just_closed_true_if_depth = Some(brace_depth);
+                    }
+                }
+                None => {}
             }
         }
 
@@ -1083,9 +1222,9 @@ pub(crate) fn extract_4lang_cst_statements(
                 let raw_lhs = stmt_clean[..lhs_end].trim();
                 let raw_rhs = stmt_clean.get(eq_pos + 1..).unwrap_or("").trim();
 
-                // Map/array subscript write `m["k"] = val`
+                // Map/array subscript write `m["k"] = val` or `buf[i - 1] = '\0'`
                 if let Some(lb) = raw_lhs.find('[') {
-                    if raw_lhs.ends_with(']') && !raw_lhs.contains(' ') {
+                    if raw_lhs.ends_with(']') && !raw_lhs[..lb].trim().contains(' ') {
                         let base_v = raw_lhs[..lb].trim();
                         let key_e = raw_lhs[lb + 1..raw_lhs.len() - 1].trim();
                         if !base_v.is_empty() && !key_e.is_empty() {
@@ -1116,22 +1255,40 @@ pub(crate) fn extract_4lang_cst_statements(
                     .unwrap_or("");
                 if !lhs_tok.is_empty() && !raw_rhs.is_empty() {
                     let clean_lhs = lhs_tok.trim_start_matches('@').to_string();
+                    let mut rhs_expanded = raw_rhs.to_string();
+                    if lexer_lang == SourceLang::CCpp && !macro_aliases.is_empty() {
+                        for (m_k, m_v) in &macro_aliases {
+                            let pat = format!("{}(", m_k);
+                            if rhs_expanded.contains(&pat) {
+                                rhs_expanded = rhs_expanded.replace(&pat, &format!("{}(", m_v));
+                            }
+                        }
+                    }
                     let eff_rhs = if is_aug {
                         cstate.ints.remove(&clean_lhs);
                         cstate.strs.remove(&clean_lhs);
-                        format!("{} + ({})", clean_lhs, raw_rhs)
+                        format!("{} + ({})", clean_lhs, rhs_expanded)
                     } else {
-                        if let Some(iv) = eval_int_expr(raw_rhs, &cstate.ints, 0) {
+                        if brace_depth == 0 && mutated_globals.contains(&clean_lhs) {
+                            cstate.ints.remove(&clean_lhs);
+                            cstate.strs.remove(&clean_lhs);
+                        } else if let Some(iv) = eval_int_expr(&rhs_expanded, &cstate.ints, 0) {
+                            if brace_depth == 0 {
+                                file_consts.ints.insert(clean_lhs.clone(), iv);
+                            }
                             cstate.ints.insert(clean_lhs.clone(), iv);
                             cstate.strs.remove(&clean_lhs);
-                        } else if let Some(sv) = eval_str_expr(raw_rhs, &cstate.strs, &cstate.ints) {
+                        } else if let Some(sv) = eval_str_expr(&rhs_expanded, &cstate.strs, &cstate.ints) {
+                            if brace_depth == 0 {
+                                file_consts.strs.insert(clean_lhs.clone(), sv.clone());
+                            }
                             cstate.strs.insert(clean_lhs.clone(), sv);
                             cstate.ints.remove(&clean_lhs);
                         } else {
                             cstate.ints.remove(&clean_lhs);
                             cstate.strs.remove(&clean_lhs);
                         }
-                        raw_rhs.to_string()
+                        rhs_expanded
                     };
                     let seq = out.len();
                     out.push(ExtractedAstStmt {
@@ -1142,40 +1299,157 @@ pub(crate) fn extract_4lang_cst_statements(
                         rhs_text: eff_rhs,
                         ..Default::default()
                     });
+                    let prev_rhs_calls = out.len();
                     extract_calls_in_expr_4lang(raw_rhs, line, &cstate, &mut out);
+                    if lexer_lang == SourceLang::CCpp {
+                        normalize_and_propagate_ccpp_calls(&mut out, prev_rhs_calls, line, &macro_aliases, &mut cstate);
+                    }
                     brace_depth = (brace_depth + opens - closes).max(0);
                     continue;
                 }
             }
         }
 
-        // C/C++ destination-buffer propagation for `sprintf(buf, fmt, tainted)` / `snprintf(buf, n, fmt, tainted)` / `strcpy(dst, src)` / `strcat(dst, src)`
+        // C/C++ destination-buffer & out-parameter reader propagation
+        let prev_call_idx = out.len();
         extract_calls_in_expr_4lang(stmt_clean, line, &cstate, &mut out);
         if lexer_lang == SourceLang::CCpp {
-            if let Some(last_call) = out.last().cloned() {
-                if last_call.line == line && last_call.is_call && last_call.args_text.len() >= 2 {
-                    let sc = last_call.short_callee.as_str();
-                    if matches!(sc, "sprintf" | "snprintf" | "strcpy" | "strncpy" | "strcat" | "strncat") {
-                        let dst_v = last_call.args_text[0].trim().to_string();
-                        let rhs_join = last_call.args_text[1..].join(" + ");
-                        if dst_v.bytes().all(is_ident_ch) {
-                            let seq = out.len();
-                            out.push(ExtractedAstStmt {
-                                line,
-                                seq,
-                                is_assign: true,
-                                lhs_vars: vec![dst_v],
-                                rhs_text: rhs_join,
-                                ..Default::default()
-                            });
-                        }
-                    }
-                }
-            }
+            normalize_and_propagate_ccpp_calls(&mut out, prev_call_idx, line, &macro_aliases, &mut cstate);
         }
         brace_depth = (brace_depth + opens - closes).max(0);
     }
     out
+}
+
+fn normalize_ccpp_callee_name(raw: &str, macro_aliases: &HashMap<String, String>) -> String {
+    let aliased = macro_aliases.get(raw).map(|s| s.as_str()).unwrap_or(raw);
+    match aliased {
+        "_popen" => "popen".to_string(),
+        "_snprintf" => "snprintf".to_string(),
+        "_vsnprintf" => "vsnprintf".to_string(),
+        "_execl" => "execl".to_string(),
+        "_execlp" => "execlp".to_string(),
+        "_execle" => "execle".to_string(),
+        "_execv" => "execv".to_string(),
+        "_execvp" => "execvp".to_string(),
+        "_spawnl" | "_spawnlp" | "_spawnle" | "_spawnv" | "_spawnvp" | "_spawnvpe" | "spawnl" | "spawnlp" | "spawnv" | "spawnvp" => {
+            "execl".to_string()
+        }
+        "_open" | "_sopen" => "open".to_string(),
+        "_unlink" => "unlink".to_string(),
+        "_mktemp" => "mktemp".to_string(),
+        _ => aliased.to_string(),
+    }
+}
+
+fn normalize_and_propagate_ccpp_calls(
+    out: &mut Vec<ExtractedAstStmt>,
+    start_idx: usize,
+    line: usize,
+    macro_aliases: &HashMap<String, String>,
+    cstate: &mut ConstFoldState,
+) {
+    let end_idx = out.len();
+    let mut synth: Vec<ExtractedAstStmt> = Vec::new();
+    for idx in start_idx..end_idx {
+        if !out[idx].is_call {
+            continue;
+        }
+        let norm_sc = normalize_ccpp_callee_name(&out[idx].short_callee, macro_aliases);
+        if norm_sc != out[idx].short_callee {
+            if out[idx].full_callee == out[idx].short_callee {
+                out[idx].full_callee = norm_sc.clone();
+            }
+            out[idx].short_callee = norm_sc;
+        }
+        let sc = out[idx].short_callee.as_str();
+        let args = &out[idx].args_text;
+        let out_arg_idx = match sc {
+            "fgets" | "gets" | "fread" if !args.is_empty() => Some(0usize),
+            "recv" | "recvfrom" | "read" | "scanf" if args.len() >= 2 => Some(1usize),
+            "fscanf" if args.len() >= 3 => Some(2usize),
+            _ => None,
+        };
+        if let Some(ai) = out_arg_idx {
+            if let Some(dst_v) = extract_vars_4lang(&args[ai]).into_iter().next() {
+                cstate.ints.remove(&dst_v);
+                cstate.strs.remove(&dst_v);
+                synth.push(ExtractedAstStmt {
+                    line,
+                    seq: end_idx + synth.len(),
+                    is_assign: true,
+                    lhs_vars: vec![dst_v],
+                    rhs_text: "__spectre_ext_input()".to_string(),
+                    ..Default::default()
+                });
+            }
+            continue;
+        }
+        if matches!(sc, "strcpy" | "strncpy" | "memcpy" | "memmove") && args.len() >= 2 {
+            if let Some(dst_v) = extract_vars_4lang(&args[0]).into_iter().next() {
+                let src_e = args[1].trim().to_string();
+                if let Some(sv) = eval_str_expr(&src_e, &cstate.strs, &cstate.ints) {
+                    cstate.strs.insert(dst_v.clone(), sv);
+                    cstate.ints.remove(&dst_v);
+                } else {
+                    cstate.strs.remove(&dst_v);
+                    cstate.ints.remove(&dst_v);
+                }
+                synth.push(ExtractedAstStmt {
+                    line,
+                    seq: end_idx + synth.len(),
+                    is_assign: true,
+                    lhs_vars: vec![dst_v],
+                    rhs_text: src_e,
+                    ..Default::default()
+                });
+            }
+        } else if matches!(sc, "strcat" | "strncat") && args.len() >= 2 {
+            if let Some(dst_v) = extract_vars_4lang(&args[0]).into_iter().next() {
+                let src_e = args[1].trim();
+                let comb = format!("{} + ({})", dst_v, src_e);
+                if eval_str_expr(src_e, &cstate.strs, &cstate.ints).is_none() {
+                    cstate.strs.remove(&dst_v);
+                    cstate.ints.remove(&dst_v);
+                }
+                synth.push(ExtractedAstStmt {
+                    line,
+                    seq: end_idx + synth.len(),
+                    is_assign: true,
+                    lhs_vars: vec![dst_v],
+                    rhs_text: comb,
+                    ..Default::default()
+                });
+            }
+        } else if sc == "sprintf" && args.len() >= 2 {
+            if let Some(dst_v) = extract_vars_4lang(&args[0]).into_iter().next() {
+                cstate.strs.remove(&dst_v);
+                cstate.ints.remove(&dst_v);
+                synth.push(ExtractedAstStmt {
+                    line,
+                    seq: end_idx + synth.len(),
+                    is_assign: true,
+                    lhs_vars: vec![dst_v],
+                    rhs_text: args[1..].join(" + "),
+                    ..Default::default()
+                });
+            }
+        } else if sc == "snprintf" && args.len() >= 3 {
+            if let Some(dst_v) = extract_vars_4lang(&args[0]).into_iter().next() {
+                cstate.strs.remove(&dst_v);
+                cstate.ints.remove(&dst_v);
+                synth.push(ExtractedAstStmt {
+                    line,
+                    seq: end_idx + synth.len(),
+                    is_assign: true,
+                    lhs_vars: vec![dst_v],
+                    rhs_text: args[2..].join(" + "),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+    out.extend(synth);
 }
 
 pub(crate) fn analyze_4lang_cst_cfg_ssa(

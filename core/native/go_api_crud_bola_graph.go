@@ -103,7 +103,7 @@ func isSensitiveGraphqlLeafGo(fieldPath string) bool {
 func isAdminRoutePathGo(p string) bool {
 	low := strings.ToLower(p)
 	for _, seg := range strings.Split(low, "/") {
-		if seg == "admin" || seg == "internal" || seg == "staff" || seg == "superuser" || seg == "management" {
+		if seg == "admin" || seg == "internal" || seg == "staff" || seg == "superuser" || seg == "management" || seg == "_debug" || seg == "debug" {
 			return true
 		}
 	}

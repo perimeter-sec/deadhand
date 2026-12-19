@@ -307,8 +307,8 @@ def main() -> int:
         sp_score = score_detections(expected, sp_det)
         sp_score["wall_time_ms"] = sp_ms
 
-        if args.skip_semgrep and s_name in (old_report.get("suites") or {}):
-            sg_score = old_report["suites"][s_name].get("semgrep_oss_v1_104_0", {})
+        if args.skip_semgrep:
+            sg_score = ((old_report.get("suites") or {}).get(s_name) or {}).get("semgrep_oss_v1_104_0", {})
         else:
             sg_det, sg_ms = evaluate_semgrep_on_suite(s_name, src_dir)
             sg_score = score_detections(expected, sg_det)
@@ -316,7 +316,7 @@ def main() -> int:
 
         report["suites"][s_name] = {
             "cases": len(expected),
-            "spectre_v24_3_0": sp_score,
+            "spectre_v0_1_0": sp_score,
             "semgrep_oss_v1_104_0": sg_score,
         }
         print(

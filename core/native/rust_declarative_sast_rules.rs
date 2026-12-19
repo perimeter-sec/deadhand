@@ -428,7 +428,48 @@ fn expr_has_source_token(expr: &str, sources: &[String]) -> bool {
             return true;
         }
     }
+    if expr.contains("__spectre_ext_input(") {
+        return true;
+    }
     false
+}
+
+fn expr_has_lang_untrusted_source(expr: &str, lang_key: &str, sources: &[String]) -> bool {
+    if expr_has_source_token(expr, sources) {
+        return true;
+    }
+    match lang_key {
+        "java" => {
+            const JAVA_SRCS: &[&str] = &[
+                "System.getenv(",
+                ".readLine(",
+                "resultSet.getString(",
+                "rs.getString(",
+                "scanner.nextLine(",
+                "entry.getName(",
+                "zipEntry.getName(",
+                "tarEntry.getName(",
+                "archEntry.getName(",
+                ".getCookies(",
+                ".getQueryString(",
+                ".getPathInfo(",
+                "request.getHeader(",
+                "request.getHeaders(",
+            ];
+            JAVA_SRCS.iter().any(|tok| expr.contains(tok))
+        }
+        "c" | "cpp" => {
+            const CPP_SRCS: &[&str] = &[
+                "getenv(",
+                "secure_getenv(",
+                "fgets(",
+                "gets(",
+                "readline(",
+            ];
+            CPP_SRCS.iter().any(|tok| expr.contains(tok))
+        }
+        _ => false,
+    }
 }
 
 fn is_pure_constant_expr(expr: &str) -> bool {
@@ -562,6 +603,34 @@ fn extract_call_args_ts(args_node: tree_sitter::Node<'_>, src: &[u8]) -> Vec<Str
 }
 
 #[cfg(feature = "treesitter")]
+fn invalidate_reassigned_only_ts(
+    node: tree_sitter::Node<'_>,
+    src: &[u8],
+    cstate: &mut ConstFoldState,
+) {
+    let k = node.kind();
+    if matches!(
+        k,
+        "assignment" | "assignment_expression" | "augmented_assignment" | "update_expression"
+    ) {
+        if let Some(l_n) = node
+            .child_by_field_name("left")
+            .or_else(|| node.child_by_field_name("argument"))
+            .or_else(|| node.named_child(0))
+        {
+            for id in extract_identifiers_ascii(node_slice(l_n, src)) {
+                cstate.ints.remove(&id);
+                cstate.strs.remove(&id);
+            }
+        }
+    }
+    let mut w = node.walk();
+    for ch in node.children(&mut w) {
+        invalidate_reassigned_only_ts(ch, src, cstate);
+    }
+}
+
+#[cfg(feature = "treesitter")]
 fn invalidate_modified_consts_ts(
     node: tree_sitter::Node<'_>,
     src: &[u8],
@@ -658,11 +727,93 @@ fn collect_cst_statements_ts(
         let is_route = whole_dec.contains(".route(")
             || whole_dec.contains(".get(")
             || whole_dec.contains(".post(");
-        let mut local_cs = ConstFoldState::default();
+        let mut local_cs = cstate.clone();
         let mut w = node.walk();
         for ch in node.children(&mut w) {
             if ch.kind() != "decorator" {
                 collect_cst_statements_ts(ch, lang_key, src, &mut local_cs, is_route, out);
+            }
+        }
+        return;
+    }
+
+    if matches!(kind, "class_body" | "declaration_list") {
+        let mut w_f = node.walk();
+        for ch in node.children(&mut w_f) {
+            if matches!(
+                ch.kind(),
+                "field_declaration" | "constant_declaration" | "property_declaration"
+            ) {
+                let mut w_v = ch.walk();
+                for sub in ch.children(&mut w_v) {
+                    if sub.kind() == "variable_declarator" {
+                        let l_opt = sub.child_by_field_name("name").or_else(|| sub.named_child(0));
+                        let r_opt = sub.child_by_field_name("value").or_else(|| {
+                            if sub.named_child_count() >= 2 {
+                                sub.named_child(sub.named_child_count() - 1)
+                            } else {
+                                None
+                            }
+                        });
+                        if let (Some(ln), Some(rn)) = (l_opt, r_opt) {
+                            let ids = extract_identifiers_ascii(node_slice(ln, src));
+                            let r_raw = node_slice(rn, src).trim();
+                            let r_clean = r_raw.strip_prefix('=').map(|s| s.trim()).unwrap_or(r_raw);
+                            if ids.len() == 1 {
+                                let nm = &ids[0];
+                                if let Some(iv) = eval_int_expr(r_clean, &cstate.ints, 0) {
+                                    cstate.ints.insert(nm.clone(), iv);
+                                } else if let Some(sv) = eval_str_expr(r_clean, &cstate.strs, &cstate.ints) {
+                                    cstate.strs.insert(nm.clone(), sv);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        invalidate_reassigned_only_ts(node, src, cstate);
+        // Intra-class pure 0-argument constant-return helper methods (`private boolean isOff() { return false; }`)
+        let mut w_m = node.walk();
+        for ch in node.children(&mut w_m) {
+            if matches!(ch.kind(), "method_declaration" | "method_definition" | "function_definition") {
+                if let Some(nn) = ch.child_by_field_name("name") {
+                    let m_nm = node_slice(nn, src).trim();
+                    let p_cnt = ch
+                        .child_by_field_name("parameters")
+                        .map(|pn| {
+                            let mut wp = pn.walk();
+                            pn.named_children(&mut wp).filter(|c| !c.kind().contains("comment")).count()
+                        })
+                        .unwrap_or(99);
+                    if !m_nm.is_empty() && p_cnt == 0 {
+                        let b_txt = node_slice(ch, src);
+                        if !b_txt.contains("Random") && !b_txt.contains("random") {
+                            let mut rets = Vec::new();
+                            crate::rust_cst_const_container_dfa::collect_direct_returns_ts(ch, src, &mut rets, true);
+                            if !rets.is_empty() && rets.iter().all(|r| !r.is_empty()) {
+                                if let Some(fi) = eval_int_expr(&rets[0], &cstate.ints, 0) {
+                                    if rets.iter().skip(1).all(|r| eval_int_expr(r, &cstate.ints, 0) == Some(fi)) {
+                                        cstate.ints.insert(format!("{}()", m_nm), fi);
+                                    }
+                                } else if let Some(fs) = eval_str_expr(&rets[0], &cstate.strs, &cstate.ints) {
+                                    if rets.iter().skip(1).all(|r| eval_str_expr(r, &cstate.strs, &cstate.ints).as_ref() == Some(&fs)) {
+                                        cstate.strs.insert(format!("{}()", m_nm), fs);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut w = node.walk();
+        for ch in node.children(&mut w) {
+            if !matches!(
+                ch.kind(),
+                "field_declaration" | "constant_declaration" | "property_declaration"
+            ) {
+                collect_cst_statements_ts(ch, lang_key, src, cstate, in_flask_route, out);
             }
         }
         return;
@@ -676,7 +827,7 @@ fn collect_cst_statements_ts(
             | "method_definition"
             | "constructor_declaration"
     ) {
-        let mut fn_cs = ConstFoldState::default();
+        let mut fn_cs = cstate.clone();
         let mut w = node.walk();
         for ch in node.children(&mut w) {
             collect_cst_statements_ts(ch, lang_key, src, &mut fn_cs, in_flask_route, out);
@@ -1222,6 +1373,7 @@ fn resolve_container_or_helper_rhs(
     containers: &ContainerTaintState,
     helpers: &HelperSummaryMap,
     local_clean_fns: &HashSet<String>,
+    local_source_fns: &HashSet<String>,
 ) -> Option<bool> {
     let t = strip_leading_type_cast(rhs);
     // 1. Subscript read `obj['key']` or `lst[0]` (when no outer binary operator `+`)
@@ -1267,14 +1419,14 @@ fn resolve_container_or_helper_rhs(
                     return Some(mt);
                 }
             }
+            if local_source_fns.contains(short_m) || helpers.source_return_methods.contains(short_m) {
+                return Some(true);
+            }
             if local_clean_fns.contains(short_m)
                 || helpers.const_return_methods.contains(short_m)
                 || helpers.sanitizer_methods.contains(short_m)
             {
                 return Some(false);
-            }
-            if helpers.source_return_methods.contains(short_m) {
-                return Some(true);
             }
         }
     }
@@ -1318,11 +1470,14 @@ fn find_primary_call_lparen(t: &str) -> Option<usize> {
 fn compute_intra_file_clean_functions(
     ast_sum: &FileAstCfgSsaSummary,
     ordered_stmts: &[ExtractedAstStmt],
+    lang_key: &str,
     rule: &DeclarativeSastRule,
     helpers: &HelperSummaryMap,
-) -> HashSet<String> {
+) -> (HashSet<String>, HashSet<String>) {
     let mut clean_fns = HashSet::new();
+    let mut source_fns = HashSet::new();
     let empty_clean = HashSet::new();
+    let empty_src = HashSet::new();
     for f in &ast_sum.functions {
         let short_fn = f
             .fn_name
@@ -1334,7 +1489,6 @@ fn compute_intra_file_clean_functions(
                 short_fn,
                 "doPost" | "doGet" | "main" | "init" | "__init__"
             )
-            || f.params.is_empty()
         {
             continue;
         }
@@ -1345,7 +1499,7 @@ fn compute_intra_file_clean_functions(
                 tv.insert(p.name.trim_start_matches('$').to_string(), p.line);
             }
         }
-        if tv.is_empty() {
+        if !f.params.is_empty() && tv.is_empty() {
             continue;
         }
         let mut saw_ret = false;
@@ -1362,7 +1516,7 @@ fn compute_intra_file_clean_functions(
             {
                 let vt = !is_pure_constant_expr(val_expr)
                     && !expr_has_sanitizer_call(val_expr, &rule.sanitizers)
-                    && (expr_has_source_token(val_expr, &rule.sources)
+                    && (expr_has_lang_untrusted_source(val_expr, lang_key, &rule.sources)
                         || extract_identifiers_ascii(val_expr)
                             .iter()
                             .any(|id| tv.contains_key(id.as_str())));
@@ -1383,7 +1537,7 @@ fn compute_intra_file_clean_functions(
                     continue;
                 }
                 if let Some(pt) =
-                    resolve_container_or_helper_rhs(&st.rhs_text, &cont, helpers, &empty_clean)
+                    resolve_container_or_helper_rhs(&st.rhs_text, &cont, helpers, &empty_clean, &empty_src)
                 {
                     for lv in &st.lhs_vars {
                         let c = lv.trim_start_matches('$').to_string();
@@ -1402,7 +1556,7 @@ fn compute_intra_file_clean_functions(
                         tv.remove(lv.trim_start_matches('$'));
                     }
                 } else {
-                    let has_t = expr_has_source_token(&st.rhs_text, &rule.sources)
+                    let has_t = expr_has_lang_untrusted_source(&st.rhs_text, lang_key, &rule.sources)
                         || extract_identifiers_ascii(&st.rhs_text).iter().any(|id| {
                             tv.get(id.as_str())
                                 .map(|&asn_ln| !is_killed_by_dominator(id, st.line, asn_ln, &ast_sum.dominator_kills))
@@ -1426,7 +1580,7 @@ fn compute_intra_file_clean_functions(
                 let arg_t = |a: &str| -> bool {
                     !is_pure_constant_expr(a)
                         && !expr_has_sanitizer_call(a, &rule.sanitizers)
-                        && (expr_has_source_token(a, &rule.sources)
+                        && (expr_has_lang_untrusted_source(a, lang_key, &rule.sources)
                             || extract_identifiers_ascii(a)
                                 .iter()
                                 .any(|id| tv.contains_key(id.as_str())))
@@ -1460,13 +1614,13 @@ fn compute_intra_file_clean_functions(
                 saw_ret = true;
                 let r = &st.rhs_text;
                 let ret_t = if let Some(pt) =
-                    resolve_container_or_helper_rhs(r, &cont, helpers, &empty_clean)
+                    resolve_container_or_helper_rhs(r, &cont, helpers, &empty_clean, &empty_src)
                 {
                     pt
                 } else if is_pure_constant_expr(r) || expr_has_sanitizer_call(r, &rule.sanitizers) {
                     false
                 } else {
-                    expr_has_source_token(r, &rule.sources)
+                    expr_has_lang_untrusted_source(r, lang_key, &rule.sources)
                         || extract_identifiers_ascii(r).iter().any(|id| {
                             tv.get(id.as_str())
                                 .map(|&asn_ln| !is_killed_by_dominator(id, st.line, asn_ln, &ast_sum.dominator_kills))
@@ -1480,9 +1634,11 @@ fn compute_intra_file_clean_functions(
         }
         if saw_ret && !any_tainted_ret {
             clean_fns.insert(short_fn.to_string());
+        } else if f.params.is_empty() && saw_ret && any_tainted_ret {
+            source_fns.insert(short_fn.to_string());
         }
     }
-    clean_fns
+    (clean_fns, source_fns)
 }
 
 fn evaluate_file_against_rules(
@@ -1510,8 +1666,14 @@ fn evaluate_file_against_rules(
         // while nested closures still inherit outer lexical scope variables.
         let mut sorted_fns = ast_sum.functions.clone();
         sorted_fns.sort_by_key(|f| (f.start_line, std::cmp::Reverse(f.end_line)));
-        let mut top_scopes: Vec<(usize, usize, Vec<(String, usize)>)> = Vec::new();
+        let mut top_scopes: Vec<(usize, usize, String, Vec<(String, usize)>)> = Vec::new();
         for f in &sorted_fns {
+            let short_fn = f
+                .fn_name
+                .rsplit(|c| c == '.' || c == ':')
+                .next()
+                .unwrap_or(&f.fn_name)
+                .to_string();
             let mut f_params = Vec::new();
             for p in &f.params {
                 if !is_safe_infra_param(&p.name) {
@@ -1523,36 +1685,119 @@ fn evaluate_file_against_rules(
                     if f.end_line > last_sc.1 {
                         last_sc.1 = f.end_line;
                     }
-                    last_sc.2.extend(f_params);
+                    last_sc.3.extend(f_params);
                     continue;
                 }
             }
-            top_scopes.push((f.start_line, f.end_line.max(f.start_line), f_params));
+            top_scopes.push((f.start_line, f.end_line.max(f.start_line), short_fn, f_params));
+        }
+
+        // Sort statements in exact lexical execution order to track SSA reassignments and container mutations
+        let mut ordered = stmts.to_vec();
+        ordered.sort_by_key(|s| (s.line, s.seq));
+        let (local_clean_fns, local_source_fns) =
+            compute_intra_file_clean_functions(ast_sum, &ordered, lang_key, rule, helpers);
+        let file_has_sax_ges = content.contains("feature_external_ges, True")
+            || content.contains("feature_external_pes, True");
+
+        // Pre-pass: determine which intra-file helper functions are ONLY invoked with clean arguments
+        let mut intra_call_has_taint: HashMap<String, bool> = HashMap::new();
+        if rule.param_sources && top_scopes.len() > 1 {
+            let mut pre_tv: HashMap<String, usize> = HashMap::new();
+            let mut pre_cont = ContainerTaintState::default();
+            let mut pre_sc: Option<usize> = None;
+            let known_fn_names: HashSet<&str> =
+                top_scopes.iter().map(|s| s.2.as_str()).filter(|n| !n.is_empty()).collect();
+            for st in &ordered {
+                let enc = top_scopes
+                    .iter()
+                    .position(|(s_ln, e_ln, _, _)| st.line >= *s_ln && st.line <= *e_ln);
+                if enc != pre_sc {
+                    pre_tv.clear();
+                    pre_cont.clear();
+                    pre_sc = enc;
+                    if let Some(si) = enc {
+                        for (pn, pl) in &top_scopes[si].3 {
+                            pre_tv.insert(pn.clone(), *pl);
+                        }
+                    }
+                }
+                if st.is_assign {
+                    if let Some(pt) = resolve_container_or_helper_rhs(
+                        &st.rhs_text,
+                        &pre_cont,
+                        helpers,
+                        &local_clean_fns,
+                        &local_source_fns,
+                    ) {
+                        for lv in &st.lhs_vars {
+                            let cl = lv.trim_start_matches('$').to_string();
+                            if pt && !is_safe_infra_param(&cl) {
+                                pre_tv.insert(cl, st.line);
+                            } else {
+                                pre_tv.remove(&cl);
+                            }
+                        }
+                    } else if expr_has_sanitizer_call(&st.rhs_text, &rule.sanitizers)
+                        || is_pure_constant_expr(&st.rhs_text)
+                    {
+                        for lv in &st.lhs_vars {
+                            pre_tv.remove(lv.trim_start_matches('$'));
+                        }
+                    } else {
+                        let ht = expr_has_lang_untrusted_source(&st.rhs_text, lang_key, &rule.sources)
+                            || extract_identifiers_ascii(&st.rhs_text)
+                                .iter()
+                                .any(|id| pre_tv.contains_key(id.as_str()));
+                        for lv in &st.lhs_vars {
+                            let cl = lv.trim_start_matches('$').to_string();
+                            if ht && !is_safe_infra_param(&cl) {
+                                pre_tv.insert(cl, st.line);
+                            } else {
+                                pre_tv.remove(&cl);
+                            }
+                        }
+                    }
+                } else if st.is_call && known_fn_names.contains(st.short_callee.as_str()) {
+                    let any_arg_t = st.args_text.iter().any(|a| {
+                        !is_pure_constant_expr(a)
+                            && !expr_has_sanitizer_call(a, &rule.sanitizers)
+                            && (expr_has_lang_untrusted_source(a, lang_key, &rule.sources)
+                                || extract_identifiers_ascii(a)
+                                    .iter()
+                                    .any(|id| pre_tv.contains_key(id.as_str())))
+                    });
+                    let entry = intra_call_has_taint
+                        .entry(st.short_callee.clone())
+                        .or_insert(false);
+                    if any_arg_t {
+                        *entry = true;
+                    }
+                }
+            }
         }
 
         let mut tainted_vars: HashMap<String, usize> = HashMap::new();
         let mut containers = ContainerTaintState::default();
         let mut active_scope_idx: Option<usize> = None;
 
-        // Sort statements in exact lexical execution order to track SSA reassignments and container mutations
-        let mut ordered = stmts.to_vec();
-        ordered.sort_by_key(|s| (s.line, s.seq));
-        let local_clean_fns = compute_intra_file_clean_functions(ast_sum, &ordered, rule, helpers);
-        let file_has_sax_ges = content.contains("feature_external_ges, True")
-            || content.contains("feature_external_pes, True");
-
         for st in &ordered {
             let enclosing_idx = top_scopes
                 .iter()
-                .position(|(s_ln, e_ln, _)| st.line >= *s_ln && st.line <= *e_ln);
+                .position(|(s_ln, e_ln, _, _)| st.line >= *s_ln && st.line <= *e_ln);
             if enclosing_idx != active_scope_idx {
                 tainted_vars.clear();
                 containers.clear();
                 active_scope_idx = enclosing_idx;
                 if rule.param_sources {
                     if let Some(sc_i) = enclosing_idx {
-                        for (p_name, p_ln) in &top_scopes[sc_i].2 {
-                            tainted_vars.insert(p_name.clone(), *p_ln);
+                        let fn_nm = &top_scopes[sc_i].2;
+                        let only_called_clean =
+                            intra_call_has_taint.get(fn_nm.as_str()) == Some(&false);
+                        if !only_called_clean {
+                            for (p_name, p_ln) in &top_scopes[sc_i].3 {
+                                tainted_vars.insert(p_name.clone(), *p_ln);
+                            }
                         }
                     }
                 }
@@ -1566,7 +1811,7 @@ fn evaluate_file_against_rules(
             {
                 let v_tainted = !is_pure_constant_expr(val_expr)
                     && !expr_has_sanitizer_call(val_expr, &rule.sanitizers)
-                    && (expr_has_source_token(val_expr, &rule.sources)
+                    && (expr_has_lang_untrusted_source(val_expr, lang_key, &rule.sources)
                         || extract_identifiers_ascii(val_expr)
                             .iter()
                             .any(|id| tainted_vars.contains_key(id.as_str())));
@@ -1592,6 +1837,7 @@ fn evaluate_file_against_rules(
                     &containers,
                     helpers,
                     &local_clean_fns,
+                    &local_source_fns,
                 ) {
                     for lv in &st.lhs_vars {
                         let clean_lv = lv.trim_start_matches('$').to_string();
@@ -1613,7 +1859,7 @@ fn evaluate_file_against_rules(
                     }
                 } else {
                     let rhs_ids = extract_identifiers_ascii(&st.rhs_text);
-                    let has_src = expr_has_source_token(&st.rhs_text, &rule.sources);
+                    let has_src = expr_has_lang_untrusted_source(&st.rhs_text, lang_key, &rule.sources);
                     let has_tainted_id = rhs_ids.iter().any(|id| {
                         tainted_vars
                             .get(id.as_str())
@@ -1640,7 +1886,7 @@ fn evaluate_file_against_rules(
                 let arg_is_tainted = |a: &str| -> bool {
                     !is_pure_constant_expr(a)
                         && !expr_has_sanitizer_call(a, &rule.sanitizers)
-                        && (expr_has_source_token(a, &rule.sources)
+                        && (expr_has_lang_untrusted_source(a, lang_key, &rule.sources)
                             || extract_identifiers_ascii(a)
                                 .iter()
                                 .any(|id| tainted_vars.contains_key(id.as_str())))
@@ -1698,7 +1944,7 @@ fn evaluate_file_against_rules(
                     continue;
                 }
                 let rhs_ids = extract_identifiers_ascii(rhs);
-                let is_tainted = expr_has_source_token(rhs, &rule.sources)
+                let is_tainted = expr_has_lang_untrusted_source(rhs, lang_key, &rule.sources)
                     || rhs_ids.iter().any(|id| {
                         tainted_vars
                             .get(id.as_str())
@@ -1792,7 +2038,7 @@ fn evaluate_file_against_rules(
             if rule.require_single_arg && st.args_text.len() >= 2 {
                 let first_arg = &st.args_text[0];
                 let first_ids = extract_identifiers_ascii(first_arg);
-                let first_tainted = expr_has_source_token(first_arg, &rule.sources)
+                let first_tainted = expr_has_lang_untrusted_source(first_arg, lang_key, &rule.sources)
                     || first_ids.iter().any(|id| tainted_vars.contains_key(id.as_str()));
                 if !first_tainted {
                     continue;
@@ -1813,7 +2059,7 @@ fn evaluate_file_against_rules(
                 if is_pure_constant_expr(arg_s) || expr_has_sanitizer_call(arg_s, &rule.sanitizers) {
                     continue;
                 }
-                if expr_has_source_token(arg_s, &rule.sources) {
+                if expr_has_lang_untrusted_source(arg_s, lang_key, &rule.sources) {
                     arg_tainted = true;
                     break;
                 }
@@ -1913,7 +2159,10 @@ pub fn evaluate_declarative_sast_rules_json(in_json: &str) -> String {
         {
             if let Some(mut parser) = build_ts_parser_for_lang(lang_key, content) {
                 if let Some(tree) = parser.parse(content.as_bytes(), None) {
-                    let mut cs = ConstFoldState::default();
+                    let mut cs = ConstFoldState {
+                        ints: helpers.const_ints.clone(),
+                        strs: helpers.const_strs.clone(),
+                    };
                     collect_cst_statements_ts(
                         tree.root_node(),
                         lang_key,
@@ -1928,10 +2177,12 @@ pub fn evaluate_declarative_sast_rules_json(in_json: &str) -> String {
         if stmts.is_empty()
             && matches!(lang_key, "rust" | "kotlin" | "ruby" | "c" | "cpp")
         {
-            stmts = crate::rust_sast_4lang_cst_ssa::extract_4lang_cst_statements(
+            stmts = crate::rust_sast_4lang_cst_ssa::extract_4lang_cst_statements_with_consts(
                 content,
                 lang_key,
                 lexer_lang,
+                &helpers.const_ints,
+                &helpers.const_strs,
             );
         }
         let file_hits = evaluate_file_against_rules(

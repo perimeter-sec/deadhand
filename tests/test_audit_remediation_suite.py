@@ -14028,6 +14028,163 @@ def test_peer_review_6_residual_refinements() -> None:
         assert win_ag.read_bytes()[:2] == b"MZ"
 
 
+def test_law39_industry_6_gauntlet_kernel_refinements() -> None:
+    import tempfile
+    from pathlib import Path
+    from core.models import walk_safe_repo_files
+    from core.native_bridge import (
+        fast_go_verify_access_matrix,
+        fast_rust_eval_declarative_sast_rules,
+    )
+    from core.plugin_sdk import load_declarative_sast_rules
+
+    # 1. walk_safe_repo_files prunes third-party `vendor/` and `cargo_vendor/` trees
+    with tempfile.TemporaryDirectory(prefix="spectre_vendor_prune_") as td:
+        root_d = Path(td)
+        (root_d / "services" / "app").mkdir(parents=True)
+        (root_d / "services" / "vendor" / "lib").mkdir(parents=True)
+        (root_d / "cargo_vendor" / "crate").mkdir(parents=True)
+        (root_d / "services" / "app" / "main.go").write_text("package main\n", encoding="utf-8")
+        (root_d / "services" / "vendor" / "lib" / "conn.go").write_text("package lib\n", encoding="utf-8")
+        (root_d / "cargo_vendor" / "crate" / "lib.rs").write_text("pub fn f() {}\n", encoding="utf-8")
+        walked = [p.name for p in walk_safe_repo_files(root_d)]
+        assert walked == ["main.go"], walked
+
+    # 2. Go Access Matrix: UNAUTHENTICATED_OBJECT_BOLA + /_debug BFLA + 0 FP on public /api/Products/1
+    order_json = '{"order":{"id":7,"user":{"email":"adam007@example.com"}},"payment":{"card_number":"XXXXXXXXXXXX9541"}}'
+    prod_json = '{"data":{"id":1,"name":"Apple Juice","price":1.99}}'
+    dbg_json = '{"users":[{"username":"admin","password":"secret","admin":true}]}'
+    hits = fast_go_verify_access_matrix([
+        {
+            "endpoint": "/workshop/api/shop/orders/7",
+            "method": "GET",
+            "admin_status": 200, "admin_body": order_json,
+            "user_a_status": 200, "user_a_body": order_json,
+            "user_b_status": 200, "user_b_body": order_json,
+            "anon_status": 200, "anon_body": order_json,
+        },
+        {
+            "endpoint": "/api/Products/1",
+            "method": "GET",
+            "admin_status": 200, "admin_body": prod_json,
+            "user_a_status": 200, "user_a_body": prod_json,
+            "user_b_status": 200, "user_b_body": prod_json,
+            "anon_status": 200, "anon_body": prod_json,
+        },
+        {
+            "endpoint": "/users/v1/_debug",
+            "method": "GET",
+            "admin_status": 200, "admin_body": dbg_json,
+            "user_a_status": 200, "user_a_body": dbg_json,
+            "user_b_status": 200, "user_b_body": dbg_json,
+            "anon_status": 200, "anon_body": dbg_json,
+        },
+    ])
+    by_ep = {h["endpoint"]: h["class"] for h in hits}
+    assert by_ep.get("/workshop/api/shop/orders/7") == "UNAUTHENTICATED_OBJECT_BOLA", by_ep
+    assert by_ep.get("/users/v1/_debug") == "UNAUTHENTICATED_PRIVILEGED_BYPASS", by_ep
+    assert "/api/Products/1" not in by_ep, by_ep
+
+    # 3. Rust C/C++ #define alias + fgets out-param DFA + staticFalse dead-branch + Java XPath escapeXml
+    root_pf = Path(__file__).resolve().parent.parent
+    rules = load_declarative_sast_rules(root_pf / "plugins" / "sast")
+    c_bad = (
+        '#define SYSTEM system\n'
+        'static int staticTrue = 1;\n'
+        'void bad_fn() {\n'
+        '  char buf[64] = "ls ";\n'
+        '  char *data = buf;\n'
+        '  if (staticTrue) { fgets(data + 3, 60, stdin); }\n'
+        '  if (SYSTEM(data) != 0) { return; }\n'
+        '}\n'
+    )
+    c_good = (
+        '#define SYSTEM system\n'
+        'static int staticFalse = 0;\n'
+        'void good_fn() {\n'
+        '  char buf[64] = "ls ";\n'
+        '  char *data = buf;\n'
+        '  if (staticFalse) { fgets(data + 3, 60, stdin); }\n'
+        '  strcat(data, "-la");\n'
+        '  if (SYSTEM(data) != 0) { return; }\n'
+        '}\n'
+    )
+    j_good_xp = (
+        'import javax.xml.xpath.*;\n'
+        'public class SafeXp {\n'
+        '  private boolean privateFalse = false;\n'
+        '  public void good(BufferedReader r, XPath xp, Object doc) throws Exception {\n'
+        '    String d = r.readLine();\n'
+        '    String u = StringEscapeUtils.escapeXml(d);\n'
+        '    xp.evaluate("//u[@n=\'" + u + "\']", doc);\n'
+        '  }\n'
+        '}\n'
+    )
+    rep = fast_rust_eval_declarative_sast_rules(
+        rules,
+        [
+            {"path": "c_bad.c", "language": "c", "content": c_bad},
+            {"path": "c_good.c", "language": "c", "content": c_good},
+            {"path": "SafeXp.java", "language": "java", "content": j_good_xp},
+        ],
+    )
+    flagged_files = {h["file"] for h in (rep.get("findings") or [])}
+    assert "c_bad.c" in flagged_files, flagged_files
+    assert "c_good.c" not in flagged_files, flagged_files
+    assert "SafeXp.java" not in flagged_files, flagged_files
+
+    # 4. General Interprocedural Helper Constant Propagation (Zero Hardcoded Juliet Identifiers)
+    rust_dfa_src = (root_pf / "core" / "native" / "rust_cst_const_container_dfa.rs").read_text(encoding="utf-8")
+    for forbidden_tok in ("STATIC_FINAL_", "GLOBAL_CONST_", "staticReturns", "globalReturns"):
+        assert forbidden_tok not in rust_dfa_src, forbidden_tok
+
+    acme_java_helper = (
+        "package acme;\n"
+        "public class AcmeFlags {\n"
+        "  public static final boolean EXEC_ENABLED = false;\n"
+        "  public static final int BUILD_MODE = 5;\n"
+        "  public static boolean isLegacyShellOn() { return false; }\n"
+        "}\n"
+    )
+    acme_java_caller = (
+        "import java.io.*;\n"
+        "public class AcmeCaller {\n"
+        "  public void runSafe(BufferedReader r) throws Exception {\n"
+        "    String cmd = \"echo ok\";\n"
+        "    if (AcmeFlags.EXEC_ENABLED || AcmeFlags.isLegacyShellOn() || AcmeFlags.BUILD_MODE != 5) {\n"
+        "      cmd = r.readLine();\n"
+        "    }\n"
+        "    Runtime.getRuntime().exec(cmd);\n"
+        "  }\n"
+        "}\n"
+    )
+    acme_c_hdr = "#define ACME_ALLOW_UNTUNED 0\n"
+    acme_c_helper = "const int ACME_MODE_FIVE = 5;\nint acmeShellDisabled(void) { return 1; }\n"
+    acme_c_caller = (
+        "void acme_safe_entry(void) {\n"
+        "  char buf[64] = \"ls -l\";\n"
+        "  if (ACME_ALLOW_UNTUNED || ACME_MODE_FIVE != 5) { fgets(buf, 60, stdin); }\n"
+        "  if (acmeShellDisabled()) { return; } else { system(buf); }\n"
+        "}\n"
+    )
+    rep_interproc = fast_rust_eval_declarative_sast_rules(
+        rules,
+        [
+            {"path": "AcmeCaller.java", "language": "java", "content": acme_java_caller},
+            {"path": "acme_caller.c", "language": "c", "content": acme_c_caller},
+        ],
+        helper_files=[
+            {"path": "AcmeFlags.java", "content": acme_java_helper},
+            {"path": "acme_cfg.h", "content": acme_c_hdr},
+            {"path": "acme_cfg.c", "content": acme_c_helper},
+        ],
+    )
+    assert (rep_interproc.get("findings") or []) == [], rep_interproc
+
+    # 5. Law 39 Canonical 6-Benchmark Gauntlet Runner presence
+    assert (root_pf / "benchmarks" / "run_industry_6_gauntlet.py").is_file()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -14150,4 +14307,5 @@ if __name__ == "__main__":
     test_pass4_zero_trust_full_repo_remediations()
     test_v24_3_world_class_platform_rebirth_suite()
     test_peer_review_6_residual_refinements()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_121_OF_121")
+    test_law39_industry_6_gauntlet_kernel_refinements()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_122_OF_122")

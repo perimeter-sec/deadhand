@@ -479,7 +479,7 @@ def walk_safe_repo_files(
     max_files: int = 240,
     max_bytes: int = 524288,
     skip_dirs: tuple[str, ...] = (
-        ".git", "node_modules", "__pycache__", ".venv", "venv",
+        ".git", "node_modules", "vendor", "cargo_vendor", "__pycache__", ".venv", "venv",
         ".terraform", "tests", "test", "__tests__", "mocks",
     ),
     match_fn: "Callable[[Path], bool] | None" = None,

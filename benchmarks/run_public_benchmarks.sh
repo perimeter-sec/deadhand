@@ -11,10 +11,12 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 WITH_DOCKER=0
 WITH_COMPETITORS=0
+WITH_INDUSTRY_6=0
 for arg in "$@"; do
   case "${arg}" in
     --with-docker-targets) WITH_DOCKER=1 ;;
     --external-competitors) WITH_COMPETITORS=1 ;;
+    --industry-6) WITH_INDUSTRY_6=1 ;;
   esac
 done
 
@@ -23,6 +25,11 @@ python3 "${SCRIPT_DIR}/evaluate_precision_recall.py"
 
 echo "[2/2] Running 1 MB native kernel micro-benchmark (--benchmark)..."
 python3 "${REPO_ROOT}/spectre_cli.py" --benchmark
+
+if [[ "${WITH_INDUSTRY_6}" -eq 1 ]]; then
+  echo "[Industry-6] Running Mandatory 6-Benchmark Sequential Industry Gauntlet..."
+  PYTHONPATH="${REPO_ROOT}" python3 "${SCRIPT_DIR}/run_industry_6_gauntlet.py"
+fi
 
 if [[ "${WITH_COMPETITORS}" -eq 1 ]]; then
   echo "[Competitors] Running live Docker head-to-head benchmarks (Aqua Trivy, Nuclei + Juice Shop, Semgrep OSS)..."
