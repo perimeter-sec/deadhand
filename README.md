@@ -69,7 +69,7 @@ python3 deadhand_studio.py
 ```bash
 TMP_KEY="$(mktemp)" && \
 curl -fsSL https://raw.githubusercontent.com/perimeter-sec/deadhand/apt-repo/deadhand-archive-keyring.gpg -o "${TMP_KEY}" && \
-test "$(gpg --batch --with-colons --import-options show-only --import "${TMP_KEY}" 2>/dev/null | awk -F: '/^pub:/ {p++} /^fpr:/ {f=$10; fc++} END {if (p==1 && fc==1) print f}')" = "857C548B09816E8F5805738FEB5AECA2606308DF" && \
+test "$(gpg --batch --with-colons --import-options show-only --import "${TMP_KEY}" 2>/dev/null | awk -F: '/^pub:/ {p++} /^fpr:/ {f=$10; fc++} END {if (p==1 && fc==1) print f}')" = "A33E0C7992D0F2D74DCA84E09D5A0299B24DC542" && \
 sudo install -d -m 0755 /usr/share/keyrings /etc/apt/sources.list.d && \
 sudo install -m 0644 "${TMP_KEY}" /usr/share/keyrings/deadhand-archive-keyring.gpg && \
 echo "deb [arch=amd64 signed-by=/usr/share/keyrings/deadhand-archive-keyring.gpg] https://raw.githubusercontent.com/perimeter-sec/deadhand/apt-repo stable main" | sudo tee /etc/apt/sources.list.d/deadhand.list > /dev/null && \

@@ -11,7 +11,7 @@ else
     SUDO=""
 fi
 
-EXPECTED_FPR="857C548B09816E8F5805738FEB5AECA2606308DF"
+EXPECTED_FPR="A33E0C7992D0F2D74DCA84E09D5A0299B24DC542"
 if ! command -v gpg >/dev/null 2>&1; then
     echo "[!] gpg is required to verify the APT archive keyring." >&2
     exit 1

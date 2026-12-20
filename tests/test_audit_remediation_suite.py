@@ -11287,7 +11287,7 @@ def test_round14_deb_sqlite_journal_yaml_nvts_and_catalog_dedup() -> None:
     if pub_pf.is_file():
         pub_py = pub_pf.read_text(encoding="utf-8")
         assert "tempfile.mkdtemp" in pub_py
-    assert "857C548B09816E8F5805738FEB5AECA2606308DF" in readme_txt and "install -m 0644" in readme_txt
+    assert "A33E0C7992D0F2D74DCA84E09D5A0299B24DC542" in readme_txt and "install -m 0644" in readme_txt
     assert "-agent-id=$(NODE_NAME)" in ds_txt and "-pin-spki-sha256=$(DEADHAND_SERVER_SPKI_SHA256)" in ds_txt
     assert "FileOrCreate" not in ds_txt and "DirectoryOrCreate" not in ds_txt
     assert audit_k8s_yaml(ds_txt) == []

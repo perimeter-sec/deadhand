@@ -202,7 +202,7 @@ jobs:
           (assets / "deadhand.rb").write_text(formula, encoding="utf-8")
           PY
           cd collected-assets
-          sha256sum deadhand-* > SHA256SUMS.txt
+          sha256sum deadhand* > SHA256SUMS.txt
           if gh release view "$REL_TAG" >/dev/null 2>&1; then
             gh release upload "$REL_TAG" --clobber *
           else

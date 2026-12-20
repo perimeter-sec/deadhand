@@ -1,6 +1,8 @@
 name: DEADHAND Community YAML Plugin Schema & Decoy-FP Linter
 
 on:
+  push:
+    branches: [main]
   pull_request:
     paths:
       - 'plugins/**'
@@ -8,6 +10,7 @@ on:
       - 'core/plugin_sdk.py'
       - 'core/native/go_plugin_runner*.go'
       - 'core/native/rust_declarative_sast_rules.rs'
+  workflow_dispatch:
 
 permissions:
   contents: read

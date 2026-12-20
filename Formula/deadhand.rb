@@ -9,22 +9,22 @@ class Deadhand < Formula
   on_macos do
     on_arm do
       url "https://github.com/perimeter-sec/deadhand/releases/download/v0.1.0/deadhand-darwin-arm64.tar.gz"
-      sha256 "94e08a58e1390425f891a2e46f0730e27e43898359029758d125a34978b27988"
+      sha256 "573781bb5d75b2da739f001e201b92f6139494a346b5dc499563502fb59ac95a"
     end
     on_intel do
       url "https://github.com/perimeter-sec/deadhand/releases/download/v0.1.0/deadhand-darwin-amd64.tar.gz"
-      sha256 "328c61c6313a159f28141c24372d9767a22871e30784e154c982610c0f281891"
+      sha256 "49173aec533b8a9f203b491cca91f29c8333213909aa318dd6e38224a53cbb5b"
     end
   end
 
   on_linux do
     on_arm do
       url "https://github.com/perimeter-sec/deadhand/releases/download/v0.1.0/deadhand-linux-arm64.tar.gz"
-      sha256 "4c92a2251d785966a59e772429a338184514111457593e36966619c487c24317"
+      sha256 "eb843a6576500ac0497cbbdfd2795ededc6e5d1def6fa471d642bb505ecb56bd"
     end
     on_intel do
       url "https://github.com/perimeter-sec/deadhand/releases/download/v0.1.0/deadhand-linux-amd64.tar.gz"
-      sha256 "6e30f40f2c1b06c4498a9a56871669315218a98732d917469103c75a69436270"
+      sha256 "bcb046f1c15f6b089f40b228dae2fdafed7e98b8a12a591c7558377836e03f07"
     end
   end
 
